@@ -2,8 +2,8 @@
    until the player becomes too narrow to give the note enough room. */
 [data-workspace] .edit-card {
   container: review / inline-size;
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px 24px;
   min-width: 0;
@@ -15,18 +15,14 @@
   border-top: 1px solid #373737;
   border-radius: 0;
 }
-[data-workspace] .edit-card > * { min-width: 0; flex: 1 1 100%; }
-/* Let flex layout place the actions as soon as the available width changes.
-   A container query can retain the previous width for a layout pass in WebKit. */
-[data-workspace] .edit-card > .edit-card-bar { flex-basis: 380px; }
+/* Extra material, errors and comparisons kept in the card use the whole row. */
+[data-workspace] .edit-card > * { min-width: 0; grid-column: 1 / -1; }
 [data-workspace] .edit-card > .edit-card-controls {
-  flex: 0 1 auto;
   max-width: 100%;
-  margin-left: auto;
   padding: 0;
   border: 0;
 }
-[data-workspace] .edit-card-controls:has(.edit-card-side:not(:empty)) { flex: 1 1 100%; }
+[data-workspace] .edit-card-controls:not(:has(.edit-card-side:not(:empty))) { justify-content: flex-end; }
 [data-workspace] .edit-card-side:empty { display: none; }
 
 [data-workspace] .edit-card-heading {
@@ -120,11 +116,12 @@
 [data-workspace] .edit-card-side-word.is-on { background: #2a2a2c; font-weight: 600; color: var(--color-fg); }
 [data-workspace] .edit-card-side .edit-card-before kbd { margin: 0 6px 0 8px; font-size: 13px; }
 
-/* A wide player's decisions form a single group. Keep fractional button widths
-   from sending the last action onto a line of its own. Errors can still wrap. */
-@container review (width > 680px) {
-  [data-workspace] .edit-card-controls .edit-card-acts:not(:has(.simple-error)),
-  [data-workspace] .edit-card-controls .review-actions { flex-wrap: nowrap; }
+/* Only a note and its decisions share the line. An open transcript, a source
+   or a comparison shown in the card still gets the full player width. */
+@container review (min-width: 681px) {
+  [data-workspace] .edit-card:has(> .edit-card-bar:first-child + .edit-card-controls:last-child):not(:has(.edit-card-side:not(:empty), .simple-error)) > * {
+    grid-column: auto;
+  }
 }
 
 @container review (max-width: 680px) {

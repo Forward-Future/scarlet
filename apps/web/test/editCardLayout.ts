@@ -8,18 +8,21 @@ import reviewCss from "../src/pictureFirstReview.css?inline";
 
 /** A single Review element can still wrap to many lines. Measure the rendered card at both player widths. */
 export function checkEditCardLayout(card: string, menu: string) {
+  // Give each fixture its final width before WebKit resolves the container queries.
+  const examples = [380, 992].map(width =>
+    `<div data-workspace data-width="${width}" style="width: ${width}px">${card}</div>`).join("");
   const html = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-    <style>${baseCss}\n${workspaceCss}\n${simpleCss}\n${reviewCss}</style><div data-workspace>${card}</div>${menu}`;
+    <style>${baseCss}\n${workspaceCss}\n${simpleCss}\n${reviewCss}</style>${examples}${menu}`;
   const measure = `(() => {
-    const card = document.querySelector('.edit-card');
-    const rows = [...card.querySelectorAll('.edit-card-row')];
     const failures = [];
     // WebKit can round a fractional box up for scrollWidth and down for clientWidth.
     // Check the edges of the actual controls too, so an overflowing button still fails.
     for (const width of [380, 992]) {
-      card.style.width = width + 'px';
+      const card = document.querySelector('[data-width="' + width + '"] .edit-card');
+      const rows = card.querySelectorAll('.edit-card-row');
       const check = (ok, reason, size) => { if (!ok) failures.push({width, reason, size}); };
       const rect = card.getBoundingClientRect();
+      check(card.offsetWidth === width, 'card width', card.offsetWidth);
       const heading = card.querySelector('.edit-card-heading');
       if (heading) {
         const text = card.querySelector('.edit-card-bar').getBoundingClientRect();
