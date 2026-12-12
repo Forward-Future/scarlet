@@ -163,7 +163,7 @@ function DownloadItem({ device, name, percent }: {
   percent: number;
 }) {
   const value = Math.max(0, Math.min(100, percent));
-  return <div role="menuitem" aria-disabled="true" className="flex items-center gap-2.5 px-2.5 py-2 text-[12.5px] text-fg [&>.computer-icon]:me-0!">
+  return <div role="presentation" className="flex items-center gap-2.5 px-2.5 py-2 text-[12.5px] text-fg [&>.computer-icon]:me-0!">
     <ComputerIcon device={device} />
     <div className="min-w-0 flex-1">
       <div className="flex items-center gap-2">

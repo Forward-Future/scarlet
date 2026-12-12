@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
 /** A menu's rows the keys can land on. */
-const ENABLED_ITEM = '[role="menuitem"]:not(:disabled):not([aria-disabled="true"])';
+const ENABLED_ITEM = '[role="menuitem"]:not(:disabled)';
 
 /** `description` explains a visual mark. `floating` lets the menu escape a scrolling container. */
 export function Dropdown({ button, children, align = "left", width = 260, label, above = false, description, floating = false, triggerClass, onOpenChange }: { button: ReactNode; children: (close: () => void) => ReactNode; align?: "left" | "right"; width?: number; label: string; above?: boolean; description?: string; floating?: boolean; triggerClass?: string; onOpenChange?: (open: boolean) => void }) {
