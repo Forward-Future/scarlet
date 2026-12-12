@@ -5,6 +5,8 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ADD_MESSAGE, fullRenderContext, REVISED_CHECK, ScarletApiError, Task } from "@scarlet/shared";
 import { applyOps, makeMediaClip, makeTrack, timelineDuration } from "@scarlet/timeline";
+import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
+import { ProjectTabCache } from "../../stores/projectTabCache";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { buildThreads } from "../../lib/threads";
 import * as client from "../../lib/client";
@@ -121,6 +123,44 @@ describe("the workspace and its column of edits", () => {
     expect(rail.textContent).not.toContain("Loading edits…");
     expect(rail.querySelectorAll(".review-sec-num")).toHaveLength(3);
     expect(rail.querySelector(".review-sec-num")?.textContent).not.toBe("0");
+  });
+
+  it("restores an open tab’s edit rows and counts while checking for changes", async () => {
+    const { data } = setupReview();
+    const change = data.changes.find(c => c.id === "chg_approved_2")!;
+    const current = { ...data, changes: [change], tasks: [], notes: [] };
+    useProjectStore.setState({ current });
+    const cache = new ProjectTabCache();
+    const desk = { cache, reportStatus: vi.fn(), leavingForLibrary: vi.fn() };
+    const mount = () => act(async () => root.render(
+      <ProjectDeskContext.Provider value={desk}><MemoryRouter><SimpleWorkspace /></MemoryRouter></ProjectDeskContext.Provider>,
+    ));
+    const rail = () => container.querySelector(".review-rail")!;
+    const edits = (label: string) => ({ version: data.project.head!, edits: [
+      { changeId: change.id, spot: 0, label, range: { start: 1, end: 2 }, previous: [], check: "Check the join." },
+    ] });
+    const read = vi.mocked(api.threadEdits).mockResolvedValue(edits("Original edit"));
+    await mount();
+    expect(rail().textContent).toContain("Original edit");
+    await act(async () => root.render(null));
+    cache.remember(current);
+    let finish!: () => void;
+    read.mockClear().mockImplementation(() => new Promise(resolve => {
+      finish = () => resolve(edits("Updated edit"));
+    }));
+    await mount();
+    expect(read).toHaveBeenCalled();
+    expect(rail().textContent).toContain("Original edit");
+    expect(rail().querySelector("h2")?.textContent).toBe("Needs review1");
+    expect(rail().getAttribute("aria-busy")).toBe("false");
+    await act(async () => finish());
+    expect(rail().textContent).toContain("Updated edit");
+    await act(async () => root.render(null));
+    useProjectStore.setState({ current: { ...current, project: { ...current.project, head: "new-cut" } } });
+    await mount();
+    expect(rail().textContent).toContain("Loading edits…");
+    expect(rail().textContent).not.toContain("Updated edit");
+    await act(async () => finish());
   });
 
   it("keeps questions available without counting conversations as completed edits while the first lists load", async () => {

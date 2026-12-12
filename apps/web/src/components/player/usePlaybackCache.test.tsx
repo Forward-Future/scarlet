@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ScarletApiError, type Render } from "@scarlet/shared";
+import { fullRenderContext, ScarletApiError, type Render } from "@scarlet/shared";
 import { api } from "../../lib/client";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { useProjectStore } from "../../stores/project";
@@ -271,4 +271,17 @@ it("retries transient 503 polls and recovers automatically from failed state on 
   await after(1200);
   expect(read).toHaveBeenCalledTimes(2);
   expect(state()).toBe(`ready ${api.renderFileUrl("rnd_cache")}`);
+});
+
+it.each([true, false])("starts with a tab's matching finished preview while checking the file (matching settings: %s)", async matches => {
+  const preview = render("done", { projectId: PRJ, kind: "full", version, quality: "preview", range: undefined });
+  useProjectStore.setState(s => ({ current: { ...s.current!, renders: [preview],
+    fullRenderKeys: { context: matches ? fullRenderContext(project) : "old settings", preview: preview.key, delivery: "delivery" } } }));
+  let finish!: () => void;
+  const lookup = vi.spyOn(api, "renders").mockImplementation(() => new Promise(resolve => { finish = () => resolve({ renders: [] }); }));
+  await show({ version, automatic: true });
+  expect(lookup).toHaveBeenCalledTimes(1);
+  expect(state()).toBe(matches ? `ready ${api.renderFileUrl(preview.id)}` : "unknown");
+  await act(async () => finish());
+  expect(state()).toBe("uncached");
 });

@@ -430,3 +430,20 @@ it("restores all grid clocks on a native quit without replaying any monitor", as
   expect(monitors()).toHaveLength(4);
   expect(playback()).toEqual([undefined, undefined, undefined, undefined]);
 });
+
+it("shows a previously opened tab immediately while checking for changes", async () => {
+  const [first, second] = await open(2);
+  await click(tabs()[1]);
+  await waitForProject(second!.id);
+  const detail = await act(async () => api.workspace(first!.id));
+  let finish!: (value: typeof detail) => void;
+  vi.spyOn(api, "workspace").mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await click(tabs()[0]);
+  try {
+    expect(container.querySelector("output")?.textContent).toContain(detail.project.name);
+    expect(useProjectStore.getState().current?.id).toBe(first!.id);
+    expect(container.querySelector("[inert]")).toBeNull();
+  } finally {
+    await act(async () => finish(detail));
+  }
+});

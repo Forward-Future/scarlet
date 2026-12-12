@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { MediaLanes, type PreviewStrip } from "./TimelineFilmstrip";
 import { PlayerTimeline } from "./TimelineScrubber";
+import { api } from "../../lib/client";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -187,4 +188,41 @@ it("keeps its pictures up when the video's finished render takes over from singl
   expect(strip().classList.contains("is-loading")).toBe(false);
   await act(async () => { await new Promise(done => setTimeout(done, 700)); });
   expect(held()).toEqual([]);
+});
+
+it("backs a returned tab with its own filmstrip before any new frame loads, only for the same cut", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(480);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(54);
+  vi.spyOn(HTMLImageElement.prototype, "naturalWidth", "get").mockReturnValue(640);
+  vi.spyOn(HTMLImageElement.prototype, "naturalHeight", "get").mockReturnValue(360);
+  const drawImage = vi.fn();
+  const context = { drawImage, clearRect: vi.fn(), setTransform: vi.fn() };
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as unknown as CanvasRenderingContext2D);
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  const tab = {};
+  const source = { id: "tab-wave", kind: "video" as const, name: "Tab", path: "tab.mp4", duration: 60 };
+  const read = vi.spyOn(api, "waveform").mockResolvedValue({ mediaId: source.id, from: 0, to: 60, peaks: [.2, .4, .8] });
+  const show = (version: string) => act(async () => root.render(<PlayerTimeline duration={60} subjectKey="video"
+    tab={tab} tabKey={version} waveform={{ source, media: [source] }} previewStrip={{ id: "preview", version, fps: 30 }}
+    frameAt={() => undefined} onSeek={() => {}} />));
+  await show("v1");
+  await act(async () => {
+    for (const img of container.querySelectorAll(".timeline-filmstrip img[src]")) img.dispatchEvent(new Event("load"));
+  });
+  await act(async () => root.render(null));
+  drawImage.mockClear();
+  await show("v1");
+  expect(container.querySelector(".timeline-filmstrip.is-backed")).toBeTruthy();
+  expect(container.querySelector(".filmstrip-wait")).toBeNull();
+  expect(drawImage).toHaveBeenCalled();
+  expect(read).toHaveBeenCalledOnce();
+  expect(container.querySelector(".timeline-waveform.is-loading")).toBeNull();
+  expect(container.querySelector(".timeline-waveform path[d]")).toBeTruthy();
+  await act(async () => root.render(null));
+  await show("v2");
+  expect(container.querySelector(".timeline-filmstrip.is-backed")).toBeNull();
 });

@@ -390,13 +390,17 @@ export function ConversationButton({ thread, status, subtitle, answer, answerTim
 
 const motionAllowed = () => typeof Element.prototype.animate === "function" && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
-function returnToList(list: HTMLElement, origin: HTMLButtonElement | null) {
-  // Unhiding the list restarts CSS animations, even for edits that were there all along.
+// Unhiding or remounting the list restarts CSS animations, even for edits that were there all along.
+export function finishListEntrances(list: HTMLElement) {
   for (const animation of list.getAnimations?.({ subtree: true }) ?? []) {
     if ("animationName" in animation && (animation.animationName === "polish-rise-in" || animation.animationName === "polish-fade-in")) {
       animation.finish();
     }
   }
+}
+
+function returnToList(list: HTMLElement, origin: HTMLButtonElement | null) {
+  finishListEntrances(list);
   list.animate([{ opacity: .12, transform: "translateX(-5px)" }, { opacity: 1, transform: "none" }],
     { duration: 140, easing: "cubic-bezier(.25,.7,.25,1)" });
   if (!origin || !list.contains(origin)) return;

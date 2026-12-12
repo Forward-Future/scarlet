@@ -12,6 +12,7 @@ import { captureProjectPlace } from "../../lib/updatePlace";
 import { useUiStore } from "../../stores/ui";
 import { BootSplash } from "./BootSplash";
 import { usePlayerStore } from "../../stores/player";
+import { ProjectTabCache } from "../../stores/projectTabCache";
 import { useProjectStore } from "../../stores/project";
 import {
   gridTabs, loadTabs, PROJECT_TRASHED, previewRevision, projectTab, reorderTabs, saveTabs, tabAddress, tabKey, tabPlace, type ProjectTab, type TabSession,
@@ -96,6 +97,7 @@ function TabbedProjects() {
   const project = useProjectStore(s => s.current?.id === id ? s.current.project : undefined);
   const ready = useProjectStore(s => s.listStatus === "ready");
   const catalog = useCatalog();
+  const [cache] = useState(() => new ProjectTabCache());
   const [saved, setSaved] = useState(loadTabs);
   const latest = useRef(saved);
   const [rail, reportStatus] = useState<RailStatus>();
@@ -139,6 +141,7 @@ function TabbedProjects() {
     if (closing.current && closing.current !== key) closing.current = undefined;
     if (tabs.length !== saved.tabs.length || tabs.some((t, i) => t.key !== saved.tabs[i]?.key || t.name !== saved.tabs[i]?.name)
       || visibleKeys.join() !== saved.visible.join()) setSaved(session);
+    cache.retain(tabs, device);
     latest.current = session;
     saveTabs(session);
   }, [tabs, grid]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -186,7 +189,11 @@ function TabbedProjects() {
   function select(tab: ProjectTab, showGrid: boolean, open = tabs) {
     if (tab.key === key && grid === showGrid && !expanding) return;
     setExpanding(grid && !showGrid && tab.device === device && (tab.key !== key || !project) ? tab.key : undefined);
-    if (!closing.current) remember();
+    if (!closing.current) {
+      const current = useProjectStore.getState().current;
+      if (current?.id === id && tab.key !== key && tab.device === device) cache.remember(current);
+      remember();
+    }
     const nextTabs = open.some(t => t.key === tab.key) ? open : [...open, tab];
     const nextVisible = gridTabs(nextTabs, tab.key, visibleKeys).map(t => t.key);
     change({ tabs: nextTabs, places, grid: showGrid, visible: nextVisible,
@@ -272,7 +279,7 @@ function TabbedProjects() {
           singleProjectMenu: !grid && !showTabs && controls,
           expandGrid: grid ? () => change({ ...session, grid: false, fromGrid: true }) : undefined,
           returnToGrid: !grid && saved.fromGrid && active ? () => select(active, true) : undefined,
-          leavingForLibrary, reportStatus,
+          cache, leavingForLibrary, reportStatus,
         }}>
           <ProjectLayout tabbed />
         </ProjectDeskContext.Provider>

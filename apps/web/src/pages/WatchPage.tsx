@@ -631,6 +631,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   // Settings restores a bookmark after the project's old clock has been cleared. Match any retained
   // picture to the same time that will be sought, including a raw clip's independent Notes clock.
   const raw = source && params.get("resumeSource") === source.id ? Number(params.get("sourceTime")) : undefined;
+  const tab = desk?.cache?.forProject(current.id);
   const bookmarkTime = noteId ? linkedTime : raw !== undefined && Number.isFinite(raw) && raw >= 0 ? raw : params.get("t");
   useEffect(() => {
     // The outgoing tab can still be on screen while its replacement opens.
@@ -639,8 +640,11 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     if (t == null || !Number.isFinite(Number(t))) return;
     if (draftVersion && !draft && !draftFailed) return;
     player.seek(Number(t));
-    // A stream shows the frame it opened on until it is asked for another: ask for the one at this moment.
-    if (draft || cut) player.prepare();
+    // A paused tab can show its exact composite without starting a decoder.
+    // Play or a new seek still prepares the stream in the usual way.
+    const posterReady = cut && !comparisonPreview && !change && tab?.poster && tab.poster.revision === revision &&
+      tab.poster.url === interactiveFrameUrl(cutFrameUrl(current.project, displayedTimeline, Number(t), true, true));
+    if (draft || (cut && !posterReady)) player.prepare();
     // The way back from Settings carries the speed the editor was watching at, with their place.
     const speed = Number(params.get("speed"));
     if (speed >= MIN_RATE && speed <= MAX_RATE && Number.isInteger(speed / RATE_STEP)) player.setRate(speed);
@@ -654,7 +658,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     next.delete("open");
     next.delete("transcript");
     navigate({ search: next.toString(), hash }, { replace: true });
-  }, [routeProject, current.id, params, hash, navigate, bookmarkTime, draftVersion, draft, draftFailed, cut]);
+  }, [routeProject, current.id, params, hash, navigate, bookmarkTime, draftVersion, draft, draftFailed, cut, tab, comparisonPreview, change, current.project, displayedTimeline, revision]);
 
   useHotkeys((e) => {
     if (!active) return;
@@ -811,9 +815,11 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const transitionKey = `${reviewCut?.key ?? selection ?? ""}:${reviewCut?.side ?? ""}`;
   const returnKey = !before && !comparisonPreview && !draftVersion && (source || cut)
     ? JSON.stringify([activeDevice, current.id, branchKey, formatKey, current.renderSettingsRevision, selection]) : undefined;
-  const returnedPicture = useReturnPicture(monitor, returnKey, fps, bookmarkTime);
+  const openingTime = tab && bookmarkTime != null && Number.isFinite(Number(bookmarkTime)) && Number(bookmarkTime) >= 0 &&
+    (routeProject === undefined || routeProject === current.id) ? Number(bookmarkTime) : undefined;
+  const returnedPicture = useReturnPicture(monitor, returnKey, fps, bookmarkTime, tab);
   const [openingPoster] = useState(() => {
-    if (!cut || comparisonPreview || returnedPicture) return;
+    if (!cut || comparisonPreview || returnedPicture || openingTime !== undefined) return;
     const summary = useProjectStore.getState().list.find(p => p.id === current.id);
     if (!summary) return;
     const { poster } = summary;
@@ -1032,7 +1038,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
           </div> : draftVersion && draft ? <div className="absolute inset-0">
             <CutStream key={`${draftVersion}:${formatKey}`} project={current.project} timeline={draft} version={draftVersion} proposed onStart={noop} />
           </div> : !source && !cut && !change && (pendingImports > 0 || preparing) ? <ImportPreview projectId={current.id} preparing={preparing} onMedia={onMedia} />
-            : <Player key={source ? `source-${source.id}` : `${current.id}:${formatKey}`} source={source} autoPlaySource={autoPlaySource} cut={cut} hidden={false}
+            : <Player key={source ? `source-${source.id}` : `${current.id}:${formatKey}`} source={source} autoPlaySource={autoPlaySource} cut={cut} hidden={false} tab={tab} openingTime={openingTime}
             active={active} rejectedOriginal={rejectedOriginal} onRejectOriginal={rejectOriginal} onMedia={onMedia} />)}
           {!showingHdr && atSelectedFrame && selectedTime !== undefined && selectedFrameUrl &&
             <SelectedCutFrame key={JSON.stringify([fullVideoUrl, selectedFrameUrl])} time={selectedTime} url={selectedFrameUrl} fps={fps} />}
@@ -1100,7 +1106,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
         </div>}
         {simple.above}
         <div>
-          <PlayerTimeline expandedCut={expandedCut} activeShortcuts={active && !expanded} subjectKey={JSON.stringify([
+          <PlayerTimeline tab={tab} tabKey={returnKey} expandedCut={expandedCut} activeShortcuts={active && !expanded} subjectKey={JSON.stringify([
             activeDevice, current.id, source ? ["file", source.id] : shownCut.branchId ? ["version", shownCut.branchId] : ["name", branchKey],
           ])} foot={simple.foot} duration={duration} pictureAspect={pictureAspect} previewStrip={laneStrip} hoverVideo={hoverVideo}
             waveform={{ media: current.media, mediaPaused: current.project.mediaPaused, source, timeline: laneTimeline, ...sameClockBefore && {

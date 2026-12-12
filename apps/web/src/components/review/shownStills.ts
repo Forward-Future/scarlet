@@ -1,5 +1,5 @@
 /** One picture of a strip: a whole image, or one frame of a sheet of them side by side. */
-export interface ShownStill { img: HTMLImageElement; index: number; frames: number }
+export interface ShownStill { img: HTMLImageElement | HTMLCanvasElement; index: number; frames: number }
 /** The pictures the timeline showed over one stretch, in even slots. `full` is the whole timeline, however long it is now. */
 export interface ShownStrip { from: number; span: number; full: boolean; stills: ShownStill[] }
 
@@ -42,7 +42,8 @@ export function drawStrips(ctx: CanvasRenderingContext2D, width: number, height:
     const origin = (strip.from - view.from) / view.span * width;
     stills.forEach((still, i) => {
       const { img, index, frames } = still;
-      const frameWidth = img.naturalWidth / frames, frameHeight = img.naturalHeight;
+      const frameWidth = ("naturalWidth" in img ? img.naturalWidth : img.width) / frames;
+      const frameHeight = "naturalHeight" in img ? img.naturalHeight : img.height;
       if (!frameWidth || !frameHeight) return;
       const a = depth === 0 && i === 0 ? 0 : Math.max(0, origin + i * slot);
       // Half a pixel under the next slot, so no seam shows between them.
@@ -63,4 +64,20 @@ export function drawStrips(ctx: CanvasRenderingContext2D, width: number, height:
     });
   });
   ctx.globalAlpha = 1;
+}
+
+/** Take just the pixels into a background tab. Retaining the strip's image nodes
+ * would also retain the detached workspace, its media elements and event handlers. */
+export function snapshotStrip(strip: ShownStrip, aspect: number): ShownStrip | undefined {
+  const frames = strip.stills.length;
+  if (!frames) return;
+  const canvas = document.createElement("canvas");
+  const width = Math.max(1, Math.min(160, Math.floor(2048 / frames)));
+  canvas.width = width * frames;
+  canvas.height = Math.max(1, Math.min(120, Math.round(width / aspect)));
+  const context = canvas.getContext("2d");
+  if (!context) return;
+  try { drawStrips(context, canvas.width, canvas.height, strip, [strip]); }
+  catch { return; } // WebKit may have already released a decoded picture.
+  return { ...strip, stills: strip.stills.map((_, index) => ({ img: canvas, frames, index })) };
 }

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act } from "react";
+import { act, createRef, type Ref } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -10,6 +10,8 @@ import { usePlayerStore } from "../stores/player";
 import { useProjectStore, type ProjectData } from "../stores/project";
 import { setLiveFileWaiting, setPlaybackScope, useCaughtUpStore, useShownCutStore } from "../stores/shownCut";
 import { CutPreview } from "./WatchPage";
+import { ProjectDeskContext } from "../components/shell/ProjectDeskContext";
+import { ProjectTabCache } from "../stores/projectTabCache";
 
 const initialProject = useProjectStore.getState();
 const initialPlayer = usePlayerStore.getState();
@@ -91,24 +93,26 @@ function saveTimeline(next: Timeline) {
   useProjectStore.setState({ current: { ...cur, project: { ...cur.project, head: next.version }, timeline: next } });
 }
 
-function renderPreview(opts: { cacheUrl?: string; source?: MediaAsset; address?: string } = {}) {
+function renderPreview(opts: { cacheUrl?: string; source?: MediaAsset; address?: string; cache?: ProjectTabCache; seek?: Ref<(time: number) => void> } = {}) {
   const workingCache = {
     cache: opts.cacheUrl ? { state: "ready" as const, url: opts.cacheUrl, renderId: "rnd_1" } : { state: "uncached" as const },
     startCache: () => {},
   };
   return act(async () => root.render(
     <MemoryRouter initialEntries={opts.address ? [opts.address] : undefined}>
-      <CutPreview
-        workingCache={workingCache}
-        onRetryDraft={() => {}}
-        source={opts.source}
-        hasCut
-        autoPlaySource={false}
-        spot={0}
-        active
-        onMedia={() => {}}
-        simple={{ marks: [] }}
-      />
+      <ProjectDeskContext.Provider value={opts.cache ? { cache: opts.cache, leavingForLibrary() {}, reportStatus() {} } : null}>
+        <CutPreview
+          workingCache={workingCache}
+          onRetryDraft={() => {}}
+          source={opts.source}
+          hasCut
+          autoPlaySource={false}
+          spot={0}
+          active
+          onMedia={() => {}}
+          simple={{ marks: [], seekFromMessage: opts.seek }}
+        />
+      </ProjectDeskContext.Provider>
     </MemoryRouter>,
   ));
 }
@@ -332,4 +336,60 @@ it("opens with the library's first video picture when the summary has no poster 
   Object.defineProperties(incoming, { readyState: { value: 4 }, videoWidth: { value: 1920 }, videoHeight: { value: 1080 } });
   await act(async () => { incoming.dispatchEvent(new Event("loadeddata")); });
   expect(container.style.getPropertyValue("--opening-poster")).toBe("");
+});
+
+it("holds the exact frame across several tab switches, including an interrupted return", async () => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+  const cache = new ProjectTabCache();
+  const show = async (id: string, time: number) => {
+    const { project } = setupProject("v1");
+    useProjectStore.setState(s => ({ current: { ...s.current!, id, project: { ...project, id } } }));
+    await renderPreview({ cacheUrl: "/" + id + ".mp4", address: "/?t=" + time, cache });
+  };
+  for (const id of ["first", "second", "third"]) {
+    await show(id, 8);
+    const video = videoEl();
+    Object.defineProperties(video, { readyState: { value: 4 }, videoWidth: { value: 1920 }, videoHeight: { value: 1080 } });
+    video.currentTime = 8;
+    await act(async () => { video.dispatchEvent(new Event("loadeddata")); });
+    await act(async () => root.render(null));
+  }
+  await show("first", 8);
+  const saved = container.querySelector(".monitor-load-held canvas");
+  expect(saved).toBeTruthy();
+  await act(async () => root.render(null));
+  await show("first", 8);
+  expect(container.querySelector(".monitor-load-held canvas")).toBe(saved);
+  await act(async () => root.render(null));
+  await show("first", 19);
+  expect(container.querySelector(".monitor-load-held canvas")).toBeNull();
+});
+
+it.each(["Play", "seek", "different time", "different version", "replaced footage"])("only defers decoding for an exact paused tab poster until needed (%s)", async action => {
+  const cache = new ProjectTabCache();
+  const { project, timeline } = setupProject("paused");
+  const { interactiveFrameUrl, cutFrameUrl } = await import("../components/review/thumbs");
+  const posterTimeline = action === "different version" ? { ...timeline, version: "previous" } : timeline;
+  const url = interactiveFrameUrl(cutFrameUrl(project, posterTimeline, action === "different time" ? 9 : 8, true, true))!;
+  cache.forProject(project.id).poster = { url, picture: new Blob(["paused"]) };
+  if (action === "replaced footage") useProjectStore.setState(s => ({
+    current: { ...s.current!, renderSettingsRevision: 1 },
+  }));
+  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:paused");
+  vi.stubGlobal("fetch", () => new Promise(() => {}));
+  vi.spyOn(useProjectStore.getState(), "refreshFullRenders").mockResolvedValue();
+  const open = vi.spyOn(await import("../lib/cutStream"), "openCutStream").mockImplementation(el => ({
+    seek() {}, finishSeek() {}, dispose() {}, sourceTime: () => el.currentTime, bufferThrough: async () => {},
+  }));
+  const seek = createRef<(time: number) => void>();
+  usePlayerStore.setState({ time: 4 });
+  await renderPreview({ address: "/?t=8", cache, seek });
+  expect(usePlayerStore.getState().time).toBe(8);
+  if (action === "Play" || action === "seek") {
+    expect(videoEl().getAttribute("poster")).toBe("blob:paused");
+    expect(open).not.toHaveBeenCalled();
+    await act(async () => action === "Play" ? player.play() : seek.current!(14));
+  } else expect(videoEl().getAttribute("poster")).toBeNull();
+  expect(open).toHaveBeenCalledOnce();
+  expect(open.mock.calls[0]![2]).toBe(action === "seek" ? 14 : 8);
 });

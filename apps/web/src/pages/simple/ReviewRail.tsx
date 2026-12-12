@@ -1,4 +1,4 @@
-import { ConversationButton, editConversation, WorkingStep, useConversationListRef, type ConversationList } from "./Conversations";
+import { ConversationButton, editConversation, finishListEntrances, WorkingStep, useConversationListRef, type ConversationList } from "./Conversations";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Task } from "@scarlet/shared";
 import { showRequestInChat } from "../../components/review/TimelineWorking";
@@ -201,8 +201,14 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
     previousTop.current = { offset, count: reviewQuestions.length };
   }, [reviewQuestions.length, sections.you.length, hidden]);
   const need = view.need + reviewQuestions.length;
+  const { cache, reportStatus } = useContext(ProjectDeskContext) ?? {};
+  useLayoutEffect(() => {
+    if (!cache?.forProject(projectId).workspace) return;
+    // Turns report their rows in layout effects. Finish only the restored entrances before the first paint.
+    const frame = requestAnimationFrame(() => { if (host.current) finishListEntrances(host.current); });
+    return () => cancelAnimationFrame(frame);
+  }, [cache, projectId, host]);
   // A conversation that needs attention can add a row beyond the library's pending decisions.
-  const reportStatus = useContext(ProjectDeskContext)?.reportStatus;
   const reading = useProjectStore(s => s.current?.reviewStatus) ?? (store.opening ? "loading" : undefined);
   useLayoutEffect(() => {
     if (!reading) reportStatus?.({ id: projectId, need, working: working > 0 && !paused });

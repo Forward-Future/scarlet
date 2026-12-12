@@ -12,11 +12,14 @@ import { logPlayRefusal } from "../../lib/playbackLog";
 import { player } from "../../lib/player";
 import { failureReason } from "../../lib/threads";
 import { usePlayerStore } from "../../stores/player";
+import type { ProjectTabState } from "../../stores/projectTabCache";
 import { selectHeadRender, useProjectStore } from "../../stores/project";
 import { useShownCut } from "../../stores/shownCut";
 import { Icon, Spinner } from "../ui/primitives";
 
-export const Player = memo(function Player({ source, autoPlaySource, cut, hidden, active, rejectedOriginal, onRejectOriginal, onMedia }: {
+export const Player = memo(function Player({ source, autoPlaySource, cut, hidden, active, rejectedOriginal, onRejectOriginal, onMedia, tab, openingTime }: {
+  tab?: ProjectTabState;
+  openingTime?: number;
   source?: MediaAsset;
   autoPlaySource: boolean;
   cut: boolean;
@@ -80,7 +83,7 @@ export const Player = memo(function Player({ source, autoPlaySource, cut, hidden
   }
   // The monitor stays transparent round the picture so it floats against the stage.
   if (!src && head && current && timeline) return <div hidden={hidden} className="absolute inset-0">
-    <CutStream project={current.project} timeline={timeline} version={timeline.version} onStart={startStreaming} />
+    <CutStream project={current.project} timeline={timeline} version={timeline.version} onStart={startStreaming} tab={tab} openingTime={openingTime} />
   </div>;
   return (
     <div hidden={hidden} className="absolute inset-0">

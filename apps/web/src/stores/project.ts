@@ -94,7 +94,7 @@ interface ProjectState {
   errorStatus: number | null;
   errorCode: string | null;
   /** `tries` is the store's own: which try this is at reading the open project again, after a read of it failed. */
-  load(id: string, tries?: number, switchingTabs?: boolean): Promise<void>;
+  load(id: string, tries?: number, tab?: { workspace?: ProjectData }): Promise<void>;
   loadLearnings(): Promise<void>;
   refreshHead(projectId?: string): Promise<void>;
   loadVersions(): Promise<void>;
@@ -179,6 +179,15 @@ export async function linkedProjectDefaults(client: Pick<typeof api, "hosts">) {
   return newProjectDefaults(onlineAgents(report?.hosts ?? []));
 }
 
+function playbackSourceChanged(prior: MediaAsset, media: MediaAsset) {
+  return (prior.audioTrack ?? 0) !== (media.audioTrack ?? 0) ||
+    prior.path !== media.path || (prior.hash && media.hash && prior.hash !== media.hash) ||
+    (prior.fingerprintStamp && media.fingerprintStamp && (
+      prior.fingerprintStamp.size !== media.fingerprintStamp.size ||
+      prior.fingerprintStamp.mtimeMs !== media.fingerprintStamp.mtimeMs ||
+      prior.fingerprintStamp.ctimeMs !== media.fingerprintStamp.ctimeMs));
+}
+
 /** Only the media list and workspace reads check disk. Clear just the flag on links untouched since that read began. */
 function recoveredLinks(live: MediaAsset[], before: MediaAsset[], checked: MediaAsset[]) {
   const missing = new Set(before.filter(m => m.storage === "linked" && m.missing));
@@ -259,12 +268,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     const cur = get().current;
     if (cur?.id !== projectId) return;
     const prior = cur.media.find(m => m.id === media.id);
-    const changed = prior && ((prior.audioTrack ?? 0) !== (media.audioTrack ?? 0) ||
-      prior.path !== media.path || (prior.hash && media.hash && prior.hash !== media.hash) ||
-      (prior.fingerprintStamp && media.fingerprintStamp && (
-        prior.fingerprintStamp.size !== media.fingerprintStamp.size ||
-        prior.fingerprintStamp.mtimeMs !== media.fingerprintStamp.mtimeMs ||
-        prior.fingerprintStamp.ctimeMs !== media.fingerprintStamp.ctimeMs)));
+    const changed = prior && playbackSourceChanged(prior, media);
     patch(projectId, d => ({
       media: upsert(d.media, media),
       ...(changed && { fullRenderKeys: undefined, renderSettingsRevision: (d.renderSettingsRevision ?? 0) + 1,
@@ -504,7 +508,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     error: null,
     errorStatus: null,
     errorCode: null,
-    async load(id, tries = 0, switchingTabs = false) {
+    async load(id, tries = 0, tab) {
       // Whatever reads a project takes over from a wait to read one again, or to read its timeline again.
       dropReadAgain();
       dropHeadAgain();
@@ -513,10 +517,13 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       headRead = undefined;
       const request = ++projectLoad;
       const same = get().current?.id === id;
+      const restored = !same && tab?.workspace?.id === id ? tab.workspace : undefined;
+      const readAt = heldProject.tick();
       if (!same) {
-        // Only a mounted tab switch can keep showing its outgoing editor, inert until the new snapshot arrives.
-        set({ status: "loading", error: null, errorStatus: null, errorCode: null,
-          current: switchingTabs ? get().current : null, trashedProject: null });
+        // Restore the entire tab together. A first visit still holds the outgoing editor inert.
+        versionLookup = undefined;
+        set({ status: restored ? "ready" : "loading", error: null, errorStatus: null, errorCode: null,
+          current: restored ? { ...restored, loadRevision: request } : tab ? get().current : null, trashedProject: null });
       }
       const pending = { id, events: [] as WsEvent[], imports: [] as MediaAsset[] };
       opening = pending;
@@ -535,21 +542,35 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         const history = () => Promise.all([client.changes(id), client.notes(id), client.tasks(id, undefined, "conversation")]);
         // Fetch the new tab's rail alongside its cut. Both reads follow the subscription so no edits are missed.
         const workspace = client.workspace(id);
-        const earlyHistory = switchingTabs ? history() : undefined;
+        const earlyHistory = tab ? history() : undefined;
         // A failed or superseded workspace can leave this promise without an await below.
         void earlyHistory?.catch(() => {});
         const detail = await workspace;
         if (request !== projectLoad) return;
         versionLookup = undefined;
-        const prev = same ? get().current : null;
+        const prev = same || restored ? get().current : null;
         const needsHistory = !prev || !!prev.reviewStatus;
-        // A fresh read replaces the snapshot held. Keep any pending rename on top of it.
-        const project = heldProject.resetOnLoad(id, detail.project, !!prev);
+        // A restored editor is usable during this read. A newer save or rename must win.
+        const project = restored && prev ? takeProject(prev, detail.project, readAt) ?? prev.project
+          : heldProject.resetOnLoad(id, detail.project, !!prev);
+        const timeline = project.head === detail.project.head ? sameVersion(prev?.timeline, detail.timeline) : prev?.timeline ?? null;
+        const media = restored && prev && (prev.media !== restored.media || project === prev.project)
+          ? prev.media : detail.project.media;
+        // Relinking a file or selecting an audio track can change the picture or sound
+        // without changing the timeline version. Check the same inputs as a live media update.
+        const sourcesChanged = restored && prev && (media.length !== prev.media.length ||
+          media.some((item, i) => item.id !== prev.media[i]?.id || playbackSourceChanged(prev.media[i]!, item)));
+        const keepPreview = restored && prev && !sourcesChanged && prev.fullRenderKeys?.context === fullRenderContext(project);
         set({
           status: "ready", error: null, errorStatus: null, errorCode: null,
           current: {
-            id, project, timeline: sameVersion(prev?.timeline, detail.timeline), media: detail.project.media, playbackWindows: detail.playbackWindows,
-            changes: prev?.changes ?? [], notes: prev?.notes ?? [], learnings: prev?.learnings, tasks: prev?.tasks ?? [], renders: [],
+            id, project, timeline, media, playbackWindows: detail.playbackWindows,
+            changes: prev?.changes ?? [], notes: prev?.notes ?? [], learnings: prev?.learnings, tasks: prev?.tasks ?? [],
+            renders: keepPreview ? prev.renders : [], fullRenderKeys: keepPreview ? prev.fullRenderKeys : undefined,
+            ...(restored && {
+              renderSettingsRevision: sourcesChanged ? (prev?.renderSettingsRevision ?? 0) + 1 : prev?.renderSettingsRevision,
+              sourcePreviewRevisions: prev?.sourcePreviewRevisions,
+            }),
             learningsStatus: prev?.learnings ? undefined : "loading",
             // Keep the hand-off links with the held totals so a reconnect never counts a child twice.
             handOffs: prev?.handOffs, taskUsage: prev?.taskUsage,
@@ -589,7 +610,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
 
         // Make the monitor usable before reading older requests and decisions.
         // Snapshot-time edits arriving from the socket or the editor take precedence.
-        const base = earlyHistory ? atOpen : get().current!;
+        const base = restored ?? (earlyHistory ? atOpen : get().current!);
         try {
           const [changes, notes, tasks] = await (earlyHistory ?? history());
           if (request !== projectLoad) return;
@@ -617,7 +638,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         // A reload follows a reconnect. Whatever Scarlet did while the socket was down is in no event the window got,
         // and a read of a run's steps that was out when the reload began is dropped, so each run's steps the pages
         // asked for are read again.
-        if (request !== projectLoad || !same || askedEvents?.project !== id) return;
+        if (request !== projectLoad || (!same && !restored) || askedEvents?.project !== id) return;
         for (const [taskId, scope] of Object.entries(askedEvents.scopes)) void get().loadTaskEvents(taskId, scope).catch(() => undefined);
       } catch (err) {
         if (request !== projectLoad) return;
