@@ -33,6 +33,8 @@ export interface AgentContext {
 }
 
 export interface MarkedRange {
+  /** Picked from the message box. Moving a handle should leave the editor's words alone. */
+  fromComposer?: true;
   start: number; end: number; version?: string; mediaId?: string; clipIds?: string[];
   /** The working-clock text shown for a range drawn on an older cut. Kept with the local draft. */
   display?: { words: string; precise: string };

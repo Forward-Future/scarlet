@@ -370,7 +370,7 @@ function CloseIcon() {
 }
 
 export type IconName = "fullscreen" | "more" | "undo" | "reply" | "refresh" | "sync" | "update" | "play" | "pause" | "mic" | "stop" | "plus" | "chevron" | "check" | "checks" | "x" | "note" | "chat" | "diff" | "down" | "upload" | "export" | "link" | "trash" | "search" | "zoom" | "settings" | "help" | "warning" | "compare" | "film" | "folder" | "library" | "history" | "clock" | "stack" | "audio" | "sound" | "sound-off" | "image" | "arrow" | "monitor" | "review" | "star" | "star-filled" | "trim" | "captions" | "scissors" | "bulb" | "pencil" | "archive" | "box" | "point" | "file" | "paperclip" | "transitions"
-  | "usage" | "laptop" | "desktop-pc" | "all-in-one" | "mac-mini" | "mac-studio" | "mac-pro" | "server" | "computer-chip";
+  | "range" | "playhead" | "usage" | "laptop" | "desktop-pc" | "all-in-one" | "mac-mini" | "mac-studio" | "mac-pro" | "server" | "computer-chip";
 
 const iconPaths: Record<IconName, ReactNode> = {
   usage: <path d="M3 13V9.5M8 13V3M13 13V6.5" strokeWidth="1.8" />,
@@ -411,6 +411,8 @@ const iconPaths: Record<IconName, ReactNode> = {
   zoom: <><circle cx="6.7" cy="6.7" r="4.6" /><path d="m10.2 10.2 3.8 3.8M4.7 6.7h4m-2-2v4" /></>,
   search: <path d="M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zM10.5 10.5L14 14" />,
   settings: <path d="M2 4h4m3 0h5M2 8h7m3 0h2M2 12h2m3 0h7M6 2.5v3M10 6.5v3M5 10.5v3" />,
+  range: <path d="M4.5 2.2H2v11.6h2.5m7-11.6H14v11.6h-2.5M5 8h6" />,
+  playhead: <><path d="M6 1.6h4L8 4.4 6 1.6Z" fill="currentColor" /><path d="M8 4v10.3M5 5.6H3a1.4 1.4 0 0 0-1.4 1.4v4A1.4 1.4 0 0 0 3 12.4h2m6-6.8h2A1.4 1.4 0 0 1 14.4 7v4a1.4 1.4 0 0 1-1.4 1.4h-2" /></>,
   film: <><rect x="1.5" y="2.5" width="13" height="11" rx="1.7" /><path d="M4.5 3v10m7-10v10M2 6h2m-2 4h2m8-4h2m-2 4h2" /></>,
   folder: <path d="M1.5 4.2A1.2 1.2 0 0 1 2.7 3h3.2l1.4 1.5h6A1.2 1.2 0 0 1 14.5 5.7v6.1a1.2 1.2 0 0 1-1.2 1.2H2.7a1.2 1.2 0 0 1-1.2-1.2V4.2z" />,
   library: <><rect x="2" y="2" width="5" height="5" rx="1" /><rect x="9.5" y="2" width="4.5" height="5" rx="1" /><rect x="2" y="9.5" width="5" height="4.5" rx="1" /><rect x="9.5" y="9.5" width="4.5" height="4.5" rx="1" /></>,

@@ -29,8 +29,8 @@ export function originalReviewRef(row: readonly ThreadEdit[]): EditRef {
 
 /** The engine's editorial request receives only the editor's actual target. */
 export function requestPosition({ reviewRef: _local, ...position }: AgentContext) {
-  if (!position.markedRange?.display) return position;
-  const { display: _clock, ...markedRange } = position.markedRange;
+  if (!position.markedRange) return position;
+  const { display: _clock, fromComposer: _picker, ...markedRange } = position.markedRange;
   return { ...position, markedRange };
 }
 

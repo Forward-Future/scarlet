@@ -2,7 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { TimeRange } from "@scarlet/timeline";
+import type { MarkedRange } from "../../stores/ui";
+import { useRangePicker } from "../../stores/rangePicker";
 import { resetShortcutsStore, useShortcutsStore } from "../../stores/shortcuts";
 import { TimelineScrubber } from "./TimelineScrubber";
 import { HOLD_MS, LOUPE_PICTURES, LOUPE_PX_PER_FRAME, orderedRange, rangeEdges, snapTime } from "./TimelineRange";
@@ -12,7 +13,7 @@ import { useEditCardShortcuts, useOutsideClearMarkedRange } from "../../pages/si
 let root: Root;
 let container: HTMLDivElement;
 const seeks: number[] = [], picks: number[] = [];
-const marked = vi.fn<(range: TimeRange | undefined) => void>();
+const marked = vi.fn<(range: MarkedRange | undefined, byKey?: boolean) => void>();
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -30,6 +31,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   resetShortcutsStore();
+  useRangePicker.getState().cancel();
   Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
   Reflect.deleteProperty(HTMLElement.prototype, "setPointerCapture");
   vi.restoreAllMocks();
@@ -37,7 +39,7 @@ afterEach(async () => {
 });
 
 const gap = { start: 600, end: 660, label: "Cut at 10:00", title: "Cut at 10:00", skipped: false };
-const show = (range?: TimeRange) => act(async () => root.render(
+const show = (range?: MarkedRange) => act(async () => root.render(
   <TimelineScrubber start={0} duration={3000} playhead={100} frameAt={() => undefined} onSeek={t => seeks.push(t)} onSelectTime={t => picks.push(t)}
     range={range} onRange={marked} fps={30} gaps={[gap]} marks={[]} />));
 const event = (type: string, x: number) => new PointerEvent(type, { pointerId: 1, button: 0, isPrimary: true, clientX: x, bubbles: true });
@@ -73,6 +75,73 @@ it("marks a stretch with a drag along the ruler, and lands its end on a cut it c
   await move(150);
   await release(150);
   expect(marked).toHaveBeenLastCalledWith({ start: 300, end: 450 });
+});
+
+it("lets the message box claim one drag anywhere, even over a cut, without making a click a time or a seek", async () => {
+  const onGap = vi.fn(), onAddTime = vi.fn(), released = vi.fn();
+  useRangePicker.getState().begin();
+  await act(async () => root.render(
+    <TimelineScrubber duration={3000} playhead={100} frameAt={() => undefined} onSeek={t => seeks.push(t)}
+      onScrubStart={() => released} onAddTime={onAddTime} onSelectTime={t => picks.push(t)}
+      onRange={marked} gaps={[{ ...gap, skipped: true }]} onGap={onGap} />));
+  const guide = () => container.querySelector(".timeline-range-guide");
+  expect(guide()?.textContent).toContain("Drag to select a range");
+  await press(".timeline-lanes", 100);
+  await release(101);
+  expect(released).toHaveBeenCalledWith({ marked: true });
+  expect(guide()).not.toBeNull();
+  expect(seeks).toEqual([]);
+  expect(marked).not.toHaveBeenCalled();
+  await press(".simple-timeline-gap", 210);
+  await move(150);
+  await release(150);
+  expect(marked).toHaveBeenCalledExactlyOnceWith({ start: 450, end: 630, fromComposer: true });
+  expect(guide()).toBeNull();
+  expect(picks).toEqual([]);
+  expect(onAddTime).not.toHaveBeenCalled();
+  expect(onGap).not.toHaveBeenCalled();
+  // Normal handling returns as soon as the selection lands.
+  await press(".simple-timeline-gap", 210);
+  expect(onGap).toHaveBeenCalledOnce();
+});
+
+it("cancels a new selection during the drag and restores the old range", async () => {
+  await show({ start: 300, end: 450 });
+  for (const cancel of [escape, () => act(async () => useRangePicker.getState().cancel())]) {
+    await act(async () => useRangePicker.getState().begin());
+    expect(container.querySelector(".timeline-range-pill")).toBeNull();
+    await press(".timeline-slider", 430);
+    await move(470);
+    await cancel();
+    await release(470);
+    expect(container.querySelector(".timeline-range-guide")).toBeNull();
+    expect(container.querySelector(".timeline-range-pill")?.textContent).toContain("5:00 – 7:30");
+    expect(marked).not.toHaveBeenCalled();
+  }
+});
+
+it("keeps the playhead but omits the duplicate clock underneath a selection handle", async () => {
+  await show({ start: 30, end: 100, fromComposer: true });
+  expect(container.querySelector(".timeline-playhead")).not.toBeNull();
+  expect(container.querySelector(".timeline-playhead-time")).toBeNull();
+  await show({ start: 30, end: 450, fromComposer: true });
+  expect(container.querySelector(".timeline-playhead-time")).not.toBeNull();
+});
+
+it("keeps a menu-picked range on handle adjustments but starts a fresh range on a ruler drag", async () => {
+  await show({ start: 300, end: 450, fromComposer: true });
+  await press(".timeline-range-handle.is-end", 150);
+  await move(175);
+  await release(175);
+  expect(marked).toHaveBeenLastCalledWith({ start: 300, end: 525, fromComposer: true });
+  await act(async () => {
+    container.querySelector(".timeline-range-handle.is-start")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  });
+  expect(marked).toHaveBeenLastCalledWith({ start: 300 + 1 / 30, end: 450, fromComposer: true }, true);
+  await press(".timeline-range-zone", 300);
+  await move(350);
+  await release(350);
+  expect(marked).toHaveBeenLastCalledWith({ start: 900, end: 1050 });
 });
 
 it("scrubs from the playhead cap or its time on the ruler, including past the start", async () => {

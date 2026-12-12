@@ -33,16 +33,19 @@ export function grabsPlayhead(slider: HTMLElement, x: number, y: number) {
 /**
  * The slider's value, the playhead and its time follow the video straight from the player store: a playback tick
  * moves two layers and writes the time without drawing this component again. It is drawn again only when the playhead
- * enters or leaves the stretch in view, or the timeline itself changes.
+ * enters or leaves the stretch in view or a range handle, or the timeline itself changes.
  */
-export function TimelineSlider({ playhead, start, end, from, span, width, zoomSpace, selectPosition, drag, skippedRanges, loupe, fps = 30, displayClock, children, ref, ...props }: ComponentProps<"div"> & {
+export function TimelineSlider({ playhead, start, end, from, span, width, zoomSpace, selectPosition, drag, skippedRanges, selection, loupe, fps = 30, displayClock, children, ref, ...props }: ComponentProps<"div"> & {
   playhead?: Playhead; start: number; end: number; from: number; span: number; selectPosition(time: number): void;
   width: number; zoomSpace: number;
-  drag: RefObject<unknown>; skippedRanges?: TimeRange[]; loupe: boolean; fps?: number; displayClock?: TimelineDisplayClock;
+  drag: RefObject<unknown>; skippedRanges?: TimeRange[]; selection?: TimeRange; loupe: boolean; fps?: number; displayClock?: TimelineDisplayClock;
 }) {
-  const inView = usePlayerStore(s => {
-    const position = timelinePosition(s.time, start, end, playhead);
-    return position >= from && position <= from + span;
+  const headState = usePlayerStore(s => {
+    const at = timelinePosition(s.time, start, end, playhead);
+    if (at < from || at > from + span) return "outside";
+    // At either handle the range already gives the time. Keep the playhead but avoid drawing a second clock under the grip.
+    if (selection && width > 0 && Math.min(Math.abs(at - selection.start), Math.abs(at - selection.end)) * width <= 7 * span) return "handle";
+    return "visible";
   });
   const slider = useRef<HTMLDivElement | null>(null);
   const head = useRef<HTMLDivElement>(null);
@@ -147,8 +150,8 @@ export function TimelineSlider({ playhead, start, end, from, span, width, zoomSp
       selectPosition(target);
     }}>
     {children}
-    {inView && <>
-      {!loupe && <span ref={stamp} aria-hidden="true" className="timeline-playhead-time"><span ref={label} className="timeline-playhead-label" /></span>}
+    {headState !== "outside" && <>
+      {!loupe && headState === "visible" && <span ref={stamp} aria-hidden="true" className="timeline-playhead-time"><span ref={label} className="timeline-playhead-label" /></span>}
       <div ref={head} aria-hidden="true" className="timeline-playhead" />
     </>}
   </div>;

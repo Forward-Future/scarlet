@@ -9,7 +9,8 @@ import type { ScrubRelease } from "../../lib/player";
 import { DimMs, Icon } from "../ui/primitives";
 import { QueuedImg } from "./QueuedImg";
 import { edgeNudgeFrames, modifierLabel, useShortcutsStore } from "../../stores/shortcuts";
-import { useUiStore } from "../../stores/ui";
+import { useUiStore, type MarkedRange } from "../../stores/ui";
+import { useRangePicker } from "../../stores/rangePicker";
 
 /** How near, in pixels, a dragged end comes to the edge of a cut or an edit before it lands on it. */
 const RANGE_SNAP_PX = 7;
@@ -136,9 +137,9 @@ interface RangeSelect {
   sheet?: LoupeSheet;
   pictureAspect?: number;
   containerWidth?: number;
-  range?: TimeRange;
+  range?: MarkedRange;
   /** `byKey` when a focused handle's ← or → moved it: the handle keeps the keys for the next step. */
-  onRange(range: TimeRange | undefined, byKey?: boolean): void;
+  onRange(range: MarkedRange | undefined, byKey?: boolean): void;
   onSeek(time: number): void;
   onScrubStart?(gesture: AbortSignal): ((release?: ScrubRelease) => void) | undefined;
   /** A press on the ruler that never became a range. It moves the playhead and keeps the range there was. */
@@ -211,7 +212,7 @@ export function useRangeSelect({ slider, drag, from, span, start, end, fps, edge
     onSeek(time);
   };
 
-  const begin = (e: PointerEvent<HTMLElement>, action: "start" | "end" | "addTime" | "seek") => {
+  const begin = (e: PointerEvent<HTMLElement>, action: "start" | "end" | "addTime" | "seek" | "pick") => {
     const edge = action === "start" || action === "end" ? action : undefined;
     const el = slider.current;
     if (!el || drag.current || gesture.current || e.button !== 0 || !e.isPrimary || !(span > 0)) return false;
@@ -259,8 +260,10 @@ export function useRangeSelect({ slider, drag, from, span, start, end, fps, edge
       if (drawn && g.last) {
         // Once, as it is let go: the moves on the way are the seeks the player logs.
         appLog("timeline", "range-set", { start: g.last.start, end: g.last.end, via: edge ? "handle" : "drag" });
-        now.current.onRange(g.last);
-      } else if (!cancelled && !edge) {
+        const fromComposer = action === "pick" || (edge && range?.fromComposer);
+        now.current.onRange(fromComposer ? { ...g.last, fromComposer: true } : g.last);
+        if (action === "pick") useRangePicker.getState().cancel();
+      } else if (!cancelled && !edge && action !== "pick") {
         const at = clampTime(pressed, now.current.start, now.current.end);
         if (action === "addTime" && now.current.onAddTime) now.current.onAddTime(toFrame(at, now.current.fps)); else now.current.onPress(at);
       }
@@ -277,10 +280,14 @@ export function useRangeSelect({ slider, drag, from, span, start, end, fps, edge
       event.stopPropagation();
       g.marked = true;
       lost();
+      if (action === "pick") useRangePicker.getState().cancel();
     };
+    // If the box changes context during a drag, its release no longer belongs to the new message.
+    const unsubscribe = action === "pick" ? useRangePicker.subscribe(s => { if (!s.active) lost(); }) : undefined;
     g.stop = () => {
       if (gesture.current !== g) return;
       gesture.current = undefined;
+      unsubscribe?.();
       el.removeAttribute("data-escape-owner");
       clearTimeout(g.hold);
       clearTimeout(g.still);
@@ -292,7 +299,7 @@ export function useRangeSelect({ slider, drag, from, span, start, end, fps, edge
       window.removeEventListener("blur", lost);
       if (drag.current === held) drag.current = null;
       lifetime.abort();
-      finish?.({ marked: !!g.marked });
+      finish?.({ marked: action === "pick" || !!g.marked });
     };
     // The scrubber's own drag slot says a pointer is held, so the zoom waits and the markers don't light.
     const held = { id: -1, start: from, span, x: e.clientX, lifetime, finish: undefined };
@@ -342,7 +349,7 @@ export function useRangeSelect({ slider, drag, from, span, start, end, fps, edge
     // Snapped to a frame first, then kept inside the video: the frame nearest a length between frames lies past its end.
     const moved = clampTime(toFrame((edge === "start" ? range.start : range.end) + step, fps), start, end);
     const next = edge === "start" ? { start: Math.min(moved, range.end - 1 / fps), end: range.end } : { start: range.start, end: Math.max(moved, range.start + 1 / fps) };
-    onRange(next, true);
+    onRange(range.fromComposer ? { ...next, fromComposer: true } : next, true);
     onSeek(edge === "start" ? next.start : next.end);
   };
   const onContextMenu = (e: MouseEvent<HTMLElement>) => {

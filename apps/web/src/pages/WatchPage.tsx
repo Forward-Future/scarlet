@@ -483,12 +483,12 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   // The stretch marked for the message in the box, drawn while the timeline is the one it was marked on.
   const markedRange = useUiStore(s => markedRangeOf(s.agentContext));
   const rangeVersion = draftVersion ?? shownCut.timeline?.version ?? shownCut.head ?? undefined;
-  const shownRange = useMemo(() => markedRange && markedRange.version === rangeVersion && markedRange.mediaId === source?.id
-    ? { start: markedRange.start, end: markedRange.end } : undefined, [markedRange, rangeVersion, source?.id]);
-  const markRange = (range: TimeRange | undefined, byKey?: boolean) => {
+  const shownRange = markedRange && markedRange.version === rangeVersion && markedRange.mediaId === source?.id
+    ? markedRange : undefined;
+  const markRange = (range: MarkedRange | undefined, byKey?: boolean) => {
     if (!range) return simple.onRange?.(undefined);
     const point = editTargetAt(range.start, rangeVersion, displayedTimeline, source?.id);
-    simple.onRange?.({ start: range.start, end: range.end, version: rangeVersion, mediaId: source?.id, clipIds: point.clipIds }, byKey);
+    simple.onRange?.({ ...range, version: rangeVersion, mediaId: source?.id, clipIds: point.clipIds }, byKey);
   };
 
   useEffect(() => { if (!active) player.pause(); }, [active]);

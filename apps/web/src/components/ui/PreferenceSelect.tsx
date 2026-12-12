@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { mediaPlaying } from "../../lib/hotkeys";
 import { Icon } from "./primitives";
@@ -15,7 +15,7 @@ type Choice<T> = {
   icon?: ReactNode;
   status?: ReactNode;
   detail?: string;
-  tag?: string;
+  tag?: ReactNode;
   divider?: boolean;
   group?: string;
 };
@@ -34,10 +34,13 @@ function searchText(text: string) {
  * `title` is what the field says on hover, such as its whole value where a narrow place cuts it short. `more` ends a
  * long list that shows only its latest choices: picking it shows the rest and leaves the list open.
  */
-export function PreferenceSelect<const T extends string | number>({ id, label, options, value, onChange, onClose, disabled, compact, valueLabel, valueIcon, className, title, more, searchable }: {
+export function PreferenceSelect<const T extends string | number>({ id, label, options, value, onChange, onClose, disabled, compact, valueLabel, valueIcon, className, title, more, searchable, menuClassName, attachedTo }: {
   id?: string; label?: string; options: Choice<T>[]; value: T; onChange(value: NoInfer<T>): void; onClose?(): void;
   disabled?: boolean; compact?: boolean; valueLabel?: string; valueIcon?: ReactNode; className?: string; title?: string; more?: { label: string; onPick(): void };
   searchable?: boolean;
+  menuClassName?: string;
+  /** Join the menu to the full face of a compound control, including when only its chevron opens it. */
+  attachedTo?: RefObject<HTMLElement | null>;
 }) {
   const generatedId = useId();
   const triggerId = id ?? generatedId;
@@ -75,7 +78,8 @@ export function PreferenceSelect<const T extends string | number>({ id, label, o
   // Escape scrolling panes, while staying inside the top layer the field is in.
   useLayoutEffect(() => {
     if (!open) return;
-    const anchor = trigger.current!;
+    const anchor = attachedTo?.current ?? trigger.current!;
+    const gap = attachedTo ? 0 : 4;
     const menu = panel.current!;
     function place() {
       const box = anchor.getBoundingClientRect();
@@ -85,7 +89,7 @@ export function PreferenceSelect<const T extends string | number>({ id, label, o
       const heightLimit = searchable ? 320 : Infinity;
       const upwards = Math.min(menu.scrollHeight + 2, heightLimit) > below && above > below;
       menu.style.maxHeight = Math.max(0, Math.min(upwards ? above : below, heightLimit)) + "px";
-      menu.style.top = (upwards ? box.top - menu.offsetHeight - 4 : box.bottom + 4) + "px";
+      menu.style.top = (upwards ? box.top - menu.offsetHeight - gap : box.bottom + gap) + "px";
       menu.style.left = Math.max(8, Math.min(box.left, window.innerWidth - menu.offsetWidth - 8)) + "px";
     }
     place();
@@ -99,7 +103,7 @@ export function PreferenceSelect<const T extends string | number>({ id, label, o
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [open, searchable, visibleOptions.length]);
+  }, [open, searchable, visibleOptions.length, attachedTo]);
 
   useLayoutEffect(() => {
     if (open) document.getElementById(list + "-" + index)?.scrollIntoView({ block: "nearest" });
@@ -176,7 +180,7 @@ export function PreferenceSelect<const T extends string | number>({ id, label, o
       </span>
       <span className={open ? "-rotate-90" : "rotate-90"}><Icon name="chevron" size={12} /></span>
     </button>}
-    {open && createPortal(<ul ref={panel} role="listbox" id={list} aria-labelledby={triggerId} data-shortcut-overlay className="preference-options"
+    {open && createPortal(<ul ref={panel} role="listbox" id={list} aria-labelledby={triggerId} data-shortcut-overlay className={menuClassName ? `preference-options ${menuClassName}` : "preference-options"}
       onMouseDown={e => e.preventDefault()}>
       {visibleOptions.map((option, i) => <Fragment key={option.value}>
         {option.divider && i > 0 && <li role="presentation" className="preference-divider" onMouseDown={e => e.preventDefault()} />}
