@@ -99,6 +99,10 @@ import { useCutAdjust } from "./useCutAdjust";
 import { useCallCardShortcuts, useCarryingFootage, useChatAutoFollow, useSuggestionPreview, useEditCardShortcuts, useLandingTracker, useOutsideClearMarkedRange, usePassCallNumbers, usePassChoices, useProjectBookmark, useRemoteWorkspaceSnapshot, useEscapeCloses, useUndoShortcut } from "./workspaceHooks";
 import "../../simple.css";
 import "./simpleWorkspace.css";
+import "./pictureFirstSidebar.css";
+import "./pictureFirstScrubber.css";
+import "../../pictureFirstReview.css";
+import "./pictureFirst.css";
 
 /** A revision of a whole applied edit, aimed at the version it made, from its first place. */
 function wholeEdit(change: Change): AgentContext {
@@ -3366,6 +3370,7 @@ export function Workspace() {
     return displayClock ? parsed.flatMap(t => { const v = displayClock.toView(t); return v !== undefined ? [v] : []; }) : parsed;
   }));
   const chipClock = useMemo(() => messageDuration > 0 ? { duration: messageDuration, seek: seekMessageTime } : undefined, [messageDuration, seekMessageTime]);
+  const [reviewHeadingHost, setReviewHeadingHost] = useState<HTMLDivElement | null>(null);
   const [aimHost, setAimHost] = useState<HTMLElement | null>(null);
 
 
@@ -3942,7 +3947,7 @@ export function Workspace() {
       : null)}
     {!queueByComposer && !notesMode && queueRows}
   </div>;
-  const reviewList = <ReviewRail projectId={current.id} store={rail} hidden={notesMode || !!conversation}
+  const reviewList = <ReviewRail projectId={current.id} store={rail} headingHost={reviewHeadingHost} hidden={notesMode || !!conversation}
     conversations={{
       rows: conversations.rows, selected: conversation?.id, selectedRow: conversations.focus?.row.key, open: openConversation, close: closeConversation,
       // Sample the full composited video frame (layers, framing, graphics, captions), clamping end-of-video edits to the last frame.
@@ -3985,9 +3990,9 @@ export function Workspace() {
       <div {...workspaceDropProps} className="edit-workspace simple-workspace">
         <ChatRail compact={false} id="simple-chat" className="simple-rail" label="Edits and conversations"
           storageKey="scarlet.conversationsWidth"
-          initialWidth={width => width * .35} minWidth={SIMPLE_RAIL_MIN}
+          initialWidth={width => width * .3125} minWidth={SIMPLE_RAIL_MIN}
           reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0}>
-          <SimpleHeader projectName={current.project.name} importing={importing} importFailed={importFailed}
+          <SimpleHeader reviewHeadingRef={setReviewHeadingHost} projectName={current.project.name} importing={importing} importFailed={importFailed}
             threadInput={conversation ? conversationQuestion ? "answer" : "reply" : replyThread ? activeAskedTask ? "answer" : "reply" : undefined} menuSays={menuSays} toLearn={toLearn}
             transcript={transcript} escClosesTranscript={escClosesTranscript && !hasMarkedRange} setTranscript={setTranscript}
             setPanel={setPanel} openLearnings={() => { setLearnFocus(undefined); setPanel("learnings"); }}

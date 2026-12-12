@@ -1,0 +1,166 @@
+/* Use the space left after the native window buttons and interface zoom. */
+[data-workspace] .simple-rail > .simple-header {
+  container: workspace-header / inline-size;
+  flex: none;
+  flex-wrap: wrap;
+  align-content: center;
+  row-gap: 0;
+  min-height: 60px;
+  border-bottom: 0;
+}
+[data-workspace] .simple-rail > .simple-header:has([aria-expanded="true"]) { z-index: 40; }
+[data-workspace] .simple-header .simple-tools {
+  flex: 1 1 0;
+  justify-content: flex-end;
+  min-height: 48px;
+}
+[data-workspace] .simple-connection {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  order: 2;
+  flex: 1 0 100%;
+  min-width: 0;
+  padding-bottom: 8px;
+}
+[data-workspace] .simple-connection:empty,
+[data-workspace] .simple-review-heading:empty,
+[data-workspace] .simple-review-heading:has(> [hidden]),
+[data-workspace] .review-rail-foot > .review-sec[hidden] { display: none; }
+[data-workspace] .simple-review-heading h2.review-sec {
+  height: 36px;
+  padding: 0;
+  border: 0;
+  font-size: 16px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+[data-workspace] .simple-rail .review-sec b {
+  margin: 0;
+  color: #a4a4a8;
+  font-size: 13.5px;
+  font-weight: 400;
+}
+[data-workspace] .simple-review-heading .review-sec b { font-size: 14px; font-weight: 500; }
+
+:root[data-title-bar="overlay"]:not([data-fullscreen]) [data-workspace] .simple-review-heading {
+  --second-line-offset: calc(10px - var(--window-buttons-inset));
+}
+:root[data-title-bar="overlay"]:not([data-fullscreen]) .project-tabs ~ .project-desk-body [data-workspace] .simple-review-heading {
+  --second-line-offset: 0px;
+}
+/* Give an expanded Media button or an available update the space it needs.
+   Move the title below the controls before the two can collide. */
+@container workspace-header (width < 345px) {
+  [data-workspace] .simple-review-heading { order: 1; flex-basis: 100%; position: relative; left: var(--second-line-offset, 0px); }
+}
+@container workspace-header (width < 510px) {
+  [data-workspace] .simple-review-heading:has(~ .simple-tools :is(.media-activities, .update-trigger)) {
+    order: 1;
+    flex-basis: 100%;
+    position: relative;
+    left: var(--second-line-offset, 0px);
+  }
+}
+
+/* Let the first row sit flush under the toolbar. All rows retain their second
+   line, including live work, while the active edit alone gets an amber edge. */
+[data-workspace] .simple-rail .review-rail-list { padding: 0 6px 12px 11px; }
+[data-workspace] .review-rail :is(.review-rail-list, .simple-edits) { row-gap: 2px; }
+[data-workspace] .review-rail .conversation-row,
+[data-workspace] .review-rail .simple-pass-list.simple-edits > li > button.with-poster {
+  min-height: 55px;
+  padding-block: 7px;
+  padding-left: 12px;
+  column-gap: 13px;
+  font-size: 15px;
+  line-height: 20px;
+  color: #e5e5e7;
+}
+[data-workspace] .review-rail .review-poster { width: 66px; height: 37px; border-radius: 5px; }
+[data-workspace] .review-rail .with-poster .simple-edit-words,
+[data-workspace] .review-rail .conversation-label > span { line-height: 20px; }
+[data-workspace] .review-rail :is(.conversation-label small, .review-poster-meta, .review-work-line) {
+  line-height: 19px;
+  font-size: 13px;
+}
+[data-workspace] .review-rail .simple-pass-list.simple-edits > li > button.with-poster.is-on {
+  position: relative;
+  background: #2b2b2e;
+  color: var(--color-fg);
+  font-weight: 600;
+  box-shadow: none;
+}
+[data-workspace] .review-rail button.with-poster.is-on::before {
+  content: "";
+  position: absolute;
+  inset: 11px auto 11px 0;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--color-warn);
+}
+[data-workspace] .review-rail-foot > button.review-sec {
+  height: 42px;
+  padding-inline: 20px;
+  font-size: 14px;
+  font-weight: 500;
+  color: #d3d3d5;
+}
+[data-workspace] .review-rail-foot > .review-sec svg { margin-left: auto; }
+[data-workspace] .review-rail-foot > .review-sec[hidden] + .review-sec-body + .review-sec { border-top: 0; }
+
+@container (width < 380px) {
+  [data-workspace] .review-rail .conversation-row,
+  [data-workspace] .review-rail .simple-pass-list.simple-edits > li > button.with-poster {
+    column-gap: 9px;
+    padding-left: 9px;
+    font-size: 14px;
+  }
+  [data-workspace] .review-rail .review-poster { width: 52px; height: 30px; }
+}
+
+/* The selected edit is already pictured in the list. Its reply target shares
+   the draft's surface, leaving the title available to expand and the × to clear. */
+[data-workspace] .simple-rail .simple-thread:not([data-notes-mode]) > .composer-dock {
+  padding: 2px 12px 14px;
+  border: 0;
+  background: transparent;
+}
+[data-workspace] .simple-rail .composer-input > .composer-box {
+  --composer-surface: #212123;
+  border-radius: 11px;
+  padding-bottom: 10px;
+  padding-right: 14px;
+}
+[data-workspace] .simple-rail .composer-input > :is(.composer-aim-line, .composer-files, .composer-ask, .composer-model-notice) + .composer-box {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+[data-workspace] .simple-rail .composer-box:not(:focus-within, .is-recording, .first-edit-hint),
+[data-workspace] .simple-rail .composer-input > .composer-aim-line:has(.composer-aim-badge) { border-color: var(--color-line); }
+[data-workspace] .simple-rail .composer-input > .composer-aim-line:has(.composer-aim-badge) {
+  min-height: 40px;
+  padding: 6px 8px 2px 5px;
+  background: #212123;
+}
+[data-workspace] .simple-rail .composer-aim-line:has(.composer-aim-badge) + .composer-box { border-top: 0; }
+[data-workspace] .simple-rail .composer-aim-badge svg { width: 14px; height: 14px; }
+[data-workspace] .simple-rail .composer-aim-rowcopy { gap: 11px; font-size: 13.5px; color: #d1d1d3; }
+[data-workspace] .simple-rail .composer-aim-words { color: inherit; font-weight: 500; }
+[data-workspace] .simple-rail .composer-aim-rowcopy > .edit-row-time {
+  padding: 0;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+[data-workspace] .simple-rail .composer-box .composer-message { min-height: 63px; }
+[data-workspace] .simple-rail .composer-box .composer-message > * { font-size: 15px; line-height: 22px; }
+[data-workspace] .simple-rail .composer-message textarea::placeholder { color: #adadb0; }
+[data-workspace] .simple-rail .composer-actions :is(.composer-attach, .mic-ready, .composer-send) {
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+}
+[data-workspace] .simple-rail .composer-actions .mic-ready { color: #d1d1d3; }
+[data-workspace] .simple-rail .composer-actions .composer-send:disabled { color: #a4a4a7; background: #343436; }

@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BeforeToggle } from "./BeforeToggle";
+import { ReviewTransport, ReviewTransportContext } from "./ReviewTransport";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -43,4 +44,32 @@ it("stays on the card, dimmed, when the edit has no Before, and says why on hove
   await act(async () => pill().click());
   await key();
   expect(toggle).not.toHaveBeenCalled();
+});
+
+it("moves the one live comparison and its shortcut between the player and a narrow review", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const toggle = vi.fn();
+  const render = (target: HTMLElement | null) => act(async () => root.render(
+    <ReviewTransportContext.Provider value={target}>
+      <ReviewTransport>
+        <BeforeToggle on={false} shortcutActive toggle={toggle} />
+        <button type="button">Show transcript</button>
+      </ReviewTransport>
+    </ReviewTransportContext.Provider>
+  ));
+  try {
+    await render(host);
+    expect(pill()).toBeNull();
+    expect(host.querySelectorAll(".edit-card-side button")).toHaveLength(2);
+    await key();
+    expect(toggle).toHaveBeenCalledTimes(1);
+    await render(null);
+    expect(host.childElementCount).toBe(0);
+    expect(pill().getAttribute("aria-pressed")).toBe("false");
+    await key();
+    expect(toggle).toHaveBeenCalledTimes(2);
+  } finally {
+    host.remove();
+  }
 });

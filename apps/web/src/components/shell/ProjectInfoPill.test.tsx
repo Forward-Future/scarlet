@@ -88,6 +88,16 @@ function seedProject(overrides?: {
   });
 }
 
+it("keeps the full project name accessible in the tab bar without repeating it beside the tab", async () => {
+  seedProject({ name: "Documentary" });
+  await act(async () => root.render(<ProjectInfoPill compact />));
+  const button = el.querySelector("button.project-info-trigger")!;
+  expect(button.getAttribute("aria-label")).toContain("Documentary");
+  expect(button.textContent).not.toContain("Documentary");
+  await click(button);
+  expect(el.querySelector(".project-info-menu-title")?.textContent).toBe("Documentary");
+});
+
 it("shows the project name without device chrome on a single computer, opens the clean-list dropdown, and opens Project settings", async () => {
   const db = buildDb();
   const sizedMedia = [

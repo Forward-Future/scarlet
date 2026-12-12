@@ -1,5 +1,6 @@
 import { ConversationButton, editConversation, finishListEntrances, WorkingStep, useConversationListRef, type ConversationList } from "./Conversations";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import type { Task } from "@scarlet/shared";
 import { showRequestInChat } from "../../components/review/TimelineWorking";
 import { recordRevisionReceipt, useRevisionReceipt } from "../../lib/revisionNotices";
@@ -121,10 +122,12 @@ function WorkingRowPoster({ task, activeTaskId, chat, outcome, working, resolve 
   return <ReviewPoster src={resolve(task, inspectedMediaId)} chat={chat} outcome={outcome} working={working} />;
 }
 
-export function ReviewRail({ conversations, projectId, store, open, onOpen, selected, spotlightRows, quietWorking = false, onStopWorking, onHover, hidden = false }: {
+export function ReviewRail({ conversations, projectId, store, headingHost, open, onOpen, selected, spotlightRows, quietWorking = false, onStopWorking, onHover, hidden = false }: {
   projectId: string;
   conversations: ConversationList;
   store: RailStore;
+  /** Show the live count between Projects and the tools while the list is in view. */
+  headingHost?: HTMLElement | null;
   open: { working: boolean; done: boolean };
   onOpen(section: "working" | "done", open: boolean): void;
   /** What is open on the card, so its row is kept in view. */
@@ -307,7 +310,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
           : undefined;
         const detail = row.skipped ? "Skipped" : row.rejected ? "Rejected" : applied ? "Applied"
           : kept ? row.decision ?? (row.isMarker ? "Done" : "Kept") : statusWord ?? value;
-        // Folded lists can contain hundreds of edits. Only the open edit still needs a picture in the composer.
+        // Folded lists can contain hundreds of edits. The text-only reply target needs no frame.
         const matchedTask = inlineWork
           ? (activeTask || thread?.tasks.find(t => row.workingTaskIds?.includes(t.id)) || thread?.active || thread?.tasks.at(-1))
           : undefined;
@@ -316,12 +319,12 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
           : undefined;
         const posterTask = hasThumbnailContext(matchedTask) ? matchedTask : rootTask ?? matchedTask;
         const posterWorking = inlineWork ? row.busy : workingState === "busy";
-        const makePoster = (activePoster: boolean) => (expanded || row.on) && row.placeLabel && conversations.workingThumbnail
+        const poster = expanded && row.placeLabel && conversations.workingThumbnail
           ? <WorkingRowPoster task={posterTask} activeTaskId={activeTask ? activeTask.id : undefined}
-              chat={request && request.tasks.length > 1} outcome={posterOutcome} working={activePoster}
+              chat={request && request.tasks.length > 1} outcome={posterOutcome} working={posterWorking}
               resolve={conversations.workingThumbnail} />
-          : <ReviewPoster src={(expanded || row.on) && !row.placeLabel ? conversations.thumbnail(row.displayAt) : undefined}
-              chat={request && request.tasks.length > 1} outcome={posterOutcome} working={activePoster} />;
+          : <ReviewPoster src={expanded && !row.placeLabel ? conversations.thumbnail(row.displayAt) : undefined}
+              chat={request && request.tasks.length > 1} outcome={posterOutcome} working={posterWorking} />;
         const itemClass = [leaving && "is-leaving", arriving && "is-arriving", canStopRow && "has-stop"].filter(Boolean).join(" ") || undefined;
         const spotlight = !spotlightRows ? undefined : spotlightRows.has(row.key) ? "match" : "dim";
         return <li key={row.key} className={itemClass}
@@ -347,7 +350,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
             })}
             onPointerEnter={() => onHover?.(row.mark, row.hover)}
             onPointerLeave={() => onHover?.()}>
-            {makePoster(posterWorking)}
+            {poster}
             <span className="simple-pass-label">
               <span className="simple-pass-words simple-edit-words">{request ? editConversation(request).title : row.label}
                 {inlineWork ? <small className="review-work-line">
@@ -395,7 +398,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
                 if (ids?.length) onStopWorking!(ids, !row.busy);
               })}>{row.busy ? "Stop" : "Remove"}</button>
           </span>}
-          <AimRow on={row.on}>{row.on ? makePoster(false) : null}{lead}<AimWords text={row.label} />{row.version > 0 && <EditVersion n={row.version} />}</AimRow>
+          <AimRow on={row.on}>{lead}<AimWords text={row.label} />{row.version > 0 && <EditVersion n={row.version} />}</AimRow>
           {moment?.unfolded && <ol className="simple-pass-list is-moment" aria-label="Edits in this moment">
             {moment.subRows.map(m => (
               <li key={m.key} data-working={m.busy && !m.asks ? "busy" : undefined}>
@@ -430,7 +433,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
   const section = (name: "Working" | "Done", key: "working" | "done", count: number) => {
     const shown = (key === "done" ? doneOpen : open.working) && count > 0;
     return <>
-      <button type="button" className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
+      <button type="button" hidden={key === "working" && !count} className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
         onClick={letGo(() => onOpen(key, !shown))}>
         {sectionLabel(name, count, key === "working" && !shown ? workingBump : undefined)}
         <Icon name="chevron" size={10} />
@@ -442,10 +445,11 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
       </div>
     </>;
   };
+  const heading = <h2 className={need ? "review-sec" : "review-sec is-none"} data-tauri-drag-region="deep" hidden={hidden}>
+    {sectionLabel("Needs review", need)}
+  </h2>;
   return <aside ref={host} id="simple-review-rail" className="review-rail" aria-label="Edit lists" aria-busy={reading === "loading"} hidden={hidden}>
-    <h2 className={need ? "review-sec" : "review-sec is-none"} data-tauri-drag-region="deep">
-      {sectionLabel("Needs review", need)}
-    </h2>
+    {headingHost ? createPortal(heading, headingHost) : heading}
     <div className="review-rail-scroll">
       <div className="review-rail-list" role="group" aria-label="Needs review">
         {reviewQuestions}

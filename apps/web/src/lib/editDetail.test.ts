@@ -325,7 +325,7 @@ describe("editComparison", () => {
     expect(editComparison(change([{ op: "removeClip", clipId: "cap" }]), edit, { before, media }))
       .toEqual({ before: "“One small step”", after: "Without this caption" });
     expect(editComparison(change([{ op: "addTrack", track: after.tracks.at(-1) }]), edit, { media }))
-      .toEqual({ before: "Without this caption", after: "“One giant leap”" });
+      .toEqual({ addedOnly: true, before: "Without this caption", after: "“One giant leap”" });
   });
 
   it.each([
@@ -355,8 +355,8 @@ describe("editComparison", () => {
       clip: { ...timeline.tracks[0]!.clips[0]!, id: "b" + timelineIn, timelineIn, sourceOut: 4, mediaId: "med_broll" } });
     const save = change([add(10), add(14), update({ transform: { scale: 1.25 } })]);
     expect(editComparison(save, { kind: "graphic", range: at, label: "Market charts" }, context))
-      .toEqual({ before: "Without this graphic", after: "Market charts" });
-    expect(editComparison(save, { kind: "broll", range: at }, context)).toEqual({ before: "Without this B-roll", after: "city-skyline" });
+      .toEqual({ addedOnly: true, before: "Without this graphic", after: "Market charts" });
+    expect(editComparison(save, { kind: "broll", range: at }, context)).toEqual({ addedOnly: true, before: "Without this B-roll", after: "city-skyline" });
     expect(editComparison(save, { kind: "overlay", range: { start: 4, end: 10 } }, context)).toBeUndefined();
   });
 
@@ -377,9 +377,9 @@ describe("editComparison", () => {
       { op: "addClip", trackId: "trk_a2", clip: { ...mediaClip, id: "music", timelineIn: 10, mediaId: "med_music" } },
     ]);
     for (const kind of ["insert", "restore"] as const) {
-      expect(editComparison(save, { kind, range: at }, context)).toEqual({ before: "Without this clip", after: "city-skyline" });
+      expect(editComparison(save, { kind, range: at }, context)).toEqual({ addedOnly: true, before: "Without this clip", after: "city-skyline" });
     }
-    expect(editComparison(save, { kind: "audio", range: at }, context)).toEqual({ before: "Without this clip", after: "Warm bed" });
+    expect(editComparison(save, { kind: "audio", range: at }, context)).toEqual({ addedOnly: true, before: "Without this clip", after: "Warm bed" });
     expect(editComparison(change([{ op: "moveClip", clipId: "clp_main", timelineIn: 12 }]), { kind: "move", range: at }, context))
       .toEqual({ before: "At 0:00", after: "At 0:12" });
   });

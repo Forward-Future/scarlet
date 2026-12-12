@@ -22,6 +22,7 @@ import { CaughtUpOnMonitor, clearMonitorNotice, notifyMonitor } from "../compone
 import { UndoNotice } from "./simple/ReviewCards";
 import { PictureMarks, PictureMarkTools, toggleMarking } from "../components/player/PictureMarks";
 import { VersionSwitcher } from "../components/shell/VersionSwitcher";
+import { ReviewTransportContext } from "../components/review/ReviewTransport";
 import { ProjectInfoPill } from "../components/shell/ProjectInfoPill";
 import { ProjectDeskContext } from "../components/shell/ProjectDeskContext";
 import { editTargetAt, markedRangeOf, momentPicker, useUiStore, type AgentContext, type MarkedRange } from "../stores/ui";
@@ -535,6 +536,20 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   useLayoutEffect(() => { if (!selectedEdit) setReach(undefined); }, [selectedEdit]);
   const playingBefore = before && !framing;
   const [expanded, setExpanded] = useState(false);
+  const [reviewHost, setReviewHost] = useState<HTMLDivElement | null>(null);
+  const [wideMonitor, setWideMonitor] = useState(false);
+  const reviewing = !!simple.above && !expanded;
+  // Portrait footage can leave a narrow transport even in a wide window.
+  useLayoutEffect(() => {
+    const node = monitor.current;
+    if (!reviewing || !node) return;
+    const measure = () => setWideMonitor(node.clientWidth >= 620);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [reviewing]);
   const desk = useContext(ProjectDeskContext);
   const returnToGrid = desk?.returnToGrid;
   // Marks drawn on the picture for the message in the box. M, or a tool over the picture, marks the frame under the
@@ -984,29 +999,32 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     setLiveFileWaiting(false);
   }, [current.id, branchKey, formatKey]);
 
+  const toolsHost = !simple.hasTopHeader && desk?.playerToolsHost;
+  const topBar = (showMarkTools || showVersionSwitcher || showProjectInfo || projectMenu) ? (
+    <div className="stage-topbar" data-tauri-drag-region={topDrag ? "deep" : undefined}>
+      <span className="stage-topbar-start">
+        {showMarkTools && <PictureMarkTools projectId={current.id} enabled={canMark} onStart={markFrame} />}
+      </span>
+      {showProjectInfo && (
+        <span className="stage-topbar-center">
+          <ProjectInfoPill compact={!!toolsHost} />
+        </span>
+      )}
+      <span className="stage-topbar-end">
+        {showVersionSwitcher && <VersionSwitcher onSwitched={simple.onVersionSwitched} />}
+        {projectMenu}
+      </span>
+    </div>
+  ) : topDrag && (
+    <div className="stage-drag-strip" data-tauri-drag-region="deep" aria-hidden />
+  );
+
   return (
     <section ref={stage} className="cut-preview" aria-label={view} data-expanded={expanded || undefined}
       data-idle={(expanded && controlsIdle) || undefined}
       onPointerMove={expanded ? wakeFullscreenControls : undefined}
       onPointerDown={expanded ? wakeFullscreenControls : undefined}>
-      {(showMarkTools || showVersionSwitcher || showProjectInfo || projectMenu) ? (
-        <div className="stage-topbar" data-tauri-drag-region={topDrag ? "deep" : undefined}>
-          <span className="stage-topbar-start">
-            {showMarkTools && <PictureMarkTools projectId={current.id} enabled={canMark} onStart={markFrame} />}
-          </span>
-          {showProjectInfo && (
-            <span className="stage-topbar-center">
-              <ProjectInfoPill />
-            </span>
-          )}
-          <span className="stage-topbar-end">
-            {showVersionSwitcher && <VersionSwitcher onSwitched={simple.onVersionSwitched} />}
-            {projectMenu}
-          </span>
-        </div>
-      ) : topDrag && (
-        <div className="stage-drag-strip" data-tauri-drag-region="deep" aria-hidden />
-      )}
+      {toolsHost ? createPortal(topBar, toolsHost) : topBar}
       <div className="watch-viewport" style={{ "--picture-aspect": pictureAspect } as CSSProperties}>
         <div ref={monitor} className="watch-monitor" data-landscape={pictureAspect > 1 || undefined}
           onLoadedMetadataCapture={readSourceSize}>
@@ -1077,6 +1095,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
             onToggle={() => player.toggle()}>
             <PlayerTime end={duration} displayClock={simple.displayClock} coarse />
           </MonitorPlayback>}
+          {reviewing && wideMonitor && <div className="player-review-host" ref={setReviewHost} />}
           {(source || cut || change || draftVersion) && <div className="monitor-controls">
             <PreviewRange hdr={hdr} showing={showingHdr} comparison={comparisonPreview} />
             <MuteButton />
@@ -1104,7 +1123,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
           <p className="timeline-edit-description" role="status">{selectedEdit.label}</p>
           {!selectedEdit.marker && editCompare}
         </div>}
-        {simple.above}
+        <ReviewTransportContext.Provider value={reviewHost}>{simple.above}</ReviewTransportContext.Provider>
         <div>
           <PlayerTimeline tab={tab} tabKey={returnKey} expandedCut={expandedCut} activeShortcuts={active && !expanded} subjectKey={JSON.stringify([
             activeDevice, current.id, source ? ["file", source.id] : shownCut.branchId ? ["version", shownCut.branchId] : ["name", branchKey],

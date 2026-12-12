@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type Ref } from "react";
 import { clientForDevice } from "../../lib/client";
 import { deviceName } from "../../lib/deviceScope";
 import { blurOnPointerClick } from "../../lib/hotkeys";
@@ -11,6 +11,7 @@ import "./project-tabs.css";
 
 interface ProjectTabsProps {
   tabs: ProjectTab[];
+  toolsRef?: Ref<HTMLDivElement>;
   activeKey: string;
   grid: boolean;
   fromGrid?: boolean;
@@ -202,6 +203,7 @@ export function ProjectTabs(props: ProjectTabsProps) {
   return <header className="project-tabs" data-tauri-drag-region="deep">
     <TabList {...props} />
     {menu}
+    <div className="project-tab-tools" ref={props.toolsRef} />
     <div className="project-tabs-actions">
       <button type="button" title={fromGrid ? "Back to grid" : "Show up to four projects in a grid"} onClick={toggleGrid}>
         <Icon name="library" size={15} />{fromGrid ? "Back to grid" : "Grid"}
