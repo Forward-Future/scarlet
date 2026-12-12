@@ -5,10 +5,10 @@ import { useMemo, useState } from "react";
 import { continuousBrollSections, editVersion, isAddRequest, isRejectRequest, matchesEdit, REVISED_CHECK, type EditRef, type KeptCallRanges, type ThreadEdit } from "@scarlet/shared";
 import { useProjectStore } from "../../stores/project";
 import { useShownCut } from "../../stores/shownCut";
-import { asksEditor, editGroups, revisionWord, useAdding, useRejecting, useReviewed, useRevising, waitingPassRows, waitingRows } from "../../components/review/threadEditState";
+import { asksEditor, editGroups, revisionWord, useAdding, useRejecting, useReviewed, useRevising } from "../../components/review/threadEditState";
 import { editKindWord, editRowTitle, editRowWord } from "../../lib/editKind";
 import { listMoments, type Moment } from "../../lib/editMoments";
-import { callRowTooltip, changeForEdit, cutRemovedSeconds, decidedCallRowTooltip, editRowTooltip, momentRowTooltip, type RowTooltipContext, type RowTooltipInfo } from "../../lib/editRowTooltip";
+import { callRowTooltip, changeForEdit, decidedCallRowTooltip, editRowTooltip, momentRowTooltip, type RowTooltipContext, type RowTooltipInfo } from "../../lib/editRowTooltip";
 import { editKey } from "../../lib/keptEdits";
 import { decidedPassCalls, rejectedCallRef } from "../../lib/passCalls";
 import { rowPlace, type RowPlace } from "../../lib/reviewTabs";
@@ -49,7 +49,6 @@ export interface PassRow {
   /** The order a call reached the editor in, never shown; 0 for any other row. */
   n: number;
   callIndex?: number;
-  state?: string;
   decision?: string;
   value?: string;
   word?: string;
@@ -67,17 +66,13 @@ export interface PassRow {
   needs: boolean;
   /** Scarlet stopped work on it to ask the editor something: the row waits on them again, and says Needs your answer. */
   asks: boolean;
-  sentBack: boolean;
   decided: boolean;
   version: number;
-  title?: string;
   on: boolean;
   open?: () => void;
   fresh: boolean;
-  /** Structured hover tooltip content for the edits column. */
-  tip?: RowTooltipInfo;
-  /** Seconds removed when this row is a cut (used to sum removed time on grouped `+N` rows). */
-  removedSeconds?: number;
+  /** Summary and detail for the edit’s conversation. */
+  tip: RowTooltipInfo;
 }
 
 /** A row as a list draws it: one edit or call, or a moment, with the tab it is under. */
@@ -116,13 +111,6 @@ export function usePassFacts({ projectId, thread, edits, rejected, keptCalls, ac
   );
   const isForYouEdit = (e: Edit) => !!e.check || decidedCallEditKeys.has(editKey(e));
   const isForYouRejected = (e: Edit) => !!e.wasCheck || decidedCallEditKeys.has(editKey(e)) || listedBefore(listedNeed.current, e);
-  const forYouEdits = edits.filter(isForYouEdit);
-  const forYouRejected = rejected.filter(isForYouRejected);
-  // What waits on the editor: an open call and a flagged edit not yet kept. One sent back for revision waits on Scarlet,
-  // until its request stops to ask the editor something: then it is their turn again.
-  const need = waitingPassRows(pass?.calls, edits, isForYouEdit, { reviewed, revising });
-  // Whether the request has anything for the editor to review, now or decided: it then has the three tabs.
-  const hasForYou = (pass?.calls.length ?? 0) > 0 || forYouEdits.length > 0 || forYouRejected.length > 0 || decidedCallRows.length > 0;
   // While the pass makes its final check of the finished cut, the fixes it applies are marked New in the list: nothing
   // else tells them from the cuts that went in before (2026-11-14).
   const rerun = working ? thread.tasks.find(t => !!t.repeatAudit?.returns && !!t.startedAt && isWorking(t.state)) : undefined;
@@ -137,7 +125,6 @@ export function usePassFacts({ projectId, thread, edits, rejected, keptCalls, ac
   const single = !working && !pass?.running && totalRows === 1 ? edits[0] : undefined;
   // A pass that has only just begun has nothing to sum up yet. Its rows appear with its first calls, or once it is done.
   const empty = !edits.length && !pass && !decidedCallRows.length && !rejected.length;
-  const count = edits.length || pass?.cuts || 0;
   // While Scarlet is still on a pass that has asked about no cut, nothing needs the editor. The block is the pass's
   // stages then: no count of the cuts staged so far, which would sit still between its parts, and nothing to schedule.
   const quiet = !!pass?.running && !pass.calls.length;
@@ -147,23 +134,21 @@ export function usePassFacts({ projectId, thread, edits, rejected, keptCalls, ac
   // look is kept on its own card, and waits there whether or not the rest of the pass has gone in.
   const waiting = pass && !quiet && !openCalls && !pass.scheduled && !pass.revising && !pass.unchecked;
   return { reviewed, revising, rejecting, adding, modelAt, handedOffAt, pass, decidedCallEditKeys, decidedCallRows, isForYouEdit, isForYouRejected,
-    need, hasForYou, fresh, moments, totalRows, unfolded, fold, single, empty, count, quiet, waiting };
+    fresh, moments, unfolded, fold, single, empty, waiting };
 }
 
 export type PassFacts = ReturnType<typeof usePassFacts>;
-
-/** What the edits column's hover tooltips need. */
-interface PassRowOptions {
-  rail?: Pick<RowTooltipContext, "timeline" | "media" | "fps">;
-}
 
 /**
  * A pass's rows, each by its time: its edits, calls, rejected edits and calls decided before it applied, then the
  * entries a list draws, with edits that play as one change folded into one row, a moment, each placed under one section.
  */
-export function passEntries(f: PassFacts, { thread, edits, rejected, actions, nests }: RequestEdits & { nests: readonly Nest[] }, opts: PassRowOptions = {}) {
+export function passEntries(
+  f: PassFacts,
+  { thread, edits, rejected, actions, nests }: Omit<RequestEdits, "projectId"> & { nests: readonly Nest[] },
+  rail: Pick<RowTooltipContext, "timeline" | "media" | "fps">,
+): Entry[] {
   const { reviewed, revising, rejecting, adding, modelAt, handedOffAt, pass, decidedCallEditKeys, decidedCallRows, isForYouEdit, isForYouRejected, fresh, moments, unfolded } = f;
-  const { rail } = opts;
   const taskById = new Map(thread.tasks.map(t => [t.id, t]));
   const showing = actions.showing, listening = actions.listening;
   const rows: PassRow[] = [
@@ -178,7 +163,6 @@ export function passEntries(f: PassFacts, { thread, edits, rejected, actions, ne
       const revised = e.check === REVISED_CHECK && !seen && !sent;
       const needs = !!e.check && !seen && !sent;
       const asks = asksEditor(sent);
-      const sentBack = !!e.check && !seen && !!sent;
       // Ticked once the editor has kept it: any edit kept, an approved pass call, or a cut that went in with the pass
       // through its calls. That is what Keep's next row, the watch and the timeline's dots go by, so the tick agrees
       // with them (the editor's call, 2026-11-23).
@@ -191,63 +175,60 @@ export function passEntries(f: PassFacts, { thread, edits, rejected, actions, ne
       const displayAt = (!seen && !sent ? e.reviewRange?.start : undefined) ?? at;
       const label = editRowTitle(e);
       const version = editVersion(e);
-      const editChange = rail ? changeForEdit(thread, e.changeId) : undefined;
-      const removed = rail && (!!e.beforeCut || e.kind === "cut") ? cutRemovedSeconds(e, editChange) : undefined;
       const sentTask = sent ? taskById.get(sent.id) : undefined;
       const busy = !!sent && isWorking(sent.state);
       const workingStatus = busy ? (handedOffAt(sent) ?? word) : word;
-      const tip = rail ? editRowTooltip(e, { change: editChange, ...rail, version, status: word ?? decision, by: modelAt(sent) }) : undefined;
+      const tip = editRowTooltip(e, { change: changeForEdit(thread, e.changeId), ...rail, status: word ?? decision, by: modelAt(sent) });
       const isCardAction = (!!sentTask && (isAddRequest(sentTask) || isRejectRequest(sentTask))) || adding(e);
       return [{ key, id: editKey(e.previous[0] ?? e), was: e.previous.map(editKey),
         at, displayAt, mark: displayAt, hover: { threadId: thread.id, editKey: key },
         label, n: 0,
-        state: word ?? decision ?? (version ? `v${version}` : undefined), decision, value: editRowWord(e), word,
+        decision, value: editRowWord(e), word,
         ...(workingStatus && { workingStatus }),
         ...(sentTask && { workingTaskId: sentTask.id, workingRunId: sentTask.resumeRootId ?? sentTask.id }),
         ...(isCardAction && { isCardAction: true }),
         revised, rejected: false, skipped: false,
         forYou, onlyForYou: false,
         // Scarlet is on that revision now, so its word moves; one still waiting its turn sits still.
-        busy, pending: !!sent, needs, asks, sentBack, decided,
-        version, title: revised || e.reason ? undefined : e.check,
+        busy, pending: !!sent, needs, asks, decided,
+        version,
         on: !!showing && matchesEdit(showing, e), open: () => actions.openEdit(thread, e),
-        fresh: fresh.has(e.changeId), tip, removedSeconds: removed }];
+        fresh: fresh.has(e.changeId), tip }];
     }),
     // A call goes by its time, as on its card and in the box's tag.
     ...(pass?.calls ?? []).map((c): PassRow => {
       const callWord = c.state === "revising" ? (revisionWord(c.run, { recheck: !!c.run && isRecheck(c.run), nextQueuedId: actions.nextQueuedId, queuedWord: actions.queuedWord }) ?? "Revising…") : undefined;
       const callBusy = c.state === "revising" && isWorking(c.run?.state);
       const callWorkingStatus = callBusy ? (handedOffAt(c.run) ?? callWord) : callWord;
-      const tip = rail ? callRowTooltip({ summary: c.summary, reason: c.reason, tag: c.tag, range: c.range, length: c.length, state: c.state, version: c.version, earlier: c.earlier, word: callWord, by: modelAt(c.run) }) : undefined;
+      const tip = callRowTooltip({ summary: c.summary, reason: c.reason, tag: c.tag, range: c.range, length: c.length, state: c.state, earlier: c.earlier, word: callWord, by: modelAt(c.run) });
       const callTask = c.run ? taskById.get(c.run.id) : undefined;
       const callIsCardAction = !!callTask && (isAddRequest(callTask) || isRejectRequest(callTask));
       return { key: callRowKey(c), id: callRowKey(c), at: c.start, displayAt: c.start, mark: c.at,
         hover: { threadId: thread.id, call: c.index },
-        label: c.summary, n: c.n, callIndex: c.index, needs: c.state === "open", asks: c.state === "revising" && asksEditor(c.run), sentBack: c.state === "revising",
+        label: c.summary, n: c.n, callIndex: c.index, needs: c.state === "open", asks: c.state === "revising" && asksEditor(c.run),
         decided: c.state === "approved" || c.state === "skipped", skipped: c.state === "skipped",
         decision: c.state === "approved" ? "Kept" : c.state === "skipped" ? "Rejected" : undefined,
-        state: c.state === "approved" ? "Kept" : c.state === "skipped" ? "Rejected" : callWord ?? (c.version > 1 ? `v${c.version}` : undefined),
         value: c.state === "approved" ? "Kept" : c.state === "skipped" ? "Rejected" : callWord ?? c.tag,
         ...(callWorkingStatus && { workingStatus: callWorkingStatus }),
         ...(c.run && { workingTaskId: c.run.id, workingRunId: callTask?.resumeRootId ?? c.run.id }),
         ...(callIsCardAction && { isCardAction: true }),
         busy: callBusy, pending: c.state === "revising",
-        version: c.version > 1 ? c.version : 0, title: c.earlier && `v${c.version - 1}: ${c.earlier.reason ?? "Scarlet’s earlier version."}${c.earlier.note ? `\nYou: “${c.earlier.note}”` : ""}`,
+        version: c.version > 1 ? c.version : 0,
         on: listening?.changeId === pass!.change.id && listening.index === c.index, word: undefined, revised: false, rejected: false,
-        forYou: true, onlyForYou: false, fresh: false, tip, removedSeconds: rail && c.tag === "Cut" ? c.length : undefined,
+        forYou: true, onlyForYou: false, fresh: false, tip,
         open: () => pass!.openCall(c.index) };
     }),
     // An edit the editor rejected is out of the video. Its row stays in Done, with a × and "Rejected".
     ...rejected.flatMap((e): PassRow[] => {
       const forYou = isForYouRejected(e);
       const key = editKey(e);
-      const tip = rail ? editRowTooltip(e, { change: changeForEdit(thread, e.changeId), ...rail }) : undefined;
+      const tip = editRowTooltip(e, { change: changeForEdit(thread, e.changeId), ...rail });
       return [{ key, id: editKey(e.previous[0] ?? e), was: e.previous.map(editKey), at: e.range.start, displayAt: e.range.start, mark: undefined,
         hover: { threadId: thread.id, editKey: key },
-        label: e.label, n: 0, state: "Rejected", decision: "Rejected",
+        label: e.label, n: 0, decision: "Rejected",
         value: "Rejected", word: undefined, revised: false, rejected: true, skipped: false,
-        forYou, onlyForYou: false, busy: false, pending: false, needs: false, asks: false, sentBack: false, decided: false, version: 0,
-        title: undefined, on: !!showing && (matchesEdit(showing, e) || matchesEdit(e as ThreadEdit, showing)),
+        forYou, onlyForYou: false, busy: false, pending: false, needs: false, asks: false, decided: false, version: 0,
+        on: !!showing && (matchesEdit(showing, e) || matchesEdit(e as ThreadEdit, showing)),
         open: () => actions.openEdit(thread, e), fresh: false, tip }];
     }),
     // Calls decided before the pass applied that produced no applied edit (skipped cuts, or approved keep proposals).
@@ -257,15 +238,13 @@ export function passEntries(f: PassFacts, { thread, edits, rejected, actions, ne
       return { key: c.key, id: c.key, at: c.at, displayAt: c.at, mark: undefined,
         hover: undefined,
         label: c.label, n: 0,
-        state: c.approved ? "Kept" : "Rejected", decision: c.approved ? "Kept" : "Rejected",
+        decision: c.approved ? "Kept" : "Rejected",
         value: c.approved ? "Kept" : "Rejected", word: undefined,
-        revised: false, rejected: !c.approved, skipped: false, forYou: true, onlyForYou: true, busy: false, pending: false, needs: false, asks: false, sentBack: false,
-        decided: c.approved, version: 0, title: undefined, on: !c.approved && !!showing && matchesEdit(showing, ref),
-        open: c.approved ? undefined : () => actions.openEdit(thread, ref), fresh: false, tip: rail ? decidedCallRowTooltip(c) : undefined };
+        revised: false, rejected: !c.approved, skipped: false, forYou: true, onlyForYou: true, busy: false, pending: false, needs: false, asks: false,
+        decided: c.approved, version: 0, on: !c.approved && !!showing && matchesEdit(showing, ref),
+        open: c.approved ? undefined : () => actions.openEdit(thread, ref), fresh: false, tip: decidedCallRowTooltip(c) };
     }),
   ].sort((a, b) => a.at - b.at);
-  // The pass's calls and the edits that ask for a look: while any of them is listed the pass has something to say.
-  const calls = pass ? rows.filter(r => r.n > 0 || r.forYou) : [];
   // Rows go by moments, at the time of the first of its edits. The moment's row stands for all of them: ticked once
   // they're all kept, Revising… while Scarlet is on one (or Up next / Queued while one waits its turn), and lit while
   // the moment is open. Its own edits show only once it is unfolded, or while one of them is open on its own, each
@@ -293,18 +272,17 @@ export function passEntries(f: PassFacts, { thread, edits, rejected, actions, ne
     const sent = members.find(m => m.asks) ?? members.find(m => m.busy) ?? members.find(m => m.word === "Up next") ?? members.find(m => m.pending);
     const more = others.length === 1 ? `+ ${(others[0]!.beforeCut ? "cut" : editKindWord(others[0] as ThreadEdit)?.toLowerCase()) ?? "1 edit"}` : `+ ${others.length} edits`;
     const allDecided = members.every(m => m.decided);
-    const momentTip = rail ? momentRowTooltip(main.label, members.map(m => ({ label: m.label, value: m.value, kind: m.tip?.meta })),
-      { start: Math.min(...moment.edits.map(e => e.range.start)), end: Math.max(...moment.edits.map(e => e.range.end)) },
-      sent?.word ?? (allDecided ? main.decision ?? "Kept" : undefined)) : undefined;
+    const momentTip = momentRowTooltip(main.label, members.map(m => ({ label: m.label, value: m.value, kind: m.tip.meta })),
+      sent?.word ?? (allDecided ? main.decision ?? "Kept" : undefined));
     entries.push({ key: main.key, row: { ...main, displayAt: Math.min(...members.map(m => m.displayAt)), on: main.on && !actions.showingSingle,
       decided: allDecided, decision: allDecided ? main.decision ?? "Kept" : undefined, word: sent?.word ?? main.word, asks: !!sent?.asks, busy: !sent?.asks && members.some(m => m.busy),
       revised: !sent && members.some(m => m.revised), pending: members.some(m => m.pending),
-      was: members.flatMap(m => m.was ?? []), title: members.map(m => m.label).join("\n"), tip: momentTip }, members, more, moment: moment.key,
+      was: members.flatMap(m => m.was ?? []), tip: momentTip }, members, more, moment: moment.key,
       unfolded: unfolded.has(moment.key) || members.some(m => m.on),
       place: members.some(m => asks.has(m.key)) ? "you" : rowPlace(members, { waits: m => m.needs || m.asks, sent: m => m.pending, kept: m => m.decided }),
       at: Math.min(...members.map(m => m.at)) });
   }
-  return { rows, calls, entries };
+  return entries;
 }
 
 /** Link requests to their row, including a folded moment’s individual edits. */
@@ -326,37 +304,31 @@ export function useThreadFacts({ projectId, thread, edits, rejected, actions }: 
   const shownEdit = showing && edits.find(e => matchesEdit(showing, e));
   // Edits of one name that overlap exactly — and contiguous B-roll edits in one continuous section — are one row.
   const groups = useMemo(() => editGroups(edits, brollSections), [edits, brollSections]);
-  // So does one sent back whose request has stopped to ask the editor something: it is their turn again.
-  const need = useMemo(() => waitingRows(edits, { reviewed, revising }, brollSections), [edits, reviewed, revising, brollSections]);
   // The edit open, rejected or not, by its row's first version.
   const openEdit = showing && (shownEdit ?? gone.find(e => matchesEdit(showing, e) || matchesEdit(e as ThreadEdit, showing)));
   const openId = openEdit ? editKey(openEdit.previous[0] ?? openEdit) : undefined;
-  return { reviewed, revising, rejecting, adding, gone, showing, shownEdit, groups, need, openEdit, openId, brollSections };
+  return { reviewed, revising, rejecting, adding, gone, showing, shownEdit, groups, openEdit, openId, brollSections };
 }
 
 /**
  * Where each of a request's rows is: every edit and every rejected one is under exactly one tab. A request that itself
  * waits on the editor (a question, or one that stopped early) keeps its row in Needs review. `rowOf` gives an edit's
- * row by its first edit's key, `placeOf` a row's tab, and `tracked` each row as a list's held rows follow it.
+ * row by its first edit's key and `placeOf` gives the section for that row.
  */
 export function threadRowPlaces({ groups, gone, revising, reviewed }: Pick<ReturnType<typeof useThreadFacts>, "groups" | "gone" | "revising" | "reviewed">, nests: readonly Nest[]) {
   const asks = new Set(nests.flatMap(nest => nest.needs ? [nest.key] : []));
   const rowOf = new Map<string, string>(), placeOf = new Map<string, RowPlace>();
-  const tracked: { key: string; place: RowPlace; was: string[]; busy?: boolean }[] = [];
   for (const { members } of groups) {
     const row = members.map(m => m.edit), key = editKey(row[0]!);
     const place = row.some(e => asks.has(editKey(e))) ? "you"
       : rowPlace(row, { waits: e => asksEditor(revising(e)) || (!!e.check && !reviewed(e) && !revising(e)), sent: e => !!revising(e), kept: e => reviewed(e) });
     for (const e of row) rowOf.set(editKey(e), key);
     placeOf.set(key, place);
-    const busy = row.some(e => { const r = revising(e); return !!r && isWorking(r.state); });
-    tracked.push({ key, place, was: row.flatMap(e => e.previous.map(editKey)), busy });
   }
   for (const e of gone) {
     const key = editKey(e);
     rowOf.set(key, key);
     placeOf.set(key, "done");
-    tracked.push({ key, place: "done", was: e.previous.map(editKey) });
   }
-  return { rowOf, placeOf, tracked };
+  return { rowOf, placeOf };
 }

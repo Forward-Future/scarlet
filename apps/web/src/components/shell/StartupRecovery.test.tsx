@@ -8,7 +8,7 @@ import { StartupRecovery } from "./StartupRecovery";
 it("opens native logs while the engine is offline and can copy an error without the native bridge", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const info = vi.spyOn(desktop, "info").mockResolvedValue({
-    logDir: "/fixture/logs", configFile: "", dataDir: "", workDir: "", platform: "windows", version: "test", arch: "x64",
+    logDir: "/fixture/logs", dataDir: "", platform: "windows", version: "test", arch: "x64",
   });
   const open = vi.spyOn(desktop, "openPath").mockResolvedValue();
   const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();

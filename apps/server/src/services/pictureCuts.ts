@@ -111,45 +111,16 @@ function collectFrameCut(
   if (!canMerge && into.count) found.push(into);
 }
 
-/**
- * The cuts in a run of frames' cell greys, frame `i` at `times[i]`. Finds both still-bordered UI switches
- * (holding still for `HOLD` frames either side) and hard whole-scene cuts in moving footage or near clip edges
- * (where the frame-to-frame jump spikes sharply above neighboring motion).
- */
-export function cutsIn(greys: readonly Float32Array[], times: readonly number[], cols = CUT_COLS, rows = CUT_ROWS): PictureCut[] {
-  const cells = cols * rows;
-  const changed: Uint8Array[] = new Array(greys.length);
-  const mad = new Float64Array(greys.length);
-  const changedCount = new Uint32Array(greys.length);
-  for (let k = 0; k < greys.length; k++) {
-    const out = new Uint8Array(cells);
-    if (k > 0) {
-      const g = greys[k]!, prev = greys[k - 1]!;
-      let sum = 0, count = 0;
-      for (let i = 0; i < cells; i++) {
-        const d = Math.abs(g[i]! - prev[i]!);
-        sum += d;
-        if (d > CHANGED) { out[i] = 1; count++; }
-      }
-      mad[k] = sum / cells;
-      changedCount[k] = count;
-    }
-    changed[k] = out;
-  }
-  const found: Array<{ k: number; bits: Uint8Array; count: number }> = [];
-  for (let k = 1; k < greys.length; k++) collectFrameCut(k, greys.length, cells, changed, mad, changedCount, found);
-  return found.filter(f => f.count >= LEAST * cells)
-    .map(f => {
-      const exactAt = Math.floor(times[f.k]! * 1e6 + 1e-6) / 1e6;
-      return { at: r3(times[f.k]!), exactAt, share: r3(f.count / cells), cells: Buffer.from(f.bits).toString("base64") };
-    });
-}
-
 const YIELD_EVERY_FRAMES = 60;
 const yieldEventLoop = () => new Promise<void>(resolve => setImmediate(resolve));
 
-/** Async version of `cutsIn` that yields periodically so long 60 s windows don't stall the server event loop. */
-export async function cutsInAsync(
+/**
+ * The cuts in a run of frames' cell greys, frame `i` at `times[i]`. Finds both still-bordered UI switches
+ * (holding still for `HOLD` frames either side) and hard whole-scene cuts in moving footage or near clip edges
+ * (where the frame-to-frame jump spikes sharply above neighboring motion). Yield periodically so a long
+ * window of frames cannot stall the engine.
+ */
+export async function cutsIn(
   greys: readonly Float32Array[],
   times: readonly number[],
   cols = CUT_COLS,
@@ -211,7 +182,7 @@ async function readWindow(ctx: Ctx, media: VideoMedia, file: string, { start, en
     times.push(at);
     return false;
   }, async () => undefined);
-  return (await cutsInAsync(greys, times, CUT_COLS, CUT_ROWS, signal)).filter(c => c.at >= start && c.at < end);
+  return (await cutsIn(greys, times, CUT_COLS, CUT_ROWS, signal)).filter(c => c.at >= start && c.at < end);
 }
 
 const reading = pictureReader<PictureCut[]>({ name: "picture-cuts", window: CUTS_WINDOW, identity, read: readWindow });

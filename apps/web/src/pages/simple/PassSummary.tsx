@@ -8,7 +8,7 @@ import { editRowTitle, editRowWord } from "../../lib/editKind";
 import { changeForEdit, editRowTooltip } from "../../lib/editRowTooltip";
 import { lengthLabel } from "../../lib/format";
 import { editKey } from "../../lib/keptEdits";
-import { tabShown, type RowPlace } from "../../lib/reviewTabs";
+import { tabShown } from "../../lib/reviewTabs";
 import { type Thread } from "../../lib/threads";
 import { useProjectStore } from "../../stores/project";
 import { useHandedOffModel, useWorkingModel } from "../../lib/workingModel";
@@ -149,7 +149,7 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
   /** Standalone jump pill shown here when the request finished with edits but no reply text from Scarlet. */
   fallbackPill?: ReactNode }) {
   const facts = usePassFacts({ projectId, thread, edits, rejected, keptCalls, actions, listedNeed, working });
-  const { pass, decidedCallEditKeys, need, moments, fold, single, empty, waiting } = facts;
+  const { pass, decidedCallEditKeys, moments, fold, single, empty, waiting } = facts;
   const [open, setOpen] = listState;
   // The column of edits beside the chat, where the rows are drawn.
   const rail = useReviewRailReporter()!;
@@ -167,11 +167,8 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
   const tab = tabShown(open);
   // Every row is drawn in the column, where a call sent back opens from its row in Working as an edit sent back does:
   // its card says where its revision stands, and ↑ ↓ then step through Working's rows.
-  const { entries } = passEntries(facts, { projectId, thread, edits, rejected, actions, nests },
-    { rail: { timeline, media, fps } });
-  const inPlace = (place: RowPlace) => entries.filter(e => e.place === place);
-  const optional = inPlace("optional");
-  for (const { row } of inPlace("you")) if (row.forYou) listedNeed.current.add(row.key);
+  const entries = passEntries(facts, { thread, edits, rejected, actions, nests }, { timeline, media, fps });
+  for (const { row, place } of entries) if (place === "you" && row.forYou) listedNeed.current.add(row.key);
   // Keep the active section in sync when the editor opens an edit or call from the timeline or with ⌘Z.
   const onEntry = entries.find(e => e.row.on || e.members?.some(m => m.on));
   const ownOpen = useRef<string>(undefined);
@@ -196,7 +193,7 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
   const under = (entry: Entry) => nestsUnder(nests, entry);
   // Report structured rows to the unified edits column so every section sorts by video time and combines
   // cross-request edits touching the same clip or stretch.
-  const railRows: RailRow[] | undefined = empty ? undefined : entries.map((entry): RailRow => {
+  const railRows = entries.map((entry): RailRow => {
     const { row, members: entryMembers, more, moment: momentKey, unfolded: momentOpen, place } = entry;
     const isCall = row.n > 0;
     const cut = isCall && pass && row.callIndex !== undefined ? { changeId: pass.change.id, index: row.callIndex }
@@ -215,11 +212,9 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
     const combinable = !!singleEdit && !singleEdit.decision && !singleEdit.beforeCut && (singleEdit as ThreadEdit).at === undefined
       && singleEdit.kind !== "cut" && !singleEdit.marker && railMembers.length > 0;
     const rowNests = under(entry);
-    // A row whose request has stopped to ask the editor counts, flagged or not, as `waitingPassRows` and `ThreadResult` count it.
+    // An edit whose request has stopped to ask the editor counts even without a flag.
     const countsAsNeed = row.needs || row.asks;
     const hasNeedNest = rowNests.some(n => !!n.needs);
-    const tipMeta = row.tip?.meta;
-    const tipDetail = row.tip ? row.tip.detail : (!momentKey && row.title && row.title !== row.label ? row.title : undefined);
     const subRows: RailSubRow[] | undefined = more && momentKey && entryMembers ? entryMembers.map(m => ({
       key: m.key, label: m.label, value: m.value, word: m.word, decided: m.decided, needs: m.needs,
       asks: m.asks, busy: m.busy, revised: m.revised, version: m.version, spent: spent.get(m.key), on: m.on,
@@ -272,8 +267,8 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
       version: row.version,
       fresh: row.fresh,
       spent: spent.get(row.key),
-      tipMeta,
-      tipDetail,
+      tipMeta: row.tip.meta,
+      tipDetail: row.tip.detail,
       logControl: "open-pass-item",
       logLabel: momentKey ? "Moment" : "Pass item",
       open: row.open,
@@ -288,7 +283,6 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
   });
   useLayoutEffect(() => {
     rail.report(thread.id, empty ? undefined : {
-      you: need, optional: optional.length, working: inPlace("working").length, done: inPlace("done").length,
       threadOrder, rows: railRows, edits, listLoaded,
     });
   });
@@ -330,7 +324,7 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
   const modelAt = useWorkingModel();
   const handedOffAt = useHandedOffModel();
   const taskById = useMemo(() => new Map(thread.tasks.map(t => [t.id, t])), [thread.tasks]);
-  const { reviewed, revising, rejecting, adding, gone, showing, shownEdit, groups, need, openEdit, openId, brollSections } = facts;
+  const { reviewed, revising, rejecting, adding, gone, showing, shownEdit, groups, openEdit, openId, brollSections } = facts;
   const [open, setOpen] = list;
   const rail = useReviewRailReporter()!;
   const { timeline } = useShownCut();
@@ -344,9 +338,8 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
   const clipsBySpot = useMemo(() => editClipIdsBySpot(threadChanges, edits, timeline), [threadChanges, edits, timeline]);
   const tab = tabShown(open);
   // Each row's list. Working and Done are right below, so a decided or sent-back edit moves there at once.
-  const { rowOf, placeOf, tracked } = threadRowPlaces(facts, nests);
+  const { rowOf, placeOf } = threadRowPlaces(facts, nests);
   const place = (e: Omit<ThreadEdit, "at">) => placeOf.get(rowOf.get(editKey(e)) ?? "");
-  const countOf = (at: RowPlace) => tracked.filter(row => row.place === at).length;
   const single = !working && groups.length === 1 ? shownEdit ?? edits[0] : undefined;
   // An edit opened from somewhere else (the timeline, ⌘Z) shows the list that holds it: Needs review for one that
   // waits, Working for one sent back, Done for one decided. One opened from the list, stepped to or moved on to is in
@@ -377,8 +370,7 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
   }
   // A request about an edit with a row is drawn under that row in the column and nowhere else.
   const seeEvery = replyHasPill ? null : (fallbackPill ?? (single && edits.length > 0 ? <EditResultLink thread={thread} actions={actions} single={single} list={list} /> : null));
-  const optional = countOf("optional");
-  const railRows: RailRow[] | undefined = !edits.length && !gone.length ? undefined : [
+  const railRows: RailRow[] = [
     ...groups.map(({ members, continuousBroll }): RailRow => {
       const rowEdits = members.map(m => m.edit);
       const waiting = (e: Omit<ThreadEdit, "at">) => !!e.check && !reviewed(e) && !revising(e);
@@ -450,7 +442,6 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
         media,
         fps,
         places: rowEdits.length,
-        version,
         status: word ?? decision,
         by: modelAt(revisingNow),
       });
@@ -564,7 +555,6 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
   ];
   useLayoutEffect(() => {
     rail.report(thread.id, !edits.length && !gone.length ? undefined : {
-      you: need, optional, working: countOf("working"), done: countOf("done"),
       threadOrder, rows: railRows, edits, listLoaded,
     });
   });

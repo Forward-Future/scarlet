@@ -15,7 +15,7 @@ import { useUiStore } from "../../stores/ui";
 import { ProjectsPage } from "../ProjectsPage";
 
 const agent = (id: string, extra: Partial<AgentAvailability> = {}) => ({ id, installed: true, loggedIn: false, ...extra }) as AgentAvailability;
-const localHost = (agents: AgentAvailability[]) => ({ hostId: "h", agents, running: [], connected: true, serverUrl: null, name: null, error: null, mcpCommand: null, configured: true }) as unknown as HostStatus;
+const localHost = (agents: AgentAvailability[]) => ({ hostId: "h", agents, running: [], connected: true, name: null, error: null, mcpCommand: null, configured: true }) as unknown as HostStatus;
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 const previousProjects = useProjectStore.getState();
@@ -339,7 +339,7 @@ it("opens the sample project from signing in, and offers to look around until FF
   localStorage.clear();
   useUiStore.setState({ signInLater: false });
   // FFmpeg plays the sample. Until it is installed, signing in offers to look around instead.
-  vi.spyOn(desktop, "ffmpegStatus").mockResolvedValue({ installed: false, canInstall: true, installDir: "/Users/editor/.local/bin", ffmpegPath: null, ffprobePath: null });
+  vi.spyOn(desktop, "ffmpegStatus").mockResolvedValue({ installed: false, canInstall: true });
   await show();
   await vi.waitFor(() => expect(button("Look around first")).toBeTruthy());
   expect(button("Try a sample project")).toBeUndefined();

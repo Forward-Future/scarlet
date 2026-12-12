@@ -2729,7 +2729,7 @@ it("offers to raise the selected assistant’s limit only while it is full, with
   vi.stubGlobal("__TAURI_INTERNALS__", {});
   const agent = currentRunChoice()!.agent;
   const host: HostStatus = {
-    hostId: "local", agents: db.hosts[0]!.agents, running: [], connected: true, serverUrl: null,
+    hostId: "local", agents: db.hosts[0]!.agents, running: [], connected: true,
     name: null, error: null, mcpCommand: null, configured: true,
   };
   const listeners = new Set<(status: HostStatus) => void>();

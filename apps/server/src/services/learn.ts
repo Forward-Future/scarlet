@@ -1114,8 +1114,8 @@ function skillMarkdown(name: string, description: string, instructions: string):
   ].join("\n");
 }
 
-function uniqueSkillName(ctx: Ctx, base: string, excludeId?: string): string {
-  const taken = new Set(ctx.repos.skills.select("1=1", []).filter(s => s.id !== excludeId).map(s => s.name.toLowerCase()));
+function uniqueSkillName(ctx: Ctx, base: string): string {
+  const taken = new Set(ctx.repos.skills.select("1=1", []).map(s => s.name.toLowerCase()));
   if (!taken.has(base.toLowerCase())) return base;
   for (let i = 2; i < 1000; i++) {
     const candidate = `${base}-${i}`;

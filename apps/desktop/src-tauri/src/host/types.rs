@@ -70,19 +70,9 @@ pub struct AgentAvailability {
     pub quota: Option<SubscriptionQuota>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Deserialize)]
 pub struct AgentHost {
     pub id: String,
-    #[serde(default)]
-    pub user_id: String,
-    pub name: String,
-    #[serde(default)]
-    pub platform: String,
-    #[serde(default)]
-    pub agents: Vec<AgentAvailability>,
-    #[serde(default)]
-    pub online: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -112,21 +102,6 @@ pub struct Task {
     pub instruction: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
-    #[serde(default)]
-    pub state: String,
-    #[serde(default)]
-    pub change_ids: Vec<String>,
-    #[serde(default)]
-    pub question: Option<String>,
-    #[serde(default)]
-    pub summary: Option<String>,
-    /// In the engine's answer to a completion: it handed this attempt's CLI session to a later attempt (a pause), so
-    /// the session stays for that attempt to carry on in.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_carries_on: Option<bool>,
-    /// While before this timestamp, a finished project-edit session stays warm on this host for an immediate follow-up.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_warm_until: Option<String>,
     /// Workspace owner task id for a resumed warm follow-up session created by an earlier task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_workspace_id: Option<String>,
@@ -532,17 +507,17 @@ mod tests {
     #[test]
     fn reads_a_task_from_the_least_the_engine_sends() {
         let task: Task = serde_json::from_value(json!({ "id": "tsk_1", "projectId": "prj_1", "agent": "claude", "instruction": "Cut the pauses" })).unwrap();
-        assert_eq!((task.kind.as_str(), task.state.as_str()), ("edit", ""));
+        assert_eq!(task.kind, "edit");
         assert!(task.model.is_none() && task.effort.is_none() && task.fast.is_none() && task.service_tier.is_none());
-        assert!(task.started_at.is_none() && task.resume_root_id.is_none() && task.change_ids.is_empty() && task.question.is_none());
+        assert!(task.started_at.is_none() && task.resume_root_id.is_none() && task.session_workspace_id.is_none());
         // Fields this host doesn't know are ignored, and the ones it does keep their camelCase names.
         let full: Task = serde_json::from_value(json!({
             "id": "tsk_2", "resumeRootId": "tsk_1", "projectId": "prj_1", "kind": "revise", "agent": "codex", "model": "gpt-5.5", "effort": "high",
             "fast": true, "serviceTier": "fast", "instruction": "x", "startedAt": "2026-11-08T10:00:00.000Z", "state": "running",
-            "changeIds": ["chg_1"], "question": null, "summary": null, "createdBy": "usr_1", "needsTranscripts": ["m1"]
+            "changeIds": ["chg_1"], "question": null, "summary": null, "createdBy": "usr_1", "needsTranscripts": ["m1"], "sessionWorkspaceId": "tsk_1"
         })).unwrap();
         assert_eq!((full.resume_root_id.as_deref(), full.kind.as_str(), full.service_tier.as_deref(), full.fast), (Some("tsk_1"), "revise", Some("fast"), Some(true)));
-        assert_eq!((full.started_at.as_deref(), full.change_ids.as_slice()), (Some("2026-11-08T10:00:00.000Z"), &["chg_1".to_string()][..]));
+        assert_eq!((full.started_at.as_deref(), full.session_workspace_id.as_deref()), (Some("2026-11-08T10:00:00.000Z"), Some("tsk_1")));
         // Without an id, a project or an instruction it is not a task this host can run.
         for missing in ["id", "projectId", "agent", "instruction"] {
             let mut partial = json!({ "id": "t", "projectId": "p", "agent": "claude", "instruction": "x" });
@@ -559,8 +534,9 @@ mod tests {
         assert_eq!(resumed.resume_session.as_deref(), Some("s1"));
         assert!(serde_json::from_str::<TaskPrompt>(r#"{"instruction":"no system prompt"}"#).is_err());
 
-        let host: AgentHost = serde_json::from_str(r#"{"id":"host_1","name":"Mac (desktop)"}"#).unwrap();
-        assert_eq!((host.id.as_str(), host.online, host.agents.len()), ("host_1", false, 0));
+        let host: AgentHost = serde_json::from_str(r#"{"id":"host_1","name":"Mac (desktop)","online":true,"agents":[{"id":"codex","models":["example"]}]}"#).unwrap();
+        assert_eq!(host.id, "host_1");
+        assert!(serde_json::from_str::<AgentHost>(r#"{"name":"Mac (desktop)"}"#).is_err());
     }
 
     #[test]

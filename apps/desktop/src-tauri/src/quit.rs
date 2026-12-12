@@ -65,7 +65,7 @@ pub fn warning(work: &UnderWay, leaving: Leaving) -> Option<String> {
 
 /// Ask the engine what quitting would stop. None when it can't say in a moment.
 pub async fn under_way(url: &str, token: &str) -> Option<UnderWay> {
-    match tokio::time::timeout(Duration::from_secs(2), Api::new(url, Some(token)).get::<UnderWay>("/under-way")).await {
+    match tokio::time::timeout(Duration::from_secs(2), Api::new(url, token).get::<UnderWay>("/under-way")).await {
         Ok(Ok(work)) => Some(work),
         Ok(Err(e)) => {
             log::warn!("could not ask the engine what quitting would stop: {e}");

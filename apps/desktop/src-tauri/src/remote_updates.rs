@@ -107,7 +107,7 @@ pub fn start(app: AppHandle, engine: std::sync::Arc<EngineManager>) {
                 continue;
             }
             if !api.as_ref().is_some_and(|(u, t, _)| u == url && t == token) {
-                api = Some((url.to_string(), token.to_string(), Api::new(url, Some(token))));
+                api = Some((url.to_string(), token.to_string(), Api::new(url, token)));
             }
             let (_, _, client) = api.as_ref().unwrap();
             let (ready, building) = if source.is_some() {

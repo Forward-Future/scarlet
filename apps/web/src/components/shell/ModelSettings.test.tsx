@@ -507,7 +507,6 @@ it("offers sign-in in the model selector only for disconnected providers", async
     agents: [claude, { id: "codex", installed: false }, geminiDisconnected],
     running: [],
     connected: true,
-    serverUrl: null,
     name: "Studio Mac",
     error: null,
     mcpCommand: null,

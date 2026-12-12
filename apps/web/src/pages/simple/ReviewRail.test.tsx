@@ -55,7 +55,7 @@ const emptyConversations = (over: Partial<ConversationList> = {}): ConversationL
 });
 const titles = ["Haiku title", "Sonnet title", "Hydrogen title"];
 const report = (store: RailStore, open?: number) => store.report("t1", {
-  you: 0, optional: 3, working: 0, done: 0, threadOrder: 0, listLoaded: true,
+  threadOrder: 0, listLoaded: true,
   rows: titles.map((label, i) => graphic(i, 10 + i * 20, label, { on: i === open })),
 });
 const show = (store: RailStore, open = { working: false, done: false }) =>
@@ -147,7 +147,7 @@ it("only stops or removes the chosen Working row and keeps timestamps and handed
   const store = new RailStore();
   const onStopWorking = vi.fn();
   store.report("t1", {
-    you: 0, optional: 0, working: 3, done: 0, threadOrder: 0, listLoaded: true,
+    threadOrder: 0, listLoaded: true,
     rows: [
       graphic(0, 80, "Online payment checkout", {
         place: "working", pending: true, busy: true, word: "Adding…", workingStatus: "Adding…",
@@ -202,7 +202,7 @@ it("keeps Working timestamps and status visible and gives Stop and Remove their 
   const store = new RailStore();
   try {
     store.report("t1", {
-      you: 0, optional: 0, working: 2, done: 0, threadOrder: 0, listLoaded: true,
+      threadOrder: 0, listLoaded: true,
       rows: [
         graphic(0, 80, "Marked where to drop in browser lock icon", {
           place: "working", pending: true, busy: true, word: "Adding…", workingStatus: "Adding…",
@@ -268,7 +268,7 @@ it("always renders a thumbnail swirl and shimmer on busy Working rows, respects 
   const store = new RailStore();
   try {
     store.report("t1", {
-      you: 0, optional: 0, working: 3, done: 0, threadOrder: 0, listLoaded: true,
+      threadOrder: 0, listLoaded: true,
       rows: [
         graphic(0, 80, "Value-only busy row", {
           place: "working", pending: true, busy: true, word: undefined, workingStatus: undefined, value: "Graphic",
@@ -328,14 +328,14 @@ it("spotlights only the selected reply’s rows", async () => {
   const store = new RailStore();
   try {
     store.report("t1", {
-      you: 0, optional: 2, working: 0, done: 0, threadOrder: 0, listLoaded: true,
+      threadOrder: 0, listLoaded: true,
       rows: [
         graphic(0, 12, "Move segue", { threadId: "t1", threadOrder: 0 }),
         graphic(1, 48, "Trim intro", { threadId: "t1", threadOrder: 0 }),
       ],
     });
     store.report("t2", {
-      you: 0, optional: 1, working: 0, done: 0, threadOrder: 1, listLoaded: true,
+      threadOrder: 1, listLoaded: true,
       rows: [
         graphic(2, 24, "Swap B-roll", { threadId: "t2", threadOrder: 1 }),
       ],
@@ -371,11 +371,11 @@ it("shows Applied and Kept in one chronological Done list", async () => {
   const store = new RailStore();
   const onOpen = vi.fn(), first = vi.fn(), last = vi.fn();
   try {
-    store.report("t1", { you: 0, optional: 1, working: 0, done: 1, threadOrder: 0, listLoaded: true, rows: [
+    store.report("t1", { threadOrder: 0, listLoaded: true, rows: [
       graphic(0, 10, "Opening", { open: first }),
       graphic(1, 20, "Close-up", { place: "done", decided: true }),
     ] });
-    store.report("t2", { you: 0, optional: 1, working: 0, done: 0, threadOrder: 1, listLoaded: true, rows: [
+    store.report("t2", { threadOrder: 1, listLoaded: true, rows: [
       graphic(2, 30, "Credits", { threadId: "t2", threadOrder: 1, open: last }),
     ] });
     const render = (done: boolean) => act(async () => root.render(
@@ -418,7 +418,7 @@ it("keeps safe edits labeled Applied and shows no Unkeep on any Done row", async
     const safeEdit: Omit<ThreadEdit, "at"> = { changeId: "chg", spot: 0, label: "Sync count", range: { start: 0, end: 44 }, previous: [], kind: "cut" };
     const flaggedEdit: Omit<ThreadEdit, "at"> = { changeId: "chg", spot: 1, label: "Tighten pause", range: { start: 10, end: 12 }, previous: [], kind: "cut", check: "Check the join." };
     store.report("t1", {
-      you: 0, optional: 0, working: 0, done: 2, threadOrder: 0, listLoaded: true,
+      threadOrder: 0, listLoaded: true,
       rows: [
         graphic(0, 0, "Sync count", {
           place: "done", decided: true, decision: "Kept", safeEdit: true,
@@ -455,7 +455,7 @@ it("confirms Keep over the picture only while leaving, then restores the thumbna
 
   const store = new RailStore();
   const update = (kept: boolean) => store.report("t1", {
-    you: kept ? 0 : 1, optional: 0, working: 0, done: kept ? 1 : 0, threadOrder: 0, listLoaded: true,
+    threadOrder: 0, listLoaded: true,
     rows: [graphic(0, 10, "Opening", { place: kept ? "done" : "you", needs: !kept, countsAsNeed: !kept, decided: kept })],
   });
   try {
@@ -483,7 +483,7 @@ it("confirms Keep over the picture only while leaving, then restores the thumbna
 it("confirms Reject over the picture with an X while leaving for both rejected edits and skipped calls, then restores the thumbnail in Done", async () => {
   const store = new RailStore();
   const report = (phase: "waiting" | "decided") => store.report("t1", {
-    you: phase === "waiting" ? 2 : 0, optional: 0, working: 0, done: phase === "waiting" ? 0 : 2, threadOrder: 0, listLoaded: true,
+    threadOrder: 0, listLoaded: true,
     rows: [
       phase === "waiting"
         ? graphic(0, 10, "Cut pause", { place: "you", needs: true, countsAsNeed: true, decided: false })
@@ -526,7 +526,7 @@ it("confirms Reject over the picture with an X while leaving for both rejected e
 it("keeps a Done row in place and the total stable through Keep and undo", async () => {
   const store = new RailStore();
   const update = (kept: boolean) => store.report("t1", {
-    you: 0, optional: kept ? 0 : 1, working: 0, done: kept ? 2 : 1, threadOrder: 0, listLoaded: true,
+    threadOrder: 0, listLoaded: true,
     rows: [graphic(0, 10, "Opening", kept ? { place: "done", decided: true } : {}),
       graphic(1, 20, "Outro", { place: "done", decided: true })],
   });
@@ -569,7 +569,7 @@ it("shares the filmstrip’s two image slots across 70 review items and cancels 
     const rows = Array.from({ length: 70 }, (_, i) => graphic(i, i, "Edit " + i, {
       place: "you", needs: true, countsAsNeed: true,
     }));
-    store.report("t1", { you: rows.length, optional: 0, working: 0, done: 0, threadOrder: 0, listLoaded: true, rows });
+    store.report("t1", { threadOrder: 0, listLoaded: true, rows });
     const frame = (version: string, time: number) => `/projects/p/versions/${version}/frame?frame=${time * 30}`;
     const show = (version: string) => act(async () => root.render(<>
       <QueuedImg src={frame("strip", 0)} alt="" />
@@ -600,7 +600,7 @@ it("keeps both still slots free when Working returns to a loaded picture before 
   const store = new RailStore();
   try {
     store.report("t1", {
-      you: 0, optional: 0, working: 1, done: 0, threadOrder: 0, listLoaded: true,
+      threadOrder: 0, listLoaded: true,
       rows: [graphic(0, 0, "Check footage", { place: "working", placeLabel: "All", busy: true })],
     });
     const show = (src: string, strip: boolean) => act(async () => root.render(<>
@@ -632,7 +632,7 @@ it("retries failed review thumbnails on reconnect while keeping loaded pictures 
     const rows = Array.from({ length: 23 }, (_, i) => graphic(i, i, "Edit " + i, {
       place: "you", needs: true, countsAsNeed: true,
     }));
-    store.report("t1", { you: rows.length, optional: 0, working: 0, done: 0, threadOrder: 0, listLoaded: true, rows });
+    store.report("t1", { threadOrder: 0, listLoaded: true, rows });
     const request = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("picture"));
     const thumbnail = (t: number) => `/projects/p/versions/v1/frame?frame=${t * 30}`;
     const conversations = emptyConversations({ thumbnail });
@@ -676,7 +676,7 @@ it("keeps a loaded poster mounted across version updates and recovers after a fa
   const store = new RailStore();
   try {
     store.report("t1", {
-      you: 0, optional: 1, working: 0, done: 0, threadOrder: 0, listLoaded: true,
+      threadOrder: 0, listLoaded: true,
       rows: [graphic(0, 10, "NSA advisory")],
     });
     const render = (url: string) => act(async () => root.render(
@@ -809,7 +809,7 @@ it("shows only elapsed work on edits, sums resumed attempts and freezes when pau
   const store = new RailStore();
   try {
     store.report("t1", {
-      you: 0, optional: 0, working: 3, done: 0, threadOrder: 0, listLoaded: true,
+      threadOrder: 0, listLoaded: true,
       rows: [
         graphic(0, 10, "/matt-talking-head", {
           place: "working", pending: true, busy: true, word: "Working…", workingStatus: "Working…",
@@ -914,7 +914,7 @@ it("omits hover and focus tooltips on edit and conversation cards in Edits and c
     });
     const thread = { ...buildThreads({ changes: [], tasks: [task], notes: [] })[0]!, id: "thread_tip" };
     store.report("t1", {
-      you: 1, optional: 0, working: 0, done: 1, threadOrder: 0, listLoaded: true,
+      threadOrder: 0, listLoaded: true,
       rows: [
         graphic(0, 12, "Trim awkward pause", {
           place: "you", needs: true, tipMeta: "Cut 0:12 – 0:14 · 2 s", tipDetail: "Check the join.",
@@ -1002,7 +1002,7 @@ it("renders a guessed thumbnail for whole-video and raw-file Working rows while 
     const convThread = { ...buildThreads({ changes: [], tasks: [convTask], notes: [] })[0]!, id: "th_chat", question: convTask };
 
     store.report("__pending_spots__", {
-      you: 0, optional: 0, working: 1, done: 0, threadOrder: 0, listLoaded: true,
+      threadOrder: 0, listLoaded: true,
       rows: [
         graphic(0, 0, "/matt-talking-head", {
           key: `spot/${activeTask.id}`,
@@ -1082,7 +1082,7 @@ it("shimmers active rows in Needs review and Working on their poster while keepi
     // Active work on a row still displayed in Needs review shimmers over its poster (no inline title spinner)
     // while the composer's AimRow copy stays calm and still.
     store.report("t1", {
-      you: 1, optional: 0, working: 0, done: 0, threadOrder: 0, listLoaded: true,
+      threadOrder: 0, listLoaded: true,
       rows: [graphic(0, 15, "Lower third", { place: "you", needs: true, countsAsNeed: true, pending: true, busy: true, on: true })],
     });
     await act(async () => root.render(
@@ -1099,7 +1099,7 @@ it("shimmers active rows in Needs review and Working on their poster while keepi
     // Moving into Working preserves the shimmer on the row's poster while AimRow remains calm.
     await act(async () => {
       store.report("t1", {
-        you: 0, optional: 0, working: 1, done: 0, threadOrder: 0, listLoaded: true,
+        threadOrder: 0, listLoaded: true,
         rows: [graphic(0, 15, "Lower third", {
           place: "working", pending: true, busy: true, on: true, word: "Revising…", workingStatus: "Revising…",
         })],
@@ -1156,7 +1156,7 @@ it("shimmers Thinking and other live Working step summaries while keeping queued
   const store = new RailStore();
   try {
     store.report("t1", {
-      you: 1, optional: 0, working: 3, done: 0, threadOrder: 0, listLoaded: true,
+      threadOrder: 0, listLoaded: true,
       rows: [
         graphic(0, 15, "Lingering revision", {
           place: "you", needs: true, countsAsNeed: true, pending: true, busy: true, word: "Revising…",

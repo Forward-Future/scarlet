@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Change, Timeline } from "@scarlet/timeline";
 import type { Thread, ThreadEdit } from "@scarlet/shared";
-import { callRowTooltip, changeForEdit, cutRemovedRange, cutRemovedSeconds, decidedCallRowTooltip, editRowTooltip, momentRowTooltip } from "./editRowTooltip";
+import { callRowTooltip, changeForEdit, cutRemovedInfo, decidedCallRowTooltip, editRowTooltip, momentRowTooltip } from "./editRowTooltip";
 
 const media = [
   { id: "med_main", name: "Interview.mov" },
@@ -27,12 +27,12 @@ const edit = (over: Partial<Omit<ThreadEdit, "at">> = {}): Omit<ThreadEdit, "at"
 const change = (over: Partial<Change> = {}): Change => ({ id: "chg_1", ...over } as Change);
 const update = (clipId: string, patch: Record<string, unknown>) => change({ ops: [{ op: "updateClip", clipId, patch }] } as Partial<Change>);
 
-describe("cutRemovedSeconds", () => {
+describe("cutRemovedInfo", () => {
   it("passes over an empty beforeCut and reads the applied join of the edit's spot", () => {
     const cut = edit({ kind: "cut", spot: 1, beforeCut: { version: "v1", removed: { start: 5, end: 5 } } });
-    expect(cutRemovedSeconds(cut)).toBeUndefined();
+    expect(cutRemovedInfo(cut)?.seconds).toBeUndefined();
     const applied = change({ appliedReview: { joins: [{ removed: { start: 0, end: 1 } }, { removed: { start: 12, end: 14.5 } }] } } as unknown as Partial<Change>);
-    expect(cutRemovedSeconds(cut, applied)).toBeCloseTo(2.5);
+    expect(cutRemovedInfo(cut, applied)?.seconds).toBeCloseTo(2.5);
   });
 
   it("settles each removal against the later ripple steps before matching it to the edit", () => {
@@ -41,7 +41,7 @@ describe("cutRemovedSeconds", () => {
       { op: "rippleDelete", start: 20, end: 21.5 },
       { op: "rippleDelete", start: 2, end: 10 },
     ];
-    expect(cutRemovedSeconds(edit({ kind: "cut", range: { start: 12, end: 12 } }), change({ ops } as Partial<Change>))).toBeCloseTo(1.5);
+    expect(cutRemovedInfo(edit({ kind: "cut", range: { start: 12, end: 12 } }), change({ ops } as Partial<Change>))?.seconds).toBeCloseTo(1.5);
     // A gap opened before it pushes it later; a removal starting after it and a track-only step leave it alone.
     const pushed = [
       { op: "rippleDelete", start: 5, end: 6 },
@@ -50,7 +50,7 @@ describe("cutRemovedSeconds", () => {
       { op: "rippleDelete", start: 0, end: 1, trackIds: ["trk_a1"] },
       { op: "rippleInsertGap", at: 50, duration: 2 },
     ];
-    expect(cutRemovedSeconds(edit({ kind: "cut", range: { start: 8, end: 8 } }), change({ ops: pushed } as Partial<Change>))).toBeCloseTo(1);
+    expect(cutRemovedInfo(edit({ kind: "cut", range: { start: 8, end: 8 } }), change({ ops: pushed } as Partial<Change>))?.seconds).toBeCloseTo(1);
   });
 
   it("falls back to removals on single tracks when nothing global landed on the edit", () => {
@@ -60,7 +60,7 @@ describe("cutRemovedSeconds", () => {
       { op: "rippleDelete", start: "10", end: 12 },
       { op: "rippleDelete", start: 10, end: 11.2, trackIds: ["trk_a1"] },
     ];
-    expect(cutRemovedSeconds(edit({ kind: "cut", range: { start: 10, end: 10 } }), change({ ops } as Partial<Change>))).toBeCloseTo(1.2);
+    expect(cutRemovedInfo(edit({ kind: "cut", range: { start: 10, end: 10 } }), change({ ops } as Partial<Change>))?.seconds).toBeCloseTo(1.2);
   });
 
   it("adds up the joins left out near the edit when the steps say nothing about it", () => {
@@ -72,11 +72,11 @@ describe("cutRemovedSeconds", () => {
         { at: 30, removed: { start: 60, end: 65 } },
       ],
     };
-    expect(cutRemovedSeconds(edit({ kind: "cut" }), change({ ops: [{ op: "rippleDelete", start: 90, end: 95 }], leftOut } as unknown as Partial<Change>))).toBeCloseTo(1.5);
+    expect(cutRemovedInfo(edit({ kind: "cut" }), change({ ops: [{ op: "rippleDelete", start: 90, end: 95 }], leftOut } as unknown as Partial<Change>))?.seconds).toBeCloseTo(1.5);
     // Multiple disjoint joins near one edit report total duration without fabricating a bogus single range.
-    expect(cutRemovedRange(edit({ kind: "cut" }), change({ ops: [{ op: "rippleDelete", start: 90, end: 95 }], leftOut } as unknown as Partial<Change>))).toBeUndefined();
+    expect(cutRemovedInfo(edit({ kind: "cut" }), change({ ops: [{ op: "rippleDelete", start: 90, end: 95 }], leftOut } as unknown as Partial<Change>))?.range).toBeUndefined();
     expect(editRowTooltip(edit({ label: "Tightened", kind: "cut" }), { change: change({ ops: [{ op: "rippleDelete", start: 90, end: 95 }], leftOut } as unknown as Partial<Change>) }).meta).toBe("Cut 1.5 s");
-    expect(cutRemovedSeconds(edit({ kind: "cut", range: { start: 80, end: 80 } }), change({ leftOut } as unknown as Partial<Change>))).toBeUndefined();
+    expect(cutRemovedInfo(edit({ kind: "cut", range: { start: 80, end: 80 } }), change({ leftOut } as unknown as Partial<Change>))?.seconds).toBeUndefined();
   });
 
   it("matches a cut reason by its summary or reason, or takes the only one there is", () => {
@@ -86,12 +86,12 @@ describe("cutRemovedSeconds", () => {
       { start: 7, end: 7, summary: "Empty", reason: "Nothing" },
     ];
     const withReasons = change({ cutReasons } as unknown as Partial<Change>);
-    expect(cutRemovedSeconds(edit({ kind: "cut", label: "Trimmed the false start" }), withReasons)).toBe(2);
-    expect(cutRemovedSeconds(edit({ kind: "cut", label: "Row", summary: "Something", reason: "Long breath" }), withReasons)).toBeCloseTo(0.4);
+    expect(cutRemovedInfo(edit({ kind: "cut", label: "Trimmed the false start" }), withReasons)?.seconds).toBe(2);
+    expect(cutRemovedInfo(edit({ kind: "cut", label: "Row", summary: "Something", reason: "Long breath" }), withReasons)?.seconds).toBeCloseTo(0.4);
     // Two matches can't tell which one it was.
-    expect(cutRemovedSeconds(edit({ kind: "cut", label: "x", reason: "Stumbled twice", summary: "Breath" }), withReasons)).toBeUndefined();
-    expect(cutRemovedSeconds(edit({ kind: "cut", label: "Unrelated" }), change({ cutReasons: [{ start: 4, end: 6.5, summary: "Other", reason: "Other reason" }] } as unknown as Partial<Change>))).toBe(2.5);
-    expect(cutRemovedSeconds(edit({ kind: "cut", label: "Unrelated" }), change({ cutReasons: [{ start: 4, end: 4, summary: "Other", reason: "Other reason" }] } as unknown as Partial<Change>))).toBeUndefined();
+    expect(cutRemovedInfo(edit({ kind: "cut", label: "x", reason: "Stumbled twice", summary: "Breath" }), withReasons)?.seconds).toBeUndefined();
+    expect(cutRemovedInfo(edit({ kind: "cut", label: "Unrelated" }), change({ cutReasons: [{ start: 4, end: 6.5, summary: "Other", reason: "Other reason" }] } as unknown as Partial<Change>))?.seconds).toBe(2.5);
+    expect(cutRemovedInfo(edit({ kind: "cut", label: "Unrelated" }), change({ cutReasons: [{ start: 4, end: 4, summary: "Other", reason: "Other reason" }] } as unknown as Partial<Change>))?.seconds).toBeUndefined();
   });
 });
 
@@ -104,15 +104,12 @@ describe("editRowTooltip", () => {
       { op: "rippleDelete", start: 0, end: 1 },
     ] } as Partial<Change>);
     expect(editRowTooltip(edit({ label: "Restored laugh", kind: "restore", range: { start: 9, end: 9 } }), { change: gaps })).toEqual({
-      tip: "Restored laugh",
       meta: "Put back · +2.4 s",
     });
     expect(editRowTooltip(edit({ label: "Restored laugh", kind: "restore", rejected: true, range: { start: 9, end: 9 } }))).toEqual({
-      tip: "Restored laugh",
       meta: "Rejected put back",
     });
     expect(editRowTooltip(edit({ label: "Restored laugh", kind: "restore", range: { start: 50, end: 50 } }), { change: gaps })).toEqual({
-      tip: "Restored laugh",
       meta: "Put back",
     });
   });
@@ -126,40 +123,39 @@ describe("editRowTooltip", () => {
     expect(editRowTooltip(row, { change: added(mediaClip({ id: "c1", label: " Product demo " })), media }).meta).toBe("Insert · +4.0 s");
     expect(editRowTooltip(row, { change: added(mediaClip({ id: "c1", mediaId: "med_broll" })), media }).meta).toBe("Insert · +4.0 s");
     expect(editRowTooltip({ ...row, rejected: true }, { change: added(mediaClip({ id: "c1", mediaId: "med_broll" })), media }).meta).toBe("Rejected · Insert · +4.0 s");
-    expect(editRowTooltip(edit({ label: "Insert", kind: "insert", range: { start: 30, end: 30 } }))).toEqual({ tip: "Insert", meta: "Insert" });
+    expect(editRowTooltip(edit({ label: "Insert", kind: "insert", range: { start: 30, end: 30 } }))).toEqual({ meta: "Insert" });
   });
 
   it("says a marker is to do and a spot Scarlet only flagged needs a look, with how many places and the row's status", () => {
     expect(editRowTooltip(edit({ label: "Check the slide", onlyCheck: true, check: "Is the slide readable?" }), { places: 3, status: "Waiting" })).toEqual({
-      tip: "Check the slide",
       meta: "Needs a look · in 3 places · Waiting",
       detail: "Is the slide readable?",
     });
     // One place says nothing, and Rejected is said by the row's own words.
-    expect(editRowTooltip(edit({ label: "Check the slide", onlyCheck: true }), { places: 1, status: "Rejected" })).toEqual({ tip: "Check the slide", meta: "Needs a look" });
+    expect(editRowTooltip(edit({ label: "Check the slide", onlyCheck: true }), { places: 1, status: "Rejected" })).toEqual({ meta: "Needs a look" });
     // A marker whose to-do is its own label has no line underneath.
-    expect(editRowTooltip(edit({ label: "Find a cutaway.", marker: true, todo: "find a  cutaway" }))).toEqual({ tip: "Find a cutaway.", meta: "To do" });
+    expect(editRowTooltip(edit({ label: "Find a cutaway.", marker: true, todo: "find a  cutaway" }))).toEqual({ meta: "To do" });
   });
 
   it("prefers what the review says over the bare check while it waits, and drops checks and general reasons when revised or done", () => {
     const row = edit({ label: "Tightened", kind: "cut", check: "Listen at the join", reviewSays: "The breath might clip", reason: "Long breath", beforeCut: { version: "v1", removed: { start: 10, end: 11 } } });
     expect(editRowTooltip(row).detail).toBe("The breath might clip");
-    expect(editRowTooltip(row, { status: "Done" })).toEqual({ tip: "Tightened", meta: "Cut 0:10 – 0:11 · 1.0 s · Done" });
-    expect(editRowTooltip({ ...row, check: "Revised", reviewSays: undefined })).toEqual({ tip: "Tightened", meta: "Cut 0:10 – 0:11 · 1.0 s" });
+    expect(editRowTooltip(row, { status: "Done" })).toEqual({ meta: "Cut 0:10 – 0:11 · 1.0 s · Done" });
+    expect(editRowTooltip({ ...row, check: "Revised", reviewSays: undefined })).toEqual({ meta: "Cut 0:10 – 0:11 · 1.0 s" });
     expect(editRowTooltip({ ...row, rejected: true }).meta).toBe("Rejected cut 0:10 – 0:11 · 1.0 s");
     // The short edit label stays the title (matching the row), falling back to summary only when label is blank.
-    expect(editRowTooltip(edit({ label: "Row", summary: "Cut the aside", reason: "Cut the aside." }))).toEqual({ tip: "Row", meta: "Lasts 4.0 s" });
-    expect(editRowTooltip(edit({ label: "  ", summary: "Cut the aside", reason: "  " }))).toEqual({ tip: "Cut the aside", meta: "Lasts 4.0 s" });
+    expect(editRowTooltip(edit({ label: "Row", summary: "Cut the aside", reason: "Cut the aside." }))).toEqual({ meta: "Lasts 4.0 s" });
+    expect(editRowTooltip(edit({ label: "  ", summary: "Cut the aside", reason: "  " }))).toEqual({ meta: "Lasts 4.0 s" });
   });
 
   it("names the kind of edit with its length when nothing more can be read, and nothing for a point with no kind", () => {
-    expect(editRowTooltip(edit({ label: "Zoom", kind: "zoom" }))).toEqual({ tip: "Zoom", meta: "Zoom · 4.0 s" });
-    expect(editRowTooltip(edit({ label: "Fade", kind: "transition" }))).toEqual({ tip: "Fade", meta: "Transition" });
-    expect(editRowTooltip(edit({ label: "Look", kind: "zoom", rejected: true, range: { start: 10, end: 10.01 } }))).toEqual({ tip: "Look", meta: "Rejected · Zoom" });
-    expect(editRowTooltip(edit({ label: "Assembly" }))).toEqual({ tip: "Assembly", meta: "Lasts 4.0 s" });
-    expect(editRowTooltip(edit({ label: "Assembly", range: { start: 10, end: 10 } }))).toEqual({ tip: "Assembly" });
+    expect(editRowTooltip(edit({ label: "Zoom", kind: "zoom" }))).toEqual({ meta: "Zoom · 4.0 s" });
+    expect(editRowTooltip(edit({ label: "Fade", kind: "transition" }))).toEqual({ meta: "Transition" });
+    expect(editRowTooltip(edit({ label: "Look", kind: "zoom", rejected: true, range: { start: 10, end: 10.01 } }))).toEqual({ meta: "Rejected · Zoom" });
+    expect(editRowTooltip(edit({ label: "Assembly" }))).toEqual({ meta: "Lasts 4.0 s" });
+    expect(editRowTooltip(edit({ label: "Assembly", range: { start: 10, end: 10 } }))).toEqual({});
     // A range written backwards has no length.
-    expect(editRowTooltip(edit({ label: "Odd", range: { start: 14, end: 10 } }))).toEqual({ tip: "Odd" });
+    expect(editRowTooltip(edit({ label: "Odd", range: { start: 14, end: 10 } }))).toEqual({});
   });
 
   describe("reading what the change's steps did", () => {
@@ -235,7 +231,7 @@ describe("editRowTooltip", () => {
 
   describe("reading the timeline when the change has no steps to read", () => {
     it("reads nothing without a timeline", () => {
-      expect(editRowTooltip(edit({ label: "Music", kind: "audio" }), { media })).toEqual({ tip: "Music", meta: "Audio · 4.0 s" });
+      expect(editRowTooltip(edit({ label: "Music", kind: "audio" }), { media })).toEqual({ meta: "Audio · 4.0 s" });
     });
 
     it("says how an audio clip's keyframes move its level, on top of its own volume", () => {
@@ -325,17 +321,17 @@ describe("editRowTooltip", () => {
 
     it("reads an unclassified edit as the caption, sound or overlay that lines up with it exactly", () => {
       const other = (tracks: Track[], range = { start: 10, end: 14 }) => editRowTooltip(edit({ label: "Saved", kind: "other", range }), { timeline: timelineOf(mainTrack(), ...tracks), media });
-      expect(other([{ id: "trk_v2", kind: "video", clips: [{ id: "c", kind: "color", color: "#fff", timelineIn: 10, timelineOut: 14 }] }])).toEqual({ tip: "Saved", meta: "Overlay · Colour card · 4.0 s" });
-      expect(other([{ id: "trk_v2", kind: "video", clips: [mediaClip({ id: "o", mediaId: "med_broll" })] }])).toEqual({ tip: "Saved", meta: "Overlay · 4.0 s" });
-      expect(other([{ id: "trk_v2", kind: "video", clips: [mediaClip({ id: "o", mediaId: "med_raw" })] }])).toEqual({ tip: "Saved", meta: "Overlay · 4.0 s" });
-      expect(other([{ id: "trk_a1", kind: "audio", clips: [mediaClip({ id: "m", mediaId: "med_music", volumeKeyframes: [{ time: 0, db: -9 }] })] }])).toEqual({ tip: "Saved", meta: "Audio · lowered to −9 dB" });
-      expect(other([{ id: "trk_a1", kind: "audio", clips: [mediaClip({ id: "m", mediaId: "med_raw", volume: 0.5 })] }])).toEqual({ tip: "Saved", meta: "Audio · quieter (−6 dB)" });
-      expect(other([{ id: "trk_a1", kind: "audio", clips: [mediaClip({ id: "m", mediaId: "med_raw", volumeKeyframes: [{ time: 0, db: 4 }] })] }])).toEqual({ tip: "Saved", meta: "Audio · raised to +4 dB" });
-      expect(other([{ id: "trk_a1", kind: "audio", clips: [mediaClip({ id: "m", label: "Theme", volume: 0 })] }])).toEqual({ tip: "Saved", meta: "Audio · muted · 4.0 s" });
-      expect(other([{ id: "trk_a1", kind: "audio", clips: [mediaClip({ id: "m", mediaId: "med_raw" })] }])).toEqual({ tip: "Saved", meta: "Audio · 4.0 s" });
+      expect(other([{ id: "trk_v2", kind: "video", clips: [{ id: "c", kind: "color", color: "#fff", timelineIn: 10, timelineOut: 14 }] }])).toEqual({ meta: "Overlay · Colour card · 4.0 s" });
+      expect(other([{ id: "trk_v2", kind: "video", clips: [mediaClip({ id: "o", mediaId: "med_broll" })] }])).toEqual({ meta: "Overlay · 4.0 s" });
+      expect(other([{ id: "trk_v2", kind: "video", clips: [mediaClip({ id: "o", mediaId: "med_raw" })] }])).toEqual({ meta: "Overlay · 4.0 s" });
+      expect(other([{ id: "trk_a1", kind: "audio", clips: [mediaClip({ id: "m", mediaId: "med_music", volumeKeyframes: [{ time: 0, db: -9 }] })] }])).toEqual({ meta: "Audio · lowered to −9 dB" });
+      expect(other([{ id: "trk_a1", kind: "audio", clips: [mediaClip({ id: "m", mediaId: "med_raw", volume: 0.5 })] }])).toEqual({ meta: "Audio · quieter (−6 dB)" });
+      expect(other([{ id: "trk_a1", kind: "audio", clips: [mediaClip({ id: "m", mediaId: "med_raw", volumeKeyframes: [{ time: 0, db: 4 }] })] }])).toEqual({ meta: "Audio · raised to +4 dB" });
+      expect(other([{ id: "trk_a1", kind: "audio", clips: [mediaClip({ id: "m", label: "Theme", volume: 0 })] }])).toEqual({ meta: "Audio · muted · 4.0 s" });
+      expect(other([{ id: "trk_a1", kind: "audio", clips: [mediaClip({ id: "m", mediaId: "med_raw" })] }])).toEqual({ meta: "Audio · 4.0 s" });
       // A caption of only spaces quotes nothing; one that doesn't line up isn't this edit's.
-      expect(other([{ id: "trk_c1", kind: "caption", clips: [{ id: "cap", kind: "caption", timelineIn: 10, timelineOut: 14, text: "   " }] }])).toEqual({ tip: "Saved", meta: "Lasts 4.0 s" });
-      expect(other([{ id: "trk_c1", kind: "caption", clips: [{ id: "cap", kind: "caption", timelineIn: 10, timelineOut: 12, text: "Hi" }] }])).toEqual({ tip: "Saved", meta: "Lasts 4.0 s" });
+      expect(other([{ id: "trk_c1", kind: "caption", clips: [{ id: "cap", kind: "caption", timelineIn: 10, timelineOut: 14, text: "   " }] }])).toEqual({ meta: "Lasts 4.0 s" });
+      expect(other([{ id: "trk_c1", kind: "caption", clips: [{ id: "cap", kind: "caption", timelineIn: 10, timelineOut: 12, text: "Hi" }] }])).toEqual({ meta: "Lasts 4.0 s" });
     });
 
     it("cuts a long caption short and quotes nothing for an empty one", () => {
@@ -362,13 +358,11 @@ describe("changeForEdit", () => {
 
 describe("callRowTooltip", () => {
   it("says a cut by its tag when it has no length, and a call's own word while open", () => {
-    expect(callRowTooltip({ summary: "Pause", tag: "−0.8 s", state: "open", version: 1, word: "Needs your answer", reason: "pause." })).toEqual({
-      tip: "Pause",
+    expect(callRowTooltip({ summary: "Pause", tag: "−0.8 s", state: "open", word: "Needs your answer", reason: "pause." })).toEqual({
       meta: "Cut 0.8 s · Needs your answer",
     });
-    expect(callRowTooltip({ summary: "Pause", tag: "Cut", length: 0, state: "skipped", version: 1 })).toEqual({ tip: "Pause", meta: "Cut · Rejected" });
-    expect(callRowTooltip({ summary: "Laugh", tag: "Check", state: "revising", version: 2, earlier: {} })).toEqual({
-      tip: "Laugh",
+    expect(callRowTooltip({ summary: "Pause", tag: "Cut", length: 0, state: "skipped" })).toEqual({ meta: "Cut · Rejected" });
+    expect(callRowTooltip({ summary: "Laugh", tag: "Check", state: "revising", earlier: {} })).toEqual({
       meta: "Keep",
       detail: "Earlier: Scarlet’s earlier version.",
     });
@@ -376,8 +370,8 @@ describe("callRowTooltip", () => {
 });
 
 describe("decidedCallRowTooltip", () => {
-  it("leaves out a missing length and omits old notes", () => {
-    expect(decidedCallRowTooltip({ label: "Aside", note: "aside.", approved: true })).toEqual({ tip: "Aside", meta: "Kept cut" });
+  it("leaves out a missing length", () => {
+    expect(decidedCallRowTooltip({ approved: true })).toEqual({ meta: "Kept cut" });
   });
 });
 
@@ -386,12 +380,11 @@ describe("momentRowTooltip", () => {
     expect(momentRowTooltip("Moment", [
       { label: "A", kind: "Zoom" }, { label: "B", kind: "Zoom" }, { label: "C", value: "Edit" },
       { label: "D", kind: "Audio" }, { label: "E", kind: "Text" }, { label: "F", kind: "Speed" },
-    ], undefined, "Kept")).toEqual({
-      tip: "Moment",
+    ], "Kept")).toEqual({
       meta: "6 edits · Zoom, Audio, Text · Kept",
       detail: "A\nB\nC\nD\nE\nF",
     });
-    expect(momentRowTooltip("Alone", [{ label: "A", value: "Edit" }])).toEqual({ tip: "Alone", meta: "1 edits" });
-    expect(momentRowTooltip("Empty", [])).toEqual({ tip: "Empty", meta: "0 edits" });
+    expect(momentRowTooltip("Alone", [{ label: "A", value: "Edit" }])).toEqual({ meta: "1 edits" });
+    expect(momentRowTooltip("Empty", [])).toEqual({ meta: "0 edits" });
   });
 });

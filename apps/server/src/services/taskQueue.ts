@@ -30,7 +30,7 @@ export function claimInputs(host: AgentHost, task: Task): Pick<Task, "hostDefaul
 }
 
 /** Lazy version-to-version spot mapper for a project's queue snapshot. Reads timelines only when versions differ. */
-export function projectSpotMapper(ctx: Ctx, projectId: string, fps?: number) {
+export function projectSpotMapper(ctx: Ctx, projectId: string) {
   let mapper: ReturnType<typeof mapSpotAcrossTimelines> | undefined;
   const cache = new Map<string, Timeline | undefined>();
   const read = (version: string) => {
@@ -38,7 +38,7 @@ export function projectSpotMapper(ctx: Ctx, projectId: string, fps?: number) {
     return cache.get(version);
   };
   return (range: { start: number; end: number }, fromVersion: string, toVersion: string) => {
-    mapper ??= mapSpotAcrossTimelines(read, fps ?? ctx.repos.projects.header(projectId)?.settings.fps ?? 30);
+    mapper ??= mapSpotAcrossTimelines(read, ctx.repos.projects.header(projectId)?.settings.fps ?? 30);
     return mapper(range, fromVersion, toVersion);
   };
 }

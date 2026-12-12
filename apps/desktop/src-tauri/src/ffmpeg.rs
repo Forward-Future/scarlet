@@ -128,9 +128,6 @@ pub fn find_tool(tool: &str, home: &Path, resources: Option<&Path>) -> Option<Pa
 pub struct FfmpegStatus {
     pub installed: bool,
     pub can_install: bool,
-    pub install_dir: String,
-    pub ffmpeg_path: Option<String>,
-    pub ffprobe_path: Option<String>,
 }
 
 /// Whether an FFprobe accepts the options the engine opens every file with. Copies from before FFmpeg 3.0 (2016)
@@ -156,29 +153,18 @@ pub fn status(home: &Path, resources: Option<&Path>) -> FfmpegStatus {
     let ffmpeg_path = find_tool("ffmpeg", home, resources);
     let found = find_tool("ffprobe", home, resources);
     // The engine looks beside the FFmpeg it uses first, and passes over an FFprobe that is too old.
-    let (ffprobe_path, ffprobe_works) = match found {
-        Some(p) if opens_local_media(&p) => (Some(p), true),
-        other => match ffmpeg_path
-            .as_deref()
-            .and_then(Path::parent)
+    let ffprobe_works = found.as_deref().is_some_and(opens_local_media)
+        || ffmpeg_path.as_deref().and_then(Path::parent)
             .map(|dir| dir.join(exe_name("ffprobe")))
-            .filter(|p| is_usable_file(p) && opens_local_media(p))
-        {
-            Some(beside) => (Some(beside), true),
-            None => {
-                if let Some(old) = &other {
-                    log::warn!("FFprobe at {} is too old to open videos; offering to install FFmpeg", old.display());
-                }
-                (other, false)
-            }
-        },
-    };
+            .is_some_and(|p| is_usable_file(&p) && opens_local_media(&p));
+    if !ffprobe_works {
+        if let Some(old) = found {
+            log::warn!("FFprobe at {} is too old to open videos; offering to install FFmpeg", old.display());
+        }
+    }
     FfmpegStatus {
         installed: ffmpeg_path.is_some() && ffprobe_works,
         can_install: platform_archives().is_some(),
-        install_dir: install_dir(home).to_string_lossy().into_owned(),
-        ffmpeg_path: ffmpeg_path.map(|p| p.to_string_lossy().into_owned()),
-        ffprobe_path: ffprobe_path.map(|p| p.to_string_lossy().into_owned()),
     }
 }
 
@@ -283,16 +269,12 @@ async fn copy_to_staging(extracted: &Path, staging: &Path, name: &str) -> Result
 
 /// `status` on a blocking thread, since it runs FFprobe.
 async fn status_off_runtime(home: &Path, resources: Option<&Path>) -> FfmpegStatus {
-    let dir = install_dir(home).to_string_lossy().into_owned();
     let (home, resources) = (home.to_path_buf(), resources.map(Path::to_path_buf));
     tokio::task::spawn_blocking(move || status(&home, resources.as_deref()))
         .await
         .unwrap_or_else(|_| FfmpegStatus {
             installed: false,
             can_install: platform_archives().is_some(),
-            install_dir: dir,
-            ffmpeg_path: None,
-            ffprobe_path: None,
         })
 }
 
@@ -591,7 +573,7 @@ mod tests {
         write(&bin.join("ffprobe"), old);
         let found = status(home.path(), None);
         assert!(!found.installed, "an FFprobe that can't open files leaves Install FFmpeg on offer");
-        assert!(found.ffprobe_path.is_some());
+        assert_eq!(find_tool("ffprobe", home.path(), None), Some(bin.join("ffprobe")));
 
         // The old one found first elsewhere, and a working one beside FFmpeg: that's the one the engine uses.
         let resources = tempfile::tempdir().unwrap();
@@ -601,7 +583,7 @@ mod tests {
         write(&bin.join("ffprobe"), "#!/bin/sh\nexit 0\n");
         let found = status(home.path(), Some(resources.path()));
         assert!(found.installed);
-        assert_eq!(found.ffprobe_path.as_deref(), Some(bin.join("ffprobe").to_string_lossy().as_ref()));
+        assert_eq!(serde_json::to_value(found).unwrap(), serde_json::json!({ "installed": true, "canInstall": platform_archives().is_some() }));
     }
 
     #[tokio::test]

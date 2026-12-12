@@ -69,7 +69,6 @@ pub struct HostStatus {
     /// Per assistant, the request limit reached across projects, only when it can be raised.
     pub request_limits_reached: HashMap<String, usize>,
     pub connected: bool,
-    pub server_url: Option<String>,
     pub name: Option<String>,
     pub error: Option<String>,
     pub mcp_command: Option<String>,
@@ -239,7 +238,6 @@ impl HostRuntime {
             running,
             request_limits_reached,
             connected: self.connected.load(Ordering::SeqCst),
-            server_url: Some(self.server.clone()),
             name: Some(self.name.clone()),
             error: self.last_error.lock().unwrap().clone(),
             mcp_command: Some(self.mcp.describe()),

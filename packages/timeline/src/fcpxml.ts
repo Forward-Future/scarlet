@@ -171,7 +171,7 @@ export function toFcpxml(project: Project, timeline: Timeline, sources: Map<stri
   const totalFrames = Math.max(1, frameOf(Math.max(0, ...ends, ...timeline.markers.map(m => m.end ?? m.time))));
 
   // The primary storyline: its clips, transitions between touching clips, and gaps so every lane has something to hang on.
-  type SpineItem = { node: Node; from: number; to: number; localStart: Q; isClip?: boolean };
+  type SpineItem = { node: Node; from: number; to: number; localStart: Q };
   const spine: SpineItem[] = [];
   const spineNodes: Node[] = [];
   let cursor = 0;
@@ -204,7 +204,7 @@ export function toFcpxml(project: Project, timeline: Timeline, sources: Map<stri
           }, [el("filter-video", { ref, name: fx.name })]));
         }
       }
-      spine.push({ node: built.node, from, to, localStart: built.localStart, isClip: true });
+      spine.push({ node: built.node, from, to, localStart: built.localStart });
       spineNodes.push(built.node);
       prevPrimaryClip = { from, to };
     } else {

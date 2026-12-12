@@ -21,10 +21,6 @@ pub struct ReadyInfo {
     #[serde(default)]
     pub editor_token: Option<String>,
     #[serde(default)]
-    pub user_id: Option<String>,
-    #[serde(default)]
-    pub data_dir: Option<String>,
-    #[serde(default)]
     pub version: Option<String>,
 }
 
@@ -390,8 +386,6 @@ mod tests {
         assert_eq!(info.url, "http://127.0.0.1:51234");
         assert_eq!(info.token, "sct_abc");
         assert_eq!(info.editor_token.as_deref(), Some("sct_editor"));
-        assert_eq!(info.user_id.as_deref(), Some("usr_1"));
-        assert_eq!(info.data_dir.as_deref(), Some("C:\\data"));
         assert_eq!(info.version.as_deref(), Some("0.1.700"));
         assert!(parse_ready_line("[skills] seeded 8 skill(s) from the bundled set").is_none());
         assert!(parse_ready_line("SCARLET_READY not json").is_none());

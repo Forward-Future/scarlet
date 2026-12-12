@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StyleGuideRecord, StyleGuideSound } from "@scarlet/shared";
 import { api } from "../../lib/client";
-import { previewVolumeGain, resolveStyleSoundSource, useStyleSoundPlayer, type StyleSoundPlayer } from "./stageAudio";
+import { previewVolumeGain, resolveStyleSound, useStyleSoundPlayer, type StyleSoundPlayer } from "./stageAudio";
 
 const now = "2026-11-24T12:00:00.000Z";
 const sound = (s: Partial<StyleGuideSound> & Pick<StyleGuideSound, "id" | "source">): StyleGuideSound =>
@@ -21,7 +21,7 @@ const guide: StyleGuideRecord = {
   createdAt: now, updatedAt: now,
 };
 
-describe("resolveStyleSoundSource", () => {
+describe("resolveStyleSound", () => {
   beforeEach(() => {
     vi.spyOn(api, "builtInStyleSoundUrl").mockImplementation(id => `/sounds/${id}`);
     vi.spyOn(api, "styleGuideAssetUrl").mockImplementation((g, a) => `/guides/${g}/assets/${a}`);
@@ -29,33 +29,33 @@ describe("resolveStyleSoundSource", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it("finds a starter by its builtin: key at its own mix level", () => {
-    expect(resolveStyleSoundSource(null, "builtin:soft-whoosh")).toEqual({ url: "/sounds/soft-whoosh", volumeDb: -14, duration: 0.45 });
-    expect(resolveStyleSoundSource(null, "builtin:no-such-sound")).toBeUndefined();
+    expect(resolveStyleSound(null, "builtin:soft-whoosh")).toEqual({ url: "/sounds/soft-whoosh", builtInId: "soft-whoosh", volumeDb: -14, duration: 0.45 });
+    expect(resolveStyleSound(null, "builtin:no-such-sound")).toBeUndefined();
   });
 
   it("plays a saved starter at the level saved in the style, with the starter's length when none was saved", () => {
-    const pop = resolveStyleSoundSource(guide, "sfx_pop")!;
+    const pop = resolveStyleSound(guide, "sfx_pop")!;
     expect(pop.url).toBe("/sounds/subtle-pop");
     expect(pop.volumeDb).toBe(-6);
     expect(pop.duration).toBeGreaterThan(0);
-    expect(resolveStyleSoundSource(guide, "sfx_chime")).toEqual({ url: "/sounds/clean-chime", volumeDb: -8, duration: 2 });
+    expect(resolveStyleSound(guide, "sfx_chime")).toEqual({ url: "/sounds/clean-chime", builtInId: "clean-chime", volumeDb: -8, duration: 2 });
   });
 
   it("plays an uploaded sound from the style's assets", () => {
-    expect(resolveStyleSoundSource(guide, "sfx_hit")).toEqual({ url: "/guides/sg_main/assets/ast_hit", volumeDb: -12, duration: 0.8 });
+    expect(resolveStyleSound(guide, "sfx_hit")).toEqual({ url: "/guides/sg_main/assets/ast_hit", volumeDb: -12, duration: 0.8 });
   });
 
   it("finds a starter by its bare id, and nothing for a key it doesn't know", () => {
-    expect(resolveStyleSoundSource(guide, "crisp-tick")?.url).toBe("/sounds/crisp-tick");
-    expect(resolveStyleSoundSource(null, "crisp-tick")?.url).toBe("/sounds/crisp-tick");
-    expect(resolveStyleSoundSource(guide, "sfx_lost")).toBeUndefined();
-    expect(resolveStyleSoundSource(guide, "sfx_noasset")).toBeUndefined();
-    expect(resolveStyleSoundSource(guide, "sfx_missing")).toBeUndefined();
-    expect(resolveStyleSoundSource(null, "sfx_hit")).toBeUndefined();
+    expect(resolveStyleSound(guide, "crisp-tick")?.url).toBe("/sounds/crisp-tick");
+    expect(resolveStyleSound(null, "crisp-tick")?.url).toBe("/sounds/crisp-tick");
+    expect(resolveStyleSound(guide, "sfx_lost")).toBeUndefined();
+    expect(resolveStyleSound(guide, "sfx_noasset")).toBeUndefined();
+    expect(resolveStyleSound(guide, "sfx_missing")).toBeUndefined();
+    expect(resolveStyleSound(null, "sfx_hit")).toBeUndefined();
   });
 });
 
-describe("resolveStyleSoundSource in the sample interview", () => {
+describe("resolveStyleSound in the sample interview", () => {
   afterEach(() => {
     vi.doUnmock("../../lib/client");
     vi.resetModules();
@@ -70,7 +70,7 @@ describe("resolveStyleSoundSource in the sample interview", () => {
       createObjectURL: (blob: Blob) => { created.push(blob); return `blob:sound-${created.length}`; },
       revokeObjectURL: () => {},
     }));
-    const { resolveStyleSoundSource: resolve } = await import("./stageAudio");
+    const { resolveStyleSound: resolve } = await import("./stageAudio");
     const { api: mockedApi } = await import("../../lib/client");
     const ask = vi.spyOn(mockedApi, "builtInStyleSoundUrl");
     expect(resolve(null, "builtin:soft-whoosh")?.url).toBe("blob:sound-1");
@@ -86,7 +86,7 @@ describe("resolveStyleSoundSource in the sample interview", () => {
     vi.resetModules();
     vi.doMock("../../lib/client", async original => ({ ...await original<typeof import("../../lib/client")>(), IS_MOCK: true }));
     vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL: undefined }));
-    const { resolveStyleSoundSource: resolve } = await import("./stageAudio");
+    const { resolveStyleSound: resolve } = await import("./stageAudio");
     expect(resolve(null, "builtin:soft-whoosh")).toBeUndefined();
     expect(resolve(guide, "sfx_pop")).toBeUndefined();
     expect(resolve(null, "crisp-tick")).toBeUndefined();

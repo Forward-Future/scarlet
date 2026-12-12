@@ -24,7 +24,7 @@ const claude: AgentAvailability = { id: "claude", installed: true, loggedIn: tru
 const updateOffers = SIGN_IN_ORDER.map(id => ({ id, installed: true, loggedIn: true, version: "1", latestVersion: "2" }));
 const first = SIGN_IN_ORDER[0]!, second = SIGN_IN_ORDER[1]!, third = SIGN_IN_ORDER[2]!;
 const host = (agents: AgentAvailability[]): HostStatus => ({
-  hostId: "host_1", agents, running: [], connected: true, serverUrl: null, name: "Studio Mac", error: null, mcpCommand: null, configured: true,
+  hostId: "host_1", agents, running: [], connected: true, name: "Studio Mac", error: null, mcpCommand: null, configured: true,
 });
 
 beforeEach(() => {

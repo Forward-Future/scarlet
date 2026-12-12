@@ -205,7 +205,7 @@ it("says Scarlet lost its engine when it crashes, that it couldn't start when it
   const { desktop } = await import("../../lib/desktop");
   const { ScarletClient } = await import("@scarlet/shared");
   const { buildDb } = await import("../../lib/mock/fixtures");
-  const up = { state: "ready", url: "http://127.0.0.1:4100", token: "sct_engine", userId: "local", error: null, restarts: 0 } as unknown as EngineStatus;
+  const up = { state: "ready", url: "http://127.0.0.1:4100", token: "sct_engine", error: null, restarts: 0 } as unknown as EngineStatus;
   let now = up;
   let tell!: (status: EngineStatus) => void;
   vi.spyOn(desktop, "onEngineStatus").mockImplementation(async listener => { tell = listener; return () => {}; });

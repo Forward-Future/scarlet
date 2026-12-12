@@ -85,7 +85,7 @@ async fn wanted(engine: &EngineManager, api: &mut Option<(String, String, Api)>)
         return false;
     }
     if !api.as_ref().is_some_and(|(u, t, _)| u == url && t == token) {
-        *api = Some((url.to_string(), token.to_string(), Api::new(url, Some(token))));
+        *api = Some((url.to_string(), token.to_string(), Api::new(url, token)));
     }
     let (_, _, client) = api.as_ref().unwrap();
     match client.get::<Reply>("/devices/keep-awake").await {

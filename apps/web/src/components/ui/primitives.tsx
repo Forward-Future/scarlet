@@ -65,14 +65,6 @@ export function InlineError({ children }: { children: ReactNode }) {
   );
 }
 
-export function Progress({ value, className = "" }: { value: number; className?: string }) {
-  return (
-    <div className={`h-1 w-full rounded-full bg-line overflow-hidden ${className}`} role="progressbar" aria-valuenow={Math.round(value * 100)} aria-valuemin={0} aria-valuemax={100}>
-      <div className="h-full bg-fg/70 transition-[width] duration-300" style={{ width: `${Math.round(value * 100)}%` }} />
-    </div>
-  );
-}
-
 /** `reused`: the part of `value` that was already done before this run began, drawn striped at the bar's start. */
 export function ActivityProgress({ label, value, reused, children }: { label: string; value?: number; reused?: number; children: ReactNode }) {
   const bar = <progress aria-label={label} className="activity-progress" value={value} max={1} />;

@@ -9,17 +9,11 @@ import { FfmpegSetupBanner, FfmpegSetupCard } from "./FfmpegSetup";
 const MISSING = {
   installed: false,
   canInstall: true,
-  installDir: "/Users/editor/.local/bin",
-  ffmpegPath: null,
-  ffprobePath: null,
 };
 
 const INSTALLED = {
   installed: true,
   canInstall: true,
-  installDir: "/Users/editor/.local/bin",
-  ffmpegPath: "/Users/editor/.local/bin/ffmpeg",
-  ffprobePath: "/Users/editor/.local/bin/ffprobe",
 };
 
 it("hides the banner when FFmpeg is installed and installs FFmpeg with one click when missing", async () => {

@@ -145,8 +145,6 @@ export interface UnifiedRailRow extends RailRow {
   key: string;
   section: RailSection;
   sourceOrder: number;
-  /** Newest request index among all rows combined into this row (drives newest-request-first ordering in Confident edits). */
-  latestThreadOrder: number;
   /** All thread IDs contributing to this row (for Show → jumping and flashing). */
   threadIds: readonly string[];
   /** Underlying single-thread rows in chronological order (oldest first, newest last). */
@@ -175,7 +173,6 @@ export interface RailView {
   sections: Record<RailSection, readonly UnifiedRailRow[]>;
   display: RailDisplayView;
   need: number;
-  forYouRows: number;
   optional: number;
   working: number;
   done: number;
@@ -186,17 +183,10 @@ export interface RailView {
   findForCall(threadId: string, callIndex: number): UnifiedRailRow | undefined;
 }
 
-/**
- * What one request reports to the unified edits column.
- * `rows` feeds the unified time-ordered lists; bare count fields remain supported for count-only callers/tests.
- */
-export interface RailInfo {
-  you: number;
-  optional: number;
-  working: number;
-  done: number;
+/** What one request reports to the unified edits column. */
+interface RailInfo {
   threadOrder?: number;
-  rows?: readonly RailRow[];
+  rows: readonly RailRow[];
   /** True once this thread's live edit list has settled (so initial load does not trigger row lingering). */
   listLoaded?: boolean;
   /** Live located edits reported by this thread so question headers can name the exact edit. */
@@ -348,7 +338,6 @@ function synthesizeRow(group: readonly (RailRow & { sourceOrder: number })[]): U
       key,
       was: was?.length ? was : undefined,
       section: placeToSection(only.place),
-      latestThreadOrder: only.threadOrder,
       threadIds: [only.threadId],
       rows: [only],
     };
@@ -435,7 +424,6 @@ function synthesizeRow(group: readonly (RailRow & { sourceOrder: number })[]): U
     ].filter(Boolean).join(" · ")
     : undefined;
   const brollTipDetail = continuousBroll ? brollSectionTipDetail(group) : undefined;
-  const latestRow = group.reduce((best, r) => r.threadOrder >= best.threadOrder ? r : best, group[0]!);
   return {
     ...lead,
     key,
@@ -448,7 +436,6 @@ function synthesizeRow(group: readonly (RailRow & { sourceOrder: number })[]): U
     place,
     section,
     sourceOrder: lead.sourceOrder,
-    latestThreadOrder: latestRow.threadOrder,
     threadIds: [...new Set(group.map(r => r.threadId))],
     rows: group,
     editKind,
@@ -540,7 +527,6 @@ const sameRows = (a: readonly UnifiedRailRow[], b: readonly UnifiedRailRow[]) =>
 function synthesizeUnifiedRows(infos: ReadonlyMap<string, RailInfo>): UnifiedRailRow[] {
   const allRows: (RailRow & { sourceOrder: number })[] = [];
   for (const info of infos.values()) {
-    if (!info.rows?.length) continue;
     info.rows.forEach((row, sourceOrder) => allRows.push({ ...row, sourceOrder }));
   }
 
@@ -619,43 +605,10 @@ export interface RailLingerLookup {
  * keyboard stepping and Keep-next); `display` holds the visual lists where decided rows briefly pause and fade out
  * in Needs review before moving into Done without appearing twice.
  */
-export function buildUnifiedRail(
-  infos: ReadonlyMap<string, RailInfo>,
-  lingerState?: RailLingerLookup,
-  /** The rows `synthesizeUnifiedRows(infos)` makes, when the caller already has them for these same infos. */
-  unified?: readonly UnifiedRailRow[],
-): RailView {
-  const hasStructured = [...infos.values()].some(info => info.rows !== undefined);
+function buildUnifiedRail(unifiedRows: readonly UnifiedRailRow[], lingerState: RailLingerLookup): RailView {
   const sections: Record<RailSection, UnifiedRailRow[]> = { you: [], low: [], working: [], done: [] };
   const byKey = new Map<string, UnifiedRailRow>();
 
-  if (!hasStructured) {
-    let need = 0, optional = 0, working = 0, done = 0;
-    for (const info of infos.values()) {
-      need += info.you;
-      optional += info.optional;
-      working += info.working;
-      done += info.done;
-    }
-    return {
-      sections,
-      display: {
-        sections,
-        working,
-        done,
-        hasCardActionWorking: false,
-        findByKey: () => undefined,
-        sectionOf: () => undefined,
-      },
-      need, forYouRows: need, optional, working, done, pastHour: false,
-      findByKey: () => undefined,
-      findOpen: () => undefined,
-      findForEdit: () => undefined,
-      findForCall: () => undefined,
-    };
-  }
-
-  const unifiedRows = unified ?? synthesizeUnifiedRows(infos);
   const dispRaw: Record<RailSection, UnifiedRailRow[]> = { you: [], low: [], working: [], done: [] };
   const sectionByKey = new Map<string, RailSection>();
 
@@ -664,9 +617,9 @@ export function buildUnifiedRail(
     sections[unified.section].push(unified);
     if (Math.floor(Math.max(0, unified.displayAt)) >= 3600) pastHour = true;
 
-    const held = unified.place === "done" ? lingerState?.of(unified.key) : undefined;
+    const held = unified.place === "done" ? lingerState.of(unified.key) : undefined;
     const dispSec = held ? "you" : unified.section;
-    const arriving = (dispSec === "working" || dispSec === "done") && !!lingerState?.arrived?.has(unified.key);
+    const arriving = (dispSec === "working" || dispSec === "done") && !!lingerState.arrived?.has(unified.key);
     const dispRow: UnifiedRailRow = held
       ? { ...unified, lingering: true, leaving: held.leaving }
       : arriving ? { ...unified, arriving: true } : unified;
@@ -712,7 +665,6 @@ export function buildUnifiedRail(
       sectionOf: key => sectionByKey.get(key),
     },
     need: sections.you.filter(r => r.countsAsNeed).length,
-    forYouRows: sections.you.length,
     optional: sections.low.length,
     working: sections.working.length,
     done: sections.done.length,
@@ -772,7 +724,6 @@ function rowSignature(row: RailRow): string {
 
 function infoSignature(info: RailInfo): string {
   const editsCount = info.edits?.length ?? 0;
-  if (!info.rows) return `${info.you}|${info.optional}|${info.working}|${info.done}|${editsCount}`;
   return `${info.threadOrder ?? 0}|${info.listLoaded !== false ? 1 : 0}|${editsCount}|${info.rows.map(rowSignature).join("\n")}`;
 }
 
@@ -792,7 +743,6 @@ function idOf(value: object | undefined): number {
  * change here rebuilds the column without telling its readers, as a report with new closures always did.
  */
 function viewSignature(info: RailInfo): string {
-  if (!info.rows) return "";
   return JSON.stringify(info.rows.map(row => [
     row.threadId, row.was ?? null, row.hover ?? null, idOf(row.editRef),
     row.members.map(m => idOf(m.edit)),
@@ -870,8 +820,7 @@ export class RailStore {
   }
 
   private syncLinger() {
-    const hasStructured = [...this.infos.values()].some(info => info.rows !== undefined);
-    if (!hasStructured) return;
+    if (!this.infos.size) return;
     const unifiedRows = this.unifiedRows();
     const callKeys = new Set(unifiedRows.filter(u => u.isCall).map(u => u.key));
     const settledKeys = new Set(unifiedRows.filter(u => u.place === "working" || u.place === "done").map(u => u.key));
@@ -964,14 +913,13 @@ export class RailStore {
 
   /** The row of a request's latest report with this key. */
   private latestRow(threadId: string, key: string) {
-    return this.latest.get(threadId)?.rows?.find(row => row.key === key);
+    return this.latest.get(threadId)?.rows.find(row => row.key === key);
   }
 
   /**
    * Look up callbacks in the latest report when used, falling back to the original callback.
    */
   private reaching(threadId: string, info: RailInfo): RailInfo {
-    if (!info.rows) return info;
     return { ...info, rows: info.rows.map(row => this.reachingRow(threadId, row)) };
   }
 
@@ -1000,25 +948,19 @@ export class RailStore {
 
   view(): RailView {
     if (this.cachedView) return this.cachedView;
-    const structured = [...this.infos.values()].some(info => info.rows !== undefined);
     const sending = this.sendingRevision;
-    const rows = structured ? this.unifiedRows() : undefined;
+    const rows = this.unifiedRows();
     // Project the send into the list only. The real task takes over as soon as it arrives.
     // If sending fails the original edit (including its review state) is still intact.
-    const displayed = sending ? rows?.map((row): UnifiedRailRow => row.key !== sending || row.place === "working" ? row : {
+    const displayed = sending ? rows.map((row): UnifiedRailRow => row.key !== sending || row.place === "working" ? row : {
       ...row, place: "working", section: "working", pending: true, busy: true, workingStatus: "Sending…",
       sendingRevision: true,
       decided: false, decision: undefined, needs: false, asks: false, workingTaskIds: undefined,
     }) : rows;
-    return (this.cachedView = buildUnifiedRail(this.infos, {
+    return (this.cachedView = buildUnifiedRail(displayed, {
       of: key => key === sending ? undefined : this.linger.of(key),
       arrived: this.arrived.size ? new Set(this.arrived.keys()) : undefined,
-    }, displayed));
-  }
-
-  total(section: Exclude<RailSection, "low"> | "optional") {
-    const v = this.view();
-    return section === "you" ? v.need : v[section];
+    }));
   }
 }
 

@@ -67,13 +67,8 @@ interface PassCall {
 export interface OpenPass {
   change: Change;
   threadId: string;
-  /** How many cuts the pass proposes. */
-  cuts: number;
   /** Every call in the pass, with where it stands: the progress the summary card shows. */
   calls: PassCall[];
-  /** The request's edits that ask for a look, by `editKey`: the order they reached the editor in, after the calls, and
-   *  the name they go by, at their time ("Cut at 0:11"). */
-  editNumbers: ReadonlyMap<string, { n: number; name: string }>;
   openCall(index: number): void;
   running: boolean;
   /** Scarlet is still on the pass and has checked none of its staged cuts, so there is nothing yet to apply or schedule. */

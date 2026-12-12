@@ -324,11 +324,9 @@ pub struct DesktopInfo {
     pub version: String,
     pub platform: String,
     pub arch: String,
-    pub config_file: String,
     pub data_dir: String,
     pub default_data_dir: String,
     pub custom_data_dir: bool,
-    pub work_dir: String,
     pub log_dir: String,
 }
 
@@ -344,11 +342,9 @@ pub fn desktop_info(app: AppHandle, state: State<'_, AppState>) -> DesktopInfo {
         version: env!("CARGO_PKG_VERSION").into(),
         platform: std::env::consts::OS.into(),
         arch: std::env::consts::ARCH.into(),
-        config_file: state.paths.config_file.to_string_lossy().to_string(),
         data_dir: state.paths.data_dir().to_string_lossy().to_string(),
         default_data_dir: state.paths.default_data_dir.to_string_lossy().to_string(),
         custom_data_dir: state.paths.is_custom_data_dir(),
-        work_dir: state.paths.work_dir.to_string_lossy().to_string(),
         log_dir: state.paths.log_dir.to_string_lossy().to_string(),
     }
 }

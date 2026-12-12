@@ -16,11 +16,9 @@ export function isDesktop(): boolean {
 export interface EngineStatus {
   url: string | null;
   token?: string;
-  userId: string | null;
   state: "starting" | "ready" | "error" | "stopped";
   error: string | null;
   dataDir: string;
-  workDir: string;
   logDir: string;
   engine: string | null;
   engineKind: string | null;
@@ -37,7 +35,6 @@ export interface HostStatus {
   /** Adjustable limits currently reached by each assistant across this computer’s projects. */
   requestLimitsReached?: Record<string, number>;
   connected: boolean;
-  serverUrl: string | null;
   name: string | null;
   error: string | null;
   mcpCommand: string | null;
@@ -90,11 +87,9 @@ export interface DesktopInfo {
   version: string;
   platform: string;
   arch: string;
-  configFile: string;
   dataDir: string;
   defaultDataDir?: string;
   customDataDir?: boolean;
-  workDir: string;
   logDir: string;
 }
 
@@ -198,9 +193,6 @@ export interface UpdateStatus { ready: string | null; building: UpdateBuild | nu
 export interface FfmpegStatus {
   installed: boolean;
   canInstall: boolean;
-  installDir: string;
-  ffmpegPath: string | null;
-  ffprobePath: string | null;
 }
 
 export interface ExportCopyProgress { bytes: number; total?: number }

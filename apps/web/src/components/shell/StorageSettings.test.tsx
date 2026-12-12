@@ -103,11 +103,11 @@ it("lets the editor move Scarlet's library folder to another drive after checkin
   vi.spyOn(desktop, "measureProjectStorage").mockResolvedValue({});
   vi.spyOn(useProjectStore.getState(), "loadList").mockResolvedValue();
   const infoSpy = vi.spyOn(desktop, "info").mockResolvedValue({
-    version: "0.1.4", platform: "macos", arch: "aarch64", configFile: "/cfg/desktop.json",
+    version: "0.1.4", platform: "macos", arch: "aarch64",
     dataDir: "/Users/ed/Library/Application Support/Scarlet/data",
     defaultDataDir: "/Users/ed/Library/Application Support/Scarlet/data",
     customDataDir: false,
-    workDir: "/work", logDir: "/logs",
+    logDir: "/logs",
   });
   vi.spyOn(desktop, "pickFolder").mockResolvedValue("/Volumes/FastSSD");
   vi.spyOn(desktop, "inspectLibraryTarget").mockResolvedValue({
@@ -137,11 +137,11 @@ it("lets the editor move Scarlet's library folder to another drive after checkin
     expect(dialog.textContent).toContain("/Volumes/FastSSD/Scarlet Library");
 
     infoSpy.mockResolvedValue({
-      version: "0.1.4", platform: "macos", arch: "aarch64", configFile: "/cfg/desktop.json",
+      version: "0.1.4", platform: "macos", arch: "aarch64",
       dataDir: "/Volumes/FastSSD/Scarlet Library",
       defaultDataDir: "/Users/ed/Library/Application Support/Scarlet/data",
       customDataDir: true,
-      workDir: "/work", logDir: "/logs",
+      logDir: "/logs",
     });
     const confirmBtn = [...dialog.querySelectorAll("button")].find(b => b.textContent?.trim() === "Move library")!;
     await act(async () => confirmBtn.click());

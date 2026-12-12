@@ -264,7 +264,7 @@ it("offers to install a missing agent in the app, and says what else is needed",
 });
 
 it("follows this app's own agent host: what it last reported, then each report after", async () => {
-  const host = (name: string): HostStatus => ({ hostId: "local", agents: [], running: [], connected: true, serverUrl: null, name, error: null, mcpCommand: null, configured: true });
+  const host = (name: string): HostStatus => ({ hostId: "local", agents: [], running: [], connected: true, name, error: null, mcpCommand: null, configured: true });
   let tell: (status: HostStatus) => void = () => {};
   const stopped = vi.fn();
   vi.spyOn(desktop, "onHostStatus").mockImplementation(async cb => { tell = cb; return stopped; });
