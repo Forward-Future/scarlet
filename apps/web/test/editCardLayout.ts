@@ -16,7 +16,19 @@ export function checkEditCardLayout(card: string, fullNote: string, player?: str
     `<div data-workspace data-expected="${expected}" style="width: ${stage}px; --review-picture-width: ${picture}px">${card}</div>`).join("");
   const stage = player ? `<div data-workspace class="workspace-stage simple-stage" style="width:1108px;height:960px">${player}</div>` : "";
   const html = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-    <style>${baseCss}\n${workspaceCss}\n${simpleCss}\n${barCss}\n${scrubberCss}\n${reviewCss}\n${pictureCss}</style>${examples}${fullNote}${stage}`;
+    <style>${baseCss}\n${workspaceCss}\n${simpleCss}\n${barCss}\n${scrubberCss}\n${reviewCss}\n${pictureCss}
+      .edit-card { animation: none; }
+    </style>${examples}${fullNote}${stage}`;
+  // The serialized app has no ResizeObserver. Like the player, follow the monitor as
+  // WebKit resolves the container queries, then check the edges on a separate layout pass.
+  const waitFor = player && `(() => {
+    const preview = document.querySelector('.simple-stage .cut-preview');
+    const width = preview.querySelector('.watch-monitor').clientWidth;
+    if (width > 0 && preview.dataset.measuredWidth === String(width)) return true;
+    preview.style.setProperty('--review-picture-width', width + 'px');
+    preview.dataset.measuredWidth = String(width);
+    return false;
+  })()`;
   const measure = `(() => {
     const failures = [];
     // WebKit can round a fractional box up for scrollWidth and down for clientWidth.
@@ -57,10 +69,6 @@ export function checkEditCardLayout(card: string, fullNote: string, player?: str
     const player = document.querySelector('.simple-stage .cut-preview');
     if (player) {
       const rect = selector => player.querySelector(selector).getBoundingClientRect();
-      // The serialized player has no live resize observer. Apply its measured frame width.
-      player.style.setProperty('--review-picture-width', rect('.watch-monitor').width + 'px');
-      // Measure the resting gap, after the card rises into place.
-      player.querySelector('.edit-card').getAnimations().forEach(animation => animation.finish());
       const card = rect('.edit-card');
       const above = card.top - Math.max(rect('.monitor-playback').bottom, rect('.monitor-controls').bottom);
       const below = rect('.timeline-panel').top - card.bottom;
@@ -78,7 +86,7 @@ export function checkEditCardLayout(card: string, fullNote: string, player?: str
     return { failures, separated: notes.length > 1 && notes.every((box, i) => !i || box.top >= notes[i - 1].bottom) };
   })()`;
   const output = execFileSync("xcrun", ["swift", join(import.meta.dirname, "measureLayout.swift")], {
-    input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 60_000,
+    input: JSON.stringify({ html, waitFor, measure }), encoding: "utf8", timeout: 60_000,
   });
   expect(JSON.parse(output)).toEqual({ failures: [], separated: true });
 }
