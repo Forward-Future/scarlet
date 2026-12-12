@@ -4,7 +4,8 @@
   padding-inline: var(--stage-pad-x);
 }
 .simple-stage:not(:has(> .notes-mode-head)) .cut-preview:not([data-expanded]) > .stage-topbar {
-  margin-inline: calc(-1 * var(--stage-pad-x));
+  min-height: 48px;
+  margin: 0 calc(-1 * var(--stage-pad-x));
   padding: 6px var(--stage-pad-x);
 }
 .watch-viewport:has(> .review-bar[data-basic]) {

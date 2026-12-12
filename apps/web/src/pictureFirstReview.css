@@ -8,8 +8,10 @@
   gap: 8px 24px;
   min-width: 0;
   min-height: 79px;
-  margin: 0;
-  padding: 10px 0;
+  /* A height-limited picture shouldn't force a second row of actions and shrink itself again. */
+  max-width: max(681px, var(--review-picture-width, 100%));
+  margin: 0 auto 8px;
+  padding: 6px 0;
   background: transparent;
   border: 0;
   border-top: 1px solid #373737;
@@ -36,7 +38,9 @@
   font-weight: 600;
   letter-spacing: -.01em;
 }
-[data-workspace] .edit-card-heading :is(.edit-card-time, .edit-card-check-time) {
+[data-workspace] .edit-card-heading .edit-card-time,
+.edit-card-full-note .edit-card-check-time,
+[data-workspace] .edit-card-check-time {
   flex: none;
   color: var(--color-warn);
   font: 500 13px/20px var(--font-time);
@@ -44,20 +48,36 @@
   white-space: nowrap;
 }
 [data-workspace] .edit-card-heading .edit-card-time { color: var(--color-muted); }
-[data-workspace] .edit-card-heading .preference-select.compact { font-size: 13px; line-height: 20px; gap: 7px; }
 [data-workspace] .edit-card-heading + div .edit-card-title {
   color: #c6c6c8;
   font-size: 15px;
   line-height: 21px;
   white-space: normal;
 }
-[data-workspace] .edit-card-title:focus-visible { outline-offset: -1px; }
+[data-workspace] .edit-card-title:focus-visible { outline: 1px solid var(--color-focus); outline-offset: -1px; }
+.edit-card-full-cue + .edit-card-full-cue { margin-top: 8px; }
+.edit-card-full-cue .edit-card-check-time { margin-right: 8px; }
 .edit-card-full-note .edit-card-reason { margin-top: 6px; color: var(--color-muted); }
 
 /* Keep real comparisons together, including the original phrase for a cut. */
-[data-workspace] .edit-card-row { font-size: 14px; line-height: 19px; }
-[data-workspace] .edit-card-row .edit-card-title { font-size: 14px; line-height: 19px; }
-[data-workspace] .edit-card-label { font-size: 12.5px; }
+[data-workspace] .edit-card-row { font-size: 15px; line-height: 21px; }
+[data-workspace] .edit-card-row .edit-card-title { font-size: inherit; line-height: inherit; }
+[data-workspace] .edit-card-label { color: var(--color-muted); font-size: 13px; font-weight: 600; }
+[data-workspace] .edit-card-row[data-label="After"] :is(.edit-card-label, .edit-card-what) {
+  color: var(--color-fg);
+  font-weight: 600;
+}
+[data-workspace] .edit-card-row[data-label="Review"] { color: #dedee0; }
+[data-workspace] .edit-card-row[data-label="Review"] .edit-card-label { color: var(--color-warn); }
+[data-workspace] .edit-card-text { gap: 2px; }
+[data-workspace] .edit-card-row + .edit-card-row[data-label="Review"] { margin-top: 2px; }
+[data-workspace] .edit-card-what .review-removed {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 13%, transparent);
+  font-weight: 500;
+}
+[data-workspace] .edit-card-what .review-removed svg { display: inline-block; margin-right: 4px; vertical-align: -1px; }
 
 [data-workspace] .edit-card-controls :is(.review-actions, .edit-card-acts) {
   min-width: 0;

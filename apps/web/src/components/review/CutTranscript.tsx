@@ -68,7 +68,7 @@ export function CutWordsLine({ timeline, media, range, length, others = [], show
   const result = [left, right].filter(Boolean).join(" ");
   return <>
     <EditCardRow label="Before"><p className="edit-card-what" title={[lead, full || length, end].filter(Boolean).join(" ")}>
-      {lead && lead + " "}<del className="review-removed">{shown || length}</del>{end && " " + end}
+      {lead && lead + " "}<del className="review-removed"><Icon name="scissors" size={13} />{shown || length}</del>{end && " " + end}
     </p></EditCardRow>
     <EditCardRow label="After"><p className="edit-card-what" title={result}>{result}</p></EditCardRow>
   </>;

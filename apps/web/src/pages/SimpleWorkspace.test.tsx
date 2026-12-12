@@ -36,7 +36,7 @@ import { ProjectDeskContext } from "../components/shell/ProjectDeskContext";
 import { cutSource } from "../components/review/retakeLookup";
 import { enqueueImports } from "../components/media/UploadDropzone";
 
-import { openOptions, selectOption } from "../../test/selectOption";
+import { selectOption } from "../../test/selectOption";
 /** A full run spreads this file's tests over SimpleWorkspace.part*.test.tsx. */
 const it = partedIt(vitestIt);
 
@@ -1276,10 +1276,18 @@ it("compares the volume on the applied version, with the question on the final l
   expect([...card.querySelectorAll(".edit-card-what")].map(el => el.textContent)).toEqual(["Cold open 0 dB", "Cold open −6 dB"]);
   expect(card.querySelector(".edit-card-check-body")?.textContent).toBe(check);
   expect(card.querySelector(".edit-card-check-body")?.getAttribute("title")).toContain(reason);
-  expect(card.querySelector(".edit-card-title")).toBeNull();
+  expect(card.querySelector('[aria-label="Review notes"]')).toBeNull();
+  const cue = card.querySelector<HTMLElement>(".edit-card-check-body")!;
+  await click(cue);
+  expect(document.querySelector(".edit-card-full-note")?.textContent).toBe(check + reason);
+  await click(cue);
+  expect(document.querySelector(".edit-card-full-note")).toBeNull();
 });
 
 it("keeps one review line below Before and After even with dozens of warnings", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains("watch-monitor") ? 1060 : 0;
+  });
   const changeId = "chg_approved_2";
   const checks = Array.from({ length: 26 }, (_, i) => ({
     check: `Check overlap ${i + 1}. Make sure the speaker stays in frame and that the last word is audible when the picture changes.`, reviewRange: { start: i / 2, end: (i + 1) / 2 },
@@ -1299,18 +1307,28 @@ it("keeps one review line below Before and After even with dozens of warnings", 
   expect(card.querySelectorAll(".edit-card-check-body")).toHaveLength(1);
   // With no explicit pick, playback opens on the last located warning.
   expect(card.querySelector(".edit-card-check-body")?.textContent).toBe(checks.at(-1)!.check);
-  const picker = card.querySelector<HTMLElement>('[role="combobox"][aria-label="Review notes"]')!;
-  expect(picker.textContent).toBe("26 of 26");
-  const options = await openOptions(picker);
-  expect(options).toHaveLength(26);
-  expect(card.contains(options[0]!)).toBe(false);
+  expect(card.querySelector('[role="combobox"]')).toBeNull();
+  expect(card.textContent).not.toContain("26 of 26");
+  const summary = card.querySelector<HTMLElement>(".edit-card-check-body")!;
+  await act(async () => {
+    summary.focus();
+    summary.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  const full = document.querySelector<HTMLElement>('.edit-card-full-note[aria-label="Review notes"]')!;
+  expect(document.activeElement).toBe(full);
+  const cues = full.querySelectorAll(".edit-card-full-cue");
+  expect(cues).toHaveLength(26);
+  expect(full.querySelector('[role="listbox"]')).toBeNull();
+  expect(card.contains(full)).toBe(false);
   if (process.platform === "darwin") {
     // A cold Mac runner can spend over 20s compiling the Swift layout probe, which has its own 60s limit.
     const { checkEditCardLayout } = await import("../../test/editCardLayout");
-    checkEditCardLayout(card.outerHTML, options[0]!.parentElement!.outerHTML);
+    checkEditCardLayout(card.outerHTML, full.outerHTML, card.closest(".cut-preview")!.outerHTML);
   }
-  await click(options[3]!);
-  expect(picker.textContent).toBe("4 of 26");
+  await click(cues[3]!.querySelector("button")!);
+  expect(document.querySelector(".edit-card-full-note")).toBeNull();
+  expect(document.activeElement).toBe(summary);
+  expect(card.textContent).not.toContain("4 of 26");
   expect(card.querySelector(".edit-card-check-body")?.textContent).toBe(checks[3]!.check);
   expect(card.querySelectorAll(".edit-card-row")).toHaveLength(3);
   expect(buttonIn(card, "Keep")).toBeDefined();
@@ -2117,7 +2135,11 @@ it.each(["list", "review bar"])("plays and replays each warning from one Review 
   expect(panel.querySelector(".edit-card-length")).toBeNull();
   expect(panel.querySelector(".edit-card-heading .edit-card-what")?.textContent).toBe("Joint statement");
   expect(panel.querySelector(".edit-card-heading .edit-card-check-time")).not.toBeNull();
-  expect(panel.querySelector(".edit-card-heading [role=combobox]")?.textContent).toBe("1 of 3");
+  expect(panel.querySelector("[role=combobox]")).toBeNull();
+  expect(panel.textContent).not.toContain("1 of 3");
+  if (from === "list") {
+    expect(panel.closest<HTMLElement>(".cut-preview")!.style.getPropertyValue("--review-picture-width")).toBe("992px");
+  }
   const transport = from === "list" ? container.querySelector(".watch-monitor .player-review-host") : panel;
   expect(transport?.querySelector('button[aria-label="Before"]')).toBeTruthy();
   expect(container.querySelectorAll('button[aria-label="Before"]')).toHaveLength(1);
@@ -2125,13 +2147,19 @@ it.each(["list", "review bar"])("plays and replays each warning from one Review 
   const time = () => panel.querySelector<HTMLButtonElement>("button.edit-card-check-time")!;
   expect([body(), time().textContent]).toEqual(["First overlap", "0:04 – 0:05"]);
   const previews = vi.spyOn(player, "previewRange");
-  const options = await openOptions(panel.querySelector<HTMLElement>('[role="combobox"]')!);
-  expect(options.map(el => el.querySelector(".preference-option-tag")?.textContent)).toEqual(["0:04 – 0:05", "0:11 – 0:12", undefined]);
+  const summary = panel.querySelector<HTMLElement>(".edit-card-check-body")!;
+  await click(summary);
+  const full = document.querySelector<HTMLElement>(".edit-card-full-note")!;
+  const cues = [...full.querySelectorAll(".edit-card-full-cue")];
+  expect(cues.map(el => el.querySelector("button")?.textContent)).toEqual(["0:04 – 0:05", "0:11 – 0:12", undefined]);
+  expect(cues[2]!.textContent).toBe("Check the name throughout.");
+  expect(previews).not.toHaveBeenCalled();
   if (from === "list" && process.platform === "darwin") {
     const { checkEditCardLayout } = await import("../../test/editCardLayout");
-    checkEditCardLayout(panel.outerHTML, options[0]!.parentElement!.outerHTML);
+    checkEditCardLayout(panel.outerHTML, full.outerHTML);
   }
-  await click(options[1]!);
+  await click(cues[1]!.querySelector("button")!);
+  expect(document.querySelector(".edit-card-full-note")).toBeNull();
   expect([body(), time().textContent]).toEqual(["Small text", "0:11 – 0:12"]);
   expect(previews).toHaveBeenLastCalledWith({ start: 9, end: 15 }, expect.any(Number), undefined, false);
   previews.mockClear();
@@ -2139,9 +2167,13 @@ it.each(["list", "review bar"])("plays and replays each warning from one Review 
   expect(previews).toHaveBeenLastCalledWith({ start: 9, end: 15 }, expect.any(Number), undefined, false);
   // An untimed note is still readable and doesn't play the previous warning again.
   previews.mockClear();
-  await selectOption(panel.querySelector<HTMLElement>('[role="combobox"]')!, "Check the name throughout.");
-  expect(body()).toBe("Check the name throughout.");
-  expect(time()).toBeNull();
+  await click(summary);
+  expect(document.querySelector(".edit-card-full-note")?.textContent).toContain("Check the name throughout.");
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  expect(document.querySelector(".edit-card-full-note")).toBeNull();
+  expect([body(), time().textContent]).toEqual(["Small text", "0:11 – 0:12"]);
   expect(previews).not.toHaveBeenCalled();
 }, process.platform === "darwin" ? 65_000 : undefined);
 

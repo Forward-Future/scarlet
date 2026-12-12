@@ -80,6 +80,8 @@ it("shows an interior pause as a duration, and uses a single Cut row without a r
   vi.spyOn(api, "transcript").mockResolvedValue({ id: "tr_mic", mediaId: "mic", segments: [spoken("wait", 10), spoken("here.", 13)] } as Transcript);
   await compare(11, 13);
   expect(line("Before")?.querySelector("del")?.textContent).toBe("2 s");
+  expect(line("Before")?.querySelector('del svg[aria-hidden="true"]')).toBeTruthy();
+  expect(line("After")?.querySelector("del")).toBeNull();
   expect(line("After")?.textContent).toBe("…wait here.");
   await compare(10, 11, { showAfter: false });
   expect(line("Cut")?.textContent).toBe("“wait”");

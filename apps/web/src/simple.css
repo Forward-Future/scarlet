@@ -763,12 +763,7 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 1
   min-width: 0; font-size: 13px; font-weight: 400; line-height: 1.4; color: var(--color-muted); }
 .edit-card-label { font-size: 12px; font-weight: 500; color: var(--color-dim); }
 .edit-card-checks { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
-.edit-card-checks .preference-select.compact { flex: none; min-height: 0; padding: 0 4px; gap: 4px; background: transparent;
-  border: 0; border-radius: 4px; font: 500 11.5px/17px var(--font-time); font-variant-numeric: tabular-nums; color: var(--color-muted); }
-.edit-card-checks .preference-select:is(:hover, [aria-expanded="true"]) { background: var(--color-raised); color: var(--color-fg); }
-.edit-card-check-body, .edit-card-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.edit-card-check-body { flex: 1 1 auto; }
-.edit-card-what { margin: 0; color: var(--color-fg); font-weight: 500; }
+.edit-card-what { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg); font-weight: 500; }
 .edit-card-row[data-label="Before"] .edit-card-what { color: var(--color-muted); font-weight: 400; }
 .edit-card-row:is([data-label="Review"], [data-label="To do"], [data-label="Proposal"], [data-label="Edit"]) .edit-card-title { font-size: inherit; color: inherit; }
 .edit-card-what .review-removed { padding: 0; background: none; color: var(--color-bad); text-decoration: none; }
