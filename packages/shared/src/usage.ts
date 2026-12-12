@@ -63,6 +63,10 @@ export type UsageEntry = z.infer<typeof UsageEntry>;
 
 export const UsageResponse = z.object({
   by: UsageGroupBy, total: UsageTotals, groups: z.array(UsageGroup), entries: z.array(UsageEntry).optional(),
+  /** Settings only needs labels for projects with usage, never their timelines, posters or disk sizes. */
+  projects: z.array(z.object({ id: z.string(), name: z.string(), trashed: z.boolean() })).optional(),
+  /** A single computer can return grouped data instead of sending every run to the renderer. */
+  breakdowns: z.object({ agent: z.array(UsageGroup), model: z.array(UsageGroup), day: z.array(UsageGroup) }).optional(),
   /** Replacement run ids mapped to their predecessors when a project came back to this computer. */
   previousIds: z.record(z.string()).optional(),
 });

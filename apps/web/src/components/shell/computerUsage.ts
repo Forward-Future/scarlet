@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import type { DeviceIdentity, UsageEntry, UsageGroup, UsageTotals } from "@scarlet/shared";
+import type { DeviceIdentity, UsageEntry, UsageGroup, UsageResponse, UsageTotals } from "@scarlet/shared";
 import { clientForDevice, errorMessage } from "../../lib/client";
 import { peerStatus } from "../../lib/deviceScope";
 import { useDeviceList } from "../../lib/linkedDevices";
@@ -10,27 +10,34 @@ interface ProjectMeta {
   computer?: string;
 }
 
-async function readSummary(client: ReturnType<typeof clientForDevice>, includeRuns: boolean) {
-  const byProject = await client.usage("project", { includeRuns });
+async function readSummary(client: ReturnType<typeof clientForDevice>, byProject: UsageResponse) {
   if (byProject.entries) return { entries: byProject.entries, previousIds: byProject.previousIds };
-  const [byAgent, byModel, byDay] = await Promise.all([
+  if (byProject.breakdowns) return { entries: undefined, byProject, ...byProject.breakdowns };
+  // A linked computer on an older release still serves each grouping separately.
+  const [agent, model, day] = await Promise.all([
     client.usage("agent"), client.usage("model"), client.usage("day").catch(() => null),
   ]);
-  return { entries: undefined, byProject, byAgent, byModel, byDay };
+  return { entries: undefined, byProject, agent: agent.groups, model: model.groups, day: day?.groups };
+}
+
+async function readNames(client: ReturnType<typeof clientForDevice>, report: UsageResponse) {
+  const names = new Map<string, ProjectMeta>();
+  if (report.projects) {
+    for (const { id, name, trashed } of report.projects) names.set(id, { name, trashed });
+    return { names, namesComplete: true };
+  }
+  const [projects, trash] = await Promise.all([client.projects().catch(() => null), client.trash().catch(() => null)]);
+  for (const p of trash?.projects ?? []) names.set(p.id, { name: p.name, trashed: true });
+  for (const p of projects?.projects ?? []) names.set(p.id, { name: p.name, trashed: false });
+  return { names, namesComplete: !!projects && !!trash };
 }
 
 async function readUsage(id: string, includeRuns: boolean) {
   // An empty id always reads this computer, even over a project open on a linked computer.
   const client = clientForDevice(id);
-  const [summary, projects, trash] = await Promise.all([
-    readSummary(client, includeRuns),
-    client.projects().catch(() => null),
-    client.trash().catch(() => null),
-  ]);
-  const names = new Map<string, ProjectMeta>();
-  for (const p of trash?.projects ?? []) names.set(p.id, { name: p.name, trashed: true });
-  for (const p of projects?.projects ?? []) names.set(p.id, { name: p.name, trashed: false });
-  return { summary, names, namesComplete: !!projects && !!trash };
+  const report = await client.usage("project", { includeRuns, report: true });
+  const [summary, labels] = await Promise.all([readSummary(client, report), readNames(client, report)]);
+  return { summary, ...labels };
 }
 
 type Report = Awaited<ReturnType<typeof readUsage>>;
@@ -120,10 +127,10 @@ function combine(sources: Source[], selected: string, labelComputers: boolean) {
     if (!includes(source) || summary.entries) continue;
     total = add(total, summary.byProject.total);
     for (const row of summary.byProject.groups) project(source, row.key, row);
-    for (const row of summary.byAgent.groups) count(byAgent, row.key, row);
-    for (const row of summary.byModel.groups) count(byModel, row.key, row);
-    if (!summary.byDay && summary.byProject.total.runs) daysComplete = false;
-    for (const row of summary.byDay?.groups ?? []) count(byDay, row.key, row);
+    for (const row of summary.agent) count(byAgent, row.key, row);
+    for (const row of summary.model) count(byModel, row.key, row);
+    if (!summary.day && summary.byProject.total.runs) daysComplete = false;
+    for (const row of summary.day ?? []) count(byDay, row.key, row);
   }
   const legacy = sources.filter(s => !s.read.summary.entries && s.read.summary.byProject.total.runs);
   const mixed = labelComputers && legacy.length > 0 && sources.filter(s => s.read.summary.entries?.length || s.read.summary.byProject?.total.runs).length > 1;

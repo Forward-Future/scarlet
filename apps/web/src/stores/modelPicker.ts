@@ -104,12 +104,6 @@ function defaultHiddenKey(key: string): boolean {
   return Boolean(RECOMMENDED_MODELS[agent]) && !isRecommendedModel(key);
 }
 
-/** Whether `choices` for `agent` includes at least one recommended frontier model. */
-export function providerHasRecommendedModels(choices: readonly Pick<ModelChoice, "agent" | "key">[], agent: AgentId): boolean {
-  if (!RECOMMENDED_MODELS[agent]) return false;
-  return choices.some(c => c.agent === agent && isRecommendedModel(c.key));
-}
-
 /** Whether the model with this key is left out of the selector. */
 export function isModelHidden(
   prefs: Pick<ModelPreferences, "hidden" | "shown" | "favorites">,
@@ -129,16 +123,19 @@ export function isModelHidden(
   return false;
 }
 
-/** Whether a model choice is hidden, accounting for custom models and whether its provider advertises recommended defaults. */
-export function isChoiceHidden(
+/** Resolve the provider defaults once per catalog, even when several task pickers use the same choices. */
+export function hiddenModelChoices<T extends Pick<ModelChoice, "agent" | "key" | "custom">>(
   prefs: Pick<ModelPreferences, "hidden" | "shown" | "favorites">,
-  choice: Pick<ModelChoice, "agent" | "key" | "custom">,
-  allChoices: readonly Pick<ModelChoice, "agent" | "key">[],
-): boolean {
-  return isModelHidden(prefs, choice.key, {
+  choices: readonly T[],
+): Set<T> {
+  const recommended = new Set<AgentId>();
+  for (const { agent, key } of choices) {
+    if (RECOMMENDED_MODELS[agent] && !recommended.has(agent) && isRecommendedModel(key)) recommended.add(agent);
+  }
+  return new Set(choices.filter(choice => isModelHidden(prefs, choice.key, {
     custom: choice.custom,
-    providerHasRecommended: providerHasRecommendedModels(allChoices, choice.agent),
-  });
+    providerHasRecommended: recommended.has(choice.agent),
+  })));
 }
 
 // Keep independent choices when a previous build saved only some of them. Never
@@ -195,7 +192,8 @@ export const useModelPreferences = create<ModelPreferences>()(persist((set) => (
 export function visibleModelChoices(
   available: ModelChoice[], pick: AgentPick, prefs: Pick<ModelPreferences, "hidden" | "shown" | "favorites">,
 ) {
-  return available.filter(m => !isChoiceHidden(prefs, m, available) ||
+  const hidden = hiddenModelChoices(prefs, available);
+  return available.filter(m => !hidden.has(m) ||
     (m.agent === pick.agent && m.model === pick.model && !prefs.hidden.includes(m.key) && !OPT_IN_PROVIDERS.includes(m.agent)));
 }
 

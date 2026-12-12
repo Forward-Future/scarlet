@@ -419,6 +419,24 @@ it("checks only pending renders for busy projects and still works without the in
   } finally { queries.mockRestore(); }
 });
 
+it("checks render ownership only when the inventory finds an output", async () => {
+  const { ctx } = workspace;
+  const dir = ctx.paths.renders(id);
+  ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)")
+    .run("rnd_owned", id, "key", "v1", "export", "done", JSON.stringify({ export: { owner: "window" } }), "now");
+  writeFileSync(join(dir, "unrelated.mp4"), "original");
+  const queries = vi.spyOn(ctx.db, "prepare");
+  const checkedOwners = () => queries.mock.calls.some(([sql]) => sql.includes("$.export.owner"));
+  try {
+    expect((await storageProjects(ctx))[0]?.renders).toEqual([]);
+    expect(checkedOwners()).toBe(false);
+    writeFileSync(join(dir, "rnd_owned.mp4"), "saving");
+    writeFileSync(join(dir, "rnd_finished.mp4"), "preview");
+    expect((await storageProjects(ctx))[0]?.renders).toEqual(["rnd_finished.mp4"]);
+    expect(checkedOwners()).toBe(true);
+  } finally { queries.mockRestore(); }
+});
+
 it("skips timeline history when the edits already account for every graphic", async () => {
   const { ctx } = workspace;
   const ids = Array.from({ length: 100 }, (_, n) => "med_graphic" + n);

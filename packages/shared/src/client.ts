@@ -798,8 +798,10 @@ export class ScarletClient extends ClientTransport {
   projectUsage(projectId: string, by: Exclude<UsageGroupBy, "project"> = "thread") {
     return this.get<UsageResponse>(`/projects/${apiPathId(projectId)}/usage?by=${by}`);
   }
-  usage(by: UsageGroupBy = "project", options?: { includeRuns?: boolean }) {
-    return this.get<UsageResponse>(withQuery("/usage", { by, includeRuns: options?.includeRuns ? "1" : undefined }));
+  usage(by: UsageGroupBy = "project", options?: { includeRuns?: boolean; report?: boolean }) {
+    return this.get<UsageResponse>(withQuery("/usage", {
+      by, includeRuns: options?.includeRuns ? "1" : undefined, report: options?.report ? "1" : undefined,
+    }));
   }
   hosts() {
     return this.get<{ hosts: AgentHost[] }>("/hosts");

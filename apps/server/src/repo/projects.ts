@@ -1,6 +1,7 @@
-import { aspectSize, ChatModel, MediaAsset, Project, ProjectSettings, StyleGuide, Timeline, timelineDuration, type Change, type Note } from "@scarlet/timeline";
+import { aspectSize, ChatModel, MediaAsset, Project, ProjectSettings, StyleGuide, Timeline, timelineDuration, type Note } from "@scarlet/timeline";
 import { buildThreads, filterBranchReview, mayHaveFlaggedEdits, reviewDecisionSteps, type ProjectSummary, type ReviewDecisionOptions, type Task, type Thread } from "@scarlet/shared";
 import { now, type Db } from "../db.js";
+import type { ChangesRepo } from "./changes.js";
 import type { JsonStore } from "./store.js";
 import type { VersionsRepo } from "./versions.js";
 
@@ -43,7 +44,7 @@ type ReviewCount = { revision: number; rowRevision?: number; count: number };
 export class ProjectsRepo {
   private libraryRead?: Promise<ProjectSummary[]>;
   private readonly builtThreads = new Map<string, { revision: number; branch?: string; threads: readonly Thread[] }>();
-  constructor(private readonly db: Db, private readonly review: { changes: JsonStore<Change>; tasks: JsonStore<Task>; notes: JsonStore<Note>; versions?: VersionsRepo }) {}
+  constructor(private readonly db: Db, private readonly review: { changes: ChangesRepo; tasks: JsonStore<Task>; notes: JsonStore<Note>; versions?: VersionsRepo }) {}
 
   /**
    * The project's requests as its chat groups them. One thread is found only by linking every edit, request and note
@@ -95,7 +96,7 @@ export class ProjectsRepo {
 
   private *reviewCount(project: Omit<Project, "media">, hasPendingTask: boolean): Generator<void, number> {
     const { id: projectId, branch = "main", head } = project;
-    const changes = this.review.changes.select("project_id = ?", [projectId], "created_at DESC");
+    const changes = this.review.changes.select("project_id = ?", [projectId], "created_at DESC", hasPendingTask ? "all" : "unlessSettled");
     // A finished project with no proposal or flagged edit needs none of its old requests or notes.
     if (!hasPendingTask && !changes.some(c => c.state === "ready") && !mayHaveFlaggedEdits(changes)) {
       yield;

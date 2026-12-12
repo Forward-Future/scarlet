@@ -79,3 +79,55 @@ it("keeps the start of a history that is too long to remember in full", () => {
   expect(validate.mock.calls.length).toBeGreaterThan(0);
   expect(validate.mock.calls.length).toBeLessThan(first.length / 2);
 });
+
+it("reuses only complete, settled lists for the library and checks every change when any one needs review", () => {
+  const saved = saveChange();
+  const review = () => repos.changes.select("project_id = ?", [saved.projectId], "created_at DESC", "unlessSettled");
+  for (let i = 0; i < 2; i++) expect(review()).toEqual([]);
+  expect(repos.changes.select()).toEqual([saved]);
+
+  const flagged = repos.changes.put({ ...saved, id: "flagged", timelineEdits: [{ ...saved.timelineEdits![0]!, check: "Check this name." }] });
+  for (let i = 0; i < 2; i++) expect(review()).toEqual(expect.arrayContaining([saved, flagged]));
+  repos.changes.remove(flagged.id);
+  expect(review()).toEqual([]);
+  // A pending proposal needs the rest of its thread even when every earlier save was settled.
+  const ready = repos.changes.put({ ...saved, id: "ready", state: "ready" });
+  for (let i = 0; i < 2; i++) expect(review()).toEqual(expect.arrayContaining([saved, ready]));
+});
+
+it("leaves old cut readings and pending spot checks in the decoded history on every read", () => {
+  const saved = saveChange();
+  const old = repos.changes.put({ ...saved, id: "old", leftOut: { joins: [] } });
+  const ready = repos.changes.put({ ...saved, id: "ready", state: "ready" });
+  const history = () => repos.changes.history(saved.projectId, undefined, true);
+  history();
+  expect(history()).toEqual(expect.arrayContaining([JSON.stringify(saved), old, ready]));
+  expect(repos.changes.history(saved.projectId, "approved", false)).toEqual(expect.arrayContaining([saved, old]));
+
+  const patch = db.prepare("UPDATE changes SET json = json_set(json, '$.description', ?) WHERE id = ?");
+  expect(() => db.transaction(() => {
+    patch.run("Replaced", saved.id);
+    expect(history()).toContainEqual({ ...saved, description: "Replaced" });
+    throw Error("rollback");
+  })()).toThrow("rollback");
+  expect(history()).toContain(JSON.stringify(saved));
+  db.prepare("UPDATE changes SET json = json_remove(json, '$.author') WHERE id = ?").run(saved.id);
+  expect(history).toThrow("Saved changes record is invalid");
+});
+
+it("bounds reusable edit text and never exposes a mutable cached record", () => {
+  const saved = saveChange();
+  const description = "x".repeat(390_000);
+  for (let i = 0; i < 14; i++) repos.changes.put({ ...saved, id: "edit" + i, description });
+  repos.changes.put({ ...saved, id: "large", description: "x".repeat(530_000) });
+  const history = () => repos.changes.history(saved.projectId, undefined, true);
+  history();
+  const rows = history();
+  const reused = rows.filter(row => typeof row === "string");
+  expect(reused.length).toBeGreaterThan(1);
+  expect(reused.reduce((n, row) => n + row.length, 0)).toBeLessThanOrEqual(4 * 1024 * 1024);
+  const large = rows.find(row => typeof row !== "string" && row.id === "large");
+  if (!large || typeof large === "string") throw Error("Oversized edit was retained");
+  large.timelineEdits![0]!.label = "Private";
+  expect(repos.changes.get("large")!.timelineEdits![0]!.label).toBe("Caption");
+});

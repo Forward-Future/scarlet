@@ -3,7 +3,7 @@
  * now, unless a report came first. `read` answering nothing leaves things as they are. Returns the cleanup.
  */
 export function followDesktop<T>(listen: (on: (value: T) => void) => Promise<() => void>, read: () => Promise<T | null | undefined>,
-  show: (value: T) => void): () => void {
+  show: (value: T) => void, unavailable?: () => void): () => void {
   let alive = true;
   let received = false;
   const listening = listen(value => {
@@ -14,7 +14,7 @@ export function followDesktop<T>(listen: (on: (value: T) => void) => Promise<() 
     if (!alive) return;
     const latest = await read();
     if (alive && !received && latest) show(latest);
-  }).catch(() => undefined);
+  }).catch(() => { if (alive && !received) unavailable?.(); });
   return () => {
     alive = false;
     void listening.then(off => off()).catch(() => undefined);

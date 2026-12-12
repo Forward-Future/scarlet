@@ -1,5 +1,5 @@
 import { BROLL_CONTIGUOUS_GAP, matchesEdit, REVISED_CHECK, stretchesContiguous, type EditKind, type EditRef, type ThreadEdit } from "@scarlet/shared";
-import { type TimeRange } from "@scarlet/timeline";
+import { intervalCandidates, type TimeRange } from "@scarlet/timeline";
 import { createContext, useContext } from "react";
 import { editRowTitle } from "../../lib/editKind";
 import { editKey } from "../../lib/editMoments";
@@ -523,75 +523,107 @@ export function mergeReviewChecks(edit: ThreadEdit, railRow?: Pick<UnifiedRailRo
 
 const sameRows = (a: readonly UnifiedRailRow[], b: readonly UnifiedRailRow[]) => a.length === b.length && a.every((row, i) => row === b[i]);
 
+type OrderedRow = RailRow & { sourceOrder: number };
+type RowGroup = { rows: OrderedRow[]; order: number };
+
+/**
+ * Skip unrelated groups when combining requests. The matching rules below still decide every merge.
+ * An edit can move arbitrarily far after a revision, as can a graphic or a shot in the same B-roll
+ * section, so index their identities separately from nearby or overlapping timeline stretches.
+ */
+function reviewCandidates(rows: OrderedRow[], owner: Map<OrderedRow, RowGroup>) {
+  const keyed = new Map<string, OrderedRow[]>();
+  const timed = rows.filter(row => row.stretch);
+  const nearby = intervalCandidates(timed, row => row.stretch!.start, row => Math.max(row.stretch!.start, row.stretch!.end));
+  // Subtracting the margin can round past an exact match (1.1 - 1 > 0.1).
+  // Widen only the lookup. The matching rules below still decide the exact boundary.
+  const margin = Math.max(NEAR_START, SAME_STRETCH, BROLL_CONTIGUOUS_GAP) + 1e-9;
+  return (row: OrderedRow) => {
+    const candidates = new Set<RowGroup>();
+    const consider = (previous: OrderedRow) => {
+      const group = owner.get(previous);
+      if (group) candidates.add(group);
+    };
+    const index = (key: string) => {
+      const previous = keyed.get(key);
+      if (previous) {
+        previous.forEach(consider);
+        previous.push(row);
+      } else keyed.set(key, [row]);
+    };
+    for (const { edit } of row.members) {
+      index("edit:" + editKey(edit));
+      for (const ref of edit.previous) index("edit:" + editKey(ref));
+      for (const ref of edit.joined ?? []) index("edit:" + editKey(ref));
+    }
+    // Even an otherwise non-combinable row can join a group by identity, then match a later row.
+    for (const id of row.overlayClipIds ?? []) index("overlay:" + id);
+    if (row.brollSectionId) index("section:" + row.brollSectionId);
+    if (row.combinable && row.stretch) {
+      const { start, end } = row.stretch;
+      nearby(start - margin, Math.max(start, end) + margin).forEach(consider);
+    }
+    // Keep the original choice of newest match, or oldest target for a B-roll bridge.
+    return [...candidates].sort((a, b) => a.order - b.order);
+  };
+}
+
 /** Combine structured thread reports into unified rows. */
 function synthesizeUnifiedRows(infos: ReadonlyMap<string, RailInfo>): UnifiedRailRow[] {
-  const allRows: (RailRow & { sourceOrder: number })[] = [];
+  const allRows: OrderedRow[] = [];
   for (const info of infos.values()) {
     info.rows.forEach((row, sourceOrder) => allRows.push({ ...row, sourceOrder }));
   }
 
   // Group in chronological thread order so earlier edits seed groups and later requests combine into them.
-  allRows.sort((a, b) => a.threadOrder - b.threadOrder || a.sourceOrder - b.sourceOrder);
-
-  const groups: { rows: (RailRow & { sourceOrder: number })[] }[] = [];
+  const byRequest = (a: OrderedRow, b: OrderedRow) => a.threadOrder - b.threadOrder || a.sourceOrder - b.sourceOrder;
+  allRows.sort(byRequest);
+  const groups = new Set<RowGroup>();
+  const owner = new Map<OrderedRow, RowGroup>();
+  const candidatesFor = reviewCandidates(allRows, owner);
+  const append = (group: RowGroup, row: OrderedRow) => {
+    group.rows.push(row);
+    owner.set(row, group);
+  };
   for (const row of allRows) {
-    // Cross-thread copies of the exact same applied edit (such as its owning request plus another request that flagged
-    // it) always collapse into one row, even when both still need review or the edit is non-combinable.
-    let sameEditMatch: { rows: (RailRow & { sourceOrder: number })[] } | undefined;
-    for (let i = groups.length - 1; i >= 0; i--) {
-      const candidate = groups[i]!;
-      if (candidate.rows.some(r => r.threadId === row.threadId)) continue;
-      if (candidate.rows.some(prev => rowsShareSameEdit(prev, row))) {
-        sameEditMatch = candidate;
-        break;
-      }
-    }
-    if (sameEditMatch) {
-      sameEditMatch.rows.push(row);
+    const candidates = candidatesFor(row);
+    // A copy of the same applied edit takes precedence, even when both rows still need review.
+    const sameEdit = candidates.findLast(group => !group.rows.some(r => r.threadId === row.threadId)
+      && group.rows.some(prev => rowsShareSameEdit(prev, row)));
+    if (sameEdit) {
+      append(sameEdit, row);
       continue;
     }
-    if (!row.combinable) {
-      groups.push({ rows: [row] });
-      continue;
-    }
-    // Contiguous B-roll edits belonging to the same continuous B-roll section always collapse into one line item,
-    // even within the same request or when multiple shots are flagged, and merge transitively when a middle shot bridges them.
+    // A middle shot can bridge multiple groups, including shots in the same request. Redirect the
+    // earlier rows to their new owner so later requests can still find any part of the section.
     if (isContinuousBrollRow(row)) {
-      const brollMatches: { rows: (RailRow & { sourceOrder: number })[] }[] = [];
-      for (const candidate of groups) {
-        if (!candidate.rows[0]!.combinable || !isPureBrollGroup(candidate.rows)) continue;
-        if (candidate.rows.some(prev => sameContinuousBroll(prev, row))) brollMatches.push(candidate);
-      }
-      if (brollMatches.length) {
-        const target = brollMatches[0]!;
-        for (let k = 1; k < brollMatches.length; k++) {
-          const extra = brollMatches[k]!;
-          target.rows.push(...extra.rows);
-          const idx = groups.indexOf(extra);
-          if (idx >= 0) groups.splice(idx, 1);
+      const matches = candidates.filter(group => group.rows[0]!.combinable && isPureBrollGroup(group.rows)
+        && group.rows.some(prev => sameContinuousBroll(prev, row)));
+      const target = matches[0];
+      if (target) {
+        for (const extra of matches.slice(1)) {
+          for (const member of extra.rows) append(target, member);
+          groups.delete(extra);
         }
-        target.rows.push(row);
-        target.rows.sort((a, b) => a.threadOrder - b.threadOrder || a.sourceOrder - b.sourceOrder);
+        append(target, row);
+        if (matches.length > 1) target.rows.sort(byRequest);
         continue;
       }
     }
-    let match: { rows: (RailRow & { sourceOrder: number })[] } | undefined;
-    for (let i = groups.length - 1; i >= 0; i--) {
-      const candidate = groups[i]!;
-      if (!candidate.rows[0]!.combinable) continue;
-      if (!isContinuousBrollRow(row) && isContinuousBrollGroup(candidate.rows)) continue;
-      if (candidate.rows.some(r => r.threadId === row.threadId)) continue;
-      if (candidate.rows.some(isActiveRow) && isActiveRow(row)) continue;
-      if (candidate.rows.some(prev => rowsMatch(prev, row))) {
-        match = candidate;
-        break;
-      }
+    const match = row.combinable && candidates.findLast(group => group.rows[0]!.combinable
+      && (isContinuousBrollRow(row) || !isContinuousBrollGroup(group.rows))
+      && !group.rows.some(r => r.threadId === row.threadId)
+      && !(isActiveRow(row) && group.rows.some(isActiveRow))
+      && group.rows.some(prev => rowsMatch(prev, row)));
+    if (match) append(match, row);
+    else {
+      const group = { rows: [row], order: owner.size };
+      groups.add(group);
+      owner.set(row, group);
     }
-    if (match) match.rows.push(row);
-    else groups.push({ rows: [row] });
   }
 
-  return groups.map(group => synthesizeRow(group.rows));
+  return Array.from(groups, group => synthesizeRow(group.rows));
 }
 
 export interface RailLingerLookup {

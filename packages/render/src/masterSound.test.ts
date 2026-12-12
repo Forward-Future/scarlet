@@ -364,6 +364,34 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     expect((await fs.readdir(cache)).filter(name => name.includes(".mp4.flac-"))).toHaveLength(2);
   }, 60_000);
 
+  it("uses only audible preview copies in the section and keeps the original catalog for a retry", async () => {
+    const source = project.media[0]!;
+    const inputs = { ...project, media: [source, { ...source, id: "silent", hasAudio: false }, { ...source, id: "later" }] };
+    const timeline = withMaster([]);
+    timeline.tracks[1]!.clips.push(makeMediaClip("silent", 0, 2, 0), makeMediaClip("later", 0, 2, 6));
+    const cache = path.join(dir, "section-copies");
+    await fs.mkdir(cache);
+    const range = { start: 0, end: 1 };
+    const options = { mediaRoot: dir, temporaryLevels: true };
+    const original = await renderSectionSound(inputs, timeline, range, cache, options);
+    const copy = path.join(dir, "quiet.wav");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-i", source.path, "-af", "volume=0.25", copy]);
+    const requested: string[] = [];
+    const play = (file?: string) => renderSectionSound(inputs, timeline, range, cache, {
+      ...options, previewSound: async asset => {
+        requested.push(asset.id);
+        return file ? { ...asset, path: file, hash: file } : undefined;
+      },
+    });
+    const preview = await play(copy);
+    expect(preview).not.toBe(original);
+    expect(level(await samples(original), 0, SR) - level(await samples(preview), 0, SR)).toBeCloseTo(12, 0);
+    expect(await play()).toBe(original);
+    expect(await play("missing-copy.wav")).toBe(original);
+    expect(requested).toEqual(["tone", "tone", "tone"]);
+    expect(inputs.media[0]).toBe(source);
+  });
+
   it("checks nested clip, track and master measurements without changing explicit gains or the saved edit", async () => {
     const effect: Effect = { type: "loudnorm", params: { i: -17 }, enabled: true };
     const fixed: Effect = { ...effect, params: { measured: -20 } };

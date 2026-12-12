@@ -282,6 +282,47 @@ it("follows this app's own agent host: what it last reported, then each report a
   expect(container.textContent).toBe("none");
 });
 
+it("shares one live host across cards and drops the snapshot when the last one leaves", async () => {
+  const host = (name: string): HostStatus => ({ hostId: "local", agents: [], running: [], connected: true, name, error: null, mcpCommand: null, configured: true });
+  const off = vi.fn();
+  let notify!: (status: HostStatus) => void;
+  const listen = vi.spyOn(desktop, "onHostStatus").mockImplementation(async cb => { notify = cb; return off; });
+  const read = vi.spyOn(desktop, "hostStatus").mockResolvedValueOnce(host("initial")).mockResolvedValueOnce(host("new"));
+  function Host() { return <p>{useLocalHost()?.name ?? "none"}</p>; }
+  const showCards = (ids: number[]) => act(async () => root.render(ids.map(id => <Host key={id} />)));
+  await showCards([1, 2]);
+  expect(container.textContent).toBe("initialinitial");
+  await act(async () => notify(host("live")));
+  await showCards([2, 3]);
+  expect(container.textContent).toBe("livelive");
+  expect(listen).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(off).not.toHaveBeenCalled();
+  await showCards([]);
+  expect(off).toHaveBeenCalledTimes(1);
+  await act(async () => notify(host("late")));
+  await showCards([4]);
+  expect(container.textContent).toBe("new");
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it.each(["listen", "read"])("retries a failed host %s when another card opens", async failure => {
+  const off = vi.fn();
+  const listen = vi.spyOn(desktop, "onHostStatus").mockResolvedValue(off);
+  const read = vi.spyOn(desktop, "hostStatus").mockResolvedValue({
+    hostId: "local", agents: [], running: [], connected: true, name: "Studio", error: null, mcpCommand: null, configured: true,
+  });
+  if (failure === "listen") listen.mockRejectedValueOnce(new Error("Not ready"));
+  else read.mockRejectedValueOnce(new Error("Not ready"));
+  function Host() { return <p>{useLocalHost()?.name ?? "none"}</p>; }
+  await act(async () => root.render(<><Host /></>));
+  expect(container.textContent).toBe("none");
+  await act(async () => root.render(<><Host /><Host /></>));
+  expect(container.textContent).toBe("StudioStudio");
+  expect(listen).toHaveBeenCalledTimes(2);
+  expect(off).toHaveBeenCalledTimes(failure === "read" ? 1 : 0);
+});
+
 it("offers a newer version of an installed tool, updates it with one press and says how it went", async () => {
   const { AgentUpdate } = await import("./AgentSignIn");
   const codex: AgentAvailability = { id: "codex", installed: true, loggedIn: true, auth: "subscription", version: "0.50.0" };

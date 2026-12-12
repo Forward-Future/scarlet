@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { z } from "zod/v3";
 import { namedTimelineEdits, ApproveRequest, FlagEditRequest, KeepEditsRequest, UnkeepEditsRequest, CutChoicesRequest, ChangeState, DialogueCutsRequest, ProposeChangeRequest, ReviseRequest, StagedCutRevision } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
+import { PEER_HEADER } from "../devices/origin.js";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import { approveChange, refreshEmptyLeftOut, changeDiff, flagEdit, keepEdits, keptEdits, unkeepEdits, saveCutAssessments, saveCutChoices, prepareCutReview, proposeChange, scheduleSpotCheck, submitDialogueCuts, rejectChange, reopenChange, reviseChange, reviseStagedCut, withSpotCapability } from "../services/changes.js";
@@ -112,10 +113,13 @@ export function changeRoutes(ctx: Ctx) {
   r.get("/projects/:id/changes", (c) => {
     const project = requireProjectHeader(ctx, c.req.param("id"));
     const state = c.req.query("state");
-    const changes = ctx.repos.changes.select("project_id = ?" + (state ? " AND state = ?" : ""),
-      state ? [project.id, ChangeState.parse(state)] : [project.id], "created_at DESC").map(change => refreshEmptyLeftOut(ctx, project, change));
-    for (const change of changes) scheduleSpotCheck(ctx, change, project.settings.fps);
-    return c.json({ changes });
+    // Peer replies always go through the media path filter in c.json.
+    const rows = ctx.repos.changes.history(project.id, state ? ChangeState.parse(state) : undefined, c.req.header(PEER_HEADER) !== "1");
+    const changes = rows.map(change => typeof change === "string" ? change : refreshEmptyLeftOut(ctx, project, change));
+    for (const change of changes) if (typeof change !== "string") scheduleSpotCheck(ctx, change, project.settings.fps);
+    if (!changes.some(change => typeof change === "string")) return c.json({ changes });
+    const json = changes.map(change => typeof change === "string" ? change : JSON.stringify(change));
+    return c.body(`{"changes":[${json.join(",")}]}`, 200, { "Content-Type": "application/json" });
   });
 
   r.on("GET", ["/changes/:changeId", "/projects/:projectId/changes/:changeId"], async (c) => {

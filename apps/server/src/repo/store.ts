@@ -67,10 +67,13 @@ export class JsonStore<T extends { id: string }> {
   }
 
   select(where = "1=1", params: unknown[] = [], orderBy = "created_at ASC"): T[] {
-    const rows = this.db
+    return this.parseRows(this.rows(where, params, orderBy));
+  }
+
+  protected rows(where: string, params: unknown[], orderBy: string) {
+    return this.db
       .prepare(`SELECT json FROM ${this.table} WHERE ${where} ORDER BY ${orderBy}`)
       .all(...params) as Array<{ json: string }>;
-    return this.parseRows(rows);
   }
 
   protected parseRows(rows: { json: string }[]): T[] {
@@ -92,36 +95,51 @@ export class JsonStore<T extends { id: string }> {
  * another engine's writes and transaction rollbacks are visible, and callers always get their own copy.
  */
 export class ReviewStore<T extends { id: string }> extends JsonStore<T> {
-  private readonly validated = new Set<string>();
+  // Keep one bit alongside the validated text for records that also need no further work on a history read.
+  private readonly validated = new Map<string, boolean>();
   private characters = 0;
+
+  protected settled(_doc: T): boolean { return false; }
 
   override parse(json: string): T {
     return this.validated.has(json) ? JSON.parse(json) as T : super.parse(json);
   }
 
   protected override parseRows(rows: { json: string }[]): T[] {
+    return this.mapRows(rows, doc => doc);
+  }
+
+  protected mapRows<R>(rows: { json: string }[], read: (doc: T) => R, reuse?: (json: string) => R): R[] {
     // A save can hold hundreds of edits. Give changes most of the 12 MiB text budget
     // (two bytes per character). Finish a long scan without evicting its beginning.
     const budget = (this.table === "changes" ? 4 : 1) * 1024 * 1024;
     const limit = 2048;
     let remaining = budget;
-    const next = new Set<string>();
+    const next = new Map<string, boolean>();
     const docs = rows.map(({ json }) => {
-      const known = this.validated.has(json);
-      const doc = known ? JSON.parse(json) as T : super.parse(json);
-      if (next.size < limit && json.length <= Math.min(remaining, 512 * 1024) && (known || JSON.stringify(doc) === json)) {
-        next.add(json);
+      const settled = this.validated.get(json);
+      const fits = next.size < limit && json.length <= Math.min(remaining, 512 * 1024);
+      if (settled !== undefined) {
+        if (fits) {
+          next.set(json, settled);
+          remaining -= json.length;
+        }
+        return settled && reuse ? reuse(json) : read(JSON.parse(json) as T);
+      }
+      const doc = super.parse(json);
+      if (fits && JSON.stringify(doc) === json) {
+        next.set(json, this.settled(doc));
         remaining -= json.length;
       }
-      return doc;
+      return read(doc);
     });
     // A smaller follow-up query (such as hand-offs after the conversation) should
     // not discard the main list. Evict the oldest entries only after reading the batch.
-    for (const json of next) {
+    for (const [json, settled] of next) {
       if (!this.validated.delete(json)) this.characters += json.length;
-      this.validated.add(json);
+      this.validated.set(json, settled);
     }
-    for (const json of this.validated) {
+    for (const json of this.validated.keys()) {
       if (this.validated.size <= limit && this.characters <= budget) break;
       this.validated.delete(json);
       this.characters -= json.length;

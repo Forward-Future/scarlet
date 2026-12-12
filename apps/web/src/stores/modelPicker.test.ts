@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it } from "vitest";
 import { isConfiguredAgent, type OnlineAgent } from "./hosts";
-import { isChoiceHidden, isModelHidden, newProjectModel, useModelPreferences } from "./modelPicker";
+import { hiddenModelChoices, isModelHidden, newProjectModel, useModelPreferences } from "./modelPicker";
 
 beforeEach(() => useModelPreferences.setState({ hidden: [], shown: [], favorites: [] }));
 
@@ -119,8 +119,17 @@ it("only enables the recommended frontier models by default for Claude Code, Cod
     { agent: "codex" as const, key: "codex:studio-model", custom: true },
     { agent: "gemini" as const, key: "gemini:gemini-3-pro" },
   ];
-  expect(isChoiceHidden(prefs(), catalog[1]!, catalog)).toBe(false);
-  expect(isChoiceHidden(prefs(), catalog[2]!, catalog)).toBe(false);
+  const hidden = hiddenModelChoices(prefs(), catalog);
+  expect(hidden.has(catalog[1]!)).toBe(false);
+  expect(hidden.has(catalog[2]!)).toBe(false);
+});
+
+it("resolves recommended models anywhere in each catalog and respects explicit choices", () => {
+  const catalog = ["older", "custom", "shown", "star", "opus"].map(model =>
+    ({ key: "claude:" + model, agent: "claude" as const, custom: model === "custom" }));
+  const prefs = { hidden: ["claude:opus"], shown: ["claude:shown"], favorites: ["claude:star"] };
+  expect([...hiddenModelChoices(prefs, catalog)].map(c => c.key)).toEqual(["claude:older", "claude:opus"]);
+  expect(hiddenModelChoices(prefs, catalog.slice(0, -1)).size).toBe(0);
 });
 
 it("restores a default, favorites and tuning independently from a partial older snapshot", async () => {

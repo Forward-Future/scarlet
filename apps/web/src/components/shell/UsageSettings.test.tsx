@@ -68,6 +68,30 @@ it("puts the day's work under Today on the editor's own clock, not the UTC day",
   }
 });
 
+it("loads the report in one request without reading the project library or Trash", async () => {
+  const usage = vi.spyOn(api, "usage").mockResolvedValue({
+    by: "project", total: totals(4), groups: [{ key: "prj_1", ...totals(4) }],
+    projects: [{ id: "prj_1", name: "Interview", trashed: true }],
+    breakdowns: { agent: [{ key: "claude", ...totals(4) }], model: [], day: [] },
+  });
+  const projects = vi.spyOn(api, "projects");
+  const trash = vi.spyOn(api, "trash");
+  const view = await renderUsage();
+  try {
+    const row = view.container.querySelector('[aria-label="By project"]')!;
+    expect(row.textContent).toContain("Interview");
+    expect(row.textContent).toContain("Trash");
+    const tab = [...view.container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(t => t.textContent?.includes("Providers"))!;
+    await act(async () => tab.click());
+    expect(view.container.querySelector('[aria-label="By provider"]')!.textContent).toContain("Claude Code");
+    expect(usage).toHaveBeenCalledExactlyOnceWith("project", { report: true, includeRuns: false });
+    expect(projects).not.toHaveBeenCalled();
+    expect(trash).not.toHaveBeenCalled();
+  } finally {
+    await view.unmount();
+  }
+});
+
 it("counts runs once under the token total and switches across breakdown tabs", async () => {
   const now = new Date();
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;

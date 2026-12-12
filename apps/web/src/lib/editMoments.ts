@@ -44,6 +44,30 @@ export function samePlace(a: MomentEdit, b: MomentEdit) {
 }
 
 /**
+ * Group by the first edit at a place. An edit within a frame can cross a second boundary, so
+ * include neighboring seconds. Index in insertion order, even for unsorted requests. Only group
+ * leaders go in the index so the tolerance never chains through a later member.
+ */
+export function momentIndex<Group>() {
+  const seconds = new Map<number, { first: MomentEdit; group: Group }[]>();
+  return {
+    find(edit: MomentEdit, matchLabel = false) {
+      const bucket = seconds.get(Math.floor(editStretch(edit).start));
+      return bucket?.findLast(({ first }) => (!matchLabel || first.label === edit.label) && samePlace(first, edit))?.group;
+    },
+    add(first: MomentEdit, group: Group) {
+      const second = Math.floor(editStretch(first).start);
+      const entry = { first, group };
+      for (const key of [second - 1, second, second + 1]) {
+        const bucket = seconds.get(key);
+        if (bucket) bucket.push(entry);
+        else seconds.set(key, [entry]);
+      }
+    },
+  };
+}
+
+/**
  * A moment is named for its largest cut, else its longest edit, else its first. Between two that are as large, the one
  * Scarlet said more about names it: a cut it described, not one that only reads "Cut".
  */
@@ -63,14 +87,19 @@ export function listMoments<T extends MomentEdit>(edits: readonly T[]): Moment<T
   const placed = edits.map(edit => ({ edit, stretch: editStretch(edit) }))
     .sort((a, b) => a.stretch.start - b.stretch.start || a.stretch.end - b.stretch.end);
   // An edit joins a moment only when it overlaps the moment's first edit on the timeline exactly, so edits never chain.
-  const groups: { members: typeof placed; alone: boolean }[] = [];
+  const groups: (typeof placed)[] = [];
+  const index = momentIndex<typeof placed>();
   for (const item of placed) {
     const alone = !!item.edit.decision || !!item.edit.check || !!item.edit.marker;
-    const group = alone ? undefined : groups.findLast(g => !g.alone && samePlace(g.members[0]!.edit, item.edit));
-    if (group) group.members.push(item);
-    else groups.push({ members: [item], alone });
+    const group = alone ? undefined : index.find(item.edit);
+    if (group) group.push(item);
+    else {
+      const members = [item];
+      groups.push(members);
+      if (!alone) index.add(item.edit, members);
+    }
   }
-  return groups.map(({ members }) => {
+  return groups.map(members => {
     const list = members.map(m => m.edit);
     const main = mainOf(list);
     return { key: editKey(main), main, edits: [main, ...list.filter(e => e !== main)], members: list,

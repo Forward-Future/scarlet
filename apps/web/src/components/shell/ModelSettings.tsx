@@ -8,7 +8,7 @@ import { Link } from "react-router-dom";
 import { ModelRefreshButton, ModelRefreshFeedback, useModelRefresh } from "../agent/ModelRefresh";
 import { ModelSelectorPicker } from "../agent/ModelSelectorPicker";
 import { AGENT_LABEL, onlineAgents, useHostsStore } from "../../stores/hosts";
-import { isChoiceHidden, modelChoices, newProjectModel, OPT_IN_PROVIDERS, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
+import { hiddenModelChoices, modelChoices, newProjectModel, OPT_IN_PROVIDERS, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
 import { useUiStore } from "../../stores/ui";
 import { FavoriteButton } from "../agent/FavoriteButton";
 import { AgentSignIn, canSignIn, SIGN_IN_ORDER, useLocalHost } from "./AgentSignIn";
@@ -82,7 +82,8 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
   const active = providers.find(id => id === provider) ?? providers[0];
   const activeDisconnected = disconnectedLocal.find(a => a.id === active);
   const catalog = choices.filter(m => m.agent === active);
-  const isHidden = (choice: ModelChoice) => isChoiceHidden(prefs, choice, choices);
+  const hidden = hiddenModelChoices(prefs, choices);
+  const isHidden = (choice: ModelChoice) => hidden.has(choice);
   const startingModel = newProjectModel(appModel, agents, prefs);
   const defaultChoice = startingModel && choices.find(m => m.agent === startingModel.agent && m.model === startingModel.model);
   const selectable = choices.filter(m => !isHidden(m));

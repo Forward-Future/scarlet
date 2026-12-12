@@ -201,7 +201,6 @@ function graphicCandidates(ctx: Ctx, id: string, opts: { olderThanMs?: number; n
   inTimeline: (mediaId: string) => boolean): UnusedGraphicFile[] {
   const mediaDir = checkedSubdir(ctx, id, "media");
   if (!mediaDir) return [];
-  const graphicsDir = checkedSubdir(ctx, id, "graphics");
   const rows = ctx.db.prepare(`SELECT m.id, m.json, m.created_at AS createdAt
     FROM media m
     WHERE m.project_id = ?
@@ -210,6 +209,7 @@ function graphicCandidates(ctx: Ctx, id: string, opts: { olderThanMs?: number; n
       AND COALESCE(json_extract(m.json, '$.storage'), 'library') != 'linked'`).all(id) as
     Array<{ id: string; json: string; createdAt: string }>;
   if (!rows.length) return [];
+  const graphicsDir = checkedSubdir(ctx, id, "graphics");
 
   const nowMs = opts?.nowMs ?? Date.now();
   const cutoffMs = opts?.olderThanMs ? nowMs - opts.olderThanMs : undefined;
@@ -275,12 +275,15 @@ export async function storageProjects(ctx: Ctx): Promise<StorageProject[]> {
     if (row.deletedAt) {
       return { ...row, segments: [], renders: [], proxies: [], unusedGraphics: [], busy: projectBusy(ctx, row.id), missingSource: false };
     }
-    const protectedRenders = protectedRenderNames(ctx, row.id);
-    const [segments, renders, proxies] = await Promise.all([
+    const [segments, outputs, proxies] = await Promise.all([
       listEntries(checkedSubdir(ctx, row.id, "segments"), name => segmentName.test(name)),
-      listEntries(checkedSubdir(ctx, row.id, "renders"), name => renderFileName.test(name) && !protectedRenders.has(name)),
+      listEntries(checkedSubdir(ctx, row.id, "renders"), name => renderFileName.test(name)),
       listEntries(checkedSubdir(ctx, row.id, "proxies"), name => proxyFileName.test(name), name => proxyDirName.test(name)),
     ]);
+    // A project can retain years of render records even after its output folder was cleared.
+    // Only look up protected names when the inventory actually found an output to check.
+    const protectedRenders = outputs.length ? protectedRenderNames(ctx, row.id) : undefined;
+    const renders = protectedRenders ? outputs.filter(name => !protectedRenders.has(name)) : outputs;
     const drafts = (await scanDrafts(ctx, row.id))?.files ?? [];
     const hasRebuildable = segments.length > 0 || renders.length > 0 || proxies.length > 0;
     return {

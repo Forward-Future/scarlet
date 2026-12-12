@@ -2,6 +2,49 @@
 
 The [native 4K playback measurements](native-playback-benchmarks.md) cover scrub-to-picture latency, stalls across edit boundaries, and dropped frames during caching.
 
+## December 12, 2026
+
+### Native navigation and playback
+
+Both final runs passed all 47 actions in the [native interface test](../apps/desktop/scripts/native-playback/SURFACES.md). The slowest 95th percentile was Usage at 31 and 34 ms. Two of the 1,880 individual samples reached 50 ms or more, opening Media at 73 ms and entering Notes at 51 ms. We used production assets in a muted macOS window and the same disposable 32-project library throughout. The test measures visible controls and content in a running editor. It excludes launch, full media decoding, remote services and model calls.
+
+The two baseline runs passed 43 and 45 actions. Intermediate builds had sporadic multi-second delays while other builds and test suites ran. The final runs had less competition for the Mac, so elapsed times alone cannot separate the fixes from the change in load. The [record of every run](benchmarks/editor-2026-12-12-macos-arm64.json) includes the misses and slowest samples.
+
+Opening a panel repeatedly discarded the seek indexes for the two timeline previews. Scarlet now keeps the same file open for up to five seconds behind a panel and releases it if the window hides or the file changes. Across 40 rounds including startup, the native log recorded 82 preview loads compared with 402 immediately before that change.
+
+On the sample interview, all 20 seeks reached the requested picture in each run. The 95th percentile was 65 ms on the warm baseline and 23 and 26 ms in the final runs. Both cuts played across consecutive frames in every run. A short hitch remained when starting from the beginning. The player counted three dropped frames in each four-second run, down from five, with a longest gap of 125–127 ms. The six-second run through both cuts reported no drops. These are presentation counters. The source-frame check found no missing frames.
+
+### Individual operations
+
+We compared the changes with `7ab7752d2` on an Apple M3 Ultra. The table gives the 95th percentile in milliseconds for each operation. The two builds alternated on the same inputs. The review rows measure data preparation before drawing the list. The library, history and Usage rows measure local requests through JSON decoding. The export row includes the full software render with an empty cache each time.
+
+| Operation | Pairs | Before | After |
+| --- | ---: | ---: | ---: |
+| Prepare the edits column for 1,500 captions across 30 requests in an hour of footage | 30 | 196.89 | 2.82 |
+| Group 1,500 cuts by moment | 30 | 22.56 | 0.62 |
+| Group 1,500 captions in one request | 30 | 24.76 | 0.32 |
+| Refresh the library after one of 1,150 requests changes | 40 | 62.64 | 36.34 |
+| Read edits, requests and notes from that project | 40 | 82.86 | 47.38 |
+| Read Usage totals, breakdowns and project names for 1,984 runs in 128 projects | 40 | 8.74 | 4.48 |
+| Inventory 32 projects with 6,400 render records and four folders still holding outputs | 40 | 10.38 | 7.50 |
+| Look up cached audio for four seconds in a 900-clip edit with 4,000 source files | 400 | 0.84 | 0.47 |
+| Look up the same audio with temporary levels | 400 | 1.47 | 0.85 |
+| Export a four-second 640 × 360 interview with a rotated, masked color layer | 20 | 1,425 | 750 |
+
+The edits column now looks for related edits by identity and time before applying the existing grouping rules. Results matched on 650 generated projects. The engine reuses validation only for unchanged records that round-trip exactly. History and library responses matched in every pair. Usage can read all six parts of its report in one request. The comparison used both request patterns on the same engine and checked every group and project label. Storage skipped render history for folders without matching files and returned the same inventory.
+
+The color layer's transform and mask run once when the picture is stationary. Transition motion still runs on each frame. The median export fell from 1,229 to 621 ms. Decoded frames, audio and timestamps matched for every pair. A separate comparison matched 1,400 frames across five frame rates in SDR and HLG. This example measures the benefit for that effect. It does not estimate the gain for other exports.
+
+To repeat the component checks, build the baseline separately and set `BASE` to its root. Copy the new review benchmark into the baseline's bench directory and run it in both checkouts. The original timing isolated the grouping and sorting step. The current benchmark changes one request in a populated edits column and includes the work to publish that update, since the grouping step is now private. The fixed-effects benchmark includes the color layer as well as two other examples.
+
+```sh
+pnpm --filter @scarlet/web exec vitest bench --run bench/review.bench.ts
+node apps/server/scripts/bench-review-history.mjs "$BASE/apps/server/dist" 40 1150
+node apps/server/scripts/bench-usage.mjs
+node packages/render/bench/section-audio.mjs "$BASE/packages/render/dist" 400
+node packages/render/bench/fixed-effects.mjs "$BASE/packages/render/dist" 20
+```
+
 ## December 6, 2026 combined changes
 
 Two independent passes started from the same editor. The measurements in the two December 6 sections below describe those original builds. The combined editor keeps the transcript selection and export improvements from the first pass, the media loading and history improvements from the second, and shares work across both.

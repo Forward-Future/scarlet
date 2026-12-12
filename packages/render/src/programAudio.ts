@@ -181,9 +181,14 @@ async function withPreviewSound(project: Project, timeline: Timeline, range: Tim
   const used = new Set(segmentTimelines(timeline, [range])[0]!.tracks.flatMap(track =>
     track.clips.flatMap(clip => clip.kind === "media" && clip.volume > 0 ? [clip.mediaId] : [])));
   try {
-    const media = await Promise.all(project.media.map(async asset =>
-      used.has(asset.id) ? await resolve(asset, opts.signal) ?? asset : asset));
-    if (media.some((asset, i) => asset !== project.media[i])) return await mix({ ...project, media });
+    // A short playback window can use one recording out of thousands. Schedule work only
+    // for its inputs and keep the original catalog when no copy was selected.
+    const copies = new Map<MediaAsset, MediaAsset>();
+    await Promise.all(project.media.filter(asset => used.has(asset.id)).map(async asset => {
+      const copy = await resolve(asset, opts.signal);
+      if (copy && copy !== asset) copies.set(asset, copy);
+    }));
+    if (copies.size) return await mix({ ...project, media: project.media.map(asset => copies.get(asset) ?? asset) });
   } catch (error) {
     opts.signal?.throwIfAborted();
     logRender(() => `[render] Retrying preview sound from originals: ${String(error).split("\n")[0]}`);
@@ -271,10 +276,12 @@ export async function renderSectionSound(project: Project, timeline: Timeline, r
   const media = new Map(project.media.map(asset => [asset.id, asset]));
   const { from, to } = sectionMixSpan(start, end, masterEffects, sampleRate);
   const spanRange = { start: from / sampleRate, end: to / sampleRate };
-  const resolved = await resolveLoudness(project, timeline, cacheDir, opts, masterEffects.some(isLoudnessEffect) ? undefined : spanRange);
-  return withPreviewSound(project, audibleTimeline(timeline, media), spanRange, opts, inputs => {
-    const sources = new Map(inputs.media.map(asset => [asset.id, asset]));
-    const plan = audioMixPlan(inputs, audibleTimeline(resolved, sources), spanRange, cacheDir, "section", sources,
+  const resolved = await applyLevels(project, timeline, cacheDir, masterEffects.some(isLoudnessEffect) ? undefined : spanRange, opts, media);
+  const audible = audibleTimeline(resolved, media);
+  return withPreviewSound(project, audible, spanRange, opts, inputs => {
+    const sources = inputs === project ? media : new Map(inputs.media.map(asset => [asset.id, asset]));
+    const sound = inputs === project ? audible : audibleTimeline(resolved, sources);
+    const plan = audioMixPlan(inputs, sound, spanRange, cacheDir, "section", sources,
       undefined, { skip: start - from, samples: end - start });
     return mixAudio(inputs, plan, opts);
   });
@@ -342,7 +349,7 @@ export async function loudnessReady(project: Project, timeline: Timeline, cacheD
 type LoudnessScopeKind = "clip" | "track" | "master";
 
 async function applyLevels(project: Project, timeline: Timeline, cacheDir: string, activeRange: TimeRange | undefined,
-  mode: RenderOptions | "check"): Promise<Timeline> {
+  mode: RenderOptions | "check", catalog?: Map<string, MediaAsset>): Promise<Timeline> {
   const needsMaster = timeline.audioEffects?.some(isUnmeasuredLoudness) ?? false;
   const needsScoped = timeline.tracks.some(track =>
     track.kind !== "caption" && !track.muted && (
@@ -351,7 +358,7 @@ async function applyLevels(project: Project, timeline: Timeline, cacheDir: strin
     ));
   if (!needsMaster && !needsScoped) return timeline;
 
-  const media = new Map(project.media.map(asset => [asset.id, asset]));
+  const media = catalog ?? new Map(project.media.map(asset => [asset.id, asset]));
   // All scopes in this pass use the same catalog. A different pass may have relinked a source.
   const cached = async (scope: Timeline, range: TimeRange | undefined) => {
     const { file } = measurement(project, scope, cacheDir, media, range);
@@ -375,7 +382,7 @@ async function applyLevels(project: Project, timeline: Timeline, cacheDir: strin
   let changed = false;
   const resolvedTracks: Track[] = [];
   for (const track of timeline.tracks) {
-    if (track.kind === "caption" || track.muted) {
+    if (!needsScoped || track.kind === "caption" || track.muted) {
       resolvedTracks.push(track);
       continue;
     }
