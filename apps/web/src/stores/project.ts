@@ -567,12 +567,15 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         versionLookup = undefined;
         const prev = same || restored ? get().current : null;
         const needsHistory = !prev || !!prev.reviewStatus;
-        // A restored editor is usable during this read. A newer save or rename must win.
-        const project = restored && prev ? takeProject(prev, detail.project, readAt) ?? prev.project
+        // Both a restored tab and a reconnect leave the editor usable during the read.
+        const project = prev && (restored || prev.project !== before?.project) ? takeProject(prev, detail.project, readAt) ?? prev.project
           : heldProject.resetOnLoad(id, detail.project, !!prev);
         const timeline = project.head === detail.project.head ? sameVersion(prev?.timeline, detail.timeline) : prev?.timeline ?? null;
-        const media = restored && prev && (prev.media !== restored.media || project === prev.project)
-          ? prev.media : prev ? reuseRows(prev.media, detail.project.media) : detail.project.media;
+        // Files change independently of the project revision. Keep only the rows the editor
+        // touched during the read, and pick up other computers' changes to the rest.
+        const baseMedia = (restored ?? before)?.media;
+        const media = prev && baseMedia ? reuseRows(prev.media, mergeSinceLoad(detail.project.media, baseMedia, prev.media))
+          : detail.project.media;
         // A relink or track change can change the picture or sound without changing the cut.
         let changedRevisions: Record<string, number> | undefined;
         let sourcesChanged = false;
