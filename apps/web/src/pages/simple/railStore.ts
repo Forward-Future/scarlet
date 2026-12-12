@@ -85,7 +85,7 @@ export interface RailRow {
   workingStatus?: string;
   /** Active or queued task IDs backing this row while it sits in Working. */
   workingTaskIds?: readonly string[];
-  /** Root run ID of the active task in Working, so TimelineWorking can scroll and flash this row. */
+  /** Root run ID that connects this Working row to its conversation. */
   workingRunId?: string;
   /** A revision in flight has no task yet. Its previous edit’s clock belongs to a different request. */
   sendingRevision?: boolean;
