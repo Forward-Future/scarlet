@@ -269,8 +269,10 @@ it("stays as it is while the project Scarlet reopens is opening, and leaves a pr
   // The window has started. The library shows though its list hasn't answered, and a project opened from it says
   // what it waits for.
   await act(async () => { await router.navigate("/"); });
-  expect(host.textContent).toBe("Project library");
+  expect(host.querySelector("[inert]")?.textContent).toBe("Project");
+  expect([...host.querySelectorAll("p")].filter(p => !p.closest("[inert]")).map(p => p.textContent)).toEqual(["Project library"]);
   await project.opening();
+  expect(host.querySelector("[inert]")).toBeNull();
   await act(async () => { await router.navigate(`/p/${project.id}`); });
   expect(host.querySelector('main[aria-busy="true"]')).toBeNull();
   expect(host.textContent).toContain("Opening project…");
@@ -390,8 +392,10 @@ it("keeps a project on another computer open and connected through Settings", as
   expect(host.textContent).toBe("Project");
 
   const { computerApi } = await import("../../lib/computerApi");
+  const editor = host.querySelector("p")!;
   await act(async () => { await router.navigate("/settings"); });
-  expect(host.textContent).toBe("Another page");
+  expect(editor.closest("[inert]")).toBeTruthy();
+  expect([...host.querySelectorAll("p")].filter(p => !p.closest("[inert]")).map(p => p.textContent)).toEqual(["Another page"]);
   // Settings asks this computer, and hears from it. The project keeps the computer it is on.
   expect(computerApi()).toBe(client.localApi());
   expect(useHostsStore.getState().hosts).toEqual([]);
@@ -399,6 +403,9 @@ it("keeps a project on another computer open and connected through Settings", as
   expect(client.api).toBe(remote);
 
   await act(async () => { await router.navigate(address); });
+  expect(host.querySelector("p")).toBe(editor);
+  expect(editor.closest("[inert]")).toBeNull();
+  expect(project.load).toHaveBeenCalledTimes(1);
   expect(host.textContent).toBe("Project");
   expect(host.querySelector(".remote-reconnect")).toBeNull();
   expect(computerApi()).toBe(remote);

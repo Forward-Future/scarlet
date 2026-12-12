@@ -3,7 +3,8 @@ import { peerStatus } from "../lib/deviceScope";
 import { libraryKey, projectComputers, trashLibraryProject, type LibraryProject } from "./projects/deviceProjects";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
 import { computerChoice } from "../components/ui/ComputerIcon";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { PageCovered } from "../lib/pageVisibility";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import type { DeviceIdentity, FileSend, ProjectMove } from "@scarlet/shared";
@@ -97,7 +98,9 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
     setSelected(new Set(all ? projects.map(libraryKey) : []));
   }
 
+  const covered = useContext(PageCovered);
   useEffect(() => {
+    if (covered) return;
     function onKey(e: KeyboardEvent) {
       if (busy || e.defaultPrevented || e.altKey || e.shiftKey ||
         document.querySelector('dialog[open], [role="dialog"], [role="menu"], [data-shortcut-overlay]')) return;
@@ -112,7 +115,7 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [projects, busy, count]);
+  }, [projects, busy, count, covered]);
 
   async function apply(action: "archive" | "trash") {
     if (busy || !count) return;

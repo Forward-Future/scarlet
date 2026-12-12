@@ -188,6 +188,17 @@ function playbackSourceChanged(prior: MediaAsset, media: MediaAsset) {
       prior.fingerprintStamp.ctimeMs !== media.fingerprintStamp.ctimeMs));
 }
 
+/** A fresh snapshot needn't replace the unchanged rows, or the whole list if none changed. */
+function reuseRows<T extends { id: string }>(previous: T[], incoming: T[]): T[] {
+  if (previous === incoming) return previous;
+  const byId = new Map(previous.map(row => [row.id, row]));
+  const next = incoming.map(row => {
+    const old = byId.get(row.id);
+    return old && JSON.stringify(old) === JSON.stringify(row) ? old : row;
+  });
+  return next.length === previous.length && next.every((row, i) => row === previous[i]) ? previous : next;
+}
+
 /** Only the media list and workspace reads check disk. Clear just the flag on links untouched since that read began. */
 function recoveredLinks(live: MediaAsset[], before: MediaAsset[], checked: MediaAsset[]) {
   const missing = new Set(before.filter(m => m.storage === "linked" && m.missing));
@@ -542,11 +553,17 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         const history = () => Promise.all([client.changes(id), client.notes(id), client.tasks(id, undefined, "conversation")]);
         // Fetch the new tab's rail alongside its cut. Both reads follow the subscription so no edits are missed.
         const workspace = client.workspace(id);
+        // The engine checks both the file and its inputs. Verify an open movie alongside the
+        // workspace so a reconnect never swaps it for a stream just to put the same file back.
+        const before = same ? get().current : null;
+        const movie = selectHeadRender(before);
+        const check = movie?.state === "done" ? client.renders(id, { kind: "full", version: "head" }).catch(() => undefined) : undefined;
         const earlyHistory = tab ? history() : undefined;
         // A failed or superseded workspace can leave this promise without an await below.
         void earlyHistory?.catch(() => {});
         const detail = await workspace;
-        if (request !== projectLoad) return;
+        const checked = check && before?.fullRenderKeys?.context === fullRenderContext(detail.project) ? await check : undefined;
+        if (request !== projectLoad || client !== api) return;
         versionLookup = undefined;
         const prev = same || restored ? get().current : null;
         const needsHistory = !prev || !!prev.reviewStatus;
@@ -555,22 +572,44 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           : heldProject.resetOnLoad(id, detail.project, !!prev);
         const timeline = project.head === detail.project.head ? sameVersion(prev?.timeline, detail.timeline) : prev?.timeline ?? null;
         const media = restored && prev && (prev.media !== restored.media || project === prev.project)
-          ? prev.media : detail.project.media;
-        // Relinking a file or selecting an audio track can change the picture or sound
-        // without changing the timeline version. Check the same inputs as a live media update.
-        const sourcesChanged = restored && prev && (media.length !== prev.media.length ||
-          media.some((item, i) => item.id !== prev.media[i]?.id || playbackSourceChanged(prev.media[i]!, item)));
-        const keepPreview = restored && prev && !sourcesChanged && prev.fullRenderKeys?.context === fullRenderContext(project);
+          ? prev.media : prev ? reuseRows(prev.media, detail.project.media) : detail.project.media;
+        // A relink or track change can change the picture or sound without changing the cut.
+        let changedRevisions: Record<string, number> | undefined;
+        let sourcesChanged = false;
+        if (prev && media !== prev.media) {
+          const old = new Map(prev.media.map(m => [m.id, m]));
+          sourcesChanged = media.length !== prev.media.length;
+          for (const item of media) {
+            const prior = old.get(item.id);
+            if (!prior) sourcesChanged = true;
+            else if (playbackSourceChanged(prior, item)) {
+              sourcesChanged = true;
+              changedRevisions ??= { ...prev.sourcePreviewRevisions };
+              changedRevisions[item.id] = (changedRevisions[item.id] ?? 0) + 1;
+            }
+          }
+        }
+        let renders: Render[] = [];
+        let fullRenderKeys: FullRenderKeys | undefined;
+        if (!sourcesChanged && prev?.fullRenderKeys && prev.fullRenderKeys.context === fullRenderContext(project)) {
+          if (restored) {
+            renders = prev.renders;
+            fullRenderKeys = prev.fullRenderKeys;
+          } else if (before?.fullRenderKeys === prev.fullRenderKeys && checked?.fullRenderKeys?.context === prev.fullRenderKeys.context) {
+            renders = reuseRows(prev.renders, checked.renders);
+            fullRenderKeys = JSON.stringify(checked.fullRenderKeys) === JSON.stringify(prev.fullRenderKeys)
+              ? prev.fullRenderKeys : checked.fullRenderKeys;
+          }
+        }
+        const verified = check && selectHeadRender({ id, project, renders, fullRenderKeys });
+        const invalidated = sourcesChanged || (check && (verified?.state !== "done" || verified.id !== movie?.id));
         set({
           status: "ready", error: null, errorStatus: null, errorCode: null,
           current: {
             id, project, timeline, media, playbackWindows: detail.playbackWindows,
             changes: prev?.changes ?? [], notes: prev?.notes ?? [], learnings: prev?.learnings, tasks: prev?.tasks ?? [],
-            renders: keepPreview ? prev.renders : [], fullRenderKeys: keepPreview ? prev.fullRenderKeys : undefined,
-            ...(restored && {
-              renderSettingsRevision: sourcesChanged ? (prev?.renderSettingsRevision ?? 0) + 1 : prev?.renderSettingsRevision,
-              sourcePreviewRevisions: prev?.sourcePreviewRevisions,
-            }),
+            renders, fullRenderKeys, sourcePreviewRevisions: changedRevisions ?? prev?.sourcePreviewRevisions,
+            renderSettingsRevision: invalidated ? (prev?.renderSettingsRevision ?? 0) + 1 : prev?.renderSettingsRevision,
             learningsStatus: prev?.learnings ? undefined : "loading",
             // Keep the hand-off links with the held totals so a reconnect never counts a child twice.
             handOffs: prev?.handOffs, taskUsage: prev?.taskUsage,

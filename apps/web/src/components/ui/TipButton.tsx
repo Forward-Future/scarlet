@@ -1,4 +1,5 @@
-import { useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { usePopupState } from "../../lib/pageVisibility";
 import { createPortal } from "react-dom";
 import { keyboardFocused } from "../../lib/focusRing";
 import { useFloatingPosition } from "../../lib/uiHooks";
@@ -11,7 +12,7 @@ import { useFloatingPosition } from "../../lib/uiHooks";
 export function TipButton({ tip, children, className, ...props }: { tip: string; children: ReactNode } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "title">) {
   const ref = useRef<HTMLButtonElement>(null);
   const note = useRef<HTMLSpanElement>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = usePopupState(false);
   useFloatingPosition(open, ref, note, { rightOffset: 6 });
   return <>
     <button ref={ref} type="button" aria-label={tip} className={className} {...props}

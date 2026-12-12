@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useContext, useEffect, useId, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type { PictureMark, PictureMarkKind } from "@scarlet/shared";
 import { appLog } from "../../lib/appLog";
 import { clock } from "../../lib/format";
 import { blurOnPointerClick, isInEditableElement } from "../../lib/hotkeys";
+import { PageCovered } from "../../lib/pageVisibility";
 import { player } from "../../lib/player";
 import { draftPartKey } from "../../stores/draftParts";
 import { useUiStore } from "../../stores/ui";
@@ -142,8 +143,9 @@ export function PictureMarks({ projectId, version, mediaId, fps }: { projectId: 
 
   // While marking (or dragging a mark, or right after moving one on the paused frame), its keys come first, unless the
   // editor is typing: Esc cancels a drag or leaves, ⌘Z takes the last mark off or puts a moved mark back, D B P pick the tool.
+  const covered = useContext(PageCovered);
   useEffect(() => {
-    if (!marking && !drag && !movedOutsideMarking) return;
+    if (covered || (!marking && !drag && !movedOutsideMarking)) return;
     const key = (e: KeyboardEvent) => {
       if (isInEditableElement(e.target) || e.isComposing) return;
       const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
@@ -187,7 +189,7 @@ export function PictureMarks({ projectId, version, mediaId, fps }: { projectId: 
     };
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
-  }, [marking, drag, movedOutsideMarking, draftKey]);
+  }, [covered, marking, drag, movedOutsideMarking, draftKey]);
 
   if (!frame || !sameVideo || !(marking || (onFrame && !playing && frame.marks.length))) return null;
 

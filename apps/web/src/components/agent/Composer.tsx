@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { AGENT_LABEL, ELEVENLABS_RETRY_RECORDING, LIVE_DICTATION_PATH, LIVE_DICTATION_RECORD_AGAIN, agentTarget, expectedQuestionOf, inspectSelectedModels,
   type PictureMarks, type SelectedModelIssue, type Task, type TaskAttachment } from "@scarlet/shared";
@@ -9,6 +9,8 @@ import { IS_DESKTOP, IS_MOCK, activeDevice, api, errorMessage, localApi } from "
 import { useLocalHost } from "../shell/AgentSignIn";
 import { useActiveComputer } from "../../lib/activeComputer";
 import { useHostsStore } from "../../stores/hosts";
+import { PageCovered } from "../../lib/pageVisibility";
+import { readSettings } from "../../lib/settingsSaves";
 import { player } from "../../lib/player";
 import { trackSave } from "../../lib/pendingSaves";
 import { pastedWordsWithPicture } from "../../lib/dropTargets";
@@ -609,18 +611,21 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     caretToEnd.current = true;
     if (!dictate(owner, said, aim, replaceClock)) caretToEnd.current = false;
   }, setError);
+  const covered = useContext(PageCovered);
   const [liveDictation, setLiveDictation] = useState<string>();
   const dictationSettingsChanged = error === LIVE_DICTATION_RECORD_AGAIN || error === ELEVENLABS_RETRY_RECORDING;
   useEffect(() => {
+    // Don't start a new stream with the old consent while changed settings are still being saved.
+    if (covered) { setLiveDictation(undefined); return; }
     if (!IS_DESKTOP || activeComputer.remote || speech.signingIn) return;
     let current = true;
-    void localApi().settings().then(({ settings, elevenLabsTranscription }) => {
+    void readSettings(localApi()).then(({ settings, elevenLabsTranscription }) => {
       const { provider, elevenLabs } = settings.transcription;
       if (current) setLiveDictation(provider === "elevenlabs" && elevenLabs?.liveDictation && elevenLabsTranscription?.liveDictationAvailable
         ? elevenLabsTranscription.liveDictationRevision : undefined);
     }).catch(() => { if (current) setLiveDictation(undefined); });
     return () => { current = false; };
-  }, [activeComputer.remote, dictationSettingsChanged, speech.signingIn]);
+  }, [covered, activeComputer.remote, dictationSettingsChanged, speech.signingIn]);
   // A spoken message is in the box from the moment the microphone is asked for until it lands in the draft or is dropped. The page
   // keeps the box aimed where it was meanwhile, as it does for typed words: aiming it elsewhere builds the box again,
   // which would drop the recording, or put the rest of what is said into whatever the box is aimed at then.
@@ -640,11 +645,11 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   }, [recording, speech.canRetry]);
   useLayoutEffect(() => {
     const field = inputRef.current;
-    if (!caretToEnd.current || !field) return;
+    if (covered || !caretToEnd.current || !field) return;
     caretToEnd.current = false;
     field.focus();
     field.setSelectionRange(field.value.length, field.value.length);
-  }, [value]);
+  }, [covered, value]);
   const onVoice = async (r: RecorderResult) => {
     setError("");
     setHeard(true);

@@ -3,7 +3,8 @@
  * search field, and a model's row with what it can see and hear. The workspace model button (`AgentChip`) and every
  * field-based model picker (`ModelSelectorPicker`) draw the same selector from them.
  */
-import { useLayoutEffect, useRef, useState, type Ref } from "react";
+import { useLayoutEffect, useRef, type Ref } from "react";
+import { usePopupState } from "../../lib/pageVisibility";
 import { createPortal } from "react-dom";
 import { chooseListener, chooseWatcher, inspectSelectedModels, modelAbilities, modelInputModalities, type AgentHost, type AgentId, type Listener, type MediaModelSetting, type ModelAbilities, type TaskModelType } from "@scarlet/shared";
 import { useFloatingPosition } from "../../lib/uiHooks";
@@ -275,7 +276,7 @@ export function describeHelperModels(
 function ModelAbilityIcons({ abilities }: { abilities: ModelAbilities }) {
   const ref = useRef<HTMLSpanElement>(null);
   const note = useRef<HTMLSpanElement>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = usePopupState(false);
   useFloatingPosition(open, ref, note, { rightOffset: 6 });
   const shown = abilities.video ? ABILITIES[2] : abilities.audio ? ABILITIES[1] : undefined;
   if (!shown) return null;

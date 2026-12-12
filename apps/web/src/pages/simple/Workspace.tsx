@@ -45,6 +45,7 @@ import { buildDisplayClock, formatDisplayRange } from "../../lib/timelineDisplay
 import { listMoments, momentRange } from "../../lib/editMoments";
 import { reviewStops, rowAfter, rowBeside, rowPlace, rowsOfTab, tabShown, type ListOrder, type ReviewStop } from "../../lib/reviewTabs";
 import { editFocus, editKindWord, editRowTitle } from "../../lib/editKind";
+import { PageCovered } from "../../lib/pageVisibility";
 import { player } from "../../lib/player";
 import { expandCut } from "../../lib/expandedCut";
 import { cutChange } from "../../lib/appliedCutPlayback";
@@ -124,6 +125,7 @@ export const WORKING_HIGHLIGHT_MS = 3000;
  * in the player on the right. Every request is in one conversation, oldest first.
  */
 export function Workspace() {
+  const covered = useContext(PageCovered);
   const expandGrid = useContext(ProjectDeskContext)?.expandGrid;
   const current = useProjectStore(useShallow(s => {
     if (!s.current) return null;
@@ -2309,9 +2311,10 @@ export function Workspace() {
       if (restored) setBarTarget({ threadId: thread.id, edit: opened.edit, part: restored.part });
     }
   };
-  useUndoShortcut(workspaceActive, current.id, undoKeys);
+  const workspaceKeys = workspaceActive && !covered;
+  useUndoShortcut(workspaceKeys, current.id, undoKeys);
   const undoFoot = <UndoError projectId={current.id} />;
-  useEditCardShortcuts(workspaceActive && !!reviewingEdit, stepEdit, closeEdit);
+  useEditCardShortcuts(workspaceKeys && !!reviewingEdit, stepEdit, closeEdit);
 
   // ↑ and ↓ step through the pass's Needs review items (calls and flagged edits), one at a time.
   const stopListening = () => { clearSpotlight(); player.pause(); setListening(undefined); };
@@ -2322,24 +2325,24 @@ export function Workspace() {
   // The suggestion on the card is the one being applied: it stays up until that lands.
   const applyingShown = !!suggestion && deciding === suggestion.id;
   // Capture phase, so ↑ and ↓ step between cuts while a pass waits for a call. ← and → pass through to the player.
-  const reviewKeysOn = workspaceActive && !!(passThread || suggestionThread) && !reviewingEdit;
+  const reviewKeysOn = workspaceKeys && !!(passThread || suggestionThread) && !reviewingEdit;
   useCallCardShortcuts(reviewKeysOn, !!pass, { stepCut, stopListening, closeReview, listening: !!listening, suggestion: !!suggestion, applying: applyingShown,
     calls: passForYouItems.length > 0 });
 
   // Esc clears a highlighted pending spot edit before closing the Transcript.
-  const escClosesPendingSpot = workspaceActive && !!activePendingSpot && !reviewingEdit && !(reviewKeysOn && (!!listening || !!suggestion));
+  const escClosesPendingSpot = workspaceKeys && !!activePendingSpot && !reviewingEdit && !(reviewKeysOn && (!!listening || !!suggestion));
   useEscapeCloses(escClosesPendingSpot, () => setSelectedPendingSpot(undefined));
   // Esc closes the Transcript beside the player. A cut, an edit, a highlighted pending edit or a suggestion that's open takes Esc first.
-  const escClosesTranscript = workspaceActive && transcript && !reviewingEdit && !activePendingSpot && !(reviewKeysOn && (!!listening || !!suggestion));
+  const escClosesTranscript = workspaceKeys && transcript && !reviewingEdit && !activePendingSpot && !(reviewKeysOn && (!!listening || !!suggestion));
   useEscapeCloses(escClosesTranscript, () => setTranscript(false));
   // Esc with no card or transcript open clears a question timeline highlight. The zoom stays where it is, as on closing an edit.
-  const escClearsQuestionSpot = workspaceActive && !!activeQuestionSpot && !activePendingSpot && !transcript && !reviewingEdit && !listening && !suggestion;
+  const escClearsQuestionSpot = workspaceKeys && !!activeQuestionSpot && !activePendingSpot && !transcript && !reviewingEdit && !listening && !suggestion;
   useEscapeCloses(escClearsQuestionSpot, () => { player.pause(); setQuestionSpot(undefined); });
   // Esc with no card open clears a multi-edit chat reply spotlight.
-  const escClearsSpotlight = workspaceActive && !!spotlight && !activeQuestionSpot && !transcript && !reviewingEdit && !listening && !suggestion;
+  const escClearsSpotlight = workspaceKeys && !!spotlight && !activeQuestionSpot && !transcript && !reviewingEdit && !listening && !suggestion;
   useEscapeCloses(escClearsSpotlight, clearSpotlight);
   // In Notes mode, Esc goes back to the video, as the heading's button does. The Transcript beside it takes Esc first.
-  useEscapeCloses(workspaceActive && notesMode && !transcript, backToVideo);
+  useEscapeCloses(workspaceKeys && notesMode && !transcript, backToVideo);
 
   // Keep the newest message in view as replies arrive, unless the editor scrolled up to read.
   const chat = useRef<HTMLDivElement>(null);
@@ -3414,7 +3417,7 @@ export function Workspace() {
   // A click anywhere but the message box and the timeline takes a marked range off: the timeline says for itself
   // which of its presses do. A drag, a scroll or a press held and moved isn't a click.
   const hasMarkedRange = useUiStore(s => !!markedRangeOf(s.agentContext));
-  useOutsideClearMarkedRange(hasMarkedRange, () => markRange(undefined));
+  useOutsideClearMarkedRange(hasMarkedRange && !covered, () => markRange(undefined));
   // With a cut or an edit open, a pause puts its time in the box's tag instead, and the message stays the cut's or the
   // edit's. It goes when the video plays on with nothing written, and when another cut or edit opens.
   const [pausedAt, setPausedAt] = useState<PausedAt>();
@@ -4012,7 +4015,7 @@ export function Workspace() {
             <ConversationPanel thread={conversation}
               close={closeConversation} finish={conversations.finish}
               cancelReword={composerProps.rewording?.onCancel}
-              yieldEscape={suggestionOverConversation || hasMarkedRange || (!!activeQuestionSpot && activeQuestionSpot.threadId === conversation?.id)}>
+              yieldEscape={covered || suggestionOverConversation || hasMarkedRange || (!!activeQuestionSpot && activeQuestionSpot.threadId === conversation?.id)}>
               {chatContent}
               {conversation && pendingQuestion && writingFollowUp && !rewordingItem &&
                 <button type="button" className="conversation-pending simple-link" disabled={speaking} title={pendingQuestion.question ?? undefined}

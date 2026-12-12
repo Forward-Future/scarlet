@@ -1,7 +1,8 @@
-import { useEffect, useRef } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef } from "react";
 import { appLog } from "../../lib/appLog";
 import { clock } from "../../lib/format";
-import { useRecorder, type RecorderResult, type StartRecorderStream } from "../../lib/recorder";
+import { PageCovered } from "../../lib/pageVisibility";
+import { releaseWarmMic, useRecorder, type RecorderResult, type StartRecorderStream } from "../../lib/recorder";
 import { isComposing } from "../../lib/hotkeys";
 import { formatBinding, useShortcutsStore } from "../../stores/shortcuts";
 import { useUiStore } from "../../stores/ui";
@@ -136,7 +137,20 @@ export function MicButton({
   useEffect(() => { onRecordingRef.current?.(live); }, [live]);
   useEffect(() => { onStateRef.current?.(activityState); }, [activityState]);
 
+  // Settings can take the key-up from a held shortcut. Finish either kind of recording
+  // for review, then release the microphone once the recorder has delivered its audio.
+  const covered = useContext(PageCovered);
+  const stop = rec.stop;
+  useLayoutEffect(() => {
+    if (!covered) return;
+    heldRef.current = false;
+    if (hold) useUiStore.getState().setVoiceHold(false);
+    if (live) stop();
+    else releaseWarmMic();
+  }, [covered, hold, live, stop]);
+
   useEffect(() => {
+    if (covered) return;
     // A hold starts from wherever a click can: a microphone that failed or was refused once is asked again.
     if (hold && followHold && !disabled && !["recording", "requesting", "unsupported"].includes(rec.state)) {
       heldRef.current = true;
@@ -147,9 +161,8 @@ export function MicButton({
       rec.stop(!followHold || disabled);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hold, followHold, disabled]);
+  }, [covered, hold, followHold, disabled]);
 
-  const stop = rec.stop;
   useEffect(() => {
     const cancelHold = () => {
       if (!heldRef.current) return;
@@ -170,8 +183,8 @@ export function MicButton({
   onCancelTranscribeRef.current = onCancelTranscribe;
 
   // Esc while opening the mic, recording, or transcribing cancels/discards it and does nothing else.
-  useEffect(() => {
-    if (!live && !(transcribing && onCancelTranscribeRef.current)) return;
+  useLayoutEffect(() => {
+    if (covered || (!live && !(transcribing && onCancelTranscribeRef.current))) return;
     const cancelActive = () => {
       if (live) {
         heldRef.current = false;
@@ -183,7 +196,7 @@ export function MicButton({
     };
     discards.add(cancelActive);
     return () => { discards.delete(cancelActive); };
-  }, [live, transcribing, stop]);
+  }, [covered, live, transcribing, stop]);
 
   const discard = () => {
     heldRef.current = false;

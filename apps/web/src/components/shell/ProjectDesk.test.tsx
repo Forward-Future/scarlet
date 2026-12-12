@@ -6,10 +6,11 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { flushSaves } from "../../lib/pendingSaves";
 import { api } from "../../lib/client";
+import { PageCovered } from "../../lib/pageVisibility";
 import { trashLibraryProject } from "../../pages/projects/deviceProjects";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
-import { loadTabs, saveTabs, projectTab } from "../../stores/projectTabs";
+import { closeTrashedTab, loadTabs, saveTabs, projectTab } from "../../stores/projectTabs";
 import { useUiStore } from "../../stores/ui";
 import type { GridPreview } from "../player/GridPreview";
 import { ProjectDesk } from "./ProjectDesk";
@@ -89,11 +90,16 @@ async function open(count = 1) {
   return list;
 }
 
-async function renderDesk(id: string) {
-  await act(async () => root.render(<MemoryRouter initialEntries={["/p/" + id]}><Routes>
+function Library() {
+  const { state } = useLocation();
+  return <output data-closed={state?.closeProject}>Library</output>;
+}
+
+async function renderDesk(id: string, covered = false) {
+  await act(async () => root.render(<PageCovered.Provider value={covered}><MemoryRouter initialEntries={["/p/" + id]}><Routes>
     <Route path="/p/:id" element={<ProjectDesk />}><Route index element={<Rail />} /></Route>
-    <Route index element={<output>Library</output>} />
-  </Routes></MemoryRouter>));
+    <Route index element={<Library />} />
+  </Routes></MemoryRouter></PageCovered.Provider>));
   await waitForProject(id);
 }
 
@@ -156,7 +162,48 @@ it("opens a second tab, preserves drafts and clocks, closes its neighbor and ret
   await click(addProject());
   await click(byText("Close project"));
   expect(container.textContent).toBe("Library");
+  expect(container.querySelector("output")?.dataset.closed).toBe("true");
   expect(loadTabs().tabs).toEqual([]);
+});
+
+it("distinguishes a visit to Projects from closing the last project", async () => {
+  await open();
+  await click(addProject());
+  await click(byText("All projects"));
+  expect(container.textContent).toBe("Library");
+  expect(container.querySelector("output")?.dataset.closed).toBeUndefined();
+  expect(loadTabs().tabs).toHaveLength(1);
+});
+
+it("never navigates to another tab when the covered project goes to Trash", async () => {
+  const [first, second] = await open(2);
+  await renderDesk(first!.id, true);
+  const read = vi.spyOn(api, "workspace");
+  await act(async () => closeTrashedTab(projectTab(first!).key));
+  expect(read).not.toHaveBeenCalled();
+  expect(useProjectStore.getState().current?.id).toBe(first!.id);
+  expect(flushSaves(true)).toBe("ready");
+  expect(loadTabs().tabs.map(t => t.id)).toEqual([second!.id]);
+});
+
+it("pauses a covered grid and ignores Space until returning to the same pictures", async () => {
+  const [first] = await open(2);
+  await click(byText("Grid"));
+  await click(monitors()[0]?.querySelector(".grid-preview-test button:last-child"));
+  await space();
+  expect(playback()[0]).toBe("true");
+  const monitor = monitors()[0];
+  await renderDesk(first!.id, true);
+  expect(playback()[0]).toBe("false");
+  await space();
+  expect(playback()[0]).toBe("false");
+  expect(flushSaves(true)).toBe("ready");
+  expect(loadTabs().places.get(projectTab(first!).key)?.time).toBe(18);
+  await renderDesk(first!.id);
+  expect(monitors()[0]).toBe(monitor);
+  expect(playback()[0]).toBe("false");
+  await space();
+  expect(playback()[0]).toBe("true");
 });
 
 it("sizes each preview from its own project before loading the cut", async () => {
@@ -422,6 +469,32 @@ it("leaves the normal editor and saved session alone when the alpha is off", asy
   expect(container.querySelector(".project-desk-body")).toBeNull();
   expect(addProject()).toBeNull();
   expect(loadTabs().tabs.map(t => t.name)).toEqual(["First", "Second"]);
+});
+
+it.each(["local", "linked"])("keeps the %s editor mounted when Settings turns project tabs on and off", async host => {
+  if (host === "linked") computer.active = "11111111-2222-3333-4444-555555555555";
+  const { settings } = await api.settings();
+  const local = vi.spyOn(api, "settings");
+  const chooseTabs = (projectTabs: boolean) => {
+    local.mockResolvedValue({ settings: { ...settings, alphaFeatures: { ...settings.alphaFeatures, projectTabs } } });
+    useUiStore.getState().setAlphaFeatures({ projectTabs });
+  };
+  chooseTabs(false);
+  const [first] = await open(2);
+  const editor = container.querySelector("output")!;
+  expect(editor).toBeTruthy();
+  expect(addProject()).toBeNull();
+  const read = vi.spyOn(api, "workspace");
+  usePlayerStore.getState().setTime(8.75);
+  for (const enabled of [true, false]) {
+    await renderDesk(first!.id, true);
+    await act(async () => chooseTabs(enabled));
+    await renderDesk(first!.id);
+    expect(tabs().length > 0).toBe(enabled);
+    expect(container.querySelector("output")).toBe(editor);
+    expect(usePlayerStore.getState().time).toBe(8.75);
+    expect(read).not.toHaveBeenCalled();
+  }
 });
 
 it("falls back to the normal editor if the linked project's local preference cannot be read", async () => {

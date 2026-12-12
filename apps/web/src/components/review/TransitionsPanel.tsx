@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { PageCovered } from "../../lib/pageVisibility";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { BUILTIN_TRANSITIONS, type BuiltinTransitionInfo, type TransitionCategory } from "@scarlet/timeline";
 import { isLutFileName, type SavedLut, type TransitionPack } from "@scarlet/shared";
 import { activeDevice, api, errorMessage } from "../../lib/client";
@@ -55,6 +56,7 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
   const panel = dropProps.ref;
   const fileInput = useRef<HTMLInputElement>(null);
 
+  const covered = useContext(PageCovered);
   const close = useRef(onClose);
   close.current = onClose;
 
@@ -71,6 +73,9 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
 
   useEffect(() => {
     panel.current?.focus();
+  }, []);
+  useEffect(() => {
+    if (covered) return;
     const press = (e: PointerEvent) => {
       const at = e.target as Element | null;
       // The question about removing a pack is the panel's own: a press in it, or on its backdrop, leaves the panel open.
@@ -89,7 +94,7 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
       document.removeEventListener("pointerdown", press);
       window.removeEventListener("keydown", key, true);
     };
-  }, []);
+  }, [covered]);
 
   // Pull two distinct frames from the project's actual footage so previews show the editor's own video.
   const frames = useMemo((): { a?: string; b?: string; look?: { mediaId: string; t: number } } => {
@@ -213,10 +218,10 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
   return (
     <div
       className={`learn-panel tx-panel${dragging ? " is-dropping" : ""}`}
-      role="dialog"
+      role={covered ? undefined : "dialog"}
       aria-label="Transitions"
       tabIndex={-1}
-      data-shortcut-overlay
+      data-shortcut-overlay={covered ? undefined : ""}
       {...dropProps}
     >
       <div className="tx-head">

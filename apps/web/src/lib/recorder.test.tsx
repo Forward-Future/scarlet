@@ -9,10 +9,12 @@ import { resetShortcutsStore, useShortcutsStore } from "../stores/shortcuts";
 import { useUiStore } from "../stores/ui";
 import { flushAppLog, startAppLog, stopAppLog } from "./appLog";
 import { api } from "./client";
+import { PageCovered } from "./pageVisibility";
 import { encodeWav16k, releaseWarmMic, setMicWarmMs, useRecorder, type StartRecorderStream } from "./recorder";
 import { useSpeech } from "./speech";
 
 let root: Root | undefined;
+let container: HTMLDivElement;
 let grant: (stream: MediaStream) => void;
 const result = vi.fn();
 const stopTrack = vi.fn();
@@ -50,11 +52,16 @@ beforeEach(async () => {
     configurable: true,
     value: { getUserMedia: () => new Promise<MediaStream>((resolve) => { grant = resolve; }) },
   });
-  root = createRoot(document.createElement("div"));
-  await act(async () => root!.render(
-    <StrictMode><MemoryRouter><ProjectLayout /><MicButton followHold onResult={result} /></MemoryRouter></StrictMode>,
-  ));
+  container = document.createElement("div");
+  root = createRoot(container);
+  await showMic(false);
 });
+
+const showMic = (covered: boolean, cancel?: () => void) => act(async () => root!.render(
+  <StrictMode><MemoryRouter><PageCovered.Provider value={covered}>
+    <ProjectLayout /><MicButton followHold onResult={result} transcribing={!!cancel} onCancelTranscribe={cancel} />
+  </PageCovered.Provider></MemoryRouter></StrictMode>,
+));
 
 afterEach(async () => {
   if (root) await act(async () => root!.unmount());
@@ -63,10 +70,11 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it.each(["key release", "unmount", "window blur"])("discards late microphone permission after %s", async (action) => {
+it.each(["key release", "unmount", "window blur", "opening Settings"])("discards late microphone permission after %s", async (action) => {
   await key("keydown");
   expect(useUiStore.getState().voiceHold).toBe(true);
   if (action === "key release") await key("keyup");
+  if (action === "opening Settings") await showMic(true);
   if (action === "window blur") await act(async () => { window.dispatchEvent(new Event("blur")); });
   if (action === "unmount") {
     await act(async () => root!.unmount());
@@ -77,6 +85,35 @@ it.each(["key release", "unmount", "window blur"])("discards late microphone per
   expect(stopTrack).toHaveBeenCalledOnce();
   expect(startRecording).not.toHaveBeenCalled();
   expect(result).not.toHaveBeenCalled();
+});
+
+it.each(["click", "hold"])("stops a %s recording for review on entering Settings and leaves Esc to Settings", async mode => {
+  setMicWarmMs(60_000);
+  const now = vi.spyOn(performance, "now").mockReturnValue(1000);
+  if (mode === "hold") await key("keydown");
+  else await act(async () => container.querySelector<HTMLButtonElement>(".mic-ready")!.click());
+  await act(async () => grant(stream));
+  expect(startRecording).toHaveBeenCalledOnce();
+  now.mockReturnValue(2000);
+  // MediaRecorder delivers its final audio asynchronously, after Settings has opened.
+  const device = recorders.at(-1)!;
+  vi.spyOn(device, "stop").mockImplementationOnce(() => { device.state = "inactive"; });
+  await showMic(true);
+  expect(device.stop).toHaveBeenCalledOnce();
+  expect(useUiStore.getState().voiceHold).toBe(false);
+  expect(result).not.toHaveBeenCalled();
+  await act(async () => device.stop());
+  expect(stopTrack).toHaveBeenCalledOnce();
+  expect(result).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ seconds: 1 }));
+  const cancel = vi.fn();
+  await showMic(true, cancel);
+  const escape = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+  await act(async () => { window.dispatchEvent(escape); });
+  expect(escape.defaultPrevented).toBe(false);
+  expect(cancel).not.toHaveBeenCalled();
+  await showMic(false);
+  expect(startRecording).toHaveBeenCalledOnce();
+  expect(result).toHaveBeenCalledOnce();
 });
 
 it("delivers one recording on release when permission arrives while held", async () => {

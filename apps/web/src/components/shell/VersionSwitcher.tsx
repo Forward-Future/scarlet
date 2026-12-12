@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { usePopupState } from "../../lib/pageVisibility";
 import { isProjectEditTask } from "@scarlet/shared";
 import { sizeForShortSide, type ProjectSettings } from "@scarlet/timeline";
 import { errorMessage } from "../../lib/client";
@@ -54,7 +55,7 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
   const tasks = useProjectStore(s => s.current?.tasks);
   const editingPaused = useProjectStore(s => s.current?.project.editingPaused);
 
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = usePopupState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [menuErr, setMenuErr] = useState<string | null>(null);

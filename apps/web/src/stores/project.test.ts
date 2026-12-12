@@ -1912,3 +1912,71 @@ it("refreshes changed source media without reopening an unchanged preview on a t
     expect(store().media[0]!.path).toBe(project.media[0]!.path);
   }
 });
+
+it.each(["unchanged", "renamed", "relinked", "new track", "evicted", "new settings", "new cut", "unverified"])(
+  "refreshes an open project's playback without clearing a valid picture (%s)", async change => {
+    const { db, current, project } = open();
+    const preview = db.renders.find(r => r.kind === "full")!;
+    const keys = { context: fullRenderContext(project), preview: preview.key, delivery: "delivery" };
+    const renders = [preview];
+    const source = project.media[0]!;
+    const revisions = { [source.id]: 7 };
+    useProjectStore.setState({ current: { ...current, renders, fullRenderKeys: keys, renderSettingsRevision: 4, sourcePreviewRevisions: revisions } });
+    const next = structuredClone(project);
+    if (change === "renamed") next.media[0]!.name = "Renamed clip";
+    if (change === "relinked") next.media[0]!.path += ".replacement";
+    if (change === "new track") next.media[0]!.audioTrack = 2;
+    if (change === "new cut") next.head = "another-version";
+    const returned = change === "evicted" ? [] : structuredClone(renders);
+    const checkedKeys = change === "new settings" ? { ...keys, preview: "different-key" } : { ...keys };
+    vi.spyOn(api, "workspace").mockResolvedValue({ project: next, timeline: structuredClone(current.timeline) });
+    vi.spyOn(api, "tasks").mockResolvedValue({ tasks: [] });
+    vi.spyOn(api, "changes").mockResolvedValue({ changes: [] });
+    vi.spyOn(api, "notes").mockResolvedValue({ notes: [] });
+    const check = vi.spyOn(api, "renders").mockResolvedValue({ renders: returned, fullRenderKeys: checkedKeys });
+    if (change === "unverified") check.mockRejectedValue(new Error("engine unavailable"));
+    const seen = new Set<string | undefined>();
+    const stop = useProjectStore.subscribe(({ current }) => seen.add(selectHeadRender(current)?.id));
+    try { await initial.load(PRJ); } finally { stop(); }
+    expect(store().media).toEqual(next.media);
+    expect(store().project.head).toBe(next.head);
+    if (change === "unchanged" || change === "renamed") {
+      expect(seen).toEqual(new Set([preview.id]));
+      expect(store().renders).toBe(renders);
+      expect(store().fullRenderKeys).toBe(keys);
+      expect(store().renderSettingsRevision).toBe(4);
+      expect(store().sourcePreviewRevisions).toBe(revisions);
+      if (change === "unchanged") expect(store().media).toBe(current.media);
+      expect(store().media[1]).toBe(current.media[1]);
+    } else {
+      expect(selectHeadRender(store())).toBeUndefined();
+      expect(store().renderSettingsRevision).toBe(5);
+      if (change === "relinked" || change === "new track") expect(store().sourcePreviewRevisions?.[source.id]).toBe(8);
+    }
+  },
+);
+
+it("doesn't apply a late movie check to the next project", async () => {
+  const { db, current, project } = open();
+  const preview = db.renders.find(r => r.kind === "full")!;
+  const keys = { context: fullRenderContext(project), preview: preview.key, delivery: "delivery" };
+  useProjectStore.setState({ current: { ...current, renders: [preview], fullRenderKeys: keys } });
+  const second = { ...project, id: "prj_other" };
+  vi.spyOn(api, "workspace").mockResolvedValueOnce({ project, timeline: current.timeline })
+    .mockResolvedValueOnce({ project: second, timeline: current.timeline });
+  vi.spyOn(api, "tasks").mockResolvedValue({ tasks: [] });
+  vi.spyOn(api, "changes").mockResolvedValue({ changes: [] });
+  vi.spyOn(api, "notes").mockResolvedValue({ notes: [] });
+  let finish!: () => void;
+  vi.spyOn(api, "renders").mockImplementation(() => new Promise(resolve => {
+    finish = () => resolve({ renders: [preview], fullRenderKeys: keys });
+  }));
+  const reload = initial.load(PRJ);
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  await initial.load(second.id);
+  finish();
+  await reload;
+  expect(store().id).toBe(second.id);
+  expect(store().renders).toEqual([]);
+  expect(store().fullRenderKeys).toBeUndefined();
+});

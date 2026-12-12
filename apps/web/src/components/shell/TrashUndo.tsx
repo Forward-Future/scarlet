@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { PageCovered } from "../../lib/pageVisibility";
+import { useContext, useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import type { DeviceIdentity } from "@scarlet/shared";
 import { clientForDevice, errorMessage, localApi } from "../../lib/client";
@@ -95,7 +96,9 @@ function MoveNote({ last, onRestored }: { last: TrashMove; onRestored: () => voi
   const undoRef = useRef(undo);
   undoRef.current = undo;
 
+  const covered = useContext(PageCovered);
   useEffect(() => {
+    if (covered) return;
     function onKey(e: KeyboardEvent) {
       if (e.defaultPrevented || e.shiftKey || e.altKey || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "z") return;
       if (isEditableTarget(e.target) || document.querySelector('dialog[open], [role="dialog"]')) return;
@@ -104,7 +107,7 @@ function MoveNote({ last, onRestored }: { last: TrashMove; onRestored: () => voi
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [last]);
+  }, [last, covered]);
 
   if (!held && !busy && !error && Date.now() - last.at >= SHOW_MS) return null;
   const what = projects.length === 1 && projects[0] ? `“${projects[0].name}”` : plural(projects.length, "project");

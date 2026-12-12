@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { PageCovered } from "../../lib/pageVisibility";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { keyboardFocused } from "../../lib/focusRing";
 
@@ -25,7 +26,9 @@ export function InstantTips({ within, except }: { within: string; except?: strin
   const note = useRef<HTMLSpanElement>(null);
   const hideRef = useRef<() => void>(() => {});
 
+  const covered = useContext(PageCovered);
   useEffect(() => {
+    if (covered) return;
     const named = `${within} :is(${CONTROL}, .edit-version, .queue-next)[title], ${within} :is(button, [role="button"]):not([title]) > [title]:only-child`;
     const left = (el: Element) => (except ? el.matches(except) : false) || el.closest("dialog") !== null;
     let current: Shown | undefined;
@@ -109,7 +112,7 @@ export function InstantTips({ within, except }: { within: string; except?: strin
       document.removeEventListener("focusout", focusOut);
       hide();
     };
-  }, [within, except]);
+  }, [within, except, covered]);
 
   useLayoutEffect(() => {
     if (!shown) return;
@@ -134,6 +137,6 @@ export function InstantTips({ within, except }: { within: string; except?: strin
   }, [shown]);
 
   // In full screen only the picture's own part of the page is drawn, so the note goes inside it.
-  return shown ? createPortal(<span ref={note} className="button-tip" aria-hidden>{shown.tip}</span>,
+  return shown && !covered ? createPortal(<span ref={note} className="button-tip" aria-hidden>{shown.tip}</span>,
     document.fullscreenElement?.contains(shown.host) ? document.fullscreenElement : document.body) : null;
 }

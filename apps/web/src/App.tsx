@@ -65,7 +65,7 @@ const router = createBrowserRouter(createRoutesFromElements(
   </>
 ));
 
-// Capture the playhead before the router unmounts the workspace, whichever control opened Settings.
+// Keep a full restart bookmark even when Back can reveal the live workspace.
 let previousLocation = router.state.location;
 const initialDevice = projectDevice(previousLocation.pathname,previousLocation.search);
 router.subscribe(({ location }) => {

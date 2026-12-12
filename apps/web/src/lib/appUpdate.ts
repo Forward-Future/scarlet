@@ -34,7 +34,7 @@ async function install(ready: string | null, updatePeers?: () => Promise<boolean
       }
       if (!canRestartForUpdate()) throw new Error("Save your changes before restarting.");
     }
-    // Settings already bookmarked the project before it unmounted. Keep the editor store out of startup.
+    // Settings already bookmarked the project when it opened. Keep the editor store out of startup.
     const settings = window.location.pathname === "/settings" ? await import("../stores/ui") : null;
     saveUpdatePlace(settings?.useUiStore.getState().settingsReturnTo);
     await desktop.restartForUpdate(ready);
