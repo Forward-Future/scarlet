@@ -86,7 +86,7 @@ import { ReviewRail } from "./ReviewRail";
 import { guessWorkingThumbnail } from "./workingThumbnail";
 import { doneInTimelineOrder, mergeReviewChecks, RailStore, ReviewRailContext, type RailRow, type RailSection, type UnifiedRailRow } from "./railStore";
 import { useHandedOffModel } from "../../lib/workingModel";
-import { showRequestInChat, TimelineRenderProgress, TimelineWorking } from "../../components/review/TimelineWorking";
+import { showRequestInChat } from "../../lib/showRequestInChat";
 import { Turn, useTurnHistory } from "./Turn";
 import { fallbackRevisionTitle, revisionActionLabel, type RevisionTargetInfo } from "./RevisionTargetHeader";
 import { useCallListen } from "./useCallListen";
@@ -3012,11 +3012,6 @@ export function Workspace() {
   // A request in the chat that Scarlet has, which has Stop. A new one waiting its turn is among the queued
   // bubbles instead.
   const editing = tasks.some(task => isProjectEditTask(task) && runIsActive(task) && !(waitingToStart(task) && rootOf(task) === task.id));
-  // Active edit work on the video shown here (not paused, not waiting on an answer, and not previewing a Media clip),
-  // said under the timeline in the order Scarlet started it.
-  const timelineWork = useMemo(() => editingPaused || chosenSource ? [] : tasks
-    .filter(task => isProjectEditTask(task) && isWorking(task.state))
-    .sort((a, b) => (a.startedAt ?? a.createdAt ?? "").localeCompare(b.startedAt ?? b.createdAt ?? "")), [editingPaused, chosenSource, tasks]);
   const cancelTask = useProjectStore(s => s.cancelTask);
   const resumeEditing = useProjectStore(s => s.resumeEditing);
   const holdForRewording = useProjectStore(s => s.holdForRewording);
@@ -4062,12 +4057,7 @@ export function Workspace() {
                 <span aria-hidden="true">·</span>
                 <button type="button" title="Play Before (\)" onClick={letGo(() => chooseCutSide("before"))}>Show Before</button>
               </div> : undefined,
-            marks: source ? noteDots : beforeCut ? [] : suggestion && lineFocus ? marks : shownMarks, fit: fitTimeline, focus: lineFocus, label: onVideo, compareHost: reviewingEdit ? compareHost : undefined, above: rejectedCard ?? editCard ?? callCard ?? suggestCard, foot: <><TimelineWorking tasks={timelineWork} rootOf={rootOf} onShow={id => {
-              const thread = threadsByRun.get(id);
-              if (thread && thread.id !== conversation?.id) openConversation(thread.id);
-            }} />{undoFoot}
-              {!source && workingCache.cache?.rendering && <TimelineRenderProgress progress={workingCache.cache.progress} />}
-            </>,
+            marks: source ? noteDots : beforeCut ? [] : suggestion && lineFocus ? marks : shownMarks, fit: fitTimeline, focus: lineFocus, label: onVideo, compareHost: reviewingEdit ? compareHost : undefined, above: rejectedCard ?? editCard ?? callCard ?? suggestCard, foot: undoFoot,
             gaps: cutKey && !afterFallback ? [...gaps, ...stagedGaps] : callGaps ?? (stagedGaps.length ? stagedGaps : undefined),
             skippedRanges: afterFallback ? (stagedCalls.length ? stagedCalls.map(c => c.removed) : undefined)
               : cutKey || callView || !stagedCalls.length

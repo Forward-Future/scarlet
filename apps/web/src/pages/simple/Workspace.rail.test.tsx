@@ -1699,7 +1699,6 @@ describe("the workspace and its column of edits", () => {
     expect(container.querySelector(".queue-next")).toBeNull();
     expect(container.querySelector(".queue-paused")?.textContent).toBe("Editing paused");
     expect(container.querySelector("#simple-chat .unit-pause-edit")).toBeNull();
-    expect(container.querySelector(".timeline-working-pause")).toBeNull();
     expect(container.querySelector(".queue-editing-action")?.textContent).toBe("Resume");
 
     // #13: Clicking the Working edit ("captions") shows no card above the timeline until its new version lands.
@@ -3768,12 +3767,6 @@ describe("the workspace and its column of edits", () => {
         [add1.id, "0:06", "A plain message and its scrambled text", "Working on motion graphics", true, true],
         [add2.id, "0:11", "Public key exchange diagram", "Waiting for an agent", false, false],
       ]);
-
-      // Clicking "Scarlet is editing" under the timeline highlights the active Working row inside the Edits column.
-      const timelineBtn = container.querySelector<HTMLButtonElement>(".timeline-working")!;
-      expect(timelineBtn).not.toBeNull();
-      await act(async () => timelineBtn.click());
-      expect(workingRows[0]!.hasAttribute("data-flash")).toBe(true);
 
       // Stopping one edit leaves the others alone. Removing a queued one only cancels it if still queued.
       await act(async () => workingRows[0]!.querySelector<HTMLButtonElement>(".simple-stop")!.click());

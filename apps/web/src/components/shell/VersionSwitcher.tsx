@@ -87,8 +87,7 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
     });
   }, [branches, project, activeName]);
 
-  // The versions Scarlet is at work on right now (as "Scarlet is editing" under the timeline says): not paused, and
-  // not just waiting on an answer.
+  // Only active editing counts here. Paused requests and those waiting for an answer stay quiet.
   const editingBranches = useMemo(() => {
     const names = new Set<string>();
     if (editingPaused) return names;

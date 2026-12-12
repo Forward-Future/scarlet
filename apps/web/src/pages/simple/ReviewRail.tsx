@@ -2,7 +2,7 @@ import { ConversationButton, editConversation, finishListEntrances, WorkingStep,
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import type { Task } from "@scarlet/shared";
-import { showRequestInChat } from "../../components/review/TimelineWorking";
+import { showRequestInChat } from "../../lib/showRequestInChat";
 import { recordRevisionReceipt, useRevisionReceipt } from "../../lib/revisionNotices";
 import { AimRow, AimWords } from "../../components/review/AimRow";
 import { useStillTurn } from "../../components/review/QueuedImg";

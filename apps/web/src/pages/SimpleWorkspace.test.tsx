@@ -5410,7 +5410,7 @@ it("closes the Transcript on one Esc from its search field once the field is emp
   expect(transcript()).toBeNull();
 });
 
-it("shows the working timeline preview under the timeline and keeps Media quiet across progress updates", async ({ onTestFinished }) => {
+it("keeps editing and preview progress out of the timeline while the request and background preview continue", async ({ onTestFinished }) => {
   vi.useFakeTimers();
   onTestFinished(() => { vi.useRealTimers(); });
   const preview = { ...data.renders.find(r => r.kind === "full")!, id: "rnd_caching", state: "running" as const, progress: 0.35 };
@@ -5422,7 +5422,13 @@ it("shows the working timeline preview under the timeline and keeps Media quiet 
   }));
   vi.spyOn(api, "releaseRender").mockResolvedValue();
   useProjectStore.setState({ current: { ...data, renders } });
-  const progress = () => container.querySelector('.timeline-foot [role="progressbar"][aria-label="Rendering timeline"]');
+  const checkFooter = () => {
+    const foot = container.querySelector(".timeline-foot")!;
+    expect(foot.querySelector(".timeline-clock")).not.toBeNull();
+    expect(foot.querySelector('[aria-label="Timeline zoom"]')).not.toBeNull();
+    expect(foot.textContent).not.toMatch(/Scarlet is editing|Rendering timeline/);
+    expect(foot.querySelector('[role="progressbar"], .progress-line, .req-mark')).toBeNull();
+  };
   const update = (state: "running" | "queued" | "done", value: number) => act(async () =>
     useProjectStore.setState({ current: { ...data, renders: [other, { ...preview, state, progress: value }] } }));
   await show();
@@ -5431,28 +5437,25 @@ it("shows the working timeline preview under the timeline and keeps Media quiet 
   expect(moreLine()).toBeNull();
   expect(mediaButton().title).toBe("Media");
   expect(mediaButton().getAttribute("aria-description")).toBeNull();
-  expect(progress()?.getAttribute("aria-valuenow")).toBe("35");
-  expect(progress()?.textContent).toContain("35%");
-  expect(lineDrawn(progress()?.querySelector<HTMLElement>(".progress-line"))).toBe(35);
+  expect(runOf("task_running").querySelector(".req-now")).not.toBeNull();
+  expect(container.querySelector(".timeline-editing-wash")).toBeNull();
+  checkFooter();
   await update("queued", 0);
-  expect(progress()).toBeNull();
   await update("running", 0);
-  expect(progress()?.hasAttribute("aria-valuenow")).toBe(false);
-  expect(progress()?.querySelector(".progress-line.is-unknown")).not.toBeNull();
-  // Slow machines can reach the automatic claim between progress events. Exercise it on every run.
+  checkFooter();
   await act(async () => { await vi.advanceTimersByTimeAsync(750); });
   expect(claim).toHaveBeenCalledOnce();
   await update("running", 0.999);
-  expect(progress()?.getAttribute("aria-valuenow")).toBe("99");
+  checkFooter();
   await update("done", 1);
-  expect(progress()).toBeNull();
+  checkFooter();
   expect(mediaLine()).toBeNull();
   expect(moreButton().getAttribute("aria-description")).toBeNull();
   await openMenu();
   expect(menuItems()).not.toContain("Pause media processing");
 });
 
-it("hides the timeline render while taking notes on the original recording", async ({ onTestFinished }) => {
+it("keeps background preview progress hidden when entering and leaving Notes mode", async ({ onTestFinished }) => {
   vi.useFakeTimers();
   onTestFinished(() => { vi.useRealTimers(); });
   const video = data.media.find(m => m.kind === "video")!;
@@ -5461,13 +5464,15 @@ it("hides the timeline render while taking notes on the original recording", asy
   useProjectStore.setState({ current: { ...data, renders: [preview] } });
   await act(async () => root.render(<MemoryRouter initialEntries={[`/?resumeSource=${video.id}`]}><SimpleWorkspace /></MemoryRouter>));
   expect(container.querySelector(".notes-mode-head")).not.toBeNull();
-  expect(container.querySelector(".timeline-render")).toBeNull();
+  expect(container.querySelector('.timeline-foot [role="progressbar"]')).toBeNull();
   expect(mediaLine()).toBeNull();
   await click(container.querySelector<HTMLButtonElement>(".notes-mode-head button")!);
-  expect(container.querySelector(".timeline-render")?.textContent).toContain("35%");
+  expect(container.querySelector(".notes-mode-head")).toBeNull();
+  expect(container.querySelector('.timeline-foot [role="progressbar"]')).toBeNull();
+  expect(mediaLine()).toBeNull();
 });
 
-it("keeps a new video’s preparation separate from the timeline preview and clears only the finished work", async ({ onTestFinished }) => {
+it("keeps a new video’s preparation visible in Media when a background preview is cancelled", async ({ onTestFinished }) => {
   vi.useFakeTimers();
   onTestFinished(() => { vi.useRealTimers(); });
   const video = data.media.find(m => m.kind === "video")!;
@@ -5478,11 +5483,10 @@ it("keeps a new video’s preparation separate from the timeline preview and cle
   await show();
   expect(lineDrawn(mediaLine())).toBe(71);
   expect(mediaButton().title).toBe("Media · Caching 71%");
-  expect(container.querySelector(".timeline-render")?.textContent).toContain("35%");
   vi.spyOn(api, "requestRender").mockResolvedValue({ render: { ...preview, state: "queued", progress: 0 } });
   vi.spyOn(api, "releaseRender").mockResolvedValue();
   await act(async () => useProjectStore.setState({ current: { ...data, renders: [{ ...preview, state: "cancelled" }] } }));
-  expect(container.querySelector(".timeline-render")).toBeNull();
+  expect(container.querySelector('.timeline-foot [role="progressbar"]')).toBeNull();
   expect(lineDrawn(mediaLine())).toBe(71);
 });
 
@@ -10210,45 +10214,7 @@ it("puts kept and rejected flagged edits in Done while a dialogue pass waits on 
     .toEqual([true, true, "Kept"]);
 });
 
-it("shows Scarlet is editing under the timeline while it edits the video shown, and a press brings that request into view", async () => {
-  await show();
-  const status = () => container.querySelector<HTMLButtonElement>(".timeline-foot .timeline-working");
-  // No glow over the pictures: the chat's turning ring and "Scarlet is editing" sit beside the clock.
-  expect(container.querySelector(".timeline-editing-wash")).toBeNull();
-  expect(status()?.textContent).toBe("Scarlet is editing");
-  expect(status()?.querySelector('.req-mark[data-state="working"]')).not.toBeNull();
-  expect(status()?.title).toBe("Show in the chat");
-  // A press brings the request's working line into the middle of the chat and lights it for a moment.
-  const scrolled: Element[] = [];
-  const scrollIntoView = vi.fn(function (this: Element, _options?: ScrollIntoViewOptions) { scrolled.push(this); });
-  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { value: scrollIntoView, configurable: true });
-  try {
-    await click(status()!);
-    expect(scrolled).toEqual([runOf("task_running").querySelector(".req-now")]);
-    expect(scrollIntoView.mock.calls[0]![0]).toMatchObject({ block: "center" });
-    expect(runOf("task_running").querySelector(".req-now")!.hasAttribute("data-flash")).toBe(true);
-  } finally {
-    delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
-  }
-  // Pausing editing takes it away, resuming brings it back.
-  await event(d => ({ ...d, project: { ...d.project, editingPaused: true } }));
-  expect(status()).toBeNull();
-  await event(d => ({ ...d, project: { ...d.project, editingPaused: false } }));
-  expect(status()).not.toBeNull();
-  // Previewing a raw source clip from Media is not the edited video, so it goes while that is open.
-  await openMedia();
-  await act(async () => { await vi.dynamicImportSettled(); });
-  await click(await vi.waitFor(() => { const b = container.querySelector<HTMLButtonElement>('button[aria-label^="Preview source"]'); if (!b) throw new Error("no Media row yet"); return b; }));
-  expect(status()).toBeNull();
-  await click(container.querySelector(".notes-mode-back")!);
-  expect(status()).not.toBeNull();
-  // Finishing the running edit leaves task_waiting (waiting_for_user) and task_done (done): neither is at work.
-  await event(d => ({ ...d, tasks: d.tasks.map(t => t.id === "task_running"
-    ? { ...t, state: "done" as const, finishedAt: new Date().toISOString() } : t) }));
-  expect(status()).toBeNull();
-});
-
-it("brings a request Scarlet is on again after Retry into view from the line under the timeline", async () => {
+it("keeps the active retry in its original conversation block", async () => {
   // The request failed and was tried again. Its one block keeps the first attempt's name, and Scarlet works under the second.
   const again = data.tasks.find(t => t.id === "task_running")!;
   const failed = { ...again, id: "task_tried", state: "failed" as const, error: "unexpected status 500", retryTaskId: again.id,
@@ -10258,15 +10224,7 @@ it("brings a request Scarlet is on again after Retry into view from the line und
   await show();
   const block = container.querySelector<HTMLElement>('.unit[data-run="task_tried"]')!;
   expect(block.querySelector(".req-now")).not.toBeNull();
-  const scrolled: Element[] = [];
-  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { value(this: Element) { scrolled.push(this); }, configurable: true });
-  try {
-    await click(container.querySelector<HTMLButtonElement>(".timeline-foot .timeline-working")!);
-    expect(scrolled).toEqual([block.querySelector(".req-now")]);
-    expect(block.querySelector(".req-now")!.hasAttribute("data-flash")).toBe(true);
-  } finally {
-    delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
-  }
+  expect(container.querySelector('.unit[data-run="task_running"]')).toBeNull();
 });
 
 it("dashes every undecided Needs review cut and edit on the timeline, and draws decided or unflagged ones solid", async () => {
