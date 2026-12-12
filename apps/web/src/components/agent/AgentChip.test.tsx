@@ -62,6 +62,28 @@ function refreshButton(container: Element) {
   return button!;
 }
 
+it("keeps the model tooltip compact while the accessible name explains the default effort", async () => {
+  const host = modelHost([]);
+  host.agents = [{
+    id: "gemini", installed: true, loggedIn: true, models: ["example"], modelLabels: { example: "Gemini Example" },
+    modelOptions: { example: {
+      efforts: [{ id: "medium" }, { id: "high" }], defaultEffort: "medium",
+      speeds: [{ id: "standard" }, { id: "fast" }],
+    } },
+  }];
+  const { container, root } = setupModelRefresh(host);
+  const pick = { agent: "gemini" as const, model: "example" };
+  useUiStore.setState({ agent: pick });
+  await act(() => root.render(<MemoryRouter><AgentChip variant="header" /></MemoryRouter>));
+  const button = container.querySelector<HTMLButtonElement>(".simple-model")!;
+  expect(button.title).toBe("Gemini Example · Medium effort");
+  expect(button.getAttribute("aria-label")).toContain("Thinking effort: Medium (provider default)");
+  await act(() => useUiStore.setState({ agent: { ...pick, effort: "high", serviceTier: "fast" } }));
+  expect(button.title).toBe("Gemini Example · High effort · Fast");
+  await act(() => useUiStore.setState({ agent: { ...pick, serviceTier: "standard" } }));
+  expect(button.title).toBe("Gemini Example · Medium effort");
+});
+
 it("saves project choices without changing the default and recovers from a failed save", async () => {
   const { container, root } = setupModelRefresh(modelHost(["gpt-6.1-sol", "gpt-6-astra"]));
   const previous = useProjectStore.getState();
@@ -1288,7 +1310,7 @@ it("keeps provider updates folded behind one button without marking the model as
   const trigger = container.querySelector<HTMLButtonElement>(".simple-model")!;
   expect(trigger.classList.contains("needs-you")).toBe(false);
   expect(trigger.textContent).toBe("");
-  expect(trigger.title).toContain("Codex · example");
+  expect(trigger.title).toBe("Codex · example");
   expect(trigger.getAttribute("aria-label")).toContain("Codex · example");
   expect(trigger.querySelectorAll("svg")).toHaveLength(1);
   expect(trigger.querySelector(".menu-dot")).toBeNull();
@@ -1331,6 +1353,7 @@ it("shows a Vision warning only while the assigned helper is unavailable", async
   const signedOut = { ...host, agents: [host.agents[0]!, { ...host.agents[1]!, loggedIn: false, models: [] }] };
   await act(() => useHostsStore.setState({ hosts: [signedOut] }));
   expect(notice()?.textContent).toMatch(/Vision.*signed out/i);
+  expect(trigger.title).toMatch(/^Codex · editor\n.*signed out/i);
   expect(notice()?.getAttribute("href")).toBe("/settings#models");
   expect(trigger.querySelector(".menu-dot")).toBeTruthy();
 

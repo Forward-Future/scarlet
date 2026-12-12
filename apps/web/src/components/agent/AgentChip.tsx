@@ -15,7 +15,7 @@ import { ModelRefreshButton, ModelRefreshFeedback, useModelRefresh } from "./Mod
 import { compactReasonLabel, describeHelperModels } from "./ModelSelectorParts";
 import { ComputerIcon } from "../ui/ComputerIcon";
 import { EffortDial, GaugeIcon } from "./ModelControls";
-import { describeModelOptions, effortLevel, normalizeSpeedTier, optionLabel, supportedOptions } from "./modelOptions";
+import { describeModelOptions, effortLevel, normalizeSpeedTier, supportedOptions } from "./modelOptions";
 import { providerShortName } from "./subscriptionQuota";
 import { useUiStore } from "../../stores/ui";
 import { AgentSignIn, AgentUpdate, canSignIn, useLocalHost } from "../shell/AgentSignIn";
@@ -348,14 +348,18 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
     }
     setAgent({ ...merged, ...resolved });
   };
-  const { efforts, dialEffort, effortTitle, speed } = describeModelOptions(selected, effective);
+  const { efforts, dialEffort, effortSummary, effortTitle, speed, speedSummary, isNonStandardSpeed } = describeModelOptions(selected, effective);
   const connecting = remote && !agents.length && stillConnecting(hostsReady, localHost, discoveringHost, remote);
   const linkedOffline = remote && !agents.length && !connecting && !needsSetup;
   const linkedState = !remote || choices.length ? undefined
     : connecting ? "Connecting…" : linkedOffline ? "Offline" : needsSetup ? "Set up a model"
     : hasCatalog && !missing ? "Choose visible models" : undefined;
   const label = selected?.name ?? linkedState ?? (missing ? "Choose model" : emptyCatalog ? "Refresh models" : "Sign in to start");
-  const details = effective ? `${providerShortName(effective.agent)} · ${label}. ${effortTitle}${speed ? `, speed: ${optionLabel(speed)}` : ""}` : label;
+  const provider = effective && providerShortName(effective.agent);
+  const modelName = provider && !label.toLowerCase().startsWith(provider.toLowerCase()) ? `${provider} · ${label}` : label;
+  const details = effective ? `${modelName}. ${effortTitle}${speed ? `, speed: ${speedSummary}` : ""}` : label;
+  const modelTip = [modelName, dialEffort && `${effortSummary} effort`, isNonStandardSpeed && speedSummary]
+    .filter(Boolean).join(" · ");
 
   const unavailable = connecting ? CONNECTING_REASON : linkedOffline ? "The model is offline" : effectiveUnavailableReason;
   const warning = saveError || (missing || linkedState ? unavailable : undefined);
@@ -363,9 +367,9 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   const showRefresh = !choices.length || linkedWarning;
   const needsAttention = !connecting && (none || helperWarning);
   const headerAttention = warning || helperWarning;
-  const triggerTip = iconOnly || inHeader
-    ? selected ? (helperWarning ? `Model: ${details} — ${helperWarning}` : `Model: ${details}`) : iconOnly ? "Choose model" : undefined
-    : selected ? effortTitle : undefined;
+  const triggerTip = !selected ? (iconOnly ? "Choose model" : undefined)
+    : iconOnly || inHeader ? (helperWarning ? `${modelTip}\n${helperWarning}` : modelTip)
+    : effortTitle;
 
   return (
     <div className="relative min-w-0 max-w-full" data-log-private>
