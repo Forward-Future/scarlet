@@ -72,7 +72,14 @@ export function checkEditCardLayout(card: string, fullNote: string, player?: str
       const card = rect('.edit-card');
       const above = card.top - Math.max(rect('.monitor-playback').bottom, rect('.monitor-controls').bottom);
       const below = rect('.timeline-panel').top - card.bottom;
-      if (Math.abs(above - 8) > 1 || Math.abs(below - 8) > 1) failures.push({ above, below });
+      if (Math.abs(above - 8) > 1 || Math.abs(below - 8) > 1) {
+        const transport = player.querySelector('.cut-transport');
+        const children = [...transport.children].map(el => {
+          const { top, height } = el.getBoundingClientRect();
+          return { name: el.className, top, height, offsetHeight: el.offsetHeight };
+        });
+        failures.push({ above, below, gap: getComputedStyle(transport).rowGap, children });
+      }
       for (const selector of ['.video-frame', '.review-bar', '.watch-monitor']) {
         const box = rect(selector);
         if (Math.abs(box.left - card.left) > 1 || Math.abs(box.right - card.right) > 1) {

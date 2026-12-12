@@ -1,5 +1,11 @@
 /* The review stays level with the picture. Its text and decisions share a row
    until the player becomes too narrow to give the note enough room. */
+[data-workspace] .cut-transport:has(> .edit-card) {
+  display: flex;
+  flex-direction: column;
+  margin-top: 8px;
+  row-gap: 8px;
+}
 [data-workspace] .edit-card {
   container: review / inline-size;
   display: grid;
@@ -10,7 +16,8 @@
   min-height: 79px;
   /* A height-limited picture shouldn't force a second row of actions and shrink itself again. */
   max-width: max(681px, var(--review-picture-width, 100%));
-  margin: 0 auto 8px;
+  width: 100%;
+  margin: 0 auto;
   padding: 6px 0;
   background: transparent;
   border: 0;
