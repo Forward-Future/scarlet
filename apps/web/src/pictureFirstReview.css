@@ -118,6 +118,13 @@
 [data-workspace] .edit-card-side-word.is-on { background: #2a2a2c; font-weight: 600; color: var(--color-fg); }
 [data-workspace] .edit-card-side .edit-card-before kbd { margin: 0 6px 0 8px; font-size: 13px; }
 
+/* A wide player's decisions form a single group. Keep fractional button widths
+   from sending the last action onto a line of its own. Errors can still wrap. */
+@container review (width > 680px) {
+  [data-workspace] .edit-card-controls .edit-card-acts:not(:has(.simple-error)),
+  [data-workspace] .edit-card-controls .review-actions { flex-wrap: nowrap; }
+}
+
 @container review (max-width: 680px) {
   [data-workspace] .edit-card > .edit-card-bar { flex-basis: 100%; }
   [data-workspace] .edit-card-heading { gap: 10px; }

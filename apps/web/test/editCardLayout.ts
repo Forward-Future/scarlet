@@ -13,26 +13,44 @@ export function checkEditCardLayout(card: string, menu: string) {
   const measure = `(() => {
     const card = document.querySelector('.edit-card');
     const rows = [...card.querySelectorAll('.edit-card-row')];
-    const fits = [380, 992].map(width => {
+    const failures = [];
+    // WebKit can round a fractional box up for scrollWidth and down for clientWidth.
+    // Check the edges of the actual controls too, so an overflowing button still fails.
+    for (const width of [380, 992]) {
       card.style.width = width + 'px';
+      const check = (ok, reason, size) => { if (!ok) failures.push({width, reason, size}); };
+      const rect = card.getBoundingClientRect();
       const heading = card.querySelector('.edit-card-heading');
       if (heading) {
         const text = card.querySelector('.edit-card-bar').getBoundingClientRect();
         const actions = card.querySelector('.edit-card-controls').getBoundingClientRect();
-        if (width === 992 && (actions.left < text.right || card.offsetHeight > 82)) return false;
-        if (width === 380 && actions.top < text.bottom) return false;
-        if (heading.scrollWidth > heading.clientWidth) return false;
+        if (width === 992) {
+          check(actions.left >= text.right, 'side by side', actions.left - text.right);
+          check(card.offsetHeight <= 82, 'compact height', card.offsetHeight);
+          const buttons = [...card.querySelectorAll('.edit-card-acts button')].map(b => b.getBoundingClientRect());
+          check(buttons.every(b => b.top < buttons[0].bottom), 'single row of actions', actions.height);
+        } else {
+          check(actions.top >= text.bottom, 'stacked actions', actions.top - text.bottom);
+        }
+        check(heading.scrollWidth <= heading.clientWidth + 1, 'heading width', heading.scrollWidth - heading.clientWidth);
+        for (const button of card.querySelectorAll('button')) {
+          const b = button.getBoundingClientRect();
+          if (b.width) check(b.left >= rect.left && b.right <= rect.right, 'button outside card', b.right - rect.right);
+        }
       }
-      return rows.every(row => row.offsetHeight <= Math.ceil(parseFloat(getComputedStyle(row).lineHeight)) + 1)
-        && card.scrollHeight === card.clientHeight && card.scrollWidth === card.clientWidth;
-    });
+      for (const row of rows) {
+        check(row.offsetHeight <= Math.ceil(parseFloat(getComputedStyle(row).lineHeight)) + 1, 'row height', row.offsetHeight);
+      }
+      check(card.scrollHeight <= card.clientHeight + 1, 'overflow height', card.scrollHeight - card.clientHeight);
+      check(card.scrollWidth <= card.clientWidth + 1, 'overflow width', card.scrollWidth - card.clientWidth);
+    }
     const list = document.querySelector('.preference-options');
     list.style.maxHeight = '300px';
     const labels = [...list.querySelectorAll('.preference-option-label')].map(label => label.getBoundingClientRect());
-    return { fits, separated: labels.every((box, i) => !i || box.top >= labels[i - 1].bottom) };
+    return { failures, separated: labels.every((box, i) => !i || box.top >= labels[i - 1].bottom) };
   })()`;
   const output = execFileSync("xcrun", ["swift", join(import.meta.dirname, "measureLayout.swift")], {
     input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 60_000,
   });
-  expect(JSON.parse(output)).toEqual({ fits: [true, true], separated: true });
+  expect(JSON.parse(output)).toEqual({ failures: [], separated: true });
 }
