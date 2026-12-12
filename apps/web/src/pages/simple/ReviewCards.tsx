@@ -12,7 +12,6 @@ import { ReviewActions } from "../../components/review/ReviewActions";
 import { AddTodo, EditVersion, RejectEdit, type RejectedEdit } from "../../components/review/ThreadEdits";
 import { Linked, linkedText } from "../../components/ui/Linked";
 import { Icon } from "../../components/ui/primitives";
-import { PreferenceSelect } from "../../components/ui/PreferenceSelect";
 import { useProjectStore } from "../../stores/project";
 import { checkBody, editCardContent, editNote, editRowTitle, type EditCardCheck } from "../../lib/editKind";
 import { lengthLabel } from "../../lib/format";
@@ -28,7 +27,7 @@ import { approves, checkSpan, inFullScreen, letGo, type Listening, type Side } f
 
 /** A long note opens above the card so reading it never pushes the controls or the picture away. */
 function EditNote({ text, unchecked, compact, oneLine, review, more }: {
-  text: string; unchecked?: boolean; compact?: boolean; oneLine?: boolean; review?: boolean; more?: string;
+  text: string; unchecked?: boolean; compact?: boolean; oneLine?: boolean; review?: ReviewNotes; more?: string;
 }) {
   const { ref, open, opens, toggle } = useClippedExpand<HTMLHeadingElement>(text, 0);
   const container = useRef<HTMLDivElement>(null);
@@ -36,7 +35,11 @@ function EditNote({ text, unchecked, compact, oneLine, review, more }: {
   const id = useId();
   useFloatingPosition(open, ref, panel, { clampTop: true });
   usePopoverDismiss(open, container, ref, toggle);
-  const expandable = opens || !!more;
+  const several = review && review.checks.length > 1;
+  const expandable = opens || !!more || several;
+  useEffect(() => {
+    if (open && several && document.activeElement === ref.current) panel.current?.focus({ preventScroll: true });
+  }, [open, several, ref]);
   const words = <>{unchecked && <span className="edit-card-unchecked">Not checked yet. </span>}<Linked text={text} compact={compact} /></>;
   return <div ref={container} className="min-w-0">
     <h2 ref={ref} className={`edit-card-title${oneLine ? " is-one-line" : ""}${review ? " edit-card-check-body" : ""}${expandable ? " is-clipped" : ""}`}
@@ -47,34 +50,37 @@ function EditNote({ text, unchecked, compact, oneLine, review, more }: {
         e.preventDefault();
         toggle();
       } : undefined} onClick={expandable ? e => { blurOnPointerClick(e); toggle(); } : undefined}>{words}</h2>
-    {open && createPortal(<div id={id} ref={panel} className="edit-card-full-note" data-escape-owner>
-      {words}{more && <p className="edit-card-reason"><Linked text={more} compact={compact} /></p>}
+    {open && createPortal(<div id={id} ref={panel} className="edit-card-full-note" data-escape-owner
+      role={several ? "region" : undefined} aria-label={several ? "Review notes" : undefined} tabIndex={several ? -1 : undefined}>
+      {several ? review.checks.map(cue => <p key={cue.index} className="edit-card-full-cue">
+        {cue.range && <ReviewTime cue={cue} onPlay={index => {
+          toggle();
+          ref.current?.focus({ preventScroll: true });
+          review.onChooseCheck(index);
+        }} />}
+        <Linked text={checkBody(cue.text)} compact />
+      </p>) : words}
+      {more && <p className="edit-card-reason"><Linked text={more} compact={compact} /></p>}
     </div>, document.body)}
   </div>;
 }
 
 interface ReviewNotes {
-  checks: EditCardCheck[]; reviewRange?: TimeRange; note?: string; noteIndex?: number;
-  onChooseCheck(index: number, play: boolean): void;
+  checks: EditCardCheck[]; reviewRange?: TimeRange; note?: string; checkIndex?: number;
+  onChooseCheck(index: number): void;
 }
 
-/** Keep the note for the passage being previewed, including an explicit choice of an untimed note. */
-function currentCue({ checks, noteIndex, reviewRange }: ReviewNotes) {
-  return checks[noteIndex ?? -1] ?? (reviewRange && checks.findLast(c =>
+/** Show the note for the passage being previewed, including an explicitly replayed timestamp. */
+function currentCue({ checks, checkIndex, reviewRange }: ReviewNotes) {
+  return checks[checkIndex ?? -1] ?? (reviewRange && checks.findLast(c =>
     c.range?.start === reviewRange.start && c.range.end === reviewRange.end)) ?? checks[0];
 }
 
-function ReviewLinks({ cue, checks, onChooseCheck }: ReviewNotes & { cue: EditCardCheck }) {
-  const several = checks.length > 1;
-  const time = cue.range && checkSpan(cue.range);
-  return <>
-    {time && <button type="button" className="simple-link edit-card-check-time" aria-label={`Review: ${cue.text}, ${time}`}
-      title={`Play the part to review, ${time}`} onClick={e => { blurOnPointerClick(e); onChooseCheck(cue.index, true); }}>{time}</button>}
-    {several && <PreferenceSelect compact label="Review notes" title="Choose a review note"
-      value={cue.index} valueLabel={`${cue.index + 1} of ${checks.length}`}
-      options={checks.map(c => ({ value: c.index, label: linkedText(checkBody(c.text), true), tag: c.range && checkSpan(c.range) }))}
-      onChange={index => onChooseCheck(index, !!checks[index]?.range)} />}
-  </>;
+function ReviewTime({ cue, onPlay }: { cue: EditCardCheck; onPlay(index: number): void }) {
+  if (!cue.range) return null;
+  const time = checkSpan(cue.range);
+  return <button type="button" className="simple-link edit-card-check-time" aria-label={`Review: ${cue.text}, ${time}`}
+    title={`Play the part to review, ${time}`} onClick={e => { blurOnPointerClick(e); onPlay(cue.index); }}>{time}</button>;
 }
 
 /** New graphics and one-sided edits need only their title and the selected note. */
@@ -84,10 +90,9 @@ function EditSummary({ edit, title, ...notes }: ReviewNotes & { edit: ThreadEdit
   return <>
     <div className="edit-card-heading edit-card-checks">
       <h2 className="edit-card-what" title={title}>{title}</h2>
-      {!cue?.range && notes.checks.length <= 1 && <span className="edit-card-time">{checkSpan(range)}</span>}
-      {cue && <ReviewLinks cue={cue} {...notes} />}
+      {cue?.range ? <ReviewTime cue={cue} onPlay={notes.onChooseCheck} /> : <span className="edit-card-time">{checkSpan(range)}</span>}
     </div>
-    {cue ? <EditNote key={cue.index} text={checkBody(cue.text)} compact oneLine review more={notes.note} />
+    {cue ? <EditNote text={checkBody(cue.text)} compact oneLine review={notes} more={notes.note} />
       : notes.note && <EditNote text={notes.note} compact oneLine />}
   </>;
 }
@@ -95,13 +100,10 @@ function EditSummary({ edit, title, ...notes }: ReviewNotes & { edit: ThreadEdit
 function ReviewLine(notes: ReviewNotes) {
   const cue = currentCue(notes);
   if (!cue) return null;
-  const note = notes.note;
   return <EditCardRow label="Review">
     <div className="edit-card-checks">
-      <span className="edit-card-check-body" title={linkedText(note ? `${cue.text}\n${note}` : cue.text, true)}>
-        <Linked text={checkBody(cue.text)} compact />
-      </span>
-      <ReviewLinks cue={cue} {...notes} />
+      <EditNote text={checkBody(cue.text)} compact oneLine review={notes} more={notes.note} />
+      <ReviewTime cue={cue} onPlay={notes.onChooseCheck} />
     </div>
   </EditCardRow>;
 }
@@ -252,7 +254,7 @@ export function RejectedEditCard({ edit }: { edit: ThreadEdit }) {
 }
 
 export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid, selectedMoment, skippedInCard, showCutResult,
-  shownMarker, reviewRange, noteIndex, onChooseCheck, visiting, beforeCut, cutBeforeTimeline, cutBeforeError, onRetryCutBefore,
+  shownMarker, reviewRange, checkIndex, onChooseCheck, visiting, beforeCut, cutBeforeTimeline, cutBeforeError, onRetryCutBefore,
   media, removedLength, otherCuts, scriptKey, scriptOpen, onToggleScript, shownSource, sourceKey, sourceOpen, onToggleSource, cutSwitched, cutTake, appliedSide, workspaceActive,
   cutKey, onChooseCutSide, setCompareHost, onRevise, onKeep, kept, onSentAdd, onPressAdd, onFailedAdd, appliedTarget, rejectTarget, openEditKey, rejectedEdits, onEngineReject, onSentReject, asking }: {
   projectId: string;
@@ -264,8 +266,8 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
   selectedMoment?: { edits: ThreadEdit[]; members: ThreadEdit[] };
   shownMarker: boolean;
   reviewRange?: TimeRange;
-  noteIndex?: number;
-  onChooseCheck(index: number, play: boolean): void;
+  checkIndex?: number;
+  onChooseCheck(index: number): void;
   visiting?: { at: string };
   beforeCut?: NonNullable<ThreadEdit["beforeCut"]>;
   cutBeforeTimeline?: Timeline | null;
@@ -339,7 +341,7 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
     <div className="edit-card-bar">
       <div className="edit-card-text">
         {summary ? <EditSummary key={editKey(reviewingEdit)} edit={reviewingEdit} title={summary}
-          checks={content.checks} note={note} reviewRange={reviewRange} noteIndex={noteIndex} onChooseCheck={onChooseCheck} /> : <>
+          checks={content.checks} note={note} reviewRange={reviewRange} checkIndex={checkIndex} onChooseCheck={onChooseCheck} /> : <>
           {cut && (cutBeforeTimeline
             ? <CutWordsLine key={editKey(reviewingEdit)} timeline={cutBeforeTimeline} media={media} range={cut.removed}
                 length={lengthLabel(removedLength)} others={skippedInCard} showAfter={showCutResult && !visiting}
@@ -351,7 +353,7 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
           </EditCardRow>}
           {noteLines > 0 && noteRow}
           {hasChecks && <ReviewLine key={`check:${editKey(reviewingEdit)}`} checks={content.checks} reviewRange={reviewRange}
-            note={noteLines > 0 ? undefined : note} noteIndex={noteIndex} onChooseCheck={onChooseCheck} />}
+            note={noteLines > 0 ? undefined : note} checkIndex={checkIndex} onChooseCheck={onChooseCheck} />}
         </>}
       </div>
       {/* A moment of a pass's list is its edits together: the tag says how many, and names them on hover. */}

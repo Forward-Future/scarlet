@@ -210,6 +210,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const [rejectedOriginal, rejectOriginal] = useState<string>();
   const head = cut ? shownCut.head : null;
   const playable = !openingJoin && (draftVersion ? !!draft : source ? source.id !== rejectedOriginal || isPlayableMedia(source) : !!head);
+  const stage = useRef<HTMLElement>(null);
   const monitor = useRef<HTMLDivElement>(null);
   // One unified monitor presentation owns slow loads and renders (the play button stays calm).
   const loading = usePictureWait(monitor);
@@ -541,14 +542,21 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const reviewing = !!simple.above && !expanded;
   // Portrait footage can leave a narrow transport even in a wide window.
   useLayoutEffect(() => {
-    const node = monitor.current;
-    if (!reviewing || !node) return;
-    const measure = () => setWideMonitor(node.clientWidth >= 620);
+    const node = monitor.current, preview = stage.current;
+    if (!reviewing || !node || !preview) return;
+    const measure = () => {
+      // The frame can be height-limited even when the stage has room on both sides.
+      const width = node.clientWidth;
+      preview.style.setProperty("--review-picture-width", `${width}px`);
+      setWideMonitor(width >= 620);
+    };
     measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    observer?.observe(node);
+    return () => {
+      observer?.disconnect();
+      preview.style.removeProperty("--review-picture-width");
+    };
   }, [reviewing]);
   const desk = useContext(ProjectDeskContext);
   const returnToGrid = desk?.returnToGrid;
@@ -759,7 +767,6 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   useEffect(() => player.onEditorPause(() => pickOnPause.current()), []);
   const preparing = current.media.find(isPreparingMedia);
 
-  const stage = useRef<HTMLElement>(null);
   const [controlsIdle, setControlsIdle] = useState(false);
   const idleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const wakeFullscreenControls = useCallback(() => {

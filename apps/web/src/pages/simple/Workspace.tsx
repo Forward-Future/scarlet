@@ -2499,7 +2499,7 @@ export function Workspace() {
   const editCard = reviewingEdit && !reviewingEdit.rejected && shownChange && focusThread && (!editSentBack || !!editAsks)
     ? <AppliedEditCard projectId={current.id} focusThread={focusThread} reviewingEdit={cardEdit ?? reviewingEdit}
         editDid={editDid} selectedMoment={threadTimeline.selectedMoment} skippedInCard={skippedInCard} showCutResult={showCutResult}
-        shownMarker={shownMarker} reviewRange={reviewRange && (selectedPart ?? reviewRange)} noteIndex={threadTimeline.noteIndex} onChooseCheck={threadTimeline.chooseCheck} visiting={visiting}
+        shownMarker={shownMarker} reviewRange={reviewRange && (selectedPart ?? reviewRange)} checkIndex={threadTimeline.checkIndex} onChooseCheck={threadTimeline.chooseCheck} visiting={visiting}
         beforeCut={beforeCut} cutBeforeTimeline={cutBefore.timeline} cutBeforeError={cutBefore.error} onRetryCutBefore={cutBefore.retry}
         media={media} removedLength={removedLength} otherCuts={otherCuts} scriptKey={scriptKey} scriptOpen={scriptOpen}
         onToggleScript={() => setScriptFor(scriptOpen ? undefined : scriptKey)} shownSource={shownSource} sourceKey={sourceKey}

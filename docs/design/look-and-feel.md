@@ -2,7 +2,7 @@
 
 Part of Scarlet's interface design record, which [AGENTS.md](../../AGENTS.md) lists. The editor chose what is written here: get their approval before changing a layout, a label or a shortcut it records, and when a design changes, change this file with it.
 
-Picture first (2026-12-11) keeps the video square-cornered on black. Leave up to 24px on each side, with a plain scrubber just beneath it. Play, comparison and sound share a row without separate backgrounds. When the picture is narrower than 620px, the comparison moves into the review area. The detailed timeline keeps its filmstrip and waveform.
+Picture first (2026-12-11) keeps the video square-cornered on black. Leave up to 24px on each side, with a plain scrubber just beneath it. The picture, scrubber, playback controls and open review share the same left and right edges. If the window is too short for the full width, keep the entire frame visible and center the review under it, leaving room for the actions. Play, comparison and sound share a row without separate backgrounds. When the picture is narrower than 620px, the comparison moves into the review area. The detailed timeline keeps its filmstrip and waveform.
 
 Interface zoom (2026-12-11) resizes all of Scarlet from 70% to 140% in steps of 10 percentage points. Hold Command on Mac or Ctrl on Windows and Linux and press + to zoom in, − to zoom out or 0 to return to 100%. The shortcuts work in text fields and dialogs too. Plain +, − and 0 still control the timeline. The size also appears in [Settings → General](settings.md). When the player gets narrow, the project name shortens and the mix picker shrinks to its icon. If the drawing tools need more room, they sit on their own line above the name.
 
