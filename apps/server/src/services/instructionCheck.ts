@@ -9,6 +9,7 @@ import { persistProposal } from "./changes/propose.js";
 import { runRoot } from "./runAttempts.js";
 import { createTask } from "./tasks.js";
 import { resolveTimeline, reviewTodosSince } from "./timeline.js";
+import { queueRepairs, type Repairs } from "./reviewRepair.js";
 import { reviewLeftTodo } from "./watchReviewCheck.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
 
@@ -67,13 +68,13 @@ export function instructionCheckContext(ctx: Ctx, check: Task): InstructionCheck
     }
   }
   const root = ctx.repos.tasks.get(runRoot(task)) ?? task;
-  return { asked: requestText(root), version: timeline.version, duration: timelineDuration(timeline), cues,
+  return { asked: root.context.asked ?? requestText(root), version: timeline.version, duration: timelineDuration(timeline), cues,
     todos: timeline.markers.filter(m => m.kind === "todo").map(({ id, time, text, resolved }) => ({ id, time, text, resolved })) };
 }
 
 const Decision = z.object({
   id: z.number().int().positive(),
-  status: z.enum(["aside", "verified", "todo", "existing", "duplicate"]),
+  status: z.enum(["aside", "verified", "repair", "input", "todo", "existing", "duplicate"]),
   kind: z.enum(["dialogue", "sound", "picture"]).optional(),
   evidence: z.string().trim().optional(),
   todo: z.string().trim().optional(),
@@ -106,6 +107,7 @@ function finish(ctx: Ctx, check: Task) {
   const evidence = ctx.repos.taskEvents.list(check.id).flatMap(e => e.data?.kind === "instruction_evidence" &&
     e.data.version === version ? [e.data] : []);
   const markers: Marker[] = [];
+  const repairs: Repairs = [];
   const valid = (time: unknown): time is number => typeof time === "number" && time >= 0 && time <= duration;
   let incomplete = false;
   for (const cue of cues) {
@@ -113,7 +115,7 @@ function finish(ctx: Ctx, check: Task) {
     if (result?.status === "aside") continue;
     if (result?.status === "existing" && todos.some(t => t.id === result.markerId)) continue;
     if (result?.status === "duplicate" && result.of && result.of !== cue.id && cues.some(c => c.id === result.of) &&
-        ["verified", "todo", "existing"].includes(results.get(result.of)?.status ?? "")) continue;
+        ["verified", "repair", "input", "todo", "existing"].includes(results.get(result.of)?.status ?? "")) continue;
     if (result?.status === "verified" && result.evidence &&
         valid(result.start) && valid(result.end) && result.end > result.start) {
       const { start, end } = result;
@@ -127,7 +129,7 @@ function finish(ctx: Ctx, check: Task) {
     }
     // A positive claim without playback evidence still identifies a direction. Keep the speaker’s words
     // if the reviewer omitted its suggested To do. Never turn unclassified production chatter into instructions.
-    const text = result?.todo || (result && ["verified", "todo"].includes(result.status) && cue.removed
+    const text = result?.todo || (result && ["verified", "repair", "todo"].includes(result.status) && cue.removed
       ? `Check the spoken direction “${cue.removed}”` : undefined);
     const time = valid(result?.at) ? result.at : cue.at;
     if (!text || !valid(time)) {
@@ -135,11 +137,17 @@ function finish(ctx: Ctx, check: Task) {
       continue;
     }
     // Parallel reviewers can describe the same moment a few frames apart, in either completion order.
-    if (!reviewLeftTodo(ctx, task, version, added, text, time) &&
-        ![...todos, ...markers].some(m => m.text === text && m.time === time))
+    if (reviewLeftTodo(ctx, task, version, added, text, time) ||
+        [...todos, ...markers].some(m => m.text === text && m.time === time)) continue;
+    if (result?.status === "input") {
       markers.push({ id: newId("mk"), kind: "todo", text, time, resolved: false });
+    } else {
+      // Older checks called all unfinished work a "todo". Confirm it on playback before acting.
+      repairs.push({ start: time, check: text.slice(0, 600), unverified: true });
+    }
   }
   if (incomplete) ctx.log(`[instructions] incomplete check for ${task.id}`);
+  if (repairs.length) queueRepairs(ctx, task, check, repairs);
   if (!markers.length) return incomplete ? retry() : undefined;
   const user = (task.createdBy.id && ctx.repos.users.get(task.createdBy.id)) || ctx.repos.users.primary() || { id: "editor", name: task.createdBy.name };
   ctx.db.savepoint(() => {

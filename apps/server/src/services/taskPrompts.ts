@@ -204,7 +204,9 @@ function* promptSteps(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: bo
     change,
     replacedPass: now && named?.id,
     // A resumed session already holds the earlier questions and answers.
-    qa: resumeSession ? undefined : handOff ? requestAnswers(ctx, owner) : pairQuestionsAndAnswers(events),
+    qa: resumeSession ? undefined : handOff
+      ? [...(owner.context.reviewRepair?.answers ?? []), ...requestAnswers(ctx, owner)]
+      : pairQuestionsAndAnswers(events),
     earlier: earlierRequests(ctx, task),
     otherVersions: aside || !isProjectEditTask(task) ? undefined : otherVersionsSummary(ctx, project),
     workspace,
@@ -241,7 +243,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: bo
     })()),
     // The kinds of work the editor gave other models, for a request to hand off; what a hand-off is doing, for one.
     ...(handOff && c.handOff ? { handOff: { name: c.handOff.name, description: c.handOff.description,
-      request: owner.context.asked ?? requestText(owner), ...unknownGraphics(ctx, task, styleSkills) } }
+      request: owner.context.reviewRepair?.asked ?? owner.context.asked ?? requestText(owner), ...unknownGraphics(ctx, task, styleSkills) } }
       : { taskModels: offeredTaskModels, ...(unavailableTaskModels?.length && { unavailableTaskModels }) }),
     hasListener: !aside && Boolean(listenerFor(ctx, task)),
     hasImageGenerator: !aside && Boolean(imageGeneratorFor(ctx, task)),
@@ -349,7 +351,7 @@ function findWarmSession(
   systemPrompt: string,
 ): { sessionId: string; workspaceId: string; systemPrompt: string; prevTask: Task } | undefined {
   // Project sessions may already contain the original workflow or activity from other rows.
-  if (!isProjectEditTask(task) || isEditReply(task.context) || !harnessResumes(task.agent) || !task.hostId) return undefined;
+  if (!isProjectEditTask(task) || task.context.reviewRepair || isEditReply(task.context) || !harnessResumes(task.agent) || !task.hostId) return undefined;
   const branch = task.context.branch ?? "main";
   // Look at the latest non-queued project-edit task on this branch by execution activity (not only created_at <= task),
   // so an earlier-created queued task never skips past a newer running, finished, or failed task on the same branch.
@@ -361,7 +363,7 @@ function findWarmSession(
     "coalesce(json_extract(json, '$.finishedAt'), json_extract(json, '$.startedAt'), created_at) DESC, rowid DESC LIMIT 1",
   );
   const prev = recent[0];
-  if (!prev || prev.state !== "done" || isEditReply(prev.context)) return undefined;
+  if (!prev || prev.state !== "done" || prev.context.reviewRepair || isEditReply(prev.context)) return undefined;
   if (prev.context.branchId && task.context.branchId && prev.context.branchId !== task.context.branchId) return undefined;
   if (!prev.session?.id || prev.session.agent !== task.agent) return undefined;
   if (!prev.sessionWarmUntil || !(Date.parse(prev.sessionWarmUntil) > Date.now())) return undefined;
@@ -486,7 +488,7 @@ export function earlierRequests(ctx: Ctx, task: Task): EarlierRequest[] {
     const attempts = ctx.repos.tasks.select(run.where, run.params, "created_at, rowid");
     const first = attempts[0], last = attempts.at(-1);
     // A request the editor had Scarlet try again is said once, by the try that took its place.
-    if (!first || !last || last.retryTaskId) continue;
+    if (!first || first.context.reviewRepair || !last || last.retryTaskId) continue;
     const told = toldEditor(ctx, attempts);
     const answers = attempts.flatMap(t => pairQuestionsAndAnswers(ctx.repos.taskEvents.list(t.id, "questionsAndAnswers"))).slice(-2)
       .map(p => ({ question: clipped(p.question, CHAT.message), answer: clipped(p.answer, CHAT.message) }));
@@ -562,7 +564,7 @@ export function followUpInstruction(ctx: Ctx, projectId: string, threadId: strin
   const projectMedia = ctx.repos.projects.get(projectId)?.media ?? [];
   const recent = new Set(tasks.slice(-CHAT.told).map(t => t.id));
   for (const t of tasks) {
-    lines.push(`- Asked: ${t.context.asked ?? t.context.message ?? t.instruction}`);
+    lines.push(t.context.reviewRepair ? "- Scarlet followed up during final review." : `- Asked: ${t.context.asked ?? t.context.message ?? t.instruction}`);
     if (t.context.mediaIds?.length) {
       const refs = t.context.mediaIds.map(id => {
         const m = projectMedia.find(asset => asset.id === id);

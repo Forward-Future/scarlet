@@ -184,6 +184,31 @@ describe("an editing prompt", () => {
   const base = { project: { project, timeline: emptyTimeline(project.id) }, skills: [] };
   const task = (context: Record<string, unknown>) => ({ kind: "edit" as const, instruction: "  Tighten this.  ", agent: "claude", context });
 
+  it("gives the repair only the reported work and the editor’s decisions, even after a first cut", () => {
+    const reviewRepair = {
+      reviewId: "review-1", version: "reviewed-version", asked: "Tighten the interview.",
+      answers: [{ question: "Keep both introductions?", answer: "Only keep the second." }],
+      findings: [
+        { start: 18, end: 20, check: "An abandoned word before the restart." },
+        { start: 18.5, end: 21, check: "The phrase may play twice.", unverified: true },
+      ],
+    };
+    const request = task({ reviewRepair, dialogueOperation: "first-cut", reviewAllCuts: true });
+    const { systemPrompt, contextMessage } = buildPromptParts({ ...base, task: request });
+    expect(systemPrompt).toBe(buildPromptParts({ ...base, task: task({}) }).systemPrompt);
+    expect(contextMessage).toContain(reviewRepair.asked);
+    expect(contextMessage).toContain(reviewRepair.answers[0]!.answer);
+    expect(contextMessage).toContain(reviewRepair.version);
+    expect(contextMessage).toContain(JSON.stringify(reviewRepair.findings));
+    expect(contextMessage).toContain("evidence only");
+    expect(contextMessage).toContain("overlapping reports");
+    expect(contextMessage).toContain("Verify each repair");
+    expect(contextMessage).toContain("individual review of every cut");
+    expect(contextMessage).not.toContain("the finished opening");
+    expect(systemPrompt).toContain("only when the editor must provide");
+    expect(systemPrompt).not.toContain("a problem with no edit to flag");
+  });
+
   it("carries Less through visual edits, multi-pass requests and their graphics hand-offs", () => {
     const guide = skill({ content: "Flag every source found on the web for Check." });
     const context = { dialogueOperation: "first-cut" as const, skillIds: [guide.id] };
@@ -650,6 +675,10 @@ describe("saying each thing once", () => {
     };
     const prompt = buildSystemPrompt({ project: "", skills: [], capabilities: { images: true, audio: false, files: true, videoFiles: true, audioFiles: true }, watchReviewCheck: { asked: "Edit it", version: "v1", duration: 60, watches: [], appliedEdits: [], todos: [], final } });
     expect(prompt).toContain("final review");
+    expect(prompt).toContain("automatic repair");
+    expect(prompt).toContain('"needsInput":true');
+    expect(prompt).toContain("the specific question");
+    expect(prompt).not.toContain("Scarlet leaves a To do there");
     expect(prompt).toContain("Hear every join in `joins`");
     expect(prompt).toContain("For every B-roll clip in `broll`, also inspect its exact entry and exit boundaries");
     expect(prompt).toContain("documentary_clip");

@@ -36,6 +36,7 @@ import { errorMessage, round3 } from "../../util.js";
 import { authorName, logActivity, quote } from "../activity.js";
 import { notify } from "../notify.js";
 import { removalOutsideSelection, rippleOutsideSelection } from "../selectedRemoval.js";
+import { guardReviewRepair, requestedByEditor } from "../reviewRepair.js";
 import { editsDialogue, FINISHED_TASK } from "../tasks.js";
 import { branchHead, ensureBranchHead, resolveBranchHeader } from "../branches.js";
 import { resolveTimeline, storeValidatedVersion } from "../timeline.js";
@@ -317,7 +318,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     if (ctx.repos.notes.get(id)?.projectId !== projectId) throw badRequest("invalid_note", "notes must belong to this project");
   }
   const activeBranch = ctx.repos.projects.header(projectId)?.branch;
-  const project = ensureBranchHead(ctx, projectId, sourceTask?.context.branch);
+  const project = ensureBranchHead(ctx, projectId, sourceTask?.context.branch, sourceTask?.context.reviewRepair ? sourceTask.context.branchId : undefined);
   const fromVersion = body.fromVersion ?? project.head;
   const base = resolveTimeline(ctx, project, fromVersion);
   if (body.framingReads?.length) checkFramingReads(ctx, project, base, body.framingReads);
@@ -336,6 +337,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
   } else {
     throw badRequest("missing_change", "provide `ops` or `timeline`");
   }
+  if (sourceTask?.context.reviewRepair) guardReviewRepair(ctx, sourceTask, project.head, base, next, body.ops);
   assertMediaExists(ctx, next);
   assertLutsExist(ctx, project.id, next, base);
   if (!cutReasons && !fold && !body.range && sourceTask && selectedRange(sourceTask.context) && base.tracks.some(t => t.clips.length)) {
@@ -525,7 +527,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     replacements.add(key);
   }
   const branchMatches = sourceTask?.context.branch === activeBranch || Boolean(sourceTask?.context.spawnedFromTaskId);
-  const requested = body.intent === "requested" && sourceTask?.createdBy.type === "human"
+  const requested = body.intent === "requested" && !!sourceTask && requestedByEditor(ctx, sourceTask)
     && editsDialogue(sourceTask.kind) && branchMatches;
   const autoApply = (requested && !sourceTask.context.reviewAllCuts && body.autoApprove !== false) || (!sourceTask && body.autoApprove === true
     && author.type === "human" && !["suggestion", "alternative"].includes(body.intent ?? ""));

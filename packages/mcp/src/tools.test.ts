@@ -2154,7 +2154,7 @@ describe("watch_video and watch", () => {
       expect(await readFile(source.watch, "utf8")).toBe("mp4-bytes");
       const head = mock.state.project.head!;
       const edited = JSON.parse(textOf(await ok(c, "watch_video", { from: 0, to: 8 }))) as { watch: string; version: string; earlierVersion?: string };
-      expect(edited).toMatchObject({ clock: "edit", version: head });
+      expect(edited).toMatchObject({ clock: "edit", version: head, next: expect.stringContaining("only the editor can supply") });
       expect(edited.earlierVersion).toBeUndefined();
       const older = JSON.parse(textOf(await ok(c, "watch_video", { version: "older", from: 0, to: 8 }))) as { version: string; currentVersion?: string; earlierVersion?: string };
       expect(older).toMatchObject({ version: "older", currentVersion: head, earlierVersion: expect.stringContaining("different cut") });
@@ -2198,6 +2198,7 @@ describe("watch_video and watch", () => {
       const earlier = JSON.parse(textOf(await ok(c, "watch", { version: "older", from: 1, to: 3, question: "What plays here?" })));
       expect(earlier).toMatchObject({ version: "older", currentVersion: "v_watch", earlierVersion: expect.stringContaining("different cut") });
       const latest = JSON.parse(textOf(await ok(c, "watch", { from: 1, to: 3, question: "What plays here?" })));
+      expect(latest.next).toContain("only the editor can supply");
       expect(latest.earlierVersion).toBeUndefined();
       const heard = () => mock.state.events.filter(e => e.data?.kind === "edit_heard");
       expect(heard()).toEqual([]);

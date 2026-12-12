@@ -42,6 +42,8 @@ import { json, notePreparing, text, type ToolRegistrar, type ToolResult } from "
 /** Frames one contact sheet holds (`SheetOptions.count`). */
 const SHEET_MOST = 12;
 
+const AFTER_WATCH = "Fix real problems within the request and verify the result. Use edit_flag for a decision about an existing edit. Reserve a todo for a decision, file or permission only the editor can supply.";
+
 export type HelperDelivery = {
   mediaId?: string; version?: string; learnSessionId?: string; learnVideoId?: string;
   from: number; to: number; audio: boolean; video: boolean; frames?: boolean; slow?: number; voice?: "me" | "other voices";
@@ -628,7 +630,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         ...(ends < to - 0.05 && { ends: `${clip.clock === "edit" ? "The edit" : "The recording"} ends at ${+ends.toFixed(2)} s.` }),
         ...(clip.slow > 1 && { slow: clip.slow, plays }),
         ...(!passage.audio && { sound: !listen ? "Audio playback is unavailable." : clip.slow > 1 ? "A slowed clip has no sound." : "This recording has no sound." }),
-        ...(clip.clock === "edit" && task?.kind !== "watch_review_check" && task?.kind !== "listen_check" && { next: "Fix any real problem you spot while watching and verify it, or bring anything left unfixed to the editor in Needs review with edit_flag (or a todo marker if no edit covers that spot)." }),
+        ...(clip.clock === "edit" && task?.kind !== "watch_review_check" && task?.kind !== "listen_check" && { next: AFTER_WATCH }),
         how: "Open this MP4 with your own file viewer to watch it" + (passage.audio ? ", picture and sound." : ".") + (clip.labelled
           ? ` Each picture shows its time on the ${clip.clock === "edit" ? "edit's timeline" : "recording's own clock"} in its top-left corner.`
           : ` The clip starts at ${clip.clock === "edit" ? "timeline" : "source"} second ${from}${clip.slow > 1 ? ` and plays ${clip.slow} times slower: divide the clip's own times by ${clip.slow}, then add that` : ": add that to the clip's own times"}.`) });
@@ -648,7 +650,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         ` It takes in one picture a second, so something on screen for under a second can fall between two: \`slow\` (up to ${WATCH_SLOWEST}×) has it watch a short stretch that many times slower, without sound (e.g. slow ${WATCH_SLOWEST} over ~0.5–1 s shows every frame of a 30 fps cut).`) +
       (caps.images ? " For one exact frame, or small text, use media_frame or frame_contact_sheet. " : " ") +
       "A watch takes a minute or two, longer for a long stretch, and several can run in parallel: call watch for independent stretches in parallel in the same turn, or pass `stretches` (up to 4) to check multiple stretches on the same recording/version in one call; asked again with the same stretch and question, it returns the answer already given. When that answer doesn't hold up, ask with `again` for a fresh watch. " +
-      "Account for every real problem the watcher reports on the edit: fix what you are sure of and verify it, or bring anything left unfixed to the editor in Needs review with `edit_flag` (or a `todo` marker if no edit covers that spot).",
+      AFTER_WATCH,
     { mediaId: WatchOptions.mediaId, version: WatchOptions.version,
       from: WatchOptions.from.optional(), to: WatchOptions.to.optional(), slow: watchSpeed,
       question: z.string().trim().min(1).max(2000).optional().describe("What to watch for, in plain words (for a single stretch)"),
@@ -678,7 +680,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         const payload = json({
           ...(mediaId ? { mediaId } : { version: pinned, ...await reviewVersion(pinned) }),
           results,
-          ...(!mediaId && results.some(r => "seen" in r) && { next: "Account for every real problem reported here: fix what you are sure of and verify the fix, or bring anything left unfixed to the editor in Needs review with edit_flag (or a todo marker if no edit covers that spot)." }),
+          ...(!mediaId && results.some(r => "seen" in r) && { next: AFTER_WATCH }),
         });
         return results.every(r => "unavailable" in r) ? { ...payload, isError: true } : payload;
       }
@@ -690,7 +692,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       if ("seen" in single) return json({
         ...(mediaId ? { mediaId } : { version: pinned, ...await reviewVersion(pinned) }),
         ...single,
-        ...(!mediaId && { next: "Account for every real problem reported here: fix what you are sure of and verify the fix, or bring anything left unfixed to the editor in Needs review with edit_flag (or a todo marker if no edit covers that spot)." }),
+        ...(!mediaId && { next: AFTER_WATCH }),
       });
       if ("unavailable" in single && single.unavailable) return { content: [{ type: "text" as const, text: single.unavailable }], isError: true };
       return text(single.watching ?? single.error ?? "Couldn't watch that stretch.");
