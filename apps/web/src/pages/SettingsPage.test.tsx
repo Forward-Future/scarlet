@@ -1128,6 +1128,7 @@ it("marks Updates in the sidebar and hides the header shortcut on its destinatio
   expect(updatesLink.querySelector(".settings-nav-dot.is-ok")).not.toBeNull();
   expect(updatesLink.getAttribute("title")).toBe("Scarlet v1.5.0 is ready to install");
   await act(async () => headerPill()!.click());
+  await act(async () => document.querySelector<HTMLAnchorElement>('[role="menu"] a[href="/settings#updates"]')!.click());
   expect(updatesLink.getAttribute("aria-current")).toBe("page");
   expect(headerPill()).toBeNull();
   expect(el.querySelector(".computer-updates")?.textContent).toContain("→ v1.5.0");

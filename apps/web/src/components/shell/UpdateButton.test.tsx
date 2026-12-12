@@ -17,7 +17,7 @@ function updateRouter(shortcut = <UpdateButton />) {
   ]);
 }
 
-it("hides a readyOnly shortcut while preparing and shows it once an update is ready to install", async () => {
+it("keeps the workspace shortcut visible from preparation through installation", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
   const commit = "e".repeat(40);
@@ -27,13 +27,13 @@ it("hides a readyOnly shortcut while preparing and shows it once an update is re
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
   const poll = () => act(async () => vi.advanceTimersByTimeAsync(5000).then(() => undefined));
-  const ReadyOnly = () => <UpdateShortcut updates={useUpdateMenu()} readyOnly />;
-  const router = updateRouter(<ReadyOnly />);
+  const WorkspaceShortcut = () => <UpdateShortcut updates={useUpdateMenu()} workspace />;
+  const router = updateRouter(<WorkspaceShortcut />);
   enableUpdateStatus();
   try {
     await act(async () => root.render(<RouterProvider router={router} />));
     await poll();
-    expect(container.querySelector("button.update-trigger")).toBeNull();
+    expect(container.querySelector("button.update-trigger")?.textContent).toBe("Update Scarlet 23%");
 
     status.mockResolvedValue({ ready: commit, building: null });
     await poll();
@@ -43,13 +43,14 @@ it("hides a readyOnly shortcut while preparing and shows it once an update is re
 
     // A new build can begin while Updates is open. Keep its status visible there.
     await act(async () => trigger()!.click());
+    await act(async () => document.querySelector<HTMLAnchorElement>('[role="menu"] a[href="/settings#updates"]')!.click());
     expect(router.state.location).toMatchObject({ pathname: "/settings", hash: "#updates" });
     const newer = { revision: "f".repeat(40), done: 0.1, step: 0, stepStarted: 0, stepSeconds: 0 };
     status.mockResolvedValue({ ready: commit, building: newer });
     await poll();
     expect(container.querySelector(".computer-update-info")?.textContent).toContain("Preparing 10%");
     await act(async () => router.navigate(-1));
-    expect(trigger()).toBeNull();
+    expect(trigger()?.textContent).toBe("Update Scarlet 10%");
   } finally {
     await act(async () => root.unmount());
     router.dispose();
@@ -67,7 +68,9 @@ it("tracks build progress on the shortcut and waits for an explicit update befor
   const commit = "b".repeat(40);
   const building = { revision: commit, done: 0.2, step: 0.6, stepStarted: 1_000_005, stepSeconds: 240 };
   const status = vi.spyOn(desktop, "updateStatus").mockResolvedValue({ ready: null, building: null });
-  const restart = vi.spyOn(desktop, "restartForUpdate").mockRejectedValueOnce("An edit is running.").mockResolvedValue();
+  let cancelRestart!: () => void;
+  const pending = new Promise<void>((_, reject) => { cancelRestart = () => reject("Test restart cancelled."); });
+  const restart = vi.spyOn(desktop, "restartForUpdate").mockRejectedValueOnce("An edit is running.").mockReturnValue(pending);
   const container = document.createElement("div");
   const root = createRoot(container);
   const router = updateRouter();
@@ -81,22 +84,23 @@ it("tracks build progress on the shortcut and waits for an explicit update befor
     await poll();
     const button = () => container.querySelector<HTMLButtonElement>("button.update-trigger")!;
     const page = () => container.querySelector<HTMLElement>(".computer-updates")!;
-    expect(button().textContent).toBe("Updating 20%");
-    expect(button().querySelector(".update-trigger-label")?.textContent).toBe("Updating");
+    expect(button().textContent).toBe("Update Scarlet 20%");
+    expect(button().querySelector(".update-trigger-label")?.textContent).toBe("Update Scarlet");
     expect(button().querySelector(".update-trigger-pct")?.textContent).toBe("20%");
     expect(button().title).toBe("");
     expect(button().getAttribute("aria-description")).toBe("Preparing Scarlet update · 20%");
     expect(button().querySelector(".update-button-ring")).not.toBeNull();
     await act(async () => button().click());
+    await act(async () => document.querySelector<HTMLAnchorElement>('[role="menu"] a[href="/settings#updates"]')!.click());
     expect(router.state.location).toMatchObject({ pathname: "/settings", hash: "#updates" });
     expect(page().textContent).toContain("Preparing 20%");
     expect(page().querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("20");
     await act(async () => router.navigate(-1));
     await act(async () => vi.advanceTimersByTimeAsync(120_000).then(() => undefined));
-    expect(button().textContent).toBe("Updating 50%");
+    expect(button().textContent).toBe("Update Scarlet 50%");
     expect(button().getAttribute("aria-description")).toBe("Preparing Scarlet update · 50%");
     await act(async () => vi.advanceTimersByTimeAsync(600_000).then(() => undefined));
-    expect(button().textContent).toBe("Updating 80%");
+    expect(button().textContent).toBe("Update Scarlet 80%");
     expect(button().getAttribute("aria-description")).toBe("Preparing Scarlet update · 80%");
     expect(buildPercent({ ...building, done: 0.9, step: 0.2 }, Date.now())).toBe(99);
 
@@ -108,11 +112,11 @@ it("tracks build progress on the shortcut and waits for an explicit update befor
     const newer = { ...building, revision: "c".repeat(40), done: 0, stepStarted: Date.now() / 1000 + 5 };
     status.mockResolvedValue({ ready: commit, building: newer });
     await poll();
-    expect(button().textContent).toBe("Updating 0%");
+    expect(button().textContent).toBe("Update Scarlet 0%");
     expect(button().getAttribute("aria-description")).toBe("Preparing Scarlet update · 0%");
     expect(button().querySelector<SVGCircleElement>(".update-button-ring-arc")?.style.opacity).toBe("0");
     await act(async () => vi.advanceTimersByTimeAsync(60_000).then(() => undefined));
-    expect(button().textContent).toBe("Updating 15%");
+    expect(button().textContent).toBe("Update Scarlet 15%");
     expect(button().getAttribute("aria-description")).toBe("Preparing Scarlet update · 15%");
     expect(restart).not.toHaveBeenCalled();
     // If the newer build fails, the verified one is still available.
@@ -126,6 +130,7 @@ it("tracks build progress on the shortcut and waits for an explicit update befor
     status.mockResolvedValue({ ready: newer.revision, building: newer });
     await poll();
     await act(async () => button().click());
+    await act(async () => document.querySelector<HTMLAnchorElement>('[role="menu"] a[href="/settings#updates"]')!.click());
     expect(restart).not.toHaveBeenCalled();
     expect(router.state.location).toMatchObject({ pathname: "/settings", hash: "#updates" });
     expect(container.querySelector('dialog, [role="dialog"]')).toBeNull();
@@ -143,6 +148,7 @@ it("tracks build progress on the shortcut and waits for an explicit update befor
     expect(button().textContent).toBe("Update Scarlet");
     expect(button().getAttribute("aria-description")).toBe("Scarlet update is ready to install");
     await act(async () => button().click());
+    await act(async () => document.querySelector<HTMLAnchorElement>('[role="menu"] a[href="/settings#updates"]')!.click());
     await act(async () => page().querySelector<HTMLButtonElement>('button[aria-label="Update this computer"]')!.click());
     expect(restart).toHaveBeenLastCalledWith(newer.revision);
     expect(page().textContent).toContain("Restarting Scarlet…");
@@ -154,6 +160,7 @@ it("tracks build progress on the shortcut and waits for an explicit update befor
     expect(restart).toHaveBeenCalledTimes(2);
   } finally {
     window.removeEventListener("beforeunload", dirty);
+    await act(async () => cancelRestart());
     await act(async () => root.unmount());
     router.dispose();
     vi.restoreAllMocks();
@@ -236,6 +243,7 @@ it("fetches pending changes only when Updates opens and lets the editor expand t
     await act(async () => { trigger.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
     expect(read).not.toHaveBeenCalled();
     await act(async () => trigger.click());
+    await act(async () => document.querySelector<HTMLAnchorElement>('[role="menu"] a[href="/settings#updates"]')!.click());
     await vi.waitFor(() => expect(container.querySelector(".update-hint-news")).not.toBeNull());
     expect(read).toHaveBeenCalledWith(commit);
     const pending = container.querySelector(".update-hint-news")!;

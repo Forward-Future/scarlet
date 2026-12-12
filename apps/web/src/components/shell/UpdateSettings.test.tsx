@@ -47,7 +47,7 @@ it("says what the button at the top right says, as it changes", async () => {
   expect(labels()).toEqual(["Check"]);
   status.mockResolvedValue({ ready: null, building: building(first) });
   await poll();
-  expect(shortcut().textContent).toBe("Updating 42%");
+  expect(shortcut().textContent).toBe("Update Scarlet 42%");
   expect(shortcut().getAttribute("aria-description")).toBe("Preparing Scarlet update · 42%");
   expect(labels()).toEqual(["Check", "Update"]);
   expect(buttons()[0]!.disabled).toBe(true);
@@ -61,7 +61,7 @@ it("says what the button at the top right says, as it changes", async () => {
   // A newer build takes over both while it is under way.
   status.mockResolvedValue({ ready: first, building: building(second) });
   await poll();
-  expect(shortcut().textContent).toBe("Updating 42%");
+  expect(shortcut().textContent).toBe("Update Scarlet 42%");
   expect(shortcut().getAttribute("aria-description")).toBe("Preparing Scarlet update · 42%");
   expect(labels()).toEqual(["Check", "Update"]);
   expect(said()).toBe("Preparing 42%");

@@ -1,7 +1,12 @@
+import { useEffect, useState } from "react";
+import { Dropdown, MenuItem } from "./Dropdown";
+import { useLocalUpdateCheck } from "../../lib/localUpdateCheck";
+import { useLocalComputer } from "../../lib/linkedDevices";
+import { ComputerIcon } from "../ui/ComputerIcon";
 import { useNavigate } from "react-router-dom";
 import { Icon } from "../ui/primitives";
 import { useAppUpdate } from "../../lib/appUpdate";
-import { useOtherComputersUpdate } from "../../lib/otherComputersUpdate";
+import { canUpdate, useOtherComputersUpdate } from "../../lib/otherComputersUpdate";
 import { updateSource } from "../../lib/updateStatus";
 import { usePublishedUpdate, useReleaseChecks } from "../../lib/publishedUpdate";
 
@@ -97,6 +102,7 @@ export function useUpdateMenu() {
   }
 
   return {
+    local, others, publishedReady, preparingPeers,
     visible: tone !== "idle",
     tone,
     label,
@@ -127,34 +133,111 @@ function UpdateProgressRing({ percent }: { percent: number }) {
   </svg>;
 }
 
-export function UpdateShortcut({ updates, readyOnly = false }: {
+type Updates = ReturnType<typeof useUpdateMenu>;
+
+function ComputerUpdateItem({ device, name, version, restarting, disabled, onClick }: {
+  device: ReturnType<typeof useLocalComputer>;
+  name?: string;
+  version?: string | null;
+  restarting: boolean;
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  return <div role="presentation" className="flex items-center gap-2.5 px-2.5 py-2 text-[12.5px] text-fg [&>.computer-icon]:me-0!">
+    <ComputerIcon device={device} />
+    <div className="min-w-0 flex-1 leading-snug">
+      <div className="truncate" title={name}>{name ?? "This computer"}</div>
+      {version && <div className="text-[11px] text-muted tabular-nums">v{version}</div>}
+    </div>
+    <button type="button" role="menuitem" className="-mr-1.5 min-h-7 shrink-0 rounded px-1.5 text-[12px] font-medium text-ok underline-offset-2 enabled:hover:underline focus-visible:underline disabled:text-dim"
+      aria-label={`${restarting ? "Restarting Scarlet on" : "Update"} ${name ?? "this computer"}`}
+      disabled={disabled} onClick={onClick}>
+      {restarting ? "Restarting…" : "Update"}
+    </button>
+  </div>;
+}
+
+function DownloadItem({ device, name, percent }: {
+  device: ReturnType<typeof useLocalComputer>;
+  name: string;
+  percent: number;
+}) {
+  const value = Math.max(0, Math.min(100, percent));
+  return <div role="menuitem" aria-disabled="true" className="flex items-center gap-2.5 px-2.5 py-2 text-[12.5px] text-fg [&>.computer-icon]:me-0!">
+    <ComputerIcon device={device} />
+    <div className="min-w-0 flex-1">
+      <div className="flex items-center gap-2">
+        <span className="truncate">{name}</span>
+        <span className="ml-auto text-muted tabular-nums">{value}%</span>
+      </div>
+      <div className="computer-update-progress" role="progressbar" aria-label={name}
+        aria-valuenow={value} aria-valuemin={0} aria-valuemax={100}>
+        <span style={{ width: `${value}%` }} />
+      </div>
+    </div>
+  </div>;
+}
+
+function UpdateOptions({ updates, close }: { updates: Updates; close: () => void }) {
+  const { local, others, publishedReady, error } = updates;
+  const here = useLocalComputer();
+  const check = useLocalUpdateCheck(local);
+  const busy = local.restarting || others.asking || others.checking;
+  useEffect(() => { void others.refresh(); return local.clearRefusal; }, [others.refresh, local.clearRefusal]);
+
+  return <>
+    {local.updating && <DownloadItem device={here} name="This computer" percent={local.percent} />}
+    {(local.canInstall || local.restarting) && <ComputerUpdateItem device={here}
+      restarting={local.restarting}
+      version={local.release ? local.ready : null} disabled={busy} onClick={() => void local.install()} />}
+    {publishedReady && check.published && <MenuItem onClick={check.download}>
+      <Icon name="update" />Download <span className="ml-auto text-muted tabular-nums">v{check.published.version}</span>
+    </MenuItem>}
+    {others.computers.map(peer => updates.preparingPeers.includes(peer)
+      ? <DownloadItem key={peer.id} device={peer} name={peer.name} percent={peer.preparingPercent!} />
+      : canUpdate(peer) && <ComputerUpdateItem key={peer.id} device={peer}
+      name={peer.name} restarting={others.pending.includes(peer.id)}
+      version={peer.release ? peer.ready : null} disabled={busy} onClick={() => void others.requestOne(peer)} />)}
+    {!error && (local.canInstall || others.ready.length > 0) &&
+      <div className="px-2.5 py-1 text-[11px] text-muted">Scarlet restarts on the selected computer.</div>}
+    {(error || check.failed) && <div role="alert" className="px-2.5 py-1 text-xs text-warn break-words">
+      {error || (typeof check.status === "string" && check.status)}
+    </div>}
+    <div role="separator" className="my-1 border-t border-line" />
+    <MenuItem to="/settings#updates" onClick={close}><Icon name="settings" />Update details</MenuItem>
+  </>;
+}
+
+export function UpdateShortcut({ updates, workspace = false }: {
   updates: ReturnType<typeof useUpdateMenu>;
-  readyOnly?: boolean;
+  workspace?: boolean;
 }) {
   const navigate = useNavigate();
-  if (!updates.visible || (readyOnly && updates.tone !== "ok")) return null;
+  const [open, setOpen] = useState(false);
   const { tone, label, ariaLabel, title, progress, showSpinner } = updates;
+  const downloading = !!updates.local.updating || updates.preparingPeers.length > 0;
+  const showMenu = downloading || tone === "ok" || (open && (tone === "warn" || updates.local.restarting || updates.others.asking));
+  if (!updates.visible || (workspace && !showMenu)) return null;
   const toneClass = tone === "ok" ? "is-ready" : tone === "warn" ? "is-warn" : "is-busy";
-  const busyPercent = tone === "busy" && !showSpinner && progress != null;
-
-  return <button
-    type="button"
-    className={`update-trigger ${toneClass}`}
-    data-tauri-drag-region="false"
-    aria-label={ariaLabel}
-    aria-description={title !== ariaLabel ? title : undefined}
-    onClick={() => void navigate("/settings#updates")}
-  >
-    {showSpinner ? <span className="update-trigger-spinner" aria-hidden="true" />
-      : busyPercent ? <UpdateProgressRing percent={progress} />
-      : <Icon name="update" size={14} />}
-    {busyPercent ? (
+  if (showMenu) return <Dropdown floating align="right" width={262} label="Update Scarlet"
+    description={title} triggerClass={`update-trigger ${toneClass}`} onOpenChange={setOpen}
+    button={<>
+      {progress != null ? <UpdateProgressRing percent={progress} />
+        : downloading ? <span className="update-trigger-spinner" aria-hidden="true" />
+        : <Icon name="update" size={14} />}
       <span className="update-trigger-text">
-        <span className="update-trigger-label">Updating</span>
-        {" "}
-        <span className="update-trigger-pct">{progress}%</span>
+        <span className="update-trigger-label">Update Scarlet</span>
+        {progress != null && <> <span className="update-trigger-pct">{progress}%</span></>}
       </span>
-    ) : <span className="update-trigger-text">{label}</span>}
+      <Icon name="down" size={11} />
+    </>}>
+    {close => <UpdateOptions updates={updates} close={close} />}
+  </Dropdown>;
+
+  return <button type="button" className={`update-trigger ${toneClass}`} data-tauri-drag-region="false"
+    aria-label={ariaLabel} aria-description={title} onClick={() => void navigate("/settings#updates")}>
+    {showSpinner ? <span className="update-trigger-spinner" aria-hidden="true" /> : <Icon name="update" size={14} />}
+    <span className="update-trigger-text">{label}</span>
   </button>;
 }
 

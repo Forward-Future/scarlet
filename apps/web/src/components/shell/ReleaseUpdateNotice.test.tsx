@@ -82,11 +82,9 @@ it("automatically retries after going online and discovers a release while the e
   expect(button.classList.contains("is-ready")).toBe(true);
   expect(button.getAttribute("aria-description")).toBe("Scarlet v9.1.100 is available to download");
   await act(async () => button.click());
-  const page = element.querySelector<HTMLElement>(".computer-updates")!;
-  expect(page.textContent).toContain("→ v9.1.100");
+  const download = document.querySelector<HTMLButtonElement>('[role="menu"] button')!;
+  expect(download.textContent).toBe("Download v9.1.100");
   expect(open).not.toHaveBeenCalled();
-  const download = page.querySelector<HTMLButtonElement>(".computer-update-row button")!;
-  expect(download.classList.contains("btn-primary")).toBe(true);
   await act(async () => download.click());
   expect(open).toHaveBeenCalledExactlyOnceWith("https://github.com/Forward-Future/scarlet/releases/tag/v9.1.100");
 });
