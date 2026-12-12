@@ -138,7 +138,7 @@ it("shows the R, K and A shortcuts inside review action buttons via workspace.cs
   expect(approveBtn.matches(selector)).toBe(true);
 });
 
-it("keeps only one primary pill when a leading action is present", async () => {
+it("keeps Add primary on a pending to-do and shows the assigned shortcuts in the menu", async () => {
   await show({ approveLabel: "Done", approveKey: "D" });
   expect(named("Done").classList.contains("btn-primary")).toBe(true);
   expect(named("Revise").classList.contains("btn-ghost")).toBe(true);
@@ -149,8 +149,26 @@ it("keeps only one primary pill when a leading action is present", async () => {
     approveKey: "D",
   });
   expect(buttons().filter(b => b.classList.contains("btn-primary")).map(b => b.textContent)).toEqual(["Add"]);
-  expect(named("Done").classList.contains("btn-ghost")).toBe(true);
-  expect(named("Revise").classList.contains("btn-ghost")).toBe(true);
+  expect(buttons().map(b => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Add", "More to-do actions"]);
+  await act(async () => buttons()[1]!.click());
+  const items = () => [...document.querySelectorAll('[role="menuitem"]')].map(b => [b.textContent, b.getAttribute("aria-keyshortcuts")]);
+  expect(items()).toEqual([["ReviseR", "R"], ["DoneD", "D"]]);
+  const { resetShortcutsStore, useShortcutsStore } = await import("../../stores/shortcuts");
+  try {
+    await act(async () => {
+      useShortcutsStore.getState().setBinding("revise", "G");
+      useShortcutsStore.getState().setBinding("markDone", "H");
+    });
+    expect(items()).toEqual([["ReviseG", "G"], ["DoneH", "H"]]);
+    // The menu owns the keyboard while open. Its shortcuts also work from the other row.
+    const done = document.querySelector<HTMLElement>('[role="menuitem"][data-log-control="mark-done"]')!;
+    await act(async () => { done.dispatchEvent(new KeyboardEvent("keydown", { key: "g", bubbles: true, cancelable: true })); });
+    expect(items()).toEqual([]);
+    await press("h");
+    expect([revise.mock.calls.length, approve.mock.calls.length]).toEqual([1, 1]);
+  } finally {
+    await act(async () => resetShortcutsStore());
+  }
 });
 
 it("follows customized Apply and Done shortcuts live", async () => {
