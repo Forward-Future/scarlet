@@ -1,0 +1,71 @@
+/* Leave the picture and its transport on a single uninterrupted surface. */
+.simple-stage .cut-preview:not([data-expanded]) {
+  --stage-pad-x: clamp(12px, 2vw, 24px);
+  padding-inline: var(--stage-pad-x);
+}
+.simple-stage:not(:has(> .notes-mode-head)) .cut-preview:not([data-expanded]) > .stage-topbar {
+  margin-inline: calc(-1 * var(--stage-pad-x));
+  padding: 6px var(--stage-pad-x);
+}
+.watch-viewport:has(> .review-bar[data-basic]) {
+  --monitor-controls-gap: calc(var(--monitor-review-height) + 2px);
+  --monitor-bar: calc(var(--monitor-controls-height) + 2px);
+}
+.player-review-host {
+  position: absolute;
+  top: calc(100% + var(--monitor-controls-gap));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  width: max-content;
+  height: var(--monitor-controls-height);
+}
+.cut-preview:not([data-expanded]) .watch-monitor :is(.monitor-playback, .monitor-controls) {
+  background: transparent;
+  backdrop-filter: none;
+}
+.cut-preview:not([data-expanded]) .monitor-playback button svg { width: 19px; height: 19px; }
+
+/* When tabs already identify the project, use their spare space for the player tools. */
+.project-tabs .project-tabs-scroll { flex: 0 1 auto; }
+.project-tabs .project-tab { flex: 0 0 auto; min-width: 140px; max-width: 255px; font-size: 13px; }
+.project-tabs .project-tab[data-active="true"] .project-tab-review { display: none; }
+.project-tab-tools { margin-left: auto; flex: none; }
+.project-tab-tools .stage-topbar { gap: 8px; margin: 0; }
+.project-tab-tools .stage-topbar > span { flex: none; }
+.project-tab-tools .stage-topbar > span:empty { display: none; }
+.project-tab-tools .stage-topbar-center {
+  border-inline: 1px solid var(--color-line);
+  height: 20px;
+  padding-inline: 5px;
+}
+.project-tab-tools .project-info-menu { left: auto; right: 0; transform: none; white-space: normal; }
+.project-tab-tools .version-menu { white-space: normal; }
+.project-tab-tools .version-pill { max-width: 180px; }
+.stage-topbar :is(.version-pill, .picture-mark-tools, .project-info-trigger, .project-add) {
+  border-color: transparent;
+  background: transparent;
+  border-radius: 6px;
+  backdrop-filter: none;
+}
+.stage-topbar .version-pill:is(:hover, [aria-expanded="true"]),
+.stage-topbar .project-info-trigger:is(:hover, [aria-expanded="true"]) { background: var(--color-raised); }
+/* Wait for a completed pointer click before expanding a right-aligned toolbar. */
+.stage-topbar .picture-mark-tools:not(:has(:focus-visible, [aria-pressed="true"], .picture-mark-status)) > :not(:first-child) {
+  display: none;
+}
+@media (max-width: 960px) {
+  .project-tab-tools .version-pill { max-width: 120px; }
+  .project-tab-tools .project-info-device { max-width: 85px; }
+  .project-tabs .project-tab { min-width: 105px; max-width: 164px; }
+}
+@media (max-width: 780px) {
+  .project-tab-tools .version-pill { padding: 0; width: 32px; justify-content: center; }
+  .project-tab-tools .version-pill > :not(.version-pill-icon) { display: none; }
+  .project-tab-tools .project-info-device { max-width: 36px; }
+  .project-tab-tools .project-info-device-name { width: 16px; }
+  .project-tab-tools .picture-mark-status { display: none; }
+  .project-tab-tools .stage-topbar { gap: 2px; }
+}

@@ -125,28 +125,21 @@ it("lists every safe edit as a row of its own in Done, each at its own time, and
   store.dispose();
 });
 
-it("says what the empty column is for, and keeps arrows and right-aligned counts consistent across empty and populated sections", async () => {
-  const { readFileSync } = await import("node:fs");
-  const conversationsCss = readFileSync(`${import.meta.dirname}/conversations.css`, "utf8");
-  const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
+it("shows the empty state and Done count but hides Working until something is underway", async () => {
   const store = new RailStore();
   await show(store);
   expect(container.querySelector(".simple-review-empty")?.textContent).toBe("Edits Scarlet makes show up here.");
   const sections = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")];
   expect(sections.map(b => b.textContent)).toEqual(["Working0", "Done0"]);
   expect(sections.every(b => b.disabled && b.getAttribute("aria-expanded") === "false" && !!b.querySelector("svg"))).toBe(true);
-  // Populated Done beside empty Working keeps the same chevron slot and right-aligned count styles.
+  expect(sections.filter(b => !b.hidden).map(b => b.textContent)).toEqual(["Done0"]);
   await act(async () => { report(store); });
   await show(store);
   const mixed = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")];
-  expect(mixed.map(b => [b.textContent, b.disabled, !!b.querySelector("svg")])).toEqual([
-    ["Working0", true, true],
+  expect(mixed.filter(b => !b.hidden).map(b => [b.textContent, b.disabled, !!b.querySelector("svg")])).toEqual([
     ["Done3", false, true],
   ]);
   expect(container.querySelector("h2.review-sec svg")).toBeNull();
-  expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-sec\s+b\s*\{[^}]*justify-content:\s*flex-end;/);
-  expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-sec\s+svg\s*\{[^}]*flex:\s*none;/);
-  expect(conversationsCss).toMatch(/\[data-workspace\]\s+h2\.review-sec\s*\{[^}]*padding-right:\s*36px;/);
   store.dispose();
 });
 
@@ -1100,8 +1093,8 @@ it("shimmers active rows in Needs review and Working on their poster while keepi
     const needRow = container.querySelector(".review-rail-list ol > li")!;
     expect(needRow.querySelector(".review-poster.is-working .review-poster-shimmer")).not.toBeNull();
     expect(needRow.querySelector(".simple-pass-spin")).toBeNull();
-    expect(aimHost.querySelector(".composer-aim-rowcopy .review-poster")).not.toBeNull();
-    expect(aimHost.querySelector(".composer-aim-rowcopy .review-poster-shimmer")).toBeNull();
+    expect(aimHost.querySelector(".composer-aim-rowcopy .review-poster")).toBeNull();
+    expect(aimHost.querySelector(".composer-aim-words")?.textContent).toBe("Lower third");
 
     // Moving into Working preserves the shimmer on the row's poster while AimRow remains calm.
     await act(async () => {
@@ -1115,8 +1108,8 @@ it("shimmers active rows in Needs review and Working on their poster while keepi
     const workingRow = container.querySelector('.review-sec-body[aria-label="Working"] ol > li')!;
     expect(workingRow.querySelector(".review-poster.is-working .review-poster-shimmer")).not.toBeNull();
     expect(workingRow.querySelector(".review-work-spin")).toBeNull();
-    expect(aimHost.querySelector(".composer-aim-rowcopy .review-poster")).not.toBeNull();
-    expect(aimHost.querySelector(".composer-aim-rowcopy .review-poster-shimmer")).toBeNull();
+    expect(aimHost.querySelector(".composer-aim-rowcopy .review-poster")).toBeNull();
+    expect(aimHost.querySelector(".composer-aim-words")?.textContent).toBe("Lower third");
 
     // Busy working conversations shimmer over their chat poster and live status; queued ones stay calm.
     const convButtons = [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Working"] > .conversation-row')];

@@ -115,7 +115,7 @@ function StyleRowValue({ path, label, sync, onClose }: { path?: string; label: s
  * shows the project name (and computer badge when linked computers are active), and opens
  * a flat Scarlet menu with where the project lives, format, media, style, and Project settings.
  */
-export function ProjectInfoPill() {
+export function ProjectInfoPill({ compact = false }: { compact?: boolean }) {
   const project = useProjectStore(s => s.current?.project);
   const media = useProjectStore(s => s.current?.media);
   const styleGuides = useStyleGuidesStore(s => s.styleGuides);
@@ -208,10 +208,11 @@ export function ProjectInfoPill() {
           });
         }}
       >
-        <span ref={nameRef} className="project-info-name">{project.name}</span>
+        {!compact && <span ref={nameRef} className="project-info-name">{project.name}</span>}
+        {compact && !badge && <Icon name="film" size={15} />}
         {badge && (
           <>
-            <span className="project-info-sep" aria-hidden>·</span>
+            {!compact && <span className="project-info-sep" aria-hidden>·</span>}
             <span className="project-info-device" title={providerWarnTip}>
               <span className="project-info-device-name"><ComputerIcon device={badge} size={12} />{badge.name}</span>
               {showOfflineDot && <span className="project-info-dot is-bad" aria-hidden />}
@@ -226,7 +227,7 @@ export function ProjectInfoPill() {
 
       {open && (
         <div className="project-info-menu" role="menu" aria-label="Project info">
-          {titleTruncated && (
+          {(compact || titleTruncated) && (
             <>
               <div className="project-info-menu-head">
                 <div className="project-info-menu-title" title={project.name}>{project.name}</div>

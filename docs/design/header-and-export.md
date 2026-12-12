@@ -2,6 +2,8 @@
 
 Part of Scarlet's interface design record, which [AGENTS.md](../../AGENTS.md) lists. The editor chose what is written here: get their approval before changing a layout, a label or a shortcut it records, and when a design changes, change this file with it.
 
+When several project tabs are open, picture tools, project info and the version picker move into the tab row before Grid (2026-12-11). The active tab already names the project, and the project menu still shows its full title. Keep the review count on the list and on inactive tabs. With one project, the controls stay above the player. The pencil opens the drawing tools, which stay visible while marking or while a mark remains.
+
 In the workspace ⋯ menu, **Zoom** sits below App settings. Its − and + resize the whole interface and leave the menu open. Press the percentage between them to reset to 100%. This is the same preference as Settings → General → Interface zoom (2026-12-11).
 
 With [Project tabs and grid](workspace.md) enabled and just one project open, the plus at the right end of the player controls, beside the mix picker, opens another project in a tab (2026-12-10).

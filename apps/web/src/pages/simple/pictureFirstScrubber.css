@@ -1,0 +1,33 @@
+/* The plain scrubber has a full-width grab area below the picture. The optional
+   review rows keep their own height, scale and targets. */
+[data-workspace] .watch-viewport:has(> .review-bar[data-basic]) {
+  --monitor-review-height: 16px;
+}
+[data-workspace] .review-bar[data-basic] { background: transparent; }
+[data-workspace] .review-bar[data-basic] .review-bar-slider::after { inset: 0 0 -2px; }
+[data-workspace] .review-bar[data-basic] .review-bar-progress {
+  top: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: #555;
+}
+[data-workspace] .review-bar[data-basic] .review-bar-progress > span {
+  height: 100%;
+  border-radius: inherit;
+}
+[data-workspace] .review-bar[data-basic] .review-bar-head::after {
+  top: 5px;
+  width: 8px;
+  height: 8px;
+  box-shadow: none;
+}
+[data-workspace] .review-bar[data-basic] .review-bar-cursor { top: 5px; }
+
+/* Keep the detailed ruler and the running clock legible against the dark dock. */
+[data-workspace] .timeline-ruler .ruler-major > span {
+  font-size: 13px;
+  color: var(--color-muted);
+}
+[data-workspace] .timeline-clock { font-size: 14px; font-weight: 500; }
+[data-workspace] .timeline-clock > span { color: #aaa; font-weight: 400; }
+[data-workspace] .timeline-zoom-level { font-size: 13px; color: var(--color-muted); }

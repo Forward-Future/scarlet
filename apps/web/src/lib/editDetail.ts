@@ -459,7 +459,7 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
   return lines.length > 2 ? `${shown} · ${lines.length - 2} more` : shown;
 }
 
-type Comparison = { before: string; after: string };
+type Comparison = { before: string; after: string; addedOnly?: true };
 
 function speedLabel(clip: MediaClip) {
   if (clip.freezeFrame) return "Freeze frame";
@@ -605,6 +605,8 @@ export function editComparison(
     const unique = [...new Set(lines)];
     return unique.slice(0, 2).join(" · ") + (unique.length > 2 ? ` · ${unique.length - 2} more` : "");
   };
+  // Adding new footage needs no extra line saying it was absent. Replacements and setting changes still show both sides.
+  const addedOnly = added.length > 0 && !removed.length && !updates.length;
   if (added.length || removed.length) {
     const missing = kind === "text" ? (added.length + removed.length > 1 ? "Without these captions" : "Without this caption") : kind === "graphic" ? "Without this graphic"
       : kind === "overlay" ? "Without this overlay" : kind === "broll" ? "Without this B-roll" : "Without this clip";
@@ -612,5 +614,5 @@ export function editComparison(
   }
   if (!updates.length) return;
   const was = summarize(updates.map(s => s.before)), now = summarize(updates.map(s => s.after));
-  return was !== now ? { before: was, after: now } : undefined;
+  return was !== now ? { before: was, after: now, ...(addedOnly && { addedOnly: true }) } : undefined;
 }

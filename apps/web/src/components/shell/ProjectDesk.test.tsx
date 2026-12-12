@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act, useContext, useLayoutEffect, type ComponentProps } from "react";
+import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -48,6 +49,7 @@ function Rail() {
   useLayoutEffect(() => useUiStore.getState().openDraft(current.id), [current.id]);
   return <>
     {desk?.singleProjectMenu}
+    {desk?.playerToolsHost && createPortal(<span data-tools>{current.id}</span>, desk.playerToolsHost)}
     <output>{current.project.name}{search}</output>
     <button onClick={() => desk?.reportStatus({ id: current.id, need: 12, working: true })}>Update review</button>
     {expand && <button onClick={expand}>Review</button>}
@@ -116,6 +118,22 @@ function expectNoTabRow() {
   expect(container.querySelector('.project-tabs, [role="tablist"], [role="tab"]')).toBeNull();
   expect(addProject()).toBeTruthy();
 }
+
+it("keeps the active project tools in the tab row only while editing multiple projects", async () => {
+  const [first, second] = await open(2);
+  const tools = () => container.querySelector(".project-tabs [data-tools]")?.textContent;
+  expect(tools()).toBe(first!.id);
+  await click(tabs()[1]);
+  await waitForProject(second!.id);
+  expect(tools()).toBe(second!.id);
+  await click(byText("Grid"));
+  expect(tools()).toBeUndefined();
+  await click(byText("Back to editor"));
+  expect(tools()).toBe(second!.id);
+  await click(container.querySelectorAll(".project-tab-close")[0]);
+  expect(tools()).toBeUndefined();
+  expect(addProject()).toBeTruthy();
+});
 
 it("opens a second tab, preserves drafts and clocks, closes its neighbor and returns to Projects after the last close", async () => {
   const [first, second] = await open();

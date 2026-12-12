@@ -260,8 +260,9 @@ function TabbedProjects() {
     if (!event.repeat) playSelected(!playing.has(key));
   });
 
+  const [playerToolsHost, setPlayerToolsHost] = useState<HTMLDivElement | null>(null);
   const showTabs = !grid && tabs.length > 1;
-  const controls = <ProjectTabs tabs={tabs} activeKey={key} grid={grid} fromGrid={saved.fromGrid}
+  const controls = <ProjectTabs toolsRef={setPlayerToolsHost} tabs={tabs} activeKey={key} grid={grid} fromGrid={saved.fromGrid}
     available={[...catalog.values()]}
     onSelect={tab => select(tab, grid)}
     onClose={close}
@@ -276,6 +277,7 @@ function TabbedProjects() {
     <div className="project-desk-body" data-grid={grid || undefined}>
       <div className="project-desk-editor">
         <ProjectDeskContext.Provider value={{
+          playerToolsHost: showTabs ? playerToolsHost : null,
           singleProjectMenu: !grid && !showTabs && controls,
           expandGrid: grid ? () => change({ ...session, grid: false, fromGrid: true }) : undefined,
           returnToGrid: !grid && saved.fromGrid && active ? () => select(active, true) : undefined,

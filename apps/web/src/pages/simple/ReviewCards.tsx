@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import type { Change, MediaAsset, TimeRange, Timeline } from "@scarlet/timeline";
 import type { Task, ThreadEdit } from "@scarlet/shared";
 import { EditCardRow } from "../../components/review/EditCardRow";
+import { ReviewTransport } from "../../components/review/ReviewTransport";
 import { BeforeToggle } from "../../components/review/BeforeToggle";
 import { CutMark, CutWordsLine, EditPassage } from "../../components/review/CutTranscript";
 import { SourceLink, SourceRow } from "../../components/review/EditSource";
@@ -15,7 +16,7 @@ import { PreferenceSelect } from "../../components/ui/PreferenceSelect";
 import { useProjectStore } from "../../stores/project";
 import { checkBody, editCardContent, editNote, editRowTitle, type EditCardCheck } from "../../lib/editKind";
 import { lengthLabel } from "../../lib/format";
-import { blurOnPointerClick, useHotkeys } from "../../lib/hotkeys";
+import { blurOnPointerClick, mediaPlaying, useHotkeys } from "../../lib/hotkeys";
 import { ariaKeyShortcut, matchesShortcut, shortKeyLabel, useShortcutsStore } from "../../stores/shortcuts";
 import { editKey } from "../../lib/keptEdits";
 import type { Call, CutChoice, Revision } from "../../lib/passCalls";
@@ -26,42 +27,81 @@ import type { AgentContext } from "../../stores/ui";
 import { approves, checkSpan, inFullScreen, letGo, type Listening, type Side } from "./types";
 
 /** A long note opens above the card so reading it never pushes the controls or the picture away. */
-function EditNote({ text, unchecked, compact, oneLine }: { text: string; unchecked?: boolean; compact?: boolean; oneLine?: boolean }) {
+function EditNote({ text, unchecked, compact, oneLine, review, more }: {
+  text: string; unchecked?: boolean; compact?: boolean; oneLine?: boolean; review?: boolean; more?: string;
+}) {
   const { ref, open, opens, toggle } = useClippedExpand<HTMLHeadingElement>(text, 0);
   const container = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const id = useId();
   useFloatingPosition(open, ref, panel, { clampTop: true });
   usePopoverDismiss(open, container, ref, toggle);
+  const expandable = opens || !!more;
   const words = <>{unchecked && <span className="edit-card-unchecked">Not checked yet. </span>}<Linked text={text} compact={compact} /></>;
   return <div ref={container} className="min-w-0">
-    <h2 ref={ref} className={`edit-card-title${oneLine ? " is-one-line" : ""}${opens ? " is-clipped" : ""}`}
-      title={open ? undefined : linkedText(text, compact)} aria-controls={open ? id : undefined}
-      aria-expanded={opens ? open : undefined} onClick={opens ? toggle : undefined}>{words}</h2>
-    {open && createPortal(<div id={id} ref={panel} className="edit-card-full-note" data-escape-owner>{words}</div>, document.body)}
+    <h2 ref={ref} className={`edit-card-title${oneLine ? " is-one-line" : ""}${review ? " edit-card-check-body" : ""}${expandable ? " is-clipped" : ""}`}
+      title={open ? undefined : linkedText(more ? text + "\n" + more : text, compact)} aria-controls={open ? id : undefined}
+      role={expandable ? "button" : undefined} tabIndex={expandable ? 0 : undefined} aria-expanded={expandable ? open : undefined}
+      onKeyDown={expandable ? e => {
+        if (e.target !== e.currentTarget || e.repeat || (e.key !== "Enter" && (e.key !== " " || mediaPlaying()))) return;
+        e.preventDefault();
+        toggle();
+      } : undefined} onClick={expandable ? e => { blurOnPointerClick(e); toggle(); } : undefined}>{words}</h2>
+    {open && createPortal(<div id={id} ref={panel} className="edit-card-full-note" data-escape-owner>
+      {words}{more && <p className="edit-card-reason"><Linked text={more} compact={compact} /></p>}
+    </div>, document.body)}
   </div>;
 }
 
-/** Keep the cue for the passage that opened the card in view. Untimed notes can be read without seeking. */
-function ReviewLine({ checks, reviewRange, note, noteIndex, onChooseCheck }: {
+interface ReviewNotes {
   checks: EditCardCheck[]; reviewRange?: TimeRange; note?: string; noteIndex?: number;
   onChooseCheck(index: number, play: boolean): void;
-}) {
-  const cue = checks[noteIndex ?? -1] ?? (reviewRange && checks.findLast(c =>
-    c.range?.start === reviewRange.start && c.range.end === reviewRange.end)) ?? checks[0]!;
+}
+
+/** Keep the note for the passage being previewed, including an explicit choice of an untimed note. */
+function currentCue({ checks, noteIndex, reviewRange }: ReviewNotes) {
+  return checks[noteIndex ?? -1] ?? (reviewRange && checks.findLast(c =>
+    c.range?.start === reviewRange.start && c.range.end === reviewRange.end)) ?? checks[0];
+}
+
+function ReviewLinks({ cue, checks, onChooseCheck }: ReviewNotes & { cue: EditCardCheck }) {
   const several = checks.length > 1;
-  const time = several && cue.range && checkSpan(cue.range);
+  const time = cue.range && checkSpan(cue.range);
+  return <>
+    {time && <button type="button" className="simple-link edit-card-check-time" aria-label={`Review: ${cue.text}, ${time}`}
+      title={`Play the part to review, ${time}`} onClick={e => { blurOnPointerClick(e); onChooseCheck(cue.index, true); }}>{time}</button>}
+    {several && <PreferenceSelect compact label="Review notes" title="Choose a review note"
+      value={cue.index} valueLabel={`${cue.index + 1} of ${checks.length}`}
+      options={checks.map(c => ({ value: c.index, label: linkedText(checkBody(c.text), true), tag: c.range && checkSpan(c.range) }))}
+      onChange={index => onChooseCheck(index, !!checks[index]?.range)} />}
+  </>;
+}
+
+/** New graphics and one-sided edits need only their title and the selected note. */
+function EditSummary({ edit, title, ...notes }: ReviewNotes & { edit: ThreadEdit; title: string }) {
+  const cue = currentCue(notes);
+  const range = edit.at === undefined ? edit.range : { start: edit.at, end: edit.at };
+  return <>
+    <div className="edit-card-heading edit-card-checks">
+      <h2 className="edit-card-what" title={title}>{title}</h2>
+      {!cue?.range && notes.checks.length <= 1 && <span className="edit-card-time">{checkSpan(range)}</span>}
+      {cue && <ReviewLinks cue={cue} {...notes} />}
+    </div>
+    {cue ? <EditNote key={cue.index} text={checkBody(cue.text)} compact oneLine review more={notes.note} />
+      : notes.note && <EditNote text={notes.note} compact oneLine />}
+  </>;
+}
+
+function ReviewLine(notes: ReviewNotes) {
+  const cue = currentCue(notes);
+  if (!cue) return null;
+  const note = notes.note;
   return <EditCardRow label="Review">
     <div className="edit-card-checks">
       <span className="edit-card-check-body" title={linkedText(note ? `${cue.text}\n${note}` : cue.text, true)}>
         <Linked text={checkBody(cue.text)} compact />
       </span>
-      {time && <button type="button" className="simple-link edit-card-check-time" aria-label={`Review: ${cue.text}, ${time}`}
-        title={`Play the part to review, ${time}`} onClick={e => { blurOnPointerClick(e); onChooseCheck(cue.index, true); }}>{time}</button>}
-      {several && <PreferenceSelect compact label="Review notes" title="Choose a review note"
-        value={cue.index} valueLabel={`${cue.index + 1} of ${checks.length}`}
-        options={checks.map(c => ({ value: c.index, label: linkedText(checkBody(c.text), true), tag: c.range && checkSpan(c.range) }))}
-        onChange={index => onChooseCheck(index, !!checks[index]?.range)} />}
+      <ReviewLinks cue={cue} {...notes} />
     </div>
   </EditCardRow>;
 }
@@ -218,7 +258,7 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
   projectId: string;
   focusThread: Thread;
   reviewingEdit: ThreadEdit;
-  editDid?: { before?: string; after: string };
+  editDid?: { before?: string; after: string; addedOnly?: true };
   skippedInCard: TimeRange[];
   showCutResult: boolean;
   selectedMoment?: { edits: ThreadEdit[]; members: ThreadEdit[] };
@@ -280,7 +320,7 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
   const content = editCardContent(reviewingEdit, !!reviewRange);
   const question = asking?.run.question;
   const cut = beforeCut && !selectedMoment && !shownMarker ? beforeCut : undefined;
-  const paired = !!(cut && cutBeforeTimeline) || !!editDid?.before;
+  const paired = !!(cut && cutBeforeTimeline) || !!(editDid?.before && !editDid.addedOnly);
   // Reserve the comparison and a pending question first. Review gets the next line, then the reason if it fits.
   // While visiting a neighboring cut, its notice and the single Cut line replace Before and After.
   const comparisonLines = shownMarker ? 0 : paired || visiting ? 2 : 1;
@@ -289,6 +329,7 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
   const noteLines = available - (hasChecks ? 1 : 0);
   const detail = !cut && !shownMarker ? editDid?.after ?? editRowTitle(reviewingEdit).trim() : undefined;
   const note = content.note && content.note.toLowerCase() !== detail?.toLowerCase() ? content.note : undefined;
+  const summary = !paired && !visiting ? detail : undefined;
   const noteRow = note && <EditCardRow label={shownMarker ? "To do" : reviewingEdit.reason ? "Why" : "Note"}>
     <EditNote key={editKey(reviewingEdit)} text={note} compact oneLine={noteLines <= 1} />
   </EditCardRow>;
@@ -297,18 +338,21 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
     {visiting && <PlayingTakenOut at={visiting.at} />}
     <div className="edit-card-bar">
       <div className="edit-card-text">
-        {cut && (cutBeforeTimeline
-          ? <CutWordsLine key={editKey(reviewingEdit)} timeline={cutBeforeTimeline} media={media} range={cut.removed}
-              length={lengthLabel(removedLength)} others={skippedInCard} showAfter={showCutResult && !visiting}
-              fallbackNote={!visiting && noteLines === 0 && noteRow} />
-          : <EditCardRow label="Cut"><p className="edit-card-what">{lengthLabel(removedLength)}</p></EditCardRow>)}
-        {editDid?.before && <EditCardRow label="Before"><p className="edit-card-what" title={editDid.before}>{editDid.before}</p></EditCardRow>}
-        {detail && <EditCardRow label={reviewingEdit.onlyCheck ? "Spot" : editDid ? "After" : "Edit"}>
-          <p className="edit-card-what" title={detail}>{detail}</p>
-        </EditCardRow>}
-        {noteLines > 0 && noteRow}
-        {hasChecks && <ReviewLine key={`check:${editKey(reviewingEdit)}`} checks={content.checks} reviewRange={reviewRange}
-          note={noteLines > 0 ? undefined : note} noteIndex={noteIndex} onChooseCheck={onChooseCheck} />}
+        {summary ? <EditSummary key={editKey(reviewingEdit)} edit={reviewingEdit} title={summary}
+          checks={content.checks} note={note} reviewRange={reviewRange} noteIndex={noteIndex} onChooseCheck={onChooseCheck} /> : <>
+          {cut && (cutBeforeTimeline
+            ? <CutWordsLine key={editKey(reviewingEdit)} timeline={cutBeforeTimeline} media={media} range={cut.removed}
+                length={lengthLabel(removedLength)} others={skippedInCard} showAfter={showCutResult && !visiting}
+                fallbackNote={!visiting && noteLines === 0 && noteRow} />
+            : <EditCardRow label="Cut"><p className="edit-card-what">{lengthLabel(removedLength)}</p></EditCardRow>)}
+          {editDid?.before && <EditCardRow label="Before"><p className="edit-card-what" title={editDid.before}>{editDid.before}</p></EditCardRow>}
+          {detail && <EditCardRow label={reviewingEdit.onlyCheck ? "Spot" : editDid ? "After" : "Edit"}>
+            <p className="edit-card-what" title={detail}>{detail}</p>
+          </EditCardRow>}
+          {noteLines > 0 && noteRow}
+          {hasChecks && <ReviewLine key={`check:${editKey(reviewingEdit)}`} checks={content.checks} reviewRange={reviewRange}
+            note={noteLines > 0 ? undefined : note} noteIndex={noteIndex} onChooseCheck={onChooseCheck} />}
+        </>}
       </div>
       {/* A moment of a pass's list is its edits together: the tag says how many, and names them on hover. */}
       {selectedMoment && <span className="edit-card-length is-kind" title={selectedMoment.members.map(e => e.label).join("\n")}>
@@ -321,10 +365,9 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
       : <PassageWaiting length={lengthLabel(removedLength)} error={cutBeforeError} retry={onRetryCutBefore} />}</div>}
     {sourceOpen && shownSource && <SourceRow key={sourceKey} file={shownSource} />}
     {question && <ScarletAsks question={question} />}
-    {/* The controls are a row of their own under the note: Before/After and the transcript at the left, the decisions at
-        the right, the same on every card. */}
+    {/* The comparison and transcript follow the player. The decisions stay with the note. */}
     <div className="edit-card-controls">
-      <span className="edit-card-side">
+      <ReviewTransport>
         {beforeCut ? <BeforeToggle key={cutSwitched ? `click-${cutTake}` : "sides"} on={appliedSide === "before"} flash={cutSwitched}
           shortcutActive={workspaceActive} disabled={!cutKey} toggle={() => onChooseCutSide(appliedSide === "after" ? "before" : "after")} />
           : !shownMarker && <span ref={setCompareHost} className="review-compare" />}
@@ -332,7 +375,7 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
         {scriptKey && <TranscriptLink open={scriptOpen} toggle={onToggleScript} />}
         {/* B-roll from the web says where it came from behind an icon in the same place. */}
         {sourceKey && <SourceLink open={sourceOpen} toggle={onToggleSource} />}
-      </span>
+      </ReviewTransport>
       {/* While Scarlet waits on the editor's answer, nothing about this version is theirs to decide. */}
       {asking ? <CallStanding run={asking.run} answer={asking.answer} /> : <span className="edit-card-acts">
         {/* A to-do marker changed nothing in the video, so there is nothing to keep: Add (A) asks Scarlet to make or
@@ -420,12 +463,12 @@ export function CallCard({ projectId, pass, openCall, listening, callAt, callHis
     </> : <PassageWaiting length={callLength} error={placing ? stagedOnError : undefined} retry={onRetryStagedOn} />}</div>}
     {question && <ScarletAsks question={question} />}
     <div className="edit-card-controls">
-      <span className="edit-card-side">
+      <ReviewTransport>
         {/* Until the cut is placed on the working cut there is nothing to play it on, as with an applied cut. */}
         <BeforeToggle key={listening.at === undefined && visit?.side !== "before" ? "sides" : `click-${listening.take}`} on={!conflict && listening.side === "before"} shortcutActive={workspaceActive} disabled={!heard || conflict}
           flash={!conflict && listening.side === "before" && (listening.at !== undefined || visit?.side === "before")} toggle={onToggleSide} />
         <TranscriptLink open={callScriptOpen} disabled={conflict && !heard} toggle={onToggleScript} />
-      </span>
+      </ReviewTransport>
       {openCallBack ? <CallStanding run={callRun} answer={onAnswerCut} />
         : <CallActions adjusted={pass.adjustedCut?.index === openCall.index} choice={choice} proposes={approves(openCall)} disabled={deciding} decide={onDecide} revise={onRevise} />}
     </div>
@@ -450,9 +493,9 @@ export function SuggestionCard({ suggestionId, note, stripError, side, workspace
       <EditCardRow label="Proposal"><EditNote key={suggestionId} text={note} /></EditCardRow>
     </div>
     <div className="edit-card-controls">
-      <span className="edit-card-side">
+      <ReviewTransport>
         <BeforeToggle on={side === "before"} shortcutActive={workspaceActive} toggle={onToggleSide} />
-      </span>
+      </ReviewTransport>
       <span className="edit-card-acts">
         {/* While another change is applied this one waits its turn: it can still be revised or closed. */}
         <ReviewActions revise={onRevise} disabled={applyingShown} approvalDisabled={deciding} approveLabel={applyingShown ? "Applying…" : "Apply"} approve={onApply} />

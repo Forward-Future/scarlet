@@ -144,7 +144,7 @@ const editRows = () => [...editsColumn()?.querySelectorAll<HTMLButtonElement>(`.
 const rowNamed = (text: string) => editRows().find(r => r.textContent?.includes(text))!;
 /** How many edits ask for the editor, as the column's heading says it (excluding conversation rows). */
 const waitingCount = () => {
-  const total = Number(editsColumn().querySelector("h2.review-sec .review-sec-num")?.textContent ?? 0);
+  const total = Number(container.querySelector(".simple-header h2.review-sec .review-sec-num")?.textContent ?? 0);
   const convs = editsColumn().querySelectorAll(".review-rail-list .conversation-row").length;
   const n = Math.max(0, total - convs);
   return n > 0 ? `${n} ${n === 1 ? "needs" : "need"} you` : null;
@@ -569,7 +569,7 @@ it("uses the same unified monitor loading card for a streaming Before clip and a
 });
 
 const CHECK = "The last word may be clipped";
-/** Scarlet's sentence on what the flagged edit did: all its card says. */
+/** The full reason stays available from the review cue. */
 const SUMMARY = "Tightened the wrap, which may clip its last word";
 /** The applied change's named edits, with a reason to check the last one, as the chat and the player see them. */
 const appliedEdits = () => {
@@ -1167,7 +1167,8 @@ it("takes the card off an edit sent back for revision until its new version land
   const wrap = () => [...editRows()].find(r => columnWords(r) === "wrap")!;
   await click(wrap());
   await act(async () => {});
-  expect(editPanel()!.querySelector(".edit-card-title")?.textContent).toBe(SUMMARY);
+  expect(editPanel()!.querySelector(".edit-card-title")?.textContent).toBe(CHECK);
+  expect(editPanel()!.querySelector(".edit-card-title")?.getAttribute("title")).toContain(SUMMARY);
   expect(editPanel()!.querySelector(".edit-card-count")).toBeNull();
   const tag = boxTag();
   // The editor sends it back. Its note and decisions are about the version on its way out, so the card goes; the edit
@@ -1237,12 +1238,12 @@ it("opens a located review check where it needs a look, then replays the edit fr
 
   const previews = vi.spyOn(player, "previewRange");
   await openWaiting();
-  // The card omits the Check pill, shows the review ask on its own labeled line after the plain note,
-  // and leaves out the time Scarlet wrote, which a later save may have moved.
+  // The current time belongs beside the heading. The check leads, with the reason available on demand.
   expect(editPanel()!.querySelector(".edit-card-length")).toBeNull();
   expect(editPanel()?.querySelector(".edit-card-what")?.textContent).toBe("Assembled the opening and demos");
   expect([...editPanel()!.querySelectorAll(".edit-card-check-body")].map(li => li.textContent)).toEqual([says]);
-  expect(editPanel()?.querySelector(".edit-card-title")?.textContent).toBe(reason);
+  expect(editPanel()?.querySelector(".edit-card-heading .edit-card-check-time")?.textContent).toBe("0:10");
+  expect(editPanel()?.querySelector(".edit-card-title")?.getAttribute("title")).toContain(reason);
   expect(container.querySelector(".simple-on-video")?.textContent).toBe("Showing “Assembled the opening and demos” at 0:10");
   expect(container.querySelector(".simple-timeline-cut.is-check")?.textContent).toBe("Check");
   expect(dot()?.style.left).toBe("50%");
@@ -1318,7 +1319,7 @@ it("keeps one review line below Before and After even with dozens of warnings", 
   expect(editPanel()!.querySelector(".edit-card-check-body")?.textContent).toBe(checks.at(-1)!.check);
 }, process.platform === "darwin" ? 65_000 : undefined);
 
-it("structures a flagged graphic edit card cleanly in 3 lines without stray 100% zooms or source links", async () => {
+it("keeps a flagged graphic to its title, time and review cue with the reason available on demand", async () => {
   vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
     return this.classList.contains("edit-card-title") ? 72 : 0;
   });
@@ -1347,18 +1348,26 @@ it("structures a flagged graphic edit card cleanly in 3 lines without stray 100%
   expect(panel.querySelector(".edit-card-what")?.textContent).toBe(label);
   expect(panel.querySelector(".edit-card-sources")).toBeNull();
   expect(panel.querySelectorAll("a").length).toBe(0);
-  expect([...panel.querySelectorAll(".edit-card-label")].map(el => el.textContent)).toEqual(["After", "Why", "Review"]);
+  expect(panel.querySelector(".edit-card-label")).toBeNull();
+  expect(panel.querySelector(".edit-card-heading .edit-card-what")?.textContent).toBe(label);
   expect([...panel.querySelectorAll(".edit-card-check-body")].map(li => li.textContent)).toEqual(["Check the market window and the shorter opening wording."]);
   const note = panel.querySelector(".edit-card-title")!;
-  expect(note.textContent).toBe("Plotted Dec 2–3 prices from Yahoo Finance.");
+  expect(panel.querySelector(".edit-card-heading .edit-card-time")?.textContent).toBe("0:02 – 0:10");
+  expect(note.textContent).toBe(check);
   expect(note.classList.contains("is-one-line")).toBe(true);
   await click(note);
   const full = document.getElementById(note.getAttribute("aria-controls")!)!;
-  expect(full.textContent).toBe(note.textContent);
+  expect(full.textContent).toContain(check);
+  expect(full.querySelector(".edit-card-reason")?.textContent).toBe("Plotted Dec 2–3 prices from Yahoo Finance.");
   expect(panel.contains(full)).toBe(false);
   expect(note.classList.contains("is-one-line")).toBe(true);
   await click(note);
   expect(full.isConnected).toBe(false);
+  await act(async () => { note.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  expect(note.getAttribute("aria-expanded")).toBe("true");
+  await act(async () => { note.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  expect(note.getAttribute("aria-expanded")).toBe("false");
+  expect(editPanel()).toBe(panel);
 });
 
 /**
@@ -2085,6 +2094,9 @@ it("omits the Graphic pill on a graphic's card while keeping Revise, Keep and Re
 
 it.each(["list", "review bar"])("plays and replays each warning from one Review line after opening from the %s", async from => {
   if (from === "review bar") enableReviewBar();
+  else vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains("watch-monitor") ? 992 : 0;
+  });
   const changeId = "chg_approved_2";
   data = { ...data, changes: data.changes.filter(c => c.id === changeId), tasks: [], notes: [] };
   useProjectStore.setState({ current: data });
@@ -2103,13 +2115,22 @@ it.each(["list", "review bar"])("plays and replays each warning from one Review 
   else await pressReviewBar(400);
   const panel = editPanel()!;
   expect(panel.querySelector(".edit-card-length")).toBeNull();
-  expect([...panel.querySelectorAll(".edit-card-label")].map(el => el.textContent)).toEqual(["After", "Why", "Review"]);
+  expect(panel.querySelector(".edit-card-heading .edit-card-what")?.textContent).toBe("Joint statement");
+  expect(panel.querySelector(".edit-card-heading .edit-card-check-time")).not.toBeNull();
+  expect(panel.querySelector(".edit-card-heading [role=combobox]")?.textContent).toBe("1 of 3");
+  const transport = from === "list" ? container.querySelector(".watch-monitor .player-review-host") : panel;
+  expect(transport?.querySelector('button[aria-label="Before"]')).toBeTruthy();
+  expect(container.querySelectorAll('button[aria-label="Before"]')).toHaveLength(1);
   const body = () => panel.querySelector(".edit-card-check-body")?.textContent;
   const time = () => panel.querySelector<HTMLButtonElement>("button.edit-card-check-time")!;
   expect([body(), time().textContent]).toEqual(["First overlap", "0:04 – 0:05"]);
   const previews = vi.spyOn(player, "previewRange");
   const options = await openOptions(panel.querySelector<HTMLElement>('[role="combobox"]')!);
   expect(options.map(el => el.querySelector(".preference-option-tag")?.textContent)).toEqual(["0:04 – 0:05", "0:11 – 0:12", undefined]);
+  if (from === "list" && process.platform === "darwin") {
+    const { checkEditCardLayout } = await import("../../test/editCardLayout");
+    checkEditCardLayout(panel.outerHTML, options[0]!.parentElement!.outerHTML);
+  }
   await click(options[1]!);
   expect([body(), time().textContent]).toEqual(["Small text", "0:11 – 0:12"]);
   expect(previews).toHaveBeenLastCalledWith({ start: 9, end: 15 }, expect.any(Number), undefined, false);
@@ -2122,7 +2143,7 @@ it.each(["list", "review bar"])("plays and replays each warning from one Review 
   expect(body()).toBe("Check the name throughout.");
   expect(time()).toBeNull();
   expect(previews).not.toHaveBeenCalled();
-});
+}, process.platform === "darwin" ? 65_000 : undefined);
 
 it("opens where a captured graphic came from behind the card's source icon, folded again on the next edit, with no kind pill", async () => {
   appliedEdits();
@@ -5613,6 +5634,18 @@ it("keeps the single project's add button at the right end of the player control
   expect(container.querySelector(".stage-topbar-end > .project-add:last-child")).toBeTruthy();
 });
 
+it("moves the player tools into the project tabs without a duplicate heading above the picture", async () => {
+  const playerToolsHost = document.createElement("div");
+  const desk = { playerToolsHost, leavingForLibrary: vi.fn(), reportStatus: vi.fn() };
+  await act(async () => root.render(<MemoryRouter><ProjectDeskContext.Provider value={desk}>
+    <SimpleWorkspace />
+  </ProjectDeskContext.Provider></MemoryRouter>));
+  expect(container.querySelector(".cut-preview .stage-topbar")).toBeNull();
+  expect(playerToolsHost.querySelector(".picture-mark-tools")).toBeTruthy();
+  expect(playerToolsHost.querySelector(".version-pill")).toBeTruthy();
+  expect(playerToolsHost.querySelector(".project-info-name")).toBeNull();
+});
+
 it("offers Versions over the footage as soon as a video has loaded, before any edit", async () => {
   vi.spyOn(api, "branches").mockResolvedValue({ branches: [{ name: "main", head: null, settings: data.project.settings }] });
   const loading = data.media.map(m => m.kind === "video" ? { ...m, status: "ingesting" as const } : m);
@@ -7307,7 +7340,7 @@ it("opens the request's flagged edit after its last call, where need you still c
   expect(save).toHaveBeenLastCalledWith("chg_ready", expect.objectContaining({ applyWhenDone: true }));
   expect(container.querySelector('[aria-label="Call"]')).toBeNull();
   // Its card opens without a counter, and the box names it by its time, as its line in the chat does.
-  expect([editPanel()?.querySelector(".edit-card-title")?.textContent, cardCount(), needYou()]).toEqual([SUMMARY, undefined, "1 needs you"]);
+  expect([editPanel()?.querySelector(".edit-card-title")?.textContent, cardCount(), needYou()]).toEqual([CHECK, undefined, "1 needs you"]);
   expect(boxTag()).toBe("Edit at 0:13");
   // Kept, nothing of the request waits and the card closes, while every call and the flagged edit stay in Needs review marked Kept.
   await press("k");
@@ -7385,12 +7418,13 @@ it("leaves the flagged edit open and playing when the last call applies the pass
   await press("k");
   await act(async () => {});
   expect(approve).toHaveBeenCalledWith("chg_ready", undefined, []);
-  expect([editPanel()?.querySelector(".edit-card-title")?.textContent, cardCount()]).toEqual([SUMMARY, undefined]);
+  expect([editPanel()?.querySelector(".edit-card-title")?.textContent, cardCount()]).toEqual([CHECK, undefined]);
   // Applied, the edit is still open and nothing pauses it.
   const pause = vi.spyOn(player, "pause");
   await act(async () => applied());
   expect(pause).not.toHaveBeenCalled();
-  expect(editPanel()?.querySelector(".edit-card-title")?.textContent).toBe(SUMMARY);
+  expect(editPanel()?.querySelector(".edit-card-title")?.textContent).toBe(CHECK);
+  expect(editPanel()?.querySelector(".edit-card-title")?.getAttribute("title")).toContain(SUMMARY);
 });
 
 it("keeps an open call in place when the engine publishes an earlier cut and backfills its order", async () => {
@@ -9900,6 +9934,10 @@ it("takes a marked stretch off on a click in the chat, and keeps it through clic
   // Playing it, pausing it and pressing the picture keep it, so the editor can listen to it and adjust it.
   await click(container.querySelector(".monitor-playback > button")!);
   await click(container.querySelector(".simple-stage")!);
+  const tools = document.createElement("div");
+  tools.className = "project-tab-tools";
+  container.append(tools);
+  await click(tools);
   expect(marked()).toBeDefined();
   // The message box is where the message about it is written: a click there keeps it.
   await click(document.querySelector(".simple-thread") ?? container);
@@ -10509,7 +10547,7 @@ it("keeps the column of edits, and no \u201cNothing waits on you.\u201d, for a k
   const forYou = () => editsColumn().querySelector('[role="group"][aria-label="Needs review"]')!;
   const says = () => [editsColumn().hidden, columnRows("Needs review").map(columnWords),
     !!forYou().querySelector('.edit-conversation button[data-undo-notice]'),
-    forYou().querySelector(".simple-review-empty")?.textContent, editsColumn().querySelector("h2.review-sec .review-sec-num")?.textContent];
+    forYou().querySelector(".simple-review-empty")?.textContent, container.querySelector(".simple-header h2.review-sec .review-sec-num")?.textContent];
   // Its row is in Needs review with the interrupted-conversation link (whose conversation holds Resume).
   // Nothing is counted: only calls and flagged edits are.
   expect(says()).toEqual([false, ["captions"], true, undefined, "0"]);

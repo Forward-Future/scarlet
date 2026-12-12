@@ -1,0 +1,139 @@
+/* The review stays level with the picture. Its text and decisions share a row
+   until the player becomes too narrow to give the note enough room. */
+[data-workspace] .edit-card {
+  container: review / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 24px;
+  min-width: 0;
+  min-height: 79px;
+  margin: 0;
+  padding: 10px 0;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid #373737;
+  border-radius: 0;
+}
+/* Extra material, errors and comparisons kept in the card use the whole row. */
+[data-workspace] .edit-card > * { min-width: 0; grid-column: 1 / -1; }
+[data-workspace] .edit-card > .edit-card-controls {
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+}
+[data-workspace] .edit-card-controls:not(:has(.edit-card-side:not(:empty))) { justify-content: flex-end; }
+[data-workspace] .edit-card-side:empty { display: none; }
+
+[data-workspace] .edit-card-heading {
+  gap: 20px;
+  align-items: center;
+  min-height: 21px;
+}
+[data-workspace] .edit-card-heading .edit-card-what {
+  font-size: 16px;
+  line-height: 21px;
+  font-weight: 600;
+  letter-spacing: -.01em;
+}
+[data-workspace] .edit-card-heading :is(.edit-card-time, .edit-card-check-time) {
+  flex: none;
+  color: var(--color-warn);
+  font: 500 13px/20px var(--font-time);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+[data-workspace] .edit-card-heading .edit-card-time { color: var(--color-muted); }
+[data-workspace] .edit-card-heading .preference-select.compact { font-size: 13px; line-height: 20px; gap: 7px; }
+[data-workspace] .edit-card-heading + div .edit-card-title {
+  color: #c6c6c8;
+  font-size: 15px;
+  line-height: 21px;
+  white-space: normal;
+}
+[data-workspace] .edit-card-title:focus-visible { outline-offset: -1px; }
+.edit-card-full-note .edit-card-reason { margin-top: 6px; color: var(--color-muted); }
+
+/* Keep real comparisons together, including the original phrase for a cut. */
+[data-workspace] .edit-card-row { font-size: 14px; line-height: 19px; }
+[data-workspace] .edit-card-row .edit-card-title { font-size: 14px; line-height: 19px; }
+[data-workspace] .edit-card-label { font-size: 12.5px; }
+
+[data-workspace] .edit-card-controls :is(.review-actions, .edit-card-acts) {
+  min-width: 0;
+  justify-content: flex-end;
+  gap: 5px 12px;
+}
+[data-workspace] .edit-card .edit-card-controls :is(.review-actions > button, .edit-card-reject) {
+  margin: 0;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  box-shadow: none;
+  background: transparent;
+  color: #dedee0;
+  font-size: 14px;
+  font-weight: 500;
+  gap: 11px;
+}
+[data-workspace] .edit-card .edit-card-controls :is(.review-actions > button, .edit-card-reject):enabled:hover {
+  color: var(--color-fg);
+  background: var(--color-raised);
+}
+[data-workspace] .edit-card .edit-card-controls .review-actions > .btn-primary {
+  background: #e7e7e9;
+  color: #181818;
+  font-weight: 600;
+  padding-inline: 15px;
+}
+[data-workspace] .edit-card .edit-card-controls .review-actions > .btn-primary:enabled:hover { color: #111; background: white; }
+[data-workspace] .edit-card .edit-card-controls .review-actions > button[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 2px var(--color-warn);
+}
+[data-workspace] .edit-card-controls :is(.review-actions > button, .edit-card-reject)[data-key]::after,
+[data-workspace] .edit-card-side .edit-card-before kbd {
+  padding: 0;
+  border: 0;
+  font: 500 11px/1 var(--font-time);
+  color: currentColor;
+  opacity: .7;
+}
+
+/* The shortcut travels with the comparison between the transport and the narrow fallback. */
+[data-workspace] .edit-card-side .edit-card-before {
+  gap: 4px;
+  padding: 0;
+  border-radius: 6px;
+  background: transparent;
+}
+[data-workspace] .edit-card-side-word {
+  padding: 6px 14px;
+  color: #bcbcbf;
+  border-radius: 6px;
+  font: 500 14px/19px var(--font-time);
+}
+[data-workspace] .edit-card-side-word.is-on { background: #2a2a2c; font-weight: 600; color: var(--color-fg); }
+[data-workspace] .edit-card-side .edit-card-before kbd { margin: 0 6px 0 8px; font-size: 13px; }
+
+/* Only a note and its decisions share the line. An open transcript, a source
+   or a comparison shown in the card still gets the full player width. */
+@container review (min-width: 681px) {
+  [data-workspace] .edit-card:has(> .edit-card-bar:first-child + .edit-card-controls:last-child):not(:has(.edit-card-side:not(:empty), .simple-error)) > * {
+    grid-column: auto;
+  }
+}
+
+@container review (max-width: 680px) {
+  [data-workspace] .edit-card-heading { gap: 10px; }
+  [data-workspace] .edit-card-heading .edit-card-what { font-size: 15px; }
+  [data-workspace] .edit-card-heading + div .edit-card-title { font-size: 14px; line-height: 19px; }
+  [data-workspace] .edit-card-controls :is(.review-actions, .edit-card-acts) { gap: 4px; }
+  [data-workspace] .edit-card .edit-card-controls :is(.review-actions > button, .edit-card-reject) {
+    padding-inline: 8px;
+    min-height: 30px;
+    gap: 6px;
+    font-size: 13px;
+  }
+  [data-workspace] .edit-card-side-word { padding: 5px 8px; font-size: 13px; }
+}
