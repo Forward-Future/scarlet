@@ -2203,7 +2203,7 @@ it("opens where a captured graphic came from behind the card's source icon, fold
   expect([openTitle(), editPanel()!.querySelector(".edit-source"), sourceIcon()?.getAttribute("aria-expanded")]).toEqual(["The Ledger’s article", null, "false"]);
 });
 
-it("opens a marker Scarlet left for the editor as a to-do: what to add first, nothing to compare or keep, and Add, Revise, Done and the × that rejects it", async () => {
+it("shows Add and Reject on a pending to-do and puts Revise and Done in its menu", async () => {
   appliedEdits();
   vi.mocked(api.threadEdits).mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
     edits: threadId !== threadWith("chg_approved_2").id ? [] : [
@@ -2227,8 +2227,25 @@ it("opens a marker Scarlet left for the editor as a to-do: what to add first, no
   expect(panel.querySelector(".edit-card-length")).toBeNull();
   // Nothing in the video changed there, so there's no Before to play and nothing to keep.
   expect(panel.querySelector(".review-compare, .edit-card-before")).toBeNull();
-  expect([...panel.querySelectorAll(".edit-card-acts button")].map(b => [b.textContent, b.getAttribute("title")]))
-    .toEqual([["Add", "Have Scarlet add it (A)"], ["Revise", "Revise (R)"], ["Done", "Done (D)"], ["Reject", "Reject edit (X)"]]);
+  const actions = panel.querySelectorAll<HTMLButtonElement>(".edit-card-acts button");
+  expect([...actions].map(b => b.getAttribute("aria-label") ?? b.textContent))
+    .toEqual(["Add", "Reject edit", "More to-do actions"]);
+  const more = actions[2]!;
+  const menu = () => document.querySelector('[role="menu"][aria-label="More to-do actions"]');
+  expect(menu()).toBeNull();
+  await click(more);
+  expect([...menu()!.querySelectorAll('[role="menuitem"]')].map(b => [b.firstChild?.textContent, b.getAttribute("aria-keyshortcuts")]))
+    .toEqual([["Revise", "R"], ["Done", "D"]]);
+  await press("Escape");
+  expect(menu()).toBeNull();
+  expect(editPanel()).toBe(panel);
+  expect(document.activeElement).toBe(more);
+  await click(more);
+  const beforeMenuRevise = useUiStore.getState().composerFocus;
+  await click(menu()!.querySelector('[data-log-control="revise-edit"]')!);
+  expect(menu()).toBeNull();
+  expect(useUiStore.getState().composerFocus).not.toBe(beforeMenuRevise);
+  expect(useUiStore.getState().agentContext).toMatchObject({ changeId: "chg_approved_2", editIndex: 1 });
   // There is no Later or Keep: L and K record nothing.
   await press("l");
   await press("k");
@@ -2264,7 +2281,7 @@ it("keeps a linked sponsor reminder actionable at its own position inside a sing
   }));
 });
 
-it("marks a to-do Done with D: no request to Scarlet and no rejection, it is kept as done, says Done in Done, and ⌘Z takes it back", async () => {
+it.each(["shortcut", "menu"])("marks a to-do Done from the %s without a request or rejection and lets ⌘Z take it back", async method => {
   appliedEdits();
   vi.mocked(api.threadEdits).mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
     edits: threadId !== threadWith("chg_approved_2").id ? [] : [
@@ -2280,7 +2297,11 @@ it("marks a to-do Done with D: no request to Scarlet and no rejection, it is kep
   await click(rowNamed("Boat comparison footage"));
   await act(async () => {});
   const kept = () => localStorage.getItem(`scarlet.kept-edits.v1/${PRJ}/${threadWith("chg_approved_2").id}`) ?? "";
-  await press("d");
+  if (method === "menu") {
+    await click(editPanel()!.querySelector('[aria-label="More to-do actions"]')!);
+    await click(document.querySelector('[role="menuitem"][data-log-control="mark-done"]')!);
+    expect(document.querySelector('[role="menu"][aria-label="More to-do actions"]')).toBeNull();
+  } else await press("d");
   await act(async () => {});
   // It is kept, as a Keep is, and nothing is sent or rejected: the to-do was a good call the editor has in hand.
   expect(kept()).toContain("chg_approved_2/1");
@@ -10115,7 +10136,7 @@ it("shows draft timestamps on the player timeline, with seeking reserved for the
   expect(marks()).toEqual([]);
 });
 
-it("offers a To do marker Add, Revise, Done and Reject: L parks nothing, and Revise (R) aims the box at it while it still waits", async () => {
+it("keeps Add primary on a to-do, leaves L for playback and still aims the box at it with R", async () => {
   appliedEdits();
   vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
     edits: threadId !== threadWith("chg_approved_2").id ? [] : [
@@ -10133,8 +10154,7 @@ it("offers a To do marker Add, Revise, Done and Reject: L parks nothing, and Rev
 
   await click(rows()[0]!);
   await act(async () => {});
-  expect(actions()).toEqual([["Add", "Have Scarlet add it (A)"], ["Revise", "Revise (R)"], ["Done", "Done (D)"], ["Reject", "Reject edit (X)"]]);
-  // Only Add is highlighted as primary; Revise, Done, and Reject stay secondary pills.
+  expect(actions()).toEqual([["Add", "Have Scarlet add it (A)"], ["Reject", "Reject edit (X)"], ["", null]]);
   expect([...editPanel()!.querySelectorAll(".edit-card-acts button.btn-primary")].map(b => b.textContent)).toEqual(["Add"]);
   // L no longer parks it: the to-do still waits, and its card stays open.
   await press("l");

@@ -378,23 +378,16 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
       </ReviewTransport>
       {/* While Scarlet waits on the editor's answer, nothing about this version is theirs to decide. */}
       {asking ? <CallStanding run={asking.run} answer={asking.answer} /> : <span className="edit-card-acts">
-        {/* A to-do marker changed nothing in the video, so there is nothing to keep: Add (A) asks Scarlet to make or
-            find what it says to add, Revise (R) aims the message box at it to change what it proposes, Done (D) says the
-            editor has it in hand (later, or outside Scarlet) and files it under Done as a good call, not a rejection,
-            and the × rejects it. */}
-        <ReviewActions lead={onSentAdd && addTarget && <AddTodo key={`add ${openEditKey}`} projectId={projectId} thread={focusThread}
+        {/* Only a pending to-do tucks Revise and Done into its menu. Close it when the open to-do changes. */}
+        <ReviewActions key={shownMarker ? openEditKey : undefined}
+          lead={onSentAdd && addTarget && <AddTodo key={`add ${openEditKey}`} projectId={projectId} thread={focusThread}
             target={addTarget} ask={todo?.text ?? reviewingEdit.todo} onPress={onPressAdd} onSent={onSentAdd} onFailed={onFailedAdd} />}
           revise={onRevise}
-          // An edit already kept, or a to-do already marked done, has nothing left to keep: the card says so where Keep was.
           beside={kept && <span className="edit-card-kept"><Icon name="check" size={11} />{shownMarker ? "Done" : "Kept"}</span>}
           approve={kept ? undefined : onKeep}
-          approveLabel={shownMarker ? "Done" : "Keep"} approveKey={shownMarker ? "D" : "K"} />
-        {/* Reject (X) is a pill after Keep, as on a call's card: it puts back just this edit, also on
-            a moment's card, and closes the card to show the timeline without it. A to-do marked for the editor has it too:
-            its marker comes off. Each edit has its own: one on its way for the edit before doesn't hold this one's back. */}
-        {appliedTarget && rejectTarget && <RejectEdit key={`reject ${openEditKey}`} projectId={projectId} thread={focusThread} target={rejectTarget}
-          edits={rejectedEdits} editsOn={appliedTarget.version}
-          onEngine={onEngineReject} onSent={onSentReject} />}
+          approveLabel={shownMarker ? "Done" : "Keep"} approveKey={shownMarker ? "D" : "K"}
+          reject={appliedTarget && rejectTarget && <RejectEdit key={`reject ${openEditKey}`} projectId={projectId} thread={focusThread}
+            target={rejectTarget} edits={rejectedEdits} editsOn={appliedTarget.version} onEngine={onEngineReject} onSent={onSentReject} />} />
       </span>}
     </div>
   </section>;
