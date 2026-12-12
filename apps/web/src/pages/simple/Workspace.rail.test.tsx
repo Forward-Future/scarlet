@@ -23,6 +23,7 @@ import { useUiStore } from "../../stores/ui";
 import { SimpleWorkspace } from "../SimpleWorkspace";
 import { WORKING_HIGHLIGHT_MS } from "./Workspace";
 import { LINGER_FADE_MS, LINGER_MS } from "../../lib/reviewTabs";
+import { openOptions } from "../../../test/selectOption";
 
 function stubMedia() {
   Object.defineProperty(HTMLMediaElement.prototype, "pause", { configurable: true, value: vi.fn() });
@@ -107,6 +108,166 @@ describe("the workspace and its column of edits", () => {
 
     return { db, data };
   }
+
+  describe("the edit target picker", () => {
+    const draft = "Lower the music under his voice.";
+    const target = () => container.querySelector<HTMLElement>('.composer-actions [role="combobox"][aria-label="Edit target"]')!;
+    const field = () => container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!;
+    const timecode = () => container.querySelector<HTMLButtonElement>(".composer-actions .composer-aim-time")!;
+    const hosts = useHostsStore.getState();
+    const playerState = usePlayerStore.getState();
+    afterEach(async () => {
+      await act(async () => {
+        useHostsStore.setState(hosts, true);
+        usePlayerStore.setState(playerState, true);
+      });
+    });
+
+    async function start() {
+      const { db, data } = setupReview();
+      const createNote = vi.fn().mockResolvedValue({ note: db.notes[0] });
+      useHostsStore.setState({ hosts: db.hosts });
+      useProjectStore.setState({ current: { ...data, tasks: [], changes: [] }, createNote });
+      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+      await act(async () => useUiStore.getState().setAgentDraft(draft));
+      expect(target()?.textContent).toBe("Whole video");
+      return createNote;
+    }
+
+    async function choose(label: string) {
+      const options = await openOptions(target());
+      const option = options.find(o => o.textContent?.startsWith(label))!;
+      // The popup lives outside the composer. A press in it must not clear the current range as an outside click.
+      for (const type of ["pointerdown", "pointerup"]) {
+        await act(async () => { option.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, isPrimary: true, pointerId: 1 })); });
+      }
+      await act(async () => option.click());
+    }
+
+    async function drag(selector: string, from: number, to: number) {
+      const slider = container.querySelector<HTMLElement>(".timeline-slider")!;
+      slider.getBoundingClientRect = () => new DOMRect(0, 0, Number(slider.getAttribute("aria-valuemax")) * 20, 100);
+      const pointer = (type: string, seconds: number) => new PointerEvent(type, {
+        bubbles: true, button: 0, isPrimary: true, pointerId: 1, clientX: seconds * 20, clientY: 60,
+      });
+      await act(async () => {
+        slider.querySelector(selector)!.dispatchEvent(pointer("pointerdown", from));
+        document.dispatchEvent(pointer("pointermove", to));
+        document.dispatchEvent(pointer("pointerup", to));
+      });
+    }
+
+    it.each(["Whole video", "a selected range"])("opens the menu flush above the button for %s", async state => {
+      await start();
+      if (state === "a selected range") {
+        await choose("Select range");
+        await drag(".timeline-lanes", 4, 9);
+      }
+      const button = target();
+      const control = button.closest<HTMLElement>(".composer-timeline-label, .composer-picked-target")!;
+      const bounds = new DOMRect(51, window.innerHeight - 50, state === "Whole video" ? 100 : 154, 26);
+      control.getBoundingClientRect = () => bounds;
+      // On a selected range only the little chevron inside the control opens the menu.
+      button.getBoundingClientRect = () => state === "Whole video" ? bounds : new DOMRect(bounds.right - 42, bounds.top + 2, 20, 22);
+      container.querySelector<HTMLElement>(".composer-box")!.getBoundingClientRect = () => new DOMRect(12, bounds.top - 90, 355, 130);
+      const [option] = await openOptions(button);
+      const menu = option!.closest<HTMLElement>('[role="listbox"]')!;
+      // Give the portal its measured size and let the normal window resize handler position it.
+      Object.defineProperties(menu, { scrollHeight: { value: 115 }, offsetHeight: { value: 117 }, offsetWidth: { value: 210 } });
+      await act(async () => { window.dispatchEvent(new Event("resize")); });
+      expect(Math.abs(parseFloat(menu.style.top) + menu.offsetHeight - bounds.top)).toBeLessThanOrEqual(1);
+      expect(parseFloat(menu.style.left)).toBe(bounds.left);
+      await act(async () => button.click());
+    });
+
+    it.each([0, 6.5])("targets the frame at %s seconds without writing a timestamp into the request", async time => {
+      const createNote = await start();
+      await act(async () => usePlayerStore.getState().setTime(time, true));
+      await choose("Current frame");
+      expect(useUiStore.getState().agentContext).toMatchObject({ time });
+      expect(field().value).toBe(draft);
+      await act(async () => container.querySelector<HTMLButtonElement>(".composer-send")!.click());
+      expect(createNote).toHaveBeenCalledWith(PRJ, expect.objectContaining({ text: draft, time, end: undefined }));
+    });
+
+    it("can select before typing, cancel with × and use Backspace and Undo on an empty draft", async () => {
+      await start();
+      await act(async () => useUiStore.getState().setAgentDraft(""));
+      await choose("Select range");
+      await act(async () => container.querySelector<HTMLButtonElement>(".composer-picking-range")!.click());
+      expect(target().textContent).toBe("Whole video");
+      await choose("Select range");
+      await drag(".timeline-lanes", 9, 4);
+      expect(field().value).toBe("");
+      expect(timecode().textContent).toBe("0:04 – 0:09");
+      const press = (key: string, metaKey = false) => act(async () => {
+        field().dispatchEvent(new KeyboardEvent("keydown", { key, metaKey, bubbles: true, cancelable: true }));
+      });
+      await press("Backspace");
+      expect(target().textContent).toBe("Whole video");
+      await press("z", true);
+      expect(timecode().textContent).toBe("0:04 – 0:09");
+      expect(field().value).toBe("");
+    });
+
+    it("does not submit a draft while the timeline is waiting for a selection", async () => {
+      const createNote = await start();
+      await choose("Current frame");
+      await choose("Select range");
+      expect(container.querySelector<HTMLButtonElement>(".composer-send")!.disabled).toBe(true);
+      await act(async () => {
+        field().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      });
+      expect(createNote).not.toHaveBeenCalled();
+      expect(field().value).toBe(draft);
+      await act(async () => container.querySelector<HTMLButtonElement>(".composer-picking-range")!.click());
+      expect(container.querySelector<HTMLButtonElement>(".composer-send")!.disabled).toBe(false);
+      expect(timecode()).not.toBeNull();
+    });
+
+    it("can target the whole video while keeping a timestamp in the message", async () => {
+      await start();
+      const words = "Use the look at 0:05 throughout.";
+      await act(async () => useUiStore.getState().setAgentDraft(words));
+      expect(timecode().textContent).toBe("0:05");
+      await choose("Whole video");
+      expect(target().textContent).toBe("Whole video");
+      expect(useUiStore.getState().agentContext).toBe("whole");
+      expect(field().value).toBe(words);
+    });
+
+    it("marks a range by dragging on the filmstrip, adjusts its end and sends just that range", async () => {
+      const createNote = await start();
+      await choose("Select range");
+      expect(container.textContent).toContain("Drag to select a range");
+      await drag(".timeline-lanes", 4, 9);
+      expect(container.textContent).not.toContain("Drag to select a range");
+      expect(timecode().textContent).toBe("0:04 – 0:09");
+      await drag(".timeline-range-handle.is-end", 9, 11);
+      expect(timecode().textContent).toBe("0:04 – 0:11");
+      expect(field().value).toBe(draft);
+      await act(async () => container.querySelector<HTMLButtonElement>(".composer-send")!.click());
+      expect(createNote).toHaveBeenCalledWith(PRJ, expect.objectContaining({ text: draft, time: 4, end: 11 }));
+      expect(target().textContent).toBe("Whole video");
+      expect(container.querySelector(".timeline-range")).toBeNull();
+    });
+
+    it("keeps the draft and original selection when Escape cancels a replacement, then clears with ×", async () => {
+      await start();
+      await choose("Select range");
+      await drag(".timeline-lanes", 4, 9);
+      await choose("Select range");
+      expect(container.textContent).toContain("Drag to select a range");
+      await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+      expect(container.textContent).not.toContain("Drag to select a range");
+      expect(timecode().textContent).toBe("0:04 – 0:09");
+      expect(container.querySelector(".timeline-range")).not.toBeNull();
+      await act(async () => container.querySelector<HTMLButtonElement>(".composer-actions .composer-aim-clear")!.click());
+      expect(target().textContent).toBe("Whole video");
+      expect(container.querySelector(".timeline-range")).toBeNull();
+      expect(field().value).toBe(draft);
+    });
+  });
 
   it("keeps the review headings in place without claiming that an unread project is empty", async () => {
     const { data } = setupReview();

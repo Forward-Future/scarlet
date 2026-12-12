@@ -36,6 +36,8 @@ import { AgentChip, CONNECTING_REASON, runChoiceDiffers, useAgentAvailability, u
 import { SkillCommandInput, type PromptHint } from "./SkillCommandInput";
 import { MicButton, type MicActivityState } from "./MicButton";
 import { AimTimecode, ComposerAim, type AimItem } from "./ComposerAim";
+import { useRangePicker } from "../../stores/rangePicker";
+import { ComposerEditTarget, type CurrentFrame } from "./ComposerEditTarget";
 import { ComposerAttach } from "./ComposerAttach";
 import { AttachedFiles, NO_FILES, NO_MEDIA_IDS, sendMarks } from "./ComposerAttachments";
 import { ComposerHintGlow } from "./ComposerHintGlow";
@@ -112,6 +114,8 @@ interface ComposerProps {
   /** The tag is a moment a new edit is about ("At 18:28"), not something being revised. Its × makes the message about the whole video. */
   targetIsPoint?: boolean;
   messageClock?: MessageClock;
+  currentFrame?: CurrentFrame;
+  onPickTarget?(target: AgentContext | "whole"): void;
   /** Restore the original side before opening a frame marked during a comparison. */
   onOpenMarked?(frame: MarkedFrame): boolean;
   /** What taking the tag off does. Without it, the message becomes a reply to the whole request. */
@@ -162,7 +166,7 @@ interface ComposerProps {
   fromNote?: Note;
   selectedEdit?: AgentContext; onClearSelectedEdit?(): void; thread?: Thread; onCreated?(task: Task): void; onSent?(): void; modelPicker?: boolean }
 
-function ComposerBox({ project, conversation, transfer, newRequestHint, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, onOpenMarked, pausedAt, targetTime, aimSlot, chipClock, onOpenAsked, askedSubject, askedTimeline, askedTask, onSendingAnswer, onSendingRevision, welcome, suggestSkills, promptSuggestion, dropTarget = true, notes, fromNote }: ComposerProps & { project: Project }) {
+function ComposerBox({ project, conversation, transfer, newRequestHint, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, currentFrame, onPickTarget, onOpenMarked, pausedAt, targetTime, aimSlot, chipClock, onOpenAsked, askedSubject, askedTimeline, askedTask, onSendingAnswer, onSendingRevision, welcome, suggestSkills, promptSuggestion, dropTarget = true, notes, fromNote }: ComposerProps & { project: Project }) {
   const media = useProjectStore(s => s.current?.media);
   const createTask = useProjectStore((s) => s.createTask);
   const createNote = useProjectStore((s) => s.createNote);
@@ -178,6 +182,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   const firstEditHint = firstProjectHint || (!!welcome && !welcomed);
   const dismissFirstEditHint = () => { setWelcomed(true); dismissFirstProjectHint(); };
   const owner = useUiStore(s => s.draftOwner);
+  const pickingRange = useRangePicker(s => !!currentFrame && s.active);
   const draftKey = draftPartKey(project.id, owner);
   const clearSentDraft = useUiStore(s => s.clearSentDraft);
   // What was said into the mic always waits in the message box to be read and sent.
@@ -486,6 +491,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
 
   // The box shows send errors immediately. Let trackSave see them too if a quit is waiting for this send.
   const submitText = async (opts?: { allowUnavailableHelpers?: boolean }) => {
+    if (pickingRange) return;
     if (rewording) {
       const words = rewording.text.trim();
       const held = !words ? "empty" : busy ? "still-sending" : (recording || micState !== "idle") ? "recording" : speech.busy ? "listening" : undefined;
@@ -696,7 +702,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     ? { start: context.time, end: context.end } : undefined;
   const shownRange = chosenRange;
   const markedWords = marked ? marked.display?.words ?? preciseRange(marked.start, marked.end) : "";
-  const rangeInWords = !!marked && value.includes(markedWords);
+  const rangeInWords = !!marked && !marked.fromComposer && value.includes(markedWords);
   const rangeWords = shownRange ? preciseRange(shownRange.start, shownRange.end) : "";
   const rangePrecise = shownRange ? `${playbackClock(shownRange.start)} – ${playbackClock(shownRange.end)}` : "";
   // The question the box answers sits on top of it, and says itself who the message goes to: no Answer tag in the box.
@@ -725,7 +731,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   // Its times deleted from the words, the stretch is off the message too.
   const hadRangeInWords = useRef(false);
   useEffect(() => {
-    if (marked && hadRangeInWords.current && !rangeInWords && !rewording) takeOffRange();
+    if (marked && !marked.fromComposer && hadRangeInWords.current && !rangeInWords && !rewording) takeOffRange();
     hadRangeInWords.current = rangeInWords;
   }, [rangeInWords, marked]); // eslint-disable-line react-hooks/exhaustive-deps
   const restoreRange = () => {
@@ -883,8 +889,8 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     hasDraft ? "Send now. Scarlet will start after the transfer finishes."
       : !conversation && transfer === "queued" ? "Request queued until the transfer finishes." : undefined
   );
-  // Keep the richer revision and raw-file rows above the draft. Times already in the
-  // words are a readout only, so clearing a selection never silently rewrites the draft.
+  // Keep the richer revision and raw-file rows above the draft. A time already in the
+  // editor's words stays there even when they choose a different target.
   const aimLine = aimItem && <div className="composer-aim-line">
     <ComposerAim item={aimItem} disabled={recording || heard} disabledReason="Waits until what you’re saying is sent" />
   </div>;
@@ -901,6 +907,22 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     return <>At <AimTimecode key={target.time} value={clock(target.time)} precise={playbackClock(target.time)} /></>;
   }
   const timelineLabel = timelineTarget();
+  const canPick = currentFrame && messageClock && !rewording && !replying && !conversation && !noteMode && !fromNote &&
+    !voiceBar && !displayAnchor?.changeId && !displayAnchor?.mediaId && (!tag || targetIsPoint);
+  const pickTarget = (next: AgentContext | "whole") => {
+    rangeTakenOff.current = undefined;
+    (onPickTarget ?? setContext)(next);
+    inputRef.current?.focus();
+  };
+  const targetPicker = canPick && <ComposerEditTarget target={displayAnchor} messageClock={messageClock}
+    currentFrame={currentFrame} disabled={busy || recording || heard} onTarget={pickTarget}
+    onClear={() => {
+      if (aimItem && !draft) return aimItem.onClear();
+      if (marked && !draft) {
+        rangeTakenOff.current = takeOffRange();
+        inputRef.current?.focus();
+      } else pickTarget("whole");
+    }} />;
   const editor = (
     <div className="composer-input">
       <div className="composer-context-row">
@@ -989,7 +1011,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
       {/* Backspace in an empty box takes the tag off, as its × does, and ⌘Z puts it back. A held Backspace that just emptied the box doesn't. */}
       <div className={boxClass} onKeyDown={e => {
         if (rewording && e.key === "Escape" && !e.defaultPrevented && !isComposing(e)) rewording.onCancel();
-        const emptyBox = !e.defaultPrevented && !isComposing(e) && !recording && !heard && e.target === inputRef.current && !inputRef.current.value;
+        const emptyBox = !pickingRange && !e.defaultPrevented && !isComposing(e) && !recording && !heard && e.target === inputRef.current && !inputRef.current.value;
         // Esc or Option/Alt+X in an empty box takes a range off at once, as they do elsewhere on the page. A popover
         // that is open takes its own Esc first. A marked stretch read in the words (`timesInWords`) comes off the same way.
         if (e.key === "Escape" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && emptyBox && (shownRange || marked) && !document.querySelector("[data-escape-owner]")) {
@@ -1004,10 +1026,10 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
           e.preventDefault();
           if (shownRange && aimItem) aimItem.onClear(); else rangeTakenOff.current = takeOffRange();
         }
-        if (e.key === "Backspace" && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && emptyBox && (aimItem || wordTag || asked)) {
+        if (e.key === "Backspace" && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && emptyBox && (aimItem || wordTag || asked || marked?.fromComposer)) {
           e.preventDefault();
           // "Answer" and "Reply", and the question over the box, come off as their own × takes them off.
-          if (aimItem) aimItem.onClear(); else takeOffTarget();
+          if (aimItem) aimItem.onClear(); else if (marked?.fromComposer) rangeTakenOff.current = takeOffRange(); else takeOffTarget();
         }
         if (e.key.toLowerCase() === "z" && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && emptyBox && !rewording && (restoreRange() || onRestoreTarget?.())) {
           e.preventDefault();
@@ -1048,8 +1070,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
               setError("");
               attach(project.id, files);
             }} />}
-          {footerAim && aimLine}
-          {timelineLabel && <span className="composer-timeline-label">{timelineLabel}</span>}
+          {targetPicker || (footerAim ? aimLine : timelineLabel && <span className="composer-timeline-label">{timelineLabel}</span>)}
           {wordTag && <span className="composer-tag" title={tagAct}>
             <span className="composer-tag-name">{wordTag}</span>
             {wordTag === "Answer" && answerNote && <span className="composer-tag-note">{answerNote}</span>}
@@ -1087,7 +1108,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
           {busy && !transcribing && <Spinner className="size-3.5 shrink-0 self-center" />}
           {/* Keep the controls still while typing. Recording has its own actions. */}
           {!voiceBar && <button type="button" className={rewording ? "btn-primary composer-send is-save shrink-0" : "btn-primary composer-send shrink-0"} data-log-control={rewording ? "save-queued-request" : "send-request"} aria-label={saveLabel} title={saveLabel}
-            disabled={!hasDraft || onlyTime || busy || speech.busy || (!rewording && !noteMode && (draft.trim() === "/" || draft.trim() === "@" || unavailable))} onClick={() => void trackSave(submitText())}>
+            disabled={pickingRange || !hasDraft || onlyTime || busy || speech.busy || (!rewording && !noteMode && (draft.trim() === "/" || draft.trim() === "@" || unavailable))} onClick={() => void trackSave(submitText())}>
             <Icon name={rewording || noteMode ? "check" : "arrow"} size={17} />
           </button>}
         </div>

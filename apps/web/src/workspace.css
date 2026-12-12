@@ -744,6 +744,16 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
 }
 /* A jump glides: the playhead and its time slide to the new place (GLIDE_MS in TimelineScrubber). */
 /* A stretch the editor marks for their message: a drag along the ruler draws it, and each end has a handle. */
+.timeline-slider.is-picking-range { outline: 1.5px solid var(--color-accent-soft); outline-offset: 2px; cursor: crosshair; }
+.timeline-slider.is-picking-range > * { pointer-events: none; }
+.timeline-range-guide {
+  position: absolute; z-index: 10; left: 50%; bottom: calc(100% + 11px); transform: translateX(-50%);
+  display: inline-flex; align-items: center; gap: 7px; padding: 6px 9px; border-radius: 8px; pointer-events: none;
+  background: #29272e; border: 1px solid #534961; box-shadow: 0 3px 12px rgb(0 0 0 / 20%); color: var(--color-fg);
+  font: 470 12.5px/18px var(--font-sans); white-space: nowrap;
+}
+.timeline-range-guide svg { color: var(--color-accent-soft); }
+.timeline-range-guide kbd { margin-left: 5px; border: 1px solid #554e5d; border-radius: 4px; padding: 0 4px; color: #c4bdce; font: 11px/16px var(--font-mono); }
 .timeline-range-zone { position: absolute; inset: 0 0 auto; height: var(--ruler-height); cursor: crosshair; }
 .timeline-range { position: absolute; z-index: 2; inset-block: 0; min-width: 2px; pointer-events: none; border-radius: 3px;
   background: color-mix(in srgb, var(--color-fg) 10%, transparent); border-inline: 1.5px solid var(--color-fg); }

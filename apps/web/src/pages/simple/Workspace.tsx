@@ -3393,14 +3393,15 @@ export function Workspace() {
         precise: formatDisplayRange(marked.start, marked.end, displayClock, true),
       } };
     }
-    const next = withMarkedRange(box.agentContext, marked);
-    if (was && was === wordsInCall.current && next) wordsInCall.current = next;
+    const next = !marked && was?.markedRange?.fromComposer && !was.changeId && box.agentDraft.trim()
+      ? "whole" : withMarkedRange(box.agentContext, marked);
+    if (was && was === wordsInCall.current && next && next !== "whole") wordsInCall.current = next;
     box.setAgentContext(next, next && was?.changeId ? was : undefined);
     const old = was?.markedRange;
     const untouched = old && old === rangeOnlyDraft.current;
-    if (marked) {
+    if (marked && !marked.fromComposer) {
       const words = marked.display?.words ?? preciseRange(marked.start, marked.end);
-      const wasWords = old && (old.display?.words ?? preciseRange(old.start, old.end));
+      const wasWords = old && !old.fromComposer ? (old.display?.words ?? preciseRange(old.start, old.end)) : undefined;
       if (words !== wasWords) insertInDraft(words, wasWords, byKey);
       if ((!box.agentDraft || untouched) && useUiStore.getState().agentDraft.trim() === words) rangeOnlyDraft.current = marked;
     } else if (untouched) {
@@ -3512,22 +3513,32 @@ export function Workspace() {
   // moves the video. Shift + click on the timeline, or N, puts that moment's time into the words where the cursor is, and
   // Shift + drag a stretch (`markRange`). The first time of a new edit is also where it is aimed, to the frame; a message
   // to a cut or an edit stays theirs, and Scarlet is told the first frame picked besides.
+  const messageFrame = (picked: AgentContext) => {
+    const sample = displayClock && !picked.mediaId ? displayClock.sample(picked.time) : undefined;
+    const target = sample && sample.cutOffset === undefined && displayWorkingTimeline
+      ? editTargetAt(sample.time, displayWorkingTimeline.version, displayWorkingTimeline) : picked;
+    return { target, displayTime: sample?.time ?? picked.time };
+  };
+  const currentFrame = () => {
+    const shown = previewVersion ? previewTimeline : workingTimeline;
+    const length = shown ? timelineDuration(shown) : messageDuration;
+    const lastFrame = Math.max(0, (Math.ceil(length * fps - 1e-6) - 1) / fps);
+    const time = Math.min(usePlayerStore.getState().time, lastFrame);
+    return messageFrame(editTargetAt(time, playerVersion, shown));
+  };
   const pickPoint = (picked: AgentContext, how: "seek" | "n" | "pause" | "add") => {
-    const displaySample = displayClock && !picked.mediaId ? displayClock.sample(picked.time) : undefined;
-    const shownTime = displaySample ? displaySample.time : picked.time;
-    const workingPoint = () => displaySample && displaySample.cutOffset === undefined && displayWorkingTimeline
-      ? editTargetAt(displaySample.time, displayWorkingTimeline.version, displayWorkingTimeline) : picked;
     if (how !== "n" && how !== "add") return;
+    const { target: workingPoint, displayTime } = messageFrame(picked);
     const box = useUiStore.getState();
     if (rewordingItem || box.speaking) return;
     const target = box.agentContext;
     if (replyTo) {
       if (aimedAtChange(target) && !pausedAtRef.current) setPausedAt({
-        time: picked.time, ...(displaySample && { displayTime: displaySample.time }),
+        time: picked.time, ...(displayClock && !picked.mediaId && { displayTime }),
         version: picked.version, ...picked.mediaId && { mediaId: picked.mediaId },
       });
-    } else if (!target && !messageTimestamps(box.agentDraft, messageDuration).length) box.setAgentContext({ ...workingPoint(), fromMessage: true });
-    insertInDraft(clockLabel(shownTime));
+    } else if (!target && !messageTimestamps(box.agentDraft, messageDuration).length) box.setAgentContext({ ...workingPoint, fromMessage: true });
+    insertInDraft(clockLabel(displayTime));
   };
   // It left the queue meanwhile, taken out or begun: the box goes back to the message being written. Not while the
   // project's requests are still loading: the queue then reads empty, and the words restored from before would be lost.
@@ -3692,6 +3703,14 @@ export function Workspace() {
   const takingNotes = notesMode && !noteAsEdit && !!chosenSource;
   const composerProps = {
     transfer,
+    currentFrame: messageClock && !expandGrid && !notesMode && !source && workspaceActive ? currentFrame : undefined,
+    pointComparison: displayClock && displayWorkingTimeline ? { clock: displayClock, version: displayWorkingTimeline.version } : undefined,
+    onPickTarget: (next: AgentContext | "whole") => {
+      const box = useUiStore.getState();
+      const marked = markedRangeOf(box.agentContext);
+      if (marked && marked === rangeOnlyDraft.current) box.setAgentDraft("");
+      box.setAgentContext(next);
+    },
     onOpenMarked: returnToMarked,
     onSendingAnswer: setSendingAnswer,
     onSendingRevision: (target?: AgentContext) => {

@@ -1,8 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { createStore, useStore } from "zustand";
 import type { TimeRange } from "@scarlet/timeline";
-import { useUiStore } from "../../stores/ui";
 import type { ProjectTabState } from "../../stores/projectTabCache";
+import { useUiStore, type MarkedRange } from "../../stores/ui";
+import { useRangePicker } from "../../stores/rangePicker";
+import { Icon } from "../ui/primitives";
 import { ariaKeyShortcut, formatBinding, holdsModifier, matchesZoomShortcut, modifierLabel, timelineZoomWheelHint, useShortcutsStore } from "../../stores/shortcuts";
 import { blurOnPointerClick, ignorePageShortcut, isModifiedWorkspaceShortcut, useHotkeys } from "../../lib/hotkeys";
 import { playbackLog } from "../../lib/playbackLog";
@@ -119,12 +121,12 @@ interface TimelineScrubberProps {
   /** Changes each time the caller asks for the whole timeline, which it then zooms out to. */
   fit?: number;
   /** The stretch the editor marked for the message they're writing, in this timeline's clock. */
-  range?: TimeRange;
+  range?: MarkedRange;
   /**
    * A drag along the ruler marks a stretch, and its handles adjust it. With this, a press on the ruler that doesn't move
    * still moves the playhead; without it the ruler scrubs like the rest of the timeline.
    */
-  onRange?(range: TimeRange | undefined, byKey?: boolean): void;
+  onRange?(range: MarkedRange | undefined, byKey?: boolean): void;
   /** Modified click anywhere on the timeline: that moment's time goes into the message being written. */
   onAddTime?(time: number): void;
   /** Identifies which timeline subject (such as project + version) this scrubber shows, so zoom and held stills never carry across versions. */
@@ -152,7 +154,7 @@ export function PlayerTimeline({ expandedCut: cut, ...props }: Omit<TimelineScru
     onRange={onRange && ((range, byKey) => {
       if (!range) return onRange(undefined, byKey);
       const start = toMedia(range.start), end = toMedia(range.end);
-      onRange(end > start ? { start, end } : undefined, byKey);
+      onRange(end > start ? { ...range, start, end } : undefined, byKey);
     })} />;
 }
 
@@ -215,6 +217,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
   // The message box's icon is open: the passage the message is about lights up.
   const aimLit = useUiStore(s => s.aimLit);
   const total = Number.isFinite(duration) ? Math.max(0, duration) : 0;
+  const picking = useRangePicker(s => s.active) && !!onRange && total > 0;
   const end = start + total;
   const slider = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -541,7 +544,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
   const edges = useMemo(() => rangeEdges(highlight?.band, gaps, marks), [highlight?.band, gaps, marks]);
   // The close-up's strip loads a run of frames per request from the same cache as the filmstrip.
   const sheet = useMemo(() => previewStrip ? { fps: previewStrip.fps, url: (frames: number[]) => stripUrl(previewStrip, frames) } : undefined, [previewStrip]);
-  const marking = useRangeSelect({ slider, drag, from, span, start, end, fps, edges, frameAt, sheet, pictureAspect, containerWidth: width, range, onRange: onRange ?? noRange, onSeek,
+  const marking = useRangeSelect({ slider, drag, from, span, start, end, fps, edges, frameAt, sheet, pictureAspect, containerWidth: width, range: picking ? undefined : range, onRange: onRange ?? noRange, onSeek,
     onScrubStart, onPress: selectPosition, onAddTime, beforeGesture: stopZoom, displayClock });
   const cutTrim = useCutTrim({ slider, drag, from, span, start, end, fps, band: highlight?.band, leaving: highlight?.leaving, cutAdjust, nudged, nudgedOf: highlightKey, edges,
     waveform, frameAt, sheet, pictureAspect, containerWidth: width, onSeek, onScrubStart, beforeGesture: stopZoom, displayClock });
@@ -580,14 +583,21 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
   const waveZoomActive = !!waveform && !!waveLens
     && waveformLensLayout({ time: waveLens.time, at: waveLens.at, span, start, end, width, fps }) !== null
     && hasZoomableAudio(waveform, waveLens.time, start, end);
-  const sliderClass = `timeline-slider${waveZoomActive ? " is-wave-zoom" : ""}`;
+  const sliderClass = `timeline-slider${waveZoomActive ? " is-wave-zoom" : ""}${picking ? " is-picking-range" : ""}`;
 
   return <div className="timeline-panel" onKeyDown={e => handleZoomKey(e.nativeEvent)}>
-    <div ref={track} className={marking.marking || cutTrim.active ? "timeline-track is-marking" : "timeline-track"}><ScrubPreview suspended={!!lens} start={from} duration={span} pictureAspect={pictureAspect} frameAt={frameAt} hoverVideo={hoverVideo} note={markNote || addNote || undefined} pin={waiting?.time} displayClock={displayClock}
+    <div ref={track} className={marking.marking || cutTrim.active ? "timeline-track is-marking" : "timeline-track"}><ScrubPreview suspended={!!lens || picking} start={from} duration={span} pictureAspect={pictureAspect} frameAt={frameAt} hoverVideo={hoverVideo} note={markNote || addNote || undefined} pin={waiting?.time} displayClock={displayClock}
       dragHint={fps > 0 && Number.isFinite(fps) ? <><span aria-hidden="true">↑</span> Drag up for frame by frame</> : undefined}>
     <TimelineSlider ref={slider} className={sliderClass} playhead={playhead} start={start} end={end} from={from} span={span}
-      width={width} zoomSpace={zoomSpace} drag={drag} skippedRanges={skippedRanges} loupe={!!lens} fps={fps} displayClock={displayClock} selectPosition={selectPosition} tabIndex={total ? 0 : -1} aria-disabled={!total}
-      aria-label="Position in the video" aria-description="Drag up from the picture or waveform to scrub one frame at a time."
+      width={width} zoomSpace={zoomSpace} drag={drag} skippedRanges={skippedRanges} selection={!picking && range?.fromComposer ? range : undefined} loupe={!!lens} fps={fps} displayClock={displayClock} selectPosition={selectPosition} tabIndex={total ? 0 : -1} aria-disabled={!total}
+      aria-label="Position in the video" aria-description={picking ? "Drag to select a range. Press Esc to cancel." : "Drag up from the picture or waveform to scrub one frame at a time."}
+      onPointerDownCapture={picking ? e => {
+        // Capture before an edit, marker or cut under the pointer can open or move instead.
+        if (marking.begin(e, "pick")) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      } : undefined}
       onContextMenu={onRange ? marking.onContextMenu : undefined}
       onPointerDown={e => {
         const directGap = pressedGap.current;
@@ -661,7 +671,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
       onPointerLeave={() => setHotGap()}
       onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish}>
       <TimelineRuler start={from} duration={span} width={width} endInset={zoomSpace} displayClock={displayClock} />
-      {onRange && total > 0 && <div aria-hidden="true" className="timeline-range-zone"
+      {onRange && total > 0 && !picking && <div aria-hidden="true" className="timeline-range-zone"
         title={range ? "Drag to mark a new range · double-click to clear" : onAddTime ? `Drag to mark a range for your message (or ${modifierLabel(markTimeRange)} + drag anywhere)` : "Drag to mark a range for your message"}
         onDoubleClick={e => {
           if (!range) return;
@@ -702,6 +712,9 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
         frameAt={frameAt} sheet={sheet} pictureAspect={pictureAspect} containerWidth={width} displayClock={displayClock} />}
     </TimelineSlider>
   </ScrubPreview>
+    {picking && !marking.marking && <span className="timeline-range-guide" role="status">
+      <Icon name="range" size={15} />Drag to select a range<kbd>Esc</kbd>
+    </span>}
   </div>
   {zoomFoot}
   </div>;

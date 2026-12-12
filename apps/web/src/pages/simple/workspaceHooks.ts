@@ -412,7 +412,7 @@ export function useOutsideClearMarkedRange(hasMarkedRange: boolean, onClear: () 
   useEffect(() => {
     if (!hasMarkedRange) return;
     let down: { x: number; y: number; id: number; away: boolean } | undefined;
-    const away = (target: EventTarget | null) => target instanceof Element && !target.closest(".composer-dock, .simple-stage, .timeline-range-loupe, .timeline-range-menu");
+    const away = (target: EventTarget | null) => target instanceof Element && !target.closest(".composer-dock, .composer-target-options, .simple-stage, .timeline-range-loupe, .timeline-range-menu");
     const press = (e: PointerEvent) => { down = e.isPrimary && e.button === 0 ? { x: e.clientX, y: e.clientY, id: e.pointerId, away: away(e.target) } : undefined; };
     const release = (e: PointerEvent) => {
       const was = down;

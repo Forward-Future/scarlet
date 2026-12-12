@@ -264,6 +264,17 @@ it("shows the draft’s timeline target, keeps it while browsing and clears it w
   expect(field().value).toBe("Punch in here");
 });
 
+it("keeps an empty draft's frame when the player shows that same moment before a cut", async () => {
+  const version = project.head!;
+  const toView = (t: number) => t + 2;
+  const clock = { duration: 120, segments: [], toView, toDisplay: (t: number) => t - 2, sample: (t: number) => ({ time: t - 2 }) };
+  await act(async () => root.render(<MemoryRouter><WorkspaceComposer newEdit playerVersion="before" pointComparison={{ version, clock }} /></MemoryRouter>));
+  await act(() => useUiStore.getState().setAgentContext({ time: 1.5, clipIds: [], version }));
+  expect(timelineLabel()).toBe("At 0:01");
+  await act(() => usePlayerStore.setState({ time: 5 }));
+  expect(timelineLabel()).toBe("Whole video");
+});
+
 it("uses the attached time and the ruler’s displayed range even when they’re in the text", async () => {
   await show({ messageClock: { version: project.head!, timeline: current.timeline, duration: 120, seek: vi.fn() } });
   await act(() => useUiStore.getState().setAgentDraft("At 0:08 punch in"));
