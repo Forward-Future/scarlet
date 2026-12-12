@@ -11,9 +11,9 @@ import path from "node:path";
 import { isPlaybackWindow, mergeRanges, planPlaybackSegments, planSegments, sourceClockAnchors, timelineDuration, TimelinePlanningError } from "@scarlet/timeline";
 import type { Clip, Project, Timeline, TimeRange } from "@scarlet/timeline";
 import { hdrEncoder } from "./hdrExport.js";
-import { withRenderEncoder } from "./encoder.js";
+import { withRenderEncoder, type VideoEncoder } from "./encoder.js";
 import { captionRendererKind, hasVisibleCaptions } from "./chromeCaptions.js";
-import { FfmpegError, LOCAL_MEDIA_INPUT, failureReason, logElapsed, logRender, requireDrawtext, runFfmpeg, sampleCount, spawnObserver } from "./exec.js";
+import { FfmpegError, LOCAL_MEDIA_INPUT, failureReason, logElapsed, logRender, requireDrawtext, runFfmpeg, runFields, sampleCount, spawnObserver } from "./exec.js";
 import { copyOriginalPicture, wholeOriginalPicture } from "./pictureCopy.js";
 import { deliveryRuns, nativeMovie, nativePictureKey, nativeUhdDelivery, pictureConcurrency } from "./nativeMovie.js";
 import { renderProgramAudio, renderSectionSound } from "./programAudio.js";
@@ -315,11 +315,11 @@ export interface PlaybackSegmentResult {
   captionFallback?: true;
 }
 
-/** Keep the sound and picture in parallel. If either fails or is cancelled, drain both before returning. */
+/** Normally run sound and picture in parallel. On a failure or cancellation, drain both before returning. */
 async function renderWithSound(signal: AbortSignal | undefined, picture: (signal: AbortSignal) => Promise<void>,
-  mix: (signal: AbortSignal) => Promise<string>): Promise<string> {
+  mix: (signal: AbortSignal) => Promise<string>, serial = false): Promise<string> {
   let sound!: string;
-  await renderBatch(2, 2, signal, async (phase, workerSignal) => {
+  await renderBatch(2, serial ? 1 : 2, signal, async (phase, workerSignal) => {
     if (phase === 0) await picture(workerSignal);
     else sound = await mix(workerSignal);
   });
@@ -490,22 +490,56 @@ export async function renderFullCached(
   opts: CachedRenderOptions,
 ): Promise<CachedRenderResult> {
   const quality = opts.quality ?? "preview";
-  const size = outputSize(project.settings, quality, opts.height, opts.exportHeight);
-  if (!opts.videoEncoder) {
-    const hdr = await hdrEncoder(project, timeline, opts, opts.exportRange);
+  const exporting = quality === "delivery" || opts.exportHeight !== undefined;
+  let last = opts;
+  const start = async (options: CachedRenderOptions, recovering = false): Promise<CachedRenderResult> => {
+    const render = (selected: CachedRenderOptions & { videoEncoder: VideoEncoder }) => {
+      last = selected;
+      return renderSections(project, timeline, cacheDir, output, selected, recovering);
+    };
+    if (options.videoEncoder) return render({ ...options, videoEncoder: options.videoEncoder });
+    const hdr = await hdrEncoder(project, timeline, options, options.exportRange);
     if (hdr) {
       try {
-        return await renderFullCached(project, timeline, cacheDir, output, { ...opts, videoEncoder: hdr, pictureSource: undefined });
+        return await render({ ...options, videoEncoder: hdr, pictureSource: undefined });
       } catch (error) {
-        if (!hdr.name.startsWith("hevc_") || opts.signal?.aborted || !(error instanceof FfmpegError)) throw error;
-        const retry = await renderFullCached(project, timeline, cacheDir, output, { ...opts, hwaccel: "none" });
+        if (!hdr.name.startsWith("hevc_") || options.signal?.aborted || !(error instanceof FfmpegError)) throw error;
+        const retry = await start({ ...options, hwaccel: "none" });
         retry.warnings.unshift("Hardware HDR preview failed. Retried in software.");
         return retry;
       }
     }
-    return withRenderEncoder({ ...size, fps: project.settings.fps }, opts,
-      attempt => renderFullCached(project, timeline, cacheDir, output, attempt));
+    const size = outputSize(project.settings, quality, options.height, options.exportHeight);
+    return withRenderEncoder({ ...size, fps: project.settings.fps }, options, render);
+  };
+  try {
+    return await start(opts);
+  } catch (error) {
+    // Let the normal encoder fallbacks finish first. A Windows access violation can also end a
+    // short audio, probe or assembly pass. These jobs only publish complete files, and both
+    // workers have drained here. Keep the last encoder and its completed sections on the retry.
+    if (!exporting || opts.signal?.aborted || opts.stopBeforeBatch?.aborted || !(error instanceof FfmpegError) ||
+        !error.started || error.code === null || (error.code >>> 0) !== 0xc0000005) throw error;
+    const tool = /ffprobe/i.test(path.basename(error.bin)) ? "ffprobe" : "ffmpeg";
+    const stage = tool === "ffprobe" ? "probe" : error.args.includes("-copyts") ? "assembly"
+      : error.args.includes("-c:v") ? "picture" : error.args.includes("-c:a") ? "audio" : "other";
+    logRender(() => `[render] export-retry tool=${tool} stage=${stage} exitCode=${error.code} ${runFields(tool, error.args)}`);
+    try {
+      const retry = await start({ ...last, concurrency: 1, softwareDecode: true, indexedInputs: false }, true);
+      logRender("[render] export-retry outcome=done");
+      retry.warnings.unshift("A media tool stopped during export. Scarlet retried one step at a time.");
+      return retry;
+    } catch (failure) {
+      logRender(`[render] export-retry outcome=${opts.signal?.aborted ? "cancelled" : "failed"}`);
+      throw failure;
+    }
   }
+}
+
+async function renderSections(project: Project, timeline: Timeline, cacheDir: string, output: string,
+  opts: CachedRenderOptions & { videoEncoder: VideoEncoder }, recovering: boolean): Promise<CachedRenderResult> {
+  const quality = opts.quality ?? "preview";
+  const size = outputSize(project.settings, quality, opts.height, opts.exportHeight);
   const exporting = quality === "delivery" || opts.exportHeight !== undefined;
   const started = Date.now();
   const visible = opts.omitCaptions ? { ...timeline, tracks: timeline.tracks.filter(t => t.kind !== "caption") } : timeline;
@@ -681,7 +715,7 @@ export async function renderFullCached(
       if (opts.stopBeforeBatch?.aborted && !signal.aborted) return "";
       throw error;
     }
-  });
+  }, recovering);
   opts.stopBeforeBatch?.throwIfAborted();
 
   opts.onAssembling?.();
@@ -690,7 +724,8 @@ export async function renderFullCached(
     const pictureDurations = ranges.map(r => r.end - r.start);
     await assembleSegments(segments.map(s => s.file), assembled, {
       ffmpegPath: opts.ffmpegPath, signal: opts.signal, tempDir: opts.tempDir,
-      deliveryFps: project.settings.fps,
+      // Use the standard two-pass index layout on recovery instead of reserving space up front.
+      deliveryFps: recovering ? undefined : project.settings.fps,
       completedAudio: { file: sound, pictureDurations, sampleRate: project.settings.sampleRate },
     });
     await publishRenderFile(assembled, output, "output", opts.signal);

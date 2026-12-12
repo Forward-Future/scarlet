@@ -1,13 +1,14 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createProject, emptyTimeline, type MediaAsset } from "@scarlet/timeline";
 import { createApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { watchFor } from "./listening.js";
+import * as machine from "./machine.js";
 import { handOff, unavailableHandOffTypes } from "./taskModels.js";
 import { taskPrompt } from "./taskPrompts.js";
 import { createTask } from "./tasks.js";
@@ -110,7 +111,9 @@ describe("selected model validation and non-silent failures", () => {
     expect(allowed.status).toBe(201);
   });
 
-  it("cancels a queued watch check immediately and records a visible warning event when Gemini signs out mid-wait", async () => {
+  it("cancels a queued watch check immediately and records a visible warning event when Gemini signs out mid-wait", async ({ onTestFinished }) => {
+    const memory = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+    onTestFinished(() => { memory.mockRestore(); });
     registerHost([
       { id: "claude", installed: true, loggedIn: true, model: "claude-opus-4-6", models: ["claude-opus-4-6"] },
       { id: "gemini", installed: true, loggedIn: true, model: "gemini-4-neon", models: ["gemini-4-neon"] },

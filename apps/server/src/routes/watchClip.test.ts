@@ -193,6 +193,21 @@ it("defers new source and edited watches on a full drive, then lets the same req
   expect(await clipOf({ from: 0, to: 1 })).toMatchObject({ clock: "edit" });
 });
 
+it("ends repeated watch polling when memory stays low and allows the same clips after recovery", async () => {
+  const { id: mediaId } = await twoPieces();
+  const memory = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true });
+  const lane = vi.spyOn(pictureLane(workspace.ctx), "run");
+  const clips = [{ mediaId, from: 0, to: 1 }, { from: 0, to: 1 }];
+  await Promise.all(clips.map(async body => {
+    const res = await api("POST", `/projects/${project.id}/watch-clip?wait=20`, body);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ error: { code: "low_memory", message: expect.stringMatching(/memory/i) } });
+  }));
+  expect(lane).not.toHaveBeenCalled();
+  memory.mockRestore();
+  for (const body of clips) expect(await clipOf(body)).toMatchObject({ state: "ready" });
+});
+
 it("rechecks available memory when a queued watch reaches its turn and permits a retry", async () => {
   const { id: mediaId } = await twoPieces();
   const lane = pictureLane(workspace.ctx);

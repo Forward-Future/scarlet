@@ -9,13 +9,13 @@ import { applyOps, clipEnd, diffTimelines, timelineDuration, TimelineOp, type Me
 import type { AppEnv } from "../auth.js";
 import { ffmpeg } from "../render/ffmpeg.js";
 import type { Ctx } from "../context.js";
-import { badRequest, conflict, notFound } from "../errors.js";
+import { badRequest, conflict, HttpError, notFound } from "../errors.js";
 import { clip, logId, throttledLog } from "../logText.js";
 import { prepareCutReview } from "../services/changes.js";
 import { sharedDialogueDetector } from "../services/dialogueDetections.js";
 import { transcribeForDialogue } from "../services/transcription.js";
 import { inspectionPictures } from "../services/inspectionPictures.js";
-import { pictureDecoder, pictureLane } from "../services/pictureWork.js";
+import { pictureDecoder, pictureLane, WATCH_LOW_MEMORY } from "../services/pictureWork.js";
 import { previewCopyByTime, previewPictures } from "../services/previewPictures.js";
 import { AnalysisCache } from "../services/analysisCache.js";
 import { resolveTimeline } from "../services/timeline.js";
@@ -428,9 +428,13 @@ export function inspectionRoutes(ctx: Ctx) {
     // The caller immediately polls again when no render IDs are pending. Honor wait=0, but avoid
     // a tight retry loop while the drive or memory is full. Never hold a decoder while waiting.
     const retryAt = performance.now() + Math.min(1_000, waitMs);
+    const lowAtStart = waitMs > 0 && effectiveRenderLimits(ctx.settings()).lowMemory;
     const preparing = async () => {
       const remaining = retryAt - performance.now();
       if (remaining > 0) await delay(remaining, undefined, { signal: AbortSignal.any([projectSignal, c.req.raw.signal]) }).catch(() => {});
+      // A first interruption gets a normal retry. If memory is still low for the
+      // next poll, nothing is being prepared and polling cannot make progress.
+      if (lowAtStart && effectiveRenderLimits(ctx.settings()).lowMemory) throw new HttpError(503, "low_memory", WATCH_LOW_MEMORY);
       return c.json({ state: "preparing", renderIds: [] } satisfies WatchClipResult);
     };
     // A later poll can join this run after the queue has already renewed its signal.

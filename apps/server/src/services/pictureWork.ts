@@ -7,6 +7,8 @@ import { logElapsed, logRender, resolveVideoEncoder, type HwAccel } from "@scarl
 // Whether the machine is too busy to give a CPU decode its cores. The renderer asks it too, for the editor's own pictures.
 export { machineBusy } from "@scarlet/render";
 
+export const WATCH_LOW_MEMORY = "This computer is low on memory. Scarlet can check the video when more memory is available.";
+
 /**
  * Decoding pictures from long 4K recordings takes several cores per FFmpeg, and a dialogue pass asks for dozens of
  * contact sheets and frames at once. On 2026-11-06 a pass's 149 picture requests ran many at a time, 30-70 s each,

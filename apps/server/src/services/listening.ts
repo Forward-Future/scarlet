@@ -7,6 +7,8 @@ import { resolveBranchHeader } from "./branches.js";
 import { resolveTimeline } from "./timeline.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
 import { helperUsed, mediaHelperFor, sameHelper } from "./helperModels.js";
+import { effectiveRenderLimits } from "./machine.js";
+import { WATCH_LOW_MEMORY } from "./pictureWork.js";
 import { computerNameForModelStatus, hostsWithOnline, recordHelperUnavailable } from "./modelValidation.js";
 import { runAttemptIds, runRoot } from "./runAttempts.js";
 import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, cancelTask, createTask } from "./tasks.js";
@@ -317,12 +319,23 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
   // A watch that failed, or finished with no answer, is asked again; one seen or under way serves this call, unless the
   // request asks `again`.
   let check = again ? earlier.find(task => !FINISHED_TASK.has(task.state)) : earlier.find(task => task.state !== "failed" && answered(ctx, task));
+  // Learn plays its own reference files. Project checks need the same headroom as the
+  // picture reader. A completed answer or a model already viewing a clip needs no new read.
+  const lowMemory = () => !isLearnTarget && effectiveRenderLimits(ctx.settings()).lowMemory;
+  const waitingForClip = (id: string) => lowMemory() && !ctx.db.prepare(`SELECT 1 FROM task_events
+    WHERE task_id = ? AND json_extract(json, '$.data.kind') = 'helper_delivery' LIMIT 1`).get(id);
+  const paused = (): WatchResult => {
+    const current = ctx.repos.tasks.get(asker.id);
+    if (current && !FINISHED_TASK.has(current.state)) recordHelperUnavailable(ctx, current, "vision", WATCH_LOW_MEMORY);
+    return { state: "unavailable", reason: WATCH_LOW_MEMORY };
+  };
   if (!check) {
     const blocked = unavailableFromPriorFailure(ctx, asker, watcher, "The model that watches video isn't available right now.");
     if (blocked) {
       recordHelperUnavailable(ctx, asker, "vision", blocked);
       return { state: "unavailable", reason: blocked };
     }
+    if (lowMemory()) return paused();
     check = createTask(ctx, {
       projectId: asker.projectId, kind: "listen_check", agent: watcher.agent as AgentId, model: watcher.model,
       effort: watcher.effort, serviceTier: watcher.serviceTier,
@@ -352,15 +365,18 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
       }
       return { state: "failed", error: now.error ?? "The model that watches couldn't finish.", by };
     }
-    if (now.state === "done") {
-      const seen = helperAnswer(ctx, now);
-      return "answer" in seen ? { state: "seen", ...seen, by } : { state: "failed", error: seen.error, by };
-    }
     if (now.state === "queued" && !watcherFor(ctx, asker)) {
       cancelTask(ctx, now);
       const reason = helperUnavailableReason(ctx, asker, "vision");
       recordHelperUnavailable(ctx, asker, "vision", reason);
       return { state: "unavailable", reason };
+    }
+    // A claimed helper may still be waiting for its first clip. Don't spend the
+    // full tool timeout waiting or suggest a fresh watch if it couldn't open one.
+    if (waitingForClip(now.id)) return paused();
+    if (now.state === "done") {
+      const seen = helperAnswer(ctx, now);
+      return "answer" in seen ? { state: "seen", ...seen, by } : { state: "failed", error: seen.error, by };
     }
     if (FINISHED_TASK.has(now.state) || signal?.aborted || Date.now() >= deadline) return { state: "watching", by };
     await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => (e.type === "task.updated" && e.task.id === check.id) || e.type === "host.updated", signal);
