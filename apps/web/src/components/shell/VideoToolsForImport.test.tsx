@@ -127,6 +127,27 @@ it("holds existing-project imports during a shared installation, including on re
   expect(vi.mocked(upload.importLocalFile).mock.calls.map(call => call[1])).toEqual([files[1]]);
 });
 
+it("explains an incompatible FFmpeg on Linux and holds the import until a working version is found", async () => {
+  const incompatible = { installed: false, canInstall: false, incompatible: true };
+  vi.mocked(desktop.ffmpegStatus).mockResolvedValue(incompatible);
+  await showLibrary();
+  const banner = container.querySelector(".ffmpeg-banner")!;
+  expect(banner.textContent).toContain("FFmpeg needs an update");
+  expect(banner.textContent).toContain("Install FFmpeg 5.1 or later");
+  expect(banner.querySelector("button")).toBeNull();
+  let job!: Promise<void>;
+  await act(async () => { job = enqueueImports(PRJ, files); });
+  expect(container.querySelector("dialog")?.textContent).toContain("Install FFmpeg 5.1 or later");
+  await click("Check again");
+  expect(upload.importLocalFile).not.toHaveBeenCalled();
+  vi.mocked(desktop.ffmpegStatus).mockResolvedValue({ installed: true, canInstall: false });
+  await click("Check again");
+  await job;
+  expect(desktop.ffmpegInstall).not.toHaveBeenCalled();
+  expect(container.querySelector(".ffmpeg-banner")).toBeNull();
+  expect(vi.mocked(upload.importLocalFile).mock.calls.map(call => call[1])).toEqual(files);
+});
+
 it("recovers a failed check and supports a manual installation without dropping an import", async () => {
   vi.mocked(desktop.ffmpegStatus).mockRejectedValueOnce(new Error("Status unavailable."))
     .mockResolvedValueOnce({ installed: false, canInstall: false }).mockResolvedValueOnce(installed);

@@ -1,6 +1,7 @@
 import type { Dirent } from "node:fs";
 import { open, readdir, realpath, stat } from "node:fs/promises";
-import { extname, isAbsolute, join } from "node:path";
+import { dirname, extname, isAbsolute, join, relative, sep } from "node:path";
+import { MediaFolderPath, isProjectReference } from "@scarlet/timeline";
 import type { ExpandMediaPathsResponse } from "@scarlet/shared";
 import { humanDuration } from "../logText.js";
 
@@ -14,6 +15,11 @@ export const VIDEO_EXTENSIONS = new Set([
   ".mts", ".m2ts", ".mxf", ".3gp", ".3g2", ".wmv",
   ".asf", ".mpg", ".mpeg", ".flv", ".ogv", ".f4v",
   ".vob", ".dv", ".m2v", ".insv",
+]);
+
+export const otherMedia = new Set([
+  ".wav", ".wave", ".mp3", ".aac", ".m4a", ".aif", ".aiff", ".flac", ".ogg", ".opus", ".wma", ".caf",
+  ".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".tif", ".tiff", ".webp", ".avif", ".bmp",
 ]);
 
 const IGNORED_DIRS = new Set(["__macosx", "$recycle.bin", "system volume information"]);
@@ -70,9 +76,9 @@ export async function isVideoFile(filePath: string, onError?: (error: unknown) =
 
 /**
  * Expand dropped paths for media import:
- * - Folders are searched recursively for video files (skipping hidden files, AppleDouble `._*` forks, OS junk, and symlink cycles).
+ * - Folders are searched recursively for media and reference files (skipping hidden files, AppleDouble `._*` forks, OS junk, and symlink cycles).
  * - Directly dropped files (any format) and http(s) URLs pass through unchanged.
- * - Dropped folders that contain no video files are reported in `emptyFolders`.
+ * - Dropped folders that contain no supported files are reported in `emptyFolders`.
  */
 export async function expandMediaPaths(
   paths: readonly string[],
@@ -86,6 +92,7 @@ export async function expandMediaPaths(
   let unreadable = 0;
   let limited = false;
   const files: string[] = [];
+  const fileFolders: Record<string, string> = {};
   const seenFiles = new Set<string>();
   const emptyFolders: Array<{ path: string; name: string }> = [];
   let folders = 0;
@@ -112,6 +119,8 @@ export async function expandMediaPaths(
     }
     folders++;
     const visitedDirs = new Set<string>();
+    const rootName = pathBaseName(input);
+    const root = await realpath(input).catch(() => input);
     let foundInFolder = 0;
     let hitLimit = false;
 
@@ -170,9 +179,20 @@ export async function expandMediaPaths(
           hitLimit = true;
           break;
         }
-        if (await isVideoFile(file)) {
+        const extension = extname(file).toLowerCase();
+        const video = await isVideoFile(file);
+        if (video || otherMedia.has(extension) || isProjectReference(file)) {
+          // Existing video imports support linked clips. New file types must stay inside the chosen tree.
+          if (!video) {
+            const target = await realpath(file).catch(() => undefined);
+            if (!target || relative(root, target) !== relative(input, file)) continue;
+          }
           foundInFolder++;
-          await addFile(file);
+          if (await addFile(file)) {
+            const folder = [rootName, ...relative(input, dirname(file)).split(sep)].filter(Boolean).join("/");
+            const parsed = MediaFolderPath.safeParse(folder);
+            if (parsed.success) fileFolders[file] = parsed.data;
+          }
         }
       }
 
@@ -194,7 +214,7 @@ export async function expandMediaPaths(
 
   // Counts only: the folders' and files' names are the editor's.
   if (folders) {
-    log(`[media] dropped folders searched in ${humanDuration(performance.now() - began)}: ${folders} folders, ${scannedEntries} entries, ${files.length} files, ${emptyFolders.length} without video${unreadable ? `, ${unreadable} couldn't be listed` : ""}${limited ? ", stopped at the limit" : ""}`);
+    log(`[media] dropped folders searched in ${humanDuration(performance.now() - began)}: ${folders} folders, ${scannedEntries} entries, ${files.length} files, ${emptyFolders.length} without supported files${unreadable ? `, ${unreadable} couldn't be listed` : ""}${limited ? ", stopped at the limit" : ""}`);
   }
-  return { files, folders, emptyFolders };
+  return { files, folders, emptyFolders, ...(Object.keys(fileFolders).length && { fileFolders }) };
 }

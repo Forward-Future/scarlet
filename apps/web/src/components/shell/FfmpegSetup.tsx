@@ -6,10 +6,13 @@ import { useBeforeUnloadGuard } from "../../lib/uiHooks";
 import { checkVideoTools, finishVideoSetup, installVideoTools, useVideoTools } from "../../lib/videoTools";
 import { InlineError, Modal, Spinner } from "../ui/primitives";
 
-/** FFmpeg is missing on this desktop, as far as Scarlet has checked. False before the check and off the desktop. */
-export function useFfmpegMissing(): boolean {
+const updateFfmpeg = "Install FFmpeg 5.1 or later for preview and export. Ubuntu 24.04 includes a compatible version in the ffmpeg package.";
+
+/** No warning before the desktop check or when both tools are ready. */
+export function useFfmpegIssue(): string | undefined {
   const status = useVideoTools(s => s.status);
-  return isDesktop() && !IS_MOCK && !!status && !status.installed;
+  if (!isDesktop() || IS_MOCK || !status || status.installed) return undefined;
+  return status.incompatible ? "FFmpeg needs an update" : "FFmpeg isn’t installed";
 }
 
 function useFfmpegSetup(onboarding = false) {
@@ -35,10 +38,12 @@ export function VideoToolsForImport() {
         : check ? "Check again" : "Install and continue"}
     </button>
   </>}>
-    <p className="text-[13px] text-muted">Scarlet needs FFmpeg to open and export video. {manual
-      ? "Install FFmpeg with your system’s package manager, then choose Check again."
-      : !status ? "Scarlet couldn’t check whether it’s installed. Please try again."
-      : "Scarlet will continue with your selection as soon as it’s installed."}</p>
+    <p className="text-[13px] text-muted">{status?.incompatible
+      ? `${updateFfmpeg} Then choose Check again.`
+      : <>Scarlet needs FFmpeg to open and export video. {manual
+        ? "Install FFmpeg with your system’s package manager, then choose Check again."
+        : !status ? "Scarlet couldn’t check whether it’s installed. Please try again."
+        : "Scarlet will continue with your selection as soon as it’s installed."}</>}</p>
     {installing && <p className="mt-2 text-[12px] text-muted">If you cancel, FFmpeg will finish installing in the background.</p>}
     <InlineError>{error}</InlineError>
   </Modal>;
@@ -62,9 +67,11 @@ export function FfmpegSetupBanner({ onboarding = false }: { onboarding?: boolean
   return (
     <section className="card ffmpeg-banner p-4 mb-5 flex flex-wrap items-center justify-between gap-4" role="region" aria-label="Video tools setup">
       <div className="min-w-0 space-y-1">
-        <h2 className="text-[15px] leading-tight font-semibold tracking-[-.02em] text-fg">Install FFmpeg to import and export video</h2>
+        <h2 className="text-[15px] leading-tight font-semibold tracking-[-.02em] text-fg">
+          {status.incompatible ? "FFmpeg needs an update" : "Install FFmpeg to import and export video"}
+        </h2>
         <p className="text-[12.5px] text-muted">
-          {status.canInstall
+          {status.incompatible ? `${updateFfmpeg} Then reopen Scarlet.` : status.canInstall
             ? "Scarlet downloads a verified copy of FFmpeg automatically — no terminal needed."
             : "Install FFmpeg from your system’s package manager (for example, sudo apt install ffmpeg), then reopen Scarlet."}
         </p>
@@ -94,7 +101,7 @@ export function FfmpegSetupCard() {
           <p className="text-[12.5px] text-muted">
             {status.installed
               ? "Ready for importing, playback, and exports."
-              : status.canInstall
+              : status.incompatible ? `${updateFfmpeg} Then reopen Scarlet.` : status.canInstall
                 ? "Needed to import, play, and export video. Installs automatically without a terminal."
                 : "Needed to import, play, and export video. Install the ffmpeg package from your system’s package manager."}
           </p>

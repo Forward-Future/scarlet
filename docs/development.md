@@ -44,7 +44,7 @@ Standalone clients can call `media_import` with up to 100 absolute local file pa
 
 Set `wait` to `none` to return after registration, `ready` (default) to wait for import, or `transcribed` to wait for words. Results follow input order and include each available media ID, status, duration in seconds, and any failure reason. A repeated file reports `deduplicatedFrom`. Use `timeoutSeconds` for a shorter batch deadline. Continue unfinished items with `media_wait`, passing `mediaIds` and `until` set to `ready` or `transcribed`. Waiting never starts or retries transcription.
 
-In a local project, **Media → Watch folder** adds new media placed directly in that folder. Existing files and subfolders are skipped. Stopping a watch leaves imported media in the project. Watching is separate from granting an external client permission to import by path.
+In a local project, **Media → Watch folder** adds new media from one or more folders to the open folder in Media. Existing files are skipped. Enable **Include subfolders** to watch nested folders too. Stopping a watch leaves imported media in the project. Watching is separate from granting an external client permission to import by path.
 
 Standalone clients can list watched folders and recent results with `media_wait` and `{"watch":{}}`. Before copying a file, note the folder’s `id` and `latestAt`. Then call `media_wait` with `{"watch":{"folderId":"…","name":"Take.wav","after":123},"until":"ready"}`, replacing 123 with that `latestAt` in Unix milliseconds. This skips earlier takes with the same name. The result includes the media ID or the failure. Use `until: "transcribed"` for words and repeat the same request after a timeout. Clients cannot start or stop a watch.
 
@@ -78,7 +78,7 @@ sudo apt install build-essential cmake curl file libssl-dev libwebkit2gtk-4.1-de
   gstreamer1.0-libav gstreamer1.0-pulseaudio
 ```
 
-Then follow [Run from source](../README.md#run-from-source). Scarlet uses Ubuntu’s FFmpeg and FFprobe. The package includes its engine and CPU builds of Whisper for baseline x86-64 and processors with AVX2, FMA, F16C, BMI2 and SSE4.2.
+Then follow [Run from source](../README.md#run-from-source). Scarlet uses Ubuntu’s FFmpeg and FFprobe. Preview and export require FFmpeg 5.1 or later. Ubuntu 24.04 supplies a compatible version, while Ubuntu 22.04’s default package is too old. If you have multiple installations, set `SCARLET_FFMPEG` and `SCARLET_FFPROBE` to the full paths of a matching pair before launching Scarlet. The package includes its engine and CPU builds of Whisper for baseline x86-64 and processors with AVX2, FMA, F16C, BMI2 and SSE4.2.
 
 For a development build, download and unzip the `scarlet-desktop-x86_64-unknown-linux-gnu` artifact from a successful [Desktop run](https://github.com/Forward-Future/scarlet/actions/workflows/desktop.yml).
 

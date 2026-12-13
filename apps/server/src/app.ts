@@ -23,6 +23,7 @@ import { watchedFolderRoutes } from "./routes/watchedFolders.js";
 import { mediaImportAccessRoutes } from "./routes/mediaImportAccess.js";
 import { mediaRoutes } from "./routes/media.js";
 import { noteRoutes } from "./routes/notes.js";
+import { projectBackupRoutes } from "./routes/projectBackups.js";
 import { projectRoutes } from "./routes/projects.js";
 import { headlessExportRoutes } from "./routes/headlessExport.js";
 import { renderRoutes } from "./routes/renders.js";
@@ -383,6 +384,7 @@ export function createApp(options: ServerOptions): ScarletApp {
   api.route("/devices", deviceRoutes(ctx, mediaAccess));
   api.route("/", authRoutes());
   api.route("/", projectRoutes(ctx));
+  api.route("/", projectBackupRoutes(ctx));
   api.route("/", timelineRoutes(ctx));
   api.route("/", mediaAccess.routes);
   api.route("/", watchedFolderRoutes(ctx));

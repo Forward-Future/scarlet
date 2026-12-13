@@ -15,6 +15,9 @@ it("starts and keeps choices for the session when the window's storage can't be 
   expect(ui).toMatchObject({ agent: { agent: "claude" }, savedDrafts: {} });
   ui.setAgent({ agent: "codex", model: "gpt-6.1-sol" });
   expect(useUiStore.getState().agent).toEqual({ agent: "codex", model: "gpt-6.1-sol" });
+  expect(ui.firstEditResultDismissed).toBe(false);
+  ui.dismissFirstEditResult();
+  expect(useUiStore.getState().firstEditResultDismissed).toBe(true);
   expect(ui.showReviewBar).toBe(false);
   ui.setShowReviewBar(true);
   expect(useUiStore.getState().showReviewBar).toBe(true);
@@ -22,6 +25,21 @@ it("starts and keeps choices for the session when the window's storage can't be 
   ui.setReviewBarAssetColor("#89d2aa");
   expect(useUiStore.getState().reviewBarAssetColor).toBe("#89d2aa");
   spies.forEach(spy => spy.mockRestore());
+});
+
+it("remembers dismissing the first editing result independently of the starter skills", async () => {
+  const key = "scarlet.firstEditResultDismissed";
+  try {
+    const { useUiStore } = await import("./ui");
+    expect(useUiStore.getState().firstEditResultDismissed).toBe(false);
+    useUiStore.getState().dismissFirstEditResult();
+    expect(localStorage.getItem(key)).toBe("1");
+    vi.resetModules();
+    const reopened = await import("./ui");
+    expect(reopened.useUiStore.getState()).toMatchObject({ firstEditResultDismissed: true, skillSuggestionsDismissed: false });
+  } finally {
+    localStorage.removeItem(key);
+  }
 });
 
 it("restores the review bar preferences on launch and falls back to gray for an unknown color", async () => {

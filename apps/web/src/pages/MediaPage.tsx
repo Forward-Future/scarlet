@@ -26,6 +26,9 @@ import { SendProgress } from "../components/media/SendProgress";
 import { useProjectTransfers } from "../components/media/useProjectTransfers";
 import { cachedComputer } from "../lib/linkedDevices";
 import { peerStatus } from "../lib/deviceScope";
+import { indexMediaFolders, sourceFolder } from "../components/media/mediaFolderIndex";
+import { MediaFolders, MediaFileActions, RemovedMedia } from "../components/media/MediaFolders";
+import { ProjectReferences } from "./ProjectReferences";
 import { WatchedFolders } from "../components/media/WatchedFolders";
 import { MediaStatusLine } from "../components/media/MediaStatusLine";
 import { cacheLabel, cachePercent, useSourceCaches } from "../components/media/sourceCaches";
@@ -162,12 +165,15 @@ function isInteractiveTarget(target: EventTarget | null) {
   return target instanceof Element && Boolean(target.closest("button, a, input, select, [role='listbox'], [role='option']"));
 }
 
-export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPlay }: {
+export function MediaPage({ uploads, openId, headerSlot, folderSlot, inDrawer = false, onPlay, folder = "", onFolder }: {
+  folder?: string;
+  onFolder?(folder: string): void;
   uploads: ReturnType<typeof useUploader>;
   /** The file open in Notes mode now: its row highlights and says Watching. */
   openId?: string;
   /** Drawer header slot where Add files and Pause/Resume sit beside Close. */
   headerSlot?: HTMLElement | null;
+  folderSlot?: HTMLElement | null;
   inDrawer?: boolean;
   onPlay(id: string): void;
 }) {
@@ -212,7 +218,12 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
   const processing = useMediaProcessing();
   const draggingId = useMediaDragStore(s => s.active?.asset.id);
   const startMediaDrag = useMediaDragStore(s => s.start);
+  const folders = useMemo(() => current ? indexMediaFolders(current.project, current.media) : [],
+    [current?.project.mediaFolders, current?.project.referenceFiles, current?.media]);
   if (!current) return null;
+  const editable = !!onFolder && !activeDevice;
+  const here = onFolder ? folder : "";
+  const hasContents = !!(current.media.length || current.project.referenceFiles?.length || folders.length || here);
   const paused = !!current.project.mediaPaused;
   const locateFile = async (m: MediaAsset) => {
     // One line shows the first of these errors, so an older one would stand in front of why this file couldn't be located.
@@ -239,7 +250,7 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
       // computer's engine accepts the handoff (HTTP 202), before files start moving.
       if (paths.length) {
         if (activeDevice) await startPaths(paths, { expand: false });
-        else void startPaths(paths, { expand: false });
+        else void startPaths(paths, { expand: false, ...(here && { folder: here }) });
       }
     } catch (e) {
       setPickerError(errorMessage(e));
@@ -251,8 +262,9 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
   const notes = notesByFile(current.notes);
   // Video and sound files are the ones to watch and leave notes on, once they can play.
   const notable = (m: MediaAsset) => (m.kind === "video" || m.kind === "audio") && canPreviewMedia(m) && !m.missing && m.status !== "failed";
-  const clips = media.filter(m => m.kind === "video" || m.kind === "audio");
-  const stills = media.filter(m => m.kind !== "video" && m.kind !== "audio");
+  const shown = onFolder ? media.filter(m => (m.folder ?? "") === here) : media;
+  const clips = shown.filter(m => m.kind === "video" || m.kind === "audio");
+  const stills = shown.filter(m => m.kind !== "video" && m.kind !== "audio");
 
   const processingControl = processing.available ? (
     <div className="media-proc-inline">
@@ -267,7 +279,7 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
 
   const canBrowse = !!remoteComputer || onlinePeers.length > 0;
   const browseLabel = remoteComputer ? `From ${remoteComputer.name}` : "From another computer…";
-  const showHeaderAdd = media.length > 0 || !!localImport || sends.length > 0 || driveActive;
+  const showHeaderAdd = hasContents || !!localImport || sends.length > 0 || driveActive;
   const browseSize = showHeaderAdd ? 16 : 12;
   const browseIcon = remoteComputer ? <ComputerIcon device={remoteComputer} size={browseSize} /> : <Icon name="desktop-pc" size={browseSize} />;
   const openDrive = () => setDrivePickerProject(current.id);
@@ -290,7 +302,7 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
           <GoogleDriveMark size={16} />
         </TipButton>
       )}
-      {(media.length > 0 || driveActive) && <button type="button" className="btn-ghost ml-1" aria-describedby="media-file-types" disabled={adding} onClick={addFiles}>
+      {(hasContents || driveActive) && <button type="button" className="btn-ghost ml-1" aria-describedby="media-file-types" disabled={adding} onClick={addFiles}>
         <Icon name="plus" size={14} /> Add files
       </button>}
     </>
@@ -358,6 +370,7 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
         </div>
 
         <div className="media-file media-card-body">
+          {editable && <MediaFileActions projectId={current.id} file={m} folders={folders} />}
           <div className="media-name font-medium truncate" title={m.name}>{m.name}</div>
           {m.missing ? (
             <div className="media-card-foot">
@@ -432,6 +445,7 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
             )}
           </div>
         </div>
+        {editable && <MediaFileActions projectId={current.id} file={m} folders={folders} />}
         {m.status === "failed" && (
           <button type="button" className="edit-card-icon media-remove shrink-0" aria-label={`Remove ${m.name}`} title="Remove"
             onClick={e => { e.stopPropagation(); setRemoval(m); }}><Icon name="x" size={12} /></button>
@@ -460,10 +474,14 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
 
   return (
     <div className="media-view">
-      {headerSlot && IS_DESKTOP && !IS_MOCK && !activeDevice && (
-        <WatchedFolders key={"watch-" + current.id} projectId={current.id} projectName={current.project.name} header={headerSlot}
-          compact={showHeaderAdd} notice={notice} />
-      )}
+      {onFolder && <MediaFolders key={current.id + "/" + here} projectId={current.id} folder={here} folders={folders}
+        onOpen={onFolder} header={folderSlot} compact={showHeaderAdd} editable={editable}>
+        {folderSlot && IS_DESKTOP && !IS_MOCK && !activeDevice && (
+          <WatchedFolders projectId={current.id} projectName={current.project.name} header={folderSlot}
+            currentFolder={here} sourceFolder={sourceFolder(current.id, here)} onOpenFolder={onFolder}
+            compact={showHeaderAdd} notice={notice} />
+        )}
+      </MediaFolders>}
       {inDrawer ? (headerSlot && headerControls ? createPortal(headerControls, headerSlot) : null) : (
         headerControls && <div className="mb-2 flex flex-wrap items-center justify-end gap-2">{headerControls}</div>
       )}
@@ -478,7 +496,7 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
       <ConnectorProgress key={current.id} projectId={current.id} device={activeDevice} onActiveChange={reportDriveActivity} />
       <InlineError>{processing.error || pickerError || cacheError || relinkError}</InlineError>
       <UploadList items={items} onDismiss={dismiss} />
-      {media.length === 0 ? (
+      {!hasContents ? (
         !showHeaderAdd && <div className="media-empty"><EmptyState icon="upload" title="No media yet" body={`Drop files here (${MEDIA_FORMATS}), or add footage later.`} action={
           <div className="flex flex-wrap items-center justify-center gap-2">
             <button type="button" className="btn-primary" aria-describedby="media-file-types" disabled={adding} onClick={addFiles}>
@@ -494,6 +512,8 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
         } /></div>
       ) : (
         <div className="media-sections">
+          {here && !shown.length && !folders.some(f => f.parent === here) && !current.project.referenceFiles?.some(file => file.folder === here) &&
+            <p className="py-5 text-center text-[13px] text-dim">Drop files here or choose Add files.</p>}
           {clips.length > 0 && (
             <section className="media-section">
               <header className="media-section-head">
@@ -511,8 +531,10 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
               <ul className="media-images-grid">{stills.map(renderStillTile)}</ul>
             </section>
           )}
+          <ProjectReferences projectId={current.id} folder={here} />
         </div>
       )}
+      {editable && !here && (IS_DESKTOP || IS_MOCK) && <RemovedMedia key={current.id} projectId={current.id} mediaCount={media.length} />}
       {drivePickerProject === current.id && <DrivePicker device={activeDevice} deviceName={remoteComputer?.name}
         onChoose={async files => {
           if (!activeDevice && !await requireVideoTools()) return false;

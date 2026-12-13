@@ -2,18 +2,20 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { buildThreads, Task, type ThreadEdit } from "@scarlet/shared";
+import { buildThreads, Task, type Thread, type ThreadEdit } from "@scarlet/shared";
 import { AimHostContext } from "../../components/review/AimRow";
 import { QueuedImg, STILL_CONNECTIONS } from "../../components/review/QueuedImg";
 import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
 import { ProjectTabCache } from "../../stores/projectTabCache";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { useProjectStore, type ProjectData } from "../../stores/project";
+import { useUiStore } from "../../stores/ui";
 import type { ConversationList } from "./Conversations";
 import { RailStore, type RailRow } from "./railStore";
 import { ReviewRail } from "./ReviewRail";
 
 const oldProject = useProjectStore.getState();
+const oldUi = useUiStore.getState();
 let root: Root;
 let container: HTMLDivElement;
 
@@ -36,6 +38,7 @@ afterEach(async () => {
   container.remove();
   localStorage.clear();
   useProjectStore.setState(oldProject, true);
+  useUiStore.setState(oldUi, true);
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -122,6 +125,81 @@ it("lists every safe edit as a row of its own in Done, each at its own time, and
     .toEqual([["0:10 · Graphic", "Haiku title"], ["0:30 · Graphic", "Sonnet title"], ["0:50 · Graphic", "Hydrogen title"]]);
   expect(container.querySelector(".review-rail-foot > .review-sec:last-of-type")?.textContent).toBe("Done3");
   expect(container.querySelector(".review-rail-end")?.textContent).toBe("That’s everything for now");
+  store.dispose();
+});
+
+function firstRequest(before: number, after: number): Thread {
+  const current = useProjectStore.getState().current!;
+  const size = (version: string, parent: string | null, duration: number) =>
+    ({ version, parent, duration, name: version, isHead: version === "final", changeId: null });
+  useProjectStore.setState({ current: { ...current, versions: [
+    size("final", "middle", after), size("middle", "start", (before + after) / 2),
+    size("other", null, 67), size("start", null, before),
+  ] } });
+  return {
+    id: "t1", title: "My first request", status: "done", createdAt: "", updatedAt: "", tasks: [],
+    changes: ["middle", "final"].map(appliedVersion => ({
+      ...current.changes[0]!, state: "approved", fromVersion: "other", toVersion: "proposal", appliedVersion,
+    })),
+  };
+}
+
+it("shows the first request’s total change across saves and opens Done without playing a cut", async () => {
+  const store = new RailStore();
+  const thread = firstRequest(43.71, 31.53);
+  const cuts = [0, 12, 18, 30].map((at, i) => graphic(i, at, "Pause", { editKind: "cut" }));
+  store.report("t1", { threadOrder: 0, listLoaded: true, rows: [
+    ...cuts, graphic(4, 35, "Already reviewed", { place: "done", decided: true }),
+    graphic(5, 40, "Marker", { isMarker: true }),
+  ] });
+  const onOpen = vi.fn();
+  const thumbnail = vi.fn(() => undefined);
+  await act(async () => root.render(<ReviewRail projectId={PRJ} store={store} conversations={emptyConversations({ thumbnail })}
+    open={{ working: false, done: false }} onOpen={onOpen} firstResult={thread} />));
+  const result = container.querySelector(".first-edit-result")!;
+  expect(result.textContent).toContain("0:44");
+  expect(result.textContent).toContain("0:31");
+  expect(result.textContent).toContain("I made 4 cuts to shorten your video.");
+  expect(result.textContent).toContain("You can still change any of them.");
+  expect(thumbnail).toHaveBeenCalledTimes(3);
+  const see = result.querySelector("button")!;
+  expect(see.textContent).toBe("See cuts in Done");
+  await act(async () => see.click());
+  expect(onOpen).toHaveBeenCalledWith("done", true);
+  expect(cuts.every(cut => !vi.mocked(cut.open!).mock.calls.length)).toBe(true);
+  expect(useUiStore.getState().firstEditResultDismissed).toBe(true);
+  store.dispose();
+});
+
+it("uses a count for an unchanged length and retires the hint when Done opens from its heading", async () => {
+  const store = new RailStore();
+  const thread = firstRequest(43.71, 43.71);
+  const applied = graphic(0, 10, "Title");
+  const render = (done: boolean, selected?: string) => act(async () => root.render(
+    <ReviewRail projectId={PRJ} store={store} conversations={emptyConversations()} firstResult={thread}
+      open={{ working: false, done }} onOpen={vi.fn()} selected={selected} />,
+  ));
+  const result = () => container.querySelector(".first-edit-result");
+  store.report("t1", { threadOrder: 0, listLoaded: true, rows: [applied] });
+  await render(true);
+  expect(result()).toBeNull();
+  await render(false, applied.key);
+  expect(result()).toBeNull();
+  await render(false);
+  expect(result()?.querySelector(".result-length")?.textContent).toBe("1 edit applied");
+  expect(result()?.textContent).toContain("You can still change it.");
+  expect(result()?.querySelector("button")?.textContent).toBe("See edit in Done");
+  const reportRows = (...rows: RailRow[]) => act(() => { store.report("t1", { threadOrder: 0, listLoaded: true, rows }); });
+  reportRows(applied, graphic(1, 20, "In progress", { place: "working", pending: true }));
+  expect(result()).toBeNull();
+  reportRows(applied, graphic(1, 20, "Needs a decision", { place: "you", needs: true }));
+  expect(result()).toBeNull();
+  reportRows(applied);
+  await act(async () => { vi.advanceTimersByTime(1000); });
+  expect(result()).not.toBeNull();
+  expect(useUiStore.getState().firstEditResultDismissed).toBe(false);
+  await act(async () => container.querySelector<HTMLButtonElement>(".review-rail-foot > .review-sec:last-of-type")!.click());
+  expect(useUiStore.getState().firstEditResultDismissed).toBe(true);
   store.dispose();
 });
 

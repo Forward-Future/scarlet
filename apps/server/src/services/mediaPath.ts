@@ -80,7 +80,7 @@ export async function annotateMissingMedia<T extends MediaPathRef & { missing?: 
  */
 export function syncLinkedMediaAllowlist(ctx: Ctx): void {
   const rows = ctx.db
-    .prepare("SELECT DISTINCT json_extract(json, '$.path') AS path FROM media WHERE json_extract(json, '$.storage') = 'linked'")
+    .prepare("SELECT DISTINCT json_extract(json, '$.path') AS path FROM media WHERE removed_at IS NULL AND json_extract(json, '$.storage') = 'linked'")
     .all() as Array<{ path: string | null }>;
   const paths = rows
     .map(row => row.path)

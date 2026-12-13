@@ -32,6 +32,8 @@ const CHUNK = 8 * 1024 * 1024;
 type CopyOptions = {
   flushEvery?: number;
   chunk?: number;
+  /** Observe each completed write before the buffer is reused, for progress and integrity checks. */
+  onChunk?: (chunk: Buffer) => void;
   /** Check space for the rest of a physical copy before writing and between flushes. */
   checkSpace?: (remaining: number) => Promise<void>;
 };
@@ -70,6 +72,7 @@ export async function steadyCopy(source: string | FileHandle, destination: strin
           if (!bytesWritten) throw new Error("Copy stopped before the file was written.");
           written += bytesWritten;
         }
+        options.onChunk?.(buffer.subarray(0, bytesRead));
         unflushed += bytesRead;
         if (unflushed >= flushEvery) {
           await output.datasync();

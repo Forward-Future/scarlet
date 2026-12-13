@@ -1,3 +1,4 @@
+import { MediaFolderPath } from "@scarlet/timeline";
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import type { AppEnv } from "../auth.js";
@@ -8,7 +9,7 @@ import { requestAttempt } from "../services/taskAttempt.js";
 import { watchedFolders } from "../services/watchedFolders.js";
 import { jsonBody, requireProjectHeader } from "./util.js";
 
-const add = z.object({ folder: z.string().min(1).max(32767) }).strict();
+const add = z.object({ folder: z.string().min(1).max(32767), recursive: z.boolean().optional(), mediaFolder: MediaFolderPath.optional() }).strict();
 
 export function watchedFolderRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
@@ -28,8 +29,8 @@ export function watchedFolderRoutes(ctx: Ctx) {
   r.post("/projects/:id/watched-folders", async c => {
     if (!c.var.editor) throw forbidden("Only the editor on this computer can watch a folder.");
     const project = requireProjectHeader(ctx, c.req.param("id"));
-    const { folder } = await jsonBody(c, add, 128 * 1024);
-    return c.json({ watch: await watches.add(project.id, folder, c.req.raw.signal) });
+    const { folder, recursive, mediaFolder } = await jsonBody(c, add, 128 * 1024);
+    return c.json({ watch: await watches.add(project.id, folder, c.req.raw.signal, recursive, mediaFolder) });
   });
   r.delete("/projects/:id/watched-folders/:watchId", c => {
     if (!c.var.editor) throw forbidden("Only the editor on this computer can stop watching a folder.");

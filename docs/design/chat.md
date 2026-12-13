@@ -4,6 +4,8 @@ Part of Scarlet's interface design record, which [AGENTS.md](../../AGENTS.md) li
 
 A live edit waiting on transcription says when it needs disk space or memory. Once the hold clears, the usual progress returns. The stage history and live step name checks such as lip sync even when a model sends them through a shared tool (2026-12-12).
 
+Selecting words in one of Scarlet’s replies shows **Quote** beside the selection (2026-12-13). Clicking it or pressing ⌘L on Mac or Ctrl+L on Windows and Linux puts those words under “Scarlet” above the typing line and focuses the message box. A new quote replaces the previous one. The × takes off just the quote. The draft and its quote stay with that conversation until sent. While typing, the playback shortcut still plays forward.
+
 By default, Enter sends a message and Shift+Enter starts a new line. With Ctrl+Enter (⌘Enter on Mac) selected in Settings → Shortcuts, Enter starts a new line. Enter and Tab still complete skill and style names, and a complete command follows the chosen send shortcut.
 
 In a local project with no account connected, a draft ready to send offers “Sign in to send”. That button and the usual send shortcut open the same Claude, ChatGPT and Google choices as [first sign-in](first-run.md). The draft, its target and attachments stay in place. The editor reviews and sends it after signing in. If the first request will use a key, the box names the provider, says “API key (pay per use)” and offers “Use a subscription”. Notes need no account.

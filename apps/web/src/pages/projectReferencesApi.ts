@@ -1,0 +1,24 @@
+import type { Project } from "@scarlet/timeline";
+import { activeDevice, localRequest } from "../lib/client";
+import { trackSave } from "../lib/pendingSaves";
+import { useProjectStore } from "../stores/project";
+
+export { isProjectReference } from "@scarlet/timeline";
+
+async function change(projectId: string, method: string, route: string, body?: unknown) {
+  if (activeDevice) throw new Error("Manage reference files on the computer that owns this project.");
+  const { project } = await localRequest<{ project: Project }>(method, "/projects/" + encodeURIComponent(projectId) + route, body);
+  if (!activeDevice && useProjectStore.getState().current?.id === projectId) {
+    useProjectStore.getState().applyEvent({ type: "project.updated", projectId, project });
+  }
+}
+
+export async function addProjectReferences(projectId: string, paths: string[], folder: string): Promise<void> {
+  await trackSave((async () => {
+    for (const path of paths) await change(projectId, "POST", "/references", { path, folder: folder || undefined });
+  })());
+}
+
+export function removeProjectReference(projectId: string, id: string) {
+  return trackSave(change(projectId, "DELETE", "/references/" + encodeURIComponent(id)));
+}

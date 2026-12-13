@@ -680,9 +680,9 @@ export function Workspace() {
   const conversation = notesMode ? undefined : conversations.active;
   const pendingQuestion = conversation?.question;
   const followUpDraft = conversation && (conversations.focus?.draft ?? "conversation/" + conversation.id);
-  // Do not let a new question claim a follow-up already being typed or dictated.
+  // Do not let a new question claim a follow-up the editor has started writing, quoting or dictating.
   const writingFollowUp = useUiStore(s => !!followUpDraft && s.draftOwner === JSON.stringify([current.id, followUpDraft])
-    && (!!s.agentDraft.trim() || s.speaking));
+    && (!!s.agentDraft.trim() || !!s.replyQuote || s.speaking));
   const conversationQuestion = writingFollowUp ? undefined : pendingQuestion;
   useLayoutEffect(() => {
     if (notesMode) conversations.select(undefined);
@@ -3741,6 +3741,15 @@ export function Workspace() {
   const newToScarlet = editorRequests !== null
     ? editorRequests < STARTER_REQUEST_LIMIT
     : editorUsageLoaded && projectListReady && projectListCount <= 1;
+  const resultDismissed = useUiStore(s => s.firstEditResultDismissed);
+  // Only explain the first request that changed this video, and only while its result is still on screen.
+  const firstEdit = newToScarlet && !resultDismissed && !sampleTask && workspaceActive &&
+    head && head === current.project.head && timeline?.version === head
+    ? ordered.find(t => t.changes.some(c => c.state === "approved") &&
+      t.tasks.some(task => isProjectEditTask(task) && task.createdBy.type === "human" && task.state === "done"))
+    : undefined;
+  const firstResult = firstEdit?.status === "done" &&
+    firstEdit.changes.some(c => c.state === "approved" && (c.appliedVersion ?? c.toVersion) === head) ? firstEdit : undefined;
   const suggestSkills = !skillSuggestionsDismissed && !current.reviewStatus && !notesMode && !conversation && !hasRealProjectRequest && newToScarlet;
   const promptSuggestion = usePromptSuggestion(conversation?.tasks ?? requestTasks,
     !current.reviewStatus && !notesMode && !editingPaused && !rewordingItem && !suggestSkills &&
@@ -3989,6 +3998,7 @@ export function Workspace() {
     {!queueByComposer && !notesMode && queueRows}
   </div>;
   const reviewList = <ReviewRail projectId={current.id} store={rail} hidden={notesMode || !!conversation}
+    firstResult={firstResult}
     sample={sampleChange && sampleDuration && cutDuration
       ? { changeId: sampleChange.id, before: sampleDuration, after: cutDuration } : undefined}
     conversations={{

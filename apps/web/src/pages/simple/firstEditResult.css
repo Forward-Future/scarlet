@@ -1,0 +1,75 @@
+[data-workspace] .review-rail-list:has(> .first-edit-result) {
+  min-height: 100%;
+  align-content: center;
+  padding: 0 0 0 5px;
+}
+.first-edit-result {
+  margin: 12px auto 40px;
+  width: 100%;
+  padding: 0 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  color: var(--color-fg);
+}
+.first-edit-result .result-frames {
+  position: relative;
+  width: min(238px, 100%);
+  height: 95px;
+  display: flex;
+  justify-content: center;
+  margin-bottom: 18px;
+}
+.first-edit-result .result-frames:not(:has(img:not([data-failed]))) { display: none; }
+.first-edit-result img {
+  position: absolute;
+  top: 11px;
+  width: 120px;
+  height: 71px;
+  object-fit: cover;
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px #ffffff30, 0 6px 16px #0006;
+  filter: brightness(.75);
+}
+.first-edit-result img:not([data-loaded]) { visibility: hidden; }
+.first-edit-result img[data-position="left"] { left: 2px; transform: rotate(-10deg); }
+.first-edit-result img[data-position="right"] { right: 2px; transform: rotate(10deg); }
+.first-edit-result img[data-position="center"] {
+  width: 132px;
+  height: 76px;
+  top: 5px;
+  z-index: 1;
+  filter: none;
+  box-shadow: 0 0 0 2px var(--color-panel), 0 10px 20px #0006;
+}
+/* Center a pair when there is no third frame on the left. */
+.first-edit-result img[data-position="center"]:nth-last-child(2) { transform: translateX(-27px); }
+.first-edit-result img[data-position="right"]:nth-child(2) { right: 22px; }
+.first-edit-result .result-length {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  justify-content: center;
+  font: 530 clamp(22px, 8cqi, 32px)/1.22 var(--font-time);
+  letter-spacing: -1px;
+  font-variant-numeric: tabular-nums;
+}
+.first-edit-result .result-length[data-hours] { gap: 9px; font-size: clamp(17px, 6.5cqi, 28px); }
+.first-edit-result .result-length > span:first-child { color: var(--color-dim); font-weight: 405; }
+.first-edit-result .result-length svg { color: var(--color-muted); }
+.first-edit-result p { color: var(--color-muted); margin: 11px 0 0; font-size: 14px; line-height: 21px; text-wrap: balance; }
+.first-edit-result button {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 18px;
+  padding: 8px 14px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 560;
+  color: var(--color-panel);
+  background: var(--color-fg);
+  border-radius: 8px;
+}
+.first-edit-result button:hover { background: white; }

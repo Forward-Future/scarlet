@@ -1,3 +1,4 @@
+import { OpenBackup } from "./projects/ProjectBackup";
 import { requireVideoTools } from "../lib/videoTools";
 import { useDeviceList, useFileSends, useProjectMoves } from "../lib/linkedDevices";
 import { peerStatus } from "../lib/deviceScope";
@@ -26,7 +27,7 @@ import { useImportTranscription } from "../components/media/TranscriptionAction"
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { TrashView, trashChanged, useTrash } from "../components/shell/TrashView";
 import { announceTrashed, TrashUndoNote } from "../components/shell/TrashUndo";
-import { FfmpegSetupBanner, useFfmpegMissing } from "../components/shell/FfmpegSetup";
+import { FfmpegSetupBanner, useFfmpegIssue } from "../components/shell/FfmpegSetup";
 import { EmptyState, ErrorState, Icon, InlineError, Loading, Spinner } from "../components/ui/primitives";
 import { ProjectCard } from "./projects/ProjectCard";
 import { NewProjectModal } from "./projects/NewProjectModal";
@@ -285,7 +286,7 @@ export function ProjectsPage() {
     setView(next);
     try { localStorage.setItem("scarlet.projectView", next); } catch { /* Storage is optional. */ }
   };
-  const [createDialog, setCreateDialog] = useState<{ sources: string[]; error?: string } | null>(null);
+  const [createDialog, setCreateDialog] = useState<{ sources: string[]; fileFolders?: Record<string, string>; error?: string } | null>(null);
   const [dropError, setDropError] = useState("");
   const { notice, local } = useImportTranscription();
   // Where the grid puts what the list has in its heading row: the box that selects every project beside the layout
@@ -300,9 +301,9 @@ export function ProjectsPage() {
   const beginPaths = async (paths: string[]) => {
     setDropError("");
     try {
-      const { files, emptyFolders } = await expandDroppedPaths(paths);
+      const { files, emptyFolders, fileFolders } = await expandDroppedPaths(paths);
       const noticeError = emptyFolderMessage(emptyFolders);
-      if (files.length) setCreateDialog({ sources: files, ...(noticeError && { error: noticeError }) });
+      if (files.length) setCreateDialog({ sources: files, fileFolders, ...(noticeError && { error: noticeError }) });
       else if (noticeError) setDropError(noticeError);
     } catch (e) {
       setDropError(errorMessage(e));
@@ -346,7 +347,7 @@ export function ProjectsPage() {
   const [creatingSample, setCreatingSample] = useState(false);
   const [sampleError, setSampleError] = useState("");
   // The sample clip is made with FFmpeg: until it is installed, the banner above asks for it and the button waits.
-  const ffmpegMissing = useFfmpegMissing();
+  const ffmpegMissing = !!useFfmpegIssue();
   const openSampleProject = async (fromSignIn = false) => {
     if (creatingSample) return;
     setCreatingSample(true);
@@ -410,7 +411,7 @@ export function ProjectsPage() {
                   <Icon name="trash" size={15} />
                   {trash.items.length > 0 && <span className="library-trash-badge" aria-hidden="true">{trash.items.length > 99 ? "99+" : trash.items.length}</span>}
                 </button>}
-                {!signIn && !empty && newProject}
+                {!signIn && !empty && <><OpenBackup compact />{newProject}</>}
                 <WindowActions />
               </div>
             </header>
@@ -468,7 +469,7 @@ export function ProjectsPage() {
                 {keys && <p className="first-signed-in">{keys}
                   {needsSignIn && <> · <button type="button" className="first-edit-link" onClick={() => askSignIn("first")}>Sign in</button> to use a subscription</>}</p>}
                 {needsSignIn && !keys && !hasModel && <p className="first-signed-in"><button type="button" className="first-edit-link" onClick={() => askSignIn("first")}>Sign in</button> to edit with Claude, ChatGPT or Google</p>}
-                <div className="first-edit-actions">{newProject}{!ffmpegMissing && sampleProject}</div>
+                <div className="first-edit-actions">{newProject}<OpenBackup compact={false} />{!ffmpegMissing && sampleProject}</div>
                 {sampleError && <InlineError>{sampleError}</InlineError>}
               </section>
             ) : (
@@ -481,7 +482,7 @@ export function ProjectsPage() {
       <TrashUndoNote onRestored={refresh} />
 
       {createDialog && (
-        <NewProjectModal homes={homes} here={here} connecting={connecting} initialFiles={createDialog.sources} initialError={createDialog.error} empty={empty} notice={notice} local={local} onClose={() => setCreateDialog(null)} />
+        <NewProjectModal homes={homes} here={here} connecting={connecting} initialFiles={createDialog.sources} initialFolders={createDialog.fileFolders} initialError={createDialog.error} empty={empty} notice={notice} local={local} onClose={() => setCreateDialog(null)} />
       )}
     </div>
   );

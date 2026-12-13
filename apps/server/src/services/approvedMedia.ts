@@ -21,7 +21,7 @@ export function checkedFile(path: string, identity: Awaited<ReturnType<typeof fi
   return { ...identity, path, verify, check };
 }
 
-export async function importApprovedMedia(ctx: Ctx, project: Pick<Project, "id">, file: ReturnType<typeof checkedFile>, uploadedBy: string, by: Provenance, signal?: AbortSignal) {
+export async function importApprovedMedia(ctx: Ctx, project: Pick<Project, "id">, file: ReturnType<typeof checkedFile>, uploadedBy: string, by: Provenance, signal?: AbortSignal, folder?: string) {
   const { path, info, verify, check } = file;
   // A desktop import may link the original in place. A headless retry must always find a library copy.
   const copy = !!ctx.options.headless;
@@ -56,7 +56,7 @@ export async function importApprovedMedia(ctx: Ctx, project: Pick<Project, "id">
     const opened = copy ? await openCheckedFile(path, info) : undefined;
     try {
       return await ingestMedia(ctx, project, { type: "path", path: opened?.path ?? path, importId, verify, signal }, {
-        transcription, checkAttempt: check, hideSourcePath: true, uploadedBy, by,
+        transcription, folder, checkAttempt: check, hideSourcePath: true, uploadedBy, by,
         ...(copy && { forceLibraryCopy: true, name: basename(path) }),
       });
     } finally {

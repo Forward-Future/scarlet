@@ -1,3 +1,4 @@
+import { isProjectReference } from "@scarlet/timeline";
 import type { DeviceIdentity, LinkedDevicesView, ProjectSummary } from "@scarlet/shared";
 import { ScarletApiError } from "@scarlet/shared/clientTransport";
 import { clientForDevice, errorMessage } from "../../lib/client";
@@ -62,7 +63,9 @@ export function projectComputers(view: LinkedDevicesView | null) {
 
 /** Hand files to this computer's engine, which sends them to the other one while the window carries on. */
 export async function addDeviceFiles(device:string,project:string,paths:string[]) {
-  const { files, emptyFolders }=await expandDroppedPaths(paths);
-  if (files.length) await changeFileSend("POST","",{destination:device,projectId:project,sources:files});
+  const { files, emptyFolders } = await expandDroppedPaths(paths);
   if (!files.length && emptyFolders.length) throw new Error(emptyFolderMessage(emptyFolders));
+  const sources = files.filter(file => !isProjectReference(file));
+  if (sources.length) await changeFileSend("POST", "", { destination: device, projectId: project, sources });
+  return sources.length < files.length ? "Add reference files on the computer that holds the project." : "";
 }

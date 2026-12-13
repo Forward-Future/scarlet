@@ -61,6 +61,7 @@ export interface PersistedUrlImport {
   importId: string;
   projectId: string;
   url: string;
+  folder?: string;
   name?: string;
   kind?: MediaKind;
   deferFormat?: boolean;
@@ -124,7 +125,7 @@ function runUrlImport(ctx: Ctx, job: PersistedUrlImport, signal?: AbortSignal, i
     const transcription = initialPolicy ?? await importTranscriptionPolicy(ctx, job.cloudConsent ?? null);
     return ingestMedia(ctx, { id: job.projectId }, {
       type: "url", url: job.url, importId: job.importId, revision: job.revision, signal,
-    }, { name: job.name, kind: job.kind, deferFormat: job.deferFormat, by: job.by, uploadedBy: job.uploadedBy, transcription });
+    }, { name: job.name, folder: job.folder, kind: job.kind, deferFormat: job.deferFormat, by: job.by, uploadedBy: job.uploadedBy, transcription });
   })().then(media => {
     deleteUrlImport(ctx, job.importId);
     return media;
@@ -429,7 +430,7 @@ export async function ingestMedia(
   ctx: Ctx,
   project: Pick<Project, "id">,
   source: IngestSource,
-  opts: { name?: string; versionedTake?: boolean; kind?: MediaKind; deferFormat?: boolean; forceLibraryCopy?: boolean; hideSourcePath?: boolean; saveTransferredVideo?: boolean; by?: MediaAsset["provenance"]; source?: MediaAsset["source"]; uploadedBy?: string; transcription: Awaited<ReturnType<typeof importTranscriptionPolicy>>; checkAttempt?: () => void; tryClone?: typeof tryCloneFile },
+  opts: { name?: string; folder?: string; versionedTake?: boolean; kind?: MediaKind; deferFormat?: boolean; forceLibraryCopy?: boolean; hideSourcePath?: boolean; saveTransferredVideo?: boolean; by?: MediaAsset["provenance"]; source?: MediaAsset["source"]; uploadedBy?: string; transcription: Awaited<ReturnType<typeof importTranscriptionPolicy>>; checkAttempt?: () => void; tryClone?: typeof tryCloneFile },
 ): Promise<MediaWithStatus> {
   const projectSignal = ctx.projectSignal(project.id);
   const clientSignal = source.type === "upload" ? undefined : source.signal;
@@ -695,6 +696,7 @@ export async function ingestMedia(
     asset = {
       id: mediaId,
       importId: source.importId,
+      ...(opts.folder && { folder: opts.folder }),
       chosenAt: chosenAt(ctx, project.id, source.importId),
       kind,
       name,

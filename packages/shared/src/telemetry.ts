@@ -78,6 +78,9 @@ export type UsageCheckpoint = z.infer<typeof UsageCheckpoint>;
  */
 const FEATURES = [
   ["POST", "/projects", "project.create"],
+  ["POST", "/projects/:id/backup", "project.backup"],
+  ["POST", "/projects/restore", "project.open_backup"],
+  ["DELETE", "/project-backups/:jobId", "project.cancel_backup"],
   ["POST", "/projects/sample", "project.create_sample"],
   ["PATCH", "/projects/:id", "project.update"],
   ["DELETE", "/projects/:id", "project.trash"],
@@ -122,6 +125,9 @@ const FEATURES = [
   ["PUT", "/media/:mediaId/audio-track", "media.audio_track"],
   ["POST", "/projects/:id/media", "media.upload"],
   ["POST", "/projects/:id/media/import", "media.import"],
+  ["POST", "/projects/:id/media/:mediaId/organize", "media.organize"],
+  ["POST", "/projects/:id/references", "media.reference_add"],
+  ["DELETE", "/projects/:id/references/:attachmentId", "media.reference_remove"],
   ["POST", "/projects/:id/watched-folders", "media.watch_folder"],
   ["DELETE", "/projects/:id/watched-folders/:watchId", "media.stop_watching"],
   ["POST", "/projects/:id/luts", "media.lut_add"],

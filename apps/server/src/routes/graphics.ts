@@ -3,6 +3,8 @@ import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { basename, isAbsolute } from "node:path";
 import { capturePage, findChrome, MAX_PAGE_CAPTURE_HEIGHT, MAX_PAGE_CAPTURE_PIXELS } from "@scarlet/render";
+import { isProjectReference, MediaFolderPath } from "@scarlet/timeline";
+import { requireLibraryPathAccess } from "./libraryAccess.js";
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import { CapturePhrases, GraphicRenderRequest, SaveStyleGuideRequest } from "@scarlet/shared";
@@ -63,20 +65,36 @@ export function graphicRoutes(ctx: Ctx) {
 
   // -- attachments ----------------------------------------------------------
 
-  r.post("/projects/:id/attachments", async (c) => {
+  r.on("POST", ["/projects/:id/attachments", "/projects/:id/references"], async (c) => {
+    const isReference = c.req.path.endsWith("/references");
+    if (isReference) requireLibraryPathAccess(c);
     const project = requireProjectHeader(ctx, c.req.param("id"));
     requireProjectEditAttempt(ctx, requestAttempt(c.req.raw), project.id);
     ctx.paths.ensureProject(project.id);
     const tooLarge = () => new HttpError(413, "attachment_too_large", `An attachment can be up to ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB.`);
     // The desktop app's own drops arrive as paths, as /media/import's do: the engine copies the file in.
-    if (c.req.header("content-type")?.startsWith("application/json")) {
+    if (isReference || c.req.header("content-type")?.startsWith("application/json")) {
       if (c.var.standalone || requestAttempt(c.req.raw)) throw forbidden("Use media_import to request local files in Scarlet.");
-      const { path } = await jsonBody(c, z.object({ path: z.string().min(1).max(4096) }));
+      const { path, folder } = await jsonBody(c, z.object({
+        path: z.string().min(1).max(32767), folder: MediaFolderPath.optional(),
+      }));
+      if (isReference && !isProjectReference(path)) throw badRequest("unsupported_reference", "Choose a PDF, Word, Markdown, text or SVG file.");
       const info = isAbsolute(path) ? await stat(path).catch(() => null) : null;
       if (info?.isDirectory()) throw badRequest("directory_attachment", "Drop individual files rather than a folder.");
       if (!info?.isFile()) throw notFound("file");
       if (info.size > MAX_ATTACHMENT_BYTES) throw tooLarge();
       const attachment = await saveAttachment(ctx, project.id, basename(path), createReadStream(path), mimeFor(path), c.req.raw.signal);
+      if (isReference) {
+        // Read the latest list after the copy. A second import may have finished in the meantime.
+        const saved = ctx.db.transaction(() => {
+          const current = requireProjectHeader(ctx, project.id);
+          const reference = { ...attachment, ...(folder && { folder }) };
+          const updated = ctx.repos.projects.update(project.id, { referenceFiles: [...current.referenceFiles ?? [], reference] });
+          ctx.bus.publish({ type: "project.updated", projectId: project.id, project: updated });
+          return updated;
+        }, "immediate")();
+        return c.json({ attachment, project: saved }, 201);
+      }
       return c.json({ attachment }, 201);
     }
     if (Number(c.req.header("content-length")) > MAX_ATTACHMENT_BYTES + 64 * 1024) throw tooLarge();
@@ -90,6 +108,20 @@ export function graphicRoutes(ctx: Ctx) {
       multipartError(error, { tooLarge, invalid: () => badRequest("bad_upload", "Incomplete or invalid upload. Please try again.") });
     }
     throw badRequest("missing_file", "multipart field `file` is required");
+  });
+
+  r.delete("/projects/:id/references/:attachmentId", c => {
+    requireLibraryPathAccess(c);
+    // Remove only the Media entry. An earlier message or a saved draft may still hold this attachment.
+    const project = ctx.db.transaction(() => {
+      const current = requireProjectHeader(ctx, c.req.param("id"));
+      const referenceFiles = (current.referenceFiles ?? []).filter(file => file.id !== c.req.param("attachmentId"));
+      if (referenceFiles.length === (current.referenceFiles?.length ?? 0)) throw notFound("reference");
+      const updated = ctx.repos.projects.update(current.id, { referenceFiles });
+      ctx.bus.publish({ type: "project.updated", projectId: current.id, project: updated });
+      return updated;
+    }, "immediate")();
+    return c.json({ project });
   });
 
   r.get("/projects/:id/attachments/:attachmentId", async (c) => {

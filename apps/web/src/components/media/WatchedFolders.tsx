@@ -4,11 +4,11 @@ import type { WatchedFolder } from "@scarlet/shared";
 import { errorMessage, localRequest } from "../../lib/client";
 import { desktop } from "../../lib/desktop";
 import { trackSave } from "../../lib/pendingSaves";
-import { visibleName } from "../../lib/fileName";
+import { fileBaseName, visibleName } from "../../lib/fileName";
 import { ConfirmDialog, Icon, InlineError } from "../ui/primitives";
 import { TipButton } from "../ui/TipButton";
 
-function FolderRow({ watch, onStop }: { watch: WatchedFolder; onStop(): Promise<void> }) {
+function FolderRow({ watch, onStop, onOpenFolder }: { watch: WatchedFolder; onOpenFolder?(path: string): void; onStop(): Promise<void> }) {
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState("");
   const failed = watch.results.filter(result => result.error).length;
@@ -28,6 +28,8 @@ function FolderRow({ watch, onStop }: { watch: WatchedFolder; onStop(): Promise<
             {failed > 0 && <span className="text-warn"> · {failed} failed</span>}
           </> : !watch.error && " · Waiting for new files"}
         </summary>
+        {watch.recursive && <p className="mt-1 text-muted">Includes subfolders</p>}
+        {watch.mediaFolder && onOpenFolder && <button className="simple-link" type="button" onClick={() => onOpenFolder(watch.mediaFolder!)}>Open {visibleName(watch.mediaFolder)}</button>}
         {watch.folder && <code dir="ltr" className="mt-1 block select-text whitespace-pre-wrap text-dim">{visibleName(watch.folder)}</code>}
         {watch.results.length > 0 && <ul className="mt-1 max-h-36 space-y-1 overflow-y-auto select-text" aria-label="Recent imports">
           {watch.results.map((result, index) => <li key={index} title={new Date(result.at).toLocaleString()} className={result.error ? "text-warn" : "text-muted"}>
@@ -46,7 +48,8 @@ function FolderRow({ watch, onStop }: { watch: WatchedFolder; onStop(): Promise<
 }
 
 /** Mounted only in a local project's drawer. Folder paths always stay on this computer. */
-export function WatchedFolders({ projectId, projectName, header, compact, notice }: {
+export function WatchedFolders({ projectId, projectName, header, compact, notice, currentFolder = "", sourceFolder, onOpenFolder }: {
+  currentFolder?: string; sourceFolder?: string; onOpenFolder?(path: string): void;
   projectId: string; projectName: string; header: HTMLElement; compact: boolean; notice: string;
 }) {
   const route = `/projects/${encodeURIComponent(projectId)}/watched-folders`;
@@ -55,7 +58,8 @@ export function WatchedFolders({ projectId, projectName, header, compact, notice
   const [readError, setReadError] = useState("");
   const [pickerError, setPickerError] = useState("");
   const [picking, setPicking] = useState(false);
-  const [folder, setFolder] = useState<string | null>(null);
+  const [selection, setSelection] = useState<{ paths: string[]; multiple: boolean }>();
+  const [recursive, setRecursive] = useState(false);
   const refresh = () => setRevision(n => n + 1);
 
   useEffect(() => {
@@ -85,13 +89,31 @@ export function WatchedFolders({ projectId, projectName, header, compact, notice
   const choose = async () => {
     setPickerError("");
     setPicking(true);
-    try { setFolder(await desktop.pickFolder("Choose a folder to watch")); }
+    try {
+      const paths = sourceFolder ? [sourceFolder] : await desktop.pickFolders("Choose folders to watch");
+      if (paths?.length) {
+        setSelection({ paths, multiple: paths.length > 1 });
+        setRecursive(false);
+      }
+    }
     catch (e) { setPickerError(errorMessage(e)); }
     finally { setPicking(false); }
   };
   const start = async () => {
-    const { watch } = await trackSave(localRequest<{ watch: WatchedFolder }>("POST", route, { folder }));
-    setFolders(list => list.some(item => item.id === watch.id) ? list : [...list, watch]);
+    if (!selection) return;
+    for (const [index, folder] of selection.paths.entries()) {
+      const nested = selection.multiple || (!currentFolder && recursive);
+      const mediaFolder = [currentFolder, nested ? fileBaseName(folder) : ""].filter(Boolean).join("/");
+      try {
+        const { watch } = await trackSave(localRequest<{ watch: WatchedFolder }>("POST", route, {
+          folder, ...(recursive && { recursive }), ...(mediaFolder && { mediaFolder }),
+        }));
+        setFolders(list => list.some(item => item.id === watch.id) ? list : [...list, watch]);
+      } catch (e) {
+        setSelection({ ...selection, paths: selection.paths.slice(index) });
+        throw e;
+      }
+    }
     refresh();
   };
   const stop = async (id: string) => {
@@ -100,23 +122,29 @@ export function WatchedFolders({ projectId, projectName, header, compact, notice
     refresh();
   };
 
+  const visible = currentFolder ? folders.filter(watch => watch.mediaFolder === currentFolder) : folders;
+  const label = sourceFolder ? "Watch this folder" : "Watch folder";
   return <>
-    {createPortal(<TipButton className={compact ? "btn-icon" : "btn-quiet"} disabled={picking} onClick={() => void choose()}
-      tip="Watch a folder for new media" aria-label="Watch folder">
-      <Icon name="watch-folder" size={compact ? 17 : 16} />{!compact && "Watch folder"}
-    </TipButton>, header)}
-    {folders.length > 0 && <section aria-label="Watched folders" className="mb-3 border-b border-seam pb-1.5 text-[12px] [overflow-wrap:anywhere]">
+    {(!sourceFolder || !visible.some(watch => watch.folder === sourceFolder)) && createPortal(
+      <TipButton className={compact ? "btn-icon" : "btn-quiet"} disabled={picking} onClick={() => void choose()}
+        tip={sourceFolder ? "Watch this folder for new media" : "Watch a folder for new media"} aria-label={label}>
+        <Icon name="watch-folder" size={compact ? 17 : 16} />{!compact && label}
+      </TipButton>, header)}
+    {visible.length > 0 && <section aria-label="Watched folders" className="mb-3 border-b border-seam pb-1.5 text-[12px] [overflow-wrap:anywhere]">
       <h3 className="text-[11.5px] font-medium text-dim">Watched folders</h3>
-      <ul className="divide-y divide-seam">{folders.map(watch =>
-        <FolderRow key={watch.id} watch={watch} onStop={() => stop(watch.id)} />)}</ul>
+      <ul className="divide-y divide-seam">{visible.map(watch =>
+        <FolderRow key={watch.id} watch={watch} onOpenFolder={currentFolder ? undefined : onOpenFolder} onStop={() => stop(watch.id)} />)}</ul>
     </section>}
     <InlineError>{pickerError}</InlineError>
     {readError && <InlineError>{readError} <button type="button" className="simple-link" onClick={refresh}>Retry</button></InlineError>}
-    {folder && <ConfirmDialog open title="Watch this folder?" confirmLabel="Start watching" onClose={() => setFolder(null)} onConfirm={start}
+    {selection && <ConfirmDialog open title={selection.paths.length === 1 ? "Watch this folder?" : "Watch these folders?"}
+      confirmLabel="Start watching" onClose={() => setSelection(undefined)} onConfirm={start}
       body={<div className="space-y-3">
-        <code dir="ltr" className="block select-text whitespace-pre-wrap text-fg">{visibleName(folder)}</code>
-        <p>Scarlet will add new media from this folder to <bdi className="font-medium text-fg">{visibleName(projectName)}</bdi> when each file finishes copying. Existing files and subfolders are ignored.</p>
-        <p>Scarlet checks again when it reopens. Stopping the watch keeps files already added to the project.</p>
+        <div className="max-h-32 overflow-auto">{selection.paths.map(path =>
+          <code key={path} dir="ltr" className="block select-text whitespace-pre-wrap text-fg">{visibleName(path)}</code>)}</div>
+        <p>Scarlet will add new media to <bdi className="font-medium text-fg">{visibleName(currentFolder || projectName)}</bdi> once it finishes copying. Existing files are ignored.</p>
+        <label className="flex items-center gap-2 text-fg"><input type="checkbox" checked={recursive}
+          onChange={e => setRecursive(e.target.checked)} /> Include subfolders</label>
         {notice && <p>{notice}</p>}
       </div>} />}
   </>;

@@ -305,8 +305,14 @@ export class ScarletClient extends ClientTransport {
   expandMediaPaths(paths: string[], signal?: AbortSignal) {
     return this.request<ExpandMediaPathsResponse>("POST", "/media/expand-paths", { paths }, { signal });
   }
-  importMedia(projectId: string, body: { path?: string; url?: string; attachmentId?: string; mediaId?: string; folderVideoId?: string; kind?: string; name?: string; importId?: string; deferFormat?: boolean; provenance?: Record<string, unknown> }, signal?: AbortSignal) {
+  importMedia(projectId: string, body: { folder?: string; path?: string; url?: string; attachmentId?: string; mediaId?: string; folderVideoId?: string; kind?: string; name?: string; importId?: string; deferFormat?: boolean; provenance?: Record<string, unknown> }, signal?: AbortSignal) {
     return this.request<{ media: MediaAsset }>("POST", `/projects/${projectId}/media/import`, body, { signal });
+  }
+  removedMedia(projectId: string, signal?: AbortSignal) {
+    return this.request<{ files: Array<{ id: string; name: string }> }>("GET", "/projects/" + apiPathId(projectId) + "/removed-media", undefined, { signal });
+  }
+  organizeMedia(projectId: string, mediaId: string, change: { action: "move"; folder: string | null } | { action: "remove"; name: string } | { action: "restore" }) {
+    return this.post<{ media?: MediaAsset }>("/projects/" + apiPathId(projectId) + "/media/" + apiPathId(mediaId) + "/organize", change);
   }
   /** Take a file Scarlet couldn't read out of the project. The engine refuses one the video or its history uses. */
   removeMedia(projectId: string, mediaId: string) {

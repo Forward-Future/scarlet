@@ -32,6 +32,8 @@ interface AttachmentsState {
   mediaByProject: Record<string, string[]>;
   /** Add files: a browser's or a pasted file's bytes, or a path on this computer, as the desktop app's drops give. */
   add(projectId: string, files: ReadonlyArray<File | { path: string }>): void;
+  /** Attach an existing reference without uploading it again or sending the draft. */
+  addReference(projectId: string, file: TaskAttachment): boolean;
   remove(draftKey: string, key: string): void;
   /** Reference a project media asset on the next message (deduplicated, up to MAX_ATTACHMENTS). */
   addMedia(projectId: string, mediaId: string): boolean;
@@ -135,6 +137,17 @@ export const useAttachmentsStore = create<AttachmentsState>((set, get) => {
         byProject: { ...state.byProject, [draftKey]: (state.byProject[draftKey] ?? []).filter(a => a.key !== key) },
       };
     }),
+    addReference: (projectId, file) => {
+      const draftKey = draftPartKey(projectId, useUiStore.getState().draftOwner);
+      const rows = get().byProject[draftKey] ?? [];
+      if (rows.some(row => row.attachment?.id === file.id)) return true;
+      const marked = usePictureMarksStore.getState().byProject[draftKey]?.marks.length ? 1 : 0;
+      if (rows.length + marked >= MAX_ATTACHMENTS) return false;
+      const attachment = TaskAttachment.parse(file);
+      const row = { key: `att-${++next}`, name: attachment.name, mime: attachment.mime, state: "ready" as const, attachment };
+      set(state => ({ byProject: { ...state.byProject, [draftKey]: [...rows, row] } }));
+      return true;
+    },
     addMedia: (projectId, mediaId) => {
       const draftKey = draftPartKey(projectId, useUiStore.getState().draftOwner);
       const current = get().mediaByProject?.[draftKey] ?? [];

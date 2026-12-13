@@ -137,11 +137,16 @@ function loadReviewBarAssetColor(): ReviewBarAssetColor {
 
 const AGENT_KEY = "scarlet.agent";
 const FIRST_EDIT_HINT_KEY = "scarlet.firstEditHint";
+const FIRST_EDIT_RESULT_DISMISSED_KEY = "scarlet.firstEditResultDismissed";
 const SIGN_IN_LATER_KEY = "scarlet.signInLater";
 const SKILL_SUGGESTIONS_DISMISSED_KEY = "scarlet.skillSuggestionsDismissed";
 
-function loadSkillSuggestionsDismissed() {
-  try { return localStorage.getItem(SKILL_SUGGESTIONS_DISMISSED_KEY) === "1"; } catch { return false; }
+function loadDismissed(key: string) {
+  try { return localStorage.getItem(key) === "1"; } catch { return false; }
+}
+
+function saveDismissed(key: string) {
+  try { localStorage.setItem(key, "1"); } catch { /* Keep it for this session. */ }
 }
 
 function loadFirstEditHint() {
@@ -184,6 +189,8 @@ export function restoreAgentSelection(native: AgentPick | null | undefined) {
 }
 
 interface ComposerDraft {
+  /** Words from Scarlet attached to this conversation's follow-up, separate from the editor's typing. */
+  replyQuote?: string;
   /** A raw-file draft explicitly switched to an edit, optionally from an already saved note. */
   noteAsEdit?: true | string;
   agentDraft: string;
@@ -228,6 +235,8 @@ interface UiState {
   setSignInLater(later: boolean): void;
   offerFirstEditHint(projectId: string): void;
   dismissFirstEditHint(): void;
+  firstEditResultDismissed: boolean;
+  dismissFirstEditResult(): void;
 
   /** Real human editing requests across the library (from GET /settings), null until read or on older engines. */
   editorRequests: number | null;
@@ -266,6 +275,7 @@ interface UiState {
   /** Context pinned to the next agent instruction (from transcript span, note popover, etc). */
   draftOwner: string | null;
   savedDrafts: Record<string, ComposerDraft>;
+  replyQuote?: string;
   noteAsEdit?: ComposerDraft["noteAsEdit"];
   openDraft(projectId: string | null, threadId?: string): void;
   /** Return a canceled request to its original box only if still empty. Focus only a visible draft. */
@@ -315,7 +325,8 @@ function loadDrafts(): Record<string, ComposerDraft> {
       if (!draft || typeof draft.agentDraft !== "string") return [];
       const agentContext = draft.agentContext ?? null;
       const noteAsEdit = draft.noteAsEdit === true || typeof draft.noteAsEdit === "string" ? draft.noteAsEdit : undefined;
-      return [[owner, { agentDraft: draft.agentDraft, agentContext, noteAsEdit }]];
+      const replyQuote = typeof draft.replyQuote === "string" ? draft.replyQuote : undefined;
+      return [[owner, { agentDraft: draft.agentDraft, agentContext, noteAsEdit, replyQuote }]];
     }));
   } catch (error) {
     // Unreadable drafts are dropped: the messages being written when Scarlet last closed are gone, and the log says so.
@@ -324,8 +335,8 @@ function loadDrafts(): Record<string, ComposerDraft> {
   }
 }
 
-function currentDraft({ agentDraft, agentContext, noteAsEdit }: UiState): ComposerDraft {
-  return { agentDraft, agentContext, ...(agentDraft.trim() && noteAsEdit && { noteAsEdit }) };
+function currentDraft({ agentDraft, agentContext, noteAsEdit, replyQuote }: UiState): ComposerDraft {
+  return { agentDraft, agentContext, ...(replyQuote && { replyQuote }), ...(agentDraft.trim() && noteAsEdit && { noteAsEdit }) };
 }
 
 export const useUiStore = create<UiState>((set, get) => ({
@@ -360,6 +371,11 @@ export const useUiStore = create<UiState>((set, get) => ({
   dismissFirstEditHint: () => {
     if (get().firstEditHint !== "dismissed") set(saveFirstEditHint("dismissed"));
   },
+  firstEditResultDismissed: loadDismissed(FIRST_EDIT_RESULT_DISMISSED_KEY),
+  dismissFirstEditResult: () => {
+    saveDismissed(FIRST_EDIT_RESULT_DISMISSED_KEY);
+    set({ firstEditResultDismissed: true });
+  },
 
   editorRequests: null,
   editorUsageLoaded: false,
@@ -376,9 +392,9 @@ export const useUiStore = create<UiState>((set, get) => ({
   },
   promptSuggestions: false,
   dismissedPromptSuggestions: new Set(),
-  skillSuggestionsDismissed: loadSkillSuggestionsDismissed(),
+  skillSuggestionsDismissed: loadDismissed(SKILL_SUGGESTIONS_DISMISSED_KEY),
   dismissSkillSuggestions: () => {
-    try { localStorage.setItem(SKILL_SUGGESTIONS_DISMISSED_KEY, "1"); } catch { /* Keep it for this session. */ }
+    saveDismissed(SKILL_SUGGESTIONS_DISMISSED_KEY);
     set({ skillSuggestionsDismissed: true });
   },
 
@@ -425,24 +441,24 @@ export const useUiStore = create<UiState>((set, get) => ({
     const owner = projectId ? draftOwnerKey(projectId, threadId) : null;
     if (state.draftOwner === owner) return;
     const savedDrafts = { ...state.savedDrafts };
-    if (state.draftOwner && (state.agentDraft || state.agentContext)) {
+    if (state.draftOwner && (state.agentDraft || state.agentContext || state.replyQuote)) {
       savedDrafts[state.draftOwner] = currentDraft(state);
     }
     const restored = owner ? savedDrafts[owner] : undefined;
     if (owner) delete savedDrafts[owner];
-    set({ draftOwner: owner, savedDrafts, noteAsEdit: restored?.noteAsEdit,
+    set({ draftOwner: owner, savedDrafts, noteAsEdit: restored?.noteAsEdit, replyQuote: restored?.replyQuote,
       agentDraft: restored?.agentDraft ?? "", agentContext: restored?.agentContext ?? null });
   },
   restoreQueuedDraft: (owner, words) => {
     const state = get();
     if (state.draftOwner === owner) {
-      if (state.agentDraft.trim() || state.speaking) return;
+      if (state.agentDraft.trim() || state.replyQuote || state.speaking) return;
       set({ agentDraft: words });
       state.focusComposer();
       return;
     }
     const saved = state.savedDrafts[owner];
-    if (saved?.agentDraft.trim()) return;
+    if (saved?.agentDraft.trim() || saved?.replyQuote) return;
     set({ savedDrafts: { ...state.savedDrafts, [owner]: { agentDraft: words, agentContext: saved?.agentContext ?? null } } });
   },
   clearSentDraft: (owner, sent) => {
@@ -453,22 +469,20 @@ export const useUiStore = create<UiState>((set, get) => ({
     // Text typed since the message went out is the next message. It stays, aimed where it is. The box still showed the
     // message while it was on its way, so what was typed after it is only the part past it: left in, the message would
     // go out a second time with the next one.
-    if (draft.agentDraft !== sent.agentDraft) {
-      if (!sent.agentDraft || !draft.agentDraft.startsWith(sent.agentDraft)) return;
-      const rest = draft.agentDraft.slice(sent.agentDraft.length).trimStart();
-      if (rest) {
-        if (current) set({ agentDraft: rest });
-        else if (owner) set({ savedDrafts: { ...state.savedDrafts, [owner]: { ...draft, agentDraft: rest } } });
-        return;
-      }
-    }
-    // The message's target goes with it. A target the box was aimed at since stays for the next one.
-    const agentContext = sameTarget(draft.agentContext, sent.agentContext) ? null : draft.agentContext;
-    if (current) set({ agentDraft: "", agentContext, noteAsEdit: undefined });
+    const same = draft.agentDraft === sent.agentDraft;
+    const appended = !same && !!sent.agentDraft && draft.agentDraft.startsWith(sent.agentDraft);
+    const agentDraft = same ? "" : appended ? draft.agentDraft.slice(sent.agentDraft.length).trimStart() : draft.agentDraft;
+    // A new target or quote picked while sending belongs to the next message.
+    const clear = same || (appended && !agentDraft);
+    const agentContext = clear && sameTarget(draft.agentContext, sent.agentContext) ? null : draft.agentContext;
+    const replyQuote = draft.replyQuote === sent.replyQuote ? undefined : draft.replyQuote;
+    const noteAsEdit = clear ? undefined : draft.noteAsEdit;
+    if (current) set({ agentDraft, agentContext, replyQuote, noteAsEdit });
     else if (owner) {
       const savedDrafts = { ...state.savedDrafts };
-      if (agentContext) savedDrafts[owner] = { agentDraft: "", agentContext };
-      else delete savedDrafts[owner];
+      if (agentDraft || agentContext || replyQuote) {
+        savedDrafts[owner] = { agentDraft, agentContext, ...(replyQuote && { replyQuote }), ...(noteAsEdit && { noteAsEdit }) };
+      } else delete savedDrafts[owner];
       set({ savedDrafts });
     }
   },
@@ -514,10 +528,10 @@ export const useUiStore = create<UiState>((set, get) => ({
 
 // A message being written survives a quit: every unsent draft is kept on this computer until it is sent or cleared.
 useUiStore.subscribe((state, previous) => {
-  if (state.agentDraft === previous.agentDraft && state.agentContext === previous.agentContext &&
+  if (state.agentDraft === previous.agentDraft && state.replyQuote === previous.replyQuote && state.agentContext === previous.agentContext &&
       state.savedDrafts === previous.savedDrafts && state.draftOwner === previous.draftOwner && state.noteAsEdit === previous.noteAsEdit) return;
   const drafts = { ...state.savedDrafts };
-  if (state.draftOwner && (state.agentDraft || state.agentContext)) {
+  if (state.draftOwner && (state.agentDraft || state.agentContext || state.replyQuote)) {
     drafts[state.draftOwner] = currentDraft(state);
   }
   saveDraftValue(DRAFTS_KEY, Object.keys(drafts).length ? JSON.stringify(drafts) : null);

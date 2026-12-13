@@ -5,9 +5,9 @@
 import { randomUUID } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
-import { extname, isAbsolute, join } from "node:path";
+import { basename, extname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { cachedMediaHeaders, isLinkedMedia, isStillAsset, LOCAL_MEDIA_INPUT, resolveMediaFileAsync, type FfprobeOutput } from "@scarlet/render";
+import { cachedMediaHeaders, isLinkedMedia, isStillAsset, LOCAL_MEDIA_INPUT, resolveMediaFileAsync, restoredTransitionFile, type FfprobeOutput } from "@scarlet/render";
 import {
   captionTracks, exactRate, handoffFileNames, handoffLosses, handoffRateWarnings, handoffReadMe, isDropFrameRate,
   styledCaptionFile, parseColor, timecodeFrames, timelineToSrt, toFcpxml, toOtio, toPremiereXml, usedMedia, type HandoffSource, type Project, type Timeline,
@@ -73,7 +73,12 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
   const colors = [...new Set(timeline.tracks.flatMap(track => track.clips.flatMap(clip => clip.kind === "color" && parseColor(clip.color) ? [clip.color] : [])))];
   const packIds = [...new Set(timeline.tracks.flatMap(track => track.clips.flatMap(clip =>
     clip.kind === "media" && clip.transitionIn?.type === "pack" && clip.transitionIn.packId ? [clip.transitionIn.packId] : [])))];
-  const packs = packIds.map(id => getTransitionPack(ctx, id)).filter((hit): hit is NonNullable<typeof hit> => !!hit);
+  const packs = [];
+  for (const id of packIds) {
+    const file = await restoredTransitionFile(ctx.paths.media(project.id), id);
+    const hit = file ? { file, pack: { fileName: basename(file), name: id, path: basename(file) } } : getTransitionPack(ctx, id);
+    if (hit) packs.push(hit);
+  }
   const names = handoffFileNames([
     ...assets.map(a => extname(a.name) ? a.name : `${a.name}${extname(a.path)}`),
     ...colors.map(color => `Solid ${color.replace(/^#/, "")}.png`),

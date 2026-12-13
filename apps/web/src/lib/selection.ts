@@ -15,7 +15,8 @@ export function startSelectionRelease(doc: Document = document) {
     // Text chosen in the message box (or any field) is the field's own: its caret stays where it is.
     if (doc.activeElement?.matches(FIELDS)) return;
     const target = e.target instanceof Element ? e.target : e.target instanceof Node ? e.target.parentElement : null;
-    if (target?.closest(SELECTABLE)) return;
+    // The floating Quote action needs the selected words until its click completes.
+    if (target?.closest(SELECTABLE) || target?.closest("[data-quote-selection]")) return;
     selection.removeAllRanges();
   };
   doc.addEventListener("pointerdown", release, true);
