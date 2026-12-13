@@ -6834,6 +6834,16 @@ it("prepares every safe cut before opening the list and reuses the previous cut 
   await click(appliedRows()[2]!);
   await press("ArrowUp");
   expect(warmed(60)).toBe(false);
+
+  // Once the middle cut is kept it still sits between the two auto-applied cuts in Done.
+  // Prepare that same neighbor when stepping in either direction.
+  const preview = vi.spyOn(watch, "CutPreview");
+  vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+  await act(async () => { keepEdits(PRJ, threadWith("chg_approved_2").id, [edits[1]!]); });
+  for (const index of [0, 2]) {
+    await click(columnRows("Done")[index]!);
+    expect(preview.mock.lastCall?.[0].simple.nextCutPlayback?.cut.start).toBe(60);
+  }
 });
 
 it("starts an applied cut's After once, on the player it stays on, and plays nothing on the working edit meanwhile", async () => {
@@ -11401,4 +11411,125 @@ it("restores the transcript paused and falls back to the cut if a raw file is go
   expect(container.querySelector("#address")?.textContent).toBe(`/p/${PRJ}`);
   await press("Escape");
   expect(bookmark()).not.toContain("transcript");
+});
+
+it("prepares kept edits as Done opens and follows the next playable row and the pointer", async ({ onTestFinished }) => {
+  const changeId = "chg_approved_2";
+  const timeline = { ...data.timeline!, tracks: [
+    { ...makeTrack("video", "Video"), clips: [makeMediaClip(data.media.find(m => m.kind === "video")!.id, 0, 120, 0)] },
+  ] };
+  const thread = threadWith(changeId);
+  data = { ...data, timeline, renders: [], fullRenderKeys: undefined, notes: [], tasks: thread.tasks,
+    changes: thread.changes.filter(c => c.id === changeId) };
+  useProjectStore.setState({ current: data });
+  const edits = [10, 30, 50, 70, 90].map((start, spot) => ({
+    changeId, spot, label: `Graphic ${spot + 1}`, range: { start, end: start + 1 }, previous: [],
+    ...(spot === 1 ? { rejected: true as const } : { check: CHECK, reviewRange: { start: 110, end: 111 } }),
+  }));
+  vi.mocked(api.threadEdits).mockResolvedValue({ version: timeline.version, edits });
+  vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+  keepEdits(PRJ, thread.id, edits.filter(e => !("rejected" in e)));
+  const starts = () => vi.mocked(api.preparePlayback).mock.calls
+    .filter(([, version]) => version === timeline.version).flatMap(([, , times]) => times);
+  await showFolded();
+  expect(starts()).toEqual([]);
+  await showPart("Done");
+  expect(columnRows("Done").map(rowDetail)).toEqual(["Kept", "Rejected", "Kept", "Kept", "Kept"]);
+  // A kept edit replays its own passage, even if the old question was at another time.
+  expect(starts()).toContain(8);
+  await click(columnRows("Done")[0]!);
+  await act(async () => player.pause());
+  expect(starts()).toContain(48);
+  expect(starts()).not.toContain(28);
+  expect(starts()).not.toContain(108);
+  expect(starts()).not.toContain(88);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  await act(async () => {
+    columnRows("Done")[4]!.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+    vi.advanceTimersByTime(120);
+  });
+  expect(starts()).toContain(88);
+});
+
+it("switches Done edits across requests without taking down the card while the list refreshes", async () => {
+  earlierRequestOnly(false);
+  const later = laterRequest("chg_later", false);
+  later.lists.chg_later = [{ changeId: "chg_later", spot: 0, label: "outro fade", range: { start: 13, end: 15 }, previous: [] }];
+  data = { ...data, changes: [...data.changes, later.change] };
+  useProjectStore.setState({ current: data });
+  await showFolded();
+  await showPart("Done");
+  const open = (name: string) => click(columnRows("Done").find(row => columnWords(row) === name)!);
+  await open("outro fade");
+  expect(openTitle()).toBe("outro fade");
+  const card = editPanel();
+  later.hold(later.earlier);
+  await open("captions");
+  expect(editPanel()).toBe(card);
+  expect(openTitle()).toBe("captions");
+  await later.release();
+  expect(openTitle()).toBe("captions");
+});
+
+it("rebuilds only the next Done comparisons ahead of playback, even with a full preview", async ({ onTestFinished }) => {
+  const changeId = "chg_approved_2";
+  const before = { ...data.timeline!, version: "v_rebuilt", tracks: [
+    { ...makeTrack("video", "Video"), clips: [makeMediaClip(data.media.find(m => m.kind === "video")!.id, 0, 120, 0)] },
+  ] };
+  const edits = [10, 30, 50, 70, 90].map((start, spot) => {
+    const removed = { start, end: start + 1 };
+    return { changeId, spot, label: `Shorten pause ${spot + 1}`, range: removed, at: start - spot, previous: [],
+      beforeCut: { version: before.version, removed } };
+  });
+  const ops = edits.toReversed().map(e => ({ op: "rippleDelete" as const, ...e.range }));
+  const working = { ...applyOps(before, ops), version: data.project.head! };
+  await event(d => ({ ...d, timeline: working, notes: [], tasks: d.tasks.filter(t => t.changeIds.includes(changeId)),
+    changes: d.changes.filter(c => c.id === changeId).map(c => ({ ...c, ops, fromVersion: before.version,
+      toVersion: working.version, appliedVersion: working.version, timelineEdits: undefined, approvedSpots: undefined,
+      appliedReview: undefined, cutReasons: undefined })) }));
+  vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === before.version ? before : working }));
+  const comparisons: number[] = [];
+  let finishRead: (() => void) | undefined;
+  vi.mocked(api.threadEdits).mockImplementation(async (_, __, ref) => {
+    const target = typeof ref === "object" ? ref.spot : undefined;
+    if (target === 1 && comparisons.includes(target)) await new Promise<void>(done => { finishRead = done; });
+    if (target !== undefined) comparisons.push(target);
+    if (target === 3) return { version: "v_outdated", edits };
+    return { version: working.version, edits: edits.map(e => e.spot === target ? e :
+      { ...e, comparisonPending: true, beforeCut: { ...e.beforeCut, version: "v_stale" } }) };
+  });
+  const preview = vi.spyOn(watch, "CutPreview");
+  await showFolded();
+  expect(comparisons).toEqual([]);
+  await showPart("Done");
+  expect(comparisons).toEqual([0]);
+  const warmed = (at: number) => vi.mocked(api.preparePlayback).mock.calls.some(([, version, times]) => version === before.version && times.includes(at));
+  expect(warmed(10)).toBe(true);
+  await click(columnRows("Done")[0]!);
+  await act(async () => player.pause());
+  expect(comparisons.at(-1)).toBe(1);
+  expect(warmed(30)).toBe(true);
+  expect(preview.mock.lastCall?.[0].simple.nextCutPlayback?.cut.start).toBe(30);
+  expect(warmed(50)).toBe(false);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const hover = (index: number) => act(async () => {
+    columnRows("Done")[index]!.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+    vi.advanceTimersByTime(120);
+  });
+  await hover(4);
+  expect(comparisons.slice(-2)).toEqual([1, 4]);
+  expect(warmed(90)).toBe(true);
+  await hover(3);
+  expect(comparisons.at(-1)).toBe(3);
+  expect(warmed(70)).toBe(false);
+  // The fresh comparison can play while the normal read checks it again.
+  const card = editPanel();
+  await click(columnRows("Done")[1]!);
+  expect(finishRead).toBeDefined();
+  expect(editPanel()).toBe(card);
+  expect(openTitle()).toBe("Shorten pause 2");
+  await act(async () => finishRead?.());
+  expect(vi.mocked(api.timeline).mock.calls.some(([, version]) => version === "v_stale")).toBe(false);
 });

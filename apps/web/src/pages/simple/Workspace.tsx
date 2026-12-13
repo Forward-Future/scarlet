@@ -87,6 +87,7 @@ import { AppliedEditCard, CallCard, RejectedEditCard, SuggestionCard, UndoError 
 import { useRevisionMotion } from "./useRevisionMotion";
 import { ReviewRail } from "./ReviewRail";
 import { guessWorkingThumbnail } from "./workingThumbnail";
+import { useDoneComparisons } from "./useDoneComparisons";
 import { doneInTimelineOrder, mergeReviewChecks, RailStore, ReviewRailContext, type RailRow, type RailSection, type UnifiedRailRow } from "./railStore";
 import { useHandedOffModel } from "../../lib/workingModel";
 import { showRequestInChat } from "../../lib/showRequestInChat";
@@ -265,6 +266,12 @@ export function Workspace() {
   // must not erase the editor's choice, and a renamed version keeps its identity.
   const doneVersion = current.project.branchId ? "id/" + current.project.branchId : "name/" + activeBranch;
   const [doneOpen, setDoneOpen] = useLocalText(`scarlet.doneOpen.v1/${activeDevice || "local"}/${current.id}/${doneVersion}`);
+  const sampleThreadId = useUiStore(s => s.sampleThreadId);
+  const isSampleTask = useCallback((task: Task) => task.context.sample || task.id === sampleThreadId, [sampleThreadId]);
+  const sampleTask = useMemo(() => current.tasks.find(isSampleTask), [current.tasks, isSampleTask]);
+  const hasRealProjectRequest = ordered.some(t => !(t.tasks.length > 0 && t.tasks.every(isSampleTask)));
+  // Show the example cuts straight away, until the editor picks a state for this version.
+  const showDone = doneOpen === null ? !!sampleTask && !hasRealProjectRequest : doneOpen === "1";
   const [sendingRevision, setSendingRevision] = useState<string>();
   const captureRevision = useRevisionMotion(sendingRevision);
   const [spotlight, setSpotlight] = useState<{ replyId: string; rows: ReadonlySet<string> }>();
@@ -1051,7 +1058,15 @@ export function Workspace() {
     setOpenedFrom(from ? { run: from, ref: { changeId: ref.changeId, spot: ref.spot } } : undefined);
     if (threadTimeline.leaving) threadTimeline.stay();
     leaveForEdit();
-    if (thread.id === focus?.threadId && !threadTimeline.loading) {
+    const crossing = thread.id !== focus?.threadId;
+    if (crossing) wentSince.current = newest;
+    const ready = preparedComparison(thread, ref) ?? (crossing && showing ? rail.info(thread.id)?.projection : undefined);
+    if (ready && threadTimeline.chooseListed(thread, ready, ref, single, paused)) {
+      setFocus({ threadId: thread.id });
+      setAimAgain(n => n + 1);
+      return;
+    }
+    if (!crossing && !threadTimeline.loading) {
       // Only match rejected rows against the current head; right after ⌘Z restores a rejected edit, the project head
       // has already moved ahead of the last rendered rejected list, so fall through to open the restored live edit.
       const edit = threadTimeline.edits.find(e => matchesEdit(e, ref))
@@ -1059,7 +1074,6 @@ export function Workspace() {
       if (edit) { threadTimeline.choose(edit, "chat", single, paused); setAimAgain(n => n + 1); return; }
     }
     reloadFailedMarkers(thread);
-    if (thread.id !== focus?.threadId) wentSince.current = newest;
     setFocus({ threadId: thread.id, changeId: ref.changeId, spot: ref.spot, ...single && { single }, ...paused && { paused: true } });
   }
   /** A decision a rule in Learnings came from, pressed there: its cut or edit opens on the timeline, or the player goes to where it was. */
@@ -2011,8 +2025,27 @@ export function Workspace() {
     : prevFromCall && "edit" in prevFromCall ? prevFromCall.edit : undefined;
   const previousCall = onCall ? (prevFromCall && "call" in prevFromCall ? prevFromCall.call : undefined)
     : prevFromEdit && "call" in prevFromEdit ? prevFromEdit.call : undefined;
-  const needSections = activeReview && !workingCache.cache?.url && !shownProject.mediaPaused &&
-    (railView.sections.you.length > 0 || railView.sections.low.length > 0);
+  const reviewRows = useMemo(() => {
+    const { you, low, done } = railView.sections;
+    const finished = showDone && done.length ? doneInTimelineOrder(railView.sections) : low;
+    return [...you, ...finished].filter(isSteppableRailRow);
+  }, [railView, showDone]);
+  const byThread = useMemo(() => new Map(threads.map(thread => [thread.id, thread])), [threads]);
+  const { reviewIndex, nearby } = useMemo(() => {
+    const hovered = priorityRow && reviewRows.find(r => r.hover?.threadId === priorityRow.threadId &&
+      r.hover.editKey === priorityRow.editKey && r.hover.call === priorityRow.call);
+    const reviewIndex = reviewRows.findIndex(r => r.key === openRailRow?.key);
+    const nearby = new Set([hovered, reviewRows[reviewIndex + 1], reviewRows[reviewIndex - 1]]);
+    nearby.delete(reviewRows[reviewIndex]);
+    // When Done opens, prepare its first playable row even if Needs review has rows above it.
+    if (showDone && (reviewIndex < 0 || reviewRows[reviewIndex]?.section === "you")) {
+      nearby.add(reviewRows.find(r => r.section === "done" || r.section === "low"));
+    }
+    return { reviewIndex, nearby };
+  }, [reviewRows, openRailRow?.key, priorityRow, showDone]);
+  const compareDone = showDone && activeReview && !shownProject.mediaPaused && head === timeline?.version && head === current.project.head;
+  const preparedComparison = useDoneComparisons(current.id, compareDone ? head : null, rail, byThread, nearby);
+  const needSections = activeReview && !workingCache.cache?.url && !shownProject.mediaPaused && reviewRows.length > 0;
   const reviewSections = useMemo(() => {
     if (!needSections || !timeline || head !== timeline.version) return [];
     try { return planPlaybackSegments(shownProject, timeline); }
@@ -2058,8 +2091,6 @@ export function Workspace() {
     if (reviewingEdit) addEdit(reviewingEdit, focusThread, threadEdits);
     // Follow the same cross-request order as the review column, respecting whether Done is folded.
     // Only calls and removals need a separate Before/After plan. Other rows share the working stream.
-    const byThread = new Map(threads.map(thread => [thread.id, thread]));
-    const rows = [...railView.sections.you, ...railView.sections.low].filter(isSteppableRailRow);
     const calls = new Map(waitingCalls.map(call => [call.index, call]));
     const addRow = (row: UnifiedRailRow | undefined) => {
       if (!row) return;
@@ -2071,7 +2102,9 @@ export function Workspace() {
       if (!edit || edit.rejected || rail.info(row.threadId)?.listLoaded === false) return;
       if (edit.beforeCut) {
         const thread = byThread.get(row.threadId);
-        const edits = thread === focusThread ? threadEdits : thread === passThread ? passEditList : rail.info(row.threadId)?.edits;
+        const prepared = edit.comparisonPending && thread && nearby.has(row) ? preparedComparison(thread, edit) : undefined;
+        const edits = prepared?.edits?.filter(e => !e.rejected) ?? (thread === focusThread && threadTimeline.located ? threadEdits
+          : thread === passThread ? locatedPassEdits : rail.info(row.threadId)?.edits);
         // The rail has the saved clock. The focused list may already have rebuilt the upcoming
         // comparison along with its neighbor, including any newer picture and sound.
         const ready = edit.comparisonPending ? edits?.find(e => !e.comparisonPending && matchesEdit(e, edit)) : edit;
@@ -2079,18 +2112,22 @@ export function Workspace() {
         return;
       }
       if (!reviewSections.length) return;
-      const check = edit.check ? edit.reviewRange ?? edit.checks?.findLast(c => c.reviewRange)?.reviewRange : undefined;
+      // A kept edit opens at its own passage, even when the old question pointed elsewhere.
+      const check = row.section === "you" && edit.check ? edit.reviewRange ?? edit.checks?.findLast(c => c.reviewRange)?.reviewRange : undefined;
       const range = row.moment ? momentRange({ edits: row.members.map(m => m.edit) }) : row.continuousBroll ? row.stretch : edit.range;
       queue.addPassage(reviewPassage(edit, cutDuration ?? 0, range, check));
+      if (row.section !== "you") return;
       // A single row can ask for several different moments.
       for (const cue of edit.checks ?? []) {
         if (cue.reviewRange && cue.reviewRange !== check) queue.addPassage(reviewPassage(edit, cutDuration ?? 0, range, cue.reviewRange));
       }
     };
-    const hovered = priorityRow && rows.find(r => r.hover?.threadId === priorityRow.threadId &&
-      r.hover.editKey === priorityRow.editKey && r.hover.call === priorityRow.call);
-    const here = rows.findIndex(r => r.key === openRailRow?.key);
-    const orderedRows = new Set([hovered, rows[here + 1], rows[here - 1], ...rows.slice(here + 2), ...rows.slice(0, here + 1)]);
+    // Keep the rest of the background pass limited to pending and auto-applied edits.
+    const orderedRows = new Set(nearby);
+    orderedRows.add(reviewRows[reviewIndex]);
+    for (const row of [...reviewRows.slice(reviewIndex + 2), ...reviewRows.slice(0, reviewIndex + 1)]) {
+      if (row.section !== "done") orderedRows.add(row);
+    }
     orderedRows.forEach(addRow);
     // The open request can have its located edits before the column reports its rows.
     addCall(upcomingCall);
@@ -2105,8 +2142,8 @@ export function Workspace() {
     }
     if (passThread?.id !== focusThread?.id) flaggedEdits.forEach(edit => addEdit(edit, focusThread, threadEdits));
     return queue.finish();
-  }, [activeReview, timeline, head, railVersion, openRailRow?.key, threads, reviewSections, cutDuration, pass, review, liveReview, returningCall, placed, forYouOrder, openCall?.index, openCallBack, conflict, onCall, reviewingEdit, upcomingCall, upcomingEdit,
-    flaggedEdits, threadEdits, passEditList, passEdits, passThread, focusThread, toWorkingCut, placing, priorityRow, previousEdit, previousCall,
+  }, [activeReview, timeline, head, reviewRows, reviewIndex, nearby, byThread, preparedComparison, reviewSections, cutDuration, pass, review, liveReview, returningCall, placed, forYouOrder, openCall?.index, openCallBack, conflict, onCall, reviewingEdit, upcomingCall, upcomingEdit,
+    flaggedEdits, threadEdits, threadTimeline.located, passEditList, passEdits, locatedPassEdits, passThread, focusThread, toWorkingCut, placing, previousEdit, previousCall,
     beforeTimeline, afterTimeline, appliedSide, madeBy, callTimeline, needsSingleCut, single.preview, listening?.side, versionAfter, savedAfter.timeline, !!preparedCall]); // eslint-disable-line react-hooks/exhaustive-deps
   const openVersion = versionBefore ?? head;
   const openCut = !activeReview ? undefined : beforeCut ?? (openCall && openVersion && heard ? { version: openVersion, removed: heard } : undefined);
@@ -3693,16 +3730,12 @@ export function Workspace() {
       }} /> : undefined;
   const editorRequests = useUiStore(s => s.editorRequests);
   const editorUsageLoaded = useUiStore(s => s.editorUsageLoaded);
-  const sampleThreadId = useUiStore(s => s.sampleThreadId);
   useEditPreviewCheckpoint(requestTasks,
     workspaceActive && onWorkingClock && head === current.project.head && timeline?.version === head ? head ?? undefined : undefined,
     cutDuration ?? 0, sampleThreadId);
   const skillSuggestionsDismissed = useUiStore(s => s.skillSuggestionsDismissed);
   const projectListCount = useProjectStore(s => s.list.length);
   const projectListReady = useProjectStore(s => s.listStatus === "ready");
-  const isSampleTask = useCallback((task: Task) => task.context.sample || task.id === sampleThreadId, [sampleThreadId]);
-  const sampleTask = useMemo(() => current.tasks.find(isSampleTask), [current.tasks, isSampleTask]);
-  const hasRealProjectRequest = ordered.some(t => !(t.tasks.length > 0 && t.tasks.every(isSampleTask)));
   // The comparison describes the bundled edit only. Once the editor changes the video, keep just the import shortcut.
   const sampleChange = sampleTask && !hasRealProjectRequest && head && timeline?.version === head
     ? changes.find(c => c.taskId === sampleTask.id && (c.appliedVersion ?? c.toVersion) === head) : undefined;
@@ -3710,8 +3743,6 @@ export function Workspace() {
   const newToScarlet = editorRequests !== null
     ? editorRequests < STARTER_REQUEST_LIMIT
     : editorUsageLoaded && projectListReady && projectListCount <= 1;
-  // Show the example cuts straight away, until the editor picks a state for this version.
-  const showDone = doneOpen === null ? !!sampleTask && !hasRealProjectRequest : doneOpen === "1";
   const suggestSkills = !skillSuggestionsDismissed && !current.reviewStatus && !notesMode && !conversation && !hasRealProjectRequest && newToScarlet;
   const promptSuggestion = usePromptSuggestion(conversation?.tasks ?? requestTasks,
     !current.reviewStatus && !notesMode && !editingPaused && !rewordingItem && !suggestSkills &&

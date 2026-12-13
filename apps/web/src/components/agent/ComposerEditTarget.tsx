@@ -27,7 +27,7 @@ function TargetPreview({ target, messageClock }: { target: AgentContext; message
   const src = timeline && media && scrubFrameUrl(undefined, timeline, media, target.time, true);
   return src && src !== failed
     ? <img className="composer-target-preview" src={src} alt="" draggable={false} onError={() => setFailed(src)} />
-    : <Icon name={target.end === undefined ? "playhead" : "range"} />;
+    : <span className="composer-target-preview"><Icon name={target.end === undefined ? "playhead" : "range"} /></span>;
 }
 
 type Choice = "whole" | "frame" | "range" | "selected";

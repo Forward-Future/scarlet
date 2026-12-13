@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode, type RefOb
 import { clipRange, type Change, type Clip, type TimeRange, type Timeline, type Track } from "@scarlet/timeline";
 import { brollSectionForEdit, continuousBrollSections, editVersion, isAddRequest, isRejectRequest, matchesEdit, REVISED_CHECK, type ThreadEdit, type KeptCallRanges } from "@scarlet/shared";
 import { ThreadStatus } from "../../components/review/ThreadEdits";
-import { asksEditor, revisionWord } from "../../components/review/threadEditState";
+import { asksEditor, revisionWord, type LoadedList } from "../../components/review/threadEditState";
 import { editTransitionWord } from "../../lib/editDetail";
 import { editRowTitle, editRowWord } from "../../lib/editKind";
 import { changeForEdit, editRowTooltip } from "../../lib/editRowTooltip";
@@ -133,7 +133,7 @@ function editClipIdsBySpot(changes: readonly Change[], edits: readonly Omit<Thre
 /**
  * A dialogue pass reports all its rows to the edits column. A row opens its edit or call on the timeline.
  */
-export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejected = noRejected, keptCalls, actions, aside, list: listState, listedNeed, working, nests = noNests, spent = noSpent, lastOpen: heldOpen, listLoaded, askingRowKey, replyHasPill, fallbackPill }: { projectId: string; thread: Thread; threadOrder?: number; edits: Omit<ThreadEdit, "at">[];
+export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejected = noRejected, keptCalls, actions, aside, list: listState, listedNeed, working, nests = noNests, spent = noSpent, lastOpen: heldOpen, listLoaded, projection, askingRowKey, replyHasPill, fallbackPill }: { projectId: string; thread: Thread; threadOrder?: number; edits: Omit<ThreadEdit, "at">[];
   /** Edits the editor rejected: out of the video, each keeps a row in Done, with a × and "Rejected". */
   rejected?: Omit<ThreadEdit, "at">[];
   keptCalls?: KeptCallRanges;
@@ -142,6 +142,7 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
   lastOpen?: RefObject<string | undefined>;
   /** The engine's list of the request's edits has come: before then a row may move only because the list arrived. */
   listLoaded?: boolean;
+  projection?: LoadedList;
   /** The row key whose question is currently displayed over the message box, so it lights up. */
   askingRowKey?: string;
   /** True when Scarlet's reply text already carries the inline jump pill at its end, so no separate link is repeated here. */
@@ -283,7 +284,7 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
   });
   useLayoutEffect(() => {
     rail.report(thread.id, empty ? undefined : {
-      threadOrder, rows: railRows, edits, listLoaded,
+      threadOrder, rows: railRows, edits, listLoaded, projection,
     });
   });
   useLayoutEffect(() => () => { rail.report(thread.id); }, [rail, thread.id]);
@@ -308,12 +309,13 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
 /**
  * A request's reply and jump link. Its edits appear in Needs review, Working or Done.
  */
-export function ThreadResult({ projectId, thread, threadOrder = 0, edits, rejected, actions, aside, working, nests = noNests, spent = noSpent, list, listedNeed, lastOpen: heldOpen, listLoaded, askingRowKey, replyHasPill, fallbackPill }: { projectId: string; thread: Thread; threadOrder?: number; edits: Omit<ThreadEdit, "at">[]; rejected?: Omit<ThreadEdit, "at">[]; actions: ChatActions;
+export function ThreadResult({ projectId, thread, threadOrder = 0, edits, rejected, actions, aside, working, nests = noNests, spent = noSpent, list, listedNeed, lastOpen: heldOpen, listLoaded, projection, askingRowKey, replyHasPill, fallbackPill }: { projectId: string; thread: Thread; threadOrder?: number; edits: Omit<ThreadEdit, "at">[]; rejected?: Omit<ThreadEdit, "at">[]; actions: ChatActions;
   aside?: ReactNode; working?: boolean; nests?: readonly Nest[]; spent?: Spent;
   /** Which list is open, what Needs review has listed, and the edit last opened, held by the turn. */
   list: PassList; listedNeed: RefObject<Set<string>>; lastOpen?: RefObject<string | undefined>;
   /** The engine's list of the request's edits has come: see `PassSummary`. */
   listLoaded?: boolean;
+  projection?: LoadedList;
   /** The row key whose question is currently displayed over the message box, so it lights up. */
   askingRowKey?: string;
   /** True when Scarlet's reply text already carries the inline jump pill at its end. */
@@ -554,7 +556,7 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
   ];
   useLayoutEffect(() => {
     rail.report(thread.id, !edits.length && !gone.length ? undefined : {
-      threadOrder, rows: railRows, edits, listLoaded,
+      threadOrder, rows: railRows, edits, listLoaded, projection,
     });
   });
   useLayoutEffect(() => () => { rail.report(thread.id); }, [rail, thread.id]);

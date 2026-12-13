@@ -540,6 +540,9 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
   width: auto;
   margin-inline: calc(-1 * var(--stage-pad-x, 28px));
   padding: 6px 5px 12px;
+  /* A trim handle can reach beyond the gutter. Keep it from adding a horizontal
+     scrollbar to the player, while letting previews extend above the ruler. */
+  overflow-x: clip;
   border: 0;
   border-top: 1px solid var(--color-seam);
   border-radius: 0;
@@ -573,8 +576,8 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
   background: #dcdcdc;
 }
 .simple-stage .cut-preview:not([data-expanded="true"]) .timeline-zoom-level {
-  width: auto;
-  min-width: 3.5ch;
+  /* Keep the fixed clock width as the zoom changes between edits. */
+  text-align: center;
   margin-left: 6px;
 }
 .timeline-track { --ruler-height: 30px; --lane-height: clamp(78px, 9.8vh, 96px); --wave-height: calc(var(--lane-height) * .3); position: relative; }

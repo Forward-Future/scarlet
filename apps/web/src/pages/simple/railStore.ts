@@ -1,6 +1,7 @@
 import { BROLL_CONTIGUOUS_GAP, matchesEdit, REVISED_CHECK, stretchesContiguous, type EditKind, type EditRef, type ThreadEdit } from "@scarlet/shared";
 import { intervalCandidates, type TimeRange } from "@scarlet/timeline";
 import { createContext, useContext } from "react";
+import type { LoadedList } from "../../components/review/threadEditState";
 import { editRowTitle } from "../../lib/editKind";
 import { editKey } from "../../lib/editMoments";
 import { lengthLabel } from "../../lib/format";
@@ -189,6 +190,8 @@ interface RailInfo {
   rows: readonly RailRow[];
   /** True once this thread's live edit list has settled (so initial load does not trigger row lingering). */
   listLoaded?: boolean;
+  /** The full engine result for this exact working cut, including rejected edits and kept calls. */
+  projection?: LoadedList;
   /** Live located edits reported by this thread so question headers can name the exact edit. */
   edits?: readonly Omit<ThreadEdit, "at">[];
 }

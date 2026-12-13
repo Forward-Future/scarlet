@@ -216,7 +216,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   // The overview needs current positions even for requests that have scrolled out of view.
   const section = useRef<HTMLElement>(null);
   const inView = useNearView(section, ".simple-chat");
-  const { listed, rejected, keptCalls, located, settled: listLoaded, opening, head } = useThreadEdits(projectId, thread, inView || !!passList[0]
+  const { listed, rejected, keptCalls, located, projection, settled: listLoaded, opening, head } = useThreadEdits(projectId, thread, inView || !!passList[0]
     || !!rail || !!reportReviewMarkers);
   useLayoutEffect(() => opening ? rail?.beginOpeningList() : undefined, [opening, rail]);
   const { timeline: shownTimeline } = useShownCut();
@@ -465,7 +465,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   // The lists of the request's edits: the pass's calls and edits, or the thread's edits. The block that holds them adds
   // `more`; with no request behind the edits they list in a card of their own.
   const editLists = (more?: { aside: ReactNode; working: boolean; nests: Nest[]; replyHasPill?: boolean; fallbackPill?: ReactNode }) => {
-    const shared = { projectId, thread, threadOrder, edits: listed, rejected, keptCalls, actions, list: passList, listedNeed: passListed, lastOpen, listLoaded, askingRowKey,
+    const shared = { projectId, thread, threadOrder, edits: listed, rejected, keptCalls, projection, actions, list: passList, listedNeed: passListed, lastOpen, listLoaded, askingRowKey,
       ...more && { aside: more.aside, working: more.working, nests: more.nests, spent, replyHasPill: more.replyHasPill, fallbackPill: more.fallbackPill } };
     return summed ? <PassSummary {...shared} /> : <ThreadResult {...shared} />;
   };

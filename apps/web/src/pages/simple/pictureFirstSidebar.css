@@ -149,12 +149,14 @@
   border-top-left-radius: 0;
   border-top-right-radius: 0;
 }
-[data-workspace] .simple-rail .composer-input > .composer-aim-line:has(.composer-aim-badge) {
+/* A draft can keep its original target as the editor opens another row.
+   Its plain time and the open row's full title share the same space. */
+[data-workspace] .simple-thread:not([data-notes-mode]) > .composer-dock .composer-input > .composer-aim-line {
   min-height: calc(var(--reply-row) + 1px); /* Includes the shared top border. */
   padding: 2px 8px 0 5px;
   background: #212123;
 }
-[data-workspace] .simple-rail .composer-aim-line:has(.composer-aim-badge) + .composer-box { border-top: 0; }
+[data-workspace] .simple-thread:not([data-notes-mode]) > .composer-dock .composer-aim-line + .composer-box { border-top: 0; }
 [data-workspace] .simple-rail .composer-aim-badge svg { width: 14px; height: 14px; }
 [data-workspace] .simple-rail .composer-aim-rowcopy { gap: 11px; font-size: 13.5px; color: #d1d1d3; }
 [data-workspace] .simple-rail .composer-aim-words { color: inherit; font-weight: 500; }
