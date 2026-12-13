@@ -677,3 +677,36 @@ ask the model to use the suggestions at its discretion.
 Compare the identical editing request with and without the optional suggestions. Score the applied
 timelines on exact word-removing joins, lost editor-kept words and `cutWordDistance` on the same frozen
 reference. Retain the source-only baseline, model seed, prompt and footage digests with each run.
+
+## Check source selection on short excerpts
+
+Use a separate loopback evaluation engine and its local Node host. Give each case its own project with only the raw excerpts, a speaker transcript on the excerpt clock and, optionally, a pre-existing assembly. Pin the collection guide by ID. Keep reference edits, expected authors and grading windows outside the project. Build the host, server and MCP package first.
+
+```sh
+node_modules/.bin/tsx evals/src/sourcePass.ts --yes --project "$PROJECT" --skill "$GUIDE" \
+  --agent "$AGENT" --model "$MODEL" --effort "$EFFORT" --work-root "$HOST_WORK_ROOT" --out "$NEW_OUTPUT_DIR"
+```
+
+Set `SCARLET_ENGINE_URL` and `SCARLET_ACCESS_TOKEN` for that engine. The work root contains the host's `tasks-v2` directory. Use a new output directory outside the checkout. The command checks read-only support before starting a separate task. It does not place anything. The trial asks for supplied media only and rejects recorded web lookups. This audit does not sandbox the model's network.
+
+The evidence file records spoken intervals, captured frames with their independent source times, and unresolved cues. Check each image against the credited author or the meaning of the reaction. Count a search offer separately from a recovered source. Include passages that need no posts. Check the intended cue against the final spoken take and inspect readable framing in a separate preview. A file hash and a matching tool call establish provenance for review but cannot establish the meaning of a picture.
+
+### Discover public originals separately
+
+Keep public search outside the editing model. Use only authorized public search terms with the search provider. Never pass recordings, private links, transcript quotes or project metadata into the search. Supply two trusted JSON files outside the project and agent workspace.
+
+- The grant is an array of `{ "key": "launch", "query": "Public product", "hosts": ["news.example.org"] }`.
+- The provider export is an array of `{ "query": "Public product", "urls": ["https://news.example.org/story"] }` in result order.
+
+The command matches the exact query and takes the first canonical result per approved publisher. It makes live page and embed requests, with no project access required. To repeat an explicit set of pages instead, replace `hosts` with `pages` containing the approved page URLs and omit `--results`. A result page may load other public resources. Run this in a clean environment with no project credentials. The separate provider step is responsible for search.
+
+```sh
+node_modules/.bin/tsx evals/src/discoverPosts.ts --yes --catalog "$GRANT" --results "$RESULTS" --keys "$KEYS" --out "$CAPTURES"
+node_modules/.bin/tsx evals/src/publicPostReel.ts --discovery "$CAPTURES" --out "$REEL"
+```
+
+Add the unedited `public-posts.mp4` to the isolated project as source media. Pass `--reel-index "$REEL/index.json"` to the collection command above. Keep the original reel and `origins.json` next to the index. The reel includes every candidate in content-hash order. Only original links discovered on those pages lead to embeds. Missing or unavailable captures remain gaps. Check the selected images visually against the original pages and the spoken claims.
+
+### Preview exchanges
+
+A reply carries `parentFile` naming its separately captured original from the same cue or an earlier cue on that recording. Omit replies missing a verified parent. Pass the checked cues, capture sizes and available picture area to `planSourceLayout` in `sourceLayout.ts`. A parent and response occupy one shot. The parent stays fixed when the reply appears. Compare the rendered beginning, middle and end of each exchange and check unrelated frames. Score attribution, readability, timing and unnecessary inserts separately.

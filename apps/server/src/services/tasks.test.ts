@@ -62,6 +62,39 @@ async function claimed(agent = "claude", instruction = "Tighten the intro", cont
   return task;
 }
 
+it("delivers an explicit evidence-only scope to the host and MCP with the requested range and artifact directory", async () => {
+  const support = await api("GET", `/projects/${project.id}/tasks?capabilities=1`);
+  expect(support.body).toEqual({ evidenceOnly: true });
+  const context = { evidenceOnly: true, markedRange: { start: 2, end: 8 }, skillIds: ["example"] };
+  const task = await claimed("claude", "Gather evidence from this stretch.", context);
+  expect(task.context).toMatchObject(context);
+  const path = `/projects/${task.projectId}/tasks/${task.id}`;
+  const assignment = await api<{ task: Task }>("GET", path + "?events=none");
+  expect(assignment.body.task.context).toMatchObject(context);
+  const prompt = (await api<TaskPrompt>("GET", path + "/prompt?workDir=%2Ftmp%2Fevidence")).body;
+  expect(prompt.workspace).toBe(true);
+  expect(prompt.systemPrompt).toContain("The project is read-only");
+  expect(prompt.systemPrompt).not.toContain("SCARLET_NEXT_PROMPT:");
+  expect(prompt.instruction).toContain("/tmp/evidence");
+  expect(prompt.instruction).toContain("Gather evidence from this stretch.");
+  expect(prompt.instruction).toContain("2.00 s");
+  expect(prompt.instruction).toContain("8.00 s");
+  const done = completeTask(app.ctx, task, { state: "done", summary: "Collected evidence." });
+  expect(done.changeIds).toEqual([]);
+  expect(app.ctx.repos.tasks.select("project_id = ?", [task.projectId]).map(t => t.id)).toEqual([task.id]);
+  const normal = await claimed("claude", "Gather evidence from this stretch.");
+  expect(normal.context.evidenceOnly).toBeUndefined();
+  expect(taskPrompt(app.ctx, normal).systemPrompt).not.toContain("The project is read-only");
+});
+
+it("rejects evidence-only requests that would convert a note or send back a cut", async () => {
+  const body = { kind: "edit", agent: "claude", instruction: "Inspect", context: { evidenceOnly: true } };
+  for (const request of [{ ...body, fromNoteId: "note" }, { ...body, context: { ...body.context, changeId: "change", cutIndex: 0 } }]) {
+    expect((await api("POST", `/projects/${project.id}/tasks`, request)).status).toBe(400);
+  }
+  expect(app.ctx.repos.tasks.select("project_id = ?", [project.id])).toEqual([]);
+});
+
 it("offers one optional next request only to the editor, outside the reply and chat history", async () => {
   const { ctx } = app;
   const task = await claimed();

@@ -99,6 +99,14 @@ const LEARN_TOOLS: ReadonlySet<string> = new Set([
   "learn_save_draft",
   "learn_preview_render",
 ]);
+/** An explicitly read-only request may inspect project evidence and save frames or captures in its own task folder.
+ * Allow-list at registration so neither direct calls nor the brief tool dispatcher can reach a writer or another run. */
+const EVIDENCE_TOOLS: ReadonlySet<string> = new Set([
+  "project_get", "timeline_get", "timeline_at", "timeline_transcript", "timeline_frame", "timeline_join_audit",
+  "transcript_get", "transcript_search", "media_profile", "waveform_get", "sound_picture", "source_audio", "watch_video",
+  "screen_text", "screen_reading", "screen_motion", "media_frame", "frame_contact_sheet", "frame_contact_sheet_batch",
+  "faces", "notes_list", "skills_list", "style_guide_get", "attachment_read", "web_capture",
+]);
 /** A learning check reads one request for a standing rule. It can read the editor's skills and offer a rule, and nothing else. */
 const LEARNING_CHECK_TOOLS: ReadonlySet<string> = new Set(["skills_list", "learning_suggest"]);
 /** Only read the recording and playback. The engine saves any resulting To dos. */
@@ -255,6 +263,8 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       // What the server exposes, and no more: what a task is to do is in its prompt, the one source (docs/AI-AGENTS.md rule 1).
       instructions: authoring
         ? "Scarlet exposes the approved change, its timeline and saving the requested skill as tools; an empty MCP resource list is normal."
+        : ctx.task?.context.evidenceOnly
+        ? "Scarlet exposes read-only project tools for collecting evidence and saving task artifacts."
         : ctx.task?.kind === "skill_edit"
         ? "Scarlet exposes the tools for revising one of the editor’s skills; an empty MCP resource list is normal."
         : ctx.task?.kind === "style_guide_edit"
@@ -302,6 +312,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
   const toolParameters = new Map<string, z.ZodTypeAny>();
   /** Whether this session offers a tool: what its harness can use, and the few tools a side check or a skill's revision has. */
   function offers(name: McpToolName): boolean {
+    if (ctx.task?.context.evidenceOnly && !EVIDENCE_TOOLS.has(name)) return false;
     if (name === "source_audio" && !listening(caps, true)) return false;
     if (name === "playback_confirm" && (!ctx.taskId || !(listening(caps, true) || watching(caps, true)))) return false;
     if (name === "watch_video" && !watching(caps, true) && !(caps.sampledVision && ctx.task?.context.watchCheck)) return false;

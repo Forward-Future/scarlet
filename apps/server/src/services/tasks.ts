@@ -259,7 +259,7 @@ export function createTask(
     ` in ${task.projectId}${task.context.threadId !== task.id ? `, thread ${task.context.threadId}` : ""}${task.resumeRootId ? `, resuming ${task.resumeRootId}` : ""}`);
   // What the editor said is read for a standing rule now, beside the request, so a rule reaches Learnings in seconds
   // and whether or not the request finishes.
-  if (!input.wordsRead) startLearningCheck(ctx, task);
+  if (!input.wordsRead && !task.context.evidenceOnly) startLearningCheck(ctx, task);
   return task;
 }
 
@@ -633,8 +633,10 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   // A rule the editor approved is saved now, or goes back to them, and the skill's next one starts.
   skillEditEnded(ctx, saved);
   if (isLayerCheck(saved)) saveLayers(ctx, saved);
-  checkSpokenInstructions(ctx, saved, instructionChanges);
-  checkWatchReviews(ctx, saved, prepared);
+  if (!saved.context.evidenceOnly) {
+    checkSpokenInstructions(ctx, saved, instructionChanges);
+    checkWatchReviews(ctx, saved, prepared);
+  }
   // A follow-up queued behind this task in its thread can start now.
   ctx.bus.taskQueued({ taskId: saved.id, projectId: saved.projectId });
   // A skill's page says how its own request went, and a learning check says nothing.

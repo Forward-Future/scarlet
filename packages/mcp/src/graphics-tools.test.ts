@@ -528,6 +528,15 @@ describe("web_capture", () => {
     headings: [{ text: "Title", box: { left: 0.12345, top: 0.0004, right: 0.98765, bottom: 0.11111 } }],
   });
 
+  it("passes through the post URLs found on the page without fetching them", async () => {
+    const url = "https://example.com/review";
+    const postLinks = ["https://x.com/example/status/1234567890123456789"];
+    routes["POST /projects/prj_1/web-captures"] = () => ({ ...shot(url), postLinks });
+    const c = await connect();
+    expect(firstJson(await call(c, "web_capture", { url })).postLinks).toEqual(postLinks);
+    expect(sentTo("POST /projects/prj_1/web-captures")).toHaveLength(1);
+  });
+
   it("saves the picture under a name from the page's host and rounds heading boxes", async () => {
     routes["POST /projects/prj_1/web-captures"] = () => shot("https://www.example.com/post");
     const c = await connect();
@@ -535,6 +544,7 @@ describe("web_capture", () => {
     const out = firstJson(r);
     expect(out.path).toMatch(/capture-example\.com-\d+\.png$/);
     expect(readFileSync(out.path, "utf8")).toBe("PNGDATA");
+    expect(out.postLinks).toBeUndefined();
     expect(out.headings).toEqual([{ text: "Title", box: { left: 0.123, top: 0, right: 0.988, bottom: 0.111 } }]);
     expect(out).toMatchObject({ width: 1280, height: 2400, title: "Article", text: "Words" });
     expect(body(sentTo("POST /projects/prj_1/web-captures")[0]!)).toEqual({ url: "https://example.com/post", fullPage: true });
