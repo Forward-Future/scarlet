@@ -135,6 +135,33 @@ it("keeps a claimed evidence task read-only at the HTTP boundary and at the edit
   expect((await api("POST", projectPath + "/changes", marker)).status).toBe(201);
 });
 
+it("lets evidence tools inspect other inputs, saved transcript words and guide assets without granting writes", async () => {
+  const task = await claimed("claude", "Inspect transcripts and reference material", { evidenceOnly: true });
+  const id = task.projectId;
+  app.ctx.repos.projects.putMedia(id, { id: "screen", kind: "video", name: "Screen", path: "screen.mp4",
+    hasAudio: false, duration: 10, fps: 30, width: 320, height: 180 }, "ready");
+  const before = app.ctx.repos.projects.get(id);
+  const post = (path: string, body: unknown = {}) => app.app.request("/api" + path, {
+    method: "POST", headers: { Authorization: `Bearer ${accessToken(app.ctx)}`, "Content-Type": "application/json",
+      [TASK_HEADER]: task.id, [ATTEMPT_HEADER]: task.startedAt! }, body: JSON.stringify(body),
+  });
+  const projectPath = `/projects/${id}`, media = projectPath + "/media/screen";
+  const input = await post(media + "/other-input", { words: [[1, 2]], gaps: [[2, 3]] });
+  expect(input.status).toBe(200);
+  expect(await input.json()).toEqual({ available: false, words: [false], gaps: [[]] });
+  // Valid inspection routes reach their own lookup without running a decoder.
+  expect((await post(projectPath + "/dialogue-verbatim", { mediaId: "missing", from: 0, to: 1 })).status).toBe(404);
+  expect((await post("/style-guides/missing/assets/item/read")).status).toBe(404);
+  expect((await post(`/projects/${project.id}/media/screen/other-input`)).status).toBe(403);
+  expect((await post(`/projects/${project.id}/dialogue-verbatim`)).status).toBe(403);
+  expect((await post(media + "/prepare", { kind: "transcript" })).status).toBe(403);
+  expect((await post(media + "/other-input/extra")).status).toBe(403);
+  expect((await post(projectPath + "/dialogue-scan")).status).toBe(403);
+  expect((await post("/style-guides/missing/assets/item")).status).toBe(403);
+  expect(app.ctx.repos.projects.get(id)).toEqual(before);
+  expect(app.ctx.repos.tasks.select("project_id = ?", [id]).map(t => t.id)).toEqual([task.id]);
+});
+
 it("refuses questions and claimed edits on both host reporting routes for an evidence-only run", async () => {
   const task = await claimed("claude", "Collect sources", { evidenceOnly: true });
   const path = `/tasks/${task.id}`, startedAt = task.startedAt;

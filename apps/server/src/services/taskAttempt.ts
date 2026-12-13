@@ -24,7 +24,7 @@ export function requireActiveAttempt(ctx: Ctx, attempt: TaskAttempt | undefined,
 // including editor routes that do not need an attempt to change the project.
 const inspectionPosts = new Set([
   "contact-sheet", "timeline-pictures", "timeline-edges", "picture-activity", "source-audio",
-  "edit-audio", "sound-picture", "watch-clip", "web-captures", "documents/read",
+  "edit-audio", "sound-picture", "watch-clip", "web-captures", "documents/read", "dialogue-verbatim",
 ]);
 const reportPosts = new Set(["events", "usage", "tool-diagnostic", "complete"]);
 
@@ -32,7 +32,12 @@ export function requireEvidenceRequest(method: string, path: string, projectId: 
   if (method === "GET" || method === "HEAD") return;
   if (method === "POST") {
     const project = `/api/projects/${encodeURIComponent(projectId)}/`;
-    if (path.startsWith(project) && inspectionPosts.has(path.slice(project.length))) return;
+    if (path.startsWith(project)) {
+      const route = path.slice(project.length);
+      if (inspectionPosts.has(route) || /^media\/[^/]+\/other-input$/.test(route)) return;
+    }
+    // Reading a library attachment uses its guide and asset IDs instead of a project route.
+    if (/^\/api\/style-guides\/[^/]+\/assets\/[^/]+\/read$/.test(path)) return;
     for (const prefix of [project, "/api/"]) {
       const own = prefix + `tasks/${encodeURIComponent(taskId)}/`;
       if (path.startsWith(own) && reportPosts.has(path.slice(own.length))) return;
