@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { continuousBrollSections, matchesEdit, type KeptCallRanges, type EditRef, type Thread, type ThreadEdit } from "@scarlet/shared";
 import { errorMessage } from "../../lib/client";
-import { requestThreadEdits, useThreadEditKey } from "./threadEditRequest";
+import { requestThreadEdits, threadEditKey, useThreadEditKey } from "./threadEditRequest";
 import { markedRangeOf, useUiStore, withMarkedRange, type AgentContext } from "../../stores/ui";
 import { useProjectStore } from "../../stores/project";
 import { takeUpLatest, useShownCut } from "../../stores/shownCut";
-import { editGroups } from "./threadEditState";
+import { editGroups, type LoadedList } from "./threadEditState";
 import { editReplyTarget, originalReviewRef } from "../../lib/editReviews";
 import { editMoments } from "./EditReferences";
 import { appliedPassCuts, type FirstCutDelivery } from "../../lib/threads";
@@ -13,6 +13,11 @@ import { listMoments, type Moment } from "../../lib/editMoments";
 import { rejectedCallEdits } from "../../lib/passCalls";
 
 const empty: ThreadEdit[] = [];
+
+function timelineList(key: string, edits: ThreadEdit[], keptCalls?: KeptCallRanges) {
+  return { key, keptCalls, edits: edits.filter(e => !e.rejected), rejected: edits.filter(e => e.rejected) };
+}
+
 /** Only project/thread/version-matched markers can start playback. Ignore replies from a previous view. */
 export function useThreadTimeline(projectId: string, head: string | null, thread: Thread | undefined, passes: Map<string, FirstCutDelivery> | undefined, passFocused: boolean) {
   const listKey = useThreadEditKey(projectId, head, thread);
@@ -25,7 +30,7 @@ export function useThreadTimeline(projectId: string, head: string | null, thread
   const owner = JSON.stringify([projectId, thread?.id]);
   const comparison = picked?.owner === owner && picked.compare ? picked.ref : undefined;
   const key = comparison ? JSON.stringify([listKey, comparison.changeId, comparison.spot]) : listKey;
-  useEffect(() => { setPicked(undefined); }, [owner]);
+  useEffect(() => { setPicked(prev => prev?.owner === owner ? prev : undefined); }, [owner]);
   useEffect(() => {
     if (!head || !thread) return;
     let live = true;
@@ -43,7 +48,7 @@ export function useThreadTimeline(projectId: string, head: string | null, thread
       }
       // An edit the editor rejected is no longer in the video: it has no dot, no number and no place among the edits to
       // step through. Its row in the chat's list still opens it, to show where it was.
-      setResult(version === head ? { key, keptCalls, edits: edits.filter(e => !e.rejected), rejected: edits.filter(e => e.rejected) }
+      setResult(version === head ? timelineList(key, edits, keptCalls)
         : { key, error: "The project timeline has changed. Refresh the edit markers." });
     }, error => { if (live) setResult({ key, error: errorMessage(error) }); });
     return () => { live = false; };
@@ -127,6 +132,21 @@ export function useThreadTimeline(projectId: string, head: string | null, thread
     checkIndex: picked?.checkIndex,
     chooseCheck: (checkIndex: number) => setPicked(prev => prev && { ...prev, checkIndex, request: prev.request + 1, paused: false }),
     retry: () => { setResult(undefined); setAttempt(n => n + 1); },
+    // Install the list behind the clicked row (or its prepared comparison) and its selection
+    // together. The normal read above still revalidates it. A saved or stale clock cannot play.
+    chooseListed: (other: Thread, list: LoadedList | undefined, ref: EditRef, single = false, paused = false) => {
+      if (!head || !list?.edits || list.key !== threadEditKey(projectId, head, other)) return false;
+      const edit = list.edits.find(e => !e.rejected && matchesEdit(e, ref));
+      if (!edit || edit.comparisonPending) return false;
+      const ui = useUiStore.getState();
+      if (!ui.agentDraft.trim()) ui.setAgentContext(withMarkedRange(null, markedRangeOf(ui.agentContext)));
+      const compare = !!edit.beforeCut && edit.beforeCut.version !== head;
+      const readKey = compare ? JSON.stringify([list.key, edit.changeId, edit.spot]) : list.key;
+      setResult(timelineList(readKey, list.edits, list.keptCalls));
+      setPicked(prev => ({ owner: JSON.stringify([projectId, other.id]), ref: { changeId: edit.changeId, spot: edit.spot },
+        request: (prev?.request ?? 0) + 1, compare, single, paused }));
+      return true;
+    },
     /**
      * Open an edit. A moment's main edit opens the whole moment, as its row does; any other edit of a moment, or one
      * picked with `single` from under the moment's row, is that edit alone.

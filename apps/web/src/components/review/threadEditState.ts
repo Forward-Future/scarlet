@@ -12,7 +12,7 @@ import { useShownCutStore } from "../../stores/shownCut";
 
 export type ListedEdit = Omit<ThreadEdit, "at">;
 
-type LoadedList = { key: string; threadId: string; edits?: ThreadEdit[]; keptCalls?: KeptCallRanges; head?: string };
+export type LoadedList = { key: string; threadId: string; edits?: ThreadEdit[]; keptCalls?: KeptCallRanges; head?: string };
 const MAX_TAB_LISTS = 256;
 
 /**
@@ -101,7 +101,7 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
   // an open call's view dropped for that moment and the timeline was built twice, every still on it loaded again.
   const sameCut = !current && !!head && loaded?.threadId === thread?.id && loaded?.head === head;
   const located = useMemo(() => applied && (current || sameCut) ? loaded?.edits?.filter(e => !e.rejected) : undefined, [applied, current, sameCut, loaded]);
-  return { keptCalls: loaded?.threadId === threadId ? loaded?.keptCalls : undefined, listed: applied ? live : noEdits, rejected: applied ? rejected : noEdits, located, settled: !applied || !head || current, opening: opening && applied && !!head, head };
+  return { projection: current && loaded.edits ? loaded : undefined, keptCalls: loaded?.threadId === threadId ? loaded?.keptCalls : undefined, listed: applied ? live : noEdits, rejected: applied ? rejected : noEdits, located, settled: !applied || !head || current, opening: opening && applied && !!head, head };
 }
 
 export const noEdits: ListedEdit[] = [];

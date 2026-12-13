@@ -9,7 +9,6 @@ import {
   MonitorLoadOverlay,
   type LeadInFrames,
 } from "./MonitorLoadOverlay";
-import { usePictureWait } from "./usePictureWait";
 import { holdBeforeRelease } from "./useMonitorPicture";
 
 let root: Root;
@@ -45,7 +44,6 @@ function Harness({
   file,
 }: HarnessProps) {
   const monitor = useRef<HTMLDivElement>(null);
-  const pictureWaiting = usePictureWait(monitor);
   return (
     <div ref={monitor} className="watch-monitor">
       {showVideo && (
@@ -59,7 +57,6 @@ function Harness({
       )}
       <MonitorLoadOverlay
         monitor={monitor}
-        pictureWaiting={pictureWaiting}
         openingJoin={openingJoin}
         applyingEdits={applyingEdits}
         disabled={disabled}
@@ -352,4 +349,22 @@ it("captures a playing stream before it releases its bytes and never covers the 
   expect(container.querySelector(".monitor-load-held canvas")).not.toBeNull();
   await act(async () => { container.querySelector("video")!.setAttribute("data-picture-failed", "true"); });
   expect(container.querySelector(".monitor-load-held")).toBeNull();
+});
+
+it("does not carry the previous edit's rendering card or fade over the next edit", async () => {
+  await outgoingPicture();
+  await render({ file: "/slow.mp4", transitionKey: "slow", videoWaiting: true, waitStage: "rendering" });
+  await after(MONITOR_LOAD_GRACE_MS);
+  expect(card()?.textContent).toContain("Rendering");
+  await render({ file: "/next.mp4", transitionKey: "next", videoWaiting: true });
+  expect(card()).toBeNull();
+  expect(container.querySelector(".monitor-load-held canvas")).not.toBeNull();
+  await after(MONITOR_LOAD_GRACE_MS - 1);
+  expect(card()).toBeNull();
+  await after(1);
+  expect(card()?.textContent).toContain("Loading video");
+  await render({ file: "/next.mp4", transitionKey: "next" });
+  expect(overlay()?.dataset.leaving).toBe("true");
+  await render({ file: "/ready.mp4", transitionKey: "ready" });
+  expect(card()).toBeNull();
 });

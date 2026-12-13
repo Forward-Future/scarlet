@@ -32,7 +32,6 @@ import { CachedVideo } from "../components/player/CachedVideo";
 import { MonitorPlayback, PlayerTime } from "../components/player/MonitorPlayback";
 import { MonitorLoadOverlay } from "../components/player/MonitorLoadOverlay";
 import { useReturnPicture } from "../components/player/useMonitorPicture";
-import { usePictureWait } from "../components/player/usePictureWait";
 import { useCutAudio } from "../components/player/useCutAudio";
 import { PreviewRange, timelineHdr, useMonitorCache } from "../components/player/hdrPreview";
 import { CutStream } from "../components/player/CutStream";
@@ -230,8 +229,6 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const playable = !openingJoin && (draftVersion ? !!draft : source ? source.id !== rejectedOriginal || isPlayableMedia(source) : !!head);
   const stage = useRef<HTMLElement>(null);
   const monitor = useRef<HTMLDivElement>(null);
-  // One unified monitor presentation owns slow loads and renders (the play button stays calm).
-  const loading = usePictureWait(monitor);
   const applyingEdits = useCaughtUpStore(s => !!s.caughtUp?.frame);
   const cacheVersion = draftVersion ?? head ?? undefined;
   const cacheSource = source?.kind === "video" ? source.id : undefined;
@@ -371,27 +368,41 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   // The normal card opens on After. Keep just that decoder for the next decision while the
   // current comparison is ready. Its keyed layer becomes the selected layer on Down/Approve/Keep.
   const layers = [];
-  // Every cut of an edit plays After from one file, the whole video as it runs now. A layer on that file keeps its
-  // decoder from cut to cut: opened anew for each, the same file took 212 ms at the median to be ready to play again,
-  // on 350 of 492 cuts opened (2026-11-14). A cut that opened on another file keeps its layer until the next cut.
-  // The decoder parked for the next cut is that cut's own layer once it opens.
-  const shownLayers = useRef(new Map<string, string>());
-  const pairLayer = !pairKey ? undefined : shownLayers.current.get(pairKey)
-    ?? (editedSide?.url ? `whole ${editedSide.joined.version} ${editedSide.url}` : pairKey);
+  // Prefer the exact decoder parked for this cut. On a jump elsewhere in the same
+  // video, seek the open stream or whole file instead of throwing away its buffer.
+  // A short audition file belongs only to its own cut, even on the same version.
+  const afterWindow = reviewCut?.afterWindow ?? nextSelected?.after.window;
+  const previousLayers = useRef<{ key: string; layer: string; playing: boolean; media?: string; shared: boolean }[]>([]);
+  const selected = previousLayers.current.find(l => l.key === pairKey);
+  const media = editedSide && (editedSide.url || !afterWindow)
+    ? JSON.stringify([current.id, revision, formatKey, editedSide.joined.version, editedSide.url]) : undefined;
+  const reusable = media ? previousLayers.current.find(l => l.media === media) : undefined;
+  const pairLayer = selected?.layer ?? reusable?.layer ?? pairKey;
   if (pairKey && pairLayer && pairTimeline && leadIn !== undefined) {
     layers.push({ key: pairKey, layer: pairLayer, before: pairTimeline, beforeUrl: originalUrl, beforeWindow: reviewCut?.beforeWindow ?? beforeMedia?.window,
-      edited: editedSide, afterWindow: reviewCut?.afterWindow ?? nextSelected?.after.window, leadIn,
-      showBefore, showAfter });
+      edited: editedSide, afterWindow, leadIn, showBefore, showAfter });
   }
-  // The decoder that has the whole file open steps to the next cut with a seek. A second one parked on the same
-  // file would only load it again.
-  if (reviewCut && nextCut && nextCut.key !== pairKey && !(pairLayer !== pairKey && nextCut.after.file === editedSide?.url)) {
-    layers.push({ key: nextCut.key, layer: nextCut.key, edited: { joined: nextCut.after, url: nextCut.after.file }, afterWindow: nextCut.after.window, leadIn: nextCut.before.start,
+  // A whole file is already seekable. A separate stream can still warm a distant
+  // section without moving the open decoder away from the current listen.
+  if (reviewCut && nextCut && nextCut.key !== pairKey && !(editedSide?.url && nextCut.after.file === editedSide.url && nextCut.after.version === editedSide.joined.version)) {
+    const layer = nextCut.key === pairLayer ? `standby ${nextCut.key}` : nextCut.key;
+    layers.push({ key: nextCut.key, layer, edited: { joined: nextCut.after, url: nextCut.after.file }, afterWindow: nextCut.after.window, leadIn: nextCut.before.start,
       showBefore: false, showAfter: false });
   }
-  const layerOrder = layers.map(l => `${l.key}\n${l.layer}`).join("\n");
-  const drawnLayers = new Map(layers.map(l => [l.key, l.layer]));
-  useLayoutEffect(() => { shownLayers.current = drawnLayers; }, [layerOrder]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A caption uses the working file directly. A cut often uses that very file for After,
+  // with a different clock. Keep it in one slot across both views, parked on Before.
+  const shared = selected?.playing ? selected.shared : editedSide?.url === workingCache.cache?.url;
+  const workingAfter = paired && shared && editedSide?.url && editedSide.joined.version === shownCut.head ? editedSide : undefined;
+  const parkedAt = workingAfter && !showAfter && leadIn !== undefined ? workingAfter.joined.clock.toMedia(leadIn) : undefined;
+  const parked = parkedAt !== undefined;
+  const monitorFile = paired ? (showAfter || allowStandby ? workingAfter?.url : undefined) : openingJoin ? undefined : fullVideoUrl;
+
+  // CutSide locks its source for the duration of the listen. A file finishing
+  // in the background doesn't change which decoder we can reuse.
+  const drawnLayers = layers.map(({ key, layer, showAfter }) => ({
+    key, layer, playing: showAfter, shared: showAfter && !!workingAfter, media: showAfter ? (selected?.playing ? selected.media : media) : undefined,
+  }));
+  useLayoutEffect(() => { previousLayers.current = drawnLayers; });
   // A joined audition can play a different file with gaps skipped. Hovering
   // samples the version drawn on the timeline, including footage in those gaps.
   const originalHoverUrl = source?.kind === "video" && source.id !== rejectedOriginal && canPlayOriginal(source)
@@ -1070,7 +1081,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
                 <CutSide project={current.project} timeline={before} url={beforeUrl} window={beforeWindow}
                   label={draftVersion ? "Suggested video" : "The video"} fps={settings.fps} active={active} parkedAt={!showBefore ? leadIn : undefined} />
               </div>}
-              {edited && (showAfter || allowStandby) && <div key="after" className="absolute inset-0" inert={!showAfter} data-parked={!showAfter || undefined}
+              {edited && (showAfter || allowStandby) && !(monitorFile && edited.url === monitorFile && edited.joined.version === shownCut.head) && <div key="after" className="absolute inset-0" inert={!showAfter} data-parked={!showAfter || undefined}
                 style={{ zIndex: showAfter ? 1 : 0, ...!showAfter && { opacity: 0, pointerEvents: "none" } }} aria-hidden={!showAfter || undefined}>
                 <CutSide key={edited.joined.version} project={current.project} timeline={edited.joined.timeline} url={edited.url} window={afterWindow}
                   joins={edited.joined.clock} label={edited.url ? "The video" : "Suggested video"} fps={settings.fps} active={active}
@@ -1078,12 +1089,18 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
               </div>}
             </div>;
           })}
-          {!paired && (openingJoin || (draftVersion && !draft && !fullVideoUrl && !joined) ? <div className="absolute inset-0 grid place-content-center gap-2 p-4 text-center text-sm text-muted" role="status">
+          {monitorFile && <div className="absolute inset-0" data-parked={parked || undefined}
+            inert={parked} aria-hidden={parked || undefined}
+            style={parked ? { opacity: 0, pointerEvents: "none" } : undefined}>
+            <CachedVideo key={`${monitorFile}:${formatKey}`} url={monitorFile} frameAspect={mockCanvasAspect}
+              label={source?.name ?? (draftVersion && !workingAfter ? "Suggested video" : "The video")}
+              preview={!source && !showingHdr} hidden={false} active={active} autoPlay={!!source && autoPlaySource} fps={settings.fps}
+              joins={workingAfter?.joined.clock ?? joined?.clock} parkedAt={parkedAt} onHdrFallback={showingHdr ? hdr?.fail : undefined} />
+          </div>}
+          {!paired && !monitorFile && (openingJoin || (draftVersion && !draft && !fullVideoUrl && !joined) ? <div className="absolute inset-0 grid place-content-center gap-2 p-4 text-center text-sm text-muted" role="status">
             {draftFailed ? <>Couldn’t open this version.<button className="btn-ghost" onClick={onRetryDraft}>Retry</button></>
               : !openingJoin && "Opening the suggestion…"}
-          </div> : fullVideoUrl ? <CachedVideo key={`${fullVideoUrl}:${formatKey}`} url={fullVideoUrl} frameAspect={mockCanvasAspect} label={source?.name ?? (draftVersion ? "Suggested video" : "The video")}
-            preview={!source && !showingHdr} hidden={false} active={active} autoPlay={!!source && autoPlaySource} joins={joined?.clock} onHdrFallback={showingHdr ? hdr?.fail : undefined} />
-          : joined ? <div className="absolute inset-0">
+          </div> : joined ? <div className="absolute inset-0">
             <CutStream key={`${joined.version}:${formatKey}`} project={current.project} timeline={joined.timeline} version={joined.version} joins={joined.clock} proposed onStart={noop} />
           </div> : draftVersion && draft ? <div className="absolute inset-0">
             <CutStream key={`${draftVersion}:${formatKey}`} project={current.project} timeline={draft} version={draftVersion} proposed onStart={noop} />
@@ -1094,7 +1111,6 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
             <SelectedCutFrame key={JSON.stringify([fullVideoUrl, selectedFrameUrl])} time={selectedTime} url={selectedFrameUrl} fps={fps} />}
           <MonitorLoadOverlay
             monitor={monitor}
-            pictureWaiting={loading}
             openingJoin={!!openingJoin}
             openingDraft={!!draftVersion && !draft && !fullVideoUrl && !joined}
             audioOnly={source?.kind === "audio"}

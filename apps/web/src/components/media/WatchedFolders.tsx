@@ -6,6 +6,7 @@ import { desktop } from "../../lib/desktop";
 import { trackSave } from "../../lib/pendingSaves";
 import { visibleName } from "../../lib/fileName";
 import { ConfirmDialog, Icon, InlineError } from "../ui/primitives";
+import { TipButton } from "../ui/TipButton";
 
 function FolderRow({ watch, onStop }: { watch: WatchedFolder; onStop(): Promise<void> }) {
   const [stopping, setStopping] = useState(false);
@@ -100,10 +101,10 @@ export function WatchedFolders({ projectId, projectName, header, compact, notice
   };
 
   return <>
-    {createPortal(<button type="button" className="btn-quiet media-header-add" disabled={picking} onClick={() => void choose()}
-      title="Watch a folder for new media" aria-label="Watch folder">
-      <Icon name="folder" size={14} /><span className={compact ? "sr-only" : undefined}>Watch folder</span>
-    </button>, header)}
+    {createPortal(<TipButton className={compact ? "btn-icon" : "btn-quiet"} disabled={picking} onClick={() => void choose()}
+      tip="Watch a folder for new media" aria-label="Watch folder">
+      <Icon name="watch-folder" size={compact ? 17 : 16} />{!compact && "Watch folder"}
+    </TipButton>, header)}
     {folders.length > 0 && <section aria-label="Watched folders" className="mb-3 border-b border-seam pb-1.5 text-[12px] [overflow-wrap:anywhere]">
       <h3 className="text-[11.5px] font-medium text-dim">Watched folders</h3>
       <ul className="divide-y divide-seam">{folders.map(watch =>

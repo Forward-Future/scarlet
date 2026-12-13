@@ -1,6 +1,6 @@
 import { ScarletApiError } from "@scarlet/shared";
 import type { HandoffFile } from "@scarlet/shared";
-import { CaptionExportError, captionExportHttpStatus, captionExportRange, captionTracks, exactRate, handoffFileNames, handoffLosses, handoffReadMe, styledCaptionFile, timelineToSrt, toCaptions, toFcpxml, toOtio, usedMedia, type HandoffSource } from "@scarlet/timeline";
+import { CaptionExportError, captionExportHttpStatus, captionExportRange, captionTracks, exactRate, handoffFileNames, handoffLosses, handoffReadMe, styledCaptionFile, timelineToSrt, toCaptions, toFcpxml, toOtio, toPremiereXml, usedMedia, type HandoffSource } from "@scarlet/timeline";
 import type { Project, Timeline } from "@scarlet/timeline";
 
 export function otioDataUrl(project: Project, tl: Timeline | undefined): string {
@@ -25,7 +25,7 @@ export function handoffFiles(project: Project, tl: Timeline, folder: string): Ha
   const assets = usedMedia(project, tl);
   const names = handoffFileNames(assets.map(a => a.name));
   const sources = new Map<string, HandoffSource>(assets.map((a, i) => [a.id, {
-    url: `file://${encodeURI(`${folder}/Media/${names[i]}`)}`, fileName: names[i]!, hasVideo: a.kind !== "audio", hasAudio: a.hasAudio !== false,
+    url: `file://${encodeURI(`${folder}/Media/${names[i]}`)}`, fileName: names[i]!, hasVideo: a.kind !== "audio", hasAudio: a.kind !== "image" && a.hasAudio !== false, still: a.kind === "image",
     rate: a.fps ? exactRate(a.fps).rate : undefined, width: a.width, height: a.height, duration: a.duration ?? 0,
   }]));
   const tracks = captionTracks(tl);
@@ -37,9 +37,10 @@ export function handoffFiles(project: Project, tl: Timeline, folder: string): Ha
   });
   const files: HandoffFile[] = [
     { path: `${base}.fcpxml`, text: toFcpxml(project, tl, sources) },
+    { path: `${base} Premiere.xml`, text: toPremiereXml(project, tl, sources) },
     { path: `${base}.otio`, text: JSON.stringify(toOtio(project, tl, { sources }), null, 2) },
     ...captions, ...styled,
-    { path: "Read me.txt", text: handoffReadMe({ projectName: project.name, timelineFiles: { fcpxml: `${base}.fcpxml`, otio: `${base}.otio` },
+    { path: "Read me.txt", text: handoffReadMe({ projectName: project.name, timelineFiles: { fcpxml: `${base}.fcpxml`, otio: `${base}.otio`, premiere: `${base} Premiere.xml` },
       captionFiles: captions.map(c => c.path), styledFiles: styled.map(c => c.path), losses: handoffLosses(project, tl, sources), warnings: [] }) },
     ...names.map(name => ({ path: `Media/${name}`, source: "/sample.mp4", size: 0 })),
   ];

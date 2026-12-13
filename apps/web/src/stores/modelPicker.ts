@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
 import { ChatModel } from "@scarlet/timeline";
-import { ModelTuning as SavedTuning, isExtraProvider, OPT_IN_PROVIDERS, RECOMMENDED_MODELS, type AgentEffort, type AgentId, type ModelOptions } from "@scarlet/shared";
+import { AgentId, ModelTuning as SavedTuning, isExtraProvider, OPT_IN_PROVIDERS, RECOMMENDED_MODELS, type AgentEffort, type ModelOptions } from "@scarlet/shared";
 import type { AgentPick } from "../lib/desktop";
 import type { OnlineAgent } from "./hosts";
 
@@ -70,6 +70,9 @@ interface ModelPreferences {
   /** Copied into each new project when it is created. */
   defaultProjectModel?: AgentPick;
   setDefaultProjectModel(model: AgentPick): void;
+  /** Last tab browsed in Manage visible models, independent of the model used for edits. */
+  settingsProvider?: AgentId;
+  setSettingsProvider(provider: AgentId): void;
   /** Last effort and speed per model, keyed by [project ID, model key] for a project or by model key for the app. */
   tuningByModel: Record<string, ModelTuning>;
   setVisible(keys: string[], visible: boolean): void;
@@ -145,6 +148,7 @@ function restorePreferences(raw: unknown, current: ModelPreferences): ModelPrefe
   const saved = raw as Partial<ModelPreferences>;
   const keys = (list: unknown) => Array.isArray(list) ? list.filter((k): k is string => typeof k === "string") : [];
   const model = ChatModel.safeParse(saved.defaultProjectModel);
+  const provider = AgentId.safeParse(saved.settingsProvider);
   const tuningByModel: Record<string, ModelTuning> = {};
   for (const [key, value] of Object.entries(saved.tuningByModel ?? {})) {
     const tuning = SavedTuning.safeParse(value);
@@ -154,6 +158,7 @@ function restorePreferences(raw: unknown, current: ModelPreferences): ModelPrefe
     ...current,
     hidden: keys(saved.hidden), shown: keys(saved.shown), favorites: keys(saved.favorites),
     defaultProjectModel: model.success ? model.data : undefined,
+    settingsProvider: provider.success ? provider.data : undefined,
     tuningByModel,
   };
 }
@@ -164,6 +169,7 @@ export const useModelPreferences = create<ModelPreferences>()(persist((set) => (
   shown: [],
   favorites: [],
   setDefaultProjectModel: (defaultProjectModel) => set({ defaultProjectModel }),
+  setSettingsProvider: (settingsProvider) => set({ settingsProvider }),
   tuningByModel: {},
   setVisible: (keys, visible) => set((state) => {
     // A model explicitly shown by the editor should stay visible even if a later

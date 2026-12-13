@@ -80,8 +80,8 @@ it("creates a 9:16 version with Enter, switches back, renames, and deletes clean
   // Always visible on Main by default now that Video versions graduated out of Alpha.
   const pill = el.querySelector<HTMLButtonElement>(".version-pill")!;
   expect(pill).not.toBeNull();
-  expect(pill.textContent).toContain("Main");
-  expect(pill.textContent).toContain("16:9");
+  expect(pill.textContent).toBe("Main");
+  expect(pill.title).toContain("Main · 16:9");
 
   // Open menu -> only 1 version so Delete is hidden, then click New version…
   await click(pill);
@@ -104,8 +104,8 @@ it("creates a 9:16 version with Enter, switches back, renames, and deletes clean
     branch: "Shorts",
     settings: { aspect: "9:16", width: 1080, height: 1920 },
   });
-  expect(el.querySelector(".version-pill")?.textContent).toContain("Shorts");
-  expect(el.querySelector(".version-pill")?.textContent).toContain("9:16");
+  expect(pill.textContent).toBe("Shorts");
+  expect(pill.title).toContain("Shorts · 9:16");
 
   // Rename Shorts -> Reels
   await click(el.querySelector(".version-pill")!);
@@ -130,7 +130,7 @@ it("creates a 9:16 version with Enter, switches back, renames, and deletes clean
   });
 });
 
-it("marks the version Scarlet is editing in the menu, and not while editing is paused", async () => {
+it("shows other active mixes before opening the menu and clears both indicators on pause", async () => {
   const db = buildDb();
   const baseProject = db.projects[0]!;
   const mainSettings: typeof baseProject.settings = { ...baseProject.settings, aspect: "16:9", width: 1920, height: 1080 };
@@ -162,7 +162,12 @@ it("marks the version Scarlet is editing in the menu, and not while editing is p
     },
   });
   await act(async () => { root.render(<VersionSwitcher />); });
-  await click(el.querySelector(".version-pill")!);
+  const pill = el.querySelector<HTMLButtonElement>(".version-pill")!;
+  expect(pill.querySelector(".req-mark[data-state=working]")).not.toBeNull();
+  expect(pill.textContent).toBe("Main");
+  expect(pill.title).toBe("Main · 16:9\nScarlet is editing Shorts");
+  expect(pill.getAttribute("aria-label")).toBe("Mix: Main, 16:9. Scarlet is editing Shorts");
+  await click(pill);
 
   const rows = [...el.querySelectorAll(".version-row")];
   const mainRow = rows.find(r => r.textContent?.includes("Main"))!;
@@ -177,6 +182,44 @@ it("marks the version Scarlet is editing in the menu, and not while editing is p
     useProjectStore.setState({ current: { ...cur, project: { ...cur.project, editingPaused: true } } });
   });
   expect(el.querySelector(".version-row-editing")).toBeNull();
+  expect(pill.querySelector(".req-mark")).toBeNull();
+  expect(pill.title).toBe("Main · 16:9\nSwitch mix or create a new one");
+});
+
+it("uses one ring for all other mixes and names each once as work changes", async () => {
+  const db = buildDb();
+  const project = { ...db.projects[0]!, branch: "Shorts" };
+  const template = db.tasks.find(t => t.kind === "edit")!;
+  const task = (id: string, branch?: string) => ({
+    ...template, id, context: { branch }, state: "running" as const,
+  });
+  const current = task("shorts", "Shorts");
+  const main = task("main");
+  const trailer = task("trailer", "Trailer");
+  useProjectStore.setState({ current: {
+    id: project.id, project, timeline: null, media: project.media, changes: [], notes: [], renders: [],
+    tasks: [current, { ...main, state: "queued" }, { ...trailer, state: "waiting_for_user" }], taskEvents: {},
+  } });
+  await act(async () => { root.render(<VersionSwitcher />); });
+  const pill = el.querySelector<HTMLButtonElement>(".version-pill")!;
+  expect(pill.querySelector(".req-mark")).toBeNull();
+
+  await act(async () => {
+    for (const update of [main, task("also_main"), { ...trailer, state: "claimed" as const }]) {
+      useProjectStore.getState().applyEvent({ type: "task.updated", projectId: project.id, task: update });
+    }
+  });
+  expect(pill.textContent).toBe("Shorts");
+  expect(pill.querySelectorAll(".req-mark")).toHaveLength(1);
+  expect(pill.title.split("\n")[1]?.replace("Scarlet is editing ", "").split(", ").sort()).toEqual(["Main", "Trailer"]);
+
+  await act(async () => {
+    for (const update of [main, task("also_main"), trailer]) {
+      useProjectStore.getState().applyEvent({ type: "task.updated", projectId: project.id, task: { ...update, state: "done" } });
+    }
+  });
+  expect(pill.querySelector(".req-mark")).toBeNull();
+  expect(pill.getAttribute("aria-label")).toBe("Mix: Shorts, 16:9");
 });
 
 it("explains what a mix is from the ? icon next to Mixes in the dropdown", async () => {

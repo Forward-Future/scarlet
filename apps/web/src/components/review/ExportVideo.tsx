@@ -354,7 +354,7 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
       return [captionFormat.toUpperCase(), outDuration ? lengthLabel(outDuration) : undefined].filter(Boolean).join(" · ");
     }
     if (!handoff) return undefined;
-    return ["FCPXML", "OTIO", withAudio ? "WAV" : handoff.bytes !== undefined ? fmtBytes(handoff.bytes) : undefined].filter(Boolean).join(" · ");
+    return ["FCPXML", "Premiere XML", "OTIO", withAudio ? "WAV" : handoff.bytes !== undefined ? fmtBytes(handoff.bytes) : undefined].filter(Boolean).join(" · ");
   })();
 
   const retryLabel = failed && job.file.format === format ? "Retry" : "Export";
@@ -636,11 +636,16 @@ function HandoffSummary({ summary, audio, onAudioChange }: {
     <div className="export-section text-[12.5px] leading-relaxed">
       <p className="text-muted text-pretty">A folder for finishing the video in DaVinci Resolve, Final Cut Pro or Premiere Pro.</p>
       <ul className="list-disc space-y-1 pl-4 text-fg">
-        <li>The timeline: cuts, tracks, zooms, volume, fades, markers and graphics</li>
+        <li>The timeline with cuts, tracks, markers and graphics</li>
         <li>A copy of the footage{summary.files ? <span className="text-muted whitespace-nowrap"> · {summary.files} {summary.files === 1 ? "file" : "files"}{summary.bytes !== undefined ? `, ${fmtBytes(summary.bytes)}` : ""}</span> : null}</li>
         {summary.captions && <li>The captions, as a SubRip file</li>}
         <li>A Read me with how to open it in each app</li>
       </ul>
+      <p className="mt-2 text-muted text-pretty">
+        In Premiere, open the Premiere XML file to trim picture and sound together. Check zooms and levels after import.
+        Transitions become cuts. OTIO drops clip links, zooms and volume.
+        {summary.hasAudio && " To keep audio effects, include processed audio below. The effects are fixed in the WAV files."}
+      </p>
       {summary.hasAudio && (
         <details className="export-divider">
           <summary className="cursor-pointer text-fg">Audio options{audio && <span className="text-muted"> · WAV included</span>}</summary>
