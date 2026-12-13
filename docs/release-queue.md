@@ -1,0 +1,70 @@
+# Shipping Scarlet from either Mac
+
+Use the queue only for the maintainer’s own changes after an explicit request to ship.
+Both Macs use the same GitHub repository. Only the designated Mac Studio publishes.
+No web server, personal token file, shared filesystem or direct connection between Macs is required.
+
+## Submit and follow a change
+
+Use Python 3.9 or newer and the GitHub CLI signed in as the maintainer.
+After checking the exact revision locally, reviewing it and confirming required checks, run these commands.
+Replace PR and SHA with the number and the full 40-character revision you checked.
+
+```sh
+python3 scripts/release_queue.py enqueue PR SHA
+python3 scripts/release_queue.py wait PR SHA
+```
+
+Use `status PR SHA` for a single poll or `withdraw PR SHA` to withdraw a pending request before merge.
+Inspect the open queue with `python3 scripts/release_queue.py inspect`.
+After merge the request stays pending until the public release is verified.
+Use the original SHA to check the result after GitHub closes the source PR.
+A new commit needs a new review and submission. Never enable GitHub auto-merge for these requests.
+
+The request is a public GitHub commit status scoped to this PR and revision.
+The coordinator accepts only an exact request created by the maintainer on their own
+open, non-draft, same-repository PR targeting main. Keep all account credentials private.
+Do not run untrusted code with the maintainer’s credentials or grant those credentials to CI.
+
+## How batching works
+
+The Studio waits two minutes from the oldest eligible request. While a release is running,
+new requests accumulate for the next batch. The coordinator takes the shared locks, refreshes
+the clean deployment checkout, and checks membership again. It combines the approved commits
+in request order without editing the checkout. Multiple requests use one temporary pull request
+with all original commits as ancestors. A single request uses its original pull request.
+Both paths require the live protected checks and a review check. A base change invalidates the
+candidate. The coordinator never relaxes branch protection.
+
+A conflicting change gets an error on its original status. Once the other changes land,
+resolve the conflict on the source branch and verify the revised change before submitting again.
+Failed combined checks split the group into smaller candidates. New requests wait for the next
+group. A failed release after merge stays under the same locks while the release watchdog runs.
+Inspect and repair the existing Desktop run if necessary. Do not start a second deployment.
+
+Only a merge to main starts publication. Before reporting success the coordinator checks that
+the newest integrated main includes every approved head, verifies the successful Desktop run
+and stable tag, checks the public feed and all seven package digests, verifies all five updater
+signatures, and checks the source revision in both Mac bundles.
+
+## Studio operations
+
+The installed coordinator runs as a per-user LaunchAgent and needs the Studio awake with
+the publishing account logged in. Requests persist on GitHub while it is offline.
+Keep the existing shared deployment checkout on main with origin/main as upstream.
+The installer checks the Studio model, account, checkout, existing locks and Python cryptography
+dependency. Review the local paths in `scripts/release_queue.py` before moving the service.
+
+```sh
+python3 -B scripts/test_release_queue.py
+python3 -B scripts/install_studio.py
+launchctl print "gui/$(id -u)/ai.forwardfuture.scarlet-release-queue"
+tail -n 20 ~/.codex/scarlet-release/{worker,error}.log
+```
+
+For upgrades wait until there is no active batch, install the reviewed files, then use
+`launchctl kickstart -k "gui/$(id -u)/ai.forwardfuture.scarlet-release-queue"`.
+To stop between releases use `launchctl bootout "gui/$(id -u)/ai.forwardfuture.scarlet-release-queue"`.
+Keep the journal in `~/.codex/scarlet-release/queue.json`. After an interruption the worker
+uses it to find the existing candidate or merged commit and resume verification.
+Never discard the journal or unlock a deployment to force a later one through.
