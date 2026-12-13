@@ -995,7 +995,20 @@ it("spans a lone raw clip full width and places Preparing N files beside Pause i
   });
 });
 
-it("keeps Add files visible and names the three icon shortcuts when all sources are available", async () => {
+it("keeps Add files last in the header and tab order when a folder opens", async () => {
+  vi.spyOn(client, "IS_DESKTOP", "get").mockReturnValue(true);
+  vi.spyOn(client, "localRequest").mockResolvedValue({ folders: [] });
+  await showMedia({ drawer: true, media: [fixtureVideo({ folder: "Shoot" })] }, async container => {
+    const labels = () => [...container.querySelectorAll(".drawer-head-actions button")].map(b => b.getAttribute("aria-label") ?? b.textContent?.trim());
+    const first = labels();
+    expect(first).toContain("Watch folder");
+    expect(first.at(-1)).toBe("Add files");
+    await act(async () => container.querySelector<HTMLButtonElement>(".media-folder-item")!.click());
+    expect(labels()).toEqual(first);
+  });
+});
+
+it("keeps Add files visible and names the folder and import shortcuts when all sources are available", async () => {
   vi.spyOn(client, "IS_DESKTOP", "get").mockReturnValue(true);
   vi.spyOn(client, "localRequest").mockResolvedValue({ folders: [] });
   vi.spyOn(linkedDevices, "useDeviceList").mockReturnValue({
@@ -1011,8 +1024,8 @@ it("keeps Add files visible and names the three icon shortcuts when all sources 
     const actions = container.querySelector(".drawer-head-actions")!;
     expect(actions.textContent?.trim()).toBe("Add files");
     const icons = [...actions.querySelectorAll<HTMLButtonElement>("button[aria-label]")];
-    expect(icons.map(button => button.getAttribute("aria-label"))).toEqual(["Watch folder", "From another computer…", "Add files from Google Drive"]);
-    const tips = ["Watch a folder for new media", "Add videos from another computer", "Add files from Google Drive"];
+    expect(icons.map(button => button.getAttribute("aria-label"))).toEqual(["New folder", "Watch folder", "From another computer…", "Add files from Google Drive"]);
+    const tips = ["New folder", "Watch a folder for new media", "Add videos from another computer", "Add files from Google Drive"];
     for (const [index, button] of icons.entries()) {
       expect(button.querySelector("svg")).not.toBeNull();
       await act(() => { button.dispatchEvent(new FocusEvent("focusin", { bubbles: true })); });

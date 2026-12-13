@@ -14,18 +14,21 @@ export function MediaDrawer({ uploads, notice, openId, onPlay, onClose }: {
   onClose(): void;
 }) {
   const [folder, setFolder] = useState("");
+  const [folderSlot, setFolderSlot] = useState<HTMLSpanElement | null>(null);
   const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null);
   useEffect(() => () => useMediaDragStore.getState().cancel(), []);
   return <>
     <Drawer open modal={false} dismissOutsideIgnore="[data-media-toggle], [data-media-drag-ghost]" title="Media" width={600} onClose={onClose}
-      headerAction={<div ref={setHeaderSlot} className="drawer-head-actions flex flex-wrap items-center justify-end gap-1" />}
+      headerAction={<div ref={setHeaderSlot} className="drawer-head-actions flex flex-wrap items-center justify-end gap-1">
+        <span className="contents" ref={setFolderSlot} />
+      </div>}
       wrapContents={contents => (
         <Dropzone className="flex flex-1 min-h-0 flex-col" label="Drop to add files" notice={notice}
           onPaths={folder ? paths => uploads.startPaths(paths, { folder }) : uploads.startPaths}>
           {contents}
         </Dropzone>
       )}>
-      <MediaPage folder={folder} onFolder={setFolder} uploads={uploads} openId={openId} headerSlot={headerSlot} inDrawer onPlay={onPlay} />
+      <MediaPage folder={folder} onFolder={setFolder} uploads={uploads} openId={openId} headerSlot={headerSlot} folderSlot={folderSlot} inDrawer onPlay={onPlay} />
     </Drawer>
     <MediaDragGhost />
   </>;

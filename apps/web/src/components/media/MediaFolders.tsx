@@ -7,13 +7,14 @@ import { visibleName } from "../../lib/fileName";
 import { trackSave } from "../../lib/pendingSaves";
 import { useProjectStore } from "../../stores/project";
 import { ConfirmDialog, Icon, InlineError } from "../ui/primitives";
+import { TipButton } from "../ui/TipButton";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
 import type { MediaFolder } from "./mediaFolderIndex";
 import "./mediaFolders.css";
 
 type Location = { projectId: string; folder: string; folders: MediaFolder[] };
-export function MediaFolders({ projectId, folder, folders, onOpen, header, editable, children }: Location & {
-  onOpen(path: string): void; header?: HTMLElement | null; editable: boolean; children?: React.ReactNode;
+export function MediaFolders({ projectId, folder, folders, onOpen, header, compact, editable, children }: Location & {
+  onOpen(path: string): void; header?: HTMLElement | null; compact?: boolean; editable: boolean; children?: React.ReactNode;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -35,8 +36,9 @@ export function MediaFolders({ projectId, folder, folders, onOpen, header, edita
     } catch (e) { setError(errorMessage(e)); }
     finally { setBusy(false); }
   };
+  const begin = () => { setError(""); setDraft(""); };
   const start = editable && <button type="button" className="media-new-folder" title="New folder"
-    onClick={() => { setError(""); setDraft(""); }}><Icon name="plus" size={13} /> New folder</button>;
+    onClick={begin}><Icon name="plus" size={13} /> New folder</button>;
   return <>
     {folder || folders.length ? <div className="media-folder-bar">
       <nav aria-label="Current media folder">
@@ -48,7 +50,9 @@ export function MediaFolders({ projectId, folder, folders, onOpen, header, edita
         </Fragment>)}
       </nav>
       {start}
-    </div> : header ? createPortal(start, header) : null}
+    </div> : header && editable ? createPortal(compact
+      ? <TipButton className="btn-icon" tip="New folder" onClick={begin}><Icon name="folder-plus" size={17} /></TipButton>
+      : start, header) : null}
     {children}
     {(entries.length > 0 || draft !== null) && <div className="media-folders">
       {draft !== null && <form data-escape-owner onSubmit={event => { event.preventDefault(); void create(); }}>
