@@ -6,6 +6,7 @@ import { createProject, emptyTimeline, makeMediaClip, Transform } from "@scarlet
 import { resolveFfmpeg, runCapture } from "./exec.js";
 import { buildFilterGraph } from "./graph.js";
 import { nativePlan } from "./nativePlan.js";
+import { probeMedia } from "./probe.js";
 import { segmentKey } from "./segmentKey.js";
 
 let dir: string;
@@ -15,8 +16,8 @@ const ff = async (...args: string[]) => (await runCapture(resolveFfmpeg(), ["-v"
 beforeAll(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), "scarlet-picture-clock-")); });
 afterAll(async () => { await fs.rm(dir, { recursive: true, force: true }); });
 
-function fixture(rate: number) {
-  const project = createProject("Clock", { width, height, fps });
+function fixture(rate: number, projectFps = fps) {
+  const project = createProject("Clock", { width, height, fps: projectFps });
   const asset = { id: "a", name: "Video", kind: "video" as const, path: rate + ".mkv", hash: "source",
     width, height, fps: rate, hasAlpha: false, hasAudio: false,
     previewClock: { frameRate: Number.isInteger(rate) ? rate + "/1" : "30000/1001", startPts: 0, videoStart: 0 } };
@@ -24,9 +25,9 @@ function fixture(rate: number) {
   const timeline = emptyTimeline(project.id);
   const clip = makeMediaClip(asset.id, 0.5, 8.5, 13 / fps);
   timeline.tracks[0]!.clips = [clip];
-  const render = async (start: number, end: number, proxy?: { file: string; start: number }) => {
-    const graph = await buildFilterGraph(project, timeline, { start: start / fps, end: end / fps }, {
-      mediaRoot: dir, width, height, pictureOnly: true,
+  const render = async (start: number, end: number, proxy?: { file: string; start: number }, singleFrame = false) => {
+    const graph = await buildFilterGraph(project, timeline, { start: start / projectFps, end: end / projectFps }, {
+      mediaRoot: dir, width, height, pictureOnly: true, singleFrame,
       pictureSource: proxy ? async () => proxy : undefined,
     });
     try {
@@ -286,6 +287,55 @@ it.each([[4, 1], [5, 1.23], [6, 0.97], [10, 1.01]])(
       { quality: "delivery", pictureOnly: true, previousMix: old ? 5 : undefined });
     expect(key(false)).not.toBe(key(true));
   });
+
+it.each([
+  { frames: 553, rate: 29.97045279246178, placement: 2, preview: 514, delivery: 254 },
+  { frames: 444, rate: 29.970389737426583, placement: 16918, preview: 17308, delivery: 17238 },
+])("keeps all $frames generated pictures despite a small ProRes timestamp drift", async ({ frames, rate, placement, preview, delivery }) => {
+  const canvas = 29.970042086623245;
+  const { asset, clip, project, timeline, render } = fixture(rate, canvas);
+  const file = path.join(dir, `generated-${frames}.mov`);
+  // The source picture at each section boundary is a fraction of a millisecond before the seek.
+  // Different shades catch both a missing last frame and a section that starts one picture late.
+  await ff("-f", "lavfi", "-i", `color=white:s=${width}x${height}:r=30000/1001,format=yuva444p,geq=lum='60+mod(N,150)':cb=128:cr=128:a=255`,
+    "-frames:v", String(frames), "-vf", `settb=1/913367,setpts=round(N*913367/${rate})`,
+    "-fps_mode", "passthrough", "-enc_time_base", "1:913367", "-video_track_timescale", "913367",
+    "-c:v", "prores_ks", "-profile:v", "4444", file);
+  const source = await probeMedia(file);
+  delete project.media[0]!.previewClock;
+  Object.assign(asset, { kind: "graphic", graphic: { source: "card.html" }, hasAlpha: true,
+    path: path.basename(file), fps: source.fps, duration: source.duration });
+  Object.assign(clip, { timelineIn: placement / canvas, sourceIn: 0, sourceOut: frames / source.fps });
+  const end = placement + frames, stride = width * height * 1.5;
+  const whole = await render(placement, end + 1);
+  expect(whole[(frames - 1) * stride]).toBeGreaterThan(45);
+  expect(whole[frames * stride]).toBe(16);
+  for (const start of [preview, delivery, end - 1]) {
+    const section = await render(start, end + 1);
+    expect(section.equals(whole.subarray((start - placement) * stride)), `section at ${start}`).toBe(true);
+    // The macOS worker can composite ProRes 4444 natively. Other platforms use the graph above.
+    if (process.platform === "darwin") {
+      const plan = await nativePlan(project, timeline, { start: start / canvas, count: end + 1 - start,
+        mediaRoot: dir, width, height, format: "bgra" });
+      expect(plan?.frames.map(f => f[0] && Math.round(f[0].time * source.fps))).toEqual(
+        Array.from({ length: end + 1 - start }, (_, i) => start + i === end ? undefined : start + i - placement));
+    }
+  }
+  const paused = await render(end - 1, end, undefined, true);
+  expect(paused.equals(whole.subarray((frames - 1) * stride, frames * stride))).toBe(true);
+  const range = { start: preview / canvas, end: end / canvas };
+  const key = (old: boolean) => segmentKey(project, timeline, range,
+    { quality: "preview", pictureOnly: true, previousMix: old ? 5 : undefined });
+  expect(key(false)).not.toBe(key(true));
+  // A genuine overrun must reveal the layer underneath, even on the very first tick after EOF.
+  clip.sourceOut += 2 / canvas;
+  const overrun = await render(placement, end + 2);
+  expect(overrun[frames * stride]).toBe(16);
+  expect(overrun[(frames + 1) * stride]).toBe(16);
+  Object.assign(asset, { kind: "video" });
+  clip.sourceOut = frames / source.fps;
+  expect(key(false)).toBe(key(true));
+});
 
 it("preserves a graphic's transparent tail and never shows the next frame beyond a trim", async () => {
   const { asset, clip, render } = fixture(5);
