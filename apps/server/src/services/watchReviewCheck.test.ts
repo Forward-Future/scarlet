@@ -244,6 +244,123 @@ it("makes no changes when every finding was resolved, and retries once if head m
   expect(reviewRepairs()).toHaveLength(0);
 });
 
+it.each([false, true])("keeps findings outside a chart changed during final review (retry: %s)", retry => {
+  const { ctx } = app;
+  const { task, watchedVersion, graphicChange } = setupEditWithWatch("none");
+  done(task, "Done");
+  if (retry) {
+    ctx.db.transaction(() => completeTask(ctx, checks()[0]!, { state: "failed", interrupted: true, error: "Worker lost" }), "immediate")();
+  }
+  const review = checks().at(-1)!;
+  expect(!!review.context.recheckingWatchReview).toBe(retry);
+
+  // An independent request revises the earlier graphic while the reviewer is watching the whole video.
+  proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: makeEdit().id, intent: "requested", description: "Dimmed the chart", skipRender: true,
+    ops: [{ op: "updateClip", clipId: "g1", patch: { opacity: 0.65 } }],
+    timelineEdits: [{ label: "Dimmed the chart", range: { start: 10, end: 20 } }],
+  });
+  expect(head().version).not.toBe(watchedVersion);
+  const reading = { start: 30, end: 40, check: "The speaker reads the article but the screen is missing." };
+  const ending = { start: 55, end: 57, check: "Which closing take should play?", needsInput: true };
+  const changed = { start: 14, end: 16, changeId: graphicChange.id, spot: 0, check: "The chart is too bright." };
+  done(review, JSON.stringify(retry ? [reading, changed, ending] : [reading, ending]));
+
+  expect(repairFindings()).toEqual([reading]);
+  expect(reviewRepairs()[0]!.context.reviewRepair).toMatchObject({ reviewId: review.id, version: watchedVersion });
+  expect(reviewNotes()).toEqual([ending.check]);
+  expect(checks()).toHaveLength(retry ? 2 : 1);
+});
+
+it("follows a reading through an earlier trim and puts the question on its new time", () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: task.id, intent: "requested", description: "Mark a chapter", skipRender: true,
+    ops: [{ op: "addMarker", marker: { id: "chapter", time: 33, kind: "chapter", text: "The article", resolved: false } }],
+  });
+  const watchedVersion = head().version;
+  done(task, "Done");
+  const review = checks()[0]!;
+  proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: makeEdit().id, intent: "requested", description: "Shortened the opening", skipRender: true,
+    ops: [{ op: "rippleDelete", start: 2, end: 7 }],
+  });
+  const reading = { start: 31, end: 36, check: "The page is missing." };
+  done(review, JSON.stringify([
+    reading, { start: 4, check: "The unused take plays." },
+    { start: 55, check: "Which ending?", needsInput: true },
+  ]));
+  expect(repairFindings()).toEqual([reading]);
+  expect(head().markers).toMatchObject([{ time: 28, id: "chapter" }, { time: 50, text: "Which ending?" }]);
+  expect(ctx.repos.tasks.get(task.id)?.reviewPlayback?.version).toBe(watchedVersion);
+  const cut = (start: number) => proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: reviewRepairs()[0]!.id, intent: "requested", fromVersion: head().version, description: "Repair the reading",
+    ops: [{ op: "rippleDelete", start, end: start + 0.5 }], skipRender: true,
+  });
+  expect(() => cut(36)).toThrow(/reported passages/);
+  expect(cut(26).change.state).toBe("approved");
+});
+
+function insertNewSection() {
+  const { ctx } = app;
+  ctx.repos.projects.putMedia(projectId, { id: "insert", name: "insert.mov", path: "insert.mov",
+    kind: "video", duration: 60, hasAudio: true }, "ready");
+  proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: makeEdit().id, intent: "requested", description: "Inserted a new section", skipRender: true,
+    ops: [{ op: "rippleInsertGap", at: 4, duration: 60 }, { op: "addClip", trackId: "v1",
+      clip: { id: "new-section", kind: "media", mediaId: "insert", timelineIn: 4, sourceIn: 0, sourceOut: 60 } }],
+  });
+}
+
+it("keeps a later reading when a new section is inserted during review", () => {
+  const { task } = setupEditWithWatch("none");
+  done(task, "Done");
+  insertNewSection();
+  const reading = { start: 31, end: 36, check: "The page is missing." };
+  done(checks()[0]!, JSON.stringify([
+    reading, { start: 3, end: 5, check: "The old transition is too fast." },
+  ]));
+  expect(repairFindings()).toEqual([reading]);
+  expect(checks()).toHaveLength(1);
+});
+
+it("checks inside a reported interval and keeps unaffected closing checks and point findings", () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  leaveFindings(task, LEFT);
+  done(task, "Done");
+  proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: makeEdit().id, intent: "requested", description: "Reframed chart", skipRender: true,
+    ops: [{ op: "updateClip", clipId: "g1", patch: { opacity: 0.7 } }],
+  });
+  const point = { start: 51, check: "Camera flashes here." };
+  done(checks()[0]!, JSON.stringify([
+    { start: 9, end: 21, check: "Old chart layout", needsInput: true }, point,
+  ]));
+  expect(repairFindings()).toEqual([point, ...LEFT.slice(1).map(l => ({
+    start: l.start, end: l.end, check: l.what, unverified: true,
+  }))]);
+  expect(reviewNotes()).toEqual([]);
+});
+
+it("retains an unverified passage when a retry’s only explicit finding is superseded", () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  leaveFindings(task, LEFT.slice(0, 2));
+  done(task, "Done");
+  completeTask(ctx, checks()[0]!, { state: "failed", interrupted: true });
+  proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: makeEdit().id, intent: "requested", description: "Revised the chart", skipRender: true,
+    ops: [{ op: "updateClip", clipId: "g1", patch: { opacity: 0.5 } }],
+  });
+  // The report includes the changed chart, but the narrower check it cites still applies.
+  done(checks()[1]!, JSON.stringify([{ start: 12, end: 34, left: LEFT[1]!.id, check: "Stale chart finding" }]));
+  expect(repairFindings()).toEqual([{ start: 30, end: 33, check: LEFT[1]!.what, unverified: true }]);
+  expect(reviewNotes()).toEqual([]);
+  expect(checks()).toHaveLength(2);
+});
+
 /** What a pass's closing check left, as the run's latest reading recorded it on the head it read. */
 function leaveFindings(task: Task, left: ClosingLeftover[]) {
   saveTask(app.ctx, { ...app.ctx.repos.tasks.get(task.id)!, repeatAudit: { version: head().version, checkedAt: new Date().toISOString(), remaining: left.length, returns: 0, left } });
@@ -1011,13 +1128,7 @@ it("protects a later insert between the review handles and still repairs the shi
   done(task, "Done");
   done(checks()[0]!, JSON.stringify([{ start: 5, end: 6, check: "A word plays twice." }]));
   const repair = reviewRepairs()[0]!;
-  ctx.repos.projects.putMedia(projectId, { id: "insert", name: "insert.mov", path: "insert.mov",
-    kind: "video", duration: 60, hasAudio: true }, "ready");
-  proposeChange(ctx, localUser(ctx), projectId, {
-    taskId: makeEdit().id, intent: "requested", description: "Inserted a new section", skipRender: true,
-    ops: [{ op: "rippleInsertGap", at: 4, duration: 60 }, { op: "addClip", trackId: "v1",
-      clip: { id: "new-section", kind: "media", mediaId: "insert", timelineIn: 4, sourceIn: 0, sourceOut: 60 } }],
-  });
+  insertNewSection();
   const cut = (start: number) => proposeChange(ctx, localUser(ctx), projectId, {
     taskId: repair.id, intent: "requested", description: "Removed the repeated word", fromVersion: head().version,
     ops: [{ op: "rippleDelete", start, end: start + 0.5 }],
