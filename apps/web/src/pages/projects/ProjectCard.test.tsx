@@ -5,6 +5,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { api } from "../../lib/client";
+import { dropTargets } from "../../lib/dropTargets";
+import { changeFileSend } from "../../lib/linkedDevices";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 
 const state = vi.hoisted(() => ({ reply: null as LinkedDevicesView | null, calls: [] as (string | undefined)[] }));
@@ -34,6 +37,24 @@ afterEach(async () => {
   el.remove();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it.each([true, false])("keeps references on this computer when dropping a folder on a linked project (with footage: %s)", async withFootage => {
+  const project = { ...buildDb().summaries[PRJ]!, poster: null, device: studio };
+  const docs = ["brief.PDF", "script.docx", "notes.md", "todo.txt", "diagram.svg"].map(name => "/shoot/" + name);
+  const footage = withFootage ? ["/shoot/take.mp4"] : [];
+  vi.spyOn(api, "expandMediaPaths").mockResolvedValue({ files: [...docs, ...footage], folders: 1, emptyFolders: [] });
+  vi.mocked(changeFileSend).mockClear();
+  await act(async () => root.render(<MemoryRouter>
+    <ProjectCard p={project} here={here} notice="" selected={false} selecting={false} onSelect={() => {}} />
+  </MemoryRouter>));
+  await act(async () => { dropTargets.get(el.querySelector("[data-file-drop]")!)!.drop(["/shoot"]); });
+  if (withFootage) {
+    expect(changeFileSend).toHaveBeenCalledExactlyOnceWith("POST", "", { destination: studio.id, projectId: PRJ, sources: footage });
+  } else {
+    expect(changeFileSend).not.toHaveBeenCalled();
+  }
+  expect(el.textContent).toContain("Add reference files on the computer that holds the project.");
 });
 
 it("keeps transfers in the project row with controls separate from opening or selecting it", async () => {

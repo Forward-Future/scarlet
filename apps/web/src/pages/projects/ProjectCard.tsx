@@ -246,8 +246,11 @@ export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p
   }
   async function addRemote(sources:string[]) {
     if (!p.device || unavailable) return;
-    try { setDrop("Adding files…"); await addDeviceFiles(p.device.id,p.id,sources); setDrop(""); refresh?.(); }
-    catch(e) { setDrop(errorMessage(e)); }
+    try {
+      setDrop("Adding files…");
+      setDrop(await addDeviceFiles(p.device.id, p.id, sources));
+      refresh?.();
+    } catch (e) { setDrop(errorMessage(e)); }
   }
   const moving=move?.state==="copying"||move?.state==="finishing";
   const [failedPosters, setFailedPosters] = useState<ReadonlySet<string>>(() => new Set());
