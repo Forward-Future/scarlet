@@ -91,16 +91,21 @@ export function checkEditCardLayout(card: string, fullNote: string, player?: str
       // An end handle extends beyond the timeline gutter. Check the same player
       // before and after it appears. A horizontal scrollbar steals client height
       // even when the picture has enough spare space to stay at full width.
-      const available = player.clientHeight;
+      const layout = () => {
+        const card = player.querySelector('.edit-card');
+        return { card: card.offsetHeight, cardClient: card.clientHeight, cardOverflow: card.scrollWidth - card.clientWidth,
+          transport: rect('.cut-transport').height, viewport: rect('.watch-viewport').height, available: player.clientHeight };
+      };
+      const initial = layout();
       const picture = rect('.video-frame');
       const handle = document.createElement('button');
       handle.className = 'timeline-cut-handle is-end is-locked';
       handle.style.left = '100%';
       player.querySelector('.timeline-slider').append(handle);
       const overflow = player.scrollWidth - player.clientWidth;
-      const lostHeight = available - player.clientHeight;
+      const lostHeight = initial.available - player.clientHeight;
       const pictureShift = picture.height - rect('.video-frame').height;
-      if (overflow > 0 || lostHeight || pictureShift) failures.push({ overflow, lostHeight, pictureShift });
+      if (overflow > 0 || lostHeight || pictureShift) failures.push({ overflow, lostHeight, pictureShift, initial, final: layout() });
       // The optional transcript/source icon and the duration shown at each zoom
       // must not move the comparison button or the zoom slider underneath a pointer.
       const compare = rect('.player-review-host .edit-card-before');

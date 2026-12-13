@@ -13,6 +13,10 @@
   align-items: center;
   gap: 8px 24px;
   min-width: 0;
+  /* Reserve the summary, padding and seam on the grid itself. WebKit can
+     size the picture before resolving the rows inside the query container. */
+  --summary-height: 72px;
+  min-height: calc(var(--summary-height) + 9px);
   /* A height-limited picture shouldn't force a second row of actions and shrink itself again. */
   max-width: max(681px, var(--review-picture-width, 100%));
   width: 100%;
@@ -25,7 +29,7 @@
 }
 /* Reserve all three summary lines, even while a cut's words load or the decisions
    sit below them. Each baseline-aligned row takes up to 22px, plus 6px of gaps. */
-[data-workspace] .edit-card-bar { min-height: 72px; }
+[data-workspace] .edit-card-bar { min-height: var(--summary-height); }
 /* Extra material, errors and comparisons kept in the card use the whole row. */
 [data-workspace] .edit-card > * { min-width: 0; grid-column: 1 / -1; }
 [data-workspace] .edit-card > .edit-card-controls {
