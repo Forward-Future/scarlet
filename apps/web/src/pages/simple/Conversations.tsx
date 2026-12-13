@@ -352,7 +352,13 @@ export function WorkingStep({ task, thread, callTime, onDelay }: {
   task: Task; thread: Thread; callTime: ConversationList["callTime"]; onDelay?: () => () => void;
 }) {
   const events = useProjectStore(s => s.current?.taskEvents[task.id]);
-  const { words, activity } = useWorkingProgress({ task, events: events ?? [], attempts: thread.tasks, changes: thread.changes, callTime });
+  // Concurrent edits share a conversation, but only retries of this request share its hand-offs.
+  const attempts = useMemo(() => {
+    const rootOf = requestRoots(thread.tasks);
+    const root = rootOf(task);
+    return thread.tasks.filter(t => rootOf(t) === root);
+  }, [task, thread.tasks]);
+  const { words, activity } = useWorkingProgress({ task, events: events ?? [], attempts, changes: thread.changes, callTime });
   useProgressDelay(activity, onDelay);
   return <>{words}</>;
 }
