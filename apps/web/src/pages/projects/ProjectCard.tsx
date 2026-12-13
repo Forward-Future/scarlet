@@ -1,3 +1,4 @@
+import { ProjectBackup } from "./ProjectBackup";
 import { deviceCall } from "../../lib/linkedDevices";
 import { projectAddress } from "../../lib/deviceScope";
 import { seedRemoteProjectHint } from "../../lib/remoteSnapshot";
@@ -133,7 +134,7 @@ interface DeviceActions {
 }
 function ProjectActions({ project, homes, here, refresh, onMove, onTrash }: DeviceActions & { project: LibraryProject; onTrash: () => void }) {
   const update = useProjectStore(s => s.updateProject);
-  const [dialog, setDialog] = useState<"rename" | null>(null);
+  const [dialog, setDialog] = useState<"rename" | "backup" | null>(null);
   const [name, setName] = useState(project.name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -167,6 +168,9 @@ function ProjectActions({ project, homes, here, refresh, onMove, onTrash }: Devi
           <MenuItem className="project-menu-item" onClick={() => { close(); setName(project.name); setError(""); setDialog("rename"); }}>
             <Icon name="pencil" />Rename
           </MenuItem>
+          {!project.device && <MenuItem className="project-menu-item" onClick={() => { close(); setDialog("backup"); }}>
+            <Icon name="folder" />Back up project…
+          </MenuItem>}
           <MenuItem className="project-menu-item" onClick={() => { close(); void save({ archived: !project.archived }); }}>
             <Icon name="archive" />{project.archived ? "Unarchive" : "Archive"}
           </MenuItem>
@@ -202,6 +206,7 @@ function ProjectActions({ project, homes, here, refresh, onMove, onTrash }: Devi
         </>}
       </Dropdown>
     </div>
+    {dialog === "backup" && <ProjectBackup project={project} onClose={() => setDialog(null)} />}
     {!dialog && <InlineError>{error}</InlineError>}
     {/* A rename given up on takes its failure with it: left behind, it would show under the project's row. */}
     {dialog === "rename" && <Modal open onClose={() => { if (!busy) { setDialog(null); setError(""); } }} title="Rename project">
