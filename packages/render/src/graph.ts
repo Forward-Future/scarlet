@@ -37,6 +37,7 @@ import {
   type TimeRange,
   type TransitionPlan,
 } from "@scarlet/timeline";
+import { fileInDirectoryAsync } from "./assetPath.js";
 import { moviePcm, planAudioSeek } from "./audioSeek.js";
 import { audioMixStreamsFilter, resolveAudioTrack, type ResolvedAudioTrack } from "./audioTrack.js";
 import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffmpegMajor, fnum, logReason, logRender, requireDrawtext, threadedAvcPreview } from "./exec.js";
@@ -234,6 +235,22 @@ interface MediaPicture {
   rampSlices?: SpeedRampSlice[];
 }
 
+// Only restored projects carry these files. A backup never installs its packs in the shared library.
+const restoredPacks = ".scarlet-transitions";
+export function restoredTransitionNames(packId: string) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(packId)) return [];
+  return [".mov", ".mp4", ".m4v", ".webm", ".mkv", ".avi"].map(ext => restoredPacks + "/" + packId + ext);
+}
+
+export async function restoredTransitionFile(mediaRoot: string, packId: string) {
+  const dir = await fs.lstat(path.join(mediaRoot, restoredPacks)).catch(() => undefined);
+  if (!dir?.isDirectory()) return;
+  for (const name of restoredTransitionNames(packId)) {
+    const file = await fileInDirectoryAsync(mediaRoot, name);
+    if (file) return file;
+  }
+}
+
 export async function buildFilterGraph(
   project: Project,
   timeline: Timeline,
@@ -287,8 +304,12 @@ async function writeFilterGraph(
 
   // Lazy fallback resolver for imported global transition packs when callers didn't pass `transitionPacks` explicitly.
   let libraryPacks: Map<string, string> | undefined;
+  const restored = new Map<string, string | undefined>();
   const packFileFor = async (packId: string | undefined): Promise<string | undefined> => {
     if (!packId) return undefined;
+    if (!restored.has(packId)) restored.set(packId, await restoredTransitionFile(opts.mediaRoot, packId));
+    const local = restored.get(packId);
+    if (local) return local;
     if (opts.transitionPacks && packId in opts.transitionPacks) return opts.transitionPacks[packId];
     if (!libraryPacks) {
       libraryPacks = new Map();

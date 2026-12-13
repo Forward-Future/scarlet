@@ -33,6 +33,8 @@ export type ScarletApi = Pick<
   | "importMedia"
   | "relinkMedia"
   | "removeMedia"
+  | "organizeMedia"
+  | "removedMedia"
   | "setMediaAudioTrack"
   | "transcript"
   | "retakes"

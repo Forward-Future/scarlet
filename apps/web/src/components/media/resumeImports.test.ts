@@ -42,6 +42,15 @@ async function savedMidImport(projectId: string, paths: string[], firstFiles?: P
   return saved;
 }
 
+it("restores the chosen media folder when an import resumes after quitting", async () => {
+  const { resumeImports } = await relaunch(JSON.stringify([{
+    projectId: "prj", source: "/shoot/take.mov", folder: "Rushes/shoot", at: new Date().toISOString(), started: false,
+  }]));
+  await resumeImports("prj", []);
+  expect(importLocalFile).toHaveBeenCalledExactlyOnceWith("prj", "/shoot/take.mov", expect.any(Function),
+    expect.any(String), false, undefined, "Rushes/shoot");
+});
+
 it("remembers imports until each file is in the project, and carries on with the rest after a quit", async () => {
   const { enqueueImports } = await import("./UploadDropzone");
   const { pendingImports } = await import("../../lib/pendingImports");

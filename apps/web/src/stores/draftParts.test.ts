@@ -40,6 +40,33 @@ it("keeps separate note, edit and revision drafts, and clears only a successfull
   expect(localStorage.getItem("scarlet.drafts.v1")).not.toContain("A private note");
 });
 
+it("restores quotes with their own conversation and clears only the quote that went out", async () => {
+  const { useUiStore } = await import("./ui");
+  const ui = useUiStore.getState();
+  ui.openDraft("project", "conversation/A");
+  useUiStore.setState({ replyQuote: "Remove the opening" });
+  ui.openDraft("project", "conversation/B");
+  expect(useUiStore.getState().replyQuote).toBeUndefined();
+  vi.resetModules();
+  const { useUiStore: reopened } = await import("./ui");
+  const box = reopened.getState();
+  box.openDraft("project", "conversation/A");
+  expect(reopened.getState().replyQuote).toBe("Remove the opening");
+  box.setAgentDraft("Why?");
+  const sent = reopened.getState();
+  reopened.setState({ agentDraft: "Why? Also", replyQuote: "Change the music" });
+  box.openDraft("project", "conversation/B");
+  box.clearSentDraft(sent.draftOwner, sent);
+  box.openDraft("project", "conversation/A");
+  expect(reopened.getState()).toMatchObject({ agentDraft: "Also", replyQuote: "Change the music" });
+  const retry = reopened.getState();
+  box.setAgentDraft("Also adjust the intro");
+  box.clearSentDraft(retry.draftOwner, retry);
+  expect(reopened.getState().agentDraft).toBe("adjust the intro");
+  expect(reopened.getState().replyQuote).toBeUndefined();
+  expect(localStorage.getItem("scarlet.drafts.v1")).not.toContain("Change the music");
+});
+
 it("restores media and marked frames to their own conversation after a restart", async () => {
   const { useUiStore } = await import("./ui");
   const { useAttachmentsStore } = await import("./attachments");

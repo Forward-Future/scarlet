@@ -511,6 +511,16 @@ describe("transitions", () => {
     ))[0]!;
     expect(screenWithPack[(32 * 64 + 32) * 3 + 1]!).toBeGreaterThan(200);
 
+    // A restored copy has its own pack. It renders the same frames offline, even with a conflicting library entry.
+    const restored = join({ type: "pack", duration: 1, direction: "left", packId: "txp_screen", packName: "Flash", packMode: "screen" }, 0);
+    const privatePacks = path.join(dir, ".scarlet-transitions");
+    await fs.mkdir(privatePacks);
+    await fs.copyFile(screenPack, path.join(privatePacks, "txp_screen.mp4"));
+    expect(await frameAt(restored, 2)).toEqual(screenWithPack);
+    expect((await pictures(restored, { start: 2, end: 2 + 1 / 30 }, { transitionPacks: { txp_screen: lumaPack } }))[0]).toEqual(screenWithPack);
+    await fs.rm(privatePacks, { recursive: true });
+    expect(await frameAt(restored, 2)).toEqual(screenFrame);
+
     // Alpha overlay covers join cleanly with green pixels.
     const alphaWithPack = (await pictures(
       join({ type: "pack", duration: 1, direction: "left", packId: "txp_alpha", packName: "Swipe", packMode: "alpha" }, 0),

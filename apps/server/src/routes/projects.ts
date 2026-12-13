@@ -1,5 +1,5 @@
 import { nativePictureKey } from "@scarlet/render";
-import { conflict, notFound } from "../errors.js";
+import { conflict, forbidden, notFound } from "../errors.js";
 import { nameCutRowsByWords } from "../services/cutRowWords.js";
 import { readReview } from "../services/reviewProjection.js";
 import { reviewForList } from "../services/reviewOnLatest.js";
@@ -242,7 +242,7 @@ export function projectRoutes(ctx: Ctx) {
   });
 
   r.patch("/projects/:id", async (c) => {
-    const { expectedFormat, ...body } = await jsonBody(c, UpdateProjectRequest);
+    const { expectedFormat, mediaFolder, ...body } = await jsonBody(c, UpdateProjectRequest);
     const project = ctx.db.transaction(() => {
       const previous = requireProjectHeader(ctx, c.req.param("id"));
       const caller = requireProjectLocalPauseTarget(ctx, requestAttempt(c.req.raw), previous.id);
@@ -258,7 +258,27 @@ export function projectRoutes(ctx: Ctx) {
       // Project-wide fields still belong to the library entry. Format belongs to the request's mix,
       // even if the editor switched to another mix while the request was running.
       if (background && body.settings) saveBranchSettings(ctx, previous.id, target.branch!, target.settings, body.settings, false);
-      const updated = ctx.repos.projects.update(previous.id, background ? { ...body, settings: undefined } : body);
+      let mediaFolders: string[] | undefined;
+      if (mediaFolder) {
+        if (!c.var.editor || caller) throw forbidden("Only the editor on this computer can change media folders.");
+        const { action, folder } = mediaFolder;
+        const folders = new Set(previous.mediaFolders);
+        if (action === "create") {
+          if (folders.size >= 10000) throw conflict("folder_limit", "This project has too many folders.");
+          folders.add(folder);
+        } else {
+          const inside = (path?: string | null) => path === folder || path?.startsWith(folder + "/");
+          const watches = ctx.db.prepare("SELECT media_folder FROM watched_folders WHERE project_id = ?").all(previous.id) as { media_folder: string | null }[];
+          if (watches.some(row => inside(row.media_folder))) throw conflict("folder_watched", "Stop watching this folder before removing it.");
+          if (previous.mediaFolders?.some(f => f.startsWith(folder + "/")) || previous.referenceFiles?.some(file => inside(file.folder)) ||
+              ctx.repos.projects.listMedia(previous.id).some(file => inside(file.folder))) {
+            throw conflict("folder_not_empty", "Move or remove the files and folders inside this folder first.");
+          }
+          folders.delete(folder);
+        }
+        mediaFolders = [...folders];
+      }
+      const updated = ctx.repos.projects.update(previous.id, { ...body, ...(background && { settings: undefined }), mediaFolders });
       if (body.settings && caller) publishBranches(ctx, previous.id);
       ctx.bus.publish({ type: "project.updated", projectId: updated.id, project: updated });
       if (body.mediaPaused !== undefined && body.mediaPaused !== previous.mediaPaused) ctx.db.afterCommit(() => {

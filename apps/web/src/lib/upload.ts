@@ -9,7 +9,7 @@ export function reportImportCheck(importId: string, fraction: number) {
   importChecks.get(importId)?.(fraction);
 }
 
-export async function importLocalFile(projectId: string, path: string, onCheck: (fraction: number) => void, importId: string = crypto.randomUUID(), deferFormat = false, signal?: AbortSignal) {
+export async function importLocalFile(projectId: string, path: string, onCheck: (fraction: number) => void, importId: string = crypto.randomUUID(), deferFormat = false, signal?: AbortSignal, folder?: string) {
   importChecks.set(importId, onCheck);
   const progress = activeDevice && !isLink(path) ? window.setInterval(() => {
     void deviceCall<{fraction:number}>("/progress/"+importId).then(({fraction})=>{if(fraction>0) importChecks.get(importId)?.(fraction);}).catch(()=>{});
@@ -17,7 +17,7 @@ export async function importLocalFile(projectId: string, path: string, onCheck: 
   try {
     // A link downloads; a path is copied and reports its progress.
     const source = isLink(path) ? { url: path, importId } : { path, importId };
-    const request = { ...source, ...(deferFormat && { deferFormat }) };
+    const request = { ...source, ...(folder && { folder }), ...(deferFormat && { deferFormat }) };
     return (await (signal ? api.importMedia(projectId, request, signal) : api.importMedia(projectId, request))).media;
   } finally {
     window.clearInterval(progress);

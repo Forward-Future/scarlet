@@ -122,11 +122,12 @@ it("lets a linked editor browse, preview and import previous transfers while the
   const dest = ctx.repos.projects.insert(createProject("New edit"));
   const imported = await withinDeadline("Remote video import", app.request(`/api/projects/${dest.id}/media/import`, {
     method: "POST", headers: { ...peer, "content-type": "application/json" },
-    body: JSON.stringify({ folderVideoId: take.id, importId: crypto.randomUUID() }),
+    body: JSON.stringify({ folderVideoId: take.id, folder: "Shoot/Cameras", importId: crypto.randomUUID() }),
   }));
   expect(imported.status, await imported.clone().text()).toBe(201);
   const { media } = await imported.json() as { media: MediaAsset };
   expect(media.name).toBe("Take.mp4");
+  expect(media.folder).toBe("Shoot/Cameras");
   expect(media.storage).not.toBe("linked");
   await removeTrashed(ctx, ctx.repos.projects.listDeleted(), false, { force: true });
   expect(existsSync(ctx.paths.media(source.id))).toBe(false);

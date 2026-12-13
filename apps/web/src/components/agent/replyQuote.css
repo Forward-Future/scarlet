@@ -1,0 +1,19 @@
+.simple-thread :is(.from-scarlet .said, .req-say.said:not(.is-yours))::selection { color: #fff; background: #59437e; }
+.reply-quote-action {
+  position: fixed; z-index: 999; transform: translate(-50%, -100%);
+  display: flex; align-items: center; justify-content: center; gap: 7px;
+  height: 34px; border: 1px solid #49494b; border-radius: 9px; padding: 0 11px;
+  background: #2a2a2c; box-shadow: 0 4px 11px #0007; color: #f0f0f1; font-size: 13px; font-weight: 500;
+  cursor: pointer; -webkit-user-select: none; user-select: none;
+}
+.reply-quote-action kbd { margin-left: 4px; color: #b0b0b4; font: 12px var(--font-sans); }
+.reply-quote-action:hover { background: #343436; }
+[data-workspace] .composer-box > .reply-quote {
+  margin: 11px 0 1px 5px; padding: 1px 0 1px 10px; display: flex; align-items: start;
+  gap: 8px; border-left: 2px solid #b399eb; font-size: 13px; line-height: 1.45;
+}
+.reply-quote > div { flex: 1; min-width: 0; }
+.reply-quote span { display: block; color: #c3aff0; font-size: 12px; font-weight: 550; margin-bottom: 2px; }
+.reply-quote p { color: #c8c8cb; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.reply-quote button { flex: none; color: #aaa; display: grid; place-items: center; width: 23px; height: 23px; border-radius: 5px; cursor: pointer; }
+.reply-quote button:hover { background: #373739; color: #eee; }

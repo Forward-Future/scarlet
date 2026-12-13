@@ -1,6 +1,6 @@
 import { requireVideoTools } from "../../lib/videoTools";
 import type { DeviceIdentity } from "@scarlet/shared";
-import type { Project } from "@scarlet/timeline";
+import { isProjectReference, type Project } from "@scarlet/timeline";
 import { useBeforeUnloadGuard } from "../../lib/uiHooks";
 import { projectAddress } from "../../lib/deviceScope";
 import { addDeviceFiles } from "./deviceProjects";
@@ -31,11 +31,11 @@ const nameFrom = (sources: string[], remote: readonly LinkedVideo[] = [], drive:
   return first ? nameStem(first) : "";
 };
 
-export function NewProjectModal({ initialFiles, initialError, empty, notice, local, onClose, homes = [], here, connecting = false }: {
+export function NewProjectModal({ initialFiles, initialFolders, initialError, empty, notice, local, onClose, homes = [], here, connecting = false }: {
   homes?: DeviceIdentity[];
   here?: DeviceIdentity;
   connecting?: boolean;
-  initialFiles: string[]; initialError?: string; empty: boolean; notice: string; local?: boolean; onClose(): void;
+  initialFiles: string[]; initialFolders?: Record<string, string>; initialError?: string; empty: boolean; notice: string; local?: boolean; onClose(): void;
 }) {
   const peers = homes.slice(1);
   const localDevice = homes[0] ?? here;
@@ -66,6 +66,7 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
   // File grants belong to this selection. Do not silently carry them into a new project after a restart.
   useBeforeUnloadGuard(!busy && ((!startedProject && !!name.trim()) || files.length + remoteFiles.length + driveFiles.length > 0));
   const [err, setErr] = useState<string | RemoteVideoError | null>(initialError ?? null);
+  const fileFolders = useRef({ ...initialFolders });
   const filesRef = useRef(files);
   filesRef.current = files;
   const remoteFilesRef = useRef(remoteFiles);
@@ -141,8 +142,9 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
     if (busyRef.current || !paths.length) return;
     setErr(null);
     try {
-      const { files: resolved, emptyFolders } = await expandDroppedPaths(paths);
+      const { files: resolved, emptyFolders, fileFolders: folders } = await expandDroppedPaths(paths);
       if (busyRef.current) return;
+      Object.assign(fileFolders.current, folders);
       if (resolved.length) addFootage(resolved);
       const emptyMsg = emptyFolderMessage(emptyFolders);
       if (emptyMsg) setErr(emptyMsg);
@@ -152,7 +154,9 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
   };
 
   const removeFootage = (index: number) => {
-    if (!busy) selectFootage(files.filter((_, at) => at !== index));
+    if (busy) return;
+    delete fileFolders.current[files[index]!];
+    selectFootage(files.filter((_, at) => at !== index));
   };
 
   const pick = async () => {
@@ -180,6 +184,9 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
     setErr(null);
     setVideoStep(undefined);
     try {
+      if ((remoteDevice || activeDevice) && files.some(isProjectReference)) {
+        throw new Error("Add reference files on the computer that holds the project.");
+      }
       if (remoteDevice && remoteClient) {
         // A remembered listing or a cached thumbnail does not prove the original is still readable.
         if (!startedProject) {
@@ -219,7 +226,7 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
         return;
       }
       // Hold the selection here until this computer can read it. A blank project needs no video tools.
-      if (!activeDevice && (files.length || remoteFiles.length || driveFiles.length) && !await requireVideoTools(empty)) return;
+      if (!activeDevice && (files.some(file => !isProjectReference(file)) || remoteFiles.length || driveFiles.length) && !await requireVideoTools(empty)) return;
       const project = startedProject ?? await createProject({ name: name.trim() || "Untitled project" });
       if (remoteFiles.length) {
         // A retry after one computer accepted its batch must not create another project or send that batch again.
@@ -234,7 +241,10 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
         await queueDriveFiles(project);
       }
       if (empty) useUiStore.getState().offerFirstEditHint(project.id);
-      if (files.length) void enqueueImports(project.id, files, matchFirstClip(project));
+      if (files.length) {
+        const folders = fileFolders.current;
+        void enqueueImports(project.id, files, matchFirstClip(project), ...(Object.keys(folders).length ? [folders] : []));
+      }
       // Open Media only when files are actually being imported; a blank project goes straight to the workspace.
       navigate(projectAddress(project.id, activeDevice, files.length > 0 || queued.current));
     } catch (e) {

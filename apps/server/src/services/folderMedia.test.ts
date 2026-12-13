@@ -21,7 +21,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("recursively detects video files in natural order while skipping hidden files, OS junk, sidecars, and TypeScript .ts files", async () => {
+it("recursively detects media and references in natural order while skipping hidden files, OS junk, sidecars, and TypeScript .ts files", async () => {
   const raw = join(directory, "raw");
   mkdirSync(join(raw, "cam-2"), { recursive: true });
   mkdirSync(join(raw, "cam-10"), { recursive: true });
@@ -61,9 +61,17 @@ it("recursively detects video files in natural order while skipping hidden files
     join(raw, "broadcast.ts"),
     join(raw, "clip-2.mov"),
     join(raw, "clip-10.MP4"),
+    join(raw, "notes.txt"),
+    join(raw, "thumb.jpg"),
+    join(raw, "voice.wav"),
     join(raw, "cam-2", "take.mkv"),
     join(raw, "cam-10", "take.webm"),
   ]);
+  expect(result.fileFolders).toMatchObject({
+    [join(raw, "notes.txt")]: "raw",
+    [join(raw, "voice.wav")]: "raw",
+    [join(raw, "cam-10", "take.webm")]: "raw/cam-10",
+  });
 });
 
 it("passes directly dropped non-video files and URLs through unchanged, deduplicates overlaps, and reports empty folders", async () => {
@@ -76,7 +84,7 @@ it("passes directly dropped non-video files and URLs through unchanged, deduplic
   const link = "https://example.com/interview.mp4";
   writeFileSync(clip, "v");
   writeFileSync(audio, "a");
-  writeFileSync(join(docs, "script.md"), "# Script");
+  writeFileSync(join(docs, "script.xml"), "<xml/>");
 
   const result = await expandMediaPaths([audio, clip, raw, docs, link]);
   expect(result).toEqual({
@@ -98,6 +106,8 @@ it("follows valid symlinks without duplicating targets or looping on symlink cyc
   symlinkSync(raw, join(raw, "loop"));
   symlinkSync(clipA, join(raw, "dup-a.mp4"));
   symlinkSync(clipB, join(raw, "linked-b.mov"));
+  writeFileSync(join(external, "private.txt"), "private");
+  symlinkSync(join(external, "private.txt"), join(raw, "private.txt"));
   symlinkSync(join(directory, "missing.mp4"), join(raw, "broken.mp4"));
 
   const result = await expandMediaPaths([raw]);
@@ -126,7 +136,7 @@ it("logs what a search of dropped folders found by counts alone, never the folde
   const lines: string[] = [];
   await expandMediaPaths([raw, join(directory, "notes.txt")], { log: line => lines.push(line) });
   expect(lines).toHaveLength(1);
-  expect(lines[0]).toMatch(/^\[media\] dropped folders searched in \d+ms: 1 folders, 1 entries, 2 files, 0 without video$/);
+  expect(lines[0]).toMatch(/^\[media\] dropped folders searched in \d+ms: 1 folders, 1 entries, 2 files, 0 without supported files$/);
 });
 
 it("expands a dropped folder over HTTP, imports every video inside, starts caching automatically, and rejects a raw directory on /media/import with path_is_directory", async () => {
@@ -137,7 +147,7 @@ it("expands a dropped folder over HTTP, imports every video inside, starts cachi
   const clip2 = join(raw, "nested", "take2.mov");
   await ffmpeg(["-f", "lavfi", "-i", "color=blue:size=160x90:rate=25:duration=0.5", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-y", clip1]);
   await ffmpeg(["-f", "lavfi", "-i", "color=green:size=160x90:rate=25:duration=0.5", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-y", clip2]);
-  writeFileSync(join(raw, "notes.txt"), "skip me");
+  writeFileSync(join(raw, "sidecar.xml"), "skip me");
 
   const makeProxy = vi.fn<RenderAdapter["makeProxy"]>(async (_input, out) => { writeFileSync(out, "cached-proxy"); });
   const workspace: ScarletApp = createApp({
@@ -161,22 +171,23 @@ it("expands a dropped folder over HTTP, imports every video inside, starts cachi
     expect(direct.status).toBe(400);
     expect((await direct.json()).error).toEqual({ code: "path_is_directory", message: "raw is a folder" });
 
-    // Expanding the dropped folder returns both real video files and skips notes.txt
+    // Expanding the dropped folder preserves the relative folder but skips sidecar metadata.
     const expandedRes = await api("POST", "/media/expand-paths", { paths: [raw] });
     expect(expandedRes.status).toBe(200);
     const expanded = await expandedRes.json() as { files: string[]; folders: number; emptyFolders: unknown[] };
-    expect(expanded).toEqual({ files: [clip1, clip2], folders: 1, emptyFolders: [] });
+    expect(expanded).toEqual({ files: [clip1, clip2], folders: 1, emptyFolders: [], fileFolders: { [clip1]: "raw", [clip2]: "raw/nested" } });
 
     // Importing each detected video brings it in as ready and automatically starts caching both
     const importedIds: string[] = [];
     for (const file of expanded.files) {
-      const res = await api("POST", `/projects/${project.id}/media/import`, { path: file });
+      const res = await api("POST", `/projects/${project.id}/media/import`, { path: file, folder: file === clip1 ? "raw" : "raw/nested" });
       expect(res.status).toBe(201);
       importedIds.push((await res.json()).media.id);
     }
     while (workspace.ctx.pending.size) await Promise.allSettled([...workspace.ctx.pending]);
 
     const media = workspace.ctx.repos.projects.listMedia(project.id);
+    expect(media.map(m => m.folder)).toEqual(["raw", "raw/nested"]);
     expect(media.map(m => [m.name, m.kind, m.status])).toEqual([
       ["take1.mp4", "video", "ready"],
       ["take2.mov", "video", "ready"],

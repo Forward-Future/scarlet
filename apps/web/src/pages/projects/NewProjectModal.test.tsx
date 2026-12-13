@@ -246,7 +246,7 @@ it("explains when the other computer needs a Scarlet update and supports mixing 
       .mockResolvedValueOnce({ media: { id: "med_new", kind: "video", name: "Studio.mov", path: "med_new.mov" } }),
   });
   vi.spyOn(client, "clientForDevice").mockReturnValue(studioClient);
-  const addLocal = vi.spyOn(deviceProjects, "addDeviceFiles").mockResolvedValue();
+  const addLocal = vi.spyOn(deviceProjects, "addDeviceFiles").mockResolvedValue("");
   const assign = vi.fn();
   const prevLocation = window.location;
   Object.defineProperty(window, "location", { value: { ...prevLocation, assign }, configurable: true });

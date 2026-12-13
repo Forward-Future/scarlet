@@ -38,3 +38,5 @@ export * from "./premiere.js";
 export * from "./splitJoin.js";
 export * from "./multicam.js";
 export * from "./ass.js";
+
+export { isProjectReference } from "./projectReference.js";

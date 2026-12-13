@@ -14,6 +14,7 @@ import * as previews from "../../components/review/previewFrame";
 import { api } from "../../lib/client";
 import { recordUndo, undoLast, useUndoStore } from "../../lib/undo";
 import { captureProjectPlace } from "../../lib/updatePlace";
+import { startSelectionRelease } from "../../lib/selection";
 import { startFocusRing } from "../../lib/focusRing";
 import { player } from "../../lib/player";
 import { useProjectStore, type ProjectData } from "../../stores/project";
@@ -824,6 +825,132 @@ describe("the workspace and its column of edits", () => {
       await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
       return { update, createTask, answerTask };
     }
+
+    const quoteAction = () => document.querySelector<HTMLButtonElement>("[data-quote-selection]");
+    const quote = () => container.querySelector(panel + " .reply-quote p")?.textContent;
+    const selectWords = (words: string, through?: string) => act(async () => {
+      const walker = document.createTreeWalker(container.querySelector(panel + " .conversation-turn:not([hidden])")!, NodeFilter.SHOW_TEXT);
+      const find = (words: string) => {
+        while (walker.nextNode()) if (walker.currentNode.textContent?.includes(words)) return walker.currentNode;
+        throw new Error("Missing conversation text: " + words);
+      };
+      const start = find(words);
+      const end = through ? find(through) : start;
+      const range = document.createRange();
+      range.setStart(start, start.textContent!.indexOf(words));
+      range.setEnd(end, end.textContent!.indexOf(through ?? words) + (through ?? words).length);
+      const selection = document.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+
+    it.each([
+      { line: "first", y: 104, chatTop: 0, chatBottom: 300, above: true },
+      { line: "last", y: 126, chatTop: 0, chatBottom: 300, above: false },
+      { line: "first", y: 104, chatTop: 90, chatBottom: 300, above: false },
+      { line: "last", y: 126, chatTop: 0, chatBottom: 160, above: true },
+    ])("keeps Quote off the reply when selecting the $line line in a chat from $chatTop to $chatBottom", async ({ y, chatTop, chatBottom, above }) => {
+      await start([answer]);
+      await click(row);
+      const chat = container.querySelector(panel + " .simple-chat")!;
+      const reply = [...chat.querySelectorAll(".said")].find(el => el.textContent?.includes("three more"))!;
+      vi.spyOn(chat, "getBoundingClientRect").mockReturnValue(new DOMRect(0, chatTop, 360, chatBottom - chatTop));
+      vi.spyOn(reply, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 100, 340, 44));
+      vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(10, y, 80, 14));
+      await selectWords("three more");
+      // The bottom of the 34px action is anchored at its top coordinate.
+      const bottom = parseFloat(quoteAction()!.style.top);
+      expect(bottom - 34).toBeGreaterThanOrEqual(chatTop);
+      expect(bottom).toBeLessThanOrEqual(chatBottom);
+      if (above) expect(bottom).toBeLessThan(100);
+      else expect(bottom - 34).toBeGreaterThan(144);
+    });
+
+    it("quotes only selected reply text, preserving the draft through removal, send failure and retry", async ({ onTestFinished }) => {
+      const { createTask } = await start([answer]);
+      onTestFinished(startSelectionRelease());
+      await click(row);
+      const draft = "Add them";
+      await type(draft);
+      await selectWords("Any more demos?");
+      expect(quoteAction()).toBeNull();
+      await selectWords("Any more demos?", "three more");
+      expect(quoteAction()).toBeNull();
+      const pick = async () => {
+        await selectWords("three more");
+        const button = quoteAction()!;
+        expect(button).not.toBeNull();
+        await act(async () => { button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); });
+        await act(async () => button.click());
+        expect(quoteAction()).toBeNull();
+        expect(quote()).toBe("three more");
+        expect(document.activeElement).toBe(container.querySelector(panel + " textarea"));
+        expect(useUiStore.getState().agentDraft).toBe(draft);
+      };
+      await pick();
+      await click(panel + ' [aria-label="Remove quote"]');
+      expect(quote()).toBeUndefined();
+      expect(useUiStore.getState().agentDraft).toBe(draft);
+      await pick();
+      expect(createTask).not.toHaveBeenCalled();
+      createTask.mockRejectedValueOnce(new Error("Please retry"));
+      await click(panel + " .composer-send");
+      expect(quote()).toBe("three more");
+      expect(useUiStore.getState().agentDraft).toBe(draft);
+      await click(panel + " .composer-send");
+      expect(createTask).toHaveBeenLastCalledWith(PRJ, expect.objectContaining({
+        instruction: "Add them\n\nFrom Scarlet’s reply\n> three more", context: expect.objectContaining({ threadId: first.id }),
+      }));
+      expect(useUiStore.getState().agentDraft).toBe("");
+      expect(quote()).toBeUndefined();
+    });
+
+    it("quotes each selected line in a typed answer and leaves the shortcut alone in the text field", async () => {
+      const { answerTask, createTask } = await start([{ ...answer, summary: "Try these.\nTrim at 0:30." }, trim]);
+      await click(row);
+      await selectWords("Try these");
+      const input = container.querySelector<HTMLTextAreaElement>(panel + " textarea")!;
+      await act(async () => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "l", ctrlKey: true, bubbles: true, cancelable: true }));
+      });
+      expect(quote()).toBeUndefined();
+      await act(async () => quoteAction()!.click());
+      await type("Just the first one");
+      await selectWords("Try these.\nTrim at 0:30.");
+      await act(async () => quoteAction()!.click());
+      await click(panel + " .composer-send");
+      expect(answerTask.mock.calls[0]?.slice(0, 3)).toEqual([
+        trim.id, "Just the first one\n\nFrom Scarlet’s reply\n> Try these.\n> Trim at 0:30.", undefined,
+      ]);
+      expect(createTask).not.toHaveBeenCalled();
+      expect(quote()).toBeUndefined();
+    });
+
+    it.each(["metaKey", "ctrlKey"])("quotes with %s+L, keeping a quote-only follow-up separate from an incoming question", async mod => {
+      const { update, answerTask, createTask } = await start([answer]);
+      await click(row);
+      await selectWords("three more");
+      const key = (key: string) => act(async () => {
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key, [mod]: key === "l", bubbles: true, cancelable: true }));
+      });
+      await key("Escape");
+      expect(quoteAction()).toBeNull();
+      expect(container.querySelector<HTMLElement>(panel)!.hidden).toBe(false);
+      await selectWords("three more");
+      await key("l");
+      expect(quote()).toBe("three more");
+      expect(createTask).not.toHaveBeenCalled();
+      await update([answer, trim]);
+      expect(container.querySelector(".conversation-pending")?.textContent).toContain(trim.question);
+      await click(".conversation-pending");
+      expect(quote()).toBeUndefined();
+      await type("Five seconds");
+      await click(panel + " .composer-send");
+      expect(answerTask.mock.calls[0]?.slice(0, 2)).toEqual([trim.id, "Five seconds"]);
+      await update([answer]);
+      expect(quote()).toBe("three more");
+    });
 
     it.each(["send", "answer first"])("preserves a follow-up when Scarlet asks mid-draft (%s)", async action => {
       const { update, createTask, answerTask } = await start([answer]);

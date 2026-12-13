@@ -3,7 +3,7 @@ import { api, activeDevice, localApi, engineUnavailable } from "./client";
 import { isLink } from "./pendingImports";
 
 /**
- * Expand any dropped folders into the video files inside them; individual files and http(s) links pass through.
+ * Expand any dropped folders into the media and references inside them; individual files and http(s) links pass through.
  * Falls back cleanly to the original paths against older engines (404) or while the engine is unreachable.
  */
 export async function expandDroppedPaths(paths: string[]): Promise<ExpandMediaPathsResponse> {
@@ -20,6 +20,6 @@ export async function expandDroppedPaths(paths: string[]): Promise<ExpandMediaPa
 
 export function emptyFolderMessage(emptyFolders: ReadonlyArray<{ name: string }>): string {
   if (!emptyFolders.length) return "";
-  if (emptyFolders.length === 1) return `No video files found in “${emptyFolders[0]!.name}”.`;
-  return `No video files found in ${emptyFolders.map(f => `“${f.name}”`).join(", ")}.`;
+  if (emptyFolders.length === 1) return `No supported files found in “${emptyFolders[0]!.name}”.`;
+  return `No supported files found in ${emptyFolders.map(f => `“${f.name}”`).join(", ")}.`;
 }

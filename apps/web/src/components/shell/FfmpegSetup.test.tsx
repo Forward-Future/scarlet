@@ -73,6 +73,26 @@ it("shows installed status in Settings and offers install when missing", async (
   }
 });
 
+it("identifies an incompatible system FFmpeg in Settings without offering a desktop download", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.spyOn(desktopModule, "isDesktop").mockReturnValue(true);
+  vi.spyOn(desktop, "ffmpegStatus").mockResolvedValue({ installed: false, canInstall: false, incompatible: true });
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<FfmpegSetupCard />));
+    expect(container.textContent).toContain("Install FFmpeg 5.1 or later for preview and export.");
+    expect(container.textContent).toContain("Ubuntu 24.04");
+    expect(container.textContent).not.toContain("✓ Installed");
+    expect(container.querySelector("button")).toBeNull();
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("shows an install started on the Projects page as still installing in Settings", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(desktopModule, "isDesktop").mockReturnValue(true);

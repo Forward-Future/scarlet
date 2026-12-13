@@ -234,7 +234,7 @@ pub async fn reveal_path(app: AppHandle, path: String) -> Result<(), String> {
 /// The filters Add files offers. A drop takes any file, and the engine reads whatever ffmpeg can. The Mac's panel
 /// folds every filter into one list of allowed types, where "*" is a type no file has, so any filter there greys out
 /// footage a drop takes (.MTS, .MXF, .aiff, …). On a Mac the picker offers every file, as a drop does. Elsewhere Media,
-/// the filter it opens on, names the camera, broadcast, audio and still formats the engine reads, and All files the rest.
+/// the default filter, includes footage, stills and reference documents. All files covers the rest.
 fn media_filters(mac: bool) -> &'static [(&'static str, &'static [&'static str])] {
     if mac {
         return &[];
@@ -244,6 +244,7 @@ fn media_filters(mac: bool) -> &'static [(&'static str, &'static [&'static str])
             "mp4", "mov", "m4v", "mkv", "webm", "avi", "mts", "m2ts", "ts", "mxf", "3gp", "3g2", "wmv", "asf", "mpg", "mpeg", "flv", "ogv",
             "wav", "mp3", "aac", "m4a", "flac", "aif", "aiff", "caf", "ogg", "opus", "wma", "ac3", "eac3", "amr",
             "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "avif", "bmp", "tif", "tiff",
+            "pdf", "svg", "txt", "md", "docx",
         ]),
         ("All files", &["*"]),
     ]
@@ -460,7 +461,8 @@ mod tests {
     #[test]
     fn add_files_takes_every_file_a_drop_takes() {
         // Camera and broadcast footage, audio and stills the engine reads, and that a drop on the window takes.
-        let footage = ["A001.MTS", "clip.m2ts", "camera.MXF", "phone.3gp", "stream.ts", "old.wmv", "voice.aif", "voice.aiff", "surround.eac3", "photo.heic", "photo.avif", "interview.mp4"];
+        let footage = ["A001.MTS", "clip.m2ts", "camera.MXF", "phone.3gp", "stream.ts", "old.wmv", "voice.aif", "voice.aiff", "surround.eac3", "photo.heic", "photo.avif", "interview.mp4",
+            "script.docx", "logo.svg", "outline.md", "brief.pdf", "notes.txt"];
         for name in footage.iter().chain(&["README"]) {
             assert!(panel_takes(media_filters(true), name), "Add files greys out {name} on a Mac");
         }

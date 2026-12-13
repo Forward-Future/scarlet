@@ -1,3 +1,4 @@
+import { mediaOrganizationRoutes } from "./mediaOrganization.js";
 import { sourceEnergyReader, transcriptSourceReader } from "../services/sourceEnergy.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -7,7 +8,7 @@ import { MultipartParseError, parseMultipartRequest } from "@remix-run/multipart
 import { embedMediaMeta, openSeekableGraphic, packedGraphicPath, fileInDirectoryAsync, graphicFileStamp, indexedFrameInput, heardAudio, heardAudioKey, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { TranscriptionService, AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, WebSource } from "@scarlet/timeline";
+import { MediaFolderPath, TranscriptionService, AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, WebSource } from "@scarlet/timeline";
 import { flattenWords, SEARCH_CONTEXT_WORDS_MOST } from "@scarlet/shared";
 import { retakeGroups } from "@scarlet/mcp/media-profile";
 import type { AppEnv } from "../auth.js";
@@ -46,6 +47,7 @@ import { editorFirst } from "../services/editorFirst.js";
 const ImportRequest = z
   .object({
     path: z.string().optional(),
+    folder: MediaFolderPath.optional(),
     url: z.string().url().optional(),
     attachmentId: z.string().optional(),
     mediaId: z.string().min(1).max(128).optional(),
@@ -98,6 +100,7 @@ export function mediaRoutes(ctx: Ctx) {
   const readSources = transcriptSourceReader(ctx);
   const transcripts = transcriptReader(ctx);
   const r = new Hono<AppEnv>();
+  r.route("/", mediaOrganizationRoutes(ctx));
   const frames = new FrameCache();
   // A window reads the recording's one decode and runs the detector, so a few at once don't contend for ffmpeg.
   const speech = new AnalysisCache<Awaited<ReturnType<typeof recordingSpeechActivity>>>(spans => 48 * spans.length, 1024 * 1024, 4);
@@ -260,7 +263,7 @@ export function mediaRoutes(ctx: Ctx) {
     }
   });
 
-  // Expand dropped folders into the video files inside them; individual files and URLs pass through unchanged.
+  // Expand dropped folders into their media and reference files; individual files and URLs pass through unchanged.
   r.post("/media/expand-paths", async (c) => {
     if (c.var.standalone || requestAttempt(c.req.raw)) throw forbidden("Use Scarlet’s local media tools to request files.");
     const { paths } = await jsonBody(c, z.object({ paths: z.array(z.string().min(1).max(4096)).max(1000) }));
@@ -391,6 +394,7 @@ export function mediaRoutes(ctx: Ctx) {
         projectId: project.id,
         url: body.url,
         name: sourceName,
+        folder: body.folder,
         kind: body.kind,
         deferFormat: body.deferFormat,
         by,
@@ -399,7 +403,7 @@ export function mediaRoutes(ctx: Ctx) {
       return c.json({ media }, 201);
     }
     const options = {
-      name: sourceName, transcription, deferFormat: body.deferFormat, forceLibraryCopy, hideSourcePath,
+      name: sourceName, folder: body.folder, transcription, deferFormat: body.deferFormat, forceLibraryCopy, hideSourcePath,
       checkAttempt: () => requireProjectLocalPauseTarget(ctx, attempt, project.id),
       kind: body.kind,
       by,
@@ -449,7 +453,7 @@ export function mediaRoutes(ctx: Ctx) {
     return c.json({ media, transcriptions });
   });
 
-  // The Media drawer and agent tools can still take out only unreadable files.
+  // The original removal endpoint is reserved for unreadable files. The drawer can separately set unused files aside.
   r.delete("/projects/:id/media/:mediaId", async (c) => {
     const project = requireProjectHeader(ctx, c.req.param("id"));
     requireProjectLocalPauseTarget(ctx, requestAttempt(c.req.raw), project.id);

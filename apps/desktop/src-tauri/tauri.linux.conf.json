@@ -13,7 +13,7 @@
     "linux": {
       "deb": {
         "depends": [
-          "ffmpeg",
+          "ffmpeg (>= 7:5.1)",
           "xdg-utils",
           "gstreamer1.0-plugins-base",
           "gstreamer1.0-plugins-good",

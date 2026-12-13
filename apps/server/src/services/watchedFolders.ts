@@ -1,7 +1,8 @@
+import { MediaFolderPath } from "@scarlet/timeline";
 import { randomUUID } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import { lstat, opendir, realpath } from "node:fs/promises";
-import { basename, join, parse, relative, resolve } from "node:path";
+import { basename, dirname, join, parse, relative, resolve, sep } from "node:path";
 import type { WatchedFileResult, WatchedFolder } from "@scarlet/shared";
 import { localUser } from "../auth.js";
 import type { Ctx } from "../context.js";
@@ -18,9 +19,9 @@ const REPLACED = "This folder has changed. Stop watching and choose the original
 const TOO_LARGE = "Choose a smaller folder with no more than 5,000 items.";
 const FAILED = "Scarlet couldn’t import this file. Check its permissions and media format.";
 
-type Row = { id: string; project_id: string; folder: string; identity: string; error: string | null; results: string };
+type Row = { id: string; project_id: string; folder: string; identity: string; recursive: number; media_folder: string | null; error: string | null; results: string };
 type Entry = { name: string; identity: string; version: string };
-type Scan = { pending: Map<string, number>; nextCheck: number; directoryStamp?: string; fullScanAt?: number };
+type Scan = { pending: Map<string, number>; nextCheck: number; directoryStamp?: string; directories?: Map<string, string>; fullScanAt?: number };
 
 // Remember a file even after its project media is removed. A replacement at the same path is a new arrival.
 // NTFS can assign adjacent file IDs above Number.MAX_SAFE_INTEGER in the same clock tick.
@@ -40,22 +41,51 @@ async function inspect(folder: string, expected?: string) {
   return { key, stamp: version(info, folder) };
 }
 
-async function children(folder: string, signal: AbortSignal) {
+async function children(folder: string, signal: AbortSignal, recursive: boolean, library: string) {
   const files: Entry[] = [];
+  const directories = new Map<string, string>();
+  const todo = [""];
   let count = 0;
-  for await (const entry of await opendir(folder)) {
+  while (todo.length) {
     signal.throwIfAborted();
-    if (++count > MAX_ENTRIES) throw badRequest("watch_too_large", TOO_LARGE);
-    const name = entry.name;
-    if (!entry.isFile() || /^[.~]/.test(name) || !isLocalMediaName(name) ||
-        /[._-](?:part|partial|tmp|temp|crdownload|download|filepart|uploading|incomplete)\.[^.]+$/i.test(name)) continue;
-    const info = await lstat(join(folder, name), { bigint: true }).catch(error => {
-      if (error.code !== "ENOENT") throw error;
-    });
-    // A hard link can also refer to a file the editor never put in this folder.
-    if (info?.isFile() && info.nlink === 1n) files.push({ name, identity: identity(info, name), version: version(info, name) });
+    const prefix = todo.pop()!;
+    const dir = join(folder, prefix);
+    if (prefix) {
+      // Check each level again before descending. A renamed folder must never turn into a grant for a symlink target.
+      if (isInsideDir(samePathKey(library), samePathKey(dir))) continue;
+      const { stamp } = await inspect(dir);
+      directories.set(dir, stamp);
+    }
+    for await (const entry of await opendir(dir)) {
+      signal.throwIfAborted();
+      if (++count > MAX_ENTRIES) throw badRequest("watch_too_large", TOO_LARGE);
+      if (/^[.~]/.test(entry.name) || entry.isSymbolicLink()) continue;
+      const name = join(prefix, entry.name);
+      if (entry.isDirectory() && recursive) {
+        if (name.split(sep).length > 32) throw badRequest("watch_too_large", TOO_LARGE);
+        if (MediaFolderPath.safeParse(name.split(sep).join("/")).success) todo.push(name);
+        continue;
+      }
+      if (!entry.isFile() || !isLocalMediaName(entry.name) ||
+          /[._-](?:part|partial|tmp|temp|crdownload|download|filepart|uploading|incomplete)\.[^.]+$/i.test(entry.name)) continue;
+      const info = await lstat(join(folder, name), { bigint: true }).catch(error => {
+        if (error.code !== "ENOENT") throw error;
+      });
+      // A hard link can also refer to a file the editor never put in this folder.
+      if (info?.isFile() && info.nlink === 1n) files.push({ name, identity: identity(info, name), version: version(info, name) });
+    }
   }
-  return files;
+  return { files, directories };
+}
+
+// Writing a grandchild doesn't change the root's modification time. Check directory stamps between full sweeps.
+async function foldersUnchanged(directories: Map<string, string> | undefined, signal: AbortSignal) {
+  if (directories) for (const [directory, previous] of directories) {
+    signal.throwIfAborted();
+    try { if ((await inspect(directory)).stamp !== previous) return false; }
+    catch { return false; }
+  }
+  return true;
 }
 
 function folderError(error: unknown) {
@@ -64,6 +94,7 @@ function folderError(error: unknown) {
 
 function view(row: Row, editor: boolean): WatchedFolder {
   return { id: row.id, name: basename(row.folder), ...(editor && { folder: row.folder }),
+    ...(row.recursive ? { recursive: true } : {}), ...(row.media_folder && { mediaFolder: row.media_folder }),
     ...(row.error && { error: row.error }), results: JSON.parse(row.results) };
 }
 
@@ -107,7 +138,7 @@ class WatchedFolders {
     return rows.map(row => view(row, editor));
   }
 
-  async add(projectId: string, selected: string, request: AbortSignal) {
+  async add(projectId: string, selected: string, request: AbortSignal, recursive = false, mediaFolder?: string) {
     const { ctx } = this;
     const folder = resolve(localPath(selected));
     if (folder === parse(folder).root || isInsideDir(samePathKey(ctx.paths.root), samePathKey(folder))) {
@@ -115,12 +146,17 @@ class WatchedFolders {
     }
     const find = () => ctx.db.prepare("SELECT * FROM watched_folders WHERE project_id = ? AND folder = ?").get(projectId, folder) as Row | undefined;
     const existing = find();
-    if (existing) return view(existing, true);
+    if (existing) {
+      if (!!existing.recursive !== recursive || (existing.media_folder ?? undefined) !== mediaFolder) {
+        throw badRequest("already_watching", "Scarlet is already watching this folder. Stop watching it before changing its settings.");
+      }
+      return view(existing, true);
+    }
     const signal = AbortSignal.any([request, ctx.projectSignal(projectId)]);
     let key: string, baseline: Entry[];
     try {
       key = (await inspect(folder)).key;
-      baseline = await children(folder, signal);
+      baseline = (await children(folder, signal, recursive, ctx.paths.root)).files;
       await inspect(folder, key);
     } catch (error) {
       throw badRequest("invalid_watch_folder", folderError(error));
@@ -129,8 +165,8 @@ class WatchedFolders {
     const row = ctx.db.transaction(() => {
       if (!ctx.repos.projects.header(projectId)) throw notFound("project");
       const id = randomUUID();
-      const inserted = ctx.db.prepare("INSERT OR IGNORE INTO watched_folders(id, project_id, folder, identity) VALUES (?, ?, ?, ?)")
-        .run(id, projectId, folder, key).changes;
+      const inserted = ctx.db.prepare("INSERT OR IGNORE INTO watched_folders(id, project_id, folder, identity, recursive, media_folder) VALUES (?, ?, ?, ?, ?, ?)")
+        .run(id, projectId, folder, key, recursive ? 1 : 0, mediaFolder ?? null).changes;
       if (inserted) {
         ctx.db.prepare("INSERT OR IGNORE INTO watched_files(watch_id, identity) SELECT ?, value FROM json_each(?)")
           .run(id, JSON.stringify(baseline.map(entry => entry.identity)));
@@ -204,9 +240,10 @@ class WatchedFolders {
 
   private async poll(watch: Row, scan: Scan, at: number, signal: AbortSignal, check: () => void) {
     const { stamp } = await inspect(watch.folder, watch.identity);
-    if (scan.directoryStamp === stamp && !scan.pending.size && (scan.fullScanAt ?? 0) > at) return;
+    if (scan.directoryStamp === stamp && !scan.pending.size && (scan.fullScanAt ?? 0) > at && await foldersUnchanged(scan.directories, signal)) return;
     check();
-    const files = await children(watch.folder, signal);
+    const { files, directories } = await children(watch.folder, signal, !!watch.recursive, this.ctx.paths.root);
+    scan.directories = directories;
     await inspect(watch.folder, watch.identity);
     check();
     scan.directoryStamp = stamp;
@@ -257,22 +294,24 @@ class WatchedFolders {
         check();
       };
       const user = localUser(ctx);
+      const child = dirname(entry.name);
+      const destination = [watch.media_folder, child === "." ? "" : child.split(sep).join("/")].filter(Boolean).join("/");
       const { media } = await importApprovedMedia(ctx, { id: watch.project_id }, { ...file, verify }, user.id,
-        { by: "human", name: user.name, createdAt: now() }, signal);
-      result = { name: entry.name, at: Date.now(), ...(media.status === "failed" ? { error: FAILED } : { mediaId: media.id }) };
+        { by: "human", name: user.name, createdAt: now() }, signal, destination ? MediaFolderPath.parse(destination) : undefined);
+      result = { name: basename(entry.name), at: Date.now(), ...(media.status === "failed" ? { error: FAILED } : { mediaId: media.id }) };
     } catch {
       check();
       await inspect(watch.folder, watch.identity);
       // The exporter resumed writing or replaced the file during ingest. Let the next poll start the quiet interval again.
       if (!await unchanged()) return;
-      result = { name: entry.name, at: Date.now(), error: FAILED };
+      result = { name: basename(entry.name), at: Date.now(), error: FAILED };
     }
     ctx.db.transaction(() => {
       check();
       if (this.seen(watch.id, entry)) return;
       // Background ingest may already have published its failure while the import was returning.
       if (result.mediaId && ctx.repos.projects.getMedia(result.mediaId)?.status === "failed")
-        result = { name: entry.name, at: result.at, error: FAILED };
+        result = { name: basename(entry.name), at: result.at, error: FAILED };
       ctx.db.prepare("INSERT OR REPLACE INTO watched_files(watch_id, identity, failed_version, media_id, imported_version) VALUES (?, ?, ?, ?, ?)")
         .run(watch.id, entry.identity, result.error ? entry.version : null, result.mediaId ?? null, result.mediaId ? entry.version : null);
       const row = ctx.db.prepare("SELECT results FROM watched_folders WHERE id = ?").get(watch.id) as { results: string };

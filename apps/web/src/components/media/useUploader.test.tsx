@@ -136,7 +136,28 @@ it("expands a dropped folder into its video files, imports all of them, and sets
     { settings: { width: 3840, height: 2160, aspect: "16:9", fps: 30 }, expectedFormat: { settings: project.settings, head: null } }, project.id);
 });
 
-it("reports a clear error when a dropped folder contains no video files", async () => {
+it("keeps nested media and references under the open folder, adding the documents before footage", async () => {
+  const project = createProject("Interview");
+  store.current = { id: project.id, project, media: [] };
+  const references = await import("../../pages/projectReferencesApi");
+  const add = vi.spyOn(references, "addProjectReferences").mockResolvedValue(undefined);
+  const files = ["/Shoot/clip.mov", "/Shoot/Notes/script.docx", "/Shoot/Graphics/frame.png"];
+  expandMediaPaths.mockResolvedValueOnce({ files, folders: 1, emptyFolders: [], fileFolders: {
+    "/Shoot/clip.mov": "Shoot", "/Shoot/Notes/script.docx": "Shoot/Notes", "/Shoot/Graphics/frame.png": "Shoot/Graphics",
+  } });
+  importLocalFile.mockResolvedValueOnce(video("clip.mov", 1920, 1080, 30))
+    .mockResolvedValueOnce({ id: "frame", kind: "image", name: "frame.png", path: "frame.png" });
+  const { uploads, unmount } = await uploader(project.id);
+  await act(async () => { await uploads.startPaths(["/Shoot"], { folder: "Rushes" }); });
+  await unmount();
+  expect(add).toHaveBeenCalledExactlyOnceWith(project.id, ["/Shoot/Notes/script.docx"], "Rushes/Shoot/Notes");
+  expect(add.mock.invocationCallOrder[0]).toBeLessThan(importLocalFile.mock.invocationCallOrder[0]!);
+  expect(importLocalFile.mock.calls.map(call => [call[1], call[6]])).toEqual([
+    ["/Shoot/clip.mov", "Rushes/Shoot"], ["/Shoot/Graphics/frame.png", "Rushes/Shoot/Graphics"],
+  ]);
+});
+
+it("reports a clear error when a dropped folder contains no supported files", async () => {
   const project = createProject("Empty folder");
   store.current = { id: project.id, project, media: [] };
   const folder = "D:\\Matt B\\tier list vid + kotlin\\docs";
@@ -151,7 +172,7 @@ it("reports a clear error when a dropped folder contains no video files", async 
   expect(importLocalFile).not.toHaveBeenCalled();
   expect(latest.items).toEqual([expect.objectContaining({
     name: "docs",
-    error: "No video files found in “docs”.",
+    error: "No supported files found in “docs”.",
   })]);
   await act(async () => root.unmount());
 });

@@ -45,6 +45,7 @@ import { AttachedFiles, NO_FILES, NO_MEDIA_IDS, sendMarks } from "./ComposerAtta
 import { ComposerHintGlow } from "./ComposerHintGlow";
 import { QuestionText, type QuestionTimeline } from "./QuestionText";
 import { SuggestedSkills } from "./SuggestedSkills";
+import { ReplyQuote, withReplyQuote } from "./ReplyQuote";
 import { suggestedSkills } from "./skillSuggestions";
 
 const timestampLabel = (time: number) => playbackClock(time).replace(/\.000$/, "");
@@ -176,6 +177,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   const context = useUiStore((s) => s.agentContext);
   const setContext = useUiStore((s) => s.setAgentContext);
   const draft = useUiStore((s) => s.agentDraft);
+  const replyQuote = useUiStore(s => conversation && !rewording ? s.replyQuote : undefined);
   const setDraft = useUiStore((s) => s.setAgentDraft);
   const firstProjectHint = useUiStore(s => s.firstEditHint === project.id);
   const dismissFirstProjectHint = useUiStore(s => s.dismissFirstEditHint);
@@ -492,7 +494,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   // Whether the box has nothing left for the next message: no text, and no target the editor aimed it at meanwhile.
   const boxIsFree = () => {
     const box = useUiStore.getState();
-    return box.draftOwner !== owner || (!box.agentDraft && (!box.agentContext || box.agentContext === "whole"));
+    return box.draftOwner !== owner || (!box.agentDraft && !box.replyQuote && (!box.agentContext || box.agentContext === "whole"));
   };
 
   // The box shows send errors immediately. Let trackSave see them too if a quit is waiting for this send.
@@ -546,9 +548,10 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
         const [skillIds, styleGuideIds, { files, drawn, mediaIds, done }] = await Promise.all([
           commandSkillIds(draft), commandStyleGuideIds(draft), filesFor(),
         ]);
-        done(await send(text, displayAnchor, skillIds, files, drawn, styleGuideIds, mediaIds, opts));
+        // Only the editor’s words choose skills, styles and timestamps. Quoted words are context.
+        done(await send(withReplyQuote(text, replyQuote), displayAnchor, skillIds, files, drawn, styleGuideIds, mediaIds, opts));
       }
-      clearSentDraft(owner, { agentDraft: draft, agentContext: context });
+      clearSentDraft(owner, { agentDraft: draft, agentContext: context, replyQuote });
       if (boxIsFree()) onSent?.();
     } catch (e) {
       // The words stay in the box, with the reason under it.
@@ -860,7 +863,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   useEffect(() => {
     if (promptSuggestion && !rewording && (value || voiceBar)) promptSuggestion.dismiss();
   }, [promptSuggestion, rewording, value, voiceBar]);
-  const suggestPrompt = !value && !voiceBar && !busy && !rewording && !noteMode && !fromNote && !question &&
+  const suggestPrompt = !value && !replyQuote && !voiceBar && !busy && !rewording && !noteMode && !fromNote && !question &&
     !displayAnchor && !tag && !attached.length && !attachedMediaIds.length && !markedFrame && !dropping && !mediaDrag;
   const showSuggestedSkills = Boolean(
     suggestSkills &&
@@ -1066,6 +1069,8 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
         }}>
         {/* The welcome glow: a soft light that drifts round the box's edge until the editor starts here. */}
         {firstEditHint && <ComposerHintGlow />}
+        {conversation && thread && !rewording && !covered &&
+          <ReplyQuote input={inputRef} threadId={thread.id} quote={replyQuote} />}
         <label htmlFor={inputId} className="composer-destination sr-only">{rewording ? "Changing the words of a queued request" : <>{mode}{editTitle && ` ${editTitle}`}</>}</label>
         {transferNotice && <div className="composer-transfer" role="status">
           <Icon name="clock" size={13} />{transferNotice}

@@ -95,7 +95,14 @@ export type AudioTrackSelection = z.infer<typeof AudioTrackSelection>;
 
 export const TranscriptionService = z.enum(["openai", "whispercpp", "elevenlabs"]);
 
+/** A display-only path inside a project. Never resolve this against a physical directory. */
+export const MediaFolderPath = z.string().min(1).max(4096).refine(path =>
+  !/[:\\\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u.test(path) &&
+  path.split("/").every(part => part.trim() && part !== "." && part !== ".." && part.length <= 255),
+  "Choose a folder name without special path characters.");
+
 export const MediaAsset = z.object({
+  folder: MediaFolderPath.optional(),
   voiceRoles: DialogueVoiceRoles.optional(),
   /** All probed audio streams for recordings with multiple audio tracks (e.g. OBS, podcasts). */
   audioStreams: z.array(AudioStreamInfo).optional(),

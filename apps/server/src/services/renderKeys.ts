@@ -132,6 +132,9 @@ export function workerPid(render: Pick<Render, "queuePid" | "demandPid" | "expor
 export function renderFailure(error: unknown, sources: ReadonlyArray<{ name: string; file: string; linked?: boolean }>, what: string): string {
   if (error instanceof HttpError || error instanceof MissingFilterError) return error.message;
   const said = `${errorMessage(error)}\n${(error as { stderr?: unknown } | undefined)?.stderr ?? ""}`;
+  // Existing projects and headless renders can bypass the desktop import check.
+  if (/Unrecognized option '(?:movie_timescale|fps_mode(?::v)?)'/i.test(said))
+    return "This copy of FFmpeg can’t preview or export video. Install FFmpeg 5.1 or later, then restart Scarlet and try again.";
   // The renderer checks for drawtext before it draws captions. Anything else that asks for it says so here.
   if (NO_DRAWTEXT.test(said)) return missingTextFilterMessage("draw the video’s captions");
   if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOSPC" || /no space left on device/i.test(said))

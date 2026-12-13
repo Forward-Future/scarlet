@@ -211,6 +211,11 @@ function initializeDb(db: Db, log: (line: string) => void) {
   CREATE TABLE IF NOT EXISTS task_prompt_snapshots (
     task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE, system_prompt TEXT NOT NULL, created_at TEXT NOT NULL
   );`);
+  // Removing a healthy file in Media is reversible. Its row and all source bytes stay intact.
+  ensureColumn(db, "media", "removed_at", "ALTER TABLE media ADD COLUMN removed_at TEXT;");
+  // Both lists are optional on existing projects. Their entries contain project-relative names only.
+  ensureColumn(db, "projects", "media_folders", "ALTER TABLE projects ADD COLUMN media_folders TEXT;");
+  ensureColumn(db, "projects", "reference_files", "ALTER TABLE projects ADD COLUMN reference_files TEXT;");
   // Native-editor grants live outside synced settings and the project data exposed to tools.
   db.exec(`CREATE TABLE IF NOT EXISTS media_import_grants (
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -231,6 +236,8 @@ function initializeDb(db: Db, log: (line: string) => void) {
     watch_id TEXT NOT NULL REFERENCES watched_folders(id) ON DELETE CASCADE,
     identity TEXT NOT NULL, failed_version TEXT, PRIMARY KEY(watch_id, identity)
   ) WITHOUT ROWID;`);
+  ensureColumn(db, "watched_folders", "recursive", "ALTER TABLE watched_folders ADD COLUMN recursive INTEGER NOT NULL DEFAULT 0;");
+  ensureColumn(db, "watched_folders", "media_folder", "ALTER TABLE watched_folders ADD COLUMN media_folder TEXT;");
   ensureColumn(db, "watched_files", "media_id", "ALTER TABLE watched_files ADD COLUMN media_id TEXT;");
   ensureColumn(db, "watched_files", "imported_version", "ALTER TABLE watched_files ADD COLUMN imported_version TEXT;");
   // Files another of the editor's computers is sending here (devices/arrivals.ts).
