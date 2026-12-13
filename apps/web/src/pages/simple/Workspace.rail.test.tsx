@@ -275,13 +275,13 @@ describe("the workspace and its column of edits", () => {
     useProjectStore.setState({ current: reading });
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     const rail = container.querySelector(".review-rail")!;
-    const heading = container.querySelector(".simple-header h2.review-sec");
+    const heading = container.querySelector(".review-rail > h2.review-sec");
     expect(heading?.textContent).toBe("Needs review");
     expect(rail.textContent).toContain("Loading edits…");
     expect(rail.querySelector(".review-sec-num, .simple-review-empty, .review-rail-end")).toBeNull();
     expect(container.querySelectorAll(".review-sec")).toHaveLength(3);
     await act(async () => useProjectStore.setState({ current: data }));
-    expect(container.querySelector(".simple-header h2.review-sec")).toBe(heading);
+    expect(container.querySelector(".review-rail > h2.review-sec")).toBe(heading);
     expect(rail.textContent).not.toContain("Loading edits…");
     expect(container.querySelectorAll(".review-sec-num")).toHaveLength(3);
     expect(heading?.querySelector(".review-sec-num")?.textContent).not.toBe("0");
@@ -313,7 +313,7 @@ describe("the workspace and its column of edits", () => {
     await mount();
     expect(read).toHaveBeenCalled();
     expect(rail().textContent).toContain("Original edit");
-    expect(container.querySelector(".simple-header h2.review-sec")?.textContent).toBe("Needs review1");
+    expect(container.querySelector(".review-rail > h2.review-sec")?.textContent).toBe("Needs review1");
     expect(rail().getAttribute("aria-busy")).toBe("false");
     await act(async () => finish());
     expect(rail().textContent).toContain("Updated edit");
@@ -961,16 +961,16 @@ describe("the workspace and its column of edits", () => {
       expect(panel().hidden).toBe(true);
       expect(container.querySelector(review)?.textContent).toBe(question + "New reply");
       expect(container.querySelector(review + " .is-need")).toBeNull();
-      const heading = container.querySelector<HTMLHeadingElement>(".simple-header h2.review-sec")!;
+      const heading = container.querySelector<HTMLHeadingElement>(".review-rail > h2.review-sec")!;
       expect(heading.textContent).toBe("Needs review1");
-      expect(heading.hidden).toBe(false);
+      expect(heading.closest("[hidden]")).toBeNull();
       expect(heading.classList.contains("is-none")).toBe(false);
       expect(heading.querySelector("button, svg")).toBeNull();
       await type("An unfinished new request");
       await click(review);
       expect(panel().hidden).toBe(false);
       expect(panel().parentElement).toBe(edits().parentElement);
-      expect(heading.hidden).toBe(true);
+      expect(heading.closest("[hidden]")).toBe(edits());
       expect(edits().hidden).toBe(true);
       expect(panel().textContent).toContain(first.summary);
       expect(container.querySelector(review)?.textContent).toBe(question + "Replied");
@@ -987,7 +987,7 @@ describe("the workspace and its column of edits", () => {
       expect(edits().hidden).toBe(false);
       expect(container.querySelector(review)).toBeNull();
       expect(heading.classList.contains("is-none")).toBe(true);
-      expect(heading.hidden).toBe(false);
+      expect(heading.closest("[hidden]")).toBeNull();
       expect([...container.querySelectorAll(".review-sec .review-sec-num")].map(el => el.textContent)).toEqual(["0", "0", "1"]);
       // Its row went to Done, so the keyboard waits there rather than on nothing.
       expect(document.activeElement).toBe(edits().querySelector(".review-rail-foot .review-sec:last-of-type"));
@@ -1596,7 +1596,10 @@ describe("the workspace and its column of edits", () => {
 
     expect(container.querySelector("[data-workspace]")).not.toBeNull();
     expect(container.querySelector("#simple-review-rail")).not.toBeNull();
-    expect(container.querySelector(".simple-header h2.review-sec")?.textContent).toMatch(/^Needs review[1-9]/);
+    expect(container.querySelector(".simple-header .review-sec")).toBeNull();
+    const heading = container.querySelector(".review-rail > h2.review-sec");
+    expect(heading?.textContent).toMatch(/^Needs review[1-9]/);
+    expect(heading?.nextElementSibling).toBe(container.querySelector(".review-rail-scroll"));
     expect(container.querySelector(".review-filter-bar")).toBeNull();
     expect(container.querySelector(".review-tier-sep, .review-low-body, .review-head-keep")).toBeNull();
 
@@ -1893,7 +1896,7 @@ describe("the workspace and its column of edits", () => {
 
     const sections = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")];
     expect(sections.map(b => b.textContent)).toEqual(["Working0", "Done2"]);
-    expect(container.querySelector(".simple-header h2.review-sec")?.textContent).toBe("Needs review0");
+    expect(container.querySelector(".review-rail > h2.review-sec")?.textContent).toBe("Needs review0");
     expect(sections[0]!.disabled).toBe(true);
     expect(sections[0]!.classList.contains("is-none")).toBe(true);
     expect(sections[0]!.getAttribute("aria-expanded")).toBe("false");
@@ -1910,7 +1913,7 @@ describe("the workspace and its column of edits", () => {
     });
     await act(async () => {});
     expect(unkeep).toHaveBeenCalledTimes(1);
-    expect(container.querySelector(".simple-header h2.review-sec .review-sec-num")?.textContent).toBe("1");
+    expect(container.querySelector(".review-rail > h2.review-sec .review-sec-num")?.textContent).toBe("1");
   });
 
   it("starts the sidebar at the Picture first width and remembers a drag without adding tooltips to edit rows", async () => {
@@ -2354,7 +2357,7 @@ describe("the workspace and its column of edits", () => {
       await act(async () => keepBtn.click());
       await act(async () => {});
       expect(keepSpy).toHaveBeenCalledTimes(2);
-      expect(container.querySelector(".simple-header h2.review-sec")?.textContent).toBe("Needs review0");
+      expect(container.querySelector(".review-rail > h2.review-sec")?.textContent).toBe("Needs review0");
       await act(async () => { vi.advanceTimersByTime(LINGER_MS + LINGER_FADE_MS); });
       expect(doneHead.textContent).toBe("Done3");
     } finally {
@@ -2367,7 +2370,7 @@ describe("the workspace and its column of edits", () => {
     });
     await act(async () => {});
     expect(unkeepSpy).toHaveBeenCalledTimes(2);
-    expect(container.querySelector(".simple-header h2.review-sec")?.textContent).toBe("Needs review1");
+    expect(container.querySelector(".review-rail > h2.review-sec")?.textContent).toBe("Needs review1");
   });
 
   it("closes the card and shows the timeline without the rejected edit, also from a safe edit", async () => {
@@ -2547,7 +2550,7 @@ describe("the workspace and its column of edits", () => {
     const rail = container.querySelector<HTMLElement>("#simple-review-rail")!;
     expect(rail).not.toBeNull();
     expect(rail.hidden).toBe(false);
-    expect(container.querySelector(".simple-header h2.review-sec")?.textContent).toBe("Needs review0");
+    expect(container.querySelector(".review-rail > h2.review-sec")?.textContent).toBe("Needs review0");
     expect(rail.querySelector(".simple-review-empty")?.textContent).toBe("Edits Scarlet makes show up here.");
     expect(container.querySelector('#simple-chat > [role="separator"]')).not.toBeNull();
     const sections = [...rail.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")];
@@ -5032,7 +5035,7 @@ describe("the workspace and its column of edits", () => {
     expect(needRows).toHaveLength(1);
     expect(needRows[0]!.textContent).toContain("Show what engineers do now");
     expect(needRows[0]!.textContent).toContain("v2");
-    expect(container.querySelector(".simple-header h2.review-sec .review-sec-num")?.textContent).toBe("1");
+    expect(container.querySelector(".review-rail > h2.review-sec .review-sec-num")?.textContent).toBe("1");
 
     // Selecting it renders exactly one Revising chip and shows the substantive flag warning on the card.
     await act(async () => needRows[0]!.click());
@@ -5049,6 +5052,6 @@ describe("the workspace and its column of edits", () => {
       [framingTask.id, flagAt],
       [graphicTask.id, undefined],
     ]);
-    expect(container.querySelector(".simple-header h2.review-sec .review-sec-num")?.textContent).toBe("0");
+    expect(container.querySelector(".review-rail > h2.review-sec .review-sec-num")?.textContent).toBe("0");
   });
 });

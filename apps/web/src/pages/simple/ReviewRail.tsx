@@ -1,6 +1,5 @@
 import { ConversationButton, editConversation, finishListEntrances, WorkingStep, useConversationListRef, type ConversationList } from "./Conversations";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { createPortal } from "react-dom";
 import type { Task } from "@scarlet/shared";
 import { showRequestInChat } from "../../lib/showRequestInChat";
 import { recordRevisionReceipt, useRevisionReceipt } from "../../lib/revisionNotices";
@@ -116,12 +115,10 @@ function WorkingRowPoster({ task, activeTaskId, chat, outcome, working, resolve 
   return <ReviewPoster src={resolve(task, inspectedMediaId)} chat={chat} outcome={outcome} working={working} />;
 }
 
-export function ReviewRail({ conversations, projectId, store, headingHost, sample, open, onOpen, selected, spotlightRows, quietWorking = false, onStopWorking, onHover, hidden = false }: {
+export function ReviewRail({ conversations, projectId, store, sample, open, onOpen, selected, spotlightRows, quietWorking = false, onStopWorking, onHover, hidden = false }: {
   projectId: string;
   conversations: ConversationList;
   store: RailStore;
-  /** Show the live count between Projects and the tools while the list is in view. */
-  headingHost?: HTMLElement | null;
   /** The original cut of the bundled sample, while it is still the video on screen. */
   sample?: { changeId: string; before: number; after: number };
   open: { working: boolean; done: boolean };
@@ -448,11 +445,10 @@ export function ReviewRail({ conversations, projectId, store, headingHost, sampl
   const example = sample && doneInTimelineOrder(sections).find(row =>
     row.editRef?.changeId === sample.changeId && row.editRef.beforeCut && row.open && !row.rejected &&
     row.at > 0 && row.at < sample.after - 1);
-  const heading = <h2 className={need ? "review-sec" : "review-sec is-none"} data-tauri-drag-region="deep" hidden={hidden}>
-    {sectionLabel("Needs review", need)}
-  </h2>;
   return <aside ref={host} id="simple-review-rail" className="review-rail" aria-label="Edit lists" aria-busy={reading === "loading"} hidden={hidden}>
-    {headingHost ? createPortal(heading, headingHost) : heading}
+    <h2 className={need ? "review-sec" : "review-sec is-none"}>
+      {sectionLabel("Needs review", need)}
+    </h2>
     <div className="review-rail-scroll">
       <div className="review-rail-list" role="group" aria-label="Needs review">
         {reviewQuestions}

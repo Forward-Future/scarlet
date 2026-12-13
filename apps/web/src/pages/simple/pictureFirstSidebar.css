@@ -69,52 +69,9 @@
   padding-bottom: 8px;
 }
 [data-workspace] .simple-connection:empty,
-[data-workspace] .simple-review-heading:empty,
-[data-workspace] .simple-review-heading:has(> [hidden]),
 [data-workspace] .review-rail-foot > .review-sec[hidden] { display: none; }
-[data-workspace] .simple-review-heading h2.review-sec {
-  height: 36px;
-  padding: 0;
-  border: 0;
-  font-size: 16px;
-  line-height: 20px;
-  white-space: nowrap;
-}
-[data-workspace] .simple-rail .review-sec b {
-  margin: 0;
-  color: #a4a4a8;
-  font-size: 13.5px;
-  font-weight: 400;
-}
-[data-workspace] .simple-review-heading .review-sec b { font-size: 14px; font-weight: 500; }
 
-:root[data-title-bar="overlay"]:not([data-fullscreen]) [data-workspace] .simple-review-heading {
-  --second-line-offset: calc(10px - var(--window-buttons-inset));
-}
-:root[data-title-bar="overlay"]:not([data-fullscreen]) .project-tabs ~ .project-desk-body [data-workspace] .simple-review-heading {
-  --second-line-offset: 0px;
-}
-/* Give an expanded Media button or an available update the space it needs.
-   Move the title below the controls before the two can collide. */
-@container workspace-header (width < 345px) {
-  [data-workspace] .simple-review-heading { order: 1; flex-basis: 100%; position: relative; left: var(--second-line-offset, 0px); }
-}
-@container workspace-header (width < 380px) {
-  [data-workspace] .simple-review-heading:has(~ .simple-tools .update-trigger) {
-    order: 1; flex-basis: 100%; position: relative; left: var(--second-line-offset, 0px);
-  }
-}
-@container workspace-header (width < 510px) {
-  [data-workspace] .simple-review-heading:has(~ .simple-tools .media-activities) {
-    order: 1;
-    flex-basis: 100%;
-    position: relative;
-    left: var(--second-line-offset, 0px);
-  }
-}
-
-/* Let the first row sit flush under the toolbar. All rows retain their second
-   line, including live work, while the active edit alone gets an amber edge. */
+/* All rows retain their second line, including live work, while the active edit alone gets an amber edge. */
 [data-workspace] .simple-rail .review-rail-list { padding: 0 6px 12px 11px; }
 [data-workspace] .review-rail :is(.review-rail-list, .simple-edits) { row-gap: 2px; }
 [data-workspace] .review-rail .conversation-row,
@@ -148,13 +105,6 @@
   width: 2px;
   border-radius: 2px;
   background: var(--color-warn);
-}
-[data-workspace] .review-rail-foot > button.review-sec {
-  height: 42px;
-  padding-inline: 20px;
-  font-size: 14px;
-  font-weight: 500;
-  color: #d3d3d5;
 }
 [data-workspace] .review-rail-foot > .review-sec svg { margin-left: auto; }
 [data-workspace] .review-rail-foot > .review-sec[hidden] + .review-sec-body + .review-sec { border-top: 0; }

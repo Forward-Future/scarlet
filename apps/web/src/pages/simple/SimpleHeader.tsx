@@ -4,7 +4,7 @@ import { useProblemReport } from "../../lib/problemReportStore";
 import { OPEN_SETTINGS_BINDING, REPORT_PROBLEM_BINDING, shortKeyLabel } from "../../stores/shortcuts";
 import { cachedComputer } from "../../lib/linkedDevices";
 import { ComputerIcon, ConnectedDot } from "../../components/ui/ComputerIcon";
-import { useContext, type Dispatch, type Ref, type SetStateAction } from "react";
+import { useContext, type Dispatch, type SetStateAction } from "react";
 import { Link } from "react-router-dom";
 import { UpdateShortcut, useUpdateMenu } from "../../components/shell/UpdateButton";
 import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
@@ -25,7 +25,6 @@ import { ProjectUsageButton } from "./ProjectUsageButton";
 import type { Panel } from "./types";
 
 interface SimpleHeaderProps {
-  reviewHeadingRef?: Ref<HTMLDivElement>;
   projectName: string;
   importing: number;
   importFailed: boolean;
@@ -51,7 +50,6 @@ export function SimpleHeader(props: SimpleHeaderProps) {
   return <header className="simple-header" data-tauri-drag-region="deep">
     <Link to="/" className="btn-icon simple-back" onClick={() => { desk?.leavingForLibrary(); player.pause(); }} title="Projects" aria-label="Projects">
       <span className="rotate-180 inline-flex"><Icon name="arrow" size={13} /></span></Link>
-    <div className="simple-review-heading" ref={props.reviewHeadingRef} />
     <div className="simple-connection"><ConnectionStatus /></div>
     {/* Model and Media mark their own buttons; Export and Learnings bubble onto ⋯ while the menu is closed. */}
     <div className="simple-tools">
