@@ -20,6 +20,7 @@ import { requestAnswers, runAttemptIds, runAttempts, runRoot } from "./runAttemp
 import { logActivity } from "./activity.js";
 import { createTask, saveTask } from "./tasks.js";
 import { resolveTimeline, reviewTimelines, reviewTodosSince } from "./timeline.js";
+import { betweenVisuals } from "./betweenVisuals.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
 
 const seconds = (n: number) => +n.toFixed(3);
@@ -526,7 +527,8 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
   const final = check.context.finalReview === true;
   // What the request changed, where it plays now, with a few seconds either side to hear each join and see each graphic
   // land; the whole video once that is most of it.
-  const made = new Set(final ? runChanges(ctx, task).map(c => c.id) : []);
+  const changes = final ? runChanges(ctx, task) : [];
+  const made = new Set(changes.map(c => c.id));
   const reviewed = reviewScope(appliedEdits.filter(e => made.has(e.changeId)).map(e => e.range), duration);
   const inScope = (t: number) => reviewed.some(r => r.start <= t && t <= r.end);
   const { skills, styleSkills } = final ? taskSkillContext(ctx, task) : { skills: [], styleSkills: [] };
@@ -559,6 +561,7 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
     if (!reviewed.some(r => r.start < end && start < r.end)) return [];
     return [{ start: seconds(start), end: seconds(end), name: media.name.replace(/\.(mov|mp4|webm|mkv)$/i, "") }];
   })).sort((a, b) => a.start - b.start) : [];
+  const intervals = final && betweenVisuals(ctx, project, head, root, changes, reviewed, read, baseCameraIds);
   const offStyle = final ? askedOffStyle(ctx, task, new Set(styles.flatMap(g => g.graphics.map(gr => gr.id)))) : [];
   return {
     asked: root.context.asked ?? requestText(root),
@@ -585,6 +588,7 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
           .map(n => ({ mediaId: n.mediaId!, time: seconds(n.time), text: n.text })),
         graphics,
         ...(broll.length && { broll }),
+        ...(intervals && { betweenVisuals: intervals }),
         ...(offStyle.length && { askedOffStyle: offStyle }),
         // Every recording the editor added, played or not: a screen recording the edit only took captures from can
         // still carry the editor's outline.
