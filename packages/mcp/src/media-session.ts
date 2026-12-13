@@ -184,7 +184,7 @@ export function createMediaSession(deps: MediaSessionDeps) {
   function framingReads(made: Timeline, ops: TimelineOp[]): ProposeChangeRequest["framingReads"] {
     if (target.getStore() || !pictures.size) return;
     const framed = new Set(ops.flatMap(op => op.op === "updateClip" &&
-      ("transform" in op.patch || "keyframes" in op.patch || "mask" in op.patch) ? [op.clipId] : []));
+      ("transform" in op.patch || "keyframes" in op.patch || "mask" in op.patch || "sphericalCamera" in op.patch) ? [op.clipId] : []));
     if (!framed.size) return;
     // Use the resulting clips: a framing can split the camera at both edges before moving it.
     const clips = made.tracks.flatMap(t => t.kind === "video" && !t.hidden ? t.clips.filter(c => c.enabled && framed.has(c.id)) : []);

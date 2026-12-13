@@ -83,7 +83,7 @@ function clampFades(clip: MediaClip, newDur: number): Partial<MediaClip> {
  * Arbitrary mid-clip tracking keyframes are refused so rolling never misaligns tracked motion.
  */
 function canRollKeyframes(clip: MediaClip): boolean {
-  if (clip.volumeKeyframes?.length || clip.sphericalCamera?.keyframes?.length) return false;
+  if (clip.volumeKeyframes?.length) return false;
   const keys = clip.keyframes;
   if (!keys?.length) return true;
   if (keys.length > 4) return false;
@@ -698,7 +698,6 @@ export function adjustEdit(head: Timeline, range: TimeRange, nextRange: TimeRang
             videoFadeIn: only.videoFadeIn,
             ...(only.transitionIn && { transitionIn: only.transitionIn }),
             ...(next.keyframes?.length && { keyframes: next.keyframes.map(k => ({ ...k, time: k.time + shiftNext })) }),
-            ...(next.sphericalCamera?.keyframes?.length && { sphericalCamera: shiftSphericalCamera(next.sphericalCamera, shiftNext) }),
             ...(next.volumeKeyframes?.length && { volumeKeyframes: next.volumeKeyframes.map(k => ({ ...k, time: k.time + shiftNext })) }),
           },
         },
@@ -767,9 +766,6 @@ export function adjustEdit(head: Timeline, range: TimeRange, nextRange: TimeRang
           timelineIn: nextEnd,
           sourceIn: Math.max(0, nextAfterIn),
           ...(next.keyframes?.length && Math.abs(nextDelta) > EPS && { keyframes: next.keyframes.map(k => ({ ...k, time: k.time - nextDelta })) }),
-          ...(next.sphericalCamera?.keyframes?.length && Math.abs(nextDelta) > EPS && {
-            sphericalCamera: shiftSphericalCamera(next.sphericalCamera, -nextDelta),
-          }),
           ...(next.volumeKeyframes?.length && Math.abs(nextDelta) > EPS && { volumeKeyframes: next.volumeKeyframes.map(k => ({ ...k, time: k.time - nextDelta })) }),
         },
       },

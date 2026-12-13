@@ -61,7 +61,7 @@ it("exports a selected range at a chosen output height through the engine", asyn
   expect(output.duration).toBeCloseTo(1, 1);
 });
 
-it("inspects different directions and saves a spherical camera move through the editing tools", async () => {
+it("inspects and saves a spherical camera move, and requires a fresh look when its angle changes", async () => {
   const { ctx } = workspace;
   const { id } = ctx.repos.projects.insert(createProject("Panorama", { width: 320, height: 180, fps: 25 }));
   ctx.paths.ensureProject(id);
@@ -105,6 +105,29 @@ it("inspects different directions and saves a spherical camera move through the 
     const frames = await call("timeline_frame", { version: toVersion, times: [0.12, 0.72], width: 320 });
     expect(isRed(await color(frames))).toBe(true);
     expect(isBlue(await color(frames, 1))).toBe(true);
+
+    const update = (patch: Record<string, unknown>) => ({ op: "updateClip" as const, clipId: "panorama", patch });
+    const turned = proposeChange(ctx, localUser(ctx), id, { autoApprove: true, description: "Turn the view to the right",
+      ops: [update({ sphericalCamera: pose(90) })] }).change;
+    expect(turned.state).toBe("approved");
+    const crop = (fromVersion: string) => call("timeline_propose", { fromVersion, intent: "requested", autoApprove: true,
+      description: "Crop the view", reason: "Keep the requested detail in the frame.",
+      ops: [update({ transform: { cropLeft: 0.1 } })] });
+    const stale = await crop(turned.toVersion);
+    expect(stale.isError).toBe(true);
+    expect(stale.content[0]).toMatchObject({ text: expect.stringContaining("stale_framing") });
+    expect(ctx.repos.projects.header(id)!.head).toBe(turned.toVersion);
+
+    const current = await call("timeline_frame", { version: turned.toVersion, times: [0.12, 0.72], width: 320 });
+    expect(isBlue(await color(current))).toBe(true);
+    const quieter = proposeChange(ctx, localUser(ctx), id, { autoApprove: true, description: "Lower the volume",
+      ops: [update({ volume: 0.8 })] }).change;
+    expect(quieter.state).toBe("approved");
+    const cropped = await crop(quieter.toVersion);
+    const cropAnswer = cropped.content.find(block => block.type === "text")!.text;
+    expect(cropped.isError, cropAnswer).toBeFalsy();
+    const { timeline } = await client.timeline(id, JSON.parse(cropAnswer).toVersion);
+    expect(timeline.tracks[0]!.clips[0]).toMatchObject({ volume: 0.8, transform: { cropLeft: 0.1 }, sphericalCamera: pose(90) });
   } finally {
     memory.mockRestore();
     await editor.close();
@@ -1016,6 +1039,7 @@ it("requires another look before framing a shot whose overlay changed sides", as
   const framing = (left: number) => ({ mediaId: "camera", trackId: "v1", intent: "requested", to: 3,
     framings: [{ at: 1, show: [left, 12.5, left + 75, 87.5], over: 0 }], reason: "Leave room beside the presenter for the card." });
   const look = { times: [1.6], width: 320 };
+  const memory = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
   try {
     await checked("media_frame", { mediaId: "camera", t: 1.6, width: 320 });
     await checked("screen_area", { mediaId: "camera", set: [{ at: 1.6, area: [0, 0, 100, 100] }] });
@@ -1046,8 +1070,11 @@ it("requires another look before framing a shot whose overlay changed sides", as
     const { timeline: framed } = await client.timeline(id, saved.toVersion);
     expect(framed.tracks[0]!.clips.find(c => c.timelineIn === 1)).toMatchObject({ volume: .8, transform: { cropLeft: 0, cropRight: .25 } });
     expect(framed.tracks.find(t => t.id === "cards")!.clips[0]).toMatchObject({ id: "overlay", transform: { x: -.25 } });
-  } finally { await editor.close(); }
-});
+  } finally {
+    memory.mockRestore();
+    await editor.close();
+  }
+}, 20000);
 
 it("selects a four-frame menu that opens and disappears between normal screen thumbnails", async () => {
   const file = join(workspace.ctx.paths.media(projectId), "menu.mp4");

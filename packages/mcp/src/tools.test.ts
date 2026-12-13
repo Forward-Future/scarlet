@@ -813,6 +813,21 @@ describe("timeline_framing", () => {
     } finally { await c.close(); }
   });
 
+  it("sends the inspected version for a camera-only change and omits it for a volume-only change", async () => {
+    const c = await connect();
+    const propose = (patch: Record<string, unknown>) => ok(c, "timeline_propose", {
+      description: "Adjust the shot", reason: "Refine the shot as requested.",
+      ops: [{ op: "updateClip", clipId: "s0", patch }],
+    });
+    try {
+      await ok(c, "timeline_frame", { version: "closer", times: [5] });
+      await propose({ volume: 0.8 });
+      await propose({ sphericalCamera: { yaw: 90, pitch: 0, roll: 0, fov: 60 } });
+      expect(proposed()[0]).not.toHaveProperty("framingReads");
+      expect(proposed()[1]).toMatchObject({ framingReads: [{ version: "closer", times: [5] }] });
+    } finally { await c.close(); }
+  });
+
   it("frames into a split-screen canvas region and reports the region in percent", async () => {
     const c = await connect();
     try {
