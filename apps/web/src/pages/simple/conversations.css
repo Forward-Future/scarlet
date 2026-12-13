@@ -12,8 +12,6 @@
 [data-workspace] .conversation-heading button:hover { color: var(--color-fg); background: #303030; }
 [data-workspace] .conversation-heading .conversation-back { margin-left: -8px; }
 [data-workspace] .conversation-back svg { transform: rotate(180deg); }
-/* Needs review stays open without a disclosure arrow, but keeps the same count column as Working and Done (18px padding + 10px chevron + 8px gap). */
-[data-workspace] h2.review-sec { margin: 0; height: 37px; padding-right: 36px; border-top: 1px solid var(--color-seam); cursor: default; }
 [data-workspace] .conversation-row,
 [data-workspace] .review-rail .simple-pass-list.simple-edits > li > button.with-poster {
   display: flex; align-items: center; width: 100%; gap: 12px; min-width: 0; min-height: 48px;

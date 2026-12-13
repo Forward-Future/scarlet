@@ -144,7 +144,7 @@ const editRows = () => [...editsColumn()?.querySelectorAll<HTMLButtonElement>(`.
 const rowNamed = (text: string) => editRows().find(r => r.textContent?.includes(text))!;
 /** How many edits ask for the editor, as the column's heading says it (excluding conversation rows). */
 const waitingCount = () => {
-  const total = Number(container.querySelector(".simple-header h2.review-sec .review-sec-num")?.textContent ?? 0);
+  const total = Number(container.querySelector(".review-rail > h2.review-sec .review-sec-num")?.textContent ?? 0);
   const convs = editsColumn().querySelectorAll(".review-rail-list .conversation-row").length;
   const n = Math.max(0, total - convs);
   return n > 0 ? `${n} ${n === 1 ? "needs" : "need"} you` : null;
@@ -10667,7 +10667,7 @@ it("keeps the column of edits, and no \u201cNothing waits on you.\u201d, for a k
   const forYou = () => editsColumn().querySelector('[role="group"][aria-label="Needs review"]')!;
   const says = () => [editsColumn().hidden, columnRows("Needs review").map(columnWords),
     !!forYou().querySelector('.edit-conversation button[data-undo-notice]'),
-    forYou().querySelector(".simple-review-empty")?.textContent, container.querySelector(".simple-header h2.review-sec .review-sec-num")?.textContent];
+    forYou().querySelector(".simple-review-empty")?.textContent, container.querySelector(".review-rail > h2.review-sec .review-sec-num")?.textContent];
   // Its row is in Needs review with the interrupted-conversation link (whose conversation holds Resume).
   // Nothing is counted: only calls and flagged edits are.
   expect(says()).toEqual([false, ["captions"], true, undefined, "0"]);

@@ -3376,7 +3376,6 @@ export function Workspace() {
     return displayClock ? parsed.flatMap(t => { const v = displayClock.toView(t); return v !== undefined ? [v] : []; }) : parsed;
   }));
   const chipClock = useMemo(() => messageDuration > 0 ? { duration: messageDuration, seek: seekMessageTime } : undefined, [messageDuration, seekMessageTime]);
-  const [reviewHeadingHost, setReviewHeadingHost] = useState<HTMLDivElement | null>(null);
   const [aimHost, setAimHost] = useState<HTMLElement | null>(null);
 
 
@@ -3959,7 +3958,7 @@ export function Workspace() {
       : null)}
     {!queueByComposer && !notesMode && queueRows}
   </div>;
-  const reviewList = <ReviewRail projectId={current.id} store={rail} headingHost={reviewHeadingHost} hidden={notesMode || !!conversation}
+  const reviewList = <ReviewRail projectId={current.id} store={rail} hidden={notesMode || !!conversation}
     sample={sampleChange && sampleDuration && cutDuration
       ? { changeId: sampleChange.id, before: sampleDuration, after: cutDuration } : undefined}
     conversations={{
@@ -4006,7 +4005,7 @@ export function Workspace() {
           storageKey="scarlet.conversationsWidth"
           initialWidth={width => width * .3125} minWidth={SIMPLE_RAIL_MIN}
           reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0}>
-          <SimpleHeader reviewHeadingRef={setReviewHeadingHost} projectName={current.project.name} importing={importing} importFailed={importFailed}
+          <SimpleHeader projectName={current.project.name} importing={importing} importFailed={importFailed}
             threadInput={conversation ? conversationQuestion ? "answer" : "reply" : replyThread ? activeAskedTask ? "answer" : "reply" : undefined} menuSays={menuSays} toLearn={toLearn}
             transcript={transcript} escClosesTranscript={escClosesTranscript && !hasMarkedRange} setTranscript={setTranscript}
             setPanel={setPanel} openLearnings={() => { setLearnFocus(undefined); setPanel("learnings"); }}
