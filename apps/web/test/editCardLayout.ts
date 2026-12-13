@@ -12,9 +12,11 @@ import pictureCss from "../src/pages/simple/pictureFirst.css?inline";
 /** A single Review element can still wrap to many lines. Measure wide, narrow and height-limited players. */
 export function checkEditCardLayout(card: string, fullNote: string, player?: string) {
   // Give each fixture its final width before WebKit resolves the container queries.
-  const examples = [[380, 380, 380], [992, 992, 992], [1080, 850, 850], [992, 320, 681]].map(([stage, picture, expected]) =>
+  const examples = [[380, 380, 380], [992, 992, 992], [1060, 1057, 1057], [1080, 850, 850], [992, 320, 681]].map(([stage, picture, expected]) =>
     `<div data-workspace data-expected="${expected}" style="width: ${stage}px; --review-picture-width: ${picture}px">${card}</div>`).join("");
-  const stage = player ? `<div data-workspace class="workspace-stage simple-stage" style="width:1108px;height:960px">${player}</div>` : "";
+  // Fit a 1060 × 596 picture plus the 365px of controls without spare
+  // vertical space. Centering a smaller picture would add to the 8px gap.
+  const stage = player ? `<div data-workspace class="workspace-stage simple-stage" style="width:1108px;height:962px">${player}</div>` : "";
   const html = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
     <style>${baseCss}\n${workspaceCss}\n${simpleCss}\n${barCss}\n${scrubberCss}\n${reviewCss}\n${pictureCss}
       .edit-card { animation: none; }
