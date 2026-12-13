@@ -214,8 +214,7 @@ export function useWorkingProgress({ task, events: all, attempts, changes, callT
   const handOffWords = useMemo(() => {
     if (!activeHandOff) return undefined;
     const kind = activeHandOff.task.context.handOff?.name?.trim().toLowerCase() || "handed-off edit";
-    return runNow(activeHandOff.events, resolveCallTime)
-      ?? (activeHandOff.task.state === "claimed" ? STARTING : `Working on ${kind}`);
+    return runNow(activeHandOff.events, resolveCallTime) ?? `Working on ${kind}`;
   }, [activeHandOff, resolveCallTime]);
   const preferHandOff = !!activeHandOff && !!handOffWords && (
     waitingOnHandOff(events)

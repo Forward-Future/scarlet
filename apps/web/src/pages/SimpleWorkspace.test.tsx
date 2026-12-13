@@ -1160,6 +1160,33 @@ it("says Revising… on the row of an edit the editor had kept while Scarlet rev
   expect(wrap.querySelector(".review-work-elapsed-time")?.textContent).toBeTruthy();
 });
 
+it("keeps each working edit on its own step when another edit in the conversation hands off work", async () => {
+  earlierRequestOnly();
+  const threadId = threadWith("chg_approved_2").id;
+  const base = buildDb().tasks.find(t => t.id === "task_done")!;
+  const startedAt = new Date(Date.now() - 439_000).toISOString();
+  const revision = (id: string, editIndex: number): Task => ({
+    ...base, id, state: "running", createdAt: startedAt, startedAt, finishedAt: undefined, summary: null, changeIds: [],
+    context: { changeId: "chg_approved_2", editIndex, threadId, message: "Adjust the timing" },
+  });
+  const captions = revision("tsk_captions", 1), wrap = revision("tsk_wrap", 2);
+  const helper: Task = { ...wrap, id: "tsk_graphics", kind: "hand_off",
+    context: { checksTaskId: wrap.id, handOff: { typeId: "graphics", name: "Motion graphics", brief: "Animate the title" } } };
+  data = { ...data, tasks: [...data.tasks, captions, wrap], handOffs: [helper], taskEvents: {
+    ...data.taskEvents,
+    [captions.id]: [{ type: "tool", text: "captions_generate", at: startedAt }],
+    [wrap.id]: [{ type: "tool", text: "hand_off", at: startedAt }],
+    [helper.id]: [{ type: "log", text: "Session started", at: new Date().toISOString(), data: { kind: "init" } }],
+  } };
+  useProjectStore.setState({ current: data });
+  await show();
+  await showPart("Working");
+  const steps = () => Object.fromEntries(columnRows("Working").map(row => [columnWords(row), rowDetail(row)]));
+  expect(steps()).toEqual({ captions: "Making captions", wrap: "Working on motion graphics" });
+  await event(d => ({ ...d, taskEvents: { ...d.taskEvents, [helper.id]: [{ type: "tool", text: "graphic_render" }] } }));
+  expect(steps()).toEqual({ captions: "Making captions", wrap: "Drawing a graphic" });
+});
+
 it("takes the card off an edit sent back for revision until its new version lands, which asks for a look again", async () => {
   earlierRequestOnly();
   await show();

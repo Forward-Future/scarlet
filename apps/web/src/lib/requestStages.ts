@@ -193,7 +193,7 @@ export function requestProgress({
       if (isWorkingTask(ho.task.state) || ho.task.state === "queued") {
         state = "working";
         const kindLower = item.stage.toLowerCase();
-        live = runNow(ho.events, callTime) ?? (ho.task.state === "claimed" || ho.task.state === "queued" ? STARTING : `Working on ${kindLower}`);
+        live = runNow(ho.events, callTime) ?? (ho.task.state === "queued" ? STARTING : `Working on ${kindLower}`);
       } else if (ho.task.state === "failed") {
         state = "failed";
       } else if (ho.task.state === "cancelled") {
