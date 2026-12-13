@@ -90,6 +90,8 @@ interface RunBundleProps {
   finalChange?: Change;
   /** Scarlet's words for the editor: a reply, a question, or why it stopped. */
   say?: ReactNode;
+  /** Conversation through the last answer, between completed work and the live step. */
+  beforeLive?: ReactNode;
   /** Those words already say what the request came to, so a run that has ended, finished or stopped early, with nothing to list or open adds no row that says it again, cut short. */
   told?: boolean;
   /** The rows that list what the request made, given what goes at the end of the first: the tokens it used, when those show. */
@@ -275,11 +277,12 @@ function WorkingRun(props: RunBundleProps) {
     : undefined, [showStages, rerun, events, earlier, changes, handOffs, resolveCallTime]);
   const controls = (actions || onStop) && <div className="req-right">{actions || <button type="button" className="simple-link run-stop" onClick={onStop}>Stop</button>}</div>;
   return <div className="req" data-state="working" aria-label="Scarlet’s work" aria-busy>
-    {progress?.stages.length ? <ProgressStages progress={progress} words={words} controls={controls} /> : <>
+    {progress?.stages.length ? <ProgressStages progress={progress} words={words} controls={controls} beforeLive={props.beforeLive} /> : <>
       {aim && !under && <div className="req-said req-lead"><Said className="req-say" text={aim.text} /></div>}
       {progress && progress.looseMilestones.length > 0 && <div className="request-milestones-lead">
         <MilestoneList milestones={progress.looseMilestones} />
       </div>}
+      {props.beforeLive}
       <div className="req-row req-now">
         <StepMark state="working" />
         <WorkingText role="status" title={words} className="req-now-text">{words}</WorkingText>
@@ -325,10 +328,11 @@ function StageMarkIcon({ state }: { state: ProgressStageEntry["state"] }) {
   return <span className={`stage-mark-dot${state === "failed" ? " is-failed" : ""}`} aria-hidden />;
 }
 
-function ProgressStages({ progress, words, controls, history = false }: {
+function ProgressStages({ progress, words, controls, beforeLive, history = false }: {
   progress: RequestProgress;
   words: string;
   controls: ReactNode;
+  beforeLive?: ReactNode;
   history?: boolean;
 }) {
   const [expanded, setExpanded] = useState(history);
@@ -338,39 +342,46 @@ function ProgressStages({ progress, words, controls, history = false }: {
   const visible = expanded || history ? stages : stages.slice(-VISIBLE_STAGES);
   const primaryActive = visible.findLast(s => s.state === "working");
   const toggleStage = (key: string) => setOpenStages(prev => ({ ...prev, [key]: !prev[key] }));
+  const rows = visible.map(item => {
+    const active = item.state === "working";
+    const stageLive = active ? stageActivity(item, item.live ?? words) : undefined;
+    const hasVisibleMilestones = active && item.milestones.length > 0;
+    const stageOpen = !!openStages[item.key];
+    const showControls = active && item === primaryActive && !progress.parentFinishing;
+    return <li key={item.key} data-stage-state={item.state} aria-current={active ? "step" : undefined}>
+      <span className="stage-mark"><StageMarkIcon state={item.state} /></span>
+      <div className="stage-body">
+        <div className="stage-heading">
+          {active ? <strong>{item.stage}</strong> : <span className="stage-title">{item.stage}</span>}
+          {item.model && <span className="stage-model">· {item.model}</span>}
+          {!active && item.milestones.length > 0 && <button type="button" className="stage-updates-toggle" aria-expanded={stageOpen} onClick={() => toggleStage(item.key)}>
+            <span>{item.milestones.length} {item.milestones.length === 1 ? "update" : "updates"}</span>
+            <Icon name="chevron" size={10} />
+          </button>}
+          {showControls && controls}
+        </div>
+        {!active && item.stageResult && <span className="completed-result" title={item.stageResult}>{item.stageResult}</span>}
+        {active && <MilestoneList milestones={item.milestones} />}
+        {!active && stageOpen && <MilestoneList milestones={item.milestones} showAll />}
+        {active && stageLive && <div className={`stage-live${hasVisibleMilestones ? " has-milestones" : ""}`}>
+          {hasVisibleMilestones && <span className="stage-live-dot" aria-hidden />}
+          <WorkingText as="div" role="status" title={stageLive} className="req-now-text">{stageLive}</WorkingText>
+        </div>}
+      </div>
+    </li>;
+  });
+  // Split the list at the first active stage so the connector stops above the exchange.
+  // When a hand-off finishes, the parent can still have a live row after all named stages.
+  const activeIndex = visible.findIndex(stage => stage.state === "working");
+  const split = beforeLive ? (activeIndex < 0 ? rows.length : activeIndex) : 0;
   return <div className={`request-stages${history ? " is-history" : ""}`}>
     {earlier > 0 && <button className="simple-link" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       {expanded ? "Hide earlier stages" : `${earlier} earlier stage${earlier === 1 ? "" : "s"}`}
     </button>}
+    {split > 0 && <ol aria-label="Earlier edit progress">{rows.slice(0, split)}</ol>}
+    {beforeLive}
     <ol aria-label="Edit progress">
-      {visible.map(item => {
-        const active = item.state === "working";
-        const stageLive = active ? stageActivity(item, item.live ?? words) : undefined;
-        const hasVisibleMilestones = active && item.milestones.length > 0;
-        const stageOpen = !!openStages[item.key];
-        const showControls = active && item === primaryActive && !progress.parentFinishing;
-        return <li key={item.key} data-stage-state={item.state} aria-current={active ? "step" : undefined}>
-          <span className="stage-mark"><StageMarkIcon state={item.state} /></span>
-          <div className="stage-body">
-            <div className="stage-heading">
-              {active ? <strong>{item.stage}</strong> : <span className="stage-title">{item.stage}</span>}
-              {item.model && <span className="stage-model">· {item.model}</span>}
-              {!active && item.milestones.length > 0 && <button type="button" className="stage-updates-toggle" aria-expanded={stageOpen} onClick={() => toggleStage(item.key)}>
-                <span>{item.milestones.length} {item.milestones.length === 1 ? "update" : "updates"}</span>
-                <Icon name="chevron" size={10} />
-              </button>}
-              {showControls && controls}
-            </div>
-            {!active && item.stageResult && <span className="completed-result" title={item.stageResult}>{item.stageResult}</span>}
-            {active && <MilestoneList milestones={item.milestones} />}
-            {!active && stageOpen && <MilestoneList milestones={item.milestones} showAll />}
-            {active && stageLive && <div className={`stage-live${hasVisibleMilestones ? " has-milestones" : ""}`}>
-              {hasVisibleMilestones && <span className="stage-live-dot" aria-hidden />}
-              <WorkingText as="div" role="status" title={stageLive} className="req-now-text">{stageLive}</WorkingText>
-            </div>}
-          </div>
-        </li>;
-      })}
+      {rows.slice(split)}
       {progress.parentFinishing && <li key="__finishing__" data-stage-state="working" aria-current="step">
         <span className="stage-mark"><StepMark state="working" /></span>
         <div className="stage-body">
@@ -415,7 +426,7 @@ function ProgressHistory({ task, events, attempts, changes, showStages, onExpand
   </div>;
 }
 
-function WaitingRun({ task, events, attempts, changes, showStages, onExpandHistory, say, result, banded, paused, held, onStop, actions }: RunBundleProps) {
+function WaitingRun({ task, events, attempts, changes, showStages, onExpandHistory, beforeLive, say, result, banded, paused, held, onStop, actions }: RunBundleProps) {
   const usage = useRunUsage(task.id, !banded);
   const asking = task.state === "waiting_for_user";
   const waiting = task.state === "queued";
@@ -436,6 +447,7 @@ function WaitingRun({ task, events, attempts, changes, showStages, onExpandHisto
   const line = !(banded && (asking || (waiting && paused)));
   const opens = asking && shown.length > 0;
   return <div className="req" data-state={asking ? "asking" : "working"} aria-label="Scarlet’s work" aria-busy={!asking}>
+    {beforeLive}
     {line && <div className="req-row req-status">
       <button type="button" className="req-toggle" aria-expanded={opens ? open : undefined} disabled={!opens}
         title={opens ? open ? "Hide the details" : "Show the details" : undefined} onClick={() => setOpen(!open)}>

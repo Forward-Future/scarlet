@@ -279,6 +279,22 @@
 }
 
 /* The conversation keeps concise stages, handed-off work, and expandable progress history. */
+.req-said.is-answered { gap: 10px; padding: 10px 0 18px; }
+.request-stages ol + .req-said.is-answered { padding-top: 22px; }
+.answered-question {
+  display: flex; align-items: flex-start; gap: 6px; width: fit-content; max-width: 100%; min-width: 0;
+  padding: 0; text-align: left; font-size: 14px; line-height: 1.55;
+}
+.answered-question:disabled { opacity: 1; cursor: default; }
+.answered-question:not(:disabled):is(:hover, :focus-visible) { color: var(--color-fg); }
+.answered-question > span { min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.answered-question[aria-expanded="true"] > span { white-space: pre-wrap; }
+.answered-question svg { flex: none; margin-top: 5px; color: var(--color-dim); }
+.answered-question[aria-expanded="true"] svg { transform: rotate(90deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .answered-question svg { transition: transform 140ms ease-out; }
+}
+
 .request-stages { padding: 9px 0 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .request-stages.is-history { padding: 8px 0 6px; }
 .request-stages > button { margin-bottom: 12px; }
