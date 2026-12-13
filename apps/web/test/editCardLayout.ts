@@ -14,7 +14,7 @@ export function checkEditCardLayout(card: string, fullNote: string, player?: str
   // Give each fixture its final width before WebKit resolves the container queries.
   const examples = [[380, 380, 380], [992, 992, 992], [1080, 850, 850], [992, 320, 681]].map(([stage, picture, expected]) =>
     `<div data-workspace data-expected="${expected}" style="width: ${stage}px; --review-picture-width: ${picture}px">${card}</div>`).join("");
-  const stage = player ? `<div data-workspace class="workspace-stage simple-stage" style="width:1108px;height:800px">${player}</div>` : "";
+  const stage = player ? `<div data-workspace class="workspace-stage simple-stage" style="width:1108px;height:960px">${player}</div>` : "";
   const html = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
     <style>${baseCss}\n${workspaceCss}\n${simpleCss}\n${barCss}\n${scrubberCss}\n${reviewCss}\n${pictureCss}
       .edit-card { animation: none; }
@@ -65,13 +65,6 @@ export function checkEditCardLayout(card: string, fullNote: string, player?: str
       }
       check(card.scrollHeight <= card.clientHeight + 1, 'overflow height', card.scrollHeight - card.clientHeight);
       check(card.scrollWidth <= card.clientWidth + 1, 'overflow width', card.scrollWidth - card.clientWidth);
-      // A short summary and a full comparison must leave the same room for the picture,
-      // including when the action buttons move below the text.
-      if (rows.length === 3) {
-        rows[0].remove();
-        const height = card.getBoundingClientRect().height;
-        check(height === rect.height, 'height changed with two lines', [rect.height, height]);
-      }
     }
     const player = document.querySelector('.simple-stage .cut-preview');
     if (player) {
@@ -95,6 +88,19 @@ export function checkEditCardLayout(card: string, fullNote: string, player?: str
       }
       if (Math.abs(rect('.monitor-playback').left - card.left) > 1 ||
           Math.abs(rect('.monitor-controls').right - card.right) > 1) failures.push('playback control alignment');
+      // An end handle extends beyond the timeline gutter. Check the same player
+      // before and after it appears. A horizontal scrollbar steals client height
+      // even when the picture has enough spare space to stay at full width.
+      const available = player.clientHeight;
+      const picture = rect('.video-frame');
+      const handle = document.createElement('button');
+      handle.className = 'timeline-cut-handle is-end is-locked';
+      handle.style.left = '100%';
+      player.querySelector('.timeline-slider').append(handle);
+      const overflow = player.scrollWidth - player.clientWidth;
+      const lostHeight = available - player.clientHeight;
+      const pictureShift = picture.height - rect('.video-frame').height;
+      if (overflow > 0 || lostHeight || pictureShift) failures.push({ overflow, lostHeight, pictureShift });
       // The optional transcript/source icon and the duration shown at each zoom
       // must not move the comparison button or the zoom slider underneath a pointer.
       const compare = rect('.player-review-host .edit-card-before');
@@ -112,16 +118,16 @@ export function checkEditCardLayout(card: string, fullNote: string, player?: str
           failures.push({ label, zoomShift: rect('.timeline-zoom-slider').left - zoom.left, overflow: level.scrollWidth - level.clientWidth });
         }
       }
-      // An edit ending at the last visible frame puts its trim handle in the 5px gutter.
-      // A horizontal scrollbar there would steal height from the picture.
-      const handle = document.createElement('button');
-      handle.className = 'timeline-cut-handle is-end is-locked';
-      handle.style.left = '100%';
-      const picture = rect('.video-frame');
-      player.querySelector('.timeline-slider').append(handle);
-      if (player.scrollWidth > player.clientWidth || rect('.video-frame').height !== picture.height) {
-        failures.push({ overflow: player.scrollWidth - player.clientWidth, lostHeight: picture.height - rect('.video-frame').height });
-      }
+    }
+    // A short summary and a full comparison must leave the same room for the picture,
+    // including when the action buttons move below the text.
+    for (const card of document.querySelectorAll('[data-expected] .edit-card')) {
+      const rows = card.querySelectorAll('.edit-card-row');
+      if (rows.length !== 3) continue;
+      const height = card.getBoundingClientRect().height;
+      rows[0].remove();
+      const shorter = card.getBoundingClientRect().height;
+      if (height !== shorter) failures.push({ width: card.offsetWidth, height, shorter });
     }
     const notes = [...document.querySelectorAll('.edit-card-full-cue')].map(note => note.getBoundingClientRect());
     return { failures, separated: notes.length > 1 && notes.every((box, i) => !i || box.top >= notes[i - 1].bottom) };
