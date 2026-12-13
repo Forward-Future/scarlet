@@ -677,7 +677,7 @@ async function writeFilterGraph(
         chain.push(trimByEnd ? `trim=end=${fnum(srcDur)}` : `trim=duration=${fnum(srcDur)}`, "setpts=PTS-STARTPTS");
         if (reversed) chain.push("reverse", "setpts=PTS-STARTPTS");
         chain.push("settb=AVTB");
-        if (ramped && rampSlices) chain.push(`setpts=round((${speedRampPtsExpr(rampSlices)}+${fnum(p.pos)})/TB)`);
+        if (ramped && rampSlices) chain.push(`setpts='round((${speedRampPtsExpr(rampSlices)}+${fnum(p.pos)})/TB)'`);
         else chain.push(`setpts=round(PTS${div}+${fnum(p.pos)}/TB)`);
       }
       if (!opts.singleFrame || clock) {
