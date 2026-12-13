@@ -57,21 +57,29 @@ function motionSamples(clip: MediaClip | ColorClip, fps: number, span: number) {
 }
 
 /** One key on each side of a linear fade. Where fades overlap the two ramps multiply. */
+export function premiereFade(span: number, fadeIn: number, fadeOut: number) {
+  const up = Math.min(span, fadeIn), down = Math.max(0, span - fadeOut);
+  const frames = new Set([0, up, down, span]);
+  const steps = Math.min(16, up - down);
+  for (let i = 1; i < steps; i++) frames.add(down + Math.round(i * (up - down) / steps));
+  const at = (frame: number) => {
+    const rise = fadeIn ? Math.min(1, frame / fadeIn) : 1;
+    const fall = fadeOut ? Math.min(1, (span - frame) / fadeOut) : 1;
+    return rise * fall;
+  };
+  return { frames, at };
+}
+
 function opacitySamples(clip: MediaClip | ColorClip, fps: number, span: number) {
   const alpha = finite(clip.opacity, 1);
   const fadeFrames = (seconds: number) => seconds > 0 ? Math.max(1, Math.round(seconds * fps)) : 0;
   const fadeIn = clip.kind === "media" ? fadeFrames(clip.videoFadeIn) : 0;
   const fadeOut = clip.kind === "media" ? fadeFrames(clip.videoFadeOut) : 0;
   if (alpha === 1 && !fadeIn && !fadeOut) return [];
-  const up = Math.min(span, fadeIn), down = Math.max(0, span - fadeOut);
-  const frames = new Set([0, up, down, span]);
-  const steps = Math.min(16, up - down);
-  for (let i = 1; i < steps; i++) frames.add(down + Math.round(i * (up - down) / steps));
-  return [...frames].sort((a, b) => a - b).map(frame => {
-    const rise = fadeIn ? Math.min(1, frame / fadeIn) : 1;
-    const fall = fadeOut ? Math.min(1, (span - frame) / fadeOut) : 1;
-    return { frame, value: numberText(100 * alpha * rise * fall, 0, 100) };
-  });
+  const fade = premiereFade(span, fadeIn, fadeOut);
+  return [...fade.frames].sort((a, b) => a - b).map(frame => ({
+    frame, value: numberText(100 * alpha * fade.at(frame), 0, 100),
+  }));
 }
 
 function filter(id: string, name: string, parameters: string) {

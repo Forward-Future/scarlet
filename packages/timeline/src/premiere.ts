@@ -6,7 +6,7 @@
 import { plays } from "./audible.js";
 import { exactRate, PREMIERE_CHANNEL_LIMIT, type ExactRate, type HandoffSource } from "./handoff.js";
 import { trackLayers } from "./otio.js";
-import { premiereMotion } from "./premiereMotion.js";
+import { premiereFade, premiereMotion } from "./premiereMotion.js";
 import type { Project } from "./projectSchema.js";
 import { clipDuration, clipEnd, timelineDuration } from "./time.js";
 import type { ColorClip, MediaClip, Timeline } from "./timelineSchema.js";
@@ -74,19 +74,15 @@ function audioLevels(clip: MediaClip, cut: Cut) {
   // A sub-frame fade must never turn into a ramp across the entire take. There is no
   // intermediate frame to hold a level on a one-frame clip.
   const span = cut.to - cut.from;
-  const edge = (seconds: number) => seconds > 0 && span > 1 ? Math.min(span - 1, Math.max(1, frames(seconds, cut.rate))) : 0;
-  const fadeIn = edge(clip.audioFadeIn), fadeOut = edge(clip.audioFadeOut);
+  const edge = (seconds: number) => seconds > 0 && span > 1 ? Math.max(1, frames(seconds, cut.rate)) : 0;
+  const fade = premiereFade(span, edge(clip.audioFadeIn), edge(clip.audioFadeOut));
   const times = new Set(levelLines(clip.volumeKeyframes, 0, length, cut.rate.den / cut.rate.num)
     .map(k => Math.min(span, Math.max(0, frames(k.time, cut.rate)))));
-  if (fadeIn || fadeOut) {
-    times.add(0); times.add(span);
-    times.add(fadeIn); times.add(span - fadeOut);
-  }
+  for (const frame of fade.frames) times.add(frame);
   const keys = new Map<number, number>();
   for (const frame of [...times].sort((a, b) => a - b)) {
     const gain = clip.volume * 10 ** (db(frame === span ? length : frame * cut.rate.den / cut.rate.num) / 20);
-    const fade = (fadeIn ? Math.min(1, frame / fadeIn) : 1) * (fadeOut ? Math.min(1, (span - frame) / fadeOut) : 1);
-    keys.set(cut.from + frame, Number((gain * fade).toFixed(6)));
+    keys.set(cut.from + frame, Number((gain * fade.at(frame)).toFixed(6)));
   }
   const level = keys.get(cut.from) ?? clip.volume;
   const values = [...keys.values()].every(v => v === level) ? `<value>${level}</value>`

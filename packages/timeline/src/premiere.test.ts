@@ -98,6 +98,16 @@ describe("Premiere linked timelines", () => {
     expect(a!.body).toContain("<when>300</when><value>0</value>");
   });
 
+  it("keeps the sound audible between overlapping fades on a trimmed take", () => {
+    const { render, picture } = setup(30, { audioChannels: 1 });
+    picture.push(makeMediaClip("cam", 5, 9, 0, { audioFadeIn: 4, audioFadeOut: 4 }));
+    const [, audio] = items(render());
+    expect(audio!.body).toContain("<when>150</when><value>0</value>");
+    expect(audio!.body).toContain("<when>210</when><value>0.25</value>");
+    expect(audio!.body).toContain("<when>270</when><value>0</value>");
+    expect(audio!.body!.match(/<keyframe>/g)!.length).toBeLessThanOrEqual(17);
+  });
+
   it("selects the actual source channels without creating sound for frozen, muted, silent or disabled pictures", () => {
     const { render, picture, timeline, sources } = setup(25, { audioStreams: 2, audioStreamChannels: [2, 1] });
     picture.push(makeMediaClip("cam", 0, 2, 0, { audioTrack: 9 }), makeMediaClip("cam", 2, 3, 2, { freezeFrame: true }),
