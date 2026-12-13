@@ -44,7 +44,7 @@ Standalone clients can call `media_import` with up to 100 absolute local file pa
 
 Set `wait` to `none` to return after registration, `ready` (default) to wait for import, or `transcribed` to wait for words. Results follow input order and include each available media ID, status, duration in seconds, and any failure reason. A repeated file reports `deduplicatedFrom`. Use `timeoutSeconds` for a shorter batch deadline. Continue unfinished items with `media_wait`, passing `mediaIds` and `until` set to `ready` or `transcribed`. Waiting never starts or retries transcription.
 
-In a local project, **Media → Watch folder** adds new media placed directly in that folder. Existing files and subfolders are skipped. Stopping a watch leaves imported media in the project. Watching is separate from granting an external client permission to import by path.
+In a local project, **Media → Watch folder** adds new media from one or more folders to the open folder in Media. Existing files are skipped. Enable **Include subfolders** to watch nested folders too. Stopping a watch leaves imported media in the project. Watching is separate from granting an external client permission to import by path.
 
 Standalone clients can list watched folders and recent results with `media_wait` and `{"watch":{}}`. Before copying a file, note the folder’s `id` and `latestAt`. Then call `media_wait` with `{"watch":{"folderId":"…","name":"Take.wav","after":123},"until":"ready"}`, replacing 123 with that `latestAt` in Unix milliseconds. This skips earlier takes with the same name. The result includes the media ID or the failure. Use `until: "transcribed"` for words and repeat the same request after a timeout. Clients cannot start or stop a watch.
 

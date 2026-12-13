@@ -1,7 +1,8 @@
+import { rememberMediaFolders } from "./mediaFolderIndex";
 import { requireVideoTools } from "../../lib/videoTools";
 import { create } from "zustand";
 import { importLinkFilename, ScarletApiError, type ProjectSummary } from "@scarlet/shared";
-import type { MediaAsset } from "@scarlet/timeline";
+import { isProjectReference, type MediaAsset } from "@scarlet/timeline";
 import { appLog } from "../../lib/appLog";
 import { activeDevice, api, engineUnavailable, errorMessage } from "../../lib/client";
 import { expandDroppedPaths } from "../../lib/expandMediaPaths";
@@ -10,6 +11,7 @@ import { fileBaseName } from "../../lib/format";
 import { changeFileSend } from "../../lib/linkedDevices";
 import { addPendingImports, isLink, markImportStarted, pendingImports, projectsWithPendingImports, removePendingImport, removePendingImports, retryInterruptedImport, type PendingImport } from "../../lib/pendingImports";
 import { importLocalFile } from "../../lib/upload";
+import { addProjectReferences } from "../../pages/projectReferencesApi";
 import { useProjectStore } from "../../stores/project";
 
 export interface ImportError {
@@ -112,9 +114,14 @@ async function sendRemotePaths(projectId: string, destination: string, paths: st
  * waits for all of them: a file stays saved after it arrives until the format is set, and one kept for another try
  * after the engine went away holds the format until a resume brings it in.
  */
-export function enqueueImports(projectId: string, sources: string[], matchFormat?: FormatMatch) {
+export function enqueueImports(projectId: string, sources: string[], matchFormat?: FormatMatch, folders: Record<string, string> = {}) {
   if (!sources.length) return Promise.resolve();
-  if (activeDevice) return sendRemotePaths(projectId, activeDevice, sources);
+  const reference = (source: string) => !isLink(source) && isProjectReference(source);
+  if (activeDevice) {
+    const docs = sources.filter(reference);
+    if (docs.length) reportErrors(projectId, docs.map(path => ({ name: filename(path), error: "Add reference files on the computer that holds the project." })));
+    return sendRemotePaths(projectId, activeDevice, sources.filter(source => !reference(source)));
+  }
   const arrived = new Set<string>(), retrying: string[] = [];
   sources = sources.filter(source => {
     const key = queueKey(projectId, source);
@@ -124,12 +131,16 @@ export function enqueueImports(projectId: string, sources: string[], matchFormat
   });
   if (!sources.length) return queues.get(projectId) ?? Promise.resolve();
   // Files by path are remembered until each is in the project, so a quit picks up where it stopped.
-  addPendingImports(projectId, sources, !!matchFormat);
+  const destinations = { ...folders };
+  for (const entry of pendingImports(projectId)) if (entry.folder) destinations[entry.source] = entry.folder;
+  rememberMediaFolders(projectId, destinations);
+  addPendingImports(projectId, sources, !!matchFormat, undefined, destinations);
   appLog("import", "queued", { project: projectId, count: sources.length, links: sources.filter(isLink).length, first: !!matchFormat });
   update(projectId, state => ({ pending: state.pending + sources.length }));
   // Reserve the batch before waiting so a project reopen or a second drop cannot enqueue it twice.
-  const ready = requireVideoTools();
-  const remaining = [...sources];
+  const footage = sources.filter(source => !reference(source));
+  const ready = footage.length ? requireVideoTools() : Promise.resolve(true);
+  const remaining = [...sources.filter(reference), ...footage];
   const job = (queues.get(projectId) ?? Promise.resolve()).then(async () => {
     const proceed = await ready;
     while (remaining.length) {
@@ -150,8 +161,13 @@ export function enqueueImports(projectId: string, sources: string[], matchFormat
           download.abort();
         };
         update(projectId, () => ({ localImport: current }));
+        const folder = destinations[source];
+        if (reference(source)) {
+          await addProjectReferences(projectId, [source], folder ?? "");
+          continue;
+        }
         const importId = markImportStarted(projectId, source);
-        const media = await importLocalFile(projectId, source, checked => update(projectId, () => ({ localImport: { ...current, checked } })), importId, deferFormat, download?.signal);
+        const media = await importLocalFile(projectId, source, checked => update(projectId, () => ({ localImport: { ...current, checked } })), importId, deferFormat, download?.signal, ...(folder ? [folder] : []));
         if (download) update(projectId, state => ({ localImport: state.localImport && {
           ...state.localImport, checked: 1, cancelDownload: undefined,
         } }));
@@ -173,11 +189,14 @@ export function enqueueImports(projectId: string, sources: string[], matchFormat
               return true;
             });
             if (fresh.length) {
-              addPendingImports(projectId, fresh, !!matchFormat);
+              for (const file of fresh) {
+                destinations[file] = [destinations[source], expanded.fileFolders?.[file]].filter(Boolean).join("/");
+              }
+              addPendingImports(projectId, fresh, !!matchFormat, undefined, destinations);
               remaining.unshift(...fresh);
               expandedCount = fresh.length;
             } else if (expanded.emptyFolders.length) {
-              reportErrors(projectId, [{ name, error: `No video files found in “${name}”.` }]);
+              reportErrors(projectId, [{ name, error: `No supported files found in “${name}”.` }]);
             } else if (expanded.folders === 0) {
               reportErrors(projectId, [{ name, error: errorMessage(error) }]);
             }
@@ -334,13 +353,15 @@ export function useUploader(projectId: string, summary?: ProjectSummary) {
   };
   return {
     items, localImport,
-    startPaths: async (paths: string[], opts?: { expand?: boolean }) => {
+    startPaths: async (paths: string[], opts?: { expand?: boolean; folder?: string }) => {
       if (!paths.length) return;
-      if (opts?.expand === false) return enqueueImports(projectId, paths, matchFormat());
+      const place = (files: string[], nested?: Record<string, string>) => Object.fromEntries(files.map(file =>
+        [file, [opts?.folder, nested?.[file]].filter(Boolean).join("/")]));
+      if (opts?.expand === false) return enqueueImports(projectId, paths, matchFormat(), place(paths));
       try {
-        const { files, emptyFolders } = await expandDroppedPaths(paths);
-        reportErrors(projectId, emptyFolders.map(folder => ({ name: folder.name, error: `No video files found in “${folder.name}”.` })));
-        if (files.length) await enqueueImports(projectId, files, matchFormat());
+        const { files, emptyFolders, fileFolders } = await expandDroppedPaths(paths);
+        reportErrors(projectId, emptyFolders.map(folder => ({ name: folder.name, error: `No supported files found in “${folder.name}”.` })));
+        if (files.length) await enqueueImports(projectId, files, matchFormat(), place(files, fileFolders));
       } catch (error) {
         reportErrors(projectId, [{ name: filename(paths[0]!), error: errorMessage(error) }]);
       }

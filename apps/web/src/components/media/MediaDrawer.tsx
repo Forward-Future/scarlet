@@ -13,6 +13,7 @@ export function MediaDrawer({ uploads, notice, openId, onPlay, onClose }: {
   onPlay(id: string): void;
   onClose(): void;
 }) {
+  const [folder, setFolder] = useState("");
   const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null);
   useEffect(() => () => useMediaDragStore.getState().cancel(), []);
   return <>
@@ -20,11 +21,11 @@ export function MediaDrawer({ uploads, notice, openId, onPlay, onClose }: {
       headerAction={<div ref={setHeaderSlot} className="drawer-head-actions flex flex-wrap items-center justify-end gap-1" />}
       wrapContents={contents => (
         <Dropzone className="flex flex-1 min-h-0 flex-col" label="Drop to add files" notice={notice}
-          onPaths={uploads.startPaths}>
+          onPaths={folder ? paths => uploads.startPaths(paths, { folder }) : uploads.startPaths}>
           {contents}
         </Dropzone>
       )}>
-      <MediaPage uploads={uploads} openId={openId} headerSlot={headerSlot} inDrawer onPlay={onPlay} />
+      <MediaPage folder={folder} onFolder={setFolder} uploads={uploads} openId={openId} headerSlot={headerSlot} inDrawer onPlay={onPlay} />
     </Drawer>
     <MediaDragGhost />
   </>;

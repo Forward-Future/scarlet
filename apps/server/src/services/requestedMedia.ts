@@ -5,14 +5,10 @@ import { extname, isAbsolute, join, normalize, parse, relative, sep } from "node
 import { requestText, type Task } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { badRequest, forbidden, HttpError } from "../errors.js";
-import { VIDEO_EXTENSIONS } from "./folderMedia.js";
+import { VIDEO_EXTENSIONS, otherMedia } from "./folderMedia.js";
 import { resolveHomeDir } from "./videoFolders.js";
 import { isInsideDir, samePathKey } from "./videoFolderScan.js";
 
-const otherMedia = new Set([
-  ".wav", ".wave", ".mp3", ".aac", ".m4a", ".aif", ".aiff", ".flac", ".ogg", ".opus", ".wma", ".caf",
-  ".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".tif", ".tiff", ".webp", ".avif", ".bmp",
-]);
 const supported = (ext: string) => VIDEO_EXTENSIONS.has(ext) || otherMedia.has(ext);
 const unsafeText = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
 const windows = process.platform === "win32";

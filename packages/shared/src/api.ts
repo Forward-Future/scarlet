@@ -27,7 +27,7 @@
  *
  *  Media
  *   POST   /projects/:id/media      multipart (file, kind?, provenance?) → { media: MediaAsset }   (ingest: probe, hash, proxy, waveform, transcript; MediaAsset.status tracks progress)
- *   POST   /media/expand-paths      { paths }            → ExpandMediaPathsResponse   (expand dropped folders into their video files; files and URLs pass through)
+ *   POST   /media/expand-paths      { paths }            → ExpandMediaPathsResponse   (expand dropped folders into their media and reference files; files and URLs pass through)
  *   POST   /projects/:id/media/import { path | url }     → { media: MediaAsset }      (server-side path or Drive/HTTP URL)
  *   GET    /projects/:id/media                           → { media: MediaAsset[] }
  *   DELETE /projects/:id/media/:mediaId                  → {}                 (a file Scarlet couldn't read; 409 when a version of the video uses it, a request is at work in the project, or the file was read)
@@ -147,6 +147,7 @@ import {
   DEFAULT_PREVIEW_HEIGHT,
   Id,
   LocalTranscriptionModel,
+  MediaFolderPath,
   Project,
   ProjectSettings,
   stableStringify,
@@ -229,6 +230,7 @@ export const CreateProjectRequest = z.object({
 });
 export const ThreadDisposition = z.object({ done: z.boolean(), revision: z.string().max(2048) });
 export const UpdateProjectRequest = z.object({
+  mediaFolder: z.object({ action: z.enum(["create", "remove"]), folder: MediaFolderPath }).optional(),
   chatModel: Project.shape.chatModel,
   mediaPaused: z.boolean().optional(),
   /** Only initialize a new project’s format while it still matches the creation snapshot. */
@@ -290,8 +292,10 @@ export interface MusicReading {
 /** One file of the folder an editor takes to another app: its text, or a copy of a file in Scarlet's library. */
 export type HandoffFile = { path: string; text: string } | { path: string; source: string; size: number };
 
-/** Dropped paths expanded for media import: folders become the video files inside them; files and links pass through. */
+/** Dropped paths expanded for media import: folders become the media and references inside them; files and links pass through. */
 export interface ExpandMediaPathsResponse {
+  /** By source file, the project-relative folder to display. Individual files remain at the drop destination. */
+  fileFolders?: Record<string, string>;
   files: string[];
   folders: number;
   emptyFolders: Array<{ path: string; name: string }>;
@@ -567,6 +571,8 @@ export interface MediaPreferencePrompt {
 
 /** Recent import outcomes, newest first. Only the local editor receives the absolute folder path. */
 export interface WatchedFolder {
+  recursive?: boolean;
+  mediaFolder?: string;
   id: string;
   name: string;
   folder?: string;

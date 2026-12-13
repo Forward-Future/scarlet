@@ -1,6 +1,6 @@
 import { projectDevice } from "./deviceScope";
 import { appLog, errorName } from "./appLog";
-import { MediaAsset } from "@scarlet/timeline";
+import { MediaAsset, MediaFolderPath } from "@scarlet/timeline";
 
 /**
  * Imports the editor asked for that haven't finished, kept on this computer so a quit doesn't drop the files
@@ -8,7 +8,7 @@ import { MediaAsset } from "@scarlet/timeline";
  * new project's first files, whose first video gives the project its format. `started` says whether its copy had
  * begun: only such a file can have reached the project before a quit. An entry saved by an older Scarlet has none.
  */
-export interface PendingImport { projectId: string; source: string; at: string; setsFormat?: boolean; started?: boolean; importId?: string; interrupted?: boolean;
+export interface PendingImport { folder?: string; projectId: string; source: string; at: string; setsFormat?: boolean; started?: boolean; importId?: string; interrupted?: boolean;
   /** How often the engine went away under this file's copy. One saved by an older Scarlet as interrupted has 1. */
   interruptions?: number;
   /** Destination linked computer id when queued via remote FileSends while the local engine was unavailable. */
@@ -35,7 +35,8 @@ function read(): PendingImport[] {
       valid = saved.filter((i): i is PendingImport =>
         !!i && typeof i.projectId === "string" && typeof i.source === "string" && typeof i.at === "string")
         // Only `true` marks a first file. An entry saved with anything else there is still an import to carry on with.
-        .map(({ projectId, source, at, setsFormat, started, importId, interrupted, interruptions, destination }) => ({ projectId, source, at,
+        .map(({ projectId, source, at, setsFormat, started, importId, interrupted, interruptions, destination, folder }) => ({ projectId, source, at,
+          ...(folder && MediaFolderPath.safeParse(folder).success && { folder }),
           ...(setsFormat === true && { setsFormat }), ...(interrupted === true && { interrupted: true,
             interruptions: Number.isInteger(interruptions) && interruptions! > 0 ? interruptions : 1 }),
           ...(typeof started === "boolean" && { started }), ...(importId && MediaAsset.shape.importId.safeParse(importId).success && { importId }),
@@ -59,12 +60,12 @@ function write(list: PendingImport[], project: string, operation: string) {
   }
 }
 
-export function addPendingImports(projectId: string, sources: string[], setsFormat = false, destination?: string) {
+export function addPendingImports(projectId: string, sources: string[], setsFormat = false, destination?: string, folders?: Record<string, string>) {
   const list = read();
   const at = new Date().toISOString();
   const existing = new Set(list.filter(i => i.projectId === projectId).map(i => i.source));
   for (const source of new Set(sources)) {
-    if (!existing.has(source)) list.push({ projectId, source, at, started: false, ...(setsFormat && { setsFormat }), ...(destination && { destination }) });
+    if (!existing.has(source)) list.push({ projectId, source, at, started: false, ...(folders?.[source] && { folder: folders[source] }), ...(setsFormat && { setsFormat }), ...(destination && { destination }) });
   }
   write(list, projectId, "enqueue");
 }

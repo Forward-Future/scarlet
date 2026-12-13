@@ -169,7 +169,7 @@ it("expands a folder dropped onto Projects or New project into its video files, 
     // Dropping a folder with no videos shows a plain error without opening an empty modal.
     await act(async () => { dropTargets.get(pageZone)!.drop(["D:\\Matt B\\docs"]); });
     expect(container.querySelector("dialog[open]")).toBeNull();
-    expect(container.textContent).toContain("No video files found in “docs”.");
+    expect(container.textContent).toContain("No supported files found in “docs”.");
 
     // Dropping a folder with videos opens New project with every detected video listed.
     await act(async () => { dropTargets.get(pageZone)!.drop(["D:\\Matt B\\raw"]); });
@@ -960,7 +960,7 @@ it("lets the editor start a blank project from New project without giving a name
     await act(async () => root.render(<MemoryRouter><Routes>
       <Route path="/" element={<ProjectsPage />} /><Route path="/p/:id" element={<Workspace />} />
     </Routes></MemoryRouter>));
-    expect([...container.querySelectorAll(".first-edit-actions button")].map(b => b.textContent?.trim())).toEqual(["New project", "Try a sample project"]);
+    expect([...container.querySelectorAll(".first-edit-actions button")].map(b => b.textContent?.trim())).toEqual(["New project", "Open backup", "Try a sample project"]);
     expect(button("Quick start")).toBeUndefined();
     await act(() => button("New project")!.click());
     const dialog = container.querySelector("dialog[open]")!;

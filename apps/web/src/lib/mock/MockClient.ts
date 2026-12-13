@@ -173,6 +173,12 @@ export class MockClient implements ScarletApi {
     const s = this.store.summary(id);
     const expected = body.expectedFormat;
     if (expected && (project.head !== expected.head || JSON.stringify(project.settings) !== JSON.stringify(expected.settings))) return { project };
+    if (body.mediaFolder) {
+      const folders = new Set(project.mediaFolders);
+      if (body.mediaFolder.action === "create") folders.add(body.mediaFolder.folder);
+      else folders.delete(body.mediaFolder.folder);
+      project.mediaFolders = [...folders];
+    }
     if (body.chatModel) project.chatModel = body.chatModel;
     if (typeof body.mediaPaused === "boolean") project.mediaPaused = body.mediaPaused;
     if (typeof body.archived === "boolean") {
@@ -296,7 +302,7 @@ export class MockClient implements ScarletApi {
     this.requireAuth();
     return { files: [...paths], folders: 0, emptyFolders: [] };
   }
-  async importMedia(projectId: string, body: { path?: string; url?: string; attachmentId?: string; mediaId?: string; kind?: string; name?: string; importId?: string; deferFormat?: boolean }, signal?: AbortSignal): Promise<{ media: MediaAsset }> {
+  async importMedia(projectId: string, body: { folder?: string; path?: string; url?: string; attachmentId?: string; mediaId?: string; kind?: string; name?: string; importId?: string; deferFormat?: boolean }, signal?: AbortSignal): Promise<{ media: MediaAsset }> {
     this.requireAuth();
     if (signal) {
       await sleep(400);
@@ -310,6 +316,31 @@ export class MockClient implements ScarletApi {
   async relinkMedia(projectId: string, mediaId: string, path: string): Promise<{ media: MediaAsset }> {
     this.requireAuth();
     return this.latency(relinkMedia(this.store, projectId, mediaId, path));
+  }
+  private removed = new Map<string, MediaAsset[]>();
+  async removedMedia(projectId: string) {
+    this.requireAuth();
+    return { files: (this.removed.get(projectId) ?? []).map(({ id, name }) => ({ id, name })) };
+  }
+  async organizeMedia(projectId: string, mediaId: string, change: { action: "move"; folder: string | null } | { action: "remove"; name: string } | { action: "restore" }) {
+    this.requireAuth();
+    const list = this.store.db.media[projectId] ?? [];
+    const removed = this.removed.get(projectId) ?? [];
+    const media = (change.action === "restore" ? removed : list).find(item => item.id === mediaId);
+    if (!media) throw new Error("File not found.");
+    if (change.action === "move") media.folder = change.folder ?? undefined;
+    if (change.action === "remove") {
+      if (Object.values(this.store.db.timelines).some(t => t.projectId === projectId && JSON.stringify(t).includes(JSON.stringify(mediaId)))) {
+        throw new Error("This file is used in the video or its history.");
+      }
+      this.removed.set(projectId, [...removed, media]);
+      list.splice(list.indexOf(media), 1);
+    } else if (change.action === "restore") {
+      removed.splice(removed.indexOf(media), 1);
+      list.push(media);
+    }
+    this.store.refreshCounts(projectId);
+    return change.action === "remove" ? {} : { media: { ...media } };
   }
   async removeMedia(projectId: string, mediaId: string): Promise<Record<string, never>> {
     this.requireAuth();

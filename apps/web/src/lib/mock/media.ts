@@ -18,7 +18,7 @@ export function uploadMedia(store: MockStore, projectId: string, file: Blob, nam
 }
 
 /** A file imported by path or link, ingesting. */
-export function addImportedMedia(store: MockStore, projectId: string, body: { path?: string; url?: string; mediaId?: string; folderVideoId?: string; kind?: string; name?: string; importId?: string }): MediaAsset {
+export function addImportedMedia(store: MockStore, projectId: string, body: { folder?: string; path?: string; url?: string; mediaId?: string; folderVideoId?: string; kind?: string; name?: string; importId?: string }): MediaAsset {
   if (body.mediaId) {
     const existing = Object.values(store.db.media).flat().find(m => m.id === body.mediaId);
     if (!existing) throw notFound("Media");
@@ -34,7 +34,7 @@ export function addImportedMedia(store: MockStore, projectId: string, body: { pa
   const name = decodeURIComponent(src.split(/[\\/?#]/).filter(Boolean).pop() ?? "import.mp4").slice(0, 60) || "import.mp4";
   const guessed = /\.(wav|mp3|aac|m4a|flac|ogg)$/i.test(name) ? "audio" : /\.(png|jpe?g|webp|gif)$/i.test(name) ? "image" : "video";
   const kind = (body.kind as MediaAsset["kind"] | undefined) ?? guessed;
-  const media: MediaAsset = { id: newId("med"), importId: body.importId, kind, name: /drive\.google/.test(src) ? `drive-${name}.mp4` : name, path: `media/${name}`, status: "ingesting", ...(kind === "video" ? { fps: 30, width: 640, height: 360 } : {}) };
+  const media: MediaAsset = { id: newId("med"), importId: body.importId, folder: body.folder, kind, name: /drive\.google/.test(src) ? `drive-${name}.mp4` : name, path: `media/${name}`, status: "ingesting", ...(kind === "video" ? { fps: 30, width: 640, height: 360 } : {}) };
   (store.db.media[projectId] ??= []).push(media);
   store.projectById(projectId).media = store.db.media[projectId] ?? [];
   store.refreshCounts(projectId);
