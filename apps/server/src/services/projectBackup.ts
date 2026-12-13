@@ -9,8 +9,10 @@ import type { Ctx } from "../context.js";
 import { digest, Id, inside, relativeFile, type LocalFile } from "../devices/files.js";
 import { checkFiles, importNames, installRows, Manifest, manifestForPeer, mappedTokens, projectRows, snapshot } from "../devices/projectSnapshot.js";
 import { badRequest, conflict, HttpError } from "../errors.js";
+import { addBackupAssets, validateBackupAssets } from "./backupAssets.js";
 import { assertDiskSpace, IMPORT_RESERVE_BYTES, isOutOfDiskError, outOfDiskError } from "./diskSpace.js";
 import { safeFileName } from "./fileName.js";
+import { migrateBackupV1 } from "./projectBackupV1.js";
 import { localPath } from "./requestedMedia.js";
 import { steadyCopy } from "./steadyCopy.js";
 import { checkedProjectDir } from "./storage.js";
@@ -70,7 +72,7 @@ function projectFile(name: string) {
   return name;
 }
 
-function validateAttachments(m: Manifest) {
+function validateProjectFiles(m: Manifest) {
   const files = new Map(m.files.map(f => [projectFile(f.name), f.size]));
   if (files.size !== m.files.length) throw unreadable();
   const references = m.rows.projects?.[0]?.reference_files;
@@ -84,7 +86,18 @@ function validateAttachments(m: Manifest) {
   }
   for (const row of m.rows.media ?? []) {
     const asset = JSON.parse(String(row.json));
-    if (asset.graphic?.source) required(asset.graphic.source);
+    if (asset.graphic) required(asset.graphic.source);
+    if (asset.source?.capture !== undefined) {
+      if (!asset.source.capture.startsWith("sources/")) throw unreadable();
+      required(asset.source.capture);
+    }
+  }
+  for (const row of m.rows.notes ?? []) {
+    // Older voice notes store a filename, unlike the project-relative paths of graphics and page captures.
+    const { audioPath } = JSON.parse(String(row.json));
+    if (audioPath === undefined) continue;
+    if (basename(relativeFile(audioPath)) !== audioPath) throw unreadable();
+    required("notes/" + audioPath);
   }
   const check = (a: { id: string; name: string; size: number }) => {
     if (basename(relativeFile(a.name)) !== a.name || files.get(`attachments/${Id.parse(a.id)}/${a.name}`) !== a.size)
@@ -95,6 +108,7 @@ function validateAttachments(m: Manifest) {
     const task = JSON.parse(String(row.json));
     for (const attachment of task.context?.attachments ?? []) check(attachment);
   }
+  return files;
 }
 
 async function plan(ctx: Ctx, projectId: string) {
@@ -104,8 +118,9 @@ async function plan(ctx: Ctx, projectId: string) {
   const video = await finalVideo(ctx, projectId, name, project.head as string | null);
   // Leave stray OS metadata and unrelated files outside the backup.
   const contents = files.filter(f => dataFolders.has(f.name.split("/")[0]!));
+  await addBackupAssets(ctx, manifest, contents);
   manifest.files = contents.map(({ name, size }) => ({ name, size }));
-  validateAttachments(manifest);
+  validateProjectFiles(manifest);
   const serialized = manifestForPeer(manifest);
   // Digest and newline, then the JSON envelope with one quoted SHA-256 per file.
   const metadataBytes = 65 + Buffer.byteLength(indexBody([], serialized)) + Math.max(0, contents.length * 67 - 1);
@@ -211,7 +226,7 @@ async function readIndex(folder: string) {
 
 // Checksums detect damage, not trust. Validate documents and ownership independently of the index.
 function validateRecords(ctx: Ctx, m: Manifest) {
-  validateAttachments(m);
+  const files = validateProjectFiles(m);
   const project = m.rows.projects?.[0];
   if (!project || project.id !== m.project || typeof project.name !== "string") throw unreadable();
   for (const [key, name] of Object.entries(m.external)) {
@@ -224,6 +239,7 @@ function validateRecords(ctx: Ctx, m: Manifest) {
       branches.some(row => row.head !== null && !versions.has(row.head))) throw unreadable();
   for (const row of m.rows.timeline_versions ?? []) {
     const timeline = Timeline.parse(JSON.parse(String(row.json)));
+    validateBackupAssets(timeline, files);
     if (timeline.projectId !== m.project || timeline.version !== row.version || timeline.parent !== row.parent) throw unreadable();
   }
   for (const row of m.rows.media ?? []) {
@@ -231,8 +247,6 @@ function validateRecords(ctx: Ctx, m: Manifest) {
     if (asset.id !== row.id) throw unreadable();
     if (asset.storage === "linked" && !Object.hasOwn(m.external, asset.path)) throw unreadable();
     relativeFile(asset.path);
-    if (asset.graphic) projectFile(asset.graphic.source);
-    if (asset.source?.capture) projectFile(asset.source.capture);
   }
   for (const row of m.rows.task_events ?? []) {
     const event = TaskEvent.parse(JSON.parse(String(row.json)));
@@ -243,7 +257,6 @@ function validateRecords(ctx: Ctx, m: Manifest) {
       const item = ctx.repos[table].parse(String(row.json));
       if (item.id !== row.id || item.projectId !== m.project || ("state" in item && item.state !== row.state)) throw unreadable();
       if (table === "transcripts" && (!("mediaId" in item) || item.mediaId !== row.media_id)) throw unreadable();
-      if ("audioPath" in item && item.audioPath) projectFile(item.audioPath);
     }
   }
 }
@@ -253,6 +266,7 @@ export async function restoreProjectBackup(ctx: Ctx, selected: string, progress:
   try {
     const { manifest, hashes, size } = await readIndex(folder);
     signal.throwIfAborted();
+    migrateBackupV1(ctx.db, manifest);
     validateRecords(ctx, manifest);
     const names = importNames(ctx, manifest, "copy");
     const id = Id.parse(names[manifest.project]);
