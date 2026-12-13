@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { createProject, emptyTimeline, makeMediaClip, makeTrack, MediaAsset, Transform } from "../../packages/timeline/src/index.ts";
-import { alignSources, type Piece } from "../src/sourceAlignment.ts";
+import { alignSources, joinReadingFlashes, type Piece } from "../src/sourceAlignment.ts";
 import { planSourceLayout, type SourcePlacement } from "../src/sourceLayout.ts";
 import { composeSources, edgeMatte, sourcePanel } from "../src/sourcePlacement.ts";
 
@@ -113,3 +113,58 @@ it.each([[255, 255, 255, "#ffffff"], [12, 8, 25, "#0c0819"]])(
     expect(edgeMatte(pixels, 10, 10)).toBe(expected);
   },
 );
+
+function readings(acrossCut: boolean, gap = 0.08) {
+  const { project, timeline, slot, sound, video } = fixture([0.25, 0.25, 0.25, 0.25]);
+  const end = acrossCut ? 2.5 - gap / 2 : 1.5;
+  const start = acrossCut ? 3 + gap / 2 : end + gap;
+  const slots = [{ ...slot, start: 1, end }, { ...slot, file: "second", start, end: start + 0.5 }];
+  const { pieces } = alignSources(project, timeline, slots);
+  const names = new Set(slots.map(s => s.file));
+  const join = (blocked: { start: number; end: number }[] = []) =>
+    joinReadingFlashes(timeline, pieces, names, blocked.map(r => ({ ...r, mediaId: "cam" })), project.settings.fps);
+  return { pieces, join, sound, video, names };
+}
+
+it("holds only between adjacent reading slots on verified speech and preserves the source clocks", () => {
+  const { join, pieces } = readings(false);
+  const original = structuredClone(pieces);
+  const result = join();
+  expect(result.bridges).toHaveLength(1);
+  expect(result.pieces[0]!.end).toBeCloseTo(pieces[1]!.start);
+  expect(result.pieces[0]!.speechSourceEnd).toBeCloseTo(1.58);
+  expect(result.pieces[0]!.sourceEnd).toBeCloseTo(1.83);
+  expect(result.pieces[1]).toEqual(pieces[1]);
+  expect(pieces).toEqual(original);
+});
+
+it("holds each chart only on its own side of a normal jump cut", () => {
+  const { join } = readings(true);
+  const { bridges, pieces } = join();
+  expect(bridges).toMatchObject([{ split: 1.5, outgoing: "root", incoming: "second" }]);
+  expect(pieces[0]!.end).toBeCloseTo(1.5);
+  expect(pieces[1]!.start).toBeCloseTo(1.5);
+  expect(pieces[0]!.speechSourceEnd).toBeCloseTo(2.5);
+  expect(pieces[1]!.speechSourceStart).toBeCloseTo(3);
+  expect(pieces[1]!.sourceStart).toBeCloseTo(3.25);
+});
+
+it("never joins deliberate gaps, excluded speech or picture, missing slots, social posts or disconnected cuts", () => {
+  expect(readings(false, 0.2).join().bridges).toHaveLength(0);
+  expect(readings(true).join([{ start: 2.6, end: 2.8 }]).bridges).toHaveLength(0);
+  for (const start of [1.52, 1.78]) {
+    expect(readings(false).join([{ start, end: start + 0.01 }]).bridges).toHaveLength(0);
+  }
+  for (const reason of ["social", "missing slot", "wrong speaker", "picture gap", "speech gap", "wrong track"]) {
+    const { join, names, pieces, video, sound } = readings(true);
+    if (reason === "social") names.delete("second");
+    if (reason === "missing slot") pieces[1]!.index++;
+    if (reason === "wrong speaker") pieces[1]!.mediaId = "someone else";
+    if (reason === "wrong track") sound.id = "music";
+    if (reason === "picture gap" || reason === "speech gap") {
+      const clip = (reason === "picture gap" ? video : sound).clips[0]!;
+      if (clip.kind === "media") clip.sourceOut -= 0.03;
+    }
+    expect(join().bridges, reason).toHaveLength(0);
+  }
+});

@@ -127,3 +127,52 @@ export function alignSources(project: Project, timeline: Timeline, slots: Source
   }
   return { pieces, dropped, alignment: summary };
 }
+
+/**
+ * Hold the outgoing reading until the next reading, switching at the picture cut if there is one.
+ * Only extend the two already verified pairs, never synthesize a mapping for an intervening take.
+ * Return one piece per input so the presenter keeps the crop measured before these short holds.
+ */
+export function joinReadingFlashes(timeline: Timeline, original: Piece[], readings: ReadonlySet<string>,
+  protectedRanges: Exclusion[], fps: number) {
+  const eps = 1e-6;
+  const sounds = new Map<string, Placed>();
+  for (const track of timeline.tracks) for (const clip of track.clips) {
+    if (clip.kind === "media" && plays(track, clip) && !clip.reverse) sounds.set(clip.id, { track, clip });
+  }
+  function mapped(p: Piece, start: number, end: number) {
+    const sound = sounds.get(p.dialogueClipId);
+    if (!sound || (p.clip.id !== sound.clip.id && !linked(p, sound)) ||
+        start < Math.max(p.clip.timelineIn, sound.clip.timelineIn) - eps ||
+        end > Math.min(clipEnd(p.clip), clipEnd(sound.clip)) + eps) return;
+    const pictureAt = (t: number) => timelineToSource(p.clip, t);
+    const speechAt = (t: number) => timelineToSource(sound.clip, t);
+    if ([start, (start + end) / 2, end].some(t => Math.abs(pictureAt(t) - speechAt(t) - p.sync.soundLeads) >= 1.1 / fps)) return;
+    return { ...p, start, end, sourceStart: pictureAt(start), sourceEnd: pictureAt(end),
+      speechSourceStart: speechAt(start), speechSourceEnd: speechAt(end) };
+  }
+  const pieces = original.slice(), bridges = [];
+  for (let i = 1; i < pieces.length; i++) {
+    const left = pieces[i - 1]!, right = pieces[i]!;
+    const start = left.end, end = right.start;
+    if (end - start <= eps || end - start >= 0.2 - eps || Math.round(start * fps) === Math.round(end * fps) ||
+        left.mediaId !== right.mediaId || left.track.id !== right.track.id || left.index + 1 !== right.index ||
+        !readings.has(left.file) || !readings.has(right.file) || left.parentFile || right.parentFile ||
+        right.speechSourceStart < left.speechSourceEnd - eps) continue;
+    const cut = left.clip.id !== right.clip.id;
+    if (cut && Math.abs(clipEnd(left.clip) - right.clip.timelineIn) > eps) continue;
+    const split = cut ? right.clip.timelineIn : end;
+    if (split < start - eps || split > end + eps) continue;
+    const a = mapped(left, left.start, split), b = mapped(right, split, right.end);
+    if (!a || !b) continue;
+    // Protect both clocks, including a reserved interval skipped by a jump cut.
+    if (protectedRanges.some(r => r.mediaId === left.mediaId &&
+        ((r.start < right.speechSourceStart && r.end > left.speechSourceEnd) ||
+         (r.start < right.sourceStart && r.end > left.sourceEnd)))) continue;
+    pieces[i - 1] = a;
+    pieces[i] = b;
+    bridges.push({ start, end, split, mediaId: left.mediaId, outgoing: left.file, incoming: right.file,
+      cameraClipIds: [left.clip.id, right.clip.id], dialogueClipIds: [left.dialogueClipId, right.dialogueClipId] });
+  }
+  return { pieces, bridges };
+}

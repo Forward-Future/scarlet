@@ -6,20 +6,20 @@ import { resolveMediaFile } from "../../packages/render/dist/assetPath.js";
 import { Project, Timeline, timelineDuration } from "../../packages/timeline/src/index.ts";
 import { cli, isMain, main } from "./args.ts";
 import { readJson, writeJson } from "./paths.ts";
-import { alignSources, type Exclusion } from "./sourceAlignment.ts";
+import { alignSources, joinReadingFlashes, type Exclusion } from "./sourceAlignment.ts";
 import { captureMatte, fileHash, verifyCaptures } from "./sourceCaptures.ts";
 import { planSourceLayout } from "./sourceLayout.ts";
 import { composeSources, sourcePanel } from "./sourcePlacement.ts";
 import { presenterCrops } from "./sourcePresenter.ts";
 
 const usage = "placeSources.ts --project PROJECT.json --timeline TIMELINE.json --media-root DIR --evidence DIR " +
-  "--out NEW_DIR [--reel-index INDEX] [--excluded RANGES.json] [--reading-matte match|'#ffffff']";
+  "--out NEW_DIR [--reel-index INDEX] [--excluded RANGES.json] [--reading-matte match|'#ffffff'] [--join-reading-flashes]";
 
 if (isMain(import.meta.url)) void main(async () => {
   const { values: v } = cli({
     project: { type: "string" }, timeline: { type: "string" }, "media-root": { type: "string" },
     evidence: { type: "string" }, out: { type: "string" }, "reel-index": { type: "string" },
-    excluded: { type: "string" }, "reading-matte": { type: "string" },
+    excluded: { type: "string" }, "reading-matte": { type: "string" }, "join-reading-flashes": { type: "boolean" },
   }, usage);
   assert(v.project && v.timeline && v["media-root"] && v.evidence && v.out, usage);
   const matte = v["reading-matte"];
@@ -35,16 +35,21 @@ if (isMain(import.meta.url)) void main(async () => {
   const images = new Map([...files].map(([file, f]) => [file, f.image]));
   const sizes = new Map([...images].map(([file, image]) => [file, { width: image.width!, height: image.height! }]));
   const slots = planSourceLayout(cues, sizes, sourcePanel(width, height));
-  const { pieces, dropped, alignment } = alignSources(base, edit, slots, blocked);
+  const { pieces: original, dropped, alignment } = alignSources(base, edit, slots, blocked);
   const mattes = new Map<string, string>();
   if (matte) for (const [file, f] of files) if (f.reading) mattes.set(file, matte === "match" ? captureMatte(f.data) : matte);
   const gaps = cues.filter(c => c.gap).map(({ mediaId, start, end, gap }) => ({ mediaId, start, end, reason: gap }));
+  const { pieces, bridges } = v["join-reading-flashes"]
+    ? joinReadingFlashes(edit, original, new Set([...files].filter(([, f]) => f.reading).map(([name]) => name)),
+      [...blocked, ...gaps], base.settings.fps)
+    : { pieces: original, bridges: [] };
   const stage = mkdtempSync(join(dirname(out), ".place-sources-"));
   try {
     // Apply the eval writer's outside-checkout guard before staging any media or temporary frames.
     const baseTimelineSha256 = fileHash(v.timeline), sourcePassSha256 = fileHash(join(dir, "evidence.json"));
     writeJson(join(stage, "input.json"), { baseTimelineSha256, sourcePassSha256 }, stage);
-    const { crops, cameraAudit } = await presenterCrops(base, pieces, mediaRoot, stage);
+    const { crops: measured, cameraAudit } = await presenterCrops(base, original, mediaRoot, stage);
+    const crops = new Map(pieces.map((p, i) => [p, measured.get(original[i]!)!]));
     const { project, timeline, used, placements, beforeSeconds, afterSeconds } =
       composeSources(inputProject, inputTimeline, pieces, images, crops, mattes);
     for (const original of project.media.slice(0, inputProject.media.length)) {
@@ -66,6 +71,7 @@ if (isMain(import.meta.url)) void main(async () => {
       version: 1, base: edit.version, composed: timeline.version, sourcePass: evidence.task, model: evidence.model,
       effort: evidence.effort, beforeSeconds, afterSeconds, baseTracksUnchanged: true, overlaysSilent: true,
       baseTimelineSha256, sourcePassSha256, alignment, gaps, dropped, cameraAudit,
+      ...(v["join-reading-flashes"] && { readingBridges: bridges }),
       publicCaptures: [...files.values()].filter(f => f.proof).length,
       sourceChecks: Array.from(files, ([file, { author, check, origin, proof, image, reading }]) =>
         ({ file, author, origin, proof, check, mediaId: image.id, reading, placed: used.has(file), task: image.provenance?.taskId })),
@@ -86,7 +92,7 @@ if (isMain(import.meta.url)) void main(async () => {
     renameSync(stage, out);
     if (dropped.length) console.warn(dropped.length, "source slots have no retained matching picture and speech. See placements.json.");
     console.log(JSON.stringify({ out, slots: slots.length, placed: placements.length, dropped: dropped.length, gaps: gaps.length,
-      shown: used.size, conversations: placements.filter(p => p.parentFile).length, facesMeasured: cameraAudit.filter(r => r.measures.length).length,
+      ...(v["join-reading-flashes"] && { readingBridges: bridges.length }), shown: used.size, conversations: placements.filter(p => p.parentFile).length, facesMeasured: cameraAudit.filter(r => r.measures.length).length,
       facesOutside: cameraAudit.filter(r => r.faceClear === false).length, beforeSeconds, afterSeconds, unchangedAudio: true }));
   } finally { rmSync(stage, { recursive: true, force: true }); }
 });
