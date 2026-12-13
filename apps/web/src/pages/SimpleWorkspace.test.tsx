@@ -5541,27 +5541,96 @@ it("keeps a new video’s preparation visible in Media when a background preview
   expect(lineDrawn(mediaLine())).toBe(71);
 });
 
-it("warns about pressure above the edit, keeps it visible in Media and clears on recovery", async () => {
+const problemsButton = () => container.querySelector<HTMLButtonElement>('.simple-header button[aria-label="Computer problems"]');
+const problemsPanel = () => container.querySelector<HTMLElement>('[role="dialog"][aria-label="Computer problems"]');
+
+it("filters short memory dips and keeps a separate problems button steady through brief recoveries", async ({ onTestFinished }) => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
   await show();
-  const banner = () => document.querySelector(".resource-warning");
-  expect(banner()).toBeNull();
+  const report = (memory?: "low") => act(async () =>
+    useProjectStore.getState().applyEvent({ type: "project.resources", projectId: PRJ, resources: { memory } }));
+  const wait = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+  for (let i = 0; i < 2; i++) {
+    await report("low");
+    await wait(6_000);
+    expect(problemsButton()).toBeNull();
+    expect(mediaButton().title).toBe("Media");
+    await report();
+    await wait(2_000);
+  }
+  await report("low");
+  await wait(8_000);
+  const button = problemsButton()!;
+  expect(button.title).toBe("Low memory on this computer\nClose unused apps to free up memory.");
+  expect(mediaButton().classList.contains("needs-you")).toBe(false);
+  expect(mediaButton().title).toBe("Media");
+  expect(container.querySelector(".simple-rail > .simple-banner")).toBeNull();
+  await click(button);
+  const panel = problemsPanel()!;
+  expect(document.activeElement).toBe(panel);
+  expect(panel.textContent).toContain("Close unused apps");
+  await report();
+  await wait(10_000);
+  await report("low");
+  await wait(6_000);
+  expect(problemsButton()).toBe(button);
+  expect(problemsPanel()).toBe(panel);
+  await report();
+  await wait(15_000);
+  expect(problemsButton()).toBeNull();
+  expect(problemsPanel()).toBeNull();
+});
+
+it("reports critical memory immediately, updates the open panel and clears it when switching projects", async () => {
+  await show();
+  await act(async () => useProjectStore.setState({ current: { ...data, resources: { memory: "critical" } } }));
+  expect(container.querySelector('.computer-problems [role="alert"]')?.textContent).toContain("Waiting jobs resume automatically.");
+  await click(problemsButton()!);
+  await act(async () => useProjectStore.setState({ current: { ...data, resources: { memory: "low" } } }));
+  expect(problemsPanel()?.textContent).toContain("Low memory on this computer");
+  expect(problemsPanel()?.textContent).not.toContain("resume");
+  await act(async () => useProjectStore.setState({ current: { ...data, id: "prj_other" } }));
+  expect(problemsButton()).toBeNull();
+  expect(problemsPanel()).toBeNull();
+});
+
+it("names the linked computer and explains held transcription alongside disk pressure", async () => {
+  vi.spyOn(await import("../lib/client"), "activeDevice", "get").mockReturnValue("11111111-1111-4111-8111-111111111111");
+  vi.spyOn(await import("../lib/linkedDevices"), "cachedComputer").mockReturnValue({ name: "MacBook Pro" });
+  const task: Task = { ...data.tasks[0]!, kind: "transcribe", state: "running", context: { mediaId: data.media[0]!.id },
+    progress: { stage: "queued", fraction: 0, blockedBy: "memory" } };
+  const disk = { level: "low" as const, freeBytes: 8 * 1024 ** 3, criticalBytes: 4 * 1024 ** 3 };
+  useProjectStore.setState({ current: { ...data, tasks: [task], resources: { memory: "critical", disk } } });
+  await show();
+  expect(problemsButton()?.title).toContain("Low disk space and memory on MacBook Pro");
+  await click(problemsButton()!);
+  expect(problemsPanel()?.textContent).toContain("Free up space on the library drive to avoid delays.");
+  expect(problemsPanel()?.textContent).toContain("Close unused apps");
+  expect(problemsPanel()?.textContent).toContain("Transcription will resume automatically.");
+});
+
+it("shows disk advice on the problems icon and leaves Media clear", async () => {
+  await show();
   const disk = { level: "critical" as const, freeBytes: 1.5 * 1024 ** 3, criticalBytes: 4 * 1024 ** 3 };
   await act(async () => useProjectStore.setState({ current: { ...data, resources: { disk } } }));
-  expect(banner()?.getAttribute("role")).toBe("alert");
-  expect(banner()?.textContent).toContain("Low disk space on this computer · 1.50 GB free");
-  expect(banner()?.textContent).toContain("Free up at least 2.50 GB on the library drive.");
-  expect(mediaButton().title).toBe("Media · Low disk space");
-  expect(mediaButton().classList.contains("needs-you")).toBe(true);
+  const button = problemsButton()!;
+  expect(button.title).toContain("Low disk space on this computer · 1.50 GB free");
+  expect(button.title).toContain("Free up at least 2.50 GB on the library drive.");
+  expect(mediaButton().title).toBe("Media");
+  await click(button);
+  await act(async () => { problemsPanel()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(problemsPanel()).toBeNull();
+  expect(document.activeElement).toBe(button);
+  await click(button);
+  expect(problemsPanel()).not.toBeNull();
+  await act(async () => { mediaButton().dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); });
+  expect(problemsPanel()).toBeNull();
   await openMedia();
-  expect(document.querySelectorAll(".resource-warning")).toHaveLength(1);
-  expect(document.querySelector("dialog .resource-warning")?.textContent).toContain("Waiting jobs resume automatically.");
-  await act(async () => useProjectStore.setState({ current: { ...data, resources: { memory: "low" } } }));
-  expect(banner()?.getAttribute("role")).toBe("status");
-  expect(banner()?.textContent).toContain("Low memory on this computer");
-  expect(banner()?.textContent).not.toMatch(/disk|resume/i);
+  expect(document.querySelector("dialog")?.textContent).not.toContain("Low disk space");
+  expect(problemsButton()).toBe(button);
   await act(async () => useProjectStore.setState({ current: data }));
-  expect(banner()).toBeNull();
-  expect(mediaButton().classList.contains("needs-you")).toBe(false);
+  expect(problemsButton()).toBeNull();
 });
 
 it("marks Media (and not ⋯) when a file couldn't be read or a transcription stopped, and not otherwise", async () => {

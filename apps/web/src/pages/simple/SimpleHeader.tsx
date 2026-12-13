@@ -20,6 +20,7 @@ import { player } from "../../lib/player";
 import { plural } from "../../lib/format";
 import { useSkillConflict } from "../../stores/skills";
 import { useUiStore } from "../../stores/ui";
+import { ComputerProblems } from "./ComputerProblems";
 import { ProjectUsageButton } from "./ProjectUsageButton";
 import type { Panel } from "./types";
 
@@ -54,6 +55,7 @@ export function SimpleHeader(props: SimpleHeaderProps) {
     <div className="simple-connection"><ConnectionStatus /></div>
     {/* Model and Media mark their own buttons; Export and Learnings bubble onto ⋯ while the menu is closed. */}
     <div className="simple-tools">
+      <ComputerProblems />
       <ProjectUsageButton />
       <AgentChip modelScope="project" variant="header" direction="down" threadInput={props.threadInput} />
       <MediaButton importing={props.importing} importFailed={props.importFailed} onOpen={() => props.setPanel(p => p === "media" ? null : "media")} />

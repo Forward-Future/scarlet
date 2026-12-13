@@ -107,6 +107,13 @@ it("marks the Media button when a file couldn't be read, and names the file", as
   expect(btn.getAttribute("aria-description")).toBe("Couldn’t read broken.mov");
 });
 
+it("keeps the file warning on Media independent of computer problems", async () => {
+  const btn = await show([video("broken", { status: "failed" })]);
+  await act(async () => useProjectStore.getState().applyEvent({ type: "project.resources", projectId: PRJ, resources: { memory: "low" } }));
+  expect(btn.title).toBe("Media · Couldn’t read broken.mov");
+  expect(btn.getAttribute("aria-description")).toBe("Couldn’t read broken.mov");
+});
+
 it("marks the Media button when a linked source file is missing", async () => {
   const btn = await show([video("cam"), video("external", { storage: "linked", missing: true })]);
   expect(marked(btn)).toBe(true);
