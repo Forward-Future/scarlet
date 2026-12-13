@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { checkCues, trace } from "../src/sourcePass.ts";
+import { checkCues, checkReadings, readingBrief, trace } from "../src/sourcePass.ts";
 
 const recordings = new Map([["speaker", 9], ["screen", 20]]);
 const speech = new Map([["speaker", 9]]);
@@ -56,4 +56,41 @@ it("rejects conflicting capture attempts instead of attaching the last attempted
   expect(() => trace([...events, { type: "tool", text: "media_frame", data: {
     input: { ...saved, t: 10 },
   } }], recordings)).toThrow(/Ambiguous/);
+});
+
+const readings = { speaker: "speaker", screen: "screen", ranges: [{ start: 1, end: 5 }, { start: 6, end: 8 }] };
+const reading = { start: 1, end: 4, claim: "A request", file: "post.png" };
+
+it("anchors a reading to speech while accepting an earlier or later inspected screen frame", () => {
+  expect(readingBrief(readings, speech, recordings)).toContain("1–5, 6–8");
+  const result = checkReadings({ cues: [{ start: 6, end: 7, claim: "Reply", gap: "Private" }, reading] }, readings, origins);
+  expect(result.cues[0]).toMatchObject({ mediaId: "speaker", start: 1, end: 4, kind: "reading",
+    sources: [{ origin: { mediaId: "screen", t: 15 } }] });
+  expect(result.cues[1]?.sources).toEqual([]);
+  expect(() => checkCues(result, speech, origins)).toThrow();
+  expect(checkCues(result, speech, origins, true).cues).toEqual(result.cues);
+});
+
+it("rejects invalid ranges, frames, overlapping claims and wrong recordings", () => {
+  for (const change of [{ screen: "speaker" }, { speaker: "screen" }, { ranges: [] },
+    { ranges: [{ start: 1, end: 10 }] }, { ranges: [{ start: 3, end: 5 }, { start: 4, end: 6 }] }]) {
+    expect(() => readingBrief({ ...readings, ...change }, speech, recordings)).toThrow();
+  }
+  for (const change of [{ start: 0 }, { end: 6.5 }, { start: 4 }, { gap: "private" }, { file: "unknown.png" }]) {
+    expect(() => checkReadings({ cues: [{ ...reading, ...change }] }, readings, origins)).toThrow();
+  }
+  expect(() => checkReadings({ cues: [reading, reading] }, readings, origins)).toThrow();
+  for (const change of [{ mediaId: "speaker" }, { area: [1, 40, 80, 20] }, { area: [] }]) {
+    const wrong = trace([{ type: "tool", text: "media_frame", data: { input: { ...saved, t: 2, ...change } } }], recordings);
+    expect(() => checkReadings({ cues: [reading] }, readings, wrong)).toThrow();
+  }
+});
+
+it("never treats a reading as the parent of a public reply, even across merged passes", () => {
+  const first = { ...cue, kind: "reading" };
+  const reply = { ...cue, start: 4, end: 6, sources: [{ ...cue.sources[0], file: "reply.png", parentFile: "post.png" }] };
+  const frames = trace([...events, { type: "tool", text: "media_frame", data: { input: { ...saved, path: "reply.png" } } }], recordings);
+  expect(() => checkCues({ cues: [first, reply] }, speech, frames, true)).toThrow(/parent/);
+  expect(() => checkCues({ cues: [first, cue] }, speech, frames, true)).toThrow(/double/);
+  expect(() => checkCues({ cues: [cue, first] }, speech, frames, true)).toThrow(/double/);
 });
