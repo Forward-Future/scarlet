@@ -3,7 +3,7 @@ import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
-import { audition, auditionEdit, auditionRange, soundPicture, contactSheet, edgeStrips, renderTimelineFrame, renderTimelineGray, fileInDirectoryAsync, hasLoudnessEffects, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveLoudness, resolveMediaFileAsync, reviewWindow, snapRange, watchClip, WatchClipTooLargeError, type WatchClipOptions, type HeardAudio, type PictureActivity } from "@scarlet/render";
+import { audition, auditionEdit, auditionRange, soundPicture, contactSheet, cropPicture, edgeStrips, renderTimelineFrame, renderTimelineGray, fileInDirectoryAsync, hasLoudnessEffects, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveLoudness, resolveMediaFileAsync, reviewWindow, snapRange, watchClip, WatchClipTooLargeError, type WatchClipOptions, type HeardAudio, type PictureActivity } from "@scarlet/render";
 import { AcousticWordsRequest, EditAudioRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, TimelinePicturesRequest, TimelineEdgesRequest, SourceAudioRequest, WatchClipRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, SCENE_SHEET_SECONDS, type CutEvent, type EditAudioResult, type WatchClipResult, type InspectionResult, type InspectionWindow, type PictureActivityWindow, type TimelineEdgesResult } from "@scarlet/shared";
 import { applyOps, clipEnd, diffTimelines, timelineDuration, TimelineOp, type MediaAsset, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
@@ -251,14 +251,19 @@ export function inspectionRoutes(ctx: Ctx) {
     const chromePath = ctx.options.env?.SCARLET_CHROME || undefined;
     const signal = AbortSignal.any([c.req.raw.signal, ctx.projectSignal(project.id)]);
     const lane = pictureLane(ctx);
+    // An area is drawn from the edit at the video's own size, then cut down to it, so it is as sharp as the video.
+    const area = body.area as [number, number, number, number] | undefined;
+    const drawn = area ? Math.max(project.settings.width, project.settings.height) : body.width;
     const pictures = await Promise.all(body.times.map(async asked => {
       const frame = Math.min(Math.max(0, Math.ceil(duration * fps - 1e-6) - 1), Math.floor(asked * fps + 1e-6));
       const range = { start: frame / fps, end: (frame + 1) / fps };
       const lutRoots = ctx.paths.lutRoots;
-      const jpeg = await ctx.track(lane.run(signal =>
-        renderTimelineFrame(project, timeline, range, root, signal, body.width, { pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs, chromePath })
+      const jpeg = await ctx.track(lane.run(async signal => {
+        const whole = await renderTimelineFrame(project, timeline, range, root, signal, drawn, { pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs, chromePath })
           .catch(error => { signal.throwIfAborted(); ctx.log(`[inspection] drawing ${range.start.toFixed(2)} s from the originals: ${(error as Error).message}`);
-            return renderTimelineFrame(project, timeline, range, root, signal, body.width, { lutRoots, fontDirs, chromePath }); }), { signal }), project.id);
+            return renderTimelineFrame(project, timeline, range, root, signal, drawn, { lutRoots, fontDirs, chromePath }); });
+        return area ? cropPicture(whole, area, body.width, signal) : whole;
+      }, { signal }), project.id);
       return { time: asked, jpeg: jpeg.toString("base64") };
     }));
     return c.json({ pictures });

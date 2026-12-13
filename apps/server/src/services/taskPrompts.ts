@@ -180,9 +180,10 @@ function* promptSteps(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: bo
   const capabilities = taskCapabilities(task, (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS);
   const plans = task.kind !== "skill_from_change" && !isAsideTask(task) && !taskRunKind(task)
     && capabilities.plan;
-  // The final review hears and watches the edit through files it opens, as a listen does; an image-generation helper
-  // also reads prepared reference files and generated images in its own workspace/brain directories.
-  const listens = isListenCheck(task) || isImageGenerate(task) || isLearnFromVideo(task) || task.kind === "watch_review_check";
+  // The final review and the spoken-directions check hear and watch the edit through files they open, as a listen does;
+  // an image-generation helper also reads prepared reference files and generated images in its own workspace/brain directories.
+  const listens = isListenCheck(task) || isImageGenerate(task) || isLearnFromVideo(task) || task.kind === "watch_review_check"
+    || task.kind === "instruction_check";
   const told = { ...task, instruction };
   const { skills, styleSkills } = aside ? { skills: [], styleSkills: [] } : taskSkillContext(ctx, task);
   let workspace;
@@ -456,7 +457,10 @@ function firstMessage(instruction: string) {
  * How much of the chat a request is told: its latest requests, and of each what fits on a screen. A pass can post
  * hundreds of updates and save dozens of parts, and the newest say where it ended.
  */
-const CHAT = { requests: 6, chars: 6000, asked: 600, told: 3, message: 800, edits: 3 };
+// The chat the prompt carries: the editor's words whole up to a long brief's length (rule 2: never cut down before the
+// model reads them; until 2026-12-13 they were cut at 600 characters), Scarlet's own words shorter, older requests left
+// out once the whole passes its budget.
+const CHAT = { requests: 6, chars: 12000, asked: 6000, told: 3, message: 800, edits: 3 };
 
 const clipped = (text: string, max: number) => (text.trim().length > max ? `${cutText(text.trim(), max).trimEnd()}…` : text.trim());
 

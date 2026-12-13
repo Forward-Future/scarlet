@@ -96,7 +96,7 @@ export function startLearningCheck(ctx: Ctx, task: Task): Task | undefined {
     if (!words || words === REJECT_MESSAGE || words === ADD_MESSAGE || ONLY_A_SKILL.test(words) || !enabledSkills(ctx).length) return;
     if (assistantUnavailableForLearning(ctx, task.agent, task.model)) return;
     return createTask(ctx, {
-      projectId: task.projectId, kind: "learning_check", agent: task.agent, model: task.model, fast: task.fast,
+      projectId: task.projectId, kind: "learning_check", agent: task.agent, model: task.model, effort: task.effort, fast: task.fast, serviceTier: task.serviceTier,
       instruction: words, context: { checksTaskId: task.id }, createdBy: task.createdBy,
     });
   } catch (err) {
@@ -517,7 +517,7 @@ export function startDecisionCheck(ctx: Ctx, projectId: string, threadId: string
     if (assistantUnavailableForLearning(ctx, latest.agent, latest.model)) return;
     if (ctx.repos.tasks.count("kind = 'learning_check' AND state = 'queued'")) return;
     const check = createTask(ctx, {
-      projectId, kind: "learning_check", agent: latest.agent, model: latest.model, fast: latest.fast,
+      projectId, kind: "learning_check", agent: latest.agent, model: latest.model, effort: latest.effort, fast: latest.fast, serviceTier: latest.serviceTier,
       instruction: "Read the editor’s decisions for a standing rule.", context: { checksTaskId: asked.id, readsDecisions: true }, createdBy: latest.createdBy,
     });
     ctx.log(`[learning] ${check.id} reads the decisions on ${asked.id}`);

@@ -111,6 +111,11 @@ export function showAreaFindings(before: Timeline | null, after: Timeline, media
 export const NO_AREA_UNCHECKED_NEXT = "Saved as asked. No area is on record for what viewers may see of these stretches (source seconds), " +
   "and none could be looked for, since this request's model doesn't see pictures. What the framing shows there is unchecked.";
 
+/** Said with the stretches a save framed with no area on record and none given within the call (a look asked for carries on). */
+export const NO_AREA_UNANSWERED_NEXT = "Saved as asked. No area was on record for what viewers may see of these stretches (source seconds), " +
+  "and none was given within this call: what the framing shows there is unchecked. A look already asked for carries on; " +
+  "screen_area lists an area once given (or ask and set one), and a later save is checked against it.";
+
 /** The refusal an edit gets when it shows past an area or frames footage with none. Names everything at once. */
 export function showAreaRefusal(found: ShowAreaFindings): string | undefined {
   if (!found.outside.length && !found.noArea.length) return undefined;

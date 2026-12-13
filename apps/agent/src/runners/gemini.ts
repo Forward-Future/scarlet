@@ -165,6 +165,8 @@ async function runGeminiAttempt(
     runLog(`cache miss at step ${miss.step ?? "?"}: read ${miss.cached} of the ${miss.context} tokens the step before sent`));
   // Tools Scarlet refused during the turn under way. agy ends Gemini's turn on a refusal.
   let refused: string[] = [];
+  // Turns carried on after a refusal since a tool last ran: a long run that keeps working isn't stopped by refusals spread
+  // across it, only by one that keeps ending its turns on them.
   let carryOns = 0;
   // For the host's log: lines that weren't JSON, and the requests of agy's own Scarlet turned down, by method name.
   let notJson = 0;
@@ -253,7 +255,7 @@ async function runGeminiAttempt(
     if (!refused.length) return false;
     const names = [...new Set(refused)].join(", ");
     if (carryOns >= MAX_CARRY_ONS) {
-      failSession(`Gemini stopped after Scarlet refused ${names}, a tool that doesn't run in Scarlet, ${carryOns + 1} times.`);
+      failSession(`Gemini stopped after Scarlet refused ${names}, a tool that doesn't run in Scarlet, ${carryOns + 1} times in a row.`);
       return true;
     }
     // The words are the engine's (`refusedTool`): a host writes nothing the model reads.
@@ -317,6 +319,7 @@ async function runGeminiAttempt(
     const updateRec = asRecord(params?.update);
     const kind = asString(updateRec?.sessionUpdate);
     emit(parseGeminiAcpUpdate(params?.update, st));
+    if (kind === "tool_call_update" && asString(updateRec?.status) === "completed") carryOns = 0;
     if (kind === "usage_update" || kind === "tool_call" || kind === "tool_call_update" || kind === "agent_message_chunk") {
       pollTranscriptUsage();
     }

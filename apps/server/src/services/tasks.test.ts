@@ -206,6 +206,13 @@ it("offers one optional next request only to the editor, outside the reply and c
   const history = earlierRequests(ctx, { ...task, id: "next", context: { branch: task.context.branch },
     createdAt: new Date(Date.parse(done.finishedAt!) + 1).toISOString() });
   expect(history).toEqual([{ asked: task.instruction, replied: "Tightened the intro." }]);
+  // The editor's words reach the next request whole, a long brief included; Scarlet's own are kept shorter.
+  const brief = `Cut the intro to the hook. ${"Keep the part about the launch and the benchmark numbers. ".repeat(20)}End on the demo.`;
+  ctx.repos.tasks.put({ ...done, context: { ...done.context, asked: brief }, summary: "x".repeat(2000) });
+  const [long] = earlierRequests(ctx, { ...task, id: "next", context: { branch: task.context.branch },
+    createdAt: new Date(Date.parse(done.finishedAt!) + 1).toISOString() });
+  expect(long!.asked).toBe(brief);
+  expect(long!.replied!.length).toBeLessThan(900);
 });
 
 it("drops the draft when switched off during a request or when the request stops", async () => {
@@ -354,6 +361,32 @@ it("gives a fix the skill the editor made the video with, in full, though the fi
   expect(fix).not.toContain(`skillId "${guide.id}"`);
   // The ones this video wasn't made with are still read on demand.
   expect(fix).toMatch(/## add-captions\n\n[^\n]*\n\nRead this workflow when it applies/);
+});
+
+it("tells a fix that the stock guide under the editor's own style is only described, not 'above'", async () => {
+  // The first request had both in full; a follow-up has the style in full and the guide as one line (2026-12-13).
+  const { body: { project: own } } = await api<{ project: { id: string } }>("POST", "/projects", { name: "Made with my style" });
+  const { body: { skill: mine } } = await api<{ skill: { id: string } }>("POST", "/skills", {
+    name: "my-joins", description: "My joins.", content: "---\nname: my-joins\ndescription: My joins.\nextends: dialogue-pass\n---\nA tenth of a second at a join.",
+  });
+  const { body: { host } } = await api<{ host: { id: string } }>("POST", "/hosts/register", { name: "test", platform: "test", agents: [{ id: "claude", installed: true }] });
+  const ask = async (instruction: string, context?: Record<string, unknown>) => {
+    const { body } = await api<{ task: Task }>("POST", `/projects/${own.id}/tasks`, { kind: "edit", agent: "claude", instruction, ...(context && { context }) });
+    await api("POST", `/hosts/${host.id}/claim`, { taskId: body.task.id });
+    return body.task;
+  };
+  const prompt = async (task: Task) => (await api<TaskPrompt>("GET", `/tasks/${task.id}/prompt`)).body.systemPrompt;
+  const first = await ask("Cut it", { skillIds: [mine.id] });
+  expect(await prompt(first)).toContain("This builds on dialogue-pass, above. Where the two differ, follow this one.");
+  proposeChange(app.ctx, localUser(app.ctx), own.id, {
+    taskId: first.id, intent: "requested", description: "Mark the opening", skipRender: true,
+    ops: [{ op: "addMarker", marker: { id: "opening", time: 0, kind: "chapter", text: "Opening", resolved: false } }],
+  });
+  await api("POST", `/tasks/${first.id}/complete`, { state: "done" });
+  const fix = await prompt(await ask("The graphic at 3:04 has the wrong word"));
+  expect(fix).toMatch(/## dialogue-pass\n\n[^\n]*\n\nRead this workflow when it applies/);
+  expect(fix).toContain("This builds on dialogue-pass. Only the description of dialogue-pass is here: read it with skills_list where this needs it.");
+  expect(fix).not.toContain("This builds on dialogue-pass, above");
 });
 
 it("names the agent in a project's history as the interface does, never by its id or its model's", async () => {

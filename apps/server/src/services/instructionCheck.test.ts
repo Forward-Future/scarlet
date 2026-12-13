@@ -258,6 +258,26 @@ it.each(["dialogue", "sound"])("requires the matching %s evidence on the edited 
   expect(head().markers).toHaveLength(0);
 });
 
+it.each(["picture", "sound"] as const)("takes a watched stretch of the edit as picture evidence, never as sound (%s)", kind => {
+  done(prepare(), "Done");
+  const check = checks()[0]!;
+  appendTaskEvent(app.ctx, check, { taskId: check.id, type: "log", text: "", data: { kind: "instruction_evidence",
+    clock: "edit", version: head().version, from: 6, to: 10, watched: true } });
+  done(check, JSON.stringify([{ ...verified, kind }]));
+  expect(head().markers).toHaveLength(0);
+  const repairs = app.ctx.repos.tasks.select("kind = 'edit'").filter(t => t.context.reviewRepair);
+  expect(repairs).toHaveLength(kind === "picture" ? 0 : 1);
+});
+
+it("checks at the request's effort, with the files a watch or a listen opens", () => {
+  const first = prepare();
+  app.ctx.repos.tasks.put({ ...app.ctx.repos.tasks.get(first.id)!, effort: "high" });
+  done(first, "Done");
+  const [check] = checks();
+  expect(check).toMatchObject({ agent: "codex", effort: "high" });
+  expect(taskPrompt(app.ctx, check!)).toMatchObject({ workspace: true });
+});
+
 it.each([true, false])("combines unfinished directions and playback findings while queued (watch first %s)", watchFirst => {
   const task = prepare();
   done(task, "Done");

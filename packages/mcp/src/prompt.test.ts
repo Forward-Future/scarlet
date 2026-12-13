@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import type { AgentCapabilities, Skill } from "@scarlet/shared";
+import { skillLeftToRead, skillLookupLine, type AgentCapabilities, type Skill } from "@scarlet/shared";
 import { createProject, emptyTimeline, makeMediaClip, type Change } from "@scarlet/timeline";
 import { buildPromptParts, buildSystemPrompt, PLAN_STEPS, SCARLET_INTRO, stripFrontmatter } from "./prompt.js";
 
@@ -58,6 +58,23 @@ it("reads an editor's style after the guide it builds on, and has it win where t
   expect(called).toContain("This builds on frame-screen, above, and calls each as /name where it applies, with what it changes beside the call. Where the two differ, follow this one.");
   // Alone, it says nothing about a guide that isn't there.
   expect(buildSystemPrompt({ project: "A project.", skills: [style] })).not.toContain("builds on");
+});
+
+it("says where each guide a skill builds on is, and which are only described, never calling one it never read 'above'", () => {
+  // A follow-up carries the editor's style in full and a stock guide under it as one lookup line; every guide was called
+  // "above" until 2026-12-13.
+  const lookup = skill({ id: "skl_dp", name: "dialogue-pass", content: skillLookupLine("skl_dp") });
+  const style = skill({ id: "skl_me", name: "my-style", content: "---\nname: my-style\ndescription: Mine.\nextends: dialogue-pass\n---\nA tenth of a second at a join." });
+  expect(buildSystemPrompt({ project: "A project.", skills: [lookup, style] }))
+    .toContain("This builds on dialogue-pass. Only the description of dialogue-pass is here: read it with skills_list where this needs it. Where the two differ, follow this one.");
+  // One the prompt has in full after it is below; read and unread together, each is placed.
+  const framing = skill({ id: "skl_fs", name: "frame-screen", content: "---\nname: frame-screen\ndescription: Frame the screen.\n---\nFill the video." });
+  const zooms = skill({ id: "skl_pi", name: "punch-in", content: "---\nname: punch-in\ndescription: Punch in.\n---\nPush in on the point." });
+  const mine = skill({ id: "skl_all", name: "my-edit", content: "---\nname: my-edit\ndescription: Mine.\nextends: dialogue-pass, frame-screen, punch-in\n---\nMy camera sits bottom right." });
+  expect(buildSystemPrompt({ project: "A project.", skills: [lookup, framing, mine, zooms] }))
+    .toContain("This builds on frame-screen, above, punch-in, below, and dialogue-pass. Only the description of dialogue-pass is here: read it with skills_list where this needs it. Where it and one of them differ, follow this one.");
+  expect(skillLeftToRead(lookup)).toBe(true);
+  expect(skillLeftToRead(framing)).toBe(false);
 });
 
 describe("the prompt for revising a skill", () => {

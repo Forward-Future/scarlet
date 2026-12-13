@@ -816,17 +816,20 @@ it("reviews and undoes a batch of framing-only plans as one change", async () =>
         { mediaId: "shots", framings: [{ at: 2, show: [50, 50, 100, 100], over: 0 }], to: 4 },
       ],
     } }) as CallToolResult;
+    // With no area on record it is saved as asked, each stretch named as unchecked; it was refused until 2026-12-13.
     const unchecked = await propose();
-    expect(unchecked.isError).toBe(true);
-    expect(unchecked.content[0]).toMatchObject({ text: expect.stringContaining("screen_area") });
-    expect((await client.changes(id)).changes).toEqual([]);
+    const asked = JSON.parse(unchecked.content.find(block => block.type === "text")?.text ?? "{}");
+    expect(unchecked.isError, JSON.stringify(asked)).toBeFalsy();
+    expect(asked.noAreaUnanswered).toMatchObject([{ mediaId: "shots", from: 0, to: 4 }]);
+    expect(asked.noAreaUnansweredNext).toContain("screen_area");
+    await client.rejectChange(asked.changeId);
     await editor.callTool({ name: "media_frame", arguments: { mediaId: "shots", t: .05, width: 320 } });
     await editor.callTool({ name: "screen_area", arguments: { mediaId: "shots", set: [{ at: .05, area: [0, 0, 100, 100] }] } });
     const proposal = await propose();
     const text = proposal.content.find(block => block.type === "text")?.text ?? "";
     expect(proposal.isError, text).toBeFalsy();
     const saved = JSON.parse(text);
-    expect((await client.changes(id)).changes).toMatchObject([{ id: saved.changeId, fromVersion: version, state: "ready" }]);
+    expect((await client.changes(id)).changes.filter(change => change.id !== asked.changeId)).toMatchObject([{ id: saved.changeId, fromVersion: version, state: "ready" }]);
     expect(ctx.repos.projects.header(id)!.head).toBe(version);
     await client.approveChange(saved.changeId);
     const { timeline } = await client.timeline(id);

@@ -1,10 +1,11 @@
 import { timelineWords } from "@scarlet/mcp";
 import type { InstructionCheckContext } from "@scarlet/mcp/prompt";
-import { flattenWords, isProjectEditTask, requestText, type Task } from "@scarlet/shared";
+import { flattenWords, isProjectEditTask, requestText, type AgentId, type Task } from "@scarlet/shared";
 import { clipEnd, makeTimeMap, newId, timelineDuration, type Marker, type Timeline } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
 import { resolveBranchHeader } from "./branches.js";
+import { reviewerFor } from "./listening.js";
 import { persistProposal } from "./changes/propose.js";
 import { runRoot } from "./runAttempts.js";
 import { createTask } from "./tasks.js";
@@ -17,7 +18,11 @@ function start(ctx: Ctx, task: Task, instructionChanges: string[], again = false
   if (task.agent === "api" || task.createdBy.type !== "human" || task.needsTranscripts?.length || !instructionChanges.length) return;
   const project = resolveBranchHeader(ctx, task.projectId, task.context.branch, task.context.branchId);
   if (!project.head) return;
-  createTask(ctx, { projectId: task.projectId, kind: "instruction_check", agent: task.agent, model: task.model, fast: task.fast,
+  // A direction about sound or picture is checked by hearing or watching it played: the model the final review uses,
+  // the request's own when it watches and hears the edit, else the editor's Vision model.
+  const by = reviewerFor(ctx, task);
+  createTask(ctx, { projectId: task.projectId, kind: "instruction_check", agent: by.agent as AgentId, model: by.model, effort: by.effort,
+    serviceTier: by.serviceTier, fast: !by.serviceTier && by.agent === task.agent && by.model === task.model ? task.fast : undefined,
     instruction: "Check the spoken directions against the finished edit. Return the decisions as JSON.",
     context: { checksTaskId: task.id, instructionChanges, branch: project.branch, branchId: project.branchId, version: project.head,
       ...(again && { recheckingInstructions: true }) }, createdBy: { type: "scarlet", name: "Scarlet" } });
@@ -124,8 +129,10 @@ function finish(ctx: Ctx, check: Task) {
             const read = e.transcript as { start: number; end: number } | undefined;
             return read && read.start < end && read.end > start;
           })) ||
-          (result.kind === "picture" && new Set(frames).size >= 2) ||
-          (result.kind === "sound" && evidence.some(e => typeof e.from === "number" && typeof e.to === "number" && e.from < end && e.to > start))) continue;
+          (result.kind === "picture" && (new Set(frames).size >= 2 || evidence.some(e => e.watched === true && typeof e.from === "number" &&
+            typeof e.to === "number" && e.from < end && e.to > start))) ||
+          (result.kind === "sound" && evidence.some(e => e.watched !== true && typeof e.from === "number" && typeof e.to === "number" &&
+            e.from < end && e.to > start))) continue;
     }
     // A positive claim without playback evidence still identifies a direction. Keep the speaker’s words
     // if the reviewer omitted its suggested To do. Never turn unclassified production chatter into instructions.
