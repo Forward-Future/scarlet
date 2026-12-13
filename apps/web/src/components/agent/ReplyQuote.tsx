@@ -1,0 +1,91 @@
+import { useEffect, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
+import { isComposing, isInEditableElement } from "../../lib/hotkeys";
+import { matchesBinding, shortKeyLabel } from "../../stores/shortcuts";
+import { useUiStore } from "../../stores/ui";
+import { Icon } from "../ui/primitives";
+import "./replyQuote.css";
+
+const shortcut = "Mod+L";
+type SelectedReply = { text: string; left: number; top: number };
+
+/** Keep the editor's own request first in the conversation and queue. Quote every line, including commands. */
+export function withReplyQuote(text: string, quote?: string) {
+  return quote ? `${text}\n\nFrom Scarlet’s reply\n> ${quote.replace(/\r\n?|\n/g, "\n> ")}` : text;
+}
+
+function selectedReply(input: HTMLTextAreaElement | null, threadId: string): SelectedReply | undefined {
+  const selection = document.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return;
+  const range = selection.getRangeAt(0);
+  const start = range.startContainer;
+  const reply = (start instanceof Element ? start : start.parentElement)?.closest(
+    ".from-scarlet .said, .req-say.said:not(.is-yours)",
+  );
+  if (!reply || !reply.contains(range.endContainer) || reply.closest("[hidden], [inert]")) return;
+  // Other conversations stay mounted, including while their project is covered.
+  const turn = reply.closest<HTMLElement>(".simple-turn");
+  const chat = reply.closest(".simple-chat");
+  if (turn?.dataset.thread !== threadId || !chat || chat.closest(".simple-thread") !== input?.closest(".simple-thread")) return;
+  const text = selection.toString().trim();
+  if (!text) return;
+  const rect = range.getBoundingClientRect();
+  const box = chat.getBoundingClientRect();
+  if (rect.bottom < box.top || rect.top > box.bottom) return;
+  const left = Math.min(box.right - 70, Math.max(box.left + 70, rect.left + rect.width / 2));
+  // The action is 34px tall with a small gap. Prefer below the text, staying clear of the composer.
+  const top = rect.bottom + 44 <= box.bottom ? rect.bottom + 44 : Math.max(box.top + 34, rect.top - 10);
+  return { text, left, top };
+}
+
+export function ReplyQuote({ input, threadId, quote }: {
+  input: RefObject<HTMLTextAreaElement | null>; threadId: string; quote?: string;
+}) {
+  const [selection, setSelection] = useState<SelectedReply>();
+  const choose = (text?: string) => {
+    setSelection(undefined);
+    document.getSelection()?.removeAllRanges();
+    useUiStore.setState({ replyQuote: text });
+    input.current?.focus();
+  };
+  useEffect(() => {
+    const update = () => setSelection(selectedReply(input.current, threadId));
+    const key = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || isComposing(event) || isInEditableElement(event.target)) return;
+      if (event.key !== "Escape" && !matchesBinding(event, shortcut)) return;
+      const picked = selectedReply(input.current, threadId);
+      if (!picked || document.querySelector('dialog[open], [role="dialog"], [role="menu"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape") {
+        document.getSelection()?.removeAllRanges();
+        setSelection(undefined);
+      } else choose(picked.text);
+    };
+    document.addEventListener("selectionchange", update);
+    window.addEventListener("keydown", key, true);
+    window.addEventListener("resize", update);
+    document.addEventListener("scroll", update, true);
+    return () => {
+      document.removeEventListener("selectionchange", update);
+      window.removeEventListener("keydown", key, true);
+      window.removeEventListener("resize", update);
+      document.removeEventListener("scroll", update, true);
+    };
+  }, [input, threadId]);
+
+  return <>
+    {selection && createPortal(
+      <button type="button" className="reply-quote-action" data-quote-selection="" data-escape-owner=""
+        style={{ left: selection.left, top: selection.top }} aria-label="Quote" aria-keyshortcuts="Meta+L Control+L"
+        onMouseDown={event => event.preventDefault()} onClick={() => choose(selection.text)}>
+        <Icon name="reply" size={15} />Quote<kbd>{shortKeyLabel(shortcut)}</kbd>
+      </button>, document.body)}
+    {quote && <div className="reply-quote" data-log-private>
+      <div><span>Scarlet</span><p>{quote}</p></div>
+      <button type="button" title="Remove quote" aria-label="Remove quote" onClick={() => choose()}>
+        <Icon name="x" size={14} />
+      </button>
+    </div>}
+  </>;
+}

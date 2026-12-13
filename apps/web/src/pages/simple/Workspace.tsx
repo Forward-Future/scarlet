@@ -680,9 +680,9 @@ export function Workspace() {
   const conversation = notesMode ? undefined : conversations.active;
   const pendingQuestion = conversation?.question;
   const followUpDraft = conversation && (conversations.focus?.draft ?? "conversation/" + conversation.id);
-  // Do not let a new question claim a follow-up already being typed or dictated.
+  // Do not let a new question claim a follow-up the editor has started writing, quoting or dictating.
   const writingFollowUp = useUiStore(s => !!followUpDraft && s.draftOwner === JSON.stringify([current.id, followUpDraft])
-    && (!!s.agentDraft.trim() || s.speaking));
+    && (!!s.agentDraft.trim() || !!s.replyQuote || s.speaking));
   const conversationQuestion = writingFollowUp ? undefined : pendingQuestion;
   useLayoutEffect(() => {
     if (notesMode) conversations.select(undefined);
