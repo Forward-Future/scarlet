@@ -10,7 +10,7 @@ import { DEFAULT_GEMINI_EFFORT, findAcpEffortOption, findAcpModelOption, isAcpAu
 import { agyLogShowsNetworkError, captureLogSnapshot, isNetworkError } from "./runners/geminiOffline.js";
 import { stderrTail } from "./logText.js";
 import { openCodeEnv } from "./runners/openCodeEnv.js";
-import { spawnLines } from "./runners/spawn.js";
+import { errMsg, spawnLines } from "./runners/spawn.js";
 
 export type CliAgent = "claude" | "codex" | "gemini" | "opencode";
 /** A model id that is safe to pass to a CLI as a launcher argument. */
@@ -99,7 +99,15 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
   let cwd: string | undefined;
   try {
     cwd = await mkdtemp(join(tmpdir(), "scarlet-models-"));
-    if (agent === "opencode") env = await openCodeEnv(env, cwd);
+    if (agent === "opencode") {
+      try { env = await openCodeEnv(env, cwd); }
+      catch (err) {
+        const stderr = (err as { stderr?: string })?.stderr;
+        const first = stderr?.split(/\r?\n/).map(s => s.trim()).find(Boolean);
+        const detail = (first ?? errMsg(err)).replace(/\s+/g, " ").slice(0, 200);
+        throw new ModelCatalogError("process_failed", detail);
+      }
+    }
     const names = new Map<string, string>();
     const modelOptions = new Map<string, ModelOptions>();
     let defaultModel: string | undefined;

@@ -421,6 +421,55 @@ async fn a_run_paused_on_a_question_keeps_its_session_and_drops_the_file_with_it
     assert!(folder.join(".scarlet").join("mcp.json").exists(), "the newer attempt's control file was removed");
 }
 
+#[tokio::test]
+async fn a_paused_or_interrupted_opencode_run_keeps_its_session_but_not_its_copied_sign_in() {
+    let engine = api::fake::engine(|route, _| match route {
+        "POST /api/tasks/tsk_oc_auth/question" => (200, r#"{"waiting":true}"#.into()),
+        _ => (200, r#"{"task":{"state":"done"}}"#.into()),
+    }).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, _) = runtime(&engine.url, dir.path());
+    let oc = Task { agent: "opencode".into(), ..task("tsk_oc_auth") };
+    let folder = rt.run_dir(&oc);
+    let mut home_os = folder.as_os_str().to_os_string();
+    home_os.push(".opencode");
+    let home = PathBuf::from(home_os);
+    let auth = home.join("data").join("opencode").join("auth.json");
+    let session = home.join("session").join("ses_1.db");
+    std::fs::create_dir_all(auth.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(session.parent().unwrap()).unwrap();
+    std::fs::write(&auth, "copied sign-in").unwrap();
+    std::fs::write(&session, "session").unwrap();
+
+    // Paused on a question: the copy goes now; the session the answer resumes in stays.
+    rt.ask_editor(&oc, "Keep the cold open?", Some("ses_1"), &CancellationToken::new(), None).await;
+    assert!(!auth.exists(), "the copied sign-in stayed on disk through the pause");
+    assert!(session.exists(), "the paused run's session was removed");
+
+    // Interrupted (the host hard-killed the bridge, so its own exit cleanup never ran): same.
+    std::fs::write(&auth, "copied sign-in").unwrap();
+    rt.finish(&oc, "cancelled", None, Some("cancelled".into()), true).await;
+    assert!(!auth.exists(), "the copied sign-in stayed on disk after the interrupted run");
+    assert!(session.exists(), "the interrupted run's session was removed");
+
+    // Beside a newer attempt at the same run, the older attempt's ending leaves the newer one's copy alone.
+    let newer = Task { agent: "opencode".into(), resume_root_id: Some(oc.id.clone()), ..task("tsk_oc_newer") };
+    let older_run = Arc::new(RunningTask::new(oc.project_id.clone(), oc.agent.clone(), CancellationToken::new(), rt.run_dir(&oc)));
+    let newer_run = Arc::new(RunningTask::new(newer.project_id.clone(), newer.agent.clone(), CancellationToken::new(), rt.run_dir(&newer)));
+    assert_eq!(rt.run_dir(&newer), folder);
+    rt.running.lock().unwrap().insert(oc.id.clone(), older_run.clone());
+    rt.running.lock().unwrap().insert(newer.id.clone(), newer_run);
+    std::fs::write(&auth, "newer attempt's sign-in").unwrap();
+    rt.complete_attempt(&oc, "cancelled", None, Some("cancelled".into()), Some(&older_run)).await;
+    assert!(auth.exists(), "the older attempt removed the newer attempt's copied sign-in");
+    assert!(session.exists());
+
+    // And when the successor itself ends, its copy goes — the session still stays for a resume.
+    rt.finish(&newer, "cancelled", None, Some("cancelled".into()), true).await;
+    assert!(!auth.exists(), "the successor attempt's copied sign-in stayed after it ended");
+    assert!(session.exists(), "the successor's session was removed");
+}
+
 #[test]
 fn logs_the_engine_state_when_it_differs_from_the_host_outcome() {
     crate::util::test_log::capture();

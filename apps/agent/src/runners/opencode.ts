@@ -2,10 +2,16 @@ import { join } from "node:path";
 import { privateDirectory } from "../private-files.js";
 import { acpConfigHasValue, findAcpModelOption, type AcpConfigOption } from "./acp.js";
 import { acpMcpServer, flushStreams, newGeminiState, parseGeminiAcpUpdate, permissionOutcome } from "./geminiAcp.js";
-import { openCodeEnv } from "./openCodeEnv.js";
+import { openCodeEnv, removeCopiedAuth } from "./openCodeEnv.js";
 import { asRecord, asString, earlyResult, errMsg, jsonLine, resolveCli, spawnLines, tailSummary } from "./spawn.js";
 import { DEFAULT_STALL_MS, type RunAgentOptions, type RunAgentResult, type RunnerEvent } from "./types.js";
 import { geminiUsage } from "./usage.js";
+
+// Runs sharing one isolated home in this process: only the last to exit removes the copied sign-in, so a
+// superseded attempt cannot delete the copy a newer attempt just recreated. Under the desktop host the
+// runner stays out entirely (one attempt per process, so this count could not see a newer attempt in
+// another process): the desktop host is the sole remover there, guarded by its newer-attempt check.
+const activeHomes = new Map<string, number>();
 
 /** OpenCode sends a pending name first, then the arguments. Keep those together for question and tool reporting. */
 function openCodeUpdate(update: Record<string, unknown>, pending: Map<string, string>) {
@@ -25,11 +31,13 @@ function openCodeUpdate(update: Record<string, unknown>, pending: Map<string, st
 
 /** Both hosts use this same ACP client. The desktop starts it through the bundled engine, with the request on stdin. */
 export async function runOpenCode(opts: RunAgentOptions): Promise<RunAgentResult> {
+  let home = "";
   try {
     if (opts.signal?.aborted) return { ok: false, summary: "", error: "cancelled", aborted: true };
     const base = opts.env ?? process.env;
     const file = await resolveCli("opencode", opts.bin, base);
-    const home = `${opts.cwd}.opencode`;
+    home = `${opts.cwd}.opencode`;
+    if (!opts.hostOwnsAuthCleanup) activeHomes.set(home, (activeHomes.get(home) ?? 0) + 1);
     const env = await openCodeEnv(base, home);
     // An earlier attempt may have written its own project instructions in the media workspace. Keep ACP out of it.
     const cwd = join(home, "session");
@@ -138,5 +146,11 @@ export async function runOpenCode(opts: RunAgentOptions): Promise<RunAgentResult
     };
   } catch (e) {
     return { ok: false, summary: "", error: errMsg(e) };
+  } finally {
+    if (home && !opts.hostOwnsAuthCleanup) {
+      const remaining = (activeHomes.get(home) ?? 1) - 1;
+      if (remaining > 0) activeHomes.set(home, remaining);
+      else { removeCopiedAuth(home, opts.log); activeHomes.delete(home); }
+    }
   }
 }

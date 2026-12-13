@@ -44,6 +44,21 @@ pub(super) struct Prepared {
     pub(super) mcp: McpSpec,
 }
 
+/// Remove the sign-in the OpenCode runner copied into the isolated home. The bridge removes it when it
+/// exits gracefully; a run this host hard-killed on cancel never gets to, so the host does it here instead,
+/// still leaving the session the resumed attempt carries on in. The next spawn recreates it from the
+/// current sign-in. Callers guard it with the newer-attempt check, like the token file.
+fn remove_copied_opencode_auth(task_id: &str, dir: &Path) {
+    let mut home = dir.as_os_str().to_os_string();
+    home.push(".opencode");
+    let auth = PathBuf::from(home).join("data").join("opencode").join("auth.json");
+    match std::fs::remove_file(&auth) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => log::warn!("task {task_id}: could not remove its copied OpenCode sign-in: {e}"),
+    }
+}
+
 fn remove_cli_sessions(task_id: &str, dir: &Path, real: Option<&Path>, claude_dir: Option<&Path>) {
     if let (Some(real), Some(claude_dir)) = (real, claude_dir) {
         if let Err(e) = remove_claude_sessions(real, claude_dir) {
@@ -199,6 +214,9 @@ impl HostRuntime {
         if let Err(e) = remove_control_files(dir) {
             log::warn!("task {task_id}: could not clean its folder: {e}");
         }
+        if task.agent == "opencode" && !self.newer_attempt_in_dir(task, run, dir) {
+            remove_copied_opencode_auth(task_id, dir);
+        }
         // A run the host cut short keeps its CLI session: the attempt that resumes it carries on there.
         // So does one whose completion never landed: the engine takes it for interrupted and resumes it.
         // So does one the engine handed to a later attempt, as a pause does, though the host never stopped it.
@@ -277,6 +295,9 @@ impl HostRuntime {
                     if !self.newer_attempt_in_dir(task, run, &dir) {
                         if let Err(e) = remove_token_file(&dir) {
                             log::warn!("task {}: could not remove the file with its token: {e}", task.id);
+                        }
+                        if task.agent == "opencode" {
+                            remove_copied_opencode_auth(&task.id, &dir);
                         }
                     }
                     return;
