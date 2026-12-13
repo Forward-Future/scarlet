@@ -906,13 +906,16 @@ it("renders a fresh upload after restart if the file disappeared before YouTube 
 async function restartDuringSecondChunk(size: number, probe: Reply, beforeRestart?: (file: string) => void, legacy = false) {
   renderBytes = size;
   await prerender();
+  const secondChunk = Promise.withResolvers<void>();
   onChunk = async call => {
     if (chunks().length === 1) return youtubeChunk(call);
+    secondChunk.resolve();
     await new Promise<void>(resolve => call.signal?.addEventListener("abort", () => resolve(), { once: true }));
     throw new DOMException("Aborted", "AbortError");
   };
   const job = publish();
-  await vi.waitFor(() => expect(chunks()).toHaveLength(2));
+  await secondChunk.promise;
+  expect(chunks()).toHaveLength(2);
   const file = join(workspace.ctx.paths.renders(project.id), workspace.ctx.repos.renders.get(job.renderId!)!.path!);
   await workspace.ctx.close();
   if (legacy) {

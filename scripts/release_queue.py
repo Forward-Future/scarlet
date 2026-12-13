@@ -97,6 +97,17 @@ def queued(n, sha, s):
                 and s["creator"]["login"] == OWNER and s["context"] == context(n))
 
 
+def preview_request(pr, sha):
+    # Advisory only. A missing local head or offline peer must not strand
+    # a verified request, and the coordinator still checks the real batch.
+    try:
+        from release_conflicts import check, peers
+        base = run("git", "rev-parse", "--verify", pr["base"]["sha"] + "^{commit}")
+        check(base, sha, peers(pr["head"]["ref"], sha))
+    except (ImportError, OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+        print("Conflict preview unavailable:", str(error)[:200], file=sys.stderr)
+
+
 def client(action, n, sha):
     require(n > 0 and re.fullmatch("[0-9a-f]{40}", sha), "Use the PR number and full approved SHA")
     identity()
@@ -106,6 +117,9 @@ def client(action, n, sha):
         if action == "enqueue":
             require(valid(pr, sha), "Expected your open, same-repository, non-draft PR at its approved head")
             if not queued(n, sha, s):
+                preview_request(pr, sha)
+                require(valid(api(f"pulls/{n}"), sha), "The PR changed during the conflict preview")
+                require(status(n, sha) == s, "The release request changed during the conflict preview")
                 s = post(n, sha, "pending", marker(n, sha))
         if action == "withdraw":
             require(queued(n, sha, s) and not pr["merged"], "No pending request for this revision")
@@ -275,10 +289,15 @@ def split(members):
     return [members[:half], members[half:]] if half else []
 
 
-def create_batch(state, base, candidates):
+def create_batch(state, base, candidates, slot="active"):
     tip, members, conflicts = compose(base, candidates)
-    for member in conflicts:
-        reject(member, "Merge conflict. Resolve against the batch and resubmit the reviewed head.")
+    # A preview cannot reject requests. Resolve conflicts in the normal
+    # selection pass if they still exist after the current release.
+    if slot == "next" and len(members) < 2:
+        return
+    if slot == "active":
+        for member in conflicts:
+            reject(member, "Merge conflict. Resolve against the batch and resubmit the reviewed head.")
     if members:
         batch = dict(base=base, tip=tip, members=members,
                      branch=BATCH_PREFIX + uuid.uuid4().hex[:16])
@@ -287,12 +306,18 @@ def create_batch(state, base, candidates):
         else:
             # A local ref keeps the candidate recoverable across a crash before push.
             git("update-ref", "refs/scarlet/" + batch["branch"], tip)
-        state["active"] = batch
+        state[slot] = batch
     save(state)
 
 
-def publish_candidate(state):
-    b = state["active"]
+def candidate_pr(branch):
+    prs = api(f"pulls?state=all&base=main&head=Forward-Future:{branch}")
+    require(len(prs) <= 1, "Ambiguous batch")
+    return prs[0] if prs else None
+
+
+def publish_candidate(state, slot="active"):
+    b = state[slot]
     branch, tip = b["branch"], b["tip"]
     ref = "refs/heads/" + branch
     remote = git("ls-remote", "origin", ref)
@@ -302,13 +327,12 @@ def publish_candidate(state):
             "push", "--force-with-lease=" + ref + ":", "origin", f"{tip}:{ref}")
     else:
         require(remote.split()[0] == tip, "Candidate changed remotely")
-    prs = api(f"pulls?state=all&base=main&head=Forward-Future:{branch}")
-    require(len(prs) <= 1, "Ambiguous batch")
+    existing = candidate_pr(branch)
     body = "Approved revisions in this release:\n\n" + "\n".join(
         f"- #{n} at {sha}" for n, sha in b["members"])
-    pr = prs[0] if prs else api("pulls", "POST", base="main", head=branch,
-                               title="Release " + ", ".join(f"#{n}" for n, _ in b["members"]),
-                               body=body)
+    pr = existing or api("pulls", "POST", base="main", head=branch,
+                         title="Release " + ", ".join(f"#{n}" for n, _ in b["members"]),
+                         body=body)
     b["number"] = pr["number"]
     save(state)
     log("Combined PR", b["number"], b["members"])
@@ -339,7 +363,8 @@ def cleanup(b):
         # a ref that moved or a PR branch still open for inspection.
         ref = "refs/heads/" + b["branch"]
         if (git("ls-remote", "origin", ref).split()[:1] == [b["tip"]]
-                and api(f"pulls/{b['number']}")["state"] == "closed"):
+                and (api(f"pulls/{b['number']}")["state"] == "closed" if b.get("number")
+                     else candidate_pr(b["branch"]) is None)):
             git("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
                 "push", "--force-with-lease=" + ref + ":" + b["tip"], "origin", ":" + ref)
 
@@ -347,6 +372,54 @@ def cleanup(b):
 def desktop_busy():
     runs = api("actions/workflows/desktop.yml/runs?branch=main&event=push&per_page=50")
     return any(r["status"] != "completed" for r in runs["workflow_runs"])
+
+
+def ready_members(candidates, retry=False):
+    required = rules()
+    ready = []
+    for n, sha in candidates:
+        s = eligible(n, sha, required)
+        if s:
+            ready.append((s["created_at"], n, sha))
+    if ready and not retry:
+        oldest = dt.datetime.fromisoformat(min(ready)[0].replace("Z", "+00:00"))
+        if time.time() - oldest.timestamp() < WINDOW:
+            return []
+    return [[n, sha] for _, n, sha in sorted(ready)]
+
+
+def resume_preview(state, latest):
+    b = state["next"]
+    if b.get("number"):
+        return
+    # A crash between journaling, pushing and creating the PR can leave an
+    # unnumbered preview. Never open a stale PR just to close it again.
+    if latest == b["base"] and all(queued(n, sha, status(n, sha)) and valid(api(f"pulls/{n}"), sha)
+                                  for n, sha in b["members"]):
+        publish_candidate(state, slot="next")
+        return
+    existing = candidate_pr(b["branch"])
+    if existing:
+        b["number"] = existing["number"]
+    else:
+        state.pop("next")
+        cleanup(b)
+    save(state)
+
+
+def prepare_next(state, latest):
+    # Only start PR checks. Never recurse into tick or advance the deployment.
+    if state["retry"]:
+        return
+    if "next" not in state:
+        candidates = [m for m in discover() if m not in state["active"]["members"]]
+        if len(candidates) < 2:
+            return
+        ready = ready_members(candidates)
+        if len(ready) >= 2:
+            create_batch(state, latest, ready, slot="next")
+    if "next" in state:
+        resume_preview(state, latest)
 
 
 def finish(state, merged):
@@ -358,6 +431,8 @@ def finish(state, merged):
     run_info = api(f"actions/workflows/desktop.yml/runs?branch=main&event=push&head_sha={latest}")
     if not any(r["head_sha"] == latest and r["conclusion"] == "success" for r in run_info["workflow_runs"]):
         log("Waiting for Desktop", latest, [(r["status"], r["conclusion"]) for r in run_info["workflow_runs"]])
+        if any(r["status"] != "completed" for r in run_info["workflow_runs"]):
+            prepare_next(state, latest)
         return
     release = api("releases/latest")
     tag = release["tag_name"]
@@ -379,6 +454,18 @@ def finish(state, merged):
 
 
 def tick(state):
+    if "active" not in state and "next" in state:
+        # Verification cleared the previous entry and serve reacquired the
+        # locks. Refresh even if the preview checks already passed.
+        latest = refresh()
+        resume_preview(state, latest)
+        if "next" not in state:
+            return
+        state["active"] = state.pop("next")
+        save(state)
+        if latest != state["active"]["base"]:
+            reset(state)
+        return
     b = state.get("active")
     if b:
         if not b.get("number"):
@@ -431,20 +518,11 @@ def tick(state):
     candidates = state["retry"][0] if state["retry"] else list(discover())
     if not candidates or desktop_busy():
         return
-    required = rules()
-    ready = []
-    for n, sha in candidates:
-        s = eligible(n, sha, required)
-        if s:
-            ready.append((s["created_at"], n, sha))
+    ready = ready_members(candidates, retry=bool(state["retry"]))
     if state["retry"]:
         state["retry"].pop(0)
-    elif ready:
-        oldest = dt.datetime.fromisoformat(min(ready)[0].replace("Z", "+00:00"))
-        if time.time() - oldest.timestamp() < WINDOW:
-            return
     if ready:
-        create_batch(state, refresh(), [[n, sha] for _, n, sha in sorted(ready)])
+        create_batch(state, refresh(), ready)
     else:
         save(state)
 
@@ -463,8 +541,9 @@ def serve():
         log("Shared locks accessible")
         while True:
             try:
-                requests = [] if state.get("active") or state["retry"] else list(discover())
-                if state.get("active") or state["retry"] or requests:
+                pending = state.get("active") or state.get("next") or state["retry"]
+                requests = [] if pending else list(discover())
+                if pending or requests:
                     log("Waiting for deployment locks", [n for n, _ in requests])
                     with locked(LOCKS):
                         log("Deployment locks acquired")

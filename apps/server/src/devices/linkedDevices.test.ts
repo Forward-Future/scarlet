@@ -1727,13 +1727,17 @@ it("clears previously linked computers on sign-out so signing back in on one com
 it.each([null, "desktop"])("opens a remote project at startup and refreshes its cached computer type (%s)", async savedKind => {
   const account = new Account();
   account.approve = true;
-  const studio = await machine("Mac Studio", account, "editor", "mac-studio");
-  const laptop = await machine("MacBook Pro", account);
+  // Initialize the two independent libraries together. Use the suite's
+  // integration-test budget for cold starts on Windows.
+  const [studio, laptop] = await Promise.all([
+    machine("Mac Studio", account, "editor", "mac-studio"),
+    machine("MacBook Pro", account),
+  ]);
   await Promise.all([studio.links.signIn(), laptop.links.signIn()]);
   await vi.waitFor(async () => {
     await Promise.all([studio.links.refresh(), laptop.links.refresh()]);
     expect(laptop.links.peers().some(p => p.id === studio.links.id && p.online)).toBe(true);
-  });
+  }, { timeout: 5000 });
 
   // Simulate restarting the local laptop engine while signed in: the same Tailscale node comes back up and a remote
   // project request arrives immediately before the constructor's background `start()` finishes initializing `this.net`.
@@ -1745,8 +1749,8 @@ it.each([null, "desktop"])("opens a remote project at startup and refreshes its 
   });
   const reply = await restartedLinks.request(studio.links.id, "/api/projects");
   expect(reply.status).toBe(200);
-  await vi.waitFor(() => expect(restartedLinks.peers()).toMatchObject([{ id: studio.links.id, kind: "mac-studio" }]));
-}, 30000);
+  await vi.waitFor(() => expect(restartedLinks.peers()).toMatchObject([{ id: studio.links.id, kind: "mac-studio" }]), { timeout: 5000 });
+});
 
 it("reuses persistent keep-alive connections, retries stale sockets, resists transient blips, and reports reconnecting during startup", async () => {
   const { studio, laptop, account } = await paired();

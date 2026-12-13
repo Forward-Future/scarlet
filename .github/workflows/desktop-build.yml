@@ -74,6 +74,16 @@ jobs:
         with:
           persist-credentials: false
 
+      # The Intel shell spends most of its warm build in a single whole-program
+      # optimization pass. Allow parallel ThinLTO while retaining size optimization,
+      # unwinding, debug symbols and all signing and package checks.
+      - name: Parallelize the Intel Mac release build
+        if: matrix.triple == 'x86_64-apple-darwin'
+        shell: bash
+        run: |
+          echo "CARGO_PROFILE_RELEASE_LTO=thin" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8" >> "$GITHUB_ENV"
+
       # Installs after the version stamp below.
       - uses: ./.github/actions/setup
         with:
@@ -82,7 +92,7 @@ jobs:
           rust: true
           rust-targets: ${{ matrix.triple }}
           rust-components: rust-docs
-          rust-cache-key: ${{ matrix.triple }}
+          rust-cache-key: ${{ matrix.triple }}${{ matrix.triple == 'x86_64-apple-darwin' && '-thin-8' || '' }}
 
       - &stamp-version
         name: Stamp the shared release version before building

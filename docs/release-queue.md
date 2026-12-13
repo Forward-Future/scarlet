@@ -4,6 +4,16 @@ Use the queue only for the maintainer’s own changes after an explicit request 
 Both Macs use the same GitHub repository. Only the designated Mac Studio publishes.
 No web server, personal token file, shared filesystem or direct connection between Macs is required.
 
+## Check for conflicts early
+
+Run `python3 scripts/release_conflicts.py` during development and before submission.
+Use Git 2.38 or newer. Stage new files first. The command includes tracked local edits
+and compares them with current main and individual open maintainer branches, including drafts.
+It leaves your working files, index, stashes and queue unchanged. GitHub also shows advisory
+warnings on new and updated maintainer PRs. The queue client repeats this preview for the
+exact submitted commit when it is available locally. Compare the named files with the other thread.
+A clean preview cannot guarantee that a larger batch will merge.
+
 ## Submit and follow a change
 
 Use Python 3.9 or newer and the GitHub CLI signed in as the maintainer.
@@ -28,9 +38,12 @@ Do not run untrusted code with the maintainer’s credentials or grant those cre
 
 ## How batching works
 
-The Studio waits two minutes from the oldest eligible request. While a release is running,
-new requests accumulate for the next batch. The coordinator takes the shared locks, refreshes
-the clean deployment checkout, and checks membership again. It combines the approved commits
+The Studio waits two minutes from the oldest eligible request. While Desktop builds a merged
+release, the same worker can start checks for one more combined PR on integrated main.
+This requires at least two compatible requests. Later arrivals and conflicts stay queued.
+A preview can neither merge nor reject a request. Only after the public release verifies does
+the worker release and reacquire the shared locks, refresh the clean deployment checkout,
+and recheck the base, requests, reviews and protected checks. It combines the approved commits
 in request order without editing the checkout. Multiple requests use one temporary pull request
 with all original commits as ancestors. A single request uses its original pull request.
 Both paths require the live protected checks and a review check. A base change invalidates the
@@ -57,6 +70,7 @@ dependency. Review the local paths in `scripts/release_queue.py` before moving t
 
 ```sh
 python3 -B scripts/test_release_queue.py
+python3 -B scripts/test_release_conflicts.py
 python3 -B scripts/install_studio.py
 launchctl print "gui/$(id -u)/ai.forwardfuture.scarlet-release-queue"
 tail -n 20 ~/.codex/scarlet-release/{worker,error}.log

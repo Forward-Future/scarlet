@@ -173,6 +173,105 @@ class QueueTests(unittest.TestCase):
         self.api.side_effect = api
         return state
 
+    def test_overlap_starts_only_one_pr_and_cannot_merge_until_verified(self):
+        state = self.setup_batch()
+        active = state["active"]
+        active.update(members=[[9, "old"]], number=9)
+        self.mock("ancestor", lambda *args: True)
+        self.mock("discover", lambda: iter(MEMBERS))
+        self.mock("eligible", lambda n, sha, rules: marker(n, sha))
+        self.mock("compose", Mock(return_value=("tip", MEMBERS, [])))
+        self.mock("git", Mock(return_value=""))
+        api = self.api.side_effect
+
+        def building(path, method="GET", **args):
+            if path.startswith("actions/workflows"):
+                return dict(workflow_runs=[dict(head_sha="base", status="in_progress", conclusion=None)])
+            if path in ("pulls/1", "pulls/2"):
+                return api(path)
+            if path.startswith("pulls?"):
+                return []
+            if path == "pulls":
+                return dict(number=3)
+            self.fail(f"Unexpected {method} {path}")
+
+        self.api.side_effect = building
+        q.finish(state, "merged")
+        state = json.loads(q.JOURNAL.read_text())
+        q.finish(state, "merged")
+        self.assertEqual(state["active"], active)
+        self.assertEqual(state["next"]["number"], 3)
+        self.assertEqual(q.compose.call_count, 1)
+        self.assertEqual(sum("POST" in c.args for c in self.api.call_args_list), 1)
+        self.mock("git", lambda *args: "base")
+        self.mock("post", Mock())
+        self.api.side_effect = lambda path: (
+            dict(tag_name="v1.2.3") if path == "releases/latest"
+            else dict(workflow_runs=[dict(head_sha="base", conclusion="success")])
+        )
+        with patch("verify_scarlet.verify", side_effect=ValueError("bad signature")):
+            with self.assertRaises(ValueError):
+                q.finish(state, "merged")
+        self.assertEqual(state["active"], active)
+        with patch("verify_scarlet.verify"):
+            q.finish(state, "merged")
+        self.assertNotIn("active", state)
+        self.api.side_effect = api
+        q.tick(state)
+        self.assertNotIn("next", state)
+        self.assertFalse(any("PUT" in c.args for c in self.api.call_args_list))
+        q.tick(state)
+        self.assertEqual(sum("PUT" in c.args for c in self.api.call_args_list), 1)
+
+    def test_restart_drops_unpublished_preview_after_main_moves(self):
+        state = self.setup_batch()
+        preview = state.pop("active")
+        del preview["number"]
+        preview["branch"] = "release/batch-test"
+        state["next"] = preview
+        self.mock("refresh", lambda: "new")
+        self.mock("git", Mock())
+        self.api.side_effect = [[]]
+        q.tick(state)
+        self.assertEqual(state, {"retry": []})
+        self.assertEqual(json.loads(q.JOURNAL.read_text()), state)
+        q.cleanup.assert_called_once_with(preview)
+        q.git.assert_not_called()
+
+    def test_lost_preview_response_resumes_without_a_second_push(self):
+        state = self.setup_batch()
+        active = state["active"]
+        state["next"] = dict(members=MEMBERS, branch="release/batch-test", base="base", tip="tip")
+        self.mock("git", Mock(return_value="tip refs/heads/release/batch-test"))
+        self.api.side_effect = [pr(SHA), pr(OTHER), [dict(pr("tip", True), number=3)]]
+        q.prepare_next(state, "base")
+        self.assertIs(state["active"], active)
+        self.assertEqual(state["next"]["number"], 3)
+        self.assertEqual(json.loads(q.JOURNAL.read_text()), state)
+        self.assertEqual(q.git.call_count, 1)
+        self.assertTrue(all(len(call.args) == 1 for call in self.api.call_args_list))
+
+    def test_preview_rechecks_base_and_withdrawals_under_new_lock(self):
+        for stale in (True, False):
+            state = self.setup_batch()
+            state["next"] = state.pop("active")
+            if stale:
+                self.mock("refresh", lambda: "new-main")
+            else:
+                self.mock("status", lambda n, sha: None)
+            q.tick(state)
+            if not stale:
+                q.tick(state)
+            self.assertEqual(state, {"retry": []})
+            self.assertFalse(any("PUT" in c.args for c in self.api.call_args_list))
+
+    def test_preview_never_rejects_conflicts_or_reserves_a_singleton(self):
+        state = self.setup_batch()
+        self.mock("compose", Mock(return_value=("tip", MEMBERS[:1], MEMBERS[1:])))
+        q.create_batch(state, "base", MEMBERS, slot="next")
+        self.assertNotIn("next", state)
+        self.api.assert_not_called()
+
     def test_withdrawal_and_stale_base(self):
         for stale in (True, False):
             state = self.setup_batch()
@@ -289,6 +388,27 @@ class QueueTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "missing"):
             q.finish(state, "merged")
         self.api.assert_not_called()
+
+    def test_enqueue_checks_again_after_a_preview(self):
+        self.mock("identity", Mock())
+        self.mock("status", Mock(return_value=None))
+        preview = self.mock("preview_request", Mock())
+        send = self.mock("post", Mock())
+        self.api.side_effect = [pr(SHA), pr(OTHER)]
+        with self.assertRaisesRegex(RuntimeError, "changed during"):
+            q.client("enqueue", 1, SHA)
+        preview.assert_called_once()
+        send.assert_not_called()
+
+    def test_preview_cannot_overwrite_a_newer_withdrawal(self):
+        self.mock("identity", Mock())
+        self.mock("status", Mock(side_effect=[None, dict(state="error", description="Withdrawn")]))
+        self.mock("preview_request", Mock())
+        send = self.mock("post", Mock())
+        self.api.side_effect = [pr(SHA), pr(SHA)]
+        with self.assertRaisesRegex(RuntimeError, "request changed"):
+            q.client("enqueue", 1, SHA)
+        send.assert_not_called()
 
     def test_client_repeat_enqueue_is_idempotent(self):
         self.mock("identity", Mock())
