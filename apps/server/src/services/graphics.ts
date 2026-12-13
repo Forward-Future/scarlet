@@ -43,6 +43,7 @@ import {
 import { applyOps, newId, OpError, TimelineOp, type MediaAsset, type Project, type StyleGuide } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
+import { openZip } from "../zip.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { clip, humanDuration, logId } from "../logText.js";
@@ -118,7 +119,9 @@ export async function checkAttachments(ctx: Ctx, projectId: string, attachments:
   return found.map((f, i) => ({ ...f!.attachment, ...(attachments[i]!.mime && { mime: attachments[i]!.mime }) }));
 }
 
+const WORD_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const MIME: Record<string, string> = {
+  ".docx": WORD_MIME,
   ".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown", ".html": "text/html", ".htm": "text/html", ".css": "text/css",
   ".json": "application/json", ".yaml": "text/yaml", ".yml": "text/yaml", ".toml": "text/plain", ".xml": "text/xml", ".csv": "text/csv",
   ".srt": "text/plain", ".vtt": "text/vtt", ".ass": "text/plain", ".ssa": "text/plain", ".lrc": "text/plain",
@@ -1516,6 +1519,57 @@ async function listFiles(folder: string, prefix = ""): Promise<string[]> {
 // Reading an attachment or the style guide
 // ---------------------------------------------------------------------------
 
+const WORD_XML_LIMIT = 8 * 1024 * 1024;
+const DOCUMENT_TEXT_LIMIT = 200_000;
+
+function wordText(xml: string) {
+  // Read only the main document. Never follow links or resolve external entities, macros or embedded files.
+  if (xml.includes("<!DOCTYPE") || xml.includes("<!ENTITY") || !/<w:document[\s>]/.test(xml) || !xml.includes("</w:document>"))
+    throw new Error("Invalid Word document");
+  const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", apos: "'", quot: '"' };
+  function decodeText(text: string) {
+    return text.replace(/&(amp|lt|gt|apos|quot|#\d+|#x[0-9a-fA-F]+);/g, (_, entity: string) => {
+      if (!entity.startsWith("#")) return entities[entity]!;
+      const value = entity[1] === "x" ? parseInt(entity.slice(2), 16) : Number(entity.slice(1));
+      return value > 0 && value <= 0x10ffff && !(value >= 0xd800 && value <= 0xdfff) ? String.fromCodePoint(value) : "\uFFFD";
+    });
+  }
+  // Formatting often splits one word across several runs. Separate only explicit breaks, tabs and paragraphs.
+  let text = "", inRun = false;
+  const tokens = /<!--|<w:t(?:\s[^<>]*)?>([^<]*)<\/w:t>|<(\/?w:[\w-]+)(?:\s[^<>]*)?\/?>/g;
+  for (let token; (token = tokens.exec(xml));) {
+    if (token[0] === "<!--") {
+      const end = xml.indexOf("-->", tokens.lastIndex);
+      if (end < 0) throw new Error("Unclosed comment");
+      tokens.lastIndex = end + 3;
+    } else if (token[1] !== undefined) text += decodeText(token[1]);
+    else if (token[2] === "w:t" && !token[0].endsWith("/>")) throw new Error("Unclosed text run");
+    else if (token[2] === "w:r") inRun = true;
+    else if (token[2] === "/w:r") inRun = false;
+    else if (token[2] === "/w:p" || token[2] === "w:br" || token[2] === "w:cr") text += "\n";
+    else if (inRun && token[2] === "w:tab") text += "\t";
+    if (text.length >= DOCUMENT_TEXT_LIMIT) break;
+  }
+  return text.slice(0, DOCUMENT_TEXT_LIMIT).trim();
+}
+
+async function readWordScript(path: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  try {
+    const archive = await openZip(path);
+    try {
+      const bytes = await archive.read("word/document.xml", WORD_XML_LIMIT);
+      signal?.throwIfAborted();
+      return wordText(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    } finally { await archive.close(); }
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof HttpError && (error.code === "kit_file_too_large" || error.code === "kit_too_large"))
+      throw new HttpError(413, "docx_too_large", "This Word document is too large to read. Try a shorter script or a plain text file.");
+    throw badRequest("docx_unreadable", "Scarlet couldn’t read this Word document. Save it as an unprotected .docx file and try again.");
+  }
+}
+
 const TEXT_TYPES = /^text\/|json|svg|xml|yaml/;
 const IMAGE_TYPES = /^image\/(png|jpeg|webp|gif)$/;
 const CONVERTIBLE_IMAGE_TYPES = /^image\/(heic|heif|avif|bmp|tiff)$/;
@@ -1543,7 +1597,8 @@ export async function readFileDocument(ctx: Ctx, path: string, name: string, pag
   const info = await stat(path);
   const mime = mimeFor(name);
   const base: DocumentRead = { name, path, size: info.size, ...(mime && { mime }) };
-  if (mime && TEXT_TYPES.test(mime)) return { ...base, text: (await readFile(path, "utf8")).slice(0, 200_000) };
+  if (mime === WORD_MIME) return { ...base, text: await readWordScript(path, signal) };
+  if (mime && TEXT_TYPES.test(mime)) return { ...base, text: (await readFile(path, "utf8")).slice(0, DOCUMENT_TEXT_LIMIT) };
   if (mime && IMAGE_TYPES.test(mime)) {
     if (info.size <= 4 * 1024 * 1024) return { ...base, image: { mime, data: (await readFile(path)).toString("base64") } };
     const jpeg = await ctx.render.extractFrame(path, 0, { width: 1600, signal });
