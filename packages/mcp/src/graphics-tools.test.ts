@@ -528,13 +528,18 @@ describe("web_capture", () => {
     headings: [{ text: "Title", box: { left: 0.12345, top: 0.0004, right: 0.98765, bottom: 0.11111 } }],
   });
 
-  it("passes through the post URLs found on the page without fetching them", async () => {
+  it("offers linked posts only during an explicit source request and does not fetch them", async () => {
     const url = "https://example.com/review";
     const postLinks = ["https://x.com/example/status/1234567890123456789"];
     routes["POST /projects/prj_1/web-captures"] = () => ({ ...shot(url), postLinks });
-    const c = await connect();
+    const c = await connect({ task: { ...editTask(), kind: "edit", context: { evidenceOnly: true } } as Task });
+    const description = async (client: Client) => (await client.listTools()).tools.find(t => t.name === "web_capture")?.description;
+    expect(await description(c)).toContain("postLinks");
     expect(firstJson(await call(c, "web_capture", { url })).postLinks).toEqual(postLinks);
     expect(sentTo("POST /projects/prj_1/web-captures")).toHaveLength(1);
+    const editing = await connect();
+    expect(await description(editing)).not.toContain("postLinks");
+    expect(firstJson(await call(editing, "web_capture", { url }))).not.toHaveProperty("postLinks");
   });
 
   it("saves the picture under a name from the page's host and rounds heading boxes", async () => {

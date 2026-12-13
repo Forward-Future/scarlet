@@ -749,3 +749,17 @@ node_modules/.bin/tsx evals/src/mergeEvidence.ts \
 ```
 
 Lock the underlying edit first. At each fixed spoken moment, compare the unmodified version and the rendered replay with the same reference. Report the subject choice and the appearance conditional on the choice separately. Count any missed question, wrong chart, extra interruption, or visible unrelated workspace. Check that frames outside the intervention remain unchanged. Record missing originals and rejected placements separately from model choices. These commands produce private evaluation snapshots. They do not change an open project.
+
+### Check reading size and moving screen crops
+
+Use `sourcePass.ts --readings "$SCOPE"` with the same collection arguments as above. The scope is a JSON object with `speaker` and `screen` media IDs and non-overlapping `ranges` of `start` and `end` in source seconds. For readings use the speaker clock. A single verified reading can request `fullFrame: true` to use the whole canvas. Keep posts and replies on their own pass. Assess the composed image at viewing size, including the first and last lines, column headings, nearby replies, and switches to the result.
+
+For moving screen content, set `viewports: true` in the scope and use screen source seconds. Collect before looking at the reference. Replay those passes first, then place the stills over the returned snapshot.
+
+```sh
+node_modules/.bin/tsx evals/src/placeViewports.ts \
+  --project "$PROJECT_JSON" --timeline "$TIMELINE_JSON" --media-root "$MEDIA_ROOT" \
+  --pass "$MOTION_PASS" --out "$NEW_MOTION_PREVIEW"
+```
+
+Repeat `--pass` for distinct ranges. Each pass supplies a saved frame from inside each chosen interval, its rectangle and a layout. The replay fits the rectangle on the canvas or in the left panel, or places a portrait clip over its own blurred motion in the panel. Check `viewport-check.json` for skipped regions. Keep the original recordings immutable and verify their file hashes separately. One matching sample cannot establish privacy across a moving sequence. Check boundaries, camera overlaps and the exported frames before sharing. Keep recordings, results and credentials outside the checkout.

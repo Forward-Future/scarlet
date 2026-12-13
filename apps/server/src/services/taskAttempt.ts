@@ -20,9 +20,35 @@ export function requireActiveAttempt(ctx: Ctx, attempt: TaskAttempt | undefined,
   return task;
 }
 
+// Some inspections accept a request body. Restrict everything else at the HTTP boundary,
+// including editor routes that do not need an attempt to change the project.
+const inspectionPosts = new Set([
+  "contact-sheet", "timeline-pictures", "timeline-edges", "picture-activity", "source-audio",
+  "edit-audio", "sound-picture", "watch-clip", "web-captures", "documents/read",
+]);
+const reportPosts = new Set(["events", "usage", "tool-diagnostic", "complete"]);
+
+export function requireEvidenceRequest(method: string, path: string, projectId: string, taskId: string) {
+  if (method === "GET" || method === "HEAD") return;
+  if (method === "POST") {
+    const project = `/api/projects/${encodeURIComponent(projectId)}/`;
+    if (path.startsWith(project) && inspectionPosts.has(path.slice(project.length))) return;
+    for (const prefix of [project, "/api/"]) {
+      const own = prefix + `tasks/${encodeURIComponent(taskId)}/`;
+      if (path.startsWith(own) && reportPosts.has(path.slice(own.length))) return;
+    }
+  }
+  throw forbidden("This task collects evidence and the project is read-only.");
+}
+
+export function requireWritableTask(task: Task | undefined) {
+  if (task?.context.evidenceOnly) throw forbidden("This task collects evidence and the project is read-only.");
+}
+
 /** A skill authoring or learning task may write through its own skill route only. */
 export function requireProjectEditAttempt(ctx: Ctx, attempt: TaskAttempt | undefined, projectId: string, taskId?: string) {
   const task = requireActiveAttempt(ctx, attempt, projectId, taskId);
+  requireWritableTask(task);
   if (task?.kind === "skill_from_change" || task?.kind === "skill_edit" || task?.kind === "learning_check") {
     throw forbidden("This task works on skills and cannot change the project.");
   }

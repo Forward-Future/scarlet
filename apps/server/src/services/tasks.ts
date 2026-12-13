@@ -30,6 +30,7 @@ import { describeDialogueRemovals, dialogueReceipt, dialogueRemovals, newId, typ
 import type { Ctx } from "../context.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { latestAttempt } from "./changes/common.js";
+import { requireWritableTask } from "./taskAttempt.js";
 import { checkSpokenInstructions } from "./instructionCheck.js";
 import type { ReviewProjection } from "./reviewProjection.js";
 import { checkWatchReviews } from "./watchReviewCheck.js";
@@ -61,7 +62,7 @@ const WARM_SESSION_MAX_CONTEXT = 120_000;
  * compacted, and below the context-size ceiling.
  */
 function canKeepSessionWarm(ctx: Ctx, task: Task): boolean {
-  if (!isProjectEditTask(task) || isEditReply(task.context) || !task.session?.id || task.session.agent !== task.agent || !harnessResumes(task.agent)) return false;
+  if (task.context.evidenceOnly || !isProjectEditTask(task) || isEditReply(task.context) || !task.session?.id || task.session.agent !== task.agent || !harnessResumes(task.agent)) return false;
   const workspaceId = task.sessionWorkspaceId ?? runRoot(task);
   if (!loadPromptSnapshot(ctx, workspaceId)) return false;
   const attempts = runAttemptIds(task.projectId, runRoot(task));
@@ -311,6 +312,8 @@ export function returnRulesLeftWithQuestions(ctx: Ctx): void {
 
 export function appendTaskEvent(ctx: Ctx, task: Task, ev: TaskEvent): { task: Task; event: TaskEvent } {
   if (FINISHED_TASK.has(task.state)) throw conflict("task_finished", `task is already ${task.state}`);
+  // Hosts can report these events by claim time alone, without task headers.
+  if (ev.type === "question" || ev.type === "change") requireWritableTask(task);
   // Some hosts echo the closing answer as a progress event before reporting completion.
   if (ev.type === "log" && isProjectEditTask(task)) ev = { ...ev, text: splitPromptSuggestion(ev.text).summary };
   if (ev.type === "answer" && task.state !== "waiting_for_user") throw conflict("no_question", "task is not waiting for an answer");
@@ -469,6 +472,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   if (FINISHED_TASK.has(task.state)) {
     throw conflict("task_finished", `task is already ${task.state}`);
   }
+  if (body.changeIds?.length) requireWritableTask(task);
   // A host can post its result more than once. The first completion already released this host.
   if (task.pendingHandOffs) return task;
   const closing = body.summary && isProjectEditTask(task) ? splitPromptSuggestion(body.summary) : undefined;
@@ -505,7 +509,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   });
   let instructionChanges: string[] = [];
   // The editor asked for their calls to apply as soon as the pass finished. Do it before a queued follow-up starts on the edit.
-  if (body.state === "done") {
+  if (body.state === "done" && !task.context.evidenceOnly) {
     const finished = { ...task, state: "done" as const };
     ctx.repos.tasks.put(finished);
     for (const change of own()) applyChoicesWhenDone(ctx, change);

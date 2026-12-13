@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { MiddlewareHandler } from "hono";
 import type { User } from "@scarlet/shared";
 import type { Ctx } from "./context.js";
-import { requestAttempt } from "./services/taskAttempt.js";
+import { requestAttempt, requireEvidenceRequest } from "./services/taskAttempt.js";
 import { askedFrom, PEER_HEADER } from "./devices/origin.js";
 import { unauthorized } from "./errors.js";
 import { startupFileAccess } from "./paths.js";
@@ -151,8 +151,12 @@ export function authMiddleware(ctx: Ctx): MiddlewareHandler<AppEnv> {
     // A run's tools name its request, so what they ask for comes from where the request did.
     const attempt = requestAttempt(c.req.raw);
     const taskId = attempt?.taskId;
-    const linked = c.req.header(PEER_HEADER) === "1" || !!taskId && !!ctx.db.prepare(
-      "SELECT 1 FROM tasks WHERE id = ? AND json_extract(json, '$.context.fromLinkedComputer')").get(taskId);
+    const scope = taskId ? ctx.db.prepare(`SELECT project_id AS projectId,
+      json_extract(json, '$.context.fromLinkedComputer') AS linked,
+      json_extract(json, '$.context.evidenceOnly') AS evidenceOnly FROM tasks WHERE id = ?`)
+      .get(taskId) as { projectId: string; linked: number | null; evidenceOnly: number | null } | undefined : undefined;
+    if (taskId && scope?.evidenceOnly) requireEvidenceRequest(c.req.method, c.req.path, scope.projectId, taskId);
+    const linked = c.req.header(PEER_HEADER) === "1" || !!scope?.linked;
     // A media URL, a forwarded request or an agent task is never an editor action.
     c.set("editor", !linked && !attempt && bearer !== null && isEditorSession(ctx, bearer));
     await askedFrom(linked, next);
