@@ -8,8 +8,6 @@ import subprocess
 import tarfile
 import tempfile
 
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-
 BASE = "https://github.com/Forward-Future/scarlet/releases/"
 CURL = ["curl", "--proto", "=https", "--proto-redir", "=https", "-fsSL",
         "--connect-timeout", "15", "--max-time", "600"]
@@ -28,6 +26,8 @@ def check(ok, message):
 
 
 def verify(root, release, sha):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
     tag = release["tag_name"]
     version = tag[1:]
     check(not release["draft"] and not release["prerelease"], "Expected a public stable release")

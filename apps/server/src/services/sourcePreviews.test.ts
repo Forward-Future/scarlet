@@ -138,14 +138,16 @@ it("recognizes an initial video cache when a playback request won the race to st
     const { ctx } = engine.app();
     prepareSourceProxies(ctx, ["first", "second"], true);
     await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1));
+    // The encoder stays blocked. Wait only for the import's GPU and file checks,
+    // which can outlast a polling deadline on a busy Windows runner.
+    const running = new Set(ctx.pending);
     prepareSourceProxies(ctx, ["first", "second"], "import");
-    await vi.waitFor(async () => {
-      const { caches } = await (await engine.api("GET", `/projects/${engine.projectId}/playback-caches`)).json();
-      expect(caches).toEqual([
-        { mediaId: "first", state: "caching", progress: 0, initial: true },
-        { mediaId: "second", state: "uncached", queued: true, initial: true },
-      ]);
-    });
+    await Promise.all([...ctx.pending].filter(work => !running.has(work)));
+    const { caches } = await (await engine.api("GET", `/projects/${engine.projectId}/playback-caches`)).json();
+    expect(caches).toEqual([
+      { mediaId: "first", state: "caching", progress: 0, initial: true },
+      { mediaId: "second", state: "uncached", queued: true, initial: true },
+    ]);
     expect(engine.encode).toHaveBeenCalledTimes(1);
   }));
 

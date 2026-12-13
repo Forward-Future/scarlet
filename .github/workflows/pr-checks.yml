@@ -31,6 +31,8 @@ jobs:
       # Workspace builds run tsc in dependency order. The renderer type-checks before Vite builds it.
       - name: Build and type-check the workspace
         run: pnpm -r build
+      - name: Test release scheduling and conflict detection
+        run: python3 -B -m unittest discover -s scripts -p 'test_release_*.py'
       - name: Check release version fields
         run: node apps/desktop/scripts/release-version.mjs check
       - name: Check installer preparation

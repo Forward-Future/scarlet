@@ -36,3 +36,29 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node .github/scripts/pr-rules.mjs
+
+  conflicts:
+    name: Check for release conflicts
+    if: >-
+      github.event.action != 'edited' && github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.user.login == 'mberman84' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !startsWith(github.head_ref, 'release/batch-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Preview from trusted main
+        if: hashFiles('scripts/release_conflicts.py') != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/release_conflicts.py --pr-head "$PR_HEAD"
