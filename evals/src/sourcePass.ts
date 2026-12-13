@@ -54,6 +54,42 @@ export function trace(events: EventLike[], durations: Map<string, number>, recor
   return origins;
 }
 
+// A model may refine an existing crop under the same name. A tool event records an
+// attempt, not a successful write. Only a unique byte match to the saved PNG proves
+// which attempt supplied it. A failed retry must never change a picture's credit.
+export async function verifiedTrace(events: EventLike[], durations: Map<string, number>, recorded: string[],
+  selected: Set<string>, read: (file: string) => Promise<Buffer>,
+  replay: (mediaId: string, t: number, area: number[]) => Promise<Buffer>) {
+  const candidates = new Map<string, Map<string, Origin>>();
+  for (const event of events) {
+    for (const [file, origin] of trace([event], durations, recorded)) {
+      if (!selected.has(file)) continue;
+      const list = candidates.get(file) ?? new Map<string, Origin>();
+      list.set(JSON.stringify(origin), origin);
+      candidates.set(file, list);
+    }
+  }
+  const origins = new Map<string, Origin>();
+  for (const [file, list] of candidates) {
+    if (list.size === 1) {
+      origins.set(file, list.values().next().value!);
+      continue;
+    }
+    assert(/^[\w-][\w.-]*\.png$/i.test(file) && list.size <= 12, "Invalid or excessive capture attempts");
+    const saved = await read(file);
+    const matches: Origin[] = [];
+    for (const origin of list.values()) {
+      const { mediaId, t, area } = origin;
+      assert(Array.isArray(area) && area.length === 4 && area.every(n => Number.isFinite(n) && n >= 0 && n <= 100) &&
+        area[0] < area[2] && area[1] < area[3], "Invalid repeated crop");
+      if (saved.equals(await replay(mediaId, t, area))) matches.push(origin);
+    }
+    assert(matches.length === 1, "Ambiguous capture filename: " + file);
+    origins.set(file, matches[0]!);
+  }
+  return origins;
+}
+
 export function checkCues(data: unknown, durations: Map<string, number>, origins: Map<string, Origin>, allowReadings = false) {
   const obj = data as Record<string, unknown>;
   assert(Array.isArray(obj?.cues) && obj.cues.length <= 500, "Expected a bounded cue list");
@@ -244,10 +280,23 @@ if (isMain(import.meta.url)) void main(async () => {
   const scope = JSON.stringify([new URL(engine.url).href, id, done.id]);
   const root = join(v["work-root"], "tasks-v2", digest(scope), "artifacts");
   const tools: string[] = [];
-  const origins = trace(events, durations, tools);
   const raw = await readArtifact(root, "sources.json");
   assert(raw.length < 2_000_000);
   const parsed = JSON.parse(raw.toString());
+  assert(Array.isArray(parsed?.cues) && parsed.cues.length <= 500, "Expected a bounded cue list");
+  const selected = new Set<string>();
+  for (const row of parsed.cues) {
+    if (scopeFile && nonempty(row?.file)) selected.add(row.file);
+    if (!scopeFile && Array.isArray(row?.sources)) for (const source of row.sources) {
+      if (nonempty(source?.file)) selected.add(source.file);
+    }
+  }
+  const verified = new Map<string, string>();
+  const origins = await verifiedTrace(events, durations, tools, selected, async file => {
+    const bytes = await readArtifact(root, file);
+    verified.set(file, digest(bytes));
+    return bytes;
+  }, (mediaId, t, area) => engine.framePng(id, mediaId, t, area));
   const { cues, offer } = scopeFile ? checkReadings(parsed, scopeFile, origins) : checkCues(parsed, speech, origins);
   const motion = scopeFile?.viewports ? checkViewports(parsed, scopeFile, origins) : undefined;
   const publicOrigins: Record<string, ReturnType<ReturnType<typeof matchReel>>> = {};
@@ -260,6 +309,7 @@ if (isMain(import.meta.url)) void main(async () => {
     if (files.has(file)) continue;
     const png = await readArtifact(root, file);
     assert(png.length > 24 && png.subarray(0, 8).toString("hex") === "89504e470d0a1a0a", "Expected PNG capture");
+    if (verified.has(file)) assert.equal(digest(png), verified.get(file), "Capture changed after verification");
     await save(file, png);
     files.set(file, digest(png));
   }

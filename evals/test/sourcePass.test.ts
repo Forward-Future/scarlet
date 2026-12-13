@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { checkCues, checkReadings, checkViewports, readingBrief, trace } from "../src/sourcePass.ts";
+import { checkCues, checkReadings, checkViewports, readingBrief, trace, verifiedTrace } from "../src/sourcePass.ts";
 
 const recordings = new Map([["speaker", 9], ["screen", 20]]);
 const speech = new Map([["speaker", 9]]);
@@ -127,4 +127,19 @@ it("checks moving crops against the sampled screen clock and the exact saved rec
   for (const row of [{ ...item, end: 15 }, { ...item, start: 16 }, { ...item, layout: "guess" },
     { ...item, file: "elsewhere.png" }, { ...item, fullFrame: true }]) expect(() => plan(row)).toThrow();
   expect(() => readingBrief({ ...scope, ranges: [{ start: 2, end: 23 }] }, speech, recordings)).toThrow();
+});
+
+it("credits a refined filename only to the uniquely matching saved frame, even if a later attempt failed", async () => {
+  const later = { type: "tool", text: "media_frame", data: { input: { ...saved, t: 17 } } };
+  const calls = [...events, ...events, later];
+  const verify = (bytes: string, same = false) => verifiedTrace(calls, recordings, [], new Set([saved.path]),
+    async () => Buffer.from(bytes), async (_id, t) => Buffer.from(same ? "15" : String(t)));
+  expect((await verify("15")).get(saved.path)?.t).toBe(15);
+  expect((await verify("17")).get(saved.path)?.t).toBe(17);
+  await expect(verify("neither")).rejects.toThrow(/Ambiguous/);
+  await expect(verify("15", true)).rejects.toThrow(/Ambiguous/);
+  const unexpected = async () => { throw new Error("Should not read discarded frames"); };
+  expect((await verifiedTrace(calls, recordings, [], new Set(), unexpected, unexpected)).size).toBe(0);
+  await expect(verifiedTrace([...calls, { type: "tool", text: "web_capture" }], recordings,
+    [], new Set(), unexpected, unexpected)).rejects.toThrow(/external/);
 });
