@@ -677,3 +677,89 @@ ask the model to use the suggestions at its discretion.
 Compare the identical editing request with and without the optional suggestions. Score the applied
 timelines on exact word-removing joins, lost editor-kept words and `cutWordDistance` on the same frozen
 reference. Retain the source-only baseline, model seed, prompt and footage digests with each run.
+
+## Check source selection on short excerpts
+
+Use a separate loopback evaluation engine and its local Node host. Give each case its own project with only the raw excerpts, a speaker transcript on the excerpt clock and, optionally, a pre-existing assembly. Pin the collection guide by ID. Keep reference edits, expected authors and grading windows outside the project. Build the host, server and MCP package first.
+
+```sh
+node_modules/.bin/tsx evals/src/sourcePass.ts --yes --project "$PROJECT" --skill "$GUIDE" \
+  --agent "$AGENT" --model "$MODEL" --effort "$EFFORT" --work-root "$HOST_WORK_ROOT" --out "$NEW_OUTPUT_DIR"
+```
+
+Set `SCARLET_ENGINE_URL` and `SCARLET_ACCESS_TOKEN` for that engine. The work root contains the host's `tasks-v2` directory. Use a new output directory outside the checkout. The command checks read-only support before starting a separate task. It does not place anything. The trial asks for supplied media only and rejects recorded web lookups. This audit does not sandbox the model's network.
+
+The evidence file records spoken intervals, captured frames with their independent source times, and unresolved cues. Check each image against the credited author or the meaning of the reaction. Count a search offer separately from a recovered source. Include passages that need no posts. Check the intended cue against the final spoken take and inspect readable framing in a separate preview. A file hash and a matching tool call establish provenance for review but cannot establish the meaning of a picture.
+
+### Discover public originals separately
+
+Keep public search outside the editing model. Use only authorized public search terms with the search provider. Never pass recordings, private links, transcript quotes or project metadata into the search. Supply two trusted JSON files outside the project and agent workspace.
+
+- The grant is an array of `{ "key": "launch", "query": "Public product", "hosts": ["news.example.org"] }`.
+- The provider export is an array of `{ "query": "Public product", "urls": ["https://news.example.org/story"] }` in result order.
+
+The command matches the exact query and takes the first canonical result per approved publisher. It makes live page and embed requests, with no project access required. To repeat an explicit set of pages instead, replace `hosts` with `pages` containing the approved page URLs and omit `--results`. A result page may load other public resources. Run this in a clean environment with no project credentials. The separate provider step is responsible for search.
+
+```sh
+node_modules/.bin/tsx evals/src/discoverPosts.ts --yes --catalog "$GRANT" --results "$RESULTS" --keys "$KEYS" --out "$CAPTURES"
+node_modules/.bin/tsx evals/src/publicPostReel.ts --discovery "$CAPTURES" --out "$REEL"
+```
+
+Add the unedited `public-posts.mp4` to the isolated project as source media. Pass `--reel-index "$REEL/index.json"` to the collection command above. Keep the original reel and `origins.json` next to the index. The reel includes every candidate in content-hash order. Only original links discovered on those pages lead to embeds. Missing or unavailable captures remain gaps. Check the selected images visually against the original pages and the spoken claims.
+
+### Preview exchanges
+
+A reply carries `parentFile` naming its separately captured original from the same cue or an earlier cue on that recording. Omit replies missing a verified parent. Pass the checked cues, capture sizes and available picture area to `planSourceLayout` in `sourceLayout.ts`. A parent and response occupy one shot. The parent stays fixed when the reply appears. Compare the rendered beginning, middle and end of each exchange and check unrelated frames. Score attribution, readability, timing and unnecessary inserts separately.
+
+### Replay verified sources on a frozen edit
+
+This offline evaluation command accepts one source pass or a merged evidence directory. It reads unwrapped Scarlet project and timeline snapshots from the same edit head. Use the original media directory, a new output directory outside the checkout, a built renderer and server, and FFmpeg on the system path. The output directory’s parent must already exist.
+
+```sh
+node_modules/.bin/tsx evals/src/placeSources.ts \
+  --project "$BASE/project.json" --timeline "$BASE/timeline.json" --media-root "$MEDIA" \
+  --evidence "$EVIDENCE" --out "$NEW_PREVIEW" --reading-matte match
+```
+
+For public captures, also pass `--reel-index "$REEL/index.json"` from the collection run. A capture must match its recorded crop and time, PNG digest and any public receipt. A matching image does not prove that the author or claim is correct. Review those separately.
+
+- The adapter matches source recordings by hash and duration. Supply source exclusions with `--excluded RANGES.json` as an array of `{ "mediaId": "recording", "start": 1, "end": 2 }` on the evidence clock. Excluded pictures and speech cannot anchor a shot. Captures from excluded footage fail validation.
+- Only retained speech with a corresponding picture can receive a placement. A detached picture must either agree with the speech clock or follow a consistent correction on its own linked dialogue track. Inferring a correction requires at least three distinct sound clips and agreement across at least 80 percent of the measurements within about one frame. A split picture cannot cast extra votes. Check the recorded offset and dropped slots in `placements.json`.
+- The preview uses muted picture layers and leaves the original tracks and duration intact. The presenter follows the retained camera frames. If the installed offline detector is unavailable or finds no face, the preview centers the source and records that fallback. A reply always carries its parent. The matte defaults to dark. For reading crops only, `--reading-matte match` uses the median color of each crop’s perimeter. A quoted hex color such as `'#ffffff'` sets a fixed matte.
+- Add `--join-reading-flashes` to hold adjacent reading captures through visible gaps shorter than 200 ms. Both must be on the same speaker’s verified picture and speech. At a normal cut each image stays on its own side. Exclusions, explicit gaps, intervening slots and breaks in picture or speech prevent a hold. The report lists each hold in `readingBridges`, including the exact range, split and paired clips. The default leaves all gaps in place.
+- The new folder contains `project.json`, `timeline.json`, `placements.json`, input digests and the placed PNGs under `media/`. Originals remain linked by absolute path, so keep them in place. Keep the entire output private and outside the repo.
+
+This measures placement independently of sourcing quality. It does not run a model, discover new sources, save a Scarlet project, alter a skill or enable this workflow in the production editor. A replay cannot establish what a fresh model pass would choose.
+
+### Check prompts, replies and figures independently
+
+Use the same read-only collection command with a dedicated screen-reading guide and `--readings "$SCOPE"`. Omit the public reel. The scope identifies a transcribed speaker, a separate screen recording and ordered, non-overlapping intervals on the speaker’s source clock. For example, a local file might contain
+
+```json
+{"speaker":"camera-id","screen":"screen-id","ranges":[{"start":15,"end":85},{"start":100,"end":130}]}
+```
+
+Only the proposed appearances are bounded by those intervals. A clear source image can precede or follow the narration. Each appearance needs an inspected crop from the paired screen or an explicit gap. Check an entire passage, including the setup, subsequent actions and commentary. Keep the editor’s answers out of the input. For complete recordings, choose scope boundaries from the raw speech before grading.
+
+Merge the checked folders before replaying them. The order of folders does not break ties. A conflict fails by default. When attribution should stay visible, `--prefer-posts` trims only the overlapping portions of screen readings and records each trim. Two independent readings or unrelated posts still cannot occupy the same interval.
+
+```sh
+node_modules/.bin/tsx evals/src/mergeEvidence.ts \
+  --pass "$POSTS" --pass "$READINGS" --pass "$MORE_READINGS" --out "$EVIDENCE"
+```
+
+Lock the underlying edit first. At each fixed spoken moment, compare the unmodified version and the rendered replay with the same reference. Report the subject choice and the appearance conditional on the choice separately. Count any missed question, wrong chart, extra interruption, or visible unrelated workspace. Check that frames outside the intervention remain unchanged. Record missing originals and rejected placements separately from model choices. These commands produce private evaluation snapshots. They do not change an open project.
+
+### Check reading size and moving screen crops
+
+Use `sourcePass.ts --readings "$SCOPE"` with the same collection arguments as above. The scope is a JSON object with `speaker` and `screen` media IDs and non-overlapping `ranges` of `start` and `end` in source seconds. For readings use the speaker clock. A single verified reading can request `fullFrame: true` to use the whole canvas. Keep posts and replies on their own pass. Assess the composed image at viewing size, including the first and last lines, column headings, nearby replies, and switches to the result.
+
+For moving screen content, set `viewports: true` in the scope and use screen source seconds. Collect before looking at the reference. Replay those passes first, then place the stills over the returned snapshot.
+
+```sh
+node_modules/.bin/tsx evals/src/placeViewports.ts \
+  --project "$PROJECT_JSON" --timeline "$TIMELINE_JSON" --media-root "$MEDIA_ROOT" \
+  --pass "$MOTION_PASS" --out "$NEW_MOTION_PREVIEW"
+```
+
+Repeat `--pass` for distinct ranges. Each pass supplies a saved frame from inside each chosen interval, its rectangle and a layout. The replay fits the rectangle on the canvas or in the left panel, or places a portrait clip over its own blurred motion in the panel. Check `viewport-check.json` for skipped regions. Keep the original recordings immutable and verify their file hashes separately. One matching sample cannot establish privacy across a moving sequence. Check boundaries, camera overlaps and the exported frames before sharing. Keep recordings, results and credentials outside the checkout.

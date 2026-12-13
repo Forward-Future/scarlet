@@ -823,7 +823,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
 
   // The edit itself, sharp: what frame_contact_sheet draws 320 wide and watch_video 360 high.
   // Review checks need evidence of what the saved version actually shows.
-  const canPreviewOps = !task || isProjectEditTask(task) || isHandOff(task);
+  const canPreviewOps = !task || (!task.context.evidenceOnly && (isProjectEditTask(task) || isHandOff(task)));
   if (caps.images) tool(
     "timeline_frame",
     (canPreviewOps ? "Look at the edit or preview unsaved ops, such as moving a graphic and reframing the camera together. " : "Look at the saved edit. ") +

@@ -186,13 +186,13 @@ function* promptSteps(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: bo
   const told = { ...task, instruction };
   const { skills, styleSkills } = aside ? { skills: [], styleSkills: [] } : taskSkillContext(ctx, task);
   let workspace;
-  if (!aside && (isProjectEditTask(task) || handOff)) {
+  if (!aside && !c.evidenceOnly && (isProjectEditTask(task) || handOff)) {
     try {
       workspace = yield* workspaceSummarySteps(ctx, project.id, task.context.branch ?? project.branch);
     } catch { /* A missing summary must not prevent the request from starting. */ }
   }
-  const offeredTaskModels = handOff ? undefined : handOffTypes(ctx, task);
-  const unavailableTaskModels = handOff ? undefined : unavailableHandOffTypes(ctx, task);
+  const offeredTaskModels = handOff || c.evidenceOnly ? undefined : handOffTypes(ctx, task);
+  const unavailableTaskModels = handOff || c.evidenceOnly ? undefined : unavailableHandOffTypes(ctx, task);
   const promptInput = {
     project: { project, timeline },
     task: now ? { ...told, context: { ...c, changeId: now.change.id, cutIndex: now.index } } : told,
@@ -222,22 +222,22 @@ function* promptSteps(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: bo
     listenCheck: isListenCheck(task) ? task.context.listenCheck : undefined,
     watchCheck: isListenCheck(task) ? task.context.watchCheck : undefined,
     imageGenerate: isImageGenerate(task) ? task.context.imageGenerate : undefined,
-    checkIn: ctx.settings().checkIn,
+    checkIn: c.evidenceOnly ? undefined : ctx.settings().checkIn,
     // A run that edits no video writes nothing the editor reads as Scarlet talking to them.
-    talkingToYou: aside ? undefined : ctx.settings().talkingToYou,
-    promptSuggestions: wantsPromptSuggestion(ctx, task),
+    talkingToYou: aside || c.evidenceOnly ? undefined : ctx.settings().talkingToYou,
+    promptSuggestions: !c.evidenceOnly && wantsPromptSuggestion(ctx, task),
     progressStages: isProjectEditTask(task),
     workDir: opts.workDir,
     timeLimitMinutes: opts.timeLimitMinutes,
     // A request has its harness's own shell, file and web tools; a run that edits no video has Scarlet's alone.
     capabilities: { ...(aside && !listens ? capabilities : workspaceCapabilities(capabilities)), plan: plans,
       ...(opts.shell === false && { shell: false }) },
-    ...graphicsContext(ctx, project, task, styleSkills),
-    ...(!aside && (() => {
+    ...(!c.evidenceOnly && graphicsContext(ctx, project, task, styleSkills)),
+    ...(!aside && !c.evidenceOnly && (() => {
       const packs = listTransitionPacks(ctx);
       return packs.length ? { transitionPacks: packs.map(p => ({ id: p.id, name: p.name, mode: p.mode, duration: p.duration })) } : {};
     })()),
-    ...(!aside && (() => {
+    ...(!aside && !c.evidenceOnly && (() => {
       const luts = listLuts(ctx);
       return luts.length ? { savedLuts: luts.map(l => ({ name: l.name, file: l.path })) } : {};
     })()),
@@ -256,7 +256,8 @@ function* promptSteps(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: bo
         return root?.session?.id === resumeSession ? root.sessionWorkspaceId : undefined;
       })()
     : undefined);
-  const warm = !opts.fresh && !resumeSession && !task.resumeRootId && !last
+  // A new collection starts with an empty task folder. Interrupted attempts still resume their own artifacts.
+  const warm = !c.evidenceOnly && !opts.fresh && !resumeSession && !task.resumeRootId && !last
     ? findWarmSession(ctx, task, cleanSystemPrompt)
     : undefined;
   const extendedCacheTtl = isProjectEditTask(task) && (

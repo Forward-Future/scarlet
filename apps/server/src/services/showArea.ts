@@ -17,7 +17,7 @@ import { taskCapabilities, areaAt, wholePicture } from "@scarlet/shared";
 import { atomicWriteFile, errorMessage, rememberLast } from "../util.js";
 import { clip, humanDuration } from "../logText.js";
 import { FINISHED_TASK, areaCheckSaved, createTask } from "./tasks.js";
-import { requireActiveAttempt } from "./taskAttempt.js";
+import { requireActiveAttempt, requireWritableTask } from "./taskAttempt.js";
 import { pictureChanges } from "./pictureCuts.js";
 import { effectiveRenderLimits } from "./machine.js";
 import { FRAME_MEMORY_WAIT_MS } from "./pictureWork.js";
@@ -156,6 +156,7 @@ export async function editShowAreas(ctx: Ctx, media: VideoMedia, edit: ShowAreaE
   ctx.db.transaction(() => {
     // Reading the frame can outlive a cancelled check. Verify the attempt again at the write.
     const task = requireActiveAttempt(ctx, attempt, media.projectId);
+    requireWritableTask(task);
     // Reject a mismatched answer here, while the check can still correct it. Never let a
     // one-frame check replace or remove a different frame and then fail at completion.
     if (task?.kind === "area_check") {
@@ -193,6 +194,7 @@ export async function askAreas(ctx: Ctx, media: VideoMedia, opts: { seconds: num
   if (!asker || asker.projectId !== media.projectId || asker.agent === "api" || asker.kind === "area_check") {
     return { asked: 0, answered: 0, waiting: 0 };
   }
+  requireWritableTask(asker);
   // A model that can't see pictures can't look at a frame. Said so, the save goes ahead and reports what no area covers.
   if (!taskCapabilities(asker, (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS).images) {
     return { asked: 0, answered: 0, waiting: 0, cannotLook: true };

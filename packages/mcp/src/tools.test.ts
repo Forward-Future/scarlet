@@ -2628,6 +2628,31 @@ describe("tool annotations", () => {
     } finally { await Promise.all(sessions.map(c => c.close())); }
   });
 
+  it.each([false, true])("limits evidence-only requests to inspection and task artifacts (brief tools: %s)", async briefTools => {
+    const task = Task.parse({ id: "evidence", state: "running", projectId: "prj_test", agent: "claude", hostId: "host_a",
+      startedAt: new Date().toISOString(), kind: "edit", instruction: "Collect sources", context: { evidenceOnly: true },
+      createdBy: { type: "human", name: "Editor" } });
+    const client = await connect({ taskId: task.id, task, workDir: tmpdir(), capabilities: { ...agentCapabilities("claude"), briefTools },
+      listener: { agent: "gemini" }, watcher: { agent: "gemini" }, imageGenerator: { agent: "gemini" },
+      taskModels: [{ id: "illustration", name: "Illustration", by: { agent: "gemini" } }] });
+    try {
+      const tools = await reachableTools(client);
+      expect(tools.map(t => t.name).sort()).toEqual([
+        "attachment_read", "faces", "frame_contact_sheet", "frame_contact_sheet_batch", "media_frame", "media_profile",
+        "notes_list", "project_get", "screen_motion", "screen_reading", "screen_text", "skills_list", "sound_picture",
+        "style_guide_get", "timeline_at", "timeline_frame", "timeline_get", "timeline_join_audit", "timeline_transcript",
+        "transcript_get", "transcript_search", "waveform_get", "web_capture",
+      ]);
+      for (const t of tools) expect(toolAnnotations(t.name).readOnlyHint, t.name).toBe(true);
+      expect(tools.find(t => t.name === "media_frame")!.inputSchema.properties).toHaveProperty("path");
+      expect(tools.find(t => t.name === "timeline_frame")!.inputSchema.properties).not.toHaveProperty("ops");
+      for (const name of ["timeline_propose", "note_manage", "task_question", "hand_off", "asset_add"]) {
+        const refused = briefTools ? await call(client, "tool_call", { name, arguments: {} }) : await call(client, name);
+        expect(refused.isError, name).toBe(true);
+      }
+    } finally { await client.close(); }
+  });
+
   it("gives spoken instruction checks read tools only and records the returned frames", async () => {
     const check = Task.parse({ state: "running", projectId: "prj_test", agent: "claude", hostId: "host_a", createdBy: { type: "scarlet", name: "Scarlet" },
       id: "spoken", kind: "instruction_check", instruction: "Check this edit", context: { checksTaskId: "edit-task" } });

@@ -143,6 +143,8 @@ export const Task = z.object({
       branchId: Id.optional(),
       /** Include the transcript actually read by editing tools in this evaluation task's evidence. */
       recordTranscriptDigests: z.boolean().optional(),
+      /** Explicit request scope. Inspect the edit and save task artifacts without project writes or questions. */
+      evidenceOnly: z.boolean().optional(),
       version: Id.optional(),
       mediaId: Id.optional(),
       /** The provider the editor chose for this one transcription, when it isn't the one in Settings. */

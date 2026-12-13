@@ -67,6 +67,13 @@ export class Engine {
   // -- reads ----------------------------------------------------------------
   project(id: string) { return this.get<{ project: Project }>(`/projects/${enc(id)}`).then(r => r.project); }
   media(projectId: string) { return this.get<{ media: MediaAsset[] }>(`/projects/${enc(projectId)}/media`).then(r => r.media); }
+  async framePng(projectId: string, mediaId: string, t: number, area: number[]) {
+    const path = `/api/projects/${enc(projectId)}/media/${enc(mediaId)}/frame?t=${t}&w=source&format=png&area=${area.join(",")}`;
+    const res = await fetch(this.url + path, { redirect: "error", headers: { Authorization: `Bearer ${this.token}` },
+      signal: AbortSignal.timeout(45_000) });
+    if (!res.ok) throw new Error(`Could not check saved capture (HTTP ${res.status})`);
+    return Buffer.from(await res.arrayBuffer());
+  }
   timeline(projectId: string, version: string) {
     return this.get<{ timeline: Timeline }>(`/projects/${enc(projectId)}/timeline?version=${enc(version)}`).then(r => r.timeline);
   }

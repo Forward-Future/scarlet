@@ -72,6 +72,10 @@ export function taskRoutes(ctx: Ctx) {
   r.post("/projects/:id/tasks", async (c) => {
     const project = requireProjectHeader(ctx, c.req.param("id"));
     const body = await jsonBody(c, CreateTaskRequest);
+    // Sending back a cut or converting a raw note changes it as the task is created, before any tools run.
+    if (body.context?.evidenceOnly && (body.kind !== "edit" || body.fromNoteId || body.context.changeId)) {
+      throw badRequest("invalid_evidence_request", "Collect evidence in a separate request without converting a note or revising an edit.");
+    }
     if (body.kind === "skill_from_change") throw badRequest("use_skill_from_change", "Create this task from an approved change with /skills/from-change");
     if (body.kind === "skill_edit") throw badRequest("use_skill_edit", "Ask for a change to a skill with /skills/:skillId/edit");
     if (body.kind === "style_guide_edit") throw badRequest("use_style_guide_edit", "Ask for a change to a style guide with /style-guides/:styleGuideId/edit");
@@ -132,7 +136,7 @@ export function taskRoutes(ctx: Ctx) {
         agent: body.agent,
         model: body.model,
         kind: body.kind,
-        allowUnavailableHelpers: body.context?.allowUnavailableHelpers,
+        allowUnavailableHelpers: body.context?.evidenceOnly || body.context?.allowUnavailableHelpers,
         fromLinkedComputer: fromLinkedComputer() || body.context?.fromLinkedComputer,
         sample: body.context?.sample,
       });
@@ -172,6 +176,8 @@ export function taskRoutes(ctx: Ctx) {
 
   r.get("/projects/:id/tasks", (c) => {
     const project = requireProjectHeader(ctx, c.req.param("id"));
+    // Let callers check support before sending a task to an older engine, which could strip the scope.
+    if (c.req.query("capabilities") === "1") return c.json({ evidenceOnly: true });
     const state = c.req.query("state");
     // A skill edit and a learning check only borrow the project to run in. Neither is part of its conversation, and a
     // hand-off's edits are the request's that handed it the work.

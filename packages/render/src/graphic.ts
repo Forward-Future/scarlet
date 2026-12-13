@@ -1991,6 +1991,8 @@ export interface PageCapture {
   scale: number;
   /** Measured CSS font sizes and text column width of the captured page. */
   typography?: PageCaptureTypography;
+  /** Links to X posts found on the page. Leads only, not fetched or verified. */
+  postLinks?: string[];
   /** The page's headings and the part of the picture each sits in, as fractions of it. */
   headings: Array<{ text: string; box: { left: number; top: number; right: number; bottom: number } }>;
   /** Each occurrence has one box per line, in fractions of the saved picture. */
@@ -2087,6 +2089,41 @@ const PAGE_FACTS = String.raw`(() => {
     };
   }).filter(h => h.visible && h.text && h.right > h.left && h.bottom > h.top);
   const headings = headingEls.map(({ fontSize: _fs, visible: _v, ...rest }) => rest);
+  // Articles often link a post behind a date or embed. Keep only public permalinks,
+  // never query strings from the page. Reading these attributes makes no requests.
+  const postLinks = new Map();
+  let inspected = 0;
+  for (const el of document.querySelectorAll("a[href], iframe[src]")) {
+    if (++inspected > 4000 || postLinks.size >= 24) break;
+    const href = el.localName === "a" ? el.href : el.src;
+    if (typeof href !== "string" || href.length > 4096 || !/^https?:\/\//i.test(href)) continue;
+    let u;
+    try { u = new URL(href); } catch { continue; }
+    if (u.username || u.password || u.port) continue;
+    let id, link, author;
+    if (/^(?:(?:www|mobile)\.)?(?:twitter|x)\.com$/.test(u.hostname)) {
+      const match = /^\/([a-zA-Z0-9_]{1,15}|i\/web)\/status\/([1-9]\d{0,19})(?:\/(?:photo|video)\/\d+)?\/?$/.exec(u.pathname);
+      if (!match) continue;
+      author = match[1].toLowerCase();
+      id = match[2];
+      link = "https://x.com/" + match[1] + "/status/" + id;
+    } else if (u.hostname === "platform.twitter.com" && /^\/(?:embed|widgets)\/tweet\.html$/i.test(u.pathname)) {
+      id = u.searchParams.get("id");
+      if (!id || !/^[1-9]\d{0,19}$/.test(id) || u.searchParams.getAll("id").length !== 1) continue;
+      link = "https://platform.twitter.com/embed/Tweet.html?id=" + id;
+    } else continue;
+    if (!el.getClientRects().length || !el.checkVisibility({ checkVisibilityCSS: true })) continue;
+    // Some carousels start every card transparent until scrolled into view. A
+    // laid-out card naming its linked author is still a lead, never a verified shot.
+    if (!el.checkVisibility({ checkOpacity: true })) {
+      if (!author || el.localName !== "a" || el.closest('[hidden], [inert], [aria-hidden="true"]')) continue;
+      const box = el.getBoundingClientRect();
+      if (box.width <= 0 || box.height <= 0) continue;
+      const words = el.innerText.slice(0, 2048).toLowerCase().split(/\s+/);
+      if (!words.includes("@" + author) || words.length < 2) continue;
+    }
+    if (!postLinks.has(id) || postLinks.get(id).startsWith("https://platform.")) postLinks.set(id, link);
+  }
   const headingSizes = headingEls.map(h => h.fontSize).filter(n => n > 0);
   const headingFontPx = headingSizes.length ? Math.round(Math.max(...headingSizes) * 10) / 10 : undefined;
   const mainRoot = document.querySelector("article, main, [role='main']") || document.body;
@@ -2150,7 +2187,7 @@ const PAGE_FACTS = String.raw`(() => {
       fs: Math.round(s.fs * 10) / 10, chars: s.weight,
     })),
   ];
-  return { title: document.title, url: location.href, text: (document.body ? document.body.innerText : "").slice(0, 20000), height, headings, ...(typography && { typography }), blocks };
+  return { title: document.title, url: location.href, text: (document.body ? document.body.innerText : "").slice(0, 20000), height, headings, postLinks: [...postLinks.values()], ...(typography && { typography }), blocks };
 })()`;
 
 /** The most pixels one page capture holds: an 8K window is 33 million, so this leaves room for a long page at 8K. */
@@ -2188,7 +2225,7 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
         .catch((error: Error) => { throw error instanceof AbortError ? error : new Error(error.message.replace(/the graphic's page/gi, "the page")); });
       await browser.send("Emulation.setDefaultBackgroundColorOverride", {}, page.sessionId);
       await within(new Promise(resolve => setTimeout(resolve, 1500)), 5000, "", opts.signal);
-      const facts = await evaluate<{ title: string; url: string; text: string; height: number;
+      const facts = await evaluate<{ title: string; url: string; text: string; height: number; postLinks: string[];
         typography?: PageCaptureTypography;
         blocks?: Array<{ left: number; top: number; right: number; bottom: number; fs: number; chars: number; heading?: boolean }>;
         headings: Array<{ text: string; left: number; top: number; right: number; bottom: number }> }>(browser, page, PAGE_FACTS);
@@ -2251,6 +2288,7 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       // The picture's own size, from its header: what Chrome drew, which a page can't talk it out of.
       const drawn = png.length >= 24 ? { width: png.readUInt32BE(16), height: png.readUInt32BE(20) } : undefined;
       return { png, title: facts.title, url: facts.url, text: facts.text, ...(quotes && { quotes }),
+        ...(facts.postLinks.length && { postLinks: facts.postLinks }),
         width: drawn?.width ?? Math.round(opts.width * used), height: drawn?.height ?? Math.round(height * used),
         cssWidth: opts.width, scale: used, ...(facts.typography && { typography: facts.typography }), headings };
     });
