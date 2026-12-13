@@ -18,6 +18,10 @@ function layoutOf(timeline: Timeline) {
       layers.push(clip.kind === "color" ? { ...layer, color: clip.color } : {
         ...layer, mediaId: clip.mediaId, source: round3(sourceAt(clip, time)),
         keys: clip.keyframes?.map(k => ({ ...k, time: round3(clip.timelineIn + k.time) })) ?? [],
+        sphericalCamera: clip.sphericalCamera && {
+          ...clip.sphericalCamera,
+          keyframes: clip.sphericalCamera.keyframes?.map(k => ({ ...k, time: round3(clip.timelineIn + k.time) })) ?? [],
+        },
       });
     }
     return layers;

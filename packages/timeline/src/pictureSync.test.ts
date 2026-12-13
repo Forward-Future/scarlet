@@ -5,6 +5,7 @@ import { emptyTimeline, makeMediaClip } from "./builders.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import type { Clip, MediaClip, Timeline } from "./timelineSchema.js";
 import { bySound, pictureOffsets, pictureSyncOnly, pictureSyncOps, unevenPictures } from "./pictureSync.js";
+import { sphericalCameraAt } from "./sphericalCamera.js";
 
 const media: MediaAsset[] = [
   { id: "cam", kind: "video", name: "Camera", path: "cam", duration: 100, hasAudio: true },
@@ -53,7 +54,11 @@ describe("pictureSyncOps", () => {
 
   it("clips the correct program edge when a reversed or ramped picture reaches a source boundary", () => {
     const tl = edit();
+    const pose = { yaw: 0, pitch: 0, roll: 0, fov: 90 };
     tl.tracks[0]!.clips = [makeMediaClip("cam", 95, 100, 0, { id: "tail", reverse: true,
+      sphericalCamera: { ...pose, keyframes: [
+        { ...pose, time: 0, ease: "linear" }, { ...pose, yaw: 90, time: 2, ease: "linear" },
+      ] },
       speedKeyframes: [{ time: 0, speed: 2, ease: "linear" }, { time: 2, speed: 1, ease: "linear" }] })];
     const old = clip(tl, "tail");
     const { timeline } = sync(tl, 1), moved = clip(timeline, "tail");
@@ -62,6 +67,7 @@ describe("pictureSyncOps", () => {
     for (const at of [moved.timelineIn, 1.2, 2]) {
       expect(sourceAt(moved, at)).toBeCloseTo(sourceAt(old, at) + 1, 6);
       expect(sourceAt(clip(timeline, "tail_audio"), at)).toBeCloseTo(sourceAt(old, at), 6);
+      expect(sphericalCameraAt(moved.sphericalCamera!, at - moved.timelineIn).yaw).toBeCloseTo(sphericalCameraAt(old.sphericalCamera!, at).yaw, 6);
     }
   });
 

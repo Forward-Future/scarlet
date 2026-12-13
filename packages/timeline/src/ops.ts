@@ -9,6 +9,7 @@ import type { CaptionClip } from "./timelineSchema.js";
 import { newId } from "./ids.js";
 import { firstIndexBy } from "./intervals.js";
 import { shiftSphericalCamera } from "./sphericalCamera.js";
+import { timelineOffsetForSource } from "./speedRamp.js";
 import { clipEnd, descendingCuts, findClipLocation, pictureOrder, sourceAt } from "./time.js";
 
 /** Two times this close are the same instant: far under a sample, far over floating-point error. */
@@ -391,7 +392,8 @@ function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId, batch
       const patch = { ...op.patch };
       delete patch.id;
       delete patch.kind;
-      const next: Record<string, unknown> = { ...found.track.clips[found.index], ...patch };
+      const original = found.track.clips[found.index]!;
+      const next: Record<string, unknown> = { ...original, ...patch };
       // A null transition takes the transition off: the join is a straight cut again.
       if (next.transitionIn === null) delete next.transitionIn;
       // A null split edit says the sound cuts with its picture again.
@@ -405,6 +407,13 @@ function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId, batch
       if (next.reverse === null) delete next.reverse;
       if (next.freezeFrame === null) delete next.freezeFrame;
       const merged = Clip.parse(next);
+      if (original.kind === "media" && original.sphericalCamera?.keyframes?.length && merged.kind === "media" &&
+          original.mediaId === merged.mediaId && !!original.reverse === !!merged.reverse &&
+          !original.freezeFrame && !merged.freezeFrame && !Object.hasOwn(patch, "sphericalCamera")) {
+        // Keep the camera on the same footage when the playback start moves. A supplied camera already uses the new clock.
+        const sourceShift = original.reverse ? original.sourceOut - merged.sourceOut : merged.sourceIn - original.sourceIn;
+        if (sourceShift !== 0) merged.sphericalCamera = shiftSphericalCamera(original.sphericalCamera, -timelineOffsetForSource(original, sourceShift));
+      }
       found.track.clips[found.index] = merged;
       if (batch) batch.touched.add(found.track);
       else sortClips(found.track);
