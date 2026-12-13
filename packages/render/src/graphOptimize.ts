@@ -148,19 +148,26 @@ export function onCanvasClock(clip: Clip, asset: MediaAsset | undefined, fps: nu
 /**
  * A seek between two source pictures discards the first, then resetting timestamps at the
  * section's first decoded picture starts the frame-rate conversion over. Keep its phase on
- * the clip instead. Only use a measured clock, with no other filter changing the timing.
+ * the clip instead, with no other filter changing the timing.
  */
 export function sectionPictureClock(clip: MediaClip, asset: MediaAsset | undefined, p: Placement, fps: number,
   trackEffects?: readonly Effect[]) {
   const rate = asset?.fps;
-  // Only imports with matching measured and declared rates have a preview clock.
-  if (!rate || asset?.previewClock?.startPts !== 0 || parseRate(asset.previewClock.frameRate) !== rate ||
-      clip.effects.some(e => effectKind(e.type) !== "audio") || trackEffects?.some(e => effectKind(e.type) !== "audio")) return;
+  if (!rate || clip.effects.some(e => effectKind(e.type) !== "audio") ||
+      trackEffects?.some(e => effectKind(e.type) !== "audio")) return;
+  // Scarlet draws one picture per tick from zero. Joining the encoded parts can shift timestamps by
+  // a fraction of a millisecond, leaving no matching import clock. A seek can then skip a picture.
+  // Only use the clock's last-picture hold inside the file, never to fill a genuine overrun.
+  const generatedDuration = asset.kind === "graphic" && asset.graphic ? asset.duration : undefined;
+  if (generatedDuration !== undefined && clip.sourceOut > generatedDuration + 1e-6) return;
+  const clock = asset.previewClock;
+  if (clock ? clock.startPts !== 0 || parseRate(clock.frameRate) !== rate : generatedDuration === undefined) return;
   // At a fractional section boundary the graphic may already be showing its final picture.
   // Include the picture that spans the seek, even for a trimmed or retimed animation. Keep
   // the fractional placement until after the speed change, rather than rounding to source ticks.
-  if (asset.kind === "graphic" && isMovingAsset(asset) && asset.previewClock.videoStart === 0 &&
-      fillsFrames(clip, asset, fps) && !clip.reverse && !clip.freezeFrame && !clip.speedKeyframes?.length &&
+  if (asset.kind === "graphic" && isMovingAsset(asset) && (!clock || clock.videoStart === 0) &&
+      (generatedDuration !== undefined || fillsFrames(clip, asset, fps)) &&
+      !clip.reverse && !clip.freezeFrame && !clip.speedKeyframes?.length &&
       !clip.keyframes?.length && !clip.mask && !clip.videoFadeIn && !clip.videoFadeOut) {
     const speed = clip.speed ?? 1;
     const at = clip.sourceIn + p.local0 * speed;
@@ -185,7 +192,7 @@ export function sectionPictureClock(clip: MediaClip, asset: MediaAsset | undefin
   // Keep off-grid, cropped/scaled, retimed, or faded video clips on their exact source frame clock
   // across section boundaries so mid-clip seeks never reset timestamps early and pull frames past
   // `clip.sourceOut` (or before `clip.sourceIn`) into the cut.
-  if (asset.kind === "video" && asset.previewClock.videoStart === 0 && clip.sourceIn >= 0 &&
+  if (asset.kind === "video" && clock?.videoStart === 0 && clip.sourceIn >= 0 &&
       !clip.reverse && !clip.freezeFrame && !clip.speedKeyframes?.length &&
       !clip.keyframes?.length && !clip.mask) {
     if (wholeFrameShift(clip, asset, p, fps) !== undefined && clip.sourceIn === 0) return;

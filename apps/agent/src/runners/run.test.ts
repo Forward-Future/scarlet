@@ -1022,6 +1022,35 @@ describe("runGemini", { timeout: 20_000 }, () => {
     expect(own.result.ok).toBe(true);
   });
 
+  it("fails on a terminal request rejection even when agy splits the warning or omits its wrapping newlines", async () => {
+    const say = (text: string) => upd({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+    const error = "INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+    const warning = "⚠ " + error;
+    for (const chunks of [
+      [warning],
+      [...warning],
+      ["  \r\n⚠️ INVA", "LID_ARGUMENT (code 400): ", "Request contains an invalid argument.\r\n"],
+      ["\n" + warning + "\n", " \n"],
+    ]) {
+      const { result, events } = await run(runGemini, { acp: true, lines: chunks.map(say) }, { agent: "gemini" });
+      expect(result).toMatchObject({ ok: false, summary: "", error });
+      expect(events.some(e => e.type === "result")).toBe(false);
+    }
+
+    const saved = await run(runGemini, { acp: true, lines: [
+      say("Added a graphic."), upd({ sessionUpdate: "tool_call", name: "read_file", toolCallId: "check" }),
+      say(warning), upd({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "\n" } }),
+    ] }, { agent: "gemini" });
+    expect(saved.result).toMatchObject({ ok: false, summary: "Added a graphic.", error });
+
+    const recovered = await run(runGemini, { acp: true, lines: [say("⚠ "), say(error), say("Added the chart.")] }, { agent: "gemini" });
+    expect(recovered.result).toMatchObject({ ok: true, summary: "Added the chart." });
+    for (const message of ["⚠ Check the date.", "The provider said: " + warning, warning + "\nI fixed the input."]) {
+      const own = await run(runGemini, { acp: true, lines: [say(message)] }, { agent: "gemini" });
+      expect(own.result).toMatchObject({ ok: true, summary: message });
+    }
+  });
+
   it("stops once the engine has the question, and carries on after one Scarlet refused or one with no words", async () => {
     const ask = (id: string, input: object, status: string, rawOutput: unknown) => [
       upd({ sessionUpdate: "tool_call", toolCallId: id, name: "mcp_scarlet_task_question", rawInput: input }),

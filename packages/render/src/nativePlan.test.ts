@@ -118,14 +118,16 @@ describe("native picture clock", () => {
     expect(ids).toEqual(await reference(0, 5));
   });
 
-  it("keeps a paused seek inside the final graphic picture when playback would seek past it", async () => {
+  it("keeps a generated graphic's final picture in both paused and moving seeks", async () => {
     const { project, plan, reference } = fixture(makeMediaClip("camera", 0, 5, 0));
     project.media[0]!.kind = "graphic";
+    project.media[0]!.graphic = { source: "card.html" };
     const start = 4.975;
     const paused = await plan({ start });
     expect(paused?.frames.map(f => expectedFrame(f[0]))).toEqual([149]);
     expect(paused?.frames.map(f => expectedFrame(f[0]))).toEqual(await reference(start, 1));
-    expect((await plan({ start, count: 1, singleFrame: false }))?.frames).toEqual([[]]);
+    const moving = await plan({ start, count: 1, singleFrame: false });
+    expect(moving?.frames.map(f => expectedFrame(f[0]))).toEqual([149]);
   });
 
   it.each(["video", "graphic"] as const)("reveals the layer below a short clocked %s after EOF", async kind => {
