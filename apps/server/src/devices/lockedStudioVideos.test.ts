@@ -1,4 +1,4 @@
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -7,19 +7,30 @@ import { createProject, type MediaAsset } from "@scarlet/timeline";
 import { createApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { ffmpeg } from "../render/ffmpeg.js";
+import * as copies from "../services/steadyCopy.js";
 import { removeTrashed } from "../services/trash.js";
 import { boundedVideoAccess } from "../services/videoFolderAccess.js";
-import { defaultVideoFolder } from "../services/videoFolders.js";
+import { defaultVideoFolder, withFolderVideo } from "../services/videoFolders.js";
 import { PEER_HEADER } from "./origin.js";
-import { requestedVideo } from "./videoRequests.js";
 
 // On the locked Studio, stat and realpath still returned. Opening Movies or its files did not.
 const stalled = vi.hoisted(() => ({ folder: "", file: "", gate: Promise.withResolvers<void>() }));
+const failure = vi.hoisted(() => ({ operation: "", path: "", code: "" }));
 vi.mock("node:fs/promises", async real => {
   const fs = await real<typeof import("node:fs/promises")>();
+  const check = (operation: string, path: unknown) => {
+    if (failure.operation === operation && failure.path === String(path)) {
+      throw Object.assign(new Error(`${failure.code}: ${operation} ${path}`), { code: failure.code });
+    }
+  };
   return {
     ...fs,
+    async stat(...args: Parameters<typeof fs.stat>) {
+      check("stat", args[0]);
+      return fs.stat(...args);
+    },
     async readdir(...args: Parameters<typeof fs.readdir>) {
+      check("readdir", args[0]);
       if (String(args[0]) === stalled.folder) await stalled.gate.promise;
       return fs.readdir(...args);
     },
@@ -28,6 +39,7 @@ vi.mock("node:fs/promises", async real => {
       return fs.copyFile(...args);
     },
     async open(...args: Parameters<typeof fs.open>) {
+      check("open", args[0]);
       if (String(args[0]) === stalled.file) await stalled.gate.promise;
       return fs.open(...args);
     },
@@ -46,6 +58,7 @@ async function previousTransfer() {
   const { app, ctx } = createApp({ dataDir: join(root, "library"), env: { HOME: join(root, "home") }, log() {} });
   const peer = { Authorization: `Bearer ${accessToken(ctx)}`, [PEER_HEADER]: "1" };
   onTestFinished(async () => {
+    failure.operation = "";
     stalled.gate.resolve();
     vi.restoreAllMocks();
     await ctx.close();
@@ -103,9 +116,7 @@ it("lets a linked editor browse, preview and import previous transfers while the
   expect(preview.status).toBe(200);
   expect(preview.headers.get("content-type")).toBe("image/jpeg");
   expect(frame.mock.calls[0]?.[0]).toBe(privateFile);
-  const chosen = await withinDeadline("Copy to this computer", requestedVideo(ctx, {
-    source: "folder", id: take.id, importId: crypto.randomUUID(),
-  }));
+  const chosen = await withinDeadline("Copy to this computer", withFolderVideo(ctx, take.id, undefined, async ({ name }, path) => ({ path, name })));
   expect(chosen).toEqual({ path: privateFile, name: "Take.mp4" });
 
   const dest = ctx.repos.projects.insert(createProject("New edit"));
@@ -128,8 +139,12 @@ it.each(["renamed", "replaced", "corrupted copy"])("does not serve stale bytes a
   blockMovies();
   if (change === "renamed") renameSync(sharedFile, sharedFile + ".moved");
   if (change === "replaced") appendFileSync(sharedFile, "different file");
-  if (change === "corrupted copy") writeFileSync(privateFile, Buffer.alloc(bytes.length));
-  const request = requestedVideo(ctx, { source: "folder", id: take!.id, importId: crypto.randomUUID() });
+  if (change === "corrupted copy") {
+    // Neither the original nor a snapshot is available on this volume.
+    vi.spyOn(copies, "cloneSharedVideo").mockResolvedValue(false);
+    writeFileSync(privateFile, Buffer.alloc(bytes.length));
+  }
+  const request = withFolderVideo(ctx, take!.id, undefined, async (_, path) => path);
   await expect(withinDeadline("Recheck selection", request)).rejects.toMatchObject({
     status: expect.toSatisfy((status: number) => status === 404 || status === 503),
   });
@@ -138,7 +153,7 @@ it.each(["renamed", "replaced", "corrupted copy"])("does not serve stale bytes a
     const reply = await rawList();
     expect(reply.status).toBe(503);
     const body = await reply.text();
-    expect(JSON.parse(body)).toMatchObject({ error: { code: "video_folder_unavailable" } });
+    expect(JSON.parse(body)).toMatchObject({ error: { code: "video_folder_unavailable", details: { reason: "timeout" } } });
     expect(body).not.toContain(take!.name);
     expect(body).not.toContain(take!.id);
     expect(body).not.toContain(JSON.stringify(root).slice(1, -1));
@@ -151,8 +166,8 @@ it("still resolves a previous transfer after repeated stalled reads consume ever
   await Promise.all(Array.from({ length: 4 }, (_, i) =>
     boundedVideoAccess(ctx, "busy:" + i, () => gate.promise, { timeoutMs: 20 })));
   const [take] = await list();
-  const result = await requestedVideo(ctx, { source: "folder", id: take!.id, importId: crypto.randomUUID() });
-  expect(result.path).toBe(privateFile);
+  const result = await withFolderVideo(ctx, take!.id, undefined, async (_, path) => path);
+  expect(result).toBe(privateFile);
 });
 
 it("does not return an older take if the shared recording was replaced with the same size and modification time", async () => {
@@ -170,6 +185,126 @@ it("recovers a recording indexed by an earlier release without either change sta
   ctx.db.exec("UPDATE folder_video_meta SET ctime_ms = NULL");
   blockMovies();
   const [take] = await list();
-  const selected = await requestedVideo(ctx, { source: "folder", id: take!.id, importId: crypto.randomUUID() });
-  expect(selected.path).toBe(privateFile);
+  const selected = await withFolderVideo(ctx, take!.id, undefined, async (_, path) => path);
+  expect(selected).toBe(privateFile);
+});
+
+it("previews and imports a legacy transfer after the last project copy was purged", async () => {
+  const { app, ctx, peer, bytes, sharedFile, privateFile, list, blockMovies } = await previousTransfer();
+  await removeTrashed(ctx, ctx.repos.projects.listDeleted(), false, { force: true });
+  expect(existsSync(privateFile)).toBe(false);
+  // The native helper has its own macOS test. Model the same operation on every CI platform.
+  const clone = vi.spyOn(copies, "cloneSharedVideo").mockImplementation(async (from, to) => {
+    expect(from).toBe(sharedFile);
+    copyFileSync(from, to);
+    return true;
+  });
+  ctx.db.exec("UPDATE folder_video_meta SET ctime_ms = NULL");
+  blockMovies();
+  const [take] = await list();
+  const path = `/api/storage/folder-videos/${take!.id}`;
+  // Even a timed-out direct open must not prevent a subsequent snapshot retry.
+  clone.mockResolvedValueOnce(false);
+  const failed = await withinDeadline("Check when unavailable", app.request(path + "/check", { headers: peer }));
+  expect(failed.status).toBe(503);
+  expect(await failed.json()).toMatchObject({ error: { code: "video_folder_unavailable", details: { reason: "timeout" } } });
+  const preview = await withinDeadline("Preview after purge", app.request(path + "/frame", { headers: peer }));
+  expect(preview.status).toBe(200);
+  expect(preview.headers.get("content-type")).toBe("image/jpeg");
+  const check = await app.request(path + "/check", { headers: peer });
+  expect(check.status).toBe(200);
+  expect(await check.json()).toEqual({ ready: true });
+  expect(ctx.db.prepare("SELECT id FROM projects").all()).toEqual([]);
+  const dest = ctx.repos.projects.insert(createProject("New edit"));
+  const imported = await withinDeadline("Import after purge", app.request(`/api/projects/${dest.id}/media/import`, {
+    method: "POST", headers: { ...peer, "content-type": "application/json" },
+    body: JSON.stringify({ folderVideoId: take!.id, importId: crypto.randomUUID() }),
+  }));
+  expect(imported.status, await imported.clone().text()).toBe(201);
+  const { media } = await imported.json() as { media: MediaAsset };
+  expect(media.storage).not.toBe("linked");
+  expect(media.name).toBe("Take.mp4");
+  expect(readFileSync(join(ctx.paths.media(dest.id), media.path))).toEqual(bytes);
+  expect(readFileSync(sharedFile)).toEqual(bytes);
+  expect(clone).toHaveBeenCalledTimes(4);
+  expect(readdirSync(ctx.paths.tmp).filter(name => name.startsWith("folder-video-"))).toEqual([]);
+});
+
+it.each([
+  ["open", "EACCES", 409, "video_folder_permission"],
+  ["stat", "EPERM", 409, "video_folder_permission"],
+  ["open", "ENOENT", 404, "not_found"],
+  ["open", "EIO", 503, "video_folder_unavailable"],
+] as const)("reports %s %s consistently when checking, previewing and importing", async (operation, code, status, expected) => {
+  const { root, app, ctx, peer, sharedFile, list } = await previousTransfer();
+  const [take] = await list();
+  const dest = ctx.repos.projects.insert(createProject("New edit"));
+  Object.assign(failure, { operation, path: sharedFile, code });
+  const url = `/api/storage/folder-videos/${take!.id}`;
+  for (const res of [
+    await app.request(url + "/check", { headers: peer }),
+    await app.request(url + "/frame", { headers: peer }),
+    await app.request(`/api/projects/${dest.id}/media/import`, {
+      method: "POST", headers: { ...peer, "content-type": "application/json" },
+      body: JSON.stringify({ folderVideoId: take!.id, importId: crypto.randomUUID() }),
+    }),
+  ]) {
+    expect(res.status).toBe(status);
+    const body = await res.text();
+    expect(body).not.toContain(JSON.stringify(root).slice(1, -1));
+    expect(body).not.toContain("locked");
+    const { error } = JSON.parse(body);
+    expect(error.code).toBe(expected);
+    expect(error.details?.reason).not.toBe("timeout");
+  }
+  expect(ctx.repos.projects.listMedia(dest.id)).toHaveLength(0);
+});
+
+it("shares a folder permission error across concurrent listings without hiding other readable folders", async () => {
+  const { root, ctx, rawList, list, clip } = await previousTransfer();
+  Object.assign(failure, { operation: "readdir", path: realpathSync.native(defaultVideoFolder(ctx)), code: "EPERM" });
+  for (const reply of await Promise.all([rawList(), rawList()])) {
+    expect(reply.status).toBe(409);
+    const body = await reply.text();
+    expect(JSON.parse(body)).toMatchObject({ error: { code: "video_folder_permission" } });
+    expect(body).not.toContain(JSON.stringify(root).slice(1, -1));
+  }
+  const extra = join(root, "Other footage");
+  mkdirSync(extra);
+  copyFileSync(clip, join(extra, "Other.mp4"));
+  ctx.repos.settings.update({ remoteVideoFolders: [extra] });
+  expect((await list()).map(video => video.name)).toEqual(["Other.mp4"]);
+});
+
+it("distinguishes a blocked parent folder from a changed selection", async () => {
+  const { app, ctx, peer, sharedFile, list } = await previousTransfer();
+  const [take] = await list();
+  const check = () => app.request(`/api/storage/folder-videos/${take!.id}/check`, { headers: peer });
+  Object.assign(failure, { operation: "stat", path: defaultVideoFolder(ctx), code: "EPERM" });
+  expect(await (await check()).json()).toMatchObject({ error: { code: "video_folder_permission" } });
+  failure.operation = "";
+  appendFileSync(sharedFile, "changed");
+  expect(await (await check()).json()).toMatchObject({ error: { code: "not_found" } });
+});
+
+it("cleans up a snapshot if the original changes during recovery or the consumer fails", async () => {
+  const { ctx, sharedFile, list, blockMovies } = await previousTransfer();
+  await removeTrashed(ctx, ctx.repos.projects.listDeleted(), false, { force: true });
+  blockMovies();
+  const [take] = await list();
+  const clone = vi.spyOn(copies, "cloneSharedVideo").mockImplementation(async (from, to) => {
+    copyFileSync(from, to);
+    return true;
+  });
+  const read = vi.fn(async () => { throw new Error("decode failed"); });
+  await expect(withFolderVideo(ctx, take!.id, undefined, read)).rejects.toThrow("decode failed");
+  expect(read).toHaveBeenCalledOnce();
+  clone.mockImplementationOnce(async (from, to) => {
+    copyFileSync(from, to);
+    renameSync(sharedFile, sharedFile + ".moved");
+    return true;
+  });
+  await expect(withFolderVideo(ctx, take!.id, undefined, read)).rejects.toMatchObject({ status: 404 });
+  expect(read).toHaveBeenCalledOnce();
+  expect(readdirSync(ctx.paths.tmp).filter(name => name.startsWith("folder-video-"))).toEqual([]);
 });

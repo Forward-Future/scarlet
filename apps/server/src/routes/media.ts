@@ -32,7 +32,7 @@ import { findAttachment } from "../services/graphics.js";
 import { filesOnTheWay } from "../services/filesOnTheWay.js";
 import { activeImportMap, guardMediaUpload, importUrlRequest, ingestMedia, joinUrlImport, removeProjectMedia, writeHashedFile } from "../services/ingest.js";
 import { isEditorMedia } from "../services/libraryMedia.js";
-import { resolveFolderVideo } from "../services/videoFolders.js";
+import { withFolderVideo } from "../services/videoFolders.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { annotateMissingMedia } from "../services/mediaPath.js";
 import { latestTranscription, settleAlignment, startTranscription, transcriptionHeld } from "../services/transcription.js";
@@ -382,41 +382,41 @@ export function mediaRoutes(ctx: Ctx) {
       sourceName = sourceName ?? found.name;
       forceLibraryCopy = found.storage !== "linked";
       hideSourcePath = true;
-    } else if (body.folderVideoId) {
-      if (attempt) throw forbidden("Only the editor can add videos from this computer’s video folders.");
-      const found = await resolveFolderVideo(ctx, body.folderVideoId, c.req.raw.signal);
-      if (!found) throw notFound("video");
-      sourcePath = found.path;
-      sourceName = sourceName ?? found.name;
-      forceLibraryCopy = Boolean(found.ownedByProject);
-      hideSourcePath = true;
     }
-    const source = sourcePath ? ({ type: "path", path: sourcePath, importId } as const) : ({ type: "url", url: body.url!, importId, signal: c.req.raw.signal } as const);
     const by = body.provenance ? { ...body.provenance, taskId: attempt?.taskId || undefined } : { by: "human" as const, name: c.var.user.name, createdAt: now() };
-    if (source.type === "url" && importId && !attempt) {
+    if (body.url && importId && !attempt) {
       const media = await importUrlRequest(ctx, {
         cloudConsent: transcription.cloudConsent,
         importId,
         projectId: project.id,
-        url: source.url,
+        url: body.url,
         name: sourceName,
         kind: body.kind,
         deferFormat: body.deferFormat,
         by,
         uploadedBy: c.var.user.id,
-      }, transcription, source.signal);
+      }, transcription, c.req.raw.signal);
       return c.json({ media }, 201);
     }
-    const importing = ingestMedia(ctx, project, source, {
+    const options = {
       name: sourceName, transcription, deferFormat: body.deferFormat, forceLibraryCopy, hideSourcePath,
       checkAttempt: () => requireProjectLocalPauseTarget(ctx, attempt, project.id),
       kind: body.kind,
       by,
       uploadedBy: c.var.user.id,
-    });
+    };
+    const importing = body.folderVideoId
+      ? withFolderVideo(ctx, body.folderVideoId, c.req.raw.signal, (file, readPath) =>
+        ingestMedia(ctx, project, { type: "path", path: readPath, importId }, {
+          ...options, name: sourceName ?? file.name, hideSourcePath: true,
+          forceLibraryCopy: readPath !== file.path,
+        }))
+      : ingestMedia(ctx, project, sourcePath
+        ? { type: "path", path: sourcePath, importId }
+        : { type: "url", url: body.url!, importId, signal: c.req.raw.signal }, options);
     // Older clients can start a one-shot download without a persisted import id.
     // Keep its project in place until the original is safely stored.
-    if (source.type === "url") ctx.track(importing, project.id);
+    if (body.url) ctx.track(importing, project.id);
     if (importId) imports.set(key, importing);
     try {
       return c.json({ media: await importing }, 201);

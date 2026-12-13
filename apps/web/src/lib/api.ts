@@ -64,6 +64,7 @@ export type ScarletApi = Pick<
   | "reviseStagedCut"
   | "storage"
   | "libraryMedia"
+  | "checkFolderVideo"
   | "folderVideoFrameUrl"
   | "videoFolders"
   | "cleanStorage"

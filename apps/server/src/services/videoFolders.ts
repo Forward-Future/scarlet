@@ -9,11 +9,12 @@ import type { FolderVideoItem, VideoFolderEntry, VideoFoldersResponse } from "@s
 import type { Ctx } from "../context.js";
 import type { ProbeResult } from "../render/adapter.js";
 import { ensureColumn } from "../dbMigrations.js";
-import { badRequest, HttpError } from "../errors.js";
+import { badRequest, HttpError, notFound } from "../errors.js";
 import { errorMessage } from "../util.js";
 import { isInsideDir, insidePrivateLibrary, samePathKey, scanVideoFolder } from "./videoFolderScan.js";
 import { boundedVideoAccess } from "./videoFolderAccess.js";
 import { verifiedProjectVideo } from "./verifiedProjectVideo.js";
+import { videoSnapshot } from "./videoSnapshot.js";
 import { isVideoFile, VIDEO_EXTENSIONS } from "./folderMedia.js";
 import { isEditorMedia } from "./libraryMedia.js";
 import { cloneOrSteadyCopy, tryCloneFile } from "./steadyCopy.js";
@@ -31,7 +32,6 @@ interface FolderVideoRecord {
   folderName: string;
   isDefaultFolder: boolean;
   fromIndex?: boolean;
-  ownedByProject?: boolean;
   size: number;
   mtimeMs: number;
   ctimeMs: number;
@@ -416,7 +416,9 @@ export async function mirrorMovedProjectVideos(ctx: Ctx, projectId: string, hash
   }
 }
 
-export async function allowedVideoFolderRoots(ctx: Ctx): Promise<AllowedVideoFolderRoot[]> {
+type FolderReadError = (error: unknown) => void;
+
+export async function allowedVideoFolderRoots(ctx: Ctx, onError?: (error: unknown, folder: string) => void): Promise<AllowedVideoFolderRoot[]> {
   const home = resolveHomeDir(ctx);
   const standards = new Map(standardVideoFoldersFor(home).map(s => [samePathKey(s.path), s.name]));
   const defPath = defaultVideoFolder(ctx);
@@ -433,9 +435,10 @@ export async function allowedVideoFolderRoots(ctx: Ctx): Promise<AllowedVideoFol
   const seenReal = new Set<string>();
   for (const c of candidates) {
     if (!isAbsolute(c.path) || c.path.includes("\0")) continue;
-    const info = await stat(c.path).catch(() => null);
+    const skipped = (error: unknown) => { onError?.(error, c.path); return null; };
+    const info = await stat(c.path).catch(skipped);
     if (!info?.isDirectory()) continue;
-    const realPath = await realpath(c.path).catch(() => null);
+    const realPath = await realpath(c.path).catch(skipped);
     if (!realPath) continue;
     const key = samePathKey(realPath);
     if (seenReal.has(key)) continue;
@@ -447,7 +450,7 @@ export async function allowedVideoFolderRoots(ctx: Ctx): Promise<AllowedVideoFol
 
 /** Directory enumeration can stall while individual metadata lookups still work.
  * Only restore direct, previously indexed transfers, never arbitrary project rows. */
-async function indexedTransfers(ctx: Ctx, root: AllowedVideoFolderRoot, signal: AbortSignal) {
+async function indexedTransfers(ctx: Ctx, root: AllowedVideoFolderRoot, signal: AbortSignal, onError: FolderReadError) {
   const records: FolderVideoRecord[] = [];
   if (!root.isDefaultFolder || !hasFolderMetaTable(ctx)) return records;
   ensureMetaTable(ctx);
@@ -459,7 +462,7 @@ async function indexedTransfers(ctx: Ctx, root: AllowedVideoFolderRoot, signal: 
     const name = basename(row.path);
     if (dirname(row.path) !== root.realPath || name.startsWith(".") ||
         !VIDEO_EXTENSIONS.has(extname(name).toLowerCase()) || !/^[a-f0-9]{64}$/.test(row.hash)) continue;
-    const info = await lstat(row.path).catch(() => null);
+    const info = await lstat(row.path).catch(onError);
     if (!info?.isFile() || info.size !== row.size || Math.abs(info.mtimeMs - row.mtime_ms) > 1 ||
         (row.ctime_ms !== null && row.ctime_ms !== info.ctimeMs)) continue;
     records.push({
@@ -472,11 +475,11 @@ async function indexedTransfers(ctx: Ctx, root: AllowedVideoFolderRoot, signal: 
   return records;
 }
 
-async function scanRoot(ctx: Ctx, root: AllowedVideoFolderRoot, libraryReal: string, signal: AbortSignal) {
+async function scanRoot(ctx: Ctx, root: AllowedVideoFolderRoot, libraryReal: string, signal: AbortSignal, onError: FolderReadError) {
   const records: FolderVideoRecord[] = [];
-  for await (const { name, realPath, info } of scanVideoFolder(root.realPath, libraryReal, signal)) {
+  for await (const { name, realPath, info } of scanVideoFolder(root.realPath, libraryReal, signal, onError)) {
     signal.throwIfAborted();
-    if (!(await isVideoFile(realPath))) continue;
+    if (!(await isVideoFile(realPath, onError))) continue;
     signal.throwIfAborted();
     const cached = readMeta(ctx, realPath, info.size, info.mtimeMs, info.ctimeMs);
     records.push({
@@ -490,30 +493,60 @@ async function scanRoot(ctx: Ctx, root: AllowedVideoFolderRoot, libraryReal: str
   return records;
 }
 
-export const folderUnavailable = () => new HttpError(503, "video_folder_unavailable",
-  "Scarlet couldn’t read the video folder on that computer. Try again in a moment.");
+const folderTimeout = () => new HttpError(503, "video_folder_unavailable",
+  "The video folder didn’t respond in time. Try again in a moment.", { reason: "timeout" });
+
+/** Do not expose a local path or claim a cause that the filesystem didn't report. */
+function folderReadError(error: unknown) {
+  switch ((error as NodeJS.ErrnoException)?.code) {
+    case "ENOENT": case "ENOTDIR": case "ELOOP": return undefined;
+    // Older linked clients interpret 403 as an unsupported transfer route.
+    case "EACCES": case "EPERM": return new HttpError(409, "video_folder_permission",
+      "Scarlet doesn’t have permission to read the video folder. Allow access on the computer that holds the videos.");
+    case "ETIMEDOUT": return folderTimeout();
+    default: return new HttpError(503, "video_folder_unavailable",
+      "Scarlet couldn’t read the video folder on that computer. Try again in a moment.");
+  }
+}
+
+function missingOrThrow(error: unknown) {
+  const problem = folderReadError(error);
+  if (problem) throw problem;
+  return null;
+}
+
+// Concurrent listings share the entire read. Carry the failure with its result so
+// every caller sees it, and still list other folders that can be read.
+async function folderListing<T>(read: (onError: FolderReadError) => Promise<T>) {
+  let problem: HttpError | undefined;
+  const entries = await read(error => { problem ??= folderReadError(error); });
+  return { entries, problem };
+}
 
 /** Never send local paths over the link. A blocked folder must not hold up the other folders. */
 export async function listFolderVideos(
   ctx: Ctx,
-  opts: { signal?: AbortSignal; probeMissing?: boolean; onUnavailable?: () => void } = {},
+  opts: { signal?: AbortSignal; probeMissing?: boolean; onUnavailable?: (error: HttpError) => void } = {},
 ): Promise<FolderVideoItem[]> {
   const roots = await boundedVideoAccess(ctx, "video-roots:" + JSON.stringify(ctx.settings().remoteVideoFolders),
-    () => allowedVideoFolderRoots(ctx), { signal: opts.signal, metadataOnly: true });
-  if (!roots) { opts.onUnavailable?.(); return []; }
+    () => folderListing(report => allowedVideoFolderRoots(ctx, report)), { signal: opts.signal, metadataOnly: true });
+  if (!roots) { opts.onUnavailable?.(folderTimeout()); return []; }
+  if (roots.problem) opts.onUnavailable?.(roots.problem);
   const libraryReal = await realpath(ctx.paths.root).catch(() => ctx.paths.root);
   const seenFiles = new Set<string>();
   const records: FolderVideoRecord[] = [];
-  for (const root of roots) {
+  for (const root of roots.entries) {
     if (records.length >= MAX_VIDEOS) break;
     const key = JSON.stringify([root.realPath, root.name, root.isDefaultFolder]);
-    let scanned = await boundedVideoAccess(ctx, "scan:" + key, signal => scanRoot(ctx, root, libraryReal, signal), opts);
+    let scanned = await boundedVideoAccess(ctx, "scan:" + key,
+      signal => folderListing(report => scanRoot(ctx, root, libraryReal, signal, report)), opts);
     if (!scanned) {
-      opts.onUnavailable?.();
-      scanned = await boundedVideoAccess(ctx, "index:" + key, signal => indexedTransfers(ctx, root, signal),
+      scanned = await boundedVideoAccess(ctx, "index:" + key,
+        signal => folderListing(report => indexedTransfers(ctx, root, signal, report)),
         { signal: opts.signal, metadataOnly: true });
-    }
-    for (const record of scanned ?? []) {
+      opts.onUnavailable?.(scanned?.problem ?? folderTimeout());
+    } else if (scanned.problem) opts.onUnavailable?.(scanned.problem);
+    for (const record of scanned?.entries ?? []) {
       const file = samePathKey(record.path);
       if (seenFiles.has(file)) continue;
       seenFiles.add(file);
@@ -574,21 +607,28 @@ export async function selectedFolderVideo(ctx: Ctx, id: string, signal?: AbortSi
   if (!/^fv_[0-9a-f]{24}$/.test(id)) return undefined;
   let rec = registryFor(ctx).get(id);
   if (!rec) {
-    await listFolderVideos(ctx, { signal, probeMissing: false });
+    let issue: HttpError | undefined;
+    await listFolderVideos(ctx, { signal, probeMissing: false, onUnavailable: error => { issue ??= error; } });
     rec = registryFor(ctx).get(id);
+    if (!rec && issue) throw issue;
   }
   return rec && validateSelection(ctx, rec, signal);
 }
 
-/** Check actual readability before using a selection, including when a queued transfer resumes. */
-export async function resolveFolderVideo(ctx: Ctx, id: string, signal?: AbortSignal): Promise<FolderVideoRecord | undefined> {
+/** Keep an on-demand Mac snapshot alive only for this operation. The shared path remains
+ * the identity of the recording across retries, even when the read uses different storage. */
+export async function withFolderVideo<T>(
+  ctx: Ctx, id: string, signal: AbortSignal | undefined,
+  use: (original: FolderVideoRecord, readPath: string) => Promise<T>,
+  missing = () => notFound("video"),
+): Promise<T> {
   const shared = await selectedFolderVideo(ctx, id, signal);
-  if (!shared) return;
+  if (!shared) throw missing();
   const { path, isDefaultFolder } = shared;
   const readable = () => boundedVideoAccess(ctx, "open:" + path, async () => {
-    const handle = await open(path, "r").catch(() => null);
+    const handle = await open(path, "r").catch(missingOrThrow);
     if (!handle) return false;
-    await handle.close();
+    await handle.close().catch(missingOrThrow);
     return true;
   }, { signal });
 
@@ -596,38 +636,59 @@ export async function resolveFolderVideo(ctx: Ctx, id: string, signal?: AbortSig
   // timed out, try the verified copy first so previews don't exhaust file workers.
   if (!shared.fromIndex) {
     const opened = await readable();
-    if (opened) return shared;
-    if (opened === false) return;
+    if (opened) return use(shared, path);
+    if (opened === false) throw missing();
   }
   if (isDefaultFolder && shared.hash) {
     const copy = await verifiedProjectVideo(ctx, shared.hash, shared.size, signal);
     if (copy) {
       const current = await validateSelection(ctx, shared, signal);
-      if (!current?.isDefaultFolder || current.hash !== shared.hash) return;
-      return { ...current, path: copy, ownedByProject: true };
+      if (!current?.isDefaultFolder || current.hash !== shared.hash) throw missing();
+      return use(current, copy);
+    }
+    // The project that received a transfer may already have been emptied from Trash.
+    // Only recover an indexed original that still belongs to the default shared folder.
+    const snapshot = await videoSnapshot(ctx, path, shared.size, signal);
+    if (snapshot) {
+      try {
+        const current = await validateSelection(ctx, shared, signal);
+        if (!current?.isDefaultFolder || current.hash !== shared.hash || current.size !== shared.size ||
+            current.mtimeMs !== shared.mtimeMs || current.ctimeMs !== shared.ctimeMs) throw missing();
+        return await use(current, snapshot.path);
+      } finally {
+        await snapshot.release();
+      }
     }
   }
-  if (shared.fromIndex && await readable()) return shared;
-  throw folderUnavailable();
+  if (shared.fromIndex) {
+    const opened = await readable();
+    if (opened) return use(shared, path);
+    if (opened === false) throw missing();
+  }
+  throw folderTimeout();
 }
 
 async function validateSelection(ctx: Ctx, rec: FolderVideoRecord, signal?: AbortSignal) {
   const result = await boundedVideoAccess(ctx, "selection:" + JSON.stringify([rec.id, ctx.settings().remoteVideoFolders]), async () => {
-    const path = await realpath(rec.path).catch(() => null);
+    const path = await realpath(rec.path).catch(missingOrThrow);
     if (!path || path !== rec.path) return null;
-    const info = await stat(path).catch(() => null);
-    if (!info?.isFile() || !(await isVideoFile(path))) return null;
-    const roots = await allowedVideoFolderRoots(ctx);
+    const info = await stat(path).catch(missingOrThrow);
+    if (!info?.isFile() || !(await isVideoFile(path, missingOrThrow))) return null;
+    let problem: HttpError | undefined;
+    const roots = await allowedVideoFolderRoots(ctx, (error, folder) => {
+      if (isInsideDir(folder, path)) problem ??= folderReadError(error);
+    });
     const library = await realpath(ctx.paths.root).catch(() => ctx.paths.root);
     const root = roots.find(r => isInsideDir(r.realPath, path) && !insidePrivateLibrary(r.realPath, library, path));
+    if (!root && problem) throw problem;
     if (!root) return null;
     return { root, info };
   }, { signal, metadataOnly: extname(rec.path).toLowerCase() !== ".ts" });
-  if (result === undefined) throw folderUnavailable();
+  if (result === undefined) throw folderTimeout();
   if (!result) return;
   const { info, root } = result;
+  if (info.size !== rec.size || info.mtimeMs !== rec.mtimeMs || info.ctimeMs !== rec.ctimeMs) return;
   const hash = readMeta(ctx, rec.path, info.size, info.mtimeMs, info.ctimeMs)?.hash;
-  if (rec.fromIndex && (!root.isDefaultFolder || !hash || hash !== rec.hash ||
-      info.size !== rec.size || info.mtimeMs !== rec.mtimeMs || info.ctimeMs !== rec.ctimeMs)) return;
+  if (rec.fromIndex && (!root.isDefaultFolder || !hash || hash !== rec.hash)) return;
   return { ...rec, hash, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, folderName: root.name, isDefaultFolder: root.isDefaultFolder };
 }

@@ -55,21 +55,23 @@ interface FolderFile {
  * stops after enough videos, while transfer matching also needs audio and images.
  * Keep the entry name for display even when it links to a differently named file.
  */
-export function scanVideoFolder(root: string, library: string, signal?: AbortSignal): AsyncGenerator<FolderFile> {
+export function scanVideoFolder(root: string, library: string, signal?: AbortSignal, onError?: (error: unknown) => void): AsyncGenerator<FolderFile> {
   const visited = new Set<string>();
   const allowed = (path: string) => isInsideDir(root, path) && !insidePrivateLibrary(root, library, path);
+  const skipped = (error: unknown) => { onError?.(error); return null; };
   let scanned = 0;
 
   async function* walk(dir: string, depth: number): AsyncGenerator<FolderFile> {
     signal?.throwIfAborted();
     if (depth > MAX_DEPTH || scanned >= MAX_ENTRIES_PER_FOLDER) return;
-    const current = await realpath(dir).catch(() => null);
+    const current = await realpath(dir).catch(skipped);
     if (!current || !allowed(current)) return;
     const key = samePathKey(current);
     if (visited.has(key)) return;
     visited.add(key);
 
-    const entries = await readdir(current, { withFileTypes: true }).catch(() => []);
+    const entries = await readdir(current, { withFileTypes: true }).catch(skipped);
+    if (!entries) return;
     const subdirs: string[] = [];
     for (const entry of entries) {
       signal?.throwIfAborted();
@@ -78,11 +80,11 @@ export function scanVideoFolder(root: string, library: string, signal?: AbortSig
       if (entry.name.startsWith(".")) continue;
       const full = join(current, entry.name);
       const linked = entry.isSymbolicLink();
-      const target = linked ? await realpath(full).catch(() => null) : full;
+      const target = linked ? await realpath(full).catch(skipped) : full;
       if (!target || (linked && !allowed(target))) continue;
 
       // Ordinary directories need no stat. Resolve links before deciding whether to descend.
-      const info = linked || entry.isFile() ? await stat(target).catch(() => null) : null;
+      const info = linked || entry.isFile() ? await stat(target).catch(skipped) : null;
       if (entry.isDirectory() || (linked && info?.isDirectory())) {
         const lower = entry.name.toLowerCase();
         if (!IGNORED_DIRS.has(lower) && !BUNDLE_DIR_EXTS.has(extname(lower))) subdirs.push(target);

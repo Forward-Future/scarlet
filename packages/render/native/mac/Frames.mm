@@ -6,10 +6,14 @@
 #import <CoreVideo/CoreVideo.h>
 #import <simd/simd.h>
 #include <cmath>
+#include <cstring>
 #include <deque>
+#include <fcntl.h>
 #include <iostream>
 #include <string>
+#include <sys/clonefile.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include "SampleIndex.h"
 
 
@@ -801,7 +805,23 @@ static void writeNV12(CVPixelBufferRef pixels, size_t width, size_t height) {
 }
 @end
 
-int main() {
+// A locked Mac can leave ordinary reads of Movies pending. Pin the file by
+// metadata only, so the object we checked cannot become a directory before
+// cloning. The kernel creates a new file atomically or fails without copying.
+static int cloneVideo(const char *source, const char *destination) {
+    if (source[0] != '/' || destination[0] != '/') return 1;
+    const int fd = open(source, O_EVTONLY | O_NONBLOCK | O_NOFOLLOW_ANY | O_CLOEXEC);
+    if (fd < 0) return 1;
+    struct stat info;
+    const bool cloned = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) &&
+        fclonefileat(fd, AT_FDCWD, destination, CLONE_NOFOLLOW_ANY | CLONE_ACL) == 0;
+    close(fd);
+    return cloned ? 0 : 1;
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1 && std::strcmp(argv[1], "--clone-video") == 0)
+        return argc == 4 ? cloneVideo(argv[2], argv[3]) : 1;
     signal(SIGPIPE, SIG_IGN);
     @autoreleasepool {
         Renderer *renderer = nil;

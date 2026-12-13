@@ -8,11 +8,12 @@ import { deviceCall } from "../../lib/linkedDevices";
 import { computerChoice } from "../ui/ComputerIcon";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
 import { Icon, InlineError, Modal, Spinner } from "../ui/primitives";
-import { RemoteLibraryVideos, type RemoteVideoItem, type SelectedRemoteVideo } from "./RemoteLibraryVideos";
+import { RemoteLibraryVideos, type RemoteVideoError, type RemoteVideoItem, type SelectedRemoteVideo } from "./RemoteLibraryVideos";
 
 export interface LinkedVideo extends SelectedRemoteVideo {
   device: DeviceIdentity;
   source: RemoteVideoItem["source"];
+  canCheckFolderVideos?: boolean;
 }
 
 /** Only the computer holding a file can resolve its ID. Keep each confirmed batch out of subsequent retries. */
@@ -32,7 +33,7 @@ export function unavailableVideoSource(devices: DeviceIdentity[], selected: Link
 }
 
 /** Switching libraries keeps the other selections visible and removable, including when a computer goes offline. */
-export function LinkedVideos({ devices, selected, onChange, disabled, expanded = true, copyToThisDevice = true, existingHashes }: {
+export function LinkedVideos({ devices, selected, onChange, disabled, expanded = true, copyToThisDevice = true, existingHashes, issue }: {
   devices: DeviceIdentity[];
   selected: LinkedVideo[];
   onChange(videos: LinkedVideo[]): void;
@@ -40,6 +41,7 @@ export function LinkedVideos({ devices, selected, onChange, disabled, expanded =
   expanded?: boolean;
   copyToThisDevice?: boolean;
   existingHashes?: ReadonlySet<string>;
+  issue?: RemoteVideoError;
 }) {
   const [chosen, setChosen] = useState<string>();
   const device = expanded ? devices.find(d => d.id === chosen) ?? devices[0] : undefined;
@@ -47,11 +49,11 @@ export function LinkedVideos({ devices, selected, onChange, disabled, expanded =
   const here = selected.filter(video => video.device.id === device?.id);
   const elsewhere = selected.filter(video => video.device.id !== device?.id);
   const remove = (item: LinkedVideo) => onChange(selected.filter(video => video !== item));
-  const toggle = (video: RemoteVideoItem) => {
+  const toggle = (video: RemoteVideoItem, canCheckFolderVideos?: boolean) => {
     if (disabled || video.alreadyInProject || !device) return;
     const item = here.find(v => v.id === video.id && v.source === video.source);
     if (item) remove(item);
-    else onChange([...selected, { device, id: video.id, source: video.source, name: video.name, importId: crypto.randomUUID() }]);
+    else onChange([...selected, { device, id: video.id, source: video.source, name: video.name, importId: crypto.randomUUID(), canCheckFolderVideos }]);
   };
   return <>
     {elsewhere.length > 0 && <ul aria-label="Selected videos from other computers" className="new-project-files">
@@ -66,7 +68,9 @@ export function LinkedVideos({ devices, selected, onChange, disabled, expanded =
       device={device}
       client={client}
       selected={here}
+      issue={issue}
       onToggle={toggle}
+      onRemove={importId => onChange(selected.filter(video => video.importId !== importId))}
       onClear={() => onChange(elsewhere)}
       disabled={disabled}
       existingHashes={existingHashes}

@@ -225,6 +225,9 @@ it.skipIf(process.platform === "win32")("sweeps ordinary temporary files and ski
   const crashedGraphic = join(paths.tmp, `graphic-${uuid}`);
   mkdirSync(crashedGraphic);
   writeFileSync(join(crashedGraphic, "graphic.mov"), "unfinished");
+  const crashedSnapshot = join(paths.tmp, `folder-video-${uuid}`);
+  mkdirSync(crashedSnapshot);
+  writeFileSync(join(crashedSnapshot, "video.mp4"), "temporary");
   const crashedPreview = join(paths.tmp, `preview-stream-${uuid}`);
   mkdirSync(crashedPreview);
   writeFileSync(join(crashedPreview, "indexed.mp4"), "unfinished");
@@ -247,9 +250,10 @@ it.skipIf(process.platform === "win32")("sweeps ordinary temporary files and ski
   const later = Date.now() + 2 * 86_400_000;
   // Nothing written in the last day goes: a job here or in another engine may still be writing it.
   expect(sweepLeftovers(ctx)).toBe(0);
-  expect(sweepLeftovers(ctx, later)).toBe(working.length + elsewhere.length + 2);
+  expect(sweepLeftovers(ctx, later)).toBe(working.length + elsewhere.length + 3);
   expect(existsSync(crashedGraphic)).toBe(false);
   expect(existsSync(crashedPreview)).toBe(false);
+  expect(existsSync(crashedSnapshot)).toBe(false);
   for (const name of working) expect(existsSync(join(paths.tmp, name))).toBe(false);
   for (const file of elsewhere) expect(existsSync(file)).toBe(false);
   for (const file of stays) expect(existsSync(file)).toBe(true);

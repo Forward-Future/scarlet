@@ -35,6 +35,7 @@ import { purgeTrash } from "../services/trash.js";
 import { editorFirst } from "../services/editorFirst.js";
 import { FFMPEG } from "../render/ffmpeg.js";
 import { defaultVideoFolder, resolveHomeDir } from "../services/videoFolders.js";
+import * as folderScan from "../services/videoFolderScan.js";
 import { installRows, manifestForPeer, snapshot } from "./projectSnapshot.js";
 
 const clean:Array<()=>Promise<void>>=[];
@@ -595,6 +596,46 @@ function deviceRequest(local: { baseUrl: string; token: string }, path: string, 
   });
 }
 
+it.each([false, true])("keeps sending the other videos when a queued folder recording disappears (partial refresh %s)", async refresh => {
+  const { laptop, studio } = await paired();
+  const { ffmpeg } = await import("../render/ffmpeg.js");
+  const { project } = await laptop.client.createProject({ name: "Recut" });
+  const folder = defaultVideoFolder(studio.ctx);
+  await mkdir(folder, { recursive: true });
+  const keep = join(folder, "Keep.mp4");
+  const gone = join(folder, "Gone.mp4");
+  await ffmpeg(["-f", "lavfi", "-i", "color=size=160x90:d=1", "-c:v", "libx264", "-y", keep]);
+  await writeFile(gone, await readFile(keep));
+  const { folderVideos } = await laptop.remote(studio.links).libraryMedia();
+  const videos = ["Gone.mp4", "Keep.mp4"].map(name => ({
+    source: "folder", id: folderVideos!.find(v => v.name === name)!.id, importId: crypto.randomUUID(),
+  }));
+  // The batch is accepted at this point, but neither file has been opened for sending.
+  const request = studio.links.request.bind(studio.links);
+  vi.spyOn(studio.links, "request").mockImplementation(async (id, path, ...args) => {
+    if (path === "/files-on-the-way") {
+      await rm(gone, { force: true });
+      if (refresh) {
+        // The refreshed list loses the queued ID. A timeout elsewhere in the scan
+        // must not turn the absent video into an endless connection retry.
+        const scan = folderScan.scanVideoFolder;
+        vi.spyOn(folderScan, "scanVideoFolder").mockImplementation((root, library, signal, onError) => {
+          onError?.({ code: "ETIMEDOUT" });
+          return scan(root, library, signal, onError);
+        });
+        await laptop.remote(studio.links).libraryMedia();
+      }
+    }
+    return request(id, path, ...args);
+  });
+  const result = await deviceRequest(laptop, "/receive", "POST", { source: studio.links.id, projectId: project.id, videos });
+  expect(result.status).toBe(202);
+  await vi.waitFor(() => expect(studio.links.sends.list(laptop.links.id)).toMatchObject([{
+    state: "failed", items: [{ name: "Gone.mp4", state: "failed" }, { name: "Keep.mp4", state: "done" }],
+  }]), { timeout: 10_000 });
+  expect(laptop.ctx.repos.projects.listMedia(project.id).map(m => m.name)).toEqual(["Keep.mp4"]);
+}, 15_000);
+
 it("receives selected project and folder videos on this computer with their original names and bytes, once per import", async () => {
   const { laptop, studio } = await paired();
   const { ffmpeg } = await import("../render/ffmpeg.js");
@@ -803,6 +844,9 @@ it("saves transferred videos into the peer's default video folder and lets anoth
   expect(transferred).toMatchObject({ name: "Transferred_Clip.mp4", folderName: "Scarlet", isDefaultFolder: true });
   expect(JSON.stringify(listing)).not.toContain(studio.root);
 
+  // A linked picker checks the original before it creates another project.
+  expect(listing.canCheckFolderVideos).toBe(true);
+  expect(await remote.checkFolderVideo(transferred!.id)).toEqual({ ready: true });
   // Thumbnail frame and folderVideoId import both work cleanly across the peer link.
   const thumbRes = await fetch(remote.folderVideoFrameUrl(transferred!.id, 120));
   expect(thumbRes.status).toBe(200);
@@ -3676,12 +3720,12 @@ it("queues a linked folder copy before checking a large private duplicate and se
   const copy = join(studio.root, "duplicate.mp4");
   await writeFile(copy, bytes);
   const gate = Promise.withResolvers<void>();
-  const resolve = folders.resolveFolderVideo;
-  const verification = vi.spyOn(folders, "resolveFolderVideo").mockImplementation(async (...args) => {
-    const original = await resolve(...args);
-    await gate.promise;
-    return original && { ...original, path: copy, ownedByProject: true };
-  });
+  const read = folders.withFolderVideo;
+  const verification = vi.spyOn(folders, "withFolderVideo").mockImplementation((ctx, id, signal, use, missing) =>
+    read(ctx, id, signal, async original => {
+      await gate.promise;
+      return use(original, copy);
+    }, missing));
   const reply = deviceRequest(laptop, "/receive", "POST", { source: studio.links.id, projectId: project.id, videos: [video] });
   try {
     await vi.waitFor(() => expect(verification).toHaveBeenCalled(), { timeout: 3000 });

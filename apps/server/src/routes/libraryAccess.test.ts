@@ -78,11 +78,15 @@ it("keeps folder listings and frames in the desktop and its linked viewers, incl
   expect(folderVideos).toHaveLength(1);
   const path = `/storage/folder-videos/${folderVideos![0]!.id}/frame`;
   expect((await listing(peer())).folderVideos).toEqual(folderVideos);
+  expect((await listing(peer())).canCheckFolderVideos).toBe(true);
+  const check = path.replace(/frame$/, "check");
+  expect(await (await get(check, peer())).json()).toEqual({ ready: true });
   expect((await get(path, peer())).status).toBe(200);
   expect((await get(path + "?token=" + editor, {})).status).toBe(200);
   for (const headers of [bearer(standalone), task(), { ...bearer(standalone), [PEER_HEADER]: "1" }]) {
     expect(await listing(headers)).toMatchObject({ projects: [{ id: project.id }], folderVideos: [], canSendVideos: false });
     expect((await get(path, headers)).status).toBe(403);
+    expect((await get(check, headers)).status).toBe(403);
     expect((await get("/settings/video-folders", headers)).status).toBe(403);
   }
   expect((await get(path + "?token=" + standalone, {})).status).toBe(403);
