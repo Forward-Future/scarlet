@@ -4,13 +4,15 @@ Part of Scarlet's interface design record, which [AGENTS.md](../../AGENTS.md) li
 
 The Media button also shows its amber dot while the project computer reports [low disk space or memory](workspace.md). Its hover names the shortage and says when transcription is waiting for it (2026-12-12).
 
+The closed mix picker shows the current mix name and arrow. A small ring turns beside the name only while Scarlet is editing another mix. Hover or focus shows the current format and names any other mixes being edited. Paused or queued requests and those waiting for an answer stay quiet (2026-12-13).
+
 When several project tabs are open, picture tools, project info and the version picker move into the tab row before Grid (2026-12-11). The active tab already names the project, and the project menu still shows its full title. Keep the review count on the list and on inactive tabs. With one project, the controls stay above the player. The pencil opens the drawing tools, which stay visible while marking or while a mark remains.
 
 In the workspace ⋯ menu, **Zoom** sits below App settings. Its − and + resize the whole interface and leave the menu open. Press the percentage between them to reset to 100%. This is the same preference as Settings → General → Interface zoom (2026-12-11).
 
 With [Project tabs and grid](workspace.md) enabled and just one project open, the plus at the right end of the player controls, beside the mix picker, opens another project in a tab (2026-12-10).
 
-When the transcript narrows the player, the mix selector tightens the spacing around its name and aspect ratio before it falls back to the icon.
+When the transcript narrows the player, the mix picker shrinks to its icon and keeps the ring if another mix is active.
 
 In Export → Video, each quality button shows an estimated file size under its name (the editor asked on 2026-12-09). The estimates keep the label’s contrast, and the output summary at the foot uses the same gray as the other labels. All three estimates update with the resolution and range. An invalid range shows a dash in place of each estimate.
 

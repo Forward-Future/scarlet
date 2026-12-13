@@ -157,6 +157,8 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
   if (!project || !settings) return null;
 
   const activeLabel = versionDisplayName(activeName);
+  const otherMixes = [...editingBranches].filter(name => name !== activeName).map(versionDisplayName);
+  const activity = otherMixes.length ? `Scarlet is editing ${otherMixes.join(", ")}` : "";
   const aspectTag = settings.aspect === "custom" ? `${settings.width}×${settings.height}` : settings.aspect;
 
   const handleSelect = async (name: string) => {
@@ -211,14 +213,13 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
           className="version-pill"
           aria-haspopup="menu"
           aria-expanded={menuOpen}
-          aria-label={`Mix: ${activeLabel}, ${aspectTag}`}
-          title="Switch mix or create a new one"
+          aria-label={`Mix: ${activeLabel}, ${aspectTag}${activity ? `. ${activity}` : ""}`}
+          title={`${activeLabel} · ${aspectTag}\n${activity || "Switch mix or create a new one"}`}
           onClick={() => setMenuOpen(v => !v)}
         >
           <span className="version-pill-icon"><AspectGlyph aspect={settings.aspect} size={14} /></span>
           <span className="version-pill-name">{activeLabel}</span>
-          <span className="version-pill-sep" aria-hidden>·</span>
-          <span className="version-pill-meta">{aspectTag}</span>
+          {activity && <StepMark state="working" />}
           <span className={`version-pill-chev${menuOpen ? " is-open" : ""}`}><Icon name="down" size={11} /></span>
         </button>
 
