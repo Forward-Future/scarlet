@@ -137,11 +137,16 @@ function loadReviewBarAssetColor(): ReviewBarAssetColor {
 
 const AGENT_KEY = "scarlet.agent";
 const FIRST_EDIT_HINT_KEY = "scarlet.firstEditHint";
+const FIRST_EDIT_RESULT_DISMISSED_KEY = "scarlet.firstEditResultDismissed";
 const SIGN_IN_LATER_KEY = "scarlet.signInLater";
 const SKILL_SUGGESTIONS_DISMISSED_KEY = "scarlet.skillSuggestionsDismissed";
 
-function loadSkillSuggestionsDismissed() {
-  try { return localStorage.getItem(SKILL_SUGGESTIONS_DISMISSED_KEY) === "1"; } catch { return false; }
+function loadDismissed(key: string) {
+  try { return localStorage.getItem(key) === "1"; } catch { return false; }
+}
+
+function saveDismissed(key: string) {
+  try { localStorage.setItem(key, "1"); } catch { /* Keep it for this session. */ }
 }
 
 function loadFirstEditHint() {
@@ -230,6 +235,8 @@ interface UiState {
   setSignInLater(later: boolean): void;
   offerFirstEditHint(projectId: string): void;
   dismissFirstEditHint(): void;
+  firstEditResultDismissed: boolean;
+  dismissFirstEditResult(): void;
 
   /** Real human editing requests across the library (from GET /settings), null until read or on older engines. */
   editorRequests: number | null;
@@ -364,6 +371,11 @@ export const useUiStore = create<UiState>((set, get) => ({
   dismissFirstEditHint: () => {
     if (get().firstEditHint !== "dismissed") set(saveFirstEditHint("dismissed"));
   },
+  firstEditResultDismissed: loadDismissed(FIRST_EDIT_RESULT_DISMISSED_KEY),
+  dismissFirstEditResult: () => {
+    saveDismissed(FIRST_EDIT_RESULT_DISMISSED_KEY);
+    set({ firstEditResultDismissed: true });
+  },
 
   editorRequests: null,
   editorUsageLoaded: false,
@@ -380,9 +392,9 @@ export const useUiStore = create<UiState>((set, get) => ({
   },
   promptSuggestions: false,
   dismissedPromptSuggestions: new Set(),
-  skillSuggestionsDismissed: loadSkillSuggestionsDismissed(),
+  skillSuggestionsDismissed: loadDismissed(SKILL_SUGGESTIONS_DISMISSED_KEY),
   dismissSkillSuggestions: () => {
-    try { localStorage.setItem(SKILL_SUGGESTIONS_DISMISSED_KEY, "1"); } catch { /* Keep it for this session. */ }
+    saveDismissed(SKILL_SUGGESTIONS_DISMISSED_KEY);
     set({ skillSuggestionsDismissed: true });
   },
 
