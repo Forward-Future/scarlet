@@ -236,6 +236,32 @@ describe("the workspace and its column of edits", () => {
       expect(field().value).toBe(words);
     });
 
+    it.runIf(process.platform === "darwin")("keeps the typing line and controls in place for precise ranges and missing frames", async () => {
+      const { checkComposerLayout } = await import("../../../test/composerLayout");
+      await start();
+      const sidebar = () => container.querySelector(".simple-thread")!.outerHTML;
+      const states = [sidebar()];
+      await choose("Current frame");
+      states.push(sidebar());
+      await choose("Select range");
+      await drag(".timeline-lanes", 4, 9);
+      states.push(sidebar());
+      await act(async () => timecode().click());
+      expect(timecode().textContent).toBe("0:04.000 – 0:09.000");
+      states.push(sidebar());
+      const preview = container.querySelector<HTMLImageElement>("img.composer-target-preview")!;
+      await act(async () => { preview.dispatchEvent(new Event("error")); });
+      expect(preview.isConnected).toBe(false);
+      states.push(sidebar());
+      // Both ends need their full clocks for a subsecond selection late in an interview.
+      await act(async () => useUiStore.getState().setAgentContext({
+        version: useProjectStore.getState().current!.project.head!, time: 4287.125, end: 4287.25, clipIds: [],
+      }));
+      expect(timecode().textContent).toBe("1:11:27.125 – 1:11:27.250");
+      states.push(sidebar());
+      checkComposerLayout(states);
+    }, 60_000);
+
     it("marks a range by dragging on the filmstrip, adjusts its end and sends just that range", async () => {
       const createNote = await start();
       await choose("Select range");
@@ -1528,8 +1554,12 @@ describe("the workspace and its column of edits", () => {
       instruction: "Polish the opening", createdBy: { type: "human", name: "Editor" },
       changeIds: [change.id], createdAt: "2026-11-24T10:00:00.000Z" });
     const labels = ["Music", "Aborted first try leaves part of the opening sentence playing twice before the title"];
-    vi.mocked(api.threadEdits).mockResolvedValue({ version: data.project.head!, edits: labels.map((label, spot) => ({
-      changeId: change.id, spot, label, range: { start: spot * 4, end: spot * 4 + 2 }, previous: [], check: "Check the opening.",
+    const edits = [
+      ...labels.map(label => ({ label, check: "Check the opening." })),
+      { label: "Short pause", kind: "cut" as const }, { label: "Zoom", kind: "zoom" as const },
+    ];
+    vi.mocked(api.threadEdits).mockResolvedValue({ version: data.project.head!, edits: edits.map((edit, spot) => ({
+      changeId: change.id, spot, ...edit, range: { start: spot * 4, end: spot * 4 + 2 }, previous: [],
     })) });
     useProjectStore.setState({ current: { ...data, tasks: [task], changes: [change], notes: [] } });
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
@@ -1545,6 +1575,28 @@ describe("the workspace and its column of edits", () => {
     expect(container.querySelector("#conversation-panel textarea")).not.toBeNull();
     states.push(sidebar());
     await click(".conversation-back");
+    states.push(sidebar());
+    await click(".review-rail-foot > .review-sec:last-of-type");
+    const done = '.review-sec-body[aria-label="Done"] button.simple-edit';
+    await click(done);
+    expect(container.querySelector(".composer-aim-words")?.textContent).toBe("Short pause");
+    states.push(sidebar());
+    await click(done, 1);
+    expect(container.querySelector(".composer-aim-words")?.textContent).toBe("Zoom");
+    states.push(sidebar());
+    // A draft keeps its original target when the next edit opens. Its time
+    // replaces the full title until we go back to that edit.
+    await act(async () => useUiStore.getState().setAgentDraft("Ease in more slowly"));
+    await click(done);
+    expect(container.querySelector(".composer-aim-words")).toBeNull();
+    expect(container.querySelector(".composer-aim-name")?.textContent).toBe("Edit 0:12");
+    states.push(sidebar());
+    const target = useUiStore.getState().agentContext;
+    if (!target || target === "whole") throw Error("Missing revision target");
+    await act(async () => useUiStore.getState().setAgentContext({
+      ...target, markedRange: { start: 4287.125, end: 4287.25, fromComposer: true },
+    }));
+    expect(container.querySelector(".composer-timeline-label")?.textContent).toContain("1:11:27.125");
     states.push(sidebar());
     checkComposerLayout(states);
   }, 60_000);

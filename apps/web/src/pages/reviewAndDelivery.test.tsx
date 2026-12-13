@@ -1967,3 +1967,63 @@ it("adds a second zoom step to the one under way, and turns a zoom back from whe
   expect(zoomPct()).toBe("100%");
   expect(seek).not.toHaveBeenCalled();
 });
+
+it("keeps the current stream and its buffered sections on an unprepared jump between cuts of the same video", async () => {
+  const timeline = data.timeline!;
+  const session = { seek: vi.fn(), finishSeek: vi.fn(), dispose: vi.fn(), sourceTime: () => 0, bufferThrough: vi.fn(async () => {}) };
+  const open = vi.spyOn(cutStream, "openCutStream").mockReturnValue(session);
+  const draw = (at: number, version = "edited", afterWindow?: { url: string; start: number; end: number }) => show(<MemoryRouter><CutPreview
+    simple={{ marks: [], cutPlayback: { key: String(at), start: at - 2, side: "after", afterWindow } }}
+    workingCache={{ cache: { state: "ready", url: "/before.mp4" }, startCache: () => {} }}
+    joined={{ version, timeline: { ...timeline, version }, clock: joinClock([{ start: at, end: at + 1 }], timelineDuration(timeline)) }}
+    active hasCut spot={0} autoPlaySource={false} onRetryDraft={() => {}} onMedia={() => {}} /></MemoryRouter>);
+  await draw(3);
+  const current = player.element();
+  await act(() => player.prepare());
+  expect(open).toHaveBeenCalledOnce();
+  await draw(8);
+  expect(player.element() === current).toBe(true);
+  expect(session.dispose).not.toHaveBeenCalled();
+  expect(player.mediaTime(6)).toBe(6);
+  await act(() => player.seek(9.5));
+  expect(session.seek).toHaveBeenLastCalledWith(8.5);
+  await draw(5, "edited", { url: "/short.mp4", start: 2, end: 10 });
+  expect(player.element()?.getAttribute("src")).toBe("/short.mp4");
+  expect(session.dispose).toHaveBeenCalledOnce();
+  await draw(3, "new");
+  expect(player.element()?.getAttribute("src")).not.toBe("/short.mp4");
+});
+
+it("keeps the working file open across a caption, a cut and back, changing only the playback clock", async () => {
+  const timeline = data.timeline!;
+  const cut = { start: 4, end: 5 };
+  const clock = joinClock([cut], timelineDuration(timeline));
+  const file = "/working.mp4";
+  const after = { timeline, version: timeline.version, file, clock, start: 2, end: 7 };
+  const before = { timeline: { ...timeline, version: "original" }, version: "original", file: "/before.mp4", start: 2 };
+  const plan = { key: "cut", cut, before, after };
+  const draw = (side?: "before" | "after", available = true) => show(<MemoryRouter><CutPreview
+    simple={{ marks: [], cutPlayback: side ? { key: plan.key, start: 2, side, beforeFile: before.file, afterFile: file } : undefined,
+      nextCutPlayback: !side ? plan : undefined }}
+    workingCache={{ cache: available ? { state: "ready", url: file } : undefined, startCache: () => {} }}
+    hasCut active draftVersion={side && before.version} draft={side && before.timeline} joined={side === "after" ? after : undefined}
+    spot={0} autoPlaySource={false} onRetryDraft={() => {}} onMedia={() => {}} /></MemoryRouter>);
+  await draw();
+  const video = player.element();
+  expect(video?.getAttribute("src")).toBe(file);
+  expect(container.querySelectorAll('.watch-monitor video[src="/working.mp4"]')).toHaveLength(1);
+  await draw("after");
+  expect(player.element()).toBe(video);
+  expect(player.mediaTime(8)).toBe(7);
+  // A background refresh of the working file must not interrupt this listen.
+  await draw("after", false);
+  expect(player.element()).toBe(video);
+  await draw("before");
+  expect(player.element()?.getAttribute("src")).toBe(before.file);
+  expect(video?.closest("[data-parked]")).not.toBeNull();
+  await draw("after");
+  expect(player.element()).toBe(video);
+  await draw();
+  expect(player.element()).toBe(video);
+  expect(player.mediaTime(8)).toBe(8);
+});

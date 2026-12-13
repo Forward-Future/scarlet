@@ -16,18 +16,35 @@ export function checkComposerLayout(states: string[]) {
   const measure = `[320, 510].map(width => Array.from(document.querySelectorAll(".simple-rail"), rail => {
     rail.style.width = width + "px";
     const rect = selector => rail.querySelector(selector).getBoundingClientRect();
-    const box = rect(".composer-input"), field = rail.querySelector(".composer-input textarea"), send = rect(".composer-send");
+    const box = rect(".composer-input"), field = rail.querySelector(".composer-input textarea");
     const text = field.getBoundingClientRect().top + parseFloat(getComputedStyle(field).paddingTop);
     const surface = rail.querySelector(".composer-box");
     const inset = text - surface.getBoundingClientRect().top - parseFloat(getComputedStyle(surface).borderTopWidth);
-    return { top: box.top, bottom: box.bottom, left: box.left, width: box.width, inset, text, send: send.top };
+    const point = selector => {
+      const { left, top } = rect(selector);
+      return { left, top };
+    };
+    const target = rail.querySelector(".composer-picked-target .composer-aim-time");
+    const rangeLeft = target?.textContent.includes("–") ? target.getBoundingClientRect().left : null;
+    const title = rail.querySelector(".composer-input > .composer-aim-line");
+    return { rangeLeft, layout: {
+      top: box.top, bottom: box.bottom, left: box.left, width: box.width, inset, text,
+      titleOffset: title ? title.getBoundingClientRect().top - box.top : 0,
+      send: point(".composer-send"), mic: point(".mic-ready"), attach: point(".composer-attach"),
+    } };
   }))`;
   const result = execFileSync("xcrun", ["swift", join(import.meta.dirname, "measureLayout.swift")], {
     input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 60_000,
   });
-  for (const [first, ...rest] of JSON.parse(result)) {
+  for (const states of JSON.parse(result)) {
+    const first = states[0].layout;
     expect(first.bottom).toBe(788);
     expect(first.inset).toBe(10);
-    for (const position of rest) expect(position).toEqual(first);
+    const rangeStarts = new Set<number>();
+    for (const { rangeLeft, layout } of states) {
+      expect(layout).toEqual(first);
+      if (rangeLeft !== null) rangeStarts.add(rangeLeft);
+    }
+    expect(rangeStarts.size).toBeLessThanOrEqual(1);
   }
 }

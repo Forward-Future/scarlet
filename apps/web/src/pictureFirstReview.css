@@ -13,17 +13,23 @@
   align-items: center;
   gap: 8px 24px;
   min-width: 0;
-  min-height: 79px;
+  /* Reserve the summary, padding and seam on the grid itself. WebKit can
+     size the picture before resolving the rows inside the query container. */
+  --summary-height: 72px;
+  min-height: calc(var(--summary-height) + 9px);
   /* A height-limited picture shouldn't force a second row of actions and shrink itself again. */
   max-width: max(681px, var(--review-picture-width, 100%));
   width: 100%;
   margin: 0 auto;
-  padding: 6px 0;
+  padding: 4px 0;
   background: transparent;
   border: 0;
   border-top: 1px solid #373737;
   border-radius: 0;
 }
+/* Reserve all three summary lines, even while a cut's words load or the decisions
+   sit below them. Each baseline-aligned row takes up to 22px, plus 6px of gaps. */
+[data-workspace] .edit-card-bar { min-height: var(--summary-height); }
 /* Extra material, errors and comparisons kept in the card use the whole row. */
 [data-workspace] .edit-card > * { min-width: 0; grid-column: 1 / -1; }
 [data-workspace] .edit-card > .edit-card-controls {
@@ -33,6 +39,14 @@
 }
 [data-workspace] .edit-card-controls:not(:has(.edit-card-side:not(:empty))) { justify-content: flex-end; }
 [data-workspace] .edit-card-side:empty { display: none; }
+/* Give the optional transcript or source icon its own slot, so the comparison
+   stays in place and the narrow controls wrap at the same width on every edit. */
+[data-workspace] .edit-card-side:has(.edit-card-before) {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-template-columns: max-content 26px;
+}
+[data-workspace] .player-review-host .edit-card-side { gap: 4px; }
 
 [data-workspace] .edit-card-heading {
   gap: 20px;
