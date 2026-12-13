@@ -845,6 +845,28 @@ describe("the workspace and its column of edits", () => {
       document.dispatchEvent(new Event("selectionchange"));
     });
 
+    it.each([
+      { line: "first", y: 104, chatTop: 0, chatBottom: 300, above: true },
+      { line: "last", y: 126, chatTop: 0, chatBottom: 300, above: false },
+      { line: "first", y: 104, chatTop: 90, chatBottom: 300, above: false },
+      { line: "last", y: 126, chatTop: 0, chatBottom: 160, above: true },
+    ])("keeps Quote off the reply when selecting the $line line in a chat from $chatTop to $chatBottom", async ({ y, chatTop, chatBottom, above }) => {
+      await start([answer]);
+      await click(row);
+      const chat = container.querySelector(panel + " .simple-chat")!;
+      const reply = [...chat.querySelectorAll(".said")].find(el => el.textContent?.includes("three more"))!;
+      vi.spyOn(chat, "getBoundingClientRect").mockReturnValue(new DOMRect(0, chatTop, 360, chatBottom - chatTop));
+      vi.spyOn(reply, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 100, 340, 44));
+      vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(10, y, 80, 14));
+      await selectWords("three more");
+      // The bottom of the 34px action is anchored at its top coordinate.
+      const bottom = parseFloat(quoteAction()!.style.top);
+      expect(bottom - 34).toBeGreaterThanOrEqual(chatTop);
+      expect(bottom).toBeLessThanOrEqual(chatBottom);
+      if (above) expect(bottom).toBeLessThan(100);
+      else expect(bottom - 34).toBeGreaterThan(144);
+    });
+
     it("quotes only selected reply text, preserving the draft through removal, send failure and retry", async ({ onTestFinished }) => {
       const { createTask } = await start([answer]);
       onTestFinished(startSelectionRelease());

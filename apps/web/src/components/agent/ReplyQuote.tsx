@@ -33,8 +33,20 @@ function selectedReply(input: HTMLTextAreaElement | null, threadId: string): Sel
   const box = chat.getBoundingClientRect();
   if (rect.bottom < box.top || rect.top > box.bottom) return;
   const left = Math.min(box.right - 70, Math.max(box.left + 70, rect.left + rect.width / 2));
-  // The action is 34px tall with a small gap. Prefer below the text, staying clear of the composer.
-  const top = rect.bottom + 44 <= box.bottom ? rect.bottom + 44 : Math.max(box.top + 34, rect.top - 10);
+  // The action is anchored by its bottom edge. Use the nearest end of the whole reply
+  // so a selection on the first line leaves the next line readable, and vice versa.
+  const paragraph = reply.getBoundingClientRect();
+  const height = 34, gap = 6;
+  const above = paragraph.top - gap, below = paragraph.bottom + gap + height;
+  const before = rect.top - paragraph.top, after = paragraph.bottom - rect.bottom;
+  const fitsAbove = above - height >= box.top && before <= height * 2;
+  const fitsBelow = below <= box.bottom && after <= height * 2;
+  let top: number;
+  if (fitsAbove && (!fitsBelow || before <= after)) top = above;
+  else if (fitsBelow) top = below;
+  // In the middle of a long reply, stay by the selection rather than several screens away.
+  else if (rect.bottom + gap + height <= box.bottom) top = rect.bottom + gap + height;
+  else top = Math.max(box.top + height, rect.top - gap);
   return { text, left, top };
 }
 
