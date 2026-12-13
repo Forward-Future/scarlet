@@ -665,6 +665,66 @@ describe("the workspace and its column of edits", () => {
     expect(shown().querySelectorAll("ol > li")).toHaveLength(2);
   });
 
+  it("keeps completed stages above the answered question and the live stage below it", async () => {
+    const { db, data } = setupReview();
+    const task = db.tasks.find(t => t.id === "task_running")!;
+    const stage = (stage: string, activity: string) => ({ type: "log" as const, text: activity,
+      data: { kind: "editor_progress", stage, activity, stageResult: activity } });
+    const short = "Which version should I use?";
+    const question = { type: "question" as const, text: "There are two takes. " + short };
+    const answer = { type: "answer" as const, text: "Use the second one." };
+    const history = ["Audio", "Dialogue", "Pacing", "Titles"].map(name => stage(name, "Checked the footage"));
+    const events = [...history, stage("Final check", "Checking the ending"), question, answer];
+    const update = (state: Task["state"], taskEvents = events) => useProjectStore.setState({ current: {
+      ...data, tasks: [{ ...task, state, question: null }], changes: [], notes: [], taskEvents: { [task.id]: taskEvents },
+    } });
+    update("running");
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const click = (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
+    await click(`.review-rail [data-run="${task.id}"] > button`);
+    const panel = container.querySelector("#conversation-panel")!;
+    const toggle = () => panel.querySelector<HTMLButtonElement>(".answered-question")!;
+    const order = () => [...panel.querySelectorAll(".stage-title, .answered-question, .is-yours, .stage-heading strong, [role=status]")]
+      .map(el => el.textContent);
+    expect(order()).toEqual(["Dialogue", "Pacing", "Titles", short, answer.text, "Final check", "Reading your answer"]);
+    expect(panel.querySelectorAll(".run-stop")).toHaveLength(1);
+    expect(panel.querySelector(".composer-ask")).toBeNull();
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    await click("#conversation-panel .answered-question");
+    expect(toggle().textContent).toBe(question.text);
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    await click("#conversation-panel .request-stages > button");
+    expect(order()).toEqual(["Audio", "Dialogue", "Pacing", "Titles", question.text, answer.text, "Final check", "Reading your answer"]);
+    await click("#conversation-panel .answered-question");
+    expect(toggle().textContent).toBe(short);
+    await act(async () => update("done"));
+    expect(panel.querySelector(".progress-history-toggle")).toBeTruthy();
+    expect(panel.querySelectorAll(".is-yours")).toHaveLength(1);
+    expect(toggle().textContent).toBe(short);
+    expect(panel.querySelector(".run-stop")).toBeNull();
+  });
+
+  it("keeps successive answers above the queue status and the resumed step without stages", async () => {
+    const { db, data } = setupReview();
+    const task = db.tasks.find(t => t.id === "task_running")!;
+    const events = [
+      { type: "question" as const, text: "Keep the intro?" }, { type: "answer" as const, text: "Yes" },
+      { type: "question" as const, text: "Two options. Which title?" }, { type: "answer" as const, text: "The shorter one" },
+    ];
+    const update = (state: Task["state"]) => useProjectStore.setState({ current: { ...data, tasks: [{ ...task, state }],
+      changes: [], notes: [], taskEvents: { [task.id]: events } } });
+    update("running");
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => container.querySelector<HTMLButtonElement>(`.review-rail [data-run="${task.id}"] > button`)!.click());
+    const panel = container.querySelector("#conversation-panel")!;
+    const order = () => [...panel.querySelectorAll(".answered-question, .is-yours, .req [role=status]")].map(el => el.textContent);
+    const exchange = ["Keep the intro?", "Yes", "Which title?", "The shorter one"];
+    expect(order()).toEqual([...exchange, "Reading your answer"]);
+    expect(panel.querySelector(".answered-question")!.hasAttribute("aria-expanded")).toBe(false);
+    await act(async () => update("queued"));
+    expect(order()).toEqual([...exchange, "Queued"]);
+  });
+
   it("keeps an edit question, its answer and a later conversation follow-up in order", async () => {
     const { data } = setupReview();
     const first = Task.parse({ id: "original", projectId: PRJ, kind: "edit", agent: "claude",

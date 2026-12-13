@@ -21,7 +21,7 @@ import { aboutOne, aimOf, closingReply, notesStillAsked, threadRuns, waitingToSt
 import { runIsActive, spentLabel } from "../../lib/taskRun";
 import { firstCutDeliveries, isRecheck, isRedo, requestTarget, revisionTarget, threadConversation, type Thread, type ThreadEntry } from "../../lib/threads";
 import { useKeptAfterStop } from "../../lib/revisionNotices";
-import { useSameItems } from "../../lib/uiHooks";
+import { useClippedExpand, useSameItems } from "../../lib/uiHooks";
 import { useNearView } from "../../lib/useNearView";
 import { useProjectStore } from "../../stores/project";
 import { useShownCut } from "../../stores/shownCut";
@@ -39,6 +39,26 @@ import { ReportLink } from "../../components/shell/ReportLink";
 
 /** What the chat says of how a run ended that a request's block doesn't read out: its heading says it stopped or couldn't finish. */
 const UNSAID = /^(?:Edit stopped\.|Edit resumed\.|Scarlet couldn’t finish this edit\.)$/;
+
+// Use Scarlet's actual question sentence when it gave some background first. Keep compound
+// questions together, and let the available width decide when a single sentence needs a disclosure.
+function questionPreview(text: string) {
+  if (!Intl.Segmenter) return text;
+  const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(text);
+  const questions = [...sentences].filter(({ segment }) => /[?？؟]/u.test(segment));
+  return questions.length === 1 ? questions[0]!.segment.trim() : text;
+}
+
+function AnsweredQuestion({ text }: { text: string }) {
+  const preview = useMemo(() => questionPreview(text), [text]);
+  const { ref, open, opens, toggle } = useClippedExpand<HTMLSpanElement>(text);
+  const expandable = preview !== text || opens;
+  return <button type="button" className="req-say is-quiet answered-question" disabled={!expandable}
+    aria-expanded={expandable ? open : undefined} onClick={toggle}>
+    <span ref={ref}>{open ? text : preview}</span>
+    {expandable && <Icon name="chevron" size={11} />}
+  </button>;
+}
 
 /** "Learned for <skill>". What the rule came from ("from 3 cuts you rejected") is said in Learnings, not in the chat. */
 function learnedLead(skill: string | undefined): string {
@@ -462,6 +482,8 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     const request = mine.find((e): e is Extract<ThreadEntry, { kind: "request" }> => e.kind === "request");
     // Scarlet's words for the editor: its reply, a question and the answer it got, a suggestion to play, why it stopped.
     const said: ReactNode[] = [];
+    let questionTask: string | undefined;
+    let answeredThrough = 0;
     // Whether those words say what the request came to: a reply, or a suggestion to play.
     let told = false;
     // A suggestion of this request's is waiting to be played: its heading says so.
@@ -564,12 +586,18 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
           said.push(<Said key={i} className="req-say" text={e.fullText ?? e.text} trail={i === lastInlineAgentIdx ? jumpPill : undefined} full />);
         }
       }
-      // A question still waiting isn't in the chat: it sits on top of the message box, which answers
-      // it, and the band's dot says it waits (the editor's choice, 2026-11-24). Once answered it stays, quiet, so the
-      // history still reads.
-      else if (e.kind === "question") { if (e.answered) said.push(<p key={i} className="req-say is-quiet">{e.text}</p>); }
-      // The editor's answer is their message: two lines at most, and a click opens the rest.
-      else if (e.kind === "answer") said.push(<Said key={i} className="req-say is-yours" text={e.text} />);
+      // Unanswered questions stay on the message box. A standalone message from the old
+      // Steer control is also an "answer", but shouldn't move the live step on its own.
+      else if (e.kind === "question" && e.answered) {
+        questionTask = e.taskId;
+        said.push(<AnsweredQuestion key={i} text={e.text} />);
+      } else if (e.kind === "answer") {
+        said.push(<Said key={i} className="req-say is-yours" text={e.text} />);
+        if (questionTask && e.taskId === questionTask) {
+          answeredThrough = said.length;
+          questionTask = undefined;
+        }
+      }
       // An applied change is on the card's last row. A suggestion still says what it is and how to play it. A pass's
       // own proposals are its line, except a suggestion it left that isn't cuts to call: nothing else would show it.
       else if (e.kind === "change" && e.change.state !== "approved" && !isOpenPass(e.change, allTasks)
@@ -740,10 +768,14 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     const createdMixes = createdMixesForRun(run, { events, allTasks, branches, activeBranch, editingPaused: Boolean(editingPaused) });
     const createdMixNotice = createdMixes.length > 0
       ? <CreatedMixLinks mixes={createdMixes} onOpen={actions.openMix} /> : null;
+    // Keep the conversation in order through the last answer. Later messages and results
+    // still follow the work, and finished runs keep one conversation below folded history.
+    const beforeLive = answeredThrough && (isWorking(task.state) || task.state === "queued")
+      ? <div className="req-said is-answered">{said.splice(0, answeredThrough)}</div> : undefined;
     const bundle = stoppedEdits.length ? <RevisionRecovery projectId={projectId} thread={thread} task={task}
       root={run.root} actions={actions} edits={stoppedEdits} recovery={recovery} /> : <RunBundle task={task} events={events[task.id] ?? []} attempts={run.attempts} changes={thread.changes} finalChange={final} banded={headed} under={isRevision} callTime={actions.callTime}
         showStages={showStages && !!request} onExpandHistory={expandHistory}
-        say={said.length ? <div className="req-said">{said}</div> : undefined} told={told || (!runEnded(task) && createdMixes.length > 0)} result={rows} recovery={recovery}
+        beforeLive={beforeLive} say={said.length ? <div className="req-said">{said}</div> : undefined} told={told || (!runEnded(task) && createdMixes.length > 0)} result={rows} recovery={recovery}
         // On a revision bubble whose header already names and opens the edit, skip
         // repeating the edit title when Scarlet already replied. If a revision finishes silently with no reply or note,
         // show "Updated to v2" (or "Updated") rather than echoing the user's prompt from the change summary.
