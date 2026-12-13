@@ -3,9 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createProject, emptyTimeline, makeMediaClip } from "@scarlet/timeline";
-import { resolveFfmpeg, runCapture } from "./exec.js";
+import { resolveFfmpeg, resolveFfprobe, runCapture } from "./exec.js";
 import { buildFilterGraph } from "./graph.js";
 import { nativePlan } from "./nativePlan.js";
+import { renderRange } from "./render.js";
 
 const width = 128, height = 72, fps = 30;
 const frameBytes = width * height * 3 / 2;
@@ -69,4 +70,34 @@ it.each([30, 24])("matches a whole 360° pan across independent sections at %i s
   expect(await nativePlan(project, timeline, {
     mediaRoot: dir, start: 0, count: 48, width, height, format: "jpeg",
   })).toBeUndefined();
+});
+
+it("exports all 60 frames of a 360° pan with a speed ramp", async () => {
+  const file = "sphere-ramp.mp4";
+  await ff("-f", "lavfi", "-i", `testsrc2=s=256x128:r=${fps}:d=3`,
+    "-c:v", "libx264", "-qp", "0", "-bf", "0", path.join(dir, file));
+  const project = createProject("Sphere", { width, height, fps });
+  project.media = [{
+    id: "sphere", kind: "video", name: "Panorama", path: file, width: 256, height: 128,
+    projection: "equirectangular", fps, duration: 3, hasAudio: false, hasAlpha: false,
+  }];
+  const timeline = emptyTimeline(project.id);
+  const camera = { yaw: -45, pitch: 0, roll: 0, fov: 90 };
+  timeline.tracks[0]!.clips = [makeMediaClip("sphere", 0, 3, 0, {
+    sphericalCamera: { ...camera, keyframes: [
+      { ...camera, time: 0, ease: "linear" },
+      { ...camera, yaw: 45, time: 2, ease: "linear" },
+    ] },
+    speedKeyframes: [
+      { time: 0, speed: 1, ease: "linear" },
+      { time: 2, speed: 2, ease: "linear" },
+    ],
+  })];
+  const output = path.join(dir, "sphere-ramp-export.mp4");
+  await renderRange(project, timeline, { start: 0, end: 2 }, output, {
+    mediaRoot: dir, quality: "delivery", hwaccel: "off",
+  });
+  const { stdout } = await runCapture(resolveFfprobe(), ["-v", "error", "-count_frames", "-select_streams", "v:0",
+    "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", output]);
+  expect(Number(stdout.toString().trim())).toBe(60);
 });
