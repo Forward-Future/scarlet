@@ -32,6 +32,7 @@ import { cacheLabel, cachePercent, useSourceCaches } from "../components/media/s
 import { useMediaProcessing } from "../components/media/useMediaProcessing";
 import { ComputerIcon } from "../components/ui/ComputerIcon";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
+import { TipButton } from "../components/ui/TipButton";
 import { ConfirmDialog, EmptyState, Icon, InlineError } from "../components/ui/primitives";
 import { ReportLink } from "../components/shell/ReportLink";
 
@@ -266,12 +267,10 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
 
   const canBrowse = !!remoteComputer || onlinePeers.length > 0;
   const browseLabel = remoteComputer ? `From ${remoteComputer.name}` : "From another computer…";
-  const browseIcon = remoteComputer ? <ComputerIcon device={remoteComputer} size={12} /> : <Icon name="desktop-pc" size={12} />;
   const showHeaderAdd = media.length > 0 || !!localImport || sends.length > 0 || driveActive;
-  const driveButton = showDrive && <button type="button" className={`btn-ghost${showHeaderAdd ? " media-header-add" : ""}`} disabled={adding}
-    title="Add files from Google Drive" onClick={() => setDrivePickerProject(current.id)}>
-    <GoogleDriveMark size={13} /> Google Drive
-  </button>;
+  const browseSize = showHeaderAdd ? 16 : 12;
+  const browseIcon = remoteComputer ? <ComputerIcon device={remoteComputer} size={browseSize} /> : <Icon name="desktop-pc" size={browseSize} />;
+  const openDrive = () => setDrivePickerProject(current.id);
   const headerControls = (showHeaderAdd || (clips.length === 0 && processing.available)) ? (
     <>
       {clips.length === 0 && processing.available && (
@@ -281,14 +280,18 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
         </button>
       )}
       {showHeaderAdd && canBrowse && (
-        <button type="button" className="btn-ghost media-header-add media-header-remote" disabled={adding}
-          title={remoteComputer ? `Add videos already on ${remoteComputer.name}` : "Add videos from another computer"} onClick={() => setRemotePickerOpen(true)}>
-          {browseIcon}<span>{browseLabel}</span>
-        </button>
+        <TipButton className="btn-icon" disabled={adding} aria-label={browseLabel}
+          tip={remoteComputer ? `Add videos already on ${remoteComputer.name}` : "Add videos from another computer"} onClick={() => setRemotePickerOpen(true)}>
+          {browseIcon}
+        </TipButton>
       )}
-      {showHeaderAdd && driveButton}
-      {(media.length > 0 || driveActive) && <button type="button" className="btn-ghost media-header-add" aria-describedby="media-file-types" disabled={adding} onClick={addFiles}>
-        <Icon name="upload" size={12} /> Add files
+      {showHeaderAdd && showDrive && (
+        <TipButton className="btn-icon" disabled={adding} tip="Add files from Google Drive" onClick={openDrive}>
+          <GoogleDriveMark size={16} />
+        </TipButton>
+      )}
+      {(media.length > 0 || driveActive) && <button type="button" className="btn-ghost ml-1" aria-describedby="media-file-types" disabled={adding} onClick={addFiles}>
+        <Icon name="plus" size={14} /> Add files
       </button>}
     </>
   ) : null;
@@ -459,7 +462,7 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
     <div className="media-view">
       {headerSlot && IS_DESKTOP && !IS_MOCK && !activeDevice && (
         <WatchedFolders key={"watch-" + current.id} projectId={current.id} projectName={current.project.name} header={headerSlot}
-          compact={showHeaderAdd && canBrowse} notice={notice} />
+          compact={showHeaderAdd} notice={notice} />
       )}
       {inDrawer ? (headerSlot && headerControls ? createPortal(headerControls, headerSlot) : null) : (
         headerControls && <div className="mb-2 flex flex-wrap items-center justify-end gap-2">{headerControls}</div>
@@ -481,7 +484,9 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
             <button type="button" className="btn-primary" aria-describedby="media-file-types" disabled={adding} onClick={addFiles}>
               <Icon name="upload" /> Choose files
             </button>
-            {driveButton}
+            {showDrive && <button type="button" className="btn-ghost" disabled={adding} title="Add files from Google Drive" onClick={openDrive}>
+              <GoogleDriveMark size={13} /> Google Drive
+            </button>}
             {canBrowse && <button type="button" className="btn-ghost" disabled={adding} onClick={() => setRemotePickerOpen(true)}>
               {browseIcon} {browseLabel}
             </button>}

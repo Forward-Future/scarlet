@@ -648,8 +648,8 @@
    below. Active processing shows aligned micro-meters inside each card with Pause/Resume right on the Raw files
    header; finished healthy Cached/Transcribed words stay tucked away at rest with the Re-transcribe icon fading in on
    card hover or keyboard focus. */
-.media-header-add { padding: 4px 10px; font-size: 12px; }
-.media-header-remote > span:last-child { max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Center a linked computer's glyph and let the button's import hint own the entire hit area. */
+.drawer-head-actions .btn-icon > .computer-icon { margin: 0; pointer-events: none; }
 .media-empty .empty-state { border: 1px dashed rgba(255, 255, 255, .12); border-radius: 10px; background: rgba(255, 255, 255, .015); }
 .media-empty .empty-glyph { width: auto; height: auto; border: 0; background: none; }
 .media-sections { display: flex; flex-direction: column; gap: 12px; }
