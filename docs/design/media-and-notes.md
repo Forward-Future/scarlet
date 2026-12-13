@@ -12,7 +12,7 @@ New project and Media offer Google Drive when you can sign in here or the linked
 
 For a project on this device, Media offers From another computer when a linked computer is online, beside the file button in the empty view or the header. It opens the same linked libraries as New project. Videos already in the project are marked when Scarlet recognizes them. Selected videos copy here in the background, with progress and controls in Media.
 
-Media shows the [workspace warning](workspace.md) above the files when memory or disk space runs low (2026-12-12). A held transcription keeps its place and says which resource it needs. Each file keeps its Cancel action. After memory recovers, failed thumbnails in Media and the edit list get another try. Pictures already on screen stay in place.
+The [Computer problems icon](header-and-export.md) stays in the workspace header when Media opens (2026-12-13). Media shows no computer warnings. A held transcription keeps its place and says which resource it needs. Each file keeps its Cancel action. After memory recovers, failed thumbnails in Media and the edit list get another try. Pictures already on screen stay in place.
 
 During import, preparation, caching and transcription, a minute without measured progress offers the [report form](report-a-problem.md) below the meter. The percentage and Cancel button keep their places.
 

@@ -8,4 +8,6 @@ The edits column (`ReviewRail`) lists every request's edits, each under exactly 
 
 If an active request goes a minute without progress, Working offers one [Report a problem](report-a-problem.md) link under its rows. Several delayed requests share that link. Opening a conversation shows the prompt under that request's progress.
 
+In Working, each row follows only its own request, including retries and work handed off for that request. Starting a new session keeps the current activity in place. While handed-off work starts, the row names that work (2026-12-13).
+
 In Working, the timer for each edit or conversation starts when Scarlet starts work. Sending and waiting in the queue show only the request’s status beside any timeline time. If work pauses or goes back in the queue, the timer holds at the time already worked and continues from there when work resumes (2026-12-11).

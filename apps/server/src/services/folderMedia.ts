@@ -34,7 +34,7 @@ const compareNatural = (a: string, b: string) => a.localeCompare(b, undefined, {
  * Distinguish MPEG-TS video streams (`.ts`) from TypeScript source files by checking the 0x47 sync byte
  * at standard 188-byte (TS) or 192-byte (M2TS) packet boundaries.
  */
-export async function isMpegTsFile(filePath: string): Promise<boolean> {
+export async function isMpegTsFile(filePath: string, onError?: (error: unknown) => void): Promise<boolean> {
   let handle;
   try {
     handle = await open(filePath, "r");
@@ -52,7 +52,8 @@ export async function isMpegTsFile(filePath: string): Promise<boolean> {
       }
     }
     return false;
-  } catch {
+  } catch (error) {
+    onError?.(error);
     return false;
   } finally {
     await handle?.close().catch(() => undefined);
@@ -60,10 +61,10 @@ export async function isMpegTsFile(filePath: string): Promise<boolean> {
 }
 
 /** Whether a file inside a dropped folder is a video Scarlet should import. */
-export async function isVideoFile(filePath: string): Promise<boolean> {
+export async function isVideoFile(filePath: string, onError?: (error: unknown) => void): Promise<boolean> {
   const ext = extname(filePath).toLowerCase();
   if (VIDEO_EXTENSIONS.has(ext)) return true;
-  if (ext === ".ts") return isMpegTsFile(filePath);
+  if (ext === ".ts") return isMpegTsFile(filePath, onError);
   return false;
 }
 

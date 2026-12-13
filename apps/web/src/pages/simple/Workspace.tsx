@@ -22,7 +22,6 @@ import { STARTER_REQUEST_LIMIT } from "../../components/agent/skillSuggestions";
 import { sameQuestionRange, type QuestionTimeline } from "../../components/agent/QuestionText";
 import { useImportTranscription } from "../../components/media/TranscriptionAction";
 import { Dropzone, useImportCount, useUploader } from "../../components/media/UploadDropzone";
-import { ResourceWarning } from "../../components/media/ResourceWarning";
 import { MediaDrawer } from "../../components/media/MediaDrawer";
 import { useVideoCachingActive } from "../../components/media/MediaMenuItems";
 import { LearningsPanel, learningsToReview } from "../../components/review/LearningsPanel";
@@ -3376,7 +3375,6 @@ export function Workspace() {
     return displayClock ? parsed.flatMap(t => { const v = displayClock.toView(t); return v !== undefined ? [v] : []; }) : parsed;
   }));
   const chipClock = useMemo(() => messageDuration > 0 ? { duration: messageDuration, seek: seekMessageTime } : undefined, [messageDuration, seekMessageTime]);
-  const [reviewHeadingHost, setReviewHeadingHost] = useState<HTMLDivElement | null>(null);
   const [aimHost, setAimHost] = useState<HTMLElement | null>(null);
 
 
@@ -3959,7 +3957,7 @@ export function Workspace() {
       : null)}
     {!queueByComposer && !notesMode && queueRows}
   </div>;
-  const reviewList = <ReviewRail projectId={current.id} store={rail} headingHost={reviewHeadingHost} hidden={notesMode || !!conversation}
+  const reviewList = <ReviewRail projectId={current.id} store={rail} hidden={notesMode || !!conversation}
     sample={sampleChange && sampleDuration && cutDuration
       ? { changeId: sampleChange.id, before: sampleDuration, after: cutDuration } : undefined}
     conversations={{
@@ -4006,7 +4004,7 @@ export function Workspace() {
           storageKey="scarlet.conversationsWidth"
           initialWidth={width => width * .3125} minWidth={SIMPLE_RAIL_MIN}
           reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0}>
-          <SimpleHeader reviewHeadingRef={setReviewHeadingHost} projectName={current.project.name} importing={importing} importFailed={importFailed}
+          <SimpleHeader projectName={current.project.name} importing={importing} importFailed={importFailed}
             threadInput={conversation ? conversationQuestion ? "answer" : "reply" : replyThread ? activeAskedTask ? "answer" : "reply" : undefined} menuSays={menuSays} toLearn={toLearn}
             transcript={transcript} escClosesTranscript={escClosesTranscript && !hasMarkedRange} setTranscript={setTranscript}
             setPanel={setPanel} openLearnings={() => { setLearnFocus(undefined); setPanel("learnings"); }}
@@ -4016,7 +4014,6 @@ export function Workspace() {
           {panel === "learnings" && <LearningsPanel focus={learnFocus} onOpenDecision={openDecision} onClose={() => { setPanel(null); setLearnFocus(undefined); }} />}
           {panel === "transitions" && <TransitionsPanel onClose={() => setPanel(null)} />}
           {/* A pause of caching isn't said here: the editor chose it, and the menu's Resume caching row says it. */}
-          {panel !== "media" && <ResourceWarning />}
           {(importFailed || menuError) && <div className="simple-banner" role="status">
             <span>{menuError || "Some files need attention."}</span>
             {importFailed && !menuError && <button type="button" className="simple-link" onClick={() => setPanel("media")}>View media</button>}

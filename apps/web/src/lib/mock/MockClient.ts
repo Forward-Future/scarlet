@@ -227,6 +227,10 @@ export class MockClient implements ScarletApi {
         })),
     })), folderVideos: [] });
   }
+  async checkFolderVideo(_videoId: string) {
+    this.requireAuth();
+    return { ready: true as const };
+  }
   folderVideoFrameUrl(videoId: string, _w = 160): string {
     return this.frameUrl(videoId, 0);
   }

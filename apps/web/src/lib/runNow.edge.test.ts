@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { TaskEvent } from "@scarlet/shared";
-import { runNow, STARTING, waitingOnHandOff } from "./runNow";
+import { runNow, waitingOnHandOff } from "./runNow";
 
 const tool = (name: string, input?: unknown): TaskEvent => ({ type: "tool", text: name, data: { tool: `scarlet.${name}`, input } as TaskEvent["data"] });
 const log = (text: string, data?: TaskEvent["data"]): TaskEvent => ({ type: "log", text, ...(data && { data }) });
@@ -77,10 +77,10 @@ it("walks back past Scarlet's empty or opening notes and log lines with no words
   expect(runNow([tool("notes_list"), { type: "plan", text: "" }])).toBe("Reading your notes");
 });
 
-it("says nothing for a run with no events and a getting-started line before the first call", () => {
+it("leaves the fallback to the task state when startup and unnamed calls are the only events", () => {
   expect(runNow([])).toBeUndefined();
-  expect(runNow([tool("custom_thing"), log("", { kind: "init" })])).toBe(STARTING);
-  expect(runNow([log("", { kind: "init" }), tool("custom_thing")])).toBe(STARTING);
+  expect(runNow([tool("custom_thing"), log("", { kind: "init" })])).toBeUndefined();
+  expect(runNow([log("", { kind: "init" }), tool("custom_thing")])).toBeUndefined();
 });
 
 it("passes over a wait whose end came later and still says one for another file", () => {

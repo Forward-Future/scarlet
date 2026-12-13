@@ -94,8 +94,16 @@ it("passes over background counts and saved edits", () => {
   ])).toBe("Applying the dialogue cuts");
 });
 
-it("says when Scarlet starts, thinks, waits or reconnects", () => {
-  expect(runNow([log("Codex session started", { kind: "init" })])).toBe("Getting started");
+it("keeps the current activity when a session starts mid-edit", () => {
+  const init = log("Session started", { kind: "init" });
+  expect(runNow([init])).toBeUndefined();
+  expect(runNow([tool("graphic_render"), init])).toBe("Drawing a graphic");
+  for (const search of ["web_search", "search_web"]) {
+    expect(runNow([tool("graphic_get"), tool(search)])).toBe("Searching the web");
+  }
+});
+
+it("says when Scarlet thinks, waits or reconnects", () => {
   expect(runNow([tool("project_get"), log("", { kind: "reasoning" })])).toBe("Thinking");
   expect(runNow([log("Reconnecting… 2/5", { kind: "connection" })])).toBe("Reconnecting to the model");
   const waiting = log("Waiting for the transcript", { kind: "media_wait", wait: "transcript", mediaId: "cam" });
