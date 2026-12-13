@@ -1057,6 +1057,50 @@ describe("the workspace and its column of edits", () => {
     }
   });
 
+  describe("first edit result", () => {
+    const done = () => container.querySelector<HTMLButtonElement>(".review-rail-foot > .review-sec:last-of-type")!;
+    const result = () => container.querySelector<HTMLButtonElement>(".first-edit-result button");
+
+    async function renderCuts(requests: number, sample = false) {
+      const { data } = setupReview();
+      const changes = data.changes.filter(c => c.state === "approved").map(c => ({ ...c, taskId: "tighten" }));
+      const task = Task.parse({ id: "tighten", projectId: PRJ, kind: "edit", agent: "claude", state: "done",
+        instruction: "Tighten the interview", createdBy: { type: "human", name: "Editor" }, context: sample ? { sample: true } : {},
+        changeIds: changes.map(c => c.id), createdAt: "2026-11-24T10:00:00.000Z" });
+      vi.mocked(api.threadEdits).mockResolvedValue({ version: data.project.head!, edits: changes.map((c, i) => ({
+        changeId: c.id, spot: 0, kind: "cut" as const, label: i ? "Pause" : "False start",
+        range: { start: i * 4, end: i * 4 + 2 }, previous: [],
+      })) });
+      useUiStore.getState().setEditorUsage(requests);
+      useProjectStore.setState({ current: { ...data, tasks: [task], changes, notes: [] } });
+      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    }
+
+    it("takes a new editor to the cuts from both saves and stays dismissed after Done closes", async () => {
+      await renderCuts(1);
+      expect(done().getAttribute("aria-expanded")).toBe("false");
+      expect(result()?.textContent).toBe("See cuts in Done");
+      await act(async () => result()!.click());
+      expect(done().getAttribute("aria-expanded")).toBe("true");
+      const rows = container.querySelectorAll('.review-sec-body[aria-label="Done"] button.simple-edit');
+      expect(rows).toHaveLength(2);
+      expect(rows[0]?.textContent).toContain("False start");
+      expect(rows[1]?.textContent).toContain("Pause");
+      await act(async () => done().click());
+      expect(done().getAttribute("aria-expanded")).toBe("false");
+      expect(result()).toBeNull();
+    });
+
+    it.each(["the sample", "an experienced editor"])("leaves the result out for %s even with Done folded", async mode => {
+      const sample = mode === "the sample";
+      await renderCuts(sample ? 1 : 3, sample);
+      if (sample) await act(async () => done().click());
+      expect(done().textContent).toContain("2");
+      expect(done().getAttribute("aria-expanded")).toBe("false");
+      expect(result()).toBeNull();
+    });
+  });
+
   it("steps through applied and kept edits in video order in Done without offering Keep or Unkeep on safe edits", async () => {
     const { data } = setupReview();
     const change = data.changes.find(c => c.id === "chg_approved_2")!;

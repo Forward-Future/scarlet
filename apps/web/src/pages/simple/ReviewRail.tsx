@@ -1,6 +1,6 @@
 import { ConversationButton, editConversation, finishListEntrances, WorkingStep, useConversationListRef, type ConversationList } from "./Conversations";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { Task } from "@scarlet/shared";
+import type { Task, Thread } from "@scarlet/shared";
 import { showRequestInChat } from "../../lib/showRequestInChat";
 import { recordRevisionReceipt, useRevisionReceipt } from "../../lib/revisionNotices";
 import { AimRow, AimWords } from "../../components/review/AimRow";
@@ -17,6 +17,8 @@ import { clock as clockLabel } from "../../lib/format";
 import { isWorkingTask } from "../../lib/taskRun";
 import { useArrivingRows, useLeavingRows } from "./lowRiskFold";
 import { useProjectStore } from "../../stores/project";
+import { useUiStore } from "../../stores/ui";
+import { FirstEditResult } from "./FirstEditResult";
 import { doneInTimelineOrder, type RailSection, type RailStore, type UnifiedRailRow } from "./railStore";
 import { letGo, type HoveredReviewRow, type Nest } from "./types";
 import { WorkingElapsed } from "./WorkingElapsed";
@@ -115,12 +117,14 @@ function WorkingRowPoster({ task, activeTaskId, chat, outcome, working, resolve 
   return <ReviewPoster src={resolve(task, inspectedMediaId)} chat={chat} outcome={outcome} working={working} />;
 }
 
-export function ReviewRail({ conversations, projectId, store, sample, open, onOpen, selected, spotlightRows, quietWorking = false, onStopWorking, onHover, hidden = false }: {
+export function ReviewRail({ conversations, projectId, store, sample, firstResult, open, onOpen, selected, spotlightRows, quietWorking = false, onStopWorking, onHover, hidden = false }: {
   projectId: string;
   conversations: ConversationList;
   store: RailStore;
   /** The original cut of the bundled sample, while it is still the video on screen. */
   sample?: { changeId: string; before: number; after: number };
+  /** The new editor’s first finished request on their own footage. */
+  firstResult?: Thread;
   open: { working: boolean; done: boolean };
   onOpen(section: "working" | "done", open: boolean): void;
   /** What is open on the card, so its row is kept in view. */
@@ -426,11 +430,18 @@ export function ReviewRail({ conversations, projectId, store, sample, open, onOp
     </b>}
   </>;
 
+  const resultRows = firstResult && !hidden && !reading && !selected && !working && !hasYouRows && !doneOpen
+    ? sections.low.filter(row => row.threadId === firstResult.id && row.open && !row.isMarker && !row.isCall && !row.rejected && !row.skipped)
+    : [];
+  const openDone = () => {
+    if (resultRows.length) useUiStore.getState().dismissFirstEditResult();
+    onOpen("done", true);
+  };
   const section = (name: "Working" | "Done", key: "working" | "done", count: number) => {
     const shown = (key === "done" ? doneOpen : open.working) && count > 0;
     return <>
       <button type="button" hidden={key === "working" && !count} className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
-        onClick={letGo(() => onOpen(key, !shown))}>
+        onClick={letGo(key === "done" && !shown ? openDone : () => onOpen(key, !shown))}>
         {sectionLabel(name, count, key === "working" && !shown ? workingBump : undefined)}
         <Icon name="chevron" size={10} />
       </button>
@@ -467,7 +478,9 @@ export function ReviewRail({ conversations, projectId, store, sample, open, onOp
                   example.open?.();
                 })}><Icon name="play" size={11} />See what changed</button>}
             </div>
-            : <p className="review-rail-end">That’s everything for now</p>
+            : firstResult && resultRows.length > 0
+              ? <FirstEditResult thread={firstResult} rows={resultRows} thumbnail={conversations.thumbnail} open={openDone} />
+              : <p className="review-rail-end">That’s everything for now</p>
         )}
       </div>
     </div>
