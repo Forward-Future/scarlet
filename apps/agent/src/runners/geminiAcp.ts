@@ -84,6 +84,10 @@ function contentText(content: unknown): string {
  */
 const AGY_ERROR = /^\n⚠ (.+)\n$/s;
 
+// This rejection can arrive without the usual wrapping newlines, or in pieces. Recognize only
+// the complete, standalone provider message so a quoted error or an editor-facing warning stays prose.
+const AGY_INVALID_ARGUMENT = /^\s*⚠\uFE0F?\s+(INVALID_ARGUMENT\s+\(code 400\):\s+Request contains an invalid argument\.)\s*$/u;
+
 /** Gemini went on after an error of agy's, so it didn't end the turn. It stays in the run's history. */
 function passTurnError(st: GeminiParseState, events: RunnerEvent[]) {
   if (st.turnError) events.push({ type: "log", text: st.turnError });
@@ -380,18 +384,25 @@ export function parseGeminiAcpUpdate(rawUpdate: unknown, st: GeminiParseState): 
     case "agent_message_chunk": {
       flushThought(st, events);
       const text = contentText(update.content ?? update.text);
-      if (!text) break;
+      if (!text || (st.turnError && !text.trim())) break;
       passTurnError(st, events);
       const error = AGY_ERROR.exec(text)?.[1]?.trim();
       if (error) {
         flushPartial(st, events);
         st.turnError = error;
-      } else st.partial += text;
+      } else {
+        st.partial += text;
+        const rejection = AGY_INVALID_ARGUMENT.exec(st.partial)?.[1];
+        if (rejection) {
+          st.partial = "";
+          st.turnError = rejection;
+        }
+      }
       break;
     }
     case "agent_thought_chunk": {
       const text = contentText(update.content ?? update.text);
-      if (!text) break;
+      if (!text || (st.turnError && !text.trim())) break;
       passTurnError(st, events);
       st.thought += text;
       break;
