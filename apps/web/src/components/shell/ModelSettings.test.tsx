@@ -82,6 +82,46 @@ it("sets a persistent default for new projects with the full model selector and 
   }
 });
 
+it("remembers the provider being browsed without changing the default or the current project", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const hosts = useHostsStore.getState(), prefs = useModelPreferences.getState(), ui = useUiStore.getState();
+  const host = buildDb().hosts[0]!;
+  const claude = { id: "claude" as const, installed: true, models: ["opus"] };
+  const ollama = { id: "ollama" as const, installed: true, loggedIn: true, models: ["local"] };
+  const setOnline = (online: boolean) => useHostsStore.setState({
+    status: "ready", hosts: [{ ...host, online: true, agents: online ? [claude, ollama] : [claude] }],
+  });
+  const defaultModel = { agent: claude.id, model: "opus" };
+  setOnline(true);
+  useModelPreferences.setState({ defaultProjectModel: defaultModel, hidden: [], shown: [], favorites: [] });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const visit = (key: number) => act(() => root.render(<MemoryRouter><ModelSettings key={key} /></MemoryRouter>));
+  const selectedTab = () => container.querySelector('[aria-label="Providers"] [aria-pressed="true"]')?.textContent;
+  try {
+    await visit(1);
+    expect(selectedTab()).toBe("Claude Code");
+    await act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Ollama"]')!.click());
+    await visit(2);
+    expect(selectedTab()).toBe("Ollama");
+    expect(container.textContent).toContain("Manage visible models");
+    expect(container.querySelector('input[type="search"]')?.getAttribute("placeholder")).toContain("Ollama");
+    // A temporary fallback during discovery must not overwrite the editor’s choice.
+    await act(() => setOnline(false));
+    expect(selectedTab()).toBe("Claude Code");
+    await visit(3);
+    await act(() => setOnline(true));
+    expect(selectedTab()).toBe("Ollama");
+    expect(useModelPreferences.getState().defaultProjectModel).toEqual(defaultModel);
+    expect(useUiStore.getState().agent).toEqual(ui.agent);
+  } finally {
+    await act(() => root.unmount());
+    useHostsStore.setState(hosts, true);
+    useModelPreferences.setState(prefs, true);
+    vi.unstubAllGlobals();
+  }
+});
+
 it("renders each model on one line and places disabled models below active ones", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const oldHosts = useHostsStore.getState();
@@ -550,6 +590,8 @@ it("offers sign-in in the model selector only for disconnected providers", async
     await act(async () => {});
     expect([...container.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Providers"] button')].map(b => b.textContent?.trim()))
       .toEqual(["Claude Code", "Gemini"]);
+    expect(button("Sign in with Google")).toBeDefined();
+    await act(() => button("Claude Code")!.click());
     expect(button("Sign in with Claude")).toBeDefined();
   } finally {
     await act(async () => root.unmount());

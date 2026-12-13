@@ -148,6 +148,23 @@ it("restores a default, favorites and tuning independently from a partial older 
   useModelPreferences.setState(useModelPreferences.getInitialState(), true);
 });
 
+it("restores the last provider browsed in Settings independently of the default model", async () => {
+  const prefs = useModelPreferences.getState();
+  const model = { agent: "claude", model: "opus" } as const;
+  prefs.setDefaultProjectModel(model);
+  prefs.setSettingsProvider("ollama");
+  const snapshot = localStorage.getItem("scarlet.modelPicker.v1")!;
+  useModelPreferences.setState(useModelPreferences.getInitialState(), true);
+  localStorage.setItem("scarlet.modelPicker.v1", snapshot);
+  await useModelPreferences.persist.rehydrate();
+  expect(useModelPreferences.getState()).toMatchObject({ settingsProvider: "ollama", defaultProjectModel: model });
+  localStorage.setItem("scarlet.modelPicker.v1", JSON.stringify({ state: { settingsProvider: "unknown", defaultProjectModel: model } }));
+  await useModelPreferences.persist.rehydrate();
+  expect(useModelPreferences.getState().settingsProvider).toBeUndefined();
+  expect(useModelPreferences.getState().defaultProjectModel).toEqual(model);
+  useModelPreferences.setState(prefs, true);
+});
+
 it("remembers explicitly showing a recommended model even if a later build stops recommending it", async () => {
   const key = "claude:opus";
   useModelPreferences.getState().setVisible([key], false);

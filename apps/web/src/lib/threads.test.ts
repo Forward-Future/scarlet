@@ -277,7 +277,9 @@ it("says why an edit's preview failed once, in the engine's own sentence, and sa
   // The engine's reason is a whole sentence on what failed: "Scarlet couldn’t" isn't said twice, and it sends nobody to the logs.
   expect(said("Scarlet couldn’t render this part of the video. Try once more.")).toBe("Scarlet couldn’t render this part of the video. Try once more.");
   expect(said("Scarlet can’t read “Camera” in this project’s files.")).toBe("Scarlet can’t read “Camera” in this project’s files.");
-  for (const error of [undefined, "ffmpeg exited with code 1", "render failed"]) expect(said(error)).toBe("Scarlet couldn’t prepare the preview for this edit.");
+  const update = "This copy of FFmpeg can’t preview or export video. Install FFmpeg 5.1 or later, then restart Scarlet and try again.";
+  expect(said(update)).toBe(update);
+  for (const error of [undefined, "ffmpeg exited with code 1", "ffmpeg -i movie.mp4", "render failed"]) expect(said(error)).toBe("Scarlet couldn’t prepare the preview for this edit.");
 });
 
 it("says why a run failed when its host or model gave a reason that reads, and nothing more when it gave none", () => {

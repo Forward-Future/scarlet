@@ -1572,6 +1572,9 @@ it("leaves audio options out of a silent timeline", async () => {
   await show(<ExportSheet hasCut onClose={() => {}} />);
   await click(buttonByText("Timeline")!);
   expect(container.textContent).toContain("A copy of the footage");
+  expect(container.textContent).toContain("open the Premiere XML file to trim picture and sound together");
+  expect(container.textContent).toContain("OTIO drops clip links, zooms and volume");
+  expect(container.textContent).not.toContain("To keep audio effects");
   expect(container.textContent).not.toContain("Audio options");
   expect(container.querySelector("#export-processed-audio")).toBeNull();
 });
@@ -1608,6 +1611,10 @@ it("offers a folder for another app under Timeline, saying what it holds and wha
   expect(container.querySelector("#export-resolution")).toBeNull();
   expect(container.textContent).toContain("A folder for finishing the video in DaVinci Resolve, Final Cut Pro or Premiere Pro.");
   expect(container.textContent).toContain("A copy of the footage");
+  expect(container.textContent).toContain("open the Premiere XML file to trim picture and sound together");
+  expect(container.textContent).toContain("OTIO drops clip links, zooms and volume");
+  expect(container.textContent).toContain("To keep audio effects, include processed audio below");
+  expect(container.textContent).toContain("FCPXML · Premiere XML · OTIO");
   await click(exportButton()!);
   expect(choose).toHaveBeenCalledExactlyOnceWith(data.project.name);
   expect(handoff).toHaveBeenCalledExactlyOnceWith(PRJ, data.project.head, "/Users/me/Exports/Interview");
