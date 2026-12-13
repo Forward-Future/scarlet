@@ -2,8 +2,6 @@
 
 Part of Scarlet's interface design record, which [AGENTS.md](../../AGENTS.md) lists. The editor chose what is written here: get their approval before changing a layout, a label or a shortcut it records, and when a design changes, change this file with it.
 
-In Export → Timeline, Premiere guidance appears before saving (2026-12-13). The Premiere XML links camera sound to picture for trimming. The sheet explains which edits to check, what OTIO loses, and how to include the finished sound as WAV files.
-
 The Media button also shows its amber dot while the project computer reports [low disk space or memory](workspace.md). Its hover names the shortage and says when transcription is waiting for it (2026-12-12).
 
 When several project tabs are open, picture tools, project info and the version picker move into the tab row before Grid (2026-12-11). The active tab already names the project, and the project menu still shows its full title. Keep the review count on the list and on inactive tabs. With one project, the controls stay above the player. The pencil opens the drawing tools, which stay visible while marking or while a mark remains.
@@ -13,6 +11,8 @@ In the workspace ⋯ menu, **Zoom** sits below App settings. Its − and + resiz
 With [Project tabs and grid](workspace.md) enabled and just one project open, the plus at the right end of the player controls, beside the mix picker, opens another project in a tab (2026-12-10).
 
 When the transcript narrows the player, the mix selector tightens the spacing around its name and aspect ratio before it falls back to the icon.
+
+In Export → Timeline, Premiere guidance appears before saving (2026-12-13). The Premiere XML links camera sound to picture for trimming. The sheet explains which edits to check, what OTIO loses, and how to include the finished sound as WAV files.
 
 In Export → Video, each quality button shows an estimated file size under its name (the editor asked on 2026-12-09). The estimates keep the label’s contrast, and the output summary at the foot uses the same gray as the other labels. All three estimates update with the resolution and range. An invalid range shows a dash in place of each estimate.
 
