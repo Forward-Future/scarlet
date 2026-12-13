@@ -13,13 +13,13 @@ export function sourcePanel(width: number, height: number) {
 interface Run extends SourcePlacement { fragments: number[] }
 function staticRuns(pieces: Piece[]): Run[] {
   const runs: Run[] = [];
-  for (const [i, { file, parentFile, companionFile, start, end, mediaId, top, bottom }] of pieces.entries()) {
+  for (const [i, { file, parentFile, companionFile, fullFrame, start, end, mediaId, top, bottom }] of pieces.entries()) {
     const last = runs.at(-1);
-    if (last && last.file === file && last.parentFile === parentFile && last.companionFile === companionFile && last.mediaId === mediaId &&
+    if (last && last.fullFrame === fullFrame && last.file === file && last.parentFile === parentFile && last.companionFile === companionFile && last.mediaId === mediaId &&
         Math.abs(last.end - start) < 1e-6 && JSON.stringify([last.top, last.bottom]) === JSON.stringify([top, bottom])) {
       last.end = end;
       last.fragments.push(i);
-    } else runs.push({ file, parentFile, companionFile, start, end, mediaId, top, bottom, fragments: [i] });
+    } else runs.push({ file, parentFile, companionFile, ...(fullFrame && { fullFrame }), start, end, mediaId, top, bottom, fragments: [i] });
   }
   return runs;
 }
@@ -37,11 +37,11 @@ export function composeSources(base: Project, original: Timeline, pieces: Piece[
   })) as [Track, Track, Track, Track];
   const [bed, card, reply, presenter] = layers;
   const used = new Set<string>();
-  function imageClip(track: Track, i: number, file: string, box: SourcePlacement["top"], start: number, end: number) {
+  function imageClip(track: Track, i: number, file: string, box: SourcePlacement["top"], start: number, end: number, fullFrame = false) {
     const image = images.get(file);
     assert(image?.kind === "image" && image.width && image.height && image.hasAudio === false, "Missing still " + file);
     const [x, y, right, bottom] = box, w = right - x, h = bottom - y;
-    assert(x >= 0 && y >= 0 && right <= width * 2 / 3 && bottom <= height &&
+    assert(x >= 0 && y >= 0 && right <= (fullFrame ? width : width * 2 / 3) && bottom <= height &&
       Math.abs(w / h - image.width / image.height) < 1e-6, "Source outside panel or distorted");
     used.add(file);
     const scale = (w / image.width) / Math.min(width / image.width, height / image.height);
@@ -50,6 +50,7 @@ export function composeSources(base: Project, original: Timeline, pieces: Piece[
   }
   for (const [i, piece] of pieces.entries()) {
     const { clip, track, start, end, sourceStart, sourceEnd } = piece;
+    if (piece.fullFrame) continue;
     const crop = crops.get(piece);
     assert(crop && start >= 0 && end <= beforeSeconds + 1e-6, "Invalid presenter range");
     const camera = makeMediaClip(clip.mediaId, sourceStart, sourceEnd, start, {
@@ -62,10 +63,11 @@ export function composeSources(base: Project, original: Timeline, pieces: Piece[
     presenter.clips.push(camera);
   }
   const runs = staticRuns(pieces);
-  for (const [i, { start, end, file, parentFile, companionFile, top, bottom }] of runs.entries()) {
+  for (const [i, { start, end, file, parentFile, companionFile, fullFrame, top, bottom }] of runs.entries()) {
     bed.clips.push({ id: "sourced_bed_" + i, kind: "color", timelineIn: start, timelineOut: end,
       color: mattes.get(file) ?? "#101012", enabled: true, opacity: 1 });
-    imageClip(card, i, parentFile ?? file, top, start, end);
+    assert(!fullFrame || (!parentFile && !companionFile), "A thread needs its presenter panel");
+    imageClip(card, i, parentFile ?? file, top, start, end, fullFrame);
     if (parentFile || companionFile) {
       assert(!(parentFile && companionFile) && bottom && top[3] < bottom[1], "Invalid second post panel");
       imageClip(reply, i, companionFile ?? file, bottom, start, end);

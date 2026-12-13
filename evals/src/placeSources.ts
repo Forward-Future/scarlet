@@ -34,7 +34,7 @@ if (isMain(import.meta.url)) void main(async () => {
   const { evidence, cues, files, blocked } = await verifyCaptures(base, duration, mediaRoot, dir, v["reel-index"], excluded);
   const images = new Map([...files].map(([file, f]) => [file, f.image]));
   const sizes = new Map([...images].map(([file, image]) => [file, { width: image.width!, height: image.height! }]));
-  const slots = planSourceLayout(cues, sizes, sourcePanel(width, height));
+  const slots = planSourceLayout(cues, sizes, sourcePanel(width, height), { width, height });
   const { pieces: original, dropped, alignment } = alignSources(base, edit, slots, blocked);
   const mattes = new Map<string, string>();
   if (matte) for (const [file, f] of files) if (f.reading) mattes.set(file, matte === "match" ? captureMatte(f.data) : matte);

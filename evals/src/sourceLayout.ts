@@ -4,11 +4,12 @@ import { merge, subtract, type Range } from "./intervals.ts";
 
 interface Size { width: number; height: number }
 interface Source { file: string; parentFile?: string }
-interface Cue extends Range { group?: boolean; mediaId: string; sources: readonly Source[] }
+interface Cue extends Range { fullFrame?: boolean; group?: boolean; mediaId: string; sources: readonly Source[] }
 export interface SourcePanel extends Size { x: number; y: number; gap: number }
 type Box = [left: number, top: number, right: number, bottom: number];
 
 export interface SourcePlacement extends Range, Source {
+  fullFrame?: boolean;
   mediaId: string;
   /** For independent posts, file goes above companionFile. A reply goes below parentFile. */
   companionFile?: string;
@@ -59,7 +60,7 @@ function threadsFor(cues: readonly Cue[]) {
  * reply so the parent stays still. Different recordings never share a clock or a parent.
  */
 export function planSourceLayout(
-  cues: readonly Cue[], sizes: ReadonlyMap<string, Size>, panel: SourcePanel,
+  cues: readonly Cue[], sizes: ReadonlyMap<string, Size>, panel: SourcePanel, canvas?: Size,
 ): SourcePlacement[] {
   const { x, y, width, height, gap } = panel;
   assert([x, y, width, height, gap].every(Number.isFinite) && width > 0 && height > gap && gap >= 0, "Invalid panel");
@@ -77,7 +78,7 @@ export function planSourceLayout(
   const plan: SourcePlacement[] = [];
   for (const [mediaId, recording] of recordings) {
     const rows: SourcePlacement[] = [];
-    for (const [root, { original, replies }] of threadsFor(recording)) {
+    for (const [root, { original, replies }] of threadsFor(recording.filter(c => !c.fullFrame))) {
       const ratio = aspect(root);
       let tallest = 0;
       for (const file of replies.keys()) tallest = Math.max(tallest, aspect(file));
@@ -97,6 +98,19 @@ export function planSourceLayout(
       }
     }
     for (const cue of recording) {
+      if (cue.fullFrame) {
+        const [source] = cue.sources;
+        assert(canvas && Number.isFinite(canvas.width) && Number.isFinite(canvas.height) &&
+          canvas.width > 0 && canvas.height > 0 && !cue.group && source && cue.sources.length === 1 &&
+          source.parentFile === undefined && Number.isFinite(cue.start) && Number.isFinite(cue.end) &&
+          cue.start >= 0 && cue.start < cue.end, "Expected one reading and a valid canvas");
+        const ratio = aspect(source.file);
+        const w = Math.min(canvas.width, canvas.height / ratio) * 0.92;
+        const left = (canvas.width - w) / 2, upper = (canvas.height - w * ratio) / 2;
+        rows.push({ mediaId, file: source.file, start: cue.start, end: cue.end, fullFrame: true,
+          top: [left, upper, canvas.width - left, canvas.height - upper] });
+        continue;
+      }
       if (!cue.group) continue;
       const [first, second] = cue.sources;
       assert(cue.sources.length === 2 && first && second && first.file !== second.file &&

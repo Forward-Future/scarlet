@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { checkCues, checkReadings, readingBrief, trace } from "../src/sourcePass.ts";
+import { checkCues, checkReadings, checkViewports, readingBrief, trace } from "../src/sourcePass.ts";
 
 const recordings = new Map([["speaker", 9], ["screen", 20]]);
 const speech = new Map([["speaker", 9]]);
@@ -105,4 +105,26 @@ it("preserves an explicit group without manufacturing a reply relationship", () 
     { ...group, sources: [second, second] }, { ...group, sources: [...cue.sources, { ...second, parentFile: saved.path }] }]) {
     expect(() => read(invalid)).toThrow();
   }
+});
+
+it("honors a request for the whole canvas only for one grounded reading", () => {
+  const scope = { speaker: "speaker", screen: "screen", ranges: [{ start: 0, end: 9 }] };
+  const one = { start: 2, end: 6, claim: "A question", file: saved.path, fullFrame: true };
+  const pass = checkReadings({ cues: [one] }, scope, origins);
+  expect(checkCues(pass, speech, origins, true).cues[0]).toMatchObject({ fullFrame: true });
+  expect(() => checkReadings({ cues: [{ ...one, fullFrame: "true" }] }, scope, origins)).toThrow();
+  expect(() => checkCues({ cues: [{ ...cue, fullFrame: true }] }, speech, origins)).toThrow();
+});
+
+it("checks moving crops against the sampled screen clock and the exact saved rectangle", () => {
+  const scope = { speaker: "speaker", screen: "screen", viewports: true, ranges: [{ start: 11, end: 20 }] };
+  const item = { start: 12, end: 17, claim: "Keep the controls", file: saved.path, layout: "fit" };
+  expect(readingBrief(scope, speech, recordings)).toContain("SCREEN source");
+  const plan = (row: unknown) => checkViewports({ cues: [row] }, scope, origins);
+  expect(plan(item).viewports[0]).toEqual({ start: 12, end: 17, file: saved.path,
+    area: saved.area, layout: "fit", sample: 15, why: "Keep the controls" });
+  expect(plan({ ...item, layout: "portrait" }).viewports[0]?.layout).toBe("portrait");
+  for (const row of [{ ...item, end: 15 }, { ...item, start: 16 }, { ...item, layout: "guess" },
+    { ...item, file: "elsewhere.png" }, { ...item, fullFrame: true }]) expect(() => plan(row)).toThrow();
+  expect(() => readingBrief({ ...scope, ranges: [{ start: 2, end: 23 }] }, speech, recordings)).toThrow();
 });

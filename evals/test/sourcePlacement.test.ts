@@ -188,3 +188,28 @@ it("keeps both images visible when adjacent groups only change the second origin
   expect(out.beforeSeconds).toEqual(out.afterSeconds);
   expect(out.timeline.tracks.slice(0, timeline.tracks.length)).toEqual(timeline.tracks);
 });
+
+it("can enlarge a single reading and return to the presenter using the identical capture", () => {
+  const { project, timeline } = fixture([0]);
+  const sources = [{ file: "one" }];
+  const one = { start: 1, end: 1.7, mediaId: "cam", sources, fullFrame: true };
+  const sizes = new Map([["one", { width: 1600, height: 250 }]]);
+  const screen = { width: 1920, height: 1080 };
+  const panel = sourcePanel(screen.width, screen.height);
+  const slots = planSourceLayout([one, { ...one, start: 1.7, end: 2.4, fullFrame: false }], sizes, panel, screen);
+  expect(slots[0]?.top[2]).toBeGreaterThan(1800);
+  expect(slots[1]?.top[2]).toBeLessThan(1280);
+  expect(() => planSourceLayout([one], sizes, panel)).toThrow();
+  expect(() => planSourceLayout([{ ...one, group: true }], sizes, panel, screen)).toThrow();
+  const { pieces } = alignSources(project, timeline, slots);
+  const images = new Map([["one", MediaAsset.parse({ id: "one", kind: "image", name: "one",
+    path: "one.png", width: 1600, height: 250, hasAudio: false, status: "ready" })]]);
+  const out = composeSources(project, timeline, pieces, images, new Map(pieces.map(p => [p, Transform.parse({})])));
+  expect(out.placements).toHaveLength(2);
+  expect(out.placements[0]?.fullFrame).toBe(true);
+  const camera = out.timeline.tracks.find(t => t.name === "Source | Presenter");
+  expect(camera?.clips).toHaveLength(1);
+  expect(camera?.clips[0]?.timelineIn).toBeCloseTo(0.7);
+  expect(out.timeline.tracks.slice(0, timeline.tracks.length)).toEqual(timeline.tracks);
+  expect(out.afterSeconds).toBe(out.beforeSeconds);
+});
