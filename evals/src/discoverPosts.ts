@@ -42,7 +42,7 @@ export function resultPages(grants: QueryGrant[], results: SearchResult[], keys:
 
 type Snapshot = { title: string; text: string; url: string; png: Buffer; postLinks?: string[] };
 type Capture = (args: { url: string; width: number; height: number; scale: number;
-  publicOnly: true; colorScheme: "light"; signal: AbortSignal }) => Promise<Snapshot>;
+  publicOnly: true; colorScheme: "light" | "dark"; signal: AbortSignal }) => Promise<Snapshot>;
 
 // The model can select an opaque key, never the text to send or a destination.
 // The catalog must come from the operator, outside the task artifact directory.
@@ -73,13 +73,14 @@ export function originalId(link: string) {
 }
 
 export async function discover(catalog: Grant[], keys: string[], capture: Capture,
-  save: (name: string, png: Buffer) => Promise<void>) {
+  save: (name: string, png: Buffer) => Promise<void>, theme: "light" | "dark" = "light") {
+  assert(theme === "light" || theme === "dark", "Unknown post theme");
   const pages = approvedPages(catalog, keys);
   const leads = new Map<string, Set<string>>();
   const misses: string[] = [];
   const visits: { url: string; ids: string[] }[] = [];
-  const shot = (url: string, width: number, height: number, scale: number) =>
-    capture({ url, width, height, scale, publicOnly: true, colorScheme: "light", signal: AbortSignal.timeout(32_000) });
+  const shot = (url: string, width: number, height: number, scale: number, colorScheme: "light" | "dark" = "light") =>
+    capture({ url, width, height, scale, publicOnly: true, colorScheme, signal: AbortSignal.timeout(32_000) });
   for (const url of pages) {
     const result = await shot(url, 1280, 940, 1).catch(() => undefined);
     if (!result || new URL(result.url).origin !== new URL(url).origin) { misses.push(url); continue; }
@@ -96,8 +97,8 @@ export async function discover(catalog: Grant[], keys: string[], capture: Captur
   const posts: { id: string; embed: string; pages: string[]; file: string; sha256: string }[] = [];
   assert(leads.size <= 64, "Too many originals. Narrow the public catalog and retry.");
   for (const [id, origins] of leads) {
-    const embed = "https://platform.twitter.com/embed/Tweet.html?id=" + id + "&theme=light";
-    const result = await shot(embed, 560, 900, 2).catch(() => undefined);
+    const embed = "https://platform.twitter.com/embed/Tweet.html?id=" + id + "&theme=" + theme;
+    const result = await shot(embed, 560, 900, 2, theme).catch(() => undefined);
     if (!result || result.url !== embed || !result.text.trim() ||
         /^(?:this (?:post|tweet) is unavailable|something went wrong|log in to (?:x|twitter)|nothing to see here|post not found)\b/i.test(result.text.trim()) ||
         result.png.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a") {
@@ -113,9 +114,10 @@ export async function discover(catalog: Grant[], keys: string[], capture: Captur
 
 if (isMain(import.meta.url)) void main(async () => {
   const { values } = cli({ yes: { type: "boolean" }, catalog: { type: "string" },
-    results: { type: "string" }, keys: { type: "string" }, out: { type: "string" } },
-    "discoverPosts.ts --yes --catalog APPROVED_FILE [--results PROVIDER_RESULTS] --keys key1,key2 --out NEW_DIR");
-  const { yes, catalog, keys, out } = values;
+    theme: { type: "string" }, results: { type: "string" }, keys: { type: "string" }, out: { type: "string" } },
+    "discoverPosts.ts --yes --catalog APPROVED_FILE [--results PROVIDER_RESULTS] [--theme light|dark] --keys key1,key2 --out NEW_DIR");
+  const { yes, catalog, keys, out, theme = "light" } = values;
+  assert(theme === "light" || theme === "dark", "Unknown post theme");
   assert(yes && catalog && keys && out, "Choose a per-run grant and new output path");
   const selected = keys.split(",");
   const input = JSON.parse(await readFile(catalog, "utf8"));
@@ -124,10 +126,10 @@ if (isMain(import.meta.url)) void main(async () => {
     : input;
   const pages = approvedPages(grants, selected);
   await mkdir(out, { mode: 0o700 });
-  writeJson(join(out, "request.json"), { selected, pages }, out);
+  writeJson(join(out, "request.json"), { selected, pages, theme }, out);
   const { capturePage } = await import("../../packages/render/dist/graphic.js");
   const report = await discover(grants, selected, capturePage, (file, png) =>
-    writeFile(join(out, file), png, { flag: "wx", mode: 0o600 }));
+    writeFile(join(out, file), png, { flag: "wx", mode: 0o600 }), theme);
   writeJson(join(out, "discovery.json"), report, out);
   console.log(report.visits.length, "public pages,", report.posts.length, "candidate posts,", report.misses.length, "unavailable.");
 });

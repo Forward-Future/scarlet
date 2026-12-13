@@ -168,3 +168,23 @@ it("never joins deliberate gaps, excluded speech or picture, missing slots, soci
     expect(join().bridges, reason).toHaveLength(0);
   }
 });
+
+it("keeps both images visible when adjacent groups only change the second original", () => {
+  const { project, timeline } = fixture([0]);
+  const images = new Map(["a", "b", "c"].map(id => [id, MediaAsset.parse({
+    id, kind: "image", name: id, path: id + ".png", width: 600, height: 300, hasAudio: false, status: "ready",
+  })]));
+  const sizes = new Map([...images.keys()].map(id => [id, { width: 600, height: 300 }]));
+  const slots = planSourceLayout(["b", "c"].map((file, i) => ({
+    mediaId: "cam", start: 1 + i * 0.7, end: 1.7 + i * 0.7,
+    sources: [{ file: "a" }, { file }], group: true,
+  })), sizes, sourcePanel(1920, 1080));
+  const { pieces } = alignSources(project, timeline, slots);
+  const out = composeSources(project, timeline, pieces, images, new Map(pieces.map(p => [p, Transform.parse({})])));
+  expect(out.placements.map(p => [p.mediaId, p.companionMediaId, p.parentMediaId])).toEqual([
+    ["a", "b", undefined], ["a", "c", undefined],
+  ]);
+  expect(out.used).toEqual(new Set(["a", "b", "c"]));
+  expect(out.beforeSeconds).toEqual(out.afterSeconds);
+  expect(out.timeline.tracks.slice(0, timeline.tracks.length)).toEqual(timeline.tracks);
+});

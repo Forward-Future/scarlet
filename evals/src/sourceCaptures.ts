@@ -16,7 +16,7 @@ import { checkCues } from "./sourcePass.ts";
 type Receipt = ReturnType<ReturnType<typeof matchReel>>;
 type Origin = { tool: "media_frame"; mediaId: string; t: number; area: unknown };
 interface Source { file: string; origin: Origin; author: string; parentFile?: string }
-interface Cue { mediaId: string; start: number; end: number; kind: string; sources: Source[]; gap?: string }
+interface Cue { group?: boolean; mediaId: string; start: number; end: number; kind: string; sources: Source[]; gap?: string }
 interface Fingerprint { project: string; head: string; skill: string }
 interface Evidence extends Fingerprint {
   task: string; model: string; effort: string; unchanged: boolean; cues: Cue[];

@@ -13,13 +13,13 @@ export function sourcePanel(width: number, height: number) {
 interface Run extends SourcePlacement { fragments: number[] }
 function staticRuns(pieces: Piece[]): Run[] {
   const runs: Run[] = [];
-  for (const [i, { file, parentFile, start, end, mediaId, top, bottom }] of pieces.entries()) {
+  for (const [i, { file, parentFile, companionFile, start, end, mediaId, top, bottom }] of pieces.entries()) {
     const last = runs.at(-1);
-    if (last && last.file === file && last.parentFile === parentFile && last.mediaId === mediaId &&
+    if (last && last.file === file && last.parentFile === parentFile && last.companionFile === companionFile && last.mediaId === mediaId &&
         Math.abs(last.end - start) < 1e-6 && JSON.stringify([last.top, last.bottom]) === JSON.stringify([top, bottom])) {
       last.end = end;
       last.fragments.push(i);
-    } else runs.push({ file, parentFile, start, end, mediaId, top, bottom, fragments: [i] });
+    } else runs.push({ file, parentFile, companionFile, start, end, mediaId, top, bottom, fragments: [i] });
   }
   return runs;
 }
@@ -62,13 +62,13 @@ export function composeSources(base: Project, original: Timeline, pieces: Piece[
     presenter.clips.push(camera);
   }
   const runs = staticRuns(pieces);
-  for (const [i, { start, end, file, parentFile, top, bottom }] of runs.entries()) {
+  for (const [i, { start, end, file, parentFile, companionFile, top, bottom }] of runs.entries()) {
     bed.clips.push({ id: "sourced_bed_" + i, kind: "color", timelineIn: start, timelineOut: end,
       color: mattes.get(file) ?? "#101012", enabled: true, opacity: 1 });
     imageClip(card, i, parentFile ?? file, top, start, end);
-    if (parentFile) {
-      assert(bottom && top[3] < bottom[1], "Missing reply panel");
-      imageClip(reply, i, file, bottom, start, end);
+    if (parentFile || companionFile) {
+      assert(!(parentFile && companionFile) && bottom && top[3] < bottom[1], "Invalid second post panel");
+      imageClip(reply, i, companionFile ?? file, bottom, start, end);
     }
   }
   if (runs.length) {
@@ -96,7 +96,8 @@ export function composeSources(base: Project, original: Timeline, pieces: Piece[
       return { start, end, sourceStart, sourceEnd, speechSourceStart, speechSourceEnd, dialogueClipId, sync, cameraClipId: clip.id };
     });
     return { ...run, cameraMediaId: mediaId, mediaId: images.get(run.file)!.id,
-      parentMediaId: run.parentFile && images.get(run.parentFile)!.id, sourcePieces };
+      parentMediaId: run.parentFile && images.get(run.parentFile)!.id,
+      companionMediaId: run.companionFile && images.get(run.companionFile)!.id, sourcePieces };
   });
   return { project, timeline, used, placements, beforeSeconds, afterSeconds };
 }

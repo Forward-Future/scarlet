@@ -18,7 +18,8 @@ export function indexPosts({ visits, posts }: Report) {
     "Expected unique public candidates");
   return [...posts].sort((a, b) => a.sha256.localeCompare(b.sha256)).map((p, i) => {
     assert(/^[1-9]\d{0,19}$/.test(p.id) && p.file === p.id + ".png" && /^[0-9a-f]{64}$/.test(p.sha256));
-    assert(p.embed === "https://platform.twitter.com/embed/Tweet.html?id=" + p.id + "&theme=light");
+    const prefix = "https://platform.twitter.com/embed/Tweet.html?id=" + p.id + "&theme=";
+    assert(p.embed === prefix + "light" || p.embed === prefix + "dark");
     assert(p.pages.length && p.pages.every(url => visits.some(v => v.url === url && v.ids.includes(p.id))),
       "Missing referring page for original");
     return { ...p, start: 2 * i, end: 2 * (i + 1) };

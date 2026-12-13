@@ -78,6 +78,7 @@ if (isMain(import.meta.url)) void main(async () => {
       placements: placements.map(p => {
         const f = files.get(p.file)!;
         return { ...p, reading: f.reading, matte: mattes.get(p.file) ?? "#101012", author: f.author, parentAuthor: p.parentFile && files.get(p.parentFile)!.author,
+          companionAuthor: p.companionFile && files.get(p.companionFile)!.author,
           sourceOrigin: f.origin, publicSource: f.proof };
       }),
     };
@@ -92,7 +93,7 @@ if (isMain(import.meta.url)) void main(async () => {
     renameSync(stage, out);
     if (dropped.length) console.warn(dropped.length, "source slots have no retained matching picture and speech. See placements.json.");
     console.log(JSON.stringify({ out, slots: slots.length, placed: placements.length, dropped: dropped.length, gaps: gaps.length,
-      ...(v["join-reading-flashes"] && { readingBridges: bridges.length }), shown: used.size, conversations: placements.filter(p => p.parentFile).length, facesMeasured: cameraAudit.filter(r => r.measures.length).length,
+      ...(v["join-reading-flashes"] && { readingBridges: bridges.length }), shown: used.size, groups: placements.filter(p => p.companionFile).length, conversations: placements.filter(p => p.parentFile).length, facesMeasured: cameraAudit.filter(r => r.measures.length).length,
       facesOutside: cameraAudit.filter(r => r.faceClear === false).length, beforeSeconds, afterSeconds, unchangedAudio: true }));
   } finally { rmSync(stage, { recursive: true, force: true }); }
 });

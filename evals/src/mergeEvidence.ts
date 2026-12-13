@@ -12,7 +12,7 @@ interface Recording { id: string; hash: string; duration: number }
 interface Fingerprint { project: string; head: string; skill: string }
 interface Origin { tool: "media_frame"; mediaId: string; t: number; area: unknown }
 interface Source { file: string; author: string; why: string; origin: Origin; parentFile?: string }
-interface Cue { mediaId: string; start: number; end: number; kind: string; claim: string; sources: Source[]; gap?: string }
+interface Cue { group?: boolean; mediaId: string; start: number; end: number; kind: string; claim: string; sources: Source[]; gap?: string }
 interface Pass extends Fingerprint {
   task: string; model: string; effort: string; unchanged: boolean; recordedTools: string[];
   cues: Cue[]; files: Record<string, string>; publicOrigins?: Record<string, unknown>; offer?: string;

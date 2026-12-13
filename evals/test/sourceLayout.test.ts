@@ -51,3 +51,15 @@ it("keeps separate recording clocks independent and rejects ambiguous evidence",
   expect(() => plan(cue(0, 1, [{ file: "missing" }]))).toThrow(/capture size/);
   expect(() => planSourceLayout([], sizes, { ...panel, gap: panel.height })).toThrow(/panel/);
 });
+
+it("fits two independent posts in one interval and retains the true thread that follows", () => {
+  const paired = { ...cue(1, 4, [root, other]), group: true };
+  const rows = planSourceLayout([paired, cue(4, 6, [short])], sizes, panel);
+  expect(rows).toEqual([
+    { start: 1, end: 4, mediaId: "voice", file: "root", companionFile: "other", top: [20, 10, 220, 110], bottom: [20, 120, 220, 320] },
+    { start: 4, end: 6, mediaId: "voice", file: "short", parentFile: "root", top: [20, 85, 220, 185], bottom: [20, 195, 220, 245] },
+  ]);
+  for (const sources of [[root], [root, root], [root, short], [root, other, tall]]) {
+    expect(() => planSourceLayout([{ ...paired, sources }], sizes, panel)).toThrow();
+  }
+});

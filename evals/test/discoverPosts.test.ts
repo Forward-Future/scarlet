@@ -73,3 +73,16 @@ it("chooses ranked result pages without accepting a different query, a lookalike
   expect(() => resultPages(approved, [{ query: grant.query + " extra", urls: [page] }], ["product"])).toThrow();
   expect(() => resultPages(approved, results, ["unlisted"])).toThrow();
 });
+
+it("captures the requested original theme without changing publisher visits or accepting other URLs", async () => {
+  const report = await discover([grant], ["product"], async ({ url, colorScheme, publicOnly }) => {
+    expect(publicOnly).toBe(true);
+    expect(colorScheme).toBe(url === page ? "light" : "dark");
+    return { title: "", url, png, text: "Original", postLinks: [link] };
+  }, vi.fn(), "dark");
+  expect(indexPosts(report)[0]!.embed).toBe(embed + "&theme=dark");
+  for (const suffix of ["dark&next=other", "dark#other", "light/other"]) {
+    const posts = [{ ...report.posts[0]!, embed: embed + "&theme=" + suffix }];
+    expect(() => indexPosts({ ...report, posts })).toThrow();
+  }
+});

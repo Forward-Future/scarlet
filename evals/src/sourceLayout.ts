@@ -1,16 +1,17 @@
-/** A preview plan on the spoken source clock. Only explicit parentFile links create pairs. */
+/** A preview plan on the spoken source clock. Only explicit links create threads or groups. */
 import assert from "node:assert/strict";
 import { merge, subtract, type Range } from "./intervals.ts";
 
 interface Size { width: number; height: number }
 interface Source { file: string; parentFile?: string }
-interface Cue extends Range { mediaId: string; sources: readonly Source[] }
+interface Cue extends Range { group?: boolean; mediaId: string; sources: readonly Source[] }
 export interface SourcePanel extends Size { x: number; y: number; gap: number }
 type Box = [left: number, top: number, right: number, bottom: number];
 
 export interface SourcePlacement extends Range, Source {
   mediaId: string;
-  /** The parent (or unpaired original) occupies top. A reply occupies bottom. Both are in pixels. */
+  /** For independent posts, file goes above companionFile. A reply goes below parentFile. */
+  companionFile?: string;
   top: Box;
   bottom?: Box;
 }
@@ -33,7 +34,7 @@ function threadsFor(cues: readonly Cue[]) {
       if (parentFile === undefined) {
         assert(!parents.has(file), "Reply reused as an original");
         if (!threads.has(file)) threads.set(file, { original: [], replies: new Map() });
-        if (!included.has(file)) slots.set(file, threads.get(file)!.original);
+        if (!cue.group && !included.has(file)) slots.set(file, threads.get(file)!.original);
       } else {
         const thread = threads.get(parentFile);
         assert(thread && !threads.has(file), "Expected an earlier parent on this recording");
@@ -94,6 +95,18 @@ export function planSourceLayout(
         const bottom: Box = [left, lower, left + w, lower + w * aspect(file)];
         for (const range of merge(ranges, 0)) rows.push({ mediaId, file, parentFile: root, ...range, top, bottom });
       }
+    }
+    for (const cue of recording) {
+      if (!cue.group) continue;
+      const [first, second] = cue.sources;
+      assert(cue.sources.length === 2 && first && second && first.file !== second.file &&
+        first.parentFile === undefined && second.parentFile === undefined, "Expected two independent posts");
+      const a = aspect(first.file), b = aspect(second.file);
+      const w = Math.min(width, (height - gap) / (a + b));
+      const left = x + (width - w) / 2, upper = y + (height - gap - w * (a + b)) / 2;
+      const lower = upper + w * a + gap;
+      rows.push({ mediaId, start: cue.start, end: cue.end, file: first.file, companionFile: second.file,
+        top: [left, upper, left + w, upper + w * a], bottom: [left, lower, left + w, lower + w * b] });
     }
     rows.sort((a, b) => a.start - b.start);
     for (let i = 1; i < rows.length; i++) {

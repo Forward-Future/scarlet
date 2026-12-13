@@ -94,3 +94,15 @@ it("never treats a reading as the parent of a public reply, even across merged p
   expect(() => checkCues({ cues: [first, cue] }, speech, frames, true)).toThrow(/double/);
   expect(() => checkCues({ cues: [cue, first] }, speech, frames, true)).toThrow(/double/);
 });
+
+it("preserves an explicit group without manufacturing a reply relationship", () => {
+  const second = { file: "another.png", author: "B", why: "Another original" };
+  const group = { ...cue, kind: "reaction", group: true, sources: [...cue.sources, second] };
+  const files = new Map(origins).set(second.file, { ...origins.get(saved.path)!, t: 14 });
+  const read = (row: unknown) => checkCues({ cues: [row] }, speech, files, true).cues[0];
+  expect(read(group)).toMatchObject({ group: true, sources: [{ file: saved.path }, { file: second.file }] });
+  for (const invalid of [{ ...group, group: "true" }, { ...group, kind: "reading" }, { ...group, sources: [second] },
+    { ...group, sources: [second, second] }, { ...group, sources: [...cue.sources, { ...second, parentFile: saved.path }] }]) {
+    expect(() => read(invalid)).toThrow();
+  }
+});
