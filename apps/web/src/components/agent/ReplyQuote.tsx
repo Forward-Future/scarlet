@@ -42,7 +42,10 @@ function selectedReply(input: HTMLTextAreaElement | null, threadId: string): Sel
   const fitsAbove = above - height >= box.top && before <= height * 2;
   const fitsBelow = below <= box.bottom && after <= height * 2;
   let top: number;
-  if (fitsAbove && (!fitsBelow || before <= after)) top = above;
+  // A short reply often has room below but opens immediately under the editor’s own words.
+  const previous = reply.closest(".simple-msg")?.previousElementSibling;
+  const clearAbove = !previous || previous.getBoundingClientRect().bottom <= above - height;
+  if (fitsAbove && (!fitsBelow || (clearAbove && before <= after))) top = above;
   else if (fitsBelow) top = below;
   // In the middle of a long reply, stay by the selection rather than several screens away.
   else if (rect.bottom + gap + height <= box.bottom) top = rect.bottom + gap + height;
