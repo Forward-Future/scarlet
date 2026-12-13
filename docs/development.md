@@ -78,7 +78,7 @@ sudo apt install build-essential cmake curl file libssl-dev libwebkit2gtk-4.1-de
   gstreamer1.0-libav gstreamer1.0-pulseaudio
 ```
 
-Then follow [Run from source](../README.md#run-from-source). Scarlet uses Ubuntu’s FFmpeg and FFprobe. The package includes its engine and CPU builds of Whisper for baseline x86-64 and processors with AVX2, FMA, F16C, BMI2 and SSE4.2.
+Then follow [Run from source](../README.md#run-from-source). Scarlet uses Ubuntu’s FFmpeg and FFprobe. Preview and export require FFmpeg 5.1 or later. Ubuntu 24.04 supplies a compatible version, while Ubuntu 22.04’s default package is too old. If you have multiple installations, set `SCARLET_FFMPEG` and `SCARLET_FFPROBE` to the full paths of a matching pair before launching Scarlet. The package includes its engine and CPU builds of Whisper for baseline x86-64 and processors with AVX2, FMA, F16C, BMI2 and SSE4.2.
 
 For a development build, download and unzip the `scarlet-desktop-x86_64-unknown-linux-gnu` artifact from a successful [Desktop run](https://github.com/Forward-Future/scarlet/actions/workflows/desktop.yml).
 

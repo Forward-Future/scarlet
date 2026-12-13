@@ -1776,6 +1776,12 @@ it.each([
   ["ffmpeg can't open a file that isn't a source", (media: string) => [`${media}/../luts/grade.cube: No such file or directory`, false], "Scarlet couldn’t render this part of the video. Try once more."],
   ["the disk is full", () => ["[out#0/mp4 @ 0x600] Error writing trailer: No space left on device", true],
     "There isn’t enough free disk space to render this: free some space, then try again."],
+  ["ffmpeg lacks the preview clock option", () => ["Unrecognized option 'movie_timescale'.", true],
+    "This copy of FFmpeg can’t preview or export video. Install FFmpeg 5.1 or later, then restart Scarlet and try again."],
+  ["ffmpeg lacks the frame rate option", () => ["Unrecognized option 'fps_mode:v'.", true],
+    "This copy of FFmpeg can’t preview or export video. Install FFmpeg 5.1 or later, then restart Scarlet and try again."],
+  ["ffmpeg rejects an unrelated option", () => ["Unrecognized option 'another_option'.", true],
+    "Scarlet couldn’t render this part of the video. Try once more."],
   ["ffmpeg fails for its own reasons", () => ["[fc#0 @ 0x600] Error reinitializing filters!\nFailed to inject frame into filter network: Invalid argument", true], "Scarlet couldn’t render this part of the video. Try once more."],
   // The renderer checks before it draws captions; this is for anything that asks for drawtext without that check.
   ["ffmpeg was built without drawtext", () => ["[AVFilterGraph @ 0x600] No such filter: 'drawtext'\nError : Filter not found", true], missingTextFilterMessage("draw the video’s captions")],

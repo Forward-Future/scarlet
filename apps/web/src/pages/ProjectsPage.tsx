@@ -26,7 +26,7 @@ import { useImportTranscription } from "../components/media/TranscriptionAction"
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { TrashView, trashChanged, useTrash } from "../components/shell/TrashView";
 import { announceTrashed, TrashUndoNote } from "../components/shell/TrashUndo";
-import { FfmpegSetupBanner, useFfmpegMissing } from "../components/shell/FfmpegSetup";
+import { FfmpegSetupBanner, useFfmpegIssue } from "../components/shell/FfmpegSetup";
 import { EmptyState, ErrorState, Icon, InlineError, Loading, Spinner } from "../components/ui/primitives";
 import { ProjectCard } from "./projects/ProjectCard";
 import { NewProjectModal } from "./projects/NewProjectModal";
@@ -346,7 +346,7 @@ export function ProjectsPage() {
   const [creatingSample, setCreatingSample] = useState(false);
   const [sampleError, setSampleError] = useState("");
   // The sample clip is made with FFmpeg: until it is installed, the banner above asks for it and the button waits.
-  const ffmpegMissing = useFfmpegMissing();
+  const ffmpegMissing = !!useFfmpegIssue();
   const openSampleProject = async (fromSignIn = false) => {
     if (creatingSample) return;
     setCreatingSample(true);

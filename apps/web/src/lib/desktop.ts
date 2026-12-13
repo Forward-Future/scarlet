@@ -193,6 +193,7 @@ export interface UpdateStatus { ready: string | null; building: UpdateBuild | nu
 export interface FfmpegStatus {
   installed: boolean;
   canInstall: boolean;
+  incompatible?: boolean;
 }
 
 export interface ExportCopyProgress { bytes: number; total?: number }

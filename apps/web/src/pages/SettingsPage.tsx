@@ -42,7 +42,7 @@ import { ProviderSettings } from "../components/shell/ProviderSettings";
 import { ShortcutsSettings } from "../components/shell/ShortcutsSettings";
 import { TaskModelsSettings } from "../components/shell/TaskModelsSettings";
 import { DesktopDiagnostics, ExportLogs } from "../components/shell/DesktopSettings";
-import { FfmpegSetupCard, useFfmpegMissing } from "../components/shell/FfmpegSetup";
+import { FfmpegSetupCard, useFfmpegIssue } from "../components/shell/FfmpegSetup";
 import { YouTubeSettings } from "../components/shell/YouTubeSettings";
 import { EditingToolsSettings } from "../components/shell/EditingToolsSettings";
 import { useSkillConflict, useSkillsStore } from "../stores/skills";
@@ -606,11 +606,11 @@ export function SettingsPage() {
     };
   }, [hash, key, target]);
   // A section with something for the editor to do carries a dot, as the menus do.
-  const ffmpegMissing = useFfmpegMissing();
+  const ffmpegIssue = useFfmpegIssue();
   const skillConflict = useSkillConflict();
   const updates = useUpdateMenu();
   const attention: Record<string, { label: string; ok?: boolean } | undefined> = {
-    media: ffmpegMissing ? { label: "FFmpeg isn’t installed" } : undefined,
+    media: ffmpegIssue ? { label: ffmpegIssue } : undefined,
     tools: skillConflict ? { label: skillConflict } : undefined,
     updates: updates.tone === "ok" ? { label: updates.title, ok: true }
       : updates.tone === "warn" ? { label: updates.title } : undefined,
