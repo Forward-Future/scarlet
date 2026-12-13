@@ -78,6 +78,7 @@ it.each(["local", "remote"] as const)("offers moves involving this computer for 
     ]);
   const items = [...menu.querySelectorAll('[role="menuitem"]')].map(row => row.textContent?.trim());
   expect(items.at(-1)).toBe("Move to Trash");
+  expect(items.includes("Back up project…")).toBe(source === "local");
 });
 
 it("separates Move to Trash and omits the Move to section when no linked computers are available", async () => {
@@ -90,7 +91,7 @@ it("separates Move to Trash and omits the Move to section when no linked compute
   expect(menu.querySelector(".project-menu-heading")).toBeNull();
   expect(menu.querySelectorAll('[role="separator"]')).toHaveLength(1);
   expect([...menu.querySelectorAll('[role="menuitem"]')].map(row => row.textContent?.trim()))
-    .toEqual(["Rename", "Archive", "Move to Trash"]);
+    .toEqual(["Rename", "Back up project…", "Archive", "Move to Trash"]);
 });
 
 it("keeps a project on an offline computer listed, dimmed, with Reconnect instead of disappearing", async () => {
