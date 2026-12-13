@@ -3,11 +3,25 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { LOCAL_MEDIA_INPUT, probeMedia, resolveFfmpeg, runCapture } from "@scarlet/render";
+import type { HandoffResponse } from "@scarlet/shared";
 import { createProject, emptyTimeline, makeMediaClip, makeTrack } from "@scarlet/timeline";
 import { expect, it, vi } from "vitest";
 import * as mediaTools from "../render/ffmpeg.js";
 import type { Ctx } from "../context.js";
 import { buildHandoff } from "./handoff.js";
+
+function premiereXml({ files }: HandoffResponse) {
+  const xml = files.find(f => f.path === "Transfer Premiere.xml");
+  if (!xml || !("text" in xml)) throw new Error("Missing Premiere timeline");
+  expect(files.find(f => f.path === "Read me.txt")).toMatchObject({ text: expect.stringContaining(xml.path) });
+  return xml.text;
+}
+
+function premiereItems(xml: string) {
+  return [...xml.matchAll(/<clipitem\b[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/clipitem>/g)].map(([, id, body]) => ({
+    id: id!, body: body!, links: [...body!.matchAll(/<linkclipref>([^<]+)<\/linkclipref>/g)].map(m => m[1]!),
+  }));
+}
 
 it("gives each source, generated solid and subtitle file a distinct name in the handoff", async () => {
   const root = await mkdtemp(join(tmpdir(), "scarlet-handoff-"));
@@ -28,13 +42,21 @@ it("gives each source, generated solid and subtitle file a distinct name in the 
 
     timeline.tracks[1]!.captionStyle = { color: "#ff000080", fontFamily: "Inter", y: 0.5, uppercase: true };
     const folder = join(root, "Transfer");
-    const { files } = await buildHandoff(ctx, project, timeline, folder);
+    const result = await buildHandoff(ctx, project, timeline, folder);
+    const { files } = result;
+    const stills = premiereItems(premiereXml(result));
+    expect(stills).toHaveLength(2);
     const paths = files.map(file => file.path.toLowerCase());
     expect(new Set(paths).size).toBe(paths.length);
     const xml = files.find(file => file.path === "Transfer.fcpxml");
-    for (const name of ["Solid ff0000.png", "Solid ff0000 2.png"]) {
+    for (const [i, name] of ["Solid ff0000.png", "Solid ff0000 2.png"].entries()) {
       expect(paths).toContain(`media/${name.toLowerCase()}`);
       expect(xml).toMatchObject({ text: expect.stringContaining(pathToFileURL(join(folder, "Media", name)).href) });
+      const still = stills[i]!;
+      expect(still.body).toContain(`<pathurl>${pathToFileURL(join(folder, "Media", name)).href}</pathurl>`);
+      expect(still.body).toContain("<stillframe>TRUE</stillframe>");
+      expect(still.body).toContain(`<start>${i * 60}</start><end>${(i + 1) * 60}</end>`);
+      expect(still.links).toEqual([]);
     }
     const subtitleFiles = files.filter(file => file.path.endsWith(".srt"));
     expect(subtitleFiles).toMatchObject([{ text: expect.stringContaining("First caption") }, { text: expect.stringContaining("Second\ncaption") }]);
@@ -82,8 +104,32 @@ it("reuses imported timecode and audio headers until a linked recording is repla
     const project = createProject("Handoff", { width: 64, height: 64, fps: 25 });
     project.media = [{ id: "cam", kind: "video", name: "Camera.mov", path: file, storage: "linked", fps: 25, duration: 0.2 }];
     const timeline = emptyTimeline(project.id);
-    timeline.tracks[0]!.clips = [makeMediaClip("cam", 0, 0.2, 0)];
-    const handoff = () => buildHandoff(ctx, project, timeline, join(root, "Transfer"));
+    // Two shots from the same five-frame recording, leaving its middle frame out.
+    timeline.tracks[0]!.clips = [makeMediaClip("cam", 0, 0.08, 0), makeMediaClip("cam", 0.12, 0.2, 0.08)];
+    const folder = join(root, "Transfer");
+    const handoff = () => buildHandoff(ctx, project, timeline, folder);
+    const checkPremiere = (result: HandoffResponse, tc: number, channels: number) => {
+      const xml = premiereXml(result);
+      const items = premiereItems(xml);
+      expect(items).toHaveLength((channels + 1) * 2);
+      expect(xml.match(/<pathurl>/g)).toHaveLength(1);
+      expect(xml).toContain(`<pathurl>${pathToFileURL(join(folder, "Media", "Camera.mov")).href}</pathurl>`);
+      expect(xml).toContain(`<frame>${tc}</frame>`);
+      expect(xml).toContain(`<channelcount>${channels}</channelcount>`);
+      const fileId = /<file id="([^"]+)">/.exec(xml)?.[1];
+      expect(fileId).toBeTruthy();
+      for (const [start, from] of [[0, 0], [2, 3]] as const) {
+        const group = items.filter(item => item.body.includes(`<start>${start}</start>`));
+        expect(group).toHaveLength(channels + 1);
+        expect(group.filter(item => item.body.includes("<sourcetrack>"))).toHaveLength(channels);
+        for (const item of group) {
+          expect(item.body).toContain(`<file id="${fileId}"`);
+          expect(item.body).toContain(`<end>${start + 2}</end>`);
+          expect(item.body).toContain(`<in>${from}</in><out>${from + 2}</out>`);
+          expect(item.links.toSorted()).toEqual(group.map(other => other.id).sort());
+        }
+      }
+    };
     const cold = await handoff();
     expect(read).toHaveBeenCalledTimes(1);
     // Read as every other read of the editor's media is: local files of the media formats only.
@@ -92,12 +138,39 @@ it("reuses imported timecode and audio headers until a linked recording is repla
     expect(await handoff()).toEqual(cold);
     expect(read).toHaveBeenCalledTimes(1);
     expect(cold.files.find(f => f.path.endsWith(".fcpxml"))).toMatchObject({ text: expect.stringMatching(/start="3600s"[^>]*audioChannels="1"/) });
+    checkPremiere(cold, 3600 * 25, 1);
     await encode(join(root, "other.mov"), "02:00:00:00", "2");
     await rename(join(root, "other.mov"), file);
     const replaced = await handoff();
     expect(read).toHaveBeenCalledTimes(2);
+    checkPremiere(replaced, 7200 * 25, 2);
     expect(replaced.files.find(f => f.path.endsWith(".fcpxml"))).toMatchObject({ text: expect.stringMatching(/start="7200s"[^>]*audioChannels="2"/) });
   } finally { read.mockRestore(); await rm(root, { recursive: true, force: true }); }
+});
+
+it("links a zoomed camera shot to the chosen stereo stream after a mono stream in Premiere", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "scarlet-handoff-streams-")));
+  try {
+    const camera = join(root, "camera.mov");
+    await runCapture(resolveFfmpeg(), [
+      "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=25:d=1", "-f", "lavfi", "-i", "sine=duration=1",
+      "-map", "0:v", "-map", "1:a", "-map", "1:a", "-c:v", "libx264", "-threads", "1",
+      "-c:a", "pcm_s16le", "-ac:a:0", "1", "-ac:a:1", "2", camera,
+    ]);
+    const ctx = { paths: { media: () => root, tmp: root }, log() {} } as unknown as Ctx;
+    const project = createProject("Handoff", { width: 64, height: 64, fps: 25 });
+    project.media = [{ id: "cam", kind: "video", name: "Camera.mov", path: camera, storage: "linked", fps: 25, duration: 1, audioTrack: 1 }];
+    const timeline = emptyTimeline(project.id);
+    timeline.tracks[0]!.clips = [makeMediaClip("cam", 0.2, 0.8, 0, { keyframes: [
+      { time: 0, transform: { scale: 1 }, ease: "linear" }, { time: 0.4, transform: { scale: 1.2 }, ease: "linear" },
+    ] })];
+    const xml = premiereXml(await buildHandoff(ctx, project, timeline, join(root, "Transfer")));
+    expect([...xml.matchAll(/<sourcetrack>.*?<trackindex>(\d+)<\/trackindex>/g)].map(m => Number(m[1]))).toEqual([2, 3]);
+    const items = premiereItems(xml);
+    expect(items).toHaveLength(3);
+    for (const item of items) expect(item.links.toSorted()).toEqual(items.map(other => other.id).sort());
+    expect(items[0]!.body).toContain("<when>15</when><value>120</value>");
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 it("aborts handoff probing instead of logging the file as unreadable", async () => {
@@ -158,6 +231,12 @@ it("hands off sample-aligned, processed tracks and a mastered mix only on reques
     expect(basic.files.some(file => file.path.endsWith(".wav"))).toBe(false);
     expect(basic.staging).toBeUndefined();
     const result = await buildHandoff(ctx, project, timeline, folder, undefined, true);
+    // Processed WAVs are alternatives to the editable camera cuts. Never play both mixes at once.
+    const xml = premiereXml(result);
+    expect(xml).toBe(premiereXml(basic));
+    expect(xml).not.toContain(".wav");
+    expect(premiereItems(xml)).toHaveLength(5); // one picture, two camera channels and two separate sound channels
+    expect(xml).toContain("<effectid>audiolevels</effectid>");
     const wavs = result.files.filter(file => file.path.startsWith("Processed audio/") && "source" in file);
     expect(wavs.map(file => file.path)).toEqual(["Processed audio/Final mix.wav", "Processed audio/Track.wav", "Processed audio/Track 2.wav"]);
     expect(result.staging).toBeTruthy();

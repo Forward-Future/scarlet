@@ -58,7 +58,6 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
   const prefs = useModelPreferences();
   const appModel = useUiStore(s => s.agent);
   const { favorites, setVisible } = prefs;
-  const [provider, setProvider] = useState<AgentId>();
   const [search, setSearch] = useState("");
   const [scrollCue, setScrollCue] = useState<ScrollCue>(EMPTY_SCROLL_CUE);
   const listRef = useRef<HTMLDivElement>(null);
@@ -79,7 +78,9 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
       ...SIGN_IN_ORDER.filter(id => onlineProviders.includes(id) || disconnectedIds.includes(id)),
       ...onlineProviders.filter(id => !canSignIn(id)),
     ];
-  const active = providers.find(id => id === provider) ?? providers[0];
+  const active = providers.find(id => id === prefs.settingsProvider)
+    ?? providers.find(id => id === prefs.defaultProjectModel?.agent)
+    ?? providers[0];
   const activeDisconnected = disconnectedLocal.find(a => a.id === active);
   const catalog = choices.filter(m => m.agent === active);
   const hidden = hiddenModelChoices(prefs, choices);
@@ -142,6 +143,7 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
   }, []);
 
   useLayoutEffect(() => {
+    setSearch("");
     if (listRef.current) listRef.current.scrollTop = 0;
   }, [active]);
 
@@ -222,7 +224,9 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
         agents.length ? <p className="mt-4 text-[13px] text-muted">Couldn’t read the model list. Refresh models to try again, and update Claude Code, Codex or Gemini if it still fails.</p> :
         !providers.length && <p className="mt-4 text-[13px] text-muted">Models appear when Claude Code, Codex or Gemini is online. <ManageSignIn onSignIn={onSignIn} /></p>)}
       {active && <div className="mt-4">
-        <ModelProviders providers={providers} active={active} warnProviders={disconnectedIds} onChange={id => { setProvider(id); setSearch(""); }} />
+        <h3 className="eyebrow mb-1">Manage visible models</h3>
+        <p className="mb-2 text-[13px] text-muted">Show or hide models here. To switch models in a project, use the model picker above the chat.</p>
+        <ModelProviders providers={providers} active={active} warnProviders={disconnectedIds} onChange={prefs.setSettingsProvider} />
         {activeDisconnected ? (
           <div className="flex flex-wrap items-center justify-between gap-3 py-4" data-provider-disconnected={active}>
             <div className="min-w-0">

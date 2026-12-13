@@ -192,7 +192,7 @@ export function failureReason(error: string | undefined): string | undefined {
   const said = line.replace(/^(?:[A-Za-z]*error|fatal|failed)\s*:\s*/i, "").replace(/\s+/g, " ").trim();
   // A line of a stack trace, or one that names a file, is the program talking to its author.
   const trace = /^at\s|(?:^|[\s("'])(?:~?\/|[A-Za-z]:\\)\S|\.\w{1,5}:\d+/.test(said);
-  if (said.split(" ").length < 3 || said.length > 200 || trace || !readsPlain(said)) return undefined;
+  if (said.split(" ").length < 3 || said.length > 200 || trace || !readsPlain(said, "failure")) return undefined;
   return `${said.charAt(0).toUpperCase()}${said.slice(1)}${/[.!?…]$/.test(said) ? "" : "."}`;
 }
 

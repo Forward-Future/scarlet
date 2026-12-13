@@ -34,6 +34,7 @@ export * from "./history.js";
 export * from "./mergeSave.js";
 export * from "./handoff.js";
 export * from "./fcpxml.js";
+export * from "./premiere.js";
 export * from "./splitJoin.js";
 export * from "./multicam.js";
 export * from "./ass.js";
