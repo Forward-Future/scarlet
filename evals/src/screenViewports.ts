@@ -116,7 +116,8 @@ function opaque(clip: Clip, assets: Map<string, MediaAsset>, W: number, H: numbe
   )
     return false;
   const a = clip.kind === "color" ? { kind: "color", width: W, height: H } : assets.get(clip.mediaId);
-  if (!a?.width || !a.height || !["video", "color"].includes(a.kind)) return false;
+  // A full-size still can hide a screen just like footage. When its alpha is unknown, keep the cover intact.
+  if (!a?.width || !a.height || !["video", "color", "image"].includes(a.kind)) return false;
   const f = Transform.parse(clip.transform ?? {});
   if (f.rotation || f.cornerRadius || f.borderWidth || f.shadow) return false;
   const w = a.width * (1 - f.cropLeft - f.cropRight),
@@ -144,6 +145,72 @@ function screenMaskFits(c: MediaClip, layout: Layout) {
     );
   });
 }
+// The replay replaces the framing. Never bring a layer back from outside its visible panel
+// or flatten an animated transform into a newly visible static picture.
+function visibleScreen(c: MediaClip, layout: Layout, w: number, h: number, W: number, H: number) {
+  const f = Transform.parse(c.transform ?? {});
+  if (f.rotation || f.flipX || f.flipY) return false;
+  if (
+    c.keyframes?.some((key) => Object.entries(key.transform).some(([name, value]) => value !== f[name as keyof Transform]))
+  )
+    return false;
+  const sw = w * (1 - f.cropLeft - f.cropRight),
+    sh = h * (1 - f.cropTop - f.cropBottom);
+  if (sw <= eps || sh <= eps) return false;
+  const scale = Math.min(W / sw, H / sh) * f.scale;
+  const cx = (0.5 + f.x) * W,
+    cy = (0.5 + f.y) * H;
+  const right = layout === "fit" ? W : (W * 2) / 3;
+  return (
+    cx + (sw * scale) / 2 > eps &&
+    cx - (sw * scale) / 2 < right - eps &&
+    cy + (sh * scale) / 2 > eps &&
+    cy - (sh * scale) / 2 < H - eps
+  );
+}
+
+// A cut between two layouts often survives as hold keys on a longer screen clip.
+// Check each held layout independently. Retain the underlying edit during a concealment.
+function visibleIntervals(c: MediaClip, layout: Layout, w: number, h: number, W: number, H: number,
+  start: number, end: number): [number, number][] {
+  const keys = [...(c.keyframes ?? [])].sort((a, b) => a.time - b.time);
+  const poses = keys.filter((k) => !k.mask || Object.keys(k.transform).length);
+  const masks = keys.filter((k) => k.mask);
+  const usable = (shot: MediaClip) => screenMaskFits(shot, layout) && visibleScreen(shot, layout, w, h, W, H);
+  // Animated crops are applied after sizing. Do not infer the visible rectangle between keys.
+  if (keys.some((k) => Object.keys(k.transform).some((name) => name.startsWith("crop")))) return [];
+  if (!keys.length || [poses, masks].some((lane) => lane.slice(0, -1).some((k) => k.ease !== "hold")))
+    return usable(c) ? [[start, end]] : [];
+  if (masks.length && !c.mask) return [];
+  const cuts = [...new Set(keys.map((k) => c.timelineIn + k.time).filter((at) => at > start && at < end)), end];
+  const ranges: [number, number][] = [];
+  let from = start;
+  for (const to of cuts) {
+    const at = (from + to) / 2 - c.timelineIn;
+    const held = (lane: typeof keys) => lane.filter((k) => k.time <= at).at(-1) ?? lane[0];
+    const pose = held(poses), mask = held(masks);
+    const shot = { ...c, keyframes: undefined,
+      transform: Transform.parse({ ...c.transform, ...pose?.transform }),
+      mask: c.mask && ClipMask.parse({ ...c.mask, ...mask?.mask }) };
+    if (usable(shot)) {
+      const last = ranges.at(-1);
+      if (last && last[1] === from) last[1] = to;
+      else ranges.push([from, to]);
+    }
+    from = to;
+  }
+  return ranges;
+}
+
+function hasUnderlay(tracks: Track[], index: number, screen: MediaClip, start: number, end: number) {
+  return tracks.slice(0, index + 1).some((track, i) => {
+    if (track.hidden || track.kind !== "video") return false;
+    const order = pictureOrder(track.clips);
+    const lower = i === index ? order.slice(0, order.indexOf(screen)) : order;
+    return lower.some((c) => c.enabled && c.kind !== "caption" && c.opacity > 0 && c.timelineIn < end && clipEnd(c) > start);
+  });
+}
+
 function segments(
   all: Track[],
   ix: number,
@@ -246,7 +313,6 @@ export function composeViewports(project0: Project, original: Timeline, passes: 
           if (hi - lo <= eps) continue;
           retained = true;
           if (
-            !screenMaskFits(c, q.layout) ||
             c.transitionIn ||
             c.opacity < 1 ||
             c.videoFadeIn ||
@@ -263,7 +329,14 @@ export function composeViewports(project0: Project, original: Timeline, passes: 
           const a = sourceToTimeline(c, c.reverse ? hi : lo),
             b = sourceToTimeline(c, c.reverse ? lo : hi);
           assert(a >= c.timelineIn - eps && b <= clipEnd(c) + eps && b > a, "Invalid source mapping");
-          const visible = segments(tl.tracks, ti, c, a, b, assets, W, H);
+          const safe = visibleIntervals(c, q.layout, w, h, W, H, a, b);
+          let cursor = a;
+          for (const [lo, hi] of safe) {
+            if (cursor < lo) dropped.push({ id, clip: c.id, start: cursor, end: lo, reason: "Hidden or unsupported layout" });
+            cursor = hi;
+          }
+          if (cursor < b) dropped.push({ id, clip: c.id, start: cursor, end: b, reason: "Hidden or unsupported layout" });
+          const visible = safe.flatMap(([lo, hi]) => segments(tl.tracks, ti, c, lo, hi, assets, W, H));
           for (const [start, end] of visible) {
             if (end - start < 1 / fps - eps) {
               dropped.push({ id, start, end, reason: "No complete source frame" });
@@ -299,12 +372,15 @@ export function composeViewports(project0: Project, original: Timeline, passes: 
     const { bed, blur, picture } = plans.get(ti)!;
     const prev = bed.clips.at(-1);
     assert(!prev || clipEnd(prev) <= start + eps, "Conflicting viewport windows on the same visible screen");
+    // A lower presenter can be visible through the original split. Leave that side of the canvas alone.
+    const protectRight = req.layout !== "fit" && hasUnderlay(tl.tracks, ti, c, start, end);
     bed.clips.push({
       id: "vpb_" + i,
       kind: "color",
       enabled: true,
       opacity: 1,
       color: "#101012",
+      ...(protectRight && { mask: ClipMask.parse({ shape: "rect", x: 1 / 3, y: 0.5, width: 2 / 3, height: 1 }) }),
       timelineIn: start,
       timelineOut: end,
     });

@@ -268,6 +268,49 @@ it("replays an inspected moving crop, keeps the presenter sharp and rejects an a
       expect(at(36, 180)).not.toEqual(at(212, 180));
     }
     expect(photos[0]!.equals(photos[1]!)).toBe(false);
+
+    // When the presenter is below the masked screen, unpainted space on the right must stay visible.
+    const lower = t.tracks.pop()!;
+    t.tracks.unshift(lower);
+    const screenClip = t.tracks[1]!.clips[0] as MediaClip;
+    screenClip.mask = ClipMask.parse({ shape: "rect", x: 1 / 3, width: 2 / 3, height: 1 });
+    for (const layout of ["panel", "portrait"] as const) {
+      const lowerPass = { ...pass, viewports: pass.viewports.map((v) => ({ ...v, layout })) };
+      const lowerResult = composeViewports(p, t, [lowerPass]);
+      expect(lowerResult.audit.placements).toHaveLength(1);
+      const frame = await renderTimelineFrameFFmpeg(
+        lowerResult.project,
+        lowerResult.timeline,
+        { start: 1.25, end: 1.25 + 1 / 30 },
+        d,
+        undefined,
+        640,
+      );
+      const rgb = execFileSync(
+        ffmpeg,
+        [
+          "-v",
+          "error",
+          "-nostdin",
+          "-threads",
+          "1",
+          "-filter_threads",
+          "1",
+          "-i",
+          "pipe:0",
+          "-vf",
+          "crop=2:2:560:184",
+          "-f",
+          "rawvideo",
+          "-pix_fmt",
+          "rgb24",
+          "pipe:1",
+        ],
+        { input: frame },
+      );
+      expect(rgb[1], layout).toBeGreaterThan(100);
+      expect(rgb[0]! + rgb[2]!, layout).toBeLessThan(25);
+    }
     save("evidence.json", { ...evidence, viewports: [{ ...evidence.viewports[0], sample: 1.95 }] });
     await expect(verifyViewports(p, d, d)).rejects.toThrow(/outside/);
     save("evidence.json", evidence);
@@ -277,3 +320,102 @@ it("replays an inspected moving crop, keeps the presenter sharp and rejects an a
     rmSync(d, { recursive: true, force: true });
   }
 }, 30_000);
+
+it("rejects hidden and moving screen transforms without exposing a new static picture", () => {
+  for (const change of ["horizontal", "vertical", "keyed", "crossing", "outside mask", "empty crop"]) {
+    const { first, replay } = fixture();
+    if (change === "horizontal") first.transform = Transform.parse({ x: 2 });
+    if (change === "vertical") first.transform = Transform.parse({ y: -1 });
+    if (change === "keyed" || change === "crossing") {
+      first.keyframes = [
+        { time: 0, transform: { x: 2 }, ease: "linear" },
+        { time: 2, transform: { x: change === "keyed" ? 2 : 0 }, ease: "linear" },
+      ];
+    }
+    if (change === "outside mask") {
+      first.mask = ClipMask.parse({ shape: "rect", x: 1 / 3, width: 2 / 3, height: 1 });
+      first.transform = Transform.parse({ x: 1 / 3, scale: 1 / 4 });
+    }
+    if (change === "empty crop") first.transform = Transform.parse({ cropLeft: 0.6, cropRight: 0.4 });
+    expect(replay({ end: 1.8 }).audit.placements, change).toHaveLength(0);
+  }
+});
+
+it("keeps static, visible cropped screen panels eligible", () => {
+  const { first, replay } = fixture();
+  first.transform = Transform.parse({ x: -1 / 6, scale: 2 / 3, cropLeft: 0.1, cropRight: 0.05 });
+  first.mask = ClipMask.parse({ shape: "rect", x: 1 / 3, width: 2 / 3, height: 1 });
+  first.keyframes = [{ time: 0.25, transform: { x: -1 / 6 }, ease: "linear" }];
+  expect(replay({ end: 1.8 }).audit.placements).toHaveLength(1);
+});
+
+it("splits around a full-size opaque still but keeps a small overlay above the screen", () => {
+  const { face, p, replay } = fixture();
+  p.media.push(MediaAsset.parse({ ...p.media[1], id: "still", kind: "image", hasAlpha: false, path: "slide.jpg" }));
+  face.mediaId = "still";
+  face.transform = Transform.parse({});
+  face.timelineIn = 1.25;
+  face.sourceOut = 0.25;
+  expect(replay({ end: 1.75 }).audit.placements.map((x) => [x.start, x.end])).toEqual([
+    [1, 1.25],
+    [1.5, 1.75],
+  ]);
+  face.transform = Transform.parse({ scale: 0.25, x: 1 / 3 });
+  expect(replay({ end: 1.75 }).audit.placements.map((x) => [x.start, x.end])).toEqual([[1, 1.75]]);
+});
+
+it("keeps the source clock when a speed ramp is trimmed partway through in either direction", () => {
+  for (const reverse of [false, true]) {
+    const { first, second, replay } = fixture();
+    second.enabled = false;
+    first.sourceOut = 7;
+    first.reverse = reverse;
+    first.speedKeyframes = [
+      { time: 0, speed: 1, ease: "linear" },
+      { time: 1.5, speed: 2, ease: "linear" },
+      { time: 3.5, speed: 0.75, ease: "linear" },
+    ];
+    const { timeline, audit } = replay({ start: 1.3, end: 3.9 });
+    const [placed] = audit.placements;
+    expect(placed!.start).toBeGreaterThan(first.timelineIn);
+    const sources = timeline.tracks
+      .filter((track) => audit.addedTracks.includes(track.id))
+      .flatMap((track) => track.clips)
+      .filter((clip): clip is MediaClip => clip.kind === "media");
+    expect(sources).toHaveLength(2);
+    for (const c of sources) {
+      expect(c.speedKeyframes![0]!.time).toBeLessThan(0);
+      for (let i = 0; i <= 100; i++) {
+        const t = placed!.start + ((placed!.end - placed!.start) * i) / 100;
+        expect(mediaSourceAt(c, t)).toBeCloseTo(mediaSourceAt(first, t), 7);
+      }
+    }
+  }
+});
+
+it("keeps a visible held panel when the same clip switches from full to split", () => {
+  const { first, replay } = fixture();
+  first.mask = ClipMask.parse({ shape: "rect", x: 0.5, width: 1, height: 1 });
+  first.keyframes = [
+    { time: -1, transform: { x: 0 }, mask: { x: 0.5, width: 1 }, ease: "hold" },
+    { time: 1.5, transform: { x: -1 / 6 }, mask: { x: 1 / 3, width: 2 / 3 }, ease: "linear" },
+  ];
+  const panel = replay({ end: 1.9 });
+  expect(panel.audit.placements.map((p) => [p.start, p.end])).toEqual([[1, 1.9]]);
+  const wide = replay({ end: 1.9, layout: "fit" });
+  expect(wide.audit.placements.map((p) => [p.start, p.end])).toEqual([[1, 1.5]]);
+  expect(wide.audit.dropped).toContainEqual(expect.objectContaining({ start: 1.5, end: 1.9 }));
+});
+
+it("keeps a hidden middle interval concealed and retains the original source clock", () => {
+  const { first, replay } = fixture();
+  first.keyframes = [
+    { time: 0, transform: { x: 0 }, ease: "hold" },
+    { time: 1.2, transform: { x: 2 }, ease: "hold" },
+    { time: 1.6, transform: { x: 0 }, ease: "linear" },
+  ];
+  const out = replay({ end: 1.9 });
+  expect(out.audit.placements.map((p) => [p.start, p.end, p.sourceIn, p.sourceOut])).toEqual([
+    [1, 1.2, 1, 1.2], [1.6, 1.9, 1.6, 1.9],
+  ]);
+});
