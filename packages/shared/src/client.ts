@@ -1217,6 +1217,9 @@ export class ScarletClient extends ClientTransport {
   libraryMedia() {
     return this.get<LibraryMediaResponse>("/storage/media");
   }
+  checkFolderVideo(videoId: string, signal?: AbortSignal) {
+    return this.request<{ ready: true }>("GET", `/storage/folder-videos/${encodeURIComponent(videoId)}/check`, undefined, { signal });
+  }
   /** Thumbnail frame for a video in Scarlet's default video folder or an enabled shared folder. */
   folderVideoFrameUrl(videoId: string, w = 160) {
     return this.fileUrl(`/storage/folder-videos/${encodeURIComponent(videoId)}/frame`, { w });

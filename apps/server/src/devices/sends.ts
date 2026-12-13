@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { FileSend, FileSendItem, FileSendPhase } from "@scarlet/shared";
 import { engineIsAlive } from "../context.js";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
-import { resolveFolderVideo, selectedFolderVideo } from "../services/videoFolders.js";
+import { selectedFolderVideo, withFolderVideo } from "../services/videoFolders.js";
 import type { Announced } from "./arrivals.js";
 import { Id } from "./files.js";
 import { hashFileSlice, RESUME_CHECK_BYTES } from "./incomingSends.js";
@@ -16,7 +16,7 @@ import { type DeviceLinks, jsonRequest } from "./links.js";
 import { tryReuseRemoteMedia } from "./mediaReuse.js";
 import { DeviceId, readReply } from "./transport.js";
 import { transferCheck, type TransferApproval } from "./transferAccess.js";
-import { requestedVideo, type RequestedVideo } from "./videoRequests.js";
+import { requestedProjectVideo, type RequestedVideo } from "./videoRequests.js";
 
 const RETRY_MS = 5_000;
 const STALL_MS = 8_000;
@@ -247,7 +247,7 @@ export class FileSends {
           ...(selected.isDefaultFolder && selected.hash && { folderHash: selected.hash }) });
         continue;
       }
-      const { path, name } = await requestedVideo(this.links.ctx, video, signal);
+      const { path, name } = await requestedProjectVideo(this.links.ctx, video.id);
       const info = await regularFile(path);
       items.push({ source: path, video, name, importId: video.importId, size: info.size, mtimeMs: info.mtimeMs, sent: 0 });
     }
@@ -476,9 +476,11 @@ export class FileSends {
               signal.throwIfAborted();
               // The project or that computer is gone, so there is nowhere to send the rest.
               if (error instanceof HttpError && error.status === 404) { this.forget(job.id); return; }
-              // Out of reach, asleep, restarting, or truncated upload stream: carry on from the last confirmed byte once it answers.
+              // A local folder read can time out even while both computers are online.
+              // Let the editor retry that file and keep sending the remaining ones.
+              // A lost connection still resumes from the last confirmed byte.
               const retryable = !(error instanceof HttpError)
-                || [408, 499, 502, 503, 504].includes(error.status)
+                || (error.code !== "video_folder_unavailable" && [408, 499, 502, 503, 504].includes(error.status))
                 || (error.status === 400 && error.code === "bad_upload")
                 || (error.status === 500 && job.retries < 5);
               if (retryable) {
@@ -523,35 +525,38 @@ export class FileSends {
       // A permission or library entry may have changed while the send was paused or waiting for its peer.
       job.phase = "checking";
       if (item.video.source === "folder") {
-        const current = await resolveFolderVideo(this.links.ctx, item.video.id, signal);
-        signal.throwIfAborted();
-        if (!current) throw badRequest("video_unavailable", "This video is no longer shared.");
-        if (current.path !== item.source) {
-          if (!item.folderHash || !current.ownedByProject || current.hash !== item.folderHash ||
-              current.size !== item.size || item.sent) throw fileChanged();
-          // A verified duplicate can have a different timestamp. Bind retries to
-          // the chosen file before sending the first byte.
-          const copy = await regularFile(current.path);
-          if (copy.size !== current.size) throw fileChanged();
-          item.source = current.path;
-          item.mtimeMs = copy.mtimeMs;
-        }
+        return withFolderVideo(this.links.ctx, item.video.id, signal, async (current, readPath) => {
+          signal.throwIfAborted();
+          // Preserve the selected original across pauses. A verified copy or snapshot
+          // belongs to this attempt and may not exist when the next attempt starts.
+          if (current.path !== item.source && readPath !== item.source) throw fileChanged();
+          if (readPath !== current.path && (!item.folderHash || item.folderHash !== current.hash ||
+              item.size !== current.size)) throw fileChanged();
+          return this.sendFrom(job, item, attempt, signal, readPath);
+        }, () => badRequest("video_unavailable", "This video is no longer shared."));
       } else {
-        const current = await requestedVideo(this.links.ctx, item.video, signal).catch(() => undefined);
+        const current = await requestedProjectVideo(this.links.ctx, item.video.id).catch(() => undefined);
         signal.throwIfAborted();
         if (current?.path !== item.source) throw badRequest("video_unavailable", "This video is no longer shared.");
       }
     }
-    const link = isLink(item.source);
+    return this.sendFrom(job, item, attempt, signal, item.source);
+  }
+
+  private async sendFrom(job: Job, item: Item, attempt: AbortController, signal: AbortSignal, source: string): Promise<"done" | "paused"> {
+    const link = isLink(source);
     // Older queued files did not record who chose them. Never silently resume an unverified local read.
     if (!link && !item.video && !item.approval) throw forbidden("Choose this file again in Scarlet to finish sending it.");
     const check = item.approval && item.approval !== "editor"
-      ? transferCheck(this.links.ctx, job.destination, job.projectId, item.source, item.approval) : undefined;
+      ? transferCheck(this.links.ctx, job.destination, job.projectId, source, item.approval) : undefined;
     check?.();
-    const initial = link ? undefined : await regularFile(item.source);
+    const initial = link ? undefined : await regularFile(source);
     check?.(initial);
     if (initial) {
-      if (item.mtimeMs === undefined) {
+      if (source !== item.source) {
+        // The verified private copy can have a different timestamp from the shared original.
+        if (initial.size !== item.size) throw fileChanged();
+      } else if (item.mtimeMs === undefined) {
         item.size = initial.size;
         item.mtimeMs = initial.mtimeMs;
       } else if (initial.size !== item.size || Math.abs(initial.mtimeMs - item.mtimeMs) > 1) {
@@ -565,16 +570,17 @@ export class FileSends {
     let refreshedRoute = false;
     try {
       if (link) {
-        const init = { ...jsonRequest({ url: item.source, importId: item.importId }), signal };
+        const init = { ...jsonRequest({ url: source, importId: item.importId }), signal };
         await readReply(await this.links.request(job.destination,
           `/api/projects/${job.projectId}/media/import`, init, { skipOfflineMark: true }));
         job.waiting = false;
         return "done";
       }
 
+      const mtimeMs = initial!.mtimeMs;
       // Fingerprint reuse reopens the path independently. Approved tool jobs use checked uploads instead.
       if (!check && !job.reuseUnsupported && !(item.sent && item.sent > 0)) {
-        const reuse = await tryReuseRemoteMedia(this.links, job.destination, job.projectId, item.source, {
+        const reuse = await tryReuseRemoteMedia(this.links, job.destination, job.projectId, source, {
           name: item.name,
           importId: item.importId,
           signal,
@@ -590,13 +596,13 @@ export class FileSends {
         }
         if (reuse.unsupported) job.reuseUnsupported = true;
         await this.resumed(job, signal);
-        const current = await regularFile(item.source);
-        if (current.size !== item.size || Math.abs(current.mtimeMs - item.mtimeMs!) > 1) throw fileChanged();
+        const current = await regularFile(source);
+        if (current.size !== item.size || Math.abs(current.mtimeMs - mtimeMs) > 1) throw fileChanged();
         job.phase = "connecting";
       }
 
       job.resumable = true;
-      const result = await this.sendResumable(job, item, signal, () => {
+      const result = await this.sendResumable(job, item, { source, mtimeMs }, signal, () => {
         if (!refreshedRoute && !this.links.peerRoute(job.destination)) {
           refreshedRoute = true;
           void this.links.refresh().catch(() => {});
@@ -609,7 +615,7 @@ export class FileSends {
       job.current = 0;
       job.phase = "connecting";
 
-      const init = await fileUpload(item.source, {
+      const init = await fileUpload(source, {
         check,
         name: item.name,
         signal,
@@ -658,20 +664,16 @@ export class FileSends {
   private async sendResumable(
     job: Job,
     item: Item,
+    { source, mtimeMs }: { source: string; mtimeMs: number },
     signal: AbortSignal,
     maybeRefreshRoute: () => void,
     check?: (info?: Stats) => void,
   ): Promise<"done" | "fallback"> {
-    const info = await regularFile(item.source);
+    const info = await regularFile(source);
     check?.(info);
-    if (item.mtimeMs === undefined) {
-      item.size = info.size;
-      item.mtimeMs = info.mtimeMs;
-    } else if (info.size !== item.size || Math.abs(info.mtimeMs - item.mtimeMs) > 1) {
-      throw fileChanged();
-    }
+    if (info.size !== item.size || Math.abs(info.mtimeMs - mtimeMs) > 1) throw fileChanged();
     const headLen = Math.min(item.size, RESUME_CHECK_BYTES);
-    const currentHead = await hashFileSlice(item.source, 0, headLen, signal, check).catch(() => { throw fileChanged(); });
+    const currentHead = await hashFileSlice(source, 0, headLen, signal, check).catch(() => { throw fileChanged(); });
     if (item.headHash !== undefined && item.headHash !== currentHead) throw fileChanged();
     item.headHash = currentHead;
 
@@ -707,7 +709,7 @@ export class FileSends {
       if (!Number.isSafeInteger(offset) || offset < 0 || offset > item.size) offset = 0;
       if (offset > 0) {
         const tailLen = Math.min(offset, RESUME_CHECK_BYTES);
-        const localTail = await hashFileSlice(item.source, offset - tailLen, tailLen, signal, check).catch(() => { throw fileChanged(); });
+        const localTail = await hashFileSlice(source, offset - tailLen, tailLen, signal, check).catch(() => { throw fileChanged(); });
         if (opened.tailHash !== localTail) {
           const resetRes = await this.links.request(
             job.destination,
@@ -742,15 +744,15 @@ export class FileSends {
 
       let chunkSize = MIN_CHUNK_BYTES;
       let resync = false;
-      const handle = await open(item.source, "r").catch(() => {
-        throw badRequest("file_path", `“${basename(item.source)}” can’t be read on this computer.`);
+      const handle = await open(source, "r").catch(() => {
+        throw badRequest("file_path", `“${basename(source)}” can’t be read on this computer.`);
       });
       try {
         while (offset < item.size) {
           signal.throwIfAborted();
           const before = await handle.stat();
           check?.(before);
-          if (!before.isFile() || before.size !== item.size || Math.abs(before.mtimeMs - item.mtimeMs!) > 1) {
+          if (!before.isFile() || before.size !== item.size || Math.abs(before.mtimeMs - mtimeMs) > 1) {
             throw fileChanged();
           }
           const len = Math.min(chunkSize, item.size - offset);
@@ -764,7 +766,7 @@ export class FileSends {
           }
           const after = await handle.stat();
           check?.(after);
-          if (after.size !== item.size || Math.abs(after.mtimeMs - item.mtimeMs!) > 1) {
+          if (after.size !== item.size || Math.abs(after.mtimeMs - mtimeMs) > 1) {
             throw fileChanged();
           }
           const chunkHash = createHash("sha256").update(buf).digest("hex");
@@ -821,7 +823,7 @@ export class FileSends {
         if (!resync) {
           const finalStat = await handle.stat();
           check?.(finalStat);
-          if (finalStat.size !== item.size || Math.abs(finalStat.mtimeMs - item.mtimeMs!) > 1) {
+          if (finalStat.size !== item.size || Math.abs(finalStat.mtimeMs - mtimeMs) > 1) {
             throw fileChanged();
           }
         }

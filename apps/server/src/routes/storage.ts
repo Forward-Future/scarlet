@@ -2,13 +2,13 @@ import { Hono } from "hono";
 import { z } from "zod/v3";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
-import { badRequest, forbidden, notFound } from "../errors.js";
+import { badRequest, forbidden, type HttpError, notFound } from "../errors.js";
 import { AnalysisCache } from "../services/analysisCache.js";
 import { pictureLane } from "../services/pictureWork.js";
 import { ALL_CACHE_SCOPES, claimProjectCache, clearClaimedCache, libraryDisk, missingSource, storageProjects, validateSelection } from "../services/storage.js";
 import { libraryMedia } from "../services/libraryMedia.js";
 import { purgeDate, removeTrashed } from "../services/trash.js";
-import { folderUnavailable, listFolderVideos, resolveFolderVideo } from "../services/videoFolders.js";
+import { listFolderVideos, selectedFolderVideo, withFolderVideo } from "../services/videoFolders.js";
 import { canBrowseVideoFolders } from "./libraryAccess.js";
 import { jsonBody, optionalNumberParam } from "./util.js";
 
@@ -26,29 +26,37 @@ export function storageRoutes(ctx: Ctx) {
   // Settings › Media › All media and remote video selection: every file in projects plus videos in Scarlet's video folders.
   r.get("/storage/media", async c => {
     const canSendVideos = canBrowseVideoFolders(c);
-    let unavailable = false;
+    let unavailable: HttpError | undefined;
     const [projects, folderVideos] = await Promise.all([
       libraryMedia(ctx),
-      canSendVideos ? listFolderVideos(ctx, { signal: c.req.raw.signal, onUnavailable: () => { unavailable = true; } }) : [],
+      canSendVideos ? listFolderVideos(ctx, { signal: c.req.raw.signal, onUnavailable: error => { unavailable ??= error; } }) : [],
     ]);
     if (unavailable && !folderVideos.length && !projects.some(p => p.files.length)) {
-      throw folderUnavailable();
+      throw unavailable;
     }
-    return c.json({ projects, folderVideos, canSendVideos });
+    return c.json({ projects, folderVideos, canSendVideos, canCheckFolderVideos: canSendVideos });
+  });
+  // An indexed item may have a name and duration even when the original cannot be opened.
+  r.get("/storage/folder-videos/:videoId/check", async c => {
+    if (!canBrowseVideoFolders(c)) throw forbidden("Only the editor can check a shared video.");
+    c.header("Cache-Control", "no-store");
+    return withFolderVideo(ctx, c.req.param("videoId"), c.req.raw.signal, async () => c.json({ ready: true }));
   });
   // Thumbnail frame for a video in Scarlet's default video folder or an enabled shared folder.
   r.get("/storage/folder-videos/:videoId/frame", async c => {
     if (!canBrowseVideoFolders(c)) throw forbidden("Import the video into a project before requesting a frame.");
-    const video = await resolveFolderVideo(ctx, c.req.param("videoId"), c.req.raw.signal);
+    const video = await selectedFolderVideo(ctx, c.req.param("videoId"), c.req.raw.signal);
     if (!video) throw notFound("video");
     const w = Math.max(40, Math.min(960, Math.round(optionalNumberParam(c.req.query("w"), "w") ?? 160)));
     const t = Math.max(0, optionalNumberParam(c.req.query("t"), "t") ?? (video.duration ? Math.min(1, video.duration / 2) : 0));
-    const key = JSON.stringify([video.path, video.size, video.mtimeMs, w, t]);
+    const key = JSON.stringify([video.path, video.size, video.mtimeMs, video.ctimeMs, w, t]);
     try {
       const bytes = await folderThumbs.get(
         key,
-        signal => pictureLane(ctx).run(active => ctx.render.extractFrame(video.path, t, { width: w, format: "jpeg", signal: active }),
-          { signal, thumbnail: true }),
+        // The shared decode, not its first subscriber, owns any temporary snapshot.
+        signal => withFolderVideo(ctx, video.id, signal, (_, readPath) =>
+          pictureLane(ctx).run(active => ctx.render.extractFrame(readPath, t, { width: w, format: "jpeg", signal: active }),
+            { signal, thumbnail: true })),
         { signal: c.req.raw.signal },
       );
       return new Response(new Uint8Array(bytes), {

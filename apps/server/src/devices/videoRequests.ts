@@ -6,7 +6,6 @@ import type { Ctx } from "../context.js";
 import { ensureColumn } from "../db.js";
 import { HttpError, notFound } from "../errors.js";
 import { isEditorMedia } from "../services/libraryMedia.js";
-import { resolveFolderVideo } from "../services/videoFolders.js";
 import { Id } from "./files.js";
 import { type DeviceLinks, jsonRequest } from "./links.js";
 import { peerFileName } from "./origin.js";
@@ -21,16 +20,11 @@ export const VideoRequest = z.object({
 export const ReceiveVideos = VideoRequest.extend({ source: DeviceId });
 
 /** Resolve an opaque selection on the computer that owns it. Paths and names never come from the requester. */
-export async function requestedVideo(ctx: Ctx, video: RequestedVideo, signal?: AbortSignal) {
-  if (video.source === "folder") {
-    const found = await resolveFolderVideo(ctx, video.id, signal);
-    if (found) return { path: found.path, name: found.name };
-  } else {
-    const media = ctx.repos.projects.getMedia(video.id);
-    if (media?.kind === "video" && media.status !== "failed" && isEditorMedia(media) && ctx.repos.projects.header(media.projectId)) {
-      const path = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
-      if (path) return { path, name: peerFileName(media.name) };
-    }
+export async function requestedProjectVideo(ctx: Ctx, id: string) {
+  const media = ctx.repos.projects.getMedia(id);
+  if (media?.kind === "video" && media.status !== "failed" && isEditorMedia(media) && ctx.repos.projects.header(media.projectId)) {
+    const path = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
+    if (path) return { path, name: peerFileName(media.name) };
   }
   throw notFound("Video on the other computer");
 }
