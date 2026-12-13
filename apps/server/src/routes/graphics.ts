@@ -65,31 +65,30 @@ export function graphicRoutes(ctx: Ctx) {
 
   // -- attachments ----------------------------------------------------------
 
-  r.post("/projects/:id/attachments", async (c) => {
+  r.on("POST", ["/projects/:id/attachments", "/projects/:id/references"], async (c) => {
+    const isReference = c.req.path.endsWith("/references");
+    if (isReference) requireLibraryPathAccess(c);
     const project = requireProjectHeader(ctx, c.req.param("id"));
     requireProjectEditAttempt(ctx, requestAttempt(c.req.raw), project.id);
     ctx.paths.ensureProject(project.id);
     const tooLarge = () => new HttpError(413, "attachment_too_large", `An attachment can be up to ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB.`);
     // The desktop app's own drops arrive as paths, as /media/import's do: the engine copies the file in.
-    if (c.req.header("content-type")?.startsWith("application/json")) {
+    if (isReference || c.req.header("content-type")?.startsWith("application/json")) {
       if (c.var.standalone || requestAttempt(c.req.raw)) throw forbidden("Use media_import to request local files in Scarlet.");
-      const { path, referenceFolder } = await jsonBody(c, z.object({
-        path: z.string().min(1).max(32767), referenceFolder: z.union([MediaFolderPath, z.literal("")]).optional(),
+      const { path, folder } = await jsonBody(c, z.object({
+        path: z.string().min(1).max(32767), folder: MediaFolderPath.optional(),
       }));
-      if (referenceFolder !== undefined) {
-        requireLibraryPathAccess(c);
-        if (!isProjectReference(path)) throw badRequest("unsupported_reference", "Choose a PDF, Word, Markdown, text or SVG file.");
-      }
+      if (isReference && !isProjectReference(path)) throw badRequest("unsupported_reference", "Choose a PDF, Word, Markdown, text or SVG file.");
       const info = isAbsolute(path) ? await stat(path).catch(() => null) : null;
       if (info?.isDirectory()) throw badRequest("directory_attachment", "Drop individual files rather than a folder.");
       if (!info?.isFile()) throw notFound("file");
       if (info.size > MAX_ATTACHMENT_BYTES) throw tooLarge();
       const attachment = await saveAttachment(ctx, project.id, basename(path), createReadStream(path), mimeFor(path), c.req.raw.signal);
-      if (referenceFolder !== undefined) {
+      if (isReference) {
         // Read the latest list after the copy. A second import may have finished in the meantime.
         const saved = ctx.db.transaction(() => {
           const current = requireProjectHeader(ctx, project.id);
-          const reference = { ...attachment, ...(referenceFolder && { folder: referenceFolder }) };
+          const reference = { ...attachment, ...(folder && { folder }) };
           const updated = ctx.repos.projects.update(project.id, { referenceFiles: [...current.referenceFiles ?? [], reference] });
           ctx.bus.publish({ type: "project.updated", projectId: project.id, project: updated });
           return updated;

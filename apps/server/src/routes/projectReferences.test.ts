@@ -18,11 +18,11 @@ it("keeps documents in the selected folder without changing originals or breakin
     });
     const path = join(dir, "Interview.MD");
     writeFileSync(path, "Questions");
-    const choice = { path, referenceFolder: "Interview/Scripts" };
-    expect((await call("/attachments", choice, accessToken(ctx))).status).toBe(403);
-    expect((await call("/attachments", { path, referenceFolder: ".." })).status).toBe(400);
-    expect((await call("/attachments", { ...choice, path: path + ".exe" })).status).toBe(400);
-    const response = await call("/attachments", choice);
+    const choice = { path, folder: "Interview/Scripts" };
+    expect((await call("/references", choice, accessToken(ctx))).status).toBe(403);
+    expect((await call("/references", { path, folder: ".." })).status).toBe(400);
+    expect((await call("/references", { ...choice, path: path + ".exe" })).status).toBe(400);
+    const response = await call("/references", choice);
     expect(response.status).toBe(201);
     const reference = ctx.repos.projects.get(id)?.referenceFiles?.[0];
     expect(reference).toMatchObject({ name: "Interview.MD", folder: "Interview/Scripts", size: 9 });

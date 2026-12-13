@@ -15,7 +15,7 @@ async function change(projectId: string, method: string, route: string, body?: u
 
 export async function addProjectReferences(projectId: string, paths: string[], folder: string): Promise<void> {
   await trackSave((async () => {
-    for (const path of paths) await change(projectId, "POST", "/attachments", { path, referenceFolder: folder });
+    for (const path of paths) await change(projectId, "POST", "/references", { path, folder: folder || undefined });
   })());
 }
 
