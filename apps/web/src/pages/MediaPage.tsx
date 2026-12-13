@@ -17,7 +17,6 @@ import { notesByFile } from "./simple/NotesMode";
 import { isLink } from "../lib/pendingImports";
 import { useMediaDragStore } from "../stores/mediaDrag";
 import { useProjectStore } from "../stores/project";
-import { ResourceWarning } from "../components/media/ResourceWarning";
 import { ImportTranscriptionNotice, RetranscribeCorner, TranscriptLine, useImportTranscription } from "../components/media/TranscriptionAction";
 import { UploadList, type useUploader } from "../components/media/UploadDropzone";
 import { ImportProgress, preparationStep } from "../components/media/ImportProgress";
@@ -466,7 +465,6 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
         headerControls && <div className="mb-2 flex flex-wrap items-center justify-end gap-2">{headerControls}</div>
       )}
       <p id="media-file-types" className="sr-only">{MEDIA_FORMAT_HINT}</p>
-      <ResourceWarning />
       {notice && <ImportTranscriptionNotice policy={importTranscription} />}
       {localImport && (
         <div className="card mb-3 px-3 py-2.5">

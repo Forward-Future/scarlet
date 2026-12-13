@@ -14,7 +14,7 @@ Grid shows the working cuts of one to four open projects without a tab row. Back
 
 ## Working in a project
 
-When the computer running the project runs low on memory or library disk space, one amber warning appears below the header, above the list or the open conversation (2026-12-12). It names a linked computer, shows what to do and clears automatically. A disk warning gives the free space and, when work has to wait, how much more to free. With Media open the warning appears there once. Both problems can appear together.
+Brief dips in memory stay quiet (2026-12-13). After eight seconds of low memory, the [Computer problems icon](header-and-export.md) appears in the header without moving the edit list or conversation. It clears after fifteen seconds of normal readings. Critical memory and low library disk space show up immediately. The details name the computer running the project and explain what to do. A disk warning gives the free space and, when work has to wait, how much more to free. Both problems can appear together.
 
 In the Picture first layout (2026-12-11), the sidebar starts at five sixteenths of the window, with a 320px minimum. Dragging its right edge still sets the editor’s preferred width. When the edit list is open, **Needs review** and its count sit between the Projects arrow and the tools. The heading moves under the tools when the window buttons, Media progress or a narrow sidebar leave too little room. A conversation or Notes mode hides the review heading.
 

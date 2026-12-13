@@ -9,7 +9,6 @@ import { useExportStatus } from "../review/ExportMenuItem";
 import { MenuItem } from "../shell/WorkspaceNavigation";
 import { Icon, type IconName } from "../ui/primitives";
 import { ProgressLine } from "../ui/ProgressLine";
-import { resourceWarningLabel } from "./ResourceWarning";
 import { cachePercent, useSourceCaches, useSourceCachesValue } from "./sourceCaches";
 import { sendStatus } from "./SendProgress";
 import { useProjectTransfers } from "./useProjectTransfers";
@@ -25,9 +24,8 @@ export function useMediaWarning(importFailed = false): string | undefined {
   const media = useProjectStore(s => s.current?.media);
   const tasks = useProjectStore(s => s.current?.tasks);
   const paused = useProjectStore(s => !!s.current?.project.mediaPaused);
-  const resources = useProjectStore(s => resourceWarningLabel(s.current?.resources));
-  return useMemo(() => mediaWarningLabel(mediaProblems(tasks ?? [], media ?? [], paused)) ?? (importFailed ? "Some files need attention" : resources),
-    [tasks, media, paused, importFailed, resources]);
+  return useMemo(() => mediaWarningLabel(mediaProblems(tasks ?? [], media ?? [], paused)) ?? (importFailed ? "Some files need attention" : undefined),
+    [tasks, media, paused, importFailed]);
 }
 
 /** Media shows only the initial playback copies of newly added videos, weighted by duration. */

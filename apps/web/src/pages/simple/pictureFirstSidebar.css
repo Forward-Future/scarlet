@@ -14,6 +14,51 @@
   justify-content: flex-end;
   min-height: 48px;
 }
+/* Problems sit at the leading edge of the right-aligned tools. Opening the details never moves the list. */
+[data-workspace] .computer-problems { display: flex; flex: none; }
+[data-workspace] .computer-problems > button { color: var(--color-warn); }
+[data-workspace] .computer-problems.is-critical > button { color: var(--color-bg); background: var(--color-warn); }
+[data-workspace] .computer-problems:not(.is-critical) > button[aria-expanded="true"] { background: var(--color-raised); }
+[data-workspace] .computer-problems-panel {
+  position: absolute;
+  top: 46px;
+  right: 12px;
+  width: min(300px, 100% - 24px);
+  padding: 12px 14px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-raised);
+  box-shadow: 0 12px 30px #0008, 0 2px 7px #0003;
+  outline: none;
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+[data-workspace] .computer-problems-panel strong { display: block; margin-bottom: 3px; font-weight: 500; color: var(--color-warn); }
+/* Keep all six header tools reachable even beside the Mac window buttons at 70% zoom. */
+@container workspace-header (width < 285px) {
+  [data-workspace] .simple-tools:has(.computer-problems) {
+    --tool-width: clamp(22px, (100cqi - 36px) / 6, 32px);
+    gap: 0;
+  }
+  [data-workspace] .simple-tools:has(.computer-problems) :is(.simple-more, .update-trigger, .simple-model, .simple-media:not(.is-busy)),
+  [data-workspace] .simple-tools:has(.computer-problems) > div > .btn-icon {
+    width: var(--tool-width);
+    min-width: var(--tool-width);
+    padding-inline: 0;
+    justify-content: center;
+  }
+  [data-workspace] .simple-tools:has(.computer-problems) > div:has(> .simple-model),
+  [data-workspace] .simple-tools:has(.computer-problems) > .simple-media.is-busy { min-width: var(--tool-width); }
+}
+@container media-activities (width < 43px) {
+  .media-activity > svg { display: none; }
+}
+@container media-activities (width < 30px) {
+  .media-activity-percent { display: none; }
+  .simple-media .media-activity .progress-line { inset: auto 0 -10px -17px; }
+}
 [data-workspace] .simple-connection {
   display: flex;
   align-items: center;

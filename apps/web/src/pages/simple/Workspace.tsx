@@ -22,7 +22,6 @@ import { STARTER_REQUEST_LIMIT } from "../../components/agent/skillSuggestions";
 import { sameQuestionRange, type QuestionTimeline } from "../../components/agent/QuestionText";
 import { useImportTranscription } from "../../components/media/TranscriptionAction";
 import { Dropzone, useImportCount, useUploader } from "../../components/media/UploadDropzone";
-import { ResourceWarning } from "../../components/media/ResourceWarning";
 import { MediaDrawer } from "../../components/media/MediaDrawer";
 import { useVideoCachingActive } from "../../components/media/MediaMenuItems";
 import { LearningsPanel, learningsToReview } from "../../components/review/LearningsPanel";
@@ -4016,7 +4015,6 @@ export function Workspace() {
           {panel === "learnings" && <LearningsPanel focus={learnFocus} onOpenDecision={openDecision} onClose={() => { setPanel(null); setLearnFocus(undefined); }} />}
           {panel === "transitions" && <TransitionsPanel onClose={() => setPanel(null)} />}
           {/* A pause of caching isn't said here: the editor chose it, and the menu's Resume caching row says it. */}
-          {panel !== "media" && <ResourceWarning />}
           {(importFailed || menuError) && <div className="simple-banner" role="status">
             <span>{menuError || "Some files need attention."}</span>
             {importFailed && !menuError && <button type="button" className="simple-link" onClick={() => setPanel("media")}>View media</button>}

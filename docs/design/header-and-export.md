@@ -2,7 +2,7 @@
 
 Part of Scarlet's interface design record, which [AGENTS.md](../../AGENTS.md) lists. The editor chose what is written here: get their approval before changing a layout, a label or a shortcut it records, and when a design changes, change this file with it.
 
-The Media button also shows its amber dot while the project computer reports [low disk space or memory](workspace.md). Its hover names the shortage and says when transcription is waiting for it (2026-12-12).
+The amber **Computer problems** triangle sits immediately before Project usage when the project computer has [low memory or disk space](workspace.md). Hover or focus shows the problem and what to do. Click to keep the details open, and click again, click away or press Esc to close them. File problems keep their dot on Media (2026-12-13).
 
 When several project tabs are open, picture tools, project info and the version picker move into the tab row before Grid (2026-12-11). The active tab already names the project, and the project menu still shows its full title. Keep the review count on the list and on inactive tabs. With one project, the controls stay above the player. The pencil opens the drawing tools, which stay visible while marking or while a mark remains.
 
