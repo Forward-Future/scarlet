@@ -6,7 +6,8 @@ import type { AppEnv } from "../auth.js";
 import { PEER_HEADER } from "../devices/origin.js";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
-import { approveChange, refreshEmptyLeftOut, changeDiff, flagEdit, keepEdits, keptEdits, unkeepEdits, saveCutAssessments, saveCutChoices, prepareCutReview, proposeChange, scheduleSpotCheck, submitDialogueCuts, rejectChange, reopenChange, reviseChange, reviseStagedCut, withCallSources, withSpotCapability } from "../services/changes.js";
+import { approveChange, refreshEmptyLeftOut, changeDiff, flagEdit, keepEdits, keptEdits, unkeepEdits, saveCutAssessments, saveCutChoices, prepareCutReview, scheduleSpotCheck, submitDialogueCuts, rejectChange, reopenChange, reviseChange, reviseStagedCut, withCallSources, withSpotCapability } from "../services/changes.js";
+import { proposeChangeWithProjectionRefresh } from "../services/changes/propose.js";
 import { jsonBody, requireProjectHeader, requireScoped, TIMELINE_JSON_BYTES } from "./util.js";
 import { requestAttempt, requireProjectEditAttempt } from "../services/taskAttempt.js";
 import { startDecisionCheck } from "../services/learnings.js";
@@ -37,8 +38,8 @@ export function changeRoutes(ctx: Ctx) {
     const attempt = requestAttempt(c.req.raw), projectId = c.req.param("id");
     const saver = body.taskId ?? attempt?.taskId;
     // A hand-off's save is its request's (Task models): the request owns the change, and the change says who made it.
-    const result = saveAsRequest(ctx, saver, owner => proposeChange(ctx, c.var.user, projectId, { ...body, taskId: owner },
-      () => requireProjectEditAttempt(ctx, attempt, projectId, saver)));
+    const result = await saveAsRequest(ctx, saver, owner => proposeChangeWithProjectionRefresh(ctx, c.var.user, projectId, { ...body, taskId: owner },
+      AbortSignal.any([c.req.raw.signal, ctx.projectSignal(projectId)]), () => requireProjectEditAttempt(ctx, attempt, projectId, saver)));
     if (c.req.query("summary") === "true") {
       const viewed = appliedReviewChange(result.change);
       const { id, state, description, reason, fromVersion, toVersion, ranges, timelineEdits, reviewGroup } = viewed;

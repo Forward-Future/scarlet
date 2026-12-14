@@ -32,10 +32,11 @@ import {
 } from "@scarlet/timeline";
 import type { Ctx } from "../../context.js";
 import { now } from "../../db.js";
-import { badRequest, conflict } from "../../errors.js";
+import { badRequest, conflict, HttpError } from "../../errors.js";
 import { errorMessage, round3 } from "../../util.js";
 import { authorName, logActivity, quote } from "../activity.js";
 import { notify } from "../notify.js";
+import { refreshMediaProjection } from "../mediaProjection.js";
 import { removalOutsideSelection, rippleOutsideSelection } from "../selectedRemoval.js";
 import { guardReviewRepair, library, requestedByEditor } from "../reviewRepair.js";
 import { markedPictures } from "../repairReach.js";
@@ -119,6 +120,13 @@ function assertLutsExist(ctx: Ctx, projectId: string, next: Timeline, base: Time
   }
 }
 
+class MissingSphericalProjection extends HttpError {
+  constructor(readonly clips: { clipId: string; mediaId: string }[]) {
+    const first = clips[0]!;
+    super(400, "unsupported_projection", `Clip ${first.clipId} needs a tagged equirectangular 360° video to use a spherical camera.`, first);
+  }
+}
+
 function assertMediaExists(ctx: Ctx, timeline: Timeline, base: Timeline) {
   const clips = new Map<string, string>();
   const sphericalClips = new Map<string, string>();
@@ -138,9 +146,24 @@ function assertMediaExists(ctx: Ctx, timeline: Timeline, base: Timeline) {
     if (missing.removed) throw badRequest("media_removed", "This file was removed. Restore it in Media to use it again.", { clipId, mediaId: missing.id });
     throw badRequest("unknown_media", `clip ${clipId} references unknown media ${missing.id}`, { clipId, mediaId: missing.id });
   }
-  for (const [mediaId, clipId] of sphericalClips) {
-    if (ctx.repos.projects.getMedia(mediaId)?.projection !== "equirectangular")
-      throw badRequest("unsupported_projection", `Clip ${clipId} needs a tagged equirectangular 360° video to use a spherical camera.`, { clipId, mediaId });
+  const unverified = [...sphericalClips].flatMap(([mediaId, clipId]) =>
+    ctx.repos.projects.getMedia(mediaId)?.projection === "equirectangular" ? [] : [{ clipId, mediaId }]);
+  if (unverified.length) throw new MissingSphericalProjection(unverified);
+}
+
+/** Probe outside the transaction, then recheck the proposal and its permissions in a fresh save. */
+export async function proposeChangeWithProjectionRefresh(ctx: Ctx, user: User, projectId: string, body: ProposeChangeRequest,
+  signal: AbortSignal, checkAttempt: () => void): Promise<ProposeResult> {
+  try {
+    return proposeChange(ctx, user, projectId, body, checkAttempt);
+  } catch (error) {
+    if (!(error instanceof MissingSphericalProjection)) throw error;
+    for (const clip of error.clips) {
+      if (await refreshMediaProjection(ctx, projectId, clip.mediaId, signal) !== "equirectangular")
+        throw new MissingSphericalProjection([clip]);
+    }
+    signal.throwIfAborted();
+    return proposeChange(ctx, user, projectId, body, checkAttempt);
   }
 }
 

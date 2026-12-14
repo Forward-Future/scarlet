@@ -1,4 +1,4 @@
-import { copyFile, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -132,6 +132,78 @@ it("inspects and saves a spherical camera move, and requires a fresh look when i
     memory.mockRestore();
     await editor.close();
   }
+});
+
+it("inspects and reframes previously imported tagged 360° footage without reimporting it", async () => {
+  const { ctx } = workspace;
+  const { id } = ctx.repos.projects.insert(createProject("Older panorama", { width: 320, height: 180, fps: 25 }));
+  ctx.paths.ensureProject(id);
+  const root = ctx.paths.media(id);
+  const plain = join(root, "plain.mp4");
+  await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x160:r=25:d=1",
+    "-c:v", "libx264", "-threads", "1", plain]);
+  // Add a monoscopic full-sphere projection box to the AVC sample entry. The fixture's moov follows its media data.
+  const mp4 = await readFile(plain);
+  const box = (name: string, ...parts: Buffer[]) => {
+    const header = Buffer.alloc(8);
+    header.writeUInt32BE(8 + parts.reduce((sum, part) => sum + part.length, 0));
+    header.write(name, 4, "ascii");
+    return Buffer.concat([header, ...parts]);
+  };
+  const tag = box("sv3d", box("svhd", Buffer.alloc(4), Buffer.from("Scarlet test\0")),
+    box("proj", box("prhd", Buffer.alloc(16)), box("equi", Buffer.alloc(20))));
+  let start = 0, end = mp4.length;
+  for (const name of ["moov", "trak", "mdia", "minf", "stbl", "stsd", "avc1"]) {
+    while (start + 8 <= end && mp4.toString("ascii", start + 4, start + 8) !== name) {
+      start += mp4.readUInt32BE(start);
+    }
+    if (start + 8 > end) throw new Error(`Missing MP4 box ${name}`);
+    end = start + mp4.readUInt32BE(start);
+    mp4.writeUInt32BE(end - start + tag.length, start);
+    start += name === "stsd" ? 16 : 8;
+  }
+  const tagged = Buffer.concat([mp4.subarray(0, end), tag, mp4.subarray(end)]);
+  await writeFile(join(root, "inspect.mp4"), tagged);
+  await writeFile(join(root, "reframe.mp4"), tagged);
+  expect((await probeMedia(join(root, "reframe.mp4"))).projection).toBe("equirectangular");
+  for (const mediaId of ["inspect", "reframe", "plain"]) {
+    ctx.repos.projects.putMedia(id, { id: mediaId, kind: "video", name: mediaId, path: `${mediaId}.mp4`,
+      width: 320, height: 160, fps: 25, duration: 1, hasAudio: false }, "ready");
+  }
+  const timeline = emptyTimeline(id);
+  timeline.tracks[0]!.clips = ["reframe", "plain"].map((mediaId, i) => makeMediaClip(mediaId, 0, 1, i, { id: mediaId }));
+  const { version } = storeVersion(ctx, id, timeline, { parent: null });
+  ctx.repos.projects.initializeHead(id, null, version);
+  const request = (path: string, body?: object) => workspace.app.request(`/api/projects/${id}/${path}`, {
+    headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" },
+    ...(body && { method: "POST", body: JSON.stringify(body) }),
+  });
+  const inspect = (mediaId: string) => request(`media/${mediaId}/frame?sphericalCamera=90,0,0,60&w=320`);
+  const pose = { yaw: 90, pitch: 0, roll: 0, fov: 60 };
+  const reframe = (mediaId: string) => request("changes?summary=true", {
+    description: "Reframed the shot", fromVersion: version, autoApprove: true,
+    ops: [{ op: "updateClip", clipId: mediaId, patch: { sphericalCamera: pose } }],
+  });
+  const memory = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+  try {
+    const opened = await client.projectInfo(id);
+    expect(opened.project.media.find(media => media.id === "reframe")?.projection).toBeUndefined();
+    const inspected = await inspect("inspect");
+    expect(inspected.status).toBe(200);
+    expect(inspected.headers.get("content-type")).toContain("image/jpeg");
+    expect(ctx.repos.projects.getMedia("inspect")?.projection).toBe("equirectangular");
+    const saved = await reframe("reframe");
+    expect(saved.status, await saved.clone().text()).toBe(201);
+    const { change } = await saved.json();
+    const { timeline: reframed } = await client.timeline(id, change.toVersion);
+    expect(reframed.tracks[0]!.clips[0]).toMatchObject({ sphericalCamera: pose });
+    expect(ctx.repos.projects.getMedia("reframe")?.projection).toBe("equirectangular");
+    for (const response of [await inspect("plain"), await reframe("plain")]) {
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: { code: "unsupported_projection" } });
+    }
+    expect(ctx.repos.projects.listMedia(id).map(media => media.id).sort()).toEqual(["inspect", "plain", "reframe"]);
+  } finally { memory.mockRestore(); }
 });
 
 it("keeps the synchronized presenter in the bottom right of the full dialogue draft and proposed cut", async () => {
