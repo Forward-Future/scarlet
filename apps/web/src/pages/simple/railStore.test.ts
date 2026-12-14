@@ -824,4 +824,16 @@ describe("RailStore's cached column", () => {
       counts: [view.need, view.optional, view.working, view.done, view.pastHour] }));
     expect(strip(cached)).toEqual(strip(fresh.view()));
   });
+
+  it("says when times need room for two minute digits or hours", () => {
+    const at = (seconds: number) => {
+      const store = new RailStore();
+      report(store, [makeRow({ key: "chg/0", threadId: "t1", threadOrder: 0, at: seconds, label: "Cut", place: "done", editKind: "graphic" })]);
+      const { pastTenMinutes, pastHour } = store.view();
+      return [pastTenMinutes, pastHour];
+    };
+    expect(at(599)).toEqual([false, false]);
+    expect(at(600)).toEqual([true, false]);
+    expect(at(3600)).toEqual([true, true]);
+  });
 });

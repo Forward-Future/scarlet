@@ -18,7 +18,7 @@ The simple view is one conversation on the left (`.simple-thread`), the edits co
 
 Switching between the edit list, an open edit and its conversation keeps the typing line and controls in place (2026-12-12). The placeholder and draft start at the top of the field. Only an open edit shows a title row above them. Longer drafts, attachments, questions and a title opened in full can still take more space.
 
-Starter skills sit just above the empty message box without a heading (2026-12-12). “All skills” follows the suggested skills and opens the `/` list. The × at the right dismisses the suggestions.
+Starter skills sit just above the empty message box without a heading (2026-12-12). “All skills” follows the suggested skills and opens the `/` list. The × at the right dismisses the suggestions. They keep to one row: as many as fit, then “All skills” (2026-12-13).
 
 When a message is about an open edit, a reply arrow, quiet time, title and any version badge share the draft’s surface (Picture first, 2026-12-11). The thumbnail stays in the list. A long title still expands on a click and × clears the target. Only screen readers announce “Revising” for the arrow. The microphone and Send sit in matching circles (2026-12-12). The mic has a light rim. Send stays dim until the message is ready, then turns white with a dark arrow. Saving a note or changing a queued request shows a checkmark instead. The message box and its attached rows share a dark gray border that stays put when clicked. Tabbing into the text field gives the whole box a subtle, lighter border until the editor clicks or moves focus away (2026-12-11).
 

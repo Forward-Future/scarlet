@@ -193,8 +193,9 @@
 }
 [data-workspace] .conversation-label small.is-need { color: var(--color-warn); }
 [data-workspace] .review-poster-time { font-family: var(--font-time); font-variant-numeric: tabular-nums; }
-/* Reserve room for mm:ss (hh:mm:ss on longer timelines) before every edit label. */
-[data-workspace] .review-poster-meta .review-poster-time { display: inline-block; min-width: 4.5ch; }
+/* Reserve room for the longest time in the list (m:ss, mm:ss or h:mm:ss) so labels line up without a gap. */
+[data-workspace] .review-poster-meta .review-poster-time { display: inline-block; min-width: 3.5ch; }
+[data-workspace] .has-tens .review-poster-meta .review-poster-time { min-width: 4.5ch; }
 [data-workspace] .review-poster-status { display: inline-block; }
 [data-workspace] .has-hours .review-poster-meta .review-poster-time { min-width: 7ch; }
 [data-workspace] .is-on .review-poster-time.is-need { color: var(--color-warn); }

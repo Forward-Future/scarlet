@@ -50,23 +50,30 @@ it("loads the skills once, says so while it does, and offers Retry when they can
   // Skills already on screen stay there through a reload that fails.
   await act(async () => useSkillsStore.setState({ skills: [skill("tighten-pauses")] }));
   expect(container.querySelector('[role="alert"]')).toBeNull();
-  expect(container.textContent).toContain("tighten-pauses");
+  expect(container.textContent).toContain("Tighten pauses");
 });
 
-it("groups skills by the category they name, in the app's order, by name within each, with the rest last", async () => {
+it("groups skills by the category they name, in the app's order, by plain name within each, with the rest last", async () => {
   useSkillsStore.setState({ status: "ready", error: null, load: vi.fn(), skills: [
     skill("zoom-in", {}, "Picture and graphics"), skill("clean-audio", { enabled: false, description: "" }, "Sound"), skill("balance-voices", {}, "Sound"),
     skill("house-style", { source: "change:chg_1" }), skill("first-cut", {}, "Getting started"), skill("my-own", {}, "Mine")] });
   await show();
   // Empty categories aren't drawn. One the app doesn't know comes after its own, and a skill with none is under Other.
-  expect(sections()).toEqual([["Getting started", ["first-cut"]], ["Sound", ["balance-voices", "clean-audio"]], ["Picture and graphics", ["zoom-in"]],
-    ["Other skills", ["house-style"]], ["Mine", ["my-own"]]]);
+  expect(sections()).toEqual([["Getting started", ["First cut"]], ["Sound", ["Balance voices", "Clean audio"]], ["Picture and graphics", ["Zoom in"]],
+    ["Other skills", ["House style"]], ["Mine", ["My own"]]]);
   const row = (name: string) => container.querySelector(`a[href="/settings/skills/skl_${name}"]`)!.closest("li")!;
   expect(row("clean-audio").textContent).toContain("No description");
-  expect(row("clean-audio").querySelector('[role="switch"]')?.getAttribute("aria-label")).toBe("Enable clean-audio");
+  expect(row("clean-audio").querySelector('[role="switch"]')?.getAttribute("aria-label")).toBe("Enable Clean audio");
   expect(row("house-style").textContent).toContain("from an applied edit");
   expect(row("zoom-in").textContent).not.toContain("from an applied edit");
   expect(container.textContent).not.toContain("Type / in an edit message to choose one.");
+});
+
+it("uses a skill's own label when it names one, and sorts by it", async () => {
+  useSkillsStore.setState({ status: "ready", error: null, load: vi.fn(), skills: [
+    skill("b-roll", {}, "Sound"), skill("zz-audio", { content: "---\nname: zz-audio\nlabel: Audio cleanup\ncategory: Sound\n---\nSteps." })] });
+  await show();
+  expect(sections()).toEqual([["Sound", ["Audio cleanup", "B roll"]]]);
 });
 
 it("says which skill couldn't be turned on or off and why, until the next switch is tried", async () => {
@@ -74,10 +81,10 @@ it("says which skill couldn't be turned on or off and why, until the next switch
   useSkillsStore.setState({ status: "ready", error: null, load: vi.fn(), update, skills: [skill("zoom-in"), skill("clean-audio", { enabled: false })] });
   await show();
   const toggle = (label: string) => act(async () => container.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${label}"]`)!.click());
-  await toggle("Disable zoom-in");
+  await toggle("Disable Zoom in");
   expect(update).toHaveBeenCalledWith("skl_zoom-in", { enabled: false });
-  expect(container.querySelector('[role="alert"]')?.textContent).toBe("zoom-in: The skill file is read-only.");
-  await toggle("Enable clean-audio");
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe("Zoom in: The skill file is read-only.");
+  await toggle("Enable Clean audio");
   expect(update).toHaveBeenLastCalledWith("skl_clean-audio", { enabled: true });
   expect(container.querySelector('[role="alert"]')).toBeNull();
 });
@@ -91,7 +98,12 @@ it("says no skills match a search that finds none, by name or by what the skill 
     field.dispatchEvent(new Event("input", { bubbles: true }));
   });
   await search("SPEAKER");
-  expect(sections().flatMap(([, names]) => names)).toEqual(["zoom-in"]);
+  expect(sections().flatMap(([, names]) => names)).toEqual(["Zoom in"]);
+  // The plain name and the /command both find a skill.
+  await search("clean audio");
+  expect(sections().flatMap(([, names]) => names)).toEqual(["Clean audio"]);
+  await search("clean-audio");
+  expect(sections().flatMap(([, names]) => names)).toEqual(["Clean audio"]);
   await search("colour");
   expect(sections()).toEqual([]);
   expect(container.textContent).toContain("No skills match");
@@ -105,11 +117,11 @@ it("lists favorited skills in a Favorites section at the top and toggles them wi
     skill("first-cut", {}, "Getting started"),
   ] });
   await show();
-  expect(sections()).toEqual([["Favorites", ["zoom-in"]], ["Getting started", ["first-cut"]], ["Sound", ["clean-audio"]]]);
-  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Favorite clean-audio"]')!.click());
+  expect(sections()).toEqual([["Favorites", ["Zoom in"]], ["Getting started", ["First cut"]], ["Sound", ["Clean audio"]]]);
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Favorite Clean audio"]')!.click());
   expect(update).toHaveBeenCalledWith("skl_clean-audio", { favorite: true });
-  expect(container.querySelector('[role="alert"]')?.textContent).toBe("clean-audio: Engine away");
-  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Unfavorite zoom-in"]')!.click());
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe("Clean audio: Engine away");
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Unfavorite Zoom in"]')!.click());
   expect(update).toHaveBeenLastCalledWith("skl_zoom-in", { favorite: false });
   expect(container.querySelector('[role="alert"]')).toBeNull();
 });
@@ -117,13 +129,13 @@ it("lists favorited skills in a Favorites section at the top and toggles them wi
 it("lists a skill with lines changed on two computers first", async () => {
   useSkillsStore.setState({ status: "ready", skills: [skill("pacing"), skill("my-style", { favorite: true, conflicts: [{ computer: "MacBook Pro", content: "", createdAt: "2026-12-04T10:00:00.000Z" }] })] });
   await show();
-  expect(sections()).toEqual([["Changed on two computers", ["my-style"]], ["Other skills", ["pacing"]]]);
+  expect(sections()).toEqual([["Changed on two computers", ["My style"]], ["Other skills", ["Pacing"]]]);
 });
 
 it("lists a skill whose lines Learn changed where the editor did first", async () => {
   useSkillsStore.setState({ status: "ready", skills: [skill("pacing"), skill("my-brand", { conflicts: [{ computer: "Learn", learnSessionId: "lrn_1", content: "", createdAt: "2026-12-04T10:00:00.000Z" }] })] });
   await show();
-  expect(sections()).toEqual([["Changed in two places", ["my-brand"]], ["Other skills", ["pacing"]]]);
+  expect(sections()).toEqual([["Changed in two places", ["My brand"]], ["Other skills", ["Pacing"]]]);
 });
 
 it("shows the Learn from videos action only when the alpha switch is on", async () => {
