@@ -111,7 +111,8 @@ export function useMonitorPicture(monitor: Monitor, opening: boolean, disabled: 
     const update = () => {
       const videos = activeVideos(root);
       const next = videos[0];
-      if (next !== current) {
+      const switched = next !== current;
+      if (switched) {
         last.current = captureFrame(current) ?? last.current;
         current = next;
         clearPoster();
@@ -121,6 +122,9 @@ export function useMonitorPicture(monitor: Monitor, opening: boolean, disabled: 
         setCover(undefined);
         return;
       }
+      // The shortcut renders before the seeking event can capture the current picture.
+      // Leave this video's picture (or its initial cover) in place, never an older pause.
+      if (!switched && next?.seeking) return;
       if (next?.poster && next.poster !== poster?.src) {
         clearPoster();
         const image = new Image();

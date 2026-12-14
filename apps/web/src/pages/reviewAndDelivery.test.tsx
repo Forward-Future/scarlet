@@ -1130,6 +1130,34 @@ it("fits the monitor to the video window and places play, speed, and full screen
   }
 }, 120_000);
 
+it.each([true, false])("never flashes an older picture on repeated forward skips (playing: %s)", async playing => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+  await drawPlayerFormat();
+  const video = container.querySelector<HTMLVideoElement>(".watch-monitor video")!;
+  const seeking = vi.spyOn(video, "seeking", "get").mockReturnValue(false);
+  Object.defineProperties(video, { readyState: { value: 4 }, videoWidth: { value: 1920 }, videoHeight: { value: 1080 } });
+  await act(async () => {
+    video.dispatchEvent(new Event("loadeddata"));
+    video.dispatchEvent(new Event("pause"));
+    if (playing) await video.play();
+    video.currentTime = 3;
+    video.dispatchEvent(new Event(playing ? "timeupdate" : "seeked"));
+  });
+  expect(usePlayerStore.getState().playing).toBe(playing);
+  for (const target of [4, 5]) {
+    // WebKit marks the seek synchronously, but the seeking event arrives after the shortcut's render.
+    seeking.mockReturnValue(true);
+    await act(() => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })); });
+    expect(video.currentTime).toBe(target);
+    expect(container.querySelector(".monitor-load-held")).toBeNull();
+    await act(() => { video.dispatchEvent(new Event("seeking")); });
+    expect(container.querySelector(".monitor-load-held")).toBeNull();
+    seeking.mockReturnValue(false);
+    await act(() => { video.dispatchEvent(new Event("seeked")); });
+    expect(video.paused).toBe(!playing);
+  }
+});
+
 it("shares the paused frame with the loading overlay when both need the same picture", async () => {
   const frames = vi.fn<typeof fetch>(() => new Promise(() => {}));
   vi.stubGlobal("fetch", frames);
