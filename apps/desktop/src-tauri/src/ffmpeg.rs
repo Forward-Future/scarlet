@@ -272,6 +272,30 @@ fn accepts_options(path: &Path, options: &[&str]) -> bool {
     cmd.status().is_ok_and(|status| status.success())
 }
 
+/// Whether FFmpeg includes the H.264 and AAC encoders Scarlet relies on for previews and exports.
+/// Stock Fedora's `ffmpeg-free` package omits `libx264` and fails mid-export unless full `ffmpeg`
+/// (for example from RPM Fusion) is installed.
+fn has_required_encoders(path: &Path) -> bool {
+    let mut cmd = std::process::Command::new(path);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-encoders"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(crate::util::CREATE_NO_WINDOW);
+    }
+    let Ok(output) = cmd.output() else { return false; };
+    if !output.status.success() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let has = |name: &str| {
+        text.lines().any(|line| line.split_whitespace().nth(1) == Some(name))
+    };
+    has("libx264") && has("aac")
+}
+
 /// Runs the local media tools, so call it off the async runtime.
 pub fn status(home: &Path, resources: Option<&Path>) -> FfmpegStatus {
     let ffmpeg = find_tool("ffmpeg", home, resources);
@@ -291,11 +315,17 @@ fn with_lacks(mut status: FfmpegStatus, on_path: Option<&Path>) -> FfmpegStatus 
 
 fn check_tools(ffmpeg: Option<&Path>, found: Option<&Path>, linux: bool) -> FfmpegStatus {
     // Ubuntu 22.04's FFprobe opens files, but its FFmpeg rejects options needed by
-    // previews and exports, as any from before 5.1 (2022) does. Check the actual
-    // executable, including user overrides.
+    // previews and exports, as any from before 5.1 (2022) does. Fedora's `ffmpeg-free`
+    // accepts those options but omits libx264. Check the actual executable, including user overrides.
     let old_ffmpeg = ffmpeg.filter(|path| !new_enough("ffmpeg", path));
     if let Some(old) = old_ffmpeg {
         log::warn!("FFmpeg at {} is too old for previews and exports", old.display());
+    }
+    let missing_encoders = linux && old_ffmpeg.is_none() && ffmpeg.is_some_and(|path| !has_required_encoders(path));
+    if missing_encoders {
+        if let Some(path) = ffmpeg {
+            log::warn!("FFmpeg at {} is missing required encoders (libx264/aac)", path.display());
+        }
     }
     // The engine looks beside the FFmpeg it uses first, and passes over an FFprobe that is too old.
     let ffprobe_works = found.is_some_and(opens_local_media)
@@ -308,10 +338,10 @@ fn check_tools(ffmpeg: Option<&Path>, found: Option<&Path>, linux: bool) -> Ffmp
         }
     }
     FfmpegStatus {
-        installed: ffmpeg.is_some() && old_ffmpeg.is_none() && ffprobe_works,
+        installed: ffmpeg.is_some() && old_ffmpeg.is_none() && !missing_encoders && ffprobe_works,
         can_install: platform_archives().is_some(),
-        // Its words are about Ubuntu. Elsewhere such a copy counts as missing, so Install FFmpeg shows.
-        incompatible: linux && old_ffmpeg.is_some(),
+        // Its words are about Ubuntu/Fedora. Elsewhere such a copy counts as missing, so Install FFmpeg shows.
+        incompatible: linux && (old_ffmpeg.is_some() || missing_encoders),
         lacks: Vec::new(),
     }
 }
@@ -921,7 +951,7 @@ mod tests {
         };
         // What an FFprobe from before 2016 says, and the exit it fails with.
         let old = "#!/bin/sh\ncase \"$*\" in *protocol_whitelist*) echo \"Failed to set value 'file' for option 'protocol_whitelist': Option not found\" >&2; exit 1;; esac\nexit 0\n";
-        write(&bin.join("ffmpeg"), "#!/bin/sh\nexit 0\n");
+        write(&bin.join("ffmpeg"), "#!/bin/sh\ncase \"$*\" in *-encoders*) printf ' V..... libx264\\n A..... aac\\n';; esac\nexit 0\n");
         write(&bin.join("ffprobe"), old);
         let resources = cfg!(target_os = "linux").then(|| home.path().join(".local"));
         let found = status(home.path(), resources.as_deref());
@@ -953,14 +983,20 @@ mod tests {
         write(&ffprobe, "#!/bin/sh\nexit 0\n");
         let check = |linux| check_tools(Some(&ffmpeg), Some(&ffprobe), linux);
         for option in ["movie_timescale", "fps_mode:v"] {
-            write(&ffmpeg, &format!("#!/bin/sh\ncase \"$*\" in *-{option}*) exit 1;; esac\nexit 0\n"));
+            write(&ffmpeg, &format!("#!/bin/sh\ncase \"$*\" in *-{option}*) exit 1;; *-encoders*) printf ' V..... libx264\\n A..... aac\\n';; esac\nexit 0\n"));
             let result = check(true);
             assert!(!result.installed && result.incompatible, "unsupported -{option}");
             // The words about Ubuntu are Linux's. Elsewhere such a copy is missing, and Install FFmpeg shows.
             let result = check(false);
             assert!(!result.installed && !result.incompatible, "unsupported -{option}");
         }
-        write(&ffmpeg, "#!/bin/sh\nexit 0\n");
+        // Fedora's stock ffmpeg-free accepts the options above but omits libx264.
+        write(&ffmpeg, "#!/bin/sh\ncase \"$*\" in *-encoders*) printf ' A..... aac\\n';; esac\nexit 0\n");
+        let free = check(true);
+        assert!(!free.installed && free.incompatible, "ffmpeg-free without libx264 must be flagged incompatible");
+        assert!(check(false).installed);
+
+        write(&ffmpeg, "#!/bin/sh\ncase \"$*\" in *-encoders*) printf ' V..... libx264\\n A..... aac\\n';; esac\nexit 0\n");
         assert!(check(true).installed && check(false).installed, "recheck after updating FFmpeg");
         let missing = check_tools(None, Some(&ffprobe), true);
         assert!(!missing.installed && !missing.incompatible);

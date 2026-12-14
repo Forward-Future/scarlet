@@ -448,7 +448,7 @@ export const RenderKind = z.enum(["segment", "full", "proxy", "preview", "playba
 export type RenderKind = z.infer<typeof RenderKind>;
 
 export const RenderState = z.enum(["queued", "running", "done", "failed", "cancelled"]);
-const HardwareEncoder = z.enum(["none", "auto", "nvenc", "qsv", "videotoolbox"]);
+const HardwareEncoder = z.enum(["none", "auto", "nvenc", "qsv", "vaapi", "videotoolbox"]);
 /** What draws the edited picture. Scarlet's own engine runs on Apple silicon and leaves what it can't draw to FFmpeg. */
 export const RenderEngine = z.enum(["ffmpeg", "scarlet"]);
 export type RenderEngine = z.infer<typeof RenderEngine>;

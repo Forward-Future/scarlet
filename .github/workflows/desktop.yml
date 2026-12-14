@@ -157,7 +157,7 @@ jobs:
         run: |
           set -euo pipefail
           : "${TAURI_SIGNING_PRIVATE_KEY:?Set the updater signing key in the main-only release environment}"
-          for suffix in macOS-Apple-Silicon.app.tar.gz macOS-Intel.app.tar.gz Windows-x64-Setup.exe Windows-x64.msi Ubuntu-24.04-amd64.deb; do
+          for suffix in macOS-Apple-Silicon.app.tar.gz macOS-Intel.app.tar.gz Windows-x64-Setup.exe Windows-x64.msi Ubuntu-24.04-amd64.deb Fedora-x86_64.rpm; do
             package="$GITHUB_WORKSPACE/installers/Scarlet-$RELEASE_VERSION-$suffix"
             test -s "$package"
             pnpm --filter @scarlet/desktop exec tauri signer sign --app-version "$RELEASE_VERSION" "$package" > /dev/null

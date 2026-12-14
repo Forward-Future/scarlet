@@ -120,8 +120,9 @@ function videoArgs(probe: ProbeResult, height: number, encoding: VideoEncoder, o
   // Keep each filtered frame and its timestamp, including a partial-frame input seek.
   const clock = ["-fps_mode:v", "passthrough"];
   if (probe.videoTimeBase) clock.push("-enc_time_base:v", probe.videoTimeBase);
+  const hevcPlatformDecode = hardwareDecode && chip && probe.videoCodec === "hevc" ? platformDecodeArgs(chip) : [];
   if (encoder === "libx264") {
-    return { input: [], output: [
+    return { input: hevcPlatformDecode, output: [
       "-vf", picture, "-c:v", "libx264", "-preset", opts.range ? "ultrafast" : "veryfast",
       "-crf", "28", ...keyframes, ...clock, "-pix_fmt", "yuv420p", "-profile:v", "high",
     ] };
@@ -140,10 +141,14 @@ function videoArgs(probe: ProbeResult, height: number, encoding: VideoEncoder, o
   }
   const threaded = opts.hwaccel === "auto" && threadedAvcPreview && probe.videoCodec === "h264";
   const appleDecode = hardwareDecode && encoder === "h264_videotoolbox" && nativeCodec;
+  const vaapi = encoder === "h264_vaapi" && encoding.vaapiDevice;
+  const decodeInput = appleDecode && !threaded ? [...VIDEOTOOLBOX_INPUT] : hevcPlatformDecode;
   return {
-    // Windows and Linux read an HEVC original with the graphics chip's decoder beside their hardware encoder.
-    input: appleDecode && !threaded ? [...VIDEOTOOLBOX_INPUT] : hardwareDecode && chip && probe.videoCodec === "hevc" ? platformDecodeArgs(chip) : [],
-    output: ["-vf", picture, ...encode, "-pix_fmt", "yuv420p"],
+    // Windows and Linux read an HEVC original with the graphics chip's decoder when hardware is enabled.
+    input: vaapi ? ["-vaapi_device", vaapi, ...decodeInput] : decodeInput,
+    output: vaapi
+      ? ["-vf", `${picture},format=nv12,hwupload`, ...encode]
+      : ["-vf", picture, ...encode, "-pix_fmt", "yuv420p"],
     // The CPU decodes AVC fastest here, and VideoToolbox's decoder is otherwise idle: it makes parts of its own at
     // the same time, the same pictures, while costing the CPU's lane little. A 30 s 4K part took 2.0 s on the CPU
     // alone and 2.1 s beside a VideoToolbox part, which took 5.0 s (M5 Max, 2026-11-26).
@@ -208,7 +213,10 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
         "preview", reason => warnings.push(reason))
       : softwareEncoder("preview");
   const encoder = alphaProxy ? "prores_ks" : encoding!.name;
-  const chip = !alphaProxy && hasVideo && hardwareDecode && encoder !== "libx264" && probe.videoCodec === "hevc" && opts.hwaccel !== "none"
+  const hardwarePolicy = opts.hwaccel ?? "none";
+  // Allow VA-API / D3D11VA HEVC decoding even when encoding falls back to libx264,
+  // while honoring an explicit (or default) software setting (`hwaccel: "none"`).
+  const chip = !alphaProxy && hasVideo && hardwareDecode && probe.videoCodec === "hevc" && hardwarePolicy !== "none"
     ? await platformDecoder(opts.ffmpegPath) : undefined;
   // FFmpeg turns RGB into BT.601 by itself, and says nothing of it.
   const fromRgb = !probe.color?.hdr && /rgb|bgr|gbr|pal8/.test(probe.pixFmt ?? "")
@@ -242,7 +250,7 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
   async function retry(error: unknown): Promise<ProxyResult> {
     // FFmpeg before 7.0 can't filter an input's packets. Decoding every repeat makes the same file.
     if (held && error instanceof FfmpegError && !opts.signal?.aborted) return encodeProxy(input, output, opts, false);
-    if (alphaProxy || encoder === "libx264" || !(error instanceof FfmpegError) || opts.signal?.aborted) throw error;
+    if (alphaProxy || !(error instanceof FfmpegError) || opts.signal?.aborted) throw error;
     // The decoder or scale filter can reject this stream even though the encoder works. Completed
     // checkpoints have the same codec and clock, so this retry picks up at the failed part.
     if (video?.input.includes("-hwaccel")) {
@@ -256,6 +264,7 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
       }
       return { ...result, warnings: [...warnings, ...result.warnings] };
     }
+    if (encoder === "libx264") throw error;
     opts.onFallback?.("encode");
     const result = await encodeProxy(input, output, { ...opts, hwaccel: "none" }, false);
     return { ...result, warnings: [...warnings, `${encoder} could not make this preview copy (${failureReason(error)}); used libx264.`, ...result.warnings] };

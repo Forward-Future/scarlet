@@ -50,6 +50,39 @@
         },
         "postInstallScript": "linux/postinst.sh",
         "preRemoveScript": "linux/prerm.sh"
+      },
+      "rpm": {
+        "depends": [
+          "ffmpeg",
+          "xdg-utils",
+          "gstreamer1-plugins-base",
+          "gstreamer1-plugins-good",
+          "gstreamer1-plugins-bad-free",
+          "gstreamer1-libav",
+          "bubblewrap",
+          "socat",
+          "polkit",
+          "nss",
+          "nspr",
+          "mesa-libgbm",
+          "alsa-lib",
+          "at-spi2-atk",
+          "at-spi2-core",
+          "atk",
+          "dbus-libs",
+          "expat",
+          "systemd-libs",
+          "libX11",
+          "libxcb",
+          "libXcomposite",
+          "libXdamage",
+          "libXext",
+          "libXfixes",
+          "libxkbcommon",
+          "libXrandr",
+          "vulkan-loader",
+          "liberation-sans-fonts"
+        ]
       }
     }
   }

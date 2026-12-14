@@ -4,7 +4,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createReadStream, existsSync, rmSync, statSync } from "node:fs";
-import { mkdtemp, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { Socket, type AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -72,7 +72,14 @@ export function chromeCandidates(platform = process.platform, env: NodeJS.Proces
   }
   const dirs = (env.PATH ?? "/usr/local/bin:/usr/bin:/bin").split(":").filter(Boolean);
   const names = ["chrome-headless-shell", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "microsoft-edge-stable"];
-  return [...names.flatMap(name => dirs.map(dir => posix.join(dir, name))), "/snap/bin/chromium"];
+  const home = env.HOME || homedir();
+  const flatpakBins = ["/var/lib/flatpak/exports/bin", posix.join(home, ".local/share/flatpak/exports/bin")];
+  const flatpakApps = ["com.google.Chrome", "org.chromium.Chromium", "com.microsoft.Edge"];
+  return [
+    ...names.flatMap(name => dirs.map(dir => posix.join(dir, name))),
+    "/snap/bin/chromium",
+    ...flatpakApps.flatMap(app => flatpakBins.map(dir => posix.join(dir, app))),
+  ];
 }
 
 export class ChromeNotFound extends Error {
@@ -184,8 +191,13 @@ export class Browser {
   static async launch(chrome: string, signal?: AbortSignal, timeoutMs = CHROME_START_MS, extraArgs: readonly string[] = []): Promise<Browser> {
     signal?.throwIfAborted();
     const started = Date.now();
+    // Snap-confined Chromium uses a private /tmp namespace; place its profile under XDG cache instead.
+    const profileRoot = chrome.startsWith("/snap/")
+      ? join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "scarlet")
+      : tmpdir();
+    if (profileRoot !== tmpdir()) await mkdir(profileRoot, { recursive: true });
     // A killed engine leaves this behind. The name says whose it is, so that a later start can clear it (`leftovers.ts`).
-    const profile = await mkdtemp(join(tmpdir(), `scarlet-chrome-${process.pid}-`));
+    const profile = await mkdtemp(join(profileRoot, `scarlet-chrome-${process.pid}-`));
     const args = [
       "--headless=new", "--remote-debugging-pipe", `--user-data-dir=${profile}`,
       "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-sync", "--disable-default-apps",
