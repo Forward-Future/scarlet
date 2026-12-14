@@ -62,14 +62,20 @@ export type SnapshotFile = LocalFile & {
   isMedia?: boolean;
 };
 
-export async function snapshot(ctx: Ctx, project: string) {
+export async function snapshot(ctx: Ctx, project: string, purpose: "move" | "backup" = "move") {
   Id.parse(project);
   const rows = ctx.db.transaction(() => projectRows(ctx, project))();
   // Compare the original records at commit, before assigning destinations to repeated links.
   const revision = digest(JSON.stringify(rows));
+  if (purpose === "backup") {
+    // The backup should contain the conversation, not a runnable session or duplicate token charges.
+    const tasks = new Set(rows.tasks!.map(row => Id.parse(row.id)));
+    for (const row of rows.tasks!) transferredTask(ctx, row, tasks);
+    rows.task_usage = [];
+  }
   // Every revision travels, including graphics used only in old edits. Older peers need ordinary movie files.
   const root = checkedProjectDir(ctx, project);
-  await warmProjectGraphics(ctx, project);
+  await warmProjectGraphics(ctx, project, rows.media!.map(row => JSON.parse(String(row.json))));
   const files: SnapshotFile[] = (await listFiles(root, new Set(["proxies","segments","renders","waveforms"])))
     // A cancelled download can still be closing or awaiting cleanup. Its private bytes never travel.
     .filter(f => !/^media\/\.[^/]+\.part$/i.test(f.name))
@@ -80,7 +86,10 @@ export async function snapshot(ctx: Ctx, project: string) {
   for (const row of rows.media!) {
     const asset = JSON.parse(String(row.json));
     const source = await resolveMediaFileAsync(ctx.paths.media(project), asset);
-    if (!source) throw new Error("Locate the missing footage before moving this project: " + asset.name);
+    if (!source) {
+      if (purpose === "backup") throw conflict("missing_media", `Locate “${asset.name}” in Media before backing up this project.`);
+      throw new Error("Locate the missing footage before moving this project: " + asset.name);
+    }
     const info = await stat(source);
     const knownHash = verifiedAssetHash(asset, info);
     if (asset.storage !== "linked") {
@@ -164,25 +173,28 @@ export async function checkFiles(files: LocalFile[]) {
 
 // A project returning to a device can find its previous copy still in Trash. Preserve that copy,
 // giving only the returning records with colliding identities fresh IDs throughout the snapshot.
-export function importNames(ctx: Ctx, m: Manifest) {
+// Opening a backup always creates an independent project, even in a new library.
+export function importNames(ctx: Ctx, m: Manifest, mode: "move" | "copy" = "move") {
   if (Object.keys(m.rows).some(t => !Object.hasOwn(filters,t))) throw new Error("Unknown project records. Update Scarlet on both devices.");
-  const ids: Record<string,string> = {};
+  const ids: Record<string,string> = Object.create(null);
   const old = ctx.db.prepare("SELECT deleted_at FROM projects WHERE id=?").get(m.project) as {deleted_at:string|null} | undefined;
-  if (old && !old.deleted_at) throw conflict("project_exists", "This device already has an active copy of this project.");
-  if (old) {
+  if (mode === "move" && old && !old.deleted_at) throw conflict("project_exists", "This device already has an active copy of this project.");
+  if (old || mode === "copy") {
     for (const [table, rows] of Object.entries(m.rows)) {
       if (!Object.hasOwn(filters, table)) throw new Error("Unknown project record.");
       for (const row of rows) {
-        if (typeof row.id !== "string" || !ctx.db.prepare("SELECT 1 FROM " + table + " WHERE id=?").get(row.id)) continue;
+        if (typeof row.id !== "string" || (mode === "move" && !ctx.db.prepare("SELECT 1 FROM " + table + " WHERE id=?").get(row.id))) continue;
         Id.parse(row.id);
-        ids[row.id] = newId(row.id.split("_")[0]);
+        if (mode === "copy" && Object.hasOwn(ids, row.id)) throw new Error("Duplicate project record.");
+        const prefix = row.id.split("_")[0];
+        ids[row.id] = newId(mode === "move" ? prefix : table === "projects" ? "prj" : prefix?.slice(0, 32));
       }
     }
   }
   // Each version of a cut has its own identity too. The copy in Trash keeps its own; the returning one gets a new one.
   for (const row of m.rows.cut_branches ?? []) {
     const branch = row.branch_id;
-    if (typeof branch === "string" && /^[a-f0-9]{32}$/.test(branch) && ctx.db.prepare("SELECT 1 FROM cut_branches WHERE branch_id=?").get(branch))
+    if (typeof branch === "string" && /^[a-f0-9]{32}$/.test(branch) && (mode === "copy" || ctx.db.prepare("SELECT 1 FROM cut_branches WHERE branch_id=?").get(branch)))
       ids[branch] = randomBytes(16).toString("hex");
   }
   return ids;
@@ -226,7 +238,7 @@ function transferredLearning(ctx: Ctx, row: Row, tasks: ReadonlySet<string>) {
   // Startup would turn an unfinished approval into a new skill edit on this computer.
   if (learning.state === "saving") {
     row.state = "suggested";
-    row.json = JSON.stringify({ ...learning, state: row.state, approvedBy: undefined, runWith: undefined, editTaskId: undefined, approvedAfter: undefined });
+    row.json = JSON.stringify({ ...learning, state: row.state, approvedBy: undefined, runWith: undefined, editTaskId: undefined });
   }
 }
 

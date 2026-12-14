@@ -193,6 +193,7 @@ export interface UpdateStatus { ready: string | null; building: UpdateBuild | nu
 export interface FfmpegStatus {
   installed: boolean;
   canInstall: boolean;
+  incompatible?: boolean;
 }
 
 export interface ExportCopyProgress { bytes: number; total?: number }
@@ -270,6 +271,7 @@ export const desktop = {
   /** Save a problem report that couldn't be sent in Downloads. Returns where it went. */
   saveProblemReport: (report: ProblemReportWords) => invoke<string>("save_problem_report", { report }),
   pickFile: (title: string) => invoke<string | null>("plugin:dialog|open", { options: { title, multiple: false, directory: false } }),
+  pickFolders: (title: string) => invoke<string[] | null>("plugin:dialog|open", { options: { title, directory: true, multiple: true } }),
   pickFolder: (title: string) => invoke<string | null>("plugin:dialog|open", { options: { title, directory: true, multiple: false } }),
   installCrisperModel: (directory: string) => invoke<void>("install_crisper_model", { directory }),
   pickFiles: () => invoke<string[]>("pick_files"),

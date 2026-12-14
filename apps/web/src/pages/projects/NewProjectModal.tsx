@@ -1,6 +1,6 @@
 import { requireVideoTools } from "../../lib/videoTools";
 import type { DeviceIdentity } from "@scarlet/shared";
-import type { Project } from "@scarlet/timeline";
+import { isProjectReference, type Project } from "@scarlet/timeline";
 import { useBeforeUnloadGuard } from "../../lib/uiHooks";
 import { projectAddress } from "../../lib/deviceScope";
 import { addDeviceFiles } from "./deviceProjects";
@@ -20,7 +20,7 @@ import { MEDIA_FORMAT_HINT } from "../../lib/upload";
 import { linkedProjectDefaults, useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { Dropzone, enqueueImports, filename } from "../../components/media/UploadDropzone";
-import { importRemoteVideos } from "../../components/media/RemoteLibraryVideos";
+import { importRemoteVideos, remoteImportError, RemoteVideoError } from "../../components/media/RemoteLibraryVideos";
 import { LinkedVideos, receiveLinkedVideos, unavailableVideoSource, type LinkedVideo } from "../../components/media/LinkedVideos";
 import { Field, Icon, InlineError, Modal, Spinner } from "../../components/ui/primitives";
 
@@ -31,11 +31,11 @@ const nameFrom = (sources: string[], remote: readonly LinkedVideo[] = [], drive:
   return first ? nameStem(first) : "";
 };
 
-export function NewProjectModal({ initialFiles, initialError, empty, notice, local, onClose, homes = [], here, connecting = false }: {
+export function NewProjectModal({ initialFiles, initialFolders, initialError, empty, notice, local, onClose, homes = [], here, connecting = false }: {
   homes?: DeviceIdentity[];
   here?: DeviceIdentity;
   connecting?: boolean;
-  initialFiles: string[]; initialError?: string; empty: boolean; notice: string; local?: boolean; onClose(): void;
+  initialFiles: string[]; initialFolders?: Record<string, string>; initialError?: string; empty: boolean; notice: string; local?: boolean; onClose(): void;
 }) {
   const peers = homes.slice(1);
   const localDevice = homes[0] ?? here;
@@ -62,9 +62,11 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
   const driveHost = remoteHome?.id || activeDevice;
   const showDrive = useDriveImportAvailable(remoteHome && !remoteDevice ? null : driveHost);
   const [busy, setBusy] = useState(false);
+  const [videoStep, setVideoStep] = useState<"checking" | "adding" | "retry">();
   // File grants belong to this selection. Do not silently carry them into a new project after a restart.
   useBeforeUnloadGuard(!busy && ((!startedProject && !!name.trim()) || files.length + remoteFiles.length + driveFiles.length > 0));
-  const [err, setErr] = useState<string | null>(initialError ?? null);
+  const [err, setErr] = useState<string | RemoteVideoError | null>(initialError ?? null);
+  const fileFolders = useRef({ ...initialFolders });
   const filesRef = useRef(files);
   filesRef.current = files;
   const remoteFilesRef = useRef(remoteFiles);
@@ -88,6 +90,10 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
   };
 
   const selectRemoteFootage = (next: LinkedVideo[]) => {
+    if (videoStep === "retry") {
+      setVideoStep(undefined);
+      setErr(null);
+    }
     remoteFilesRef.current = next;
     setRemoteFiles(next);
     syncGivenName(filesRef.current, next);
@@ -136,8 +142,9 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
     if (busyRef.current || !paths.length) return;
     setErr(null);
     try {
-      const { files: resolved, emptyFolders } = await expandDroppedPaths(paths);
+      const { files: resolved, emptyFolders, fileFolders: folders } = await expandDroppedPaths(paths);
       if (busyRef.current) return;
+      Object.assign(fileFolders.current, folders);
       if (resolved.length) addFootage(resolved);
       const emptyMsg = emptyFolderMessage(emptyFolders);
       if (emptyMsg) setErr(emptyMsg);
@@ -147,7 +154,9 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
   };
 
   const removeFootage = (index: number) => {
-    if (!busy) selectFootage(files.filter((_, at) => at !== index));
+    if (busy) return;
+    delete fileFolders.current[files[index]!];
+    selectFootage(files.filter((_, at) => at !== index));
   };
 
   const pick = async () => {
@@ -173,17 +182,33 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
     settledSavedHome.current = true;
     setBusy(true);
     setErr(null);
+    setVideoStep(undefined);
     try {
+      if ((remoteDevice || activeDevice) && files.some(isProjectReference)) {
+        throw new Error("Add reference files on the computer that holds the project.");
+      }
       if (remoteDevice && remoteClient) {
+        // A remembered listing or a cached thumbnail does not prove the original is still readable.
+        if (!startedProject) {
+          for (const video of remoteFiles) {
+            if (video.source !== "folder" || !video.canCheckFolderVideos) continue;
+            setVideoStep("checking");
+            try { await remoteClient.checkFolderVideo(video.id); }
+            catch (error) { throw remoteImportError(error, remoteDevice.name, video); }
+          }
+          setVideoStep(undefined);
+        }
         // Files that couldn't be read leave the dialog open. Trying again adds to the project already made.
         const project = startedProject ?? (await remoteClient.createProject({
           name: name.trim() || "Untitled project", ...await linkedProjectDefaults(remoteClient),
         })).project;
         setStartedProject(project);
         if (remoteFiles.length) {
+          setVideoStep("adding");
           const deferFormat = remoteFiles.length > 1;
           if (deferFormat) deferredRemoteFormat.current = true;
           const imported = await importRemoteVideos(remoteClient, project.id, remoteFiles, remoteDevice.name, { deferFormat });
+          setVideoStep(undefined);
           if (deferredRemoteFormat.current) {
             const best = bestVideoFormat(imported);
             if (best) {
@@ -201,7 +226,7 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
         return;
       }
       // Hold the selection here until this computer can read it. A blank project needs no video tools.
-      if (!activeDevice && (files.length || remoteFiles.length || driveFiles.length) && !await requireVideoTools(empty)) return;
+      if (!activeDevice && (files.some(file => !isProjectReference(file)) || remoteFiles.length || driveFiles.length) && !await requireVideoTools(empty)) return;
       const project = startedProject ?? await createProject({ name: name.trim() || "Untitled project" });
       if (remoteFiles.length) {
         // A retry after one computer accepted its batch must not create another project or send that batch again.
@@ -216,16 +241,26 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
         await queueDriveFiles(project);
       }
       if (empty) useUiStore.getState().offerFirstEditHint(project.id);
-      if (files.length) void enqueueImports(project.id, files, matchFirstClip(project));
+      if (files.length) {
+        const folders = fileFolders.current;
+        void enqueueImports(project.id, files, matchFirstClip(project), ...(Object.keys(folders).length ? [folders] : []));
+      }
       // Open Media only when files are actually being imported; a blank project goes straight to the workspace.
       navigate(projectAddress(project.id, activeDevice, files.length > 0 || queued.current));
     } catch (e) {
-      setErr(errorMessage(e));
+      setVideoStep(step => step ? "retry" : undefined);
+      setErr(e instanceof RemoteVideoError ? e : errorMessage(e));
     } finally {
       busyRef.current = false;
       setBusy(false);
     }
   };
+
+  const issue = !unavailable && err instanceof RemoteVideoError ? err : undefined;
+  const submitLabel = videoStep === "checking" ? "Checking videos…"
+    : videoStep === "adding" ? "Adding videos…"
+    : videoStep === "retry" ? (startedProject ? "Retry import" : "Try again")
+    : startedProject ? "Continue" : "Create project";
 
   return (
     <Modal
@@ -237,7 +272,7 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
         <>
           <button className="btn-ghost" disabled={busy} onClick={onClose}>Cancel</button>
           <button type="submit" form="new-project" className="btn-primary" disabled={busy || !!unavailable}>
-            {busy && <Spinner className="size-3" />} {startedProject ? "Continue" : "Create project"}
+            {busy && <Spinner className="size-3" />} {submitLabel}
           </button>
         </>
       }
@@ -292,14 +327,20 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
                 onClick={() => selectDriveFiles(driveFiles.filter(item => item.id !== file.id))}><Icon name="x" size={11} /></button>
             </li>)}
           </ul>}
-          <LinkedVideos devices={remoteHome ? (remoteDevice ? [remoteDevice] : []) : peers}
+          <LinkedVideos issue={issue} devices={remoteHome ? (remoteDevice ? [remoteDevice] : []) : peers}
             copyToThisDevice={!remoteHome} expanded={!!remoteHome || browse} selected={remoteFiles} onChange={selectRemoteFootage} disabled={busy} />
           {!remoteHome && remoteFiles.length > 0 && <p className="mt-2 text-[12px] text-muted">
             Selected videos will be copied to this device.
           </p>}
           {/* Said only when audio leaves this computer or can't be transcribed: local transcription is the quiet default. */}
           {(files.length > 0 || remoteFiles.length > 0 || driveFiles.length > 0) && notice && !local && <p className="mt-2 text-[12px] text-muted">{notice}</p>}
-          <InlineError>{unavailable || (err && startedProject ? `Your project was created. ${err}` : err)}</InlineError>
+          {issue ? (
+            (startedProject || issue.hint) && <p className="mt-2 text-xs text-muted" role="status">
+              {startedProject && "Project created. "}{issue.hint}
+            </p>
+          ) : (
+            <InlineError>{unavailable || (typeof err === "string" && (startedProject ? `Your project was created. ${err}` : err))}</InlineError>
+          )}
         </Dropzone>
       </form>
       {driveOpen && <DrivePicker device={driveHost} deviceName={remoteHome?.name ?? (activeDevice ? cachedComputer(activeDevice).name : undefined)}

@@ -1,5 +1,6 @@
 import { aspectSize, ChatModel, MediaAsset, Project, ProjectSettings, StyleGuide, Timeline, timelineDuration, type Note } from "@scarlet/timeline";
 import { buildThreads, filterBranchReview, mayHaveFlaggedEdits, reviewDecisionSteps, type ProjectSummary, type ReviewDecisionOptions, type Task, type Thread } from "@scarlet/shared";
+import { conflict } from "../errors.js";
 import { now, type Db } from "../db.js";
 import type { ChangesRepo } from "./changes.js";
 import type { JsonStore } from "./store.js";
@@ -11,6 +12,8 @@ type MediaStatus = "ingesting" | "ready" | "failed";
 export type MediaWithStatus = MediaAsset & { status: MediaStatus; error?: string };
 
 interface ProjectRow {
+  media_folders?: string | null;
+  reference_files?: string | null;
   row_revision?: number;
   completed_threads: string;
   style_guide?: string | null;
@@ -31,6 +34,7 @@ interface ProjectRow {
 interface MediaRow {
   id: string;
   project_id: string;
+  removed_at?: string | null;
   status: MediaStatus;
   error: string | null;
   json: string;
@@ -189,11 +193,12 @@ export class ProjectsRepo {
     const ts = now();
     this.db
       .prepare(
-        `INSERT INTO projects (id, name, settings, head, archived, created_at, updated_at, format_set, chat_model)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO projects (id, name, settings, head, archived, created_at, updated_at, format_set, chat_model, media_folders, reference_files)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(p.id, p.name, JSON.stringify(p.settings), p.head, Number(p.archived ?? false), p.createdAt ?? ts, p.updatedAt ?? ts, Number(formatSet),
-        p.chatModel ? JSON.stringify(p.chatModel) : null);
+        p.chatModel ? JSON.stringify(p.chatModel) : null,
+        p.mediaFolders ? JSON.stringify(p.mediaFolders) : null, p.referenceFiles ? JSON.stringify(p.referenceFiles) : null);
     return this.get(p.id)!;
   }
 
@@ -204,14 +209,14 @@ export class ProjectsRepo {
     const chosen = this.db.prepare(`SELECT 1 FROM activity WHERE project_id = ? AND type = 'project.updated'
       AND json_type(json, '$.data.settings') = 'object' LIMIT 1`).get(id);
     if (chosen || resumingMatch) return !!chosen;
-    return !!this.db.prepare(`SELECT 1 FROM media WHERE project_id = ? AND json_extract(json, '$.kind') = 'video'
+    return !!this.db.prepare(`SELECT 1 FROM media WHERE project_id = ? AND removed_at IS NULL AND json_extract(json, '$.kind') = 'video'
       AND json_extract(json, '$.width') > 0 AND json_extract(json, '$.height') > 0 LIMIT 1`).get(id);
   }
 
   /**
    * Update project metadata. Only a new head or a change to the video format moves "Last edited".
    */
-  update(id: string, patch: { chatModel?: ChatModel; mediaPaused?: boolean; name?: string; archived?: boolean; settings?: Partial<ProjectSettings>; head?: string | null }): Project {
+  update(id: string, patch: { mediaFolders?: Project["mediaFolders"]; referenceFiles?: Project["referenceFiles"]; chatModel?: ChatModel; mediaPaused?: boolean; name?: string; archived?: boolean; settings?: Partial<ProjectSettings>; head?: string | null }): Project {
     const row = this.db.prepare("SELECT * FROM projects WHERE id = ?").get(id) as ProjectRow | undefined;
     if (!row) throw new Error(`project ${id} not found`);
     const before = ProjectSettings.parse(JSON.parse(row.settings));
@@ -226,6 +231,7 @@ export class ProjectsRepo {
         `UPDATE projects SET name = coalesce(?, name), settings = coalesce(?, settings),
            head = CASE WHEN ? THEN ? ELSE head END, archived = coalesce(?, archived), media_paused = coalesce(?, media_paused),
            chat_model = coalesce(?, chat_model),
+           media_folders = coalesce(?, media_folders), reference_files = coalesce(?, reference_files),
            format_set = CASE WHEN ? THEN 1 ELSE format_set END, updated_at = CASE WHEN ? THEN ? ELSE updated_at END WHERE id = ?`,
       )
       .run(
@@ -235,6 +241,8 @@ export class ProjectsRepo {
         patch.archived === undefined ? null : Number(patch.archived),
         patch.mediaPaused === undefined ? null : Number(patch.mediaPaused),
         patch.chatModel ? JSON.stringify(ChatModel.parse(patch.chatModel)) : null,
+        patch.mediaFolders ? JSON.stringify(Project.shape.mediaFolders.parse(patch.mediaFolders)) : null,
+        patch.referenceFiles ? JSON.stringify(Project.shape.referenceFiles.parse(patch.referenceFiles)) : null,
         Number(patch.settings !== undefined || !!patch.head), Number(edited), now(),
         id,
       );
@@ -309,7 +317,7 @@ export class ProjectsRepo {
 
   private *summarySteps(id?: string, counts?: Map<string, ReviewCount>): Generator<void, ProjectSummary[]> {
     const rows = this.db.indexed(`SELECT p.*, counts.pending, poster.id AS poster_id, json_extract(poster.json, '$.duration') AS poster_duration,
-        (SELECT count(*) FROM media WHERE project_id = p.id) AS media_count,
+        (SELECT count(*) FROM media WHERE project_id = p.id AND removed_at IS NULL) AS media_count,
         (SELECT duration FROM timeline_versions INDEXED BY timeline_versions_meta WHERE project_id = p.id AND version = p.head) AS head_duration,
         EXISTS(SELECT 1 FROM changes WHERE project_id = p.id AND state IN ('ready','approved')) AS has_changes,
         EXISTS(SELECT 1 FROM tasks
@@ -319,7 +327,7 @@ export class ProjectsRepo {
       LEFT JOIN project_review_counts counts ON counts.project_id = p.id AND counts.review_revision = p.review_revision
         AND counts.row_revision = p.row_revision AND counts.format = ${REVIEW_COUNT_FORMAT}
       LEFT JOIN media poster ON poster.rowid = (
-        SELECT rowid FROM media WHERE project_id = p.id AND json_extract(json, '$.kind') = 'video' ORDER BY created_at, rowid LIMIT 1
+        SELECT rowid FROM media WHERE project_id = p.id AND removed_at IS NULL AND json_extract(json, '$.kind') = 'video' ORDER BY created_at, rowid LIMIT 1
       ) WHERE p.deleted_at IS NULL ${id === undefined ? "" : "AND p.id = ?"} ORDER BY p.updated_at DESC`,
       s => s.all(...(id === undefined ? [] : [id]))) as Array<ProjectRow & {
         poster_id: string | null; poster_duration: number | null; media_count: number; head_duration: number | null;
@@ -365,13 +373,14 @@ export class ProjectsRepo {
   }
 
   listMedia(projectId: string): MediaWithStatus[] {
-    const rows = this.db.prepare("SELECT * FROM media WHERE project_id = ? ORDER BY created_at ASC").all(projectId) as MediaRow[];
+    const rows = this.db.prepare("SELECT * FROM media WHERE project_id = ? AND removed_at IS NULL ORDER BY created_at ASC").all(projectId) as MediaRow[];
     return rows.map((r) => this.rowToMedia(r));
   }
 
   importedMedia(projectId: string, importId: string): MediaWithStatus | null {
     const row = this.db.prepare("SELECT * FROM media WHERE project_id = ? AND json_extract(json, '$.importId') = ? LIMIT 1")
       .get(projectId, importId) as MediaRow | undefined;
+    if (row?.removed_at) throw conflict("media_removed", "This file was removed. Restore it in Media to use it again.");
     return row ? this.rowToMedia(row) : null;
   }
 
@@ -379,14 +388,14 @@ export class ProjectsRepo {
   hasAnyMedia(projectId: string, ids: Iterable<string>): boolean {
     const wanted = [...ids];
     return wanted.length > 0 && !!this.db.prepare(`SELECT 1 FROM json_each(?) wanted JOIN media m
-      ON m.id = wanted.value WHERE m.project_id = ? LIMIT 1`).get(JSON.stringify(wanted), projectId);
+      ON m.id = wanted.value WHERE m.project_id = ? AND m.removed_at IS NULL LIMIT 1`).get(JSON.stringify(wanted), projectId);
   }
 
   /** A render reads original metadata for the sources that can contribute to its window. */
   assets(projectId: string, ids: ReadonlySet<string>): MediaAsset[] {
     if (!ids.size) return [];
     const rows = this.db.prepare(`SELECT m.id, m.json FROM json_each(?) wanted CROSS JOIN media m
-      WHERE m.id = wanted.value AND m.project_id = ? ORDER BY m.created_at ASC`).all(JSON.stringify([...ids]), projectId) as { id: string; json: string }[];
+      WHERE m.id = wanted.value AND m.project_id = ? AND m.removed_at IS NULL ORDER BY m.created_at ASC`).all(JSON.stringify([...ids]), projectId) as { id: string; json: string }[];
     return rows.map(row => {
       const { status: _s, error: _e, ...asset } = MediaAsset.parse(JSON.parse(row.json));
       return { ...asset, id: row.id };
@@ -394,7 +403,7 @@ export class ProjectsRepo {
   }
 
   getMedia(mediaId: string): (MediaWithStatus & { projectId: string }) | null {
-    const row = this.db.prepare("SELECT * FROM media WHERE id = ?").get(mediaId) as MediaRow | undefined;
+    const row = this.db.prepare("SELECT * FROM media WHERE id = ? AND removed_at IS NULL").get(mediaId) as MediaRow | undefined;
     return row ? { ...this.rowToMedia(row), projectId: row.project_id } : null;
   }
 
@@ -402,7 +411,14 @@ export class ProjectsRepo {
   putMedia(projectId: string, asset: MediaAsset, status: MediaStatus, error?: string): MediaWithStatus {
     // When it was added is its row's, and `missing` is derived from disk at read time, so neither is stored in JSON.
     const { addedAt: _addedAt, missing: _missing, ...parsed } = MediaAsset.parse(asset);
-    const added = !this.db.prepare("SELECT 1 FROM media WHERE id = ?").get(parsed.id);
+    // A background probe may have started before the editor moved this file. Only the folder route changes placement.
+    const existing = this.db.prepare("SELECT json_extract(json, '$.folder') AS folder, removed_at FROM media WHERE id = ?").get(parsed.id) as { folder: string | null; removed_at: string | null } | undefined;
+    if (existing?.removed_at) throw conflict("media_removed", "This file was removed from the project.");
+    if (existing) {
+      if (existing.folder) parsed.folder = existing.folder;
+      else delete parsed.folder;
+    }
+    const added = !existing;
     this.db
       .prepare(
         `INSERT INTO media (id, project_id, status, error, json, created_at, ingest_pid) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -425,6 +441,8 @@ const Header = Project.omit({ media: true });
 function projectHeader(row: ProjectRow, details = true): Omit<Project, "media"> {
   // Only the open project needs the chat model and the style guide, which can contain a long piece of pasted text.
   return Header.parse({
+    ...(details && row.media_folders && { mediaFolders: JSON.parse(row.media_folders) }),
+    ...(details && row.reference_files && { referenceFiles: JSON.parse(row.reference_files) }),
     ...(details && row.chat_model && { chatModel: JSON.parse(row.chat_model) }),
     ...(details && row.style_guide && { styleGuide: JSON.parse(row.style_guide) }),
     id: row.id, completedThreads: JSON.parse(row.completed_threads), name: row.name, mediaPaused: !!row.media_paused, editingPaused: !!row.editing_paused, archived: Boolean(row.archived), branch: row.branch, branchId: row.branch_id ?? undefined, settings: JSON.parse(row.settings), head: row.head,

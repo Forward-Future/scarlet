@@ -1,0 +1,84 @@
+/* Paint only in the ruler seam. Existing ticks, the playhead and selection handles stay above it. */
+.timeline-activity {
+  position: absolute;
+  inset: calc(var(--ruler-height) - 10px) 0 auto;
+  height: 10px;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.timeline-activity > i {
+  position: absolute;
+  bottom: 1px;
+  height: 2px;
+  pointer-events: none;
+  color: var(--color-fg);
+  background: currentColor;
+  border-radius: 1px;
+}
+.timeline-activity > i::before, .timeline-activity > i::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  width: 2px;
+  height: 8px;
+  background: currentColor;
+  border-radius: 1px;
+  transform-origin: bottom;
+}
+.timeline-activity > i::before { left: 0; }
+.timeline-activity > i::after { right: 0; }
+.timeline-activity > [data-open-start]::before, .timeline-activity > [data-open-end]::after { content: none; }
+.timeline-activity > [data-cue="working"] { color: var(--color-accent-soft); }
+.timeline-activity > [data-cue="edit"] { opacity: .68; }
+.timeline-activity > [data-cue="edit"]::before, .timeline-activity > [data-cue="edit"]::after { transform: scaleY(0); }
+.timeline-activity > [data-cue="cut"] { background: none; }
+.timeline-activity > [data-cue="cut"]::before {
+  width: 3px;
+  left: clamp(0px, calc(var(--cue-join) - 1.5px), calc(100% - 3px));
+}
+.timeline-activity > [data-cue="cut"]::after { content: none; }
+
+/* A held scrub need not redraw the slider. Keep its surface quiet from the press onward. */
+.timeline-panel:active .timeline-activity,
+.timeline-slider:is(:active, .is-picking-range, .is-wave-zoom) .timeline-activity,
+.timeline-track.is-marking .timeline-activity { visibility: hidden; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .timeline-activity > [data-cue="working"] { animation: cue-working 2.4s ease-in-out infinite; }
+  .timeline-activity > [data-cue="edit"] { animation: cue-landing var(--cue-life) ease-out var(--cue-delay) both; }
+  .timeline-activity > [data-cue="edit"]::before, .timeline-activity > [data-cue="edit"]::after {
+    animation: cue-fold .32s ease-in-out var(--cue-delay) both;
+  }
+  .timeline-activity > [data-cue="cut"]::before {
+    animation: cue-join var(--cue-life) ease-in-out var(--cue-delay) both;
+  }
+  .timeline-activity > [data-cue="cut"]::after {
+    content: "";
+    left: 0;
+    width: 100%;
+    height: 7px;
+    background: none;
+    box-sizing: border-box;
+    border: 2px solid var(--color-bad);
+    border-top: 0;
+    transform-origin: var(--cue-join) bottom;
+    animation: cue-close .28s ease-in var(--cue-delay) both;
+  }
+}
+@keyframes cue-working { 0%, 100% { opacity: .65; } 50% { opacity: 1; } }
+@keyframes cue-landing {
+  0% { color: var(--color-accent-soft); opacity: .9; }
+  5%, 12% { color: white; opacity: 1; }
+  34%, 66% { opacity: .42; }
+  100% { opacity: 0; }
+}
+@keyframes cue-fold { from { transform: scaleY(1); } to { transform: scaleY(0); } }
+@keyframes cue-close { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@keyframes cue-join {
+  0%, 9% { opacity: 0; }
+  11%, 18% { opacity: 1; }
+  38%, 66% { opacity: .52; }
+  100% { opacity: 0; }
+}

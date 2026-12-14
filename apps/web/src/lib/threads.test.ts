@@ -98,6 +98,18 @@ describe("buildThreads", () => {
     expect(kinds.filter((k) => k === "change")).toHaveLength(2);
   });
 
+  it("shows the review repair once when the retry result already names it", () => {
+    const instruction = "Fix problems found in final review";
+    const repair = task("repair", "done", { instruction, summary: instruction, changeIds: ["repair-change"],
+      createdBy: { type: "scarlet", name: "Scarlet" }, context: { threadId: "original",
+        reviewRepair: { asked: "Edit the interview", version: "v1", reviewId: "review", answers: [],
+          findings: [{ start: 4, check: "Repeated word" }] } } });
+    const changes = [change("repair-change", "approved", { taskId: repair.id, description: instruction })];
+    const [thread] = buildThreads({ tasks: [task("original", "done"), repair], changes, notes: [] });
+    const { entries } = threadConversation(thread!, []);
+    expect(entries.filter(e => e.taskId === repair.id).map(e => e.kind)).toEqual(["change"]);
+  });
+
   it("hides the automatic first-cut request but keeps the editor’s own instructions", () => {
     const instruction = "Make a first cut from this project’s footage and send it to me for review.";
     const first = task("first", "running", { instruction, context: { message: "Make first cut" } });
@@ -277,7 +289,9 @@ it("says why an edit's preview failed once, in the engine's own sentence, and sa
   // The engine's reason is a whole sentence on what failed: "Scarlet couldn’t" isn't said twice, and it sends nobody to the logs.
   expect(said("Scarlet couldn’t render this part of the video. Try once more.")).toBe("Scarlet couldn’t render this part of the video. Try once more.");
   expect(said("Scarlet can’t read “Camera” in this project’s files.")).toBe("Scarlet can’t read “Camera” in this project’s files.");
-  for (const error of [undefined, "ffmpeg exited with code 1", "render failed"]) expect(said(error)).toBe("Scarlet couldn’t prepare the preview for this edit.");
+  const update = "This copy of FFmpeg can’t preview or export video. Install FFmpeg 5.1 or later, then restart Scarlet and try again.";
+  expect(said(update)).toBe(update);
+  for (const error of [undefined, "ffmpeg exited with code 1", "ffmpeg -i movie.mp4", "render failed"]) expect(said(error)).toBe("Scarlet couldn’t prepare the preview for this edit.");
 });
 
 it("says why a run failed when its host or model gave a reason that reads, and nothing more when it gave none", () => {

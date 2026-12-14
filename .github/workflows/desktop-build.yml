@@ -42,7 +42,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Apple's first notarization can take several hours.
     timeout-minutes: ${{ inputs.release && matrix.sign && startsWith(matrix.os, 'macos-') && 360 || 90 }}
-    if: ${{ !inputs.release || (!inputs.early_access && github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    # Validate the original event again before entering a signing environment.
+    if: >-
+      ${{ !inputs.release || (!inputs.early_access &&
+      github.ref == 'refs/heads/main' && github.event_name == 'repository_dispatch' &&
+      github.event.action == 'scarlet-stable' && vars.SCARLET_BATCH_RELEASES == 'true' &&
+      github.actor == 'mberman84' && github.event.client_payload.revision == github.sha &&
+      (vars.SCARLET_STABLE_RELEASES == 'true' || vars.SCARLET_STABLE_RELEASES == 'macos-signed')) }}
     environment: ${{ inputs.release && matrix.sign && 'release' || 'desktop-build' }}
     strategy: &desktop-targets
       fail-fast: false
@@ -74,6 +80,16 @@ jobs:
         with:
           persist-credentials: false
 
+      # The Intel shell spends most of its warm build in a single whole-program
+      # optimization pass. Allow parallel ThinLTO while retaining size optimization,
+      # unwinding, debug symbols and all signing and package checks.
+      - name: Parallelize the Intel Mac release build
+        if: matrix.triple == 'x86_64-apple-darwin'
+        shell: bash
+        run: |
+          echo "CARGO_PROFILE_RELEASE_LTO=thin" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8" >> "$GITHUB_ENV"
+
       # Installs after the version stamp below.
       - uses: ./.github/actions/setup
         with:
@@ -82,7 +98,7 @@ jobs:
           rust: true
           rust-targets: ${{ matrix.triple }}
           rust-components: rust-docs
-          rust-cache-key: ${{ matrix.triple }}
+          rust-cache-key: ${{ matrix.triple }}${{ matrix.triple == 'x86_64-apple-darwin' && '-thin-8' || '' }}
 
       - &stamp-version
         name: Stamp the shared release version before building

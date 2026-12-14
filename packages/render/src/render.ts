@@ -209,7 +209,7 @@ export async function renderRange(
   const exporting = quality === "delivery" || opts.exportHeight !== undefined;
   // On a high-core Apple Silicon Mac, threaded AVC decoding also wins on verified
   // full-size delivery. Both routes feed the same hardware encoder.
-  const appleDecoder = encoder === "h264_videotoolbox"
+  const appleDecoder = encoder === "h264_videotoolbox" || (exporting && encoder === "hevc_videotoolbox" && opts.hwaccel !== "none")
     ? timelinePreviewDecoder(opts.hwaccel, "videotoolbox", opts.editorWaiting && !exporting ? !machineBusy() : undefined) : undefined;
   const threadedAvc = appleDecoder === "videotoolbox-hevc";
   const device = exporting && opts.pictureOnly && !opts.softwareDecode && !threadedAvc && !opts.splits?.length && !opts.extraArgs?.length

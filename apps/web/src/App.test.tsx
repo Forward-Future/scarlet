@@ -122,6 +122,8 @@ it.each(["local", "linked"])("keeps the same %s editor and player through Settin
     await key(",", true);
     await waitFor(() => expect(back()).toBeTruthy());
     expect(document.querySelector('[role="menu"]')).toBeNull();
+    await act(async () => container.querySelector<HTMLAnchorElement>('.settings-nav a[href="/settings#models"]')!.click());
+    await waitFor(() => expect(container.querySelector("#current-project-model")).toBeTruthy());
     await key("Escape");
     await waitFor(() => expect(back()).toBeNull());
     expect(video()).toBe(picture);
@@ -170,6 +172,9 @@ it.each(["local", "linked"])("keeps the same %s editor and player through Settin
       await key(",", true);
       await waitFor(() => expect(back()?.getAttribute("href")).toBe("/"));
       expect(library.closest("[inert]")).toBeTruthy();
+      await act(async () => container.querySelector<HTMLAnchorElement>('.settings-nav a[href="/settings#models"]')!.click());
+      await waitFor(() => expect(container.querySelector("#model-selector")).toBeTruthy());
+      expect(container.querySelector("#current-project-model")).toBeNull();
       await key("Escape");
       await waitFor(() => expect(back()).toBeNull());
       expect(container.querySelector(".library-page")).toBe(library);
@@ -206,8 +211,16 @@ it.each(["local", "linked"])("keeps the same %s editor and player through Settin
       expect(loadTabs().tabs).toMatchObject([{ name: project.name, device }]);
       expect(usePlayerStore.getState().time).toBe(5);
       expect(loadedAgain).not.toHaveBeenCalled();
+      // A deletion on the other computer while Settings covers the editor also retires its Back destination.
+      await key(",", true);
+      await waitFor(() => expect(back()?.getAttribute("href")).toBe(address));
+      const { closeTrashedTab, tabKey } = await import("./stores/projectTabs");
+      await act(async () => closeTrashedTab(tabKey(PRJ, device)));
+      expect(back()?.getAttribute("href")).toBe("/");
+      expect(localStorage.getItem("scarlet.lastProject")).toBeNull();
+      expect(picture.isConnected).toBe(false);
       // The library belongs to this computer and still needs the window to change computers.
-      await act(async () => { window.history.pushState(null, "", "/"); window.dispatchEvent(new PopStateEvent("popstate")); });
+      await key("Escape");
       await vi.waitFor(() => expect(loadedAgain).toHaveBeenCalledWith("/"));
     }
   } finally {

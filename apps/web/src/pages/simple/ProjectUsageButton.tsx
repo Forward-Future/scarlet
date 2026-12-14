@@ -20,8 +20,8 @@ export function ProjectUsageButton() {
   const status = useProjectStore(s => s.current?.taskUsageStatus);
   const total = useMemo(() => projectUsageTotals(reports, helpers), [reports, helpers]);
   const cost = total.estimatedApiCostUsd == null ? "Cost unavailable" : `${formatEstimatedCost(total.estimatedApiCostUsd)} est.`;
-  const tip = status === "error" ? "Project usage · History unavailable"
-    : !status && total.totalTokens ? `Project usage · ${tokenLabel(total.totalTokens)} · ${cost}` : "Project usage";
+  const tip = status === "error" ? "Project usage\nHistory unavailable"
+    : !status && total.totalTokens ? `Project usage\n${tokenLabel(total.totalTokens)}\n${cost}` : "Project usage";
 
   return <div ref={control} className="flex shrink-0">
     <button type="button" ref={trigger} className="btn-icon aria-expanded:bg-raised aria-expanded:text-fg"

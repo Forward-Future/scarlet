@@ -16,7 +16,7 @@ import { now } from "../db.js";
 import { isEditReply } from "../services/editConversation.js";
 import { followUpInstruction, hostTaskPrompt } from "../services/taskPrompts.js";
 import { currentProjection } from "../services/reviewProjection.js";
-import { prepareWatchCompletion, warmWatchReviewChecks } from "../services/watchReviewCheck.js";
+import { prepareWatchCompletion, reviewPictures, warmWatchReviewChecks } from "../services/watchReviewCheck.js";
 import { readPassRepeats } from "../services/passRepeats.js";
 import { callSentBack, prepareNextDecision } from "../services/changes.js";
 import { jsonBody, requireProjectHeader, requireScoped } from "./util.js";
@@ -25,7 +25,7 @@ import { continueWhenReady, finishRun, interruptTask, retryTask } from "../servi
 import { listenerFor, watcherFor } from "../services/listening.js";
 import { imageGeneratorFor } from "../services/imageGeneration.js";
 import { assertSelectedModelsAvailable } from "../services/modelValidation.js";
-import { handOffTypes } from "../services/taskModels.js";
+import { continuationChoice, handOffTypes, skillLead } from "../services/taskModels.js";
 import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
 
 // `tool_help` reads the rest of a tool's description to a harness given only each tool's first sentence (Gemini's).
@@ -72,6 +72,10 @@ export function taskRoutes(ctx: Ctx) {
   r.post("/projects/:id/tasks", async (c) => {
     const project = requireProjectHeader(ctx, c.req.param("id"));
     const body = await jsonBody(c, CreateTaskRequest);
+    // Sending back a cut or converting a raw note changes it as the task is created, before any tools run.
+    if (body.context?.evidenceOnly && (body.kind !== "edit" || body.fromNoteId || body.context.changeId)) {
+      throw badRequest("invalid_evidence_request", "Collect evidence in a separate request without converting a note or revising an edit.");
+    }
     if (body.kind === "skill_from_change") throw badRequest("use_skill_from_change", "Create this task from an approved change with /skills/from-change");
     if (body.kind === "skill_edit") throw badRequest("use_skill_edit", "Ask for a change to a skill with /skills/:skillId/edit");
     if (body.kind === "style_guide_edit") throw badRequest("use_style_guide_edit", "Ask for a change to a style guide with /style-guides/:styleGuideId/edit");
@@ -128,11 +132,17 @@ export function taskRoutes(ctx: Ctx) {
         }
       }
       for (const id of body.context?.noteIds ?? []) requireScoped(ctx.repos.notes, "note", id, project.id);
+      const lead = body.kind === "edit" && body.agent !== "api" && !threadId && !changeId && !body.fromNoteId
+        && !body.context?.sample && !body.context?.evidenceOnly && !body.context?.recordTranscriptDigests
+        && !body.context?.spawnedFromTaskId && !body.context?.checksTaskId && !body.context?.message
+        ? skillLead(ctx, project.id, said, body.context?.skillIds) : undefined;
+      const original = { agent: body.agent, model: body.model, effort: body.effort, fast: body.fast, serviceTier: body.serviceTier };
+      const run = lead ?? original;
       assertSelectedModelsAvailable(ctx, {
-        agent: body.agent,
-        model: body.model,
+        agent: run.agent,
+        model: run.model,
         kind: body.kind,
-        allowUnavailableHelpers: body.context?.allowUnavailableHelpers,
+        allowUnavailableHelpers: body.context?.evidenceOnly || body.context?.allowUnavailableHelpers,
         fromLinkedComputer: fromLinkedComputer() || body.context?.fromLinkedComputer,
         sample: body.context?.sample,
       });
@@ -140,13 +150,9 @@ export function taskRoutes(ctx: Ctx) {
       const task = createTask(ctx, {
         projectId: project.id,
         kind: body.kind,
-        agent: body.agent,
-        model: body.model,
-        effort: body.effort,
-        fast: body.fast,
-        serviceTier: body.serviceTier,
+        ...run,
         instruction,
-        context: { ...(body.context ?? {}), branch: target.branch, branchId: target.branchId, ...(body.context?.time !== undefined && (!version || version === "head") && { version: target.head ?? undefined }), attachments, ...(mediaIds ? { mediaIds } : {}), ...(threadId || aboutCut ? { message: said, asked: said === body.instruction ? undefined : body.instruction } : {}) },
+        context: { ...(body.context ?? {}), ...(lead && { projectChoiceAtDispatch: original }), branch: target.branch, branchId: target.branchId, ...(body.context?.time !== undefined && (!version || version === "head") && { version: target.head ?? undefined }), attachments, ...(mediaIds ? { mediaIds } : {}), ...(threadId || aboutCut ? { message: said, asked: said === body.instruction ? undefined : body.instruction } : {}) },
         createdBy: actorFor(user),
       });
       // A pass set to apply when Scarlet finishes waits for a call the editor sends back, instead of applying over it.
@@ -172,6 +178,8 @@ export function taskRoutes(ctx: Ctx) {
 
   r.get("/projects/:id/tasks", (c) => {
     const project = requireProjectHeader(ctx, c.req.param("id"));
+    // Let callers check support before sending a task to an older engine, which could strip the scope.
+    if (c.req.query("capabilities") === "1") return c.json({ evidenceOnly: true });
     const state = c.req.query("state");
     // A skill edit and a learning check only borrow the project to run in. Neither is part of its conversation, and a
     // hand-off's edits are the request's that handed it the work.
@@ -216,6 +224,9 @@ export function taskRoutes(ctx: Ctx) {
     const taskModels = handOffTypes(ctx, task).map(({ id, name, description, by }) => ({ id, name, description, by }));
     return c.json({ task, checksTaskAttempts: true, events, ...(listener && { listener }), ...(watcher && { watcher }), ...(imageGenerator && { imageGenerator }), ...(taskModels.length && { taskModels }) });
   });
+
+  r.on("GET", ["/tasks/:taskId/picture-review", "/projects/:projectId/tasks/:taskId/picture-review"], async c =>
+    c.json(await reviewPictures(ctx, requireTask(c.req.param("taskId"), c.req.param("projectId")))));
 
   // Called by agent hosts before each run. workDir is the task artifact directory on the host; timeLimit is the run's
   // limit in minutes; shell=0 is for a run its host relaunched without its harness's shell (Codex where Windows has no
@@ -318,15 +329,17 @@ export function taskRoutes(ctx: Ctx) {
       if (body.expectedQuestion && !matchesExpectedQuestion(task, body.expectedQuestion)) {
         throw conflict("question_changed", "Scarlet is asking a different question now. Your answer is still in the box.");
       }
-      const switched = body.agent !== undefined && (body.agent !== task.agent || body.model !== task.model);
-      const tuned = body.agent !== undefined && (switched || body.effort !== task.effort || body.fast !== task.fast || body.serviceTier !== task.serviceTier);
+      const run = continuationChoice(task, body);
+      const switched = run.agent !== undefined && (run.agent !== task.agent || run.model !== task.model);
+      const tuned = run.agent !== undefined && (switched || run.effort !== task.effort || run.fast !== task.fast || run.serviceTier !== task.serviceTier);
       const prepared: Task = tuned ? {
         ...task,
-        agent: body.agent!,
-        model: body.model,
-        effort: body.effort,
-        fast: body.fast,
-        serviceTier: body.serviceTier,
+        agent: run.agent!,
+        model: run.model,
+        effort: run.effort,
+        fast: run.fast,
+        serviceTier: run.serviceTier,
+        context: { ...task.context, projectChoiceAtDispatch: undefined },
       } : { ...task };
       // A saved session has a frozen skill library and only receives the reply text and media references.
       // Rebuild the full request (including prior saves and Q&A) when the editor supplies new instructions or files.

@@ -108,6 +108,7 @@ it("shows both rows without a label column and keeps B-roll after human approval
   expect(host.querySelector<HTMLElement>(".review-bar-asset")!.style.width).toBe("200px");
   await render({ duration: 0 });
   expect(slider()).toBeNull();
+  expect(host.querySelector(".review-bar[data-basic] .review-bar-progress")).toBeTruthy();
 });
 
 it("previews the closest cut at its join, then the edit or the asset without moving the playhead", async () => {
@@ -133,6 +134,24 @@ it("previews the closest cut at its join, then the edit or the asset without mov
   expect(host.querySelector(".review-bar-time")?.textContent).toBe("1:00");
   expect(seek).not.toHaveBeenCalled();
   expect(openCut).not.toHaveBeenCalled();
+});
+
+it("clears a stale preview without losing focus when an edit changes the footage at the same time", async () => {
+  await render({ version: "v1" });
+  const bar = slider();
+  bar.focus();
+  await pointer("pointermove", 250);
+  await tick();
+  const bubble = host.querySelector<HTMLElement>(".scrub-preview")!;
+  expect(bubble.hidden).toBe(false);
+  await render({ version: "v2" });
+  expect(document.activeElement).toBe(bar);
+  expect(bubble.hidden).toBe(true);
+  expect(host.querySelector<HTMLElement>(".review-bar-cursor")!.hidden).toBe(true);
+  await pointer("pointermove", 500);
+  await tick();
+  expect(bubble.hidden).toBe(false);
+  expect(frameAt).toHaveBeenLastCalledWith(50, false);
 });
 
 it("keeps the preview off the opened card until the pointer moves again", async () => {

@@ -4,7 +4,7 @@
  * request and outside the project's queue, whose edits join the request. The request waits for it and hears back what
  * it saved and said.
  */
-import { inspectSelectedModels, isProjectEditTask, supportedOptions, taskModelChoice, type AgentId, type HandOffModel, type HandOffResult, type Task, type TaskModelType } from "@scarlet/shared";
+import { AgentId, type RunChoice, skillCommands, skillLeadTasks, formatSelectedModelName, inspectSelectedModels, isProjectEditTask, REVIEW_TASK_ID, supportedOptions, taskModelChoice, type HandOffModel, type HandOffResult, type Task, type TaskModelType } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import { waitFor } from "../events.js";
@@ -13,7 +13,7 @@ import { threadOf } from "./changes/common.js";
 import { handedOffBy } from "./handOffScope.js";
 import { computerNameForModelStatus, hostsWithOnline, recordHelperUnavailable } from "./modelValidation.js";
 import { runAttemptIds, runRoot } from "./runAttempts.js";
-import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, cancelTask, createTask, saveTask } from "./tasks.js";
+import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, cancelTask, createTask, requestedDialogue, saveTask } from "./tasks.js";
 
 /** How long since a host's last heartbeat it still counts as online (`ONLINE_WINDOW_MS` in routes/hosts.ts). */
 const HOST_ONLINE_MS = 90_000;
@@ -41,6 +41,51 @@ function signedIn(ctx: Ctx, by: Pick<By, "agent" | "model">): boolean {
 function resolvedTuning(ctx: Ctx, by: By): Pick<By, "effort" | "serviceTier"> {
   if (!by.effort && !by.serviceTier) return {};
   return supportedOptions(modelProfiles(ctx, by), by.effort, by.serviceTier);
+}
+
+/** Only skills explicitly selected for the current request can assign the entire edit.
+ * A conflicting selection, a dialogue workflow or a missing assignment leaves the project model in charge. */
+export function skillLead(ctx: Ctx, projectId: string, text: string, ids?: readonly string[]) {
+  if (!ids?.length) return;
+  const called = new Set(skillCommands(text).map(command => command.name).filter(Boolean));
+  if (requestedDialogue(ctx, text)) return;
+  const roles = new Set<string>();
+  for (const id of new Set(ids)) {
+    const skill = ctx.repos.skills.get(id);
+    if (!skill?.enabled || (called.size && !called.has(skill.name)) || (skill.projectId && skill.projectId !== projectId)) continue;
+    for (const role of skillLeadTasks(skill)) roles.add(role);
+  }
+  if (roles.size !== 1) return;
+  const type = handOffModels(ctx).find(t => roles.has(t.id));
+  const choice = type && taskModelChoice(type);
+  if (!choice || !signedIn(ctx, choice)) return;
+  const agent = AgentId.safeParse(choice.agent);
+  if (agent.success && agent.data !== "api") return { agent: agent.data, model: choice.model, ...resolvedTuning(ctx, choice) };
+}
+
+/** Answer, Resume and Retry can send the unchanged project picker along with a request.
+ * Keep the assigned lead in that case. A new selection still overrides the run. */
+export function continuationChoice(task: Task, choice: RunChoice): RunChoice {
+  const prior = task.context.projectChoiceAtDispatch;
+  const speed = (c: RunChoice) => c.serviceTier ?? (c.fast ? "fast" : undefined);
+  return prior && prior.agent === choice.agent && prior.model === choice.model
+    && prior.effort === choice.effort && speed(prior) === speed(choice) ? {} : choice;
+}
+
+/** Final review runs once, after the edit. It is never a piece of work the lead can hand off. */
+export function reviewModel(ctx: Ctx): { by?: By; unavailable?: string } {
+  const type = ctx.settings().taskModels.find(t => t.id === REVIEW_TASK_ID);
+  const choice = type && taskModelChoice(type);
+  if (!choice) return {};
+  if (!signedIn(ctx, choice)) {
+    const label = formatSelectedModelName(choice.agent, choice.model, ctx.repos.hosts.select());
+    return { unavailable: `${label} is unavailable for final review. Scarlet chose the reviewer automatically.` };
+  }
+  return { by: { agent: choice.agent, ...(choice.model && { model: choice.model }), ...resolvedTuning(ctx, choice) } };
+}
+
+function handOffModels(ctx: Ctx) {
+  return ctx.settings().taskModels.filter(t => t.id !== REVIEW_TASK_ID);
 }
 
 /** The model with the name its host gives it ("Gemini 3 Pro"), so the chat and the model running a request say it as the editor reads it. */
@@ -71,7 +116,7 @@ function sameModel(ctx: Ctx, task: Pick<Task, "agent" | "model" | "effort" | "fa
  */
 export function handOffTypes(ctx: Ctx, task: Task): Array<TaskModelType & { by: By }> {
   if (!isProjectEditTask(task)) return [];
-  return ctx.settings().taskModels.flatMap(type => {
+  return handOffModels(ctx).flatMap(type => {
     const by = taskModelChoice(type);
     if (!by || !signedIn(ctx, by) || sameModel(ctx, task, by)) return [];
     const tuning = resolvedTuning(ctx, by);
@@ -96,7 +141,7 @@ export function unavailableHandOffTypes(ctx: Ctx, task: Task): Array<{ name: str
   if (!report.hasScannedOnlineHost) return [];
   const byId = new Map(ctx.settings().taskModels.map((t) => [t.id, t]));
   return report.explicitHelperIssues
-    .filter((i) => i.role === "task")
+    .filter((i) => i.role === "task" && i.taskTypeId !== REVIEW_TASK_ID)
     .map((issue) => ({
       name: issue.roleLabel,
       ...(issue.taskTypeId && byId.get(issue.taskTypeId)?.description ? { description: byId.get(issue.taskTypeId)!.description } : {}),
@@ -145,7 +190,7 @@ export async function handOff(ctx: Ctx, askerId: string, ask: HandOffAsk, waitMs
     if (!run) throw badRequest("invalid_hand_off", `${ask.handoffId} isn't a hand-off of this request.`);
   } else {
     const wanted = ask.type?.trim().toLowerCase();
-    const types = ctx.settings().taskModels;
+    const types = handOffModels(ctx);
     const type = types.find(t => t.id === wanted) ?? types.find(t => t.name.trim().toLowerCase() === wanted);
     if (!type) throw badRequest("unknown_task_type", `The editor has no kind of work called "${ask.type ?? ""}". They have: ${types.map(t => t.name).join(", ") || "none"}.`);
     const by = taskModelChoice(type);

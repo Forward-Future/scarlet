@@ -117,10 +117,13 @@ pub fn find_tool(tool: &str, home: &Path, resources: Option<&Path>) -> Option<Pa
             return Some(candidate);
         }
     }
-    // 3. Scarlet's own in-app install directory (~/.local/bin)
-    let local = install_dir(home).join(&file);
-    if is_usable_file(&local) {
-        return Some(local);
+    // 3. Only platforms with an in-app installer prefer ~/.local/bin. On Linux the engine
+    // uses PATH order, which can put a different system FFmpeg ahead of that directory.
+    if !cfg!(target_os = "linux") {
+        let local = install_dir(home).join(&file);
+        if is_usable_file(&local) {
+            return Some(local);
+        }
     }
     // 4. Anything already installed on the user's augmented PATH
     let env = child_env(home);
@@ -134,6 +137,8 @@ pub fn find_tool(tool: &str, home: &Path, resources: Option<&Path>) -> Option<Pa
 pub struct FfmpegStatus {
     pub installed: bool,
     pub can_install: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub incompatible: bool,
 }
 
 /// Whether an FFprobe accepts the options the engine opens every file with. Copies from before FFmpeg 3.0 (2016)
@@ -141,8 +146,13 @@ pub struct FfmpegStatus {
 /// (an editor's Windows PC on 2026-12-01: FFmpeg 8.1, and an old FFprobe earlier on PATH). Such a copy counts as
 /// missing, so Install FFmpeg shows and puts a working pair in `~/.local/bin`, which the engine looks in first.
 fn opens_local_media(path: &Path) -> bool {
+    accepts_options(path, &["-protocol_whitelist", "file", "-format_whitelist", "mov,mp4"])
+}
+
+// Options before -version are parsed without opening a file or starting an encode.
+fn accepts_options(path: &Path, options: &[&str]) -> bool {
     let mut cmd = std::process::Command::new(path);
-    cmd.args(["-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file", "-format_whitelist", "mov,mp4", "-version"])
+    cmd.args(["-hide_banner", "-loglevel", "error"]).args(options).arg("-version")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -154,13 +164,22 @@ fn opens_local_media(path: &Path) -> bool {
     cmd.status().is_ok_and(|status| status.success())
 }
 
-/// Runs the FFprobe it finds, so call it off the async runtime (`ffmpeg_status` uses `spawn_blocking`).
+/// Runs the local media tools, so call it off the async runtime.
 pub fn status(home: &Path, resources: Option<&Path>) -> FfmpegStatus {
-    let ffmpeg_path = find_tool("ffmpeg", home, resources);
-    let found = find_tool("ffprobe", home, resources);
+    let ffmpeg = find_tool("ffmpeg", home, resources);
+    let ffprobe = find_tool("ffprobe", home, resources);
+    check_tools(ffmpeg.as_deref(), ffprobe.as_deref(), cfg!(target_os = "linux"))
+}
+
+fn check_tools(ffmpeg: Option<&Path>, found: Option<&Path>, linux: bool) -> FfmpegStatus {
+    // Ubuntu 22.04's FFprobe opens files, but its FFmpeg rejects options needed by
+    // previews and exports. Check the actual executable, including user overrides.
+    let incompatible = linux && ffmpeg.is_some_and(|path| {
+        !accepts_options(path, &["-movie_timescale", "48000", "-fps_mode:v", "passthrough"])
+    });
     // The engine looks beside the FFmpeg it uses first, and passes over an FFprobe that is too old.
-    let ffprobe_works = found.as_deref().is_some_and(opens_local_media)
-        || ffmpeg_path.as_deref().and_then(Path::parent)
+    let ffprobe_works = found.is_some_and(opens_local_media)
+        || ffmpeg.and_then(Path::parent)
             .map(|dir| dir.join(exe_name("ffprobe")))
             .is_some_and(|p| is_usable_file(&p) && opens_local_media(&p));
     if !ffprobe_works {
@@ -169,8 +188,9 @@ pub fn status(home: &Path, resources: Option<&Path>) -> FfmpegStatus {
         }
     }
     FfmpegStatus {
-        installed: ffmpeg_path.is_some() && ffprobe_works,
+        installed: ffmpeg.is_some() && !incompatible && ffprobe_works,
         can_install: platform_archives().is_some(),
+        incompatible,
     }
 }
 
@@ -281,6 +301,7 @@ async fn status_off_runtime(home: &Path, resources: Option<&Path>) -> FfmpegStat
         .unwrap_or_else(|_| FfmpegStatus {
             installed: false,
             can_install: platform_archives().is_some(),
+            incompatible: false,
         })
 }
 
@@ -717,7 +738,8 @@ mod tests {
             std::fs::set_permissions(&placeholder, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         assert!(is_usable_file(&placeholder));
-        assert_eq!(find_tool("ffmpeg", home.path(), None), Some(placeholder));
+        let resources = cfg!(target_os = "linux").then(|| home.path().join(".local"));
+        assert_eq!(find_tool("ffmpeg", home.path(), resources.as_deref()), Some(placeholder));
     }
 
     #[cfg(unix)]
@@ -735,9 +757,10 @@ mod tests {
         let old = "#!/bin/sh\ncase \"$*\" in *protocol_whitelist*) echo \"Failed to set value 'file' for option 'protocol_whitelist': Option not found\" >&2; exit 1;; esac\nexit 0\n";
         write(&bin.join("ffmpeg"), "#!/bin/sh\nexit 0\n");
         write(&bin.join("ffprobe"), old);
-        let found = status(home.path(), None);
+        let resources = cfg!(target_os = "linux").then(|| home.path().join(".local"));
+        let found = status(home.path(), resources.as_deref());
         assert!(!found.installed, "an FFprobe that can't open files leaves Install FFmpeg on offer");
-        assert_eq!(find_tool("ffprobe", home.path(), None), Some(bin.join("ffprobe")));
+        assert_eq!(find_tool("ffprobe", home.path(), resources.as_deref()), Some(bin.join("ffprobe")));
 
         // The old one found first elsewhere, and a working one beside FFmpeg: that's the one the engine uses.
         let resources = tempfile::tempdir().unwrap();
@@ -745,9 +768,34 @@ mod tests {
         std::fs::create_dir_all(&bundled).unwrap();
         write(&bundled.join("ffprobe"), old);
         write(&bin.join("ffprobe"), "#!/bin/sh\nexit 0\n");
-        let found = status(home.path(), Some(resources.path()));
+        let found = check_tools(Some(&bin.join("ffmpeg")), Some(&bundled.join("ffprobe")), cfg!(target_os = "linux"));
         assert!(found.installed);
         assert_eq!(serde_json::to_value(found).unwrap(), serde_json::json!({ "installed": true, "canInstall": platform_archives().is_some() }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linux_checks_both_preview_and_export_options_even_when_ffprobe_works() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg = dir.path().join("ffmpeg");
+        let ffprobe = dir.path().join("ffprobe");
+        let write = |path: &Path, script: &str| {
+            std::fs::write(path, script).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        write(&ffprobe, "#!/bin/sh\nexit 0\n");
+        let check = |linux| check_tools(Some(&ffmpeg), Some(&ffprobe), linux);
+        for option in ["movie_timescale", "fps_mode:v"] {
+            write(&ffmpeg, &format!("#!/bin/sh\ncase \"$*\" in *-{option}*) exit 1;; esac\nexit 0\n"));
+            let result = check(true);
+            assert!(!result.installed && result.incompatible, "unsupported -{option}");
+            assert!(check(false).installed, "other platforms retain the existing setup check");
+        }
+        write(&ffmpeg, "#!/bin/sh\nexit 0\n");
+        assert!(check(true).installed, "recheck after updating FFmpeg");
+        let missing = check_tools(None, Some(&ffprobe), true);
+        assert!(!missing.installed && !missing.incompatible);
     }
 
     #[tokio::test]

@@ -1355,9 +1355,11 @@ describe("timeline_framing", () => {
     const c = await connect({ taskId: "task-waits" });
     try {
       await ok(c, "timeline_get");
-      const refused = await call(c, "timeline_propose", { ops: [{ op: "updateClip", clipId: "s0", patch: { transform: { cropLeft: 0.1, cropTop: 0.1, cropRight: 0.2, cropBottom: 0.1 } } }],
-        intent: "requested", description: "Cropped the demo.", reason: "The window is the subject." });
-      expect(textOf(refused)).toContain("no area says what viewers may see");
+      // The look answered but gave no area within the call: the save goes in as asked and says so.
+      const saved = JSON.parse(textOf(await ok(c, "timeline_propose", { ops: [{ op: "updateClip", clipId: "s0", patch: { transform: { cropLeft: 0.1, cropTop: 0.1, cropRight: 0.2, cropBottom: 0.1 } } }],
+        intent: "requested", description: "Cropped the demo.", reason: "The window is the subject." })).split("\n")[0]!);
+      expect(saved.noAreaUnanswered).toEqual([expect.objectContaining({ mediaId: "scr" })]);
+      expect(saved.noAreaUnansweredNext).toContain("what the framing shows there is unchecked");
       expect(waited.map(([what]) => what)).toEqual(expect.arrayContaining(["scr/picture-cuts", "scr/show-area"]));
       // Claude Code's calls wait 240 s at most: each wait has what the ones before it left.
       expect(waited.reduce((sum, [, wait]) => sum + wait, 0)).toBeLessThanOrEqual(240);
@@ -1457,7 +1459,7 @@ describe("timeline_framing", () => {
       } finally { await c.close(); }
     });
 
-    it("refuses a save that frames the recording past its area, and one that frames part of a picture with no area", async () => {
+    it("refuses a save that frames the recording past its area, and saves one that frames part of a picture with no area, saying so", async () => {
       const c = await connect();
       try {
         await ok(c, "timeline_get");
@@ -1465,15 +1467,17 @@ describe("timeline_framing", () => {
           intent: "requested", description: "Cropped the demo.", reason: "The window is the subject." }));
         expect(past).toContain("Not saved.");
         expect(past).toContain("past it right 20%");
-        const none = textOf(await call(c, "timeline_propose", { ops: [{ op: "updateClip", clipId: "cam", patch: { transform: { scale: 1.4 } } }],
-          intent: "requested", description: "Punched in.", reason: "Emphasis." }));
-        expect(none).toContain("no area says what viewers may see");
-        expect(none).toContain("m1 source 0-60 s");
         expect(proposed()).toHaveLength(0);
+        // No area on record and no look answered: saved as asked, with the stretch named.
+        const none = JSON.parse(textOf(await ok(c, "timeline_propose", { ops: [{ op: "updateClip", clipId: "cam", patch: { transform: { scale: 1.4 } } }],
+          intent: "requested", description: "Punched in.", reason: "Emphasis." })).split("\n")[0]!);
+        expect(none.noAreaUnanswered).toEqual([expect.objectContaining({ mediaId: "m1", from: 0, to: 60 })]);
+        expect(proposed()[0]).toMatchObject({ pendingAreaMedia: ["m1"] });
+        expect(proposed()).toHaveLength(1);
         // Inside the area it saves.
         await ok(c, "timeline_propose", { ops: [{ op: "updateClip", clipId: "s0", patch: { transform: { cropLeft: 0.1, cropTop: 0.1, cropRight: 0.2, cropBottom: 0.1 } } }],
           intent: "requested", description: "Cropped the demo.", reason: "The window is the subject." });
-        expect(proposed()).toHaveLength(1);
+        expect(proposed()).toHaveLength(2);
       } finally { await c.close(); }
     });
 
@@ -2018,8 +2022,13 @@ describe("hearing and seeing the edit itself", () => {
     try {
       const r = await ok(c, "timeline_frame", { times: [3.5, 12] });
       expect(r.content.map(part => part.type)).toEqual(["text", "image", "image"]);
-      expect(textOf(r)).toBe("The edit (version v7) at 3.500 s, 12.000 s, 1280px wide, in that order.");
+      expect(textOf(r)).toBe("The edit (version v7) at 3.500 s, 12.000 s, up to 1280px wide, in that order.");
       expect(sent("/projects/prj_test/timeline-pictures")[0]!.body).toEqual({ version: "v7", times: [3.5, 12], width: 1280 });
+      // One part of the frame, closer: asked in percent, sent as fractions of the frame.
+      const closer = await ok(c, "timeline_frame", { times: [3.5], area: [60, 70, 100, 100], width: 1600 });
+      expect(textOf(closer)).toBe("The edit (version v7) at 3.500 s, area [60, 70, 100, 100] % of the frame, up to 1600px wide, in that order.");
+      expect(sent("/projects/prj_test/timeline-pictures")[1]!.body).toEqual({ version: "v7", times: [3.5], width: 1600, area: [0.6, 0.7, 1, 1] });
+      expect(textOf(await call(c, "timeline_frame", { times: [3.5], area: [60, 70, 40, 100] }))).toContain("Give an area that ends right of and below");
     } finally { await c.close(); mock.state.project.head = pristine.head; }
   });
 
@@ -2140,6 +2149,32 @@ describe("watch_video and watch", () => {
   const edit = Task.parse({ ...base, id: "edit-task", kind: "edit", instruction: "Check the lower third", context: {} });
   const clip = (body: { mediaId?: string; version?: string; from: number; to: number; slow?: number }) => ({ state: "ready", mp4: Buffer.from("mp4-bytes").toString("base64"),
     clock: body.mediaId ? "source" : "edit", id: body.mediaId ?? body.version, from: body.from, to: body.to, sound: !body.slow, labelled: true, slow: body.slow ?? 1 });
+
+  it.each([false, true])("opens playback files for a read-only spoken instruction check (brief tools: %s)", async briefTools => {
+    const span = { version: "v1", from: 0, to: 2 };
+    mock.state.extra = (req, res) => req.path === "/projects/prj_test/watch-clip"
+      ? reply(res, clip(req.body as Parameters<typeof clip>[0]))
+      : req.path === "/projects/prj_test/edit-audio" ? reply(res, { state: "ready", wav: "UklGRg==", ...span }) : false;
+    const task = Task.parse({ ...base, id: "spoken-playback", kind: "instruction_check", instruction: "Check the spoken directions",
+      createdBy: { type: "scarlet", name: "Scarlet" }, context: { checksTaskId: edit.id, version: "v1" } });
+    // The harness can play files but only gets a file viewer when Scarlet gives this check a workspace.
+    const client = await connect({ taskId: task.id, task,
+      capabilities: { images: true, audio: false, audioFiles: true, videoFiles: true, files: false, briefTools } });
+    try {
+      const tools = await reachableTools(client);
+      expect(tools.map(t => t.name).sort()).toEqual(["playback_confirm", "source_audio", "timeline_at", "timeline_frame",
+        "timeline_get", "timeline_transcript", "transcript_get", "watch_video"]);
+      for (const t of tools) expect(toolAnnotations(t.name).readOnlyHint, t.name).toBe(true);
+      expect(tools.find(t => t.name === "timeline_frame")!.inputSchema.properties).not.toHaveProperty("ops");
+      const { listen } = JSON.parse(textOf(await ok(client, "source_audio", span)));
+      expect(readFileSync(listen, "utf8")).toBe("RIFF");
+      const { watch, receipt } = JSON.parse(textOf(await ok(client, "watch_video", span)));
+      expect(readFileSync(watch, "utf8")).toBe("mp4-bytes");
+      await ok(client, "playback_confirm", { receipt, saw: "A title", heard: "Speech" });
+      expect(sent("/projects/prj_test/tasks/spoken-playback/events").map(r => r.body)).toContainEqual(
+        expect.objectContaining({ data: expect.objectContaining({ kind: "edit_heard", confirmed: true, watched: true, ...span }) }));
+    } finally { await client.close(); }
+  });
 
   it.each([false, true])("uses the assigned video input and records sound only if offered (audio=%s)", async audio => {
     mock.state.extra = (req, res) => req.path === "/projects/prj_test/watch-clip"
@@ -2545,6 +2580,18 @@ describe("tool annotations", () => {
     try {
       const tools = [...(await c.listTools()).tools, ...await reachableTools(c)];
       expect(tools.map(t => t.name)).toEqual(expect.arrayContaining(["dialogue_check_join", "dialogue_apply_cuts", "timeline_propose", "captions_generate"]));
+      // A learning can ask on the initial offer or during the save. Its choices repeat rule and replaces,
+      // and the question on a save has different fields from the one a normal editing request asks.
+      for (const [kind, name] of [["learning_check", "learning_suggest"], ["skill_edit", "task_question"]] as const) {
+        const learning = Task.parse({ ...task, kind, hostId: "host_a", context: kind === "learning_check"
+          ? { checksTaskId: "tsk_asked" } : { skillId: "skl_house", learningId: "lrn_1" } });
+        const session = await connect({ agent, taskId: learning.id, task: learning, author: { type: "agent", id: agent, name: agent } });
+        try {
+          const tool = (await reachableTools(session)).find(t => t.name === name)!;
+          expect(tool.inputSchema.properties).toHaveProperty(kind === "learning_check" ? "clarification" : "ruleNumber");
+          tools.push(tool);
+        } finally { await session.close(); }
+      }
       const untyped: string[] = [];
       const walk = (node: unknown, path: string) => {
         if (!node || typeof node !== "object") return;
@@ -2628,6 +2675,31 @@ describe("tool annotations", () => {
     } finally { await Promise.all(sessions.map(c => c.close())); }
   });
 
+  it.each([false, true])("limits evidence-only requests to inspection and task artifacts (brief tools: %s)", async briefTools => {
+    const task = Task.parse({ id: "evidence", state: "running", projectId: "prj_test", agent: "claude", hostId: "host_a",
+      startedAt: new Date().toISOString(), kind: "edit", instruction: "Collect sources", context: { evidenceOnly: true },
+      createdBy: { type: "human", name: "Editor" } });
+    const client = await connect({ taskId: task.id, task, workDir: tmpdir(), capabilities: { ...agentCapabilities("claude"), briefTools },
+      listener: { agent: "gemini" }, watcher: { agent: "gemini" }, imageGenerator: { agent: "gemini" },
+      taskModels: [{ id: "illustration", name: "Illustration", by: { agent: "gemini" } }] });
+    try {
+      const tools = await reachableTools(client);
+      expect(tools.map(t => t.name).sort()).toEqual([
+        "attachment_read", "faces", "frame_contact_sheet", "frame_contact_sheet_batch", "media_frame", "media_profile",
+        "notes_list", "project_get", "screen_motion", "screen_reading", "screen_text", "skills_list", "sound_picture",
+        "style_guide_get", "timeline_at", "timeline_frame", "timeline_get", "timeline_join_audit", "timeline_transcript",
+        "transcript_get", "transcript_search", "waveform_get", "web_capture",
+      ]);
+      for (const t of tools) expect(toolAnnotations(t.name).readOnlyHint, t.name).toBe(true);
+      expect(tools.find(t => t.name === "media_frame")!.inputSchema.properties).toHaveProperty("path");
+      expect(tools.find(t => t.name === "timeline_frame")!.inputSchema.properties).not.toHaveProperty("ops");
+      for (const name of ["timeline_propose", "note_manage", "task_question", "hand_off", "asset_add"]) {
+        const refused = briefTools ? await call(client, "tool_call", { name, arguments: {} }) : await call(client, name);
+        expect(refused.isError, name).toBe(true);
+      }
+    } finally { await client.close(); }
+  });
+
   it("gives spoken instruction checks read tools only and records the returned frames", async () => {
     const check = Task.parse({ state: "running", projectId: "prj_test", agent: "claude", hostId: "host_a", createdBy: { type: "scarlet", name: "Scarlet" },
       id: "spoken", kind: "instruction_check", instruction: "Check this edit", context: { checksTaskId: "edit-task" } });
@@ -2657,9 +2729,75 @@ describe("tool annotations", () => {
         const tools = (await client.listTools()).tools;
         const names = tools.map(t => t.name);
         expect(names.filter(n => n !== "tool_help").sort()).toEqual([...reads, ...more].sort());
+        expect(tools.find(t => t.name === "frame_contact_sheet_batch")!.inputSchema.properties).not.toHaveProperty("overviewPage");
         expect(tools.find(t => t.name === "timeline_frame")!.inputSchema.properties).not.toHaveProperty("ops");
       } finally { await client.close(); }
     }
+  });
+
+  describe("the final picture overview", () => {
+    const name = "frame_contact_sheet_batch";
+    const pose = { x: 0, y: 0, rotation: 0, scale: 1, at: 0 };
+    const moves = [{ from: pose, to: { ...pose, at: 1, scale: 1.1 } }];
+    const review = () => {
+      const task = Task.parse({ state: "running", projectId: "prj_test", agent: "codex", hostId: "host_a", createdBy: { type: "scarlet", name: "Scarlet" },
+        id: "watch-rev", kind: "watch_review_check", instruction: "Check pictures",
+        context: { checksTaskId: "edit-task", version: "saved", finalReview: true, pictureReview: true } });
+      return connect({ taskId: task.id, task, agent: "codex", capabilities: { images: true, audio: false, files: false, briefTools: true } });
+    };
+    const header = (r: CallToolResult) => JSON.parse((r.content[0] as { text: string }).text);
+    const sheet = "/projects/prj_test/contact-sheet";
+
+    it("pages saved rows and pictures together and preserves global labels on replay and failed rows", async () => {
+      const rows = Array.from({ length: 10 }, (_, i) => ({ start: i * 2, end: i * 2 + 1, kind: "graphic", framing: [{ ...pose, at: i * 2 }] }));
+      mock.state.extra = (req, res) => {
+        if (req.path.endsWith("/tasks/watch-rev/picture-review")) return reply(res, { version: "saved", rows, moves, movesTruncated: true });
+        if (req.path !== sheet) return false;
+        const { from, to } = req.body as { from: number; to: number };
+        return reply(res, { state: "ready", windows: [{ id: from === 16 ? "older" : "saved", clock: "timeline",
+          range: { start: from, end: to }, timestamps: [from], columns: 1, jpeg: "eA==" }] });
+      };
+      const client = await review();
+      try {
+        const tool = (await client.listTools()).tools.find(t => t.name === name)!;
+        expect(tool.inputSchema.properties).toHaveProperty("overviewPage");
+        const first = await ok(client, name, { overviewPage: 1 });
+        expect(header(first)).toMatchObject({ overviewPage: 1, nextOverviewPage: 2, total: 8, totalRows: 10, nextCursor: null,
+          moves, movesTruncated: true, rows: rows.slice(0, 8).map((row, index) => ({ ...row, index })) });
+        expect(first.content.filter(c => c.type === "image")).toHaveLength(8);
+        expect(textOf(first)).not.toContain("receipt");
+        const last = await ok(client, name, { overviewPage: 2 });
+        const { batchId } = header(last);
+        expect(header(last)).toEqual({ batchId, version: "saved", overviewPage: 2, nextOverviewPage: null, total: 2, totalRows: 10,
+          nextCursor: null, rows: [{ ...rows[8], index: 8 }, { ...rows[9], index: 9 }] });
+        expect(textOf(last)).toMatch(/"index":8,"error":"Pictures belong to a different version/);
+        expect(last.content.filter(c => c.type === "image")).toHaveLength(1);
+        expect((await ok(client, name, { batchId, cursor: 0 })).content).toEqual(last.content);
+        const tail = await ok(client, name, { batchId, cursor: 1 });
+        expect(header(tail)).toMatchObject({ overviewPage: 2, nextOverviewPage: null, nextCursor: null });
+        expect(header(tail)).not.toHaveProperty("rows");
+        expect(sent(sheet)).toHaveLength(rows.length);
+        expect(sent(sheet).map(r => r.body)).toEqual(expect.arrayContaining(rows.map(row =>
+          ({ version: "saved", from: row.start, to: row.end, mode: "uniform", count: 4, overview: true }))));
+        expect(mock.requests.filter(r => r.path.endsWith("/picture-review"))).toHaveLength(1);
+      } finally { await client.close(); }
+    });
+
+    it("retries an overview from the wrong version and returns camera moves even with no rows", async () => {
+      let reads = 0;
+      mock.state.extra = (req, res) => req.path.endsWith("/picture-review") &&
+        reply(res, { version: reads++ ? "saved" : "other", moves, rows: [] });
+      const client = await review();
+      try {
+        expect((await call(client, name, { overviewPage: 1, windows: [{ from: 0, to: 1 }] })).isError).toBe(true);
+        expect((await call(client, name, { overviewPage: 1 })).isError).toBe(true);
+        const empty = await ok(client, name, { overviewPage: 1 });
+        expect(header(empty)).toMatchObject({ moves, rows: [], total: 0, nextOverviewPage: null, nextCursor: null });
+        expect((await call(client, name, { overviewPage: 2 })).isError).toBe(true);
+        expect(sent(sheet)).toHaveLength(0);
+        expect(reads).toBe(2);
+      } finally { await client.close(); }
+    });
   });
 
   it("lets the check that sorts a request read the editor's skills and nothing else", async () => {

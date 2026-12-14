@@ -1,4 +1,4 @@
-import type { ServerSettings } from "@scarlet/shared";
+import { taskModelRevision, type ServerSettings } from "@scarlet/shared";
 import type { ScarletApi } from "./api";
 import { computerApi } from "./computerApi";
 import { trackSave } from "./pendingSaves";
@@ -21,7 +21,13 @@ export function saveSettings(
 ) {
   const prior = writes.get(client)?.pending;
   const send = () => typeof patch === "function"
-    ? client.settings().then(({ settings }) => client.updateSettings(patch(settings)))
+    ? client.settings().then(({ settings }) => {
+      const change = patch(settings);
+      // A linked edit can land between the read and the write of a whole list.
+      return change.taskModels || change.taskModelConfigurations
+        ? client.updateSettings(change, taskModelRevision(settings))
+        : client.updateSettings(change);
+    })
     : client.updateSettings(patch);
   const save = trackSave(prior ? prior.then(send, send) : send());
   const revision = { pending: save };

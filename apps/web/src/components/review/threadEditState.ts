@@ -12,7 +12,7 @@ import { useShownCutStore } from "../../stores/shownCut";
 
 export type ListedEdit = Omit<ThreadEdit, "at">;
 
-type LoadedList = { key: string; threadId: string; edits?: ThreadEdit[]; keptCalls?: KeptCallRanges; head?: string };
+export type LoadedList = { key: string; threadId: string; edits?: ThreadEdit[]; keptCalls?: KeptCallRanges; head?: string };
 const MAX_TAB_LISTS = 256;
 
 /**
@@ -38,8 +38,8 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
   const [loaded, setLoaded] = useState<LoadedList | undefined>(() => {
     // A tab restores the engine's exact list for this cut and its flags, then checks it again below.
     if (!applied || !thread || !head) return;
-    const saved = cache?.forProject(projectId).threadEdits.get(key);
-    if (saved?.version === head) return { key, threadId: thread.id, edits: saved.edits, keptCalls: saved.keptCalls, head };
+    const saved = cache?.forProject(projectId).threadEdits.get(thread.id);
+    if (saved?.key === key) return { key, threadId: thread.id, edits: saved.result.edits, keptCalls: saved.result.keptCalls, head };
   });
   // Only an uncached first read can leave the column counting conversations in place of edits.
   const [opening, setOpening] = useState(() => applied && !!head && !loaded);
@@ -58,9 +58,9 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
       if (result.version !== head) return;
       const lists = cache?.forProject(projectId).threadEdits;
       if (lists) {
-        // New cuts give every thread a new key. Keep only recent lists in this tab.
-        lists.delete(key);
-        lists.set(key, result);
+        // A tab can only restore one cut. Replace a request’s earlier list, even when just its review flags changed.
+        lists.delete(thread.id);
+        lists.set(thread.id, { key, result });
         if (lists.size > MAX_TAB_LISTS) lists.delete(lists.keys().next().value!);
       }
       setLoaded({ key, threadId: thread.id, edits: result.edits, head, keptCalls: result.keptCalls });
@@ -101,7 +101,7 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
   // an open call's view dropped for that moment and the timeline was built twice, every still on it loaded again.
   const sameCut = !current && !!head && loaded?.threadId === thread?.id && loaded?.head === head;
   const located = useMemo(() => applied && (current || sameCut) ? loaded?.edits?.filter(e => !e.rejected) : undefined, [applied, current, sameCut, loaded]);
-  return { keptCalls: loaded?.threadId === threadId ? loaded?.keptCalls : undefined, listed: applied ? live : noEdits, rejected: applied ? rejected : noEdits, located, settled: !applied || !head || current, opening: opening && applied && !!head, head };
+  return { projection: current && loaded.edits ? loaded : undefined, keptCalls: loaded?.threadId === threadId ? loaded?.keptCalls : undefined, listed: applied ? live : noEdits, rejected: applied ? rejected : noEdits, located, settled: !applied || !head || current, opening: opening && applied && !!head, head };
 }
 
 export const noEdits: ListedEdit[] = [];

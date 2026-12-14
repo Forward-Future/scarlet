@@ -18,6 +18,7 @@ import { saveVersionPlace } from "../../stores/versionPlaces";
 import { rememberPlace, rememberProject } from "../../lib/updatePlace";
 import { resumeImports } from "../media/UploadDropzone";
 import { usePlayerStore } from "../../stores/player";
+import { closeTrashedTab, tabKey } from "../../stores/projectTabs";
 import { useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { DialogSurface, EmptyState, ErrorState, InlineError, Loading, Modal } from "../ui/primitives";
@@ -535,7 +536,10 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
           <SkillCreator onReturnToEdit={backToEdit} />
         </DialogSurface>
       </Suspense>}
-      <ProjectSettingsDrawer onDeleted={() => navigate("/")} />
+      <ProjectSettingsDrawer onDeleted={() => {
+        closeTrashedTab(tabKey(id, activeDevice));
+        if (!tabbed) void navigate("/");
+      }} />
       <Modal
         open={!remoteDevice && !!setup}
         onClose={closeSetup}
@@ -545,7 +549,7 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
       >
         {setup === "send" || setup === "subscription" ? <DraftSignIn onReady={closeSetup} /> : setup === "models" ? (
           <div className="space-y-4">
-            <ModelSettings onSignIn={() => useUiStore.getState().setAgentSetupOpen(true)} />
+            <ModelSettings projectOpen onSignIn={() => useUiStore.getState().setAgentSetupOpen(true)} />
             <ProviderSettings />
           </div>
         ) : (

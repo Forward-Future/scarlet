@@ -862,7 +862,7 @@ it("reuses both timeline previews across a brief panel visit without keeping old
   vi.useFakeTimers();
   onTestFinished(() => { vi.useRealTimers(); });
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
-  const draw = (active: boolean, url = "/edit.mp4") => show(<MemoryRouter><CutPreview simple={{ marks: [], overview: {} }}
+  const draw = (active: boolean, url = "/edit.mp4") => show(<MemoryRouter><CutPreview simple={{ marks: [] }}
     workingCache={{ cache: { state: "ready", url }, startCache: () => {} }} active={active}
     hasCut spot={0} autoPlaySource={false} onRetryDraft={() => {}} onMedia={() => {}} /></MemoryRouter>);
   const previews = () => [...container.querySelectorAll<HTMLVideoElement>(".scrub-preview video")];
@@ -1091,7 +1091,7 @@ it("keeps the lanes through the gap between a new working version and its timeli
 
 function drawPlayerFormat(source?: ProjectData["media"][number], mode?: "basic" | "review") {
   const noop = () => {};
-  return show(<MemoryRouter><CutPreview simple={{ marks: [], overview: mode && { marks: mode === "review" ? [] : undefined } }}
+  return show(<MemoryRouter><CutPreview simple={{ marks: [], reviewMarks: mode === "review" ? [] : undefined }}
     workingCache={{ cache: { state: "ready", url: "/edit.mp4" }, startCache: noop }} active hasCut source={source} spot={0} autoPlaySource={false}
     onRetryDraft={noop} onMedia={noop} /></MemoryRouter>);
 }
@@ -1102,23 +1102,27 @@ it("fits the monitor to the video window and places play, speed, and full screen
   document.head.append(style);
   onTestFinished(() => style.remove());
 
+  vi.spyOn(api, "sourceCache").mockResolvedValue({ state: "ready", fileKey: "source" });
   const examples: { aspect: number; markup: string; fillsMonitor: boolean; expanded?: boolean }[] = [];
   for (const [aspect, width, height] of [["16:9", 1920, 1080], ["9:16", 1080, 1920], ["1:1", 1080, 1080]] as const) {
     const settings = { ...data.project.settings, width, height, aspect };
     await act(() => useProjectStore.setState({ current: { ...data, project: { ...data.project, settings } } }));
-    for (const mode of [undefined, "basic", "review"] as const) {
-      await drawPlayerFormat(undefined, mode);
-      expect(!!container.querySelector(".watch-viewport > .review-bar")).toBe(!!mode);
+    for (const mode of ["source", "basic", "review"] as const) {
+      if (mode === "source") await drawPlayerFormat({ ...data.media[0]!, width, height }, "review");
+      else await drawPlayerFormat(undefined, mode);
+      expect(!!container.querySelector(".monitor-source")).toBe(mode === "source");
+      expect(container.querySelector(".watch-viewport > .review-bar")).toBeTruthy();
       expect(!!container.querySelector(".review-bar-scale")).toBe(mode === "review");
       const size = getComputedStyle(container.querySelector(".watch-monitor")!);
       examples.push({ aspect: width / height, markup: container.innerHTML,
         fillsMonitor: size.width === "100%" && size.height === "100%" });
+      if (mode === "basic") continue;
+      await click(labeled("Full screen"));
+      expect(labeled("Full video scrubber")).toBeTruthy();
+      examples.push({ aspect: width / height, markup: container.innerHTML, fillsMonitor: true, expanded: true });
+      await click(labeled("Exit full screen"));
+      expect(labeled(mode === "review" ? "Review bar" : "Full video scrubber")).toBeTruthy();
     }
-    await act(async () => { container.querySelector<HTMLButtonElement>('.monitor-controls [aria-label="Full screen"]')!.click(); });
-    expect(container.querySelector(".review-bar")).toBeNull();
-    examples.push({ aspect: width / height, markup: container.innerHTML, fillsMonitor: true, expanded: true });
-    await act(async () => { container.querySelector<HTMLButtonElement>('.monitor-controls [aria-label="Exit full screen"]')!.click(); });
-    expect(container.querySelector(".watch-viewport > .review-bar")).toBeTruthy();
   }
   if (process.platform === "darwin") {
     const { checkPlayerLayout } = await import("../../test/playerLayout");
@@ -1129,6 +1133,34 @@ it("fits the monitor to the video window and places play, speed, and full screen
     expect(example.fillsMonitor, `Monitor fits picture at aspect ${example.aspect}`).toBe(false);
   }
 }, 120_000);
+
+it.each([true, false])("never flashes an older picture on repeated forward skips (playing: %s)", async playing => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+  await drawPlayerFormat();
+  const video = container.querySelector<HTMLVideoElement>(".watch-monitor video")!;
+  const seeking = vi.spyOn(video, "seeking", "get").mockReturnValue(false);
+  Object.defineProperties(video, { readyState: { value: 4 }, videoWidth: { value: 1920 }, videoHeight: { value: 1080 } });
+  await act(async () => {
+    video.dispatchEvent(new Event("loadeddata"));
+    video.dispatchEvent(new Event("pause"));
+    if (playing) await video.play();
+    video.currentTime = 3;
+    video.dispatchEvent(new Event(playing ? "timeupdate" : "seeked"));
+  });
+  expect(usePlayerStore.getState().playing).toBe(playing);
+  for (const target of [4, 5]) {
+    // WebKit marks the seek synchronously, but the seeking event arrives after the shortcut's render.
+    seeking.mockReturnValue(true);
+    await act(() => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })); });
+    expect(video.currentTime).toBe(target);
+    expect(container.querySelector(".monitor-load-held")).toBeNull();
+    await act(() => { video.dispatchEvent(new Event("seeking")); });
+    expect(container.querySelector(".monitor-load-held")).toBeNull();
+    seeking.mockReturnValue(false);
+    await act(() => { video.dispatchEvent(new Event("seeked")); });
+    expect(video.paused).toBe(!playing);
+  }
+});
 
 it("shares the paused frame with the loading overlay when both need the same picture", async () => {
   const frames = vi.fn<typeof fetch>(() => new Promise(() => {}));
@@ -1572,6 +1604,9 @@ it("leaves audio options out of a silent timeline", async () => {
   await show(<ExportSheet hasCut onClose={() => {}} />);
   await click(buttonByText("Timeline")!);
   expect(container.textContent).toContain("A copy of the footage");
+  expect(container.textContent).toContain("open the Premiere XML file to trim picture and sound together");
+  expect(container.textContent).toContain("OTIO drops clip links, zooms and volume");
+  expect(container.textContent).not.toContain("To keep audio effects");
   expect(container.textContent).not.toContain("Audio options");
   expect(container.querySelector("#export-processed-audio")).toBeNull();
 });
@@ -1608,6 +1643,10 @@ it("offers a folder for another app under Timeline, saying what it holds and wha
   expect(container.querySelector("#export-resolution")).toBeNull();
   expect(container.textContent).toContain("A folder for finishing the video in DaVinci Resolve, Final Cut Pro or Premiere Pro.");
   expect(container.textContent).toContain("A copy of the footage");
+  expect(container.textContent).toContain("open the Premiere XML file to trim picture and sound together");
+  expect(container.textContent).toContain("OTIO drops clip links, zooms and volume");
+  expect(container.textContent).toContain("To keep audio effects, include processed audio below");
+  expect(container.textContent).toContain("FCPXML · Premiere XML · OTIO");
   await click(exportButton()!);
   expect(choose).toHaveBeenCalledExactlyOnceWith(data.project.name);
   expect(handoff).toHaveBeenCalledExactlyOnceWith(PRJ, data.project.head, "/Users/me/Exports/Interview");
@@ -1959,4 +1998,64 @@ it("adds a second zoom step to the one under way, and turns a zoom back from whe
   await advance(500);
   expect(zoomPct()).toBe("100%");
   expect(seek).not.toHaveBeenCalled();
+});
+
+it("keeps the current stream and its buffered sections on an unprepared jump between cuts of the same video", async () => {
+  const timeline = data.timeline!;
+  const session = { seek: vi.fn(), finishSeek: vi.fn(), dispose: vi.fn(), sourceTime: () => 0, bufferThrough: vi.fn(async () => {}) };
+  const open = vi.spyOn(cutStream, "openCutStream").mockReturnValue(session);
+  const draw = (at: number, version = "edited", afterWindow?: { url: string; start: number; end: number }) => show(<MemoryRouter><CutPreview
+    simple={{ marks: [], cutPlayback: { key: String(at), start: at - 2, side: "after", afterWindow } }}
+    workingCache={{ cache: { state: "ready", url: "/before.mp4" }, startCache: () => {} }}
+    joined={{ version, timeline: { ...timeline, version }, clock: joinClock([{ start: at, end: at + 1 }], timelineDuration(timeline)) }}
+    active hasCut spot={0} autoPlaySource={false} onRetryDraft={() => {}} onMedia={() => {}} /></MemoryRouter>);
+  await draw(3);
+  const current = player.element();
+  await act(() => player.prepare());
+  expect(open).toHaveBeenCalledOnce();
+  await draw(8);
+  expect(player.element() === current).toBe(true);
+  expect(session.dispose).not.toHaveBeenCalled();
+  expect(player.mediaTime(6)).toBe(6);
+  await act(() => player.seek(9.5));
+  expect(session.seek).toHaveBeenLastCalledWith(8.5);
+  await draw(5, "edited", { url: "/short.mp4", start: 2, end: 10 });
+  expect(player.element()?.getAttribute("src")).toBe("/short.mp4");
+  expect(session.dispose).toHaveBeenCalledOnce();
+  await draw(3, "new");
+  expect(player.element()?.getAttribute("src")).not.toBe("/short.mp4");
+});
+
+it("keeps the working file open across a caption, a cut and back, changing only the playback clock", async () => {
+  const timeline = data.timeline!;
+  const cut = { start: 4, end: 5 };
+  const clock = joinClock([cut], timelineDuration(timeline));
+  const file = "/working.mp4";
+  const after = { timeline, version: timeline.version, file, clock, start: 2, end: 7 };
+  const before = { timeline: { ...timeline, version: "original" }, version: "original", file: "/before.mp4", start: 2 };
+  const plan = { key: "cut", cut, before, after };
+  const draw = (side?: "before" | "after", available = true) => show(<MemoryRouter><CutPreview
+    simple={{ marks: [], cutPlayback: side ? { key: plan.key, start: 2, side, beforeFile: before.file, afterFile: file } : undefined,
+      nextCutPlayback: !side ? plan : undefined }}
+    workingCache={{ cache: available ? { state: "ready", url: file } : undefined, startCache: () => {} }}
+    hasCut active draftVersion={side && before.version} draft={side && before.timeline} joined={side === "after" ? after : undefined}
+    spot={0} autoPlaySource={false} onRetryDraft={() => {}} onMedia={() => {}} /></MemoryRouter>);
+  await draw();
+  const video = player.element();
+  expect(video?.getAttribute("src")).toBe(file);
+  expect(container.querySelectorAll('.watch-monitor video[src="/working.mp4"]')).toHaveLength(1);
+  await draw("after");
+  expect(player.element()).toBe(video);
+  expect(player.mediaTime(8)).toBe(7);
+  // A background refresh of the working file must not interrupt this listen.
+  await draw("after", false);
+  expect(player.element()).toBe(video);
+  await draw("before");
+  expect(player.element()?.getAttribute("src")).toBe(before.file);
+  expect(video?.closest("[data-parked]")).not.toBeNull();
+  await draw("after");
+  expect(player.element()).toBe(video);
+  await draw();
+  expect(player.element()).toBe(video);
+  expect(player.mediaTime(8)).toBe(8);
 });

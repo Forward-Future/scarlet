@@ -1,6 +1,6 @@
 ---
 name: b-roll
-description: Plan B-roll and motion graphics across full beats and analogies as ranged To dos first, then build simple, useful visuals from real sources (split-screens with the speaker beside the visual, camera side-shifts with floating cards or props, overlays, and full-screen cutaways) only for the ones the editor asks for.
+description: Add B-roll and motion graphics only when the editor asks for them, in their words or a skill of theirs. Plan them across full beats and analogies as ranged To dos first, then build simple, useful visuals from real sources (split-screens with the speaker beside the visual, camera side-shifts with floating cards or props, overlays, and full-screen cutaways) only for the ones the editor asks for.
 category: Picture and graphics
 ---
 

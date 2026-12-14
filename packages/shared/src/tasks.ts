@@ -1,7 +1,7 @@
 /** Requests: what the editor asked and pointed at, how a run of it went, and what a host is told and reports. */
 import { z } from "zod/v3";
 import { Author, Id, LocalTranscriptionModel, Seconds, TimeRange } from "@scarlet/timeline";
-import { AgentEffort, AgentId, AgentOptionId, ModelOptions } from "./agents.js";
+import { AgentEffort, AgentId, AgentOptionId, ModelOptions, RunChoice } from "./agents.js";
 import { agentCapabilities } from "./capabilities.js";
 import { WATCH_SLOWEST } from "./inspection.js";
 import { SkillSlug } from "./skills.js";
@@ -143,6 +143,8 @@ export const Task = z.object({
       branchId: Id.optional(),
       /** Include the transcript actually read by editing tools in this evaluation task's evidence. */
       recordTranscriptDigests: z.boolean().optional(),
+      /** Explicit request scope. Inspect the edit and save task artifacts without project writes or questions. */
+      evidenceOnly: z.boolean().optional(),
       version: Id.optional(),
       mediaId: Id.optional(),
       /** The provider the editor chose for this one transcription, when it isn't the one in Settings. */
@@ -199,10 +201,14 @@ export const Task = z.object({
       sample: z.literal(true).optional(),
       /** A watch_review_check that is the request's final review: it watches and hears what the request changed, not only what watch-throughs found. */
       finalReview: z.literal(true).optional(),
+      /** The completed request placed supporting pictures on the reviewed timeline. */
+      pictureReview: z.literal(true).optional(),
       /** One editing pass for a completed final review. Observations are on the reviewed version, never cut edges. */
       reviewRepair: z.object({
         reviewId: Id,
         version: Id,
+        /** The exact marked picture ranges on the reviewed version, before rounding for playback. */
+        pictureScope: z.array(TimeRange).optional(),
         asked: z.string(),
         answers: z.array(z.object({ question: z.string(), answer: z.string() })),
         findings: z.array(z.object({
@@ -260,6 +266,8 @@ export const Task = z.object({
       /** The local passage established on the first save, in this immutable version's timeline seconds. */
       dialogueRange: z.object({ version: Id, start: Seconds, end: Seconds }).optional(),
       skillIds: z.array(Id).optional(),
+      /** Project picker when an explicitly invoked skill assigned a different lead for this run. */
+      projectChoiceAtDispatch: RunChoice.optional(),
       /** Style guides explicitly referenced with @name for this request. */
       styleGuideIds: z.array(Id).optional(),
       /** The thread this task belongs to. Defaults to the task's own id (a new thread). */
@@ -353,6 +361,8 @@ export const Task = z.object({
   }).optional(),
   /** A local transcription crashed with these settings. Reading its status must not start it again. */
   transcriptionCrashRevision: z.number().int().nonnegative().optional(),
+  /** Automatic transcription retries ran out under these settings. A status read is not a new request. */
+  transcriptionRetryRevision: z.number().int().nonnegative().optional(),
   /** The worker stopped before finishing, possibly after saving changes. */
   interrupted: z.boolean().optional(),
   /** The run's worker went missing while Scarlet stayed open. A quit doesn't count: only these limit how often a run carries on by itself. */
@@ -593,6 +603,15 @@ export function isHandOff(task: Pick<Task, "kind">): boolean {
   return task.kind === "hand_off";
 }
 
+/**
+ * The host and Scarlet's tools must agree on which tasks can open files in a workspace.
+ * Reviews need it for playback. Each task still has its own tool list, and MCP-only harnesses never get a workspace.
+ */
+export function usesTaskWorkspace(task: Pick<Task, "kind">): boolean {
+  return isProjectEditTask(task) || isHandOff(task) || isLearnFromVideo(task) || isListenCheck(task) || isImageGenerate(task)
+    || task.kind === "instruction_check" || task.kind === "watch_review_check";
+}
+
 /** A retired run that titled a group of edits. Saved ones still read, and none is handed to a host. */
 export function isBatchSummary(task: Pick<Task, "kind">): boolean {
   return task.kind === "batch_summary";
@@ -647,7 +666,7 @@ export const CreateTaskRequest = z.object({
   serviceTier: AgentOptionId.optional(),
   instruction: z.string().min(1),
   voiceTranscript: z.string().optional(),
-  context: Task.shape.context.removeDefault().omit({ dialogueOperation: true, dialogueRange: true, layers: true, reviewRepair: true }).optional(),
+  context: Task.shape.context.removeDefault().omit({ dialogueOperation: true, dialogueRange: true, layers: true, pictureReview: true, reviewRepair: true, projectChoiceAtDispatch: true }).optional(),
 });
 export type CreateTaskRequest = z.infer<typeof CreateTaskRequest>;
 
@@ -820,6 +839,11 @@ export const TaskPrompt = z.object({
   extendedCacheTtl: z.boolean().optional(),
   /** Launch the CLI with its own to-do tool on, so the plan it keeps reaches Scarlet (`plan` in capabilities.ts). */
   plan: z.boolean().optional(),
+  /**
+   * Scarlet's tools (unprefixed) the run's helper agents may have, where its harness runs helpers (`HELPER_TOOLS` in
+   * capabilities.ts). Absent, the host gives the run no helpers.
+   */
+  helperTools: z.array(z.string()).optional(),
   /**
    * What the host tells the model after refusing it a tool that isn't Scarlet's, with `{tool}` standing for the tool's
    * name. A host given none says it in its own words.

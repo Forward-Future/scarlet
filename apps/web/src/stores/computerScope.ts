@@ -1,4 +1,7 @@
-import type { StoreApi } from "zustand";
+import { create, type StoreApi } from "zustand";
+import type { AgentHost } from "@scarlet/shared";
+import { api, errorMessage } from "../lib/client";
+import { changedDuringLoad } from "./changedDuringLoad";
 import { readSettings } from "../lib/settingsSaves";
 import { sameComputer, setThisComputer, showsThisComputer } from "../lib/computerApi";
 import { useHostsStore } from "./hosts";
@@ -8,6 +11,32 @@ import { useStyleGuidesStore } from "./styleGuides";
 import { useLearnStore } from "./learn";
 import { readPromptSuggestions, useUiStore } from "./ui";
 import { useYouTubeStore } from "./youtube";
+
+// Settings shows local accounts, but its current-project field still needs the other computer's model list.
+type Catalog = Pick<ReturnType<typeof useHostsStore.getState>, "hosts" | "status" | "error">;
+export const useLinkedProjectCatalog = create<Catalog>(() => ({ hosts: [], status: "idle", error: null }));
+const reports = changedDuringLoad<AgentHost>();
+let readId = 0;
+
+export function applyLinkedProjectHost(host: AgentHost) {
+  reports.set(host.id, host);
+  useLinkedProjectCatalog.setState(s => ({ hosts: [...s.hosts.filter(h => h.id !== host.id), host], status: "ready", error: null }));
+}
+
+export async function refreshLinkedProjectCatalog() {
+  if (!showsThisComputer()) return;
+  const id = ++readId;
+  const read = reports.begin();
+  useLinkedProjectCatalog.setState({ status: "loading" });
+  try {
+    const { hosts } = await api.hosts();
+    if (id === readId) useLinkedProjectCatalog.setState({ hosts: read.merge(hosts), status: "ready", error: null });
+  } catch (err) {
+    if (id === readId) useLinkedProjectCatalog.setState({ status: "error", error: errorMessage(err) });
+  } finally {
+    read.end();
+  }
+}
 
 /** Each list as it was when the other computer's took its place. */
 const kept = new Map<unknown, unknown>();
@@ -27,9 +56,16 @@ function swap<T extends { status?: unknown }>(store: Pick<StoreApi<T>, "getState
 export function showThisComputer(on: boolean) {
   if (on === showsThisComputer()) return;
   setThisComputer(on);
+  readId++;
+  if (on) {
+    const { hosts, status, error } = useHostsStore.getState();
+    useLinkedProjectCatalog.setState({ hosts, status: status === "loading" ? "idle" : status, error });
+  }
   // The models the editor added by hand, and a refresh under way, are the window's own, whichever computer it shows.
+  const catalog = useLinkedProjectCatalog.getState();
   swap(useHostsStore, ({ customOpenaiModels, customClaudeModels, customGeminiModels, refreshingModels, refreshingQuota }) =>
-    ({ customOpenaiModels, customClaudeModels, customGeminiModels, refreshingModels, refreshingQuota }));
+    ({ customOpenaiModels, customClaudeModels, customGeminiModels, refreshingModels, refreshingQuota,
+      ...(!on && { ...catalog, status: catalog.status === "loading" && catalog.hosts.length ? "ready" : catalog.status }) }));
   swap(useSkillsStore);
   swap(useStyleGuidesStore);
   swap(useLearnStore);
@@ -44,7 +80,6 @@ export function showThisComputer(on: boolean) {
     ui.setAlphaFeatures(settings.alphaFeatures ?? {});
     ui.setEditorUsage(editorRequests, sampleThreadId);
     suggestions(settings.promptSuggestions);
-    useHostsStore.getState().applyModelSettings(settings);
     if (settings.alphaFeatures?.learnFromVideos) void useLearnStore.getState().load();
   }).catch(() => {
     if (current()) useUiStore.setState({ alphaFeaturesLoaded: true });

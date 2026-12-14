@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { readReview } from "./reviewProjection.js";
 import { buildPromptParts, type EarlierRequest } from "@scarlet/mcp/prompt";
-import { taskCapabilities, cutText, finishReview, harnessResumes, wellFormed, isAsideTask, isHandOff, isImageGenerate, isLearnFromVideo, isLayerCheck, isLearningCheck, isListenCheck, isProjectEditTask, isRejectRequest, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, taskRunKind, workspaceCapabilities, type Skill, type Task, type TaskPrompt } from "@scarlet/shared";
+import { HELPER_TOOLS, taskCapabilities, cutText, finishReview, harnessResumes, wellFormed, isAsideTask, isHandOff, isImageGenerate, isLearnFromVideo, isLayerCheck, isLearningCheck, isListenCheck, isProjectEditTask, isRejectRequest, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, usesTaskWorkspace, workspaceCapabilities, type Skill, type Task, type TaskPrompt } from "@scarlet/shared";
 import type { Change, Project } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now as nowIso } from "../db.js";
@@ -178,21 +178,19 @@ function* promptSteps(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: bo
   // chat will show the plan. A dialogue pass shows the stages Scarlet measures and a request about one staged cut its
   // own two, and a skill edit changes no video: none is given the tool or asked, so each runs exactly as it did.
   const capabilities = taskCapabilities(task, (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS);
-  const plans = task.kind !== "skill_from_change" && !isAsideTask(task) && !taskRunKind(task)
-    && capabilities.plan;
-  // The final review hears and watches the edit through files it opens, as a listen does; an image-generation helper
-  // also reads prepared reference files and generated images in its own workspace/brain directories.
-  const listens = isListenCheck(task) || isImageGenerate(task) || isLearnFromVideo(task) || task.kind === "watch_review_check";
+  // A pass too: its run is the longest, and its steps are the model's to keep (passes had none until 2026-12-13).
+  const plans = task.kind !== "skill_from_change" && !isAsideTask(task) && capabilities.plan;
+  const workspaceTools = usesTaskWorkspace(task) && !capabilities.mcpOnly;
   const told = { ...task, instruction };
   const { skills, styleSkills } = aside ? { skills: [], styleSkills: [] } : taskSkillContext(ctx, task);
   let workspace;
-  if (!aside && (isProjectEditTask(task) || handOff)) {
+  if (!aside && !c.evidenceOnly && (isProjectEditTask(task) || handOff)) {
     try {
       workspace = yield* workspaceSummarySteps(ctx, project.id, task.context.branch ?? project.branch);
     } catch { /* A missing summary must not prevent the request from starting. */ }
   }
-  const offeredTaskModels = handOff ? undefined : handOffTypes(ctx, task);
-  const unavailableTaskModels = handOff ? undefined : unavailableHandOffTypes(ctx, task);
+  const offeredTaskModels = handOff || c.evidenceOnly ? undefined : handOffTypes(ctx, task);
+  const unavailableTaskModels = handOff || c.evidenceOnly ? undefined : unavailableHandOffTypes(ctx, task);
   const promptInput = {
     project: { project, timeline },
     task: now ? { ...told, context: { ...c, changeId: now.change.id, cutIndex: now.index } } : told,
@@ -222,22 +220,21 @@ function* promptSteps(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: bo
     listenCheck: isListenCheck(task) ? task.context.listenCheck : undefined,
     watchCheck: isListenCheck(task) ? task.context.watchCheck : undefined,
     imageGenerate: isImageGenerate(task) ? task.context.imageGenerate : undefined,
-    checkIn: ctx.settings().checkIn,
+    checkIn: c.evidenceOnly ? undefined : ctx.settings().checkIn,
     // A run that edits no video writes nothing the editor reads as Scarlet talking to them.
-    talkingToYou: aside ? undefined : ctx.settings().talkingToYou,
-    promptSuggestions: wantsPromptSuggestion(ctx, task),
+    talkingToYou: aside || c.evidenceOnly ? undefined : ctx.settings().talkingToYou,
+    promptSuggestions: !c.evidenceOnly && wantsPromptSuggestion(ctx, task),
     progressStages: isProjectEditTask(task),
     workDir: opts.workDir,
     timeLimitMinutes: opts.timeLimitMinutes,
-    // A request has its harness's own shell, file and web tools; a run that edits no video has Scarlet's alone.
-    capabilities: { ...(aside && !listens ? capabilities : workspaceCapabilities(capabilities)), plan: plans,
+    capabilities: { ...(workspaceTools ? workspaceCapabilities(capabilities) : capabilities), plan: plans,
       ...(opts.shell === false && { shell: false }) },
-    ...graphicsContext(ctx, project, task, styleSkills),
-    ...(!aside && (() => {
+    ...(!c.evidenceOnly && graphicsContext(ctx, project, task, styleSkills)),
+    ...(!aside && !c.evidenceOnly && (() => {
       const packs = listTransitionPacks(ctx);
       return packs.length ? { transitionPacks: packs.map(p => ({ id: p.id, name: p.name, mode: p.mode, duration: p.duration })) } : {};
     })()),
-    ...(!aside && (() => {
+    ...(!aside && !c.evidenceOnly && (() => {
       const luts = listLuts(ctx);
       return luts.length ? { savedLuts: luts.map(l => ({ name: l.name, file: l.path })) } : {};
     })()),
@@ -256,7 +253,8 @@ function* promptSteps(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: bo
         return root?.session?.id === resumeSession ? root.sessionWorkspaceId : undefined;
       })()
     : undefined);
-  const warm = !opts.fresh && !resumeSession && !task.resumeRootId && !last
+  // A new collection starts with an empty task folder. Interrupted attempts still resume their own artifacts.
+  const warm = !c.evidenceOnly && !opts.fresh && !resumeSession && !task.resumeRootId && !last
     ? findWarmSession(ctx, task, cleanSystemPrompt)
     : undefined;
   const extendedCacheTtl = isProjectEditTask(task) && (
@@ -268,12 +266,13 @@ function* promptSteps(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: bo
   // Whether the host launches the CLI with its own to-do tool on, with its shell, file and web tools (every request:
   // the editor's decision of 2026-11-21 that no rule in Scarlet's code picks which run gets them, so what to use them
   // for is the model's call), and what it says when it refuses a tool.
-  // A listen is launched with its harness's own tools as well: Gemini hears a passage only by opening its file there.
   const launch = {
     ...(plans && { plan: true }),
-    ...((!aside || listens) && !capabilities.mcpOnly && { workspace: true }),
+    // A request may have helpers that watch, hear and read for it and change nothing (none until 2026-12-13).
+    ...(isProjectEditTask(task) && !aside && !c.evidenceOnly && { helperTools: [...HELPER_TOOLS] }),
+    ...(workspaceTools && { workspace: true }),
     ...(extendedCacheTtl && { extendedCacheTtl: true }),
-    refusedTool: aside && !listens ? REFUSED_TOOL : REFUSED_OUTSIDE,
+    refusedTool: workspaceTools ? REFUSED_OUTSIDE : REFUSED_TOOL,
   };
   if (resumeSession) {
     // Freeze the static system prompt across resumes so edited skills/styles/settings mid-session never bust the cache.
@@ -455,7 +454,10 @@ function firstMessage(instruction: string) {
  * How much of the chat a request is told: its latest requests, and of each what fits on a screen. A pass can post
  * hundreds of updates and save dozens of parts, and the newest say where it ended.
  */
-const CHAT = { requests: 6, chars: 6000, asked: 600, told: 3, message: 800, edits: 3 };
+// The chat the prompt carries: the editor's words whole up to a long brief's length (rule 2: never cut down before the
+// model reads them; until 2026-12-13 they were cut at 600 characters), Scarlet's own words shorter, older requests left
+// out once the whole passes its budget.
+const CHAT = { requests: 6, chars: 12000, asked: 6000, told: 3, message: 800, edits: 3 };
 
 const clipped = (text: string, max: number) => (text.trim().length > max ? `${cutText(text.trim(), max).trimEnd()}…` : text.trim());
 

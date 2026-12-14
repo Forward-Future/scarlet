@@ -4,8 +4,11 @@ import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ScarletApiError } from "@scarlet/shared";
 import { flushSaves } from "../../lib/pendingSaves";
 import { api } from "../../lib/client";
+import * as linkedDevices from "../../lib/linkedDevices";
+import { dispatchWsEvent } from "../../lib/realtime";
 import { PageCovered } from "../../lib/pageVisibility";
 import { trashLibraryProjects } from "../../pages/projects/deviceProjects";
 import { usePlayerStore } from "../../stores/player";
@@ -305,6 +308,121 @@ it("keeps the grid usable when expanding a just-selected picture and changing yo
   expect(playback()).toEqual([undefined, "true"]);
   await space();
   expect(playback()).toEqual([undefined, "false"]);
+});
+
+it("closes a deleted project when switching to its stale tab without showing an error", async () => {
+  const [first] = await open(2);
+  vi.spyOn(api, "workspace").mockRejectedValueOnce(new ScarletApiError(404, "not_found", "project not found"));
+  vi.spyOn(api, "trash").mockResolvedValue({ projects: [] });
+  await click(tabs()[1]);
+  expect(container.textContent).not.toContain("project not found");
+  expect(loadTabs().tabs.map(t => t.id)).toEqual([first!.id]);
+  await waitForProject(first!.id);
+  expectNoTabRow();
+});
+
+it("closes only the missing linked tab on a fresh launch, leaving the local copy open", async () => {
+  const { projects: [first] } = await api.projects();
+  computer.active = "11111111-2222-3333-4444-555555555555";
+  const { settings } = await api.settings();
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: { ...settings, alphaFeatures: { ...settings.alphaFeatures, projectTabs: true } } });
+  const local = projectTab(first!);
+  const remote = projectTab(first!, computer.active);
+  saveTabs({ tabs: [remote, local], places: new Map(), grid: false, visible: [] });
+  const move = vi.spyOn(window.location, "replace").mockImplementation(() => {});
+  vi.spyOn(api, "workspace").mockRejectedValue(new ScarletApiError(404, "not_found", "project not found"));
+  vi.spyOn(api, "trash").mockResolvedValue({ projects: [] });
+  await act(async () => root.render(<MemoryRouter initialEntries={["/p/" + first!.id]}><Routes>
+    <Route path="/p/:id" element={<ProjectDesk />} />
+  </Routes></MemoryRouter>));
+  expect(container.textContent).not.toContain("Couldn’t open the project");
+  expect(move).toHaveBeenCalledWith("/p/" + local.id);
+  expect(loadTabs().tabs.map(t => t.key)).toEqual([local.key]);
+});
+
+it.each([true, false])("closes a saved tab in Trash but still offers Restore for a direct link (saved: %s)", async saved => {
+  const { projects: [first] } = await api.projects();
+  if (saved) saveTabs({ tabs: [projectTab(first!)], places: new Map(), grid: false, visible: [] });
+  vi.spyOn(api, "workspace").mockRejectedValue(new ScarletApiError(404, "not_found", "project not found"));
+  const now = new Date().toISOString();
+  vi.spyOn(api, "trash").mockResolvedValue({ projects: [{ id: first!.id, name: first!.name, deletedAt: now, purgeAt: now }] });
+  await act(async () => root.render(<MemoryRouter initialEntries={["/p/" + first!.id]}><Routes>
+    <Route path="/p/:id" element={<ProjectDesk />} />
+    <Route index element={<Library />} />
+  </Routes></MemoryRouter>));
+  if (saved) {
+    expect(container.textContent).toBe("Library");
+    expect(loadTabs().tabs).toEqual([]);
+  } else expect(byText("Restore project")).toBeTruthy();
+});
+
+it("closes the tab after a successful move from Project settings", async () => {
+  const [first, second] = await open(2);
+  const remove = vi.spyOn(api, "deleteProject").mockRejectedValueOnce(new Error("Busy")).mockResolvedValue({});
+  await act(async () => useUiStore.getState().setProjectSettingsOpen(true));
+  await click(byText("Move to Trash"));
+  const confirm = () => click(document.querySelector('dialog[open]:not(.studio-drawer) .btn-danger'));
+  await confirm();
+  expect(container.textContent).toContain("Busy");
+  expect(loadTabs().tabs).toHaveLength(2);
+  await confirm();
+  expect(remove).toHaveBeenCalledWith(first!.id);
+  expect(loadTabs().tabs.map(t => t.id)).toEqual([second!.id]);
+  await waitForProject(second!.id);
+  expectNoTabRow();
+});
+
+it("takes a deletion from another window off the grid and returns to Projects after the last tab", async () => {
+  const [first, second] = await open(2);
+  await click(byText("Grid"));
+  const deleted = (id: string, background: boolean) => act(async () => {
+    const projectId = background ? null : id;
+    dispatchWsEvent({ type: "activity.added", projectId, entry: {
+      id: "act_1", type: "project.deleted", actor: { type: "scarlet", name: "Scarlet" }, projectId,
+      data: background ? { projectId: id } : {}, summary: "Moved to Trash", createdAt: new Date().toISOString(),
+    } });
+  });
+  await deleted(second!.id, true);
+  expect(monitors()).toHaveLength(1);
+  expect(useProjectStore.getState().current?.id).toBe(first!.id);
+  await deleted(first!.id, false);
+  expect(container.textContent).toBe("Library");
+  expect(loadTabs()).toMatchObject({ tabs: [], grid: false, visible: [] });
+});
+
+it("keeps linked tabs when offline or absent from a stale catalog until the host confirms deletion", async () => {
+  const { projects: [first] } = await api.projects();
+  const device = "11111111-2222-3333-4444-555555555555";
+  const local = projectTab(first!);
+  const linked = projectTab(first!, device);
+  saveTabs({ tabs: [local, linked], places: new Map(), grid: false, visible: [] });
+  const catalog = vi.spyOn(linkedDevices, "useDeviceList");
+  const online = (online: boolean) => catalog.mockReturnValue({
+    peers: [{ id: device, name: "Studio", online, projects: [] }], view: null, refresh: vi.fn(), error: "",
+  });
+  const check = vi.spyOn(api, "projectHeader");
+  online(false);
+  await renderDesk(first!.id);
+  expect(check).not.toHaveBeenCalled();
+  expect(tabs()).toHaveLength(2);
+  online(true);
+  await renderDesk(first!.id);
+  expect(check).toHaveBeenCalledWith(first!.id);
+  expect(tabs()).toHaveLength(2);
+  check.mockRejectedValue(new ScarletApiError(404, "not_found", "project not found"));
+  online(true);
+  await renderDesk(first!.id);
+  expectNoTabRow();
+  expect(loadTabs().tabs.map(tab => tab.key)).toEqual([local.key]);
+});
+
+it("leaves an unrelated missing version visible for retry", async () => {
+  await open(2);
+  vi.spyOn(api, "workspace").mockRejectedValueOnce(new ScarletApiError(404, "not_found", "version v1 not found"));
+  vi.spyOn(api, "trash").mockResolvedValue({ projects: [] });
+  await click(tabs()[1]);
+  expect(container.textContent).toContain("version v1 not found");
+  expect(loadTabs().tabs).toHaveLength(2);
 });
 
 it("ignores a slow tab after switching back and still surfaces a failed switch", async () => {

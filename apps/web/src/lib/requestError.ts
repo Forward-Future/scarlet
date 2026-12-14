@@ -1,11 +1,16 @@
 // The startup recovery screen needs error messages before the editor or its API client loads.
-import { ScarletApiError } from "@scarlet/shared/clientTransport";
+import { isMissingRouteError, ScarletApiError } from "@scarlet/shared/clientTransport";
 
 /**
  * What the editor reads when the window can't reach the engine, as while it restarts or Scarlet quits. The webview's
  * own words for that ("Load failed", "Failed to fetch") name no cause, and an engine shutting down answers with none.
  */
 export const ENGINE_UNREACHABLE = "Scarlet isn’t responding right now.";
+
+/** Workspace reads can also return a 404 for a missing version or linked computer. */
+export function projectNotFound(err: unknown, id: string) {
+  return isMissingRouteError(err, message => message.toLowerCase() === "project not found" || message === `project ${id} not found`);
+}
 
 /** A request that never got an answer, in the words each webview (and Node) uses for it. */
 export const unanswered = (err: unknown) => err instanceof TypeError &&

@@ -92,6 +92,8 @@ interface Prepared {
   extendedCacheTtl?: boolean;
   /** Launch the CLI with its own to-do tool on. */
   plan?: boolean;
+  /** Scarlet's tools the run's helper agents may have (`helperTools` on the engine's prompt). */
+  helperTools?: string[];
   /** The engine's words for the turn after a refused tool (`refusedTool`). */
   refusedTool?: string;
   /** The harness's own shell, file and web tools, for a request (`workspace` on the engine's prompt). */
@@ -775,6 +777,7 @@ export class AgentHost {
       resumeSession: p.resumeSession,
       extendedCacheTtl: p.extendedCacheTtl,
       plan: p.plan,
+      helperTools: p.helperTools,
       refusedTool: p.refusedTool,
       workspace,
       promptWithoutShell: p.promptWithoutShell,
@@ -964,6 +967,9 @@ export class AgentHost {
     const refusedTool = typeof refused === "string" && refused.trim() ? refused : undefined;
     // An engine from before the full toolset leaves it out: the run then has Scarlet's tools only, as it did.
     const workspace = (prompt as { workspace?: unknown }).workspace === true;
+    // An engine from before helpers leaves them out: the run then has none, as it did.
+    const helpers = (prompt as { helperTools?: unknown }).helperTools;
+    const helperTools = Array.isArray(helpers) && helpers.every(t => typeof t === "string") && helpers.length ? helpers as string[] : undefined;
 
     const mcp: McpSpec = {
       command: nodeExecutable(),
@@ -979,7 +985,7 @@ export class AgentHost {
         SCARLET_WORKDIR: artifacts,
       }),
     };
-    return { systemPrompt, instruction, resumeSession, extendedCacheTtl, plan, refusedTool, workspace, promptWithoutShell, cwd, mcp };
+    return { systemPrompt, instruction, resumeSession, extendedCacheTtl, plan, helperTools, refusedTool, workspace, promptWithoutShell, cwd, mcp };
   }
 }
 

@@ -46,6 +46,12 @@ function headerList(content: string, key: string): string[] {
   return (value ?? "").split(",").map(name => name.trim().replace(/^["']|["']$/g, "").replace(/^\//, "").toLowerCase()).filter(Boolean);
 }
 
+/** An explicit command can opt into an editing task's model for the whole request. Unlike runs,
+ * this is never inherited from a guide or a skill used on an earlier edit. */
+export function skillLeadTasks(skill: Pick<Skill, "content">): string[] {
+  return headerList(skill.content, "lead-task");
+}
+
 /** The built-in commands a skill guides, from `runs:` in its header. */
 export function skillRuns(skill: Pick<Skill, "content">): string[] {
   return headerList(skill.content, "runs").filter(name => builtIn(name));
@@ -63,6 +69,19 @@ export function skillGuides(skill: Pick<Skill, "content">): string[] {
 /** The enabled skills that guide a built-in command. */
 export function commandGuides(command: string, library: readonly Skill[]): Skill[] {
   return library.filter(skill => skill.enabled && skillRuns(skill).includes(command));
+}
+
+/**
+ * What a prompt carries of a workflow it leaves to be read when it applies (rule 17), in place of its text, after its
+ * name and description.
+ */
+export function skillLookupLine(id: string): string {
+  return `Read this workflow when it applies using skills_list with skillId "${id}".`;
+}
+
+/** A skill a prompt carries only as its name, description and the line that says how to read it. */
+export function skillLeftToRead(skill: Pick<Skill, "id" | "content">): boolean {
+  return skill.content === skillLookupLine(skill.id);
 }
 
 /** Explicit inheritance is unconditional. A call in the body can apply to just one part of the job. */

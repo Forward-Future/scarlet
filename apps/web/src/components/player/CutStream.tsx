@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { firstIndex, planPlaybackSegments, timelineDuration, type Project, type TimeRange, type Timeline } from "@scarlet/timeline";
-import { errorMessage } from "../../lib/client";
+import { firstIndex, firstIndexBy, planPlaybackSegments, timelineDuration, type Project, type TimeRange, type Timeline } from "@scarlet/timeline";
+import { api, errorMessage } from "../../lib/client";
 import { openCutStream, playbackLoader } from "../../lib/cutStream";
+import { withVideoRequest } from "../../lib/videoRequests";
 import { planLiveEditTransition, SECTION_ALIGN_EPS } from "../../lib/liveEditUpdate";
 import { aggregatePlaybackProgress, subscribePlaybackProgress } from "../../lib/playbackProgress";
 import { fetchFrame } from "../review/previewFrame";
@@ -51,6 +52,7 @@ export function CutStream({ project, timeline, version, onStart, proposed = fals
   const [error, setError] = useState<string>();
 
   const session = useRef<ReturnType<typeof openCutStream>>(undefined);
+  const prepared = useRef<TimeRange>(undefined);
   const [resyncEpoch, setResyncEpoch] = useState(0);
   const liveRef = useRef<{
     version: string;
@@ -154,7 +156,7 @@ export function CutStream({ project, timeline, version, onStart, proposed = fals
         onStart();
         prepare(player.mediaTime(usePlayerStore.getState().time));
       },
-      startBuffer: () => session.current?.startBuffer?.(),
+      startBuffer: () => session.current?.startBuffer?.(prepared.current),
       bufferThrough(start, end, signal) {
         if (!session.current) return;
         setPreroll(signal);
@@ -186,6 +188,41 @@ export function CutStream({ project, timeline, version, onStart, proposed = fals
     };
   }, [sessionEpoch, plan.error, onStart, proposed, parkedAt]);
   useLayoutEffect(() => player.setJoins(video.current, joins), [joins, sessionEpoch, onStart, parkedAt]);
+
+  // A save replaces the paused stream with a poster. If Play would need two
+  // sections, give those a head start over unrelated review rows. Keep the
+  // poster and let Play claim the same renders without opening a decoder here.
+  useEffect(() => {
+    if (proposed || parkedAt !== undefined || project.mediaPaused || !ranges.length || session.current) return;
+    const controller = new AbortController();
+    const cancel = () => {
+      controller.abort();
+      prepared.current = undefined;
+    };
+    const timer = setTimeout(() => {
+      const el = video.current;
+      const { time, rate, playing, scrubGesture } = usePlayerStore.getState();
+      if (!el || player.element() !== el || session.current || playing || scrubGesture || document.hidden ||
+          el.closest("[hidden]") || player.reviewBufferEnd(el) !== undefined) return;
+      const index = firstIndexBy(ranges, range => time < range.end);
+      const current = ranges[index], next = ranges[index + 1];
+      if (!current || !next || current.end - time > rate) return;
+      void withVideoRequest("warmup", controller.signal, () => true, signal => {
+        prepared.current = current;
+        return api.preparePlayback(project.id, version, [current.start, next.start], signal, true);
+      }).catch(() => { if (!controller.signal.aborted) prepared.current = undefined; });
+    }, 450);
+    const unsubscribe = usePlayerStore.subscribe((now, was) => {
+      if (now.seeks !== was.seeks || now.scrubGesture) cancel();
+    });
+    document.addEventListener("visibilitychange", cancel);
+    return () => {
+      clearTimeout(timer);
+      unsubscribe();
+      document.removeEventListener("visibilitychange", cancel);
+      cancel();
+    };
+  }, [project.id, project.mediaPaused, version, ranges, proposed, parkedAt]);
 
   // Register this working-cut stream so non-interrupting edits update upcoming sections (and shift the clock for
   // earlier cuts) in place without pausing or restarting playback.

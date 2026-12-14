@@ -34,6 +34,8 @@ pub struct RunOptions {
     pub extended_cache_ttl: bool,
     /// Launch the CLI with its own to-do tool on. The engine decides (`plan` in the task's prompt).
     pub plan: bool,
+    /// Scarlet's tools (unprefixed) the run's helper agents may have (`helperTools` in the task's prompt). Empty: none.
+    pub helper_tools: Vec<String>,
     /// The engine's words for a run to carry on with after Scarlet refused one of its harness's own tools, `{tool}`
     /// standing for the tool (`refusedTool` in the task's prompt). Only agy needs telling.
     pub refused_tool: Option<String>,
@@ -294,6 +296,7 @@ pub(crate) mod testing {
             env,
             task: None,
             plan: false,
+            helper_tools: Vec::new(),
             // The engine always gives these words; a host writes none of its own.
             refused_tool: Some("Scarlet refused {tool}. Carry on.".into()),
             workspace: None,

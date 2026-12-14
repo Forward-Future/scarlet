@@ -16,6 +16,7 @@ import { recoverTasks } from "./taskRecovery.js";
 import { runAttemptIds } from "./runAttempts.js";
 import { learningCheckContext } from "./learnings.js";
 import { seedSkillList } from "./skillSeed.js";
+import { requireProjectEditAttempt } from "./taskAttempt.js";
 
 let dataDir: string;
 let app: ScarletApp;
@@ -62,6 +63,130 @@ async function claimed(agent = "claude", instruction = "Tighten the intro", cont
   return task;
 }
 
+it("delivers an explicit evidence-only scope to the host and MCP with the requested range and artifact directory", async () => {
+  const support = await api("GET", `/projects/${project.id}/tasks?capabilities=1`);
+  expect(support.body).toEqual({ evidenceOnly: true });
+  const context = { evidenceOnly: true, markedRange: { start: 2, end: 8 }, skillIds: ["example"] };
+  const task = await claimed("claude", "Gather evidence from this stretch.", context);
+  expect(task.context).toMatchObject(context);
+  const path = `/projects/${task.projectId}/tasks/${task.id}`;
+  const assignment = await api<{ task: Task }>("GET", path + "?events=none");
+  expect(assignment.body.task.context).toMatchObject(context);
+  const prompt = (await api<TaskPrompt>("GET", path + "/prompt?workDir=%2Ftmp%2Fevidence")).body;
+  expect(prompt.workspace).toBe(true);
+  expect(prompt.systemPrompt).toContain("The project is read-only");
+  expect(prompt.systemPrompt).not.toContain("SCARLET_NEXT_PROMPT:");
+  expect(prompt.instruction).toContain("/tmp/evidence");
+  expect(prompt.instruction).toContain("Gather evidence from this stretch.");
+  expect(prompt.instruction).toContain("2.00 s");
+  expect(prompt.instruction).toContain("8.00 s");
+  const done = completeTask(app.ctx, task, { state: "done", summary: "Collected evidence." });
+  expect(done.changeIds).toEqual([]);
+  expect(app.ctx.repos.tasks.select("project_id = ?", [task.projectId]).map(t => t.id)).toEqual([task.id]);
+  const normal = await claimed("claude", "Gather evidence from this stretch.");
+  expect(normal.context.evidenceOnly).toBeUndefined();
+  expect(taskPrompt(app.ctx, normal).systemPrompt).not.toContain("The project is read-only");
+});
+
+it("keeps a claimed evidence task read-only at the HTTP boundary and at the edit transaction", async () => {
+  const task = await claimed("claude", "Collect sources", { evidenceOnly: true });
+  const id = task.projectId;
+  const before = app.ctx.repos.projects.get(id)!;
+  const attempt = { taskId: task.id, startedAt: task.startedAt };
+  const send = (method: string, path: string, body?: unknown) => app.app.request("/api" + path, {
+    method, headers: { Authorization: `Bearer ${accessToken(app.ctx)}`, "Content-Type": "application/json",
+      [TASK_HEADER]: task.id, [ATTEMPT_HEADER]: task.startedAt! },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const projectPath = `/projects/${id}`, taskPath = `${projectPath}/tasks/${task.id}`;
+  const marker = { intent: "requested", skipRender: true, description: "Mark a chapter",
+    ops: [{ op: "addMarker", marker: { id: "first", time: 0, kind: "chapter", text: "Chapter", resolved: false } }] };
+  expect(() => requireProjectEditAttempt(app.ctx, attempt, id)).toThrow(/read-only/);
+  expect((await send("GET", projectPath)).status).toBe(200);
+  expect((await send("POST", taskPath + "/events", { type: "log", text: "Inspecting sources" })).status).toBe(200);
+  // These inspections use POST. Invalid input reaches their own validation, with no download or render.
+  for (const path of ["/contact-sheet", "/timeline-pictures", "/web-captures", "/documents/read"]) {
+    expect((await send("POST", projectPath + path, {})).status, path).toBe(400);
+  }
+  for (const [method, path, body] of [
+    ["POST", "/changes", marker],
+    ["POST", "/dialogue-cuts", {}],
+    ["PATCH", "", { name: "Renamed" }],
+    ["POST", "/branches", { name: "Switch", expectedHead: before.head, expectedBranch: before.branch }],
+    ["POST", "/notes", { text: "Change the cut" }],
+    ["POST", "/media/import", {}],
+    ["POST", "/edits/action", {}],
+    ["POST", "/hand-off", { taskId: task.id, type: "edit", brief: "Make an edit" }],
+    ["POST", "/media/example/show-area", { remove: [0] }],
+    ["POST", "/tasks", { kind: "edit", agent: "claude", instruction: "Make an edit" }],
+    ["DELETE", "/style-guide", undefined],
+  ] as const) {
+    expect((await send(method, projectPath + path, body)).status, path).toBe(403);
+  }
+  expect((await send("POST", `/projects/${project.id}/contact-sheet`, {})).status).toBe(403);
+  expect((await send("POST", "/tasks/other/complete", { state: "done" })).status).toBe(403);
+  expect(app.ctx.repos.projects.get(id)).toEqual(before);
+  expect(app.ctx.repos.changes.select("project_id = ?", [id])).toEqual([]);
+  expect(app.ctx.repos.tasks.select("project_id = ?", [id]).map(t => t.id)).toEqual([task.id]);
+  expect((await send("POST", `/tasks/${task.id}/complete`, { state: "done", ifStartedAt: task.startedAt })).status).toBe(200);
+  expect(app.ctx.repos.tasks.get(task.id)).toMatchObject({ state: "done", changeIds: [] });
+  const normal = await claimed();
+  expect(requireProjectEditAttempt(app.ctx, { taskId: normal.id, startedAt: normal.startedAt }, normal.projectId)?.id).toBe(normal.id);
+  expect((await api("POST", projectPath + "/changes", marker)).status).toBe(201);
+});
+
+it("lets evidence tools inspect other inputs, saved transcript words and guide assets without granting writes", async () => {
+  const task = await claimed("claude", "Inspect transcripts and reference material", { evidenceOnly: true });
+  const id = task.projectId;
+  app.ctx.repos.projects.putMedia(id, { id: "screen", kind: "video", name: "Screen", path: "screen.mp4",
+    hasAudio: false, duration: 10, fps: 30, width: 320, height: 180 }, "ready");
+  const before = app.ctx.repos.projects.get(id);
+  const post = (path: string, body: unknown = {}) => app.app.request("/api" + path, {
+    method: "POST", headers: { Authorization: `Bearer ${accessToken(app.ctx)}`, "Content-Type": "application/json",
+      [TASK_HEADER]: task.id, [ATTEMPT_HEADER]: task.startedAt! }, body: JSON.stringify(body),
+  });
+  const projectPath = `/projects/${id}`, media = projectPath + "/media/screen";
+  const input = await post(media + "/other-input", { words: [[1, 2]], gaps: [[2, 3]] });
+  expect(input.status).toBe(200);
+  expect(await input.json()).toEqual({ available: false, words: [false], gaps: [[]] });
+  // Valid inspection routes reach their own lookup without running a decoder.
+  expect((await post(projectPath + "/dialogue-verbatim", { mediaId: "missing", from: 0, to: 1 })).status).toBe(404);
+  expect((await post("/style-guides/missing/assets/item/read")).status).toBe(404);
+  expect((await post(`/projects/${project.id}/media/screen/other-input`)).status).toBe(403);
+  expect((await post(`/projects/${project.id}/dialogue-verbatim`)).status).toBe(403);
+  expect((await post(media + "/prepare", { kind: "transcript" })).status).toBe(403);
+  expect((await post(media + "/other-input/extra")).status).toBe(403);
+  expect((await post(projectPath + "/dialogue-scan")).status).toBe(403);
+  expect((await post("/style-guides/missing/assets/item")).status).toBe(403);
+  expect(app.ctx.repos.projects.get(id)).toEqual(before);
+  expect(app.ctx.repos.tasks.select("project_id = ?", [id]).map(t => t.id)).toEqual([task.id]);
+});
+
+it("refuses questions and claimed edits on both host reporting routes for an evidence-only run", async () => {
+  const task = await claimed("claude", "Collect sources", { evidenceOnly: true });
+  const path = `/tasks/${task.id}`, startedAt = task.startedAt;
+  app.ctx.repos.projects.putMedia(task.projectId, { id: "screen", kind: "video", name: "Screen", path: "screen.mp4",
+    hasAudio: false, duration: 10, fps: 30, width: 320, height: 180 }, "ready");
+  // This route can name its requesting task in the body without sending attempt headers.
+  expect((await api("POST", `/projects/${task.projectId}/media/screen/show-area/ask`, { taskId: task.id, seconds: [1] })).status).toBe(403);
+  expect((await api("POST", path + "/question", { startedAt, text: "Choose?" })).status).toBe(403);
+  for (const type of ["question", "change"]) {
+    expect((await api("POST", path + "/events", { startedAt, type, text: "Unexpected", data: { changeId: "foreign" } })).status).toBe(403);
+  }
+  expect((await api("POST", path + "/complete", { state: "done", ifStartedAt: startedAt, changeIds: ["foreign"] })).status).toBe(403);
+  expect(app.ctx.repos.tasks.get(task.id)).toMatchObject({ state: "claimed", changeIds: [], question: null });
+  expect((await api("POST", path + "/complete", { state: "done", ifStartedAt: startedAt, sessionId: "collection" })).status).toBe(200);
+  expect(app.ctx.repos.tasks.get(task.id)?.sessionWarmUntil).toBeUndefined();
+});
+
+it("rejects evidence-only requests that would convert a note or send back a cut", async () => {
+  const body = { kind: "edit", agent: "claude", instruction: "Inspect", context: { evidenceOnly: true } };
+  for (const request of [{ ...body, fromNoteId: "note" }, { ...body, context: { ...body.context, changeId: "change", cutIndex: 0 } }]) {
+    expect((await api("POST", `/projects/${project.id}/tasks`, request)).status).toBe(400);
+  }
+  expect(app.ctx.repos.tasks.select("project_id = ?", [project.id])).toEqual([]);
+});
+
 it("offers one optional next request only to the editor, outside the reply and chat history", async () => {
   const { ctx } = app;
   const task = await claimed();
@@ -81,6 +206,13 @@ it("offers one optional next request only to the editor, outside the reply and c
   const history = earlierRequests(ctx, { ...task, id: "next", context: { branch: task.context.branch },
     createdAt: new Date(Date.parse(done.finishedAt!) + 1).toISOString() });
   expect(history).toEqual([{ asked: task.instruction, replied: "Tightened the intro." }]);
+  // The editor's words reach the next request whole, a long brief included; Scarlet's own are kept shorter.
+  const brief = `Cut the intro to the hook. ${"Keep the part about the launch and the benchmark numbers. ".repeat(20)}End on the demo.`;
+  ctx.repos.tasks.put({ ...done, context: { ...done.context, asked: brief }, summary: "x".repeat(2000) });
+  const [long] = earlierRequests(ctx, { ...task, id: "next", context: { branch: task.context.branch },
+    createdAt: new Date(Date.parse(done.finishedAt!) + 1).toISOString() });
+  expect(long!.asked).toBe(brief);
+  expect(long!.replied!.length).toBeLessThan(900);
 });
 
 it("drops the draft when switched off during a request or when the request stops", async () => {
@@ -229,6 +361,32 @@ it("gives a fix the skill the editor made the video with, in full, though the fi
   expect(fix).not.toContain(`skillId "${guide.id}"`);
   // The ones this video wasn't made with are still read on demand.
   expect(fix).toMatch(/## add-captions\n\n[^\n]*\n\nRead this workflow when it applies/);
+});
+
+it("tells a fix that the stock guide under the editor's own style is only described, not 'above'", async () => {
+  // The first request had both in full; a follow-up has the style in full and the guide as one line (2026-12-13).
+  const { body: { project: own } } = await api<{ project: { id: string } }>("POST", "/projects", { name: "Made with my style" });
+  const { body: { skill: mine } } = await api<{ skill: { id: string } }>("POST", "/skills", {
+    name: "my-joins", description: "My joins.", content: "---\nname: my-joins\ndescription: My joins.\nextends: dialogue-pass\n---\nA tenth of a second at a join.",
+  });
+  const { body: { host } } = await api<{ host: { id: string } }>("POST", "/hosts/register", { name: "test", platform: "test", agents: [{ id: "claude", installed: true }] });
+  const ask = async (instruction: string, context?: Record<string, unknown>) => {
+    const { body } = await api<{ task: Task }>("POST", `/projects/${own.id}/tasks`, { kind: "edit", agent: "claude", instruction, ...(context && { context }) });
+    await api("POST", `/hosts/${host.id}/claim`, { taskId: body.task.id });
+    return body.task;
+  };
+  const prompt = async (task: Task) => (await api<TaskPrompt>("GET", `/tasks/${task.id}/prompt`)).body.systemPrompt;
+  const first = await ask("Cut it", { skillIds: [mine.id] });
+  expect(await prompt(first)).toContain("This builds on dialogue-pass, above. Where the two differ, follow this one.");
+  proposeChange(app.ctx, localUser(app.ctx), own.id, {
+    taskId: first.id, intent: "requested", description: "Mark the opening", skipRender: true,
+    ops: [{ op: "addMarker", marker: { id: "opening", time: 0, kind: "chapter", text: "Opening", resolved: false } }],
+  });
+  await api("POST", `/tasks/${first.id}/complete`, { state: "done" });
+  const fix = await prompt(await ask("The graphic at 3:04 has the wrong word"));
+  expect(fix).toMatch(/## dialogue-pass\n\n[^\n]*\n\nRead this workflow when it applies/);
+  expect(fix).toContain("This builds on dialogue-pass. Only the description of dialogue-pass is here: read it with skills_list where this needs it.");
+  expect(fix).not.toContain("This builds on dialogue-pass, above");
 });
 
 it("names the agent in a project's history as the interface does, never by its id or its model's", async () => {
@@ -437,31 +595,25 @@ it("records the agent's plan each time its harness changes it, and nothing else"
   app.ctx.bus.off("ws", heard);
 });
 
-it("launches no run with a to-do tool unless SCARLET_AGENT_CAPS turns one on, and then never a pass or a request about one cut", async () => {
+it("launches Claude Code and Codex runs with their own to-do tool, a pass too, unless SCARLET_AGENT_CAPS turns it off", async () => {
   const told = async (task: Task) => (await api<TaskPrompt>("GET", `/tasks/${task.id}/prompt`)).body;
-  // The chat shows what Scarlet is doing this moment, not a plan, so no harness is given its to-do tool or asked for steps.
+  // Off until 2026-12-13, when the chat stopped showing a plan; the tool is the model's to keep its steps.
   for (const agent of ["claude", "codex"] as const) {
     const prompt = await told(await claimed(agent));
-    expect(prompt.plan, agent).toBeUndefined();
-    expect(prompt.systemPrompt, agent).not.toContain("# Your steps");
+    expect(prompt.plan, agent).toBe(true);
+    expect(prompt.systemPrompt, agent).toContain(PLAN_STEPS);
   }
-  // Turned on where the engine runs, a request with no stages of Scarlet's is launched with it and asked to lay out its steps.
-  app.ctx.options.env = { SCARLET_AGENT_CAPS: '{"plan":true}' };
-  expect((await told(await claimed("codex"))).plan).toBe(true);
+  for (const task of [await claimed("claude", "/first-cut-dialogue"), await claimed("claude", "Start it later.", { cutIndex: 1 })]) {
+    expect((await told(task)).plan, task.instruction).toBe(true);
+  }
+  // The tool and the line about it go together: apart from that line, the run is told the same, word for word.
   const edit = await claimed();
   const on = await told(edit);
-  expect(on.plan).toBe(true);
-  expect(on.systemPrompt).toContain(PLAN_STEPS);
-  // A dialogue pass and a request about one staged cut are launched and told exactly as before, even then.
-  for (const task of [await claimed("claude", "/first-cut-dialogue"), await claimed("claude", "Start it later.", { cutIndex: 1 })]) {
-    const prompt = await told(task);
-    expect(prompt.plan, task.instruction).toBeUndefined();
-    expect(prompt.systemPrompt, task.instruction).not.toContain("# Your steps");
-  }
-  // The tool and the ask go together: apart from the ask, the run is told the same, word for word.
-  app.ctx.options.env = {};
+  app.ctx.options.env = { SCARLET_AGENT_CAPS: '{"plan":false}' };
   const plain = await told(edit);
+  expect(plain.plan).toBeUndefined();
   expect(on.systemPrompt.replace(`\n\n${PLAN_STEPS}`, "")).toBe(plain.systemPrompt);
+  app.ctx.options.env = {};
 });
 
 it("logs a run starting, asking and being answered, without what was asked or answered", async () => {

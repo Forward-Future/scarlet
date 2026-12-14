@@ -1,6 +1,6 @@
 import { clipEnd, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { resolve } from "node:path";
-import { ffmpegEncoders, MissingFilterError, resolveFfmpeg, runCapture } from "./exec.js";
+import { FFMPEG_BASE_ARGS, FfmpegError, ffmpegEncoders, fnum, MissingFilterError, resolveFfmpeg, runCapture } from "./exec.js";
 import { transferTag } from "./hdrConversion.js";
 import type { HdrTransfer } from "./hdr.js";
 import type { VideoEncoder } from "./encoder.js";
@@ -11,8 +11,21 @@ import { isMovingAsset, probeMedia } from "./probe.js";
 // grade or look on its HDR values rather than on the SDR picture it was made on (v3).
 const HDR_PICTURE_REVISION = "-v3";
 
+interface MacExport {
+  width: number;
+  height: number;
+  warn: (message: string) => void;
+}
+
+function hevcTags(hdr: HdrTransfer, tags: string[]) {
+  // VideoToolbox can omit the transfer tag even with -color_trc. Write it into the HEVC stream as well.
+  const metadata = "hevc_metadata=colour_primaries=9:transfer_characteristics=" + (hdr === "hlg" ? 18 : 16) + ":matrix_coefficients=9";
+  return ["-tag:v", "hvc1", "-bsf:v", metadata, ...tags];
+}
+
 /** Decide once for the entire video, including any SDR-only sections. Unused files and audio-only clips don't count. */
-export async function hdrEncoder(project: Project, timeline: Timeline, opts: RenderOptions, range?: TimeRange): Promise<VideoEncoder | undefined> {
+export async function hdrEncoder(project: Project, timeline: Timeline, opts: RenderOptions, range?: TimeRange,
+  macExport?: MacExport): Promise<VideoEncoder | undefined> {
   const preview = opts.hdrPreview && opts.quality === "preview" && opts.exportHeight === undefined;
   if (!preview && (!opts.best || opts.quality !== "delivery")) return;
   const media = new Map(project.media.map(asset => [asset.id, asset]));
@@ -41,6 +54,27 @@ export async function hdrEncoder(project: Project, timeline: Timeline, opts: Ren
     return;
   }
   const tags = ["-color_primaries", "bt2020", "-color_trc", transferTag(hdr), "-colorspace", "bt2020nc", "-color_range", "tv"];
+  if (!preview && macExport && process.platform === "darwin" && (!opts.hwaccel || opts.hwaccel === "auto" || opts.hwaccel === "videotoolbox")) {
+    const { width, height } = macExport;
+    const { fps } = project.settings;
+    const bin = resolveFfmpeg(opts.ffmpegPath);
+    const name = "hevc_videotoolbox";
+    // About 80 Mb/s at UHD 60. Size the target for the selected resolution, including portrait exports.
+    const rate = Math.max(12, Math.min(140, Math.round(width * height * fps * 0.16 / 1e6))) + "M";
+    const args = ["-allow_sw", "0", "-profile:v", "main10", "-b:v", rate, "-g", String(Math.max(1, Math.round(fps * 2))), ...hevcTags(hdr, tags)];
+    try {
+      // A listed encoder can lack P010 or fail to open a session at the requested size on this Mac.
+      const { stdout } = await runCapture(bin, ["-hide_banner", "-h", "encoder=" + name], { signal: opts.signal });
+      if (/\bp010le\b/.test(stdout.toString())) {
+        await runCapture(bin, [...FFMPEG_BASE_ARGS, "-f", "lavfi", "-i", `color=s=${width}x${height}:r=${fnum(fps)}`,
+          "-frames:v", "1", "-c:v", name, ...args, "-pix_fmt", "p010le", "-f", "null", "-"], { signal: opts.signal });
+        return { name, args, hdr, pixelFormat: "p010le", cacheKey: name + "-delivery-" + rate + "-" + hdr + HDR_PICTURE_REVISION };
+      }
+    } catch (error) {
+      if (opts.signal?.aborted || !(error instanceof FfmpegError)) throw error;
+    }
+    macExport.warn("This Mac couldn’t start a 10-bit HDR encode. Using software for this export.");
+  }
   if (preview && opts.hwaccel !== "none") {
     const available = await ffmpegEncoders(resolveFfmpeg(opts.ffmpegPath));
     const device = !opts.hwaccel || opts.hwaccel === "auto"
@@ -48,9 +82,7 @@ export async function hdrEncoder(project: Project, timeline: Timeline, opts: Ren
       : opts.hwaccel;
     const name = "hevc_" + device;
     if (device && available.has(name)) {
-      // VideoToolbox can omit the transfer tag even with -color_trc. Write it into the HEVC stream as well.
-      const metadata = "hevc_metadata=colour_primaries=9:transfer_characteristics=" + (hdr === "hlg" ? 18 : 16) + ":matrix_coefficients=9";
-      const args = ["-profile:v", "main10", "-b:v", "6M", "-tag:v", "hvc1", "-bsf:v", metadata, ...tags];
+      const args = ["-profile:v", "main10", "-b:v", "6M", ...hevcTags(hdr, tags)];
       return { name, args, hdr, pixelFormat: "p010le", cacheKey: name + "-preview-" + hdr + HDR_PICTURE_REVISION };
     }
   }

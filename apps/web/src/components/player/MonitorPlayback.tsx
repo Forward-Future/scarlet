@@ -31,14 +31,15 @@ export function PlayerTime({ end, coarse = false, displayClock }: { end: number;
  * `loading`: the picture isn't in yet. The button turns in place of its icon, and still plays and pauses. It is the one
  * sign that the picture loads, so the controls are marked to stay on screen meanwhile, wherever the pointer is.
  */
-export function MonitorPlayback({ playing, playable, loading = false, playLabel = "Play", onToggle, children }: {
-  playing: boolean; playable: boolean; loading?: boolean; playLabel?: string; onToggle(): void; children?: ReactNode;
+export function MonitorPlayback({ playing, playable, loading = false, playLabel = "Play", sourceLabel, onToggle, children }: {
+  playing: boolean; playable: boolean; loading?: boolean; playLabel?: string; sourceLabel?: ReactNode; onToggle(): void; children?: ReactNode;
 }) {
   return <div className="monitor-playback" data-loading={loading || undefined}>
     <button type="button" className="btn-icon" aria-label={playing ? "Pause" : playLabel} title={playing ? "Pause" : playLabel} disabled={!playable} onClick={e => { blurOnPointerClick(e); onToggle(); }}>
       {loading ? <Spinner /> : <Icon name={playing ? "pause" : "play"} size={15} />}
     </button>
     {loading && <span role="status" className="sr-only">Loading this moment…</span>}
+    {sourceLabel}
     <span className="monitor-clock">{children}</span>
   </div>;
 }

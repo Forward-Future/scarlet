@@ -37,6 +37,21 @@ function makeRow(over: Partial<RailRow> & Pick<RailRow, "key" | "threadId" | "th
 }
 
 describe("RailStore", () => {
+  it("refreshes timeline activity when unchanged rows catch up to a new version", () => {
+    const store = new RailStore();
+    const heard = vi.fn();
+    store.subscribe(heard);
+    const report = (head: string) => store.report("a", {
+      rows: [], projection: { threadId: "a", key: head, head, edits: [] },
+    });
+    report("one");
+    report("one");
+    expect(heard).toHaveBeenCalledTimes(1);
+    report("two");
+    expect(heard).toHaveBeenCalledTimes(2);
+    expect(store.info("a")?.projection?.head).toBe("two");
+  });
+
   it("counts the rows from each request and notifies only when the reported rows change", () => {
     const store = new RailStore();
     const heard = vi.fn();
@@ -823,5 +838,17 @@ describe("RailStore's cached column", () => {
     const strip = (view: ReturnType<RailStore["view"]>) => JSON.parse(JSON.stringify({ sections: view.sections, display: view.display.sections,
       counts: [view.need, view.optional, view.working, view.done, view.pastHour] }));
     expect(strip(cached)).toEqual(strip(fresh.view()));
+  });
+
+  it("says when times need room for two minute digits or hours", () => {
+    const at = (seconds: number) => {
+      const store = new RailStore();
+      report(store, [makeRow({ key: "chg/0", threadId: "t1", threadOrder: 0, at: seconds, label: "Cut", place: "done", editKind: "graphic" })]);
+      const { pastTenMinutes, pastHour } = store.view();
+      return [pastTenMinutes, pastHour];
+    };
+    expect(at(599)).toEqual([false, false]);
+    expect(at(600)).toEqual([true, false]);
+    expect(at(3600)).toEqual([true, true]);
   });
 });

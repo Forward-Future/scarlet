@@ -982,8 +982,26 @@ describe("runGemini", { timeout: 20_000 }, () => {
     const bash = JSON.stringify({ jsonrpc: "2.0", id: 100, method: "session/request_permission",
       params: { toolCall: { name: "bash" }, options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }] } });
     const { result, stdin } = await run(runGemini, { acp: { everyTurn: true }, lines: [bash] }, { agent: "gemini", refusedTool: "{tool} was refused. Carry on." });
-    expect(result).toMatchObject({ ok: false, error: "Gemini stopped after Scarlet refused bash, a tool that doesn't run in Scarlet, 5 times." });
+    expect(result).toMatchObject({ ok: false, error: "Gemini stopped after Scarlet refused bash, a tool that doesn't run in Scarlet, 5 times in a row." });
     expect((await stdin()).match(/"method":"session\/prompt"/g)).toHaveLength(5);
+  });
+
+  it("counts refused tools in a row: a tool that runs between them lets a long run carry on", async () => {
+    const bash = JSON.stringify({ jsonrpc: "2.0", id: 100, method: "session/request_permission",
+      params: { toolCall: { name: "bash" }, options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }] } });
+    const refusedTurn = { steps: [{ line: bash }] };
+    const ranATool = { steps: [
+      { line: upd({ sessionUpdate: "tool_call", toolCallId: "c5", name: "mcp_scarlet_timeline_get", rawInput: {} }) },
+      { line: upd({ sessionUpdate: "tool_call_update", toolCallId: "c5", status: "completed" }) },
+      { line: bash },
+    ] };
+    // Eight refusals, four either side of a tool that ran, then a turn that finishes.
+    const turns = [refusedTurn, refusedTurn, refusedTurn, refusedTurn, ranATool, refusedTurn, refusedTurn, refusedTurn, {}];
+    const { result, stdin } = await run(runGemini, { acp: true }, {
+      agent: "gemini", refusedTool: "{tool} was refused. Carry on.", env: { ...process.env, FAKE_ACP_SCRIPT_TURNS: JSON.stringify(turns) },
+    });
+    expect(result).toMatchObject({ ok: true });
+    expect((await stdin()).match(/"method":"session\/prompt"/g)).toHaveLength(9);
   });
 
   it("writes no words of its own for the model: without the engine's, a turn that ended on a refused tool fails", async () => {
@@ -1020,6 +1038,35 @@ describe("runGemini", { timeout: 20_000 }, () => {
     expect(recovered.result).toMatchObject({ ok: true, summary: "Added the chart." });
     const own = await run(runGemini, { acp: true, lines: [say("Added it.\n⚠ Check the date.\n")] }, { agent: "gemini" });
     expect(own.result.ok).toBe(true);
+  });
+
+  it("fails on a terminal request rejection even when agy splits the warning or omits its wrapping newlines", async () => {
+    const say = (text: string) => upd({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+    const error = "INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+    const warning = "⚠ " + error;
+    for (const chunks of [
+      [warning],
+      [...warning],
+      ["  \r\n⚠️ INVA", "LID_ARGUMENT (code 400): ", "Request contains an invalid argument.\r\n"],
+      ["\n" + warning + "\n", " \n"],
+    ]) {
+      const { result, events } = await run(runGemini, { acp: true, lines: chunks.map(say) }, { agent: "gemini" });
+      expect(result).toMatchObject({ ok: false, summary: "", error });
+      expect(events.some(e => e.type === "result")).toBe(false);
+    }
+
+    const saved = await run(runGemini, { acp: true, lines: [
+      say("Added a graphic."), upd({ sessionUpdate: "tool_call", name: "read_file", toolCallId: "check" }),
+      say(warning), upd({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "\n" } }),
+    ] }, { agent: "gemini" });
+    expect(saved.result).toMatchObject({ ok: false, summary: "Added a graphic.", error });
+
+    const recovered = await run(runGemini, { acp: true, lines: [say("⚠ "), say(error), say("Added the chart.")] }, { agent: "gemini" });
+    expect(recovered.result).toMatchObject({ ok: true, summary: "Added the chart." });
+    for (const message of ["⚠ Check the date.", "The provider said: " + warning, warning + "\nI fixed the input."]) {
+      const own = await run(runGemini, { acp: true, lines: [say(message)] }, { agent: "gemini" });
+      expect(own.result).toMatchObject({ ok: true, summary: message });
+    }
   });
 
   it("stops once the engine has the question, and carries on after one Scarlet refused or one with no words", async () => {

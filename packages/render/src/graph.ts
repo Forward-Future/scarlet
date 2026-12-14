@@ -37,6 +37,7 @@ import {
   type TimeRange,
   type TransitionPlan,
 } from "@scarlet/timeline";
+import { fileInDirectoryAsync } from "./assetPath.js";
 import { moviePcm, planAudioSeek } from "./audioSeek.js";
 import { audioMixStreamsFilter, resolveAudioTrack, type ResolvedAudioTrack } from "./audioTrack.js";
 import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffmpegMajor, fnum, logReason, logRender, requireDrawtext, threadedAvcPreview } from "./exec.js";
@@ -84,7 +85,7 @@ import {
   type AnimatedTransform,
   type Placement,
 } from "./graphTransform.js";
-import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
+import { CUDA_FRAMES_INPUT, PRORES_INPUT, VIDEOTOOLBOX_INPUT } from "./mediaInput.js";
 import { isPlatformDecoder, platformDecodeArgs, type PlatformDecoder } from "./platformDecode.js";
 import { cudaDecodes, hasIndexedAvc, hasIndexedClock, isQuickTimeAvc, verifiedQuickTimeIndex, isStillAsset, probeMedia, sampleAspectRatio, storedAsShown, type ProbeResult } from "./probe.js";
 import { applyJoinOverlays, applyLayerMotions, motionOffsets, motionsIn, planTransitions, type TransitionMotion } from "./transitions.js";
@@ -234,6 +235,22 @@ interface MediaPicture {
   rampSlices?: SpeedRampSlice[];
 }
 
+// Only restored projects carry these files. A backup never installs its packs in the shared library.
+const restoredPacks = ".scarlet-transitions";
+export function restoredTransitionNames(packId: string) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(packId)) return [];
+  return [".mov", ".mp4", ".m4v", ".webm", ".mkv", ".avi"].map(ext => restoredPacks + "/" + packId + ext);
+}
+
+export async function restoredTransitionFile(mediaRoot: string, packId: string) {
+  const dir = await fs.lstat(path.join(mediaRoot, restoredPacks)).catch(() => undefined);
+  if (!dir?.isDirectory()) return;
+  for (const name of restoredTransitionNames(packId)) {
+    const file = await fileInDirectoryAsync(mediaRoot, name);
+    if (file) return file;
+  }
+}
+
 export async function buildFilterGraph(
   project: Project,
   timeline: Timeline,
@@ -287,8 +304,12 @@ async function writeFilterGraph(
 
   // Lazy fallback resolver for imported global transition packs when callers didn't pass `transitionPacks` explicitly.
   let libraryPacks: Map<string, string> | undefined;
+  const restored = new Map<string, string | undefined>();
   const packFileFor = async (packId: string | undefined): Promise<string | undefined> => {
     if (!packId) return undefined;
+    if (!restored.has(packId)) restored.set(packId, await restoredTransitionFile(opts.mediaRoot, packId));
+    const local = restored.get(packId);
+    if (local) return local;
     if (opts.transitionPacks && packId in opts.transitionPacks) return opts.transitionPacks[packId];
     if (!libraryPacks) {
       libraryPacks = new Map();
@@ -514,6 +535,10 @@ async function writeFilterGraph(
       ? localStart + (Math.round(p.pos * fps) / fps - p.pos)
       : localStart;
 
+    // A recorded hold replaces decoded graphic frames. Its position and duration can
+    // both round down, so supply one extra tick and let the overlay window own the cut.
+    // Explicit freezes and stills keep their normal duration.
+    const loopTrim = heldStatic ? `trim=end_frame=${Math.ceil(p.vis * fps) + 1}` : `trim=duration=${fnum(p.vis)}`;
     if (smooth && (still || freeze)) {
       // Static image or freeze frame: prepare frame 0 once (toneMap, effects, crop, pre-scale, pad).
       // When neither transform nor mask animates, finish the static transform and mask on frame 0
@@ -537,7 +562,7 @@ async function writeFilterGraph(
       chain.push(...stages.prepare);
       if (staticStill) chain.push(...stages.animate);
       chain.push("loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`);
-      chain.push(`trim=duration=${fnum(p.vis)}`);
+      chain.push(loopTrim);
       chain.push(`setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`);
       if (!staticStill) chain.push(...stages.animate);
     } else if (smooth) {
@@ -583,7 +608,7 @@ async function writeFilterGraph(
       const fit = transformChain(tf, W, H, { tenBit, opaque, singleFrame: opts.singleFrame || fittedOnce, name: () => `round${labelN++}` }, frameAspect);
       if (fittedOnce) chain.push(...fit);
       if (!opts.singleFrame) {
-        chain.push("loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`, `trim=duration=${fnum(p.vis)}`);
+        chain.push("loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`, loopTrim);
       }
       chain.push(`setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`);
       if (!fittedOnce) chain.push(...fit);
@@ -1083,9 +1108,12 @@ async function writeFilterGraph(
         // Macs so a 4K original doesn't decode extra pictures after the requested frame.
         const shortAvc = !proxy && opts.singleFrame && threadedAvcPreview && !accelerate && indexedOriginal &&
           (asset.width ?? 0) * (asset.height ?? 0) >= 3840 * 2160;
-        originalDecode = cudaScale ? CUDA_FRAMES_INPUT :
+        // Only Scarlet’s transparent title movies and alpha proxies are known ProRes 4444.
+        // Imported MOVs can use other codecs, including decoders with no slice threads.
+        const proRes = !still && asset.hasAlpha && (proxy || asset.kind === "graphic") && /\.mov$/i.test(proxy?.file ?? file);
+        originalDecode = proRes ? PRORES_INPUT : cudaScale ? CUDA_FRAMES_INPUT :
           accelerate && isPlatformDecoder(opts.decoder) ? platformDecodeArgs(opts.decoder) :
-          accelerate && opts.decoder !== "cuda" ? ["-hwaccel", "videotoolbox"] :
+          accelerate && opts.decoder !== "cuda" ? VIDEOTOOLBOX_INPUT :
           rowThreads ? ["-thread_type", "slice"] : shortAvc ? ["-threads", "8"] : [];
         // Older imports lack a saved picture clock. Validate the current file once
         // before allowing header-only seeks for stills. Probe results follow file changes.

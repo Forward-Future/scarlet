@@ -271,7 +271,7 @@ describe("what doesn't carry over", () => {
     const sources = new Map([["cam", source({ audioStreams: 2 })]]);
     const losses = handoffLosses(project, tl, sources);
     expect(handoffLosses(project, tl)).toEqual(losses);
-    const text = handoffReadMe({ projectName: project.name, timelineFiles: { fcpxml: "Interview.fcpxml", otio: "Interview.otio" },
+    const text = handoffReadMe({ projectName: project.name, timelineFiles: { fcpxml: "Interview.fcpxml", otio: "Interview.otio", premiere: "Interview Premiere.xml" },
       captionFiles: [], losses, warnings: [] });
     expect(text).toContain("“cam.mov” has 2 audio tracks. Scarlet uses Track 2.");
     // Only the probe knows the count on an older recording. The clip overrides the file's selection.
@@ -309,7 +309,7 @@ describe("what doesn't carry over", () => {
       "LUT on “Intro”",
       "Rounded corners on “cam.mov”",
     ]);
-    const readMe = handoffReadMe({ projectName: "Interview", timelineFiles: { fcpxml: "Interview.fcpxml", otio: "Interview.otio" },
+    const readMe = handoffReadMe({ projectName: "Interview", timelineFiles: { fcpxml: "Interview.fcpxml", otio: "Interview.otio", premiere: "Interview Premiere.xml" },
       captionFiles: ["Captions.srt"], losses, warnings: [] });
     expect(readMe).toContain("File > Import > Timeline…, then choose Interview.fcpxml.");
     expect(readMe).toContain("0:05  Rounded corners on “cam.mov”");
@@ -331,7 +331,7 @@ describe("what doesn't carry over", () => {
     ] };
     tl.tracks.splice(tl.tracks.indexOf(main) + 1, 0, upper);
     expect(handoffLosses(project, tl)).toEqual([
-      { what: "In Premiere every transition comes in as a dissolve" },
+      { what: "Premiere XML uses cuts. In OTIO, transitions become dissolves." },
       { at: 3, what: "Dissolve into “Over B” (a straight cut in Resolve and Final Cut, which take transitions on the main video track only)" },
       { at: 5, what: "The #ffffff of the dip into “White” (it dips through the app's own colour)" },
     ]);
@@ -352,7 +352,7 @@ describe("what doesn't carry over", () => {
     ];
     expect(handoffLosses(project, tl)).toEqual([
       { what: "Which way a push, slide or wipe moves: set it on the join" },
-      { what: "In Premiere every transition comes in as a dissolve" },
+      { what: "Premiere XML uses cuts. In OTIO, transitions become dissolves." },
       { at: 13, what: "Whip pan into “Punch” (exported as Slide)" },
       { at: 17, what: "Ink sweep into “cam.mov” (exported as Cross Dissolve; its video file is in the Media folder)" },
     ]);

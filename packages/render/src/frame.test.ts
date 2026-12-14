@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import * as exec from "./exec.js";
 import { resolveFfmpeg, runCapture } from "./exec.js";
-import { extractFrame, percentGrid } from "./frame.js";
+import { cropPicture, extractFrame, percentGrid } from "./frame.js";
 
 /** A JPEG's pixels as RGB, with its size read from how many there are at the width asked for. */
 async function pixels(jpeg: Buffer, width: number) {
@@ -51,6 +51,21 @@ it("draws one area of a frame at the width asked for, with the grid over it", as
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+it("cuts one part of a drawn picture down to the width asked for, never past its own pixels", async () => {
+  // Red on the left half, blue on the right, as a frame of the edit drawn at the video's size.
+  const { stdout: whole } = await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=red:s=640x360,drawbox=x=320:y=0:w=320:h=360:color=blue:t=fill",
+    "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "3", "-f", "image2pipe", "pipe:1"]);
+  const right = await pixels(await cropPicture(whole, [0.5, 0, 1, 0.5], 1280), 320);
+  // A quarter of the picture keeps its own 320 by 180 pixels: asked for 1280, it isn't enlarged.
+  expect(right.height).toBe(180);
+  const [r, , b] = right.at(20, 90);
+  expect(b! - r!).toBeGreaterThan(100);
+  const smaller = await pixels(await cropPicture(whole, [0, 0, 0.5, 1], 160), 160);
+  expect(smaller.height).toBe(180);
+  const [r2, , b2] = smaller.at(80, 90);
+  expect(r2! - b2!).toBeGreaterThan(100);
+});
+
 it("falls back once after a frame helper crashes, keeping the same time and index for the CPU", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-frame-"));
   const capture = exec.runCapture;
@@ -71,6 +86,8 @@ it("falls back once after a frame helper crashes, keeping the same time and inde
     expect(spy).toHaveBeenCalledTimes(2);
     const hardware = spy.mock.calls[0]![1], cpu = spy.mock.calls[1]![1];
     expect(hardware).toContain("videotoolbox");
+    expect(hardware.slice(0, hardware.indexOf("-i"))).toContain("-threads:v");
+    expect(cpu).not.toContain("-threads:v");
     expect(hardware[hardware.indexOf("-filter_threads") + 1]).toBe("1");
     expect(cpu).not.toContain("-hwaccel");
     expect(cpu).not.toContain("-filter_threads");

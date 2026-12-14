@@ -648,8 +648,8 @@
    below. Active processing shows aligned micro-meters inside each card with Pause/Resume right on the Raw files
    header; finished healthy Cached/Transcribed words stay tucked away at rest with the Re-transcribe icon fading in on
    card hover or keyboard focus. */
-.media-header-add { padding: 4px 10px; font-size: 12px; }
-.media-header-remote > span:last-child { max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Center a linked computer's glyph and let the button's import hint own the entire hit area. */
+.drawer-head-actions .btn-icon > .computer-icon { margin: 0; pointer-events: none; }
 .media-empty .empty-state { border: 1px dashed rgba(255, 255, 255, .12); border-radius: 10px; background: rgba(255, 255, 255, .015); }
 .media-empty .empty-glyph { width: auto; height: auto; border: 0; background: none; }
 .media-sections { display: flex; flex-direction: column; gap: 12px; }
@@ -1015,8 +1015,18 @@
 }
 /* Task models: Audio & video helpers (Hearing, Vision) and editable editing tasks in one card. */
 .task-models-card { container-type: inline-size; padding: 20px; }
-.task-models-head h2 { font-size: 15px; line-height: 1.25; font-weight: 600; letter-spacing: -.02em; color: var(--color-fg); }
-.task-models-head p { margin-top: 4px; font-size: 13px; line-height: 1.45; color: var(--color-muted); }
+.task-models-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; }
+.task-models-head > * { grid-column: 1 / -1; }
+.task-configuration-actions { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: 6px; margin-top: 12px; }
+@container (min-width: 500px) {
+  .task-models-head:not(:has(#task-configuration)) > .section-title-with-sync { grid-column: 1; }
+  .task-configuration-actions:not(:has(#task-configuration)) { grid-area: 1 / 2; margin-top: 0; }
+}
+.task-configuration-actions label { margin-right: 2px; font-size: 12px; color: var(--color-muted); }
+.task-configuration-actions .preference-select { width: 172px; max-width: 100%; }
+.task-configuration-actions :is(.btn-quiet, .btn-ghost) { min-height: 28px; padding: 4px 9px; font-size: 12px; }
+.task-models-head > .section-title-with-sync h2 { font-size: 15px; line-height: 1.25; font-weight: 600; letter-spacing: -.02em; color: var(--color-fg); }
+.task-models-head > p { margin-top: 4px; font-size: 13px; line-height: 1.45; color: var(--color-muted); }
 .task-models-group { margin-top: 16px; }
 .task-models-group + .task-models-group { margin-top: 18px; }
 .task-models-group-head { padding: 7px 0; border-bottom: 1px solid var(--color-line); }
@@ -3798,6 +3808,8 @@
 .remote-video-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .remote-video-name { font-size: 12.5px; font-weight: 500; line-height: 1.3; color: var(--color-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .remote-video-sub { font-size: 11.5px; line-height: 1.3; color: var(--color-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-video-issue { display: flex; align-items: flex-start; gap: 4px; color: var(--color-warn); font-size: 11.5px; line-height: 1.35; overflow-wrap: anywhere; }
+.remote-video-issue > svg { flex: none; margin-top: 1.5px; }
 .remote-video-sub.is-folder { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
 .remote-video-sub.is-folder > svg { flex: none; }
 .remote-video-sub.is-folder > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

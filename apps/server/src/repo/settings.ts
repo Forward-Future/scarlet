@@ -1,9 +1,10 @@
-import { ServerSettings } from "@scarlet/shared";
+import { REVIEW_TASK_ID, ServerSettings } from "@scarlet/shared";
 import type { Db } from "../db.js";
 import { conflict } from "../errors.js";
 
 /** Settings are a single JSON row; zod defaults fill anything missing. */
 const DEFAULT_SETTINGS_INPUT = { transcription: {}, render: {} };
+const TASK_MODEL_KEYS = ["listening", "watching", "imageGeneration", "taskModels", "taskModelConfigurations"] as const;
 
 type LocalProvider = "whispercpp" | "none";
 export type DefaultProvider = LocalProvider | (() => LocalProvider);
@@ -49,13 +50,22 @@ function forStorage(raw: string | undefined, previous: ServerSettings, merged: S
     stored.transcription = { ...(stored.transcription as ServerSettings["transcription"]), elevenLabs: null };
   }
   // Pickers replace their whole selection, including its tuning, only when changed.
-  for (const key of ["listening", "watching", "imageGeneration", "taskModels"] as const) {
+  for (const key of TASK_MODEL_KEYS) {
     if (patch[key] === undefined && original[key] != null) stored[key] = original[key];
+  }
+  if (patch.taskModelConfigurations === null) delete stored.taskModelConfigurations;
+  // Older releases sharing this library treat every task as a hand-off and accept only 20.
+  // Keep the automatic reviewer outside that list on disk so they can still read and save settings.
+  if (patch.taskModels !== undefined) {
+    stored.taskModels = merged.taskModels.filter(t => t.id !== REVIEW_TASK_ID);
+    stored.finalReviewer = merged.taskModels.find(t => t.id === REVIEW_TASK_ID);
   }
   return stored;
 }
 
 export class SettingsRepo {
+  /** When linking is available, record model revisions in the same transaction as the choices. */
+  onTaskModelsChanged?: (previous: ServerSettings, next: ServerSettings) => void;
   private cache: ServerSettings | null = null;
   private raw?: string;
   private revision = 0;
@@ -100,6 +110,10 @@ export class SettingsRepo {
     const defaults = { ...DEFAULT_SETTINGS_INPUT, transcription: { provider: defaultProvider } };
     const saved = row ? JSON.parse(row.json) : {};
     if (saved.transcription?.elevenLabs === null) delete saved.transcription.elevenLabs;
+    if (saved.finalReviewer?.id === REVIEW_TASK_ID && Array.isArray(saved.taskModels)
+      && !saved.taskModels.some((t: { id: string }) => t.id === REVIEW_TASK_ID)) {
+      saved.taskModels.push(saved.finalReviewer);
+    }
     const settings = ServerSettings.parse(deepMerge(defaults, saved));
     // Transcription can't be turned off any more: an "Off" saved before goes back to the engine Scarlet ships with.
     // "none" stays only for a build that has no engine to run, where it says transcription is unavailable.
@@ -146,6 +160,9 @@ export class SettingsRepo {
       // A first save also passes through the policy revision trigger.
       if (this.raw === undefined) this.db.prepare("INSERT INTO settings (id, json) VALUES (1, ?)").run(JSON.stringify(previous));
       this.db.prepare("UPDATE settings SET json = ? WHERE id = 1").run(JSON.stringify(forStorage(this.raw, previous, merged, patch)));
+      if (this.onTaskModelsChanged && TASK_MODEL_KEYS.some(key => key in patch)) {
+        this.onTaskModelsChanged(previous, this.get());
+      }
     });
     return this.get();
   }

@@ -3,6 +3,7 @@
  * browsers (uses global fetch). Used by the web UI, MCP server and agent host.
  */
 import type { FilesOnTheWay } from "./devices.js";
+import type { PictureReview } from "./inspection.js";
 import type { MediaPreferenceRequest, WatchedFolder } from "./api.js";
 import type { EditReviewRequest, UsageCheckpoint } from "./telemetry.js";
 import type { GenerateImageRequest, ImageGenerateResult, Listener, ListenResult, SubmittedImageMeta, WatchResult } from "./capabilities.js";
@@ -24,7 +25,7 @@ import type { AgentHost, RunChoice } from "./agents.js";
 import type { AnswerOptions, CompleteTaskRequest, CreateTaskRequest, RewordTaskRequest, TaskAttachment, Task, TaskEvent, TaskPrompt, TaskSkillDraft } from "./tasks.js";
 import type { KeepEditsRequest, UnkeepEditsRequest, KeptEdit, ApproveResponse, CreateNoteRequest, ProposeChangeRequest, ReviseRequest, UpdateNoteRequest, VersionSummary, DialogueCutsRequest, JoinCrossfades, FlagEditRequest, CutChoicesRequest, StagedCutRevision } from "./changes.js";
 import { KEPT_EDITS_PER_REQUEST } from "./reviewLimits.js";
-import type { ApproveLearningRequest, ReviseLearningRequest, Learning, SuggestLearningRequest } from "./learnings.js";
+import type { ApproveLearningRequest, ClarifyLearningRequest, ReviseLearningRequest, Learning, SuggestLearningRequest } from "./learnings.js";
 import type { RecordTaskUsageRequest, UsageGroupBy, UsageResponse } from "./usage.js";
 import type { GraphicRenderPending, GraphicRenderResponse, SaveStyleGuideRequest } from "./graphics.js";
 import type { ImportKitRequest, ImportKitResult, KitChoices, KitImport, KitPlan, KitPreference, UndoKitImportRequest } from "./kits.js";
@@ -174,6 +175,9 @@ export class ScarletClient extends ClientTransport {
   contactSheet(projectId: string, request: z.input<typeof SheetRequest>, signal?: AbortSignal) {
     return this.request<InspectionResult>("POST", `/projects/${encodeURIComponent(projectId)}/contact-sheet`, request, { signal });
   }
+  pictureReview(taskId: string) {
+    return this.withResource("tasks", taskId, path => this.get<PictureReview>(path + "/picture-review"));
+  }
   /** Frames of an edit at the given timeline seconds, with unsaved `ops` applied to the version first. */
   timelinePictures(projectId: string, request: z.input<typeof TimelinePicturesRequest>, signal?: AbortSignal) {
     return this.request<{ pictures: Array<{ time: number; jpeg: string }> }>("POST", `/projects/${encodeURIComponent(projectId)}/timeline-pictures`, request, { signal });
@@ -305,8 +309,14 @@ export class ScarletClient extends ClientTransport {
   expandMediaPaths(paths: string[], signal?: AbortSignal) {
     return this.request<ExpandMediaPathsResponse>("POST", "/media/expand-paths", { paths }, { signal });
   }
-  importMedia(projectId: string, body: { path?: string; url?: string; attachmentId?: string; mediaId?: string; folderVideoId?: string; kind?: string; name?: string; importId?: string; deferFormat?: boolean; provenance?: Record<string, unknown> }, signal?: AbortSignal) {
+  importMedia(projectId: string, body: { folder?: string; path?: string; url?: string; attachmentId?: string; mediaId?: string; folderVideoId?: string; kind?: string; name?: string; importId?: string; deferFormat?: boolean; provenance?: Record<string, unknown> }, signal?: AbortSignal) {
     return this.request<{ media: MediaAsset }>("POST", `/projects/${projectId}/media/import`, body, { signal });
+  }
+  removedMedia(projectId: string, signal?: AbortSignal) {
+    return this.request<{ files: Array<{ id: string; name: string }> }>("GET", "/projects/" + apiPathId(projectId) + "/removed-media", undefined, { signal });
+  }
+  organizeMedia(projectId: string, mediaId: string, change: { action: "move"; folder: string | null } | { action: "remove"; name: string } | { action: "restore" }) {
+    return this.post<{ media?: MediaAsset }>("/projects/" + apiPathId(projectId) + "/media/" + apiPathId(mediaId) + "/organize", change);
   }
   /** Take a file Scarlet couldn't read out of the project. The engine refuses one the video or its history uses. */
   removeMedia(projectId: string, mediaId: string) {
@@ -886,6 +896,9 @@ export class ScarletClient extends ClientTransport {
   saveSkillEdit(projectId: string, taskId: string, body: TaskSkillDraft & { skillId: string; hostId: string }) {
     return this.post<{ skill: Skill }>(`/projects/${projectId}/tasks/${taskId}/skill-edit`, body);
   }
+  clarifyLearning(projectId: string, taskId: string, body: ClarifyLearningRequest & { skillId: string; hostId: string }) {
+    return this.post<{ learning: Learning }>(`/projects/${apiPathId(projectId)}/tasks/${apiPathId(taskId)}/learning-question`, body);
+  }
 
   // Editing kits
   kitHistory() {
@@ -1217,6 +1230,9 @@ export class ScarletClient extends ClientTransport {
   libraryMedia() {
     return this.get<LibraryMediaResponse>("/storage/media");
   }
+  checkFolderVideo(videoId: string, signal?: AbortSignal) {
+    return this.request<{ ready: true }>("GET", `/storage/folder-videos/${encodeURIComponent(videoId)}/check`, undefined, { signal });
+  }
   /** Thumbnail frame for a video in Scarlet's default video folder or an enabled shared folder. */
   folderVideoFrameUrl(videoId: string, w = 160) {
     return this.fileUrl(`/storage/folder-videos/${encodeURIComponent(videoId)}/frame`, { w });
@@ -1257,9 +1273,11 @@ export class ScarletClient extends ClientTransport {
       sampleThreadId?: string;
     }>("/settings");
   }
-  updateSettings(body: Partial<ServerSettings>) {
+  /** Pass the task model revision read before editing to avoid overwriting a concurrent change. */
+  updateSettings(body: Partial<ServerSettings>, expectedTaskModelRevision?: string) {
     this.settingsBatch = undefined;
-    return this.patch<{ settings: ServerSettings }>("/settings", body);
+    return this.patch<{ settings: ServerSettings }>("/settings", expectedTaskModelRevision === undefined
+      ? body : { ...body, expectedTaskModelRevision });
   }
   async requestMediaPreferences(projectId: string, body: MediaPreferenceRequest, signal?: AbortSignal) {
     const result = await this.request<{ saved: string[]; settings: MediaPreferenceRequest }>(

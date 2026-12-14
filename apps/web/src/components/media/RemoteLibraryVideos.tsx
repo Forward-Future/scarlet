@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { DeviceIdentity, FolderVideoItem, LibraryMediaProject } from "@scarlet/shared";
+import type { DeviceIdentity, FolderVideoItem, LibraryMediaProject, LibraryMediaResponse } from "@scarlet/shared";
+import { ScarletApiError } from "@scarlet/shared/clientTransport";
 import type { MediaAsset, Project } from "@scarlet/timeline";
 import type { ScarletApi } from "../../lib/api";
 import { errorMessage } from "../../lib/client";
@@ -116,7 +117,32 @@ export function collectRemoteVideos(
   return [...available, ...already];
 }
 
+// Only name a cause the other computer actually reported. Older versions use
+// video_folder_unavailable for several different kinds of read failure.
+function videoProblem(error: unknown) {
+  if (!(error instanceof ScarletApiError)) return "unknown";
+  switch (error.code) {
+    case "video_folder_unavailable": {
+      const details = error.details;
+      return details && typeof details === "object" && "reason" in details && details.reason === "timeout"
+        ? "timeout" : "unavailable";
+    }
+    case "video_folder_permission": return "permission";
+    // An import can also return "project not found" if the destination was deleted.
+    case "not_found": return /^video not found$/i.test(error.message) ? "missing" : "unknown";
+    case "device_offline": return "offline";
+    case "device_timeout": return "slow";
+    default: return "unknown";
+  }
+}
+
 export function remoteLibraryError(error: unknown, deviceName: string): string {
+  switch (videoProblem(error)) {
+    case "timeout": return `The video folder on ${deviceName} didn’t respond in time.`;
+    case "permission": return `Scarlet needs permission to read the video folder on ${deviceName}. Check folder access there.`;
+    case "offline": return `Scarlet can’t reach ${deviceName}. Check its connection.`;
+    case "slow": return `${deviceName} didn’t respond in time. Check its connection.`;
+  }
   const message = errorMessage(error);
   if (/not found/i.test(message)) {
     return `Update Scarlet on ${deviceName} to see its videos here.`;
@@ -124,12 +150,33 @@ export function remoteLibraryError(error: unknown, deviceName: string): string {
   return message;
 }
 
-export function remoteImportError(error: unknown, deviceName: string): string {
+/** The row already names the file and computer. Keep the full context for
+ * assistive technology and for a selection hidden by a filter or refresh. */
+export class RemoteVideoError extends Error {
+  constructor(readonly video: SelectedRemoteVideo, device: string, readonly problem: ReturnType<typeof videoProblem>,
+    readonly label: string, readonly hint = "") {
+    super(`Couldn’t open “${video.name}” on ${device}. ${label}. ${hint || "Try again or deselect the video."}`);
+  }
+}
+
+export function remoteImportError(error: unknown, deviceName: string, video: SelectedRemoteVideo): Error {
+  const problem = videoProblem(error);
+  const issue = (label: string, hint?: string) => new RemoteVideoError(video, deviceName, problem, label, hint);
+  if (problem === "offline") return issue("Computer unreachable", `Check the connection to ${deviceName}.`);
+  if (problem === "slow") return issue("Computer didn’t respond in time");
+  if (video.source === "folder") {
+    switch (problem) {
+      case "timeout": return issue("Folder didn’t respond in time");
+      case "permission": return issue("Folder access denied", `Allow folder access on ${deviceName}.`);
+      case "missing": return issue("File changed or no longer shared", "Refresh the list or deselect the video.");
+      case "unavailable": return issue("Can’t read the video folder");
+    }
+  }
   const message = errorMessage(error);
   if (/provide [`'"]?path[`'"]?,\s*[`'"]?url[`'"]?,(?:\s*[`'"]?attachmentId[`'"]?,)?\s*or\s*[`'"]?(?:attachmentId|mediaId)[`'"]?/i.test(message)) {
-    return `Update Scarlet on ${deviceName} to add videos from its library.`;
+    return new Error(`Update Scarlet on ${deviceName} to add videos from its library.`);
   }
-  return message;
+  return new Error(message);
 }
 
 export async function importRemoteVideos(
@@ -151,28 +198,73 @@ export async function importRemoteVideos(
       imported.push(media);
       opts?.onImported?.(media, video);
     } catch (error) {
-      throw new Error(remoteImportError(error, deviceName));
+      throw remoteImportError(error, deviceName, video);
     }
   }
   return imported;
 }
 
-function RemoteVideoThumb({ client, video }: { client: ScarletApi; video: RemoteVideoItem }) {
-  const [failed, setFailed] = useState(false);
-  useEffect(() => { setFailed(false); }, [video.id]);
-  const src = video.source === "folder"
-    ? (typeof client.folderVideoFrameUrl === "function" ? client.folderVideoFrameUrl(video.id, 160) : "")
-    : client.frameUrl(video.id, video.duration ? Math.min(1, video.duration / 2) : 0, 160);
-  if (failed || !src) {
-    return (
-      <span className="remote-video-thumb is-fallback" aria-hidden="true">
-        <Icon name="film" size={14} />
-      </span>
-    );
+type PreviewProblem = ReturnType<typeof videoProblem> | "readable";
+
+function previewReason(problem: PreviewProblem, count = 1) {
+  switch (problem) {
+    case "timeout": return { label: "Folder timed out", detail: "The video folder didn’t respond in time." };
+    case "permission": return { label: "Permission needed", detail: "Scarlet needs permission to read the video folder." };
+    case "missing": return { label: "Check location or sharing", detail: count === 1
+      ? "The video may have moved or may no longer be shared."
+      : "The videos may have moved or may no longer be shared." };
+    case "offline": return { label: "Computer unreachable", detail: "Scarlet can’t reach the other computer." };
+    case "slow": return { label: "Computer timed out", detail: "The other computer didn’t respond in time." };
+    case "unavailable": return { label: "Folder unreadable", detail: "Scarlet can’t read the video folder." };
+    case "readable": return { label: "Video still opens", detail: count === 1
+      ? "The video still opens. You can try adding it."
+      : "The videos still open. You can try adding them." };
+    case "unknown": return { label: "Preview unavailable", detail: "" };
   }
+}
+
+function RemoteVideoThumb({ client, video, canCheck, onFailure }: {
+  client: ScarletApi;
+  video: RemoteVideoItem;
+  canCheck?: boolean;
+  onFailure: (problem: PreviewProblem) => void;
+}) {
+  const [loaded, setLoaded] = useState(false);
+  const checking = useRef<AbortController | null>(null);
+  const src = video.source === "folder"
+    ? client.folderVideoFrameUrl(video.id, 160)
+    : client.frameUrl(video.id, video.duration ? Math.min(1, video.duration / 2) : 0, 160);
+  useEffect(() => () => {
+    checking.current?.abort();
+    checking.current = null;
+  }, [src]);
+
+  // An image error has no response body. Ask whether the original opens
+  // before suggesting a fix, without holding up other pictures or selection.
+  const diagnose = async () => {
+    if (!canCheck || video.source !== "folder") return onFailure("unknown");
+    if (checking.current) return;
+    const request = new AbortController();
+    checking.current = request;
+    const timer = setTimeout(() => {
+      if (request.signal.aborted) return;
+      request.abort();
+      onFailure("unknown");
+    }, 6_000);
+    try {
+      await client.checkFolderVideo(video.id, request.signal);
+      if (!request.signal.aborted) onFailure("readable");
+    } catch (error) {
+      if (!request.signal.aborted) onFailure(videoProblem(error));
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   return (
     <span className="remote-video-thumb" aria-hidden="true">
-      <img src={src} alt="" draggable={false} loading="lazy" onError={() => setFailed(true)} />
+      {!loaded && <Spinner className="absolute size-3" />}
+      <img src={src} alt="" draggable={false} loading="lazy" className={loaded ? undefined : "opacity-0"}
+        onLoad={() => setLoaded(true)} onError={() => void diagnose()} />
     </span>
   );
 }
@@ -185,27 +277,35 @@ export function RemoteLibraryVideos({
   client,
   selected,
   onToggle,
+  onRemove,
   onClear,
   disabled = false,
   excludeProjectId,
   existingHashes,
   copyToThisDevice = false,
   devicePicker,
+  issue,
   variant = "inline",
 }: {
   device: Pick<DeviceIdentity, "id" | "name" | "kind">;
   client: ScarletApi;
   selected: readonly SelectedRemoteVideo[];
-  onToggle: (video: RemoteVideoItem) => void;
+  onToggle: (video: RemoteVideoItem, canCheckFolderVideos?: boolean) => void;
+  onRemove: (importId: string) => void;
   onClear?: () => void;
   disabled?: boolean;
   excludeProjectId?: string;
   existingHashes?: ReadonlySet<string>;
   copyToThisDevice?: boolean;
   devicePicker?: ReactNode;
+  issue?: RemoteVideoError;
   variant?: "inline" | "modal";
 }) {
-  const [data, setData] = useState<{ projects: LibraryMediaProject[]; folderVideos: FolderVideoItem[] } | null>(null);
+  const [data, setData] = useState<LibraryMediaResponse | null>(null);
+  const [failedPreviews, setFailedPreviews] = useState<ReadonlyMap<string, PreviewProblem>>(new Map());
+  const problems = new Set(failedPreviews.values());
+  const commonProblem = problems.size === 1 ? problems.values().next().value : undefined;
+  const explanation = commonProblem && commonProblem !== issue?.problem && previewReason(commonProblem, failedPreviews.size).detail;
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [query, setQuery] = useState("");
@@ -218,6 +318,7 @@ export function RemoteLibraryVideos({
   useEffect(() => {
     let live = true;
     setData(null);
+    setFailedPreviews(new Map());
     setError(null);
     client.libraryMedia()
       .then(res => {
@@ -226,7 +327,7 @@ export function RemoteLibraryVideos({
           setError(`Update Scarlet on ${device.name} to copy videos from it.`);
           return;
         }
-        setData({ projects: res.projects, folderVideos: res.folderVideos ?? [] });
+        setData(res);
       })
       .catch(err => { if (live) setError(remoteLibraryError(err, device.name)); });
     return () => { live = false; };
@@ -242,7 +343,18 @@ export function RemoteLibraryVideos({
     return videos.filter(v => v.name.toLowerCase().includes(q) || v.projectName.toLowerCase().includes(q));
   }, [videos, query]);
 
+  const issueRow = useRef<HTMLLIElement>(null);
+  const showInRow = issue && filtered.some(video => video.id === issue.video.id);
+  useEffect(() => {
+    if (showInRow) issueRow.current?.scrollIntoView({ block: "nearest" });
+  }, [issue, showInRow]);
+
   const selectedIds = useMemo(() => new Set(selected.map(s => s.id)), [selected]);
+  const unlisted = useMemo(() => {
+    if (!data || !selected.length) return [];
+    const listed = new Set(videos.map(video => video.id));
+    return selected.filter(video => !listed.has(video.id));
+  }, [data, videos, selected]);
   const selectableCount = useMemo(() => videos.filter(v => !v.alreadyInProject).length, [videos]);
 
   return (
@@ -282,7 +394,15 @@ export function RemoteLibraryVideos({
         </div>
       </div>
 
-      {videos.length > 5 && (
+      {unlisted.length > 0 && <ul className="max-h-28 overflow-y-auto px-3 py-1 text-xs" aria-label="Selected videos no longer listed">
+        {unlisted.map(video => <li key={video.importId} className="flex items-center gap-2 py-1">
+          <span className="min-w-0 flex-1 truncate" title={video.name}>{video.name}</span>
+          <span className="text-muted">No longer listed</span>
+          <button type="button" className="btn-icon" title="Remove" aria-label={`Remove ${video.name} from selection`}
+            disabled={disabled} onClick={() => onRemove(video.importId)}><Icon name="x" size={11} /></button>
+        </li>)}
+      </ul>}
+      {(videos.length > 5 || query) && (
         <div className="remote-library-search">
           <Icon name="search" size={12} />
           <input
@@ -326,6 +446,9 @@ export function RemoteLibraryVideos({
         <ul className="remote-video-list" aria-label={`Videos on ${device.name}`}>
           {filtered.map(video => {
             const checked = selectedIds.has(video.id);
+            const failure = issue?.video.id === video.id ? issue : undefined;
+            const problem = failedPreviews.get(video.id);
+            const reason = problem && previewReason(problem);
             const meta = [video.duration !== undefined ? clock(video.duration) : "", video.size !== undefined ? fmtBytes(video.size) : ""]
               .filter(Boolean)
               .join(" · ");
@@ -333,21 +456,30 @@ export function RemoteLibraryVideos({
               ? video.projectName
               : (video.otherProjects > 0 ? `${video.projectName} · +${video.otherProjects} more` : video.projectName);
             return (
-              <li key={video.id} className={`remote-video-row${checked ? " is-selected" : ""}${video.alreadyInProject ? " is-existing" : ""}`}>
+              <li key={video.id} ref={failure ? issueRow : undefined} className={`remote-video-row${checked ? " is-selected" : ""}${video.alreadyInProject ? " is-existing" : ""}`}>
                 <label>
                   <input
                     type="checkbox"
                     checked={checked}
                     disabled={disabled || video.alreadyInProject}
-                    onChange={() => onToggle(video)}
+                    onChange={() => onToggle(video, data?.canCheckFolderVideos)}
                   />
-                  <RemoteVideoThumb client={client} video={video} />
+                  {reason
+                    ? <span className="remote-video-thumb" title={reason.detail || reason.label}><Icon name="film" size={14} /></span>
+                    : <RemoteVideoThumb key={reload} client={client} video={video} canCheck={data?.canCheckFolderVideos}
+                        onFailure={why => setFailedPreviews(prev => new Map(prev).set(video.id, why))} />}
                   <span className="remote-video-info">
                     <span className="remote-video-name" title={video.name}>{video.name}</span>
-                    <span className={`remote-video-sub${video.source === "folder" ? " is-folder" : ""}`} title={source}>
+                    {failure ? (
+                      <span className="remote-video-issue" role="alert" aria-label={failure.message} title={failure.message}>
+                        <Icon name="warning" size={12} />{failure.label}
+                      </span>
+                    ) : reason && !commonProblem ? (
+                      <span className="remote-video-sub" title={reason.detail || source}>{reason.label}</span>
+                    ) : <span className={`remote-video-sub${video.source === "folder" ? " is-folder" : ""}`} title={source}>
                       {video.source === "folder" && <Icon name="folder" size={11} />}
                       <span>{source}</span>
-                    </span>
+                    </span>}
                   </span>
                   {video.alreadyInProject ? (
                     <span className="remote-video-tag">Already in project</span>
@@ -359,6 +491,23 @@ export function RemoteLibraryVideos({
             );
           })}
         </ul>
+      )}
+      {issue && !showInRow && (
+        <div className="remote-video-issue px-3 py-2" role="alert">
+          <Icon name="warning" size={12} />
+          <span>{issue.video.name} · {issue.label}</span>
+        </div>
+      )}
+      {failedPreviews.size > 0 && (
+        <div className="flex items-center justify-between gap-2 border-t border-[var(--color-seam)] px-3 py-1 text-xs text-muted">
+          <span role="status">
+            {plural(failedPreviews.size, "preview")} unavailable
+            {explanation && <span className="block">{explanation}</span>}
+          </span>
+          <button type="button" className="btn-quiet remote-library-retry shrink-0 whitespace-nowrap" disabled={disabled} onClick={() => setFailedPreviews(new Map())}>
+            Retry previews
+          </button>
+        </div>
       )}
     </div>
   );
@@ -380,7 +529,7 @@ export function RemoteLibraryModal({
 }) {
   const [selected, setSelected] = useState<SelectedRemoteVideo[]>([]);
   const [importing, setImporting] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const [err, setErr] = useState<string | RemoteVideoError | null>(null);
   // Keep any selected videos' hashes from before this modal opened so already-added videos don't jump mid-import.
   const initialHashes = useRef<ReadonlySet<string> | null>(null);
   if (!initialHashes.current) {
@@ -389,6 +538,7 @@ export function RemoteLibraryModal({
 
   const toggle = (video: RemoteVideoItem) => {
     if (importing || video.alreadyInProject) return;
+    setErr(null);
     setSelected(prev => prev.some(s => s.id === video.id)
       ? prev.filter(s => s.id !== video.id)
       : [...prev, { id: video.id, source: video.source, importId: crypto.randomUUID(), name: video.name }]);
@@ -416,7 +566,7 @@ export function RemoteLibraryModal({
       if (importedAny && matchFormat) {
         await matchFormat.settle().catch(() => {});
       }
-      setErr(errorMessage(error));
+      setErr(error instanceof RemoteVideoError ? error : errorMessage(error));
     } finally {
       setImporting(false);
     }
@@ -443,13 +593,17 @@ export function RemoteLibraryModal({
         client={client}
         selected={selected}
         onToggle={toggle}
-        onClear={() => setSelected([])}
+        onRemove={importId => { setErr(null); setSelected(prev => prev.filter(video => video.importId !== importId)); }}
+        onClear={() => { setErr(null); setSelected([]); }}
+        issue={err instanceof RemoteVideoError ? err : undefined}
         disabled={importing}
         excludeProjectId={project.id}
         existingHashes={initialHashes.current}
         variant="modal"
       />
-      <InlineError>{err}</InlineError>
+      {err instanceof RemoteVideoError
+        ? err.hint && <p className="mt-2 text-xs text-muted">{err.hint}</p>
+        : <InlineError>{err}</InlineError>}
     </Modal>
   );
 }

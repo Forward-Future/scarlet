@@ -9,7 +9,7 @@ import { createPortal } from "react-dom";
 import { chooseListener, chooseWatcher, inspectSelectedModels, modelAbilities, modelInputModalities, type AgentHost, type AgentId, type Listener, type MediaModelSetting, type ModelAbilities, type TaskModelType } from "@scarlet/shared";
 import { useFloatingPosition } from "../../lib/uiHooks";
 import { AGENT_LABEL, type OnlineAgent } from "../../stores/hosts";
-import type { ModelChoice } from "../../stores/modelPicker";
+import { modelSearchText, type ModelChoice } from "../../stores/modelPicker";
 import { Icon } from "../ui/primitives";
 import { FavoriteButton } from "./FavoriteButton";
 import { ProviderIcon } from "./ModelProviders";
@@ -19,8 +19,8 @@ export type PickerScope = "all" | AgentId;
 
 /** The rows a scope and a search show, favorites first. A search looks across every provider. */
 export function scopeModels(choices: ModelChoice[], favorites: readonly string[], search: string, active: PickerScope, openingKey?: string) {
-  const query = search.trim().toLowerCase();
-  const matches = choices.filter((m) => `${AGENT_LABEL[m.agent]} ${m.label} ${m.model ?? ""}`.toLowerCase().includes(query));
+  const query = modelSearchText(search);
+  const matches = choices.filter(m => !query || modelSearchText(`${AGENT_LABEL[m.agent]} ${m.label} ${m.model ?? ""}`).includes(query));
   const scoped = query || active === "all" ? matches : matches.filter((m) => m.agent === active);
   // Keep the opening choice near the top without moving a row out from under a click.
   const first = scoped.findIndex(m => m.key === openingKey);

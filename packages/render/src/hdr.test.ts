@@ -1,7 +1,8 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as exec from "./exec.js";
 import { createProject, makeMediaClip, timelineFromKeepRanges } from "@scarlet/timeline";
 import { convertTransfer } from "./hdrConversion.js";
 import { canZscale, pictureColorOf, toneMapChain } from "./hdr.js";
@@ -220,8 +221,36 @@ describe("portrait HDR playback and export", () => {
           expect(picture.videoCodecTag).toBe("hvc1");
         }
       }
+      const fast = { ...options, hwaccel: "auto" as const, accelerateHdrExports: true };
+      if (process.platform === "darwin") {
+        const mac = join(dir, "mac.mp4");
+        const encoded = await renderFullCached(project, timeline, cache, mac, fast);
+        const picture = await probeMedia(mac);
+        expect(picture.color).toMatchObject({ hdr, primaries: "bt2020", transfer: tag, bitDepth: 10 });
+        if (encoded.encoder === "hevc_videotoolbox") {
+          expect(encoded.rendered).toBe(2);
+          expect(picture.videoCodecTag).toBe("hvc1");
+          // Lose the session after one good section. The retry must replace both pictures.
+          const run = exec.runFfmpeg;
+          let sections = 0;
+          const worker = vi.spyOn(exec, "runFfmpeg").mockImplementation(async (args, options) => {
+            if (args.includes("hevc_videotoolbox") && ++sections === 2)
+              throw new exec.FfmpegError("busy", ffmpeg, args, 1, "[hevc_videotoolbox @ 0x1] cannot create compression session");
+            return run(args, options);
+          });
+          try {
+            const retry = await renderFullCached(project, timeline, join(dir, "fresh"), join(dir, "retry.mp4"), fast);
+            expect(retry).toMatchObject({ encoder: result.encoder, rendered: 2 });
+            expect(retry.warnings).toContain("Hardware HDR export failed. Retried in software.");
+          } finally { worker.mockRestore(); }
+        } else {
+          // A Mac without a Main 10 session reuses the software sections from above.
+          expect(encoded.encoder).toBe(result.encoder);
+          expect(encoded.warnings.join(" ")).toMatch(/software/);
+        }
+      }
       const sdr = join(dir, "sdr.mp4");
-      await renderFullCached(project, timeline, cache, sdr, { ...options, exportRange: { start: 0.5, end: 1 } });
+      await renderFullCached(project, timeline, cache, sdr, { ...fast, exportRange: { start: 0.5, end: 1 } });
       expect((await probeMedia(sdr)).color?.hdr).toBeUndefined();
       const high = join(dir, "high.mp4");
       await renderFullCached(project, timeline, cache, high, { ...options, best: false });

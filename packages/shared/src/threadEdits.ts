@@ -22,7 +22,7 @@ export interface ThreadEdit extends EditRef {
   /** Explicitly related saves are one decision. A linked to-do still has its own Add target. */
   decision?: { members: EditRef[]; todo?: EditRef & { label: string; text: string; range: TimeRange } };
   /** Disjoint parts of one review row, in the same clock as its range. A removed passage occupies only its join. */
-  affected?: Array<TimeRange & { kind?: EditKind; removedSeconds?: number }>;
+  affected?: Array<TimeRange & { kind?: EditKind; removedSeconds?: number; changeId?: string }>;
   label: string;
   range: TimeRange;
   /** Timeline position of a removal, inside its playable context. */
@@ -957,6 +957,7 @@ export function* filterSupersededEditSteps(
   projectChanges: readonly Change[] | undefined,
   isAfter: (candidate: Change, origin: Change) => boolean,
   read?: (version: string) => Timeline | undefined,
+  mutationsOf = clipMutations,
 ): Generator<void, SavedEdit[]> {
   if (!edits.length) return edits;
   // A framing edit follows the very same clip identities through later moves, splits and removals as a placement.
@@ -1004,7 +1005,7 @@ export function* filterSupersededEditSteps(
     if (ids.length) markerTouches.push({ change: other, ids });
     if (afterAny(other, clipOrigins)) {
       if (other.ops?.length) {
-        const mut = clipMutations(other, read);
+        const mut = mutationsOf(other, read);
         if (mut) mutationsByChange.set(other.id, mut);
       } else if (read) {
         hasFullTimelineSaves = true;

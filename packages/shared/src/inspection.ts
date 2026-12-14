@@ -232,7 +232,10 @@ export const SheetOptions = {
 };
 export const SheetRequest = z.object({
   ...SheetOptions, mediaId: z.string().min(1).optional(), version: z.string().min(1).optional(),
+  overview: z.literal(true).optional(),
 }).refine(v => !v.mediaId || !v.version, "Choose source mediaId or timeline version")
+  .refine(v => !v.overview || (v.version && v.version !== "head" && v.mode === "uniform" && v.count === 4 &&
+    v.focus === undefined && v.to - v.from <= SCENE_SHEET_SECONDS + WINDOW_SLACK), "Use a bounded placement on the reviewed version")
   .refine(v => v.to > v.from, "Choose a window that ends after it starts")
   .refine(v => v.mode !== "scene" || v.to - v.from <= SCENE_SHEET_SECONDS + WINDOW_SLACK, `Look for shot changes in windows up to ${SCENE_SHEET_SECONDS} seconds`)
   .refine(v => v.mode !== "activity" || v.to <= v.from + 12 + WINDOW_SLACK, "Check screen activity in windows up to twelve seconds")
@@ -242,7 +245,10 @@ export const TimelinePicturesRequest = z.object({
   version: z.string().min(1),
   ops: z.array(z.record(z.unknown())).max(2000).optional(),
   times: z.array(z.number().finite().nonnegative()).min(1).max(12),
-  width: z.number().int().min(320).max(1280).default(960),
+  /** The picture's longer side in pixels; never past the video's own size. */
+  width: z.number().int().min(320).max(7680).default(960),
+  /** Only this part of the picture, drawn from the video at its own size: [left, top, right, bottom] as fractions of it. */
+  area: z.array(z.number().min(0).max(1)).length(4).refine(([l, t, r, b]) => r! > l! && b! > t!, "Give an area that ends right of and below where it starts").optional(),
 });
 /** Moments of a saved version whose frames are drawn at the video's size and read for flat strips along their edges. */
 export const TimelineEdgesRequest = z.object({
@@ -384,6 +390,21 @@ export interface CutEvent extends TimeRange {
   kind: "black" | "freeze" | "level-rise" | "level-drop";
   deltaDb?: number;
 }
+export type ReviewPose = { at: number; x: number; y: number; scale: number; rotation: number };
+export type ReviewMove = { from: ReviewPose; to: ReviewPose };
+export type ReviewPassage = TimeRange & { transcript?: string };
+export interface PictureReview {
+  version: string;
+  moves: ReviewMove[];
+  movesTruncated?: true;
+  rows: Array<ReviewPassage & {
+    kind: "graphic" | "image" | "video" | "camera";
+    before?: ReviewPassage;
+    after?: ReviewPassage;
+    framing: ReviewPose[];
+  }>;
+}
+
 export interface InspectionWindow {
   label: string;
   clock: "source" | "timeline";

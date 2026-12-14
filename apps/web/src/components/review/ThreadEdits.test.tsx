@@ -8,6 +8,8 @@ import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { addInstruction, RejectEdit, rejectInstruction, ThreadStatus } from "./ThreadEdits";
 import { revisionWord, useThreadEdits } from "./threadEditState";
+import { ProjectDeskContext } from "../shell/ProjectDeskContext";
+import { ProjectTabCache } from "../../stores/projectTabCache";
 import type { Thread, ThreadEdit } from "@scarlet/shared";
 
 let root: Root;
@@ -114,6 +116,43 @@ it("reads a request's edits again for a new working cut only while they are need
   const changed = { ...thread, changes: thread.changes.map((c, i) => i ? c : { ...c, appliedVersion: "ver_5" }) };
   await act(async () => root.render(<Probe thread={changed} needed={false} />));
   expect(read).toHaveBeenCalledTimes(4);
+});
+
+it("restores only the latest edit list for each request in a tab, matching both the cut and review flags", async () => {
+  const cache = new ProjectTabCache();
+  const desk = { cache, leavingForLibrary() {}, reportStatus() {} };
+  const thread = buildThreads(data).find(t => t.changes.some(c => c.id === "chg_approved_2"))!;
+  const other = { ...thread, id: "other" };
+  const edits = threadEditList(thread);
+  const lists = cache.forProject(PRJ).threadEdits;
+  vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) =>
+    ({ version: useProjectStore.getState().current!.project.head, edits: threadId === other.id ? edits.slice(0, 1) : edits }));
+  const shown: number[] = [];
+  function Probe({ request }: { request: Thread }) {
+    const { listed } = useThreadEdits(PRJ, request);
+    shown.push(listed.length);
+    return null;
+  }
+  async function open(request: Thread) {
+    await act(async () => root.render(null));
+    shown.length = 0;
+    await act(async () => root.render(<ProjectDeskContext.Provider value={desk}><Probe request={request} /></ProjectDeskContext.Provider>));
+    return shown[0];
+  }
+  useProjectStore.setState({ current: data, status: "ready" });
+  expect(await open(other)).toBe(0);
+  expect(await open(thread)).toBe(0);
+  for (const head of ["cut-2", "cut-3", "cut-4"]) {
+    await act(async () => useProjectStore.setState({ current: { ...data, project: { ...data.project, head } } }));
+  }
+  expect(lists.size).toBe(2);
+  expect(await open(thread)).toBe(edits.length);
+  expect(await open(other)).toBe(0); // Its old list belongs to the first cut.
+  expect(await open(other)).toBe(1);
+  const flagged = { ...thread, flagged: thread.changes };
+  expect(await open(flagged)).toBe(0);
+  expect(await open(flagged)).toBe(edits.length);
+  expect(lists.size).toBe(2);
 });
 
 it("waits for the engine's first edit list instead of flashing raw saved edits, and falls back only if the read fails", async () => {

@@ -292,6 +292,47 @@ it("doesn't render a long window of the edit to read its frames when they can't 
   } finally { undrawable.mockRestore(); }
 });
 
+it("shows a brief local change alongside the early, late and exit pictures on the timeline clock", async () => {
+  const { ctx } = workspace;
+  const { id } = ctx.repos.projects.insert(createProject("Picture overview", { width: 640, height: 360, fps: 25 }));
+  ctx.paths.ensureProject(id);
+  const file = join(ctx.paths.media(id), "overview-page.mp4");
+  await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=black:s=640x360:r=25:d=5",
+    "-vf", "drawbox=x=300:y=160:w=40:h=40:color=red:t=fill:enable='between(n,46,47)'", "-c:v", "libx264", "-threads", "1", file]);
+  ctx.repos.projects.putMedia(id, { id: "overview-page", kind: "video", name: "Page", path: "overview-page.mp4",
+    width: 640, height: 360, fps: 25, hasAudio: false, duration: 5 }, "ready");
+  const tl = emptyTimeline(id);
+  tl.tracks[0]!.clips = [makeMediaClip("overview-page", 0, 5, 0)];
+  const { version } = storeVersion(ctx, id, tl, { parent: null });
+  async function read(from: number, to: number, overview = true) {
+    const r = await client.contactSheet(id, { from, to, version, count: 4, ...(overview && { overview: true }) });
+    if (r.state !== "ready") throw new Error("Picture inspection queued a playable video.");
+    return r.windows[0]!;
+  }
+  expect((await read(.4, 4.4, false)).columns).toBe(3);
+  const row = await read(.4, 4.4);
+  expect(row).toMatchObject({ columns: 4, timestamps: [1.36, 1.84, 3.44, 4.24] });
+  const decodes = spawnStats.ffmpeg;
+  expect(await read(.4, 4.4)).toEqual(row);
+  expect(spawnStats.ffmpeg).toBe(decodes);
+  expect(await read(.4, .44)).toMatchObject({ columns: 1, timestamps: [.4] });
+  expect(await read(.41, .45)).toMatchObject({ columns: 1, timestamps: [.44] });
+  expect((await read(2, 4)).timestamps).toEqual([2.48, 3, 3.52, 3.84]);
+  // Read from a rendered segment with its own clock, shifted one frame to avoid the previous sheet.
+  const render = ctx.renders.request({ projectId: id, version, kind: "segment", quality: "preview", range: { start: .2, end: 4.6 } });
+  await expect.poll(() => ctx.repos.renders.get(render.id)?.state, { timeout: 10000 }).toBe("done");
+  const cached = await read(.44, 4.44);
+  expect(cached.timestamps).toEqual([1.4, 1.88, 3.48, 4.28]);
+  for (const picture of [row, cached]) {
+    const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", "pipe:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+      { stdin: Buffer.from(picture.jpeg, "base64") });
+    const width = 384 * 4 + 3 * 2;
+    expect(stdout.length).toBe(width * 240 * 3);
+    const red = (col: number) => stdout[3 * (108 * width + col * 386 + 192)]!;
+    expect([0, 1, 2, 3].map(col => red(col) > 180)).toEqual([false, true, false, false]);
+  }
+}, 20_000);
+
 it("shares full-rate composite activity pictures while preserving a two-frame screen change across blocks", async () => {
   const { ctx } = workspace;
   const p = ctx.repos.projects.insert(createProject("Activity coverage", { width: 640, height: 360, fps: 25 }));
@@ -816,17 +857,20 @@ it("reviews and undoes a batch of framing-only plans as one change", async () =>
         { mediaId: "shots", framings: [{ at: 2, show: [50, 50, 100, 100], over: 0 }], to: 4 },
       ],
     } }) as CallToolResult;
+    // With no area on record it is saved as asked, each stretch named as unchecked; it was refused until 2026-12-13.
     const unchecked = await propose();
-    expect(unchecked.isError).toBe(true);
-    expect(unchecked.content[0]).toMatchObject({ text: expect.stringContaining("screen_area") });
-    expect((await client.changes(id)).changes).toEqual([]);
+    const asked = JSON.parse(unchecked.content.find(block => block.type === "text")?.text ?? "{}");
+    expect(unchecked.isError, JSON.stringify(asked)).toBeFalsy();
+    expect(asked.noAreaUnanswered).toMatchObject([{ mediaId: "shots", from: 0, to: 4 }]);
+    expect(asked.noAreaUnansweredNext).toContain("screen_area");
+    await client.rejectChange(asked.changeId);
     await editor.callTool({ name: "media_frame", arguments: { mediaId: "shots", t: .05, width: 320 } });
     await editor.callTool({ name: "screen_area", arguments: { mediaId: "shots", set: [{ at: .05, area: [0, 0, 100, 100] }] } });
     const proposal = await propose();
     const text = proposal.content.find(block => block.type === "text")?.text ?? "";
     expect(proposal.isError, text).toBeFalsy();
     const saved = JSON.parse(text);
-    expect((await client.changes(id)).changes).toMatchObject([{ id: saved.changeId, fromVersion: version, state: "ready" }]);
+    expect((await client.changes(id)).changes.filter(change => change.id !== asked.changeId)).toMatchObject([{ id: saved.changeId, fromVersion: version, state: "ready" }]);
     expect(ctx.repos.projects.header(id)!.head).toBe(version);
     await client.approveChange(saved.changeId);
     const { timeline } = await client.timeline(id);

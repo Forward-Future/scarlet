@@ -5,6 +5,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { api } from "../../lib/client";
+import { dropTargets } from "../../lib/dropTargets";
+import { changeFileSend } from "../../lib/linkedDevices";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 
 const state = vi.hoisted(() => ({ reply: null as LinkedDevicesView | null, calls: [] as (string | undefined)[] }));
@@ -34,6 +37,24 @@ afterEach(async () => {
   el.remove();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it.each([true, false])("keeps references on this computer when dropping a folder on a linked project (with footage: %s)", async withFootage => {
+  const project = { ...buildDb().summaries[PRJ]!, poster: null, device: studio };
+  const docs = ["brief.PDF", "script.docx", "notes.md", "todo.txt", "diagram.svg"].map(name => "/shoot/" + name);
+  const footage = withFootage ? ["/shoot/take.mp4"] : [];
+  vi.spyOn(api, "expandMediaPaths").mockResolvedValue({ files: [...docs, ...footage], folders: 1, emptyFolders: [] });
+  vi.mocked(changeFileSend).mockClear();
+  await act(async () => root.render(<MemoryRouter>
+    <ProjectCard p={project} here={here} notice="" selected={false} selecting={false} onSelect={() => {}} />
+  </MemoryRouter>));
+  await act(async () => { dropTargets.get(el.querySelector("[data-file-drop]")!)!.drop(["/shoot"]); });
+  if (withFootage) {
+    expect(changeFileSend).toHaveBeenCalledExactlyOnceWith("POST", "", { destination: studio.id, projectId: PRJ, sources: footage });
+  } else {
+    expect(changeFileSend).not.toHaveBeenCalled();
+  }
+  expect(el.textContent).toContain("Add reference files on the computer that holds the project.");
 });
 
 it("keeps transfers in the project row with controls separate from opening or selecting it", async () => {
@@ -78,6 +99,7 @@ it.each(["local", "remote"] as const)("offers moves involving this computer for 
     ]);
   const items = [...menu.querySelectorAll('[role="menuitem"]')].map(row => row.textContent?.trim());
   expect(items.at(-1)).toBe("Move to Trash");
+  expect(items.includes("Back up project…")).toBe(source === "local");
 });
 
 it("separates Move to Trash and omits the Move to section when no linked computers are available", async () => {
@@ -90,7 +112,7 @@ it("separates Move to Trash and omits the Move to section when no linked compute
   expect(menu.querySelector(".project-menu-heading")).toBeNull();
   expect(menu.querySelectorAll('[role="separator"]')).toHaveLength(1);
   expect([...menu.querySelectorAll('[role="menuitem"]')].map(row => row.textContent?.trim()))
-    .toEqual(["Rename", "Archive", "Move to Trash"]);
+    .toEqual(["Rename", "Back up project…", "Archive", "Move to Trash"]);
 });
 
 it("keeps a project on an offline computer listed, dimmed, with Reconnect instead of disappearing", async () => {

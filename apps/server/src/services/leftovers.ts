@@ -72,7 +72,7 @@ export function sweepLeftovers(ctx: Ctx, now = Date.now()): number {
   };
   sweep(ctx.paths.tmp, temporaryMedia);
   // A crash can interrupt a graphic draw, watch-edit clip, or preview remux before its private directory is removed.
-  sweepDirs(ctx.paths.tmp, name => /^(?:graphic|preview-stream|watch-edit)-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(name));
+  sweepDirs(ctx.paths.tmp, name => /^(?:graphic|preview-stream|watch-edit|folder-video)-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(name));
   // A model or downloaded tool whose download was cut off starts again under a new name.
   sweep(join(ctx.paths.root, "models"), name => name.endsWith(".part"));
   sweep(join(ctx.paths.root, "tools"), name => name.endsWith(".part"));

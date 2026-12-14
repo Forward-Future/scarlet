@@ -78,10 +78,6 @@
 .simple-header-sub { font-weight: 400; color: var(--color-muted); }
 .simple-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 7px 18px; border-bottom: 1px solid var(--color-line); font-size: 12px; color: var(--color-warn); }
 .simple-banner > span { min-width: 0; overflow-wrap: anywhere; }
-.simple-banner.resource-warning { align-items: flex-start; flex-wrap: nowrap; gap: 7px; line-height: 1.5; }
-.resource-warning > svg { flex: none; margin-top: 2px; }
-.resource-warning strong { font-weight: 500; }
-.media-view .resource-warning { margin-bottom: 12px; padding: 0 0 10px; }
 /* The Transcript: a column on the right of the player, the chat's twin, so the chat stays in view while it is open.
    A fixed monospace time gutter anchors each turn on the left while spoken text flows cleanly in the reading column. */
 .simple-transcript-rail { position: relative; display: flex; flex-direction: column; flex: none; min-height: 0;
@@ -632,6 +628,14 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 1
 .learn-decision-what { min-width: 0; overflow-wrap: anywhere; }
 .learn-replaces { margin: 0; font-size: 12px; line-height: 1.48; color: var(--color-dim); overflow-wrap: anywhere; }
 .learn-replaces-label { color: var(--color-muted); font-weight: 500; }
+.learn-question { margin: 7px 0 12px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.learn-question p { margin: 0; color: var(--color-warn); }
+.learn-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.learn-choices button { max-width: 100%; padding: 4px 11px; border: 0; border-radius: 999px; font-size: 12.5px; font-weight: 500;
+  line-height: 1.35; text-align: left; overflow-wrap: anywhere; background: rgb(255 255 255 / 7%); color: var(--color-fg); cursor: pointer; }
+.learn-choices button:enabled:hover { background: rgb(255 255 255 / 12%); }
+.learn-choices button[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--color-fg); }
+.learn-choices button:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 2px; }
 .learn-problem { margin: 5px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--color-warn); overflow-wrap: anywhere; }
 .learn-problem .learn-why { margin-left: 2px; font-size: 12px; color: var(--color-muted); }
 .learn-problem + .learn-details { margin-top: 6px; }

@@ -8,17 +8,20 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { resolveMediaFileAsync } from "@scarlet/render";
 import { AREA_HOLDS_AT, AREA_PICTURE_CHANGE, AREA_SIDES, SHOW_EDGE_HEIGHT, SHOW_EDGE_STEP, SHOW_EDGE_VERSION, SHOW_EDGE_WIDTH, assignAreas, edgeBits, edgeBytes, sideFits,
-  type AreaBox, type AreaSide, type HeldArea, type ShowArea, type TaskAttempt } from "@scarlet/shared";
+  type AreaBox, type AreaSide, type HeldArea, type ShowArea, type Task, type TaskAttempt } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
-import { badRequest, notFound } from "../errors.js";
+import { badRequest, conflict, notFound } from "../errors.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
 import { waitFor } from "../events.js";
 import { taskCapabilities, areaAt, wholePicture } from "@scarlet/shared";
 import { atomicWriteFile, errorMessage, rememberLast } from "../util.js";
 import { clip, humanDuration } from "../logText.js";
 import { FINISHED_TASK, areaCheckSaved, createTask } from "./tasks.js";
-import { requireActiveAttempt } from "./taskAttempt.js";
+import { requireActiveAttempt, requireWritableTask } from "./taskAttempt.js";
 import { pictureChanges } from "./pictureCuts.js";
+import { reviewPendingAreas } from "./screenAreaReview.js";
+import { effectiveRenderLimits } from "./machine.js";
+import { FRAME_MEMORY_WAIT_MS } from "./pictureWork.js";
 import { withFrames, type VideoMedia } from "./pictureReading.js";
 
 export interface ShowAreaState {
@@ -80,7 +83,7 @@ function saved(ctx: Ctx, mediaId: string): ShowArea[] {
 }
 
 /** A recording's areas and where each holds. The optional picture change scan may have a shorter wait than the edges. */
-export async function showArea(ctx: Ctx, media: VideoMedia, opts: { waitMs: number; changesWaitMs?: number }): Promise<ShowAreaState> {
+export async function showArea(ctx: Ctx, media: VideoMedia, opts: { waitMs: number; changesWaitMs?: number; awaitEdges?: true }): Promise<ShowAreaState> {
   const areas = saved(ctx, media.id), duration = media.duration ?? 0;
   const base = { mediaId: media.id, step: SHOW_EDGE_STEP };
   // There is nothing to match until a box is given. A single whole picture holds for the
@@ -89,15 +92,15 @@ export async function showArea(ctx: Ctx, media: VideoMedia, opts: { waitMs: numb
   if (duration > 0 && areas.length === 1 && wholePicture(areas[0]!.area)) {
     return { ...base, done: true, areas: [{ ...areas[0]!, holds: [[0, duration]] }], unset: [] };
   }
-  const run = edges(ctx, media);
-  run.catch(() => {});
+  const run = edges(ctx, media).catch(() => undefined);
   // Where the picture changes at once, so a box with one edge to find holds until a switch to another app. Read beside
   // the edges; until it has been, such a box holds only on its own frame. The whole picture holds wherever no other box
   // does, whatever the picture does: with no other box there is nothing for the changes to decide, and on 2026-11-22
   // each of a pass's five checks of a camera waited 100 s for a reading of every frame of it.
   const changesWait = Math.min(opts.waitMs, opts.changesWaitMs ?? opts.waitMs);
   const changes = areas.some(a => !wholePicture(a.area)) ? pictureChanges(ctx, media, AREA_PICTURE_CHANGE, changesWait).catch(() => undefined) : Promise.resolve(undefined);
-  const found = await Promise.race([run.catch(() => undefined), new Promise<undefined>(done => { setTimeout(() => done(undefined), opts.waitMs).unref(); })]);
+  // A background privacy check can await the actual reading even if the interactive call timed out.
+  const found = opts.awaitEdges ? await run : await Promise.race([run, new Promise<undefined>(done => { setTimeout(() => done(undefined), opts.waitMs).unref(); })]);
   if (!found) {
     const error = failed.get(media.id);
     return { ...base, done: false, ...(error && !reading.has(media.id) && { error }), areas: areas.map(a => ({ ...a, holds: [] })), unset: [] };
@@ -154,6 +157,7 @@ export async function editShowAreas(ctx: Ctx, media: VideoMedia, edit: ShowAreaE
   ctx.db.transaction(() => {
     // Reading the frame can outlive a cancelled check. Verify the attempt again at the write.
     const task = requireActiveAttempt(ctx, attempt, media.projectId);
+    requireWritableTask(task);
     // Reject a mismatched answer here, while the check can still correct it. Never let a
     // one-frame check replace or remove a different frame and then fail at completion.
     if (task?.kind === "area_check") {
@@ -163,6 +167,10 @@ export async function editShowAreas(ctx: Ctx, media: VideoMedia, edit: ShowAreaE
           ? `Save just the area for ${target.mediaId} at ${target.at} s with no removals.`
           : "This check has no frame to save.");
       }
+      // An editor can correct the permitted area while this check is waiting or reading the frame.
+      const newer = ctx.db.prepare(`SELECT 1 FROM show_areas WHERE media_id = ? AND abs(at - ?) < 0.0005
+        AND created_at > ? AND json_extract(json, '$.checkedBy') IS NULL`).get(media.id, target.at, task.createdAt);
+      if (newer) throw conflict("area_changed", "The area was set after this check started. The newer area stands.");
     }
     for (const at of edit.remove ?? []) ctx.db.prepare("DELETE FROM show_areas WHERE media_id = ? AND abs(at - ?) < 0.0005").run(media.id, at);
     for (const row of rows) {
@@ -170,6 +178,7 @@ export async function editShowAreas(ctx: Ctx, media: VideoMedia, edit: ShowAreaE
       const stored = task?.kind === "area_check" ? { ...row, checkedBy: task.id } : row;
       ctx.db.prepare("INSERT INTO show_areas (media_id, at, json, created_at) VALUES (?, ?, ?, ?)").run(media.id, row.at, JSON.stringify(stored), new Date().toISOString());
     }
+    if (rows.length || edit.remove?.length) ctx.db.afterCommit(() => reviewPendingAreas(ctx, media.projectId, [media.id]));
   })();
 }
 
@@ -191,6 +200,7 @@ export async function askAreas(ctx: Ctx, media: VideoMedia, opts: { seconds: num
   if (!asker || asker.projectId !== media.projectId || asker.agent === "api" || asker.kind === "area_check") {
     return { asked: 0, answered: 0, waiting: 0 };
   }
+  requireWritableTask(asker);
   // A model that can't see pictures can't look at a frame. Said so, the save goes ahead and reports what no area covers.
   if (!taskCapabilities(asker, (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS).images) {
     return { asked: 0, answered: 0, waiting: 0, cannotLook: true };
@@ -209,7 +219,6 @@ export async function askAreas(ctx: Ctx, media: VideoMedia, opts: { seconds: num
   // One look serves the frames near it in a stretch: a second within a few minutes of one being looked at starts none.
   const NEAR = 150;
   const taken: number[] = live.map(task => task.context.areaCheck!.at);
-  const open = () => watched.filter(task => !FINISHED_TASK.has(ctx.repos.tasks.get(task.id)?.state ?? "done"));
   const result = () => {
     const current = watched.map(task => ctx.repos.tasks.get(task.id));
     const waiting = current.filter(task => task && !FINISHED_TASK.has(task.state)).length;
@@ -218,8 +227,17 @@ export async function askAreas(ctx: Ctx, media: VideoMedia, opts: { seconds: num
   };
   // Woken as a look this engine runs changes state; read again every half second for looks another engine runs.
   const settle = async () => {
-    while (open().length && Date.now() < deadline) {
-      const ids = new Set(open().map(task => task.id));
+    let heldAt: number | undefined;
+    while (Date.now() < deadline) {
+      const pending = watched.map(task => ctx.repos.tasks.get(task.id)).filter((task): task is Task => !!task && !FINISHED_TASK.has(task.state));
+      if (!pending.length) return;
+      // Wait out a brief dip as the frame reader does. If every remaining check
+      // is held, return them as waiting while they keep their place in line.
+      if (pending.every(task => task.state === "queued") && effectiveRenderLimits(ctx.settings()).lowMemory) {
+        heldAt ??= Date.now();
+        if (Date.now() - heldAt >= FRAME_MEMORY_WAIT_MS) return;
+      } else heldAt = undefined;
+      const ids = new Set(pending.map(task => task.id));
       await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => e.type === "task.updated" && ids.has(e.task.id));
     }
   };

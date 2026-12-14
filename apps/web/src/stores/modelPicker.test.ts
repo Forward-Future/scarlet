@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it } from "vitest";
+import { RECOMMENDED_MODELS } from "@scarlet/shared";
 import { isConfiguredAgent, type OnlineAgent } from "./hosts";
 import { hiddenModelChoices, isModelHidden, newProjectModel, useModelPreferences } from "./modelPicker";
 
@@ -124,6 +125,26 @@ it("only enables the recommended frontier models by default for Claude Code, Cod
   expect(hidden.has(catalog[2]!)).toBe(false);
 });
 
+it("shows newer Codex releases of a recommended family on refresh and keeps explicit choices", () => {
+  const original = RECOMMENDED_MODELS.codex;
+  RECOMMENDED_MODELS.codex = ["gpt-2.9-example"];
+  try {
+    const prefs = { hidden: [], shown: [], favorites: [] };
+    const models = ["gpt-2.9-example", "gpt-2.10-example", "gpt-3-example", "gpt-2.8-example", "gpt-3-other", "gpt-3-example-mini"];
+    const catalog = models.map(model => ({ agent: "codex" as const, key: "codex:" + model }));
+    const visible = (choices: typeof catalog, hidden: string[] = [], shown: string[] = []) => {
+      const excluded = hiddenModelChoices({ ...prefs, hidden, shown }, choices);
+      return choices.filter(choice => !excluded.has(choice)).map(choice => choice.key);
+    };
+    expect(visible(catalog.slice(0, 1))).toEqual(["codex:gpt-2.9-example"]);
+    expect(visible(catalog)).toEqual(["codex:gpt-2.9-example", "codex:gpt-2.10-example", "codex:gpt-3-example"]);
+    expect(visible(catalog, ["codex:gpt-2.10-example"], ["codex:gpt-3-other"]))
+      .toEqual(["codex:gpt-2.9-example", "codex:gpt-3-example", "codex:gpt-3-other"]);
+  } finally {
+    RECOMMENDED_MODELS.codex = original;
+  }
+});
+
 it("resolves recommended models anywhere in each catalog and respects explicit choices", () => {
   const catalog = ["older", "custom", "shown", "star", "opus"].map(model =>
     ({ key: "claude:" + model, agent: "claude" as const, custom: model === "custom" }));
@@ -146,6 +167,23 @@ it("restores a default, favorites and tuning independently from a partial older 
   expect(restored.tuningByModel).toEqual({ [key]: { effort: "low", serviceTier: "priority" } });
   expect(typeof restored.setVisible).toBe("function");
   useModelPreferences.setState(useModelPreferences.getInitialState(), true);
+});
+
+it("restores the last provider browsed in Settings independently of the default model", async () => {
+  const prefs = useModelPreferences.getState();
+  const model = { agent: "claude", model: "opus" } as const;
+  prefs.setDefaultProjectModel(model);
+  prefs.setSettingsProvider("ollama");
+  const snapshot = localStorage.getItem("scarlet.modelPicker.v1")!;
+  useModelPreferences.setState(useModelPreferences.getInitialState(), true);
+  localStorage.setItem("scarlet.modelPicker.v1", snapshot);
+  await useModelPreferences.persist.rehydrate();
+  expect(useModelPreferences.getState()).toMatchObject({ settingsProvider: "ollama", defaultProjectModel: model });
+  localStorage.setItem("scarlet.modelPicker.v1", JSON.stringify({ state: { settingsProvider: "unknown", defaultProjectModel: model } }));
+  await useModelPreferences.persist.rehydrate();
+  expect(useModelPreferences.getState().settingsProvider).toBeUndefined();
+  expect(useModelPreferences.getState().defaultProjectModel).toEqual(model);
+  useModelPreferences.setState(prefs, true);
 });
 
 it("remembers explicitly showing a recommended model even if a later build stops recommending it", async () => {

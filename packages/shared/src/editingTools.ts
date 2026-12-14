@@ -4,7 +4,7 @@ import { taskDialogueOperation } from "./skillCommands.js";
 /** Only a local editor's own active chat request can ask for media outside the project.
  * The engine also checks the project and attempt on every call, including after consent. */
 export function canImportRequestedMedia(task: Pick<Task, "kind" | "context" | "instruction"> & Partial<Task>): boolean {
-  return task.kind === "edit" && task.createdBy?.type === "human" && !!task.id && !!task.startedAt &&
+  return task.kind === "edit" && !task.context.evidenceOnly && task.createdBy?.type === "human" && !!task.id && !!task.startedAt &&
     (task.state === "claimed" || task.state === "running") && !task.pendingHandOffs && !task.stagedCutRevision &&
     !task.context.spawnedFromTaskId && !task.context.fromLinkedComputer && !task.context.changeId &&
     taskDialogueOperation(task) !== "local-pauses";

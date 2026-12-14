@@ -201,6 +201,7 @@ export const scarletRenderAdapter: RenderAdapter = {
       omitCaptions: opts.omitCaptions,
       hdrPreview: opts.hdrPreview,
       best: opts.best,
+      accelerateHdrExports: opts.accelerateHdrExports,
       pictureSource: opts.quality === "preview" && !opts.hdrPreview && opts.exportHeight === undefined ? previewPictures(opts.mediaRoot) : undefined,
       mediaRoot: opts.mediaRoot,
       lutRoots: opts.lutRoots,

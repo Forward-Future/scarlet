@@ -1,7 +1,6 @@
 import { ConversationButton, editConversation, finishListEntrances, WorkingStep, useConversationListRef, type ConversationList } from "./Conversations";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { createPortal } from "react-dom";
-import type { Task } from "@scarlet/shared";
+import type { Task, Thread } from "@scarlet/shared";
 import { showRequestInChat } from "../../lib/showRequestInChat";
 import { recordRevisionReceipt, useRevisionReceipt } from "../../lib/revisionNotices";
 import { AimRow, AimWords } from "../../components/review/AimRow";
@@ -18,6 +17,8 @@ import { clock as clockLabel } from "../../lib/format";
 import { isWorkingTask } from "../../lib/taskRun";
 import { useArrivingRows, useLeavingRows } from "./lowRiskFold";
 import { useProjectStore } from "../../stores/project";
+import { useUiStore } from "../../stores/ui";
+import { FirstEditResult } from "./FirstEditResult";
 import { doneInTimelineOrder, type RailSection, type RailStore, type UnifiedRailRow } from "./railStore";
 import { letGo, type HoveredReviewRow, type Nest } from "./types";
 import { WorkingElapsed } from "./WorkingElapsed";
@@ -116,14 +117,14 @@ function WorkingRowPoster({ task, activeTaskId, chat, outcome, working, resolve 
   return <ReviewPoster src={resolve(task, inspectedMediaId)} chat={chat} outcome={outcome} working={working} />;
 }
 
-export function ReviewRail({ conversations, projectId, store, headingHost, sample, open, onOpen, selected, spotlightRows, quietWorking = false, onStopWorking, onHover, hidden = false }: {
+export function ReviewRail({ conversations, projectId, store, sample, firstResult, open, onOpen, selected, spotlightRows, quietWorking = false, onStopWorking, onHover, hidden = false }: {
   projectId: string;
   conversations: ConversationList;
   store: RailStore;
-  /** Show the live count between Projects and the tools while the list is in view. */
-  headingHost?: HTMLElement | null;
   /** The original cut of the bundled sample, while it is still the video on screen. */
   sample?: { changeId: string; before: number; after: number };
+  /** The new editor’s first finished request on their own footage. */
+  firstResult?: Thread;
   open: { working: boolean; done: boolean };
   onOpen(section: "working" | "done", open: boolean): void;
   /** What is open on the card, so its row is kept in view. */
@@ -159,7 +160,7 @@ export function ReviewRail({ conversations, projectId, store, headingHost, sampl
   useLeavingRows(host);
   useArrivingRows(host);
   const view = store.view();
-  const { optional, pastHour, display } = view;
+  const { optional, pastHour, pastTenMinutes, display } = view;
   const sections = display.sections;
   const conversationRows = (section: "you" | "working" | "done") => conversations.rows
     .filter(r => r.section === section && (r.answer || !sections.you.some(edit => edit.threadId === r.thread.id && edit.asks)))
@@ -267,7 +268,7 @@ export function ReviewRail({ conversations, projectId, store, headingHost, sampl
   const renderSectionList = (key: Exclude<RailSection, "low">) => {
     const rows = key === "done" ? doneInTimelineOrder(sections) : sections[key];
     if (!rows.length) return null;
-    const listClass = pastHour ? "simple-pass-list simple-edits has-hours" : "simple-pass-list simple-edits";
+    const listClass = "simple-pass-list simple-edits" + (pastHour ? " has-hours" : pastTenMinutes ? " has-tens" : "");
     const freshRow = (rowKey: string) => {
       const latest = store.view();
       return latest.display.findByKey(rowKey) ?? latest.findByKey(rowKey);
@@ -429,11 +430,18 @@ export function ReviewRail({ conversations, projectId, store, headingHost, sampl
     </b>}
   </>;
 
+  const resultRows = firstResult && !hidden && !reading && !selected && !working && !hasYouRows && !doneOpen
+    ? sections.low.filter(row => row.threadId === firstResult.id && row.open && !row.isMarker && !row.isCall && !row.rejected && !row.skipped)
+    : [];
+  const openDone = () => {
+    if (resultRows.length) useUiStore.getState().dismissFirstEditResult();
+    onOpen("done", true);
+  };
   const section = (name: "Working" | "Done", key: "working" | "done", count: number) => {
     const shown = (key === "done" ? doneOpen : open.working) && count > 0;
     return <>
-      <button type="button" hidden={key === "working" && !count} className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
-        onClick={letGo(() => onOpen(key, !shown))}>
+      <button type="button" className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
+        onClick={letGo(key === "done" && !shown ? openDone : () => onOpen(key, !shown))}>
         {sectionLabel(name, count, key === "working" && !shown ? workingBump : undefined)}
         <Icon name="chevron" size={10} />
       </button>
@@ -448,11 +456,10 @@ export function ReviewRail({ conversations, projectId, store, headingHost, sampl
   const example = sample && doneInTimelineOrder(sections).find(row =>
     row.editRef?.changeId === sample.changeId && row.editRef.beforeCut && row.open && !row.rejected &&
     row.at > 0 && row.at < sample.after - 1);
-  const heading = <h2 className={need ? "review-sec" : "review-sec is-none"} data-tauri-drag-region="deep" hidden={hidden}>
-    {sectionLabel("Needs review", need)}
-  </h2>;
   return <aside ref={host} id="simple-review-rail" className="review-rail" aria-label="Edit lists" aria-busy={reading === "loading"} hidden={hidden}>
-    {headingHost ? createPortal(heading, headingHost) : heading}
+    <h2 className={need ? "review-sec" : "review-sec is-none"}>
+      {sectionLabel("Needs review", need)}
+    </h2>
     <div className="review-rail-scroll">
       <div className="review-rail-list" role="group" aria-label="Needs review">
         {reviewQuestions}
@@ -471,7 +478,9 @@ export function ReviewRail({ conversations, projectId, store, headingHost, sampl
                   example.open?.();
                 })}><Icon name="play" size={11} />See what changed</button>}
             </div>
-            : <p className="review-rail-end">That’s everything for now</p>
+            : firstResult && resultRows.length > 0
+              ? <FirstEditResult thread={firstResult} rows={resultRows} thumbnail={conversations.thumbnail} open={openDone} />
+              : <p className="review-rail-end">That’s everything for now</p>
         )}
       </div>
     </div>

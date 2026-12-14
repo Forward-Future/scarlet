@@ -505,6 +505,30 @@ describe("useStyleSoundPlayer with Web Audio", () => {
     expect(ctx.sources).toHaveLength(3);
   });
 
+  it("keeps recent sounds within the decoded sample budget and plays oversized sounds without caching them", async () => {
+    const lengths: Record<string, number> = { a: 60, b: 60, c: 60, surround: 120 };
+    const sounds = Object.entries(lengths).map(([id, duration]) => sound({ id, source: "asset", assetId: id, duration }));
+    const fetched: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async url => {
+      const id = String(url).split("/").at(-1)!;
+      fetched.push(id);
+      return new Response(Uint8Array.of(lengths[id]!));
+    });
+    vi.spyOn(MockAudioContext.prototype, "decodeAudioData").mockImplementation(async raw => {
+      const duration = new Uint8Array(raw)[0]!;
+      return { duration, sampleRate: 48_000, length: duration * 48_000, numberOfChannels: duration === 120 ? 6 : 2 } as AudioBuffer;
+    });
+    await mount({ ...guide, sounds });
+    // Two one-minute stereo clips fit. Playing A again should protect it when C arrives.
+    for (const id of ["a", "b", "a", "c", "a", "surround", "surround", "a", "b"]) {
+      await act(async () => current.play(id));
+      await flush();
+      expect(current.playingId).toBe(id);
+      expect(MockAudioContext.made[0]!.sources.at(-1)!.buffer!.duration).toBe(lengths[id]!);
+    }
+    expect(fetched).toEqual(["a", "b", "c", "surround", "surround", "b"]);
+  });
+
   it("warms the AudioContext on pointerdown while the style has sounds and closes it on unmount", async () => {
     await mount();
     expect(MockAudioContext.made).toHaveLength(0);

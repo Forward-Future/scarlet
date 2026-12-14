@@ -32,6 +32,8 @@ import {
 } from "./chromeCdp.js";
 import { AbortError, FFMPEG_BASE_ARGS, even, fnum, logElapsed, logRender, resolveFfmpeg, runCapture } from "./exec.js";
 import { encodeStill, FrameEncoder } from "./graphicEncoder.js";
+import { PRORES_INPUT } from "./mediaInput.js";
+import { renderBatch } from "./segmentUtils.js";
 import { pdfPageCount, pdfPages, renderPdfDocument } from "./pdf.js";
 import { pngIsFullyOpaque } from "./png.js";
 import { embedCaptureMeta, type CaptureTextBlock } from "./pngMeta.js";
@@ -48,7 +50,9 @@ export { ChromeNotFound, chromeCandidates, findChrome, hasChrome, pdfPageCount, 
  */
 export const GRAPHIC_CODEC_ARGS = [
   "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuva444p10le,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709",
-  "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-alpha_bits", "16", "-vendor", "apl0",
+  // Parallelize slices within a frame. Frame threading keeps one 10-bit alpha picture
+  // and the encoder's scratch buffers per core, several GiB per worker at 4K.
+  "-c:v", "prores_ks", "-thread_type:v", "slice", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-alpha_bits", "16", "-vendor", "apl0",
   "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
 ];
 
@@ -1505,6 +1509,9 @@ export interface GraphicRenderResult {
   elapsedMs: number;
 }
 
+/** A missing font needs an editor decision. These check pictures are never a finished graphic. */
+type GraphicFontChecks = Omit<GraphicRenderResult, "format" | "output"> & { format: "checks"; output: string[] };
+
 /** How long a failed drawing waits for its other pages to stop and shut their encoders before it says why it failed. */
 const WORKERS_STOP_MS = 5_000;
 
@@ -1560,14 +1567,18 @@ class NeedsAlpha extends Error {}
  * Draw the page at every frame of `duration`. Writes ProRes 4444 with alpha by default, or with `autoFormat` picks
  * lossless PNG for static pages, visually lossless BT.709 H.264 MP4 (`-crf 10`) for full-screen opaque animations,
  * and ProRes 4444 for animations with transparency.
+ * With a missingFontCheckTimes callback, a missing font can return only the requested PNGs alongside
+ * the output path. The caller owns those temporary files and removes them after checking them.
  */
-export async function renderGraphic(opts: GraphicRenderOptions): Promise<GraphicRenderResult> {
+export function renderGraphic(opts: GraphicRenderOptions): Promise<GraphicRenderResult>;
+export function renderGraphic(opts: GraphicRenderOptions, missingFontCheckTimes: () => readonly number[]): Promise<GraphicRenderResult | GraphicFontChecks>;
+export async function renderGraphic(opts: GraphicRenderOptions, missingFontCheckTimes?: () => readonly number[]): Promise<GraphicRenderResult | GraphicFontChecks> {
   const started = performance.now();
   let progress = 0;
   try {
     return await renderGraphicAttempt({
       ...opts, onProgress: fraction => { progress = fraction; opts.onProgress?.(fraction); },
-    }, started, true);
+    }, started, true, missingFontCheckTimes);
   } catch (error) {
     if (!(error instanceof NeedsAlpha)) throw error;
     opts.signal?.throwIfAborted();
@@ -1575,11 +1586,12 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
     // workers and removed their parts. Redraw once with alpha, keeping progress moving forward.
     return renderGraphicAttempt({
       ...opts, onProgress: fraction => opts.onProgress?.(progress + (1 - progress) * fraction),
-    }, started, false);
+    }, started, false, missingFontCheckTimes);
   }
 }
 
-async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number, allowMp4: boolean): Promise<GraphicRenderResult> {
+async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number, allowMp4: boolean,
+  missingFontCheckTimes?: () => readonly number[]): Promise<GraphicRenderResult | GraphicFontChecks> {
   const total = Math.max(1, Math.round(opts.duration * opts.fps));
   // Each worker runs in its own single-tab Chrome process rather than sharing tabs inside one browser: sharing one
   // chrome-headless-shell across 4 tabs caused bottom scrolling layers to drop out under load (2026-12-02). Two
@@ -1694,7 +1706,11 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       if (rootOpaque) {
         format = "mp4";
         targetOutput = replaceExt(opts.output, ".mp4");
-        codecArgs = GRAPHIC_OPAQUE_CODEC_ARGS;
+        // A pair of Chrome workers feeds x264 more slowly than four threads per
+        // worker can encode. Its automatic frame queue alone can span GiB at 4K.
+        codecArgs = pixels.width * pixels.height >= 1920 * 1080 && availableParallelism() > 4
+          ? [...GRAPHIC_OPAQUE_CODEC_ARGS, "-threads:v", "4"]
+          : GRAPHIC_OPAQUE_CODEC_ARGS;
       }
     }
 
@@ -1755,6 +1771,13 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       }
       if (total >= 4) holds = [{ start: 0, end: total / opts.fps }];
     } else {
+      // For a font decision keep the movie's probes, independent worker pages and frame checks.
+      // Only the requested frames need files. A movie seek reads the first frame at or after t.
+      const samples = missingFonts.length && missingFontCheckTimes
+        ? missingFontCheckTimes().map(t => Math.min(total - 1, Math.max(0, Math.ceil(t * opts.fps - 1e-6))))
+        : undefined;
+      const wanted = new Set(samples);
+      const files = new Map<number, string>();
       const runs = frameRuns(total, slots.length);
       const ext = path.extname(targetOutput);
       const stop = new AbortController();
@@ -1766,6 +1789,36 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       const workerSpans: Array<Array<{ startFrame: number; endFrame: number; png?: Buffer }>> = runs.map(() => []);
       const tempFiles: string[] = [];
       const drawRun = async (slot: { browser: Browser; page: CdpPage }, run: FrameRun, k: number) => {
+        if (samples) {
+          let synced = false;
+          for (let i = run.start; i < run.end; i++) {
+            stop.signal.throwIfAborted();
+            const cached = prefetched.get(i);
+            const changed = !cached && await seekFrame(slot.browser, slot.page, (i / opts.fps) * 1000, synced, frameChecks);
+            if (!cached) synced = true;
+            // An unexpected transparent frame restarts the movie with alpha and a fresh frame
+            // history. Check changed MP4 frames here too, even if we won't keep their pictures.
+            const verifyAlpha = format === "mp4" && changed;
+            // A saved design can report no motion as well as a missing font. Stop comparing
+            // as soon as two frames differ, just as in the movie path.
+            const compareMotion = identicalFrames && (cached || changed);
+            if (wanted.has(i) || verifyAlpha || compareMotion) {
+              const png = cached ?? await captureFrame(slot.browser, slot.page);
+              if (!cached) drawn++;
+              if (compareMotion) trackIdentical(png);
+              if (verifyAlpha && !pngIsFullyOpaque(png)) throw new NeedsAlpha();
+              if (wanted.has(i)) {
+                const file = replaceExt(opts.output, `.check-${i}.png`);
+                tempFiles.push(file);
+                await writeFile(file, png, { signal: stop.signal });
+                files.set(i, file);
+              }
+            }
+            done[k] = i + 1 - run.start;
+            opts.onProgress?.(done.reduce((a, b) => a + b, 0) / total);
+          }
+          return;
+        }
         const parts = workerParts[k]!;
         const spans = workerSpans[k]!;
         let seq = 0;
@@ -1872,6 +1925,17 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
         await Promise.race([settled, stopped.then(() => Promise.race([settled, new Promise<void>(resolve => { grace = setTimeout(resolve, WORKERS_STOP_MS); })]))]);
         clearTimeout(grace);
         if (failure) throw failure.error;
+        if (samples) {
+          // Only a completed check transfers its pictures to the caller. Validation errors,
+          // cancellation and alpha retries clean up everything this attempt started writing.
+          stop.signal.throwIfAborted();
+          tempFiles.length = 0;
+          const problems = [...new Set([...probeProblems, ...slots.flatMap(s => s.page.problems)])].slice(0, 10);
+          return {
+            format: "checks", output: samples.map(frame => files.get(frame)!), frames: total, drawn,
+            missingFonts, installedFonts, problems, identicalFrames, ...(hasAnimationHook && { hasAnimationHook: true }), elapsedMs: Math.round(performance.now() - started),
+          };
+        }
         if (opts.autoFormat && identicalFrames && reference) {
           format = "png";
           targetOutput = replaceExt(opts.output, ".png");
@@ -1900,7 +1964,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
         }
       } catch (error) {
         // A format retry occurs before assembly, so no final MP4 belongs to this attempt.
-        if (!(error instanceof NeedsAlpha)) await rm(targetOutput, { force: true });
+        if (!samples && !(error instanceof NeedsAlpha)) await rm(targetOutput, { force: true });
         throw error;
       } finally {
         opts.signal?.removeEventListener("abort", stopAll);
@@ -1991,6 +2055,8 @@ export interface PageCapture {
   scale: number;
   /** Measured CSS font sizes and text column width of the captured page. */
   typography?: PageCaptureTypography;
+  /** Links to X posts found on the page. Leads only, not fetched or verified. */
+  postLinks?: string[];
   /** The page's headings and the part of the picture each sits in, as fractions of it. */
   headings: Array<{ text: string; box: { left: number; top: number; right: number; bottom: number } }>;
   /** Each occurrence has one box per line, in fractions of the saved picture. */
@@ -2087,6 +2153,41 @@ const PAGE_FACTS = String.raw`(() => {
     };
   }).filter(h => h.visible && h.text && h.right > h.left && h.bottom > h.top);
   const headings = headingEls.map(({ fontSize: _fs, visible: _v, ...rest }) => rest);
+  // Articles often link a post behind a date or embed. Keep only public permalinks,
+  // never query strings from the page. Reading these attributes makes no requests.
+  const postLinks = new Map();
+  let inspected = 0;
+  for (const el of document.querySelectorAll("a[href], iframe[src]")) {
+    if (++inspected > 4000 || postLinks.size >= 24) break;
+    const href = el.localName === "a" ? el.href : el.src;
+    if (typeof href !== "string" || href.length > 4096 || !/^https?:\/\//i.test(href)) continue;
+    let u;
+    try { u = new URL(href); } catch { continue; }
+    if (u.username || u.password || u.port) continue;
+    let id, link, author;
+    if (/^(?:(?:www|mobile)\.)?(?:twitter|x)\.com$/.test(u.hostname)) {
+      const match = /^\/([a-zA-Z0-9_]{1,15}|i\/web)\/status\/([1-9]\d{0,19})(?:\/(?:photo|video)\/\d+)?\/?$/.exec(u.pathname);
+      if (!match) continue;
+      author = match[1].toLowerCase();
+      id = match[2];
+      link = "https://x.com/" + match[1] + "/status/" + id;
+    } else if (u.hostname === "platform.twitter.com" && /^\/(?:embed|widgets)\/tweet\.html$/i.test(u.pathname)) {
+      id = u.searchParams.get("id");
+      if (!id || !/^[1-9]\d{0,19}$/.test(id) || u.searchParams.getAll("id").length !== 1) continue;
+      link = "https://platform.twitter.com/embed/Tweet.html?id=" + id;
+    } else continue;
+    if (!el.getClientRects().length || !el.checkVisibility({ checkVisibilityCSS: true })) continue;
+    // Some carousels start every card transparent until scrolled into view. A
+    // laid-out card naming its linked author is still a lead, never a verified shot.
+    if (!el.checkVisibility({ checkOpacity: true })) {
+      if (!author || el.localName !== "a" || el.closest('[hidden], [inert], [aria-hidden="true"]')) continue;
+      const box = el.getBoundingClientRect();
+      if (box.width <= 0 || box.height <= 0) continue;
+      const words = el.innerText.slice(0, 2048).toLowerCase().split(/\s+/);
+      if (!words.includes("@" + author) || words.length < 2) continue;
+    }
+    if (!postLinks.has(id) || postLinks.get(id).startsWith("https://platform.")) postLinks.set(id, link);
+  }
   const headingSizes = headingEls.map(h => h.fontSize).filter(n => n > 0);
   const headingFontPx = headingSizes.length ? Math.round(Math.max(...headingSizes) * 10) / 10 : undefined;
   const mainRoot = document.querySelector("article, main, [role='main']") || document.body;
@@ -2150,7 +2251,7 @@ const PAGE_FACTS = String.raw`(() => {
       fs: Math.round(s.fs * 10) / 10, chars: s.weight,
     })),
   ];
-  return { title: document.title, url: location.href, text: (document.body ? document.body.innerText : "").slice(0, 20000), height, headings, ...(typography && { typography }), blocks };
+  return { title: document.title, url: location.href, text: (document.body ? document.body.innerText : "").slice(0, 20000), height, headings, postLinks: [...postLinks.values()], ...(typography && { typography }), blocks };
 })()`;
 
 /** The most pixels one page capture holds: an 8K window is 33 million, so this leaves room for a long page at 8K. */
@@ -2188,7 +2289,7 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
         .catch((error: Error) => { throw error instanceof AbortError ? error : new Error(error.message.replace(/the graphic's page/gi, "the page")); });
       await browser.send("Emulation.setDefaultBackgroundColorOverride", {}, page.sessionId);
       await within(new Promise(resolve => setTimeout(resolve, 1500)), 5000, "", opts.signal);
-      const facts = await evaluate<{ title: string; url: string; text: string; height: number;
+      const facts = await evaluate<{ title: string; url: string; text: string; height: number; postLinks: string[];
         typography?: PageCaptureTypography;
         blocks?: Array<{ left: number; top: number; right: number; bottom: number; fs: number; chars: number; heading?: boolean }>;
         headings: Array<{ text: string; left: number; top: number; right: number; bottom: number }> }>(browser, page, PAGE_FACTS);
@@ -2251,6 +2352,7 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       // The picture's own size, from its header: what Chrome drew, which a page can't talk it out of.
       const drawn = png.length >= 24 ? { width: png.readUInt32BE(16), height: png.readUInt32BE(20) } : undefined;
       return { png, title: facts.title, url: facts.url, text: facts.text, ...(quotes && { quotes }),
+        ...(facts.postLinks.length && { postLinks: facts.postLinks }),
         width: drawn?.width ?? Math.round(opts.width * used), height: drawn?.height ?? Math.round(height * used),
         cssWidth: opts.width, scale: used, ...(facts.typography && { typography: facts.typography }), headings };
     });
@@ -2273,6 +2375,13 @@ export interface GraphicCoverage {
   alphaShare?: number;
 }
 
+/** A check needs only one picture from a rendered PNG, ProRes MOV or H.264 MP4. */
+function graphicCheckInput(file: string, time?: number) {
+  if (time === undefined) return ["-i", file];
+  const decode = path.extname(file).toLowerCase() === ".mov" ? PRORES_INPUT : ["-threads:v", "4"];
+  return ["-ss", fnum(time), ...decode, "-i", file];
+}
+
 /** Measure alpha on a quarter-size video canvas. Like an untransformed timeline clip, the
  * graphic fits inside the canvas and is centered. The margins have zero alpha. */
 export async function graphicCoverage(file: string, times: number[], size: { width: number; height: number }, opts: {
@@ -2286,11 +2395,11 @@ export async function graphicCoverage(file: string, times: number[], size: { wid
     ({ left: round(left / w), top: round(top / h), right: round((right + 1) / w), bottom: round((bottom + 1) / h) });
   const px = (percent: number, size: number) => Math.min(100, Math.max(0, percent)) * size / 100;
   const still = isImagePath(file);
-  const measure = async (time?: number) => {
+  const measure = async (time?: number, signal = opts.signal) => {
     const { stdout } = await runCapture(resolveFfmpeg(opts.ffmpegPath), [
-      ...FFMPEG_BASE_ARGS, ...(time !== undefined ? ["-ss", fnum(time)] : []), "-i", file, "-frames:v", "1",
+      ...FFMPEG_BASE_ARGS, ...graphicCheckInput(file, time), "-frames:v", "1",
       "-vf", `format=rgba,alphaextract,scale=${w}:${h}:flags=area:force_original_aspect_ratio=decrease,format=gray,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=black`, "-f", "rawvideo", "pipe:1",
-    ], { signal: opts.signal });
+    ], { signal });
     const areas = opts.keepClear?.map(b => ({
       left: px(b[0]!, w), top: px(b[1]!, h), right: px(b[2]!, w), bottom: px(b[3]!, h), covered: 0,
     })) ?? [];
@@ -2346,7 +2455,13 @@ export async function graphicCoverage(file: string, times: number[], size: { wid
     const once = await measure();
     return times.map(time => ({ time, ...once }));
   }
-  return Promise.all(times.map(async time => ({ time, ...(await measure(time)) })));
+  // Keep the usual three checks concurrent, and reuse those slots for extra cues.
+  const samples: GraphicCoverage[] = [];
+  await renderBatch(times.length, 3, opts.signal, async (i, signal) => {
+    const time = times[i]!;
+    samples[i] = { time, ...(await measure(time, signal)) };
+  });
+  return samples;
 }
 
 /**
@@ -2358,7 +2473,7 @@ export async function graphicOver(movie: string, time: number, background: Buffe
   const w = even(size.width), h = even(size.height);
   const still = isImagePath(movie);
   const base = background ? ["-f", "image2pipe", "-c:v", "mjpeg", "-i", "pipe:0"] : ["-f", "lavfi", "-i", `color=c=0x5a5a5a:s=${w}x${h}:d=1`];
-  const graphicInput = still ? ["-i", movie] : ["-ss", fnum(time), "-i", movie];
+  const graphicInput = graphicCheckInput(movie, still ? undefined : time);
   // Video graphics are BT.709 limited-range; still PNG graphics are full-range RGB straight from Chrome.
   const color = still ? "" : ":in_color_matrix=bt709:in_range=tv";
   const graphicScale = `[1:v]scale=${w}:${h}:force_original_aspect_ratio=decrease:force_divisible_by=2${color},format=rgba[g]`;

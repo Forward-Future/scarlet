@@ -5,12 +5,12 @@
 import { randomUUID } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
-import { extname, isAbsolute, join } from "node:path";
+import { basename, extname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { cachedMediaHeaders, isLinkedMedia, isStillAsset, LOCAL_MEDIA_INPUT, resolveMediaFileAsync, type FfprobeOutput } from "@scarlet/render";
+import { cachedMediaHeaders, isLinkedMedia, isStillAsset, LOCAL_MEDIA_INPUT, resolveMediaFileAsync, restoredTransitionFile, type FfprobeOutput } from "@scarlet/render";
 import {
   captionTracks, exactRate, handoffFileNames, handoffLosses, handoffRateWarnings, handoffReadMe, isDropFrameRate,
-  styledCaptionFile, parseColor, timecodeFrames, timelineToSrt, toFcpxml, toOtio, usedMedia, type HandoffSource, type Project, type Timeline,
+  styledCaptionFile, parseColor, timecodeFrames, timelineToSrt, toFcpxml, toOtio, toPremiereXml, usedMedia, type HandoffSource, type Project, type Timeline,
 } from "@scarlet/timeline";
 import type { HandoffFile, HandoffResponse } from "@scarlet/shared";
 import { z } from "zod/v3";
@@ -42,7 +42,8 @@ async function probeForHandoff(file: string, info: BigIntStats, signal?: AbortSi
     const video = streams.find(s => s.codec_type === "video" && s.disposition?.attached_pic !== 1);
     const timecode = streams.find(s => s.codec_type === "data" && s.tags?.timecode)?.tags?.timecode ?? video?.tags?.timecode ??
       json.format?.tags?.timecode;
-    return { timecode, audioStreams: audio.length, channels: audio[0]?.channels, sampleRate: Number(audio[0]?.sample_rate) || undefined };
+    return { timecode, audioStreams: audio.length, channels: audio[0]?.channels, sampleRate: Number(audio[0]?.sample_rate) || undefined,
+      audioStreamChannels: audio.map(stream => stream.channels || 2) };
   } catch (error) {
     signal?.throwIfAborted();
     // A file ffprobe can't read still goes in the folder; it starts at zero.
@@ -72,7 +73,12 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
   const colors = [...new Set(timeline.tracks.flatMap(track => track.clips.flatMap(clip => clip.kind === "color" && parseColor(clip.color) ? [clip.color] : [])))];
   const packIds = [...new Set(timeline.tracks.flatMap(track => track.clips.flatMap(clip =>
     clip.kind === "media" && clip.transitionIn?.type === "pack" && clip.transitionIn.packId ? [clip.transitionIn.packId] : [])))];
-  const packs = packIds.map(id => getTransitionPack(ctx, id)).filter((hit): hit is NonNullable<typeof hit> => !!hit);
+  const packs = [];
+  for (const id of packIds) {
+    const file = await restoredTransitionFile(ctx.paths.media(project.id), id);
+    const hit = file ? { file, pack: { fileName: basename(file), name: id, path: basename(file) } } : getTransitionPack(ctx, id);
+    if (hit) packs.push(hit);
+  }
   const names = handoffFileNames([
     ...assets.map(a => extname(a.name) ? a.name : `${a.name}${extname(a.path)}`),
     ...colors.map(color => `Solid ${color.replace(/^#/, "")}.png`),
@@ -105,7 +111,7 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
       timecode: frames ? { frames, rate: tcRate, dropFrame: /[;,]/.test(probed.timecode!) && isDropFrameRate(tcRate) } : undefined,
       rate, width: asset.width, height: asset.height,
       hasVideo: asset.kind !== "audio", hasAudio: asset.kind === "audio" || (asset.kind === "video" && asset.hasAudio !== false),
-      audioChannels: probed.channels, audioRate: probed.sampleRate, audioStreams: probed.audioStreams,
+      audioChannels: probed.channels, audioRate: probed.sampleRate, audioStreams: probed.audioStreams, audioStreamChannels: probed.audioStreamChannels,
       duration: asset.duration ?? 0, still: isStillAsset(asset) || (asset.kind === "graphic" && !asset.duration),
     });
     files.push({ path: `Media/${names[i]}`, source: file, size });
@@ -144,9 +150,10 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
     files.push({ path: `Media/${name}`, source: file, size });
   }
 
-  const fcpxml = `${base}.fcpxml`, otio = `${base}.otio`;
+  const fcpxml = `${base}.fcpxml`, otio = `${base}.otio`, premiere = `${base} Premiere.xml`;
   files.unshift(
     { path: fcpxml, text: toFcpxml(project, timeline, sources, { colorStills }) },
+    { path: premiere, text: toPremiereXml(project, timeline, sources, colorStills) },
     { path: otio, text: JSON.stringify(toOtio(project, timeline, { sources }), null, 2) },
   );
   const captions = captionTracks(timeline);
@@ -169,7 +176,7 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
   }
   files.push({ path: "Read me.txt", text: handoffReadMe({
     processedAudio: audio?.files.map(file => file.path),
-    projectName: project.name, timelineFiles: { fcpxml, otio }, captionFiles, styledFiles,
+    projectName: project.name, timelineFiles: { fcpxml, otio, premiere }, captionFiles, styledFiles,
     losses: handoffLosses(project, timeline, sources), warnings: handoffRateWarnings(project, timeline, sources),
   }) });
   ctx.log(`[export] hand-off of ${logId(project.id)} ready in ${humanDuration(Date.now() - started)}: ${assets.length} footage ${assets.length === 1 ? "file" : "files"}`

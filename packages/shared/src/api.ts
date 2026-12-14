@@ -27,7 +27,7 @@
  *
  *  Media
  *   POST   /projects/:id/media      multipart (file, kind?, provenance?) → { media: MediaAsset }   (ingest: probe, hash, proxy, waveform, transcript; MediaAsset.status tracks progress)
- *   POST   /media/expand-paths      { paths }            → ExpandMediaPathsResponse   (expand dropped folders into their video files; files and URLs pass through)
+ *   POST   /media/expand-paths      { paths }            → ExpandMediaPathsResponse   (expand dropped folders into their media and reference files; files and URLs pass through)
  *   POST   /projects/:id/media/import { path | url }     → { media: MediaAsset }      (server-side path or Drive/HTTP URL)
  *   GET    /projects/:id/media                           → { media: MediaAsset[] }
  *   DELETE /projects/:id/media/:mediaId                  → {}                 (a file Scarlet couldn't read; 409 when a version of the video uses it, a request is at work in the project, or the file was read)
@@ -99,7 +99,7 @@
  *   GET    /skills?projectId=&taskId=&view=              → { skills: Skill[] }
  *
  *  Graphics and the style guide
- *   POST   /projects/:id/web-captures { url, width?, height?, scale?, fullPage?, locate? } → { png, title, url, text, width, height, scale, headings, quotes? }
+ *   POST   /projects/:id/web-captures { url, width?, height?, scale?, fullPage?, locate? } → { png, title, url, text, width, height, scale, headings, quotes?, postLinks? }
  *   POST   /projects/:id/graphics   multipart (options: GraphicRenderRequest, html?, asset*) → GraphicRenderResponse
  *   GET    /projects/:id/graphics/:mediaId               → { html, source, width, height, fps, duration }
  *   PUT    /projects/:id/style-guide SaveStyleGuideRequest → { styleGuide: StyleGuide }   (replaces the project's guide)
@@ -137,7 +137,7 @@
 import { z } from "zod/v3";
 import { AlphaFeatures } from "./alpha.js";
 import { CheckIn } from "./checkIn.js";
-import { DEFAULT_TASK_MODELS, MediaModelSetting, TASK_MODELS_MAX, TaskModelType } from "./taskModels.js";
+import { DEFAULT_TASK_MODELS, TaskModelChoices, TaskModelConfiguration } from "./taskModels.js";
 
 /** The longest "Talking to you" the editor can write: a few short lines of how they like to be spoken to. */
 export const TALKING_TO_YOU_MAX = 2000;
@@ -147,6 +147,7 @@ import {
   DEFAULT_PREVIEW_HEIGHT,
   Id,
   LocalTranscriptionModel,
+  MediaFolderPath,
   Project,
   ProjectSettings,
   stableStringify,
@@ -229,6 +230,7 @@ export const CreateProjectRequest = z.object({
 });
 export const ThreadDisposition = z.object({ done: z.boolean(), revision: z.string().max(2048) });
 export const UpdateProjectRequest = z.object({
+  mediaFolder: z.object({ action: z.enum(["create", "remove"]), folder: MediaFolderPath }).optional(),
   chatModel: Project.shape.chatModel,
   mediaPaused: z.boolean().optional(),
   /** Only initialize a new project’s format while it still matches the creation snapshot. */
@@ -290,8 +292,10 @@ export interface MusicReading {
 /** One file of the folder an editor takes to another app: its text, or a copy of a file in Scarlet's library. */
 export type HandoffFile = { path: string; text: string } | { path: string; source: string; size: number };
 
-/** Dropped paths expanded for media import: folders become the video files inside them; files and links pass through. */
+/** Dropped paths expanded for media import: folders become the media and references inside them; files and links pass through. */
 export interface ExpandMediaPathsResponse {
+  /** By source file, the project-relative folder to display. Individual files remain at the drop destination. */
+  fileFolders?: Record<string, string>;
   files: string[];
   folders: number;
   emptyFolders: Array<{ path: string; name: string }>;
@@ -401,7 +405,7 @@ const HardwareEncoder = z.enum(["none", "auto", "nvenc", "qsv", "videotoolbox"])
 const ExportOptions = z.object({
   height: z.number().int().min(2).max(16384).multipleOf(2).optional(),
   omitCaptions: z.boolean().optional(),
-  /** Original quality: encode in software at about the source's own rate, with 320 kb/s sound. A larger file than a delivery render. */
+  /** Original quality preserves HDR and uses 320 kb/s sound. */
   bestQuality: z.boolean().optional(),
 });
 
@@ -442,6 +446,7 @@ export const Render = z.object({
   /** Settings captured when queued. Older render rows lack these fields. */
   projectSettings: ProjectSettings.optional(),
   hwaccel: HardwareEncoder.optional(),
+  accelerateHdrExports: z.literal(true).optional(),
   range: TimeRange.nullable().default(null),
   /** A shorter playback file uses its complete section's picture and sound clocks. */
   playbackSection: TimeRange.optional(),
@@ -567,6 +572,8 @@ export interface MediaPreferencePrompt {
 
 /** Recent import outcomes, newest first. Only the local editor receives the absolute folder path. */
 export interface WatchedFolder {
+  recursive?: boolean;
+  mediaFolder?: string;
   id: string;
   name: string;
   folder?: string;
@@ -671,6 +678,7 @@ export const ServerSettings = z.object({
     /** Set when `concurrency` is saved; until then the engine sizes it to the computer (`renderConcurrency`). */
     concurrencyChosen: z.boolean().optional(),
     hwaccel: HardwareEncoder.default("auto"),
+    accelerateHdrExports: z.boolean().optional(),
   }),
   /** Default agent for new tasks when the UI doesn't pick one. */
   defaultAgent: AgentId.default("claude"),
@@ -695,22 +703,25 @@ export const ServerSettings = z.object({
    * Which model hears audio for a request whose own model can't hear: "auto" (the best one signed in), "off", or
    * one model as "agent:model" (`chooseListener`). Shown as Hearing in Settings → Models.
    */
-  listening: MediaModelSetting.default("auto"),
+  listening: TaskModelChoices.shape.listening.default("auto"),
   /**
    * Which model watches video for a request whose own model can't: "auto" (the best one signed in), "off", or
    * one model as "agent:model" (`chooseWatcher`). Shown as Vision in Settings → Models.
    */
-  watching: MediaModelSetting.default("auto"),
+  watching: TaskModelChoices.shape.watching.default("auto"),
   /**
    * Which helper generates or edits images through its harness's built-in image generator: "auto", "off", or
    * one entry as "agent:model" (`chooseImageGenerator`). Shown as Image generation in Settings → Models.
    */
-  imageGeneration: MediaModelSetting.default("auto"),
+  imageGeneration: TaskModelChoices.shape.imageGeneration.default("auto"),
   /**
    * Kinds of work the editor gives to a model of their choosing, each with what counts as it (Settings → Models → Task
    * models). The model running a request hands such work to that model with `hand_off`. "same" leaves it with the chat's.
    */
-  taskModels: z.array(TaskModelType).max(TASK_MODELS_MAX).default(DEFAULT_TASK_MODELS),
+  taskModels: TaskModelChoices.shape.taskModels.default(DEFAULT_TASK_MODELS),
+  taskModelConfigurations: z.array(TaskModelConfiguration)
+    .refine(items => new Set(items.map(item => item.id)).size === items.length, "Repeated task model configuration.")
+    .optional(),
   /** How local footage is stored on import: instant clone when free or leave in place (`auto`), always leave in place (`link`), or always copy (`copy`). */
   mediaStorage: MediaStorageMode.default("auto"),
   /** Additional local folders whose videos are offered when selecting footage from another computer. Scarlet's default video folder is always included. */

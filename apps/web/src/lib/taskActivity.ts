@@ -118,7 +118,7 @@ export const TIDYING = "Tidying up its notes";
 // free-form commentary and diagnostics, which shouldn't displace a useful label.
 function progressLabel(text: string): string | undefined {
   const heading = text.trim().split(/[:;.!?…\n—]/, 1)[0]?.trim().replace(/\s+/g, " ").replace(/^found \d+ /i, "Found ") ?? "";
-  if (technical.test(heading) || command.test(heading)) return;
+  if (!readsPlain(heading)) return;
   if (heading.length <= 48 && /^(?:[a-z]+ing|found|read|check|inspect|find|trim|cut|review|apply|render|export)(?: [\p{L}\p{N}][\p{L}\p{N}’'-]*){1,2}$/iu.test(heading)) {
     return heading.charAt(0).toUpperCase() + heading.slice(1);
   }
@@ -252,13 +252,24 @@ export function taskActivityLabel(event: TaskEvent, waits: ReadonlySet<string> =
   }
 }
 
-const technical = /[{}`\n\r\\]|<\/?[a-z!][^<>]*>|[-=]>|https?:\/\/|\b\w+_\w+|(?:^|\s)\/\S|\b(?:MCP|stdout|stderr|JSON|ffmpeg|ffprobe|stack trace|tool call|exit code|API endpoint)\b/i;
+const technical = /[{}`\n\r\\]|<\/?[a-z!][^<>]*>|[-=]>|https?:\/\/|\b\w+_\w+|(?:^|\s)\/\S|\b(?:MCP|stdout|stderr|JSON|stack trace|tool call|exit code|API endpoint)\b/i;
 const command = /(?:^|\s)(?:[$%] |(?:bash|zsh|git|npm|pnpm|npx|node|python3?|curl|cargo|sudo|exec_command|ls|cd|chmod|mkdir)\s+\S)|^(?:ran|running|executed) (?:the )?(?:terminal |shell )?commands?\b|&&|\|\|/i;
 
 const webAddress = /https?:\/\/[^\s<>"”’]+/g;
 
-/** Whether words read as a sentence for the editor, rather than a command, a path or what a tool printed. */
-export const readsPlain = (text: string) => !technical.test(text) && !command.test(text);
+// A reply or a preview failure can tell the editor which video tool needs updating. Keep
+// commands, file arguments and version banners out of it. Progress labels stay stricter.
+const videoTool = /\bff(?:mpeg|probe)\b/i;
+const videoCommand = /\bff(?:mpeg|probe)(?:\.exe)?\s+(?:-|["']|https?:\/\/|\S*\.[a-z]\w+\b)|\b(?:apt(?:-get)?|brew)\s+install\b/i;
+const videoOutput = /^(?:ran |running |executed )?ff(?:mpeg|probe)(?:\.exe)?(?:[.!]?$|:|\s+exited\b|\s+version .*\bcopyright\b)/i;
+
+export function readsPlain(text: string, context: "progress" | "reply" | "failure" = "progress") {
+  // The chat turns web addresses in replies into links. Check file and URL arguments
+  // against the original text so an invocation like "ffprobe https://…" stays hidden.
+  const words = context === "reply" ? text.replace(webAddress, "link") : text;
+  if (technical.test(words) || command.test(words)) return false;
+  return !videoTool.test(words) || (context !== "progress" && !videoCommand.test(text) && !videoOutput.test(text));
+}
 
 const savedPlaybackAllClear = /^(?:the )?playback (?:audio|repeat) check found no (?:outstanding accidental )?repeats[.!]?(?: no edits were needed[.!]?)?$/i;
 
@@ -284,12 +295,10 @@ export function editConfirmation(value?: string | null, instruction?: string, mo
     if (!line.trim() && mode === "full" && lines.at(-1)) lines.push("");
     const sentences: string[] = [];
     for (const part of line.trim().replace(/^[-*]\s+/, "").split(/(?<=[.!?])\s+/u)) {
-      const text = part.trim().replace(/\*\*/g, "");
-      // A web address Scarlet gives the editor is part of what it says, and the chat makes it a link: a sentence isn't
-      // left out for holding one. Scarlet's answer to "find both of those clips" was its two links, and the chat showed
-      // neither (2026-11-23).
-      const words = text.replace(webAddress, "link");
-      if (!text || (mode === "brief" && text.length > 320) || technical.test(words) || command.test(words) || normalize(text) === requested) continue;
+      // Strip inline formatting only from video tool names and versions, never from commands.
+      const plain = part.trim().replace(/\*\*/g, "");
+      const text = videoTool.test(plain) ? plain.replace(/`((?:ff(?:mpeg|probe) ?)?v?\d+(?:\.\d+)*\+?|ff(?:mpeg|probe))`/gi, "$1") : plain;
+      if (!text || (mode === "brief" && text.length > 320) || !readsPlain(text, "reply") || normalize(text) === requested) continue;
       const sentence = /[.!?…”"]$/.test(text) ? text : text + ".";
       if (seen.has(sentence)) continue;
       seen.add(sentence);

@@ -1826,6 +1826,17 @@ describe("a doubt a later request raises about an edit already in the video", ()
     expect(afterResolve[0]).toMatchObject({ changeId: "chg_sponsor", spot: 0, label: "Placed sponsor segue" });
   });
 
+  it("keeps the source of a later linked save on its own span", () => {
+    const first = { ...change, taskId: "paired", reviewGroup: "placement",
+      timelineEdits: [{ label: "First", range: { start: 12, end: 15 } }] };
+    const later = { ...first, id: "later", fromVersion: "v1", toVersion: "v2", createdAt: "2026-01-02T00:00:00Z",
+      timelineEdits: [{ label: "Second", range: { start: 42, end: 47 } }] };
+    const edits = threadTimeline(thread([first, later]), head, links, () => earlier, 30);
+    expect(edits).toMatchObject([{ changeId: first.id, affected: [
+      { start: 12, end: 15 }, { start: 42, end: 47, changeId: later.id },
+    ] }]);
+  });
+
   it("retains the separate working-cut stretches behind one review decision after a ripple", () => {
     const saved = { ...change, reviewGroup: "paired changes", timelineEdits: [
       { label: "First", range: { start: 10, end: 12 } },

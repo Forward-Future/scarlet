@@ -180,9 +180,10 @@ export interface ChangedSpot {
 /**
  * Spots that look or sound different between two versions, each paired with
  * the matching range on the old version. A cut that only shifts later clips
- * earlier is one spot at the cut point, not "everything after it".
+ * earlier is one spot at the cut point, not "everything after it". Use fixedClock
+ * when both versions are already aligned and moving a shot must count at both ends.
  */
-export function changedSpots(before: Timeline, after: Timeline, opts: { gap?: number; fps?: number } = {}): ChangedSpot[] {
+export function changedSpots(before: Timeline, after: Timeline, opts: { gap?: number; fps?: number; fixedClock?: boolean } = {}): ChangedSpot[] {
   const { gap = 0.5, fps = 30 } = opts;
   const identicalTracks = sameTracks(before, after);
   const sameCanvas = before.background === after.background
@@ -190,8 +191,8 @@ export function changedSpots(before: Timeline, after: Timeline, opts: { gap?: nu
     && stableStringify(before.audioEffects ?? []) === stableStringify(after.audioEffects ?? []);
   if (identicalTracks && sameCanvas) return [];
   const identity: TimeMap = t => t;
-  const toBefore = identicalTracks ? identity : sourceTimeMap(after, before, fps);
-  const toAfter = identicalTracks ? identity : sourceTimeMap(before, after, fps);
+  const toBefore = identicalTracks || opts.fixedClock ? identity : sourceTimeMap(after, before, fps);
+  const toAfter = identicalTracks || opts.fixedClock ? identity : sourceTimeMap(before, after, fps);
   const tracksBefore = indexedLayers(before);
   const tracksAfter = indexedLayers(after);
   const durA = timelineDuration(after);

@@ -255,6 +255,30 @@ describe("fastFileStream", () => {
     expect(resolveSupportedMime(avc.codecs)).toBe('video/mp4; codecs="avc1.64001f,mp4a.40.2"');
   });
 
+  it("assembles a large split media box without recopying its entire prefix on every read", () => {
+    const framer = new BoxFramer();
+    const payload = Uint8Array.from({ length: 64 * 1024 }, (_, i) => i % 251);
+    const extended = box("mdat", new Uint8Array(8), payload);
+    const header = new DataView(extended.buffer, extended.byteOffset);
+    header.setUint32(0, 1);
+    header.setBigUint64(8, BigInt(extended.byteLength));
+    const next = box("moof");
+    const input = new Uint8Array([...extended, ...next]);
+    const boxes: ReturnType<BoxFramer["push"]> = [];
+    const copies = vi.spyOn(Uint8Array.prototype, "set");
+    let written = 0;
+    try {
+      // Both halves of the long header straddle reads. The final read includes the next box.
+      for (const [start, end] of [[0, 3], [3, 12], [12, 17]] as const) boxes.push(...framer.push(input.subarray(start, end)));
+      for (let i = 17; i < input.length; i += 513) boxes.push(...framer.push(input.subarray(i, i + 513)));
+      written = copies.mock.calls.reduce((n, [bytes]) => n + bytes.length, 0);
+    } finally { copies.mockRestore(); }
+    expect(written).toBeLessThan(input.length * 4);
+    expect(boxes.map(b => b.type)).toEqual(["mdat", "moof"]);
+    expect(Buffer.from(boxes[0]!.bytes).equals(extended)).toBe(true);
+    expect(boxes[1]!.bytes).toEqual(next);
+  });
+
   it("engages MSE on >2× playback on macOS WebKit, skips <=2×, aborts on pause, and restores direct on 1× resume", async () => {
     vi.stubGlobal("MediaSource", FakeMediaSource);
     Object.defineProperty(navigator, "userAgent", {

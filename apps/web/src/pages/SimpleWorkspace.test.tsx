@@ -144,7 +144,7 @@ const editRows = () => [...editsColumn()?.querySelectorAll<HTMLButtonElement>(`.
 const rowNamed = (text: string) => editRows().find(r => r.textContent?.includes(text))!;
 /** How many edits ask for the editor, as the column's heading says it (excluding conversation rows). */
 const waitingCount = () => {
-  const total = Number(container.querySelector(".simple-header h2.review-sec .review-sec-num")?.textContent ?? 0);
+  const total = Number(container.querySelector(".review-rail > h2.review-sec .review-sec-num")?.textContent ?? 0);
   const convs = editsColumn().querySelectorAll(".review-rail-list .conversation-row").length;
   const n = Math.max(0, total - convs);
   return n > 0 ? `${n} ${n === 1 ? "needs" : "need"} you` : null;
@@ -1160,6 +1160,33 @@ it("says Revising… on the row of an edit the editor had kept while Scarlet rev
   expect(wrap.querySelector(".review-work-elapsed-time")?.textContent).toBeTruthy();
 });
 
+it("keeps each working edit on its own step when another edit in the conversation hands off work", async () => {
+  earlierRequestOnly();
+  const threadId = threadWith("chg_approved_2").id;
+  const base = buildDb().tasks.find(t => t.id === "task_done")!;
+  const startedAt = new Date(Date.now() - 439_000).toISOString();
+  const revision = (id: string, editIndex: number): Task => ({
+    ...base, id, state: "running", createdAt: startedAt, startedAt, finishedAt: undefined, summary: null, changeIds: [],
+    context: { changeId: "chg_approved_2", editIndex, threadId, message: "Adjust the timing" },
+  });
+  const captions = revision("tsk_captions", 1), wrap = revision("tsk_wrap", 2);
+  const helper: Task = { ...wrap, id: "tsk_graphics", kind: "hand_off",
+    context: { checksTaskId: wrap.id, handOff: { typeId: "graphics", name: "Motion graphics", brief: "Animate the title" } } };
+  data = { ...data, tasks: [...data.tasks, captions, wrap], handOffs: [helper], taskEvents: {
+    ...data.taskEvents,
+    [captions.id]: [{ type: "tool", text: "captions_generate", at: startedAt }],
+    [wrap.id]: [{ type: "tool", text: "hand_off", at: startedAt }],
+    [helper.id]: [{ type: "log", text: "Session started", at: new Date().toISOString(), data: { kind: "init" } }],
+  } };
+  useProjectStore.setState({ current: data });
+  await show();
+  await showPart("Working");
+  const steps = () => Object.fromEntries(columnRows("Working").map(row => [columnWords(row), rowDetail(row)]));
+  expect(steps()).toEqual({ captions: "Making captions", wrap: "Working on motion graphics" });
+  await event(d => ({ ...d, taskEvents: { ...d.taskEvents, [helper.id]: [{ type: "tool", text: "graphic_render" }] } }));
+  expect(steps()).toEqual({ captions: "Making captions", wrap: "Drawing a graphic" });
+});
+
 it("takes the card off an edit sent back for revision until its new version lands, which asks for a look again", async () => {
   earlierRequestOnly();
   await show();
@@ -1837,6 +1864,52 @@ it("keeps the review bar red for a tool Keep but clears it for an editor Keep", 
   expect(dots()).toEqual(["1150px"]);
 });
 
+for (const reviews of [false, true]) {
+  it(`keeps the scrub bar visible while Scarlet saves an edit (review rows ${reviews ? "on" : "off"})`, async () => {
+    if (reviews) enableReviewBar();
+    else sizeScrubber();
+    appliedEdits();
+    await show();
+    const bar = () => container.querySelector(".watch-viewport > .review-bar .review-bar-slider");
+    const original = bar()!;
+    expect(original.getAttribute("aria-valuemax")).toBe("16");
+    // The save reaches the workspace before the updated timeline.
+    await event(d => ({ ...d, project: { ...d.project, head: "ver_shorter" } }));
+    expect(bar()).toBe(original);
+    expect(original.getAttribute("aria-label")).toBe(reviews ? "Review bar" : "Full video scrubber");
+    expect(original.getAttribute("aria-valuemax")).toBe("16");
+    await event(d => ({ ...d, timeline: { ...applyOps(d.timeline!, [{ op: "rippleDelete", start: 2, end: 3 }]), version: "ver_shorter" } }));
+    expect(bar()).toBe(original);
+    expect(original.getAttribute("aria-valuemax")).toBe("15");
+    await pressReviewBar(800, 2);
+    expect(usePlayerStore.getState().time).toBe(7.5);
+  });
+}
+
+it("scrubs and labels raw footage before the first edit, then switches to the edited video", async () => {
+  sizeScrubber();
+  const edited = data;
+  const file = data.media.find(m => m.kind === "video")!;
+  data = { ...data, project: { ...data.project, head: null }, timeline: null, tasks: [], changes: [], notes: [] };
+  useProjectStore.setState({ current: data });
+  await show();
+  const scrubber = () => container.querySelector('.watch-viewport [aria-label="Full video scrubber"]');
+  expect(container.querySelector('[aria-label="Source preview"]')).toBeTruthy();
+  expect(scrubber()).toBeTruthy();
+  expect(scrubber()?.getAttribute("aria-valuemax")).toBe(String(file.duration));
+  const label = () => container.querySelector<HTMLElement>(".monitor-playback .monitor-source");
+  expect(label()?.textContent).toBe("Original footage");
+  await act(async () => { label()!.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
+  expect(document.querySelector(".button-tip")?.textContent).toBe("You’re watching the original recording. Scarlet’s edits aren’t shown yet.");
+  await act(async () => { label()!.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" })); });
+  expect(document.querySelector(".button-tip")).toBeNull();
+  await pressReviewBar(800, 2);
+  expect(usePlayerStore.getState().time).toBeCloseTo(file.duration! / 2);
+  await event(() => edited);
+  expect(scrubber()?.getAttribute("aria-valuemax")).toBe(String(timelineDuration(edited.timeline!)));
+  expect(label()).toBeNull();
+});
+
 it("keeps a full-video scrubber at every zoom when the review rows are off", async () => {
   sizeScrubber();
   appliedEdits();
@@ -2431,6 +2504,7 @@ it.each([
   const seek = vi.spyOn(player, "seek");
   await show();
   await click(suggestion(ready.id));
+  expect(container.querySelector('[aria-label="Full video scrubber"]')?.getAttribute("aria-valuemax")).toBe("30");
   seek.mockClear();
   await click(compareButton(container.querySelector('[aria-label="Suggestion"]')!));
   // A moved passage plays on the working cut. A removed passage can only be reviewed on its saved Before.
@@ -5252,7 +5326,7 @@ it("keeps project usage one icon wide after editing and updates the open breakdo
   expect(button.textContent).toBe("");
   expect(button.querySelector("svg")).not.toBeNull();
   const price = (0.14).toLocaleString(undefined, { style: "currency", currency: "USD" });
-  expect(button.title).toBe(`Project usage · 12K tokens · ${price} est.`);
+  expect(button.title).toBe(`Project usage\n12K tokens\n${price} est.`);
   expect(dialog()).toBeNull();
   await click(button);
   expect(document.activeElement).toBe(dialog());
@@ -5265,11 +5339,11 @@ it("keeps project usage one icon wide after editing and updates the open breakdo
   await act(async () => useProjectStore.getState().applyEvent({
     type: "task.usage", projectId: PRJ, taskId: done.id, usage: { ...usage, inputTokens: 11000, totalTokens: 13000, estimatedApiCostUsd: null },
   }));
-  expect(button.title).toBe("Project usage · 13K tokens · Cost unavailable");
+  expect(button.title).toBe("Project usage\n13K tokens\nCost unavailable");
   expect(dialog()!.querySelector("dd")?.textContent).toBe((13000).toLocaleString());
   expect(dialog()!.textContent).toContain("Unavailable");
   await act(async () => useProjectStore.setState(state => ({ current: { ...state.current!, taskUsageStatus: "error" } })));
-  expect(button.title).toBe("Project usage · History unavailable");
+  expect(button.title).toBe("Project usage\nHistory unavailable");
   expect(dialog()!.textContent).toContain("These figures may be incomplete.");
   expect(dialog()!.textContent).not.toContain("Total tokens");
   await act(async () => { dialog()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
@@ -5541,27 +5615,96 @@ it("keeps a new video’s preparation visible in Media when a background preview
   expect(lineDrawn(mediaLine())).toBe(71);
 });
 
-it("warns about pressure above the edit, keeps it visible in Media and clears on recovery", async () => {
+const problemsButton = () => container.querySelector<HTMLButtonElement>('.simple-header button[aria-label="Computer problems"]');
+const problemsPanel = () => container.querySelector<HTMLElement>('[role="dialog"][aria-label="Computer problems"]');
+
+it("filters short memory dips and keeps a separate problems button steady through brief recoveries", async ({ onTestFinished }) => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
   await show();
-  const banner = () => document.querySelector(".resource-warning");
-  expect(banner()).toBeNull();
+  const report = (memory?: "low") => act(async () =>
+    useProjectStore.getState().applyEvent({ type: "project.resources", projectId: PRJ, resources: { memory } }));
+  const wait = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+  for (let i = 0; i < 2; i++) {
+    await report("low");
+    await wait(6_000);
+    expect(problemsButton()).toBeNull();
+    expect(mediaButton().title).toBe("Media");
+    await report();
+    await wait(2_000);
+  }
+  await report("low");
+  await wait(8_000);
+  const button = problemsButton()!;
+  expect(button.title).toBe("Low memory on this computer\nClose unused apps to free up memory.");
+  expect(mediaButton().classList.contains("needs-you")).toBe(false);
+  expect(mediaButton().title).toBe("Media");
+  expect(container.querySelector(".simple-rail > .simple-banner")).toBeNull();
+  await click(button);
+  const panel = problemsPanel()!;
+  expect(document.activeElement).toBe(panel);
+  expect(panel.textContent).toContain("Close unused apps");
+  await report();
+  await wait(10_000);
+  await report("low");
+  await wait(6_000);
+  expect(problemsButton()).toBe(button);
+  expect(problemsPanel()).toBe(panel);
+  await report();
+  await wait(15_000);
+  expect(problemsButton()).toBeNull();
+  expect(problemsPanel()).toBeNull();
+});
+
+it("reports critical memory immediately, updates the open panel and clears it when switching projects", async () => {
+  await show();
+  await act(async () => useProjectStore.setState({ current: { ...data, resources: { memory: "critical" } } }));
+  expect(container.querySelector('.computer-problems [role="alert"]')?.textContent).toContain("Waiting jobs resume automatically.");
+  await click(problemsButton()!);
+  await act(async () => useProjectStore.setState({ current: { ...data, resources: { memory: "low" } } }));
+  expect(problemsPanel()?.textContent).toContain("Low memory on this computer");
+  expect(problemsPanel()?.textContent).not.toContain("resume");
+  await act(async () => useProjectStore.setState({ current: { ...data, id: "prj_other" } }));
+  expect(problemsButton()).toBeNull();
+  expect(problemsPanel()).toBeNull();
+});
+
+it("names the linked computer and explains held transcription alongside disk pressure", async () => {
+  vi.spyOn(await import("../lib/client"), "activeDevice", "get").mockReturnValue("11111111-1111-4111-8111-111111111111");
+  vi.spyOn(await import("../lib/linkedDevices"), "cachedComputer").mockReturnValue({ name: "MacBook Pro" });
+  const task: Task = { ...data.tasks[0]!, kind: "transcribe", state: "running", context: { mediaId: data.media[0]!.id },
+    progress: { stage: "queued", fraction: 0, blockedBy: "memory" } };
+  const disk = { level: "low" as const, freeBytes: 8 * 1024 ** 3, criticalBytes: 4 * 1024 ** 3 };
+  useProjectStore.setState({ current: { ...data, tasks: [task], resources: { memory: "critical", disk } } });
+  await show();
+  expect(problemsButton()?.title).toContain("Low disk space and memory on MacBook Pro");
+  await click(problemsButton()!);
+  expect(problemsPanel()?.textContent).toContain("Free up space on the library drive to avoid delays.");
+  expect(problemsPanel()?.textContent).toContain("Close unused apps");
+  expect(problemsPanel()?.textContent).toContain("Transcription will resume automatically.");
+});
+
+it("shows disk advice on the problems icon and leaves Media clear", async () => {
+  await show();
   const disk = { level: "critical" as const, freeBytes: 1.5 * 1024 ** 3, criticalBytes: 4 * 1024 ** 3 };
   await act(async () => useProjectStore.setState({ current: { ...data, resources: { disk } } }));
-  expect(banner()?.getAttribute("role")).toBe("alert");
-  expect(banner()?.textContent).toContain("Low disk space on this computer · 1.50 GB free");
-  expect(banner()?.textContent).toContain("Free up at least 2.50 GB on the library drive.");
-  expect(mediaButton().title).toBe("Media · Low disk space");
-  expect(mediaButton().classList.contains("needs-you")).toBe(true);
+  const button = problemsButton()!;
+  expect(button.title).toContain("Low disk space on this computer · 1.50 GB free");
+  expect(button.title).toContain("Free up at least 2.50 GB on the library drive.");
+  expect(mediaButton().title).toBe("Media");
+  await click(button);
+  await act(async () => { problemsPanel()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(problemsPanel()).toBeNull();
+  expect(document.activeElement).toBe(button);
+  await click(button);
+  expect(problemsPanel()).not.toBeNull();
+  await act(async () => { mediaButton().dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); });
+  expect(problemsPanel()).toBeNull();
   await openMedia();
-  expect(document.querySelectorAll(".resource-warning")).toHaveLength(1);
-  expect(document.querySelector("dialog .resource-warning")?.textContent).toContain("Waiting jobs resume automatically.");
-  await act(async () => useProjectStore.setState({ current: { ...data, resources: { memory: "low" } } }));
-  expect(banner()?.getAttribute("role")).toBe("status");
-  expect(banner()?.textContent).toContain("Low memory on this computer");
-  expect(banner()?.textContent).not.toMatch(/disk|resume/i);
+  expect(document.querySelector("dialog")?.textContent).not.toContain("Low disk space");
+  expect(problemsButton()).toBe(button);
   await act(async () => useProjectStore.setState({ current: data }));
-  expect(banner()).toBeNull();
-  expect(mediaButton().classList.contains("needs-you")).toBe(false);
+  expect(problemsButton()).toBeNull();
 });
 
 it("marks Media (and not ⋯) when a file couldn't be read or a transcription stopped, and not otherwise", async () => {
@@ -6131,14 +6274,14 @@ it("marks the menu while a rule waits in Learnings, and lists each with its skil
     .toEqual([["Approve", "btn-primary"], ["Decline", "edit-card-icon"]]);
   await click(buttonIn(rows[0]!, "Approve")!);
   // It is saved by the model chosen now, whichever one the request ran on.
-  expect(approveLearning).toHaveBeenCalledWith("lrn_a", "skl_dialogue", { agent: "claude", model: "opus" });
+  expect(approveLearning).toHaveBeenCalledWith("lrn_a", { skillId: "skl_dialogue", agent: "claude", model: "opus" });
   await click(rows[1]!.querySelector('[aria-label="Decline"]')!);
   expect(declineLearning).toHaveBeenCalledWith("lrn_b");
   // The editor can send a rule to another skill.
   await click(rows[1]!.querySelector('[role="combobox"]')!);
   await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "dialogue-pass")!);
   await click(buttonIn(rows[1]!, "Approve")!);
-  expect(approveLearning).toHaveBeenLastCalledWith("lrn_b", "skl_dialogue", { agent: "claude", model: "opus" });
+  expect(approveLearning).toHaveBeenLastCalledWith("lrn_b", { skillId: "skl_dialogue", agent: "claude", model: "opus" });
   // Those passages are in the skill the rule was offered for. Sent to another, it replaces none of them.
   await click(rows[0]!.querySelector('[role="combobox"]')!);
   await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "frame-screen")!);
@@ -6396,6 +6539,80 @@ it("says Saving while Scarlet works an approved rule into its skill, why one was
   await act(async () => useProjectStore.setState({ current: data }));
   expect(moreButton().querySelector(".needs-you")).toBeNull();
   expect(container.querySelector(".learn-empty")?.textContent).toContain("Nothing to learn yet.");
+});
+
+const keepException = { label: "Keep the pause", rule: "Shorten pauses except before a punchline." };
+const replaceException = { label: "Shorten it too", rule: "Shorten all pauses, even before a punchline.", replaces: ["Leave a long pause before a punchline."] };
+const question = { question: "Should I still leave a pause before a punchline?", choices: [keepException, replaceException] };
+
+it("asks a short question in Learnings and previews only the chosen wording and replacements before approval", async () => {
+  useSkillsStore.setState({ skills: [skillNamed("skl_dialogue", "dialogue-pass")], status: "ready", error: null });
+  const pending = learning("lrn_a", { rule: "Shorten all pauses.", clarification: question, error: "A long explanation from an earlier save." });
+  const approve = vi.spyOn(api, "approveLearning").mockResolvedValue({ learning: { ...pending, ...replaceException, state: "saving", clarification: undefined } });
+  useProjectStore.setState({ current: { ...data, learnings: [pending] } });
+  await show();
+  await openMenu();
+  await click(menuRow("Learnings"));
+  const row = container.querySelector<HTMLElement>(".learn-item")!;
+  const submit = buttonIn(row, "Approve")!;
+  expect(row.querySelector(".learn-question p")?.textContent).toBe(question.question);
+  expect(row.querySelector(".learn-problem")).toBeNull();
+  expect(row.querySelector('[aria-pressed="true"]')).toBeNull();
+  expect(submit.disabled).toBe(true);
+  await click(buttonIn(row, replaceException.label)!);
+  expect(buttonIn(row, replaceException.label)!.getAttribute("aria-pressed")).toBe("true");
+  expect(row.querySelector(".learn-rule")?.textContent).toBe(replaceException.rule);
+  await click(buttonIn(row, "Replaces 1 line")!);
+  expect(row.querySelector(".learn-replaces")?.textContent).toContain(replaceException.replaces[0]);
+  await click(buttonIn(row, keepException.label)!);
+  expect(row.querySelector(".learn-rule")?.textContent).toBe(keepException.rule);
+  expect(row.querySelector(".learn-replaces")).toBeNull();
+  await click(buttonIn(row, replaceException.label)!);
+  expect(approve).not.toHaveBeenCalled();
+  expect(submit.disabled).toBe(false);
+  await click(submit);
+  expect(approve).toHaveBeenCalledExactlyOnceWith(PRJ, pending.id, { skillId: pending.skillId, agent: "claude", model: "opus", resolution: replaceException });
+  expect(row.querySelector(".learn-question")).toBeNull();
+  expect(row.querySelector(".learn-saving")?.textContent).toBe("Saving…");
+});
+
+it("discards an answer when the skill changes and lets the editor write a different rule", async () => {
+  useSkillsStore.setState({ skills: [skillNamed("skl_dialogue", "dialogue-pass"), skillNamed("skl_frame", "frame-screen")], status: "ready", error: null });
+  const pending = learning("lrn_a", { rule: "Shorten all pauses.", clarification: question });
+  const approveLearning = vi.fn().mockResolvedValue(undefined);
+  const ownRule = "Leave a brief pause before every punchline.";
+  vi.spyOn(api, "reviseLearning").mockResolvedValue({ learning: { ...pending, rule: ownRule, clarification: undefined } });
+  useProjectStore.setState({ current: { ...data, learnings: [pending] }, approveLearning });
+  await show();
+  await openMenu();
+  await click(menuRow("Learnings"));
+  const row = container.querySelector<HTMLElement>(".learn-item")!;
+  const choose = async (name: string) => {
+    await click(row.querySelector('[role="combobox"]')!);
+    await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === name)!);
+  };
+  await click(buttonIn(row, replaceException.label)!);
+  await choose("frame-screen");
+  expect(row.querySelector(".learn-question")).toBeNull();
+  expect(row.querySelector(".learn-rule")?.textContent).toBe(pending.rule);
+  await click(buttonIn(row, "Approve")!);
+  expect(approveLearning).toHaveBeenLastCalledWith(pending.id, { skillId: "skl_frame", agent: "claude", model: "opus" });
+  await choose("dialogue-pass");
+  expect(buttonIn(row, "Approve")!.disabled).toBe(true);
+  await click(buttonIn(row, keepException.label)!);
+  await click(row.querySelector(".learn-rule")!);
+  const field = row.querySelector<HTMLTextAreaElement>("textarea")!;
+  expect(field.value).toBe(keepException.rule);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, ownRule);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  expect(api.reviseLearning).toHaveBeenCalledWith(PRJ, pending.id, { rule: ownRule });
+  expect(row.querySelector(".learn-question")).toBeNull();
+  expect(row.querySelector(".learn-rule")?.textContent).toBe(ownRule);
+  await click(buttonIn(row, "Approve")!);
+  expect(approveLearning).toHaveBeenLastCalledWith(pending.id, { skillId: pending.skillId, agent: "claude", model: "opus" });
 });
 
 it("leaves a rule's skill list open, with the keyboard on its picker, when the workspace draws again under Learnings", async () => {
@@ -6834,6 +7051,16 @@ it("prepares every safe cut before opening the list and reuses the previous cut 
   await click(appliedRows()[2]!);
   await press("ArrowUp");
   expect(warmed(60)).toBe(false);
+
+  // Once the middle cut is kept it still sits between the two auto-applied cuts in Done.
+  // Prepare that same neighbor when stepping in either direction.
+  const preview = vi.spyOn(watch, "CutPreview");
+  vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+  await act(async () => { keepEdits(PRJ, threadWith("chg_approved_2").id, [edits[1]!]); });
+  for (const index of [0, 2]) {
+    await click(columnRows("Done")[index]!);
+    expect(preview.mock.lastCall?.[0].simple.nextCutPlayback?.cut.start).toBe(60);
+  }
 });
 
 it("starts an applied cut's After once, on the player it stays on, and plays nothing on the working edit meanwhile", async () => {
@@ -9496,7 +9723,7 @@ it("leaves full screen on the first Esc and keeps the open edit, which the next 
   expect(editPanel()).toBeNull();
 });
 
-it("shows only the video in full screen, hides the transport and marking tools, and fades the player pills on pointer stillness", async () => {
+it("keeps the scrubber in full screen, hides the timeline and marking tools, and fades the player pills on pointer stillness", async () => {
   appliedEdits();
   await show();
   await act(async () => {});
@@ -9547,6 +9774,7 @@ it("shows only the video in full screen, hides the transport and marking tools, 
     expect(stage.dataset.idle).toBeUndefined();
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(stage.dataset.idle).toBe("true");
+    expect(stage.querySelector('[aria-label="Full video scrubber"]')).toBeTruthy();
 
     // A press while idle wakes the pills again and restarts the 2 s timer.
     await act(async () => {
@@ -10612,13 +10840,13 @@ it("omits the N-of-M counter on flagged edit cards while stepping through Needs 
   expect([columnOpen(), place()]).toEqual(["long pause", undefined]);
 });
 
-it("keeps the column of edits, and no \u201cNothing waits on you.\u201d, for a kept edit whose revision stopped early and offers Resume", async () => {
+function stoppedCaptionRevision(check?: string) {
   appliedEdits();
   idle();
   const thread = threadWith("chg_approved_2");
-  // The project's one edit, kept. The editor sent it back, and that request stopped early: it is the only row there is.
+  // A single edit, followed by a request to revise it that stopped early.
   vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
-    edits: threadId === thread.id ? [{ changeId: "chg_approved_2", spot: 1, label: "captions", range: { start: 0.2, end: 2.4 }, previous: [] }] : [] }));
+    edits: threadId === thread.id ? [{ changeId: "chg_approved_2", spot: 1, label: "captions", check, range: { start: 0.2, end: 2.4 }, previous: [] }] : [] }));
   const base = data.tasks.find(t => t.id === "task_done")!, now = new Date().toISOString();
   data = { ...data, changes: data.changes.filter(c => c.id === "chg_approved_2"),
     tasks: [...data.tasks, { ...base, id: "task_made", kind: "edit" as const, instruction: "Tighten the wrap, add music and captions.",
@@ -10627,13 +10855,47 @@ it("keeps the column of edits, and no \u201cNothing waits on you.\u201d, for a k
       instruction: "Bigger captions.", createdAt: now, startedAt: now, finishedAt: now, expectedSeconds: undefined,
       context: { threadId: thread.id, changeId: "chg_approved_2", editIndex: 1, time: 0.2, end: 2.4, message: "Bigger captions." } }] };
   useProjectStore.setState({ current: data });
+  return thread;
+}
+
+it.each(["new", "kept here", "kept elsewhere"])("moves an edit to Done when Keep follows a stopped revision (%s)", async prior => {
+  const thread = stoppedCaptionRevision(prior === "new" ? CHECK : undefined);
+  if (prior === "kept here") localStorage.setItem(`scarlet.kept-edits.v1/${PRJ}/${thread.id}`, JSON.stringify(["chg_approved_2/1"]));
+  if (prior === "kept elsewhere") {
+    const kept = [{ spot: 1, threadId: thread.id, at: "2026-11-01T12:00:00.000Z" }];
+    data = { ...data, changes: data.changes.map(c => ({ ...c, kept })) };
+    useProjectStore.setState({ current: data });
+  }
+  vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+  vi.spyOn(api, "unkeepEdits").mockResolvedValue(undefined);
+  await show();
+  expect(columnRows("Needs review").map(columnWords)).toEqual(["captions"]);
+  await click(rowNamed("captions"));
+  // Opening the project can sync an earlier decision from this computer.
+  vi.mocked(api.keepEdits).mockClear();
+  await onTestClock(async wait => {
+    await click(buttonIn(editPanel()!, "Keep")!);
+    await wait(3000);
+    expect(columnRows("Needs review").map(columnWords)).toEqual([]);
+    expect(columnRows("Done").map(columnWords)).toEqual(["captions"]);
+    expect(buttonIn(container.querySelector('.unit[data-run="task_fix"]')!, "Resume")).toBeDefined();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true, cancelable: true })); });
+    await wait(0);
+    expect(columnRows("Needs review").map(columnWords)).toEqual(["captions"]);
+    expect(api.unkeepEdits).toHaveBeenCalledTimes(prior === "new" ? 1 : 0);
+    expect(api.keepEdits).toHaveBeenCalledTimes(prior === "new" ? 1 : 0);
+  });
+});
+
+it("keeps the column of edits, and no \u201cNothing waits on you.\u201d, for a kept edit whose revision stopped early and offers Resume", async () => {
+  const thread = stoppedCaptionRevision();
   localStorage.setItem(`scarlet.kept-edits.v1/${PRJ}/${thread.id}`, JSON.stringify(["chg_approved_2/1"]));
   await showFolded();
   await act(async () => {});
   const forYou = () => editsColumn().querySelector('[role="group"][aria-label="Needs review"]')!;
   const says = () => [editsColumn().hidden, columnRows("Needs review").map(columnWords),
     !!forYou().querySelector('.edit-conversation button[data-undo-notice]'),
-    forYou().querySelector(".simple-review-empty")?.textContent, container.querySelector(".simple-header h2.review-sec .review-sec-num")?.textContent];
+    forYou().querySelector(".simple-review-empty")?.textContent, container.querySelector(".review-rail > h2.review-sec .review-sec-num")?.textContent];
   // Its row is in Needs review with the interrupted-conversation link (whose conversation holds Resume).
   // Nothing is counted: only calls and flagged edits are.
   expect(says()).toEqual([false, ["captions"], true, undefined, "0"]);
@@ -10965,6 +11227,25 @@ it("holds the last picture while opening a cached clip in Notes and returning to
   expect(player.element()).not.toBe(note);
   expect(held()).not.toBeNull();
   await decode();
+});
+
+it("scrubs the raw audio in Notes without carrying over the video's review rows or duration", async () => {
+  enableReviewBar();
+  const file = data.media.find(m => m.kind === "audio")!;
+  await show();
+  const bar = () => container.querySelector(".watch-viewport .review-bar-slider");
+  expect(bar()?.getAttribute("aria-label")).toBe("Review bar");
+  await openMedia();
+  await click(container.querySelector(`button[aria-label="Take notes on ${file.name}"]`)!);
+  expect(bar()?.getAttribute("aria-label")).toBe("Full video scrubber");
+  expect(container.querySelector(".monitor-source")?.textContent).toBe("Original audio");
+  expect(container.querySelector(".monitor-source")?.getAttribute("title")).toBe("You’re listening to the original recording. Scarlet’s edits aren’t included yet.");
+  await pressReviewBar(1200, 2);
+  expect(usePlayerStore.getState().time).toBeCloseTo(file.duration! * 0.75);
+  await click(container.querySelector(".notes-mode-back")!);
+  expect(container.querySelector(".monitor-source")).toBeNull();
+  expect(bar()?.getAttribute("aria-label")).toBe("Review bar");
+  expect(bar()?.getAttribute("aria-valuemax")).toBe(String(timelineDuration(data.timeline!)));
 });
 
 it("returns the picture and playhead together when Notes reuses the project's unedited clip", async () => {
@@ -11367,4 +11648,125 @@ it("restores the transcript paused and falls back to the cut if a raw file is go
   expect(container.querySelector("#address")?.textContent).toBe(`/p/${PRJ}`);
   await press("Escape");
   expect(bookmark()).not.toContain("transcript");
+});
+
+it("prepares kept edits as Done opens and follows the next playable row and the pointer", async ({ onTestFinished }) => {
+  const changeId = "chg_approved_2";
+  const timeline = { ...data.timeline!, tracks: [
+    { ...makeTrack("video", "Video"), clips: [makeMediaClip(data.media.find(m => m.kind === "video")!.id, 0, 120, 0)] },
+  ] };
+  const thread = threadWith(changeId);
+  data = { ...data, timeline, renders: [], fullRenderKeys: undefined, notes: [], tasks: thread.tasks,
+    changes: thread.changes.filter(c => c.id === changeId) };
+  useProjectStore.setState({ current: data });
+  const edits = [10, 30, 50, 70, 90].map((start, spot) => ({
+    changeId, spot, label: `Graphic ${spot + 1}`, range: { start, end: start + 1 }, previous: [],
+    ...(spot === 1 ? { rejected: true as const } : { check: CHECK, reviewRange: { start: 110, end: 111 } }),
+  }));
+  vi.mocked(api.threadEdits).mockResolvedValue({ version: timeline.version, edits });
+  vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+  keepEdits(PRJ, thread.id, edits.filter(e => !("rejected" in e)));
+  const starts = () => vi.mocked(api.preparePlayback).mock.calls
+    .filter(([, version]) => version === timeline.version).flatMap(([, , times]) => times);
+  await showFolded();
+  expect(starts()).toEqual([]);
+  await showPart("Done");
+  expect(columnRows("Done").map(rowDetail)).toEqual(["Kept", "Rejected", "Kept", "Kept", "Kept"]);
+  // A kept edit replays its own passage, even if the old question was at another time.
+  expect(starts()).toContain(8);
+  await click(columnRows("Done")[0]!);
+  await act(async () => player.pause());
+  expect(starts()).toContain(48);
+  expect(starts()).not.toContain(28);
+  expect(starts()).not.toContain(108);
+  expect(starts()).not.toContain(88);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  await act(async () => {
+    columnRows("Done")[4]!.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+    vi.advanceTimersByTime(120);
+  });
+  expect(starts()).toContain(88);
+});
+
+it("switches Done edits across requests without taking down the card while the list refreshes", async () => {
+  earlierRequestOnly(false);
+  const later = laterRequest("chg_later", false);
+  later.lists.chg_later = [{ changeId: "chg_later", spot: 0, label: "outro fade", range: { start: 13, end: 15 }, previous: [] }];
+  data = { ...data, changes: [...data.changes, later.change] };
+  useProjectStore.setState({ current: data });
+  await showFolded();
+  await showPart("Done");
+  const open = (name: string) => click(columnRows("Done").find(row => columnWords(row) === name)!);
+  await open("outro fade");
+  expect(openTitle()).toBe("outro fade");
+  const card = editPanel();
+  later.hold(later.earlier);
+  await open("captions");
+  expect(editPanel()).toBe(card);
+  expect(openTitle()).toBe("captions");
+  await later.release();
+  expect(openTitle()).toBe("captions");
+});
+
+it("rebuilds only the next Done comparisons ahead of playback, even with a full preview", async ({ onTestFinished }) => {
+  const changeId = "chg_approved_2";
+  const before = { ...data.timeline!, version: "v_rebuilt", tracks: [
+    { ...makeTrack("video", "Video"), clips: [makeMediaClip(data.media.find(m => m.kind === "video")!.id, 0, 120, 0)] },
+  ] };
+  const edits = [10, 30, 50, 70, 90].map((start, spot) => {
+    const removed = { start, end: start + 1 };
+    return { changeId, spot, label: `Shorten pause ${spot + 1}`, range: removed, at: start - spot, previous: [],
+      beforeCut: { version: before.version, removed } };
+  });
+  const ops = edits.toReversed().map(e => ({ op: "rippleDelete" as const, ...e.range }));
+  const working = { ...applyOps(before, ops), version: data.project.head! };
+  await event(d => ({ ...d, timeline: working, notes: [], tasks: d.tasks.filter(t => t.changeIds.includes(changeId)),
+    changes: d.changes.filter(c => c.id === changeId).map(c => ({ ...c, ops, fromVersion: before.version,
+      toVersion: working.version, appliedVersion: working.version, timelineEdits: undefined, approvedSpots: undefined,
+      appliedReview: undefined, cutReasons: undefined })) }));
+  vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === before.version ? before : working }));
+  const comparisons: number[] = [];
+  let finishRead: (() => void) | undefined;
+  vi.mocked(api.threadEdits).mockImplementation(async (_, __, ref) => {
+    const target = typeof ref === "object" ? ref.spot : undefined;
+    if (target === 1 && comparisons.includes(target)) await new Promise<void>(done => { finishRead = done; });
+    if (target !== undefined) comparisons.push(target);
+    if (target === 3) return { version: "v_outdated", edits };
+    return { version: working.version, edits: edits.map(e => e.spot === target ? e :
+      { ...e, comparisonPending: true, beforeCut: { ...e.beforeCut, version: "v_stale" } }) };
+  });
+  const preview = vi.spyOn(watch, "CutPreview");
+  await showFolded();
+  expect(comparisons).toEqual([]);
+  await showPart("Done");
+  expect(comparisons).toEqual([0]);
+  const warmed = (at: number) => vi.mocked(api.preparePlayback).mock.calls.some(([, version, times]) => version === before.version && times.includes(at));
+  expect(warmed(10)).toBe(true);
+  await click(columnRows("Done")[0]!);
+  await act(async () => player.pause());
+  expect(comparisons.at(-1)).toBe(1);
+  expect(warmed(30)).toBe(true);
+  expect(preview.mock.lastCall?.[0].simple.nextCutPlayback?.cut.start).toBe(30);
+  expect(warmed(50)).toBe(false);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const hover = (index: number) => act(async () => {
+    columnRows("Done")[index]!.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+    vi.advanceTimersByTime(120);
+  });
+  await hover(4);
+  expect(comparisons.slice(-2)).toEqual([1, 4]);
+  expect(warmed(90)).toBe(true);
+  await hover(3);
+  expect(comparisons.at(-1)).toBe(3);
+  expect(warmed(70)).toBe(false);
+  // The fresh comparison can play while the normal read checks it again.
+  const card = editPanel();
+  await click(columnRows("Done")[1]!);
+  expect(finishRead).toBeDefined();
+  expect(editPanel()).toBe(card);
+  expect(openTitle()).toBe("Shorten pause 2");
+  await act(async () => finishRead?.());
+  expect(vi.mocked(api.timeline).mock.calls.some(([, version]) => version === "v_stale")).toBe(false);
 });

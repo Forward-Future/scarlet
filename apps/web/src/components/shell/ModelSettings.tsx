@@ -7,12 +7,17 @@ import { ModelProviders } from "../agent/ModelProviders";
 import { Link } from "react-router-dom";
 import { ModelRefreshButton, ModelRefreshFeedback, useModelRefresh } from "../agent/ModelRefresh";
 import { ModelSelectorPicker } from "../agent/ModelSelectorPicker";
+import { useModelSelection } from "../agent/useModelSelection";
+import { cachedComputer } from "../../lib/linkedDevices";
+import { refreshLinkedProjectCatalog, useLinkedProjectCatalog } from "../../stores/computerScope";
+import { useProjectStore } from "../../stores/project";
 import { AGENT_LABEL, onlineAgents, useHostsStore } from "../../stores/hosts";
-import { hiddenModelChoices, modelChoices, newProjectModel, OPT_IN_PROVIDERS, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
+import { hiddenModelChoices, modelChoices, modelSearchText, newProjectModel, OPT_IN_PROVIDERS, useModelPreferences, visibleModelChoices, type ModelChoice } from "../../stores/modelPicker";
 import { useUiStore } from "../../stores/ui";
 import { FavoriteButton } from "../agent/FavoriteButton";
 import { AgentSignIn, canSignIn, SIGN_IN_ORDER, useLocalHost } from "./AgentSignIn";
 import { Icon, Loading, SectionTitle, Toggle } from "../ui/primitives";
+import { PreferenceSelect } from "../ui/PreferenceSelect";
 
 interface ScrollCue {
   canScrollUp: boolean;
@@ -49,27 +54,87 @@ function formatScrollCue(activeBelow: number, hiddenBelow: number, totalHidden: 
 /** Where sign-in is managed: the setup dialog's own step when there is one, otherwise Settings. */
 export function ManageSignIn({ onSignIn }: { onSignIn?: () => void }) {
   return onSignIn
-    ? <button className="underline" onClick={onSignIn}>Manage sign-in</button>
-    : <Link to="/settings#hosts" className="underline">Manage sign-in</Link>;
+    ? <button className="underline whitespace-nowrap" onClick={onSignIn}>Manage sign-in</button>
+    : <Link to="/settings#hosts" className="underline whitespace-nowrap">Manage sign-in</Link>;
 }
 
-export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
+function CurrentProjectModel() {
+  const name = useProjectStore(s => s.current?.project.name);
+  const saving = useProjectStore(s => s.current?.savingModel);
+  const linked = showsThisComputer();
+  const catalog = useLinkedProjectCatalog();
+  const { choices, agents, selected, effective, missing, pick, choose, saveError } =
+    useModelSelection("project", linked ? catalog.hosts : undefined);
+  const computer = cachedComputer(activeDevice).name;
+  useEffect(() => {
+    if (!linked) return;
+    void refreshLinkedProjectCatalog();
+    window.addEventListener("scarlet:reconnected", refreshLinkedProjectCatalog);
+    return () => window.removeEventListener("scarlet:reconnected", refreshLinkedProjectCatalog);
+  }, [linked]);
+  if (name === undefined) return null;
+  const hidden = missing && modelChoices(agents).find(m => m.agent === pick.agent && m.model === pick.model);
+  const unavailable = missing ? {
+    agent: pick.agent, model: pick.model, name: (hidden && hidden.label) || pick.model || AGENT_LABEL[pick.agent],
+    status: hidden ? "hidden" : "unavailable",
+  } : undefined;
+  return <div className="mb-4 border-b border-line pb-4" data-log-private>
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="min-w-0 flex-1 basis-44">
+        <label className="text-[13px] font-medium text-fg" htmlFor="current-project-model">Current project model</label>
+        {saving && <span role="status" className="ml-2 text-xs text-muted">Saving…</span>}
+        <p className="mt-0.5 truncate text-xs text-muted" title={`${name} · ${computer}`}>{name} · {computer}</p>
+      </div>
+      <div className="task-model-pick w-60 max-w-full">
+        <ModelSelectorPicker id="current-project-model" label="Current project model"
+          choices={choices} agents={agents} value={selected?.key ?? ""} missing={unavailable}
+          effort={effective?.effort} serviceTier={effective?.serviceTier}
+          triggerLabel={!selected && !unavailable ? "Choose model" : undefined}
+          emptyMessage={`No models available on ${computer}.`}
+          onChange={({ model, effort, serviceTier }) => {
+            const choice = choices.find(m => m.key === model);
+            if (!choice) return;
+            if (choice.key === selected?.key) choose({ effort, serviceTier });
+            else choose({ agent: choice.agent, model: choice.model });
+          }} />
+      </div>
+    </div>
+    {saveError && <p role="alert" className="mt-1 text-xs text-warn">{saveError}</p>}
+    {linked && catalog.error && <p role="alert" className="mt-1 text-xs text-warn">Couldn’t refresh models on {computer}. {catalog.error}</p>}
+  </div>;
+}
+
+export function ModelSettings({ onSignIn, projectOpen = false }: { onSignIn?: () => void; projectOpen?: boolean } = {}) {
   const { hosts, customOpenaiModels, customClaudeModels, customGeminiModels, status, error } = useHostsStore();
   const prefs = useModelPreferences();
   const appModel = useUiStore(s => s.agent);
   const { favorites, setVisible } = prefs;
-  const [provider, setProvider] = useState<AgentId>();
   const [search, setSearch] = useState("");
   const [scrollCue, setScrollCue] = useState<ScrollCue>(EMPTY_SCROLL_CUE);
   const listRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const refresh = useModelRefresh();
+  const localRefresh = useModelRefresh();
+  const linked = useLinkedProjectCatalog(s => projectOpen && showsThisComputer() ? s : undefined);
+  const refresh = linked ? {
+    ...localRefresh,
+    busy: localRefresh.busy || linked.status === "loading",
+    result: linked.error && localRefresh.result === "done" ? null : localRefresh.result,
+    refresh: async () => { await Promise.all([localRefresh.refresh(), refreshLinkedProjectCatalog()]); },
+  } : localRefresh;
+  const [source, setSource] = useState<"project" | "local">("project");
+  const projectCatalog = source === "project" ? linked : undefined;
+  const projectModel = useProjectStore(s => projectOpen ? s.current?.project.chatModel : undefined);
   const localHost = useLocalHost();
-  const remote = Boolean(activeDevice) && !showsThisComputer();
+  const remote = Boolean(projectCatalog) || (Boolean(activeDevice) && !showsThisComputer());
   const localAgents = isDesktop() && !IS_MOCK && !remote ? (localHost?.agents ?? []) : [];
-  const agents = onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
-  const choices = modelChoices(agents);
-  const query = search.trim().toLowerCase();
+  // Browsing the project's providers never changes which computer supplies the new-project default.
+  const defaultAgents = onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
+  const defaultChoices = modelChoices(defaultAgents);
+  const defaultHidden = hiddenModelChoices(prefs, defaultChoices);
+  const agents = projectCatalog
+    ? onlineAgents(projectCatalog.hosts, customOpenaiModels, customClaudeModels, customGeminiModels) : defaultAgents;
+  const choices = projectCatalog ? modelChoices(agents) : defaultChoices;
+  const query = modelSearchText(search);
   const onlineProviders = agents.filter(a => choices.some(m => m.agent === a.id)).map(a => a.id);
   const disconnectedLocal = localAgents.filter(a => a.installed && canSignIn(a.id) && a.loggedIn === false && !onlineProviders.includes(a.id));
   const disconnectedIds = disconnectedLocal.map(a => a.id);
@@ -79,15 +144,18 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
       ...SIGN_IN_ORDER.filter(id => onlineProviders.includes(id) || disconnectedIds.includes(id)),
       ...onlineProviders.filter(id => !canSignIn(id)),
     ];
-  const active = providers.find(id => id === provider) ?? providers[0];
+  const active = providers.find(id => id === prefs.settingsProvider)
+    ?? providers.find(id => id === prefs.defaultProjectModel?.agent)
+    ?? providers[0];
   const activeDisconnected = disconnectedLocal.find(a => a.id === active);
   const catalog = choices.filter(m => m.agent === active);
-  const hidden = hiddenModelChoices(prefs, choices);
-  const isHidden = (choice: ModelChoice) => hidden.has(choice);
-  const startingModel = newProjectModel(appModel, agents, prefs);
-  const defaultChoice = startingModel && choices.find(m => m.agent === startingModel.agent && m.model === startingModel.model);
-  const selectable = choices.filter(m => !isHidden(m));
-  const unavailable = Boolean(startingModel && (!defaultChoice || isHidden(defaultChoice)));
+  const projectVisible = projectOpen && (!linked || projectCatalog)
+    ? new Set(visibleModelChoices(choices, projectModel ?? appModel, prefs)) : undefined;
+  const isHidden = (choice: ModelChoice) => projectVisible ? !projectVisible.has(choice) : defaultHidden.has(choice);
+  const startingModel = newProjectModel(appModel, defaultAgents, prefs);
+  const defaultChoice = startingModel && defaultChoices.find(m => m.agent === startingModel.agent && m.model === startingModel.model);
+  const selectable = defaultChoices.filter(m => !defaultHidden.has(m));
+  const unavailable = Boolean(startingModel && (!defaultChoice || defaultHidden.has(defaultChoice)));
   const defaultKey = startingModel ? `${startingModel.agent}:${startingModel.model ?? ""}` : "";
   const defaultMissing = unavailable && startingModel && status !== "loading"
     ? {
@@ -98,7 +166,7 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
     }
     : undefined;
   const visible = catalog.filter(m => !isHidden(m)).length;
-  const matches = catalog.filter(m => `${m.label} ${m.model ?? ""}`.toLowerCase().includes(query));
+  const matches = catalog.filter(m => !query || modelSearchText(`${m.label} ${m.model ?? ""}`).includes(query));
 
   const favoriteRows = matches.filter(m => !isHidden(m) && favorites.includes(m.key));
   const activeRows = matches.filter(m => !isHidden(m) && !favorites.includes(m.key));
@@ -142,12 +210,13 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
   }, []);
 
   useLayoutEffect(() => {
+    setSearch("");
     if (listRef.current) listRef.current.scrollTop = 0;
-  }, [active]);
+  }, [active, source]);
 
   useLayoutEffect(() => {
     measureScroll();
-  }, [measureScroll, active, search, matches.length, prefs.hidden, prefs.shown, favorites]);
+  }, [measureScroll, active, source, search, matches.length, prefs.hidden, prefs.shown, favorites]);
 
   useEffect(() => {
     const list = listRef.current;
@@ -189,6 +258,7 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
     <section id="model-selector" className="card p-5">
       <SectionTitle right={<ModelRefreshButton action={refresh} />}>Model selector</SectionTitle>
       <ModelRefreshFeedback action={refresh} loadError={error} />
+      {projectOpen && <CurrentProjectModel />}
       {(startingModel || selectable.length > 0) && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
           <label className="text-[13px] font-medium text-fg" htmlFor="default-project-model">Default model for new projects</label>
@@ -200,7 +270,7 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
               effort={startingModel?.effort}
               serviceTier={startingModel?.serviceTier}
               choices={selectable}
-              agents={agents}
+              agents={defaultAgents}
               missing={defaultMissing}
               emptyMessage="Show a model below to choose it here."
               onChange={({ model, effort, serviceTier }) => {
@@ -217,12 +287,19 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
           </div>
         </div>
       )}
-      {!choices.length && (status === "loading" ? <Loading label="Reading models…" /> :
+      {(linked || active) && <div className="mt-4 mb-1 flex flex-wrap items-center justify-between gap-2">
+        <h3 className="eyebrow">Manage visible models</h3>
+        {linked && <PreferenceSelect compact label="Show models from" value={source} onChange={setSource}
+          options={[{ value: "project", label: cachedComputer(activeDevice).name }, { value: "local", label: "This computer" }]} />}
+      </div>}
+      {!choices.length && ((projectCatalog?.status ?? status) === "loading" ? <Loading label="Reading models…" /> :
+        projectCatalog ? !projectCatalog.error && <p className="text-[13px] text-muted">No models available on {cachedComputer(activeDevice).name}.</p> :
         // Every model a signed-in agent offers is listed, so none at all means its list couldn't be read.
         agents.length ? <p className="mt-4 text-[13px] text-muted">Couldn’t read the model list. Refresh models to try again, and update Claude Code, Codex or Gemini if it still fails.</p> :
         !providers.length && <p className="mt-4 text-[13px] text-muted">Models appear when Claude Code, Codex or Gemini is online. <ManageSignIn onSignIn={onSignIn} /></p>)}
-      {active && <div className="mt-4">
-        <ModelProviders providers={providers} active={active} warnProviders={disconnectedIds} onChange={id => { setProvider(id); setSearch(""); }} />
+      {active && <div>
+        <p className="mb-2 text-[13px] text-muted">Show or hide models here.{!projectOpen && " To switch models in a project, use the model picker above the chat."}</p>
+        <ModelProviders providers={providers} active={active} warnProviders={disconnectedIds} onChange={prefs.setSettingsProvider} />
         {activeDisconnected ? (
           <div className="flex flex-wrap items-center justify-between gap-3 py-4" data-provider-disconnected={active}>
             <div className="min-w-0">

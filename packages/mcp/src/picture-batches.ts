@@ -57,7 +57,9 @@ export class PictureBatches {
         reset();
       }
     };
-    for (let i = 0; i < Math.min(requests.length, this.opts.workers ?? 3); i++) void work();
+    // A composite overview reads moving layers for a whole placement, unlike a few individual stills.
+    const workers = requests.some(r => r.overview) ? 1 : this.opts.workers ?? 3;
+    for (let i = 0; i < Math.min(requests.length, workers); i++) void work();
     return id;
   }
 

@@ -43,6 +43,7 @@ import {
 import { applyOps, newId, OpError, TimelineOp, type MediaAsset, type Project, type StyleGuide } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
+import { openZip } from "../zip.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { clip, humanDuration, logId } from "../logText.js";
@@ -50,6 +51,7 @@ import { errorMessage } from "../util.js";
 import { assertDiskSpace, isOutOfDiskError, outOfDiskError } from "./diskSpace.js";
 import { ingestMedia } from "./ingest.js";
 import { safeFileName } from "./fileName.js";
+import { pictureLane } from "./pictureWork.js";
 import { previewPictures } from "./previewPictures.js";
 import { cachedScreenTextAt, type ScreenTextSpan } from "./screenText.js";
 import { relieveDiskSpaceIfLow } from "./storage.js";
@@ -118,7 +120,9 @@ export async function checkAttachments(ctx: Ctx, projectId: string, attachments:
   return found.map((f, i) => ({ ...f!.attachment, ...(attachments[i]!.mime && { mime: attachments[i]!.mime }) }));
 }
 
+const WORD_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const MIME: Record<string, string> = {
+  ".docx": WORD_MIME,
   ".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown", ".html": "text/html", ".htm": "text/html", ".css": "text/css",
   ".json": "application/json", ".yaml": "text/yaml", ".yml": "text/yaml", ".toml": "text/plain", ".xml": "text/xml", ".csv": "text/csv",
   ".srt": "text/plain", ".vtt": "text/vtt", ".ass": "text/plain", ".ssa": "text/plain", ".lrc": "text/plain",
@@ -889,16 +893,8 @@ function resolveCheckTimeline(ctx: Ctx, project: Project, o: GraphicRenderReques
   }
 }
 
-/** Measure coverage and optional preview check pictures over the edit for a rendered graphic artifact. */
-async function collectGraphicChecks(
-  ctx: Ctx,
-  project: Project,
-  artifact: string,
-  o: GraphicRenderRequest,
-  dims: { fps: number; duration: number },
-  taskId: string | undefined,
-  signal: AbortSignal,
-) {
+/** Plan both the graphic samples and the edit behind them against the same timeline version. */
+function planGraphicChecks(ctx: Ctx, project: Project, o: GraphicRenderRequest, dims: { fps: number; duration: number }) {
   const { base: baseTimeline, preview: timeline } = resolveCheckTimeline(ctx, project, o);
   const checkAt = timeline ? o.checkAt : undefined;
   const checkVersion = baseTimeline?.version;
@@ -909,8 +905,25 @@ async function collectGraphicChecks(
     : [];
   const checkTimes = (o.checkTimes?.length ? o.checkTimes : defaultCheckTimes(dims.duration, dims.fps, extra))
     .map(t => Math.min(t, Math.max(0, dims.duration - 1 / dims.fps)));
+  return { timeline, checkAt, checkVersion, timingNotices, checkTimes };
+}
+
+/** Measure the finished graphic or a still for each planned time, over the same edit in either case. */
+async function collectGraphicChecks(
+  ctx: Ctx,
+  project: Project,
+  artifact: string | readonly string[],
+  o: GraphicRenderRequest,
+  dims: { fps: number; duration: number },
+  taskId: string | undefined,
+  signal: AbortSignal,
+  plan = planGraphicChecks(ctx, project, o, dims),
+) {
+  const { timeline, checkAt, checkVersion, timingNotices, checkTimes } = plan;
   const { width, height } = project.settings;
-  const coverage = await graphicCoverage(artifact, checkTimes, { width, height }, { signal, keepClear: o.keepClear });
+  const measure = (file: string, times: number[]) => graphicCoverage(file, times, { width, height }, { signal, keepClear: o.keepClear });
+  const coverage = typeof artifact === "string" ? await measure(artifact, checkTimes)
+    : await Promise.all(checkTimes.map(async (t, i) => (await measure(artifact[i]!, [t]))[0]!));
   let pictures: Array<{ jpeg?: string; backgroundJpeg?: string } | undefined> = [];
   if (o.pictures) {
     // Match renderTimelineFrame's longest side so the same camera area is visible in both pictures.
@@ -919,7 +932,8 @@ async function collectGraphicChecks(
     // The check goes on without the picture; the log says why it came back without one.
     const checkPictureFailed = (stage: "background" | "overlay", at: number, error: unknown) =>
       ctx.log(`[graphics] check-picture-failed stage=${stage} task=${taskId ? logId(taskId) : "none"} project=${logId(project.id)} at=${at.toFixed(2)} ${errorMessage(error).slice(0, 200)}`);
-    pictures = await Promise.all(checkTimes.map(async (t, i) => {
+    const lane = pictureLane(ctx);
+    const drawPicture = async (t: number, i: number, signal: AbortSignal) => {
       let background: Buffer | null = null;
       if (timeline && checkAt !== undefined) {
         const at = checkAt + t;
@@ -929,14 +943,15 @@ async function collectGraphicChecks(
         const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
         background = await renderTimelineFrame(project, timeline, range, root, signal, 960, { pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs })
           .catch((error: unknown) => {
-            if (!signal.aborted) ctx.log(`[graphics] check-picture-fallback stage=background task=${taskId ? logId(taskId) : "none"} project=${logId(project.id)} at=${t.toFixed(2)} preview pictures failed, drawn from the originals: ${clip(errorMessage(error))}`);
+            if (signal.aborted) return null;
+            ctx.log(`[graphics] check-picture-fallback stage=background task=${taskId ? logId(taskId) : "none"} project=${logId(project.id)} at=${t.toFixed(2)} preview pictures failed, drawn from the originals: ${clip(errorMessage(error))}`);
             return renderTimelineFrame(project, timeline, range, root, signal, 960, { lutRoots, fontDirs });
           }).catch((error: unknown) => {
             if (!signal.aborted) checkPictureFailed("background", t, error);
             return null;
           });
       }
-      const composite = await graphicOver(artifact, t, background, size, { signal }).catch((error: unknown) => {
+      const composite = await graphicOver(typeof artifact === "string" ? artifact : artifact[i]!, t, background, size, { signal }).catch((error: unknown) => {
         if (!signal.aborted) checkPictureFailed("overlay", t, error);
         return undefined;
       });
@@ -945,7 +960,14 @@ async function collectGraphicChecks(
       const sample = coverage[i];
       const compare = sample?.box && sample.opaqueShare !== 1;
       return { jpeg: composite.toString("base64"), ...(compare && background && { backgroundJpeg: background.toString("base64") }) };
-    }));
+    };
+    // All background samples share the same budget as timeline inspections, across requests.
+    pictures = await Promise.all(checkTimes.map((t, i) => lane.run(async active => {
+      const picture = await drawPicture(t, i, active);
+      // A missing picture is optional. Retry a check that paused for memory while its caller is still waiting.
+      if (!signal.aborted) active.throwIfAborted();
+      return picture;
+    }, { signal, composite: timeline ? project.settings : undefined })));
   }
   const checks = coverage.map(({ time, box, opaqueBox, coveredPercent }, i) => ({
     time, box, ...(opaqueBox && { opaqueBox }), ...(coveredPercent && { coveredPercent }), ...pictures[i],
@@ -1148,6 +1170,7 @@ function executePreparedGraphic(
       const readability = createScreenshotReadabilityTracker(assetMeta, width, height);
 
       const noticed = new Map<string, string>();
+      let fontChecks: ReturnType<typeof planGraphicChecks> | undefined;
       const drawn = await renderGraphic({
         htmlFile: page, width, height, scale, fps, duration, output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal,
         checkImages: (samples: GraphicImageSample[]) => {
@@ -1159,6 +1182,9 @@ function executePreparedGraphic(
           readability.observeLegibility(sample);
         },
         onProgress: hooks?.onProgress,
+      }, () => {
+        fontChecks = planGraphicChecks(ctx, project, o, { fps, duration });
+        return fontChecks.checkTimes;
       });
       if (!design && !drawn.missingFonts.length && drawn.hasAnimationHook && drawn.identicalFrames && drawn.frames > 2 && duration >= 0.5) {
         throw badRequest(
@@ -1171,17 +1197,18 @@ function executePreparedGraphic(
       if (readabilityWarnings.length) notices.push(...readabilityWarnings);
       const identicalFrames = Boolean(design && drawn.identicalFrames);
       if (identicalFrames) notices.push(NO_MOTION);
-      const artifact = drawn.output;
       const format = drawn.format ?? "mov";
-      const { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices } = await collectGraphicChecks(ctx, project, artifact, o, { fps, duration }, input.taskId, signal);
+      const { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices } =
+        await collectGraphicChecks(ctx, project, drawn.output, o, { fps, duration }, input.taskId, signal, fontChecks);
       const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: [...notices, ...timingNotices, ...drawn.problems], checks, ...(o.keepClear && { keepClear: o.keepClear }), ...(checkAt !== undefined && { checkAt, checkVersion }),
         width, height, fps, duration, renderMs: drawn.elapsedMs };
       const drawnLine = `task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} ${duration}s ${width}x${height}${scale !== 1 ? ` drawn-at=${Math.round(width * scale)}x${Math.round(height * scale)}` : ""}@${fps} format=${format} drawn in ${humanDuration(drawn.elapsedMs)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}${drawn.problems.length ? ` problems=${drawn.problems.length}` : ""}`;
-      if (drawn.missingFonts.length) {
+      if (drawn.format === "checks" || drawn.missingFonts.length) {
         ctx.log(`[graphics] graphic-not-added ${drawnLine} missing-fonts=${drawn.missingFonts.length}: the editor chooses a font`);
         return base;
       }
 
+      const artifact = drawn.output;
       // Measure whether the rendered graphic covers the full frame once settled, and whether either edge fades.
       const lastFrame = Math.max(0, duration - 1 / fps);
       // Even a completely opaque asset can leave the camera visible beside it when fitted.
@@ -1516,6 +1543,57 @@ async function listFiles(folder: string, prefix = ""): Promise<string[]> {
 // Reading an attachment or the style guide
 // ---------------------------------------------------------------------------
 
+const WORD_XML_LIMIT = 8 * 1024 * 1024;
+const DOCUMENT_TEXT_LIMIT = 200_000;
+
+function wordText(xml: string) {
+  // Read only the main document. Never follow links or resolve external entities, macros or embedded files.
+  if (xml.includes("<!DOCTYPE") || xml.includes("<!ENTITY") || !/<w:document[\s>]/.test(xml) || !xml.includes("</w:document>"))
+    throw new Error("Invalid Word document");
+  const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", apos: "'", quot: '"' };
+  function decodeText(text: string) {
+    return text.replace(/&(amp|lt|gt|apos|quot|#\d+|#x[0-9a-fA-F]+);/g, (_, entity: string) => {
+      if (!entity.startsWith("#")) return entities[entity]!;
+      const value = entity[1] === "x" ? parseInt(entity.slice(2), 16) : Number(entity.slice(1));
+      return value > 0 && value <= 0x10ffff && !(value >= 0xd800 && value <= 0xdfff) ? String.fromCodePoint(value) : "\uFFFD";
+    });
+  }
+  // Formatting often splits one word across several runs. Separate only explicit breaks, tabs and paragraphs.
+  let text = "", inRun = false;
+  const tokens = /<!--|<w:t(?:\s[^<>]*)?>([^<]*)<\/w:t>|<(\/?w:[\w-]+)(?:\s[^<>]*)?\/?>/g;
+  for (let token; (token = tokens.exec(xml));) {
+    if (token[0] === "<!--") {
+      const end = xml.indexOf("-->", tokens.lastIndex);
+      if (end < 0) throw new Error("Unclosed comment");
+      tokens.lastIndex = end + 3;
+    } else if (token[1] !== undefined) text += decodeText(token[1]);
+    else if (token[2] === "w:t" && !token[0].endsWith("/>")) throw new Error("Unclosed text run");
+    else if (token[2] === "w:r") inRun = true;
+    else if (token[2] === "/w:r") inRun = false;
+    else if (token[2] === "/w:p" || token[2] === "w:br" || token[2] === "w:cr") text += "\n";
+    else if (inRun && token[2] === "w:tab") text += "\t";
+    if (text.length >= DOCUMENT_TEXT_LIMIT) break;
+  }
+  return text.slice(0, DOCUMENT_TEXT_LIMIT).trim();
+}
+
+async function readWordScript(path: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  try {
+    const archive = await openZip(path);
+    try {
+      const bytes = await archive.read("word/document.xml", WORD_XML_LIMIT);
+      signal?.throwIfAborted();
+      return wordText(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    } finally { await archive.close(); }
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof HttpError && (error.code === "kit_file_too_large" || error.code === "kit_too_large"))
+      throw new HttpError(413, "docx_too_large", "This Word document is too large to read. Try a shorter script or a plain text file.");
+    throw badRequest("docx_unreadable", "Scarlet couldn’t read this Word document. Save it as an unprotected .docx file and try again.");
+  }
+}
+
 const TEXT_TYPES = /^text\/|json|svg|xml|yaml/;
 const IMAGE_TYPES = /^image\/(png|jpeg|webp|gif)$/;
 const CONVERTIBLE_IMAGE_TYPES = /^image\/(heic|heif|avif|bmp|tiff)$/;
@@ -1543,7 +1621,8 @@ export async function readFileDocument(ctx: Ctx, path: string, name: string, pag
   const info = await stat(path);
   const mime = mimeFor(name);
   const base: DocumentRead = { name, path, size: info.size, ...(mime && { mime }) };
-  if (mime && TEXT_TYPES.test(mime)) return { ...base, text: (await readFile(path, "utf8")).slice(0, 200_000) };
+  if (mime === WORD_MIME) return { ...base, text: await readWordScript(path, signal) };
+  if (mime && TEXT_TYPES.test(mime)) return { ...base, text: (await readFile(path, "utf8")).slice(0, DOCUMENT_TEXT_LIMIT) };
   if (mime && IMAGE_TYPES.test(mime)) {
     if (info.size <= 4 * 1024 * 1024) return { ...base, image: { mime, data: (await readFile(path)).toString("base64") } };
     const jpeg = await ctx.render.extractFrame(path, 0, { width: 1600, signal });

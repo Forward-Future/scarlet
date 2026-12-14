@@ -3,7 +3,8 @@ import { useShallow } from "zustand/react/shallow";
 import type { Change, Note } from "@scarlet/timeline";
 import { closingCheckFailed, continuousBrollSections, editRevisionCount, editVersion, exportOfferRange, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, offersExport, requestTargetKey, requestText, threadEditList, type Learning, type RunChoice, type Task, type ThreadEdit } from "@scarlet/shared";
 import { currentRunChoice, PROJECT_MODEL_UNAVAILABLE } from "../../components/agent/AgentChip";
-import { ModelRecovery } from "../../components/agent/ModelRecovery";
+import { ModelRecovery, retryModelKey, ReviewModelProblem } from "../../components/agent/ModelRecovery";
+import { modelRequestError } from "../../components/agent/modelWarnings";
 import { MessageAttachments } from "../../components/agent/ComposerAttachments";
 import { ImagePreviewModal } from "../../components/ui/ImagePreviewModal";
 import { RequestMetrics, RunBundle, runEnded, Said, type RunRecovery } from "../../components/review/RunBundle";
@@ -20,8 +21,10 @@ import { decidedPassCalls, isDialoguePass, isOpenPass, openPass, waitsToPlay } f
 import { aboutOne, aimOf, closingReply, notesStillAsked, threadRuns, waitingToStart, type Run } from "../../lib/requestRuns";
 import { runIsActive, spentLabel } from "../../lib/taskRun";
 import { firstCutDeliveries, isRecheck, isRedo, requestTarget, revisionTarget, threadConversation, type Thread, type ThreadEntry } from "../../lib/threads";
-import { useSameItems } from "../../lib/uiHooks";
+import { useKeptAfterStop } from "../../lib/revisionNotices";
+import { useClippedExpand, useSameItems } from "../../lib/uiHooks";
 import { useNearView } from "../../lib/useNearView";
+import { useHostsStore } from "../../stores/hosts";
 import { useProjectStore } from "../../stores/project";
 import { useShownCut } from "../../stores/shownCut";
 import { useSkillsStore } from "../../stores/skills";
@@ -38,6 +41,26 @@ import { ReportLink } from "../../components/shell/ReportLink";
 
 /** What the chat says of how a run ended that a request's block doesn't read out: its heading says it stopped or couldn't finish. */
 const UNSAID = /^(?:Edit stopped\.|Edit resumed\.|Scarlet couldn’t finish this edit\.)$/;
+
+// Use Scarlet's actual question sentence when it gave some background first. Keep compound
+// questions together, and let the available width decide when a single sentence needs a disclosure.
+function questionPreview(text: string) {
+  if (!Intl.Segmenter) return text;
+  const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(text);
+  const questions = [...sentences].filter(({ segment }) => /[?？؟]/u.test(segment));
+  return questions.length === 1 ? questions[0]!.segment.trim() : text;
+}
+
+function AnsweredQuestion({ text }: { text: string }) {
+  const preview = useMemo(() => questionPreview(text), [text]);
+  const { ref, open, opens, toggle } = useClippedExpand<HTMLSpanElement>(text);
+  const expandable = preview !== text || opens;
+  return <button type="button" className="req-say is-quiet answered-question" disabled={!expandable}
+    aria-expanded={expandable ? open : undefined} onClick={toggle}>
+    <span ref={ref}>{open ? text : preview}</span>
+    {expandable && <Icon name="chevron" size={11} />}
+  </button>;
+}
 
 /** "Learned for <skill>". What the rule came from ("from 3 cuts you rejected") is said in Learnings, not in the chat. */
 function learnedLead(skill: string | undefined): string {
@@ -195,7 +218,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   // The overview needs current positions even for requests that have scrolled out of view.
   const section = useRef<HTMLElement>(null);
   const inView = useNearView(section, ".simple-chat");
-  const { listed, rejected, keptCalls, located, settled: listLoaded, opening, head } = useThreadEdits(projectId, thread, inView || !!passList[0]
+  const { listed, rejected, keptCalls, located, projection, settled: listLoaded, opening, head } = useThreadEdits(projectId, thread, inView || !!passList[0]
     || !!rail || !!reportReviewMarkers);
   useLayoutEffect(() => opening ? rail?.beginOpeningList() : undefined, [opening, rail]);
   const { timeline: shownTimeline } = useShownCut();
@@ -223,7 +246,9 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   const { entries } = useMemo(() => threadConversation(thread, notes, events, firstCuts, handOffs), [thread, notes, events, firstCuts, handOffs]);
   // Why a press on one of this thread's requests failed (Stop, Resume, Retry), and which request. The line is that
   // request's own: it reads at the end of its block and goes where the block goes, above the message box too.
-  const [failed, setFailed] = useState<{ run: string; text: string }>();
+  const [failed, setFailed] = useState<{ run: string; text: string; model?: { choice?: RunChoice; key: string } }>();
+  const projectModel = useProjectStore(s => failed?.model && s.current?.project.chatModel);
+  const changedModel = useHostsStore(s => !!failed?.model && failed.model.key !== retryModelKey(s, projectModel, failed.model.choice));
   // The calls listed in the pass's open list. Held here and not on the pass's line: a request that moves between the
   // conversation and the place above the message box is mounted anew, and a list the editor opened must not close by
   // itself then. Which list is open is held by the workspace, for the same reason.
@@ -313,10 +338,19 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     hadPassLine.current = passLine;
   }, [passLine]); // eslint-disable-line react-hooks/exhaustive-deps
   // Each press starts clean: the last failure's line doesn't stay under a request once the same action works.
-  const attempt = (run: string, job: Promise<unknown>) => { setFailed(undefined); void job.catch(e => setFailed({ run, text: errorMessage(e) })); };
+  const attempt = (run: string, job: Promise<unknown>, choice?: RunChoice) => {
+    const project = useProjectStore.getState().current?.project.chatModel;
+    const hosts = useHostsStore.getState();
+    setFailed(undefined);
+    void job.catch(e => {
+      const issue = modelRequestError(e);
+      const model = issue ? { choice, key: retryModelKey(hosts, project, choice) } : undefined;
+      setFailed({ run, text: issue ?? errorMessage(e), model });
+    });
+  };
   // Nor once the request has moved on by itself: a Stop refused because the run had just ended has nothing left to press.
   const runStates = thread.tasks.map(t => `${t.id}:${t.state}`).join();
-  useEffect(() => setFailed(undefined), [runStates]);
+  useEffect(() => setFailed(undefined), [runStates, changedModel]);
 
   /** Something that belongs to no run: a note left on a change, a decision the engine recorded. Part of the request's own conversation. */
   const loose = (entry: ThreadEntry, i: number, trail?: ReactNode) => {
@@ -416,6 +450,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   const handledInRail = (run: Run) => run !== owner && aboutOne(run) && isCardAction(run)
     && (isWorking(run.task.state) || run.task.state === "queued")
     && (hasRows ? !!rowOf(run) : !listLoaded);
+  const keptAfterStop = useKeptAfterStop(projectId, thread.tasks);
   const nested = new Map(owner && hasRows ? runs.flatMap(run => {
     if (isUserRevision(run) || handledInRail(run)) return [];
     const key = run !== owner && aboutOne(run) && !settled(run) ? rowOf(run) : undefined;
@@ -443,7 +478,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   // The lists of the request's edits: the pass's calls and edits, or the thread's edits. The block that holds them adds
   // `more`; with no request behind the edits they list in a card of their own.
   const editLists = (more?: { aside: ReactNode; working: boolean; nests: Nest[]; replyHasPill?: boolean; fallbackPill?: ReactNode }) => {
-    const shared = { projectId, thread, threadOrder, edits: listed, rejected, keptCalls, actions, list: passList, listedNeed: passListed, lastOpen, listLoaded, askingRowKey,
+    const shared = { projectId, thread, threadOrder, edits: listed, rejected, keptCalls, projection, actions, list: passList, listedNeed: passListed, lastOpen, listLoaded, askingRowKey,
       ...more && { aside: more.aside, working: more.working, nests: more.nests, spent, replyHasPill: more.replyHasPill, fallbackPill: more.fallbackPill } };
     return summed ? <PassSummary {...shared} /> : <ThreadResult {...shared} />;
   };
@@ -460,6 +495,8 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     const request = mine.find((e): e is Extract<ThreadEntry, { kind: "request" }> => e.kind === "request");
     // Scarlet's words for the editor: its reply, a question and the answer it got, a suggestion to play, why it stopped.
     const said: ReactNode[] = [];
+    let questionTask: string | undefined;
+    let answeredThrough = 0;
     // Whether those words say what the request came to: a reply, or a suggestion to play.
     let told = false;
     // A suggestion of this request's is waiting to be played: its heading says so.
@@ -562,12 +599,18 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
           said.push(<Said key={i} className="req-say" text={e.fullText ?? e.text} trail={i === lastInlineAgentIdx ? jumpPill : undefined} full />);
         }
       }
-      // A question still waiting isn't in the chat: it sits on top of the message box, which answers
-      // it, and the band's dot says it waits (the editor's choice, 2026-11-24). Once answered it stays, quiet, so the
-      // history still reads.
-      else if (e.kind === "question") { if (e.answered) said.push(<p key={i} className="req-say is-quiet">{e.text}</p>); }
-      // The editor's answer is their message: two lines at most, and a click opens the rest.
-      else if (e.kind === "answer") said.push(<Said key={i} className="req-say is-yours" text={e.text} />);
+      // Unanswered questions stay on the message box. A standalone message from the old
+      // Steer control is also an "answer", but shouldn't move the live step on its own.
+      else if (e.kind === "question" && e.answered) {
+        questionTask = e.taskId;
+        said.push(<AnsweredQuestion key={i} text={e.text} />);
+      } else if (e.kind === "answer") {
+        said.push(<Said key={i} className="req-say is-yours" text={e.text} />);
+        if (questionTask && e.taskId === questionTask) {
+          answeredThrough = said.length;
+          questionTask = undefined;
+        }
+      }
       // An applied change is on the card's last row. A suggestion still says what it is and how to play it. A pass's
       // own proposals are its line, except a suggestion it left that isn't cuts to call: nothing else would show it.
       else if (e.kind === "change" && e.change.state !== "approved" && !isOpenPass(e.change, allTasks)
@@ -585,18 +628,24 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
       }
       else if (e.kind === "system" && e.taskId === task.id) {
         // The card's own row says it stopped or couldn't finish; only a specific reason adds to that.
-        if (!UNSAID.test(e.text)) said.push(<p key={i} className={`req-say is-note${e.tone === "bad" ? " is-bad" : ""}`}>{e.text}</p>);
         const action = e.action;
+        if (action && task.state === "failed" && task.context.reviewRepair && !task.startedAt) {
+          if (failed?.run !== run.root) said.push(<ReviewModelProblem key={i} task={task} fallback={e.text} />);
+        } else if (!UNSAID.test(e.text)) {
+          said.push(<p key={i} className={`req-say is-note${e.tone === "bad" ? " is-bad" : ""}`}>{e.text}</p>);
+        }
         // Asked again since, and done: picking the old one up would do the same work a second time. The same words
         // about another cut or edit were other work, and leave this one to pick up.
         const redone = [...allTasks, ...doneTranscriptions].some(t => t.state === "done" && Date.parse(t.createdAt ?? "") > Date.parse(task.createdAt ?? "") && requestText(t) === requestText(task)
           && requestTargetKey(t, threadChanges) === requestTargetKey(task, threadChanges));
         if (action && !redone) {
           const label = action.label === "Resume agent" ? "Resume" : "Retry";
+          const retryWith = (choice: RunChoice | null = currentRunChoice()) => attempt(run.root, retryTask(action.taskId, choice), choice ?? undefined);
+          const retry = () => retryWith();
           recovery = {
-            label, run: () => attempt(run.root, retryTask(action.taskId)),
-            alternative: action.access && <ModelRecovery task={task} reason={action.access} label={label}
-              onChoose={choice => attempt(run.root, retryTask(action.taskId, choice))} />,
+            label, run: retry,
+            controls: isProjectEditTask(task) ? <ModelRecovery task={task} reason={action.access} label={label}
+              onRetry={retry} onChoose={retryWith} /> : undefined,
           };
         }
       }
@@ -604,7 +653,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     // The requests about one of this block's cuts or edits, each pointing back to its conversation.
     const below = run === owner ? [...nested].map(([root, key]) => ({ key, run: runs.find(r => r.root === root)! })) : [];
     const nests: Nest[] = below.map(({ key, run: about }) => ({
-      key, needs: about.task.state === "waiting_for_user" || !runIsActive(about.task),
+      key, needs: about.task.state === "waiting_for_user" || (!runIsActive(about.task) && !keptAfterStop.includes(about.task.id)),
       interruption: runEnded(about.task) ? { threadId: thread.id, root: about.root, taskId: about.task.id } : undefined,
     }));
     const rows = run === owner && hasRows ? (aside: ReactNode) => editLists({ aside, working: runIsActive(task), nests, replyHasPill: pillOnReply && !!editPill, fallbackPill: pillOnReply ? undefined : editPill }) : undefined;
@@ -738,10 +787,14 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     const createdMixes = createdMixesForRun(run, { events, allTasks, branches, activeBranch, editingPaused: Boolean(editingPaused) });
     const createdMixNotice = createdMixes.length > 0
       ? <CreatedMixLinks mixes={createdMixes} onOpen={actions.openMix} /> : null;
+    // Keep the conversation in order through the last answer. Later messages and results
+    // still follow the work, and finished runs keep one conversation below folded history.
+    const beforeLive = answeredThrough && (isWorking(task.state) || task.state === "queued")
+      ? <div className="req-said is-answered">{said.splice(0, answeredThrough)}</div> : undefined;
     const bundle = stoppedEdits.length ? <RevisionRecovery projectId={projectId} thread={thread} task={task}
       root={run.root} actions={actions} edits={stoppedEdits} recovery={recovery} /> : <RunBundle task={task} events={events[task.id] ?? []} attempts={run.attempts} changes={thread.changes} finalChange={final} banded={headed} under={isRevision} callTime={actions.callTime}
         showStages={showStages && !!request} onExpandHistory={expandHistory}
-        say={said.length ? <div className="req-said">{said}</div> : undefined} told={told || (!runEnded(task) && createdMixes.length > 0)} result={rows} recovery={recovery}
+        beforeLive={beforeLive} say={said.length ? <div className="req-said">{said}</div> : undefined} told={told || (!runEnded(task) && createdMixes.length > 0)} result={rows} recovery={recovery}
         // On a revision bubble whose header already names and opens the edit, skip
         // repeating the edit title when Scarlet already replied. If a revision finishes silently with no reply or note,
         // show "Updated to v2" (or "Updated") rather than echoing the user's prompt from the change summary.

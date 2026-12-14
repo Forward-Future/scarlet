@@ -32,7 +32,6 @@ import { CachedVideo } from "../components/player/CachedVideo";
 import { MonitorPlayback, PlayerTime } from "../components/player/MonitorPlayback";
 import { MonitorLoadOverlay } from "../components/player/MonitorLoadOverlay";
 import { useReturnPicture } from "../components/player/useMonitorPicture";
-import { usePictureWait } from "../components/player/usePictureWait";
 import { useCutAudio } from "../components/player/useCutAudio";
 import { PreviewRange, timelineHdr, useMonitorCache } from "../components/player/hdrPreview";
 import { CutStream } from "../components/player/CutStream";
@@ -42,6 +41,7 @@ import { EditBeforePreview, useEditBefore, type BeforePlayback } from "../compon
 import { useApprovalComparison } from "../components/review/SideBySideComparison";
 import { ReviewBar } from "../components/review/ReviewBar";
 import type { ReviewBarMark } from "../components/review/reviewBarMarks";
+import type { TimelineCue } from "../components/review/TimelineActivity";
 import { PlayerTimeline, type CutAdjustOptions, type TimelineDot, type TimelineGap } from "../components/review/TimelineScrubber";
 import { BeforeToggle } from "../components/review/BeforeToggle";
 import type { CutPlaybackWindow, PreparedCut } from "../components/review/usePrepareNextCut";
@@ -138,6 +138,7 @@ interface PreviewProps {
     nextCutPlayback?: PreparedCut;
     markReview?: MarkedFrame["review"];
     marks: TimelineDot[];
+    activity?: readonly TimelineCue[];
     typedTimes?: number[];
     seekFromMessage?: Ref<(time: number) => void>;
     /** Changes each time the editor asks to see the whole timeline. */
@@ -184,8 +185,8 @@ interface PreviewProps {
     notice?: ReactNode;
     /** Translates displayed-timeline times to the working video's clock when showing an earlier version with cuts expanded. */
     displayClock?: TimelineDisplayClock;
-    /** Omit when this view has no working-video clock. Without marks, show just the full-video scrubber. */
-    overview?: { marks?: ReviewBarMark[] };
+    /** Only show review rows on the working video's clock. Every preview has a scrubber. */
+    reviewMarks?: ReviewBarMark[];
     expandedCut?: ExpandedCut };
   /**
    * Play this rendered version instead, through `clock`, while everything on screen stays on the version shown.
@@ -211,6 +212,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const shownCut = useShownCut();
   const pendingImports = useImportCount(current.id);
   const cut = hasCut && !source && !draftVersion;
+  const hasPreview = !!(source || cut || change || draftVersion);
   const videoDuration = usePlayerStore((s) => s.duration);
   const playing = usePlayerStore((s) => s.playing);
   const playbackReady = usePlayerStore((s) => s.playbackReady);
@@ -230,8 +232,6 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const playable = !openingJoin && (draftVersion ? !!draft : source ? source.id !== rejectedOriginal || isPlayableMedia(source) : !!head);
   const stage = useRef<HTMLElement>(null);
   const monitor = useRef<HTMLDivElement>(null);
-  // One unified monitor presentation owns slow loads and renders (the play button stays calm).
-  const loading = usePictureWait(monitor);
   const applyingEdits = useCaughtUpStore(s => !!s.caughtUp?.frame);
   const cacheVersion = draftVersion ?? head ?? undefined;
   const cacheSource = source?.kind === "video" ? source.id : undefined;
@@ -371,27 +371,41 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   // The normal card opens on After. Keep just that decoder for the next decision while the
   // current comparison is ready. Its keyed layer becomes the selected layer on Down/Approve/Keep.
   const layers = [];
-  // Every cut of an edit plays After from one file, the whole video as it runs now. A layer on that file keeps its
-  // decoder from cut to cut: opened anew for each, the same file took 212 ms at the median to be ready to play again,
-  // on 350 of 492 cuts opened (2026-11-14). A cut that opened on another file keeps its layer until the next cut.
-  // The decoder parked for the next cut is that cut's own layer once it opens.
-  const shownLayers = useRef(new Map<string, string>());
-  const pairLayer = !pairKey ? undefined : shownLayers.current.get(pairKey)
-    ?? (editedSide?.url ? `whole ${editedSide.joined.version} ${editedSide.url}` : pairKey);
+  // Prefer the exact decoder parked for this cut. On a jump elsewhere in the same
+  // video, seek the open stream or whole file instead of throwing away its buffer.
+  // A short audition file belongs only to its own cut, even on the same version.
+  const afterWindow = reviewCut?.afterWindow ?? nextSelected?.after.window;
+  const previousLayers = useRef<{ key: string; layer: string; playing: boolean; media?: string; shared: boolean }[]>([]);
+  const selected = previousLayers.current.find(l => l.key === pairKey);
+  const media = editedSide && (editedSide.url || !afterWindow)
+    ? JSON.stringify([current.id, revision, formatKey, editedSide.joined.version, editedSide.url]) : undefined;
+  const reusable = media ? previousLayers.current.find(l => l.media === media) : undefined;
+  const pairLayer = selected?.layer ?? reusable?.layer ?? pairKey;
   if (pairKey && pairLayer && pairTimeline && leadIn !== undefined) {
     layers.push({ key: pairKey, layer: pairLayer, before: pairTimeline, beforeUrl: originalUrl, beforeWindow: reviewCut?.beforeWindow ?? beforeMedia?.window,
-      edited: editedSide, afterWindow: reviewCut?.afterWindow ?? nextSelected?.after.window, leadIn,
-      showBefore, showAfter });
+      edited: editedSide, afterWindow, leadIn, showBefore, showAfter });
   }
-  // The decoder that has the whole file open steps to the next cut with a seek. A second one parked on the same
-  // file would only load it again.
-  if (reviewCut && nextCut && nextCut.key !== pairKey && !(pairLayer !== pairKey && nextCut.after.file === editedSide?.url)) {
-    layers.push({ key: nextCut.key, layer: nextCut.key, edited: { joined: nextCut.after, url: nextCut.after.file }, afterWindow: nextCut.after.window, leadIn: nextCut.before.start,
+  // A whole file is already seekable. A separate stream can still warm a distant
+  // section without moving the open decoder away from the current listen.
+  if (reviewCut && nextCut && nextCut.key !== pairKey && !(editedSide?.url && nextCut.after.file === editedSide.url && nextCut.after.version === editedSide.joined.version)) {
+    const layer = nextCut.key === pairLayer ? `standby ${nextCut.key}` : nextCut.key;
+    layers.push({ key: nextCut.key, layer, edited: { joined: nextCut.after, url: nextCut.after.file }, afterWindow: nextCut.after.window, leadIn: nextCut.before.start,
       showBefore: false, showAfter: false });
   }
-  const layerOrder = layers.map(l => `${l.key}\n${l.layer}`).join("\n");
-  const drawnLayers = new Map(layers.map(l => [l.key, l.layer]));
-  useLayoutEffect(() => { shownLayers.current = drawnLayers; }, [layerOrder]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A caption uses the working file directly. A cut often uses that very file for After,
+  // with a different clock. Keep it in one slot across both views, parked on Before.
+  const shared = selected?.playing ? selected.shared : editedSide?.url === workingCache.cache?.url;
+  const workingAfter = paired && shared && editedSide?.url && editedSide.joined.version === shownCut.head ? editedSide : undefined;
+  const parkedAt = workingAfter && !showAfter && leadIn !== undefined ? workingAfter.joined.clock.toMedia(leadIn) : undefined;
+  const parked = parkedAt !== undefined;
+  const monitorFile = paired ? (showAfter || allowStandby ? workingAfter?.url : undefined) : openingJoin ? undefined : fullVideoUrl;
+
+  // CutSide locks its source for the duration of the listen. A file finishing
+  // in the background doesn't change which decoder we can reuse.
+  const drawnLayers = layers.map(({ key, layer, showAfter }) => ({
+    key, layer, playing: showAfter, shared: showAfter && !!workingAfter, media: showAfter ? (selected?.playing ? selected.media : media) : undefined,
+  }));
+  useLayoutEffect(() => { previousLayers.current = drawnLayers; });
   // A joined audition can play a different file with gaps skipped. Hovering
   // samples the version drawn on the timeline, including footage in those gaps.
   const originalHoverUrl = source?.kind === "video" && source.id !== rejectedOriginal && canPlayOriginal(source)
@@ -484,7 +498,14 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   };
   // The overview stays on the finished video's clock while the detailed lanes can include removed footage.
   const assetColor = useUiStore(s => s.reviewBarAssetColor);
-  const overviewDuration = simple.displayClock?.duration ?? (cutDuration || duration);
+  // Keep both controls on the same project and mix. Saves update the bar in place.
+  const timelineSubject = JSON.stringify([
+    activeDevice, current.id, source ? ["file", source.id] : shownCut.branchId ? ["version", shownCut.branchId] : ["name", branchKey],
+  ]);
+  // A raw file or independent draft has its own frames. Only mapped reviews need
+  // the working video's frames instead of those in the detailed lanes.
+  const workingOverview = cut || !!simple.displayClock || !!expandedCut;
+  const overviewDuration = simple.displayClock?.duration ?? duration;
   const overviewLastFrame = Math.max(0, (Math.ceil(overviewDuration * fps - 1e-6) - 1) / fps);
   const overviewFrame = useCallback((t: number, exact?: boolean) =>
     cutFrameUrl(current.project, shownCut.timeline, Math.min(t, overviewLastFrame), exact),
@@ -846,6 +867,9 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     } else setExpanded(true);
   }
   const view = draftVersion ? "Suggested video" : source ? "Source preview" : hasCut ? "The video" : "Footage";
+  const sourceTip = source?.kind === "audio"
+    ? "You’re listening to the original recording. Scarlet’s edits aren’t included yet."
+    : "You’re watching the original recording. Scarlet’s edits aren’t shown yet.";
   const resolveLeadIn = useCallback(() => {
     const rawTime = openingJoin && reviewCut ? reviewCut.start : usePlayerStore.getState().time;
     const targetTime = Math.max(0, Math.min(rawTime, lastFrame));
@@ -874,7 +898,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     return poster ? interactiveFrameUrl(api.frameUrl(poster.mediaId, poster.time, 480)) : undefined;
   });
 
-  const showMarkTools = !expanded && !!simple.onPick && (source || cut || change || draftVersion);
+  const showMarkTools = !expanded && !!simple.onPick && hasPreview;
   const showVersionSwitcher = !expanded && (simple.versions ?? (!source && !!current.project.head));
   const projectMenu = !expanded && desk?.singleProjectMenu;
   const showProjectInfo = !expanded && !simple.hasTopHeader && !!current.project.name;
@@ -1070,7 +1094,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
                 <CutSide project={current.project} timeline={before} url={beforeUrl} window={beforeWindow}
                   label={draftVersion ? "Suggested video" : "The video"} fps={settings.fps} active={active} parkedAt={!showBefore ? leadIn : undefined} />
               </div>}
-              {edited && (showAfter || allowStandby) && <div key="after" className="absolute inset-0" inert={!showAfter} data-parked={!showAfter || undefined}
+              {edited && (showAfter || allowStandby) && !(monitorFile && edited.url === monitorFile && edited.joined.version === shownCut.head) && <div key="after" className="absolute inset-0" inert={!showAfter} data-parked={!showAfter || undefined}
                 style={{ zIndex: showAfter ? 1 : 0, ...!showAfter && { opacity: 0, pointerEvents: "none" } }} aria-hidden={!showAfter || undefined}>
                 <CutSide key={edited.joined.version} project={current.project} timeline={edited.joined.timeline} url={edited.url} window={afterWindow}
                   joins={edited.joined.clock} label={edited.url ? "The video" : "Suggested video"} fps={settings.fps} active={active}
@@ -1078,12 +1102,18 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
               </div>}
             </div>;
           })}
-          {!paired && (openingJoin || (draftVersion && !draft && !fullVideoUrl && !joined) ? <div className="absolute inset-0 grid place-content-center gap-2 p-4 text-center text-sm text-muted" role="status">
+          {monitorFile && <div className="absolute inset-0" data-parked={parked || undefined}
+            inert={parked} aria-hidden={parked || undefined}
+            style={parked ? { opacity: 0, pointerEvents: "none" } : undefined}>
+            <CachedVideo key={`${monitorFile}:${formatKey}`} url={monitorFile} frameAspect={mockCanvasAspect}
+              label={source?.name ?? (draftVersion && !workingAfter ? "Suggested video" : "The video")}
+              preview={!source && !showingHdr} hidden={false} active={active} autoPlay={!!source && autoPlaySource} fps={settings.fps}
+              joins={workingAfter?.joined.clock ?? joined?.clock} parkedAt={parkedAt} onHdrFallback={showingHdr ? hdr?.fail : undefined} />
+          </div>}
+          {!paired && !monitorFile && (openingJoin || (draftVersion && !draft && !fullVideoUrl && !joined) ? <div className="absolute inset-0 grid place-content-center gap-2 p-4 text-center text-sm text-muted" role="status">
             {draftFailed ? <>Couldn’t open this version.<button className="btn-ghost" onClick={onRetryDraft}>Retry</button></>
               : !openingJoin && "Opening the suggestion…"}
-          </div> : fullVideoUrl ? <CachedVideo key={`${fullVideoUrl}:${formatKey}`} url={fullVideoUrl} frameAspect={mockCanvasAspect} label={source?.name ?? (draftVersion ? "Suggested video" : "The video")}
-            preview={!source && !showingHdr} hidden={false} active={active} autoPlay={!!source && autoPlaySource} joins={joined?.clock} onHdrFallback={showingHdr ? hdr?.fail : undefined} />
-          : joined ? <div className="absolute inset-0">
+          </div> : joined ? <div className="absolute inset-0">
             <CutStream key={`${joined.version}:${formatKey}`} project={current.project} timeline={joined.timeline} version={joined.version} joins={joined.clock} proposed onStart={noop} />
           </div> : draftVersion && draft ? <div className="absolute inset-0">
             <CutStream key={`${draftVersion}:${formatKey}`} project={current.project} timeline={draft} version={draftVersion} proposed onStart={noop} />
@@ -1094,13 +1124,12 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
             <SelectedCutFrame key={JSON.stringify([fullVideoUrl, selectedFrameUrl])} time={selectedTime} url={selectedFrameUrl} fps={fps} />}
           <MonitorLoadOverlay
             monitor={monitor}
-            pictureWaiting={loading}
             openingJoin={!!openingJoin}
             openingDraft={!!draftVersion && !draft && !fullVideoUrl && !joined}
             audioOnly={source?.kind === "audio"}
             initialPicture={returnedPicture ?? openingPoster}
             applyingEdits={!source && applyingEdits}
-            disabled={!!cutLoadError || !!draftFailed || (!!playingBefore && (!original.timeline || !original.range)) || (!!framing && !playing) || !(source || cut || change || draftVersion)}
+            disabled={!!cutLoadError || !!draftFailed || (!!playingBefore && (!original.timeline || !original.range)) || (!!framing && !playing) || !hasPreview}
             transitionKey={transitionKey}
             resolveLeadIn={resolveLeadIn}
             canWatchBefore={reviewCut?.side === "after" && !openingJoin}
@@ -1123,12 +1152,15 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
             : framing && displayedTimeline ? <FramingPreview
             key={JSON.stringify([selection, threadView?.threadId, threadView?.selected?.changeId, threadView?.request])}
             project={current.project} timeline={displayedTimeline} original={original} duration={duration} before={before} coarse onAfter={after} />
-            : (source || cut || change || draftVersion) && <MonitorPlayback playing={playing} playable={playable}
+            : hasPreview && <MonitorPlayback playing={playing} playable={playable}
+            sourceLabel={source && <span className="monitor-source" role="note" tabIndex={0} title={sourceTip} aria-description={sourceTip}>
+              {source.kind === "audio" ? "Original audio" : "Original footage"}
+            </span>}
             onToggle={() => player.toggle()}>
             <PlayerTime end={duration} displayClock={simple.displayClock} coarse />
           </MonitorPlayback>}
           {reviewing && wideMonitor && <div className="player-review-host" ref={setReviewHost} />}
-          {(source || cut || change || draftVersion) && <div className="monitor-controls">
+          {hasPreview && <div className="monitor-controls">
             <PreviewRange hdr={hdr} showing={showingHdr} comparison={comparisonPreview} />
             <MuteButton />
             <PlaybackSpeed playable={playable} />
@@ -1142,14 +1174,14 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
           </div>}
         </div>
         {/* Keep the overview's preview decoder outside the monitor and independent of the zoomed timeline. */}
-        {!expanded && !source && (cut || change || draftVersion) && simple.overview &&
-          <ReviewBar key={JSON.stringify([activeDevice, current.id, shownCut.timeline?.version, overviewDuration])}
-            marks={simple.overview.marks} duration={overviewDuration} timeAt={simple.displayClock?.toDisplay}
-            frameAt={overviewFrame} hoverVideo={simple.displayClock ? undefined : hoverVideo}
+        {hasPreview &&
+          <ReviewBar key={timelineSubject} version={workingOverview ? shownCut.timeline?.version : source?.id ?? draftVersion}
+            marks={expanded || source ? undefined : simple.reviewMarks} duration={overviewDuration} timeAt={simple.displayClock?.toDisplay}
+            frameAt={workingOverview ? overviewFrame : frameAt} hoverVideo={simple.displayClock ? undefined : hoverVideo}
             assetColor={assetColor} fps={fps} onSeek={t => seekFull(overviewTime(t))} onSelectTime={t => selectTime(overviewTime(t))}
             onScrubStart={scrubStart} />}
       </div>
-      {(source || cut || change || draftVersion) && <div className="cut-transport">
+      {hasPreview && <div className="cut-transport">
         {selectedEdit && simple.compareHost && !selectedEdit.marker && createPortal(editCompare, simple.compareHost)}
         {selectedEdit && simple.compareHost === undefined && <div className="thread-review-tools">
           <p className="timeline-edit-description" role="status">{selectedEdit.label}</p>
@@ -1157,14 +1189,13 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
         </div>}
         <ReviewTransportContext.Provider value={reviewHost}>{simple.above}</ReviewTransportContext.Provider>
         <div>
-          <PlayerTimeline tab={tab} tabKey={returnKey} expandedCut={expandedCut} activeShortcuts={active && !expanded} subjectKey={JSON.stringify([
-            activeDevice, current.id, source ? ["file", source.id] : shownCut.branchId ? ["version", shownCut.branchId] : ["name", branchKey],
-          ])} foot={simple.foot} duration={duration} pictureAspect={pictureAspect} previewStrip={laneStrip} hoverVideo={hoverVideo}
+          <PlayerTimeline tab={tab} tabKey={returnKey} expandedCut={expandedCut} activeShortcuts={active && !expanded} subjectKey={timelineSubject}
+            foot={simple.foot} duration={duration} pictureAspect={pictureAspect} previewStrip={laneStrip} hoverVideo={hoverVideo}
             waveform={{ media: current.media, mediaPaused: current.project.mediaPaused, source, timeline: laneTimeline, ...sameClockBefore && {
               audioFrom: playingBefore ? sameClockBefore : undefined, scaleWith: playingBefore ? laneTimeline : sameClockBefore } }} frameAt={frameAt} onSeek={seekFull} onSelectTime={selectTime} onScrubStart={scrubStart}
             onAddTime={simple.onPick ? time => { seekFull(time); selectTime(time, "add"); } : undefined}
             range={simple.onRange ? shownRange : undefined} onRange={simple.onRange ? markRange : undefined} fps={fps}
-            typedTimes={simple.typedTimes} marks={simple.marks} fit={simple.fit} gaps={simple.gaps} skippedRanges={simple.skippedRanges} onGap={simple.onGap} onBand={simple.onBand} cutAdjust={simple.cutAdjust} displayClock={simple.displayClock}
+            typedTimes={simple.typedTimes} activity={simple.activity} marks={simple.marks} fit={simple.fit} gaps={simple.gaps} skippedRanges={simple.skippedRanges} onGap={simple.onGap} onBand={simple.onBand} cutAdjust={simple.cutAdjust} displayClock={simple.displayClock}
             highlight={simple.focus ?? (selectedEdit
               ? editFocus(selectedEdit, duration) ?? (duration > 0 ? { key: `whole:${selectedKey}`, view: { start: 0, end: duration } } : undefined)
               : undefined)} />

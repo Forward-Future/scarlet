@@ -103,7 +103,7 @@ export interface RenderVersion {
   sections?: { fps: number; ranges: TimeRange[]; legacy?: TimeRange[]; limit?: TimelinePlanningError };
 }
 
-export type RenderFormat = { height: number; hwaccel: NonNullable<Render["hwaccel"]> };
+export type RenderFormat = { height: number; hwaccel: NonNullable<Render["hwaccel"]>; accelerateHdrExports?: true };
 
 /**
  * What a playback section reads: the section as asked and the frame-snapped range its cache key names. Older queued
@@ -132,6 +132,9 @@ export function workerPid(render: Pick<Render, "queuePid" | "demandPid" | "expor
 export function renderFailure(error: unknown, sources: ReadonlyArray<{ name: string; file: string; linked?: boolean }>, what: string): string {
   if (error instanceof HttpError || error instanceof MissingFilterError) return error.message;
   const said = `${errorMessage(error)}\n${(error as { stderr?: unknown } | undefined)?.stderr ?? ""}`;
+  // Existing projects and headless renders can bypass the desktop import check.
+  if (/Unrecognized option '(?:movie_timescale|fps_mode(?::v)?)'/i.test(said))
+    return "This copy of FFmpeg can’t preview or export video. Install FFmpeg 5.1 or later, then restart Scarlet and try again.";
   // The renderer checks for drawtext before it draws captions. Anything else that asks for it says so here.
   if (NO_DRAWTEXT.test(said)) return missingTextFilterMessage("draw the video’s captions");
   if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOSPC" || /no space left on device/i.test(said))
@@ -184,7 +187,10 @@ export function renderOutputFormat(
   height = renderOutputHeight(ctx, project.settings, input),
 ): RenderFormat {
   // The editor's choice holds for exports too: "none" encodes in software, a named device uses that one.
-  return { height, hwaccel: ctx.settings().render.hwaccel };
+  const { hwaccel, accelerateHdrExports } = ctx.settings().render;
+  const original = input.kind === "export" && input.quality === "delivery" && input.exportOptions?.bestQuality;
+  const mac = process.platform === "darwin" && (hwaccel === "auto" || hwaccel === "videotoolbox");
+  return { height, hwaccel, ...(original && mac && accelerateHdrExports && { accelerateHdrExports: true }) };
 }
 
 export function renderKeyFor(
@@ -405,14 +411,15 @@ function playbackSegmentKey(entry: RenderVersion, scope: RenderVersion | RenderW
 
 export type PreviousRenderRevision = PreviousMix | "before-frame-placement" | "before-overlay-end" | "before-native-pictures"
   | "other-renderer" | "before-ramp-audio" | "before-ramp-audio-other-renderer"
-  | "before-trim-tail" | "before-trim-tail-other-renderer";
+  | "before-trim-tail" | "before-trim-tail-other-renderer"
+  | "before-graphic-hold" | "before-graphic-hold-other-renderer";
 
 export function computeRenderContentKey(
   ctx: Ctx,
   versions: Map<string, RenderVersion>,
   project: Project,
   input: RenderInput,
-  output: Pick<Render, "height" | "hwaccel"> = renderOutputFormat(ctx, project, input),
+  output: Partial<RenderFormat> = renderOutputFormat(ctx, project, input),
   mode?: "local" | "export",
   legacyTransitions = false,
   sources?: SourceStats,
@@ -431,11 +438,12 @@ export function computeRenderContentKey(
   if (range.end <= range.start) return undefined;
   const settings = ctx.settings().render;
   const hwaccel = output?.hwaccel ?? settings.hwaccel;
-  const encoder = hwaccel + (input.hdrPreview ? "-hdr" : "");
+  const encoder = hwaccel + (input.hdrPreview ? "-hdr" : output?.accelerateHdrExports ? "-hdr-vt" : "");
   // Either picture renderer may have been available when a job was queued.
   const otherRenderer = previousRevision === "other-renderer" || previousRevision === "before-ramp-audio-other-renderer" ||
-    previousRevision === "before-trim-tail-other-renderer";
-  const beforeTrimTail = (previousRevision !== undefined && previousRevision !== "other-renderer") || legacyTransitions;
+    previousRevision === "before-trim-tail-other-renderer" || previousRevision === "before-graphic-hold-other-renderer";
+  const beforeGraphicHold = (previousRevision !== undefined && previousRevision !== "other-renderer") || legacyTransitions;
+  const beforeTrimTail = beforeGraphicHold && previousRevision !== "before-graphic-hold" && previousRevision !== "before-graphic-hold-other-renderer";
   const beforeRampAudio = beforeTrimTail && previousRevision !== "before-trim-tail" && previousRevision !== "before-trim-tail-other-renderer";
   const beforeNative = previousRevision !== undefined && beforeRampAudio && !otherRenderer && previousRevision !== "before-ramp-audio";
   const best = input.exportOptions?.bestQuality;
@@ -458,6 +466,7 @@ export function computeRenderContentKey(
     assembled: full,
     previousRampAudio: beforeRampAudio,
     previousTrimTail: beforeTrimTail,
+    previousGraphicHold: beforeGraphicHold || input.audioOnly,
     ...(captions && { captionRenderer: captions.renderer }),
   };
   const root = ctx.paths.media(project.id);

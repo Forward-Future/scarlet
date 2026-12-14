@@ -1,3 +1,4 @@
+import { mediaOrganizationRoutes } from "./mediaOrganization.js";
 import { sourceEnergyReader, transcriptSourceReader } from "../services/sourceEnergy.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -7,7 +8,7 @@ import { MultipartParseError, parseMultipartRequest } from "@remix-run/multipart
 import { embedMediaMeta, openSeekableGraphic, packedGraphicPath, fileInDirectoryAsync, graphicFileStamp, indexedFrameInput, heardAudio, heardAudioKey, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { TranscriptionService, AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, WebSource } from "@scarlet/timeline";
+import { MediaFolderPath, TranscriptionService, AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, WebSource } from "@scarlet/timeline";
 import { flattenWords, SEARCH_CONTEXT_WORDS_MOST } from "@scarlet/shared";
 import { retakeGroups } from "@scarlet/mcp/media-profile";
 import type { AppEnv } from "../auth.js";
@@ -32,7 +33,7 @@ import { findAttachment } from "../services/graphics.js";
 import { filesOnTheWay } from "../services/filesOnTheWay.js";
 import { activeImportMap, guardMediaUpload, importUrlRequest, ingestMedia, joinUrlImport, removeProjectMedia, writeHashedFile } from "../services/ingest.js";
 import { isEditorMedia } from "../services/libraryMedia.js";
-import { resolveFolderVideo } from "../services/videoFolders.js";
+import { withFolderVideo } from "../services/videoFolders.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { annotateMissingMedia } from "../services/mediaPath.js";
 import { latestTranscription, settleAlignment, startTranscription, transcriptionHeld } from "../services/transcription.js";
@@ -46,6 +47,7 @@ import { editorFirst } from "../services/editorFirst.js";
 const ImportRequest = z
   .object({
     path: z.string().optional(),
+    folder: MediaFolderPath.optional(),
     url: z.string().url().optional(),
     attachmentId: z.string().optional(),
     mediaId: z.string().min(1).max(128).optional(),
@@ -98,6 +100,7 @@ export function mediaRoutes(ctx: Ctx) {
   const readSources = transcriptSourceReader(ctx);
   const transcripts = transcriptReader(ctx);
   const r = new Hono<AppEnv>();
+  r.route("/", mediaOrganizationRoutes(ctx));
   const frames = new FrameCache();
   // A window reads the recording's one decode and runs the detector, so a few at once don't contend for ffmpeg.
   const speech = new AnalysisCache<Awaited<ReturnType<typeof recordingSpeechActivity>>>(spans => 48 * spans.length, 1024 * 1024, 4);
@@ -260,7 +263,7 @@ export function mediaRoutes(ctx: Ctx) {
     }
   });
 
-  // Expand dropped folders into the video files inside them; individual files and URLs pass through unchanged.
+  // Expand dropped folders into their media and reference files; individual files and URLs pass through unchanged.
   r.post("/media/expand-paths", async (c) => {
     if (c.var.standalone || requestAttempt(c.req.raw)) throw forbidden("Use Scarlet’s local media tools to request files.");
     const { paths } = await jsonBody(c, z.object({ paths: z.array(z.string().min(1).max(4096)).max(1000) }));
@@ -382,41 +385,42 @@ export function mediaRoutes(ctx: Ctx) {
       sourceName = sourceName ?? found.name;
       forceLibraryCopy = found.storage !== "linked";
       hideSourcePath = true;
-    } else if (body.folderVideoId) {
-      if (attempt) throw forbidden("Only the editor can add videos from this computer’s video folders.");
-      const found = await resolveFolderVideo(ctx, body.folderVideoId, c.req.raw.signal);
-      if (!found) throw notFound("video");
-      sourcePath = found.path;
-      sourceName = sourceName ?? found.name;
-      forceLibraryCopy = Boolean(found.ownedByProject);
-      hideSourcePath = true;
     }
-    const source = sourcePath ? ({ type: "path", path: sourcePath, importId } as const) : ({ type: "url", url: body.url!, importId, signal: c.req.raw.signal } as const);
     const by = body.provenance ? { ...body.provenance, taskId: attempt?.taskId || undefined } : { by: "human" as const, name: c.var.user.name, createdAt: now() };
-    if (source.type === "url" && importId && !attempt) {
+    if (body.url && importId && !attempt) {
       const media = await importUrlRequest(ctx, {
         cloudConsent: transcription.cloudConsent,
         importId,
         projectId: project.id,
-        url: source.url,
+        url: body.url,
         name: sourceName,
+        folder: body.folder,
         kind: body.kind,
         deferFormat: body.deferFormat,
         by,
         uploadedBy: c.var.user.id,
-      }, transcription, source.signal);
+      }, transcription, c.req.raw.signal);
       return c.json({ media }, 201);
     }
-    const importing = ingestMedia(ctx, project, source, {
-      name: sourceName, transcription, deferFormat: body.deferFormat, forceLibraryCopy, hideSourcePath,
+    const options = {
+      name: sourceName, folder: body.folder, transcription, deferFormat: body.deferFormat, forceLibraryCopy, hideSourcePath,
       checkAttempt: () => requireProjectLocalPauseTarget(ctx, attempt, project.id),
       kind: body.kind,
       by,
       uploadedBy: c.var.user.id,
-    });
+    };
+    const importing = body.folderVideoId
+      ? withFolderVideo(ctx, body.folderVideoId, c.req.raw.signal, (file, readPath) =>
+        ingestMedia(ctx, project, { type: "path", path: readPath, importId }, {
+          ...options, name: sourceName ?? file.name, hideSourcePath: true,
+          forceLibraryCopy: readPath !== file.path,
+        }))
+      : ingestMedia(ctx, project, sourcePath
+        ? { type: "path", path: sourcePath, importId }
+        : { type: "url", url: body.url!, importId, signal: c.req.raw.signal }, options);
     // Older clients can start a one-shot download without a persisted import id.
     // Keep its project in place until the original is safely stored.
-    if (source.type === "url") ctx.track(importing, project.id);
+    if (body.url) ctx.track(importing, project.id);
     if (importId) imports.set(key, importing);
     try {
       return c.json({ media: await importing }, 201);
@@ -449,7 +453,7 @@ export function mediaRoutes(ctx: Ctx) {
     return c.json({ media, transcriptions });
   });
 
-  // The Media drawer and agent tools can still take out only unreadable files.
+  // The original removal endpoint is reserved for unreadable files. The drawer can separately set unused files aside.
   r.delete("/projects/:id/media/:mediaId", async (c) => {
     const project = requireProjectHeader(ctx, c.req.param("id"));
     requireProjectLocalPauseTarget(ctx, requestAttempt(c.req.raw), project.id);
@@ -507,6 +511,10 @@ export function mediaRoutes(ctx: Ctx) {
     if ((task.state === "failed" || task.state === "cancelled") && task.context.transcribedWith === "elevenlabs") {
       throw conflict("transcription_unavailable", "ElevenLabs transcription stopped. Choose Retry in Media to send this recording again.");
     }
+    if (task.state === "failed" && task.interrupted && task.retryAfter) throw conflict("transcription_unavailable",
+      "Scarlet is reconnecting and will retry this transcription automatically.");
+    if (task.state === "failed" && task.transcriptionRetryRevision !== undefined) throw conflict("transcription_unavailable",
+      "Scarlet couldn’t reconnect to finish this transcription. Choose Retry in Media to try again.");
     if (task.state === "failed" && task.transcriptionCrashRevision !== undefined) throw conflict("transcription_unavailable",
       "Local transcription stopped unexpectedly. Choose Retry in Media to try this recording again.");
     if (task.state === "failed" && task.interrupted) throw conflict("transcription_unavailable",

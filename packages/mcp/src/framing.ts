@@ -207,7 +207,8 @@ function baseTransform(transform: MediaClip["transform"]): Transform {
   return parsed;
 }
 
-function motionAt(clip: Pick<MediaClip, "transform" | "keyframes">, local: number) {
+/** Interpolated transform at clip-local timeline seconds, including keys retained across a trim. */
+export function motionAt(clip: Pick<MediaClip, "transform" | "keyframes">, local: number) {
   const base = baseTransform(clip.transform);
   const keys = (clip.keyframes ?? []).filter(k => !k.mask || Object.keys(k.transform ?? {}).length > 0).sort((a, b) => a.time - b.time);
   const value = (prop: "x" | "y" | "scale" | "rotation") => {

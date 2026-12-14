@@ -21,7 +21,12 @@ concurrency:
 
 jobs:
   watch:
-    if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main')
+    if: >-
+      vars.SCARLET_BATCH_RELEASES == 'true' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.event == 'repository_dispatch' &&
+        github.event.workflow_run.actor.login == 'mberman84'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

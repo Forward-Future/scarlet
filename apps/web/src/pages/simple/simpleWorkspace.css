@@ -47,9 +47,12 @@
 [data-workspace] .composer-actions .composer-aim:is(:hover, :focus-within) { background: #363636; }
 [data-workspace] .composer-actions .composer-aim-clear { width: 21px; height: 21px; }
 [data-workspace] .composer-actions :is(.composer-aim-name, .composer-aim-time) { white-space: normal; }
-[data-workspace] .composer-actions .composer-aim-name { flex-wrap: wrap; row-gap: 0; overflow: visible; }
+/* A precise range can use two lines for the clocks inside the 32px action row.
+   Keep its label beside them so it never pushes the buttons down. */
+[data-workspace] .composer-actions .composer-timeline-label:has(.composer-aim-time) { display: flex; align-items: center; gap: 4px; }
+[data-workspace] .composer-actions .composer-aim-name { overflow: visible; }
 [data-workspace] .composer-actions .composer-aim-time {
-  min-width: 0; max-width: 100%; margin: 0; padding-inline: 0; font-size: 12px; text-align: left;
+  min-width: 0; max-width: 100%; margin: 0; padding: 0; font-size: 12px; line-height: 14px; text-align: left;
 }
 [data-workspace] .composer-box.is-voice-only { padding-top: 8px; }
 
@@ -466,17 +469,17 @@
 }
 
 [data-workspace] .review-rail-foot { flex: 0 1 auto; display: flex; flex-direction: column; max-height: max(55%, 82px); min-height: 0; overflow: hidden; padding: 0; border-top: 1px solid var(--color-seam); }
-[data-workspace] .review-sec { flex: none; display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 18px; border: 0; background: none; color: var(--color-fg);
-  font: inherit; font-size: 12.5px; font-weight: 600; text-align: left; cursor: pointer; }
+[data-workspace] .review-sec { flex: none; display: flex; align-items: center; gap: 8px; width: 100%; height: 42px; margin: 0; padding: 0 20px; border: 0; background: none; color: #d3d3d5;
+  font: inherit; font-size: 14px; font-weight: 500; text-align: left; }
+[data-workspace] button.review-sec { cursor: pointer; }
 [data-workspace] .review-sec:focus-visible { outline-offset: -2px; }
-[data-workspace] .review-sec-body + .review-sec { height: 37px; border-top: 1px solid var(--color-seam); }
-[data-workspace] .review-sec:is(:hover, :focus-visible),
-[data-workspace] .review-sec[aria-expanded="true"] { color: var(--color-fg); }
+[data-workspace] h2.review-sec,
+[data-workspace] .review-sec-body + .review-sec { border-top: 1px solid var(--color-seam); }
 [data-workspace] .review-sec:disabled { cursor: default; }
 [data-workspace] .review-sec b {
   position: relative; display: inline-flex; align-items: center; justify-content: flex-end;
-  min-width: 18px; height: 20px; margin-left: auto; margin-right: -5px; padding: 0 5px;
-  border-radius: 999px; overflow: hidden; font-weight: 500; line-height: 20px; font-variant-numeric: tabular-nums;
+  min-width: 18px; height: 20px; padding: 0 5px; border-radius: 999px; overflow: hidden;
+  color: #a4a4a8; font-size: 13.5px; font-weight: 400; line-height: 20px; font-variant-numeric: tabular-nums;
 }
 [data-workspace] .review-sec-num { display: inline-block; }
 [data-workspace] .review-sec svg { flex: none; color: var(--color-dim); transition: transform .14s ease; }
@@ -661,9 +664,13 @@
   box-shadow: 0 -5px 20px rgb(0 0 0 / 32%);
 }
 [data-workspace] .composer-actions .composer-picked-target .composer-aim { min-height: 26px; padding-left: 4px; gap: 1px; }
-[data-workspace] .composer-picked-target .composer-aim-name { flex-wrap: nowrap; color: var(--color-fg); gap: 4px; }
+[data-workspace] .composer-picked-target .composer-aim-name { color: var(--color-fg); gap: 4px; }
 [data-workspace] .composer-picked-target .composer-target-select { flex: none; padding: 0 4px; margin: 0; gap: 0; min-height: 22px; }
-[data-workspace] .composer-target-preview { flex: none; width: 31px; height: 18px; object-fit: cover; border-radius: 3px; }
+/* Keep the time in place when the thumbnail falls back to an icon. */
+[data-workspace] .composer-target-preview { flex: none; display: grid; place-items: center; width: 31px; height: 18px; object-fit: cover; border-radius: 3px; }
+@container (width < 340px) {
+  [data-workspace] .composer-target-preview { width: 18px; }
+}
 [data-workspace] .composer-picking-range {
   display: inline-flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 7px; border-radius: 6px;
   color: #dfc9f8; background: #382f43; font-size: 12px; font-weight: 450;

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import type { AgentCapabilities, Skill } from "@scarlet/shared";
+import { skillLeftToRead, skillLookupLine, type AgentCapabilities, type Skill } from "@scarlet/shared";
 import { createProject, emptyTimeline, makeMediaClip, type Change } from "@scarlet/timeline";
 import { buildPromptParts, buildSystemPrompt, PLAN_STEPS, SCARLET_INTRO, stripFrontmatter } from "./prompt.js";
 
@@ -60,6 +60,23 @@ it("reads an editor's style after the guide it builds on, and has it win where t
   expect(buildSystemPrompt({ project: "A project.", skills: [style] })).not.toContain("builds on");
 });
 
+it("says where each guide a skill builds on is, and which are only described, never calling one it never read 'above'", () => {
+  // A follow-up carries the editor's style in full and a stock guide under it as one lookup line; every guide was called
+  // "above" until 2026-12-13.
+  const lookup = skill({ id: "skl_dp", name: "dialogue-pass", content: skillLookupLine("skl_dp") });
+  const style = skill({ id: "skl_me", name: "my-style", content: "---\nname: my-style\ndescription: Mine.\nextends: dialogue-pass\n---\nA tenth of a second at a join." });
+  expect(buildSystemPrompt({ project: "A project.", skills: [lookup, style] }))
+    .toContain("This builds on dialogue-pass. Only the description of dialogue-pass is here: read it with skills_list where this needs it. Where the two differ, follow this one.");
+  // One the prompt has in full after it is below; read and unread together, each is placed.
+  const framing = skill({ id: "skl_fs", name: "frame-screen", content: "---\nname: frame-screen\ndescription: Frame the screen.\n---\nFill the video." });
+  const zooms = skill({ id: "skl_pi", name: "punch-in", content: "---\nname: punch-in\ndescription: Punch in.\n---\nPush in on the point." });
+  const mine = skill({ id: "skl_all", name: "my-edit", content: "---\nname: my-edit\ndescription: Mine.\nextends: dialogue-pass, frame-screen, punch-in\n---\nMy camera sits bottom right." });
+  expect(buildSystemPrompt({ project: "A project.", skills: [lookup, framing, mine, zooms] }))
+    .toContain("This builds on frame-screen, above, punch-in, below, and dialogue-pass. Only the description of dialogue-pass is here: read it with skills_list where this needs it. Where it and one of them differ, follow this one.");
+  expect(skillLeftToRead(lookup)).toBe(true);
+  expect(skillLeftToRead(framing)).toBe(false);
+});
+
 describe("the prompt for revising a skill", () => {
   it("is about the skill alone: its description and instructions as they stand, then what an editing agent is told", () => {
     const prompt = buildSystemPrompt({ project: "A project the task only borrows.", editSkill: skill(), skills: [skill({ id: "other", name: "other-skill", content: "Other brief." })],
@@ -82,11 +99,11 @@ describe("the prompt for revising a skill", () => {
       task: { kind: "skill_edit", instruction: "Work this standing rule into the skill: “Cut a laugh short.”", agent: "claude", context: { skillId: "skl_house", learningId: "lrn_1" } } });
     expect(learned).toContain("Read the whole skill and revise it so the rule is part of it rather than added on");
     expect(learned).toContain("take out approved passages it contradicts or repeats, so the skill says one thing.");
-    // A conflict the editor wasn't shown, or any other question, goes back to them beside the rule before anything
-    // changes. Learnings has no message box, so the save has no question to ask.
-    expect(learned).toContain("If the skill says otherwise somewhere they weren’t shown, or anything else needs their decision, save nothing and end by quoting what it says and asking");
-    expect(learned).not.toContain("- `task_question`");
-    expect(learned).toContain("telling the editor what you changed, quoting anything the rule replaced.");
+    expect(learned).toContain("leave that rule out and ask the editor with `task_question`");
+    expect(learned).toContain("Ask separately for each unresolved rule and save the other approved rules together");
+    expect(learned).toContain("In Learnings, questions do not pause this run.");
+    expect(learned).toContain("Leave questions and quotations out of your reply.");
+    expect(learned).not.toContain("end by quoting");
     const asked = buildSystemPrompt({ project: "", editSkill: skill(), skills: [],
       task: { kind: "skill_edit", instruction: "Keep the laughs.", agent: "claude", context: { skillId: "skl_house" } } });
     expect(asked).toContain("Change what it asks for and leave the rest of the skill as they have it.");
@@ -426,6 +443,9 @@ describe("an editing prompt", () => {
     expect(prompt).toContain("Always save why you made each edit, even when the editor asked for the exact change.");
     expect(prompt).toContain("Scarlet shows the short summary of what changed in the chat and the reason on the card above the timeline.");
     expect(prompt).toContain("Keep it to about 100 characters however much you did: name only the one or two things that matter most, since every edit is already listed beside the chat.");
+    // A question about where something is gets its time; until 2026-12-13 no times were allowed, so it couldn't be answered.
+    expect(prompt).toContain("An answer to their question takes what the answer needs");
+    expect(prompt).toContain("When they asked where or when something is, give its time in the answer; otherwise no times.");
   });
 
   it("points a revision at the staged cut or the edit the editor chose", () => {
@@ -475,13 +495,15 @@ describe("an editing prompt", () => {
     }
   });
 
-  it("tells a request what its harness's own tools are for, and that B-roll and graphics are the editor's to ask for", () => {
+  it("tells a request what its harness's own tools are for, and leaves when to add B-roll and graphics to the skills", () => {
     const prompt = buildSystemPrompt({ ...base, workDir: "/work/task_1/artifacts", capabilities: { images: true, audio: false, files: true, shell: true, web: true, plan: false } });
     expect(prompt).toContain("Beside Scarlet's tools you have your harness's own: a shell, sandboxed to this task's folder, with ffmpeg and ffprobe on its PATH where this machine has them, file tools, and web search.");
     expect(prompt).toContain("Your task artifact directory is: /work/task_1/artifacts");
     expect(prompt.indexOf("Beside Scarlet's tools")).toBeLessThan(prompt.indexOf("Your task artifact directory is: /work/task_1/artifacts"));
     expect(prompt).toContain("`media_frame` with `path` saves a full-resolution lossless still from any project recording straight to your task folder (or pass `{ mediaId, t, area }` directly in `graphic_render` fields), `web_image` searches Wikipedia and Wikimedia Commons for public photos, portraits, logos and diagrams (returning thumbnails and licenses) and downloads a chosen public image into your task folder, `web_capture` takes a crisp 8K picture of a public web page (use it freely whenever a fresh capture or narrower layout looks cleaner than a screen recording), `web_video` searches public videos, reads a video's details and captions, and saves a part of it, `graphic_render` draws a saved style template or a page you write, and `asset_add` brings a finished file into the project, with `source` for anything taken from the web.");
-    expect(prompt).toContain("B-roll and graphics are made when the editor asked for them, in their words or in a skill of theirs, never on your own initiative.");
+    // The stock b-roll skill's description says it, so a skill of the editor's can say otherwise (in the prompt until 2026-12-13).
+    expect(prompt).not.toContain("own initiative");
+    expect(readFileSync(new URL("../../../skills/b-roll/SKILL.md", import.meta.url), "utf8")).toContain("description: Add B-roll and motion graphics only when the editor asks for them, in their words or a skill of theirs.");
     // A run launched with Scarlet's tools only is told nothing of a shell.
     expect(buildSystemPrompt({ ...base, workDir: "/work/task_1/artifacts", capabilities: { images: true, audio: false, files: false, plan: false } })).not.toContain("shell");
   });
@@ -491,12 +513,13 @@ describe("an editing prompt", () => {
     expect(buildSystemPrompt({ ...base, workDir: "/work/task_1", capabilities: { images: true, audio: false, files: false } })).not.toContain("/work/task_1");
   });
 
-  it("asks for the agent's steps only when the caller says the run has its harness's to-do tool", () => {
+  it("tells the agent its to-do tool is its own only when the caller says the run has one", () => {
     const caps = { images: true, audio: false, files: false };
     const asked = buildSystemPrompt({ ...base, task: task({}), capabilities: { ...caps, plan: true } });
-    // Straight after Scarlet's contract, which asks for the opening sentence the steps follow.
     expect(asked).toContain(`${SCARLET_INTRO}\n\n${PLAN_STEPS}`);
-    expect(PLAN_STEPS).toContain("before your first Scarlet tool call, lay out the steps you will take with your to-do tool");
+    // It sets no steps and no time to make them (until 2026-12-13 they were asked for before the first call).
+    expect(PLAN_STEPS).toContain("as you see fit");
+    expect(PLAN_STEPS).not.toContain("before your first");
     // Without the tool there is nothing to lay them out with. A harness's default says what it can do, not how this run
     // was launched, so a caller that names no capabilities isn't asked either, whatever the agent.
     expect(buildSystemPrompt({ ...base, task: task({}), capabilities: { ...caps, plan: false } })).not.toContain("# Your steps");

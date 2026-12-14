@@ -5,7 +5,7 @@ import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vitest";
 import { DELIVERY_AUDIO_REVISION, FfmpegError, MissingFilterError, missingTextFilterMessage, packSeekableGraphic, rememberGraphicStamp, restoreGraphicFile, runCapture, seekableGraphicsSupported, segmentKey } from "@scarlet/render";
-import { createProject, makeMediaClip, planTransitions, sha256, stableStringify, timelineFromKeepRanges, Transform, type Effect, type Project } from "@scarlet/timeline";
+import { createProject, makeMediaClip, makeTrack, planTransitions, sha256, stableStringify, timelineFromKeepRanges, Transform, type Effect, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { downloadHostExport } from "../devices/export.js";
@@ -1523,6 +1523,33 @@ it("keeps a preview-quality export when caching pauses, including one restored a
   } finally { hold.resolve(); }
 });
 
+it("captures the Mac HDR choice for Original exports and separates both cache keys", async () => {
+  const { ctx } = workspace;
+  const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_project, _timeline, _cache, file) => {
+    writeFileSync(file, "video");
+  });
+  const high = { ...section(), kind: "export" as const, range: null };
+  const original = { ...high, exportOptions: { bestQuality: true } };
+  const highKey = ctx.renders.keyFor(project, high);
+  const software = ctx.renders.request(original);
+  expect(software.accelerateHdrExports).toBeUndefined();
+  await settle();
+  ctx.repos.settings.update({ render: { accelerateHdrExports: true } });
+  expect(ctx.renders.keyFor(project, high)).toBe(highKey);
+  const accelerated = ctx.renders.request(original);
+  ctx.repos.settings.update({ render: { hwaccel: "none" } });
+  expect(renderKeys.renderOutputFormat(ctx, project, original).accelerateHdrExports).toBeUndefined();
+  await settle();
+  if (process.platform === "darwin") {
+    expect(accelerated.key).not.toBe(software.key);
+    expect(accelerated.previewContentKey).not.toBe(software.previewContentKey);
+    expect(encode.mock.lastCall?.[4]).toMatchObject({ best: true, accelerateHdrExports: true, hwaccel: "auto" });
+  } else {
+    expect(accelerated.key).toBe(software.key);
+    expect(accelerated.accelerateHdrExports).toBeUndefined();
+  }
+});
+
 it("encodes exports and previews as the hardware setting says: software for none, hardware for auto or a named device", async () => {
   const { ctx } = workspace;
   const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_project, _timeline, _cache, file) => {
@@ -1776,6 +1803,12 @@ it.each([
   ["ffmpeg can't open a file that isn't a source", (media: string) => [`${media}/../luts/grade.cube: No such file or directory`, false], "Scarlet couldn’t render this part of the video. Try once more."],
   ["the disk is full", () => ["[out#0/mp4 @ 0x600] Error writing trailer: No space left on device", true],
     "There isn’t enough free disk space to render this: free some space, then try again."],
+  ["ffmpeg lacks the preview clock option", () => ["Unrecognized option 'movie_timescale'.", true],
+    "This copy of FFmpeg can’t preview or export video. Install FFmpeg 5.1 or later, then restart Scarlet and try again."],
+  ["ffmpeg lacks the frame rate option", () => ["Unrecognized option 'fps_mode:v'.", true],
+    "This copy of FFmpeg can’t preview or export video. Install FFmpeg 5.1 or later, then restart Scarlet and try again."],
+  ["ffmpeg rejects an unrelated option", () => ["Unrecognized option 'another_option'.", true],
+    "Scarlet couldn’t render this part of the video. Try once more."],
   ["ffmpeg fails for its own reasons", () => ["[fc#0 @ 0x600] Error reinitializing filters!\nFailed to inject frame into filter network: Invalid argument", true], "Scarlet couldn’t render this part of the video. Try once more."],
   // The renderer checks before it draws captions; this is for anything that asks for drawtext without that check.
   ["ffmpeg was built without drawtext", () => ["[AVFilterGraph @ 0x600] No such filter: 'drawtext'\nError : Filter not found", true], missingTextFilterMessage("draw the video’s captions")],
@@ -2371,13 +2404,20 @@ it.each(["playback", "full", "export"] as const)("rebuilds %s with the updated a
 });
 
 it.each((["playback", "full", "export"] as const).flatMap(kind =>
-  (["before-frame-placement", "before-trim-tail"] as const).map(revision => ({ kind, revision }))),
+  (["before-frame-placement", "before-trim-tail", "before-graphic-hold"] as const).map(revision => ({ kind, revision }))),
 )("rebuilds $kind after a fractional cut without losing a queued job ($revision)", async ({ kind, revision }) => {
   const { ctx } = workspace;
   ctx.repos.projects.putMedia(project.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mp4",
     duration: 30, fps: project.settings.fps - 0.00001, hasAudio: true }, "ready");
   const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 1.75 }, { start: 4, end: 8 }]);
-  if (revision === "before-trim-tail") {
+  if (revision === "before-graphic-hold") {
+    ctx.repos.projects.putMedia(project.id, { id: "title", kind: "graphic", name: "Title", path: "title.mov",
+      duration: 4, fps: project.settings.fps, hasAudio: false, graphic: { source: "title.html", holds: [{ start: 0, end: 4 }] } }, "ready");
+    const overlay = makeTrack("video", "Title");
+    overlay.clips.push(makeMediaClip("title", 0, 2 + 0.254 / project.settings.fps, 0));
+    timeline.tracks.push(overlay);
+  }
+  if (revision !== "before-frame-placement") {
     const camera = timeline.tracks[0]!.clips[0]!;
     if (camera.kind === "media") camera.transform = Transform.parse({ scale: 0.3, x: 0.3, y: 0.3 });
   }
@@ -2828,6 +2868,35 @@ function wholeVideoRenders(ctx: ScarletApp["ctx"], batches = 6) {
   return { encoding, started, finishOne, finishAll };
 }
 const turns = async (count = 5) => { for (let i = 0; i < count; i++) await new Promise<void>(resolve => setImmediate(resolve)); };
+
+it.each(["full", "export"] as const)("finishes the %s render when parallel encoders exhaust memory", async kind => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
+  const { encoding, finishAll } = wholeVideoRenders(ctx);
+  // Stopping both encoders frees enough memory to admit both on the next sample, repeating the stall.
+  let available = 3;
+  vi.mocked(machine.effectiveRenderLimits).mockImplementation(settings => renderLimitsForHost(settings, {
+    system: "darwin", cores: 8, memory: 8 * 1024 ** 3, available: available * 1024 ** 3, compressorRatio: 0,
+  }));
+  const sample = () => {
+    available = encoding.size > 1 ? 0.9 : 3;
+    ctx.renders.onMemoryChange();
+  };
+  const destination = { name: "Film.mp4", ticket: 3 };
+  const job = ctx.renders.request({ ...section(), kind, range: null }, crypto.randomUUID(), destination);
+  try {
+    await vi.waitFor(() => expect(encoding.size).toBe(2));
+    sample();
+    await vi.waitFor(() => expect(ctx.repos.renders.get(job.id)?.state).toBe("queued"));
+    sample();
+    await vi.waitFor(() => expect(encoding.size).toBeGreaterThan(0));
+    expect(encoding.size).toBe(1);
+    sample();
+    expect(ctx.repos.renders.get(job.id)?.state).toBe("running");
+  } finally { await finishAll(); }
+  expect(ctx.repos.renders.get(job.id)).toMatchObject({ state: "done", export: destination });
+  expect(ctx.settings().render.concurrency).toBe(2);
+});
 
 it.each([1, 2])("lets Play borrow the next export encoder without exceeding the chosen limit of %i", async concurrency => {
   const { ctx } = workspace;

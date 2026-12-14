@@ -86,6 +86,8 @@ interface RenderJob {
   fullPreview: boolean;
   /** Avoid restarting an interrupted encoder on the small rebound from stopping it. */
   waitForMemory?: boolean;
+  /** Keep this export to one encoder after parallel work exhausted the computer's memory. */
+  serialAfterPressure?: boolean;
   /** A background preview interrupted by playback rests briefly before trying again. */
   restartDelay?: number;
   rest?: { timer?: AbortController };
@@ -213,6 +215,8 @@ export class RenderQueue {
       // sources and picture clock, then rekey the queued work before looking up completed files.
       if (sameQueuedSource(previousKey, currentKey) ||
           sameQueuedSource(previousKey, priorRevision("other-renderer")) ||
+          sameQueuedSource(previousKey, priorRevision("before-graphic-hold")) ||
+          sameQueuedSource(previousKey, priorRevision("before-graphic-hold-other-renderer")) ||
           sameQueuedSource(previousKey, priorRevision("before-trim-tail")) ||
           sameQueuedSource(previousKey, priorRevision("before-trim-tail-other-renderer")) ||
           sameQueuedSource(previousKey, priorRevision("before-native-pictures")) ||
@@ -284,7 +288,9 @@ export class RenderQueue {
             const input: RenderInput = { ...render, quality: render.quality ?? "preview" };
             const mode = render.previewContentKey?.startsWith("local-v1-") ? "local" : undefined;
             this.assertQueuedSourceUnchanged(render, saved);
-            const format = renderOutputFormat(this.ctx, saved, input, render.height);
+            // Migrate only the old hardware policy. Never opt a queued Original export into a different codec.
+            const { height, hwaccel } = renderOutputFormat(this.ctx, saved, input, render.height);
+            const format = { height, hwaccel };
             render = { ...render, ...format, key: this.keyFor(saved, input, format),
               previewContentKey: this.renderContentKey(saved, input, format, mode) };
           } catch (error) {
@@ -369,7 +375,7 @@ export class RenderQueue {
     return { ...effective, media: this.ctx.repos.projects.assets(effective.id, sourceIds) };
   }
 
-  private renderContentKey(project: Project, input: RenderInput, output?: Pick<Render, "height" | "hwaccel">, mode?: "local" | "export", legacyTransitions = false): string | undefined {
+  private renderContentKey(project: Project, input: RenderInput, output?: Partial<RenderFormat>, mode?: "local" | "export", legacyTransitions = false): string | undefined {
     return computeRenderContentKey(this.ctx, this.versions, project, input, output, mode, legacyTransitions, this.sources);
   }
 
@@ -583,13 +589,13 @@ export class RenderQueue {
       return updated;
     }
     let cached = previewContentKey ? this.cachedPreview(previewContentKey) : undefined;
-    if (!cached && format.hwaccel === "auto" && isVideoExport(input)) {
+    if (!cached && !format.accelerateHdrExports && format.hwaccel === "auto" && isVideoExport(input)) {
       // A complete software export already on disk can be delivered without encoding again.
       const legacy = { ...format, hwaccel: "none" as const };
       cached = this.ctx.repos.renders.select("key = ? AND state = 'done'", [this.keyFor(project, input, legacy)], "created_at DESC")
         .find(row => row.hwaccel === "none" && row.previewContentKey && this.available(row) && this.isCurrent(row, project));
     }
-    const { height, hwaccel } = format;
+    const { height } = format;
     const width = Math.round((project.settings.width * height) / project.settings.height / 2) * 2;
     const duration = input.range ? input.range.end - input.range.start : undefined;
     const render: Render = this.ctx.repos.renders.put({
@@ -604,7 +610,7 @@ export class RenderQueue {
       export: kept,
       ...(youtubeUploadId && { youtubeUploadId }),
       projectSettings: project.settings,
-      hwaccel,
+      ...format,
       range: input.range,
       ...(input.playbackSection && { playbackSection: input.playbackSection }),
       key,
@@ -618,7 +624,6 @@ export class RenderQueue {
       finishedAt: cached ? now() : undefined,
       durationSeconds: cached?.durationSeconds ?? duration,
       width,
-      height,
       changeId: input.changeId,
       createdAt: now(),
     });
@@ -1266,7 +1271,10 @@ export class RenderQueue {
                   const reason = ac.signal.reason === yieldForDisk ? "low_disk" : ac.signal.reason === yieldForMemory ? "low_memory" : "higher_priority";
                   this.ctx.log(`[render] requeued render=${logId(id)} project=${logId(projectId)} reason=${reason}`);
                   this.ctx.bus.publish({ type: "render.updated", projectId: queued.projectId, render: queued });
-                  if (ac.signal.reason === yieldForMemory) job.waitForMemory = true;
+                  if (ac.signal.reason === yieldForMemory) {
+                    job.waitForMemory = true;
+                    if (isVideoExport(queued) || queued.export) job.serialAfterPressure = true;
+                  }
                   if (this.priority(job) === Priority.FullCache) {
                     job.restartDelay = Math.min(1_600, job.restartDelay ? job.restartDelay * 2 : 200);
                     job.rest = {};
@@ -1391,12 +1399,15 @@ export class RenderQueue {
         const custom = render.kind === "export" ? {
           exportHeight: render.height, exportRange: render.range ?? undefined, omitCaptions: render.exportOptions?.omitCaptions,
           best: render.exportOptions?.bestQuality,
+          accelerateHdrExports: render.accelerateHdrExports,
         } : {};
         const worker = this.running.get(id);
         const fullPreview = isFullPreview(render);
         // As many encoders as the computer runs with memory to spare: `acquirePictureBatch` keeps them to what it has room
         // for now. Sized to a moment when memory was short, the render kept one or two for its whole length.
-        const most = renderConcurrency(this.ctx.settings());
+        // Freeing the encoders can look like a full recovery on the next sample. Starting all of them
+        // again can exhaust memory before even one section makes it into the cache.
+        const most = job.serialAfterPressure ? 1 : renderConcurrency(this.ctx.settings());
         const fullConcurrency = fullPreview && !render.export ? Math.min(most, BACKGROUND_SLOTS) : most;
         encoding = await this.ctx.render.renderFullCached(project, timeline, this.ctx.paths.segments(project.id), output, {
           ...opts, ...custom, concurrency: fullConcurrency,

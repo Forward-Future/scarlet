@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject, type MediaAsset } from "@scarlet/timeline";
 import type { LibraryMediaProject } from "@scarlet/shared";
+import { ScarletApiError } from "@scarlet/shared/clientTransport";
 import * as client from "../../lib/client";
 import * as drive from "../../lib/connectors";
 import * as linkedDevices from "../../lib/linkedDevices";
@@ -27,6 +28,7 @@ function mockPeerClient(overrides: Partial<ScarletApi> = {}): ScarletApi {
     libraryMedia: vi.fn().mockResolvedValue({ projects: [], folderVideos: [] }),
     frameUrl: vi.fn((id: string) => `http://peer.test/media/${id}/frame`),
     folderVideoFrameUrl: vi.fn((id: string) => `http://peer.test/folder-videos/${id}/frame`),
+    checkFolderVideo: vi.fn().mockResolvedValue({ ready: true }),
     createProject: vi.fn().mockResolvedValue({ project: createProject("Remote") }),
     importMedia: vi.fn(),
     updateProject: vi.fn().mockResolvedValue({ project: createProject("Remote") }),
@@ -244,7 +246,7 @@ it("explains when the other computer needs a Scarlet update and supports mixing 
       .mockResolvedValueOnce({ media: { id: "med_new", kind: "video", name: "Studio.mov", path: "med_new.mov" } }),
   });
   vi.spyOn(client, "clientForDevice").mockReturnValue(studioClient);
-  const addLocal = vi.spyOn(deviceProjects, "addDeviceFiles").mockResolvedValue();
+  const addLocal = vi.spyOn(deviceProjects, "addDeviceFiles").mockResolvedValue("");
   const assign = vi.fn();
   const prevLocation = window.location;
   Object.defineProperty(window, "location", { value: { ...prevLocation, assign }, configurable: true });
@@ -273,6 +275,7 @@ it("explains when the other computer needs a Scarlet update and supports mixing 
 
     // First attempt shows clear update message and keeps the dialog open without sending local files yet.
     expect(container.textContent).toContain("Update Scarlet on Mac Studio to add videos from its library.");
+    expect(submit.textContent?.trim()).toBe("Retry import");
     expect(addLocal).not.toHaveBeenCalled();
 
     // Retrying reuses the created project and same importId, then starts sending the local file.
@@ -382,6 +385,218 @@ const studioLibrary = {
     { id: "med_take", name: "Interview.mov", kind: "video", storage: "library" },
   ] }],
 };
+
+const studioFolder = {
+  projects: [], canCheckFolderVideos: true,
+  folderVideos: [
+    { id: "fv_a", name: "Interview.mp4", folderName: "Scarlet", size: 10_000 },
+    { id: "fv_b", name: "Screen.mov", folderName: "Scarlet", size: 5_000 },
+  ],
+};
+
+it("retries failed previews without disturbing the other pictures, the selection or the suggested project name", async () => {
+  const peer = mockPeerClient({ libraryMedia: vi.fn().mockResolvedValue(studioFolder) });
+  vi.spyOn(client, "clientForDevice").mockReturnValue(peer);
+  localStorage.setItem("scarlet.newProjectDevice", "studio");
+  await showLocalProject();
+  await act(async () => firstVideo().click());
+  const pictures = () => [...container.querySelectorAll<HTMLImageElement>(".remote-video-thumb img")];
+  const [a, b] = pictures();
+  expect(a!.parentElement!.querySelector('[aria-label="Loading"]')).toBeTruthy();
+  await act(async () => {
+    a!.dispatchEvent(new Event("error"));
+    b!.dispatchEvent(new Event("load"));
+  });
+  expect(container.textContent).toContain("1 preview unavailable");
+  expect(container.textContent).toContain("The video still opens");
+  expect(peer.checkFolderVideo).toHaveBeenCalledExactlyOnceWith("fv_a", expect.any(AbortSignal));
+  expect(b!.parentElement!.querySelector('[aria-label="Loading"]')).toBeNull();
+  await act(async () => localButton("Retry previews").click());
+  expect(pictures()[0]).not.toBe(a);
+  expect(pictures()[1]).toBe(b);
+  expect(peer.libraryMedia).toHaveBeenCalledOnce();
+  await act(async () => pictures()[0]!.dispatchEvent(new Event("load")));
+  expect(container.textContent).not.toContain("preview unavailable");
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Refresh videos on Mac Studio"]')!.click());
+  expect(firstVideo().checked).toBe(true);
+  expect(container.querySelector<HTMLInputElement>("#np-name")!.value).toBe("Interview");
+  expect(peer.createProject).not.toHaveBeenCalled();
+});
+
+const folderTimeout = new ScarletApiError(503, "video_folder_unavailable", "Folder unavailable", { reason: "timeout" });
+const folderDenied = new ScarletApiError(409, "video_folder_permission", "Access denied");
+
+it("explains a denied folder listing and lets an older computer retry previews without guessing why they failed", async () => {
+  const peer = mockPeerClient({
+    libraryMedia: vi.fn().mockRejectedValueOnce(folderDenied).mockResolvedValue({ ...studioFolder, canCheckFolderVideos: undefined }),
+  });
+  vi.spyOn(client, "clientForDevice").mockReturnValue(peer);
+  localStorage.setItem("scarlet.newProjectDevice", "studio");
+  await showLocalProject();
+  expect(container.textContent).toContain("permission to read the video folder on Mac Studio");
+  await act(async () => localButton("Try again").click());
+  await act(async () => container.querySelector(".remote-video-thumb img")!.dispatchEvent(new Event("error")));
+  expect(peer.checkFolderVideo).not.toHaveBeenCalled();
+  expect(container.textContent).not.toMatch(/permission|in time|unlock/i);
+  expect(localButton("Retry previews")).toBeTruthy();
+});
+
+it("explains a shared preview failure once, and identifies different causes beside the affected videos", async () => {
+  const checkFolderVideo = vi.fn().mockRejectedValue(folderTimeout);
+  vi.spyOn(client, "clientForDevice").mockReturnValue(mockPeerClient({
+    libraryMedia: vi.fn().mockResolvedValue(studioFolder), checkFolderVideo,
+  }));
+  localStorage.setItem("scarlet.newProjectDevice", "studio");
+  await showLocalProject();
+  const failPictures = () => act(async () => {
+    for (const img of container.querySelectorAll(".remote-video-thumb img")) img.dispatchEvent(new Event("error"));
+  });
+  await failPictures();
+  expect(container.textContent?.match(/folder didn’t respond in time/g)).toHaveLength(1);
+  await act(async () => localButton("Retry previews").click());
+  checkFolderVideo.mockRejectedValueOnce(folderDenied);
+  await failPictures();
+  const rows = container.querySelectorAll(".remote-video-row");
+  expect(rows[0]!.textContent).toContain("Permission needed");
+  expect(rows[1]!.textContent).toContain("Folder timed out");
+});
+
+it("ignores an old preview diagnosis after refreshing the list", async () => {
+  let reject!: (error: unknown) => void;
+  const checkFolderVideo = vi.fn().mockImplementation(() => new Promise((_, fail) => { reject = fail; }));
+  vi.spyOn(client, "clientForDevice").mockReturnValue(mockPeerClient({
+    libraryMedia: vi.fn().mockResolvedValue(studioFolder), checkFolderVideo,
+  }));
+  localStorage.setItem("scarlet.newProjectDevice", "studio");
+  await showLocalProject();
+  await act(async () => container.querySelector(".remote-video-thumb img")!.dispatchEvent(new Event("error")));
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Refresh videos on Mac Studio"]')!.click());
+  expect(checkFolderVideo.mock.calls[0]![1].aborted).toBe(true);
+  await act(async () => reject(folderDenied));
+  expect(container.textContent).not.toContain("preview unavailable");
+});
+
+it("allows removing a selection that disappears after a refresh without losing the other selections", async () => {
+  const peer = mockPeerClient({
+    libraryMedia: vi.fn().mockResolvedValueOnce(studioFolder)
+      .mockResolvedValue({ ...studioFolder, folderVideos: studioFolder.folderVideos.slice(0, 1) }),
+  });
+  vi.spyOn(client, "clientForDevice").mockReturnValue(peer);
+  localStorage.setItem("scarlet.newProjectDevice", "studio");
+  await showLocalProject();
+  for (const box of container.querySelectorAll<HTMLInputElement>(".remote-video-row input")) await act(async () => box.click());
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Refresh videos on Mac Studio"]')!.click());
+  expect(container.textContent).toContain("Screen.mov");
+  expect(container.textContent).toContain("No longer listed");
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Remove Screen.mov from selection"]')!.click());
+  expect(container.textContent).not.toContain("Screen.mov");
+  expect(firstVideo().checked).toBe(true);
+  expect(container.textContent).toContain("1 selected");
+});
+
+it("checks every selected folder video before creating a remote project and retries in place", async () => {
+  const checkFolderVideo = vi.fn().mockResolvedValue({ ready: true })
+    .mockResolvedValueOnce({ ready: true })
+    .mockRejectedValueOnce(folderTimeout);
+  const peer = mockPeerClient({
+    libraryMedia: vi.fn().mockResolvedValue(studioFolder), checkFolderVideo,
+    importMedia: vi.fn().mockResolvedValue({ media: { id: "med_a", kind: "video", name: "Interview.mp4", path: "med_a.mp4" } }),
+  });
+  vi.spyOn(client, "clientForDevice").mockReturnValue(peer);
+  localStorage.setItem("scarlet.newProjectDevice", "studio");
+  const previous = window.location;
+  const assign = vi.fn();
+  Object.defineProperty(window, "location", { value: { ...previous, assign }, configurable: true });
+  try {
+    await showLocalProject();
+    const boxes = [...container.querySelectorAll<HTMLInputElement>(".remote-video-row input")];
+    for (const box of boxes) await act(async () => box.click());
+    await act(async () => localButton("Create project").click());
+    expect(checkFolderVideo.mock.calls).toEqual([["fv_a"], ["fv_b"]]);
+    expect(peer.createProject).not.toHaveBeenCalled();
+    expect(peer.importMedia).not.toHaveBeenCalled();
+    const alerts = container.querySelectorAll('[role="alert"]');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]!.closest(".remote-video-row")).toBe(boxes[1]!.closest(".remote-video-row"));
+    expect(alerts[0]!.textContent).toBe("Folder didn’t respond in time");
+    expect(alerts[0]!.getAttribute("aria-label")).toContain("“Screen.mov” on Mac Studio");
+    expect(container.textContent?.match(/Screen\.mov/g)).toHaveLength(1);
+    expect(boxes.every(box => box.checked)).toBe(true);
+    expect(container.querySelector<HTMLInputElement>("#np-name")!.disabled).toBe(false);
+    await act(async () => localButton("Try again").click());
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(peer.createProject).toHaveBeenCalledOnce();
+    expect(peer.importMedia).toHaveBeenCalledTimes(2);
+    expect(assign).toHaveBeenCalledOnce();
+  } finally {
+    Object.defineProperty(window, "location", { value: previous, configurable: true });
+  }
+});
+
+it.each([
+  [folderDenied, "Folder access denied"],
+  [new ScarletApiError(404, "not_found", "Video not found"), "File changed or no longer shared"],
+  [new ScarletApiError(503, "device_offline", "Offline"), "Computer unreachable"],
+  [new ScarletApiError(504, "device_timeout", "Timeout"), "Computer didn’t respond in time"],
+  [new ScarletApiError(503, "video_folder_unavailable", "Folder unavailable"), "Can’t read the video folder"],
+] as const)("explains an import failure after project creation (%s)", async (error, reason) => {
+  const peer = mockPeerClient({
+    libraryMedia: vi.fn().mockResolvedValue(studioFolder), importMedia: vi.fn().mockRejectedValue(error),
+  });
+  vi.spyOn(client, "clientForDevice").mockReturnValue(peer);
+  localStorage.setItem("scarlet.newProjectDevice", "studio");
+  await showLocalProject();
+  await act(async () => firstVideo().click());
+  await act(async () => localButton("Create project").click());
+  const rowAlert = firstVideo().closest(".remote-video-row")!.querySelector('[role="alert"]')!;
+  expect(rowAlert.textContent).toBe(reason);
+  expect(rowAlert.getAttribute("aria-label")).toContain("“Interview.mp4” on Mac Studio");
+  const status = container.querySelector('p[role="status"]')!;
+  expect(status.textContent).toContain("Project created.");
+  if (error === folderDenied) expect(status.textContent).toContain("Allow folder access on Mac Studio.");
+  expect(container.textContent).not.toMatch(/unlock|folder didn’t respond in time/i);
+  expect(localButton("Retry import")).toBeTruthy();
+  await act(async () => firstVideo().click());
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("shows a shared preview and import problem once, keeping both retry actions available", async () => {
+  vi.spyOn(client, "clientForDevice").mockReturnValue(mockPeerClient({
+    libraryMedia: vi.fn().mockResolvedValue(studioFolder), checkFolderVideo: vi.fn().mockRejectedValue(folderTimeout),
+  }));
+  localStorage.setItem("scarlet.newProjectDevice", "studio");
+  await showLocalProject();
+  await act(async () => {
+    for (const img of container.querySelectorAll(".remote-video-thumb img")) img.dispatchEvent(new Event("error"));
+  });
+  await act(async () => firstVideo().click());
+  await act(async () => localButton("Create project").click());
+  expect(container.textContent?.match(/didn’t respond in time/g)).toHaveLength(1);
+  expect(container.textContent).toContain("2 previews unavailable");
+  expect(localButton("Retry previews")).toBeTruthy();
+  expect(localButton("Try again")).toBeTruthy();
+});
+
+it("keeps the failed video identifiable even when a filter hides its row", async () => {
+  const more = Array.from({ length: 6 }, (_, i) => ({ ...studioFolder.folderVideos[1], id: `fv_${i}`, name: `Screen ${i}.mov` }));
+  vi.spyOn(client, "clientForDevice").mockReturnValue(mockPeerClient({
+    libraryMedia: vi.fn().mockResolvedValue({ ...studioFolder, folderVideos: [studioFolder.folderVideos[0], ...more] }),
+    checkFolderVideo: vi.fn().mockRejectedValue(folderTimeout),
+  }));
+  localStorage.setItem("scarlet.newProjectDevice", "studio");
+  await showLocalProject();
+  await act(async () => firstVideo().click());
+  const search = container.querySelector<HTMLInputElement>('[aria-label="Filter videos on Mac Studio"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "screen");
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => localButton("Create project").click());
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe("Interview.mp4 · Folder didn’t respond in time");
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Clear filter"]')!.click());
+  expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  expect(firstVideo().closest(".remote-video-row")!.querySelector('[role="alert"]')?.textContent).toBe("Folder didn’t respond in time");
+});
 
 it("keeps the project here while mixing linked libraries, and retries only the batch still needed", async () => {
   const project = createProject("Interview");

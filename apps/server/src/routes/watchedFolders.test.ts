@@ -163,8 +163,10 @@ it.each(["current", "older"])("imports the original watched recording after Loca
   drop("first.wav");
   await scan();
   await scan();
-  await vi.waitFor(() => expect(media()[0]?.status).toBe("ready"));
+  // Both imports return before the background job fingerprints the audio.
+  await Promise.all(app.ctx.pending);
   const first = media()[0]!;
+  expect(first).toMatchObject({ status: "ready", hash: expect.any(String) });
   const other = join(root, "other.wav");
   await ffmpeg(["-f", "lavfi", "-i", "sine=f=880:d=0.3", "-y", other]);
   const moved = await call(`/projects/${project}/media/${first.id}/relink`, "PUT", { path: other });
@@ -184,7 +186,8 @@ it.each(["current", "older"])("imports the original watched recording after Loca
   expect(result.status).toBe(201);
   const added = (await result.json()).media;
   expect(added.id).not.toBe(first.id);
-  await vi.waitFor(() => expect(app.ctx.repos.projects.getMedia(added.id)?.hash).toBe(first.hash));
+  await Promise.all(app.ctx.pending);
+  expect(app.ctx.repos.projects.getMedia(added.id)).toMatchObject({ status: "ready", hash: first.hash });
   expect((await (await original()).json()).media.id).toBe(added.id);
   expect(media()).toHaveLength(2);
 });
@@ -360,4 +363,24 @@ it("shuts down during a probe and retries the unfinished arrival on restart", as
   await scan();
   await scan();
   expect(media().map(m => m.name)).toEqual(["interrupted.wav"]);
+});
+
+it("preserves nested paths on opt-in, including new files inside an unchanged parent, without following links", async () => {
+  const nested = join(folder, "Day one", "Audio");
+  mkdirSync(nested, { recursive: true });
+  copyFileSync(fixture, join(nested, "old.wav"));
+  const reply = await call(endpoint(), "POST", { folder, recursive: true, mediaFolder: "Incoming" });
+  expect(reply.status).toBe(200);
+  expect(await list()).toMatchObject([{ recursive: true, mediaFolder: "Incoming" }]);
+  await scan();
+  const elsewhere = join(root, "elsewhere");
+  mkdirSync(elsewhere);
+  copyFileSync(fixture, join(elsewhere, "outside.wav"));
+  symlinkSync(elsewhere, join(nested, "link"), "junction");
+  copyFileSync(fixture, join(nested, "new.wav"));
+  await scan();
+  await scan();
+  expect(media().map(({ name, folder }) => ({ name, folder }))).toEqual([{ name: "new.wav", folder: "Incoming/Day one/Audio" }]);
+  expect((await list())[0]?.results[0]?.name).toBe("new.wav");
+  expect((await call(endpoint(), "POST", { folder, mediaFolder: "../bad" })).status).toBe(400);
 });

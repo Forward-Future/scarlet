@@ -1,11 +1,29 @@
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { copyFile, open, realpath, rm, stat, utimes, type FileHandle } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
+import { isSea } from "node:sea";
 import { promisify } from "node:util";
+import { nativeFrameBinary } from "@scarlet/render";
 import { clip, humanDuration } from "../logText.js";
 
 const run = promisify(execFile);
+
+/** Unlike cp -c this never falls back to physically copying a large movie.
+ * A helper blocked by the OS must not hold a picker request open. */
+export async function cloneSharedVideo(source: string, target: string, signal?: AbortSignal) {
+  if (process.platform !== "darwin") return false;
+  // Both Mac packages ship this helper. Only the GPU renderer is Apple Silicon specific.
+  const binary = isSea() ? join(dirname(process.execPath), "scarlet-frames") : nativeFrameBinary();
+  if (!binary) return false;
+  const timeout = AbortSignal.timeout(2_000);
+  const worker = run(binary, ["--clone-video", source, target], {
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout, killSignal: "SIGKILL",
+  });
+  worker.child.stdin?.end();
+  await worker;
+  return true;
+}
 
 /** How much may be written before it is flushed to disk. */
 const FLUSH_EVERY = 64 * 1024 * 1024;
@@ -14,6 +32,8 @@ const CHUNK = 8 * 1024 * 1024;
 type CopyOptions = {
   flushEvery?: number;
   chunk?: number;
+  /** Observe each completed write before the buffer is reused, for progress and integrity checks. */
+  onChunk?: (chunk: Buffer) => void;
   /** Check space for the rest of a physical copy before writing and between flushes. */
   checkSpace?: (remaining: number) => Promise<void>;
 };
@@ -52,6 +72,7 @@ export async function steadyCopy(source: string | FileHandle, destination: strin
           if (!bytesWritten) throw new Error("Copy stopped before the file was written.");
           written += bytesWritten;
         }
+        options.onChunk?.(buffer.subarray(0, bytesRead));
         unflushed += bytesRead;
         if (unflushed >= flushEvery) {
           await output.datasync();

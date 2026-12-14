@@ -4,6 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod/v3";
 import {
   CutReviewOptions,
+  DEFAULT_RESULT_CHARS,
   isHandOff,
   isProjectEditTask,
   SCENE_SHEET_SECONDS,
@@ -302,13 +303,18 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   async function preparePictures(request: PictureRequest, signal?: AbortSignal): Promise<PreparedPictures> {
     let windows: InspectionWindow[] = [];
     const result = await inspect(() => client.contactSheet(projectId, request, signal), ready => { windows = ready; }, signal);
+    if (request.overview) {
+      const [w] = windows;
+      if (windows.length !== 1 || !w?.jpeg || !w.timestamps.length) throw new Error("No pictures returned for this row. Retry the overview page.");
+      if (w.clock !== "timeline" || w.id !== request.version) throw new Error("Pictures belong to a different version. Retry the overview page.");
+    }
     return { request, result, windows };
   }
   async function deliverPictures({ request, result, windows }: PreparedPictures) {
     for (const w of windows) {
       if (!w.jpeg || !w.timestamps.length) continue;
       if (w.clock === "timeline" && caps.images) {
-        readPassage(w.id, w.range);
+        if (!request.overview) readPassage(w.id, w.range);
         session.sawPictures(w.id, w.timestamps, sheetOrder.get(request)!);
       }
       const key = JSON.stringify([w.clock, w.id, w.range]);
@@ -347,17 +353,54 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
 
   // One call waits for the whole batch, a margin under the harness's tool deadline (toolWaitSeconds): 25 s for a
   // client Scarlet didn't launch, as before.
+  const reviewer = caps.images && task?.kind === "watch_review_check" && task.context.finalReview && task.context.pictureReview ? task : undefined;
   const batches = new PictureBatches(preparePictures, { waitMs: toolWait(caps, 20) * 1000 });
+  // On short-result hosts, leave room for the per-image labels and the next page cursor.
+  const budget = caps.resultChars ?? DEFAULT_RESULT_CHARS;
+  const pageSize = Math.max(1, Math.min(8, Math.floor(budget / 4000)));
+  const overviewPages = new Map<string, number>();
+  let review: ReturnType<typeof client.pictureReview> | undefined;
+  function overview() {
+    const version = reviewer?.context.version;
+    if (!reviewer || !version || version === "head") throw new Error("The overview needs a saved version to review.");
+    return review ??= client.pictureReview(reviewer.id).then(plan => {
+      if (plan.version !== version) throw new Error("The overview belongs to a different version. Retry the overview page.");
+      const limit = Math.floor(budget / 500);
+      if (plan.moves.length > limit) {
+        plan.moves = plan.moves.slice(0, limit);
+        plan.movesTruncated = true;
+      }
+      return plan;
+    }).catch(error => { review = undefined; throw error; });
+  }
   tool("frame_contact_sheet_batch",
-    "Inspect 1–8 independent picture windows together, each as frame_contact_sheet takes one. One call returns every window's sheet, labeled by the index of its original window. If any took longer, nextCursor is set: collect the rest with batchId and that cursor until null. Activity sheets check every frame for pause decisions.",
-    { windows: z.array(SheetInput).min(1).max(8).optional(), batchId: z.string().min(1).optional(), cursor: z.number().int().nonnegative().default(0) },
-    async ({ windows, batchId, cursor }) => {
-      if (!!windows === !!batchId || (windows && cursor)) throw new Error("Submit windows or collect a batchId with its cursor.");
-      const id = batchId ?? batches.start(await pinPictures(windows!.map(sheetRequest)));
+    "Inspect 1–8 independent picture windows together, each as frame_contact_sheet takes one. One call returns every window's sheet, labeled by the index of its original window. If any took longer, nextCursor is set: collect the rest with batchId and that cursor until null. Activity sheets check every frame for pause decisions." +
+      (reviewer ? " For the saved edit, overviewPage 1 returns camera moves and up to eight visual rows with pictures. Row indices count from zero across pages. Finish each batch before requesting nextOverviewPage. Stills leave motion between samples unverified." : ""),
+    { windows: z.array(SheetInput).min(1).max(8).optional(), batchId: z.string().min(1).optional(), cursor: z.number().int().nonnegative().default(0),
+      ...(reviewer && { overviewPage: z.number().int().min(1).optional().describe("Page of visual rows, starting at 1. Give this alone.") }) },
+    async ({ windows, batchId, cursor, overviewPage: requestedPage }) => {
+      const overviewPage = reviewer && typeof requestedPage === "number" ? requestedPage : undefined;
+      if (overviewPage && (windows || batchId || cursor)) throw new Error("Give overviewPage alone.");
+      if (!overviewPage && (!!windows === !!batchId || (windows && cursor))) throw new Error("Submit windows or collect a batchId with its cursor.");
+      const pageNumber = overviewPage ?? (batchId ? overviewPages.get(batchId) : undefined);
+      const plan = pageNumber ? await overview() : undefined;
+      const offset = pageNumber ? (pageNumber - 1) * pageSize : 0;
+      if (plan && offset && offset >= plan.rows.length) throw new Error("No more overview pages. Start at 1 and follow nextOverviewPage.");
+      const rows = plan?.rows.slice(offset, offset + pageSize) ?? [];
+      const id = batchId ?? batches.start(await pinPictures(plan ? rows.map<PictureRequest>(({ start, end }) => ({
+        version: plan.version, from: start, to: end, mode: "uniform", count: 4, overview: true,
+      })) : windows!.map(sheetRequest)));
+      if (overviewPage) overviewPages.set(id, overviewPage);
       const page = await batches.collect(id, cursor);
-      const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify({ batchId: id, total: page.total, nextCursor: page.nextCursor }) }, ...answeredWith(windows ?? [])];
+      const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify({
+        batchId: id, total: page.total, nextCursor: page.nextCursor,
+        ...(plan && pageNumber && { version: plan.version, overviewPage: pageNumber, totalRows: plan.rows.length,
+          nextOverviewPage: offset + page.total < plan.rows.length ? pageNumber + 1 : null,
+          ...(pageNumber === 1 && !cursor && { moves: plan.moves, ...(plan.movesTruncated && { movesTruncated: true }) }),
+          ...(!cursor && { rows: rows.map((row, index) => ({ ...row, index: offset + index })) }) }),
+      }) }, ...answeredWith(windows ?? [])];
       for (const item of page.items) {
-        content.push({ type: "text", text: JSON.stringify({ index: item.index, ...("error" in item && { error: item.error }) }) });
+        content.push({ type: "text", text: JSON.stringify({ index: offset + item.index, ...("error" in item && { error: item.error }) }) });
         if ("pictures" in item) content.push(...(await deliverPictures(item.pictures)).content);
       }
       return { content };
@@ -430,6 +473,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         return text("Playback was not recorded. Retry with the same receipt.");
       }
       if (heard && task?.kind === "instruction_check") await postEvent({ type: "log", text: "", data: { kind: "instruction_evidence", clock: "edit", version, from, to } });
+      if (saw && task?.kind === "instruction_check") await postEvent({ type: "log", text: "", data: { kind: "instruction_evidence", clock: "edit", version, from, to, watched: true } });
       return json({ confirmed: true, version, from, to });
     });
 
@@ -821,31 +865,35 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     },
   );
 
-  // The edit itself, sharp: what frame_contact_sheet draws 320 wide and watch_video 360 high.
+  // The edit itself, sharp: what frame_contact_sheet draws 320 wide and watch_video 360 high, up to the video's own
+  // size, or one part of it closer (`area`), drawn from the edit at the video's size.
   // Review checks need evidence of what the saved version actually shows.
-  const canPreviewOps = !task || isProjectEditTask(task) || isHandOff(task);
+  const canPreviewOps = !task || (!task.context.evidenceOnly && (isProjectEditTask(task) || isHandOff(task)));
   if (caps.images) tool(
     "timeline_frame",
     (canPreviewOps ? "Look at the edit or preview unsaved ops, such as moving a graphic and reframing the camera together. " : "Look at the saved edit. ") +
-      "See frames of a version (default head) at TIMELINE seconds, every layer drawn together (graphics, captions, B-roll, insets, framing, blur, colour, transitions), up to 1280 pixels wide. " +
+      "See frames of a version (default head) at TIMELINE seconds, every layer drawn together (graphics, captions, B-roll, insets, framing, blur, colour, transitions), up to the video's own size. `area` looks closer at one part of the picture, drawn from the edit at the video's size, in percent of the video's frame. " +
       "Read a caption's or a graphic's text, check an overlay's edges and what shows round it, a crop, a blur's place or the colour. frame_contact_sheet shows more moments, smaller; watch_video or watch shows motion; media_frame shows a recording's own frame.",
     {
       version: z.string().min(1).optional().describe("The edit's version; default head"),
       ...(canPreviewOps && { ops: TimelinePicturesRequest.shape.ops.describe("Raw timeline operations such as addClip or updateClip with transforms and keyframes. Draw them together on this version without saving. Times refer to the resulting preview.") }),
       times: z.array(z.number().finite().nonnegative()).min(1).max(6).describe("Timeline seconds, up to 6"),
-      width: z.number().int().min(320).max(1280).optional().describe("Width in pixels, default 1280"),
+      width: z.number().int().min(320).max(7680).optional().describe("Width in pixels, default 1280, never past the video's own"),
+      area: percentBox.optional().describe("Only this part of the picture: [left, top, right, bottom] in percent of the video's frame"),
     },
-    async ({ version, ops, times, width }) => {
+    async ({ version, ops, times, width, area }) => {
+      if (area && !(area[2]! > area[0]! && area[3]! > area[1]!)) throw new Error("Give an area that ends right of and below where it starts: [left, top, right, bottom] in percent.");
       const asked = nextBaseAsk();
       const pinned = version && version !== "head" ? version : (await getHeader()).project.head;
       if (!pinned) throw new Error("The timeline has no footage yet.");
       const preview = canPreviewOps && Array.isArray(ops) && ops.length > 0;
-      const { pictures } = await client.timelinePictures(projectId, { version: pinned, times, width: width ?? 1280, ...(preview && { ops }) });
+      const { pictures } = await client.timelinePictures(projectId, { version: pinned, times, width: width ?? 1280, ...(preview && { ops }),
+        ...(area && { area: area.map(n => n / 100) }) });
       if (!preview) session.sawPictures(pinned, pictures.map(p => p.time), asked);
       if (!preview && task?.kind === "instruction_check") await postEvent({ type: "log", text: "",
         data: { kind: "instruction_evidence", version: pinned, times: pictures.map(p => p.time) } });
       const label = preview ? `Unsaved preview based on version ${pinned}` : `The edit (version ${pinned})`;
-      return { content: [{ type: "text" as const, text: `${label} at ${pictures.map(p => `${p.time.toFixed(3)} s`).join(", ")}, ${width ?? 1280}px wide, in that order.` },
+      return { content: [{ type: "text" as const, text: `${label} at ${pictures.map(p => `${p.time.toFixed(3)} s`).join(", ")}, ${area ? `area [${area.join(", ")}] % of the frame, up to ` : "up to "}${width ?? 1280}px wide, in that order.` },
         ...pictures.map(p => ({ type: "image" as const, data: p.jpeg, mimeType: "image/jpeg" }))] };
     },
   );

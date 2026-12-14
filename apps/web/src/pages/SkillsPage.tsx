@@ -8,6 +8,7 @@ import { relTime } from "../lib/format";
 import { useSkillsStore } from "../stores/skills";
 import { useUiStore } from "../stores/ui";
 import { Chip, EmptyState, ErrorState, Icon, Loading, Toggle, InlineError } from "../components/ui/primitives";
+import { skillDisplayLabel } from "../components/agent/skillSuggestions";
 
 const categories = ["Getting started", "Story and pacing", "Sound", "Picture and graphics", "Delivery", "Examples"];
 
@@ -26,8 +27,11 @@ export function SkillsPage() {
   }, [status, load]);
 
   const query = q.toLowerCase();
-  const filtered = skills.filter(s => s.name.toLowerCase().includes(query) || s.description.toLowerCase().includes(query))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  // Plain names ("Talking head"), as the suggestions above the message box show them; search also finds the /command.
+  const labels = new Map(skills.map(s => [s.id, skillDisplayLabel(s)]));
+  const label = (s: Skill) => labels.get(s.id) ?? s.name;
+  const filtered = skills.filter(s => label(s).toLowerCase().includes(query) || s.name.toLowerCase().includes(query) || s.description.toLowerCase().includes(query))
+    .sort((a, b) => label(a).localeCompare(label(b)));
 
   const waiting = filtered.filter(s => s.conflicts?.length);
   const favorites = filtered.filter(s => s.favorite && !waiting.includes(s));
@@ -77,15 +81,15 @@ export function SkillsPage() {
               <li key={s.id} className="skill-row">
                 <Toggle
                   checked={s.enabled}
-                  label={`${s.enabled ? "Disable" : "Enable"} ${s.name}`}
+                  label={`${s.enabled ? "Disable" : "Enable"} ${label(s)}`}
                   onChange={(v) => {
                     setUpdateError("");
-                    void update(s.id, { enabled: v }).catch(e => setUpdateError(`${s.name}: ${errorMessage(e)}`));
+                    void update(s.id, { enabled: v }).catch(e => setUpdateError(`${label(s)}: ${errorMessage(e)}`));
                   }}
                 />
                 <Link to={`/settings/skills/${s.id}`} className="flex-1 min-w-0">
                   <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5">
-                    <span className={`skill-row-name wrap-anywhere ${s.enabled ? "text-fg" : "text-muted"}`}>{s.name}</span>
+                    <span className={`skill-row-name wrap-anywhere ${s.enabled ? "text-fg" : "text-muted"}`}>{label(s)}</span>
                     <span className="text-dim text-detail">v{s.version}</span>
                     {s.source?.startsWith("change:") && <Chip tone="neutral">from an applied edit</Chip>}
                   </div>
@@ -94,12 +98,12 @@ export function SkillsPage() {
                 <button
                   type="button"
                   className={`skill-star${s.favorite ? " is-favorite" : ""}`}
-                  aria-label={s.favorite ? `Unfavorite ${s.name}` : `Favorite ${s.name}`}
+                  aria-label={s.favorite ? `Unfavorite ${label(s)}` : `Favorite ${label(s)}`}
                   aria-pressed={!!s.favorite}
                   title={s.favorite ? "Remove from favorites" : "Favorite skill"}
                   onClick={() => {
                     setUpdateError("");
-                    void update(s.id, { favorite: !s.favorite }).catch(e => setUpdateError(`${s.name}: ${errorMessage(e)}`));
+                    void update(s.id, { favorite: !s.favorite }).catch(e => setUpdateError(`${label(s)}: ${errorMessage(e)}`));
                   }}
                 >
                   <Icon name={s.favorite ? "star-filled" : "star"} size={14} />

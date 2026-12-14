@@ -4,12 +4,13 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { findChrome, hasChrome } from "@scarlet/render";
-import { createProject, type Project } from "@scarlet/timeline";
+import { createProject, emptyTimeline, type Project } from "@scarlet/timeline";
 import type { GraphicRenderResponse, Task, TaskAttachment, TaskPrompt } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { appendTaskEvent, createTask, saveTask } from "../services/tasks.js";
 import { purgeTrash } from "../services/trash.js";
+import { storeVersion } from "../services/timeline.js";
 
 let directory: string;
 let workspace: ScarletApp;
@@ -291,6 +292,28 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(revised.body.problems).toEqual([]);
     expect(revised.body.checks[0]!.box).toMatchObject({ right: 1, bottom: 1 });
     expect(revised.body.media!.id).not.toBe(first.body.media!.id);
+  });
+
+  it("shows missing-font checks over the saved edit at the requested moments without adding media", async () => {
+    const { ctx } = workspace;
+    const timeline = emptyTimeline(project.id);
+    timeline.tracks[0]!.clips = [{ kind: "color", id: "background", timelineIn: 0, timelineOut: 6, enabled: true, color: "blue", opacity: 1 }];
+    const { version } = storeVersion(ctx, project.id, timeline, { parent: null });
+    ctx.repos.projects.update(project.id, { head: version });
+    const page = `<!doctype html><style>
+      div{position:absolute;left:0;top:0;width:25%;height:100%;background:red;font:16px "Missing Graphic Font",sans-serif}
+      </style><div>Hi</div><script>window.scarletSeek = t => document.querySelector("div").style.left = t >= 1 ? "75%" : "0"</script>`;
+    const { status, body } = await render({ duration: 2, checkAt: 2, checkTimes: [5, 0, 1], pictures: true, keepClear: [[0, 0, 25, 100]] }, page);
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ checkVersion: version, checkAt: 2, missingFonts: [{ family: "Missing Graphic Font", sample: "Hi" }] });
+    expect(body.checks.map(check => check.time)).toEqual([1.9, 0, 1]);
+    expect(body.checks.map(check => check.coveredPercent)).toEqual([[0], [100], [0]]);
+    expect(body.checks.every(check => check.backgroundJpeg && check.jpeg && check.backgroundJpeg !== check.jpeg)).toBe(true);
+    expect(body.checks[0]!.jpeg).not.toBe(body.checks[1]!.jpeg);
+    expect(body.media).toBeUndefined();
+    expect(body.source).toBeUndefined();
+    expect(ctx.repos.projects.get(project.id)!.head).toBe(version);
+    expect(ctx.repos.projects.listMedia(project.id)).toEqual([]);
   });
 
   it("doesn't add a graphic whose font is missing", async () => {

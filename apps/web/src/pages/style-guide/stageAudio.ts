@@ -21,6 +21,22 @@ export const STYLE_SOUND_PREVIEW_LIFT_DB = 12;
 /** How long the Web Audio output device stays warm after the last interaction with nothing playing. */
 const AUDIO_IDLE_MS = 120_000;
 const MAX_CACHED_BUFFERS = 32;
+// Enough for a full two-minute stereo sound at 48 kHz. Compressed file size
+// says little about the space taken by all its decoded Float32 channels.
+const MAX_CACHED_PCM_BYTES = 48 * 1024 * 1024;
+const pcmBytes = (buffer: AudioBuffer) => buffer.length * buffer.numberOfChannels * Float32Array.BYTES_PER_ELEMENT;
+
+function rememberSound(cache: Map<string, AudioBuffer>, key: string, decoded: AudioBuffer) {
+  let room = MAX_CACHED_PCM_BYTES - pcmBytes(decoded);
+  if (room < 0) return;
+  for (const buffer of cache.values()) room -= pcmBytes(buffer);
+  for (const [oldest, buffer] of cache) {
+    if (room >= 0 && cache.size < MAX_CACHED_BUFFERS) break;
+    cache.delete(oldest);
+    room += pcmBytes(buffer);
+  }
+  cache.set(key, decoded);
+}
 
 const mockBlobUrls = new Map<string, string>();
 
@@ -348,8 +364,13 @@ export function useStyleSoundPlayer(guide: StyleGuideRecord | null): StyleSoundP
 
     const cacheKey = resolved.builtInId ? `builtin:${resolved.builtInId}` : resolved.url;
     const loadBuffer = async (): Promise<AudioBuffer> => {
-      const cached = bufferCacheRef.current.get(cacheKey);
-      if (cached) return cached;
+      const cache = bufferCacheRef.current;
+      const cached = cache.get(cacheKey);
+      if (cached) {
+        cache.delete(cacheKey);
+        cache.set(cacheKey, cached);
+        return cached;
+      }
       let raw: ArrayBuffer;
       if (resolved.builtInId) {
         const wav = synthesizeBuiltInSfxWav(resolved.builtInId);
@@ -366,13 +387,7 @@ export function useStyleSoundPlayer(guide: StyleGuideRecord | null): StyleSoundP
       if (seqRef.current !== seq || controller?.signal.aborted) throw new DOMException("Aborted", "AbortError");
       const decoded = await decodeAudioBytes(ctx, raw);
       if (seqRef.current !== seq || controller?.signal.aborted) throw new DOMException("Aborted", "AbortError");
-      if (ctxRef.current?.ctx === ctx) {
-        if (bufferCacheRef.current.size >= MAX_CACHED_BUFFERS) {
-          const oldest = bufferCacheRef.current.keys().next().value;
-          if (oldest !== undefined) bufferCacheRef.current.delete(oldest);
-        }
-        bufferCacheRef.current.set(cacheKey, decoded);
-      }
+      if (ctxRef.current?.ctx === ctx) rememberSound(cache, cacheKey, decoded);
       return decoded;
     };
 

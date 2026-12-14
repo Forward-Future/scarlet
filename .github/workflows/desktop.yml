@@ -1,8 +1,15 @@
 name: Desktop
+# Only accepted Studio requests get the title the coordinator and watchdog follow.
+run-name: >-
+  ${{ github.ref == 'refs/heads/main' && github.event_name == 'repository_dispatch' &&
+  github.event.action == 'scarlet-stable' && vars.SCARLET_BATCH_RELEASES == 'true' &&
+  github.actor == 'mberman84' && github.event.client_payload.revision == github.sha &&
+  (vars.SCARLET_STABLE_RELEASES == 'true' || vars.SCARLET_STABLE_RELEASES == 'macos-signed') &&
+  format('Scarlet stable {0}', github.sha) || format('Desktop {0} {1}', github.event_name, github.sha) }}
 
 on:
-  push:
-    branches: [main]
+  repository_dispatch:
+    types: [scarlet-stable]
   workflow_dispatch:
     inputs:
       early_access_version:
@@ -13,24 +20,32 @@ on:
 permissions:
   contents: read
 
-# Serialize stable pushes into one release slot so release builds don't run two 5-Mac-job matrices
-# in parallel and starve open PRs of GitHub's 5-Mac runner limit. The active release finishes while
-# GitHub keeps only the newest pending push behind it. Check builds still cancel superseded runs.
-# Manual runs and retries stay independent.
+# Stable releases and their retries share one slot. Manual builds and denied
+# dispatches must never replace the pending release.
 concurrency:
   group: >-
-    ${{ github.workflow }}-${{
-      (github.event_name != 'push' || github.run_attempt != '1') && github.run_id ||
-      (vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'macos-signed') && github.ref ||
-      'stable' }}
-  cancel-in-progress: ${{ github.event_name == 'push' && github.run_attempt == '1' && vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'macos-signed' }}
+    ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.event_name == 'repository_dispatch' &&
+    github.event.action == 'scarlet-stable' && vars.SCARLET_BATCH_RELEASES == 'true' &&
+    github.actor == 'mberman84' && github.event.client_payload.revision == github.sha &&
+    (vars.SCARLET_STABLE_RELEASES == 'true' || vars.SCARLET_STABLE_RELEASES == 'macos-signed') &&
+    'stable' || github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   ci:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' && github.event_name == 'repository_dispatch' &&
+      github.event.action == 'scarlet-stable' && vars.SCARLET_BATCH_RELEASES == 'true' &&
+      github.actor == 'mberman84' && github.event.client_payload.revision == github.sha &&
+      (vars.SCARLET_STABLE_RELEASES == 'true' || vars.SCARLET_STABLE_RELEASES == 'macos-signed')
     uses: ./.github/workflows/ci.yml
 
   version:
+    if: >-
+      github.event_name == 'workflow_dispatch' || (github.ref == 'refs/heads/main' && github.event_name == 'repository_dispatch' &&
+      github.event.action == 'scarlet-stable' && vars.SCARLET_BATCH_RELEASES == 'true' &&
+      github.actor == 'mberman84' && github.event.client_payload.revision == github.sha &&
+      (vars.SCARLET_STABLE_RELEASES == 'true' || vars.SCARLET_STABLE_RELEASES == 'macos-signed'))
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.number.outputs.version }}
@@ -73,7 +88,12 @@ jobs:
     needs: version
     uses: ./.github/workflows/desktop-build.yml
     with:
-      release: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.version.outputs.signing == 'true' || needs.version.outputs.signing == 'macos-signed') }}
+      release: &stable-release >-
+        ${{ github.ref == 'refs/heads/main' && github.event_name == 'repository_dispatch' &&
+        github.event.action == 'scarlet-stable' && vars.SCARLET_BATCH_RELEASES == 'true' &&
+        github.actor == 'mberman84' && github.event.client_payload.revision == github.sha &&
+        (vars.SCARLET_STABLE_RELEASES == 'true' || vars.SCARLET_STABLE_RELEASES == 'macos-signed') &&
+        (needs.version.outputs.signing == 'true' || needs.version.outputs.signing == 'macos-signed') }}
       windows_signing: ${{ needs.version.outputs.signing == 'true' }}
       version: ${{ needs.version.outputs.version }}
       early_access: ${{ github.event_name == 'workflow_dispatch' && inputs.early_access_version != '' }}
@@ -99,12 +119,12 @@ jobs:
 
   publish:
     needs: [version, build, linux, ci]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.version.outputs.signing == 'true' || needs.version.outputs.signing == 'macos-signed')
+    if: *stable-release
     runs-on: ubuntu-latest
     environment: release
     permissions:
       contents: write
-    # Serialize the final version check and publication across both slots and retries.
+    # Serialize the final version check and publication across all releases and retries.
     # Keep every verified candidate, including when more than one is waiting.
     concurrency:
       group: publish-desktop-stable

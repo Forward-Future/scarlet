@@ -8,6 +8,7 @@ import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { appendTaskEvent, createTask, saveTask } from "./tasks.js";
 import { storeVersion } from "./timeline.js";
+import * as machine from "./machine.js";
 
 let dataDir: string;
 let app: ScarletApp;
@@ -17,6 +18,8 @@ const editor = { type: "human", name: "Editor" } as const;
 const scarlet = { type: "scarlet", name: "Scarlet" } as const;
 
 beforeEach(async () => {
+  // These tests can claim a frame check before macOS has returned its first memory sample.
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
   dataDir = await mkdtemp(join(tmpdir(), "scarlet-lifecycle-"));
   app = createApp({ dataDir, env: {}, log: () => {} });
   project = app.ctx.repos.projects.insert(createProject("Lifecycle fixture"));
@@ -423,9 +426,9 @@ it("launches every request with its harness's own tools, a dialogue pass include
       const task = createTask(app.ctx, { projectId: project.id, kind: "edit", agent, instruction: "Show the article where I mention it", context, createdBy: scarlet });
       const launched = await api<TaskPrompt>("GET", `/tasks/${task.id}/prompt?workDir=${encodeURIComponent("/work/t/artifacts")}`).then(r => r.body);
       expect([launched.workspace, launched.refusedTool], agent).toEqual([true, OUTSIDE]);
-      // The prompt says what the run has, and that B-roll and graphics are the editor's to ask for.
+      // The prompt says what the run has, and the stock b-roll skill that B-roll and graphics are the editor's to ask for.
       expect(launched.systemPrompt).toContain("a shell, sandboxed to this task's folder");
-      expect(launched.systemPrompt).toContain("B-roll and graphics are made when the editor asked for them, in their words or in a skill of theirs, never on your own initiative.");
+      expect(launched.systemPrompt).toContain("Add B-roll and motion graphics only when the editor asks for them, in their words or a skill of theirs.");
     }
   }
   const asker = createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "gemini", instruction: "Frame the demo", createdBy: scarlet });
@@ -595,6 +598,21 @@ it("cancels and suppresses learning checks when the chosen assistant is broken o
   await api("POST", `/tasks/${burst1.id}/complete`, { state: "failed", error: "5-hour limit reached", ifStartedAt: claimedBurst.startedAt });
   expect(get(check1!.id).state).toBe("cancelled");
   expect(get(check2!.id).state).toBe("cancelled");
+});
+
+it("stops background work when OpenCode asks the editor to sign in again", async () => {
+  hostId = (await api<{ host: { id: string } }>("POST", "/hosts/register", { name: "OpenCode host", platform: "test",
+    agents: [{ id: "opencode", installed: true, loggedIn: true }] })).body.host.id;
+  const edit = await request("Always trim the intro", "opencode");
+  const [check] = checksOf(edit, "learning_check");
+  expect(check?.state).toBe("queued");
+  // This is the safe instruction both hosts send in place of the provider's raw sign-in error.
+  const error = "Run opencode auth login in a terminal, then refresh models in Scarlet.";
+  await api("POST", `/tasks/${edit.id}/complete`, { state: "failed", error, ifStartedAt: edit.startedAt });
+  expect(get(check!.id).state).toBe("cancelled");
+  expect(app.ctx.repos.hosts.get(hostId)?.agents[0]?.loggedIn).toBe(false);
+  const next = createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "opencode", instruction: "Trim the intro", createdBy: editor });
+  expect(checksOf(next, "learning_check")).toHaveLength(0);
 });
 
 it("does not give a waiting host another edit on a sign-in that failed during the wait", async () => {

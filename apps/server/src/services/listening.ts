@@ -11,6 +11,7 @@ import { effectiveRenderLimits } from "./machine.js";
 import { WATCH_LOW_MEMORY } from "./pictureWork.js";
 import { computerNameForModelStatus, hostsWithOnline, recordHelperUnavailable } from "./modelValidation.js";
 import { runAttemptIds, runRoot } from "./runAttempts.js";
+import { reviewModel } from "./taskModels.js";
 import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, cancelTask, createTask } from "./tasks.js";
 
 /** The passage a request wants heard, and what it wants to know of it: a recording's own seconds, or the edit's. */
@@ -256,14 +257,16 @@ export function watcherFor(ctx: Ctx, task: Task): Listener | undefined {
 }
 
 /**
- * The model that gives a finished request its final review: one that watches the edit with its sound, so it hears every
- * join and sees every picture. The request's own model when it does, else the editor's Vision model when one is online,
- * else the request's own model with the tools it has.
+ * The editor's selected reviewer takes precedence. Automatic review uses the lead when it can watch and hear,
+ * otherwise the Vision model when available, then the lead with the tools it has.
  */
-export function reviewerFor(ctx: Ctx, task: Task): Listener {
+export function reviewerFor(ctx: Ctx, task: Task, selected = reviewModel(ctx)): Listener {
+  if (selected.by) return selected.by;
   const env = (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS;
   const caps = workspaceCapabilities(taskCapabilities(task, env));
-  const own: Listener = { agent: task.agent, ...(task.model && { model: task.model }) };
+  // The request's own model reviews at the effort and tier the editor chose for it.
+  const own: Listener = { agent: task.agent, ...(task.model && { model: task.model }), ...(task.effort && { effort: task.effort }),
+    ...(task.serviceTier && { serviceTier: task.serviceTier }) };
   if (caps.videoFiles && caps.files && canHear(caps)) return own;
   return mediaHelperFor(ctx, "watching") ?? own;
 }

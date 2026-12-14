@@ -46,6 +46,8 @@ await build({
   bundle: true,
   platform: "node",
   target: "node22",
+  // Keep lazy imports, including PDFium's node:module, compatible with the SEA code cache.
+  supported: { "dynamic-import": false },
   format: "cjs",
   outfile: bundle,
   sourcemap: false,
@@ -71,10 +73,11 @@ bundleSpeakerRuntime(resolve(dirname(outPath), "speaker-runtime"));
 const seaConfig = resolve(buildDir, "sea-config.json");
 const blob = resolve(buildDir, "engine.blob");
 const catalog = await prepareElevenLabsCatalog();
+const pdfium = createRequire(import.meta.resolve("@scarlet/render")).resolve("@hyzyla/pdfium/pdfium.wasm");
 writeFileSync(
   seaConfig,
   JSON.stringify({ main: bundle, output: blob, disableExperimentalSEAWarning: true, useCodeCache: true,
-    assets: { "elevenlabs-transcription.json": catalog } }, null, 2),
+    assets: { "elevenlabs-transcription.json": catalog, "pdfium.wasm": pdfium } }, null, 2),
 );
 execFileSync(process.execPath, ["--experimental-sea-config", seaConfig], { stdio: "inherit" });
 

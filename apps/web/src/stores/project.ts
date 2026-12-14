@@ -2,6 +2,7 @@ import { trackSave } from "../lib/pendingSaves";
 import { create } from "zustand";
 import { relocateBranchHistory, fullRenderContext, isAsideTask, isHandOff, isImageGenerate, isListenCheck, isProjectEditTask, ScarletApiError } from "@scarlet/shared";
 import type {
+  ApproveLearningRequest,
   ApproveResponse,
   CreateNoteRequest,
   CreateTaskRequest,
@@ -26,6 +27,7 @@ import type { AudioTrackSelection, Change, MediaAsset, Note, Project, Timeline }
 import { activeDevice, api, errorMessage } from "../lib/client";
 import { syncServerUnkept } from "../lib/keptEdits";
 import { reportPlaybackRenderProgress } from "../lib/playbackProgress";
+import { projectNotFound } from "../lib/requestError";
 import { subscribeProject } from "../lib/realtime";
 import { mergeTaskEvents } from "../lib/taskActivity";
 import { failure, requestLog } from "../lib/requestLog";
@@ -42,6 +44,9 @@ export { selectHeadRender, selectRender };
 type Status = "idle" | "loading" | "ready" | "error";
 
 export interface ProjectData {
+  /** Shared by the chat header and Settings, which can close before the save finishes. */
+  savingModel?: boolean;
+  modelSaveError?: string;
   playbackWindows?: boolean;
   /** Live pressure on the computer hosting this project, never restored from a saved tab. */
   resources?: ResourcePressure;
@@ -94,6 +99,7 @@ interface ProjectState {
 
   current: ProjectData | null;
   trashedProject: TrashedProject | null;
+  missingProjectId: string | null;
   status: Status;
   error: string | null;
   errorStatus: number | null;
@@ -133,7 +139,7 @@ interface ProjectState {
   dismissNote(projectId: string, noteId: string): Promise<void>;
 
   /** Approve a rule for a skill. The save runs on the model chosen now. */
-  approveLearning(learningId: string, skillId?: string, runWith?: RunChoice): Promise<void>;
+  approveLearning(learningId: string, approval: ApproveLearningRequest): Promise<void>;
   reviseLearning(learningId: string, rule: string): Promise<void>;
   declineLearning(learningId: string): Promise<void>;
 
@@ -167,6 +173,10 @@ interface ProjectState {
 function currentAgents() {
   const { hosts, customOpenaiModels, customClaudeModels, customGeminiModels } = useHostsStore.getState();
   return onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
+}
+
+function sameChatModel(a: Project["chatModel"], b: Project["chatModel"]) {
+  return a?.agent === b?.agent && a?.model === b?.model && a?.effort === b?.effort && a?.serviceTier === b?.serviceTier;
 }
 
 /** Read once when the editor creates the project. */
@@ -256,7 +266,11 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
   });
   const patch = (projectId: string, fn: (d: ProjectData) => Partial<ProjectData>) => {
     const cur = get().current;
-    if (cur?.id === projectId) set({ current: { ...cur, ...fn(cur) } });
+    if (cur?.id !== projectId) return;
+    const current = { ...cur, ...fn(cur) };
+    // Keep a failed save through unrelated edits, but never carry it onto another computer's new choice.
+    if (cur.modelSaveError && !sameChatModel(cur.project.chatModel, current.project.chatModel)) current.modelSaveError = undefined;
+    set({ current });
   };
   const updateMedia = (projectId: string, media: MediaAsset) => {
     const cur = get().current;
@@ -273,18 +287,28 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     const request = previous ? previous.request.then(send, send) : send();
     const choice = body.chatModel;
     modelWrites.set(projectId, { choice, request });
-    patch(projectId, d => ({ project: showHeld(heldFor(d)) }));
+    patch(projectId, d => ({ project: showHeld(heldFor(d)), savingModel: true, modelSaveError: undefined }));
+    let failure: string | undefined;
     try {
       const { project } = await request;
       // Older engines accept an update but discard fields they don't understand.
-      const saved = project.chatModel;
-      if (saved?.agent !== choice?.agent || saved?.model !== choice?.model ||
-        saved?.effort !== choice?.effort || saved?.serviceTier !== choice?.serviceTier) {
+      if (!sameChatModel(project.chatModel, choice)) {
         throw new Error("Update Scarlet on the computer hosting this project to save its model.");
       }
       return { project };
+    } catch (error) {
+      failure = `Couldn’t save this project’s model. ${errorMessage(error)}`;
+      throw error;
     } finally {
-      if (modelWrites.get(projectId)?.request === request) modelWrites.delete(projectId);
+      if (modelWrites.get(projectId)?.request === request) {
+        modelWrites.delete(projectId);
+        patch(projectId, d => {
+          if (!failure) return { savingModel: false };
+          // A socket update may have confirmed the same choice before the save reply timed out.
+          const project = showHeld(heldFor(d));
+          return { project, savingModel: false, modelSaveError: sameChatModel(project.chatModel, choice) ? undefined : failure };
+        });
+      }
     }
   };
   const addToLibrary = (project: Project, mediaCount: number) => {
@@ -518,6 +542,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
 
     current: null,
     trashedProject: null,
+    missingProjectId: null,
     status: "idle",
     error: null,
     errorStatus: null,
@@ -539,7 +564,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         // Restore the entire tab together. A first visit still holds the outgoing editor inert.
         versionLookup = undefined;
         set({ status: restored ? "ready" : "loading", error: null, errorStatus: null, errorCode: null,
-          current: restored ? { ...restored, resources: undefined, loadRevision: request } : tab ? get().current : null, trashedProject: null });
+          current: restored ? { ...restored, resources: undefined, loadRevision: request } : tab ? get().current : null, trashedProject: null, missingProjectId: null });
       }
       // A second read can reuse the first subscription. Its pressure report is not in the workspace response.
       const events: WsEvent[] = opening?.id === id && opening.device === activeDevice
@@ -585,9 +610,11 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         const playback = playbackOnLoad(prev, { id, project, media: detail.project.media }, { restored, before },
           check && { movieId: check.movieId, keys: check.keys, result: checked });
         set({
-          status: "ready", error: null, errorStatus: null, errorCode: null,
+          status: "ready", error: null, errorStatus: null, errorCode: null, missingProjectId: null,
           current: {
             id, project, timeline, ...playback, playbackWindows: detail.playbackWindows, resources: prev?.resources,
+            savingModel: modelWrites.has(id),
+            modelSaveError: sameChatModel(prev?.project.chatModel, project.chatModel) ? prev?.modelSaveError : undefined,
             changes: prev?.changes ?? [], notes: prev?.notes ?? [], learnings: prev?.learnings, tasks: prev?.tasks ?? [],
             learningsStatus: prev?.learnings ? undefined : "loading",
             // Keep the hand-off links with the held totals so a reconnect never counts a child twice.
@@ -670,7 +697,9 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         const message = errorMessage(err);
         const errorStatus = err instanceof ScarletApiError ? err.status : null;
         const errorCode = err instanceof ScarletApiError ? err.code : null;
-        set({ status: "error", error: message, errorStatus, errorCode, trashedProject, current: trashedProject || !same ? null : get().current });
+        const missingProjectId = trashedProject || projectNotFound(err, id) ? id : null;
+        set({ status: "error", error: message, errorStatus, errorCode, trashedProject, missingProjectId,
+          current: missingProjectId || !same ? null : get().current });
         if (!trashedProject && get().current?.id === id) {
           replayPending();
           patch(id, d => ({ reviewStatus: d.reviewStatus ? "error" : undefined, reviewError: message }));
@@ -865,7 +894,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         if (body.settings && get().current?.id === projectId) void get().loadBranches().catch(() => {});
       } catch (err) {
         // A timeline or settings update can arrive during the request. Drop only the failed optimistic changes.
-        if (rename || body.chatModel !== undefined) patch(projectId, d => {
+        if (rename) patch(projectId, d => {
           const h = heldFor(d);
           if (h.rename === rename) h.rename = undefined;
           return { project: showHeld(h) };
@@ -1057,12 +1086,16 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       patch(projectId, (d) => ({ notes: upsert(d.notes, note) }));
     },
 
-    async approveLearning(learningId, skillId, runWith) {
+    async approveLearning(learningId, approval) {
       const projectId = get().current?.id;
       if (!projectId) return;
-      const { learning } = await trackSave(api.approveLearning(projectId, learningId, { ...runWith, ...(skillId && { skillId }) }));
-      // The socket may already have said it is saved.
-      patch(projectId, (d) => ({ learnings: d.learnings?.some(l => l.id === learning.id && l.state === "saved") ? d.learnings : upsert(d.learnings ?? [], learning) }));
+      const previous = get().current?.learnings?.find(l => l.id === learningId);
+      const { learning } = await trackSave(api.approveLearning(projectId, learningId, approval));
+      // A socket update can already have saved the rule or brought it back with a question.
+      patch(projectId, d => {
+        const current = d.learnings?.find(l => l.id === learningId);
+        return current && current !== previous ? {} : { learnings: upsert(d.learnings ?? [], learning) };
+      });
     },
     async reviseLearning(learningId, rule) {
       return learningChanged(projectId => api.reviseLearning(projectId, learningId, { rule }));

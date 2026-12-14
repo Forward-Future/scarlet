@@ -451,27 +451,36 @@ it("frees connections for health and Stop even if all six warm-ups are still loo
 it("releases only the speculative reader when the open cut shares its movie at critical pressure", async () => {
   const { ctx } = workspace;
   const limits = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
-  const request = vi.spyOn(ctx.renders, "request");
-  let finish!: () => void;
-  const held = new Promise<void>(resolve => { finish = resolve; });
+  const started = Promise.withResolvers<void>();
+  const shared = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  const requestRender = ctx.renders.request.bind(ctx.renders);
+  const request = vi.spyOn(ctx.renders, "request").mockImplementation((...args) => {
+    const job = requestRender(...args);
+    if (request.mock.calls.length === 2) shared.resolve();
+    return job;
+  });
   const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, file) => {
-    await held;
+    started.resolve();
+    await held.promise;
     writeFileSync(file, "window");
   });
-  const guess = cutPlayback(1, 3, version, false, AbortSignal.timeout(2000));
+  const guess = cutPlayback(1, 3, version, false);
   try {
-    await vi.waitFor(() => expect(encode).toHaveBeenCalledOnce());
-    const open = cutPlayback(1, 3, version, true, AbortSignal.timeout(4000));
-    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    await started.promise;
+    expect(encode).toHaveBeenCalledOnce();
+    const open = cutPlayback(1, 3, version, true);
+    await shared.promise;
+    expect(request).toHaveBeenCalledTimes(2);
     expect(ctx.repos.renders.select()).toHaveLength(1);
     limits.mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
     ctx.renders.onMemoryChange();
     expect((await guess).status).toBe(409);
     expect(encode.mock.calls[0]![4].signal!.aborted).toBe(false);
-    finish();
+    held.resolve();
     expect((await open).status).toBe(200);
     expect(encode).toHaveBeenCalledOnce();
-  } finally { finish(); }
+  } finally { held.resolve(); }
 });
 
 it("logs slow or failed preview requests and skips quick successes", async () => {
@@ -539,12 +548,17 @@ it("queues every fragment of a preparation at once, and stops them all when its 
   const { ctx } = workspace;
   // Both fragments must stay live until the simulated disconnect.
   ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+  const bothStarted = Promise.withResolvers<void>();
+  let started = 0;
   const encode = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, _file, opts) => {
+    if (++started === 2) bothStarted.resolve();
     await new Promise<void>(resolve => opts.signal!.addEventListener("abort", () => resolve(), { once: true }));
   });
   const controller = new AbortController();
   const request = prepare([0, 15], controller.signal);
-  await vi.waitFor(() => expect(encode).toHaveBeenCalledTimes(2));
+  await bothStarted.promise;
+  expect(encode).toHaveBeenCalledTimes(2);
   expect(ctx.repos.renders.select()).toHaveLength(2);
   controller.abort();
   expect((await request).status).toBe(499);

@@ -1,4 +1,5 @@
-import { ADD_MESSAGE, isLearningCheck, isSkillEdit, namedTimelineEdits, REJECT_MESSAGE, sameRun, savedLearningIds, type ApproveLearningRequest, type Learning, type LearningDecision, type ReviseLearningRequest, type RunChoice, type Skill, type SuggestLearningRequest, type TaskSkillDraft, type Task, type User } from "@scarlet/shared";
+import { isDeepStrictEqual } from "node:util";
+import { ADD_MESSAGE, isLearningCheck, isSkillEdit, namedTimelineEdits, REJECT_MESSAGE, sameRun, savedLearningIds, type ApproveLearningRequest, type ClarifyLearningRequest, type Learning, type LearningClarification, type LearningDecision, type ReviseLearningRequest, type RunChoice, type Skill, type SuggestLearningRequest, type TaskSkillDraft, type Task, type User } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { stripFrontmatter, type LearningCheckContext } from "@scarlet/mcp/prompt";
 import { clock, newId } from "@scarlet/timeline";
@@ -95,7 +96,7 @@ export function startLearningCheck(ctx: Ctx, task: Task): Task | undefined {
     if (!words || words === REJECT_MESSAGE || words === ADD_MESSAGE || ONLY_A_SKILL.test(words) || !enabledSkills(ctx).length) return;
     if (assistantUnavailableForLearning(ctx, task.agent, task.model)) return;
     return createTask(ctx, {
-      projectId: task.projectId, kind: "learning_check", agent: task.agent, model: task.model, fast: task.fast,
+      projectId: task.projectId, kind: "learning_check", agent: task.agent, model: task.model, effort: task.effort, fast: task.fast, serviceTier: task.serviceTier,
       instruction: words, context: { checksTaskId: task.id }, createdBy: task.createdBy,
     });
   } catch (err) {
@@ -424,7 +425,7 @@ export function requireApprovedLearningEdit(skill: Skill, draft: TaskSkillDraft,
   if (rules.length && matches(tokens(skill.description), tokens(draft.description), [])
       && matches(tokens(stripFrontmatter(skill.content)), revisedText, rules)) return carried;
   throw conflict("unapproved_skill_rewrite",
-    "Save the rule in the editor’s approved wording, keeping the rest of the skill except for approved quotations (which may be removed or trimmed). Save it with edits, so everything you don’t name stays word for word as it is. If another passage must change, quote it in your closing message for the editor to approve. If the rule needs different wording, ask the editor to reword it in Learnings.");
+    "Save the approved wording and only remove or trim approved quotations. If another passage or the rule itself must change, ask with task_question and leave that rule out of this save.");
 }
 
 /** A rule normalized for duplicate checks: ignores case, quote styles, whitespace and trailing punctuation. */
@@ -448,7 +449,8 @@ export function suggestLearning(ctx: Ctx, from: Task, body: SuggestLearningReque
   const skills = enabledSkills(ctx);
   const skill = skills.find(s => s.id === body.skill) ?? skills.find(s => s.name === body.skill);
   if (!skill) throw notFound(`a skill named "${body.skill}". Use skills_list to find the editor's skills`);
-  const replaces = quotedFrom(skill, body.replaces);
+  const clarification = body.clarification && checkedClarification(skill, body.clarification);
+  const replaces = clarification ? undefined : quotedFrom(skill, body.replaces);
   // The editor's decline stands: the same rule isn't put to them again for the same skill.
   // If they had approved it and dismissed it only after saving failed, allow offering it again.
   const rule = ruleKey(body.rule);
@@ -471,7 +473,7 @@ export function suggestLearning(ctx: Ctx, from: Task, body: SuggestLearningReque
   });
   const learning = save(ctx, {
     id: newId("lrn"), projectId: task.projectId, rule: body.rule, said: wordsOf(task), taskId: task.id, skillId: skill.id,
-    ...(learnedFrom && { learnedFrom }), ...(replaces && { replaces }), state: "suggested", createdAt: now(),
+    ...(learnedFrom && { learnedFrom }), ...(replaces && { replaces }), ...(clarification && { clarification }), state: "suggested", createdAt: now(),
   });
   ctx.log(`[learning] ${learning.id} suggested by ${from.id} from ${task.id} for ${skill.id}${replaces ? `, replacing ${replaces.length} passage${replaces.length === 1 ? "" : "s"}` : ""}` +
     `${learnedFrom ? `, from ${learnedFrom.decisions.length} decision${learnedFrom.decisions.length === 1 ? "" : "s"}` : ""}` +
@@ -515,7 +517,7 @@ export function startDecisionCheck(ctx: Ctx, projectId: string, threadId: string
     if (assistantUnavailableForLearning(ctx, latest.agent, latest.model)) return;
     if (ctx.repos.tasks.count("kind = 'learning_check' AND state = 'queued'")) return;
     const check = createTask(ctx, {
-      projectId, kind: "learning_check", agent: latest.agent, model: latest.model, fast: latest.fast,
+      projectId, kind: "learning_check", agent: latest.agent, model: latest.model, effort: latest.effort, fast: latest.fast, serviceTier: latest.serviceTier,
       instruction: "Read the editor’s decisions for a standing rule.", context: { checksTaskId: asked.id, readsDecisions: true }, createdBy: latest.createdBy,
     });
     ctx.log(`[learning] ${check.id} reads the decisions on ${asked.id}`);
@@ -580,7 +582,7 @@ export function reviseLearning(ctx: Ctx, learning: Learning, user: User, body: R
   ctx.log(`[learning] ${learning.id} revised`);
   logActivity(ctx, { projectId: learning.projectId, actor: actorFor(user), type: "learning.revised",
     summary: `${user.name} revised the rule ${quote(learning.rule, 120)} to ${quote(body.rule, 120)}`, data: { learningId: learning.id } });
-  return save(ctx, { ...learning, rule: body.rule, error: undefined });
+  return save(ctx, { ...learning, rule: body.rule, error: undefined, clarification: undefined });
 }
 
 export function declineLearning(ctx: Ctx, learning: Learning, user: User): Learning {
@@ -588,39 +590,66 @@ export function declineLearning(ctx: Ctx, learning: Learning, user: User): Learn
   ctx.log(`[learning] ${learning.id} declined`);
   logActivity(ctx, { projectId: learning.projectId, actor: actorFor(user), type: "learning.declined",
     summary: `${user.name} declined the rule ${quote(learning.rule, 120)}`, data: { learningId: learning.id } });
-  return save(ctx, { ...learning, state: "declined", error: undefined });
+  return save(ctx, { ...learning, state: "declined", error: undefined, clarification: undefined });
+}
+
+function checkedClarification(skill: Skill, { question, choices }: LearningClarification): LearningClarification {
+  if (new Set(choices.map(c => plain(c.label))).size !== choices.length)
+    throw badRequest("duplicate_answers", "Give each answer a different label.");
+  const answers = choices.map(({ label, rule, replaces }) => {
+    const passages = quotedFrom(skill, replaces);
+    return { label, rule, ...(passages && { replaces: passages }) };
+  });
+  return { question, choices: answers };
+}
+
+/** A question holds just its rule out of the save. The other rules can still go into the same revision. */
+export function clarifyLearning(ctx: Ctx, task: Task, skill: Skill, body: ClarifyLearningRequest): Learning {
+  const id = savedLearningIds(task)[body.ruleNumber - 1];
+  if (!id) throw badRequest("unknown_rule", "Choose a rule number from this save, starting at 1.");
+  const learning = ctx.repos.learnings.get(id);
+  if (!learning || learning.projectId !== task.projectId || learning.skillId !== skill.id || learning.state !== "saving"
+    || !learning.editTaskId || !sameRun(task, ctx.repos.tasks.get(learning.editTaskId) ?? undefined)
+    || (task.resultSkillId && (!task.resultLearningIds || task.resultLearningIds.includes(id)))) {
+    throw conflict("learning_settled", "This rule is no longer waiting for this save.");
+  }
+  return save(ctx, { ...learning, clarification: checkedClarification(skill, body) });
 }
 
 /**
  * The editor approves a rule, for the skill it was suggested for or another they chose, and the save runs on the
- * model chosen as they approve it. The request the rule came from may have run on a model they have since left. What
- * the rule replaces was quoted from the skill it was offered for, so it goes when they choose another. Approving
- * again after a save that changed nothing, they have read why, and the next save is told so.
+ * model chosen as they approve it. Only the wording and passages the editor chose can replace existing instructions.
+ * Text in a failed save's message never authorizes a change.
  */
 export function approveLearning(ctx: Ctx, learning: Learning, user: User, body: ApproveLearningRequest = {}): Learning {
   requireSuggested(learning);
-  const { skillId, ...choice } = body;
+  const { skillId, resolution, ...choice } = body;
   const skill = ctx.repos.skills.get(skillId ?? learning.skillId);
   if (!skill) throw notFound("the skill to save this to");
   const runWith = choice.agent ? choice : undefined;
-  // On a repeat approval the editor has also seen the passages quoted in the previous save's closing message.
-  const shown = [...(learning.error ?? "").matchAll(/“([^”]+)”|"([^"]+)"/g)].map(match => match[1] ?? match[2]!);
-  const current = skillText(skill);
-  const replaces = skill.id === learning.skillId
-    ? [...new Set([...(learning.replaces ?? []), ...shown.filter(passage => current.includes(plain(passage)))])]
-    : [];
-  const approved = save(ctx, { ...learning, skillId: skill.id, replaces: replaces.length ? replaces : undefined, state: "saving", approvedBy: actorFor(user), runWith, editTaskId: undefined,
-    error: undefined, approvedAfter: learning.error });
+  const sameSkill = skill.id === learning.skillId;
+  const clarification = sameSkill ? learning.clarification : undefined;
+  if (clarification && !resolution) throw conflict("answer_required", "Choose an answer or reword the rule first.");
+  if (resolution && !clarification?.choices.some(c => isDeepStrictEqual(c, resolution)))
+    throw conflict("answer_changed", "This answer no longer applies. Check the rule again.");
+  const rule = resolution?.rule ?? learning.rule;
+  const replaces = resolution ? resolution.replaces : sameSkill ? learning.replaces : undefined;
+  if (resolution?.replaces?.length) {
+    const current = skillText(skill);
+    if (resolution.replaces.some(passage => !current.includes(plain(passage))))
+      throw conflict("skill_changed", "The instructions changed. Reword the rule or choose another answer.");
+  }
+  const approved = save(ctx, { ...learning, rule, skillId: skill.id, replaces, state: "saving", approvedBy: actorFor(user), runWith,
+    editTaskId: undefined, error: undefined, clarification: undefined });
   ctx.log(`[learning] ${learning.id} approved for ${skill.id}`);
   logActivity(ctx, { projectId: learning.projectId, actor: actorFor(user), type: "learning.approved",
-    summary: `${user.name} approved the rule ${quote(learning.rule, 120)} for the skill ${quote(skill.name)}`, data: { learningId: learning.id, skillId: skill.id } });
+    summary: `${user.name} approved the rule ${quote(rule, 120)} for the skill ${quote(skill.name)}`, data: { learningId: learning.id, skillId: skill.id } });
   startNextSave(ctx, skill.id);
   return ctx.repos.learnings.get(approved.id)!;
 }
 
 /**
- * What the agent revising the skill is told: the rule, the editor's words it came from, what in the skill they were
- * shown it would replace, and why the last save changed nothing when they approved again after reading it.
+ * The approved wording, the original request and the passages the editor agreed to replace.
  */
 function learningInstruction(ctx: Ctx, learnings: Learning[]): string {
   const project = ctx.repos.projects.header(learnings[0]!.projectId);
@@ -628,22 +657,17 @@ function learningInstruction(ctx: Ctx, learnings: Learning[]): string {
   const shown = (learning: Learning) => learning.replaces?.length
     ? `They have approved saving the rule to this skill, shown that it replaces what the skill says here:\n${learning.replaces.map(q => `- “${q}”`).join("\n")}`
     : "They have approved saving the rule to this skill, shown nothing in it that the rule would replace.";
-  const again = (learning: Learning) => learning.approvedAfter
-    ? [`The last attempt to save it changed nothing and said: “${learning.approvedAfter}” They read that and approved again.`] : [];
   const [learning] = learnings;
   if (learnings.length === 1) return [
     `Work this standing rule into the skill: “${learning!.rule}”`,
     "",
     `It comes from a request the editor made while editing${where}. They said: “${learning!.said}”`,
     shown(learning!),
-    ...(learning!.approvedAfter ? ["", ...again(learning!)] : []),
   ].join("\n");
   // Rules approved for the skill while none of them had begun saving are saved in one revision, not one after another.
   return [
     `Work these ${learnings.length} standing rules into the skill in one save. Each comes from a request the editor made while editing${where}.`,
-    ...learnings.flatMap((l, i) => ["", `## Rule ${i + 1}: “${l.rule}”`, "", `They said: “${l.said}”`, shown(l), ...again(l)]),
-    "",
-    "Save every rule that fits as approved. One that can't be saved without changing something they weren't shown, or that the skill already says, stays out of the save: say why in your closing words, quoting the passage, and it goes back to them beside the rule.",
+    ...learnings.flatMap((l, i) => ["", `## Rule ${i + 1}: “${l.rule}”`, "", `They said: “${l.said}”`, shown(l)]),
   ].join("\n");
 }
 
@@ -712,7 +736,7 @@ export function skillEditEnded(ctx: Ctx, task: Task): void {
     } else if (learning.state === "saving") {
       const why = task.state === "done" ? task.summary?.trim() || (task.resultSkillId ? "Scarlet saved the other rules and left this one out." : "Scarlet left the skill as it is.")
         : task.state === "cancelled" ? "Saving was stopped." : task.interrupted ? "Saving was interrupted." : task.error?.trim() || "Scarlet couldn’t save it.";
-      save(ctx, { ...learning, state: "suggested", error: why });
+      save(ctx, { ...learning, state: "suggested", error: learning.clarification ? undefined : why });
       ctx.log(`[learning] ${learning.id} not saved by ${task.id} (${task.state})`);
     }
   }

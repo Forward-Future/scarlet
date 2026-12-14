@@ -1,6 +1,7 @@
 import { BROLL_CONTIGUOUS_GAP, matchesEdit, REVISED_CHECK, stretchesContiguous, type EditKind, type EditRef, type ThreadEdit } from "@scarlet/shared";
 import { intervalCandidates, type TimeRange } from "@scarlet/timeline";
 import { createContext, useContext } from "react";
+import type { LoadedList } from "../../components/review/threadEditState";
 import { editRowTitle } from "../../lib/editKind";
 import { editKey } from "../../lib/editMoments";
 import { lengthLabel } from "../../lib/format";
@@ -15,6 +16,8 @@ export type RailSection = "you" | "low" | "working" | "done";
 
 /** One applied edit backing a rail row (a combined cross-request row holds one or more members across threads). */
 export interface RailEditMember {
+  /** Only this member of a combined row has a running revision. */
+  busy?: boolean;
   threadId: string;
   edit: Omit<ThreadEdit, "at">;
 }
@@ -177,6 +180,8 @@ export interface RailView {
   working: number;
   done: number;
   pastHour: boolean;
+  /** Some row sits at 10:00 or later, so times need room for two minute digits. */
+  pastTenMinutes: boolean;
   findByKey(key: string): UnifiedRailRow | undefined;
   findOpen(): UnifiedRailRow | undefined;
   findForEdit(threadId: string, ref: EditRef): UnifiedRailRow | undefined;
@@ -189,6 +194,8 @@ interface RailInfo {
   rows: readonly RailRow[];
   /** True once this thread's live edit list has settled (so initial load does not trigger row lingering). */
   listLoaded?: boolean;
+  /** The full engine result for this exact working cut, including rejected edits and kept calls. */
+  projection?: LoadedList;
   /** Live located edits reported by this thread so question headers can name the exact edit. */
   edits?: readonly Omit<ThreadEdit, "at">[];
 }
@@ -644,9 +651,11 @@ function buildUnifiedRail(unifiedRows: readonly UnifiedRailRow[], lingerState: R
   const sectionByKey = new Map<string, RailSection>();
 
   let pastHour = false;
+  let pastTenMinutes = false;
   for (const unified of unifiedRows) {
     sections[unified.section].push(unified);
     if (Math.floor(Math.max(0, unified.displayAt)) >= 3600) pastHour = true;
+    if (Math.floor(Math.max(0, unified.displayAt)) >= 600) pastTenMinutes = true;
 
     const held = unified.place === "done" ? lingerState.of(unified.key) : undefined;
     const dispSec = held ? "you" : unified.section;
@@ -700,6 +709,7 @@ function buildUnifiedRail(unifiedRows: readonly UnifiedRailRow[], lingerState: R
     working: sections.working.length,
     done: sections.done.length,
     pastHour,
+    pastTenMinutes,
     findByKey: key => byKey.get(key),
     findOpen: () => {
       for (const list of orderedSections) {
@@ -740,7 +750,7 @@ function rowSignature(row: RailRow): string {
     row.spent ?? null, row.tipMeta ?? null, row.tipDetail ?? null, row.ariaLabel ?? null,
     row.logControl, row.logLabel, !!row.open, !!row.showInChat, !!row.safeEdit,
     row.callIndex ?? null, row.conversationCut ?? null,
-    row.members.map(m => [m.threadId, editKey(m.edit), m.edit.check ?? null, m.edit.checks?.length ?? 0]),
+    row.members.map(m => [m.threadId, editKey(m.edit), !!m.busy, m.edit.check ?? null, m.edit.checks?.length ?? 0]),
     row.nests.map(n => [n.key, !!n.needs, n.interruption ?? null]),
     row.moment ? [
       row.moment.key, row.moment.more, row.moment.unfolded,
@@ -755,7 +765,8 @@ function rowSignature(row: RailRow): string {
 
 function infoSignature(info: RailInfo): string {
   const editsCount = info.edits?.length ?? 0;
-  return `${info.threadOrder ?? 0}|${info.listLoaded !== false ? 1 : 0}|${editsCount}|${info.rows.map(rowSignature).join("\n")}`;
+  // A fresh projection can put the same rows on a new timeline, making their cues safe to display.
+  return `${info.projection?.head ?? ""}|${info.threadOrder ?? 0}|${info.listLoaded !== false ? 1 : 0}|${editsCount}|${info.rows.map(rowSignature).join("\n")}`;
 }
 
 /** A small number standing for one object, the same number for as long as that object lives. */

@@ -83,6 +83,14 @@ pub fn parse_claude_line(line: &str, st: &mut ClaudeState) -> Vec<RunnerEvent> {
         return events;
     }
 
+    // A helper Scarlet refused is at work: stop before it can change anything.
+    if (kind == Some("assistant") || kind == Some("user"))
+        && msg.get("parent_tool_use_id").and_then(Value::as_str).is_some_and(|parent| st.stray_helpers.contains(parent))
+    {
+        st.stray_helper_ran = true;
+        st.should_stop = true;
+        return events;
+    }
     if kind == Some("assistant") || kind == Some("user") {
         let is_assistant = kind == Some("assistant");
         let message = msg.get("message");
@@ -125,6 +133,11 @@ pub fn parse_claude_line(line: &str, st: &mut ClaudeState) -> Vec<RunnerEvent> {
                             None => (name, block.get("input")),
                         };
                         let pretty = pretty_tool_name(&name);
+                        if (name == "Agent" || name == "Task")
+                            && input.and_then(|i| i.get("subagent_type")).and_then(Value::as_str) != Some(super::command::CLAUDE_HELPER)
+                        {
+                            st.stray_helpers.insert(id.clone());
+                        }
                         let question = question_words(input);
                         if plan_call(&mut st.plan, &name, &id, input) {
                             events.extend(plan_change(&mut st.plan));
@@ -142,6 +155,10 @@ pub fn parse_claude_line(line: &str, st: &mut ClaudeState) -> Vec<RunnerEvent> {
                     } else if btype == "tool_result" {
                         let id = block.get("tool_use_id").map(value_text).unwrap_or_default();
                         let is_error = block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+                        if !is_error && st.stray_helpers.contains(&id) {
+                            st.stray_helper_ran = true;
+                            st.should_stop = true;
+                        }
                         if plan_result(&mut st.plan, &id, is_error, block.get("content"), msg.get("tool_use_result")) {
                             events.extend(plan_change(&mut st.plan));
                         } else if !is_error && st.pending_question.as_ref().is_some_and(|(pid, _, _)| pid == &id) {

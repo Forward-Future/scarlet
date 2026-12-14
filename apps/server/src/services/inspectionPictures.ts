@@ -8,6 +8,7 @@ import type { Ctx } from "../context.js";
 import { clip, throttledLog } from "../logText.js";
 import { AnalysisCache } from "./analysisCache.js";
 import { pictureDecoder, pictureLane } from "./pictureWork.js";
+import { overviewSheet } from "./pictureOverview.js";
 import { previewPictures } from "./previewPictures.js";
 
 type Mode = "uniform" | "scene" | "activity";
@@ -74,17 +75,21 @@ export function inspectionPictures(ctx: Ctx) {
   // A GPU or a preview copy that fails does so for every block read, so the retry is logged once a minute.
   const retried = throttledLog(line => ctx.log(line));
 
-  return async (project: Project, timeline: Timeline, requested: TimeRange, mode: Mode, count: number, focus?: number, requestSignal?: AbortSignal): Promise<InspectionWindow> => {
+  return async (project: Project, timeline: Timeline, requested: TimeRange, mode: Mode, count: number, focus?: number, requestSignal?: AbortSignal, overview = false): Promise<InspectionWindow> => {
     const projectSignal = ctx.projectSignal(project.id);
     const subscriber = requestSignal ? AbortSignal.any([projectSignal, requestSignal]) : projectSignal;
-    const fps = project.settings.fps, range = snapRange(requested, fps);
+    const fps = project.settings.fps;
+    // Only a frame starting inside the reviewed placement can represent it.
+    const inside = (t: number) => Math.ceil(t * fps - 1e-7) / fps;
+    const range = overview ? { start: inside(requested.start), end: inside(requested.end) } : snapRange(requested, fps);
+    if (range.end <= range.start) throw new Error("This placement contains no frame.");
     const first = Math.round(range.start * fps), end = Math.round(range.end * fps);
     const height = Math.min(Math.max(mode === "activity" ? 540 : 180, ctx.settings().render.previewHeight), project.settings.height);
     const mediaRoot = ctx.paths.media(project.id);
     const inspectionKey = () => ctx.renders.withSources(project.id, timeline.version, () => ctx.renders.inspectionKey(project, timeline.version));
     const identity = await inspectionKey();
     if (!identity) throw new Error("No stable timeline pictures.");
-    const key = JSON.stringify([identity, first, end, mode, count, focus]);
+    const key = JSON.stringify([identity, first, end, overview ? "overview-v1" : mode, count, focus]);
     const analysis = await sheets.get(key, demand => ctx.track((async () => {
       const signal = AbortSignal.any([projectSignal, demand]);
       const cached = await ctx.renders.coveringPreview(project, timeline.version, range, mode === "activity" ? height : Math.min(height, 180));
@@ -92,6 +97,7 @@ export function inspectionPictures(ctx: Ctx) {
       if (file) {
         try {
           const origin = cached.range?.start ?? 0;
+          if (overview) return await pictureLane(ctx).run(signal => overviewSheet(first, end, fps, { file, origin }, signal), { signal });
           return await pictureLane(ctx).run(signal =>
             contactSheet(file, { start: range.start - origin, end: range.end - origin }, { origin, fps, count, mode, focus, signal }), { signal });
         } catch (error) {
@@ -113,13 +119,16 @@ export function inspectionPictures(ctx: Ctx) {
       async function read<T>(demand: AbortSignal, fn: (inputs: Inputs, signal: AbortSignal) => Promise<T>) {
         const active = AbortSignal.any([projectSignal, demand]);
         try { return await lane.run(signal =>
-          fn({ pictureSource: previewPictures(mediaRoot, { signal }), decoder, lutRoots, fontDirs, chromePath }, signal), { signal: active }); }
+          fn({ pictureSource: previewPictures(mediaRoot, { signal }), decoder, lutRoots, fontDirs, chromePath }, signal), { signal: active, composite: project.settings }); }
         catch (error) {
           active.throwIfAborted();
           retried("pictures", `[inspection] reading ${timeline.version} again from the originals on the CPU: ${clip((error as Error).message, 300)}`);
-          return lane.run(signal => fn({ lutRoots, fontDirs, chromePath }, signal), { signal: active });
+          return lane.run(signal => fn({ lutRoots, fontDirs, chromePath }, signal), { signal: active, composite: project.settings });
         }
       }
+      if (overview) return read(signal, (inputs, active) => overviewSheet(first, end, fps, {
+        project, timeline, options: { ...inputs, mediaRoot, height: Math.min(height, 216) },
+      }, active));
       const changes = new Set<number>();
       const tiles = new Map<number, Buffer>();
       function indicesFor(detected: number[]) {

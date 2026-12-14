@@ -1,5 +1,6 @@
 import {
   AgentId,
+  agentTarget,
   dialogueCommand,
   harnessResumes,
   isAsideTask,
@@ -30,6 +31,7 @@ import { describeDialogueRemovals, dialogueReceipt, dialogueRemovals, newId, typ
 import type { Ctx } from "../context.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { latestAttempt } from "./changes/common.js";
+import { requireWritableTask } from "./taskAttempt.js";
 import { checkSpokenInstructions } from "./instructionCheck.js";
 import type { ReviewProjection } from "./reviewProjection.js";
 import { checkWatchReviews } from "./watchReviewCheck.js";
@@ -42,6 +44,8 @@ import { actorFor, agentName, logActivity, quote } from "./activity.js";
 import { applyChoicesWhenDone, applySettledCuts, retireStaleSaves } from "./changes.js";
 import { saveLayers } from "./layerCheck.js";
 import { skillEditEnded, startLearningCheck } from "./learnings.js";
+import { skillLead } from "./taskModels.js";
+import { assertSelectedModelsAvailable } from "./modelValidation.js";
 import { renamedTo } from "./skillSeed.js";
 import { notify } from "./notify.js";
 import { splitPromptSuggestion, wantsPromptSuggestion } from "./promptSuggestion.js";
@@ -61,7 +65,7 @@ const WARM_SESSION_MAX_CONTEXT = 120_000;
  * compacted, and below the context-size ceiling.
  */
 function canKeepSessionWarm(ctx: Ctx, task: Task): boolean {
-  if (!isProjectEditTask(task) || isEditReply(task.context) || !task.session?.id || task.session.agent !== task.agent || !harnessResumes(task.agent)) return false;
+  if (task.context.evidenceOnly || !isProjectEditTask(task) || isEditReply(task.context) || !task.session?.id || task.session.agent !== task.agent || !harnessResumes(task.agent)) return false;
   const workspaceId = task.sessionWorkspaceId ?? runRoot(task);
   if (!loadPromptSnapshot(ctx, workspaceId)) return false;
   const attempts = runAttemptIds(task.projectId, runRoot(task));
@@ -161,7 +165,7 @@ export function stagesCut(kind: TaskKind, change: Change): boolean {
   return kind === "revise" || change.intent === "suggestion" && (["ready", "revising"].includes(change.state) || !!change.replacedBy);
 }
 
-function requestedDialogue(ctx: Ctx, text: string) {
+export function requestedDialogue(ctx: Ctx, text: string) {
   const commands = skillCommands(text).filter(command => command.name);
   if (!commands.length) return;
   const library = ctx.repos.skills.select("1=1");
@@ -207,6 +211,7 @@ export function createTask(
     createdBy: Author;
     state?: Task["state"];
     resumeRootId?: string;
+    reconnects?: number;
     resumesAfterProjectStop?: boolean;
     stagedCutRevision?: boolean;
     cutConflict?: Task["cutConflict"];
@@ -233,6 +238,7 @@ export function createTask(
     serviceTier: input.serviceTier,
     instruction: input.instruction,
     resumeRootId: input.resumeRootId,
+    reconnects: input.reconnects,
     resumesAfterProjectStop: input.resumesAfterProjectStop,
     stagedCutRevision: input.stagedCutRevision ?? (selected && selected.projectId === input.projectId
       ? stagesCut(input.kind, selected) : undefined),
@@ -257,7 +263,7 @@ export function createTask(
     ` in ${task.projectId}${task.context.threadId !== task.id ? `, thread ${task.context.threadId}` : ""}${task.resumeRootId ? `, resuming ${task.resumeRootId}` : ""}`);
   // What the editor said is read for a standing rule now, beside the request, so a rule reaches Learnings in seconds
   // and whether or not the request finishes.
-  if (!input.wordsRead) startLearningCheck(ctx, task);
+  if (!input.wordsRead && !task.context.evidenceOnly) startLearningCheck(ctx, task);
   return task;
 }
 
@@ -309,6 +315,8 @@ export function returnRulesLeftWithQuestions(ctx: Ctx): void {
 
 export function appendTaskEvent(ctx: Ctx, task: Task, ev: TaskEvent): { task: Task; event: TaskEvent } {
   if (FINISHED_TASK.has(task.state)) throw conflict("task_finished", `task is already ${task.state}`);
+  // Hosts can report these events by claim time alone, without task headers.
+  if (ev.type === "question" || ev.type === "change") requireWritableTask(task);
   // Some hosts echo the closing answer as a progress event before reporting completion.
   if (ev.type === "log" && isProjectEditTask(task)) ev = { ...ev, text: splitPromptSuggestion(ev.text).summary };
   if (ev.type === "answer" && task.state !== "waiting_for_user") throw conflict("no_question", "task is not waiting for an answer");
@@ -467,6 +475,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   if (FINISHED_TASK.has(task.state)) {
     throw conflict("task_finished", `task is already ${task.state}`);
   }
+  if (body.changeIds?.length) requireWritableTask(task);
   // A host can post its result more than once. The first completion already released this host.
   if (task.pendingHandOffs) return task;
   const closing = body.summary && isProjectEditTask(task) ? splitPromptSuggestion(body.summary) : undefined;
@@ -503,7 +512,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   });
   let instructionChanges: string[] = [];
   // The editor asked for their calls to apply as soon as the pass finished. Do it before a queued follow-up starts on the edit.
-  if (body.state === "done") {
+  if (body.state === "done" && !task.context.evidenceOnly) {
     const finished = { ...task, state: "done" as const };
     ctx.repos.tasks.put(finished);
     for (const change of own()) applyChoicesWhenDone(ctx, change);
@@ -631,8 +640,10 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   // A rule the editor approved is saved now, or goes back to them, and the skill's next one starts.
   skillEditEnded(ctx, saved);
   if (isLayerCheck(saved)) saveLayers(ctx, saved);
-  checkSpokenInstructions(ctx, saved, instructionChanges);
-  checkWatchReviews(ctx, saved, prepared);
+  if (!saved.context.evidenceOnly) {
+    checkSpokenInstructions(ctx, saved, instructionChanges);
+    checkWatchReviews(ctx, saved, prepared);
+  }
   // A follow-up queued behind this task in its thread can start now.
   ctx.bus.taskQueued({ taskId: saved.id, projectId: saved.projectId });
   // A skill's page says how its own request went, and a learning check says nothing.
@@ -792,14 +803,30 @@ export function rewordTask(ctx: Ctx, user: User, task: Task, text: string, skill
   // Reworded, the request is the editor's own words: what the app had worded for them, such as an undo, no longer stands.
   const skills = skillIds?.length ? [...new Set(skillIds)] : undefined;
   const styleGuides = styleGuideIds?.length ? [...new Set(styleGuideIds)] : undefined;
-  const saved = saveTask(ctx, { ...task, instruction, context: { ...task.context, ...message, skillIds: skills, styleGuideIds: styleGuides, asked: undefined,
+  // A queued command can be replaced with a different one, including a return to the project model.
+  const previous = task.context.projectChoiceAtDispatch;
+  const lead = (task.kind === "edit" || task.kind === "note") && task.context.threadId === task.id
+    && !task.context.changeId && !task.context.sample && !task.context.evidenceOnly && !task.context.recordTranscriptDigests
+    && !task.context.spawnedFromTaskId && !task.context.checksTaskId && !task.resumeRootId && task.createdBy.type === "human"
+    ? skillLead(ctx, task.projectId, text, skills) : undefined;
+  const original = previous ?? { agent: task.agent, model: task.model, effort: task.effort, fast: task.fast, serviceTier: task.serviceTier };
+  const run = lead ?? (previous?.agent ? previous : undefined);
+  if (run?.agent) assertSelectedModelsAvailable(ctx, {
+    agent: run.agent, model: run.model, kind: task.kind,
+    allowUnavailableHelpers: task.context.allowUnavailableHelpers, fromLinkedComputer: task.context.fromLinkedComputer,
+  });
+  const saved = saveTask(ctx, { ...task, instruction,
+    ...(run?.agent && { agent: run.agent, model: run.model, effort: run.effort, fast: lead ? undefined : original.fast, serviceTier: run.serviceTier }),
+    context: { ...task.context, ...message, skillIds: skills, styleGuideIds: styleGuides, asked: undefined,
+    projectChoiceAtDispatch: lead ? original : undefined,
     ...(fromLinkedComputer() && { fromLinkedComputer: true }),
     ...(editsDialogue(task.kind) && { dialogueOperation: requestedDialogue(ctx, text) ?? "none", dialogueRange: undefined, layers: undefined }) }, rewordingUntil: undefined });
   // The prompt quotes a request's notes beside its instruction, so a note left with the old words would ask them still.
   for (const id of task.kind === "revise" || task.kind === "note" ? task.context.noteIds ?? [] : []) {
     const note = ctx.repos.notes.get(id);
     if (!note || note.projectId !== task.projectId || note.text !== said) continue;
-    const reworded = ctx.repos.notes.put({ ...note, text, voiceTranscript: undefined, updatedAt: now() });
+    const reworded = ctx.repos.notes.put({ ...note, text, voiceTranscript: undefined, updatedAt: now(),
+      ...(run && { assignedTo: agentTarget(saved.agent, saved.model) }) });
     ctx.bus.publish({ type: "note.updated", projectId: reworded.projectId, note: reworded });
   }
   logActivity(ctx, { projectId: task.projectId, actor: actorFor(user), type: "request.reworded",

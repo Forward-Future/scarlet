@@ -1,4 +1,5 @@
 import os from "node:os";
+import { continuationChoice } from "./taskModels.js";
 import { beginRevision, harnessResumes, isLayerCheck, planText, questionChoicesOf, taskNeedsTranscripts, taskPlan, taskRecoveryAction, type CompleteTaskRequest, type FailureReason, type RunChoice, type Task } from "@scarlet/shared";
 import { processIsAlive, type Ctx } from "../context.js";
 import { now } from "../db.js";
@@ -270,8 +271,8 @@ export function holdProjectEditing(ctx: Ctx, projectId: string, opts: { exceptTa
 }
 
 /** Release the queue under the same lock as claims. */
-export function resumeProjectEditing(ctx: Ctx, projectId: string, choice: RunChoice = {}) {
-  if (choice.agent === "api") throw badRequest("agent_unavailable", "Choose an available model to run this request.");
+export function resumeProjectEditing(ctx: Ctx, projectId: string, requested: RunChoice = {}) {
+  if (requested.agent === "api") throw badRequest("agent_unavailable", "Choose an available model to run this request.");
   return ctx.db.transaction(() => {
     const previous = ctx.repos.projects.header(projectId);
     if (!previous) throw notFound("project");
@@ -285,6 +286,7 @@ export function resumeProjectEditing(ctx: Ctx, projectId: string, choice: RunCho
     const tasks = waiting
       .filter(task => task.heldAfterFailures || (previous.editingPaused && task.resumesAfterProjectStop && !task.startedAt))
       .map(task => {
+        const choice = continuationChoice(task, requested);
         const switched = choice.agent && (choice.agent !== task.agent || choice.model !== task.model);
         const tuned = choice.agent && (switched || choice.effort !== task.effort || choice.fast !== task.fast || choice.serviceTier !== task.serviceTier);
         if (!tuned && !task.heldAfterFailures) return task;
@@ -296,6 +298,7 @@ export function resumeProjectEditing(ctx: Ctx, projectId: string, choice: RunCho
           ...task,
           heldAfterFailures: undefined,
           ...runChoiceOverride(choice),
+          ...(choice.agent && { context: { ...task.context, projectChoiceAtDispatch: undefined } }),
           ...(switched && { session: undefined, sessionWorkspaceId: undefined }),
         });
         if (switched && task.resumeRootId) {
@@ -582,7 +585,8 @@ export function retryTask(ctx: Ctx, id: string, choice: RunChoice = {}, projectI
  * `byEditor`: the editor's own Retry or Resume, which starts an ordinary run of the request.
  */
 function resumeTask(ctx: Ctx, task: Task, opts: { choice?: RunChoice; afterProjectStop?: boolean; byEditor?: boolean }): Task {
-  const { choice = {}, afterProjectStop = false, byEditor = false } = opts;
+  const { afterProjectStop = false, byEditor = false } = opts;
+  const choice = continuationChoice(task, opts.choice ?? {});
   const id = task.id;
   if (task.retryTaskId) return ctx.repos.tasks.get(task.retryTaskId)!;
   // Retry and Resume pick up the run, never a closing check: since 2026-11-21 a dialogue pass that says it is done is
@@ -607,7 +611,9 @@ function resumeTask(ctx: Ctx, task: Task, opts: { choice?: RunChoice; afterProje
   let retry = createTask(ctx, {
     ...task, ...run, state: "queued", instruction: recoveryInstruction(ctx, task, resumeRootId), resumeRootId,
     resumesAfterProjectStop: afterProjectStop || undefined, wordsRead: true,
-    context: { ...task.context, threadId: task.context.threadId ?? id, message: task.context.message ?? task.instruction },
+    // Only the editor's own Retry or Resume starts the connection retry budget afresh.
+    reconnects: byEditor ? undefined : task.reconnects,
+    context: { ...task.context, ...(choice.agent && { projectChoiceAtDispatch: undefined }), threadId: task.context.threadId ?? id, message: task.context.message ?? task.instruction },
   });
   // The pass's closing words, and what its repeat check last measured, go on with the run however it stopped: a quit
   // once lost the pass's words. The editor's own Retry or Resume starts an ordinary run, so the marks of a closing check
@@ -615,12 +621,9 @@ function resumeTask(ctx: Ctx, task: Task, opts: { choice?: RunChoice; afterProje
   // Scarlet's own resume after a quit or a pause keeps them, and an engine that starts finishes a check left waiting in
   // line that way (`settleClosingChecks`).
   const audit = task.repeatAudit && (byEditor ? { ...task.repeatAudit, returns: 0, totalReturns: undefined, queuedAt: undefined, failed: undefined } : task.repeatAudit);
-  // Scarlet's own resume keeps count of the tries made by itself after a dropped connection, so a quit between them
-  // doesn't start them over. The editor's own Retry or Resume does.
-  const reconnects = byEditor ? undefined : task.reconnects;
   // A request the editor started ahead of their calls was at work: it isn't put behind those calls again.
-  if (task.startsBeforeCalls || audit || task.reply || reconnects) {
-    retry = saveTask(ctx, { ...retry, startsBeforeCalls: task.startsBeforeCalls, repeatAudit: audit, reply: task.reply, reconnects });
+  if (task.startsBeforeCalls || audit || task.reply) {
+    retry = saveTask(ctx, { ...retry, startsBeforeCalls: task.startsBeforeCalls, repeatAudit: audit, reply: task.reply });
   }
   const proposal = task.kind === "revise" && task.context.changeId && ctx.repos.changes.get(task.context.changeId);
   // The revision begins again on the proposal it names while that one stands. A pass a later revision has replaced stays

@@ -1,7 +1,18 @@
+import { contentHash } from "@scarlet/timeline";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_TASK_MODELS, TASK_MODELS_MAX, TaskModelType, taskModelChoice, taskModelId, taskModelKey } from "./taskModels.js";
+import { ServerSettings } from "./api.js";
+import { REVIEW_TASK_ID, DEFAULT_TASK_MODELS, TASK_MODELS_MAX, TaskModelConfiguration, TaskModelType, taskModelChoice, taskModelId, taskModelKey, taskModelRevision } from "./taskModels.js";
 
 describe("TaskModelType", () => {
+  it("keeps the full editing task allowance alongside one automatic reviewer", () => {
+    const tasks = Array.from({ length: TASK_MODELS_MAX }, (_, i) => ({ id: "task-" + i, name: "Custom" }));
+    const review = { id: REVIEW_TASK_ID, name: "Review", model: "claude:reviewer" };
+    const schema = ServerSettings.shape.taskModels;
+    expect(schema.safeParse([...tasks, review]).success).toBe(true);
+    expect(schema.safeParse([...tasks, { id: "extra", name: "Extra" }]).success).toBe(false);
+    expect(schema.safeParse([review, review]).success).toBe(false);
+  });
+
   it("fills in an empty description and the chat's model, and trims the name", () => {
     expect(TaskModelType.parse({ id: "color", name: "  Color  " })).toEqual({ id: "color", name: "Color", description: "", model: "same" });
   });
@@ -29,6 +40,32 @@ describe("TaskModelType", () => {
     expect(TASK_MODELS_MAX).toBeGreaterThan(DEFAULT_TASK_MODELS.length);
     // A mock checkout screen wasn't taken for motion graphics: the request's own model made it, with no motion (2026-11-30).
     expect(DEFAULT_TASK_MODELS[0]!.description).toContain("mock screens and app interfaces");
+  });
+});
+
+describe("saved task model configurations", () => {
+  const settings = { listening: "off", watching: "auto", imageGeneration: "test:images", taskModels: DEFAULT_TASK_MODELS };
+  const a = { id: "aaaaaaaaaaaa", name: "Podcast", settings };
+  const b = { id: "bbbbbbbbbbbb", name: "News", settings };
+
+  it("validates complete choices and keeps only the task model settings", () => {
+    expect(TaskModelConfiguration.parse({ ...a, name: "  Podcast  ",
+      settings: { ...settings, talkingToYou: "Private", taskModelConfigurations: [b] } })).toEqual(a);
+    for (const patch of [{ id: "bad" }, { name: "  " }, { name: "a".repeat(61) },
+      { settings: { ...settings, taskModels: undefined } }, { settings: { ...settings, listening: "bad" } }]) {
+      expect(TaskModelConfiguration.safeParse({ ...a, ...patch }).success).toBe(false);
+    }
+    expect(ServerSettings.shape.taskModelConfigurations.safeParse([a, a]).success).toBe(false);
+  });
+
+  it("confirms saved content regardless of order and preserves the original revision when empty", () => {
+    const revision = (taskModelConfigurations: TaskModelConfiguration[]) => taskModelRevision({ ...settings, taskModelConfigurations });
+    expect(revision([])).toBe(contentHash(settings));
+    expect(taskModelRevision(settings)).toBe(revision([]));
+    expect(revision([a, b])).toBe(revision([b, a]));
+    expect(revision([a])).not.toBe(revision([]));
+    expect(revision([a])).not.toBe(revision([{ ...a, name: "Interview" }]));
+    expect(revision([a])).not.toBe(revision([{ ...a, settings: { ...settings, watching: "off" } }]));
   });
 });
 

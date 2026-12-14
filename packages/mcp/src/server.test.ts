@@ -2575,11 +2575,52 @@ describe("skills_list and misc", () => {
       mock.state.extra = undefined;
       await session.close();
     }
-    // A rule approved in Learnings is saved with no one to answer: what the save can't settle goes back beside the rule.
-    const rule = await connect("tsk_rule", undefined, { ...task, id: "tsk_rule", context: { skillId: "skl_house", learningId: "lrn_1" } });
+  });
+
+  it("asks about a conflicting learning without pausing the save of the other approved rules", async () => {
+    const task = Task.parse({ id: "tsk_rule", projectId: "prj_test", kind: "skill_edit", agent: "claude", state: "running",
+      instruction: "Save the two rules.", context: { skillId: "skl_house", learningId: "lrn_1", learningIds: ["lrn_1", "lrn_2"] },
+      hostId: "host_a", createdBy: { type: "human", name: "Editor" } });
+    const ended = await connect(task.id, undefined, { ...task, state: "done" });
     try {
-      expect((await rule.listTools()).tools.map(tool => tool.name).sort()).toEqual(["skill_save_edit", "skills_list", "task_log"]);
-    } finally { await rule.close(); }
+      expect((await ended.listTools()).tools.map(tool => tool.name)).not.toContain("task_question");
+    } finally { await ended.close(); }
+    const session = await connect(task.id, undefined, task);
+    const endpoint = `/projects/prj_test/tasks/${task.id}`;
+    const args = { ruleNumber: 2, question: "Should the opening have music too?", choices: [
+      { label: "Leave the opening quiet", rule: "Use music throughout except during the opening." },
+      { label: "Include the opening", rule: "Use music throughout.", replaces: ["Keep the opening quiet."] },
+    ] };
+    mock.state.extra = (req, res) => {
+      if (req.path !== `${endpoint}/learning-question` && req.path !== `${endpoint}/skill-edit`) return false;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(req.path.endsWith("/learning-question") ? { learning: { id: "lrn_2" } } : { skill: { id: "skl_house", version: 2 } }));
+      return true;
+    };
+    try {
+      const { tools } = await session.listTools();
+      expect(tools.map(tool => tool.name).sort()).toEqual(["skill_save_edit", "skills_list", "task_log", "task_question"]);
+      const question = tools.find(t => t.name === "task_question")!;
+      expect(Object.keys(question.inputSchema.properties ?? {}).sort()).toEqual(["choices", "question", "ruleNumber"]);
+      expect(question.description).toContain("without pausing");
+      for (const invalid of [{ text: "Should the opening have music?" }, { ...args, question: "x".repeat(141) },
+        { ...args, choices: args.choices.slice(0, 1) }, { ...args, ruleNumber: 0 }]) {
+        expect((await session.callTool({ name: "task_question", arguments: invalid })).isError).toBe(true);
+      }
+      expect(mock.requests.some(r => r.path.endsWith("/learning-question"))).toBe(false);
+      const result = await session.callTool({ name: "task_question", arguments: args }) as CallToolResult;
+      expect(firstJson(result)).toEqual({ learningId: "lrn_2", ruleNumber: 2, asked: true });
+      expect(mock.requests).toContainEqual(expect.objectContaining({ method: "POST", path: `${endpoint}/learning-question`,
+        body: { ...args, hostId: "host_a", skillId: "skl_house" } }));
+      expect(mock.requests.some(r => r.path.endsWith("/question"))).toBe(false);
+      const saved = await session.callTool({ name: "skill_save_edit", arguments: { description: "House rules",
+        instructions: "Keep the opening quiet. Leave the pauses between speakers." } });
+      expect(saved.isError).toBeFalsy();
+      expect(mock.requests.some(r => r.path === `${endpoint}/skill-edit`)).toBe(true);
+    } finally {
+      mock.state.extra = undefined;
+      await session.close();
+    }
   });
 
   it("gives the check that reads a request only the skills and the rule to offer, and no other run that tool", async () => {
@@ -2604,7 +2645,7 @@ describe("skills_list and misc", () => {
       const tools = (await session.listTools()).tools;
       expect(tools.map(t => t.name).sort()).toEqual(["learning_suggest", "skills_list"]);
       const tool = tools.find(t => t.name === "learning_suggest")!;
-      expect(Object.keys(tool.inputSchema.properties ?? {}).sort()).toEqual(["from", "replaces", "rule", "skill"]);
+      expect(Object.keys(tool.inputSchema.properties ?? {}).sort()).toEqual(["clarification", "from", "replaces", "rule", "skill"]);
       // It only adds to a list the editor reviews, with what the skill says that the rule would replace.
       expect(tool.description).toContain("nothing in the skill changes unless they approve it");
       expect(tool.description).toContain("quote each passage of that skill the rule contradicts or overrides, word for word");
@@ -2617,6 +2658,14 @@ describe("skills_list and misc", () => {
       const replacing = { ...offer, replaces: ["Cut a breath short."] };
       expect((await session.callTool({ name: "learning_suggest", arguments: replacing }) as CallToolResult).isError).toBeFalsy();
       expect(mock.requests.at(-1)).toMatchObject({ method: "POST", path: endpoint, body: replacing });
+      expect(tool.description).toContain("give clarification instead of top-level replaces");
+      const clarify = { ...offer, clarification: { question: "Should this also apply in the opening?", choices: [
+        { label: "Keep the opening as is", rule: "Leave the breath before a punchline except in the opening." },
+        { label: "Include the opening", rule: offer.rule, replaces: ["Cut breaths in the opening."] },
+      ] } };
+      expect((await session.callTool({ name: "learning_suggest", arguments: clarify })).isError).toBeFalsy();
+      expect(mock.requests.at(-1)).toMatchObject({ method: "POST", path: endpoint, body: clarify });
+      expect(mock.requests.at(-1)!.body).not.toHaveProperty("replaces");
       // A rule from the editor's decisions cites them, with what they were in a few words.
       expect(tool.description).toContain("When the rule comes from what the editor decided, give from: the ids of the decisions it comes from");
       const decided = { ...offer, from: { decisions: ["call:chg_1:3", "rejected:chg_2:0"], what: "cuts you rejected" } };
@@ -2961,55 +3010,26 @@ describe("first-cut dialogue save checkpoints", () => {
     cuts: [{ start, end: start + 1, kind: "pause", decision: "cut", reason: "Dead air." }],
   } });
 
-  it("allows rereads but requires a successful save from this section before exposing more footage", async () => {
+  it("reads on past the checkpoint when the model chooses, and keeps asking for a save until one from this section", async () => {
     expect(JSON.parse(textOf(await scan(0)))).toMatchObject({ nextFrom: 58 });
     expect(JSON.parse(textOf(await scan(58)))).toMatchObject({ nextFrom: 116, saveCheckpoint: { through: 118 } });
-    expect(JSON.parse(textOf(await scan(58)))).toMatchObject({ from: 58, to: 118 });
-    for (const from of [116, 240]) {
-      const blocked = await scan(from);
-      expect(blocked.isError).toBe(true);
-      expect(textOf(blocked)).toContain("dialogue_apply_cuts");
-      expect(textOf(blocked)).toContain("noCutsReadyThrough");
-    }
-    rejectSave = true;
-    const failed = await save(24);
-    expect(failed.isError, textOf(failed)).toBe(true);
-    expect((await scan(116)).isError).toBe(true);
-    rejectSave = false;
-    // Saving an edit to another recording can't release this recording's checkpoint.
-    const elsewhere = await save(325);
-    expect(JSON.parse(textOf(elsewhere))).toMatchObject({ changes: [{ state: "approved" }] });
-    expect((await scan(116)).isError).toBe(true);
-    // A decision later in the same source is also outside the section the editor is waiting for.
-    const later = await save(185);
-    expect(JSON.parse(textOf(later))).toMatchObject({ changes: [{ state: "approved" }] });
-    expect((await scan(116)).isError).toBe(true);
-    const saved = await save(24);
-    expect(JSON.parse(textOf(saved))).toMatchObject({ changes: [{ state: "approved" }] });
-    expect(JSON.parse(textOf(await scan(116)))).toMatchObject({ from: 116, to: 176 });
+    // A third page was refused until a save until 2026-12-13, deciding the pass's pacing for the model.
+    const on = await scan(116);
+    expect(on.isError, textOf(on)).toBeFalsy();
+    expect(JSON.parse(textOf(on))).toMatchObject({ from: 116, saveCheckpoint: { next: expect.stringContaining("Save this section") } });
+    // Saving an edit to another recording doesn't settle this recording's section.
+    expect(JSON.parse(textOf(await save(325)))).toMatchObject({ changes: [{ state: "approved" }] });
+    expect(JSON.parse(textOf(await scan(174)))).toHaveProperty("saveCheckpoint");
+    expect(JSON.parse(textOf(await save(24)))).toMatchObject({ changes: [{ state: "approved" }] });
+    expect(JSON.parse(textOf(await scan(232)))).not.toHaveProperty("saveCheckpoint");
   });
 
-  it("always caps a first-cut save to a section, even if legacy settings still carry cutsAsItGoes: false", async () => {
-    const many = () => editor.callTool({ name: "dialogue_apply_cuts", arguments: {
+  it("saves a first-cut batch of any size, which was capped at 12 until 2026-12-13", async () => {
+    const many = await editor.callTool({ name: "dialogue_apply_cuts", arguments: {
       version: mock.state.project.head, description: "Remove the pauses.",
       cuts: Array.from({ length: 13 }, (_, i) => ({ start: 10 + i * 10, end: 11 + i * 10, kind: "pause", decision: "cut", reason: "Dead air.", summary: "Dead air." })),
     } });
-    const capped = await many();
-    expect(capped.isError).toBe(true);
-    expect(textOf(capped)).toContain("Save up to 12 nearby cut or review decisions");
-    const prior = mock.state.extra!;
-    mock.state.extra = (req, res) => {
-      if (req.path !== "/settings") return prior(req, res);
-      res.setHeader("Content-Type", "application/json");
-      res.end(JSON.stringify({ settings: { cutsAsItGoes: false } }));
-      return true;
-    };
-    await scan(0);
-    expect(JSON.parse(textOf(await scan(58)))).toMatchObject({ saveCheckpoint: { through: 118 } });
-    expect((await scan(116)).isError).toBe(true);
-    const stillCapped = await many();
-    expect(stillCapped.isError).toBe(true);
-    expect(textOf(stillCapped)).toContain("Save up to 12 nearby cut or review decisions");
+    expect(many.isError, textOf(many)).toBeFalsy();
   });
 
   it("lets a session that opens on a pass with saved work re-read freely", async () => {
@@ -3104,8 +3124,6 @@ describe("first-cut dialogue save checkpoints", () => {
     const first = JSON.parse(textOf(await scan(0)));
     expect(first).toMatchObject({ nextFrom: 116, restoredPages: [{ from: 58 }], saveCheckpoint: { through: 118 } });
     expect(Object.keys(first).slice(0, 2)).toEqual(["saveCheckpoint", "nextFrom"]);
-    expect((await scan(116)).isError).toBe(true);
-    expect((await scan(116, 60)).isError).toBe(true);
     const next = JSON.parse(textOf(await scan(116, first.saveCheckpoint.through)));
     expect(next).toMatchObject({ from: 116, nextFrom: 232, restoredPages: [{ from: 174 }], saveCheckpoint: { through: 234 } });
     // The call states the recording and its detectors once, and the checkpoint's sentence is whole only the first time.
@@ -3113,31 +3131,22 @@ describe("first-cut dialogue save checkpoints", () => {
     expect(next.restoredPages[0]).not.toHaveProperty("detectors");
     expect(next.saveCheckpoint.next).toBe("Save this section's settled cuts, or pass noCutsReadyThrough: 234 on your next dialogue_scan.");
     expect(first.saveCheckpoint.next).toContain("continueFrom");
-    const stale = await scan(next.nextFrom, first.saveCheckpoint.through);
-    expect(stale.isError).toBe(true);
-    const message = textOf(stale);
-    expect(message).toMatch(/No page read.*dialogue_apply_cuts.*noCutsReadyThrough: 234/);
-    expect(message.length).toBeLessThan(first.saveCheckpoint.next.length);
-    // The refusal alone supplies the corrected value, even when the checkpoint was in a bundled page.
-    const through = /noCutsReadyThrough: (\d+(?:\.\d+)?)/.exec(message)?.[1];
-    const last = JSON.parse(textOf(await scan(next.nextFrom, Number(through))));
-    expect(last).toMatchObject({ from: 232, nextFrom: 290 });
-    expect(Object.keys(last)[0]).toBe("nextFrom");
-    expect(last).not.toHaveProperty("saveCheckpoint");
+    // A read past it with a stale value reads on, and the checkpoint stays (refused until 2026-12-13).
+    const stale = JSON.parse(textOf(await scan(next.nextFrom, first.saveCheckpoint.through)));
+    expect(stale).toMatchObject({ from: 232, saveCheckpoint: { next: expect.stringContaining("noCutsReadyThrough") } });
     expect(mock.requests.some(r => r.path.endsWith("/dialogue-cuts"))).toBe(false);
   });
 
-  it("shares the two-page checkpoint across parallel scans of one recording", async () => {
+  it("shares the two-page checkpoint across parallel scans of one recording, and refuses none of them", async () => {
     const reads = await Promise.all([0, 58, 116].map(from => scan(from)));
-    const blocked = reads.filter(result => result.isError);
-    expect(blocked).toHaveLength(1);
-    expect(textOf(blocked[0]!)).toContain("noCutsReadyThrough");
-    const pages = reads.filter(result => !result.isError).map(result => JSON.parse(textOf(result)));
-    expect(pages.filter(page => page.saveCheckpoint)).toHaveLength(1);
-    expect(mock.requests.filter(req => req.path.endsWith("/dialogue-detections"))).toHaveLength(2);
+    expect(reads.filter(result => result.isError)).toHaveLength(0);
+    const pages = reads.map(result => JSON.parse(textOf(result)));
+    expect(pages.filter(page => page.saveCheckpoint)).toHaveLength(2);
+    expect(mock.requests.filter(req => req.path.endsWith("/dialogue-detections"))).toHaveLength(3);
   });
 
-  it("limits actionable decisions from a first cut that only read the transcript, before writing anything", async () => {
+  it("saves a first cut's decisions in one batch of any size, after reading only the transcript too", async () => {
+    // Until 2026-12-13 more than 12 cut or review decisions in one first-cut save were refused.
     const transcriptOnly = await editor.callTool({ name: "transcript_get", arguments: { mediaId: "m1" } });
     expect(transcriptOnly.isError, textOf(transcriptOnly)).toBeFalsy();
     const cuts = Array.from({ length: 13 }, (_, i) => ({
@@ -3145,15 +3154,7 @@ describe("first-cut dialogue save checkpoints", () => {
     }));
     const apply = (session: Client, decisions: typeof cuts) => session.callTool({ name: "dialogue_apply_cuts",
       arguments: { version: mock.state.project.head, description: "Tighten the pauses.", cuts: decisions } });
-    const oversized = await apply(editor, cuts);
-    expect(oversized.isError).toBe(true);
-    expect(textOf(oversized)).toContain("12");
-    expect(textOf(oversized)).toContain("continueFrom");
-    expect(textOf(oversized)).toMatch(/word/i);
-    expect(mock.requests.some(req => req.path.endsWith("/dialogue-cuts"))).toBe(false);
-    // The editor can protect footage alongside a full batch of actionable cut and review decisions.
-    const kept = cuts.map((c, i) => i === 12 ? { ...c, decision: "keep" } : c);
-    expect(JSON.parse(textOf(await apply(editor, kept)))).toMatchObject({ changes: [{ state: "approved" }] });
+    expect(JSON.parse(textOf(await apply(editor, cuts)))).toMatchObject({ changes: [{ state: "approved" }] });
     const generic = await connect("ordinary-edit");
     try {
       expect(JSON.parse(textOf(await apply(generic, cuts)))).toMatchObject({ changes: [{ state: "approved" }] });

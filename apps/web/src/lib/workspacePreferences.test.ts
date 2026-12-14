@@ -13,6 +13,7 @@ afterEach(() => { localStorage.clear(); vi.restoreAllMocks(); });
 
 it("recovers an empty window after an update, without copying credentials, import paths or one-shot actions", async () => {
   const choices = {
+    "scarlet.firstEditResultDismissed": "1",
     "scarlet.lastProject": "prj_example", "scarlet.lastPlace": "/p/prj_example?t=47",
     "scarlet.drafts.v1.11111111-2222-3333-4444-555555555555": "unsent",
     "scarlet.draft.files.v1": "reference", "scarlet.modelPicker.v1": "choices",

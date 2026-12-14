@@ -1,5 +1,6 @@
 import { useCutFrame } from "../review/previewFrame";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { usePictureWait } from "./usePictureWait";
 import { activeVideos, useMonitorPicture } from "./useMonitorPicture";
 import { COMPARE_KEY } from "../../lib/hotkeys";
 
@@ -156,7 +157,6 @@ export function MonitorLoadCard({
 
 interface MonitorLoadOverlayProps {
   monitor: RefObject<HTMLDivElement | null>;
-  pictureWaiting: boolean;
   openingJoin: boolean;
   /** True while pausing to add new edits to the timeline is rendering the updated frame. */
   applyingEdits?: boolean;
@@ -177,19 +177,24 @@ interface MonitorLoadOverlayProps {
  * - > 2.5s on After of a review cut: adds a quiet hint that `\` switches to Before while After renders.
  * - On ready: glides the bar to 100% and lifts cleanly over 280ms directly into playback (instant with reduced motion).
  */
-export function MonitorLoadOverlay({
+export function MonitorLoadOverlay(props: MonitorLoadOverlayProps) {
+  const { monitor, openingJoin, openingDraft, disabled, audioOnly, initialPicture } = props;
+  // Keep the last good picture across selections, but let each edit own its
+  // wait timer, progress and fade. A slow edit mustn't cover a ready one.
+  const picture = useMonitorPicture(monitor, !!(openingJoin || openingDraft), !!(disabled || audioOnly), initialPicture);
+  return <MonitorWait key={props.transitionKey} {...props} picture={picture} />;
+}
+
+function MonitorWait({
   monitor,
-  pictureWaiting,
   openingJoin,
   applyingEdits = false,
   disabled = false,
-  transitionKey,
-  initialPicture,
-  openingDraft = false,
-  audioOnly = false,
+  picture,
   resolveLeadIn,
   canWatchBefore = false,
-}: MonitorLoadOverlayProps) {
+}: MonitorLoadOverlayProps & { picture: ReturnType<typeof useMonitorPicture> }) {
+  const pictureWaiting = usePictureWait(monitor);
   const [openingReady, setOpeningReady] = useState(false);
   const [videoWait, setVideoWait] = useState<VideoWaitInfo>({ marked: false });
   const [hintReady, setHintReady] = useState(false);
@@ -197,12 +202,10 @@ export function MonitorLoadOverlay({
   const [leadIn, setLeadIn] = useState<LeadInFrames>();
   const [loaded, setLoaded] = useState<string>();
   const [decodedSharp, setDecodedSharp] = useState<string>();
-  const picture = useMonitorPicture(monitor, openingJoin || openingDraft, disabled || audioOnly, initialPicture);
 
   const wasActive = useRef(false);
   const waitStartedAt = useRef<number | undefined>(undefined);
   const peakFraction = useRef<number | undefined>(undefined);
-  const peakKey = useRef<string | undefined>(transitionKey);
   const heldHost = useRef<HTMLDivElement>(null);
   const lastSnapshot = useRef<DisplaySnapshot>({ stage: "loading", showHint: false });
   const resolveLeadInRef = useRef(resolveLeadIn);
@@ -305,7 +308,7 @@ export function MonitorLoadOverlay({
       setLeadIn(undefined);
       setLoaded(undefined);
     }
-  }, [needsLeadIn, leaving, transitionKey]);
+  }, [needsLeadIn, leaving]);
 
   const sharp = useCutFrame(leadIn?.sharp);
   useEffect(() => {
@@ -344,11 +347,6 @@ export function MonitorLoadOverlay({
     host.replaceChildren(picture);
     return () => { picture.remove(); };
   }, [showHeld, picture]);
-
-  if (peakKey.current !== transitionKey) {
-    peakKey.current = transitionKey;
-    peakFraction.current = undefined;
-  }
 
   const liveStage: WaitStage = openingJoin ? "preparing" : applyingEdits ? "applying" : effectiveVideoWait.stage ?? "loading";
   const canHaveProgress = liveStage === "rendering" || liveStage === "applying";

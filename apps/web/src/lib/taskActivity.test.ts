@@ -85,6 +85,21 @@ describe("working row activity", () => {
       .toBe("The framing is ready.\n\n• Cropped the camera.\n• Kept the inset width.");
   });
 
+  it.each(["brief", "full"] as const)("keeps video setup advice in a %s reply without printing commands or diagnostics", mode => {
+    const reply = [
+      "Your copy of FFmpeg is too old for previews.",
+      "Install `ffmpeg` version `5.1` or later with a matching `ffprobe`.",
+      "`FFmpeg 7` is recommended.",
+    ];
+    const noise = [
+      "ffmpeg -i movie.mp4 out.mov", "ffprobe clip.mov", "ffprobe https://example.com/movie", "Run ffmpeg -version", "apt install ffmpeg",
+      "ffmpeg version 4.4.2-0ubuntu0 Copyright (c) 2000-2021 the FFmpeg developers",
+      "ffprobe exited with code 1", "Ran ffmpeg.", "Try `ffprobe -show_streams`.", "Created `chg_123`.",
+    ];
+    expect(editConfirmation([...noise, ...reply].join("\n"), undefined, mode))
+      .toBe(reply.join(mode === "full" ? "\n" : " ").replaceAll("`", ""));
+  });
+
   it("keeps the newest live step when a slower history request finishes", () => {
     const merged = mergeTaskEvents([reading], [reading, trimming]);
     expect(merged.map((e) => e.id)).toEqual(["r", "t"]);

@@ -771,6 +771,21 @@ it("keeps a queued request's hold, new words and early start as the engine answe
   expect(store().tasks).toEqual([running]);
 });
 
+it("keeps a learning question received before approval returns", async () => {
+  const rule: Learning = { id: "lrn_1", projectId: PRJ, rule: "Leave the breath.", said: "Keep the breath.", taskId: "tsk_1",
+    skillId: "skl_dialogue", state: "suggested" };
+  open({ learnings: [rule] });
+  const clarification = { question: "Even on short lines?", choices: [
+    { label: "Yes", rule: "Leave the breath on every line." }, { label: "No", rule: "Leave the breath only on long lines." },
+  ] };
+  vi.spyOn(api, "approveLearning").mockImplementation(async () => {
+    initial.applyEvent({ type: "learning.updated", projectId: PRJ, learning: { ...rule, clarification } });
+    return { learning: { ...rule, state: "saving" } };
+  });
+  await initial.approveLearning(rule.id, { skillId: rule.skillId });
+  expect(store().learnings).toEqual([{ ...rule, clarification }]);
+});
+
 it("keeps a learning the editor revised or declined as the engine answers, and sends nothing with no project open", async () => {
   const { db } = open();
   const rule: Learning = { id: "lrn_1", projectId: PRJ, rule: "Leave the breath.", said: "Keep the breath.", taskId: db.tasks[0]!.id,
@@ -948,6 +963,7 @@ it("uses the latest project model immediately and saves rapid picks in order acr
   const a = initial.updateProject({ chatModel: first });
   expect(store().project.chatModel).toEqual(first);
   const b = initial.updateProject({ chatModel: last });
+  expect(store().savingModel).toBe(true);
   expect(save).toHaveBeenCalledExactlyOnceWith(PRJ, { chatModel: first });
   expect(store().project.chatModel).toEqual(last);
   const savedFirst = { ...project, chatModel: first, rowRevision: 2 };
@@ -957,6 +973,8 @@ it("uses the latest project model immediately and saves rapid picks in order acr
   await Promise.all([a, b]);
   expect(save).toHaveBeenLastCalledWith(PRJ, { chatModel: last });
   expect(store().project.chatModel).toEqual(last);
+  expect(store().savingModel).toBe(false);
+  expect(store().modelSaveError).toBeUndefined();
 });
 
 it("saves the next pick after a failed one, independently of another project", async () => {
@@ -990,6 +1008,44 @@ it("rolls back an ignored model choice to the latest project from the engine", a
   expect(store().project.chatModel?.model).toBe("opus");
   await expect(saving).rejects.toThrow("Update Scarlet");
   expect(store().project).toBe(newer);
+  expect(store().savingModel).toBe(false);
+  expect(store().modelSaveError).toContain("Update Scarlet");
+});
+
+it("keeps a failed model save visible through unrelated updates until a linked editor changes the selection", async () => {
+  const { project } = open();
+  const chatModel = { agent: "claude", model: "opus", effort: "low" } as const;
+  const send = (rowRevision: number, effort: string) => initial.applyEvent({ type: "project.updated", projectId: PRJ,
+    project: { ...project, rowRevision, name: `Project ${rowRevision}`, chatModel: { ...chatModel, effort } } });
+  send(1, "low");
+  vi.spyOn(api, "updateProject").mockRejectedValue(new Error("Connection lost"));
+  await expect(initial.updateProject({ chatModel: { ...chatModel, model: "sonnet" } })).rejects.toThrow("Connection lost");
+  send(2, "low");
+  send(1, "high"); // A stale snapshot must not dismiss the warning.
+  expect(store().modelSaveError).toContain("Connection lost");
+  send(3, "high");
+  expect(store().project.chatModel?.effort).toBe("high");
+  expect(store().modelSaveError).toBeUndefined();
+});
+
+it.each(["before", "after"])("clears the warning when the saved choice is confirmed %s a timeout", async timing => {
+  const { project, current } = open();
+  const chatModel = { agent: "claude", model: "opus" } as const;
+  const saved = { ...project, chatModel };
+  vi.spyOn(api, "updateProject").mockRejectedValue(new Error("Timed out"));
+  const pending = initial.updateProject({ chatModel });
+  if (timing === "before") initial.applyEvent({ type: "project.updated", projectId: PRJ, project: saved });
+  await expect(pending).rejects.toThrow("Timed out");
+  if (timing === "after") {
+    expect(store().modelSaveError).toContain("Timed out");
+    vi.spyOn(api, "workspace").mockResolvedValue({ project: saved, timeline: current.timeline });
+    vi.spyOn(api, "changes").mockResolvedValue({ changes: [] });
+    vi.spyOn(api, "notes").mockResolvedValue({ notes: [] });
+    vi.spyOn(api, "tasks").mockResolvedValue({ tasks: [] });
+    await initial.load(PRJ);
+  }
+  expect(store().project.chatModel).toEqual(chatModel);
+  expect(store().modelSaveError).toBeUndefined();
 });
 
 it("opens completed conversations in the task snapshot and retains steps received over the socket", async () => {

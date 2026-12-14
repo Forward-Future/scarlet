@@ -10,6 +10,8 @@ import { showsThisComputer } from "./computerApi";
 import { appLog, errorName, withoutAddresses } from "./appLog";
 import { reportImportCheck } from "./upload";
 import { useHostsStore } from "../stores/hosts";
+import { applyLinkedProjectHost } from "../stores/computerScope";
+import { closeTrashedTab, tabKey } from "../stores/projectTabs";
 import { useProjectStore } from "../stores/project";
 import { useSkillsStore } from "../stores/skills";
 import { useStyleGuidesStore } from "../stores/styleGuides";
@@ -70,6 +72,12 @@ function logEvent(ev: WsEvent) {
 export function dispatchWsEvent(ev: WsEvent) {
   logEvent(ev);
   switch (ev.type) {
+    case "activity.added": {
+      // The engine sends a project event to subscribers and a library event for background tabs.
+      const id = ev.projectId ?? ev.entry.data.projectId;
+      if (ev.entry.type === "project.deleted" && typeof id === "string") closeTrashedTab(tabKey(id, activeDevice));
+      return;
+    }
     case "watched_folders.updated":
       window.dispatchEvent(new CustomEvent("scarlet:watched-folders", { detail: { projectId: ev.projectId } }));
       return;
@@ -110,6 +118,10 @@ export function dispatchWsEvent(ev: WsEvent) {
       return;
     case "youtube.upload.updated":
       useYouTubeStore.getState().applyUpload(ev.upload);
+      return;
+    case "task_models.updated":
+      void useHostsStore.getState().load();
+      window.dispatchEvent(new Event("scarlet:media-preferences"));
       return;
     case "devices.updated":
       window.dispatchEvent(new CustomEvent("scarlet:device-change", { detail: ev.type }));
@@ -242,6 +254,8 @@ function connect() {
         confirmedProjectId = parsed.data.found ? currentProjectId : null;
         pendingSubscription?.finish();
       }
+    } else if (showsThisComputer() && parsed.data.type === "host.updated") {
+      applyLinkedProjectHost(parsed.data.host);
     } else if (!showsThisComputer() || !OWN_NEWS.has(parsed.data.type)) dispatchWsEvent(parsed.data);
   };
   ws.onclose = (e) => {
@@ -300,7 +314,7 @@ export function reconnectRealtime(force = false) {
 
 /** What a computer reports of itself rather than of a project: the lists Settings shows. */
 const OWN_NEWS: ReadonlySet<WsEvent["type"]> = new Set<WsEvent["type"]>(["host.updated", "skill.updated", "style_guide.updated",
-  "style_guide.deleted", "learn_session.updated", "learn_session.deleted", "youtube.connection.updated", "youtube.upload.updated", "devices.updated"]);
+  "style_guide.deleted", "learn_session.updated", "learn_session.deleted", "youtube.connection.updated", "youtube.upload.updated", "devices.updated", "task_models.updated"]);
 
 /**
  * A linked project keeps its own connection. This one carries local import requests and, while Settings is open,

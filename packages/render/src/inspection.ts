@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { TimeRange } from "@scarlet/timeline";
 import { FFMPEG_QUIET_ARGS, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffSeconds, FfmpegError, hardwarePictureTimeout, hasDrawtext, resolveFfmpeg, runCapture } from "./exec.js";
 import { drawtextFontArg } from "./fonts.js";
-import { CUDA_FRAMES_INPUT, rangeInput } from "./mediaInput.js";
+import { CUDA_FRAMES_INPUT, VIDEOTOOLBOX_INPUT, rangeInput } from "./mediaInput.js";
 import { withDecoderFallback } from "./probe.js";
 import { toneMapFilters, type HdrTransfer, type SdrLook } from "./hdr.js";
 import { logConversionFilters } from "./effects.js";
@@ -16,7 +16,7 @@ import { audioMapArgs, audioMixStreamsFilter, resolveAudioTrack, type HeardAudio
 
 function input(file: string, range: TimeRange, decoder?: SheetOptions["decoder"]) {
   // CUDA frames stay on the GPU until `shrinkFirst` scales them. VideoToolbox frames come back to memory.
-  const hardware = decoder === "cuda" ? CUDA_FRAMES_INPUT : decoder ? ["-hwaccel", decoder] : [];
+  const hardware = decoder === "cuda" ? CUDA_FRAMES_INPUT : decoder ? VIDEOTOOLBOX_INPUT : [];
   return [...FFMPEG_QUIET_ARGS, ...hardware, ...rangeInput(file, range)];
 }
 
@@ -77,24 +77,26 @@ export const UNLABELLED_SHEET = "The pictures have no time labels because this c
   + "left to right and top to bottom. Installing FFmpeg with Scarlet’s setup instructions and restarting Scarlet brings the labels back.";
 
 /** Each picture with its time under it; without `labels`, the same layout with the strip left blank. */
-function tileSheet(count: number, labels: boolean, toneMap: string[] = []) {
-  const columns = Math.min(3, count);
+function tileSheet(count: number, labels: boolean, toneMap: string[] = [], overview = false) {
+  const columns = overview ? count : Math.min(3, count);
   const rows = Math.ceil(count / columns);
   const labelFont = drawtextFontArg();
-  return [sheetScale, ...toneMap, "pad=320:204:(ow-iw)/2:(180-ih)/2", "setsar=1",
-    ...labels ? [`drawtext=${labelFont}:text='%{pts\\:flt} s':fontsize=16:fontcolor=white:x=6:y=183`] : [],
+  return [...overview ? ["pad=384:240:0:0"] : [sheetScale, ...toneMap, "pad=320:204:(ow-iw)/2:(180-ih)/2"], "setsar=1",
+    ...labels ? [`drawtext=${labelFont}:text='%{pts\\:flt} s':fontsize=16:fontcolor=white:x=6:y=${overview ? 219 : 183}`] : [],
     `tile=${columns}x${rows}:nb_frames=${count}:padding=2:color=black`].join(",");
 }
 
-export async function packSheet(frames: Buffer[], timestamps: number[], raw: boolean, signal?: AbortSignal) {
-  const input = raw ? ["-f", "rawvideo", "-pixel_format", "yuv420p", "-video_size", "320x180"] : ["-f", "image2pipe", "-c:v", "mjpeg"];
+export async function packSheet(frames: Buffer[], timestamps: number[], raw: boolean | "overview", signal?: AbortSignal) {
+  const overview = raw === "overview";
+  const input = raw ? ["-f", "rawvideo", "-pixel_format", overview ? "rgb24" : "yuv420p", "-video_size", overview ? "384x216" : "320x180"]
+    : ["-f", "image2pipe", "-c:v", "mjpeg"];
   const pts = timestamps.map((t, i) => `eq(N,${i})*${Math.round(t * 1e6)}`).join("+");
   const labels = await hasDrawtext();
   const { stdout } = await runCapture(resolveFfmpeg(), ["-nostdin", "-v", "error", ...input, "-i", "pipe:0",
-    "-vf", `settb=AVTB,setpts='${pts}',${tileSheet(frames.length, labels)}`, "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1"],
+    "-vf", `settb=AVTB,setpts='${pts}',${tileSheet(frames.length, labels, [], overview)}`, "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1"],
     { stdin: Buffer.concat(frames), signal, maxStdout: 2 * 1024 * 1024 });
   if (!stdout.length) throw new Error("No contact sheet produced.");
-  return { timestamps, columns: Math.min(3, frames.length), jpeg: stdout.toString("base64"), ...!labels && { note: UNLABELLED_SHEET } };
+  return { timestamps, columns: overview ? frames.length : Math.min(3, frames.length), jpeg: stdout.toString("base64"), ...!labels && { note: UNLABELLED_SHEET } };
 }
 
 interface SheetOptions {
@@ -539,13 +541,19 @@ export async function screenFrames(file: string, range: TimeRange, opts: ScreenF
 const FRAME_SLICE_MS = 8;
 
 async function framesFrom(file: string, range: TimeRange, opts: ScreenFrameOptions, onFrame: (index: number, rgb: Buffer) => void | Promise<void>) {
-  const { width, height } = opts, size = width * height * 3;
+  const { width, height } = opts;
   const toneMap = (await toneMapFilters(opts.hdr, undefined, opts.sdrLook)).map(f => f + ",").join("");
   const filter = shrinkFirst(opts.decoder, `${width}:${height}`, `fps=${opts.fps}:round=down,scale=${width}:${height}:flags=area,${toneMap}format=rgb24`);
+  return captureRgbFrames([...input(file, range, opts.decoder), "-loglevel", "error", "-map", "0:v:0", "-an", "-vf", filter], opts, onFrame);
+}
+
+/** Stream complete RGB24 frames from a file or composed timeline, yielding between batches. */
+export async function captureRgbFrames(args: string[], opts: Pick<ScreenFrameOptions, "width" | "height" | "signal">,
+  onFrame: (index: number, rgb: Buffer) => void | Promise<void>) {
+  const size = opts.width * opts.height * 3;
   let pending: Buffer[] = [], held = 0, index = 0;
   let sliceStart = performance.now();
-  await runCapture(resolveFfmpeg(), [...input(file, range, opts.decoder), "-loglevel", "error", "-map", "0:v:0", "-an", "-vf", filter,
-    "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], {
+  await runCapture(resolveFfmpeg(), [...args, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], {
     signal: opts.signal, maxStderr: 256 * 1024,
     onStdoutChunk(chunk) {
       pending.push(chunk);

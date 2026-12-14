@@ -302,7 +302,7 @@ impl AcpSession {
         let names = names.join(", ");
         if self.carry_ons >= MAX_CARRY_ONS {
             self.fail_session(format!(
-                "Gemini stopped after Scarlet refused {names}, a tool that doesn't run in Scarlet, {} times.",
+                "Gemini stopped after Scarlet refused {names}, a tool that doesn't run in Scarlet, {} times in a row.",
                 self.carry_ons + 1
             ));
             return true;
@@ -389,6 +389,10 @@ impl AcpSession {
                     let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or("");
                     for ev in parse_gemini_acp_update(update, &mut self.st) {
                         (self.on_event)(ev);
+                    }
+                    // A tool that ran ends the streak of refusals: only a run that keeps ending its turns on them stops.
+                    if kind == "tool_call_update" && update.get("status").and_then(Value::as_str) == Some("completed") {
+                        self.carry_ons = 0;
                     }
                     if matches!(kind, "usage_update" | "tool_call" | "tool_call_update" | "agent_message_chunk") {
                         self.poll_transcript_usage();

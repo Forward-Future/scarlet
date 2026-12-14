@@ -3,11 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createProject, type Change } from "@scarlet/timeline";
-import { ATTEMPT_HEADER, DEFAULT_TASK_MODELS, TASK_HEADER, type AgentAvailability, type AgentHost, type Task } from "@scarlet/shared";
+import { ATTEMPT_HEADER, DEFAULT_TASK_MODELS, REVIEW_TASK_ID, TASK_HEADER, type AgentAvailability, type AgentHost, type Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
 import type { Ctx } from "../context.js";
-import { handOff, handOffTypes } from "./taskModels.js";
+import { handOff, handOffTypes, unavailableHandOffTypes } from "./taskModels.js";
 import { startDecisionCheck } from "./learnings.js";
 import { followUpInstruction, taskPrompt } from "./taskPrompts.js";
 import { appendTaskEvent, cancelTask, completeTask, createTask } from "./tasks.js";
@@ -54,6 +54,20 @@ it("starts every editor with Motion graphics left with the main model, so nothin
   expect(handOffTypes(ctx, request())).toEqual([]);
   // The request's prompt says nothing of other models, and its run has no hand_off.
   expect(taskPrompt(ctx, request()).systemPrompt).not.toContain("Work the editor gives to other models");
+});
+
+it("keeps final review out of both hand-off lists and rejects direct hand-offs by name or id", async () => {
+  const task = request();
+  ctx.repos.settings.update({ taskModels: [{ id: REVIEW_TASK_ID, name: "Review", description: "", model: "gemini:reviewer" }] });
+  for (const loggedIn of [true, false]) {
+    hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, loggedIn, models: ["reviewer"] }]);
+    expect(handOffTypes(ctx, task)).toEqual([]);
+    expect(unavailableHandOffTypes(ctx, task)).toEqual([]);
+    for (const type of [REVIEW_TASK_ID, "Review"]) {
+      await expect(handOff(ctx, task.id, { type, brief: "Check the video." }, 0)).rejects.toMatchObject({ code: "unknown_task_type" });
+    }
+  }
+  expect(ctx.repos.tasks.select("kind = 'hand_off'")).toEqual([]);
 });
 
 it("hands off only kinds of work given to another model that is signed in now", () => {

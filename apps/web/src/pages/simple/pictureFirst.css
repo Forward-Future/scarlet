@@ -63,8 +63,9 @@
   .project-tabs .project-tab { min-width: 105px; max-width: 164px; }
 }
 @media (max-width: 780px) {
-  .project-tab-tools .version-pill { padding: 0; width: 32px; justify-content: center; }
-  .project-tab-tools .version-pill > :not(.version-pill-icon) { display: none; }
+  .project-tab-tools .version-pill { padding: 0; width: 32px; gap: 3px; justify-content: center; }
+  .project-tab-tools .version-pill-icon { display: inline-flex; }
+  .project-tab-tools .version-pill > :not(.version-pill-icon, .req-mark) { display: none; }
   .project-tab-tools .project-info-device { max-width: 36px; }
   .project-tab-tools .project-info-device-name { width: 16px; }
   .project-tab-tools .picture-mark-status { display: none; }

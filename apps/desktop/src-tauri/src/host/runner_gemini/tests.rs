@@ -565,7 +565,7 @@ async fn stops_a_run_whose_turns_keep_ending_on_refused_tools() {
     assert!(!res.ok);
     assert_eq!(
         res.error.as_deref(),
-        Some("Gemini stopped after Scarlet refused run_shell_command, a tool that doesn't run in Scarlet, 5 times.")
+        Some("Gemini stopped after Scarlet refused run_shell_command, a tool that doesn't run in Scarlet, 5 times in a row.")
     );
     let sent = std::fs::read_to_string(&log_path).unwrap();
     assert_eq!(sent.matches(r#""method":"session/prompt""#).count(), 5);

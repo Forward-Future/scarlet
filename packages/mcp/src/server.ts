@@ -19,6 +19,7 @@ import {
   SOURCE_AUDIO_MOST,
   taskDialogueOperation,
   toolWait,
+  usesTaskWorkspace,
   workspaceCapabilities,
   type AgentCapabilities,
   type Listener,
@@ -99,11 +100,19 @@ const LEARN_TOOLS: ReadonlySet<string> = new Set([
   "learn_save_draft",
   "learn_preview_render",
 ]);
+/** An explicitly read-only request may inspect project evidence and save frames or captures in its own task folder.
+ * Allow-list at registration so neither direct calls nor the brief tool dispatcher can reach a writer or another run. */
+const EVIDENCE_TOOLS: ReadonlySet<string> = new Set([
+  "project_get", "timeline_get", "timeline_at", "timeline_transcript", "timeline_frame", "timeline_join_audit",
+  "transcript_get", "transcript_search", "media_profile", "waveform_get", "sound_picture", "source_audio", "watch_video",
+  "screen_text", "screen_reading", "screen_motion", "media_frame", "frame_contact_sheet", "frame_contact_sheet_batch",
+  "faces", "notes_list", "skills_list", "style_guide_get", "attachment_read", "web_capture",
+]);
 /** A learning check reads one request for a standing rule. It can read the editor's skills and offer a rule, and nothing else. */
 const LEARNING_CHECK_TOOLS: ReadonlySet<string> = new Set(["skills_list", "learning_suggest"]);
 /** Only read the recording and playback. The engine saves any resulting To dos. */
 const INSTRUCTION_CHECK_TOOLS = new Set(["timeline_get", "timeline_at", "timeline_transcript", "timeline_frame",
-  "source_audio", "playback_confirm", "transcript_get"]);
+  "source_audio", "watch_video", "playback_confirm", "transcript_get"]);
 /** Only read the finished edit. The engine flags unfixed watch findings or leaves To dos. */
 /**
  * The final review watches and hears the finished edit, reads what the recordings show and what the editor's style and
@@ -239,14 +248,11 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
   const startedAt = ctx.taskStartedAt ?? ctx.task?.startedAt;
   if (ctx.taskId) apiPathId(ctx.taskId);
   if (ctx.task && ctx.task.projectId !== activeProjectId) throw new Error("Task belongs to a different project");
-  // A request is launched with its harness's own shell, file and web tools; a run that edits no video (a side check, a
-  // skill's revision) with Scarlet's alone, and a client Scarlet didn't launch as it says of itself.
+  // A client Scarlet didn't launch keeps the capabilities it reports.
   const harness = ctx.capabilities ?? (ctx.task && (!ctx.agent || ctx.task.agent === ctx.agent)
     ? taskCapabilities(ctx.task)
     : agentCapabilities(ctx.agent, undefined, ctx.author?.model));
-  // A listen has its harness's file tools too, since Gemini hears a passage only by opening its file (`taskPrompt`). A
-  // hand-off edits the video for its request, with the tools a request has.
-  const caps = ctx.task && (isProjectEditTask(ctx.task) || ctx.task.kind === "listen_check" || ctx.task.kind === "image_generate" || ctx.task.kind === "watch_review_check" || ctx.task.kind === "hand_off" || ctx.task.kind === "learn_from_video") ? workspaceCapabilities(harness) : harness;
+  const caps = ctx.task && usesTaskWorkspace(ctx.task) ? workspaceCapabilities(harness) : harness;
 
   const authoring = ctx.task?.kind === "skill_from_change" ? ctx.task.context : undefined;
   const server = new McpServer(
@@ -255,6 +261,8 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       // What the server exposes, and no more: what a task is to do is in its prompt, the one source (docs/AI-AGENTS.md rule 1).
       instructions: authoring
         ? "Scarlet exposes the approved change, its timeline and saving the requested skill as tools; an empty MCP resource list is normal."
+        : ctx.task?.context.evidenceOnly
+        ? "Scarlet exposes read-only project tools for collecting evidence and saving task artifacts."
         : ctx.task?.kind === "skill_edit"
         ? "Scarlet exposes the tools for revising one of the editor’s skills; an empty MCP resource list is normal."
         : ctx.task?.kind === "style_guide_edit"
@@ -302,6 +310,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
   const toolParameters = new Map<string, z.ZodTypeAny>();
   /** Whether this session offers a tool: what its harness can use, and the few tools a side check or a skill's revision has. */
   function offers(name: McpToolName): boolean {
+    if (ctx.task?.context.evidenceOnly && !EVIDENCE_TOOLS.has(name)) return false;
     if (name === "source_audio" && !listening(caps, true)) return false;
     if (name === "playback_confirm" && (!ctx.taskId || !(listening(caps, true) || watching(caps, true)))) return false;
     if (name === "watch_video" && !watching(caps, true) && !(caps.sampledVision && ctx.task?.context.watchCheck)) return false;
@@ -317,9 +326,6 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     // A request to design or update a style guide edits no video. It gets chat, file reading, and preview rendering tools.
     if (ctx.task?.kind === "style_guide_edit" && !STYLE_GUIDE_EDIT_TOOLS.has(name)) return false;
     if (ctx.task?.kind === "learn_from_video" && !LEARN_TOOLS.has(name)) return false;
-    // A rule approved in Learnings is saved with no one to answer a question: what the save can't settle goes back to
-    // the editor beside the rule, in its closing words.
-    if (name === "task_question" && ctx.task?.kind === "skill_edit" && ctx.task.context.learningId) return false;
     // Every request is read for a standing rule by a learning check, which has that tool and the skills. The run that
     // edits doesn't offer rules as well, so the editor never gets the same rule twice in two wordings.
     if (ctx.task?.kind === "learning_check" ? !LEARNING_CHECK_TOOLS.has(name) : name === "learning_suggest") return false;

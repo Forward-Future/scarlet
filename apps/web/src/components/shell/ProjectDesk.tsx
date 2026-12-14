@@ -7,6 +7,7 @@ import { blurOnPointerClick, useHotkeys } from "../../lib/hotkeys";
 import { useDeviceList } from "../../lib/linkedDevices";
 import { PageCovered } from "../../lib/pageVisibility";
 import { player } from "../../lib/player";
+import { projectNotFound } from "../../lib/requestError";
 import { readSettings } from "../../lib/settingsSaves";
 import { onFlushSaves } from "../../lib/pendingSaves";
 import { captureProjectPlace } from "../../lib/updatePlace";
@@ -16,7 +17,7 @@ import { usePlayerStore } from "../../stores/player";
 import { ProjectTabCache } from "../../stores/projectTabCache";
 import { useProjectStore } from "../../stores/project";
 import {
-  gridTabs, loadTabs, PROJECT_TRASHED, previewRevision, projectTab, reorderTabs, saveTabs, tabAddress, tabKey, tabPlace, type ProjectTab, type TabSession,
+  closeTrashedTab, gridTabs, loadTabs, PROJECT_TRASHED, previewRevision, projectTab, reorderTabs, saveTabs, tabAddress, tabKey, tabPlace, type ProjectTab, type TabSession,
 } from "../../stores/projectTabs";
 import { matchesShortcut } from "../../stores/shortcuts";
 import { GridPreview } from "../player/GridPreview";
@@ -28,10 +29,26 @@ import { ProjectLayout } from "./ProjectLayout";
 import { ProjectTabs } from "./ProjectTabs";
 import "./project-desk.css";
 
-function useCatalog(enabled: boolean) {
+function useCatalog(enabled: boolean, tabs: ProjectTab[]) {
   const list = useProjectStore(s => enabled ? s.list : undefined);
   const { view, peers } = useDeviceList(enabled);
-  const [local, setLocal] = useState<ProjectSummary[]>([]);
+  const [local, setLocal] = useState<ProjectSummary[]>();
+  // A linked catalog can be stale. Only the owning computer can confirm a missing tab.
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    for (const tab of tabs) {
+      if (tab.device === (activeDevice || undefined)) continue;
+      const peer = peers.find(p => p.id === tab.device);
+      if (tab.device && (!peer || peerStatus(view?.peers.find(p => p.id === tab.device) ?? peer) !== "online")) continue;
+      const projects = tab.device ? peer?.projects : local;
+      if (!projects || projects.some(p => p.id === tab.id)) continue;
+      void clientForDevice(tab.device).projectHeader(tab.id).catch(err => {
+        if (live && projectNotFound(err, tab.id)) closeTrashedTab(tab.key);
+      });
+    }
+    return () => { live = false; };
+  }, [enabled, tabs, peers, view, local]);
   useEffect(() => {
     if (!enabled) return;
     let live = true;
@@ -54,7 +71,7 @@ function useCatalog(enabled: boolean) {
   return useMemo(() => {
     if (!list) return new Map<string, ProjectTab>();
     const entries = list.map(p => projectTab(p, activeDevice || undefined));
-    if (activeDevice) entries.push(...local.map(p => projectTab(p)));
+    if (activeDevice && local) entries.push(...local.map(p => projectTab(p)));
     for (const peer of peers) {
       if (peer.id === view?.device.id || peer.id === activeDevice) continue;
       const offline = peerStatus(view?.peers.find(p => p.id === peer.id) ?? peer) !== "online";
@@ -101,11 +118,18 @@ function Projects({ tabbed }: { tabbed: boolean }) {
   const key = tabKey(id, device);
   const project = useProjectStore(s => tabbed && s.current?.id === id ? s.current.project : undefined);
   const ready = useProjectStore(s => tabbed && s.listStatus === "ready");
-  const catalog = useCatalog(tabbed);
   const [cache] = useState(() => new ProjectTabCache());
   const [changed, setSaved] = useState<TabSession>();
   const initial = useMemo(() => tabbed ? loadTabs() : { tabs: [], places: new Map(), grid: false, visible: [] }, [tabbed]);
   const saved: TabSession = changed ?? initial;
+  const catalog = useCatalog(tabbed, saved.tabs);
+  // A fresh link to a project in Trash still offers Restore. An existing tab should just close.
+  const directLink = useRef(initial.tabs.some(t => t.key === key) ? undefined : key);
+  useLayoutEffect(() => {
+    if (project || directLink.current !== key) directLink.current = undefined;
+  }, [key, project]);
+  const missing = useProjectStore(s => tabbed && s.missingProjectId === id);
+  const closeMissing = missing && directLink.current !== key;
   const latest = useRef(saved);
   const [rail, reportStatus] = useState<RailStatus>();
   const { places } = saved;
@@ -208,7 +232,7 @@ function Projects({ tabbed }: { tabbed: boolean }) {
     setSaved(next);
   }
 
-  function select(tab: ProjectTab, showGrid: boolean, open = tabs) {
+  function select(tab: ProjectTab, showGrid: boolean, open = tabs, replace = false) {
     if (tab.key === key && grid === showGrid && !expanding) return;
     setExpanding(grid && !showGrid && tab.device === device && (tab.key !== key || !project) ? tab.key : undefined);
     if (!closing.current) {
@@ -226,7 +250,7 @@ function Projects({ tabbed }: { tabbed: boolean }) {
     // The router also sees in-page query cleanup. A tab switch is unambiguous even when two
     // computers have copies of the same project and the destination has no device parameter.
     if (tab.device !== device) window.location.replace(address);
-    else if (tab.key !== key || !showGrid) void navigate(address, { replace: tab.key === key });
+    else if (tab.key !== key || !showGrid) void navigate(address, { replace: replace || tab.key === key });
   }
 
   function leavingForLibrary() {
@@ -234,7 +258,7 @@ function Projects({ tabbed }: { tabbed: boolean }) {
     change({ ...session, grid: false, fromGrid: false });
   }
 
-  function close(tab: ProjectTab) {
+  function close(tab: ProjectTab, deleted = false) {
     const { tabs, visible, places } = latest.current;
     const remaining = tabs.filter(t => t.key !== tab.key);
     places.delete(tab.key);
@@ -245,10 +269,10 @@ function Projects({ tabbed }: { tabbed: boolean }) {
     closing.current = key;
     player.pause();
     const next = remaining[tabs.indexOf(tab)] ?? remaining.at(-1);
-    if (next) select(next, grid, remaining);
+    if (next) select(next, grid, remaining, deleted);
     else {
       change({ tabs: [], places, grid: false, visible: [] });
-      void navigate("/", { state: { closeProject: true } });
+      void navigate("/", { replace: deleted, state: { closeProject: true } });
     }
   }
 
@@ -262,13 +286,17 @@ function Projects({ tabbed }: { tabbed: boolean }) {
       latest.current = loadTabs();
       return;
     }
-    close(tab);
+    close(tab, true);
   });
   useLayoutEffect(() => {
     if (!tabbed) return;
     window.addEventListener(PROJECT_TRASHED, onTrashed);
     return () => window.removeEventListener(PROJECT_TRASHED, onTrashed);
   }, [tabbed]);
+
+  useLayoutEffect(() => {
+    if (closeMissing) closeTrashedTab(key);
+  }, [closeMissing, key]);
 
   function playSelected(start: boolean) {
     const command = { sequence: ++sequence.current, playing: start };
@@ -317,7 +345,7 @@ function Projects({ tabbed }: { tabbed: boolean }) {
           returnToGrid: !grid && saved.fromGrid && active ? () => select(active, true) : undefined,
           cache, leavingForLibrary, reportStatus,
         } : null}>
-          <ProjectLayout tabbed={tabbed} />
+          {!closeMissing && <ProjectLayout tabbed={tabbed} />}
         </ProjectDeskContext.Provider>
       </div>
       {grid && <div className="project-grid-stage" data-tauri-drag-region>

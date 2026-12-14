@@ -93,7 +93,7 @@ function workspaceRoute(path: string, method: string) {
   if (path === "/api/settings/video-folders") return false;
   // A run on this computer saves skills and styles through these, never the editor. Approving a learning is the
   // editor's own call, from whichever of their computers they are on; the skill it changes reaches the others by sync.
-  if (/^\/api\/projects\/[^/]+\/tasks\/[^/]+\/(?:skill|skill-edit|style-guide-edit|style-guide-preview-backdrop)(?:\/|$)/.test(path)) return false;
+  if (/^\/api\/projects\/[^/]+\/tasks\/[^/]+\/(?:skill|skill-edit|learning-question|style-guide-edit|style-guide-preview-backdrop)(?:\/|$)/.test(path)) return false;
   if (/^\/api\/(?:projects|media|tasks|changes|notes|renders|threads|speech|transcripts)(?:\/|$)/.test(path)) return true;
   // A project moved to Trash from another computer is in this one's Trash: the Trash lists, restores and empties it
   // from wherever the editor is, as the library lists and trashes it.
@@ -452,6 +452,12 @@ export class DeviceLinks {
       const status = this.peerStatus(r);
       return { ...peerIdentity(r), online: status === "online", status };
     });
+  }
+
+  /** Project access granted to another owner never grants access to change our model preferences. */
+  sameAccount(id: string) {
+    const row = this.row(id);
+    return this.signedIn() && !!row && !row.removed && !row.requires_approval;
   }
 
   /** How this computer is currently reaching a linked computer over the link, when known. */
@@ -1249,7 +1255,7 @@ export class DeviceLinks {
     const download = /^\/api\/exports\/([\w-]+)\/file$/.exec(url.pathname);
     if (download && (req.method === "GET" || req.method === "HEAD")) return downloadHostExport(this.ctx, peerId, download[1]!, req);
     if (url.pathname === "/api/exports" && req.method === "GET") return Response.json({ renders: this.ctx.renders.exports().filter(r => r.export?.deviceId === peerId) });
-    if (url.pathname.startsWith("/library/")) return this.library.receive(url.pathname, req);
+    if (url.pathname.startsWith("/library/")) return this.library.receive(url.pathname, req, !row.requires_approval);
     // Updating this computer from another of the editor's: how its update stands, and restarting into it.
     if (url.pathname === "/app-update" && req.method === "GET") return Response.json({ update: this.updates.current() });
     if (url.pathname === "/app-update/check" && req.method === "POST") return Response.json({ update: this.updates.askCheck() });

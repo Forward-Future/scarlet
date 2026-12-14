@@ -72,6 +72,8 @@ export interface HandoffSource {
   audioRate?: number;
   /** Number of separate audio streams measured in the file at export. */
   audioStreams?: number;
+  /** Channels in each stream, in file order, for Premiere's one-based source channel numbers. */
+  audioStreamChannels?: number[];
   /** Seconds of footage. */
   duration: number;
   /** A still image. */
@@ -166,6 +168,9 @@ function clipName(clip: MediaClip, media: Map<string, MediaAsset>) {
   return clip.label || media.get(clip.mediaId)?.name || "a clip";
 }
 
+/** Each Premiere channel has its own clip with reciprocal links to the rest of the group. */
+export const PREMIERE_CHANNEL_LIMIT = 32;
+
 /** Standard transitions that map directly to native DaVinci Resolve / Final Cut Pro transitions on export. */
 const NATIVE_HANDOFF_TRANSITIONS = new Set<Transition["type"]>(["dissolve", "dip", "push", "slide", "wipe"]);
 
@@ -218,6 +223,9 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
     for (const effect of clip.effects.filter(e => e.enabled !== false)) {
       losses.push({ at: clip.timelineIn, what: `${EFFECT_NAMES[effect.type] ?? effect.type} on “${name}”` });
     }
+    if (clip.transform && (clip.transform.cropLeft || clip.transform.cropRight || clip.transform.cropTop || clip.transform.cropBottom)) {
+      losses.push({ at: clip.timelineIn, what: `Crop on “${name}” in Premiere` });
+    }
     if (clip.transform?.cornerRadius) losses.push({ at: clip.timelineIn, what: `Rounded corners on “${name}”` });
     if (clip.mask) losses.push({ at: clip.timelineIn, what: `Mask on “${name}”` });
     if (clip.keyframes?.some(k => k.transform.cropLeft !== undefined || k.transform.cropRight !== undefined || k.transform.cropTop !== undefined || k.transform.cropBottom !== undefined)) {
@@ -246,7 +254,7 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
     }
   }
   if (directions) losses.push({ what: "Which way a push, slide or wipe moves: set it on the join" });
-  if (premiere) losses.push({ what: "In Premiere every transition comes in as a dissolve" });
+  if (premiere) losses.push({ what: "Premiere XML uses cuts. In OTIO, transitions become dissolves." });
   for (const effect of (timeline.audioEffects ?? []).filter(e => e.enabled !== false)) {
     losses.push({ what: `Master ${EFFECT_NAMES[effect.type] ?? effect.type} on the final audio mix` });
   }
@@ -257,8 +265,13 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
   }
   for (const asset of usedMedia(project, timeline)) {
     const streams = sources?.get(asset.id)?.audioStreams ?? asset.audioStreams?.length ?? 0;
-    if (streams < 2) continue;
     const choices = heard.get(asset.id);
+    const counts = sources?.get(asset.id)?.audioStreamChannels ?? asset.audioStreams?.map(stream => stream.channels ?? 2);
+    if (counts?.length && choices && [...choices].some(choice =>
+      (choice === "all" ? counts.reduce((a, b) => a + b, 0) : counts[Math.min(choice, counts.length - 1)]!) > PREMIERE_CHANNEL_LIMIT)) {
+      losses.push({ what: `Premiere XML includes only the first ${PREMIERE_CHANNEL_LIMIT} selected audio channels of “${asset.name}”` });
+    }
+    if (streams < 2) continue;
     const selected = choices?.size === 1 ? choices.values().next().value : undefined;
     const check = typeof selected === "number" && selected < streams
       ? `Scarlet uses Track ${selected + 1}. Check the selection after import.`
@@ -288,7 +301,7 @@ export function handoffRateWarnings(project: Project, timeline: Timeline, source
 
 export interface ReadMeInput {
   projectName: string;
-  timelineFiles: { fcpxml: string; otio: string };
+  timelineFiles: { fcpxml: string; otio: string; premiere: string };
   captionFiles: string[];
   styledFiles?: string[];
   /** The final mix first and then the audible tracks. Empty when requested for a silent edit. */
@@ -312,8 +325,10 @@ export function handoffReadMe(input: ReadMeInput): string {
     "Final Cut Pro",
     `  File > Import > XML…, then choose ${input.timelineFiles.fcpxml}.`,
     "",
-    "Premiere Pro (26.5 or later)",
-    `  File > Import…, then choose ${input.timelineFiles.otio}. Premiere brings in the cuts, tracks and speed changes, not the zooms or volume.`,
+    "Premiere Pro",
+    `  Choose File > Import… and open ${input.timelineFiles.premiere} for linked camera audio and video. Turn on Linked Selection in Premiere to trim them together.`,
+    "  Check zooms, levels and speed changes after import. Transitions become cuts. Audio effects are available only in the optional WAV files.",
+    `  Premiere Pro 26.5 or later can also import ${input.timelineFiles.otio}. That version keeps tracks and speed changes but drops clip links, zooms and volume.`,
     ...(input.captionFiles.length ? ["  Captions: File > Import… the .srt file, then drag it onto the timeline."] : []),
     "",
     "The footage is in the Media folder. If you move this folder and an app can't find a clip, relink it to the Media folder: the files keep their names.",

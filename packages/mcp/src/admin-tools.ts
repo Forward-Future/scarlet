@@ -2,6 +2,7 @@ import { basename, join } from "node:path";
 import { z } from "zod/v3";
 import {
   apiPathId,
+  ClarifyLearningRequest,
   DEFAULT_RESULT_CHARS,
   isProjectEditTask,
   NarrationOptions,
@@ -53,6 +54,9 @@ const SkillEditDraft = {
     replace: z.string().describe("What goes in its place; empty to take it out"),
   })).max(50).optional(),
 };
+
+/** A conflict can surface when the rule is first offered or later as the skill is revised. */
+const LEARNING_QUESTION = "Ask one short, plain question about all affected cases together, without quotes or explanations. Include exceptions marked as taking priority when a new general rule could change them. Offer to keep or override the exceptions. Give each choice a short label and the complete rule to save if chosen. In each choice’s replaces, quote every passage that choice would override word for word, including any previously shown. Omit passages it keeps.";
 
 /** The instructions with each passage replaced in turn. Each must be found exactly once in the text as it stands then. */
 export function applySkillEdits(body: string, edits: ReadonlyArray<{ find: string; replace: string }>): { text: string } | { error: string } {
@@ -387,7 +391,9 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
     },
   );
 
-  tool(
+  // Learnings questions stay with their rule. Only a regular question with a text field pauses the host.
+  const savingLearning = task?.kind === "skill_edit" && task.context.learningId;
+  if (!savingLearning) tool(
     "task_question",
     "Ask only when the remaining work depends on a decision only the editor can make. Finish independent work first. For an edit that just needs a look, flag it for review and continue. Ask one short, plain question naming what would change. Give two to four short choices when possible. The editor can also write an answer. This pauses your request and can hold up other edits. After posting, STOP immediately and end your turn. Scarlet resumes with the answer as your next message.",
     { text: z.string().trim().min(1, "Ask one clear question the editor can answer."),
@@ -480,11 +486,12 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
 
   tool(
     "learning_suggest",
-    "Offer the editor a standing rule for one of their skills. It goes on a list they review when they choose, with what they said; nothing in the skill changes unless they approve it. Give the rule as one short, direct plain sentence that scans at a glance and reads well in the skill, and the skill it belongs in, by id or exact name. Each offer is one more rule the editor reviews, so put closely related points for the same skill in one concise sentence. In replaces, scan the entire skill (including headings, overview lines, and secondary mentions) and quote each passage of that skill the rule contradicts or overrides, word for word and one stretch of text each; the editor can inspect them before deciding, and approving the rule updates them all at once. Leave replaces out when nothing in the skill says otherwise. When the rule comes from what the editor decided, give from: the ids of the decisions it comes from, as your prompt lists them, and what they were in a few words as they read after their count (\"cuts you rejected\", \"laughs you kept\"); the editor sees those decisions in place of words they said. The result says how many rules this request had already offered (alsoOffered) and which rules for the skill come from some of the same decisions (overlaps: shared of the decisions you cited).",
+    `Offer the editor a standing rule for one of their skills. It goes on a list they review when they choose, with what they said; nothing in the skill changes unless they approve it. Give the rule as one short, direct plain sentence that scans at a glance and reads well in the skill, and the skill it belongs in, by id or exact name. Each offer is one more rule the editor reviews, so put closely related points for the same skill in one concise sentence. In replaces, scan the entire skill (including headings, overview lines, and secondary mentions) and quote each passage of that skill the rule contradicts or overrides, word for word and one stretch of text each; the editor can inspect them before deciding, and approving the rule updates them all at once. Leave replaces out when nothing in the skill says otherwise. Only when the editor’s intent is unclear about a conflict, give clarification instead of top-level replaces. ${LEARNING_QUESTION} When the rule comes from what the editor decided, give from: the ids of the decisions it comes from, as your prompt lists them, and what they were in a few words as they read after their count ("cuts you rejected", "laughs you kept"); the editor sees those decisions in place of words they said. The result says how many rules this request had already offered (alsoOffered) and which rules for the skill come from some of the same decisions (overlaps: shared of the decisions you cited).`,
     SuggestLearningRequest.shape,
-    async ({ rule, skill, replaces, from }) => {
+    async ({ rule, skill, replaces, clarification, from }) => {
       if (!taskId) return text("Not running as a Scarlet task, so there is no list to add this to.");
-      const { learning, skill: saved, alsoOffered, overlaps } = await client.suggestLearning(projectId, taskId, { rule, skill, ...(replaces?.length && { replaces }), ...(from && { from }) });
+      const { learning, skill: saved, alsoOffered, overlaps } = await client.suggestLearning(projectId, taskId,
+        { rule, skill, ...(replaces?.length && { replaces }), ...(clarification && { clarification }), ...(from && { from }) });
       return json({ learningId: learning.id, skill: saved.name, state: learning.state, ...(learning.replaces && { replaces: learning.replaces.length }),
         ...(learning.learnedFrom && { from: learning.learnedFrom.decisions.length }), ...(alsoOffered && { alsoOffered }), ...(overlaps?.length && { overlaps }) });
     },
@@ -505,6 +512,15 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
 
   const editing = task && task.id === taskId && (!agent || task.agent === agent) ? skillEditTarget(task, projectId) : undefined;
   if (task && editing) {
+    if (savingLearning) tool(
+      "task_question",
+      `Ask in Learnings about a conflict in one rule. Use its number in the instructions as ruleNumber, starting at 1 even for a single rule. A second question for the same rule replaces the first. ${LEARNING_QUESTION} This leaves the rule for the editor without pausing the save.`,
+      ClarifyLearningRequest.shape,
+      async (args) => {
+        const { learning } = await client.clarifyLearning(projectId, task.id, { ...args, ...editing });
+        return json({ learningId: learning.id, ruleNumber: args.ruleNumber, asked: true });
+      },
+    );
     tool(
       "skill_save_edit",
       "Save your revision of the skill the editor asked you to change. For a change to part of the skill, give edits: each replaces one passage of the instructions, quoted in find word for word as the skill has it now and found there once, with replace (empty to take it out); the rest of the skill stays exactly as it is. Only when most of the skill changes, give instructions instead: the complete Markdown instructions without frontmatter, which replace them whole. Give description only to change the one-line description. Scarlet keeps the name and the earlier version.",

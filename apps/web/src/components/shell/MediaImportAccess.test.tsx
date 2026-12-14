@@ -68,6 +68,8 @@ it("shows the exact change, cloud disclosure and scope without any persistent ac
   ], cloudTranscription: true } }];
   await mount();
   expect(dialog()?.textContent).toContain("all projects on this computer");
+  expect(dialog()?.textContent).toContain("Hearing, Vision and Image generation also sync across computers on the same Tailscale account.");
+  expect(dialog()?.textContent).toContain("Each computer keeps its own speech transcription setting.");
   expect(dialog()?.textContent).toContain("Audio will be sent to OpenAI");
   expect(dialog()?.textContent).toContain("Automatic → Off");
   expect(dialog()?.textContent).not.toContain(folder);

@@ -33,13 +33,12 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
       { label: "Import & Export", target: "#import-export", keywords: "share skills styles preferences kit history undo looks transitions LUTs" },
     ],
     models: [
-      { label: "Model selector", target: "#model-selector", keywords: "default new projects favorites hidden show refresh" },
-      { label: "Task models", target: labelled("task-models"), keywords: "editing tasks motion graphics add task" },
+      { label: "Model selector", target: "#model-selector", keywords: "current project model change effort speed default new projects favorites hidden show refresh" },
+      { label: "Task models", target: labelled("task-models"), keywords: "editing tasks motion graphics add task saved configurations presets" },
       { label: "Hearing", target: labelled("hearing"), keywords: "audio sound listening" },
       { label: "Vision", target: labelled("vision"), keywords: "watch video" },
       { label: "Image generation", target: labelled("image-generation"), keywords: `generate images illustrations ${IMAGE_GENERATORS.map(g => g.label).join(" ")}` },
       { label: "Providers", target: "#hosts", keywords: `sign in login switch account update all API key endpoint ${Object.values(AGENT_LABEL).join(" ")}`, available: desktop },
-      { label: "YouTube", target: "#youtube-settings", keywords: "connect channel upload google sign in" },
     ],
     connections: [
       { label: "Your other computers", target: "#linked-settings", keywords: "link devices tailscale network remote sync reconnect stay awake sleep" },
@@ -47,6 +46,7 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
     connectors: [
       { label: "ElevenLabs narration", target: named("ElevenLabs narration"), keywords: "voice text to speech generate API key MCP" },
       { label: "Google Drive", target: named("Google Drive"), keywords: "connect disconnect sign in import files footage linked computers" },
+      { label: "YouTube", target: "#youtube-settings", keywords: "connect channel upload google sign in" },
     ],
     media: [
       { label: "Video tools (FFmpeg)", target: labelled("ffmpeg-setup"), keywords: "install playback", available: local },
@@ -78,6 +78,7 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
       { label: "Share logs", target: named("Share logs"), keywords: "export support zip", available: local },
       { label: "Transcription language", target: "#transcription-language", keywords: `transcribe ${options.language}` },
       { label: "Hardware acceleration", target: "#hardware-acceleration", keywords: "gpu graphics render previews exports" },
+      { label: "Faster HDR exports", target: "#faster-hdr-exports", keywords: "mac original quality hardware hevc videotoolbox", available: isMacPlatform() },
       { label: "Requests at once", target: "#parallel", keywords: "parallel simultaneous concurrency", available: local },
       { label: "Diagnostics", target: "#desktop", keywords: "engine logs folder host MCP command" },
     ],

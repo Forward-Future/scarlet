@@ -22,7 +22,12 @@
 }
 /* Dock the timeline flush with the bottom of the window. */
 .simple-stage .cut-preview { --stage-pad-x: clamp(16px, 2vw, 28px); padding: 16px var(--stage-pad-x) 12px; }
-.simple-stage .cut-preview:not([data-expanded="true"]):has(.timeline-panel) { padding-bottom: 0; }
+.simple-stage .cut-preview:not([data-expanded="true"]):has(.timeline-panel) {
+  padding-bottom: 0;
+  /* The timeline handles horizontal navigation. Leave vertical scrolling
+     available in short windows without reserving a bottom scrollbar. */
+  overflow-x: hidden;
+}
 .simple-stage .cut-preview[data-expanded="true"] { padding: 0; }
 /* The player's column is the darkest of the three, so the picture reads as the screen and the columns need only a faint seam. */
 .simple-stage { background: #0b0b0b var(--opening-poster, none); }
@@ -149,7 +154,7 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
   position: relative;
   z-index: 1;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 6px;
   min-width: 0;
   margin-bottom: 12px;
@@ -181,7 +186,7 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
   place-items: center;
   width: 22px;
   height: 22px;
-  margin: 2px 0 0 auto;
+  margin-left: auto;
   padding: 0;
   border: 0;
   border-radius: 5px;
@@ -195,21 +200,21 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
   color: var(--color-fg);
 }
 .composer-suggestions-dismiss:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 1px; }
-/* Balance wrapped rows so “All skills” stays with the suggestions. */
+/* One row: SuggestedSkills shows only the pills that fit, then “All skills”. */
 .composer-suggestions-list {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
-  margin: -3px;
-  line-height: 0;
-  text-wrap: balance;
 }
-.composer-suggestions-list > button {
-  margin: 3px;
-  vertical-align: middle;
-}
+.composer-suggestions-list > button { flex: none; }
+/* When even one pill is too wide, it shortens with an ellipsis. */
+.composer-suggestions-list[data-tight] > .composer-suggestion { flex: 0 1 auto; min-width: 0; }
 /* Borderless soft pills, matching Scarlet's choice pills above the box. */
 .composer-suggestion {
   display: inline-block;
-  max-width: calc(100% - 6px);
+  max-width: 100%;
   padding: 5px 9px;
   border: 0;
   border-radius: 999px;
@@ -316,6 +321,18 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .cut-preview:not([data-expanded="true"]):has(.timeline-foot) .watch-monitor .monitor-clock { display: none; }
 .cut-preview:not([data-expanded="true"]):has(.timeline-foot) .watch-monitor .monitor-playback { padding-right: 2px; }
 .monitor-clock { color: var(--color-muted); font: 11px var(--font-time); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.monitor-source {
+  cursor: help;
+  flex: none;
+  margin-inline: 4px 6px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgb(255 255 255 / 9%);
+  color: var(--color-muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
 .monitor-clock strong { font-weight: 500; color: var(--color-fg); }
 /* Unified monitor loading presentation for slow cut loads, cold renders, and pause-to-apply catch-ups:
    brief outgoing-frame hold, dimmed lead-in still, and one centered frosted progress card. */
@@ -484,6 +501,11 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
 .watch-monitor { position: relative; aspect-ratio: var(--picture-aspect); container-type: size; }
 .video-surface { position: absolute; inset: 0; display: grid; place-items: center; grid-template: 100% / 100%; }
 .video-frame { position: relative; width: min(100%, calc(100cqh * var(--picture-aspect))); aspect-ratio: var(--picture-aspect); }
+@container (max-width: 340px) {
+  /* Keep the source label clear of the controls on narrow pictures. */
+  .cut-preview:not([data-expanded]) .watch-monitor:has(.monitor-source) .monitor-playback { left: auto; right: calc(50% + 4px); max-width: none; }
+  .cut-preview:not([data-expanded]) .watch-monitor:has(.monitor-source) .monitor-controls { left: calc(50% + 4px); right: auto; }
+}
 @container (max-width: 150px) {
   /* Keep the play button and right-side controls separated even under an ultra-narrow portrait frame. */
   .cut-preview:not([data-expanded="true"]) .watch-monitor .monitor-playback { left: auto; right: calc(50% + 20px); max-width: none; }
@@ -505,18 +527,24 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
   }
   .video-frame:hover::after { opacity: 1; }
 }
-/* Full screen shows only the picture on black; the player's two pills and the pointer wait on stillness, and return on movement, focus or the open speed menu. */
+/* Full screen keeps the scrubber against the picture, even when the controls fade.
+   Reserve its row and move it up through any letterboxing below the image. */
 .cut-preview[data-expanded="true"] .watch-viewport {
-  padding-bottom: 0;
+  padding-bottom: var(--monitor-review-height);
+}
+.cut-preview[data-expanded="true"] .watch-viewport > .review-bar {
+  transform: translateY(min(0px, (100cqw / var(--picture-aspect) - 100cqh) / 2));
 }
 .cut-preview[data-expanded="true"] .watch-monitor {
   width: 100%; height: 100%; aspect-ratio: auto;
   /* The whole screen stays clickable. Inset the controls by the black bars, leaving enough
      room for the clock and speed buttons side by side on very narrow footage. */
   --controls-bottom: calc(10px + max(0px, (100cqh - 100cqw / var(--picture-aspect)) / 2));
-  --controls-side: calc(10px + max(0px, (100cqw - max(360px, 100cqh * var(--picture-aspect))) / 2));
+  --controls-side: calc(10px + max(0px, (100cqw - max(var(--controls-min-width, 360px), 100cqh * var(--picture-aspect))) / 2));
   background: #000; border: 0; overflow: hidden;
 }
+/* Leave room for the source label alongside the full-screen clock on portrait footage. */
+.cut-preview[data-expanded="true"] .watch-monitor:has(.monitor-source) { --controls-min-width: 480px; }
 .cut-preview[data-expanded="true"] .watch-monitor .monitor-playback {
   top: auto; bottom: var(--controls-bottom); left: var(--controls-side);
 }
@@ -540,6 +568,9 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
   width: auto;
   margin-inline: calc(-1 * var(--stage-pad-x, 28px));
   padding: 6px 5px 12px;
+  /* A trim handle can reach beyond the gutter. Keep it from adding a horizontal
+     scrollbar to the player, while letting previews extend above the ruler. */
+  overflow-x: clip;
   border: 0;
   border-top: 1px solid var(--color-seam);
   border-radius: 0;
@@ -573,8 +604,8 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
   background: #dcdcdc;
 }
 .simple-stage .cut-preview:not([data-expanded="true"]) .timeline-zoom-level {
-  width: auto;
-  min-width: 3.5ch;
+  /* Keep the fixed clock width as the zoom changes between edits. */
+  text-align: center;
   margin-left: 6px;
 }
 .timeline-track { --ruler-height: 30px; --lane-height: clamp(78px, 9.8vh, 96px); --wave-height: calc(var(--lane-height) * .3); position: relative; }
@@ -1027,7 +1058,8 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
 }
 @container project-heading (width < 27.5rem) {
   .stage-topbar-end .version-pill { width: 36px; padding: 0; justify-content: center; }
-  .stage-topbar-end .version-pill > :not(.version-pill-icon) { display: none; }
+  .stage-topbar-end .version-pill-icon { display: inline-flex; }
+  .stage-topbar-end .version-pill > :not(.version-pill-icon, .req-mark) { display: none; }
   .stage-topbar { flex-wrap: wrap; row-gap: 3px; }
   .stage-topbar-start { flex: none; min-width: 0; justify-content: center; }
   .stage-topbar-start:has(.picture-mark-status) { flex-basis: 100%; }
@@ -1119,10 +1151,9 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
   color: var(--color-fg); backdrop-filter: blur(8px); font-size: 12.5px; cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease; }
 .version-pill:hover, .version-pill[aria-expanded="true"] { border-color: rgb(255 255 255 / 24%); background: rgb(24 24 24 / 92%); }
 .version-pill:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 2px; }
-.version-pill-icon { display: inline-flex; flex: none; color: var(--color-muted); }
+.version-pill-icon { display: none; flex: none; color: var(--color-muted); }
 .version-pill-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.version-pill-sep { flex: none; color: rgb(255 255 255 / 28%); }
-.version-pill-meta { flex: none; color: var(--color-dim); font-size: var(--text-detail); font-variant-numeric: tabular-nums; }
+.version-pill .req-mark { width: 11px; height: 11px; }
 .version-pill-chev { display: inline-flex; flex: none; color: var(--color-dim); margin-left: 1px; transition: transform 140ms ease; }
 .version-pill-chev.is-open { transform: rotate(180deg); }
 

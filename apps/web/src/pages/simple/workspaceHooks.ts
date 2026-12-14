@@ -98,7 +98,7 @@ export function useLandingTracker(changes: readonly Change[], reviewStatus?: "lo
     const timer = window.setTimeout(() => endLanding(n => n + 1), left + 50);
     return () => window.clearTimeout(timer);
   }, [landingEnds]);
-  return { justLanded, landedAt };
+  return { justLanded, landedAt, hasLanding: landingEnds > Date.now() };
 }
 
 /** Keep the suggestion's highlighted places, seek and video on the same revision on both sides. */

@@ -1,7 +1,7 @@
 /** A project: its settings, its media and the head of its timeline. */
 import { z } from "zod/v3";
 import { Id } from "./schemaBase.js";
-import { MediaAsset } from "./mediaSchema.js";
+import { MediaAsset, MediaFolderPath } from "./mediaSchema.js";
 
 export const AspectPreset = z.enum(["16:9", "9:16", "1:1", "4:5", "custom"]);
 
@@ -43,7 +43,19 @@ export const ChatModel = z.object({
 });
 export type ChatModel = z.infer<typeof ChatModel>;
 
+export const ProjectReference = z.object({
+  id: Id,
+  name: z.string().min(1).max(255),
+  size: z.number().int().nonnegative(),
+  mime: z.string().max(200).optional(),
+  folder: MediaFolderPath.optional(),
+});
+export type ProjectReference = z.infer<typeof ProjectReference>;
+
 export const Project = z.object({
+  /** Only deliberately created folders need their own record. Imports supply their own folder paths. */
+  mediaFolders: z.array(MediaFolderPath).max(10000).optional(),
+  referenceFiles: z.array(ProjectReference).optional(),
   /** Copied from the new-project default at creation, then shared by all versions of this project. */
   chatModel: ChatModel.optional(),
   /** Orders saved project metadata independently of the timeline head and the displayed Last edited time. */

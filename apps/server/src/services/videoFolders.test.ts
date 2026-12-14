@@ -10,7 +10,7 @@ import { accessToken } from "../auth.js";
 import { PEER_HEADER } from "../devices/origin.js";
 import { ffmpeg } from "../render/ffmpeg.js";
 import { createTask, saveTask } from "./tasks.js";
-import { defaultVideoFolder, defaultVideoFolderFor, listFolderVideos, mirrorMovedProjectVideos, resolveFolderVideo, saveTransferredVideoToDefaultFolder, standardVideoFoldersFor, writeFolderVideoMeta } from "./videoFolders.js";
+import { defaultVideoFolder, defaultVideoFolderFor, listFolderVideos, mirrorMovedProjectVideos, selectedFolderVideo, saveTransferredVideoToDefaultFolder, standardVideoFoldersFor, writeFolderVideoMeta } from "./videoFolders.js";
 import * as copies from "./steadyCopy.js";
 
 let sandbox: string;
@@ -221,7 +221,7 @@ it("lists videos from enabled extra folders, serves thumbnails, imports by folde
     headers: { ...authHeaders(), "content-type": "application/json" },
     body: JSON.stringify({ remoteVideoFolders: [] }),
   });
-  expect(await resolveFolderVideo(ctx, dlVideo.id)).toBeUndefined();
+  expect(await selectedFolderVideo(ctx, dlVideo.id)).toBeUndefined();
   const revokedThumb = await workspace.app.request(`/api/storage/folder-videos/${dlVideo.id}/frame`, { headers: authHeaders() });
   expect(revokedThumb.status).toBe(404);
   const revokedImport = await workspace.app.request(`/api/projects/${dest.id}/media/import`, {

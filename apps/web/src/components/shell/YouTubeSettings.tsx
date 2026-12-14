@@ -18,7 +18,7 @@ function YouTubeMark({ size = 20 }: { size?: number }) {
 }
 
 /**
- * Settings → General → YouTube. Connecting is one press: Connect YouTube opens Google's sign-in in the browser, with
+ * Settings → Connectors → YouTube. Connecting is one press: Connect YouTube opens Google's sign-in in the browser, with
  * the Google app built into the build (the engine's `youtubeClient.ts`). The sign-in is kept on this computer only.
  * A build with no app of its own asks for the editor's own Google app there instead, and a build that has one keeps
  * that form behind a quiet link.
@@ -172,15 +172,15 @@ export function YouTubeSettings() {
       className="card transcription-preferences youtube-settings"
       aria-labelledby="youtube-heading"
     >
-      <div className="transcription-header">
-        <div className="transcription-heading">
+      <div className="flex items-center gap-3 flex-wrap px-5 pt-5 pb-4">
+        <div className="transcription-heading min-w-0 flex-1 basis-48">
           <span className="transcription-glyph"><YouTubeMark size={20} /></span>
           <div>
             <h2 id="youtube-heading">YouTube</h2>
             <p>Connect your channel to upload finished videos with their chapters straight to YouTube Studio.</p>
           </div>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 flex-wrap">
           {connecting ? (
             <>
               {status?.authUrl && (

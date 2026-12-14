@@ -5,6 +5,9 @@ import { FEATURE_NAMES, featureForRequest } from "@scarlet/shared";
 
 it.each([
   ["POST", "/projects", "project.create"],
+  ["POST", "/projects/p1/backup", "project.backup"],
+  ["POST", "/projects/restore", "project.open_backup"],
+  ["DELETE", "/project-backups/j1", "project.cancel_backup"],
   ["PATCH", "/projects/p1", "project.update"],
   ["DELETE", "/projects/p1", "project.trash"],
   ["POST", "/projects/p1/versions/3/revert", "version.revert"],
@@ -15,6 +18,9 @@ it.each([
   ["POST", "/changes/c1/approve", "change.approve"],
   ["POST", "/projects/p1/media", "media.upload"],
   ["POST", "/projects/p1/media/import", "media.import"],
+  ["POST", "/projects/p1/media/m1/organize", "media.organize"],
+  ["POST", "/projects/p1/references", "media.reference_add"],
+  ["DELETE", "/projects/p1/references/a1", "media.reference_remove"],
   ["POST", "/projects/p1/watched-folders", "media.watch_folder"],
   ["DELETE", "/projects/p1/watched-folders/w1", "media.stop_watching"],
   ["POST", "/projects/p1/media-preferences", "settings.update"],
@@ -79,6 +85,7 @@ it.each([
   ["POST", "/settings/elevenlabs/connect"],
   ["POST", "/settings/elevenlabs/disconnect"],
   ["POST", "/projects/p1/tasks"],
+  ["POST", "/projects/p1/tasks/t1/learning-question"],
   ["POST", "/tasks/t1/complete"],
   ["POST", "/projects/p1/renders"],
   ["POST", "/projects/p1/renders/priority"],
@@ -144,7 +151,8 @@ const NOT_FEATURES = new Set([
   // Keep speech transcription account actions on this computer.
   "POST /settings/elevenlabs/connect", "POST /settings/elevenlabs/disconnect",
   "POST /projects/:x/versions/:x/cut-playback-file", "POST /projects/:x/versions/:x/prepare-playback",
-  "POST /projects/:x/hand-off", "POST /projects/:x/tasks/:x/learnings", "POST /projects/:x/tasks/:x/style-guide-edit",
+  "POST /projects/:x/hand-off", "POST /projects/:x/tasks/:x/learnings", "POST /projects/:x/tasks/:x/learning-question",
+  "POST /projects/:x/tasks/:x/style-guide-edit",
   "POST /projects/:x/tasks/:x/style-guide-preview-backdrop",
   "POST /projects/:x/tasks/:x/learn-draft", "POST /projects/:x/tasks/:x/learn-watch", "POST /projects/:x/tasks/:x/learn-listen",
   "POST /projects/:x/tasks/:x/repeat-audit", "POST /projects/:x/tasks/:x/tool-diagnostic",

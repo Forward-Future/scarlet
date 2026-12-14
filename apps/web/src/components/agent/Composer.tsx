@@ -1,6 +1,6 @@
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { AGENT_LABEL, ELEVENLABS_RETRY_RECORDING, LIVE_DICTATION_PATH, LIVE_DICTATION_RECORD_AGAIN, agentTarget, expectedQuestionOf, inspectSelectedModels,
+import { ELEVENLABS_RETRY_RECORDING, LIVE_DICTATION_PATH, LIVE_DICTATION_RECORD_AGAIN, agentTarget, expectedQuestionOf, inspectSelectedModels,
   type PictureMarks, type SelectedModelIssue, type Task, type TaskAttachment } from "@scarlet/shared";
 import { canStartCutReview, cutSummary, type Note, type Project } from "@scarlet/timeline";
 import { recordEditReview, requestPosition } from "../../lib/editReviews";
@@ -35,6 +35,7 @@ import { commandStyleGuideIds } from "../../stores/styleGuides";
 import { draftInserter, editTargetAt, markedRangeOf, momentPicker, pointOf, spliceDraft, useUiStore, withMarkedRange, type AgentContext } from "../../stores/ui";
 import { Icon, Spinner, InlineError } from "../ui/primitives";
 import { AgentChip, CONNECTING_REASON, runChoiceDiffers, useAgentAvailability, useModelsConnecting } from "./AgentChip";
+import { modelIssueSummary, modelRequestError, modelSelectionKey } from "./modelWarnings";
 import { SkillCommandInput, type PromptHint } from "./SkillCommandInput";
 import { MicButton, type MicActivityState } from "./MicButton";
 import { AimTimecode, ComposerAim, type AimItem } from "./ComposerAim";
@@ -45,6 +46,7 @@ import { AttachedFiles, NO_FILES, NO_MEDIA_IDS, sendMarks } from "./ComposerAtta
 import { ComposerHintGlow } from "./ComposerHintGlow";
 import { QuestionText, type QuestionTimeline } from "./QuestionText";
 import { SuggestedSkills } from "./SuggestedSkills";
+import { ReplyQuote, withReplyQuote } from "./ReplyQuote";
 import { suggestedSkills } from "./skillSuggestions";
 
 const timestampLabel = (time: number) => playbackClock(time).replace(/\.000$/, "");
@@ -176,6 +178,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   const context = useUiStore((s) => s.agentContext);
   const setContext = useUiStore((s) => s.setAgentContext);
   const draft = useUiStore((s) => s.agentDraft);
+  const replyQuote = useUiStore(s => conversation && !rewording ? s.replyQuote : undefined);
   const setDraft = useUiStore((s) => s.setAgentDraft);
   const firstProjectHint = useUiStore(s => s.firstEditHint === project.id);
   const dismissFirstProjectHint = useUiStore(s => s.dismissFirstEditHint);
@@ -191,7 +194,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   const dictate = useUiStore(s => s.dictate);
   const answerTask = useProjectStore((s) => s.answerTask);
   const focusTick = useUiStore((s) => s.composerFocus);
-  const [error, setError] = useState("");
+  const [failureMessage, setError] = useState<string | { selection: string; text: string }>("");
   // Enter was pressed with no agent or model to send to. The line under the box says why for as long as that is so.
   const [refused, setRefused] = useState(false);
   // Enter was pressed while an explicitly selected Vision or Hearing model was unavailable on the target computer.
@@ -215,9 +218,20 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   // While Scarlet is still finding its models the header says "Connecting…", and the box says the same, not "Sign in".
   const specificUnavailableReason = availability.missing && modelReport.mainIssue
     ? modelReport.mainIssue.reason === "model_unavailable"
-      ? `This project’s model is unavailable${remoteComputerName ? ` on ${remoteComputerName}` : ""} (${modelReport.mainIssue.modelLabel}). Choose another model.`
+      ? `This project’s model is unavailable${remoteComputerName ? ` on ${remoteComputerName}` : ""}. Choose another model above the chat.`
       : `${modelReport.mainIssue.message} Choose another model.`
     : availability.unavailableReason;
+  // A late response for a previous selection must not follow the editor to a working model.
+  const selection = project.id + modelSelectionKey(effective ?? availability.pick, modelSettings, modelReport);
+  const error = typeof failureMessage === "string" ? failureMessage
+    : failureMessage.selection === selection ? failureMessage.text : "";
+  useEffect(() => {
+    if (typeof failureMessage !== "string" && failureMessage.selection !== selection) setError("");
+  }, [failureMessage, selection]);
+  const showSendFailure = (cause: unknown) => {
+    const text = modelRequestError(cause);
+    setError(text ? { selection, text } : errorMessage(cause));
+  };
   const localHost = useLocalHost();
   const connecting = useModelsConnecting(availability, localHost);
   const unavailableReason = connecting ? CONNECTING_REASON : specificUnavailableReason;
@@ -300,7 +314,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
       if (session.request) await request.onSave(text, skillIds);
     } catch (e) {
       requestLog("send-failed", { how: "reword", task: request.id, ...failure(e) }, "warn");
-      if (session.request) setError(errorMessage(e));
+      if (session.request) showSendFailure(e);
       throw e;
     } finally {
       setBusy(false);
@@ -321,6 +335,9 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   // An answer goes to the agent that asked. Anything else needs an agent and a model to send to.
   // A note goes to no model, so it can be saved with none signed in.
   const unavailable = !noteMode && none && (!question || availability.missing);
+  useEffect(() => {
+    if (!unavailable) setRefused(false);
+  }, [unavailable]);
   // Only a signed-out local project can be fixed here. Refreshing, offline and pinned models keep their own recovery.
   const signInToSend = unavailable && !rewording && !IS_MOCK && !activeComputer.remote && !connecting && availability.needsSignIn
     && localHost?.agents.some(a => canSignIn(a.id)) && !localHost.agents.some(isConfiguredAgent);
@@ -342,21 +359,8 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     if (!allNoticeIssues.length) return null;
     const blocking = blockingHelperIssues.length > 0;
     if (!blocking && dismissedNoticeKey === noticeKey) return null;
-    const uniqueAgents = [...new Set(allNoticeIssues.map((i) => i.agent).filter(Boolean))];
-    const uniqueRoles = [...new Set(allNoticeIssues.map((i) => i.roleLabel))];
-    const where = remoteComputerName ? ` on ${remoteComputerName}` : "";
-    let text: string;
-    if (uniqueAgents.length === 1 && allNoticeIssues.every((i) => i.reason === "signed_out")) {
-      const provider = AGENT_LABEL[uniqueAgents[0]!];
-      const rolesText = uniqueRoles.length > 1
-        ? `${uniqueRoles.slice(0, -1).join(", ")} and ${uniqueRoles.at(-1)}`
-        : uniqueRoles[0]!;
-      const verb = blocking || allNoticeIssues.some((i) => i.explicit) ? "can’t run" : uniqueRoles.length > 1 ? "aren’t available" : "isn’t available";
-      text = `${provider} is signed out${where} — ${rolesText} ${verb}.`;
-    } else {
-      text = allNoticeIssues.map((i) => i.message).join(" ");
-    }
-    return { text, blocking, title: allNoticeIssues.map((i) => i.message).join(" ") };
+    const text = modelIssueSummary(allNoticeIssues, remoteComputerName);
+    return { text, blocking };
   }, [allNoticeIssues, blockingHelperIssues.length, dismissedNoticeKey, noticeKey, remoteComputerName]);
   const missingHelperRolesLabel = useMemo(() => {
     const roles = [...new Set(blockingHelperIssues.map((i) => i.roleLabel))];
@@ -492,7 +496,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   // Whether the box has nothing left for the next message: no text, and no target the editor aimed it at meanwhile.
   const boxIsFree = () => {
     const box = useUiStore.getState();
-    return box.draftOwner !== owner || (!box.agentDraft && (!box.agentContext || box.agentContext === "whole"));
+    return box.draftOwner !== owner || (!box.agentDraft && !box.replyQuote && (!box.agentContext || box.agentContext === "whole"));
   };
 
   // The box shows send errors immediately. Let trackSave see them too if a quit is waiting for this send.
@@ -546,14 +550,15 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
         const [skillIds, styleGuideIds, { files, drawn, mediaIds, done }] = await Promise.all([
           commandSkillIds(draft), commandStyleGuideIds(draft), filesFor(),
         ]);
-        done(await send(text, displayAnchor, skillIds, files, drawn, styleGuideIds, mediaIds, opts));
+        // Only the editor’s words choose skills, styles and timestamps. Quoted words are context.
+        done(await send(withReplyQuote(text, replyQuote), displayAnchor, skillIds, files, drawn, styleGuideIds, mediaIds, opts));
       }
-      clearSentDraft(owner, { agentDraft: draft, agentContext: context });
+      clearSentDraft(owner, { agentDraft: draft, agentContext: context, replyQuote });
       if (boxIsFree()) onSent?.();
     } catch (e) {
       // The words stay in the box, with the reason under it.
       requestLog("send-failed", { how: "typed", chars: text.length, ...failure(e) }, "warn");
-      setError(errorMessage(e));
+      showSendFailure(e);
       throw e;
     } finally {
       if (question) onSendingAnswer?.();
@@ -577,7 +582,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
       if (boxIsFree()) onSent?.();
     } catch (e) {
       requestLog("send-failed", { how: "choice", ...failure(e) }, "warn");
-      setError(errorMessage(e));
+      showSendFailure(e);
       throw e;
     } finally {
       setBusy(false);
@@ -860,7 +865,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   useEffect(() => {
     if (promptSuggestion && !rewording && (value || voiceBar)) promptSuggestion.dismiss();
   }, [promptSuggestion, rewording, value, voiceBar]);
-  const suggestPrompt = !value && !voiceBar && !busy && !rewording && !noteMode && !fromNote && !question &&
+  const suggestPrompt = !value && !replyQuote && !voiceBar && !busy && !rewording && !noteMode && !fromNote && !question &&
     !displayAnchor && !tag && !attached.length && !attachedMediaIds.length && !markedFrame && !dropping && !mediaDrag;
   const showSuggestedSkills = Boolean(
     suggestSkills &&
@@ -897,7 +902,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     voiceBar && (!hasDraft && !wordTag ? "is-voice-only" : "is-voice-docked"),
   ].filter(Boolean).join(" ");
   const helperBlockedReason = helperBlocked && blockingHelperIssues.length > 0
-    ? blockingHelperIssues.map((i) => i.message).join(" ")
+    ? modelIssueSummary(blockingHelperIssues, remoteComputerName)
     : "";
   const errorText = error || (refused && unavailable && unavailableReason) || helperBlockedReason || "";
 
@@ -992,8 +997,8 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
         </div>}
       </div>}
       {/* Selected helper / provider unavailability notice above the box so signed-out Vision/Hearing/Task models are never a surprise. */}
-      {modelNotice && !asked && (
-        <div className="composer-model-notice" role="status" data-composer-model-notice title={modelNotice.title}>
+      {modelNotice && !asked && !helperBlockedReason && !(error && typeof failureMessage !== "string") && (
+        <div className="composer-model-notice" role="status" data-composer-model-notice>
           <span className="composer-ask-dot" aria-hidden />
           <span className="composer-model-notice-text">{modelNotice.text}</span>
           {!activeComputer.remote && <button
@@ -1066,6 +1071,8 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
         }}>
         {/* The welcome glow: a soft light that drifts round the box's edge until the editor starts here. */}
         {firstEditHint && <ComposerHintGlow />}
+        {conversation && thread && !rewording && !covered &&
+          <ReplyQuote input={inputRef} threadId={thread.id} quote={replyQuote} />}
         <label htmlFor={inputId} className="composer-destination sr-only">{rewording ? "Changing the words of a queued request" : <>{mode}{editTitle && ` ${editTitle}`}</>}</label>
         {transferNotice && <div className="composer-transfer" role="status">
           <Icon name="clock" size={13} />{transferNotice}

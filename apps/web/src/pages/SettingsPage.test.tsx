@@ -163,6 +163,33 @@ it("shows only language and hardware acceleration on Advanced and saves each rig
   expect(hardwareAccel().getAttribute("aria-checked")).toBe("true");
 });
 
+it("saves faster HDR exports on Mac and honors the main hardware switch", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+  const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } }));
+  await open();
+  await typeInto(settingsSearch(), "HEVC");
+  expect(results()[0]?.textContent).toBe("Faster HDR exportsAdvanced");
+  await searchKey("Enter");
+  const hdr = el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Faster HDR exports"]')!;
+  expect(hdr.getAttribute("aria-checked")).toBe("false");
+  await act(async () => hdr.click());
+  expect(save).toHaveBeenLastCalledWith({ render: { ...settings.render, accelerateHdrExports: true } });
+  await act(async () => hardwareAccel().click());
+  expect(hdr.disabled).toBe(true);
+  expect(hdr.getAttribute("aria-checked")).toBe("false");
+  await act(async () => hardwareAccel().click());
+  expect(hdr.disabled).toBe(false);
+  expect(hdr.getAttribute("aria-checked")).toBe("true");
+});
+
+it("hides the Mac HDR setting and search result on other computers", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT");
+  await open("/settings#advanced");
+  expect(el.querySelector("#faster-hdr-exports")).toBeNull();
+  await typeInto(settingsSearch(), "HEVC");
+  expect(results()).toHaveLength(0);
+});
+
 it("keeps an uncommon saved transcription language selectable in the dropdown", async () => {
   vi.mocked(api.settings).mockResolvedValue({
     settings: { ...settings, transcription: { ...settings.transcription, language: "uk" } },
@@ -248,11 +275,13 @@ it("says who is signed in once on Models & accounts, and has no default to pick 
   await open("/settings#hosts");
   expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Models & accounts");
   expect(el.querySelectorAll("#hosts")).toHaveLength(1);
-  // A link to YouTube also opens the combined Models & accounts section.
+  expect(el.querySelector("#youtube-settings")).toBeNull();
+  // Existing links from Export go straight to the YouTube card in Connectors.
   await act(async () => root.unmount());
   root = createRoot(el);
   await open("/settings#youtube");
-  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Models & accounts");
+  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Connectors");
+  expect(el.querySelector("#hosts")).toBeNull();
   expect(el.querySelector("#youtube-settings")).not.toBeNull();
   await press("Media");
   // The model is picked in the selector, which a default here never changed once one was picked.
@@ -983,7 +1012,7 @@ it("lists the sections down the left in groups, with the open one named over its
   expect(nav.querySelector('a[aria-current="page"]')?.textContent).toBe("Models & accounts");
 });
 
-it.each([false, true])("opens Google Drive from the top-level Connectors section with computer linking available: %s", async available => {
+it.each([false, true])("opens Google Drive and YouTube from the top-level Connectors section with computer linking available: %s", async available => {
   linked.available = available;
   await open("/settings");
   const nav = el.querySelector('aside nav[aria-label="Settings sections"]')!;
@@ -995,6 +1024,7 @@ it.each([false, true])("opens Google Drive from the top-level Connectors section
   expect(link.getAttribute("aria-current")).toBe("page");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("Connectors");
   expect(el.querySelector('section[aria-label="Google Drive"] h2')?.textContent).toBe("Google Drive");
+  expect(el.querySelector("#youtube-settings")).not.toBeNull();
   expect(el.querySelector("#linked-settings")).toBeNull();
   await press("Media");
   expect(el.querySelector('section[aria-label="Google Drive"]')).toBeNull();
@@ -1273,6 +1303,23 @@ it("finds Google Drive in Connectors without requiring linked computers", async 
   await searchKey("Enter");
   expect(el.querySelector('a[aria-current="page"]')?.textContent).toBe("Connectors");
   await vi.waitFor(() => expect(el.querySelector("[data-settings-match]")?.getAttribute("aria-label")).toBe("Google Drive"));
+});
+
+it.each(["save configuration", "model configurations", "task model presets"])("finds Task models by %s", async query => {
+  await open();
+  await typeInto(settingsSearch(), query);
+  expect(results().map(row => row.textContent)).toContain("Task modelsModels & accounts");
+  await searchKey("Enter");
+  await vi.waitFor(() => expect(el.querySelector("[data-settings-match]")?.contains(el.querySelector("#task-models-heading"))).toBe(true));
+});
+
+it("finds the YouTube connection in Connectors and highlights its card", async () => {
+  await open("/settings#models");
+  await typeInto(settingsSearch(), "youtube");
+  expect(results().map(row => row.textContent)).toEqual(["YouTubeConnectors"]);
+  await searchKey("Enter");
+  expect(el.querySelector('a[aria-current="page"]')?.textContent).toBe("Connectors");
+  await vi.waitFor(() => expect(el.querySelector("[data-settings-match]")?.id).toBe("youtube-settings"));
 });
 
 it("honors hidden sections and still finds the setting that enables Learn", async () => {

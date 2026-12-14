@@ -59,6 +59,8 @@ export interface RunAgentOptions {
   extendedCacheTtl?: boolean;
   /** Launch the CLI with its own to-do tool on. The engine decides (`plan` in the task's prompt). */
   plan?: boolean;
+  /** Scarlet's tools (unprefixed) the run's helper agents may have; absent, no helpers (`helperTools` in the task's prompt). */
+  helperTools?: string[];
   /** The engine's words for the turn after Scarlet refused a tool, `{tool}` standing for its name (`refusedTool`). */
   refusedTool?: string;
   /** Per-task workspace. The agent may write temp files here. */

@@ -69,6 +69,7 @@ export const WsEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("media_import_access.updated"), preferencesChanged: z.literal(true).optional() }),
   z.object({ type: z.literal("watched_folders.updated"), projectId: Id }),
   z.object({ type: z.literal("devices.updated") }),
+  z.object({ type: z.literal("task_models.updated") }),
   z.object({ type: z.literal("activity.added"), projectId: Id.nullable(), entry: ActivityEntry }),
   z.object({
     type: z.literal("notification"),

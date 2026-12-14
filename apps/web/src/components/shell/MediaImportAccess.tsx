@@ -111,6 +111,7 @@ function ImportPermission({ request, decide }: {
               <dd className="mt-0.5"><bdi>{visibleName(change.before)}</bdi> → <bdi className="text-fg">{visibleName(change.after)}</bdi></dd>
             </div>)}
           </dl>
+          <p>Hearing, Vision and Image generation also sync across computers on the same Tailscale account. Each computer keeps its own speech transcription setting.</p>
           {request.preferences.cloudTranscription && <p className="text-warn">Audio will be sent to OpenAI for transcription.</p>}
           <p>These settings stay in effect until you change them. Future requests will ask again.</p>
         </> : <>

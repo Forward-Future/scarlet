@@ -6,7 +6,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { capturePage, graphicCoverage, graphicOver, hasChrome, isPublicIp, readCaptureMeta, renderGraphic, renderGraphicStill, runCapture, startPublicWebProxy } from "./index.js";
-import { resolveFfmpeg, spawnStats } from "./exec.js";
+import { resolveFfmpeg, spawnObserver, spawnStats } from "./exec.js";
 
 let dir: string;
 
@@ -43,6 +43,24 @@ describe("reading a graphic back", () => {
     expect(await graphicCoverage(movie, [0, 0.5], { width: 64, height: 64 })).toEqual([{ time: 0, box: null }, { time: 0.5, box: null }]);
     expect(await graphicCoverage(movie, [0], { width: 64, height: 64 }, { keepClear: [[10, 10, 90, 90]] }))
       .toEqual([{ time: 0, box: null, coveredPercent: [0] }]);
+  });
+
+  it("bounds simultaneous movie checks and keeps every sample in request order", async () => {
+    const file = await alphaMovie("checks.mov", "red@0.5");
+    const times = [0.6, 0.1, 0.4, 0.3, 0.5, 0.2, 0.1];
+    const previous = spawnObserver.spawned;
+    let active = 0, peak = 0;
+    spawnObserver.spawned = child => {
+      peak = Math.max(peak, ++active);
+      child.once("close", () => { active--; });
+    };
+    try {
+      const samples = await graphicCoverage(file, times, { width: 64, height: 64 });
+      expect(samples.map(s => s.time)).toEqual(times);
+      expect(samples.every(s => s.alphaShare && s.alphaShare > 0.45 && s.alphaShare < 0.55)).toBe(true);
+      expect(peak).toBe(3);
+      expect(active).toBe(0);
+    } finally { spawnObserver.spawned = previous; }
   });
 
   it("finds the whole frame drawn in an opaque graphic, measured at no less than two pixels", async () => {
@@ -181,6 +199,34 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
           `<h2 style="margin:0;height:1000px;background:rgb(${r},${g},${b})">Band ${i}</h2>`).join("")}</body></html>`);
         return;
       }
+      if (req.url === "/carousel") {
+        res.end(`<!doctype html><style>a { display:block; opacity:0 }</style>
+          <a href="https://x.com/Author/status/1234567890123456789?ref=track"><span>@author</span> My hands-on review</a>
+          <a href="https://x.com/else/status/2">@someone A different author</a>
+          <a href="https://x.com/wrong/status/3">@wrongHandle Partial match</a>
+          <a href="https://x.com/name/status/4">Read more</a>
+          <a href="https://x.com/name/status/5" style="visibility:hidden">@name Hidden</a>
+          <div aria-hidden="true"><a href="https://x.com/name/status/6">@name Hidden too</a></div>
+          <div hidden><a href="https://x.com/name/status/7">@name No layout</a></div>
+          <a href="https://x.com/name/status/8" style="height:0">@name Collapsed</a>`);
+        return;
+      }
+      if (req.url === "/posts") {
+        res.write(`<!doctype html><meta http-equiv="Content-Security-Policy" content="frame-src 'none'"><body>
+          <a href="https://twitter.com/author/status/1234567890123456789?tracking=discard">Tuesday</a>
+          <a href="https://x.com/author/status/1234567890123456789/video/1#info">Another link</a>
+          <iframe src="https://platform.twitter.com/embed/Tweet.html?theme=dark&amp;id=2345678901234567890"></iframe>
+          <a href="https://x.com.example.org/name/status/4">Wrong host</a>
+          <a href="https://user@x.com/author/status/5">Credentials</a>
+          <a href="https://x.com/user/status/123abc">Malformed</a>
+          <a href="https://x.com/user">Profile</a>
+          <a href="https://platform.twitter.com/embed/Tweet.html?id=10&amp;id=11">Ambiguous</a>
+          <span hidden><a href="https://x.com/user/status/6">Hidden</a></span>
+          <a style="opacity:0" href="https://x.com/user/status/7">Invisible</a>
+          <a href="https://b.example/?q=https://x.com/person/status/8">Not a post</a>`);
+        res.end();
+        return;
+      }
       if (req.url === "/quote") {
         res.end(`<!doctype html><meta charset="utf-8"><body style="margin:0;font:20px/30px monospace">
           <div style="display:none">Only these words</div>
@@ -205,11 +251,27 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
   });
   afterAll(() => new Promise<void>(resolve => server.close(() => resolve())));
 
+  it("finds a fading post card by its own author while ignoring invisible unrelated links", async () => {
+    const capture = await capturePage({ url: base + "/carousel", width: 760, height: 600 });
+    expect(capture.postLinks).toEqual(["https://x.com/Author/status/1234567890123456789"]);
+  });
+
+  it("reports linked and embedded post IDs without tracking data, duplicates or guesses", async () => {
+    const capture = await capturePage({ url: base + "/posts", width: 760, height: 600 });
+    expect(capture.text).toContain("Tuesday");
+    expect(capture.text).not.toContain("1234567890123456789");
+    expect(capture.postLinks).toEqual([
+      "https://x.com/author/status/1234567890123456789",
+      "https://platform.twitter.com/embed/Tweet.html?id=2345678901234567890",
+    ]);
+  });
+
   it("takes the whole page down to the height allowed, after any redirect, with its words and headings", async () => {
     const capture = await capturePage({ url: `${base}/moved`, width: 400, height: 300, fullPage: true, maxHeight: 1000 });
     expect(capture).toMatchObject({ title: "Field notes", url: `${base}/article`, width: 400, height: 1000, cssWidth: 400 });
     expect(capture.typography?.headingFontPx).toBeGreaterThanOrEqual(24);
     expect(capture.text).toContain("Words a reader sees.");
+    expect(capture.postLinks).toBeUndefined();
     expect(capture.quotes).toBeUndefined();
     expect(capture.png.readUInt32BE(16)).toBe(400);
     expect(capture.png.readUInt32BE(20)).toBe(1000);

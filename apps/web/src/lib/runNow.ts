@@ -59,7 +59,6 @@ export function runNow(events: readonly TaskEvent[], callTime?: CallTime): strin
       }
       case "log": {
         const kind = event.data?.kind;
-        if (kind === "init") return STARTING;
         if (kind === "reasoning") return "Thinking";
         if (kind === "connection") return "Reconnecting to the model";
         if (kind === "compaction") {
@@ -92,7 +91,7 @@ export function runNow(events: readonly TaskEvent[], callTime?: CallTime): strin
   return undefined;
 }
 
-/** What a run says before its first call. */
+/** Startup belongs to the task state. A session can open again mid-edit. */
 export const STARTING = "Getting started";
 
 /** True when the run's latest meaningful action is starting or polling a hand-off. */
@@ -133,6 +132,7 @@ function span(input: object, from = "start", to = "end") {
 function toolWords(name: string, raw: unknown, callTime?: CallTime): string | undefined {
   const input = raw && typeof raw === "object" ? raw : {};
   switch (name) {
+    case "web_search": case "search_web": return "Searching the web";
     case "project_get": return "Looking at the project";
     case "media_list": return "Looking through your footage";
     case "notes_list": return "Reading your notes";

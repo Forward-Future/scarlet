@@ -42,6 +42,35 @@ async function fixture() {
   return { file, asset, project, timeline, mediaRoot, pack };
 }
 
+it("reads transparent graphics a picture at a time without changing frames, alpha or timing", async () => {
+  const { file, project, timeline, mediaRoot } = await fixture();
+  for (const singleFrame of [true, false]) {
+    const graph = await buildFilterGraph(project, timeline, { start: .25, end: .5 }, { mediaRoot, singleFrame, pictureOnly: true });
+    try {
+      const input = graph.args.slice(0, graph.args.indexOf("-i"));
+      expect(input).toContain("-thread_type:v");
+      expect(input[input.indexOf("-thread_type:v") + 1]).toBe("slice");
+      const threads = Number(input[input.indexOf("-threads:v") + 1]);
+      expect(threads).toBeGreaterThan(0);
+      expect(threads).toBeLessThanOrEqual(8);
+      const read = async (options: string[]) => (await runCapture(resolveFfmpeg(), ["-v", "error",
+        ...options, "-ss", "0.25", "-i", file, "-frames:v", singleFrame ? "1" : "6", "-pix_fmt", "yuva444p12le",
+        "-f", "framemd5", "-"])).stdout;
+      expect(await read(["-thread_type:v", "slice", "-threads:v", String(threads)])).toEqual(await read([]));
+    } finally { await graph.cleanup(); }
+  }
+});
+
+it("leaves the decoder of an imported MOV with unknown alpha codec alone", async () => {
+  const { asset, project, timeline, mediaRoot } = await fixture();
+  asset.kind = "video";
+  delete asset.graphic;
+  const graph = await buildFilterGraph(project, timeline, { start: .25, end: .5 }, { mediaRoot, pictureOnly: true });
+  try {
+    expect(graph.args.slice(0, graph.args.indexOf("-i"))).not.toContain("-thread_type:v");
+  } finally { await graph.cleanup(); }
+});
+
 describe.skipIf(!seekableGraphicsSupported())("packed graphic inputs", () => {
   it("restores an eligible library movie only on async reads, leaving linked files and unrelated recordings alone", async () => {
     const { file, asset, mediaRoot, pack } = await fixture();
