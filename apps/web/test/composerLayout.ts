@@ -27,7 +27,12 @@ export function checkComposerLayout(states: string[]) {
     const target = rail.querySelector(".composer-picked-target .composer-aim-time");
     const rangeLeft = target?.textContent.includes("–") ? target.getBoundingClientRect().left : null;
     const title = rail.querySelector(".composer-input > .composer-aim-line");
-    return { rangeLeft, layout: {
+    const dock = rail.querySelector(".simple-thread > .composer-dock");
+    const divider = dock && {
+      line: getComputedStyle(dock).borderTopWidth,
+      gap: box.top - dock.getBoundingClientRect().top - dock.clientTop,
+    };
+    return { rangeLeft, divider, layout: {
       top: box.top, bottom: box.bottom, left: box.left, width: box.width, inset, text,
       titleOffset: title ? title.getBoundingClientRect().top - box.top : 0,
       send: point(".composer-send"), mic: point(".mic-ready"), attach: point(".composer-attach"),
@@ -41,7 +46,8 @@ export function checkComposerLayout(states: string[]) {
     expect(first.bottom).toBe(788);
     expect(first.inset).toBe(10);
     const rangeStarts = new Set<number>();
-    for (const { rangeLeft, layout } of states) {
+    for (const { rangeLeft, divider, layout } of states) {
+      if (divider) expect(divider).toEqual({ line: "1px", gap: 12 });
       expect(layout).toEqual(first);
       if (rangeLeft !== null) rangeStarts.add(rangeLeft);
     }
