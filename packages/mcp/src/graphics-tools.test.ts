@@ -106,11 +106,55 @@ describe("relativeLinks", () => {
 });
 
 describe("graphic_render", () => {
+  const normalEdit = editTask({ kind: "edit", context: { dialogueOperation: "none" } });
+  const graphicHelp = async (task?: Task) => {
+    const c = await connect({ task, capabilities: { ...full, briefTools: true } });
+    const index = (await c.listTools()).tools.find(t => t.name === "tool_call")!.description!;
+    const help = texts(await call(c, "tool_help", { name: "graphic_render" })).join("");
+    return { index, help };
+  };
+
+  it("keeps the ordinary listing stable and offers layout checks in the graphic parameters", async () => {
+    const edit = await graphicHelp(normalEdit);
+    expect(edit.index).toContain("graphic_render: Draw a motion graphic");
+    expect(edit.index).not.toContain("previewOnly");
+    expect(edit.help).toContain("previewOnly");
+    const graphics = editTask({ kind: "hand_off", context: { dialogueOperation: "none", handOff: { typeId: "motion-graphics", name: "Titles", brief: "Draw the title" } } });
+    expect((await graphicHelp(graphics)).help).toContain("previewOnly");
+  });
+
+  it.each([
+    ["first cut", editTask({ kind: "edit", context: { dialogueOperation: "first-cut" } })],
+    ["pauses", editTask({ kind: "note", context: { dialogueOperation: "local-pauses" } })],
+    ["cut revision", editTask({ kind: "revise", context: { dialogueOperation: "none", cutIndex: 0 } })],
+    ["staged cut", editTask({ kind: "revise", context: { dialogueOperation: "none" }, stagedCutRevision: true })],
+    ["review of all cuts", editTask({ kind: "edit", context: { dialogueOperation: "none", reviewAllCuts: true } })],
+    ["conflicting cut", editTask({ kind: "revise", context: { dialogueOperation: "none" }, cutConflict: { version: "ver_1" } })],
+    ["handoff during a dialogue pass", editTask({ kind: "hand_off", context: {
+      dialogueOperation: "first-cut", handOff: { typeId: "motion-graphics", name: "Titles", brief: "Draw" },
+    } })],
+    ["older edit", editTask({ kind: "edit", context: {} })],
+    ["other hand-off", editTask({ kind: "hand_off", context: { dialogueOperation: "none", handOff: { typeId: "dialogue", name: "Talk", brief: "Trim" } } })],
+    ["standalone", undefined],
+  ] as const)("keeps previews out of %s and never turns a draft into a full save", async (_, task) => {
+    const { index, help } = await graphicHelp(task);
+    expect(index).not.toContain("previewOnly");
+    expect(help).toContain("Draw a motion graphic");
+    expect(help).not.toContain("previewOnly");
+    const c = await connect({ task });
+    const graphic = (await c.listTools()).tools.find(t => t.name === "graphic_render")!;
+    expect(graphic.inputSchema.properties).not.toHaveProperty("previewOnly");
+    const draft = await call(c, "graphic_render", { html: "<p>Draft</p>", duration: 1, previewOnly: true });
+    expect(draft.isError).toBe(true);
+    expect(sentTo("POST /projects/prj_1/graphics")).toHaveLength(0);
+    expect(sentTo("POST /projects/prj_1/graphics/preview")).toHaveLength(0);
+  });
+
   it("tries a layout without importing it, then renders the chosen version through the ordinary path", async () => {
     const page = { html: "<p>Demo</p>", duration: 4, checkTimes: [0.5, 2], checkAt: 7 };
     routes["POST /projects/prj_1/graphics/preview"] = () => renderResult({ previewOnly: true, media: undefined, source: undefined });
     routes["POST /projects/prj_1/graphics"] = () => renderResult();
-    const c = await connect();
+    const c = await connect({ task: normalEdit });
     const draft = await call(c, "graphic_render", { ...page, previewOnly: true });
     expect(firstJson(draft)).toMatchObject({ added: false, previewOnly: true, preview: expect.stringContaining("Motion") });
     expect(firstJson(draft)).not.toHaveProperty("mediaId");
@@ -119,7 +163,7 @@ describe("graphic_render", () => {
     const final = await call(c, "graphic_render", page);
     expect(firstJson(final)).toMatchObject({ mediaId: "med_gfx" });
     expect(firstJson(final)).not.toHaveProperty("previewOnly");
-    const forms = sent.map(s => s.init!.body as FormData);
+    const forms = sent.flatMap(s => s.init?.body instanceof FormData ? [s.init.body] : []);
     expect(forms).toHaveLength(2);
     expect(forms[0]!.get("options")).toEqual(forms[1]!.get("options"));
     expect(await (forms[0]!.get("html") as Blob).text()).toEqual(page.html);
@@ -130,7 +174,7 @@ describe("graphic_render", () => {
     routes["GET /projects/prj_1/graphics/jobs/grj_layout"] = () => renderResult({
       previewOnly: true, media: undefined, source: undefined, missingFonts: [{ family: "Brand", sample: "Hi" }], installedFonts: ["Arial"],
     });
-    const c = await connect();
+    const c = await connect({ task: normalEdit });
     const pending = firstJson(await call(c, "graphic_render", { html: "<p>Hi</p>", duration: 1, previewOnly: true }));
     expect(pending.jobId).toBe("grj_layout");
     expect((await call(c, "graphic_render", { jobId: pending.jobId, previewOnly: true })).isError).toBe(true);

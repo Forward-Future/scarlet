@@ -318,7 +318,10 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(savedHtml).toContain('<div class="ff-byline" style="display:none !important"></div>');
 
     // Even an exact cache hit must keep the layout preview separate from placeable media.
-    const preview = await call("graphic_render", {
+    const { task } = await api.createTask(projectId, { kind: "edit", agent: "claude", instruction: "Try this title" });
+    const running = workspace.ctx.repos.tasks.put({ ...task, state: "running", startedAt: new Date().toISOString() });
+    const tryLayout = await session(agentCapabilities("claude"), running);
+    const preview = await tryLayout("graphic_render", {
       styleGuideId: createdGuide.styleGuide.id, graphicId: "gfx_ff_full_article",
       name: "CIRG statement", duration: 0.6, fields, previewOnly: true,
     });
