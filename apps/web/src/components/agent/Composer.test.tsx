@@ -2923,6 +2923,7 @@ it("shows a model status notice, blocks silent send when explicit Vision is sign
     expect(useProjectStore.getState().createTask).not.toHaveBeenCalled();
     const alert = container.querySelector('[role="alert"]')!;
     expect(alert.textContent).toContain("Gemini is signed out on Mac Studio");
+    expect(container.querySelector(".composer-model-notice")).toBeNull();
     const proceed = [...alert.querySelectorAll("button")].find(b => b.textContent?.includes("Edit without Vision"))!;
     expect(proceed).toBeDefined();
     expect(alert.querySelectorAll("button")).toHaveLength(1);
@@ -3020,4 +3021,56 @@ it("keeps files, media and a marked frame with their draft when answering anothe
   expect(container.textContent).toContain(attachment.name);
   expect(container.textContent).toContain(source.name);
   expect(container.textContent).toContain("Marked frame 0:07");
+});
+
+it("shows one explanation per missing model, clears it after a switch and keeps the unsent draft", async () => {
+  const studioId = "2f1b15a7-5282-4989-9b16-2fb18f7114c5";
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue(studioId);
+  const host = { ...db.hosts[0]!, online: true, agents: [
+    { id: "claude" as const, installed: true, loggedIn: true, models: ["editor"] },
+    { id: "gemini" as const, installed: true, loggedIn: true, models: ["gemini-4-neon"] },
+  ] };
+  useHostsStore.setState({ hosts: [host], status: "ready", modelSettings: {
+    listening: "codex:missing", watching: "codex:missing", taskModels: [],
+  } });
+  const select = (chatModel: NonNullable<ProjectData["project"]["chatModel"]>) =>
+    useProjectStore.setState({ current: { ...current, project: { ...project, chatModel } } });
+  select({ agent: "claude", model: "editor" });
+  await show({ modelPicker: false });
+  await type("Keep the last take");
+  const box = () => container.querySelector(".composer-dock")!.textContent!;
+  expect(box().match(/missing/g)).toHaveLength(1);
+  expect(box()).toMatch(/Vision.*Hearing/);
+  await submit();
+  expect(box().match(/missing/g)).toHaveLength(1);
+  expect(box().match(/Linked device/g)).toHaveLength(1);
+  expect(container.querySelector("[data-send-without-helpers]")).toBeTruthy();
+  await act(async () => select({ agent: "gemini", model: "gemini-4-neon" }));
+  expect(box()).not.toContain("missing");
+  expect(container.querySelector("[data-send-without-helpers]")).toBeNull();
+  expect(useUiStore.getState().agentDraft).toBe("Keep the last take");
+  expect(useProjectStore.getState().createTask).not.toHaveBeenCalled();
+});
+
+it("clears a late model refusal after the project switches without hiding a different send failure", async () => {
+  const create = vi.mocked(useProjectStore.getState().createTask);
+  const choose = async (model: string) => act(async () => {
+    useProjectStore.setState({ current: { ...current, project: { ...project, chatModel: { agent: "claude", model } } } });
+  });
+  await choose("opus");
+  await show({ modelPicker: false });
+  await type("Tighten the opening");
+  create.mockRejectedValueOnce(new ScarletApiError(409, "selected_model_unavailable", "The editor is unavailable."));
+  await submit();
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("The editor is unavailable.");
+  await choose("sonnet");
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(useUiStore.getState().agentDraft).toBe("Tighten the opening");
+  await choose("opus");
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  await choose("sonnet");
+  create.mockRejectedValueOnce(new Error("Connection lost."));
+  await submit();
+  await choose("opus");
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Connection lost.");
 });

@@ -549,7 +549,7 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
       >
         {setup === "send" || setup === "subscription" ? <DraftSignIn onReady={closeSetup} /> : setup === "models" ? (
           <div className="space-y-4">
-            <ModelSettings onSignIn={() => useUiStore.getState().setAgentSetupOpen(true)} />
+            <ModelSettings projectOpen onSignIn={() => useUiStore.getState().setAgentSetupOpen(true)} />
             <ProviderSettings />
           </div>
         ) : (

@@ -32,6 +32,10 @@ Replies and preview errors keep the names and versions of video tools the editor
 
 A failed request has **Report this problem** under its explanation. While a request is running, the [report prompt](report-a-problem.md) clears as soon as a step, a transcript or work handed off to another task advances.
 
+When a send fails because of a model, the message box gives one explanation per unavailable model or account. The warning clears after a working selection and the unsent draft stays in place (2026-12-14).
+
+If Scarlet can’t apply fixes from final review, the conversation says **Couldn’t apply review fixes** and **Your edit is saved**. Retry uses the saved findings and leaves the original edit in place. When the project’s model or a required Hearing or Vision model is unavailable, **Retry with…** or **Resume with…** offers compatible models for just this request, including others from the same provider. Changing the project model updates the warning. Retry or Resume becomes available as soon as a working choice is saved.
+
 After repeated quick failures that save nothing, the remaining requests for that model in the project stay in order and say “On hold” in the chat and Working. The queue says “Edits held after repeated failures” with Resume. The editor can choose a different model before resuming. Pausing the whole project still shows “Editing paused”.
 
 Unsent messages, their targets, marked frames and references to attached files stay with their computer and conversation across launches. Opening a project never sends a draft. Scarlet waits for a send, attachment copy or dictation to finish before quitting. A live microphone recording stays in memory and needs a decision before quitting.

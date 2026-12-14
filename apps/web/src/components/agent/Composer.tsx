@@ -1,6 +1,6 @@
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { AGENT_LABEL, ELEVENLABS_RETRY_RECORDING, LIVE_DICTATION_PATH, LIVE_DICTATION_RECORD_AGAIN, agentTarget, expectedQuestionOf, inspectSelectedModels,
+import { ELEVENLABS_RETRY_RECORDING, LIVE_DICTATION_PATH, LIVE_DICTATION_RECORD_AGAIN, agentTarget, expectedQuestionOf, inspectSelectedModels,
   type PictureMarks, type SelectedModelIssue, type Task, type TaskAttachment } from "@scarlet/shared";
 import { canStartCutReview, cutSummary, type Note, type Project } from "@scarlet/timeline";
 import { recordEditReview, requestPosition } from "../../lib/editReviews";
@@ -35,6 +35,7 @@ import { commandStyleGuideIds } from "../../stores/styleGuides";
 import { draftInserter, editTargetAt, markedRangeOf, momentPicker, pointOf, spliceDraft, useUiStore, withMarkedRange, type AgentContext } from "../../stores/ui";
 import { Icon, Spinner, InlineError } from "../ui/primitives";
 import { AgentChip, CONNECTING_REASON, runChoiceDiffers, useAgentAvailability, useModelsConnecting } from "./AgentChip";
+import { modelIssueSummary, modelRequestError, modelSelectionKey } from "./modelWarnings";
 import { SkillCommandInput, type PromptHint } from "./SkillCommandInput";
 import { MicButton, type MicActivityState } from "./MicButton";
 import { AimTimecode, ComposerAim, type AimItem } from "./ComposerAim";
@@ -193,7 +194,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   const dictate = useUiStore(s => s.dictate);
   const answerTask = useProjectStore((s) => s.answerTask);
   const focusTick = useUiStore((s) => s.composerFocus);
-  const [error, setError] = useState("");
+  const [failureMessage, setError] = useState<string | { selection: string; text: string }>("");
   // Enter was pressed with no agent or model to send to. The line under the box says why for as long as that is so.
   const [refused, setRefused] = useState(false);
   // Enter was pressed while an explicitly selected Vision or Hearing model was unavailable on the target computer.
@@ -217,9 +218,20 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   // While Scarlet is still finding its models the header says "Connecting…", and the box says the same, not "Sign in".
   const specificUnavailableReason = availability.missing && modelReport.mainIssue
     ? modelReport.mainIssue.reason === "model_unavailable"
-      ? `This project’s model is unavailable${remoteComputerName ? ` on ${remoteComputerName}` : ""} (${modelReport.mainIssue.modelLabel}). Choose another model.`
+      ? `This project’s model is unavailable${remoteComputerName ? ` on ${remoteComputerName}` : ""}. Choose another model above the chat.`
       : `${modelReport.mainIssue.message} Choose another model.`
     : availability.unavailableReason;
+  // A late response for a previous selection must not follow the editor to a working model.
+  const selection = project.id + modelSelectionKey(effective ?? availability.pick, modelSettings, modelReport);
+  const error = typeof failureMessage === "string" ? failureMessage
+    : failureMessage.selection === selection ? failureMessage.text : "";
+  useEffect(() => {
+    if (typeof failureMessage !== "string" && failureMessage.selection !== selection) setError("");
+  }, [failureMessage, selection]);
+  const showSendFailure = (cause: unknown) => {
+    const text = modelRequestError(cause);
+    setError(text ? { selection, text } : errorMessage(cause));
+  };
   const localHost = useLocalHost();
   const connecting = useModelsConnecting(availability, localHost);
   const unavailableReason = connecting ? CONNECTING_REASON : specificUnavailableReason;
@@ -302,7 +314,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
       if (session.request) await request.onSave(text, skillIds);
     } catch (e) {
       requestLog("send-failed", { how: "reword", task: request.id, ...failure(e) }, "warn");
-      if (session.request) setError(errorMessage(e));
+      if (session.request) showSendFailure(e);
       throw e;
     } finally {
       setBusy(false);
@@ -323,6 +335,9 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   // An answer goes to the agent that asked. Anything else needs an agent and a model to send to.
   // A note goes to no model, so it can be saved with none signed in.
   const unavailable = !noteMode && none && (!question || availability.missing);
+  useEffect(() => {
+    if (!unavailable) setRefused(false);
+  }, [unavailable]);
   // Only a signed-out local project can be fixed here. Refreshing, offline and pinned models keep their own recovery.
   const signInToSend = unavailable && !rewording && !IS_MOCK && !activeComputer.remote && !connecting && availability.needsSignIn
     && localHost?.agents.some(a => canSignIn(a.id)) && !localHost.agents.some(isConfiguredAgent);
@@ -344,21 +359,8 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     if (!allNoticeIssues.length) return null;
     const blocking = blockingHelperIssues.length > 0;
     if (!blocking && dismissedNoticeKey === noticeKey) return null;
-    const uniqueAgents = [...new Set(allNoticeIssues.map((i) => i.agent).filter(Boolean))];
-    const uniqueRoles = [...new Set(allNoticeIssues.map((i) => i.roleLabel))];
-    const where = remoteComputerName ? ` on ${remoteComputerName}` : "";
-    let text: string;
-    if (uniqueAgents.length === 1 && allNoticeIssues.every((i) => i.reason === "signed_out")) {
-      const provider = AGENT_LABEL[uniqueAgents[0]!];
-      const rolesText = uniqueRoles.length > 1
-        ? `${uniqueRoles.slice(0, -1).join(", ")} and ${uniqueRoles.at(-1)}`
-        : uniqueRoles[0]!;
-      const verb = blocking || allNoticeIssues.some((i) => i.explicit) ? "can’t run" : uniqueRoles.length > 1 ? "aren’t available" : "isn’t available";
-      text = `${provider} is signed out${where} — ${rolesText} ${verb}.`;
-    } else {
-      text = allNoticeIssues.map((i) => i.message).join(" ");
-    }
-    return { text, blocking, title: allNoticeIssues.map((i) => i.message).join(" ") };
+    const text = modelIssueSummary(allNoticeIssues, remoteComputerName);
+    return { text, blocking };
   }, [allNoticeIssues, blockingHelperIssues.length, dismissedNoticeKey, noticeKey, remoteComputerName]);
   const missingHelperRolesLabel = useMemo(() => {
     const roles = [...new Set(blockingHelperIssues.map((i) => i.roleLabel))];
@@ -556,7 +558,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     } catch (e) {
       // The words stay in the box, with the reason under it.
       requestLog("send-failed", { how: "typed", chars: text.length, ...failure(e) }, "warn");
-      setError(errorMessage(e));
+      showSendFailure(e);
       throw e;
     } finally {
       if (question) onSendingAnswer?.();
@@ -580,7 +582,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
       if (boxIsFree()) onSent?.();
     } catch (e) {
       requestLog("send-failed", { how: "choice", ...failure(e) }, "warn");
-      setError(errorMessage(e));
+      showSendFailure(e);
       throw e;
     } finally {
       setBusy(false);
@@ -900,7 +902,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     voiceBar && (!hasDraft && !wordTag ? "is-voice-only" : "is-voice-docked"),
   ].filter(Boolean).join(" ");
   const helperBlockedReason = helperBlocked && blockingHelperIssues.length > 0
-    ? blockingHelperIssues.map((i) => i.message).join(" ")
+    ? modelIssueSummary(blockingHelperIssues, remoteComputerName)
     : "";
   const errorText = error || (refused && unavailable && unavailableReason) || helperBlockedReason || "";
 
@@ -995,8 +997,8 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
         </div>}
       </div>}
       {/* Selected helper / provider unavailability notice above the box so signed-out Vision/Hearing/Task models are never a surprise. */}
-      {modelNotice && !asked && (
-        <div className="composer-model-notice" role="status" data-composer-model-notice title={modelNotice.title}>
+      {modelNotice && !asked && !helperBlockedReason && !(error && typeof failureMessage !== "string") && (
+        <div className="composer-model-notice" role="status" data-composer-model-notice>
           <span className="composer-ask-dot" aria-hidden />
           <span className="composer-model-notice-text">{modelNotice.text}</span>
           {!activeComputer.remote && <button

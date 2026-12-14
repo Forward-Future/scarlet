@@ -3,14 +3,15 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentHost } from "@scarlet/shared";
 import * as client from "../lib/client";
 import { api } from "../lib/client";
+import { buildDb } from "../lib/mock/fixtures";
 import { desktop } from "../lib/desktop";
 import { useHostsStore } from "./hosts";
 
 const host = (id: string, online = true) => ({ id, name: id, online, agents: [] }) as unknown as AgentHost;
 const ids = () => useHostsStore.getState().hosts.map(h => `${h.id}${h.online ? "" : " (offline)"}`).sort();
-function deferred() {
-  let resolve!: (value: { hosts: AgentHost[] }) => void, reject!: (err: Error) => void;
-  const promise = new Promise<{ hosts: AgentHost[] }>((res, rej) => { resolve = res; reject = rej; });
+function deferred<T = { hosts: AgentHost[] }>() {
+  let resolve!: (value: T) => void, reject!: (err: Error) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
   return { promise, resolve, reject };
 }
 
@@ -122,4 +123,23 @@ it("refreshes remote models from the remote computer without re-scanning this co
   expect(localScan).not.toHaveBeenCalled();
   expect(read).toHaveBeenCalledTimes(1);
   expect(useHostsStore.getState().hosts).toEqual([readyHost]);
+});
+
+it("waits for refreshed helper choices and ignores older settings that arrive after the refresh", async () => {
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue("2f1b15a7-5282-4989-9b16-2fb18f7114c5");
+  const settings = buildDb().settings;
+  const old = deferred<Awaited<ReturnType<typeof api.settings>>>();
+  const fresh = deferred<Awaited<ReturnType<typeof api.settings>>>();
+  vi.spyOn(api, "settings").mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise);
+  vi.spyOn(api, "hosts").mockResolvedValue({ hosts: [] });
+  const first = useHostsStore.getState().load();
+  const refresh = useHostsStore.getState().refreshModels();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(useHostsStore.getState().refreshingModels).toBe(true);
+  fresh.resolve({ settings: { ...settings, watching: "auto" } });
+  await refresh;
+  expect(useHostsStore.getState().modelSettings?.watching).toBe("auto");
+  old.resolve({ settings: { ...settings, watching: "codex:missing" } });
+  await first;
+  expect(useHostsStore.getState().modelSettings?.watching).toBe("auto");
 });

@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fullRenderContext, Task, type ThreadEdit } from "@scarlet/shared";
+import { fullRenderContext, ScarletApiError, Task, type ThreadEdit } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { buildThreads } from "../../lib/threads";
@@ -226,9 +226,9 @@ describe("a redraw of the workspace that has nothing to do with the requests", (
     await act(async () => recover.click());
     expect(retryTask).toHaveBeenLastCalledWith(failed.id, { agent: "codex", model: "gpt-6-astra" });
     await choose("ollama", "offline");
-    await act(async () => recover.click());
+    expect(recover.isConnected).toBe(false);
     expect(retryTask).toHaveBeenCalledTimes(2);
-    expect(container.textContent).toContain("model is unavailable");
+    expect(container.querySelector('.unit[data-run="failed"] [aria-label="Retry with another model"]')).toBeTruthy();
   });
 
   async function failEdit(error: string, resume = false) {
@@ -249,6 +249,101 @@ describe("a redraw of the workspace that has nothing to do with the requests", (
     const run = container.querySelector<HTMLElement>(`.unit[data-run="${failed.resumeRootId ?? failed.id}"]`)!;
     return { retryTask, run, pinned, other: other! };
   }
+
+  async function failReviewFix() {
+    const device = "22222222-2222-4222-8222-222222222222";
+    localStorage.setItem("scarlet.device." + device, "Studio");
+    vi.spyOn(client, "activeDevice", "get").mockReturnValue(device);
+    await open();
+    const retryTask = vi.fn().mockResolvedValue(undefined);
+    const pinned = { agent: "claude" as const, model: "missing" };
+    const repair = Task.parse({ id: "repair", projectId: PRJ, kind: "edit", ...pinned,
+      instruction: "Fix problems found in final review", state: "failed", error: "Missing isn’t available on Studio.",
+      createdBy: { type: "scarlet", name: "Scarlet" }, createdAt: "2026-11-24T11:00:00.000Z",
+      context: { threadId: "task_0", reviewRepair: { reviewId: "check", version: "v1", asked: "Request 0",
+        answers: [], findings: [{ start: 1, check: "A repeated word." }] } } });
+    await act(async () => {
+      useHostsStore.setState({ refreshQuota: vi.fn().mockResolvedValue(undefined) });
+      useProjectStore.setState(s => ({ retryTask, current: s.current && { ...s.current,
+        project: { ...s.current.project, chatModel: pinned }, tasks: [...s.current.tasks, repair] } }));
+    });
+    return { retryTask, pinned, run: container.querySelector<HTMLElement>('.unit[data-run="repair"]')! };
+  }
+
+  it("keeps the edit and offers another model from the same provider for just the failed review fixes", async () => {
+    const { run, pinned, retryTask } = await failReviewFix();
+    expect(run.textContent).toContain("Your edit is saved");
+    expect(run.textContent).toContain("Couldn’t apply review fixes");
+    expect(run.textContent).not.toMatch(/Nothing saved|Fix problems found in final review/);
+    expect(run.textContent?.match(/available/gi)).toHaveLength(1);
+    expect(run.textContent).toContain("Studio");
+    expect([...run.querySelectorAll("button")].some(b => b.textContent === "Retry")).toBe(false);
+    await act(async () => run.querySelector<HTMLButtonElement>('[aria-label="Retry with another model"]')!.click());
+    const rows = [...run.querySelectorAll<HTMLButtonElement>('[aria-label="Models"] [role="radio"]')];
+    await act(async () => rows.find(row => row.textContent?.includes("Opus"))!.click());
+    expect(retryTask).not.toHaveBeenCalled();
+    await act(async () => [...run.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent === "Retry")!.click());
+    expect(retryTask).toHaveBeenCalledExactlyOnceWith("repair", { agent: "claude", model: "opus" });
+    expect(useProjectStore.getState().current?.project.chatModel).toEqual(pinned);
+  });
+
+  it("clears the old model warning and retries only the review fixes with the new project selection", async () => {
+    const { run, retryTask } = await failReviewFix();
+    const pick = { agent: "claude" as const, model: "opus" };
+    await act(async () => useProjectStore.setState(s => ({ current: s.current && { ...s.current,
+      project: { ...s.current.project, chatModel: pick }, savingModel: true } })));
+    expect(run.textContent).not.toMatch(/isn’t available|unavailable/);
+    expect(run.querySelector('[aria-label="Retry with another model"]')).toBeNull();
+    const retry = [...run.querySelectorAll("button")].find(b => b.textContent === "Retry")!;
+    expect(retry.disabled).toBe(true);
+    await act(async () => useProjectStore.setState(s => ({ current: s.current && { ...s.current, savingModel: false } })));
+    await act(async () => retry.click());
+    expect(retryTask).toHaveBeenCalledExactlyOnceWith("repair", pick);
+    expect(api.createTask).not.toHaveBeenCalled();
+  });
+
+  it("offers a model that can handle the review fixes when the new selection needs missing helpers", async () => {
+    const { run } = await failReviewFix();
+    await act(async () => {
+      useHostsStore.setState(s => ({ modelSettings: { listening: "codex:missing", watching: "codex:missing" },
+        hosts: s.hosts.map(h => ({ ...h, agents: h.agents.map(a => a.id === "gemini" ? {
+          ...a, loggedIn: true, model: "gemini-4-neon", models: ["gemini-4-neon"],
+        } : a) })) }));
+      useProjectStore.setState(s => ({ current: s.current && { ...s.current,
+        project: { ...s.current.project, chatModel: { agent: "claude", model: "opus" } } } }));
+    });
+    expect(run.textContent?.match(/available/gi)).toHaveLength(1);
+    expect(run.textContent).toMatch(/Vision.*Hearing/);
+    await act(async () => run.querySelector<HTMLButtonElement>('[aria-label="Retry with another model"]')!.click());
+    const models = run.querySelector('[aria-label="Models"]')!;
+    expect(models.textContent).toContain("gemini-4-neon");
+    expect(models.textContent).not.toContain("Opus");
+  });
+
+  it.each(["project", "helper", "one-off model", "account", "project availability"])("clears the single retry error after a %s change", async change => {
+    const { run, retryTask } = await failReviewFix();
+    retryTask.mockRejectedValueOnce(new ScarletApiError(409, "selected_model_unavailable", "Opus isn’t available on Studio."));
+    await act(async () => run.querySelector<HTMLButtonElement>('[aria-label="Retry with another model"]')!.click());
+    await act(async () => [...run.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent?.includes("Opus"))!.click());
+    await act(async () => [...run.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent === "Retry")!.click());
+    expect(run.textContent).toContain("Opus isn’t available on Studio.");
+    expect(run.textContent?.match(/available/gi)).toHaveLength(1);
+    await act(async () => useHostsStore.setState(s => ({ hosts: s.hosts.map(h => ({ ...h, lastSeenAt: new Date().toISOString() })) })));
+    expect(run.textContent).toContain("Opus isn’t available on Studio.");
+    await act(async () => {
+      if (change === "project") useProjectStore.setState(s => ({ current: s.current && { ...s.current,
+        project: { ...s.current.project, chatModel: { agent: "claude", model: "sonnet" } } } }));
+      else if (change === "helper") useHostsStore.setState({ modelSettings: { watching: "off" } });
+      else useHostsStore.setState(s => ({ hosts: s.hosts.map(h => ({ ...h, agents: h.agents.map(a => {
+        if (a.id !== "claude") return a;
+        if (change === "account") return { ...a, loggedIn: false };
+        if (change === "project availability") return { ...a, models: [...a.models ?? [], "missing"] };
+        return { ...a, model: "sonnet", models: ["sonnet"] };
+      }) })) }));
+    });
+    expect(run.textContent).not.toContain("Opus isn’t available on Studio.");
+    if (change === "project" || change === "project availability") expect(run.textContent).not.toMatch(/available/);
+  });
 
   it("keeps a regular retry for a connection failure", async () => {
     const { run } = await failEdit("Connection lost");

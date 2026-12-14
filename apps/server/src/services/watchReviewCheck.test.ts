@@ -10,6 +10,7 @@ import { accessToken, localUser } from "../auth.js";
 import { flagEdit, keepEdits, proposeChange, rejectChange, submitDialogueCuts } from "./changes.js";
 import * as pictureCuts from "./pictureCuts.js";
 import { hostTaskPrompt, taskPrompt } from "./taskPrompts.js";
+import { retryTask } from "./taskRecovery.js";
 import { appendTaskEvent, completeTask, createTask, saveTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
 import { visualReviewContext } from "./betweenVisuals.js";
@@ -1355,11 +1356,21 @@ it("protects a later insert between the review handles and still repairs the shi
 });
 
 it("keeps a repair retryable without blocking later requests when the editing model signs out", () => {
-  const { task } = setupEditWithWatch("none");
+  const { task, watchedVersion } = setupEditWithWatch("none");
   done(task, "Done");
   app.ctx.repos.hosts.put({ id: "host", userId: "editor", name: "Desktop", platform: "test", online: true,
-    lastSeenAt: new Date().toISOString(), agents: [{ id: "codex", installed: true, loggedIn: false }] });
+    lastSeenAt: new Date().toISOString(), agents: [
+      { id: "codex", installed: true, loggedIn: false },
+      { id: "claude", installed: true, loggedIn: true, models: ["opus"] },
+    ] });
   done(checks()[0]!, JSON.stringify([{ start: 5, end: 6, check: "A word plays twice." }]));
   expect(reviewRepairs()).toMatchObject([{ state: "failed", error: expect.stringMatching(/signed out/i) }]);
   expect(reviewNotes()).toEqual([]);
+  const failed = reviewRepairs()[0]!;
+  const retry = retryTask(app.ctx, failed.id, { agent: "claude", model: "opus" });
+  expect(retry).toMatchObject({ state: "queued", agent: "claude", model: "opus",
+    context: { threadId: task.id, reviewRepair: { version: watchedVersion, findings: [{ check: "A word plays twice." }] } } });
+  expect(retry.context.reviewRepair).toEqual(failed.context.reviewRepair);
+  expect(app.ctx.repos.tasks.get(task.id)).toMatchObject({ state: "done" });
+  expect(head().version).toBe(watchedVersion);
 });

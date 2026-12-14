@@ -235,7 +235,13 @@ export function threadConversation(thread: Thread, notes: Note[], events: Record
       ? t.instruction.slice(FIRST_CUT_INSTRUCTION.length).trim() : requestText(t);
     if (t.resumeRootId) out.push({ kind: "system", at: t.createdAt ?? "", text: "Edit resumed." });
     // Scarlet's redo of a suggestion has no words of its own here: the suggestion says what is happening to it, below.
-    else if (author.type === "scarlet") { if (!isRedo(t)) out.push({ kind: "system", at: t.createdAt ?? "", text: isRecheck(t) ? RECHECK_WORDS : requested, tone: "warn" }); }
+    else if (author.type === "scarlet") {
+      // The failure heading or an identical result already names the review fixes.
+      const namedReview = t.context.reviewRepair && (t.state === "failed" || (t.state === "done" && t.summary === requested));
+      if (!isRedo(t) && !namedReview) {
+        out.push({ kind: "system", at: t.createdAt ?? "", text: isRecheck(t) ? RECHECK_WORDS : requested, tone: "warn" });
+      }
+    }
     else if (requested && requested !== "Make first cut") {
       out.push({ kind: "request", at: t.createdAt ?? "", text: requested, author, revisionLabel: revisionTarget(t, thread.changes) });
     }
