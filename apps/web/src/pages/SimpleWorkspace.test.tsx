@@ -1864,6 +1864,28 @@ it("keeps the review bar red for a tool Keep but clears it for an editor Keep", 
   expect(dots()).toEqual(["1150px"]);
 });
 
+for (const reviews of [false, true]) {
+  it(`keeps the scrub bar visible while Scarlet saves an edit (review rows ${reviews ? "on" : "off"})`, async () => {
+    if (reviews) enableReviewBar();
+    else sizeScrubber();
+    appliedEdits();
+    await show();
+    const bar = () => container.querySelector(".watch-viewport > .review-bar .review-bar-slider");
+    const original = bar()!;
+    expect(original.getAttribute("aria-valuemax")).toBe("16");
+    // The save reaches the workspace before the updated timeline.
+    await event(d => ({ ...d, project: { ...d.project, head: "ver_shorter" } }));
+    expect(bar()).toBe(original);
+    expect(original.getAttribute("aria-label")).toBe(reviews ? "Review bar" : "Full video scrubber");
+    expect(original.getAttribute("aria-valuemax")).toBe("16");
+    await event(d => ({ ...d, timeline: { ...applyOps(d.timeline!, [{ op: "rippleDelete", start: 2, end: 3 }]), version: "ver_shorter" } }));
+    expect(bar()).toBe(original);
+    expect(original.getAttribute("aria-valuemax")).toBe("15");
+    await pressReviewBar(800, 2);
+    expect(usePlayerStore.getState().time).toBe(7.5);
+  });
+}
+
 it("keeps a full-video scrubber at every zoom when the review rows are off", async () => {
   sizeScrubber();
   appliedEdits();

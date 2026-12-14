@@ -10,6 +10,7 @@ import { timelinePosition } from "./useTimelineZoom";
 import "./ReviewBar.css";
 
 export interface ReviewBarProps {
+  version?: string;
   duration: number;
   /** Omit for a plain scrubber. An empty list still shows the review rows and scale. */
   marks?: readonly ReviewBarMark[];
@@ -68,7 +69,7 @@ function release(gesture: Gesture) {
 }
 
 /** A full-length overview, independent of the zoom and expanded cut bands in the detailed timeline. */
-export function ReviewBar({ duration, marks: reviewMarks, timeAt, onSeek, onSelectTime, onScrubStart,
+export function ReviewBar({ version, duration, marks: reviewMarks, timeAt, onSeek, onSelectTime, onScrubStart,
   frameAt, hoverVideo, assetColor, fps = 30 }: ReviewBarProps) {
   const basic = reviewMarks === undefined;
   const marks = reviewMarks ?? NO_MARKS;
@@ -143,6 +144,15 @@ export function ReviewBar({ duration, marks: reviewMarks, timeAt, onSeek, onSele
     {layout.blocks.map(({ x, width }) => <i key={x} className="review-bar-asset" style={{ left: x, width }} />)}
   </>, [layout]);
 
+  // A new cut can put different footage under a stationary pointer. Drop the old
+  // preview until the pointer moves, without taking focus or a drag off the bar.
+  const clearHover = useCallback(() => {
+    hoverPoint.current = undefined;
+    setHover(undefined);
+    if (cursor.current) cursor.current.hidden = true;
+  }, []);
+  useLayoutEffect(clearHover, [clearHover, version, total]);
+
   // Refresh the note if an approval lands beneath a stationary pointer.
   const showHover = useCallback((point: Point) => {
     const hit = compactReviewHit(layout, point.time, point.row, point.radius);
@@ -165,11 +175,6 @@ export function ReviewBar({ duration, marks: reviewMarks, timeAt, onSeek, onSele
     const y = e.clientY - top;
     return { time, radius: e.pointerType === "touch" ? 9 : 6,
       row: y >= 8 && y < 25 ? "edit" : y >= 25 && y < 42 ? "asset" : "scrub" };
-  };
-  const clearHover = () => {
-    hoverPoint.current = undefined;
-    setHover(undefined);
-    if (cursor.current) cursor.current.hidden = true;
   };
   const preview = (e: PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "touch" || e.buttons || current.current) return;
@@ -217,7 +222,7 @@ export function ReviewBar({ duration, marks: reviewMarks, timeAt, onSeek, onSele
 
   const kind = hover?.isCutsOnly ? "cut" : "edit";
   return <div className="review-bar" data-basic={basic || undefined} style={{ "--review-asset": assetColor } as CSSProperties}>
-    <ScrubPreview hoverOnMoveOnly duration={total} frameAt={frameAt} hoverVideo={hoverVideo}
+    <ScrubPreview hoverOnMoveOnly frameVersion={version} duration={total} frameAt={frameAt} hoverVideo={hoverVideo}
       suspended={pressed} pin={hover?.pin}
       note={<span className="review-bar-caption">
         <span ref={readout} className="review-bar-time" />

@@ -2161,7 +2161,8 @@ export function Workspace() {
   const latestActions = useRef(actions);
   latestActions.current = actions;
   const overview = useMemo(() => {
-    if (!timeline || timeline.version !== head) return undefined;
+    // A save can arrive before its timeline. Keep scrubbing the video still on screen.
+    if (!timeline || !head) return undefined;
     if (!showReviewBar) return { marks: undefined };
     const marks = reviewBarMarks({ timeline, media, threads: ordered, reviews: backgroundReview, open: (thread, edit, part) => {
       latestActions.current.openEdit(thread, edit, undefined, true);
