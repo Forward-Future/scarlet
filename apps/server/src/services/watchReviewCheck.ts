@@ -20,7 +20,7 @@ import { requestAnswers, runAttemptIds, runAttempts, runRoot } from "./runAttemp
 import { logActivity } from "./activity.js";
 import { createTask, saveTask } from "./tasks.js";
 import { resolveTimeline, reviewTimelines, reviewTodosSince } from "./timeline.js";
-import { betweenVisuals } from "./betweenVisuals.js";
+import { visualReviewContext } from "./betweenVisuals.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
 
 const seconds = (n: number) => +n.toFixed(3);
@@ -561,7 +561,7 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
     if (!reviewed.some(r => r.start < end && start < r.end)) return [];
     return [{ start: seconds(start), end: seconds(end), name: media.name.replace(/\.(mov|mp4|webm|mkv)$/i, "") }];
   })).sort((a, b) => a.start - b.start) : [];
-  const intervals = final && betweenVisuals(ctx, project, head, root, changes, reviewed, read, baseCameraIds);
+  const pictureContext = final && visualReviewContext(ctx, project, head, root, changes, reviewed, read, baseCameraIds);
   const offStyle = final ? askedOffStyle(ctx, task, new Set(styles.flatMap(g => g.graphics.map(gr => gr.id)))) : [];
   return {
     asked: root.context.asked ?? requestText(root),
@@ -588,7 +588,7 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
           .map(n => ({ mediaId: n.mediaId!, time: seconds(n.time), text: n.text })),
         graphics,
         ...(broll.length && { broll }),
-        ...(intervals && { betweenVisuals: intervals }),
+        ...pictureContext,
         ...(offStyle.length && { askedOffStyle: offStyle }),
         // Every recording the editor added, played or not: a screen recording the edit only took captures from can
         // still carry the editor's outline.

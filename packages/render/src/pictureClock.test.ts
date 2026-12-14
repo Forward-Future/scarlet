@@ -140,6 +140,36 @@ it("retires cached pictures only for reframed video with fractional trims or pla
   expect(changes()).toBe(false);
 });
 
+it.each(["source", undefined])("retires only sections overlapping a visible graphic hold (hash %s)", hash => {
+  const { project, timeline, clip } = fixture(30, 30);
+  const end = 2 + 0.254 / 30;
+  const asset = project.media[0]!;
+  asset.hash = hash;
+  asset.kind = "graphic";
+  asset.graphic = { source: "title.html", holds: [{ start: 1, end }] };
+  clip.timelineIn = clip.sourceIn = 0;
+  clip.sourceOut = end;
+  timeline.tracks[0]!.clips.push(makeMediaClip(asset.id, 3, 5, end));
+  const changed = (start: number, end: number, assembled = false) => {
+    const key = (previousGraphicHold: boolean) => segmentKey(project, timeline, { start, end },
+      { quality: "preview", pictureOnly: true, previousGraphicHold, assembled });
+    return key(true) !== key(false);
+  };
+  expect(changed(0, 4, true)).toBe(true);
+  expect(changed(0, 1)).toBe(false);
+  expect(changed(1, 2)).toBe(true);
+  expect(changed(2, 3)).toBe(true); // The first tick belongs to the preceding graphic.
+  expect(changed(3, 4)).toBe(false);
+  timeline.tracks[0]!.hidden = true;
+  expect(changed(1, 2)).toBe(false);
+  timeline.tracks[0]!.hidden = false;
+  clip.freezeFrame = true;
+  expect(changed(1, 2)).toBe(false);
+  clip.freezeFrame = false;
+  asset.graphic.holds = [];
+  expect(changed(1, 2)).toBe(false);
+});
+
 it("only retires affected section pictures at normal speed", () => {
   const { project, timeline, clip, asset } = fixture(29.9700417);
   const changed = (start: number) => {
@@ -335,6 +365,27 @@ it.each([
   Object.assign(asset, { kind: "video" });
   clip.sourceOut = frames / source.fps;
   expect(key(false)).toBe(key(true));
+});
+
+it("keeps a transparent graphic through a fractional join both within and between rendered sections", async () => {
+  const { asset, clip, render, timeline } = fixture(30);
+  const split = 10.254 / fps;
+  Object.assign(asset, { kind: "graphic", path: "held-join.mov", duration: 2, hasAlpha: true, previewClock: undefined,
+    graphic: { source: "card.html", holds: [{ start: 0, end: 2 }] } });
+  // The outgoing piece leaves a fraction of a frame in the next section.
+  // Its last picture and the replacement are both visible over black.
+  Object.assign(clip, { timelineIn: 0, sourceIn: .5, sourceOut: .5 + split });
+  timeline.tracks[0]!.clips.push(makeMediaClip(asset.id, 1, 1 + 23 / fps - split, split));
+  await ff("-f", "lavfi", "-i", `color=white@0.65:s=${width}x${height}:r=30:d=2,format=yuva444p`,
+    "-c:v", "prores_ks", "-profile:v", "4444", path.join(dir, asset.path));
+  const whole = await render(0, 25);
+  const stride = width * height * 1.5;
+  expect(whole[0]).toBeGreaterThan(100);
+  expect(whole[0]).toBeLessThan(200);
+  for (let i = 0; i < 23; i++) expect(whole[i * stride], `frame ${i}`).toBe(whole[0]);
+  expect(whole[23 * stride]).toBe(16);
+  const separate = Buffer.concat([await render(0, 10), await render(10, 25)]);
+  expect(separate.equals(whole)).toBe(true);
 });
 
 it("preserves a graphic's transparent tail and never shows the next frame beyond a trim", async () => {
