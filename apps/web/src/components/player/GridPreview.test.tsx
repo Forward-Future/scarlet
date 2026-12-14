@@ -115,6 +115,33 @@ it("skips waveforms and plays the video from the scrubbed position when its pict
   expect(host.querySelector(".grid-preview-picture")?.getAttribute("aria-label")).toBe("Play Interview");
 });
 
+it("holds just the pressed grid video at fast speed without selecting a different project", async () => {
+  await show({ speed: 1.25 });
+  const picture = host.querySelector<HTMLButtonElement>(".grid-preview-picture")!;
+  const video = host.querySelector("video")!;
+  vi.useFakeTimers();
+  try {
+    for (const playing of [false, true]) {
+      if (playing) await click("Play Interview");
+      props.onSelect.mockClear();
+      await act(async () => {
+        picture.focus();
+        picture.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, pointerId: 1 }));
+        vi.advanceTimersByTime(350);
+      });
+      expect([picture.getAttribute("aria-label"), video.playbackRate]).toEqual(["Pause Interview", 1.5]);
+      await act(async () => {
+        picture.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1 }));
+        picture.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      });
+      expect(props.onSelect).not.toHaveBeenCalled();
+      expect(document.activeElement).not.toBe(picture);
+      expect(picture.getAttribute("aria-label")).toBe(playing ? "Pause Interview" : "Play Interview");
+      expect(video.playbackRate).toBe(1.25);
+    }
+  } finally { vi.useRealTimers(); }
+});
+
 it("leaves playback to the destination window when selecting a linked project reloads it", async () => {
   await show({ onSelect: () => "reloading" });
   await click("Play Interview");

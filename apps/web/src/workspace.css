@@ -154,7 +154,7 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
   position: relative;
   z-index: 1;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 6px;
   min-width: 0;
   margin-bottom: 12px;
@@ -186,7 +186,7 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
   place-items: center;
   width: 22px;
   height: 22px;
-  margin: 2px 0 0 auto;
+  margin-left: auto;
   padding: 0;
   border: 0;
   border-radius: 5px;
@@ -200,21 +200,21 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
   color: var(--color-fg);
 }
 .composer-suggestions-dismiss:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 1px; }
-/* Balance wrapped rows so “All skills” stays with the suggestions. */
+/* One row: SuggestedSkills shows only the pills that fit, then “All skills”. */
 .composer-suggestions-list {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
-  margin: -3px;
-  line-height: 0;
-  text-wrap: balance;
 }
-.composer-suggestions-list > button {
-  margin: 3px;
-  vertical-align: middle;
-}
+.composer-suggestions-list > button { flex: none; }
+/* When even one pill is too wide, it shortens with an ellipsis. */
+.composer-suggestions-list[data-tight] > .composer-suggestion { flex: 0 1 auto; min-width: 0; }
 /* Borderless soft pills, matching Scarlet's choice pills above the box. */
 .composer-suggestion {
   display: inline-block;
-  max-width: calc(100% - 6px);
+  max-width: 100%;
   padding: 5px 9px;
   border: 0;
   border-radius: 999px;

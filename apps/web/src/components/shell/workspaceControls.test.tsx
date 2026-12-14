@@ -163,7 +163,7 @@ it("searches skills across projects and agents even from an old project-filtered
   expect(el.querySelector('.page-heading a[href="/settings/skills/new"]')).toBeTruthy();
   expect([...el.querySelectorAll("h2, h3")].filter(node => node.textContent === "Skills")).toHaveLength(1);
   const secondSkill = () => el.querySelector('a[href="/settings/skills/qa-b"]');
-  expect(secondSkill()?.textContent).toContain("two-skill");
+  expect(secondSkill()?.textContent).toContain("Two skill");
   expect(el.querySelector('[aria-label="Agent filter"]')).toBeNull();
   expect(el.querySelector('[aria-label="Project filter"]')).toBeNull();
   expect(el.querySelector('a[href="/settings/skills/qa-a"]')).toBeTruthy();
@@ -173,7 +173,7 @@ it("searches skills across projects and agents even from an old project-filtered
     search.dispatchEvent(new Event("input", { bubbles: true }));
   });
   expect(el.querySelector('a[href="/settings/skills/qa-a"]')).toBeNull();
-  expect(secondSkill()?.textContent).toContain("two-skill");
+  expect(secondSkill()?.textContent).toContain("Two skill");
 });
 
 it("reviews cache cleanup separately from permanent project deletion", async () => {

@@ -289,18 +289,28 @@ def split(members):
     return [members[:half], members[half:]] if half else []
 
 
-def create_batch(state, base, candidates, slot="active"):
+def create_batch(state, base, candidates, slot="active", *, sealed=False):
     tip, members, conflicts = compose(base, candidates)
+    previous = state.get(slot)
+    if previous:
+        # A late arrival may add to a candidate, never displace a member
+        # or invalidate checks when nothing compatible can be added.
+        original = previous["members"]
+        if members[:len(original)] != original or len(members) == len(original):
+            return
+        reset(state, slot=slot)
     # A preview cannot reject requests. Resolve conflicts in the normal
     # selection pass if they still exist after the current release.
     if slot == "next" and len(members) < 2:
         return
-    if slot == "active":
+    if slot == "active" and not previous:
         for member in conflicts:
             reject(member, "Merge conflict. Resolve against the batch and resubmit the reviewed head.")
     if members:
         batch = dict(base=base, tip=tip, members=members,
                      branch=BATCH_PREFIX + uuid.uuid4().hex[:16])
+        if sealed:
+            batch["sealed"] = True
         if len(members) == 1:
             batch.update(number=members[0][0], tip=members[0][1])
         else:
@@ -338,8 +348,8 @@ def publish_candidate(state, slot="active"):
     log("Combined PR", b["number"], b["members"])
 
 
-def reset(state, failure=False):
-    b = state["active"]
+def reset(state, failure=False, *, slot="active"):
+    b = state[slot]
     members = b["members"]
     if len(members) > 1 and b.get("number"):
         pr = api(f"pulls/{b['number']}")
@@ -351,7 +361,7 @@ def reset(state, failure=False):
             reject(members[0], "Checks failed. Fix and resubmit.")
         state["retry"] = split(members) + state["retry"]
     log("Rebuilding", b["number"], "split" if failure else "membership or base changed")
-    state.pop("active")
+    state.pop(slot)
     save(state)
     cleanup(b)
 
@@ -374,18 +384,66 @@ def desktop_busy():
     return any(r["status"] != "completed" for r in runs["workflow_runs"])
 
 
-def ready_members(candidates, retry=False):
+def retry_combined_checks(state):
+    # Let the other shards finish. One transient failure should cost a
+    # rerun of failed jobs, not a separate release for every half.
+    b = state["active"]
+    if len(b["members"]) < 2:
+        return False
+    runs = api(f"actions/workflows/pr-checks.yml/runs?event=pull_request&head_sha={b['tip']}")
+    matches = [r for r in runs["workflow_runs"] if r["head_sha"] == b["tip"]
+               and r["head_branch"] == b["branch"]
+               and (r.get("head_repository") or {}).get("full_name") == REPO]
+    if len(matches) != 1:
+        return False
+    run = matches[0]
+    if run["status"] != "completed":
+        return True
+    if run["run_attempt"] != 1 or run["conclusion"] not in ("failure", "timed_out"):
+        return False
+    if "retry_requested" in b:
+        # Allow GitHub to reflect the rerun, even after a lost response.
+        return time.time() - b["retry_requested"] < 120
+    b["retry_requested"] = time.time()
+    save(state)
+    api(f"actions/runs/{run['id']}/rerun-failed-jobs", "POST")
+    log("Retrying failed checks for combined PR", b["number"], run["id"])
+    return True
+
+
+def ready_members(candidates, *, wait_for_window=True):
     required = rules()
     ready = []
     for n, sha in candidates:
         s = eligible(n, sha, required)
         if s:
             ready.append((s["created_at"], n, sha))
-    if ready and not retry:
+    if ready and wait_for_window:
         oldest = dt.datetime.fromisoformat(min(ready)[0].replace("Z", "+00:00"))
         if time.time() - oldest.timestamp() < WINDOW:
             return []
     return [[n, sha] for _, n, sha in sorted(ready)]
+
+
+def requested(b):
+    return all(queued(n, sha, status(n, sha)) and valid(api(f"pulls/{n}"), sha)
+               for n, sha in b["members"])
+
+
+def include_arrivals(state, slot, *, wait_for_window=True):
+    b = state[slot]
+    if b.get("sealed"):
+        return
+    # Coalesce new arrivals during a build. At the merge gate take one
+    # final snapshot, then freeze membership so a busy queue cannot starve.
+    existing = {n for n, _ in b["members"]}
+    existing.update(n for n, _ in state["active"]["members"])
+    arrivals = [m for m in discover() if m[0] not in existing]
+    if arrivals:
+        ready = ready_members(arrivals, wait_for_window=wait_for_window)
+        if ready:
+            create_batch(state, b["base"], b["members"] + ready, slot,
+                         sealed=not wait_for_window)
 
 
 def resume_preview(state, latest):
@@ -394,8 +452,7 @@ def resume_preview(state, latest):
         return
     # A crash between journaling, pushing and creating the PR can leave an
     # unnumbered preview. Never open a stale PR just to close it again.
-    if latest == b["base"] and all(queued(n, sha, status(n, sha)) and valid(api(f"pulls/{n}"), sha)
-                                  for n, sha in b["members"]):
+    if latest == b["base"] and requested(b):
         publish_candidate(state, slot="next")
         return
     existing = candidate_pr(b["branch"])
@@ -411,15 +468,44 @@ def prepare_next(state, latest):
     # Only start PR checks. Never recurse into tick or advance the deployment.
     if state["retry"]:
         return
-    if "next" not in state:
-        candidates = [m for m in discover() if m not in state["active"]["members"]]
-        if len(candidates) < 2:
+    b = state.get("next")
+    if b and not b.get("number"):
+        resume_preview(state, latest)
+        return
+    if b:
+        if b["base"] == latest and requested(b):
+            include_arrivals(state, "next")
+            resume_preview(state, latest)
             return
-        ready = ready_members(candidates)
-        if len(ready) >= 2:
-            create_batch(state, latest, ready, slot="next")
+        reset(state, slot="next")
+    candidates = [m for m in discover() if m not in state["active"]["members"]]
+    if len(candidates) < 2:
+        return
+    ready = ready_members(candidates)
+    if len(ready) >= 2:
+        create_batch(state, latest, ready, slot="next")
     if "next" in state:
         resume_preview(state, latest)
+
+
+def public_build(b, merged, latest):
+    # Main may have advanced while Desktop built the now-public update.
+    # Tie the run, trust configuration and package checks to the same tag.
+    release = api("releases/latest")
+    tag = release["tag_name"]
+    require(re.fullmatch(r"v\d+\.\d+\.\d+", tag), "Unexpected release tag")
+    git("fetch", "origin", f"refs/tags/{tag}:refs/tags/{tag}")
+    revision = git("rev-parse", tag + "^{commit}")
+    if not (ancestor(revision, latest) and ancestor(merged, revision)
+            and all(ancestor(s, revision) for _, s in b["members"])):
+        log("Waiting for a public release containing", merged, "current tag", tag)
+        return
+    runs = api(f"actions/workflows/desktop.yml/runs?branch=main&event=push&head_sha={revision}")
+    if not any(r["head_sha"] == revision and r["conclusion"] == "success"
+               for r in runs["workflow_runs"]):
+        log("Waiting for Desktop", revision)
+        return
+    return release, revision
 
 
 def finish(state, merged):
@@ -428,26 +514,25 @@ def finish(state, merged):
     latest = refresh()
     require(ancestor(merged, latest) and all(ancestor(s, latest) for _, s in b["members"]),
             "Merged revisions missing from integrated main")
-    run_info = api(f"actions/workflows/desktop.yml/runs?branch=main&event=push&head_sha={latest}")
-    if not any(r["head_sha"] == latest and r["conclusion"] == "success" for r in run_info["workflow_runs"]):
-        log("Waiting for Desktop", latest, [(r["status"], r["conclusion"]) for r in run_info["workflow_runs"]])
-        if any(r["status"] != "completed" for r in run_info["workflow_runs"]):
+    # Keep the exact verified version across a restart or partial status write.
+    # An old journal containing just a SHA needs a fresh verification.
+    if not isinstance(b.get("verified"), dict):
+        build = public_build(b, merged, latest)
+        if not build:
             prepare_next(state, latest)
-        return
-    release = api("releases/latest")
-    tag = release["tag_name"]
-    require(re.fullmatch(r"v\d+\.\d+\.\d+", tag), "Unexpected release tag")
-    git("fetch", "origin", f"refs/tags/{tag}:refs/tags/{tag}")
-    require(git("rev-parse", tag + "^{commit}") == latest, "Waiting for the latest stable tag")
-    if b.get("verified") != latest:
-        verify(DEPLOY, release, latest)
-        require(refresh() == latest, "Main moved during verification")
-        b["verified"] = latest
+            return
+        release, revision = build
+        verify(DEPLOY, release, revision)
+        require(ancestor(revision, refresh()), "Verified release missing from integrated main")
+        b["verified"] = dict(tag=release["tag_name"], revision=revision)
         save(state)
+    else:
+        require(ancestor(b["verified"]["revision"], latest), "Verified release missing from integrated main")
+    tag = b["verified"]["tag"]
     for n, sha in b["members"]:
         if (status(n, sha) or {}).get("state") != "success":
             post(n, sha, "success", f"Verified Scarlet {tag} via #{b['number']}", URL + "/releases/tag/" + tag)
-    log("Verified", tag, latest, b["members"])
+    log("Verified", tag, b["verified"]["revision"], b["members"])
     state.pop("active")
     save(state)
     cleanup(b)
@@ -477,26 +562,38 @@ def tick(state):
             finish(state, pr["merge_commit_sha"])
             return
         if not valid(pr, b["tip"], len(b["members"]) > 1):
-            for member in b["members"]:
-                reject(member, "Candidate closed or changed. Review before resubmitting.")
+            # A closed temporary PR (including a crash during replacement)
+            # does not withdraw the original requests.
+            if len(b["members"]) == 1:
+                reject(b["members"][0], "Candidate closed or changed. Review before resubmitting.")
+            reset(state)
+            return
+        if pr["base"]["sha"] != b["base"] and refresh() != b["base"]:
             reset(state)
             return
         required = rules()
-        if any(not queued(n, sha, status(n, sha)) or not valid(api(f"pulls/{n}"), sha)
-               for n, sha in b["members"]):
+        if not requested(b):
             reset(state)
             return
         result = checks(b["tip"], required)
         if result == "failed":
-            reset(state, failure=True)
+            if not retry_combined_checks(state):
+                reset(state, failure=True)
             return
-        if result != "ready" or not reviewed(b["number"]) or desktop_busy():
+        if result != "ready" or not reviewed(b["number"]):
+            return
+        if desktop_busy():
+            include_arrivals(state, "active")
             return
         if refresh() != b["base"]:
             reset(state)
             return
         if not all(eligible(n, sha, required) for n, sha in b["members"]):
             reset(state)
+            return
+        include_arrivals(state, "active", wait_for_window=False)
+        if state["active"] is not b:
+            publish_candidate(state)
             return
         require(api("actions/variables/SCARLET_STABLE_RELEASES")["value"] in ("true", "macos-signed"),
                 "Stable releases are disabled")
@@ -505,8 +602,7 @@ def tick(state):
         require(valid(final, b["tip"], len(b["members"]) > 1) and final["mergeable"] is True
                 and final["base"]["sha"] == b["base"], "Check candidate mergeability or base")
         # Check the release requests again after the slower platform and review queries.
-        if not all(queued(n, sha, status(n, sha)) and valid(api(f"pulls/{n}"), sha)
-                   for n, sha in b["members"]):
+        if not requested(b):
             reset(state)
             return
         log("Merging", b["number"], b["tip"])
@@ -516,13 +612,15 @@ def tick(state):
         return
 
     candidates = state["retry"][0] if state["retry"] else list(discover())
-    if not candidates or desktop_busy():
+    if not candidates:
         return
-    ready = ready_members(candidates, retry=bool(state["retry"]))
-    if state["retry"]:
+    # A build outside the queue can overlap candidate checks, never a merge.
+    retry = bool(state["retry"])
+    ready = ready_members(candidates, wait_for_window=not retry)
+    if retry:
         state["retry"].pop(0)
     if ready:
-        create_batch(state, refresh(), ready)
+        create_batch(state, refresh(), ready, sealed=retry)
     else:
         save(state)
 

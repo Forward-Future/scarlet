@@ -49,8 +49,8 @@ function formatScrollCue(activeBelow: number, hiddenBelow: number, totalHidden: 
 /** Where sign-in is managed: the setup dialog's own step when there is one, otherwise Settings. */
 export function ManageSignIn({ onSignIn }: { onSignIn?: () => void }) {
   return onSignIn
-    ? <button className="underline" onClick={onSignIn}>Manage sign-in</button>
-    : <Link to="/settings#hosts" className="underline">Manage sign-in</Link>;
+    ? <button className="underline whitespace-nowrap" onClick={onSignIn}>Manage sign-in</button>
+    : <Link to="/settings#hosts" className="underline whitespace-nowrap">Manage sign-in</Link>;
 }
 
 export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {

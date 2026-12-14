@@ -32,7 +32,10 @@ def verify(root, release, sha):
     version = tag[1:]
     check(not release["draft"] and not release["prerelease"], "Expected a public stable release")
     assets = {a["name"]: a for a in release["assets"]}
-    config = json.loads((root / "apps/desktop/src-tauri/tauri.stable.conf.json").read_text())
+    # The deployment checkout can already be ahead of the public release.
+    config = json.loads(subprocess.check_output(
+        ["git", "show", sha + ":apps/desktop/src-tauri/tauri.stable.conf.json"],
+        cwd=root, timeout=30))
     updater = config["plugins"]["updater"]
     pub = b64decode(b64decode(updater["pubkey"]).splitlines()[1])
     check(pub[:2] == b"Ed" and len(pub) == 42, "Invalid updater key")

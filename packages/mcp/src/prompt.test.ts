@@ -82,11 +82,11 @@ describe("the prompt for revising a skill", () => {
       task: { kind: "skill_edit", instruction: "Work this standing rule into the skill: “Cut a laugh short.”", agent: "claude", context: { skillId: "skl_house", learningId: "lrn_1" } } });
     expect(learned).toContain("Read the whole skill and revise it so the rule is part of it rather than added on");
     expect(learned).toContain("take out approved passages it contradicts or repeats, so the skill says one thing.");
-    // A conflict the editor wasn't shown, or any other question, goes back to them beside the rule before anything
-    // changes. Learnings has no message box, so the save has no question to ask.
-    expect(learned).toContain("If the skill says otherwise somewhere they weren’t shown, or anything else needs their decision, save nothing and end by quoting what it says and asking");
-    expect(learned).not.toContain("- `task_question`");
-    expect(learned).toContain("telling the editor what you changed, quoting anything the rule replaced.");
+    expect(learned).toContain("leave that rule out and ask the editor with `task_question`");
+    expect(learned).toContain("Ask separately for each unresolved rule and save the other approved rules together");
+    expect(learned).toContain("In Learnings, questions do not pause this run.");
+    expect(learned).toContain("Leave questions and quotations out of your reply.");
+    expect(learned).not.toContain("end by quoting");
     const asked = buildSystemPrompt({ project: "", editSkill: skill(), skills: [],
       task: { kind: "skill_edit", instruction: "Keep the laughs.", agent: "claude", context: { skillId: "skl_house" } } });
     expect(asked).toContain("Change what it asks for and leave the rest of the skill as they have it.");

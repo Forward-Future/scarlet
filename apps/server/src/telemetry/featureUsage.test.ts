@@ -85,6 +85,7 @@ it.each([
   ["POST", "/settings/elevenlabs/connect"],
   ["POST", "/settings/elevenlabs/disconnect"],
   ["POST", "/projects/p1/tasks"],
+  ["POST", "/projects/p1/tasks/t1/learning-question"],
   ["POST", "/tasks/t1/complete"],
   ["POST", "/projects/p1/renders"],
   ["POST", "/projects/p1/renders/priority"],
@@ -150,7 +151,8 @@ const NOT_FEATURES = new Set([
   // Keep speech transcription account actions on this computer.
   "POST /settings/elevenlabs/connect", "POST /settings/elevenlabs/disconnect",
   "POST /projects/:x/versions/:x/cut-playback-file", "POST /projects/:x/versions/:x/prepare-playback",
-  "POST /projects/:x/hand-off", "POST /projects/:x/tasks/:x/learnings", "POST /projects/:x/tasks/:x/style-guide-edit",
+  "POST /projects/:x/hand-off", "POST /projects/:x/tasks/:x/learnings", "POST /projects/:x/tasks/:x/learning-question",
+  "POST /projects/:x/tasks/:x/style-guide-edit",
   "POST /projects/:x/tasks/:x/style-guide-preview-backdrop",
   "POST /projects/:x/tasks/:x/learn-draft", "POST /projects/:x/tasks/:x/learn-watch", "POST /projects/:x/tasks/:x/learn-listen",
   "POST /projects/:x/tasks/:x/repeat-audit", "POST /projects/:x/tasks/:x/tool-diagnostic",

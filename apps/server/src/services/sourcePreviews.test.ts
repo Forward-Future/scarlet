@@ -39,21 +39,36 @@ it("measures a resumed cache's pace from where its own encoding began, not from 
   expect(report(100.1, 0.5)).toBe(200);
 });
 
+function allowBackgroundCaching() {
+  const limits = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+  onTestFinished(() => limits.mockRestore());
+}
+
 /**
  * An engine with one project of two ready videos and a voice recording. An encode hangs until it is stopped, as a
  * long one does, until `finish` lets them complete. `reopen` quits the engine and launches it again on the same library.
  */
 async function withVideos(render: Partial<RenderAdapter>, options: { prepareSourceProxies?: boolean },
   run: (engine: { app(): ScarletApp; reopen(): Promise<void>; projectId: string; encode: ReturnType<typeof vi.fn<RenderAdapter["makeProxy"]>>;
-    finish(): void; settle(): Promise<void>; states(): Promise<Record<string, string>>; api(method: string, path: string, body?: unknown): Promise<Response> }) => Promise<void>) {
+    expectEncodes(count: number): Promise<void>; finish(): void; settle(): Promise<void>; states(): Promise<Record<string, string>>;
+    api(method: string, path: string, body?: unknown): Promise<Response> }) => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), "scarlet-source-caches-"));
   let finished = false;
   const encode = vi.fn<RenderAdapter["makeProxy"]>(async (_, file, opts) => {
     if (finished) return writeFileSync(file, "complete");
     await new Promise<void>((_, reject) => opts.signal!.addEventListener("abort", () => reject(Error("stopped")), { once: true }));
   });
+  // File and permission checks can outlast a polling deadline on Windows. Signal each
+  // start, including one-off mock implementations, without waiting for the blocked encoder.
+  let nextEncode = Promise.withResolvers<void>();
+  const makeProxy: RenderAdapter["makeProxy"] = (...args) => {
+    const work = encode(...args);
+    nextEncode.resolve();
+    nextEncode = Promise.withResolvers<void>();
+    return work;
+  };
   const open = () => createApp({ dataDir: dir, skillsSeedDir: join(dir, "empty-seed"), env: {}, log: () => {}, ...options,
-    render: { ...scarletRenderAdapter, makeProxy: encode, ...render } });
+    render: { ...scarletRenderAdapter, makeProxy, ...render } });
   let app = open();
   try {
     const project = app.ctx.repos.projects.insert(createProject("Test"));
@@ -67,6 +82,10 @@ async function withVideos(render: Partial<RenderAdapter>, options: { prepareSour
       headers: { Authorization: `Bearer ${accessToken(app.ctx)}`, ...(body !== undefined && { "Content-Type": "application/json" }) } });
     await run({
       app: () => app, projectId: project.id, encode, api, finish: () => { finished = true; },
+      async expectEncodes(count) {
+        while (encode.mock.calls.length < count) await nextEncode.promise;
+        expect(encode).toHaveBeenCalledTimes(count);
+      },
       async reopen() { await app.ctx.close(); app = open(); },
       async settle() { while (app.ctx.pending.size) await Promise.allSettled([...app.ctx.pending]); },
       // Each video's cache as Media reads it: its state, and whether it is waiting or held.
@@ -86,6 +105,7 @@ it("marks only a video's first cache after import, through pause and restart, th
     hardwareProxies: async () => true,
     probeMedia: async () => ({ kind: "video", duration: 90, hasAudio: false, hasAlpha: false, width: 320, height: 180, fps: 30 }),
   }, { prepareSourceProxies: true }, async engine => {
+    allowBackgroundCaching();
     const project = `/projects/${engine.projectId}`;
     const source = join(engine.app().ctx.paths.media(engine.projectId), "first.mov");
     const imported = await engine.api("POST", project + "/media/import", { path: source });
@@ -95,7 +115,7 @@ it("marks only a video's first cache after import, through pause and restart, th
       const { caches } = await (await engine.api("GET", project + "/playback-caches")).json() as { caches: SourceCacheStatus[] };
       return caches.find(c => c.mediaId === media.id);
     };
-    await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1));
+    await engine.expectEncodes(1);
     expect(await status()).toMatchObject({ state: "caching", initial: true });
     await engine.api("PATCH", project, { mediaPaused: true });
     await engine.settle();
@@ -103,7 +123,7 @@ it("marks only a video's first cache after import, through pause and restart, th
     await engine.reopen();
     expect(await status()).toMatchObject({ state: "uncached", queued: true, initial: true });
     await engine.api("PATCH", project, { mediaPaused: false });
-    await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(2));
+    await engine.expectEncodes(2);
     expect(await status()).toMatchObject({ state: "caching", initial: true });
     await engine.api("PATCH", project, { mediaPaused: true });
     await engine.settle();
@@ -114,7 +134,7 @@ it("marks only a video's first cache after import, through pause and restart, th
     const { fileKey } = await (await engine.api("GET", `/media/${media.id}/playback-cache`)).json();
     rmSync(join(engine.app().ctx.paths.proxies(engine.projectId), fileKey));
     prepareSourceProxies(engine.app().ctx, [media.id]);
-    await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(4));
+    await engine.expectEncodes(4);
     expect(await status()).toEqual({ mediaId: media.id, state: "caching", progress: 0 });
   }));
 
@@ -135,9 +155,10 @@ it("keeps a recovered import distinct from a recovered Locate of an existing vid
 
 it("recognizes an initial video cache when a playback request won the race to start it", () =>
   withVideos({ hardwareProxies: async () => true }, { prepareSourceProxies: true }, async engine => {
+    allowBackgroundCaching();
     const { ctx } = engine.app();
     prepareSourceProxies(ctx, ["first", "second"], true);
-    await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1));
+    await engine.expectEncodes(1);
     // The encoder stays blocked. Wait only for the import's GPU and file checks,
     // which can outlast a polling deadline on a busy Windows runner.
     const running = new Set(ctx.pending);

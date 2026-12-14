@@ -2,6 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WsEvent } from "@scarlet/shared";
 import { MockClient } from "./MockClient";
 import { PRJ } from "./fixtures";
+import { MockStore } from "./store";
+import { approveLearning } from "./skills";
 
 let api: MockClient;
 beforeEach(() => {
@@ -50,4 +52,20 @@ it("keeps the sample's rules until the editor approves or declines them, and sav
   expect((await answer(api.declineLearning(PRJ, second!.id))).learning.state).toBe("declined");
   expect((await answer(api.learnings(PRJ))).learnings).toEqual([]);
   expect((await answer(api.skills())).skills.find(s => s.id === first!.skillId)!.version).toBe(before + 1);
+});
+
+it("saves only the selected answer in the demo, preserving a passage the answer keeps", async () => {
+  const store = new MockStore(() => "mock");
+  const pending = store.db.learnings.find(l => l.projectId === PRJ && l.replaces?.length)!;
+  const passage = pending.replaces![0]!;
+  const keep = { label: "Keep it", rule: "Keep extra time when the speaker laughs." };
+  pending.clarification = { question: "Keep the exception?", choices: [keep, { label: "Replace it", rule: pending.rule, replaces: [passage] }] };
+  expect(() => approveLearning(store, PRJ, pending.id)).toThrow(/Choose an answer/);
+  expect(() => approveLearning(store, PRJ, pending.id, { resolution: { ...keep, replaces: [passage] } })).toThrow(/no longer applies/);
+  const { learning } = approveLearning(store, PRJ, pending.id, { resolution: keep });
+  expect(learning).toMatchObject({ state: "saving", rule: keep.rule, clarification: undefined, replaces: undefined });
+  await vi.advanceTimersByTimeAsync(2000);
+  const skill = store.skillById(learning.skillId);
+  expect(skill.content).toContain(keep.rule);
+  expect(skill.content).toContain(passage);
 });

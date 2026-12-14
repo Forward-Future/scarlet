@@ -6227,14 +6227,14 @@ it("marks the menu while a rule waits in Learnings, and lists each with its skil
     .toEqual([["Approve", "btn-primary"], ["Decline", "edit-card-icon"]]);
   await click(buttonIn(rows[0]!, "Approve")!);
   // It is saved by the model chosen now, whichever one the request ran on.
-  expect(approveLearning).toHaveBeenCalledWith("lrn_a", "skl_dialogue", { agent: "claude", model: "opus" });
+  expect(approveLearning).toHaveBeenCalledWith("lrn_a", { skillId: "skl_dialogue", agent: "claude", model: "opus" });
   await click(rows[1]!.querySelector('[aria-label="Decline"]')!);
   expect(declineLearning).toHaveBeenCalledWith("lrn_b");
   // The editor can send a rule to another skill.
   await click(rows[1]!.querySelector('[role="combobox"]')!);
   await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "dialogue-pass")!);
   await click(buttonIn(rows[1]!, "Approve")!);
-  expect(approveLearning).toHaveBeenLastCalledWith("lrn_b", "skl_dialogue", { agent: "claude", model: "opus" });
+  expect(approveLearning).toHaveBeenLastCalledWith("lrn_b", { skillId: "skl_dialogue", agent: "claude", model: "opus" });
   // Those passages are in the skill the rule was offered for. Sent to another, it replaces none of them.
   await click(rows[0]!.querySelector('[role="combobox"]')!);
   await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "frame-screen")!);
@@ -6492,6 +6492,80 @@ it("says Saving while Scarlet works an approved rule into its skill, why one was
   await act(async () => useProjectStore.setState({ current: data }));
   expect(moreButton().querySelector(".needs-you")).toBeNull();
   expect(container.querySelector(".learn-empty")?.textContent).toContain("Nothing to learn yet.");
+});
+
+const keepException = { label: "Keep the pause", rule: "Shorten pauses except before a punchline." };
+const replaceException = { label: "Shorten it too", rule: "Shorten all pauses, even before a punchline.", replaces: ["Leave a long pause before a punchline."] };
+const question = { question: "Should I still leave a pause before a punchline?", choices: [keepException, replaceException] };
+
+it("asks a short question in Learnings and previews only the chosen wording and replacements before approval", async () => {
+  useSkillsStore.setState({ skills: [skillNamed("skl_dialogue", "dialogue-pass")], status: "ready", error: null });
+  const pending = learning("lrn_a", { rule: "Shorten all pauses.", clarification: question, error: "A long explanation from an earlier save." });
+  const approve = vi.spyOn(api, "approveLearning").mockResolvedValue({ learning: { ...pending, ...replaceException, state: "saving", clarification: undefined } });
+  useProjectStore.setState({ current: { ...data, learnings: [pending] } });
+  await show();
+  await openMenu();
+  await click(menuRow("Learnings"));
+  const row = container.querySelector<HTMLElement>(".learn-item")!;
+  const submit = buttonIn(row, "Approve")!;
+  expect(row.querySelector(".learn-question p")?.textContent).toBe(question.question);
+  expect(row.querySelector(".learn-problem")).toBeNull();
+  expect(row.querySelector('[aria-pressed="true"]')).toBeNull();
+  expect(submit.disabled).toBe(true);
+  await click(buttonIn(row, replaceException.label)!);
+  expect(buttonIn(row, replaceException.label)!.getAttribute("aria-pressed")).toBe("true");
+  expect(row.querySelector(".learn-rule")?.textContent).toBe(replaceException.rule);
+  await click(buttonIn(row, "Replaces 1 line")!);
+  expect(row.querySelector(".learn-replaces")?.textContent).toContain(replaceException.replaces[0]);
+  await click(buttonIn(row, keepException.label)!);
+  expect(row.querySelector(".learn-rule")?.textContent).toBe(keepException.rule);
+  expect(row.querySelector(".learn-replaces")).toBeNull();
+  await click(buttonIn(row, replaceException.label)!);
+  expect(approve).not.toHaveBeenCalled();
+  expect(submit.disabled).toBe(false);
+  await click(submit);
+  expect(approve).toHaveBeenCalledExactlyOnceWith(PRJ, pending.id, { skillId: pending.skillId, agent: "claude", model: "opus", resolution: replaceException });
+  expect(row.querySelector(".learn-question")).toBeNull();
+  expect(row.querySelector(".learn-saving")?.textContent).toBe("Saving…");
+});
+
+it("discards an answer when the skill changes and lets the editor write a different rule", async () => {
+  useSkillsStore.setState({ skills: [skillNamed("skl_dialogue", "dialogue-pass"), skillNamed("skl_frame", "frame-screen")], status: "ready", error: null });
+  const pending = learning("lrn_a", { rule: "Shorten all pauses.", clarification: question });
+  const approveLearning = vi.fn().mockResolvedValue(undefined);
+  const ownRule = "Leave a brief pause before every punchline.";
+  vi.spyOn(api, "reviseLearning").mockResolvedValue({ learning: { ...pending, rule: ownRule, clarification: undefined } });
+  useProjectStore.setState({ current: { ...data, learnings: [pending] }, approveLearning });
+  await show();
+  await openMenu();
+  await click(menuRow("Learnings"));
+  const row = container.querySelector<HTMLElement>(".learn-item")!;
+  const choose = async (name: string) => {
+    await click(row.querySelector('[role="combobox"]')!);
+    await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === name)!);
+  };
+  await click(buttonIn(row, replaceException.label)!);
+  await choose("frame-screen");
+  expect(row.querySelector(".learn-question")).toBeNull();
+  expect(row.querySelector(".learn-rule")?.textContent).toBe(pending.rule);
+  await click(buttonIn(row, "Approve")!);
+  expect(approveLearning).toHaveBeenLastCalledWith(pending.id, { skillId: "skl_frame", agent: "claude", model: "opus" });
+  await choose("dialogue-pass");
+  expect(buttonIn(row, "Approve")!.disabled).toBe(true);
+  await click(buttonIn(row, keepException.label)!);
+  await click(row.querySelector(".learn-rule")!);
+  const field = row.querySelector<HTMLTextAreaElement>("textarea")!;
+  expect(field.value).toBe(keepException.rule);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, ownRule);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  expect(api.reviseLearning).toHaveBeenCalledWith(PRJ, pending.id, { rule: ownRule });
+  expect(row.querySelector(".learn-question")).toBeNull();
+  expect(row.querySelector(".learn-rule")?.textContent).toBe(ownRule);
+  await click(buttonIn(row, "Approve")!);
+  expect(approveLearning).toHaveBeenLastCalledWith(pending.id, { skillId: pending.skillId, agent: "claude", model: "opus" });
 });
 
 it("leaves a rule's skill list open, with the keyboard on its picker, when the workspace draws again under Learnings", async () => {

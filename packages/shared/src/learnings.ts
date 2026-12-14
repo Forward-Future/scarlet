@@ -11,6 +11,20 @@ export type LearningState = z.infer<typeof LearningState>;
 const LearningRule = z.string().trim().min(1).max(280).regex(/^[^\r\n]+$/);
 /** What a skill already says that a rule would change, quoted from it. */
 const LearningReplaces = z.array(z.string().trim().min(1).max(600)).max(10);
+/** Each answer previews exactly what will be approved, including all passages it would change. */
+export const LearningResolution = z.object({
+  label: z.string().trim().min(1).max(48).regex(/^[^\r\n]+$/),
+  rule: LearningRule,
+  replaces: LearningReplaces.optional(),
+});
+export type LearningResolution = z.infer<typeof LearningResolution>;
+export const LearningClarification = z.object({
+  question: z.string().trim().min(1).max(140).regex(/^[^\r\n]+$/),
+  choices: z.array(LearningResolution).min(2).max(4),
+});
+export type LearningClarification = z.infer<typeof LearningClarification>;
+export const ClarifyLearningRequest = LearningClarification.extend({ ruleNumber: z.number().int().min(1).max(10) });
+export type ClarifyLearningRequest = z.infer<typeof ClarifyLearningRequest>;
 /**
  * One of the editor's decisions a rule was learned from, as it was when the rule was offered: Keep or Reject on a cut
  * or edit Scarlet made (a call of a pass included), or a revision they asked of one. `id` is the one the check cited.
@@ -61,8 +75,8 @@ export const Learning = z.object({
   editTaskId: Id.optional(),
   /** Why the last attempt to save it changed nothing. */
   error: z.string().optional(),
-  /** Why the save before this approval changed nothing, which the editor read before approving again. */
-  approvedAfter: z.string().optional(),
+  /** A decision about this rule alone, answered in Learnings after the save finishes. */
+  clarification: LearningClarification.optional(),
   createdAt: z.string().datetime().optional(),
 });
 export type Learning = z.infer<typeof Learning>;
@@ -76,10 +90,10 @@ const LearningFrom = z.object({
   what: z.string().trim().min(1).max(60).regex(/^[^\r\n]+$/),
 });
 export const SuggestLearningRequest = z.object({ rule: LearningRule, skill: z.string().trim().min(1).max(200), replaces: LearningReplaces.optional(),
-  from: LearningFrom.optional() });
+  clarification: LearningClarification.optional(), from: LearningFrom.optional() });
 export type SuggestLearningRequest = z.infer<typeof SuggestLearningRequest>;
 /** The editor's approval, with the skill they chose when it isn't the suggested one, and the model chosen now. */
-export const ApproveLearningRequest = RunChoice.extend({ skillId: Id.optional() });
+export const ApproveLearningRequest = RunChoice.extend({ skillId: Id.optional(), resolution: LearningResolution.optional() });
 export type ApproveLearningRequest = z.infer<typeof ApproveLearningRequest>;
 /** The editor's own wording for a rule that waits on them. It is saved to the skill as they wrote it. */
 export const ReviseLearningRequest = z.object({ rule: LearningRule });

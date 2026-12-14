@@ -2,6 +2,7 @@ import { trackSave } from "../lib/pendingSaves";
 import { create } from "zustand";
 import { relocateBranchHistory, fullRenderContext, isAsideTask, isHandOff, isImageGenerate, isListenCheck, isProjectEditTask, ScarletApiError } from "@scarlet/shared";
 import type {
+  ApproveLearningRequest,
   ApproveResponse,
   CreateNoteRequest,
   CreateTaskRequest,
@@ -133,7 +134,7 @@ interface ProjectState {
   dismissNote(projectId: string, noteId: string): Promise<void>;
 
   /** Approve a rule for a skill. The save runs on the model chosen now. */
-  approveLearning(learningId: string, skillId?: string, runWith?: RunChoice): Promise<void>;
+  approveLearning(learningId: string, approval: ApproveLearningRequest): Promise<void>;
   reviseLearning(learningId: string, rule: string): Promise<void>;
   declineLearning(learningId: string): Promise<void>;
 
@@ -1057,12 +1058,16 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       patch(projectId, (d) => ({ notes: upsert(d.notes, note) }));
     },
 
-    async approveLearning(learningId, skillId, runWith) {
+    async approveLearning(learningId, approval) {
       const projectId = get().current?.id;
       if (!projectId) return;
-      const { learning } = await trackSave(api.approveLearning(projectId, learningId, { ...runWith, ...(skillId && { skillId }) }));
-      // The socket may already have said it is saved.
-      patch(projectId, (d) => ({ learnings: d.learnings?.some(l => l.id === learning.id && l.state === "saved") ? d.learnings : upsert(d.learnings ?? [], learning) }));
+      const previous = get().current?.learnings?.find(l => l.id === learningId);
+      const { learning } = await trackSave(api.approveLearning(projectId, learningId, approval));
+      // A socket update can already have saved the rule or brought it back with a question.
+      patch(projectId, d => {
+        const current = d.learnings?.find(l => l.id === learningId);
+        return current && current !== previous ? {} : { learnings: upsert(d.learnings ?? [], learning) };
+      });
     },
     async reviseLearning(learningId, rule) {
       return learningChanged(projectId => api.reviseLearning(projectId, learningId, { rule }));

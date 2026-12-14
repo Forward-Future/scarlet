@@ -160,7 +160,7 @@ export function ReviewRail({ conversations, projectId, store, sample, firstResul
   useLeavingRows(host);
   useArrivingRows(host);
   const view = store.view();
-  const { optional, pastHour, display } = view;
+  const { optional, pastHour, pastTenMinutes, display } = view;
   const sections = display.sections;
   const conversationRows = (section: "you" | "working" | "done") => conversations.rows
     .filter(r => r.section === section && (r.answer || !sections.you.some(edit => edit.threadId === r.thread.id && edit.asks)))
@@ -268,7 +268,7 @@ export function ReviewRail({ conversations, projectId, store, sample, firstResul
   const renderSectionList = (key: Exclude<RailSection, "low">) => {
     const rows = key === "done" ? doneInTimelineOrder(sections) : sections[key];
     if (!rows.length) return null;
-    const listClass = pastHour ? "simple-pass-list simple-edits has-hours" : "simple-pass-list simple-edits";
+    const listClass = "simple-pass-list simple-edits" + (pastHour ? " has-hours" : pastTenMinutes ? " has-tens" : "");
     const freshRow = (rowKey: string) => {
       const latest = store.view();
       return latest.display.findByKey(rowKey) ?? latest.findByKey(rowKey);
@@ -440,7 +440,7 @@ export function ReviewRail({ conversations, projectId, store, sample, firstResul
   const section = (name: "Working" | "Done", key: "working" | "done", count: number) => {
     const shown = (key === "done" ? doneOpen : open.working) && count > 0;
     return <>
-      <button type="button" hidden={key === "working" && !count} className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
+      <button type="button" className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
         onClick={letGo(key === "done" && !shown ? openDone : () => onOpen(key, !shown))}>
         {sectionLabel(name, count, key === "working" && !shown ? workingBump : undefined)}
         <Icon name="chevron" size={10} />
