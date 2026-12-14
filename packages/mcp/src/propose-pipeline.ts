@@ -207,12 +207,12 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
    * Every save an agent makes goes through here: one that frames footage past the area viewers may see is refused with
    * each place named. Footage framed on part of a picture no area was given for is looked at first, within this call's
    * time, and saved as asked: what is still unset comes back to be reported, apart for a request whose model doesn't see
-   * pictures (nobody could look) and for looks that hadn't answered yet (they carry on, and a later save is checked
-   * against the areas they give). A pass framed 399 screen clips in one save and showed another app beside the demo for
+   * pictures (nobody could look) and for looks that hadn't answered yet. The engine rechecks the applied crops
+   * when their areas arrive. A pass framed 399 screen clips in one save and showed another app beside the demo for
    * a third of their time (2026-11-16); asked for the window on a frame, the same model boxed it to a fifth of a percent.
    * Until 2026-12-13 a stretch whose look hadn't answered refused the save, deciding for the model (rule 5).
    */
-  async function insideShowAreas(before: Timeline | null, laid: Timeline, readProject: ProjectRead = getProject): Promise<{ unchecked: NoAreaSet[]; unanswered: NoAreaSet[] }> {
+  async function insideShowAreas(before: Timeline | null, laid: Timeline, readProject: ProjectRead = getProject): Promise<{ unchecked: NoAreaSet[]; unanswered: NoAreaSet[]; pendingAreaMedia?: string[] }> {
     const { project } = await readProject();
     const ids = new Set<string>();
     showAreaFindings(before, laid, project.media, project.settings, id => { ids.add(id); return undefined; });
@@ -248,7 +248,11 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     }
     const refusal = showAreaRefusal({ ...found, noArea: [] });
     if (refusal) throw new Error(refusal);
-    return { unchecked: found.noArea.filter(n => cannotLook.has(n.mediaId)), unanswered: found.noArea.filter(n => !cannotLook.has(n.mediaId)) };
+    // Keep the full set, including reads that timed out. The tool reply groups and truncates stretches.
+    const pending = new Set(found.noArea.map(n => n.mediaId));
+    for (const id of ids) if (!known.get(id)?.done) pending.add(id);
+    return { unchecked: found.noArea.filter(n => cannotLook.has(n.mediaId)), unanswered: found.noArea.filter(n => !cannotLook.has(n.mediaId)),
+      ...(pending.size && { pendingAreaMedia: [...pending] }) };
   }
 
   /**
@@ -404,12 +408,13 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     // The summary leaves the saved timeline out, so the edit is laid on its base here, once, for the checks before and after saving.
     const made = body.timeline ?? (body.ops && before ? body === askedFor && askedMade ? askedMade
       : (() => { try { return applyOps(before, body.ops!); } catch { return undefined; } })() : undefined);
-    const { unchecked: noAreaUnchecked, unanswered: noAreaUnanswered } = author.type === "agent" && made
+    const { unchecked: noAreaUnchecked, unanswered: noAreaUnanswered, pendingAreaMedia } = author.type === "agent" && made
       ? await insideShowAreas(before, made, readProject) : { unchecked: [], unanswered: [] };
     const req: ProposeChangeRequest = {
       ...body,
       fromVersion: before && before.version !== "draft" ? before.version : undefined,
       framingReads: made && body.ops ? session.framingReads(made, body.ops) : undefined,
+      pendingAreaMedia,
       author,
       ...(taskId ? { taskId } : {}),
     };

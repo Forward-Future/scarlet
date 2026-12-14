@@ -599,6 +599,15 @@ export function isHandOff(task: Pick<Task, "kind">): boolean {
   return task.kind === "hand_off";
 }
 
+/**
+ * The host and Scarlet's tools must agree on which tasks can open files in a workspace.
+ * Reviews need it for playback. Each task still has its own tool list, and MCP-only harnesses never get a workspace.
+ */
+export function usesTaskWorkspace(task: Pick<Task, "kind">): boolean {
+  return isProjectEditTask(task) || isHandOff(task) || isLearnFromVideo(task) || isListenCheck(task) || isImageGenerate(task)
+    || task.kind === "instruction_check" || task.kind === "watch_review_check";
+}
+
 /** A retired run that titled a group of edits. Saved ones still read, and none is handed to a host. */
 export function isBatchSummary(task: Pick<Task, "kind">): boolean {
   return task.kind === "batch_summary";

@@ -10,7 +10,7 @@ import { resolveMediaFileAsync } from "@scarlet/render";
 import { AREA_HOLDS_AT, AREA_PICTURE_CHANGE, AREA_SIDES, SHOW_EDGE_HEIGHT, SHOW_EDGE_STEP, SHOW_EDGE_VERSION, SHOW_EDGE_WIDTH, assignAreas, edgeBits, edgeBytes, sideFits,
   type AreaBox, type AreaSide, type HeldArea, type ShowArea, type Task, type TaskAttempt } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
-import { badRequest, notFound } from "../errors.js";
+import { badRequest, conflict, notFound } from "../errors.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
 import { waitFor } from "../events.js";
 import { taskCapabilities, areaAt, wholePicture } from "@scarlet/shared";
@@ -19,6 +19,7 @@ import { clip, humanDuration } from "../logText.js";
 import { FINISHED_TASK, areaCheckSaved, createTask } from "./tasks.js";
 import { requireActiveAttempt, requireWritableTask } from "./taskAttempt.js";
 import { pictureChanges } from "./pictureCuts.js";
+import { reviewPendingAreas } from "./screenAreaReview.js";
 import { effectiveRenderLimits } from "./machine.js";
 import { FRAME_MEMORY_WAIT_MS } from "./pictureWork.js";
 import { withFrames, type VideoMedia } from "./pictureReading.js";
@@ -82,7 +83,7 @@ function saved(ctx: Ctx, mediaId: string): ShowArea[] {
 }
 
 /** A recording's areas and where each holds. The optional picture change scan may have a shorter wait than the edges. */
-export async function showArea(ctx: Ctx, media: VideoMedia, opts: { waitMs: number; changesWaitMs?: number }): Promise<ShowAreaState> {
+export async function showArea(ctx: Ctx, media: VideoMedia, opts: { waitMs: number; changesWaitMs?: number; awaitEdges?: true }): Promise<ShowAreaState> {
   const areas = saved(ctx, media.id), duration = media.duration ?? 0;
   const base = { mediaId: media.id, step: SHOW_EDGE_STEP };
   // There is nothing to match until a box is given. A single whole picture holds for the
@@ -91,15 +92,15 @@ export async function showArea(ctx: Ctx, media: VideoMedia, opts: { waitMs: numb
   if (duration > 0 && areas.length === 1 && wholePicture(areas[0]!.area)) {
     return { ...base, done: true, areas: [{ ...areas[0]!, holds: [[0, duration]] }], unset: [] };
   }
-  const run = edges(ctx, media);
-  run.catch(() => {});
+  const run = edges(ctx, media).catch(() => undefined);
   // Where the picture changes at once, so a box with one edge to find holds until a switch to another app. Read beside
   // the edges; until it has been, such a box holds only on its own frame. The whole picture holds wherever no other box
   // does, whatever the picture does: with no other box there is nothing for the changes to decide, and on 2026-11-22
   // each of a pass's five checks of a camera waited 100 s for a reading of every frame of it.
   const changesWait = Math.min(opts.waitMs, opts.changesWaitMs ?? opts.waitMs);
   const changes = areas.some(a => !wholePicture(a.area)) ? pictureChanges(ctx, media, AREA_PICTURE_CHANGE, changesWait).catch(() => undefined) : Promise.resolve(undefined);
-  const found = await Promise.race([run.catch(() => undefined), new Promise<undefined>(done => { setTimeout(() => done(undefined), opts.waitMs).unref(); })]);
+  // A background privacy check can await the actual reading even if the interactive call timed out.
+  const found = opts.awaitEdges ? await run : await Promise.race([run, new Promise<undefined>(done => { setTimeout(() => done(undefined), opts.waitMs).unref(); })]);
   if (!found) {
     const error = failed.get(media.id);
     return { ...base, done: false, ...(error && !reading.has(media.id) && { error }), areas: areas.map(a => ({ ...a, holds: [] })), unset: [] };
@@ -166,6 +167,10 @@ export async function editShowAreas(ctx: Ctx, media: VideoMedia, edit: ShowAreaE
           ? `Save just the area for ${target.mediaId} at ${target.at} s with no removals.`
           : "This check has no frame to save.");
       }
+      // An editor can correct the permitted area while this check is waiting or reading the frame.
+      const newer = ctx.db.prepare(`SELECT 1 FROM show_areas WHERE media_id = ? AND abs(at - ?) < 0.0005
+        AND created_at > ? AND json_extract(json, '$.checkedBy') IS NULL`).get(media.id, target.at, task.createdAt);
+      if (newer) throw conflict("area_changed", "The area was set after this check started. The newer area stands.");
     }
     for (const at of edit.remove ?? []) ctx.db.prepare("DELETE FROM show_areas WHERE media_id = ? AND abs(at - ?) < 0.0005").run(media.id, at);
     for (const row of rows) {
@@ -173,6 +178,7 @@ export async function editShowAreas(ctx: Ctx, media: VideoMedia, edit: ShowAreaE
       const stored = task?.kind === "area_check" ? { ...row, checkedBy: task.id } : row;
       ctx.db.prepare("INSERT INTO show_areas (media_id, at, json, created_at) VALUES (?, ?, ?, ?)").run(media.id, row.at, JSON.stringify(stored), new Date().toISOString());
     }
+    if (rows.length || edit.remove?.length) ctx.db.afterCommit(() => reviewPendingAreas(ctx, media.projectId, [media.id]));
   })();
 }
 

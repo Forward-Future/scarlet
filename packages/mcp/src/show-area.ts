@@ -51,7 +51,11 @@ export function sourceShown(clip: MediaClip, local: number, source: { width: num
  * no area; one that shows a part does, since choosing the part is choosing what viewers see.
  */
 export function showAreaFindings(before: Timeline | null, after: Timeline, media: readonly MediaAsset[], canvas: { width: number; height: number },
-  areasFor: (mediaId: string) => RecordingAreas | undefined): ShowAreaFindings {
+  areasFor: (mediaId: string) => RecordingAreas | undefined,
+  revisit?: { mediaId: string; applied: Timeline }): ShowAreaFindings {
+  // After a late answer, inspect just the crops this change applied that still play, in today's composition.
+  // Keep the other layers intact for occlusion. Never attribute a replacement or later reframe to this edit.
+  const applied = revisit && new Map(revisit.applied.tracks.flatMap(t => t.clips.map(c => [c.id, c] as const)));
   const was = new Map(before?.tracks.flatMap(t => t.clips.map(c => [c.id, c] as const)) ?? []);
   const assets = new Map(media.map(m => [m.id, m]));
   const tracks = after.tracks.filter(track => track.kind === "video" && !track.hidden);
@@ -63,7 +67,13 @@ export function showAreaFindings(before: Timeline | null, after: Timeline, media
     let last: ShownOutside | undefined;
     for (const clip of [...clips].sort((a, b) => a.timelineIn - b.timelineIn)) {
       const old = was.get(clip.id);
-      if (!framed(clip) || (old?.kind === "media" && framing(old) === framing(clip))) continue;
+      if (!framed(clip) || (old?.kind === "media" && old.mediaId === clip.mediaId && framing(old) === framing(clip))) continue;
+      if (revisit) {
+        const saved = applied!.get(clip.id);
+        if (clip.mediaId !== revisit.mediaId || saved?.kind !== "media" || saved.mediaId !== clip.mediaId ||
+            saved.sourceIn !== clip.sourceIn || saved.sourceOut !== clip.sourceOut || saved.speed !== clip.speed ||
+            framing(saved) !== framing(clip)) continue;
+      }
       const known = areasFor(clip.mediaId);
       const length = clipEnd(clip) - clip.timelineIn, speed = clip.speed ?? 1, edge = Math.min(0.05, length / 4);
       const locals = [...new Set([edge, length / 2, length - edge, ...(clip.keyframes ?? []).map(k => k.time).filter(k => k > 0 && k < length)])];
@@ -96,7 +106,7 @@ export function showAreaFindings(before: Timeline | null, after: Timeline, media
         }
       }
       if (!worst) { last = undefined; continue; }
-      if (last && last.mediaId === worst.mediaId && Math.abs(last.to - worst.from) < 0.05 && JSON.stringify(last.area) === JSON.stringify(worst.area) && JSON.stringify(Object.keys(last.beyond)) === JSON.stringify(Object.keys(worst.beyond))) {
+      if (!revisit && last && last.mediaId === worst.mediaId && Math.abs(last.to - worst.from) < 0.05 && JSON.stringify(last.area) === JSON.stringify(worst.area) && JSON.stringify(Object.keys(last.beyond)) === JSON.stringify(Object.keys(worst.beyond))) {
         last.to = worst.to; last.clips++;
         if (Math.max(...Object.values(worst.beyond)) > Math.max(...Object.values(last.beyond))) Object.assign(last, { source: worst.source, shows: worst.shows, beyond: worst.beyond });
       } else findings.outside.push(last = worst);
@@ -114,7 +124,7 @@ export const NO_AREA_UNCHECKED_NEXT = "Saved as asked. No area is on record for 
 /** Said with the stretches a save framed with no area on record and none given within the call (a look asked for carries on). */
 export const NO_AREA_UNANSWERED_NEXT = "Saved as asked. No area was on record for what viewers may see of these stretches (source seconds), " +
   "and none was given within this call: what the framing shows there is unchecked. A look already asked for carries on; " +
-  "screen_area lists an area once given (or ask and set one), and a later save is checked against it.";
+  "screen_area lists an area once given (or ask and set one). Scarlet rechecks the applied crops when the area arrives.";
 
 /** The refusal an edit gets when it shows past an area or frames footage with none. Names everything at once. */
 export function showAreaRefusal(found: ShowAreaFindings): string | undefined {

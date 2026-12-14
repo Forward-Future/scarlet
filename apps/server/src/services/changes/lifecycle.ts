@@ -29,6 +29,7 @@ import { reviewedCutsOnHead } from "../stagedCutRecovery.js";
 import { createTask } from "../tasks.js";
 import { startDecisionCheck } from "../learnings.js";
 import { reviewAppliedPass } from "../watchReviewCheck.js";
+import { reviewPendingAreas } from "../screenAreaReview.js";
 import { ensureBranchHead, publishBranches, resolveBranchProject, updateBranchHead } from "../branches.js";
 import { resolveTimeline, storeVersion } from "../timeline.js";
 import { ACTIVE_TASK, authorsAgent, latestAttempt, saveChange, STALE_SAVE, threadOfChange } from "./common.js";
@@ -379,6 +380,9 @@ export function approveChange(ctx: Ctx, user: User, change: Change,
   if (saved.cutChoices?.length) startDecisionCheck(ctx, saved.projectId, saved.threadId);
   // A pass that waited on the editor is in the video now: its request's final review watches and hears it.
   if (change.state === "ready") ctx.db.afterCommit(() => reviewAppliedPass(ctx, saved));
+  // The area may already have arrived between the tool's check and this approval.
+  const pending = saved.pendingAreaMedia;
+  if (pending?.length) ctx.db.afterCommit(() => reviewPendingAreas(ctx, saved.projectId, pending));
   return { change: saved, project: updated, outcome };
 }
 
