@@ -102,7 +102,8 @@ def preview_request(pr, sha):
     # This preview is advisory. GitHub rechecks the actual merge against main.
     try:
         from release_conflicts import check, peers
-        base = run("git", "rev-parse", "--verify", pr["base"]["sha"] + "^{commit}")
+        latest = api("git/ref/heads/main")["object"]["sha"]
+        base = run("git", "rev-parse", "--verify", latest + "^{commit}")
         check(base, sha, peers(pr["head"]["ref"], sha))
     except (ImportError, OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         print("Conflict preview unavailable:", str(error)[:200], file=sys.stderr)
@@ -295,11 +296,12 @@ def land(landings, n, sha, required):
     pr = api(f"pulls/{n}")
     if not valid(pr, sha) or pr["mergeable"] is None:
         return
-    if pr["mergeable"] is False:
+    # GitHub can retain the previous base and test merge long after main advances.
+    # Only a conflict against current main is conclusive. The protected merge
+    # endpoint checks the live branch and the exact approved head atomically.
+    if pr["mergeable"] is False and pr["base"]["sha"] == api("git/ref/heads/main")["object"]["sha"]:
         if queued(n, sha, status(n, sha)):
             post(n, sha, "error", "Conflict with main. Resolve and resubmit the reviewed revision.")
-        return
-    if pr["base"]["sha"] != api("git/ref/heads/main")["object"]["sha"]:
         return
     if not queued(n, sha, status(n, sha)):
         return
