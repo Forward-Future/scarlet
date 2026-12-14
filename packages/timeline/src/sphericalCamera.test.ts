@@ -36,6 +36,22 @@ it.each([
   expect(explicit).toEqual(trimmed);
 });
 
+it("matches a split when trimming a frozen 360° shot and keeps an explicit camera", () => {
+  const timeline = emptyTimeline("project");
+  const clip = makeMediaClip("source", 0, 10, 0, { id: "clip", freezeFrame: true, sphericalCamera: pan });
+  timeline.tracks[0]!.clips = [clip];
+  const update = (patch: Record<string, unknown>) => applyOp(timeline, { op: "updateClip", clipId: clip.id, patch }).tracks[0]!.clips[0];
+  const [, right] = splitClip(clip, 3, "right");
+  if (right.kind !== "media" || !right.sphericalCamera) throw new Error("Missing camera on split clip");
+
+  const head = { timelineIn: 3, sourceOut: 7 };
+  expect(sphericalCameraAt(right.sphericalCamera, 0).yaw).toBe(30);
+  expect(update(head)).toMatchObject({ ...head, sourceIn: 0, sphericalCamera: right.sphericalCamera });
+  expect(update({ ...head, sphericalCamera: right.sphericalCamera })).toEqual(update(head));
+  expect(update({ sourceOut: 7 })).toMatchObject({ timelineIn: 0, sourceOut: 7, sphericalCamera: pan });
+  expect(update({ timelineIn: 3 })).toMatchObject({ timelineIn: 3, sourceOut: 10, sphericalCamera: pan });
+});
+
 it("keeps the same camera pose on retained frames when rolling both edges of a 360° reframe", () => {
   const timeline = emptyTimeline("project");
   timeline.tracks[0]!.clips = [

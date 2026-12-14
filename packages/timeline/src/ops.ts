@@ -409,10 +409,19 @@ function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId, batch
       const merged = Clip.parse(next);
       if (original.kind === "media" && original.sphericalCamera?.keyframes?.length && merged.kind === "media" &&
           original.mediaId === merged.mediaId && !!original.reverse === !!merged.reverse &&
-          !original.freezeFrame && !merged.freezeFrame && !Object.hasOwn(patch, "sphericalCamera")) {
+          !!original.freezeFrame === !!merged.freezeFrame && !Object.hasOwn(patch, "sphericalCamera")) {
         // Keep the camera on the same footage when the playback start moves. A supplied camera already uses the new clock.
-        const sourceShift = original.reverse ? original.sourceOut - merged.sourceOut : merged.sourceIn - original.sourceIn;
-        if (sourceShift !== 0) merged.sphericalCamera = shiftSphericalCamera(original.sphericalCamera, -timelineOffsetForSource(original, sourceShift));
+        let headShift = 0;
+        if (original.freezeFrame) {
+          // The held frame stays at sourceIn. Resizing changes sourceOut, but the head moves on the timeline clock.
+          if (merged.sourceIn === original.sourceIn && merged.sourceOut !== original.sourceOut) {
+            headShift = merged.timelineIn - original.timelineIn;
+          }
+        } else {
+          const sourceShift = original.reverse ? original.sourceOut - merged.sourceOut : merged.sourceIn - original.sourceIn;
+          if (sourceShift !== 0) headShift = timelineOffsetForSource(original, sourceShift);
+        }
+        if (headShift !== 0) merged.sphericalCamera = shiftSphericalCamera(original.sphericalCamera, -headShift);
       }
       found.track.clips[found.index] = merged;
       if (batch) batch.touched.add(found.track);
