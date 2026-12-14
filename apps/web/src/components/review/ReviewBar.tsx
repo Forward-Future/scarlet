@@ -168,7 +168,13 @@ export function ReviewBar({ version, duration, marks: reviewMarks, timeAt, onSee
     if (hoverPoint.current && total) showHover(hoverPoint.current);
   }, [showHover, total]);
 
-  if (!total) return null;
+  // Reserve a noninteractive rail until the new file or draft has a known duration.
+  if (!total) return <div className="review-bar" data-basic aria-hidden="true">
+    <div className="review-bar-track">
+      <span className="review-bar-progress" />
+      <span className="review-bar-head" />
+    </div>
+  </div>;
   const atPointer = (e: PointerEvent<HTMLDivElement>): Point => {
     const { left, top, width } = e.currentTarget.getBoundingClientRect();
     const time = width ? total * Math.max(0, Math.min(1, (e.clientX - left) / width)) : 0;

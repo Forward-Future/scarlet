@@ -108,6 +108,7 @@ it("shows both rows without a label column and keeps B-roll after human approval
   expect(host.querySelector<HTMLElement>(".review-bar-asset")!.style.width).toBe("200px");
   await render({ duration: 0 });
   expect(slider()).toBeNull();
+  expect(host.querySelector(".review-bar[data-basic] .review-bar-progress")).toBeTruthy();
 });
 
 it("previews the closest cut at its join, then the edit or the asset without moving the playhead", async () => {

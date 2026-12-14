@@ -183,8 +183,8 @@ interface PreviewProps {
     notice?: ReactNode;
     /** Translates displayed-timeline times to the working video's clock when showing an earlier version with cuts expanded. */
     displayClock?: TimelineDisplayClock;
-    /** Omit when this view has no working-video clock. Without marks, show just the full-video scrubber. */
-    overview?: { marks?: ReviewBarMark[] };
+    /** Only show review rows on the working video's clock. Every preview has a scrubber. */
+    reviewMarks?: ReviewBarMark[];
     expandedCut?: ExpandedCut };
   /**
    * Play this rendered version instead, through `clock`, while everything on screen stays on the version shown.
@@ -210,6 +210,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const shownCut = useShownCut();
   const pendingImports = useImportCount(current.id);
   const cut = hasCut && !source && !draftVersion;
+  const hasPreview = !!(source || cut || change || draftVersion);
   const videoDuration = usePlayerStore((s) => s.duration);
   const playing = usePlayerStore((s) => s.playing);
   const playbackReady = usePlayerStore((s) => s.playbackReady);
@@ -499,7 +500,10 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const timelineSubject = JSON.stringify([
     activeDevice, current.id, source ? ["file", source.id] : shownCut.branchId ? ["version", shownCut.branchId] : ["name", branchKey],
   ]);
-  const overviewDuration = simple.displayClock?.duration ?? (cutDuration || duration);
+  // A raw file or independent draft has its own frames. Only mapped reviews need
+  // the working video's frames instead of those in the detailed lanes.
+  const workingOverview = cut || !!simple.displayClock || !!expandedCut;
+  const overviewDuration = simple.displayClock?.duration ?? duration;
   const overviewLastFrame = Math.max(0, (Math.ceil(overviewDuration * fps - 1e-6) - 1) / fps);
   const overviewFrame = useCallback((t: number, exact?: boolean) =>
     cutFrameUrl(current.project, shownCut.timeline, Math.min(t, overviewLastFrame), exact),
@@ -889,7 +893,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     return poster ? interactiveFrameUrl(api.frameUrl(poster.mediaId, poster.time, 480)) : undefined;
   });
 
-  const showMarkTools = !expanded && !!simple.onPick && (source || cut || change || draftVersion);
+  const showMarkTools = !expanded && !!simple.onPick && hasPreview;
   const showVersionSwitcher = !expanded && (simple.versions ?? (!source && !!current.project.head));
   const projectMenu = !expanded && desk?.singleProjectMenu;
   const showProjectInfo = !expanded && !simple.hasTopHeader && !!current.project.name;
@@ -1120,7 +1124,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
             audioOnly={source?.kind === "audio"}
             initialPicture={returnedPicture ?? openingPoster}
             applyingEdits={!source && applyingEdits}
-            disabled={!!cutLoadError || !!draftFailed || (!!playingBefore && (!original.timeline || !original.range)) || (!!framing && !playing) || !(source || cut || change || draftVersion)}
+            disabled={!!cutLoadError || !!draftFailed || (!!playingBefore && (!original.timeline || !original.range)) || (!!framing && !playing) || !hasPreview}
             transitionKey={transitionKey}
             resolveLeadIn={resolveLeadIn}
             canWatchBefore={reviewCut?.side === "after" && !openingJoin}
@@ -1143,12 +1147,13 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
             : framing && displayedTimeline ? <FramingPreview
             key={JSON.stringify([selection, threadView?.threadId, threadView?.selected?.changeId, threadView?.request])}
             project={current.project} timeline={displayedTimeline} original={original} duration={duration} before={before} coarse onAfter={after} />
-            : (source || cut || change || draftVersion) && <MonitorPlayback playing={playing} playable={playable}
+            : hasPreview && <MonitorPlayback playing={playing} playable={playable}
+            sourceLabel={source && <span className="monitor-source" title={source.name}>{source.kind === "audio" ? "Raw audio" : "Raw video"}</span>}
             onToggle={() => player.toggle()}>
             <PlayerTime end={duration} displayClock={simple.displayClock} coarse />
           </MonitorPlayback>}
           {reviewing && wideMonitor && <div className="player-review-host" ref={setReviewHost} />}
-          {(source || cut || change || draftVersion) && <div className="monitor-controls">
+          {hasPreview && <div className="monitor-controls">
             <PreviewRange hdr={hdr} showing={showingHdr} comparison={comparisonPreview} />
             <MuteButton />
             <PlaybackSpeed playable={playable} />
@@ -1162,14 +1167,14 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
           </div>}
         </div>
         {/* Keep the overview's preview decoder outside the monitor and independent of the zoomed timeline. */}
-        {!expanded && !source && (cut || change || draftVersion) && simple.overview &&
-          <ReviewBar key={timelineSubject} version={shownCut.timeline?.version}
-            marks={simple.overview.marks} duration={overviewDuration} timeAt={simple.displayClock?.toDisplay}
-            frameAt={overviewFrame} hoverVideo={simple.displayClock ? undefined : hoverVideo}
+        {hasPreview &&
+          <ReviewBar key={timelineSubject} version={workingOverview ? shownCut.timeline?.version : source?.id ?? draftVersion}
+            marks={expanded || source ? undefined : simple.reviewMarks} duration={overviewDuration} timeAt={simple.displayClock?.toDisplay}
+            frameAt={workingOverview ? overviewFrame : frameAt} hoverVideo={simple.displayClock ? undefined : hoverVideo}
             assetColor={assetColor} fps={fps} onSeek={t => seekFull(overviewTime(t))} onSelectTime={t => selectTime(overviewTime(t))}
             onScrubStart={scrubStart} />}
       </div>
-      {(source || cut || change || draftVersion) && <div className="cut-transport">
+      {hasPreview && <div className="cut-transport">
         {selectedEdit && simple.compareHost && !selectedEdit.marker && createPortal(editCompare, simple.compareHost)}
         {selectedEdit && simple.compareHost === undefined && <div className="thread-review-tools">
           <p className="timeline-edit-description" role="status">{selectedEdit.label}</p>

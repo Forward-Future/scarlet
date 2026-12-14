@@ -862,7 +862,7 @@ it("reuses both timeline previews across a brief panel visit without keeping old
   vi.useFakeTimers();
   onTestFinished(() => { vi.useRealTimers(); });
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
-  const draw = (active: boolean, url = "/edit.mp4") => show(<MemoryRouter><CutPreview simple={{ marks: [], overview: {} }}
+  const draw = (active: boolean, url = "/edit.mp4") => show(<MemoryRouter><CutPreview simple={{ marks: [] }}
     workingCache={{ cache: { state: "ready", url }, startCache: () => {} }} active={active}
     hasCut spot={0} autoPlaySource={false} onRetryDraft={() => {}} onMedia={() => {}} /></MemoryRouter>);
   const previews = () => [...container.querySelectorAll<HTMLVideoElement>(".scrub-preview video")];
@@ -1091,7 +1091,7 @@ it("keeps the lanes through the gap between a new working version and its timeli
 
 function drawPlayerFormat(source?: ProjectData["media"][number], mode?: "basic" | "review") {
   const noop = () => {};
-  return show(<MemoryRouter><CutPreview simple={{ marks: [], overview: mode && { marks: mode === "review" ? [] : undefined } }}
+  return show(<MemoryRouter><CutPreview simple={{ marks: [], reviewMarks: mode === "review" ? [] : undefined }}
     workingCache={{ cache: { state: "ready", url: "/edit.mp4" }, startCache: noop }} active hasCut source={source} spot={0} autoPlaySource={false}
     onRetryDraft={noop} onMedia={noop} /></MemoryRouter>);
 }
@@ -1102,23 +1102,27 @@ it("fits the monitor to the video window and places play, speed, and full screen
   document.head.append(style);
   onTestFinished(() => style.remove());
 
+  vi.spyOn(api, "sourceCache").mockResolvedValue({ state: "ready", fileKey: "source" });
   const examples: { aspect: number; markup: string; fillsMonitor: boolean; expanded?: boolean }[] = [];
   for (const [aspect, width, height] of [["16:9", 1920, 1080], ["9:16", 1080, 1920], ["1:1", 1080, 1080]] as const) {
     const settings = { ...data.project.settings, width, height, aspect };
     await act(() => useProjectStore.setState({ current: { ...data, project: { ...data.project, settings } } }));
-    for (const mode of [undefined, "basic", "review"] as const) {
-      await drawPlayerFormat(undefined, mode);
-      expect(!!container.querySelector(".watch-viewport > .review-bar")).toBe(!!mode);
+    for (const mode of ["source", "basic", "review"] as const) {
+      if (mode === "source") await drawPlayerFormat({ ...data.media[0]!, width, height }, "review");
+      else await drawPlayerFormat(undefined, mode);
+      expect(!!container.querySelector(".monitor-source")).toBe(mode === "source");
+      expect(container.querySelector(".watch-viewport > .review-bar")).toBeTruthy();
       expect(!!container.querySelector(".review-bar-scale")).toBe(mode === "review");
       const size = getComputedStyle(container.querySelector(".watch-monitor")!);
       examples.push({ aspect: width / height, markup: container.innerHTML,
         fillsMonitor: size.width === "100%" && size.height === "100%" });
+      if (mode === "basic") continue;
+      await click(labeled("Full screen"));
+      expect(labeled("Full video scrubber")).toBeTruthy();
+      examples.push({ aspect: width / height, markup: container.innerHTML, fillsMonitor: true, expanded: true });
+      await click(labeled("Exit full screen"));
+      expect(labeled(mode === "review" ? "Review bar" : "Full video scrubber")).toBeTruthy();
     }
-    await act(async () => { container.querySelector<HTMLButtonElement>('.monitor-controls [aria-label="Full screen"]')!.click(); });
-    expect(container.querySelector(".review-bar")).toBeNull();
-    examples.push({ aspect: width / height, markup: container.innerHTML, fillsMonitor: true, expanded: true });
-    await act(async () => { container.querySelector<HTMLButtonElement>('.monitor-controls [aria-label="Exit full screen"]')!.click(); });
-    expect(container.querySelector(".watch-viewport > .review-bar")).toBeTruthy();
   }
   if (process.platform === "darwin") {
     const { checkPlayerLayout } = await import("../../test/playerLayout");

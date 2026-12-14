@@ -1886,6 +1886,27 @@ for (const reviews of [false, true]) {
   });
 }
 
+it("scrubs and labels raw footage before the first edit, then switches to the edited video", async () => {
+  sizeScrubber();
+  const edited = data;
+  const file = data.media.find(m => m.kind === "video")!;
+  data = { ...data, project: { ...data.project, head: null }, timeline: null, tasks: [], changes: [], notes: [] };
+  useProjectStore.setState({ current: data });
+  await show();
+  const scrubber = () => container.querySelector('.watch-viewport [aria-label="Full video scrubber"]');
+  expect(container.querySelector('[aria-label="Source preview"]')).toBeTruthy();
+  expect(scrubber()).toBeTruthy();
+  expect(scrubber()?.getAttribute("aria-valuemax")).toBe(String(file.duration));
+  const label = () => container.querySelector<HTMLElement>(".monitor-playback .monitor-source");
+  expect(label()?.textContent).toBe("Raw video");
+  expect(label()?.title).toBe(file.name);
+  await pressReviewBar(800, 2);
+  expect(usePlayerStore.getState().time).toBeCloseTo(file.duration! / 2);
+  await event(() => edited);
+  expect(scrubber()?.getAttribute("aria-valuemax")).toBe(String(timelineDuration(edited.timeline!)));
+  expect(label()).toBeNull();
+});
+
 it("keeps a full-video scrubber at every zoom when the review rows are off", async () => {
   sizeScrubber();
   appliedEdits();
@@ -2480,6 +2501,7 @@ it.each([
   const seek = vi.spyOn(player, "seek");
   await show();
   await click(suggestion(ready.id));
+  expect(container.querySelector('[aria-label="Full video scrubber"]')?.getAttribute("aria-valuemax")).toBe("30");
   seek.mockClear();
   await click(compareButton(container.querySelector('[aria-label="Suggestion"]')!));
   // A moved passage plays on the working cut. A removed passage can only be reviewed on its saved Before.
@@ -9698,7 +9720,7 @@ it("leaves full screen on the first Esc and keeps the open edit, which the next 
   expect(editPanel()).toBeNull();
 });
 
-it("shows only the video in full screen, hides the transport and marking tools, and fades the player pills on pointer stillness", async () => {
+it("keeps the scrubber in full screen, hides the timeline and marking tools, and fades the player pills on pointer stillness", async () => {
   appliedEdits();
   await show();
   await act(async () => {});
@@ -9749,6 +9771,7 @@ it("shows only the video in full screen, hides the transport and marking tools, 
     expect(stage.dataset.idle).toBeUndefined();
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(stage.dataset.idle).toBe("true");
+    expect(stage.querySelector('[aria-label="Full video scrubber"]')).toBeTruthy();
 
     // A press while idle wakes the pills again and restarts the 2 s timer.
     await act(async () => {
@@ -11201,6 +11224,24 @@ it("holds the last picture while opening a cached clip in Notes and returning to
   expect(player.element()).not.toBe(note);
   expect(held()).not.toBeNull();
   await decode();
+});
+
+it("scrubs the raw audio in Notes without carrying over the video's review rows or duration", async () => {
+  enableReviewBar();
+  const file = data.media.find(m => m.kind === "audio")!;
+  await show();
+  const bar = () => container.querySelector(".watch-viewport .review-bar-slider");
+  expect(bar()?.getAttribute("aria-label")).toBe("Review bar");
+  await openMedia();
+  await click(container.querySelector(`button[aria-label="Take notes on ${file.name}"]`)!);
+  expect(bar()?.getAttribute("aria-label")).toBe("Full video scrubber");
+  expect(container.querySelector(".monitor-source")?.textContent).toBe("Raw audio");
+  await pressReviewBar(1200, 2);
+  expect(usePlayerStore.getState().time).toBeCloseTo(file.duration! * 0.75);
+  await click(container.querySelector(".notes-mode-back")!);
+  expect(container.querySelector(".monitor-source")).toBeNull();
+  expect(bar()?.getAttribute("aria-label")).toBe("Review bar");
+  expect(bar()?.getAttribute("aria-valuemax")).toBe(String(timelineDuration(data.timeline!)));
 });
 
 it("returns the picture and playhead together when Notes reuses the project's unedited clip", async () => {
