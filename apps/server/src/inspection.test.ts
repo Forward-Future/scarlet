@@ -296,13 +296,13 @@ it("shows a brief local change alongside the early, late and exit pictures on th
   const { ctx } = workspace;
   const { id } = ctx.repos.projects.insert(createProject("Picture overview", { width: 640, height: 360, fps: 25 }));
   ctx.paths.ensureProject(id);
-  const file = join(ctx.paths.media(id), "page.mp4");
+  const file = join(ctx.paths.media(id), "overview-page.mp4");
   await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=black:s=640x360:r=25:d=5",
     "-vf", "drawbox=x=300:y=160:w=40:h=40:color=red:t=fill:enable='between(n,46,47)'", "-c:v", "libx264", "-threads", "1", file]);
-  ctx.repos.projects.putMedia(id, { id: "page", kind: "video", name: "Page", path: "page.mp4",
+  ctx.repos.projects.putMedia(id, { id: "overview-page", kind: "video", name: "Page", path: "overview-page.mp4",
     width: 640, height: 360, fps: 25, hasAudio: false, duration: 5 }, "ready");
   const tl = emptyTimeline(id);
-  tl.tracks[0]!.clips = [makeMediaClip("page", 0, 5, 0)];
+  tl.tracks[0]!.clips = [makeMediaClip("overview-page", 0, 5, 0)];
   const { version } = storeVersion(ctx, id, tl, { parent: null });
   async function read(from: number, to: number, overview = true) {
     const r = await client.contactSheet(id, { from, to, version, count: 4, ...(overview && { overview: true }) });
