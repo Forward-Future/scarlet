@@ -421,6 +421,61 @@ function describeLiveEditIntegration() {
     useProjectStore.setState({ current: { ...cur, project: { ...cur.project, head: next.version }, timeline: next } });
   }
 
+  it("prepares both sides of the paused playhead after each save without covering the picture or starting playback", async () => {
+    vi.useFakeTimers();
+    const prepare = vi.spyOn(api, "preparePlayback").mockImplementation(() => new Promise(() => {}));
+    const startBuffer = vi.fn();
+    const open = vi.spyOn(cutStream, "openCutStream").mockImplementation((_el, _ranges, start) => ({
+      startBuffer, bufferThrough: vi.fn(), seek() {}, finishSeek() {}, dispose() {}, sourceTime: () => start,
+    }));
+    try {
+      const first = longTimeline("first", 100);
+      first.tracks.find(t => t.kind === "video")!.clips[0] = makeMediaClip("med_1", 3.4, 100, 0);
+      usePlayerStore.setState({ time: 76.529, playing: false, rate: 1 });
+      await mountLive(first);
+      const second = addCaption(first, 74, 76, "second");
+      await act(async () => saveTimeline(second));
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(prepare).toHaveBeenCalledExactlyOnceWith(project.id, "second", [72.6, 76.6], expect.any(AbortSignal), true);
+      const pending = prepare.mock.calls[0]![3];
+      const third = addCaption(second, 75, 76, "third");
+      await act(async () => saveTimeline(third));
+      expect(pending.aborted).toBe(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(prepare).toHaveBeenLastCalledWith(project.id, "third", [72.6, 76.6], expect.any(AbortSignal), true);
+      expect(open).not.toHaveBeenCalled();
+      expect(waiting()).toBe(false);
+      expect(video().play).not.toHaveBeenCalled();
+      await act(async () => player.play());
+      expect(prepare.mock.calls[1]![3].aborted).toBe(false);
+      expect(open.mock.calls[0]![2]).toBe(76.529);
+      expect(startBuffer).toHaveBeenCalledWith(open.mock.calls[0]![1].find(r => r.start === 72.6));
+    } finally { await cleanupLive(); vi.useRealTimers(); }
+  });
+
+  it("reserves no work mid-section and releases the paused pair as soon as the editor seeks away", async () => {
+    vi.useFakeTimers();
+    const prepare = vi.spyOn(api, "preparePlayback").mockImplementation(() => new Promise(() => {}));
+    try {
+      const first = longTimeline();
+      usePlayerStore.setState({ time: 2.75, playing: false, rate: 1 });
+      await mountLive(first);
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(prepare).not.toHaveBeenCalled();
+      // At 1.5× the same boundary is now less than a second of watching away.
+      await act(async () => {
+        usePlayerStore.setState({ rate: 1.5 });
+        saveTimeline(addCaption(first, 20, 22, "second"));
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(prepare).toHaveBeenCalledExactlyOnceWith(project.id, "second", [0, 4], expect.any(AbortSignal), true);
+      const signal = prepare.mock.calls[0]![3];
+      expect(signal.aborted).toBe(false);
+      await act(async () => usePlayerStore.getState().setTime(18, true));
+      expect(signal.aborted).toBe(true);
+    } finally { await cleanupLive(); vi.useRealTimers(); }
+  });
+
   it("finishes the first playback request while later edits keep arriving faster than the render", async () => {
     vi.useFakeTimers();
     const starts: number[] = [];

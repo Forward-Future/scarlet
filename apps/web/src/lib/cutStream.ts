@@ -42,7 +42,7 @@ export interface CutStreamSession {
   finishSeek(): void;
   stillReady?(time: number): void;
   sourceTime(): number;
-  startBuffer?(): TimeRange | undefined;
+  startBuffer?(prepared?: TimeRange): TimeRange | undefined;
   bufferThrough(start: number, end: number, signal: AbortSignal, onProgress?: (done: number, total: number) => void): Promise<void>;
   dispose(): void;
   waitingState?(): CutStreamWaitState;
@@ -235,12 +235,23 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
     }
     return path;
   }
-  /** How many of the sections from `first` to `last` the buffer holds. */
-  const readyIn = (first: number, last: number) => {
-    let done = 0;
-    for (let i = first; i <= last; i++) if (ready.has(i)) done++;
-    return done;
-  };
+  const rendered = (i: number) => ready.has(i) || staged.has(i) || recent.has(i);
+  // Renders can finish out of order. Count the bytes we already have while
+  // keeping Play gated on the decoder accepting every section in order.
+  function checkPreroll() {
+    const entry = preroll;
+    if (!entry) return;
+    let done = 0, buffered = true;
+    for (let i = entry.first; i <= entry.last; i++) {
+      if (rendered(i)) done++;
+      if (!ready.has(i)) buffered = false;
+    }
+    if (done !== entry.lastDone) {
+      entry.lastDone = done;
+      entry.onProgress?.(done, entry.last - entry.first + 1);
+    }
+    if (buffered) entry.finish();
+  }
   const id = logId(source, "s");
   playbackLog("stream open", { id, el: logId(video), sections: ranges.length, duration, start: wanted, loop: loop && [loop.start, loop.end], type });
   /** Which sections the stream holds and waits for, by number. */
@@ -365,15 +376,7 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
       }
       // A short After audition buffers its lead-in and tail before the media clock starts. Rendering
       // the section after the join can take longer than the entire lead-in on a cold project.
-      if (preroll) {
-        const done = readyIn(preroll.first, preroll.last);
-        const total = preroll.last - preroll.first + 1;
-        if (done !== preroll.lastDone) {
-          preroll.lastDone = done;
-          preroll.onProgress?.(done, total);
-        }
-        if (done >= total) preroll.finish();
-      }
+      checkPreroll();
       let steps = 0;
       const playing = !video.paused;
       // Standby decodes a short lead-in by playing it muted. Fetch through its target, including a seam
@@ -620,7 +623,7 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
     clearTimeout(seekTimer);
     seekTimer = setTimeout(commitSeek, ready.has(target) || recent.has(target) ? 0 : 70);
   }
-  // Split only cold sections on a committed seek. Their other halves remain ordinary
+  // Split only cold sections on a committed seek or first Play. Their other halves remain ordinary
   // members of the playback path, so playing through or seeking back fills them in.
   // Move the keys of already buffered media without disturbing its decoder or tickets.
   function splitCold(index: number, fps: number, remaining?: number) {
@@ -782,12 +785,15 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
   // Starting a fraction of a second before unprepared footage can play a syllable,
   // freeze, then resume. Prepare that one boundary before starting the media clock.
   // A ready neighbor, a review stop or a jump over it needs no extra wait.
-  function startBuffer(): TimeRange | undefined {
+  function startBuffer(prepared?: TimeRange): TimeRange | undefined {
     const start = position(), current = indexAt(start), next = current + 1;
-    if (next >= ranges.length || ranges[current]!.end - start > video.playbackRate ||
-        ready.has(next) || staged.has(next) || recent.has(next)) return;
+    if (next >= ranges.length || ranges[current]!.end - start > video.playbackRate || rendered(next)) return;
     if (pathFrom(start, current, 1, current)[1] !== next) return;
-    return { start, end: ranges[next]!.end };
+    // A new timeline can open a few frames before a boundary without a seek.
+    // Use the same short windows, unless the engine is already preparing the
+    // canonical pair. Splitting those would throw away the work it can share.
+    if (!buffer && seekTimer === undefined && ranges[current] !== prepared) settleSeek(start);
+    return { start, end: ranges[indexAt(start) + 1]!.end };
   }
   function bufferThrough(start: number, end: number, signal: AbortSignal, onProgress?: (done: number, total: number) => void) {
     return new Promise<void>((resolve, reject) => {
@@ -805,23 +811,19 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
       const first = indexAt(start), last = indexAt(Math.max(start, end - SECTION_EDGE));
       const entry = { first, last, lastDone: -1, onProgress, finish };
       preroll = entry;
-      if (onProgress && !buffer) {
-        const done = readyIn(first, last);
-        entry.lastDone = done;
-        onProgress(done, last - first + 1);
-      }
       signal.addEventListener("abort", abort, { once: true });
+      if (!buffer) checkPreroll();
       pump();
     });
   }
   function waitingState(): CutStreamWaitState {
     if (preroll) {
-      return { ranges, first: preroll.first, last: preroll.last, isReady: i => ready.has(i) || staged.has(i) || recent.has(i) };
+      return { ranges, first: preroll.first, last: preroll.last, isReady: rendered };
     }
     const time = position();
     const current = indexAt(time);
     const landing = indexAt(time + SECTION_EDGE);
-    return { ranges, first: current, last: landing, isReady: i => ready.has(i) || staged.has(i) || recent.has(i) };
+    return { ranges, first: current, last: landing, isReady: rendered };
   }
   function update(nextRanges: TimeRange[], nextLoad: Load, { delta, changedAfter, currentNewIndex }: CutStreamUpdate) {
     if (disposed || loop || !nextRanges.length) return;
