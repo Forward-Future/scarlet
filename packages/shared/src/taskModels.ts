@@ -36,6 +36,9 @@ export const DEFAULT_TASK_MODELS: TaskModelType[] = [
   { id: "motion-graphics", name: "Motion graphics", description: "Titles, lower thirds, callouts, animated text, visual explainers, diagrams, mock screens and app interfaces, and end cards.", model: "same" },
 ];
 
+/** The built-in final check runs automatically and is never offered as a hand-off. */
+export const REVIEW_TASK_ID = "scarlet-final-review";
+
 export const TASK_MODELS_MAX = 20;
 
 /** A model as a task type saves it: "agent:model", with nothing after the colon for the CLI's own default. */

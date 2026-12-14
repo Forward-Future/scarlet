@@ -108,9 +108,10 @@ function hoverMovie(video: HTMLVideoElement, file: string, lastFrame: number, pa
   };
 }
 
-export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, frameAt, hoverVideo, suspended, hoverOnMoveOnly, note, pin, dragHint, displayClock, children }: {
+export function ScrubPreview({ start = 0, duration, frameVersion, pictureAspect = 16 / 9, frameAt, hoverVideo, suspended, hoverOnMoveOnly, note, pin, dragHint, displayClock, children }: {
   start?: number;
   duration: number;
+  frameVersion?: string;
   pictureAspect?: number;
   frameAt(time: number, exact?: boolean): string | undefined;
   hoverVideo?: HoverVideo;
@@ -389,7 +390,7 @@ export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, fram
       window.removeEventListener("pointerup", finish);
       window.removeEventListener("pointercancel", finish);
     };
-  }, [start, duration, file, lastFrame, suspended, hoverOnMoveOnly]);
+  }, [start, duration, frameVersion, file, lastFrame, suspended, hoverOnMoveOnly]);
 
   return <div ref={bar} className="relative">
     {children}

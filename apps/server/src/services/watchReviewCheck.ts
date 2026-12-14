@@ -4,6 +4,7 @@ import { CLEAR_HEARD_MOST, CLOSING_LEFTOVERS_MOST, editFlagGroup, FLAG_CHECK_MOS
 import { changedSpots, clipEnd, historyLineage, makeTimeMap, mergeRanges, newId, sameJson, sourceAt, subtractRanges, timelineDuration, type Marker, type MediaClip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
+import { now } from "../db.js";
 import { HttpError } from "../errors.js";
 import { resolveBranchHeader, resolveBranchProject } from "./branches.js";
 import { projectReview, projectedRows, readReview, type ReviewProjection } from "./reviewProjection.js";
@@ -11,16 +12,17 @@ import { queueRepairs, REVIEW_HANDLE, type Repairs } from "./reviewRepair.js";
 import { flagsForReview } from "./changes/editReviews.js";
 import { persistProposal } from "./changes/propose.js";
 import { helperAnswer, reviewerFor, watcherFor } from "./listening.js";
-import { computerNameForModelStatus, hostsWithOnline, recordHelperUnavailable } from "./modelValidation.js";
+import { computerNameForModelStatus, hostsWithOnline } from "./modelValidation.js";
 import { HEARD_AROUND, versionJoins } from "./joinsHeard.js";
 import { cachedPictureCuts, warmTimelinePictureCuts } from "./pictureCuts.js";
 import { taskSkillContext } from "./skills.js";
+import { reviewModel } from "./taskModels.js";
 import { resolvePromptStyleGuides } from "./styleGuides.js";
 import { requestAnswers, runAttemptIds, runAttempts, runRoot } from "./runAttempts.js";
 import { logActivity } from "./activity.js";
 import { createTask, saveTask } from "./tasks.js";
 import { resolveTimeline, reviewTimelines, reviewTodosSince } from "./timeline.js";
-import { betweenVisuals } from "./betweenVisuals.js";
+import { visualReviewContext } from "./betweenVisuals.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
 
 const seconds = (n: number) => +n.toFixed(3);
@@ -355,6 +357,16 @@ function finalReviews(ctx: Ctx, task: Task) {
   );
 }
 
+/** The parent is already done, so this is a system notice, not a late event from its host. */
+function reviewWarning(ctx: Ctx, task: Task, role: "task" | "vision", text: string) {
+  if (ctx.repos.taskEvents.list(task.id, "conversation").some(e => e.data?.warning === "model_unavailable" && e.text === text)) return;
+  const event = ctx.repos.taskEvents.append({
+    id: newId("evt"), taskId: task.id, at: now(), type: "log", text,
+    data: { kind: "editor_progress", warning: "model_unavailable", role },
+  });
+  ctx.bus.publish({ type: "task.event", projectId: task.projectId, taskId: task.id, event });
+}
+
 /**
  * Starts the request's final review: a model that didn't make the edit watches and hears what the request changed on
  * the finished video, checks it against the editor's words, skills, style and notes, and accounts for what the closing
@@ -368,10 +380,13 @@ function start(ctx: Ctx, task: Task, watchCheckIds: string[], again = false) {
   if (!watchCheckIds.length && !changes.some(c => c.state === "approved")) return;
   const project = resolveBranchHeader(ctx, task.projectId, task.context.branch, task.context.branchId);
   if (!project.head) return;
-  const by = reviewerFor(ctx, task);
+  const selected = reviewModel(ctx);
+  const by = reviewerFor(ctx, task, selected);
+  if (selected.unavailable) reviewWarning(ctx, task, "task", selected.unavailable);
+  const automaticLead = !selected.by && by.agent === task.agent && by.model === task.model;
   // If Vision was expected for the final review but couldn't run because the chosen Vision model or provider is signed out,
   // record a visible note on the request instead of silently falling back to a non-vision model.
-  if (by.agent === task.agent && by.model === task.model && !watcherFor(ctx, task) && ctx.settings().watching !== "off") {
+  if (automaticLead && !watcherFor(ctx, task) && ctx.settings().watching !== "off") {
     const report = inspectSelectedModels({
       hosts: hostsWithOnline(ctx),
       main: { agent: task.agent, ...(task.model && { model: task.model }) },
@@ -379,7 +394,7 @@ function start(ctx: Ctx, task: Task, watchCheckIds: string[], again = false) {
       computerName: computerNameForModelStatus(ctx, task.context.fromLinkedComputer),
     });
     const visionIssue = report.activeHelperIssues.find((i) => i.role === "vision");
-    if (visionIssue) recordHelperUnavailable(ctx, task, "vision", visionIssue.message);
+    if (visionIssue) reviewWarning(ctx, task, "vision", visionIssue.message);
   }
   const check = createTask(ctx, {
     projectId: task.projectId,
@@ -388,7 +403,7 @@ function start(ctx: Ctx, task: Task, watchCheckIds: string[], again = false) {
     model: by.model,
     effort: by.effort,
     serviceTier: by.serviceTier,
-    fast: !by.serviceTier && by.agent === task.agent && by.model === task.model ? task.fast : undefined,
+    fast: automaticLead && !by.serviceTier ? task.fast : undefined,
     instruction: "Review the finished edit using the available evidence against the editor’s request, replies, skills, style and notes. Return what plays wrong and isn't already flagged as JSON.",
     context: {
       checksTaskId: task.id,
@@ -561,7 +576,7 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
     if (!reviewed.some(r => r.start < end && start < r.end)) return [];
     return [{ start: seconds(start), end: seconds(end), name: media.name.replace(/\.(mov|mp4|webm|mkv)$/i, "") }];
   })).sort((a, b) => a.start - b.start) : [];
-  const intervals = final && betweenVisuals(ctx, project, head, root, changes, reviewed, read, baseCameraIds);
+  const pictureContext = final && visualReviewContext(ctx, project, head, root, changes, reviewed, read, baseCameraIds);
   const offStyle = final ? askedOffStyle(ctx, task, new Set(styles.flatMap(g => g.graphics.map(gr => gr.id)))) : [];
   return {
     asked: root.context.asked ?? requestText(root),
@@ -588,7 +603,7 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
           .map(n => ({ mediaId: n.mediaId!, time: seconds(n.time), text: n.text })),
         graphics,
         ...(broll.length && { broll }),
-        ...(intervals && { betweenVisuals: intervals }),
+        ...pictureContext,
         ...(offStyle.length && { askedOffStyle: offStyle }),
         // Every recording the editor added, played or not: a screen recording the edit only took captures from can
         // still carry the editor's outline.

@@ -91,15 +91,19 @@ describe("native picture clock", () => {
     expect(await reference(30 / fps, 4)).toEqual([30, 31, 32, 33]);
   });
 
-  it.each([10.116, 10.616])("ends a held graphic at the nearest frame after %f ticks", async ticks => {
+  it.each([
+    { at: 0, ticks: 10.116, end: 11 },
+    { at: 0, ticks: 10.616, end: 11 },
+    { at: .4, ticks: 10.4, end: 11 },
+    { at: 0, ticks: 10.01, end: 10 }, // Within the overlay clock's 1 ms slack.
+  ])("holds a graphic to the cut at $at + $ticks ticks, then reveals the camera", async ({ at, ticks, end }) => {
     const { project, plan, timeline, reference } = fixture(makeMediaClip("camera", 0, 1, 0));
     project.media.push({ ...project.media[0]!, id: "overlay", kind: "graphic",
       graphic: { source: "graphic.html", holds: [{ start: 0, end: 5 }] } });
     const top = makeTrack("video", "Overlay");
-    top.clips.push(makeMediaClip("overlay", 1, 1 + ticks / fps, 0));
+    top.clips.push(makeMediaClip("overlay", 1, 1 + ticks / fps, at / fps));
     timeline.tracks.push(top);
-    // The loop is trimmed on the project clock before the overlay's fractional end gate.
-    const expected = Array.from({ length: 12 }, (_, i) => i < Math.round(ticks) ? 30 : i);
+    const expected = Array.from({ length: 12 }, (_, i) => i >= Math.ceil(at) && i < end ? 30 : i);
     expect(await reference(0, 12)).toEqual(expected);
     const result = await plan({ count: 12 });
     expect(result?.frames.map(frame => expectedFrame(frame[0]))).toEqual(expected);

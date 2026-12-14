@@ -46,6 +46,12 @@ function headerList(content: string, key: string): string[] {
   return (value ?? "").split(",").map(name => name.trim().replace(/^["']|["']$/g, "").replace(/^\//, "").toLowerCase()).filter(Boolean);
 }
 
+/** An explicit command can opt into an editing task's model for the whole request. Unlike runs,
+ * this is never inherited from a guide or a skill used on an earlier edit. */
+export function skillLeadTasks(skill: Pick<Skill, "content">): string[] {
+  return headerList(skill.content, "lead-task");
+}
+
 /** The built-in commands a skill guides, from `runs:` in its header. */
 export function skillRuns(skill: Pick<Skill, "content">): string[] {
   return headerList(skill.content, "runs").filter(name => builtIn(name));

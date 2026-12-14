@@ -1,4 +1,4 @@
-import { ServerSettings } from "@scarlet/shared";
+import { REVIEW_TASK_ID, ServerSettings } from "@scarlet/shared";
 import type { Db } from "../db.js";
 import { conflict } from "../errors.js";
 
@@ -52,6 +52,12 @@ function forStorage(raw: string | undefined, previous: ServerSettings, merged: S
   for (const key of ["listening", "watching", "imageGeneration", "taskModels"] as const) {
     if (patch[key] === undefined && original[key] != null) stored[key] = original[key];
   }
+  // Older releases sharing this library treat every task as a hand-off and accept only 20.
+  // Keep the automatic reviewer outside that list on disk so they can still read and save settings.
+  if (patch.taskModels !== undefined) {
+    stored.taskModels = merged.taskModels.filter(t => t.id !== REVIEW_TASK_ID);
+    stored.finalReviewer = merged.taskModels.find(t => t.id === REVIEW_TASK_ID);
+  }
   return stored;
 }
 
@@ -100,6 +106,10 @@ export class SettingsRepo {
     const defaults = { ...DEFAULT_SETTINGS_INPUT, transcription: { provider: defaultProvider } };
     const saved = row ? JSON.parse(row.json) : {};
     if (saved.transcription?.elevenLabs === null) delete saved.transcription.elevenLabs;
+    if (saved.finalReviewer?.id === REVIEW_TASK_ID && Array.isArray(saved.taskModels)
+      && !saved.taskModels.some((t: { id: string }) => t.id === REVIEW_TASK_ID)) {
+      saved.taskModels.push(saved.finalReviewer);
+    }
     const settings = ServerSettings.parse(deepMerge(defaults, saved));
     // Transcription can't be turned off any more: an "Off" saved before goes back to the engine Scarlet ships with.
     // "none" stays only for a build that has no engine to run, where it says transcription is unavailable.

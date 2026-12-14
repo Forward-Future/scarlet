@@ -17,6 +17,11 @@ export interface ModelChoice {
   profiles: ModelOptions[];
 }
 
+/** Model labels and IDs can use different separators for the same name. */
+export function modelSearchText(text: string): string {
+  return text.trim().toLowerCase().replace(/[-\s]+/g, " ");
+}
+
 export interface ModelTuning {
   effort?: AgentEffort;
   serviceTier?: string;
@@ -89,6 +94,19 @@ const modelOfKey = (key: string) => {
 };
 const optInProvider = (key: string) => OPT_IN_PROVIDERS.includes(agentOfKey(key));
 
+/** Compare versions only within the same GPT family, leaving other variants opt-in. */
+function newerGptRelease(model: string, recommended: readonly string[]): boolean {
+  const pattern = /^gpt-(\d+)(?:\.(\d+))?-(.+)$/;
+  const next = pattern.exec(model);
+  if (!next) return false;
+  return recommended.some(id => {
+    const current = pattern.exec(id);
+    if (!current || current[3] !== next[3]) return false;
+    const major = Number(next[1]) - Number(current[1]);
+    return major > 0 || (major === 0 && Number(next[2] ?? 0) > Number(current[2] ?? 0));
+  });
+}
+
 /** Whether a model key matches a provider's recommended frontier defaults (including context-window suffixes like `[1m]`). */
 export function isRecommendedModel(key: string): boolean {
   const agent = agentOfKey(key);
@@ -97,7 +115,8 @@ export function isRecommendedModel(key: string): boolean {
   const model = modelOfKey(key);
   if (!model) return true; // Provider default when no named models are advertised.
   const base = model.replace(/\[[^\]]+\]$/, "");
-  return recommended.includes(model) || recommended.includes(base);
+  return recommended.includes(model) || recommended.includes(base)
+    || (agent === "codex" && newerGptRelease(base, recommended));
 }
 
 /** Whether a model key is disabled by default until explicitly shown or starred. */

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject, Transform } from "@scarlet/timeline";
-import { CreateTaskRequest, CLOSING_LEFTOVERS_MOST, type ClosingLeftover, type Task } from "@scarlet/shared";
+import { CreateTaskRequest, CLOSING_LEFTOVERS_MOST, REVIEW_TASK_ID, type ClosingLeftover, type Task } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
@@ -12,7 +12,7 @@ import * as pictureCuts from "./pictureCuts.js";
 import { hostTaskPrompt, taskPrompt } from "./taskPrompts.js";
 import { appendTaskEvent, completeTask, createTask, saveTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
-import { betweenVisuals } from "./betweenVisuals.js";
+import { visualReviewContext } from "./betweenVisuals.js";
 import { currentProjection } from "./reviewProjection.js";
 import { checkWatchReviews, fitCheck, prepareWatchCompletion, reviewAppliedPass, warmWatchReviewChecks, watchReviewCheckContext } from "./watchReviewCheck.js";
 
@@ -150,14 +150,75 @@ it.each(["done", "failed"] as const)("reads unrelated edit history only for the 
   } finally { read.mockRestore(); }
 });
 
-it("uses the selected Vision options for the final review", () => {
+const review = { id: REVIEW_TASK_ID, name: "Review", description: "", model: "same" };
+
+it.each(["reviewer", "gemini-fixture"])("uses the selected reviewer %s even when the lead can watch and hear", model => {
+  const { task } = setupEditWithWatch("none");
+  const { ctx } = app;
+  const lead = { agent: "gemini" as const, model: "gemini-fixture", effort: "medium", fast: true };
+  ctx.options.env!.SCARLET_AGENT_CAPS = JSON.stringify({ audioFiles: true, videoFiles: true });
+  saveTask(ctx, { ...task, ...lead });
+  ctx.repos.hosts.put({ id: "host", userId: "editor", name: "Desktop", platform: "test", online: true,
+    lastSeenAt: new Date().toISOString(), agents: [{ id: "gemini", installed: true, loggedIn: true, model,
+      modelOptions: { [model]: { efforts: [{ id: "high" }], speeds: [{ id: "standard" }] } } }] });
+  const options = { effort: "high", serviceTier: "standard" };
+  ctx.repos.settings.update({ watching: "off", taskModels: [{ ...review, model: `gemini:${model}`, ...options }] });
+  done(task, "Done");
+  checkWatchReviews(ctx, ctx.repos.tasks.get(task.id)!);
+  expect(checks()).toEqual([expect.objectContaining({ agent: "gemini", model, ...options })]);
+  expect(ctx.repos.tasks.get(task.id)).toMatchObject(lead);
+});
+
+it("drops unsupported review options without borrowing the lead's fast setting", () => {
+  const { task } = setupEditWithWatch("none");
+  const { ctx } = app;
+  saveTask(ctx, { ...task, model: "first", fast: true });
+  ctx.repos.hosts.put({ id: "host", userId: "editor", name: "Desktop", platform: "test", online: true,
+    lastSeenAt: new Date().toISOString(), agents: [{ id: task.agent, installed: true, model: "first" }] });
+  ctx.repos.settings.update({ taskModels: [{ ...review, model: `${task.agent}:first`, effort: "obsolete", serviceTier: "old" }] });
+  done(task, "Done");
+  const [check] = checks();
+  expect(check).toMatchObject({ agent: task.agent, model: "first" });
+  expect([check!.effort, check!.serviceTier, check!.fast]).toEqual([undefined, undefined, undefined]);
+});
+
+it("visibly falls back to automatic review when the selected reviewer signs out", () => {
+  const { task } = setupEditWithWatch("none");
+  const { ctx } = app;
+  ctx.repos.hosts.put({ id: "host", userId: "editor", name: "Desktop", platform: "test", online: true,
+    lastSeenAt: new Date().toISOString(), agents: [{ id: "gemini", installed: true, loggedIn: false, model: "first",
+      modelLabels: { first: "First Model" } }] });
+  ctx.repos.settings.update({ watching: "off", taskModels: [{ ...review, model: "gemini:first" }] });
+  done(task, "Done");
+  checkWatchReviews(ctx, ctx.repos.tasks.get(task.id)!);
+  expect(checks()).toEqual([expect.objectContaining({ agent: task.agent })]);
+  ctx.db.transaction(() => completeTask(ctx, checks()[0]!, { state: "failed", interrupted: true, error: "Worker lost" }), "immediate")();
+  expect(checks()[1]?.context.recheckingWatchReview).toBe(true);
+  expect(ctx.repos.tasks.get(task.id)?.state).toBe("done");
+  const warnings = ctx.repos.taskEvents.list(task.id, "conversation").filter(e => e.data?.warning === "model_unavailable");
+  expect(warnings.map(e => e.text)).toEqual([expect.stringMatching(/First Model.*review.*automatically/)]);
+});
+
+it("starts automatic review even when a Vision warning arrives after the edit has finished", () => {
+  const { task } = setupEditWithWatch("none");
+  const { ctx } = app;
+  ctx.repos.hosts.put({ id: "host", userId: "editor", name: "Desktop", platform: "test", online: true,
+    lastSeenAt: new Date().toISOString(), agents: [{ id: "gemini", installed: true, loggedIn: false, model: "gemini-fixture" }] });
+  ctx.repos.settings.update({ watching: "gemini:gemini-fixture" });
+  done(task, "Done");
+  expect(checks()).toEqual([expect.objectContaining({ agent: task.agent })]);
+  const warnings = ctx.repos.taskEvents.list(task.id, "conversation").filter(e => e.data?.warning === "model_unavailable");
+  expect(warnings.map(e => e.data?.role)).toEqual(["vision"]);
+});
+
+it.each([false, true])("uses the selected Vision options for automatic final review (saved default: %s)", saved => {
   const { task } = setupEditWithWatch("none");
   const { ctx } = app;
   ctx.repos.hosts.put({ id: "host", userId: "editor", name: "Desktop", platform: "test", online: true,
     lastSeenAt: new Date().toISOString(), agents: [{ id: task.agent, installed: true, model: "first",
       modelOptions: { first: { efforts: [{ id: "a" }], speeds: [{ id: "b" }], inputModalities: ["video"] } } }] });
   const options = { effort: "a", serviceTier: "b" };
-  ctx.repos.settings.update({ watching: { model: `${task.agent}:first`, ...options } });
+  ctx.repos.settings.update({ watching: { model: `${task.agent}:first`, ...options }, taskModels: saved ? [review] : [] });
   done(task, "Done");
   expect(checks()[0]).toMatchObject({ model: "first", ...options });
 });
@@ -624,6 +685,69 @@ it("hands the final reviewer the first spoken claim between visuals and a static
   expect(prompt.systemPrompt).toContain("A gap alone is not a finding");
 });
 
+it("gives the reviewer the camera composition around a spoken aside and the ending under the previous card", () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  const words = [
+    { start: 9, end: 10, text: "before" }, { start: 17, end: 18, text: "result" },
+    { start: 19, end: 20, text: "consequences" }, { start: 20, end: 21, text: "aside" },
+  ];
+  ctx.repos.transcripts.put({ id: "spoken", projectId, mediaId: "cam", segments: [{ id: "s", start: 9, end: 21, words, text: "" }] });
+  proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: task.id, intent: "requested", description: "Compare the pictures", skipRender: true,
+    ops: [
+      { op: "addClip", trackId: "v2", clip: { id: "second", kind: "media", mediaId: "card", timelineIn: 23, sourceIn: 0, sourceOut: 6 } },
+      { op: "splitClip", clipId: "raw", at: 20, newClipId: "middle" },
+      { op: "splitClip", clipId: "middle", at: 23, newClipId: "last" },
+      { op: "updateClip", clipId: "raw", patch: { transform: Transform.parse({ cropRight: 0.2 }) } },
+      { op: "updateClip", clipId: "last", patch: { transform: Transform.parse({ cropLeft: 0.25 }) } },
+    ],
+  });
+  done(task, "Done");
+  const check = checks()[0]!, final = watchReviewCheckContext(ctx, check).final!;
+  expect(final.betweenVisuals?.passages).toMatchObject([{
+    start: 20, end: 23, transcript: "aside", baseFramingCutAtStart: true, baseFramingCutAtEnd: true,
+    baseFraming: { before: { cropRight: 0.2 }, first: { cropRight: 0 }, last: { cropLeft: 0 }, after: { cropLeft: 0.25 } },
+  }]);
+  expect(final.graphicEndings).toEqual([{ start: 10, end: 20, lastWords: "result consequences" }]);
+  const prompt = taskPrompt(ctx, check);
+  expect(prompt.instruction).toContain("result consequences");
+  expect(prompt.systemPrompt).toContain("graphicEndings");
+  expect(prompt.systemPrompt).not.toContain("recordingSplices");
+});
+
+it("shows the words under a lone graphic only inside the requested, audible review scope", () => {
+  const { ctx } = app;
+  const { task, graphicChange } = setupEditWithWatch("none");
+  const words = [{ start: 13, end: 14, text: "outside" }, { start: 18, end: 19, text: "inside" }];
+  ctx.repos.transcripts.put({ id: "spoken", projectId, mediaId: "cam", segments: [{ id: "s", start: 13, end: 19, words, text: "" }] });
+  const tl = head();
+  const measure = (end = 21) => visualReviewContext(ctx, ctx.repos.projects.get(projectId)!, tl,
+    { ...task, context: { markedRange: { start: 14, end } } }, [graphicChange], [{ start: 16, end: 60 }], () => tl, new Set(["cam"]));
+  expect(measure()).toEqual({ graphicEndings: [{ start: 16, end: 20, lastWords: "inside" }] });
+  expect(measure(19)?.graphicEndings).toBeUndefined();
+  tl.tracks.find(t => t.id === "v1")!.muted = true;
+  expect(measure()?.graphicEndings).toBeUndefined();
+});
+
+it("locates a skip inside a continuous recording even when no gap in coverage is visible", () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  ctx.repos.projects.putMedia(projectId, { id: "recording", name: "page.mp4", path: "page.mp4", kind: "video", duration: 20, fps: 30, hasAudio: false }, "ready");
+  proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: task.id, intent: "requested", description: "Show the page", skipRender: true,
+    ops: [
+      { op: "addClip", trackId: "v2", clip: { id: "one", kind: "media", mediaId: "recording", timelineIn: 20, sourceIn: 0, sourceOut: 4, volume: 0 } },
+      { op: "addClip", trackId: "v2", clip: { id: "two", kind: "media", mediaId: "recording", timelineIn: 24, sourceIn: 9, sourceOut: 14, volume: 0 } },
+    ],
+  });
+  done(task, "Done");
+  const check = checks()[0]!, final = watchReviewCheckContext(ctx, check).final!;
+  expect(final.betweenVisuals).toBeUndefined();
+  expect(final.recordingSplices).toEqual({ total: 1, joins: [{ at: 24, mediaId: "recording", fromSource: 4, toSource: 9 }] });
+  expect(taskPrompt(ctx, check).instruction).toContain("fromSource");
+});
+
 it("keeps evidence within both the marked passage and the review, even with existing graphics", () => {
   const { ctx } = app;
   const { task, graphicChange } = setupEditWithWatch("none");
@@ -635,7 +759,7 @@ it("keeps evidence within both the marked passage and the review, even with exis
   for (const t of before.tracks) for (const clip of t.clips) clip.timelineIn += 5;
   const read = (version: string) => version === before.version ? before : undefined;
   const measure = (context: Task["context"], reviewed = [{ start: 0, end: 60 }], changes = [graphicChange]) =>
-    betweenVisuals(ctx, ctx.repos.projects.get(projectId)!, tl, { ...task, context }, changes, reviewed, read, new Set(["cam"]));
+    visualReviewContext(ctx, ctx.repos.projects.get(projectId)!, tl, { ...task, context }, changes, reviewed, read, new Set(["cam"]))?.betweenVisuals;
   expect(measure({})).toEqual({ total: 1, passages: [{ start: 20, end: 25 }] });
   expect(measure({ markedRange: { start: 21, end: 60 } })).toBeUndefined();
   // A mark inherits the version on the request unless it carries its own. The earlier edit started five seconds later.
@@ -670,7 +794,7 @@ it("bounds both passage count and transcript size, retaining both ends of the ed
   const change = { ...graphicChange, ops: [{ op: "addTrack", track }] };
   const words = clips.map(c => ({ start: c.timelineIn + 1, end: c.timelineIn + 2, text: "start" + "x".repeat(2000) + "end" }));
   ctx.repos.transcripts.put({ id: "long", projectId, mediaId: "cam", segments: [{ id: "s", start: 0, end: 60, words, text: "" }] });
-  const measure = () => betweenVisuals(ctx, ctx.repos.projects.get(projectId)!, tl, task, [change], [{ start: 0, end: 60 }], () => tl, new Set(["cam"]))!;
+  const measure = () => visualReviewContext(ctx, ctx.repos.projects.get(projectId)!, tl, task, [change], [{ start: 0, end: 60 }], () => tl, new Set(["cam"]))!.betweenVisuals!;
   const result = measure();
   expect(result.total).toBe(29);
   expect(result.passages).toHaveLength(16);

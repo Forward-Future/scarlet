@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { ModelChoice } from "../../stores/modelPicker";
-import { abilitiesSentence, describeHelperModels, helperModelsLine, ModelRow } from "./ModelSelectorParts";
+import { abilitiesSentence, describeHelperModels, helperModelsLine, ModelRow, scopeModels } from "./ModelSelectorParts";
 
 it("says in one plain sentence what a model can see and hear of the footage", () => {
   expect(abilitiesSentence({ images: true, audio: true, video: true })).toBe("Sees pictures, hears sound and watches video.");
@@ -24,6 +24,14 @@ function renderRow(choice: Pick<ModelChoice, "agent" | "label"> & Partial<ModelC
 
 const choice = (agent: ModelChoice["agent"], model: string, label: string): ModelChoice =>
   ({ key: `${agent}:${model}`, agent, model, name: label, label, profiles: [] });
+
+it("finds hyphenated model names with spaces in the shared picker", () => {
+  const model = choice("codex", "gpt-2.10-example", "GPT-2.10-Example");
+  const other = choice("codex", "gpt-2.1-example", "GPT-2.1-Example");
+  for (const query of ["gpt 2.10 example", "GPT-2.10-Example", "  Codex   GPT 2.10  "]) {
+    expect(scopeModels([other, model], [], query, "claude").scoped).toEqual([model]);
+  }
+});
 
 it("uses refreshed inputs for the row and the sampled Vision helper", () => {
   const selected = choice("codex", "example", "Example");

@@ -26,17 +26,20 @@ jobs:
     env:
       RUST_TESTS: ${{ matrix.rust == 'always' }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - &checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/setup
+      - &setup
+        uses: ./.github/actions/setup
         with:
           node-version: 22
           rust: ${{ env.RUST_TESTS }}
 
       # Test with the supported pinned FFmpeg builds on desktop platforms.
-      - name: Restore pinned FFmpeg
+      - &cache-ffmpeg
+        name: Restore pinned FFmpeg
         if: runner.os != 'Linux'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -46,7 +49,8 @@ jobs:
             apps/desktop/src-tauri/binaries/.pinned-media-*.json
           key: pinned-ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/fetch-ffmpeg.mjs') }}
 
-      - name: ffmpeg
+      - &setup-ffmpeg
+        name: ffmpeg
         shell: bash
         run: |
           set -euo pipefail
@@ -60,7 +64,8 @@ jobs:
           for t in ffmpeg ffprobe; do cp apps/desktop/src-tauri/binaries/$t-*$EXT "$RUNNER_TEMP/ffmpeg/$t$EXT"; done
           echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
 
-      - name: Restore pinned headless browser
+      - &cache-browser
+        name: Restore pinned headless browser
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -68,7 +73,8 @@ jobs:
             apps/desktop/src-tauri/binaries/.pinned-chrome.json
           key: pinned-chrome-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/fetch-chrome.mjs') }}
 
-      - name: Use the packaged headless browser for graphics tests
+      - &setup-browser
+        name: Use the packaged headless browser for graphics tests
         shell: bash
         run: |
           node apps/desktop/scripts/fetch-chrome.mjs
@@ -85,7 +91,8 @@ jobs:
           fi
           echo "SCARLET_CHROME=$folder/$executable" >> "$GITHUB_ENV"
 
-      - name: Build (the desktop package's build script is a no-op here)
+      - &build-workspace
+        name: Build (the desktop package's build script is a no-op here)
         run: pnpm -r build
 
       - name: Test the headless editing CLI
@@ -109,7 +116,7 @@ jobs:
 
       - name: Test the remaining Mac packages
         if: runner.os == 'macOS' && github.event_name != 'pull_request'
-        run: pnpm -r --filter '!@scarlet/web' test
+        run: pnpm -r --filter '!@scarlet/web' --filter '!@scarlet/server' test
 
       - name: Test the evals' scoring
         if: runner.os == 'Linux'
@@ -143,6 +150,27 @@ jobs:
       - name: Typecheck
         if: runner.os == 'Linux'
         run: pnpm -r typecheck
+
+  # The full engine suite used to wait for both the renderer and the render
+  # tests on main. Give it a separate Mac so it can run during those suites.
+  # PRs already cover the Mac-specific engine tests in build-and-test.
+  macos-engine:
+    name: macOS engine
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      RUST_TESTS: 'false'
+    steps:
+      - *checkout
+      - *setup
+      - *cache-ffmpeg
+      - *setup-ffmpeg
+      - *cache-browser
+      - *setup-browser
+      - *build-workspace
+      - name: Test the Mac engine
+        run: pnpm --filter @scarlet/server test
 
   windows-engine-shard:
     name: Windows engine (${{ matrix.shard }}/3)

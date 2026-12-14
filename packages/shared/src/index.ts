@@ -50,6 +50,7 @@ export {
   skillInherits,
   skillOperation,
   skillGuides,
+  skillLeadTasks,
   skillRuns,
   taskDialogueOperation,
   taskRunKind,

@@ -2,6 +2,8 @@ import { audibleMediaClips, timelineWords, wordsByMidpoint } from "@scarlet/mcp"
 import { cutAnchorOn, cutText, selectedRange, selectionPlacements, taskDialogueOperation, wellFormed, type Task } from "@scarlet/shared";
 import { clipEnd, clipRange, mergeRanges, sameJson, Transform, type Change, type MediaClip, type Project, type Timeline, TimelineOp, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
+import type { WatchReviewCheckContext } from "@scarlet/mcp/prompt";
+import { recordingSplices } from "./recordingSplices.js";
 import { linkedTranscriptId } from "./transcriptReader.js";
 
 // Bound prompt size independently of recording length. Keep both ends of a long passage.
@@ -34,8 +36,9 @@ function requested(head: Timeline, task: Task, read: (version: string) => Timeli
 }
 
 /** Placement evidence for the final reviewer. No assumption that an interval needs a graphic. */
-export function betweenVisuals(ctx: Ctx, project: Project, head: Timeline, task: Task, changes: Change[],
-  reviewed: TimeRange[], read: (version: string) => Timeline | undefined, baseIds: Set<string>) {
+export function visualReviewContext(ctx: Ctx, project: Project, head: Timeline, task: Task, changes: Change[],
+  reviewed: TimeRange[], read: (version: string) => Timeline | undefined, baseIds: Set<string>):
+  Pick<NonNullable<WatchReviewCheckContext["final"]>, "betweenVisuals" | "graphicEndings" | "recordingSplices"> | undefined {
   if (taskDialogueOperation(task) !== "none" || !reviewed.length) return;
   // Existing graphics in a dialogue or sound edit shouldn't change its review.
   const added = new Set<string>();
@@ -68,13 +71,26 @@ export function betweenVisuals(ctx: Ctx, project: Project, head: Timeline, task:
     if (!exits.has(frame(start)) && !entries.has(frame(end))) return [];
     return frame(end) > frame(start) && scope.some(r => r.start <= start && end < r.end) ? [{ start, end }] : [];
   });
-  if (!gaps.length) return;
+  const splices = recordingSplices(head, project, scope, baseIds);
+  // An explanation can continue after the speaker changes subject. Include the
+  // final words under the graphic even when there is no gap before the next one.
+  // Prefer longer graphics, keeping each excerpt inside one reviewed selection.
+  const endings = placedByRequest.flatMap(c => {
+    if (kinds.get(c.mediaId) !== "graphic") return [];
+    const end = clipEnd(c);
+    const r = scope.find(r => r.start < end && end <= r.end);
+    if (!r) return [];
+    return [{ start: Math.max(c.timelineIn, r.start), end }];
+  }).sort((a, b) => (b.end - b.start) - (a.end - a.start)).slice(0, MAX_PASSAGES)
+    .sort((a, b) => a.end - b.end);
+  const spliceEvidence = splices ? { recordingSplices: splices } : {};
+  if (!gaps.length && !endings.length) return splices && spliceEvidence;
 
   // A short return may cut to a new static crop or mask with no animated zoom at all.
   const base = (tracks[0]?.clips ?? []).filter((c): c is MediaClip =>
     c.kind === "media" && c.enabled && c.opacity > 0 && baseIds.has(c.mediaId) && !c.keyframes?.length);
   const byEnd = new Map(base.map(c => [frame(clipEnd(c)), c]));
-  const cuts = new Set<number>();
+  const cuts = new Map<number, { before: MediaClip; after: MediaClip }>();
   const wide = Transform.parse({});
   const framing = (c: MediaClip) => {
     const t = c.transform ?? wide;
@@ -82,10 +98,11 @@ export function betweenVisuals(ctx: Ctx, project: Project, head: Timeline, task:
   };
   for (const c of base) {
     const at = frame(c.timelineIn), prev = byEnd.get(at);
-    if (prev?.mediaId === c.mediaId && !sameJson(framing(prev), framing(c))) cuts.add(at);
+    if (prev?.mediaId === c.mediaId && !sameJson(framing(prev), framing(c))) cuts.set(at, { before: prev, after: c });
   }
 
-  const range = { start: gaps[0]!.start, end: gaps.at(-1)!.end };
+  const range = { start: Math.min(gaps[0]?.start ?? Infinity, ...endings.map(g => g.start)),
+    end: Math.max(gaps.at(-1)?.end ?? 0, endings.at(-1)?.end ?? 0) };
   const audible = new Set(audibleMediaClips(head).filter(c => c.timelineIn < range.end && clipEnd(c) > range.start).map(c => c.mediaId));
   const transcripts = new Map(project.media.flatMap(m => {
     if (!audible.has(m.id) || m.hasAudio === false) return [];
@@ -94,15 +111,34 @@ export function betweenVisuals(ctx: Ctx, project: Project, head: Timeline, task:
     return t && t.projectId === project.id && t.mediaId === m.id ? [[m.id, t.segments.flatMap(s => s.words)] as const] : [];
   }));
   const words = timelineWords(head, transcripts, range), within = wordsByMidpoint(words);
+  const graphicEndings = endings.flatMap(({ start, end }) => {
+    const ids = within(start, end).slice(-45);
+    const lastWords = ids.map(i => words[i]!.text).join(" ");
+    if (!lastWords) return [];
+    const tail = lastWords.length <= 240 ? lastWords : "… " + wellFormed(lastWords.slice(-238)).replace(/^\S*\s+/, "");
+    return [{ start: seconds(start), end: seconds(end), lastWords: tail }];
+  });
+  const evidence = { ...spliceEvidence, ...(graphicEndings.length && { graphicEndings }) };
+  if (!gaps.length) return evidence;
+  const positions = (c: MediaClip) => {
+    const t = c.transform ?? wide;
+    return { x: seconds(t.x), scale: seconds(t.scale), cropLeft: seconds(t.cropLeft), cropRight: seconds(t.cropRight) };
+  };
   // Sample the whole edit, including its first and last gaps.
   const sample = gaps.length <= MAX_PASSAGES ? gaps : Array.from({ length: MAX_PASSAGES },
     (_, i) => gaps[Math.round(i * (gaps.length - 1) / (MAX_PASSAGES - 1))]!);
   const texts = sample.map(({ start, end }) => within(start, end).map(i => words[i]!.text).join(" "));
   const fits = texts.reduce((sum, text) => sum + text.length, 0) <= TEXT_BUDGET;
-  return { total: gaps.length, passages: sample.map(({ start, end }, i) => {
+  const betweenVisuals = { total: gaps.length, passages: sample.map(({ start, end }, i) => {
+    const enter = cuts.get(frame(start)), exit = cuts.get(frame(end));
+    const inside = scope.some(r => r.start < start && end < r.end);
     const text = fits ? texts[i]! : excerpt(texts[i]!, Math.floor(TEXT_BUDGET / sample.length));
     return { start: seconds(start), end: seconds(end), ...(text && { transcript: text }),
       ...(cuts.has(frame(start)) && { baseFramingCutAtStart: true as const }),
-      ...(cuts.has(frame(end)) && { baseFramingCutAtEnd: true as const }) };
+      ...(cuts.has(frame(end)) && { baseFramingCutAtEnd: true as const }),
+      ...(inside && enter && exit && { baseFraming: {
+        before: positions(enter.before), first: positions(enter.after), last: positions(exit.before), after: positions(exit.after),
+      } }) };
   }) };
+  return { ...evidence, betweenVisuals };
 }

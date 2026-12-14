@@ -25,7 +25,7 @@ import { continueWhenReady, finishRun, interruptTask, retryTask } from "../servi
 import { listenerFor, watcherFor } from "../services/listening.js";
 import { imageGeneratorFor } from "../services/imageGeneration.js";
 import { assertSelectedModelsAvailable } from "../services/modelValidation.js";
-import { handOffTypes } from "../services/taskModels.js";
+import { continuationChoice, handOffTypes, skillLead } from "../services/taskModels.js";
 import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
 
 // `tool_help` reads the rest of a tool's description to a harness given only each tool's first sentence (Gemini's).
@@ -132,9 +132,15 @@ export function taskRoutes(ctx: Ctx) {
         }
       }
       for (const id of body.context?.noteIds ?? []) requireScoped(ctx.repos.notes, "note", id, project.id);
+      const lead = body.kind === "edit" && body.agent !== "api" && !threadId && !changeId && !body.fromNoteId
+        && !body.context?.sample && !body.context?.evidenceOnly && !body.context?.recordTranscriptDigests
+        && !body.context?.spawnedFromTaskId && !body.context?.checksTaskId && !body.context?.message
+        ? skillLead(ctx, project.id, said, body.context?.skillIds) : undefined;
+      const original = { agent: body.agent, model: body.model, effort: body.effort, fast: body.fast, serviceTier: body.serviceTier };
+      const run = lead ?? original;
       assertSelectedModelsAvailable(ctx, {
-        agent: body.agent,
-        model: body.model,
+        agent: run.agent,
+        model: run.model,
         kind: body.kind,
         allowUnavailableHelpers: body.context?.evidenceOnly || body.context?.allowUnavailableHelpers,
         fromLinkedComputer: fromLinkedComputer() || body.context?.fromLinkedComputer,
@@ -144,13 +150,9 @@ export function taskRoutes(ctx: Ctx) {
       const task = createTask(ctx, {
         projectId: project.id,
         kind: body.kind,
-        agent: body.agent,
-        model: body.model,
-        effort: body.effort,
-        fast: body.fast,
-        serviceTier: body.serviceTier,
+        ...run,
         instruction,
-        context: { ...(body.context ?? {}), branch: target.branch, branchId: target.branchId, ...(body.context?.time !== undefined && (!version || version === "head") && { version: target.head ?? undefined }), attachments, ...(mediaIds ? { mediaIds } : {}), ...(threadId || aboutCut ? { message: said, asked: said === body.instruction ? undefined : body.instruction } : {}) },
+        context: { ...(body.context ?? {}), ...(lead && { projectChoiceAtDispatch: original }), branch: target.branch, branchId: target.branchId, ...(body.context?.time !== undefined && (!version || version === "head") && { version: target.head ?? undefined }), attachments, ...(mediaIds ? { mediaIds } : {}), ...(threadId || aboutCut ? { message: said, asked: said === body.instruction ? undefined : body.instruction } : {}) },
         createdBy: actorFor(user),
       });
       // A pass set to apply when Scarlet finishes waits for a call the editor sends back, instead of applying over it.
@@ -324,15 +326,17 @@ export function taskRoutes(ctx: Ctx) {
       if (body.expectedQuestion && !matchesExpectedQuestion(task, body.expectedQuestion)) {
         throw conflict("question_changed", "Scarlet is asking a different question now. Your answer is still in the box.");
       }
-      const switched = body.agent !== undefined && (body.agent !== task.agent || body.model !== task.model);
-      const tuned = body.agent !== undefined && (switched || body.effort !== task.effort || body.fast !== task.fast || body.serviceTier !== task.serviceTier);
+      const run = continuationChoice(task, body);
+      const switched = run.agent !== undefined && (run.agent !== task.agent || run.model !== task.model);
+      const tuned = run.agent !== undefined && (switched || run.effort !== task.effort || run.fast !== task.fast || run.serviceTier !== task.serviceTier);
       const prepared: Task = tuned ? {
         ...task,
-        agent: body.agent!,
-        model: body.model,
-        effort: body.effort,
-        fast: body.fast,
-        serviceTier: body.serviceTier,
+        agent: run.agent!,
+        model: run.model,
+        effort: run.effort,
+        fast: run.fast,
+        serviceTier: run.serviceTier,
+        context: { ...task.context, projectChoiceAtDispatch: undefined },
       } : { ...task };
       // A saved session has a frozen skill library and only receives the reply text and media references.
       // Rebuild the full request (including prior saves and Q&A) when the editor supplies new instructions or files.
