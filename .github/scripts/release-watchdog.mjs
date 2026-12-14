@@ -102,32 +102,29 @@ async function reportRecovery(request, run) {
   return { action: "closed-issue", issueNumber: issue.number };
 }
 
-function isReleaseRun(run, batched) {
+function isReleaseRun(run) {
   if (run.head_branch !== "main") return false;
-  if (!batched) return run.event === "push";
   // workflow_run and the runs API omit client_payload. Desktop gives only
   // authorized, revision-matched dispatches this exact title.
   return run.event === "repository_dispatch" && run.actor?.login === "mberman84" &&
     /^[0-9a-f]{40}$/.test(run.head_sha) && run.display_title === `Scarlet stable ${run.head_sha}`;
 }
 
-async function recentReleases(request, batched) {
-  const event = batched ? "repository_dispatch" : "push";
-  const recent = await request(`/actions/workflows/desktop.yml/runs?branch=main&event=${event}&per_page=100`);
-  return (recent?.workflow_runs ?? []).filter(run => isReleaseRun(run, batched));
+async function recentReleases(request) {
+  const recent = await request("/actions/workflows/desktop.yml/runs?branch=main&event=repository_dispatch&per_page=100");
+  return (recent?.workflow_runs ?? []).filter(isReleaseRun);
 }
 
 export async function handleDesktopWorkflowRun({
   repository,
   token,
-  batched = false,
   run,
   fetchImpl = fetch,
   retryDelayMs = 1500,
   sleep = defaultSleep,
 }) {
   if (!repository || !token || !run) throw new Error("Expected repository, token, and workflow_run payload");
-  if (!isReleaseRun(run, batched)) {
+  if (!isReleaseRun(run)) {
     return { action: "noop", reason: "not-release" };
   }
 
@@ -139,7 +136,7 @@ export async function handleDesktopWorkflowRun({
     return { action: "noop", reason: "ignored-conclusion" };
   }
 
-  const recent = await recentReleases(request, batched);
+  const recent = await recentReleases(request);
   const newer = recent.find(other => other.run_number > run.run_number ||
     (other.id === run.id && other.run_attempt > run.run_attempt));
   if (newer?.conclusion === "success") {
@@ -147,13 +144,9 @@ export async function handleDesktopWorkflowRun({
     return recovery.reason === "healthy" ? { action: "noop", reason: "newer-run-succeeded" } : recovery;
   }
 
-  // In batched mode, main advances independently while the release builds.
+  // Main advances independently while the release builds.
   // Only another release or a later attempt supersedes the failed dispatch.
   if (newer) return { action: "noop", reason: "superseded" };
-  if (!batched) {
-    const mainSha = (await request("/git/ref/heads/main"))?.object?.sha;
-    if (mainSha && mainSha !== run.head_sha) return { action: "noop", reason: "superseded" };
-  }
 
   const attempt = Number(run.run_attempt ?? 1);
   if (attempt <= 1) {
@@ -177,16 +170,15 @@ export async function handleDesktopWorkflowRun({
 export async function checkLatestMainDesktopRun({
   repository,
   token,
-  batched = false,
   fetchImpl = fetch,
   retryDelayMs = 1500,
   sleep = defaultSleep,
 }) {
   const request = github(repository, token, fetchImpl, { retryDelayMs, sleep });
-  const [latest] = await recentReleases(request, batched);
+  const [latest] = await recentReleases(request);
   if (!latest) return { action: "noop", reason: "no-runs" };
   if (latest.status !== "completed") return { action: "noop", reason: "in-progress" };
-  return handleDesktopWorkflowRun({ repository, token, batched, run: latest, fetchImpl, retryDelayMs, sleep });
+  return handleDesktopWorkflowRun({ repository, token, run: latest, fetchImpl, retryDelayMs, sleep });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
@@ -196,7 +188,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const options = {
       repository: process.env.GITHUB_REPOSITORY,
       token: process.env.GH_TOKEN,
-      batched: process.env.SCARLET_BATCH_RELEASES === "true",
     };
     const result = event.workflow_run
       ? await handleDesktopWorkflowRun({ ...options, run: event.workflow_run })

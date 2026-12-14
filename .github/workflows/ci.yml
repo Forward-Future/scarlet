@@ -109,7 +109,7 @@ jobs:
         if: runner.os == 'macOS' && github.event_name == 'pull_request'
         run: node scripts/run-macos-pr-tests.mjs
 
-      # On pushes to main, run the full Mac suite in two steps so the renderer doesn't starve Swift WebKit compiles.
+      # On releases, run the full Mac suite in two steps so the renderer doesn't starve Swift WebKit compiles.
       - name: Test the Mac interface
         if: runner.os == 'macOS' && github.event_name != 'pull_request'
         run: pnpm --filter @scarlet/web test
@@ -156,7 +156,7 @@ jobs:
   # PRs already cover the Mac-specific engine tests in build-and-test.
   macos-engine:
     name: macOS engine
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'repository_dispatch')
+    if: github.ref == 'refs/heads/main' && github.event_name == 'repository_dispatch'
     runs-on: macos-26
     timeout-minutes: 45
     env:

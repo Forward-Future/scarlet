@@ -12,7 +12,7 @@ and compares them with current main and individual open maintainer branches, inc
 It leaves your working files, index, stashes and queue unchanged. GitHub also shows advisory
 warnings on new and updated maintainer PRs. The queue client repeats this preview for the
 exact submitted commit when it is available locally. Compare the named files with the other thread.
-A clean preview cannot guarantee that a larger batch will merge.
+Main can change between the preview and the merge.
 
 ## Submit and follow a change
 
@@ -90,9 +90,7 @@ the queue. Preserve both journals in `~/.codex/scarlet-release`. The landing loo
 `queue.json` and the publishing loop owns `publisher.json`. Never clear a journal or
 release a lock to force a later change through.
 
-For the initial transition, let the existing push workflow publish and verify the new
-coordinator before enabling it. Drain the previous coordinator's active, next and retry
-batches, stop it, confirm the old Desktop build is finished and main is public, then set
-the repository variable `SCARLET_BATCH_RELEASES=true` and install the reviewed service.
-With this flag enabled only the Studio's revision-matched `scarlet-stable` dispatch can
-start a stable release. Leave `SCARLET_STABLE_RELEASES` at the configured signing level.
+Keep the repository variable `SCARLET_BATCH_RELEASES=true` and leave
+`SCARLET_STABLE_RELEASES` at the configured signing level. Only a revision-matched
+`scarlet-stable` request from the Studio starts a stable release. Merging into main
+does not start a Desktop build. Manual test builds stay unsigned.
