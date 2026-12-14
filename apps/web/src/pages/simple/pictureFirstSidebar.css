@@ -119,13 +119,6 @@
   [data-workspace] .review-rail .review-poster { width: 52px; height: 30px; }
 }
 
-/* The selected edit is already pictured in the list. Its reply target shares
-   the draft's surface, leaving the title available to expand and the × to clear. */
-[data-workspace] .simple-rail .simple-thread:not([data-notes-mode]) > .composer-dock {
-  padding: 2px 12px 12px;
-  border: 0;
-  background: transparent;
-}
 /* Leave room for a reply title above the field, outside its border. Starter
    skills already occupy that space. The typing line and actions stay put. */
 [data-workspace] .simple-rail .composer-input { --reply-row: 30px; }
