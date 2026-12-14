@@ -4,6 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod/v3";
 import {
   CutReviewOptions,
+  DEFAULT_RESULT_CHARS,
   isHandOff,
   isProjectEditTask,
   SCENE_SHEET_SECONDS,
@@ -352,8 +353,11 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
 
   // One call waits for the whole batch, a margin under the harness's tool deadline (toolWaitSeconds): 25 s for a
   // client Scarlet didn't launch, as before.
-  const batches = new PictureBatches(preparePictures, { waitMs: toolWait(caps, 20) * 1000 });
   const reviewer = caps.images && task?.kind === "watch_review_check" && task.context.finalReview && task.context.pictureReview ? task : undefined;
+  const batches = new PictureBatches(preparePictures, { waitMs: toolWait(caps, 20) * 1000 });
+  // On short-result hosts, leave room for the per-image labels and the next page cursor.
+  const budget = caps.resultChars ?? DEFAULT_RESULT_CHARS;
+  const pageSize = Math.max(1, Math.min(8, Math.floor(budget / 4000)));
   const overviewPages = new Map<string, number>();
   let review: ReturnType<typeof client.pictureReview> | undefined;
   function overview() {
@@ -361,6 +365,11 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     if (!reviewer || !version || version === "head") throw new Error("The overview needs a saved version to review.");
     return review ??= client.pictureReview(reviewer.id).then(plan => {
       if (plan.version !== version) throw new Error("The overview belongs to a different version. Retry the overview page.");
+      const limit = Math.floor(budget / 500);
+      if (plan.moves.length > limit) {
+        plan.moves = plan.moves.slice(0, limit);
+        plan.movesTruncated = true;
+      }
       return plan;
     }).catch(error => { review = undefined; throw error; });
   }
@@ -368,16 +377,16 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     "Inspect 1–8 independent picture windows together, each as frame_contact_sheet takes one. One call returns every window's sheet, labeled by the index of its original window. If any took longer, nextCursor is set: collect the rest with batchId and that cursor until null. Activity sheets check every frame for pause decisions." +
       (reviewer ? " For the saved edit, overviewPage 1 returns camera moves and up to eight visual rows with pictures. Row indices count from zero across pages. Finish each batch before requesting nextOverviewPage. Stills leave motion between samples unverified." : ""),
     { windows: z.array(SheetInput).min(1).max(8).optional(), batchId: z.string().min(1).optional(), cursor: z.number().int().nonnegative().default(0),
-      ...(reviewer && { overviewPage: z.number().int().min(1).optional().describe("Page of eight visual rows, starting at 1. Give this alone.") }) },
+      ...(reviewer && { overviewPage: z.number().int().min(1).optional().describe("Page of visual rows, starting at 1. Give this alone.") }) },
     async ({ windows, batchId, cursor, overviewPage: requestedPage }) => {
       const overviewPage = reviewer && typeof requestedPage === "number" ? requestedPage : undefined;
       if (overviewPage && (windows || batchId || cursor)) throw new Error("Give overviewPage alone.");
       if (!overviewPage && (!!windows === !!batchId || (windows && cursor))) throw new Error("Submit windows or collect a batchId with its cursor.");
       const pageNumber = overviewPage ?? (batchId ? overviewPages.get(batchId) : undefined);
       const plan = pageNumber ? await overview() : undefined;
-      const offset = pageNumber ? (pageNumber - 1) * 8 : 0;
+      const offset = pageNumber ? (pageNumber - 1) * pageSize : 0;
       if (plan && offset && offset >= plan.rows.length) throw new Error("No more overview pages. Start at 1 and follow nextOverviewPage.");
-      const rows = plan?.rows.slice(offset, offset + 8) ?? [];
+      const rows = plan?.rows.slice(offset, offset + pageSize) ?? [];
       const id = batchId ?? batches.start(await pinPictures(plan ? rows.map<PictureRequest>(({ start, end }) => ({
         version: plan.version, from: start, to: end, mode: "uniform", count: 4, overview: true,
       })) : windows!.map(sheetRequest)));

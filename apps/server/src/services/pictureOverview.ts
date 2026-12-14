@@ -4,7 +4,7 @@ import {
 import type { Project, Timeline } from "@scarlet/timeline";
 import { transientSample } from "./pictureSample.js";
 
-type Input = { file: string; origin: number } | { project: Project; timeline: Timeline; options: GraphOptions };
+type Input = { file: string; origin: number } | { project: Project; timeline: Timeline; options: GraphOptions & { height: number } };
 
 /** Area average for the small colour comparison. Keep the originals for the review. */
 function halfSize(rgb: Buffer) {
@@ -32,12 +32,14 @@ export async function overviewSheet(first: number, end: number, fps: number, sou
   const scan = new Set<number>();
   for (let t = inset + .125; t < duration - inset; t += .25) scan.add(frame(t));
   const wanted = [...new Set([...fixed, middle, ...scan])].sort((a, b) => a - b);
-  const select = wanted.map(n => `eq(n,${n})`).join("+");
-  const pictureFilter = `select='${select}',scale=384:216:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=area,`
+  // A flat sum of 480 terms overflows FFmpeg's expression depth at the two-minute window limit.
+  const groups: string[] = [];
+  for (let i = 0; i < wanted.length; i += 24) groups.push("(" + wanted.slice(i, i + 24).map(n => `eq(n,${n})`).join("+") + ")");
+  const pictureFilter = `select='${groups.join("+")}',scale=384:216:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=area,`
     + "pad=384:216:(ow-iw)/2:(oh-ih)/2,setsar=1,format=rgb24";
   const range = { start: first / fps, end: end / fps };
   const graph = "project" in source ? await buildFilterGraph(source.project, source.timeline, range, {
-    ...source.options, width: source.options.height! * source.project.settings.width / source.project.settings.height,
+    ...source.options, width: source.options.height * source.project.settings.width / source.project.settings.height,
     signal, pictureOnly: true, pictureFilter,
   }) : undefined;
   try {
@@ -64,8 +66,11 @@ export async function overviewSheet(first: number, end: number, fps: number, sou
         scanned++;
       });
     if (decoded !== wanted.length) throw new Error("Incomplete overview pictures.");
-    if (extra && !fixed.has(extra.n)) frames.set(extra.n, extra.rgb);
-    const indices = [...new Set([...fixed, extra && !fixed.has(extra.n) ? extra.n : middle])].sort((a, b) => a - b);
+    if (extra && !fixed.has(extra.n)) {
+      if (!fixed.has(middle)) frames.delete(middle);
+      frames.set(extra.n, extra.rgb);
+    }
+    const indices = [...frames.keys()].sort((a, b) => a - b);
     return await packSheet(indices.map(n => frames.get(n)!), indices.map(n => (first + n) / fps), "overview", signal);
   } finally { await graph?.cleanup(); }
 }

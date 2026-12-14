@@ -694,6 +694,8 @@ it("samples a composed stack once, without crossing a selection gap or including
   expect(rows[0]!.framing.at(-1)!.at).toBeLessThan(13);
   expect(rows[1]!.framing[0]!.at).toBe(17);
   expect(measure({ ...task, context: { dialogueOperation: "first-cut" } }).rows).toHaveLength(0);
+  layer.clips.push({ ...card, id: "inner", timelineIn: 11, sourceOut: 1 });
+  expect(measure(task).rows.map(r => [r.start, r.end])).toEqual([[10, 13], [11, 12], [17, 20]]);
 });
 
 it("passes only the count of saved readability warnings for graphics playing in the visual review", () => {
@@ -786,6 +788,25 @@ it("checks a single placed graphic without transcript text, leaving a later audi
   const check = checks().find(t => t.context.checksTaskId === audio.id)!;
   expect(watchReviewCheckContext(ctx, check).final!.graphics).toEqual([card]);
   expect(taskPrompt(ctx, check).systemPrompt).not.toContain("readabilityWarningCount");
+});
+
+it("keeps timing revisions inside the original mark even when the card moved outside it", () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  done(task, "Added");
+  const later = makeEdit();
+  saveTask(ctx, { ...later, context: { ...later.context, markedRange: { start: 10, end: 20, version: head().version } } });
+  proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: later.id, intent: "requested", description: "Move card", skipRender: true,
+    ops: [{ op: "moveClip", clipId: "g1", timelineIn: 21 }],
+  });
+  done(later, "Moved");
+  const check = checks().find(t => t.context.checksTaskId === later.id)!;
+  expect(check.context.pictureReview).toBe(true);
+  expect(watchReviewCheckContext(ctx, check).final!.scope).toEqual([{ start: 10, end: 20 }]);
+  done(check, JSON.stringify([{ start: 23, check: "Change the card." }, { start: 24, needsInput: true, check: "Which label?" }]));
+  expect(reviewRepairs()).toHaveLength(0);
+  expect(head().markers).toHaveLength(0);
 });
 
 it("lists video B-roll overlays in scope for frame-level boundary review while skipping primary camera", () => {

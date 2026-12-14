@@ -70,16 +70,19 @@ function lastBaseMove(clips: MediaClip[], start: number, end: number, until: num
   return last && { ...(returning && { atReturn: pose(returning, start) }), ...last };
 }
 
+const placementFields = new Set(["mediaId", "timelineIn", "sourceIn", "sourceOut", "speed", "freezeFrame",
+  "transform", "keyframes", "opacity", "mask", "enabled", "pictureLayer"]);
+
 function supportingPictures(project: Project, head: Timeline, changes: Change[], baseIds: Set<string>) {
   // Existing graphics in a dialogue or sound edit shouldn't change its review.
   const added = new Set<string>();
   for (const change of changes) {
     if (change.state !== "approved") continue;
     for (const raw of change.ops ?? []) {
-      if (raw.op !== "addClip" && raw.op !== "addTrack" && raw.op !== "updateClip") continue;
+      if (raw.op !== "addClip" && raw.op !== "addTrack" && raw.op !== "updateClip" && raw.op !== "moveClip") continue;
       const op = TimelineOp.safeParse(raw).data;
       if (op?.op === "addClip") added.add(op.clip.id);
-      if (op?.op === "updateClip" && typeof op.patch.mediaId === "string") added.add(op.clipId);
+      if (op?.op === "moveClip" || (op?.op === "updateClip" && Object.keys(op.patch).some(k => placementFields.has(k)))) added.add(op.clipId);
       if (op?.op === "addTrack") for (const clip of op.track.clips) added.add(clip.id);
     }
   }
@@ -114,9 +117,8 @@ export function markedPictureScope(project: Project, head: Timeline, task: Task,
   const ids = baseCameraIds(project, head);
   const info = supportingPictures(project, head, changes, ids);
   if (!info) return;
-  const scope = requested(head, task, read, [{ start: 0, end: duration }]);
-  if (!info.placedByRequest.some(c => scope.some(r => c.timelineIn < r.end && clipEnd(c) > r.start))) return;
-  return scope;
+  // Even a misplaced insert or a selection that no longer maps cannot grant a repair outside the mark.
+  return requested(head, task, read, [{ start: 0, end: duration }]);
 }
 
 function reviewWords(ctx: Ctx, project: Project, head: Timeline, range: TimeRange) {
@@ -149,13 +151,15 @@ export function pictureOverview(ctx: Ctx, project: Project, head: Timeline, task
   const picturesIn = intervalCandidates(pictures, c => c.timelineIn, clipEnd);
   const { words, within } = reviewWords(ctx, project, head, { start: scope[0]!.start, end: scope.at(-1)!.end });
   const passage = (start: number, end: number) => {
-    const transcript = excerpt(within(start, end).map(i => words[i]!.text).join(" "), 1600);
+    const transcript = excerpt(within(start, end).map(i => words[i]!.text).join(" "), 920);
     return { start, end, ...(transcript && { transcript }) };
   };
   const fps = project.settings.fps;
   const frame = (at: number) => Math.ceil(at * fps - 1e-7);
-  const maxFrames = Math.max(1, Math.floor(SCENE_SHEET_SECONDS * fps));
-  type Span = TimeRange & Pick<PictureReview["rows"][number], "kind">;
+  // Leave room for the fractional first frame on a mark between frame boundaries.
+  const maxFrames = Math.max(1, Math.floor(SCENE_SHEET_SECONDS * fps) - 1);
+  const external = new Set(project.media.filter(m => m.source?.url).map(m => m.id));
+  type Span = TimeRange & Pick<PictureReview["rows"][number], "kind"> & { recording?: boolean };
   for (const r of scope) {
     const clips = cameraIn(r.start, r.end);
     const spans: Span[] = [];
@@ -163,7 +167,7 @@ export function pictureOverview(ctx: Ctx, project: Project, head: Timeline, task
       const kind = kinds.get(c.mediaId);
       if (kind !== "graphic" && kind !== "video" && kind !== "image") continue;
       const start = Math.max(r.start, c.timelineIn), end = Math.min(r.end, clipEnd(c));
-      if (frame(start) < frame(end)) spans.push({ start, end, kind });
+      if (frame(start) < frame(end)) spans.push({ start, end, kind, recording: kind === "video" && !external.has(c.mediaId) });
     }
     // Keep the entire camera move list together across all pages, including moves under a picture.
     for (const c of clips) {
@@ -178,10 +182,14 @@ export function pictureOverview(ctx: Ctx, project: Project, head: Timeline, task
       if (!picturesIn(start, end).some(p => p.timelineIn < end && clipEnd(p) > start)) spans.push({ start, end, kind: "camera" });
     }
     spans.sort((a, b) => a.start - b.start || b.end - a.end || Number(b.kind === "graphic") - Number(a.kind === "graphic"));
-    let cursor = r.start;
+    let cursor = r.start, graphicEnd = -1;
+    const sampled = new Set<string>();
     for (const span of spans) {
-      if (frame(span.end) <= frame(cursor)) continue;
       const first = frame(span.start), end = frame(span.end);
+      const key = first + ":" + end;
+      if (first >= end || sampled.has(key) || (span.recording && end <= graphicEnd)) continue;
+      sampled.add(key);
+      if (span.kind === "graphic") graphicEnd = Math.max(graphicEnd, end);
       for (let at = first; at < end; at += maxFrames) {
         const stop = Math.min(end, at + maxFrames);
         const poses = [at - 1, at, Math.floor((at + stop) / 2), stop];
@@ -195,12 +203,13 @@ export function pictureOverview(ctx: Ctx, project: Project, head: Timeline, task
         result.rows.push({ kind: span.kind, ...passage(startTime, endTime), framing,
           ...(at === first && frame(cursor) < first && { before: passage(cursor, span.start) }) });
       }
-      cursor = span.end;
+      cursor = Math.max(cursor, span.end);
     }
     const last = result.rows.at(-1);
     if (last && last.start >= r.start && frame(cursor) < frame(r.end)) last.after = passage(cursor, r.end);
   }
   result.moves.sort((a, b) => a.from.at - b.from.at);
+  result.rows.sort((a, b) => a.start - b.start);
   return result;
 }
 

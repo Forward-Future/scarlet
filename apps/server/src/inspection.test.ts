@@ -316,6 +316,7 @@ it("shows a brief local change alongside the early, late and exit pictures on th
   expect(await read(.4, 4.4)).toEqual(row);
   expect(spawnStats.ffmpeg).toBe(decodes);
   expect(await read(.4, .44)).toMatchObject({ columns: 1, timestamps: [.4] });
+  expect(await read(.41, .45)).toMatchObject({ columns: 1, timestamps: [.44] });
   expect((await read(2, 4)).timestamps).toEqual([2.48, 3, 3.52, 3.84]);
   // Read from a rendered segment with its own clock, shifted one frame to avoid the previous sheet.
   const render = ctx.renders.request({ projectId: id, version, kind: "segment", quality: "preview", range: { start: .2, end: 4.6 } });

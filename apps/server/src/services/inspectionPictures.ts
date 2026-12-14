@@ -78,7 +78,11 @@ export function inspectionPictures(ctx: Ctx) {
   return async (project: Project, timeline: Timeline, requested: TimeRange, mode: Mode, count: number, focus?: number, requestSignal?: AbortSignal, overview = false): Promise<InspectionWindow> => {
     const projectSignal = ctx.projectSignal(project.id);
     const subscriber = requestSignal ? AbortSignal.any([projectSignal, requestSignal]) : projectSignal;
-    const fps = project.settings.fps, range = snapRange(requested, fps);
+    const fps = project.settings.fps;
+    // Only a frame starting inside the reviewed placement can represent it.
+    const inside = (t: number) => Math.ceil(t * fps - 1e-7) / fps;
+    const range = overview ? { start: inside(requested.start), end: inside(requested.end) } : snapRange(requested, fps);
+    if (range.end <= range.start) throw new Error("This placement contains no frame.");
     const first = Math.round(range.start * fps), end = Math.round(range.end * fps);
     const height = Math.min(Math.max(mode === "activity" ? 540 : 180, ctx.settings().render.previewHeight), project.settings.height);
     const mediaRoot = ctx.paths.media(project.id);
@@ -123,7 +127,7 @@ export function inspectionPictures(ctx: Ctx) {
         }
       }
       if (overview) return read(signal, (inputs, active) => overviewSheet(first, end, fps, {
-        project, timeline, options: { ...inputs, mediaRoot, height: Math.min(height, 432) },
+        project, timeline, options: { ...inputs, mediaRoot, height: Math.min(height, 216) },
       }, active));
       const changes = new Set<number>();
       const tiles = new Map<number, Buffer>();
