@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { readReview } from "./reviewProjection.js";
 import { buildPromptParts, type EarlierRequest } from "@scarlet/mcp/prompt";
-import { HELPER_TOOLS, taskCapabilities, cutText, finishReview, harnessResumes, wellFormed, isAsideTask, isHandOff, isImageGenerate, isLearnFromVideo, isLayerCheck, isLearningCheck, isListenCheck, isProjectEditTask, isRejectRequest, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, workspaceCapabilities, type Skill, type Task, type TaskPrompt } from "@scarlet/shared";
+import { HELPER_TOOLS, taskCapabilities, cutText, finishReview, harnessResumes, wellFormed, isAsideTask, isHandOff, isImageGenerate, isLearnFromVideo, isLayerCheck, isLearningCheck, isListenCheck, isProjectEditTask, isRejectRequest, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, usesTaskWorkspace, workspaceCapabilities, type Skill, type Task, type TaskPrompt } from "@scarlet/shared";
 import type { Change, Project } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now as nowIso } from "../db.js";
@@ -180,10 +180,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: bo
   const capabilities = taskCapabilities(task, (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS);
   // A pass too: its run is the longest, and its steps are the model's to keep (passes had none until 2026-12-13).
   const plans = task.kind !== "skill_from_change" && !isAsideTask(task) && capabilities.plan;
-  // The final review and the spoken-directions check hear and watch the edit through files they open, as a listen does;
-  // an image-generation helper also reads prepared reference files and generated images in its own workspace/brain directories.
-  const listens = isListenCheck(task) || isImageGenerate(task) || isLearnFromVideo(task) || task.kind === "watch_review_check"
-    || task.kind === "instruction_check";
+  const workspaceTools = usesTaskWorkspace(task) && !capabilities.mcpOnly;
   const told = { ...task, instruction };
   const { skills, styleSkills } = aside ? { skills: [], styleSkills: [] } : taskSkillContext(ctx, task);
   let workspace;
@@ -230,8 +227,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: bo
     progressStages: isProjectEditTask(task),
     workDir: opts.workDir,
     timeLimitMinutes: opts.timeLimitMinutes,
-    // A request has its harness's own shell, file and web tools; a run that edits no video has Scarlet's alone.
-    capabilities: { ...(aside && !listens ? capabilities : workspaceCapabilities(capabilities)), plan: plans,
+    capabilities: { ...(workspaceTools ? workspaceCapabilities(capabilities) : capabilities), plan: plans,
       ...(opts.shell === false && { shell: false }) },
     ...(!c.evidenceOnly && graphicsContext(ctx, project, task, styleSkills)),
     ...(!aside && !c.evidenceOnly && (() => {
@@ -270,14 +266,13 @@ function* promptSteps(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: bo
   // Whether the host launches the CLI with its own to-do tool on, with its shell, file and web tools (every request:
   // the editor's decision of 2026-11-21 that no rule in Scarlet's code picks which run gets them, so what to use them
   // for is the model's call), and what it says when it refuses a tool.
-  // A listen is launched with its harness's own tools as well: Gemini hears a passage only by opening its file there.
   const launch = {
     ...(plans && { plan: true }),
     // A request may have helpers that watch, hear and read for it and change nothing (none until 2026-12-13).
     ...(isProjectEditTask(task) && !aside && !c.evidenceOnly && { helperTools: [...HELPER_TOOLS] }),
-    ...((!aside || listens) && !capabilities.mcpOnly && { workspace: true }),
+    ...(workspaceTools && { workspace: true }),
     ...(extendedCacheTtl && { extendedCacheTtl: true }),
-    refusedTool: aside && !listens ? REFUSED_TOOL : REFUSED_OUTSIDE,
+    refusedTool: workspaceTools ? REFUSED_OUTSIDE : REFUSED_TOOL,
   };
   if (resumeSession) {
     // Freeze the static system prompt across resumes so edited skills/styles/settings mid-session never bust the cache.

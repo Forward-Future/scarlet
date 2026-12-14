@@ -102,17 +102,33 @@ async function reportRecovery(request, run) {
   return { action: "closed-issue", issueNumber: issue.number };
 }
 
+function isReleaseRun(run, batched) {
+  if (run.head_branch !== "main") return false;
+  if (!batched) return run.event === "push";
+  // workflow_run and the runs API omit client_payload. Desktop gives only
+  // authorized, revision-matched dispatches this exact title.
+  return run.event === "repository_dispatch" && run.actor?.login === "mberman84" &&
+    /^[0-9a-f]{40}$/.test(run.head_sha) && run.display_title === `Scarlet stable ${run.head_sha}`;
+}
+
+async function recentReleases(request, batched) {
+  const event = batched ? "repository_dispatch" : "push";
+  const recent = await request(`/actions/workflows/desktop.yml/runs?branch=main&event=${event}&per_page=100`);
+  return (recent?.workflow_runs ?? []).filter(run => isReleaseRun(run, batched));
+}
+
 export async function handleDesktopWorkflowRun({
   repository,
   token,
+  batched = false,
   run,
   fetchImpl = fetch,
   retryDelayMs = 1500,
   sleep = defaultSleep,
 }) {
   if (!repository || !token || !run) throw new Error("Expected repository, token, and workflow_run payload");
-  if (run.event !== "push" || run.head_branch !== "main") {
-    return { action: "noop", reason: "not-main-push" };
+  if (!isReleaseRun(run, batched)) {
+    return { action: "noop", reason: "not-release" };
   }
 
   const request = github(repository, token, fetchImpl, { retryDelayMs, sleep });
@@ -123,18 +139,20 @@ export async function handleDesktopWorkflowRun({
     return { action: "noop", reason: "ignored-conclusion" };
   }
 
-  const recent = await request("/actions/workflows/desktop.yml/runs?branch=main&event=push&per_page=10");
-  const newerSucceeded = (recent?.workflow_runs ?? []).find(other => other.conclusion === "success" &&
-    (other.run_number > run.run_number || (other.id === run.id && other.run_attempt > run.run_attempt)));
-  if (newerSucceeded) {
-    const recovery = await reportRecovery(request, newerSucceeded);
+  const recent = await recentReleases(request, batched);
+  const newer = recent.find(other => other.run_number > run.run_number ||
+    (other.id === run.id && other.run_attempt > run.run_attempt));
+  if (newer?.conclusion === "success") {
+    const recovery = await reportRecovery(request, newer);
     return recovery.reason === "healthy" ? { action: "noop", reason: "newer-run-succeeded" } : recovery;
   }
 
-  const mainRef = await request("/git/ref/heads/main");
-  const mainSha = mainRef?.object?.sha;
-  if (mainSha && mainSha !== run.head_sha) {
-    return { action: "noop", reason: "superseded" };
+  // In batched mode, main advances independently while the release builds.
+  // Only another release or a later attempt supersedes the failed dispatch.
+  if (newer) return { action: "noop", reason: "superseded" };
+  if (!batched) {
+    const mainSha = (await request("/git/ref/heads/main"))?.object?.sha;
+    if (mainSha && mainSha !== run.head_sha) return { action: "noop", reason: "superseded" };
   }
 
   const attempt = Number(run.run_attempt ?? 1);
@@ -159,32 +177,30 @@ export async function handleDesktopWorkflowRun({
 export async function checkLatestMainDesktopRun({
   repository,
   token,
+  batched = false,
   fetchImpl = fetch,
   retryDelayMs = 1500,
   sleep = defaultSleep,
 }) {
   const request = github(repository, token, fetchImpl, { retryDelayMs, sleep });
-  const recent = await request("/actions/workflows/desktop.yml/runs?branch=main&event=push&per_page=5");
-  const latest = (recent?.workflow_runs ?? [])[0];
+  const [latest] = await recentReleases(request, batched);
   if (!latest) return { action: "noop", reason: "no-runs" };
   if (latest.status !== "completed") return { action: "noop", reason: "in-progress" };
-  return handleDesktopWorkflowRun({ repository, token, run: latest, fetchImpl, retryDelayMs, sleep });
+  return handleDesktopWorkflowRun({ repository, token, batched, run: latest, fetchImpl, retryDelayMs, sleep });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
     const eventPath = process.env.GITHUB_EVENT_PATH;
     const event = eventPath ? JSON.parse(readFileSync(eventPath, "utf8")) : {};
+    const options = {
+      repository: process.env.GITHUB_REPOSITORY,
+      token: process.env.GH_TOKEN,
+      batched: process.env.SCARLET_BATCH_RELEASES === "true",
+    };
     const result = event.workflow_run
-      ? await handleDesktopWorkflowRun({
-          repository: process.env.GITHUB_REPOSITORY,
-          token: process.env.GH_TOKEN,
-          run: event.workflow_run,
-        })
-      : await checkLatestMainDesktopRun({
-          repository: process.env.GITHUB_REPOSITORY,
-          token: process.env.GH_TOKEN,
-        });
+      ? await handleDesktopWorkflowRun({ ...options, run: event.workflow_run })
+      : await checkLatestMainDesktopRun(options);
     console.log(JSON.stringify(result));
   } catch (error) {
     console.error(error.message);

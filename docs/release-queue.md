@@ -36,47 +36,35 @@ The coordinator accepts only an exact request created by the maintainer on their
 open, non-draft, same-repository PR targeting main. Keep all account credentials private.
 Do not run untrusted code with the maintainer’s credentials or grant those credentials to CI.
 
-## How batching works
+## Landing and publishing
 
-The Studio waits two minutes from the oldest eligible request. While Desktop builds a merged
-release, the same worker can start checks for one more combined PR on integrated main.
-This requires at least two compatible requests. The preview follows changes to main and
-can pick up more compatible requests in two-minute groups. A preview can neither merge
-nor reject a request. Only after the public release verifies does
-the worker release and reacquire the shared locks, refresh the clean deployment checkout,
-and recheck the base, requests, reviews and protected checks. It combines the approved commits
-in request order without editing the checkout. Multiple requests use one temporary pull request
-with all original commits as ancestors. A single request uses its original pull request.
-Both paths require the live protected checks and a review check. A base change invalidates the
-candidate. If a Desktop build started independently, candidate checks can still run.
-The coordinator waits for Desktop to finish before merging.
+A request approves one pull request at one commit. The Studio checks for requests every
+ten seconds and rechecks the author, open state, main branch, current head, approval,
+review and required checks before merging the original PR. Blocked heads are checked
+less often so a slow PR cannot hold up another one. Resolve a merge conflict on the
+source branch and submit the reviewed replacement head. The coordinator never relaxes
+branch protection or opens an extra combined PR.
 
-Immediately before merging, the Studio checks once more for eligible arrivals. If it can add
-any, it creates a combined PR, freezes that group and requires fresh checks and review.
-Later requests stay queued so an ongoing stream of arrivals cannot postpone the merge forever.
-The coordinator never relaxes branch protection.
+The client reports two milestones. **Landed** means the approved change is on main.
+The ship status remains pending until a verified public release includes both its merge
+and approved commit. **Verified Scarlet** gives the released version. The Studio records
+merge intent before calling GitHub, so a restart or a lost reply cannot lose a landed PR.
+If you lose your connection, run the same wait command again.
 
-A conflicting change gets an error on its original status. Once the other changes land,
-resolve the conflict on the source branch and verify the revised change before submitting again.
-If combined checks fail, the Studio waits for the workflow to finish and retries just the
-failed jobs once on the same combined revision. A persistent failure splits the group into
-smaller candidates, each checked separately without adding new requests.
-A failed release after merge stays under the same locks while the release watchdog runs.
-Inspect and repair the existing Desktop run if necessary. Do not start a second deployment.
+A separate loop in the same Studio service checks main on five-minute clock boundaries
+(for example 10:00, 10:05 and 10:10). It takes the shared deployment locks, refreshes the
+clean deployment checkout, and skips unchanged main. When there is new work, it requests
+one stable Desktop build of the latest integrated revision. All platform checks run on
+that revision before publication. A release takes more than five minutes. While it runs,
+PRs still land and all intermediate snapshots coalesce into the next free boundary.
+A push racing a dispatch cannot silently change its revision.
 
-Only a merge to main starts publication. The coordinator resolves the public stable tag and
-checks that its commit contains the merge and every approved head, and is still on main.
-It verifies the successful Desktop run for that commit, the public feed, all seven package
-digests, all five updater signatures using that revision's key, and the source revision in
-both Mac bundles. Newer commits on main do not delay confirmation. The journal records the
-verified tag and commit so interrupted status updates can resume against the same release.
-
-### After a split
-
-Keep unresolved groups separate. Once a group lands and a single PR remains in the
-retry list, the Studio can check that PR together with fresh approvals while the
-previous release publishes. GitHub remains the source of approval for every revision.
-A withdrawal or a change of revision still excludes that request.
+Publication holds the locks through verification. The Studio matches the exact Desktop run,
+resolves the public tag, confirms the released commit is still on main, checks the feed,
+all seven package digests and five updater signatures, and verifies the revision in both
+Mac bundles. Newer main commits never delay an earlier release confirmation. The watchdog
+retries a failed build once, then alerts on persistent failures. A newer fix can still land
+and ship. A failed verification never marks a request released.
 
 ## Studio operations
 
@@ -94,9 +82,17 @@ launchctl print "gui/$(id -u)/ai.forwardfuture.scarlet-release-queue"
 tail -n 20 ~/.codex/scarlet-release/{worker,error}.log
 ```
 
-For upgrades wait until there is no active batch, install the reviewed files, then use
-`launchctl kickstart -k "gui/$(id -u)/ai.forwardfuture.scarlet-release-queue"`.
-To stop between releases use `launchctl bootout "gui/$(id -u)/ai.forwardfuture.scarlet-release-queue"`.
-Keep the journal in `~/.codex/scarlet-release/queue.json`. After an interruption the worker
-uses it to find the existing candidate or merged commit and resume verification.
-Never discard the journal or unlock a deployment to force a later one through.
+For upgrades wait until the publisher is idle. Stop the existing service between releases
+with `launchctl bootout "gui/$(id -u)/ai.forwardfuture.scarlet-release-queue"`. Check for
+active work again. Install only from a clean, freshly pulled deployment checkout on main.
+The installer starts the service when stopped. Check the running fingerprint and inspect
+the queue. Preserve both journals in `~/.codex/scarlet-release`. The landing loop owns
+`queue.json` and the publishing loop owns `publisher.json`. Never clear a journal or
+release a lock to force a later change through.
+
+For the initial transition, let the existing push workflow publish and verify the new
+coordinator before enabling it. Drain the previous coordinator's active, next and retry
+batches, stop it, confirm the old Desktop build is finished and main is public, then set
+the repository variable `SCARLET_BATCH_RELEASES=true` and install the reviewed service.
+With this flag enabled only the Studio's revision-matched `scarlet-stable` dispatch can
+start a stable release. Leave `SCARLET_STABLE_RELEASES` at the configured signing level.

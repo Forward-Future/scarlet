@@ -44,6 +44,7 @@ class QueueTests(unittest.TestCase):
         self.path = Path(root.name)
         self.mock("JOURNAL", self.path / "journal.json")
         self.mock("DEPLOY", self.path)
+        self.mock("PUBLISHER", self.path / "publisher.json")
         self.api = self.mock(
             "api", Mock(side_effect=AssertionError("unexpected network"))
         )
@@ -103,370 +104,6 @@ class QueueTests(unittest.TestCase):
             )
             self.assertEqual(q.checks(SHA, [rule]), expected)
 
-    def test_real_merge_tree_skip_conflict_and_keep_ancestry(self):
-        git = q.git
-        git("init", "-b", "main")
-        git("config", "user.name", "Queue Test")
-        git("config", "user.email", "test@example.org")
-        git("config", "commit.gpgsign", "false")
-        git("commit", "--allow-empty", "-m", "base")
-        base = git("rev-parse", "HEAD")
-        heads = []
-        for n, name in enumerate(["same", "same", "different"], 1):
-            git("switch", "-c", f"work{n}", base)
-            (self.path / name).write_text(str(n))
-            git("add", name)
-            git("commit", "-m", name)
-            heads.append([n, git("rev-parse", "HEAD")])
-            git("update-ref", f"refs/pull/{n}/head", heads[-1][1])
-        git("switch", "main")
-        git("remote", "add", "origin", str(self.path))
-        tip, accepted, conflicts = q.compose(base, heads)
-        self.assertEqual(accepted, [heads[0], heads[2]])
-        self.assertEqual(conflicts, [heads[1]])
-        self.assertTrue(all(q.ancestor(s, tip) for _, s in accepted))
-        self.assertFalse(q.ancestor(heads[1][1], tip))
-        self.assertEqual(git("status", "--porcelain"), "")
-        self.assertEqual(git("rev-parse", "HEAD"), base)
-
-    def test_batch_window_and_busy_release(self):
-        self.mock("discover", lambda: iter(MEMBERS))
-        self.mock("rules", lambda: ["required"])
-        self.mock("eligible", lambda n, s, _: marker(n, s))
-        self.mock("refresh", lambda: "base")
-        create = self.mock("create_batch", Mock())
-        self.mock("desktop_busy", Mock(return_value=True))
-        with patch.object(q.time, "time", return_value=1577836919) as clock:
-            q.tick({"retry": []})
-            create.assert_not_called()
-            clock.return_value += 1
-            q.tick({"retry": []})
-            create.assert_called_once_with({"retry": []}, "base", MEMBERS, sealed=False)
-
-    def test_busy_desktop_allows_checks_but_never_a_merge(self):
-        state = self.setup_batch()
-        self.mock("desktop_busy", lambda: True)
-        q.tick(state)
-        self.assertIn("active", state)
-        self.assertFalse(any("PUT" in c.args for c in self.api.call_args_list))
-
-    def test_busy_desktop_does_not_strand_a_singleton(self):
-        state = self.setup_batch()
-        state["active"].update(number=1, tip=SHA, members=MEMBERS[:1])
-        self.mock("discover", lambda: iter(MEMBERS))
-        self.mock("desktop_busy", lambda: True)
-        self.mock("compose", lambda base, candidates: ("tip", candidates, []))
-        self.mock("git", Mock())
-        q.tick(state)
-        self.assertEqual(state["active"]["members"], MEMBERS)
-        self.assertNotIn("sealed", state["active"])
-        self.assertFalse(any("PUT" in c.args for c in self.api.call_args_list))
-
-    def setup_batch(self):
-        state = {
-            "active": dict(members=MEMBERS, base="base", tip="tip", number=3,
-                           branch="release/batch-test"),
-            "retry": [],
-        }
-        self.mock("cleanup", Mock())
-        self.mock("discover", lambda: iter([]))
-        self.mock("rules", lambda: ["required"])
-        self.mock("status", marker)
-        self.mock("checks", Mock(return_value="ready"))
-        self.mock("reviewed", lambda n: True)
-        self.mock("desktop_busy", lambda: False)
-        self.mock("refresh", lambda: "base")
-
-        def api(path, method="GET", **args):
-            if method == "PUT":
-                self.assertEqual(args, {"sha": "tip", "merge_method": "merge"})
-                return dict(merged=True, sha="merged")
-            return {
-                "pulls/3": pr("tip", True),
-                "pulls/1": pr(SHA),
-                "pulls/2": pr(OTHER),
-                "git/ref/heads/main": dict(object=dict(sha="base")),
-                "actions/variables/SCARLET_STABLE_RELEASES": dict(value="macos-signed"),
-            }[path]
-
-        self.api.side_effect = api
-        return state
-
-    def test_overlap_starts_only_one_pr_and_cannot_merge_until_verified(self):
-        state = self.setup_batch()
-        active = state["active"]
-        active.update(members=[[9, "old"]], number=9)
-        self.mock("ancestor", lambda *args: True)
-        self.mock("discover", lambda: iter(MEMBERS))
-        self.mock("eligible", lambda n, sha, rules: marker(n, sha))
-        self.mock("compose", Mock(return_value=("tip", MEMBERS, [])))
-        self.mock("git", Mock(return_value=""))
-        api = self.api.side_effect
-
-        def building(path, method="GET", **args):
-            if path == "releases/latest":
-                return dict(tag_name="v1.2.2")
-            if path.startswith("actions/workflows"):
-                return dict(workflow_runs=[dict(head_sha="base", status="in_progress", conclusion=None)])
-            if path in ("pulls/1", "pulls/2"):
-                return api(path)
-            if path.startswith("pulls?"):
-                return []
-            if path == "pulls":
-                return dict(number=3)
-            self.fail(f"Unexpected {method} {path}")
-
-        self.api.side_effect = building
-        q.finish(state, "merged")
-        state = json.loads(q.JOURNAL.read_text())
-        q.finish(state, "merged")
-        self.assertEqual(state["active"], active)
-        self.assertEqual(state["next"]["number"], 3)
-        self.assertEqual(q.compose.call_count, 1)
-        self.assertEqual(sum("POST" in c.args for c in self.api.call_args_list), 1)
-        self.mock("git", lambda *args: "base")
-        self.mock("post", Mock())
-        self.api.side_effect = lambda path: (
-            dict(tag_name="v1.2.3") if path == "releases/latest"
-            else dict(workflow_runs=[dict(head_sha="base", conclusion="success")])
-        )
-        with patch("verify_scarlet.verify", side_effect=ValueError("bad signature")):
-            with self.assertRaises(ValueError):
-                q.finish(state, "merged")
-        self.assertEqual(state["active"], active)
-        with patch("verify_scarlet.verify"):
-            q.finish(state, "merged")
-        self.assertNotIn("active", state)
-        self.api.side_effect = api
-        q.tick(state)
-        self.assertNotIn("next", state)
-        self.assertFalse(any("PUT" in c.args for c in self.api.call_args_list))
-        q.tick(state)
-        self.assertEqual(sum("PUT" in c.args for c in self.api.call_args_list), 1)
-
-    def test_restart_drops_unpublished_preview_after_main_moves(self):
-        state = self.setup_batch()
-        preview = state.pop("active")
-        del preview["number"]
-        preview["branch"] = "release/batch-test"
-        state["next"] = preview
-        self.mock("refresh", lambda: "new")
-        self.mock("git", Mock())
-        self.api.side_effect = [[]]
-        q.tick(state)
-        self.assertEqual(state, {"retry": []})
-        self.assertEqual(json.loads(q.JOURNAL.read_text()), state)
-        q.cleanup.assert_called_once_with(preview)
-        q.git.assert_not_called()
-
-    def test_lost_preview_response_resumes_without_a_second_push(self):
-        state = self.setup_batch()
-        active = state["active"]
-        state["next"] = dict(members=MEMBERS, branch="release/batch-test", base="base", tip="tip")
-        self.mock("git", Mock(return_value="tip refs/heads/release/batch-test"))
-        self.api.side_effect = [pr(SHA), pr(OTHER), [dict(pr("tip", True), number=3)]]
-        q.prepare_next(state, "base")
-        self.assertIs(state["active"], active)
-        self.assertEqual(state["next"]["number"], 3)
-        self.assertEqual(json.loads(q.JOURNAL.read_text()), state)
-        self.assertEqual(q.git.call_count, 1)
-        self.assertTrue(all(len(call.args) == 1 for call in self.api.call_args_list))
-
-    def test_preview_rechecks_base_and_withdrawals_under_new_lock(self):
-        for stale in (True, False):
-            state = self.setup_batch()
-            state["next"] = state.pop("active")
-            if stale:
-                self.mock("refresh", lambda: "new-main")
-            else:
-                self.mock("status", lambda n, sha: None)
-            q.tick(state)
-            if not stale:
-                q.tick(state)
-            self.assertEqual(state, {"retry": []})
-            self.assertFalse(any("PUT" in c.args for c in self.api.call_args_list))
-
-    def test_preview_never_rejects_conflicts_or_reserves_a_singleton(self):
-        state = self.setup_batch()
-        self.mock("compose", Mock(return_value=("tip", MEMBERS[:1], MEMBERS[1:])))
-        q.create_batch(state, "base", MEMBERS, slot="next")
-        self.assertNotIn("next", state)
-        self.api.assert_not_called()
-
-    def test_withdrawal_and_stale_base(self):
-        for stale in (True, False):
-            state = self.setup_batch()
-            if stale:
-                self.mock("refresh", lambda: "new-main")
-            else:
-                self.mock("status", lambda n, s: marker(n, s) if n == 1 else None)
-            q.tick(state)
-            self.assertNotIn("active", state)
-            self.assertFalse(any("PUT" in c.args for c in self.api.call_args_list))
-
-    def test_failed_batch_retries_halves(self):
-        state = self.setup_batch()
-        q.checks.return_value = "failed"
-        self.mock("retry_combined_checks", lambda state: False)
-        q.tick(state)
-        self.assertEqual(state["retry"], [[MEMBERS[0]], [MEMBERS[1]]])
-        self.assertEqual(json.loads(q.JOURNAL.read_text()), state)
-
-    def test_failed_combined_check_retries_once_on_exact_branch_before_split(self):
-        state = self.setup_batch()
-        q.checks.return_value = "failed"
-        run = dict(id=123, head_sha="tip", head_branch="release/batch-test",
-                   head_repository=dict(full_name=q.REPO), run_attempt=1,
-                   status="in_progress", conclusion=None)
-        api = self.api.side_effect
-
-        def actions(path, method="GET", **args):
-            if path.startswith("actions/workflows/pr-checks.yml"):
-                return dict(workflow_runs=[run])
-            if method == "POST":
-                self.assertEqual(path, "actions/runs/123/rerun-failed-jobs")
-                return {}
-            return api(path, method, **args)
-
-        self.api.side_effect = actions
-        q.tick(state)
-        self.assertNotIn("retry_requested", state["active"])
-        run.update(status="completed", conclusion="failure")
-        q.tick(state)
-        state = json.loads(q.JOURNAL.read_text())
-        q.tick(state)
-        run.update(run_attempt=2, status="in_progress")
-        q.tick(state)
-        self.assertEqual(state["retry"], [])
-        run.update(status="completed")
-        q.tick(state)
-        self.assertEqual(state["retry"], [[MEMBERS[0]], [MEMBERS[1]]])
-        self.assertEqual(sum("POST" in c.args for c in self.api.call_args_list), 1)
-        self.assertFalse(any("PUT" in c.args for c in self.api.call_args_list))
-
-    def test_rerun_never_targets_another_branch_or_a_source_pr(self):
-        state = self.setup_batch()
-        self.api.side_effect = [dict(workflow_runs=[dict(
-            head_sha="tip", head_branch="other", head_repository=dict(full_name=q.REPO))])]
-        self.assertFalse(q.retry_combined_checks(state))
-        state["active"]["members"] = MEMBERS[:1]
-        self.assertFalse(q.retry_combined_checks(state))
-        self.assertEqual(self.api.call_count, 1)
-
-    def test_split_retry_does_not_regroup_with_failed_peer(self):
-        state = self.setup_batch()
-        state.pop("active")
-        state["retry"] = [[MEMBERS[0]], [MEMBERS[1]]]
-        self.mock("compose", lambda base, candidates: ("tip", candidates, []))
-        self.mock("discover", Mock(side_effect=AssertionError("retry must stay isolated")))
-        q.tick(state)
-        self.assertEqual(state["active"]["members"], MEMBERS[:1])
-        q.include_arrivals(json.loads(q.JOURNAL.read_text()), "active")
-        self.assertEqual(state["retry"], [MEMBERS[1:]])
-
-    def test_final_snapshot_adds_all_ready_arrivals_once_then_requires_new_checks(self):
-        state = self.setup_batch()
-        state["active"].update(number=1, tip=SHA, members=MEMBERS[:1])
-        arrivals = [[4, "four"], [5, "five"], [6, "pending"]]
-        self.mock("discover", lambda: iter(MEMBERS + arrivals))
-        self.mock("eligible", lambda n, s, _: None if n == 6 else dict(
-            marker(n, s), created_at=f"2099-01-01T00:00:0{n}Z"))
-        self.mock("git", Mock())
-        self.mock("compose", lambda base, candidates: ("new", candidates, []))
-        publish = self.mock("publish_candidate", Mock())
-        q.tick(state)
-        self.assertEqual(state["active"]["members"], MEMBERS + arrivals[:2])
-        publish.assert_called_once_with(state)
-        self.assertFalse(any("PUT" in c.args for c in self.api.call_args_list))
-        state = json.loads(q.JOURNAL.read_text())
-        self.mock("discover", Mock(side_effect=AssertionError("membership must freeze")))
-        q.include_arrivals(state, "active")
-        state["active"]["number"] = 10
-        self.api.side_effect = lambda path: pr("new", True) if path == "pulls/10" else pr(
-            dict(state["active"]["members"])[int(path.split("/")[-1])])
-        q.checks.return_value = "waiting"
-        q.tick(state)
-        q.checks.assert_called_with("new", ["required"])
-        self.assertIn("active", state)
-
-    def test_preview_rebuilds_on_main_change_and_absorbs_eligible_arrivals(self):
-        state = self.setup_batch()
-        preview = state["active"]
-        state["next"] = preview
-        state["active"] = dict(members=[[9, "old"]], number=9)
-        active = state["active"]
-        self.mock("eligible", lambda n, s, _: marker(n, s))
-        self.mock("git", Mock())
-        self.mock("compose", lambda base, candidates: ("tip", candidates, []))
-        self.mock("publish_candidate", lambda state, slot: state[slot].update(number=3))
-        api = self.api.side_effect
-        self.api.side_effect = lambda path, *args, **kw: (
-            pr("late") if path == "pulls/4" else api(path, *args, **kw))
-        self.mock("discover", lambda: iter(MEMBERS + [[9, "old"]]))
-        q.prepare_next(state, "fresh")
-        self.assertEqual(state["next"]["base"], "fresh")
-        self.assertEqual(state["next"]["members"], MEMBERS)
-        q.cleanup.assert_called_once_with(preview)
-        self.mock("discover", lambda: iter(MEMBERS + [[4, "late"]]))
-        q.prepare_next(state, "fresh")
-        self.assertEqual(state["next"]["members"], MEMBERS + [[4, "late"]])
-        self.assertIs(state["active"], active)
-        self.assertFalse(any("PUT" in c.args for c in self.api.call_args_list))
-
-    def test_preview_drops_withdrawn_member_before_adding_an_arrival(self):
-        state = self.setup_batch()
-        state["next"] = state.pop("active")
-        state["active"] = dict(members=[[9, "old"]], number=9)
-        self.mock("status", lambda n, s: None if n == 1 else marker(n, s))
-        self.mock("discover", lambda: iter(MEMBERS + [[4, "late"]]))
-        api = self.api.side_effect
-        self.api.side_effect = lambda path, *args, **kw: (
-            pr("late") if path == "pulls/4" else api(path, *args, **kw))
-        self.mock("git", Mock())
-        self.mock("compose", lambda base, candidates: ("tip", candidates, []))
-        publish = self.mock("publish_candidate", Mock())
-        q.prepare_next(state, "base")
-        self.assertEqual(state["next"]["members"], [MEMBERS[1], [4, "late"]])
-        publish.assert_called_once_with(state, slot="next")
-
-    def test_conflicting_arrival_leaves_existing_checks_and_approval_intact(self):
-        state = self.setup_batch()
-        original = state["active"]
-        self.mock("discover", lambda: iter([[4, "late"]]))
-        self.mock("eligible", lambda n, s, _: marker(n, s))
-        self.mock("compose", lambda base, candidates: ("tip", MEMBERS, [[4, "late"]]))
-        q.include_arrivals(state, "active")
-        self.assertIs(state["active"], original)
-        self.api.assert_not_called()
-        q.cleanup.assert_not_called()
-
-    def test_single_merge_and_restart_after_lost_response(self):
-        state = self.setup_batch()
-        q.save(state)
-        q.tick(state)
-        self.assertEqual(sum("PUT" in c.args for c in self.api.call_args_list), 1)
-        finish = self.mock("finish", Mock())
-        self.api.side_effect = None
-        self.api.return_value = dict(
-            pr("tip", True), merged=True, merge_commit_sha="merged"
-        )
-        q.tick(json.loads(q.JOURNAL.read_text()))
-        finish.assert_called_once_with(state, "merged")
-        self.assertEqual(sum("PUT" in c.args for c in self.api.call_args_list), 1)
-
-    def test_recover_batch_after_push_without_duplicate_pr(self):
-        state = self.setup_batch()
-        b = state["active"]
-        b.update(branch="release/batch-test")
-        del b["number"]
-        self.mock("git", Mock(return_value="tip refs/heads/release/batch-test"))
-        self.api.side_effect = None
-        self.api.return_value = [dict(pr("tip", True), number=3)]
-        q.publish_candidate(state)
-        self.assertEqual(state["active"]["number"], 3)
-        self.assertEqual(self.api.call_count, 1)
-        self.assertEqual(q.git.call_count, 1)
-
     def test_unresolved_review_blocks_without_branch_requirement(self):
         self.mock(
             "graphql",
@@ -489,99 +126,6 @@ class QueueTests(unittest.TestCase):
         self.assertFalse(q.reviewed(1))
         self.api.return_value.append(dict(user=dict(id=4), state="APPROVED"))
         self.assertTrue(q.reviewed(1))
-
-    def test_late_withdrawal_prevents_merge(self):
-        state = self.setup_batch()
-        self.mock(
-            "status",
-            Mock(
-                side_effect=[
-                    marker(1, SHA),
-                    marker(2, OTHER),
-                    marker(1, SHA),
-                    marker(2, OTHER),
-                    None,
-                ]
-            ),
-        )
-        q.tick(state)
-        self.assertNotIn("active", state)
-        self.assertFalse(any("PUT" in c.args for c in self.api.call_args_list))
-
-    def test_failed_verification_preserves_journal_and_never_reports_success(self):
-        state = self.setup_batch()
-        q.save(state)
-        self.mock("ancestor", lambda a, b: True)
-        self.mock("git", lambda *args: "base")
-        send = self.mock("post", Mock())
-        self.api.side_effect = lambda path: (
-            dict(tag_name="v1.2.3")
-            if path == "releases/latest"
-            else dict(workflow_runs=[dict(head_sha="base", conclusion="success")])
-        )
-        with patch("verify_scarlet.verify", side_effect=ValueError("bad signature")):
-            with self.assertRaises(ValueError):
-                q.finish(state, "merged")
-        self.assertEqual(json.loads(q.JOURNAL.read_text()), state)
-        send.assert_not_called()
-        with patch("verify_scarlet.verify"):
-            q.finish(state, "merged")
-        self.assertEqual(send.call_count, 2)
-        for call in send.call_args_list:
-            self.assertEqual(call.args[2], "success")
-            self.assertIn("v1.2.3", call.args[3])
-        self.assertNotIn("active", json.loads(q.JOURNAL.read_text()))
-
-    def test_wrong_source_rejected_even_after_release(self):
-        state = self.setup_batch()
-        self.mock("ancestor", lambda a, b: a != OTHER)
-        with self.assertRaisesRegex(RuntimeError, "missing"):
-            q.finish(state, "merged")
-        self.api.assert_not_called()
-
-    def test_public_release_wins_when_main_advances_before_and_during_verification(self):
-        state = self.setup_batch()
-        self.mock("git", lambda *args: "published")
-        self.mock("refresh", Mock(side_effect=["new-main", "newer-main", "newest-main"]))
-        order = [SHA, OTHER, "merged", "published", "new-main", "newer-main", "newest-main"]
-        self.mock("ancestor", lambda a, b: order.index(a) <= order.index(b))
-        release = dict(tag_name="v1.2.3")
-        self.api.side_effect = [release, dict(workflow_runs=[
-            dict(head_sha="published", conclusion="success")])]
-        send = self.mock("post", Mock(side_effect=[None, RuntimeError("lost response")]))
-        with patch("verify_scarlet.verify") as verify:
-            with self.assertRaisesRegex(RuntimeError, "lost response"):
-                q.finish(state, "merged")
-            self.assertTrue(self.api.call_args.args[0].endswith("head_sha=published"))
-            state = json.loads(q.JOURNAL.read_text())
-            self.mock("status", lambda n, s: dict(state="success") if n == 1 else marker(n, s))
-            send.side_effect = None
-            q.finish(state, "merged")
-            verify.assert_called_once_with(q.DEPLOY, release, "published")
-        self.assertEqual(send.call_count, 3)
-        self.assertEqual(send.call_args.args[:3], (2, OTHER, "success"))
-        self.assertIn("v1.2.3", send.call_args.args[3])
-        self.assertNotIn("active", state)
-
-    def test_mismatched_tag_run_or_rewritten_main_cannot_certify_a_batch(self):
-        for missing in [("merged", "tag"), (OTHER, "tag"), ("tag", "base"),
-                        ("tag", "rewritten"), None]:
-            state = self.setup_batch()
-            self.mock("git", lambda *args: "tag")
-            self.mock("refresh", Mock(side_effect=["base", "rewritten"]))
-            self.mock("ancestor", lambda a, b: (a, b) != missing)
-            send = self.mock("post", Mock())
-            self.api.side_effect = [dict(tag_name="v1.2.3"), dict(workflow_runs=[
-                dict(head_sha="tag" if missing else "wrong", conclusion="success")])]
-            with patch("verify_scarlet.verify") as verify:
-                if missing == ("tag", "rewritten"):
-                    with self.assertRaisesRegex(RuntimeError, "missing"):
-                        q.finish(state, "merged")
-                else:
-                    q.finish(state, "merged")
-                    verify.assert_not_called()
-            send.assert_not_called()
-            self.assertIn("active", state)
 
     def test_enqueue_checks_again_after_a_preview(self):
         self.mock("identity", Mock())
@@ -610,38 +154,347 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(q.client("enqueue", 1, SHA), 0)
         self.assertEqual(self.api.call_count, 2)
 
-    def test_last_retry_joins_fresh_requests_while_its_peer_publishes(self):
-        state = self.setup_batch()
-        state["active"] = dict(members=[[9, "old"]], tip="old", number=9, base="previous")
-        state["retry"] = [MEMBERS[:1]]
-        q.save(state)
-        original = self.api.side_effect
-        self.api.side_effect = lambda path: (
-            dict(pr("old"), merged=True, merge_commit_sha="merged")
-            if path == "pulls/9" else original(path))
-        self.mock("discover", lambda: iter(MEMBERS))
-        self.mock("compose", lambda base, candidates: ("tip", candidates, []))
-        self.mock("git", Mock())
-        self.mock("publish_candidate", Mock())
-        self.mock("finish", lambda queued, merged: q.prepare_next(queued, "base"))
-        q.tick(json.loads(q.JOURNAL.read_text()))
-        saved = json.loads(q.JOURNAL.read_text())
-        self.assertEqual(saved["active"], state["active"])
-        self.assertEqual(saved["retry"], [])
-        self.assertEqual(saved["next"]["members"], MEMBERS)
-        q.publish_candidate.assert_called_once_with(saved, slot="next")
-        self.assertFalse(any("PUT" in c.args for c in self.api.call_args_list))
+    def landing(self, requests=MEMBERS):
+        self.mock("check_mode", Mock())
+        self.mock("rules", lambda: ["required"])
+        self.mock("checks", Mock(return_value="ready"))
+        self.mock("reviewed", Mock(return_value=True))
+        self.mock("discover", lambda: iter(requests))
+        self.mock("status", marker)
+        self.mock("post", Mock())
+        self.mock("locked", Mock(side_effect=AssertionError("merge must not wait for a deployment lock")))
+        self.mock("desktop_runs", Mock(side_effect=AssertionError("merge must not wait for Desktop")))
+        self.mock("refresh", Mock(side_effect=AssertionError("merge must not touch the deployment checkout")))
+        self.pulls = {f"pulls/{n}": pr(sha) for n, sha in requests}
+        self.merged = []
 
-    def test_unresolved_split_groups_stay_separate(self):
-        for retries in ([MEMBERS[:1], MEMBERS[1:]], [MEMBERS]):
-            state = self.setup_batch()
-            state["retry"] = retries.copy()
-            self.api.side_effect = None
-            self.api.return_value = dict(pr("tip", True), merged=True, merge_commit_sha="merged")
-            finish = self.mock("finish", Mock())
-            q.tick(state)
-            finish.assert_called_once_with(state, "merged")
-            self.assertEqual(state["retry"], retries)
+        def api(path, method="GET", **data):
+            if path in self.pulls:
+                return self.pulls[path]
+            if path == "git/ref/heads/main":
+                return {"object": {"sha": "base"}}
+            if method == "PUT":
+                n = int(path.split("/")[1])
+                sha = dict(requests)[n]
+                self.assertEqual(data, dict(sha=sha, merge_method="merge"))
+                self.assertEqual(q.landing_state()[str(n)]["sha"], sha)
+                self.merged.append(n)
+                self.pulls[f"pulls/{n}"].update(merged=True, state="closed", merge_commit_sha=f"merge{n}")
+                return dict(merged=True, sha=f"merge{n}")
+            self.fail(f"Unexpected request {method} {path}")
+
+        self.api.side_effect = api
+
+    def test_multiple_approvals_land_while_a_release_runs(self):
+        self.landing()
+        q.save(q.PUBLISHER, {"active": {"revision": "building"}})
+        q.landing_tick()
+        self.assertEqual(self.merged, [1, 2])
+        self.assertEqual([c.args[2] for c in q.post.call_args_list], ["pending", "pending"])
+        self.assertIn("Landed", q.post.call_args.args[3])
+        self.assertEqual(q.landing_state()["2"]["merge"], "merge2")
+        self.assertEqual(q.load(q.PUBLISHER), {"active": {"revision": "building"}})
+
+    def test_mode_change_cannot_fall_back_to_publishing_every_merge(self):
+        self.landing()
+        q.check_mode.side_effect = RuntimeError("batch publishing disabled")
+        with self.assertRaisesRegex(RuntimeError, "disabled"):
+            q.landing_tick()
+        self.assertEqual(self.merged, [])
+
+    def test_blocked_head_does_not_slow_discovery_of_new_approvals(self):
+        self.landing()
+        self.mock("discover", Mock(side_effect=[MEMBERS[:1], MEMBERS]))
+        q.checks.side_effect = lambda sha, _: "waiting" if sha == SHA else "ready"
+        retry = {}
+        q.landing_tick(retry)
+        q.landing_tick(retry)
+        self.assertEqual(self.merged, [2])
+        self.assertEqual(q.checks.call_count, 2)
+
+    def test_bad_request_does_not_hold_up_a_ready_peer(self):
+        for reason in ("failed", "waiting", "review", "withdraw", "draft", "conflict", "unknown", "changed", "stale"):
+            with self.subTest(reason=reason):
+                self.landing()
+                first = self.pulls["pulls/1"]
+                if reason in ("failed", "waiting"):
+                    q.checks.side_effect = lambda sha, _: reason if sha == SHA else "ready"
+                elif reason == "review":
+                    q.reviewed.side_effect = lambda n: n != 1
+                elif reason == "withdraw":
+                    self.mock("status", Mock(side_effect=[marker(1, SHA), None, marker(2, OTHER),
+                                                          marker(2, OTHER), marker(2, OTHER)]))
+                elif reason == "draft":
+                    first["draft"] = True
+                elif reason in ("conflict", "unknown"):
+                    first["mergeable"] = False if reason == "conflict" else None
+                elif reason == "changed":
+                    first["head"]["sha"] = OTHER
+                else:
+                    first["base"]["sha"] = "old"
+                q.landing_tick()
+                self.assertEqual(self.merged, [2])
+                if reason == "conflict":
+                    self.assertEqual(q.post.call_args_list[0].args[2], "error")
+
+    def test_lost_merge_response_resumes_without_a_second_put(self):
+        self.landing(MEMBERS[:1])
+        api = self.api.side_effect
+
+        def lost(path, method="GET", **data):
+            result = api(path, method, **data)
+            if method == "PUT":
+                raise RuntimeError("connection lost")
+            return result
+
+        self.api.side_effect = lost
+        with self.assertRaisesRegex(RuntimeError, "connection lost"):
+            q.land({}, 1, SHA, [])
+        self.mock("discover", lambda: iter([]))
+        q.landing_tick()
+        self.assertEqual(self.merged, [1])
+        self.assertEqual(q.landing_state()["1"]["merge"], "merge1")
+        self.assertEqual(q.post.call_count, 1)
+
+    def test_reports_only_merges_in_the_verified_release_after_restart(self):
+        self.landing()
+        q.landing_tick()
+        self.mock("discover", lambda: iter([]))
+        self.mock("ancestor", lambda a, b: b == "second" or a in ("merge1", SHA))
+        with patch.object(q.subprocess, "run", return_value=Mock(returncode=0)):
+            q.save(q.PUBLISHER, dict(verified=dict(revision="first", tag="v1.2.3")))
+            q.landing_tick()
+            self.assertEqual(list(q.landing_state()), ["2"])
+            self.assertEqual(q.post.call_args.args, (1, SHA, "success", "Verified Scarlet v1.2.3 via #1",
+                                                    q.URL + "/releases/tag/v1.2.3"))
+            q.save(q.PUBLISHER, dict(verified=dict(revision="second", tag="v1.2.4")))
+            q.landing_tick()
+            self.assertEqual(q.landing_state(), {})
+            self.assertEqual(q.post.call_args.args[:3], (2, OTHER, "success"))
+            q.landing_tick()
+            self.assertEqual(q.post.call_count, 4)
+
+    def test_cannot_upgrade_with_legacy_batch(self):
+        for key in ("active", "next", "retry"):
+            q.save(q.JOURNAL, {key: [1]})
+            with self.assertRaisesRegex(RuntimeError, "previous coordinator"):
+                q.landing_state()
+        q.save(q.JOURNAL, {"retry": []})
+        self.assertEqual(q.landing_state(), {})
+
+    def publisher(self):
+        self.mock("check_mode", Mock())
+        self.mock("refresh", Mock(return_value=SHA))
+        self.mock("ancestor", Mock(side_effect=lambda a,b: b != "old"))
+        self.mock("public_release", Mock(return_value=({"tag_name": "v1.2.3"}, "old")))
+        self.mock("desktop_runs", Mock(return_value=[]))
+        def api(path, *args, **kwargs):
+            if path == "git/ref/heads/main":
+                return {"object": {"sha": q.refresh.return_value}}
+            if path == "actions/runs/100":
+                return q.desktop_runs.return_value[0]
+            if path == "actions/runs/100/jobs?per_page=100":
+                return {"jobs": [dict(name="publish", conclusion="success")]}
+            if path != "dispatches":
+                self.fail(path)
+
+        self.api.side_effect = api
+        self.run_info = dict(id=100, event="repository_dispatch", actor=dict(login=q.OWNER),
+                             head_branch="main", head_sha=SHA, display_title="Scarlet stable " + SHA,
+                             status="completed", conclusion="success", run_attempt=1)
+
+    def dispatches(self):
+        return [c for c in self.api.call_args_list if c.args == ("dispatches", "POST")]
+
+    def test_clock_aligned_batch_skips_unchanged_and_busy_slots(self):
+        self.publisher()
+        state = {"slot": 1}
+        self.assertEqual(q.INTERVAL, 300)
+        q.publish_tick(state, 599)
+        q.refresh.assert_not_called()
+        q.public_release.return_value = ({"tag_name": "v1.2.3"}, SHA)
+        q.publish_tick(state, 600)
+        q.refresh.return_value = OTHER
+        q.publish_tick(state, 899)
+        self.assertEqual(self.dispatches(), [])
+        q.publish_tick(state, 900)
+        self.assertEqual(self.dispatches()[0].kwargs, dict(event_type="scarlet-stable",
+                                                          client_payload=dict(revision=OTHER)))
+        q.desktop_runs.return_value = [dict(self.run_info, status="in_progress",
+                                           head_sha=OTHER, display_title="Scarlet stable " + OTHER)]
+        q.refresh.return_value = "later"
+        q.publish_tick(q.load(q.PUBLISHER), 1200)
+        self.assertEqual(len(self.dispatches()), 1)
+
+    def test_merged_during_build_waits_for_next_free_boundary(self):
+        self.publisher()
+        state = {}
+        q.publish_tick(state, 300)
+        q.refresh.return_value = OTHER
+        q.desktop_runs.return_value = [self.run_info]
+        q.public_release.return_value = ({"tag_name": "v1.2.4"}, SHA)
+        with patch("verify_scarlet.verify") as verify, patch.object(q.time, "time", return_value=1000):
+            q.publish_tick(state, 1000)
+            verify.assert_called_once_with(q.DEPLOY, {"tag_name": "v1.2.4"}, SHA)
+        self.assertEqual(q.load(q.PUBLISHER)["verified"], dict(revision=SHA, tag="v1.2.4"))
+        q.publish_tick(state, 1199)
+        self.assertEqual(len(self.dispatches()), 1)
+        q.publish_tick(state, 1200)
+        self.assertEqual(self.dispatches()[-1].kwargs["client_payload"]["revision"], OTHER)
+        self.assertEqual(len(self.dispatches()), 2)
+
+    def test_rejects_skipped_push_manual_wrong_actor_and_wrong_revision(self):
+        self.publisher()
+        for change in (dict(event="push"), dict(event="workflow_dispatch"), dict(head_branch="other"),
+                       dict(actor=dict(login="other")), dict(display_title="ignored"), dict(head_sha=OTHER)):
+            self.assertFalse(q.stable_run(dict(self.run_info, **change)))
+
+    def test_lost_dispatch_response_never_restarts_a_running_build(self):
+        self.publisher()
+        self.api.side_effect = [{"object": {"sha": SHA}}, RuntimeError("lost response")]
+        with self.assertRaisesRegex(RuntimeError, "lost response"):
+            q.publish_tick({}, 600)
+        state = q.load(q.PUBLISHER)
+        self.assertEqual(state["active"]["revision"], SHA)
+        q.publish_tick(state, 620)
+        q.desktop_runs.return_value = [dict(self.run_info, status="in_progress")]
+        q.publish_tick(state, 1200)
+        self.assertEqual(len(self.dispatches()), 1)
+
+    def test_concurrent_main_advance_at_dispatch_recovers_latest_snapshot(self):
+        self.publisher()
+        state = {}
+        q.publish_tick(state, 300)
+        q.refresh.return_value = OTHER
+        q.desktop_runs.return_value = [dict(self.run_info, display_title="ignored", head_sha=OTHER)]
+        q.publish_tick(state, 600)
+        self.assertEqual(len(self.dispatches()), 2)
+        self.assertEqual(state["active"]["revision"], OTHER)
+
+    def test_bad_signature_wrong_tag_or_rewritten_main_holds_verification(self):
+        self.publisher()
+        q.publish_tick({}, 300)
+        state = q.load(q.PUBLISHER)
+        q.desktop_runs.return_value = [self.run_info]
+        with patch("verify_scarlet.verify", side_effect=ValueError("bad signature")) as verify:
+            with self.assertRaisesRegex(RuntimeError, "public tag"):
+                q.publish_tick(state, 600)
+            verify.assert_not_called()
+            q.public_release.return_value = ({"tag_name": "v1.2.4"}, SHA)
+            with self.assertRaisesRegex(ValueError, "bad signature"):
+                q.publish_tick(state, 601)
+            q.ancestor.side_effect = None
+            q.ancestor.return_value = False
+            with self.assertRaisesRegex(RuntimeError, "missing from main"):
+                q.publish_tick(state, 602)
+            self.assertEqual(q.load(q.PUBLISHER), state)
+            self.assertNotIn("verified", state)
+
+    def test_failed_build_waits_for_watchdog_then_allows_newer_fix(self):
+        self.publisher()
+        state = {}
+        q.publish_tick(state, 300)
+        q.desktop_runs.return_value = [dict(self.run_info, conclusion="failure")]
+        q.refresh.return_value = OTHER
+        q.publish_tick(state, 600)
+        self.assertEqual(len(self.dispatches()), 1)
+        q.desktop_runs.return_value[0]["run_attempt"] = 2
+        q.publish_tick(state, 900)
+        self.assertEqual(len(self.dispatches()), 2)
+        self.assertEqual(state["active"]["revision"], OTHER)
+
+
+    def test_cancelled_run_retries_once_and_ignores_the_old_run(self):
+        self.publisher()
+        state = {}
+        q.publish_tick(state, 300)
+        q.desktop_runs.return_value = [dict(self.run_info, conclusion="cancelled")]
+        q.publish_tick(state, 600)
+        self.assertEqual(len(self.dispatches()), 2)
+        self.assertEqual(state["active"]["after"], 100)
+        self.assertIsNone(q.tracked_run(state))
+        q.desktop_runs.return_value.insert(0, dict(self.run_info, id=101, conclusion="cancelled"))
+        q.publish_tick(state, 900)
+        self.assertEqual(len(self.dispatches()), 2)
+        self.assertEqual(q.load(q.PUBLISHER)["active"]["run_id"], 101)
+
+    def test_signed_release_retries_a_build_that_skipped_publication(self):
+        self.publisher()
+        state = {}
+        q.publish_tick(state, 300)
+        q.desktop_runs.return_value = [self.run_info]
+        original = self.api.side_effect
+        self.api.side_effect = lambda path, *args, **kwargs: (
+            {"jobs": [{"name": "publish", "conclusion": "skipped"}]}
+            if "/jobs?" in path else original(path, *args, **kwargs))
+        q.publish_tick(state, 600)
+        self.assertNotIn("verified", state)
+        self.assertEqual(len(self.dispatches()), 2)
+
+    def test_recovery_polls_exact_run_even_after_it_leaves_list(self):
+        self.publisher()
+        state = {}
+        q.publish_tick(state, 300)
+        q.desktop_runs.return_value = [dict(self.run_info, status="in_progress")]
+        q.publish_tick(state, 302)
+        self.api.side_effect = None
+        self.api.return_value = dict(self.run_info, status="in_progress")
+        q.desktop_runs.return_value = []
+        q.publish_tick(q.load(q.PUBLISHER), 1200)
+        self.api.assert_called_with("actions/runs/100")
+        self.assertEqual(len(self.dispatches()), 1)
+
+    def test_recovery_accepts_only_a_verified_newer_public_descendant(self):
+        self.publisher()
+        state = {}
+        q.publish_tick(state, 300)
+        q.refresh.return_value = OTHER
+        q.public_release.return_value = ({"tag_name": "v1.2.5"}, OTHER)
+        q.desktop_runs.return_value = [self.run_info]
+        with self.assertRaisesRegex(RuntimeError, "unexpected public release"):
+            q.publish_tick(state, 600)
+        q.desktop_runs.return_value.append(dict(self.run_info, id=102, head_sha=OTHER,
+                                                display_title="Scarlet stable " + OTHER))
+        with patch("verify_scarlet.verify") as verify:
+            q.publish_tick(state, 601)
+            verify.assert_called_once_with(q.DEPLOY, {"tag_name": "v1.2.5"}, OTHER)
+        self.assertEqual(q.load(q.PUBLISHER)["verified"]["revision"], OTHER)
+
+    def test_no_dispatch_if_main_moves_before_submission_or_signing_is_off(self):
+        self.publisher()
+        self.api.side_effect = None
+        self.api.return_value = {"object": {"sha": OTHER}}
+        with self.assertRaisesRegex(RuntimeError, "Main advanced"):
+            q.publish_tick({}, 300)
+        q.check_mode.side_effect = RuntimeError("disabled")
+        with self.assertRaisesRegex(RuntimeError, "disabled"):
+            q.publish_tick({}, 600)
+        self.assertEqual(self.dispatches(), [])
+
+    def test_release_verification_failure_does_not_prevent_new_landings(self):
+        self.publisher()
+        q.publish_tick({}, 300)
+        q.desktop_runs.return_value = [self.run_info]
+        q.public_release.return_value = ({"tag_name": "v1.2.4"}, SHA)
+        with patch("verify_scarlet.verify", side_effect=ValueError("bad signature")):
+            with self.assertRaisesRegex(ValueError, "bad signature"):
+                q.publish_tick(q.load(q.PUBLISHER), 600)
+        self.landing()
+        q.landing_tick()
+        self.assertEqual(self.merged, [1, 2])
+        self.assertIn("active", q.load(q.PUBLISHER))
+
+    def test_wait_reports_landed_then_released_and_retries_read_errors(self):
+        self.mock("identity", Mock())
+        landed = dict(marker(1, SHA), description="Landed #1 on main. Waiting for release.", target_url="main")
+        released = dict(landed, state="success", description="Verified Scarlet v1.2.3 via #1")
+        merged = dict(pr(SHA), merged=True, state="closed")
+        self.api.side_effect = [RuntimeError("TLS timeout"), merged, [landed], merged, [released]]
+        with patch.object(q.time, "sleep"), patch("builtins.print") as emit:
+            self.assertEqual(q.client("wait", 1, SHA), 0)
+        self.assertEqual([c.args[0] for c in emit.call_args_list[-2:]], ["pending", "success"])
+        self.assertFalse(any("POST" in c.args for c in self.api.call_args_list))
+
 
     def test_dirty_checkout_never_pulls(self):
         git = self.mock(

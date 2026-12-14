@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   CREATED_MIX_OFFER, CreateTaskRequest, DialogueScanPage, EXPORT_OFFER, PROJECT_EDIT_TASK_KINDS, SIDE_CHECK_KINDS, Task, TaskKind, canRetryTask, closingCheckFailed, createdMixOf, exportOfferRange, isAsideTask, isProjectEditTask,
   isSideCheck, offersExport, planText, questionChoicesOf, sideCheckSlots, skillEditTarget, skillTaskTarget, styleGuideEditTarget, taskNeedsTranscripts, taskPlan,
-  taskRecoveryAction, taskWasStopped, type TaskEvent,
+  taskRecoveryAction, taskWasStopped, usesTaskWorkspace, type TaskEvent,
 } from "./tasks.js";
 
 const task = (overrides: Partial<Task> = {}): Task => Task.parse({
@@ -39,6 +39,12 @@ describe("request kinds", () => {
     for (const kind of TaskKind.options) expect(isProjectEditTask({ kind })).toBe(PROJECT_EDIT_TASK_KINDS.includes(kind));
     expect(isProjectEditTask({ kind: "note" })).toBe(true);
     expect(isProjectEditTask({ kind: "skill_edit" })).toBe(false);
+  });
+
+  it("gives a workspace only to editing requests, hand-offs and media tasks that open files", () => {
+    expect(TaskKind.options.filter(kind => usesTaskWorkspace({ kind }))).toEqual([
+      "edit", "note", "revise", "learn_from_video", "listen_check", "image_generate", "instruction_check", "watch_review_check", "hand_off",
+    ]);
   });
 
   it("names exactly the side-check kinds the engine claims in their own slots", () => {

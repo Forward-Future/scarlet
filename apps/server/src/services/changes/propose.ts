@@ -559,6 +559,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     ranges: diff.ranges,
     timelineEdits: body.timelineEdits,
     ...(composition && { framedVisualId: body.framedVisualId }),
+    ...(sourceTask && body.pendingAreaMedia?.length && { pendingAreaMedia: [...new Set(body.pendingAreaMedia)] }),
     ...(body.reviewGroup && { reviewGroup: body.reviewGroup }),
     state: "ready",
     renders: body.skipRender ? [] : diff.spots.map((spot) => ({ ...spotWindows(diff, spot, handle), before: null, after: null })),

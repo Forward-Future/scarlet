@@ -19,6 +19,7 @@ import {
   SOURCE_AUDIO_MOST,
   taskDialogueOperation,
   toolWait,
+  usesTaskWorkspace,
   workspaceCapabilities,
   type AgentCapabilities,
   type Listener,
@@ -247,14 +248,11 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
   const startedAt = ctx.taskStartedAt ?? ctx.task?.startedAt;
   if (ctx.taskId) apiPathId(ctx.taskId);
   if (ctx.task && ctx.task.projectId !== activeProjectId) throw new Error("Task belongs to a different project");
-  // A request is launched with its harness's own shell, file and web tools; a run that edits no video (a side check, a
-  // skill's revision) with Scarlet's alone, and a client Scarlet didn't launch as it says of itself.
+  // A client Scarlet didn't launch keeps the capabilities it reports.
   const harness = ctx.capabilities ?? (ctx.task && (!ctx.agent || ctx.task.agent === ctx.agent)
     ? taskCapabilities(ctx.task)
     : agentCapabilities(ctx.agent, undefined, ctx.author?.model));
-  // A listen has its harness's file tools too, since Gemini hears a passage only by opening its file (`taskPrompt`). A
-  // hand-off edits the video for its request, with the tools a request has.
-  const caps = ctx.task && (isProjectEditTask(ctx.task) || ctx.task.kind === "listen_check" || ctx.task.kind === "image_generate" || ctx.task.kind === "watch_review_check" || ctx.task.kind === "hand_off" || ctx.task.kind === "learn_from_video") ? workspaceCapabilities(harness) : harness;
+  const caps = ctx.task && usesTaskWorkspace(ctx.task) ? workspaceCapabilities(harness) : harness;
 
   const authoring = ctx.task?.kind === "skill_from_change" ? ctx.task.context : undefined;
   const server = new McpServer(

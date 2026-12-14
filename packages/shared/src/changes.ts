@@ -62,6 +62,7 @@ export const ProposeChangeRequest = z.object({
   autoApprove: z.boolean().optional(),
   timelineEdits: Change.shape.timelineEdits,
   framedVisualId: Change.shape.framedVisualId,
+  pendingAreaMedia: Change.shape.pendingAreaMedia,
   reviewGroup: Change.shape.reviewGroup,
   /** Skip before/after segment renders (e.g. metadata-only changes). */
   skipRender: z.boolean().optional(),
