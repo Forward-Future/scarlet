@@ -5,6 +5,7 @@ import { clientForDevice, IS_MOCK } from "../../lib/client";
 import { previewRevision, tabKey } from "../../stores/projectTabs";
 import { selectHeadRender } from "../../stores/project";
 import { openGridPlayback, type Cut, type GridPlayback, type Workspace } from "./GridPreviewPlayback";
+import { useVideoHold } from "./useVideoHold";
 import { useStillTurn } from "../review/QueuedImg";
 import { useCutFrame } from "../review/previewFrame";
 import { cutFrameUrl, interactiveFrameUrl } from "../review/thumbs";
@@ -121,6 +122,18 @@ function GridCut(props: Cut & Pick<PreviewProps, "name" | "speed" | "onTime" | "
   const savedFile = useRef<string>(undefined);
   const latest = useRef(props);
   latest.current = props;
+  const [heldSpeed, setHeldSpeed] = useState<number>();
+  const hold = useVideoHold(speed => {
+    // A temporary preview stays on this tile, even when selecting its project would reload the window.
+    const { playing, onPlaying } = latest.current;
+    setHeldSpeed(speed);
+    if (!playing) onPlaying(true);
+    return () => {
+      setHeldSpeed(undefined);
+      if (!playing) onPlaying(false);
+    };
+  });
+  const speed = Math.max(props.speed ?? 1, heldSpeed ?? 0);
   const [decoded, setDecoded] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -151,6 +164,11 @@ function GridCut(props: Cut & Pick<PreviewProps, "name" | "speed" | "onTime" | "
     latest.current.onPlaying(false);
   }
 
+  useLayoutEffect(() => {
+    const el = video.current!;
+    el.defaultPlaybackRate = el.playbackRate = speed;
+  }, [speed]);
+
   // Allocate a decoder only on Play. Opening four projects should cost just their still frames.
   useLayoutEffect(() => {
     const el = video.current!;
@@ -166,7 +184,6 @@ function GridCut(props: Cut & Pick<PreviewProps, "name" | "speed" | "onTime" | "
     try {
       const start = latest.current.time >= duration ? 0 : latest.current.time;
       if (start !== latest.current.time) latest.current.onTime(start);
-      el.defaultPlaybackRate = props.speed ?? 1;
       if (!stream.current) {
         stream.current = openGridPlayback(el, latest.current, start, savedFile.current, failedPlayback);
       } else if (el.ended || start === 0) {
@@ -177,7 +194,7 @@ function GridCut(props: Cut & Pick<PreviewProps, "name" | "speed" | "onTime" | "
       void el.play().catch(() => { if (current) failedPlayback(); });
     } catch { failedPlayback(); }
     return () => { current = false; };
-  }, [playing, duration, props.speed]);
+  }, [playing, duration]);
 
   function seek(at: number) {
     onTime(at);
@@ -212,7 +229,7 @@ function GridCut(props: Cut & Pick<PreviewProps, "name" | "speed" | "onTime" | "
     return () => window.removeEventListener("scarlet:reconnected", retry);
   }, [failedPoster]);
   return <div className="grid-preview" onPointerDown={event => releaseTextField(event.target)}>
-    <button type="button" className="grid-preview-picture" title={transport} aria-label={transport}
+    <button type="button" className="grid-preview-picture" {...hold} title={transport} aria-label={transport}
       style={{ "--picture-aspect": width / height } as CSSProperties}
       onClick={event => {
         blurOnPointerClick(event);

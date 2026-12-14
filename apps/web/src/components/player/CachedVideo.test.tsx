@@ -362,6 +362,108 @@ it("is the player's video while it is on the page, and toggles on a click", asyn
   expect(detach).toHaveBeenCalled();
 });
 
+async function holdFixture(playing: boolean) {
+  await show();
+  await opens(60);
+  const el = video();
+  Object.defineProperty(el, "readyState", { configurable: true, value: 4 });
+  vi.spyOn(el, "paused", "get").mockImplementation(() => !playing);
+  vi.spyOn(el, "play").mockImplementation(async () => { playing = true; el.dispatchEvent(new Event("play")); });
+  vi.spyOn(el, "pause").mockImplementation(() => { playing = false; el.dispatchEvent(new Event("pause")); });
+  vi.useFakeTimers();
+  const pointer = (type: string, target: EventTarget = el, pointerId = 3) => act(async () => {
+    target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId, isPrimary: true, button: 0 }));
+  });
+  const click = () => act(async () => { el.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })); });
+  const wait = (ms = 300) => act(async () => { vi.advanceTimersByTime(ms); });
+  return { el, pointer, click, wait };
+}
+
+it("keeps a short click and temporarily plays a paused picture at the chosen fast speed", async () => {
+  const { el, pointer, click, wait } = await holdFixture(false);
+  usePlayerStore.setState({ speedUpRate: 2 });
+  await pointer("pointerdown");
+  await wait(299);
+  expect(el.paused).toBe(true);
+  await wait(1);
+  expect([el.paused, el.playbackRate, usePlayerStore.getState().rate]).toEqual([false, 2, 2]);
+  await pointer("pointerup");
+  await click();
+  expect([el.paused, el.playbackRate, usePlayerStore.getState().speedUpRate]).toEqual([true, 1, 2]);
+  await pointer("pointerdown");
+  await wait(100);
+  await pointer("pointerup");
+  await click();
+  await wait();
+  expect([el.paused, el.playbackRate]).toEqual([false, 1]);
+});
+
+it("restores the previous speed while still playing, even on release outside the picture", async () => {
+  const { el, pointer, click, wait } = await holdFixture(true);
+  player.setRate(1.25);
+  await pointer("pointerdown");
+  await wait();
+  expect(el.playbackRate).toBe(1.5);
+  await pointer("pointerup", window, 4);
+  expect(el.playbackRate).toBe(1.5);
+  await pointer("pointerup", window);
+  await click();
+  expect([el.paused, el.playbackRate, el.defaultPlaybackRate]).toEqual([false, 1.25, 1.25]);
+  expect(el.pause).not.toHaveBeenCalled();
+});
+
+it.each(["blur", "pointercancel", "lostpointercapture", "unmount"])("clears a hold on %s", async reason => {
+  const { el, pointer, wait } = await holdFixture(true);
+  await pointer("pointerdown");
+  await wait();
+  expect(el.playbackRate).toBe(1.5);
+  if (reason === "unmount") await act(async () => root.render(null));
+  else if (reason === "blur") await act(async () => { window.dispatchEvent(new Event("blur")); });
+  else await pointer(reason, el.closest(".video-surface")!);
+  expect(usePlayerStore.getState().rate).toBe(1);
+});
+
+it("cancels a pending press when the player loses focus and leaves the next click alone", async () => {
+  const { el, pointer, click, wait } = await holdFixture(false);
+  await pointer("pointerdown");
+  await act(async () => { window.dispatchEvent(new Event("blur")); });
+  await wait();
+  expect(el.play).not.toHaveBeenCalled();
+  await pointer("pointerdown");
+  await pointer("pointerup");
+  await click();
+  expect(el.paused).toBe(false);
+});
+
+it("does not restart playback after a pause during a hold", async () => {
+  const { el, pointer, click, wait } = await holdFixture(true);
+  await pointer("pointerdown");
+  await wait();
+  await act(async () => player.toggle());
+  await pointer("pointerup");
+  await click();
+  expect([el.paused, el.playbackRate]).toEqual([true, 1]);
+  expect(el.play).not.toHaveBeenCalled();
+});
+
+it("leaves a faster speed alone and respects a new choice while held", async () => {
+  const { el, pointer, click, wait } = await holdFixture(true);
+  player.setRate(2.5);
+  await pointer("pointerdown");
+  await wait();
+  expect(el.playbackRate).toBe(2.5);
+  await pointer("pointerup");
+  await click();
+  expect(el.paused).toBe(false);
+  player.setRate(1);
+  await pointer("pointerdown");
+  await wait();
+  player.setRate(2);
+  await pointer("pointerup");
+  await click();
+  expect([el.paused, el.playbackRate]).toEqual([false, 2]);
+});
+
 it("follows the player's mute, and keeps a parked video silent whatever it says", async () => {
   await show();
   expect(video().muted).toBe(false);

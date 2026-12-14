@@ -1,5 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ComponentPropsWithRef, type CSSProperties, type SyntheticEvent } from "react";
 import { attachFastFileStream, isFastStreamSwapping, notifyFastStreamParked, notifyFastStreamSourceChange } from "../../lib/fastFileStream";
+import { player } from "../../lib/player";
+import { useVideoHold } from "./useVideoHold";
 import { usePlayerStore } from "../../stores/player";
 import { useVideoUnderlay } from "./useMonitorPicture";
 
@@ -53,6 +55,22 @@ export function FramedVideo({
     notifyFastStreamParked(el, parked);
   }, [parked]);
 
+  const hold = useVideoHold(speed => {
+    const { rate, shuttleRate } = usePlayerStore.getState();
+    if (shuttleRate) return;
+    const playing = player.isPlaying();
+    const fast = Math.max(rate, speed);
+    if (fast !== rate) player.setRate(fast);
+    // Before has its own play button and borrows the main player's clock and speed.
+    if (!playing) onClick();
+    return () => {
+      const current = usePlayerStore.getState();
+      if (current.shuttleRate || current.rate !== fast) return;
+      if (!playing) player.pause();
+      if (fast !== rate) player.setRate(rate);
+    };
+  }, src, parked);
+
   const readSize = (event: SyntheticEvent<HTMLVideoElement>) => {
     const { videoWidth, videoHeight } = event.currentTarget;
     if (videoWidth && videoHeight) setDecodedAspect(videoWidth / videoHeight);
@@ -60,7 +78,7 @@ export function FramedVideo({
   };
   const aspect = frameAspect ?? decodedAspect;
   const crop = frameAspect !== undefined && decodedAspect !== undefined && Math.abs(frameAspect - decodedAspect) > 0.05;
-  return <div className="video-surface" onClick={onClick}>
+  return <div className="video-surface" {...hold} onClick={onClick}>
     <div className="video-frame" data-picture={!!aspect || !!props.poster || undefined}
       style={aspect ? { "--picture-aspect": aspect } as CSSProperties : undefined}>
       <canvas ref={underlay} width={0} height={0} aria-hidden className={`absolute inset-0 h-full w-full pointer-events-none ${crop ? "object-cover" : "object-contain"}`} />
