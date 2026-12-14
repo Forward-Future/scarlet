@@ -41,6 +41,8 @@ export function checkEditCardLayout(card: string, fullNote: string, player?: str
       const rows = card.querySelectorAll('.edit-card-row');
       const check = (ok, reason, size) => { if (!ok) failures.push({width, reason, size}); };
       const rect = card.getBoundingClientRect();
+      const inset = card.querySelector('.edit-card-bar').getBoundingClientRect().top - rect.top - card.clientTop;
+      check(Math.abs(inset - 8) < 1, 'space below divider', inset);
       check(card.offsetWidth === width, 'card width', card.offsetWidth);
       const bounds = stage.getBoundingClientRect();
       check(Math.abs(rect.left + rect.right - bounds.left - bounds.right) < 1, 'centered under picture', rect.left);
