@@ -117,6 +117,14 @@ try {
     fail(`unexpected skills in the fresh library: ${skills.map(skill => skill.name).join(", ")}`);
   }
   step("all bundled editing skills available to project agents");
+  // Source builds read PDFium from node_modules. Only the packaged engine reads its embedded wasm.
+  const guide = new FormData();
+  guide.append("file", new Blob([onePagePdf()], { type: "application/pdf" }), "guide.pdf");
+  const { attachment } = await api("POST", `/projects/${project.id}/attachments`, guide);
+  const doc = await api("POST", `/projects/${project.id}/documents/read`, { attachmentId: attachment.id, pages: [1] });
+  const page = Buffer.from(doc.pages?.[0]?.jpeg ?? "", "base64");
+  if (doc.pageCount !== 1 || page.length < 4 || page.readUInt16BE(0) !== 0xffd8) fail("bundled PDF reader unavailable");
+  step("rendered a PDF attachment");
   const opening = await fetch(`${ready.url}/api/projects/${project.id}/media/import-frame`, {
     method: "POST", headers: { authorization: `Bearer ${ready.token}`, "content-type": "application/json" },
     body: JSON.stringify({ path: clip }),
@@ -187,6 +195,19 @@ try {
   step("OK");
 } finally {
   cleanup();
+}
+
+/** One blank page, with byte offsets computed from this ASCII fixture. */
+function onePagePdf() {
+  const objects = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>"];
+  let body = "%PDF-1.4\n";
+  const offsets = objects.map((object, i) => {
+    const at = body.length;
+    body += `${i + 1} 0 obj\n${object}\nendobj\n`;
+    return `${String(at).padStart(10, "0")} 00000 n \n`;
+  }).join("");
+  return `${body}xref\n0 4\n0000000000 65535 f \n${offsets}trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n${body.length}\n%%EOF\n`;
 }
 
 /** What an agent CLI does: start `scarlet-engine mcp` over stdio, initialize, list tools. */

@@ -349,6 +349,27 @@ describe("drawing a graphic", () => {
     expect(drawing.graphicOver).not.toHaveBeenCalled();
   });
 
+  it("keeps 4K check pictures in request order while drawing at most two edits at once", async () => {
+    missingFont();
+    const { ctx } = workspace;
+    ctx.repos.projects.putMedia(project.id, { id: "camera", name: "camera.mov", path: "camera.mov", kind: "video", duration: 60 }, "ready");
+    const v = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 60 }]), { parent: null });
+    ctx.repos.projects.update(project.id, { head: v.version });
+    let active = 0, peak = 0;
+    drawing.renderTimelineFrame.mockImplementation(async (_project: unknown, _timeline: unknown, range: { start: number }) => {
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => setTimeout(resolve, range.start === 2 ? 10 : 0));
+      active--;
+      return Buffer.from(String(range.start));
+    });
+    drawing.graphicOver.mockImplementation(async (_movie: string, _t: number, picture: Buffer) => picture);
+    const checkTimes = [2, 0, 3, 1];
+    const result = await draw({ options: { duration: 4, checkTimes, checkAt: 0, pictures: true } },
+      { settings: { ...project.settings, width: 3840, height: 2160 } });
+    expect(peak).toBe(2);
+    expect(result.checks.map(row => row.jpeg)).toEqual(checkTimes.map(t => Buffer.from(String(t)).toString("base64")));
+  });
+
   it("previews a revision over the camera without stacking it on the graphic it replaces", async () => {
     missingFont();
     const { ctx } = workspace;

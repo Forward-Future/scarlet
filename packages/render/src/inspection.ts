@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { TimeRange } from "@scarlet/timeline";
 import { FFMPEG_QUIET_ARGS, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffSeconds, FfmpegError, hardwarePictureTimeout, hasDrawtext, resolveFfmpeg, runCapture } from "./exec.js";
 import { drawtextFontArg } from "./fonts.js";
-import { CUDA_FRAMES_INPUT, rangeInput } from "./mediaInput.js";
+import { CUDA_FRAMES_INPUT, VIDEOTOOLBOX_INPUT, rangeInput } from "./mediaInput.js";
 import { withDecoderFallback } from "./probe.js";
 import { toneMapFilters, type HdrTransfer, type SdrLook } from "./hdr.js";
 import { logConversionFilters } from "./effects.js";
@@ -16,7 +16,7 @@ import { audioMapArgs, audioMixStreamsFilter, resolveAudioTrack, type HeardAudio
 
 function input(file: string, range: TimeRange, decoder?: SheetOptions["decoder"]) {
   // CUDA frames stay on the GPU until `shrinkFirst` scales them. VideoToolbox frames come back to memory.
-  const hardware = decoder === "cuda" ? CUDA_FRAMES_INPUT : decoder ? ["-hwaccel", decoder] : [];
+  const hardware = decoder === "cuda" ? CUDA_FRAMES_INPUT : decoder ? VIDEOTOOLBOX_INPUT : [];
   return [...FFMPEG_QUIET_ARGS, ...hardware, ...rangeInput(file, range)];
 }
 

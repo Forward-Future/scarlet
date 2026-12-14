@@ -37,6 +37,28 @@ describe("picture lane", () => {
     expect(lane.queued).toBe(0);
   });
 
+  it("limits simultaneous 4K composites across batches without blocking lighter pictures or the editor", async () => {
+    const lane = new PictureLane(4);
+    const composite = { width: 3840, height: 2160 };
+    const first = gate(), rest = gate();
+    const started: number[] = [];
+    const decode = async (id: number) => { started.push(id); await (id === 0 ? first : rest).opened; };
+    const batch = [0, 1, 2, 3].map(i => lane.run(() => decode(i), { composite }));
+    const other = lane.run(() => decode(4), { composite: { width: 1920, height: 1080 } });
+    const camera = lane.run(() => decode(5));
+    const scrub = lane.run(() => decode(6), { priority: true });
+    await tick();
+    expect(started).toEqual([0, 1, 4, 5, 6]);
+    first.open();
+    await batch[0];
+    await tick();
+    expect(started).toEqual([0, 1, 4, 5, 6]);
+    rest.open();
+    await Promise.all([...batch, other, camera, scrub]);
+    expect(started).toEqual([0, 1, 4, 5, 6, 2, 3]);
+    expect(lane.queued).toBe(0);
+  });
+
   it("puts the timeline's stills ahead of the agent's, behind the editor's, without the editor's kept slot", async () => {
     const lane = new PictureLane(1);
     const started: string[] = [];

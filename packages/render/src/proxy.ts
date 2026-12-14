@@ -10,7 +10,7 @@ import { audioMapArgs } from "./audioTrack.js";
 import { FfmpegError, LOCAL_MEDIA_INPUT, even, failureReason, logRender, runFfmpeg, threadedAvcPreview, withStreamInfoFallback, type RunFfmpegOptions } from "./exec.js";
 import { renderBatch } from "./segmentUtils.js";
 import { seekInput } from "./matroskaSeek.js";
-import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
+import { CUDA_FRAMES_INPUT, PRORES_INPUT, VIDEOTOOLBOX_INPUT } from "./mediaInput.js";
 import { cudaDecodes, cudaFailedOn } from "./cudaDecode.js";
 import { platformDecodeArgs, platformDecoder, platformDecoderFailed, type PlatformDecoder } from "./platformDecode.js";
 import { probeMedia, storedAsShown, type ProbeResult } from "./probe.js";
@@ -123,12 +123,12 @@ function videoArgs(probe: ProbeResult, height: number, encoding: VideoEncoder, o
   const appleDecode = hardwareDecode && encoder === "h264_videotoolbox" && nativeCodec;
   return {
     // Windows and Linux read an HEVC original with the graphics chip's decoder beside their hardware encoder.
-    input: appleDecode && !threaded ? ["-hwaccel", "videotoolbox"] : hardwareDecode && chip && probe.videoCodec === "hevc" ? platformDecodeArgs(chip) : [],
+    input: appleDecode && !threaded ? [...VIDEOTOOLBOX_INPUT] : hardwareDecode && chip && probe.videoCodec === "hevc" ? platformDecodeArgs(chip) : [],
     output: ["-vf", picture, ...encode, "-pix_fmt", "yuv420p"],
     // The CPU decodes AVC fastest here, and VideoToolbox's decoder is otherwise idle: it makes parts of its own at
     // the same time, the same pictures, while costing the CPU's lane little. A 30 s 4K part took 2.0 s on the CPU
     // alone and 2.1 s beside a VideoToolbox part, which took 5.0 s (M5 Max, 2026-11-26).
-    hardwareLane: appleDecode && threaded ? ["-hwaccel", "videotoolbox"] : undefined,
+    hardwareLane: appleDecode && threaded ? [...VIDEOTOOLBOX_INPUT] : undefined,
   };
 }
 
@@ -162,10 +162,10 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
     ? await platformDecoder(opts.ffmpegPath) : undefined;
   const video = alphaProxy
     ? {
-        input: [] as string[],
+        input: probe.videoCodec === "prores" ? [...PRORES_INPUT] : [],
         output: [
           "-vf", `scale=w=-2:h='2*trunc(min(${height},ih)/2)':flags=bicubic,format=yuva444p10le,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709`,
-          "-c:v", "prores_ks", "-profile:v", "4444", "-qscale:v", "13", "-pix_fmt", "yuva444p10le", "-alpha_bits", "8", "-vendor", "apl0",
+          "-c:v", "prores_ks", "-thread_type:v", "slice", "-profile:v", "4444", "-qscale:v", "13", "-pix_fmt", "yuva444p10le", "-alpha_bits", "8", "-vendor", "apl0",
           "-fps_mode:v", "passthrough",
           ...(probe.videoTimeBase ? ["-enc_time_base:v", probe.videoTimeBase] : []),
           "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",

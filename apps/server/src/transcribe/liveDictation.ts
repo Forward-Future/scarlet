@@ -1,6 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
-import { AudioFormat, CommitStrategy, ElevenLabsClient, RealtimeEvents, type RealtimeConnection } from "@elevenlabs/elevenlabs-js";
+import type { RealtimeConnection } from "@elevenlabs/elevenlabs-js";
 import type { LiveDictationEvent } from "@scarlet/shared";
 import { WebSocketServer, type WebSocket } from "ws";
 import { bearerToken, isEditorSession, resolveToken } from "../auth.js";
@@ -137,14 +137,17 @@ function streamDictation(ctx: Ctx, ws: WebSocket,
     }
   });
 
-  const client = new ElevenLabsClient({ apiKey: key });
-  void client.speechToText.realtime.connect({
-    ...options,
-    audioFormat: AudioFormat.PCM_16000,
-    sampleRate: 16_000,
-    commitStrategy: CommitStrategy.MANUAL,
-    noVerbatim: true,
-  }).then(connection => {
+  async function connect() {
+    const { AudioFormat, CommitStrategy, ElevenLabsClient, RealtimeEvents } = await import("@elevenlabs/elevenlabs-js");
+    if (!permitted()) return;
+    const client = new ElevenLabsClient({ apiKey: key });
+    const connection = await client.speechToText.realtime.connect({
+      ...options,
+      audioFormat: AudioFormat.PCM_16000,
+      sampleRate: 16_000,
+      commitStrategy: CommitStrategy.MANUAL,
+      noVerbatim: true,
+    });
     // Keep the SDK's error handler installed even if the editor cancelled during connection setup.
     connection.on(RealtimeEvents.ERROR, providerError);
     connection.on(RealtimeEvents.AUTH_ERROR, unauthorized);
@@ -170,5 +173,6 @@ function streamDictation(ctx: Ctx, ws: WebSocket,
         send({ type: "preview", text: committed });
       }
     });
-  }).catch(providerError);
+  }
+  void connect().catch(providerError);
 }

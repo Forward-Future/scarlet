@@ -2,6 +2,7 @@
  * PDF page counting and rasterization via PDFium + FFmpeg JPEG encoding.
  */
 import { readFile } from "node:fs/promises";
+import { getRawAsset, isSea } from "node:sea";
 import { resolveFfmpeg, runCapture } from "./exec.js";
 
 /** How many pages a PDF says it has, when its page tree is readable without decompressing it. */
@@ -14,8 +15,9 @@ export function pdfPageCount(pdf: Buffer): number | undefined {
 /** Rasterize the actual PDF pages. The headless browser bundled for motion graphics has no PDF viewer. */
 export async function renderPdfDocument(file: string, pageNumbers: number[], opts: { width?: number; signal?: AbortSignal } = {}) {
   opts.signal?.throwIfAborted();
-  const { PDFiumLibrary } = await import("@hyzyla/pdfium/inline");
-  const library = await PDFiumLibrary.init({ disableBase64Warning: true });
+  // The packaged engine maps PDFium's binary only for PDF work. From source, PDFium reads its own wasm.
+  const { PDFiumLibrary } = await import("@hyzyla/pdfium");
+  const library = await PDFiumLibrary.init(isSea() ? { wasmBinary: getRawAsset("pdfium.wasm") } : undefined);
   try {
     const document = await library.loadDocument(await readFile(file, { signal: opts.signal }));
     try {

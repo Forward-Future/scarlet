@@ -1,6 +1,6 @@
 import { open, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { ElevenLabsClient, ElevenLabsError, type ElevenLabs } from "@elevenlabs/elevenlabs-js";
+import type { ElevenLabs } from "@elevenlabs/elevenlabs-js";
 import { otherTranscriptionLanguages, type ServerSettings } from "@scarlet/shared";
 import { newId, type TranscriptAudioEvent, type TranscriptSegment, type TranscriptWord } from "@scarlet/timeline";
 import { extractWav } from "../render/ffmpeg.js";
@@ -60,6 +60,9 @@ export class ElevenLabsProvider implements TranscriptionProvider {
   }
 
   private async convert(path: string, input: TranscribeInput, { tagAudioEvents, diarize }: { tagAudioEvents: boolean; diarize: boolean }): Promise<TranscribeResult> {
+    // The SDK initializes every service it supports. Keep it out of startup and local transcription.
+    const { ElevenLabsClient, ElevenLabsError } = await import("@elevenlabs/elevenlabs-js");
+    input.signal?.throwIfAborted();
     const { apiKey, model, options } = this.config;
     const language = input.language ?? this.config.language;
     const secondaryLanguages = otherTranscriptionLanguages(options?.secondaryLanguages, language);

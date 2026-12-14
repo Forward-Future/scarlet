@@ -28,7 +28,9 @@ export class FrameEncoder {
   ) {
     this.ffmpeg = spawn(resolveFfmpeg(opts.ffmpegPath), [
       ...FFMPEG_BASE_ARGS, "-y",
-      "-f", "image2pipe", "-c:v", "png", "-framerate", fnum(opts.fps), "-i", "pipe:0",
+      // Chrome supplies complete PNGs at a known rate. Probe only the first packet
+      // and decode as each arrives instead of queuing full-size pictures per core.
+      "-f", "image2pipe", "-probesize", "32", "-c:v", "png", "-threads:v", "1", "-framerate", fnum(opts.fps), "-i", "pipe:0",
       ...opts.codecArgs, "-r", fnum(opts.fps), "-an", output,
     ], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
     let ffmpegError = "";

@@ -51,6 +51,7 @@ import { errorMessage } from "../util.js";
 import { assertDiskSpace, isOutOfDiskError, outOfDiskError } from "./diskSpace.js";
 import { ingestMedia } from "./ingest.js";
 import { safeFileName } from "./fileName.js";
+import { pictureLane } from "./pictureWork.js";
 import { previewPictures } from "./previewPictures.js";
 import { cachedScreenTextAt, type ScreenTextSpan } from "./screenText.js";
 import { relieveDiskSpaceIfLow } from "./storage.js";
@@ -931,7 +932,8 @@ async function collectGraphicChecks(
     // The check goes on without the picture; the log says why it came back without one.
     const checkPictureFailed = (stage: "background" | "overlay", at: number, error: unknown) =>
       ctx.log(`[graphics] check-picture-failed stage=${stage} task=${taskId ? logId(taskId) : "none"} project=${logId(project.id)} at=${at.toFixed(2)} ${errorMessage(error).slice(0, 200)}`);
-    pictures = await Promise.all(checkTimes.map(async (t, i) => {
+    const lane = pictureLane(ctx);
+    const drawPicture = async (t: number, i: number, signal: AbortSignal) => {
       let background: Buffer | null = null;
       if (timeline && checkAt !== undefined) {
         const at = checkAt + t;
@@ -941,7 +943,8 @@ async function collectGraphicChecks(
         const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
         background = await renderTimelineFrame(project, timeline, range, root, signal, 960, { pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs })
           .catch((error: unknown) => {
-            if (!signal.aborted) ctx.log(`[graphics] check-picture-fallback stage=background task=${taskId ? logId(taskId) : "none"} project=${logId(project.id)} at=${t.toFixed(2)} preview pictures failed, drawn from the originals: ${clip(errorMessage(error))}`);
+            if (signal.aborted) return null;
+            ctx.log(`[graphics] check-picture-fallback stage=background task=${taskId ? logId(taskId) : "none"} project=${logId(project.id)} at=${t.toFixed(2)} preview pictures failed, drawn from the originals: ${clip(errorMessage(error))}`);
             return renderTimelineFrame(project, timeline, range, root, signal, 960, { lutRoots, fontDirs });
           }).catch((error: unknown) => {
             if (!signal.aborted) checkPictureFailed("background", t, error);
@@ -957,7 +960,14 @@ async function collectGraphicChecks(
       const sample = coverage[i];
       const compare = sample?.box && sample.opaqueShare !== 1;
       return { jpeg: composite.toString("base64"), ...(compare && background && { backgroundJpeg: background.toString("base64") }) };
-    }));
+    };
+    // All background samples share the same budget as timeline inspections, across requests.
+    pictures = await Promise.all(checkTimes.map((t, i) => lane.run(async active => {
+      const picture = await drawPicture(t, i, active);
+      // A missing picture is optional. Retry a check that paused for memory while its caller is still waiting.
+      if (!signal.aborted) active.throwIfAborted();
+      return picture;
+    }, { signal, composite: timeline ? project.settings : undefined })));
   }
   const checks = coverage.map(({ time, box, opaqueBox, coveredPercent }, i) => ({
     time, box, ...(opaqueBox && { opaqueBox }), ...(coveredPercent && { coveredPercent }), ...pictures[i],

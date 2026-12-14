@@ -32,6 +32,8 @@ import {
 } from "./chromeCdp.js";
 import { AbortError, FFMPEG_BASE_ARGS, even, fnum, logElapsed, logRender, resolveFfmpeg, runCapture } from "./exec.js";
 import { encodeStill, FrameEncoder } from "./graphicEncoder.js";
+import { PRORES_INPUT } from "./mediaInput.js";
+import { renderBatch } from "./segmentUtils.js";
 import { pdfPageCount, pdfPages, renderPdfDocument } from "./pdf.js";
 import { pngIsFullyOpaque } from "./png.js";
 import { embedCaptureMeta, type CaptureTextBlock } from "./pngMeta.js";
@@ -48,7 +50,9 @@ export { ChromeNotFound, chromeCandidates, findChrome, hasChrome, pdfPageCount, 
  */
 export const GRAPHIC_CODEC_ARGS = [
   "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuva444p10le,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709",
-  "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-alpha_bits", "16", "-vendor", "apl0",
+  // Parallelize slices within a frame. Frame threading keeps one 10-bit alpha picture
+  // and the encoder's scratch buffers per core, several GiB per worker at 4K.
+  "-c:v", "prores_ks", "-thread_type:v", "slice", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-alpha_bits", "16", "-vendor", "apl0",
   "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
 ];
 
@@ -1702,7 +1706,11 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       if (rootOpaque) {
         format = "mp4";
         targetOutput = replaceExt(opts.output, ".mp4");
-        codecArgs = GRAPHIC_OPAQUE_CODEC_ARGS;
+        // A pair of Chrome workers feeds x264 more slowly than four threads per
+        // worker can encode. Its automatic frame queue alone can span GiB at 4K.
+        codecArgs = pixels.width * pixels.height >= 1920 * 1080 && availableParallelism() > 4
+          ? [...GRAPHIC_OPAQUE_CODEC_ARGS, "-threads:v", "4"]
+          : GRAPHIC_OPAQUE_CODEC_ARGS;
       }
     }
 
@@ -2367,6 +2375,13 @@ export interface GraphicCoverage {
   alphaShare?: number;
 }
 
+/** A check needs only one picture from a rendered PNG, ProRes MOV or H.264 MP4. */
+function graphicCheckInput(file: string, time?: number) {
+  if (time === undefined) return ["-i", file];
+  const decode = path.extname(file).toLowerCase() === ".mov" ? PRORES_INPUT : ["-threads:v", "4"];
+  return ["-ss", fnum(time), ...decode, "-i", file];
+}
+
 /** Measure alpha on a quarter-size video canvas. Like an untransformed timeline clip, the
  * graphic fits inside the canvas and is centered. The margins have zero alpha. */
 export async function graphicCoverage(file: string, times: number[], size: { width: number; height: number }, opts: {
@@ -2380,11 +2395,11 @@ export async function graphicCoverage(file: string, times: number[], size: { wid
     ({ left: round(left / w), top: round(top / h), right: round((right + 1) / w), bottom: round((bottom + 1) / h) });
   const px = (percent: number, size: number) => Math.min(100, Math.max(0, percent)) * size / 100;
   const still = isImagePath(file);
-  const measure = async (time?: number) => {
+  const measure = async (time?: number, signal = opts.signal) => {
     const { stdout } = await runCapture(resolveFfmpeg(opts.ffmpegPath), [
-      ...FFMPEG_BASE_ARGS, ...(time !== undefined ? ["-ss", fnum(time)] : []), "-i", file, "-frames:v", "1",
+      ...FFMPEG_BASE_ARGS, ...graphicCheckInput(file, time), "-frames:v", "1",
       "-vf", `format=rgba,alphaextract,scale=${w}:${h}:flags=area:force_original_aspect_ratio=decrease,format=gray,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=black`, "-f", "rawvideo", "pipe:1",
-    ], { signal: opts.signal });
+    ], { signal });
     const areas = opts.keepClear?.map(b => ({
       left: px(b[0]!, w), top: px(b[1]!, h), right: px(b[2]!, w), bottom: px(b[3]!, h), covered: 0,
     })) ?? [];
@@ -2440,7 +2455,13 @@ export async function graphicCoverage(file: string, times: number[], size: { wid
     const once = await measure();
     return times.map(time => ({ time, ...once }));
   }
-  return Promise.all(times.map(async time => ({ time, ...(await measure(time)) })));
+  // Keep the usual three checks concurrent, and reuse those slots for extra cues.
+  const samples: GraphicCoverage[] = [];
+  await renderBatch(times.length, 3, opts.signal, async (i, signal) => {
+    const time = times[i]!;
+    samples[i] = { time, ...(await measure(time, signal)) };
+  });
+  return samples;
 }
 
 /**
@@ -2452,7 +2473,7 @@ export async function graphicOver(movie: string, time: number, background: Buffe
   const w = even(size.width), h = even(size.height);
   const still = isImagePath(movie);
   const base = background ? ["-f", "image2pipe", "-c:v", "mjpeg", "-i", "pipe:0"] : ["-f", "lavfi", "-i", `color=c=0x5a5a5a:s=${w}x${h}:d=1`];
-  const graphicInput = still ? ["-i", movie] : ["-ss", fnum(time), "-i", movie];
+  const graphicInput = graphicCheckInput(movie, still ? undefined : time);
   // Video graphics are BT.709 limited-range; still PNG graphics are full-range RGB straight from Chrome.
   const color = still ? "" : ":in_color_matrix=bt709:in_range=tv";
   const graphicScale = `[1:v]scale=${w}:${h}:force_original_aspect_ratio=decrease:force_divisible_by=2${color},format=rgba[g]`;

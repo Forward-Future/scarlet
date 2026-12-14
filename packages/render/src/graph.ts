@@ -85,7 +85,7 @@ import {
   type AnimatedTransform,
   type Placement,
 } from "./graphTransform.js";
-import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
+import { CUDA_FRAMES_INPUT, PRORES_INPUT, VIDEOTOOLBOX_INPUT } from "./mediaInput.js";
 import { isPlatformDecoder, platformDecodeArgs, type PlatformDecoder } from "./platformDecode.js";
 import { cudaDecodes, hasIndexedAvc, hasIndexedClock, isQuickTimeAvc, verifiedQuickTimeIndex, isStillAsset, probeMedia, sampleAspectRatio, storedAsShown, type ProbeResult } from "./probe.js";
 import { applyJoinOverlays, applyLayerMotions, motionOffsets, motionsIn, planTransitions, type TransitionMotion } from "./transitions.js";
@@ -1108,9 +1108,12 @@ async function writeFilterGraph(
         // Macs so a 4K original doesn't decode extra pictures after the requested frame.
         const shortAvc = !proxy && opts.singleFrame && threadedAvcPreview && !accelerate && indexedOriginal &&
           (asset.width ?? 0) * (asset.height ?? 0) >= 3840 * 2160;
-        originalDecode = cudaScale ? CUDA_FRAMES_INPUT :
+        // Only Scarlet’s transparent title movies and alpha proxies are known ProRes 4444.
+        // Imported MOVs can use other codecs, including decoders with no slice threads.
+        const proRes = !still && asset.hasAlpha && (proxy || asset.kind === "graphic") && /\.mov$/i.test(proxy?.file ?? file);
+        originalDecode = proRes ? PRORES_INPUT : cudaScale ? CUDA_FRAMES_INPUT :
           accelerate && isPlatformDecoder(opts.decoder) ? platformDecodeArgs(opts.decoder) :
-          accelerate && opts.decoder !== "cuda" ? ["-hwaccel", "videotoolbox"] :
+          accelerate && opts.decoder !== "cuda" ? VIDEOTOOLBOX_INPUT :
           rowThreads ? ["-thread_type", "slice"] : shortAvc ? ["-threads", "8"] : [];
         // Older imports lack a saved picture clock. Validate the current file once
         // before allowing header-only seeks for stills. Probe results follow file changes.

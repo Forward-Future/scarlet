@@ -6,7 +6,7 @@ import { nativeFrameBinary, renderNativeFrames, UnsupportedPicture } from "./nat
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
 import { FFMPEG_BASE_ARGS, FfmpegError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, even, failureReason, ffSeconds, hardwarePictureTimeout, requireDrawtext, resolveFfmpeg, runCapture, withStreamInfoFallback } from "./exec.js";
 import { seekInput } from "./matroskaSeek.js";
-import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
+import { CUDA_FRAMES_INPUT, VIDEOTOOLBOX_INPUT } from "./mediaInput.js";
 import { isImagePath, withDecoderFallback } from "./probe.js";
 import { toneMapFilters, type HdrTransfer, type SdrLook } from "./hdr.js";
 import { escapeFilterPath, logConversionFilters } from "./effects.js";
@@ -132,7 +132,7 @@ async function frameFrom(file: string, tSeconds: number, opts: FrameOptions): Pr
   const apple = opts.decoder === "videotoolbox" && !still;
   const input = [
     ...FFMPEG_BASE_ARGS,
-    ...(gpu ? CUDA_FRAMES_INPUT : apple ? ["-hwaccel", "videotoolbox"] : []),
+    ...(gpu ? CUDA_FRAMES_INPUT : apple ? VIDEOTOOLBOX_INPUT : []),
     // FFmpeg crashed converting 135-line bands of a 4K frame from NV12 to RGB. For PNG output,
     // keep that conversion on one thread while still decoding in hardware.
     ...(apple && format === "png" ? ["-filter_threads", "1"] : []),
