@@ -2729,9 +2729,75 @@ describe("tool annotations", () => {
         const tools = (await client.listTools()).tools;
         const names = tools.map(t => t.name);
         expect(names.filter(n => n !== "tool_help").sort()).toEqual([...reads, ...more].sort());
+        expect(tools.find(t => t.name === "frame_contact_sheet_batch")!.inputSchema.properties).not.toHaveProperty("overviewPage");
         expect(tools.find(t => t.name === "timeline_frame")!.inputSchema.properties).not.toHaveProperty("ops");
       } finally { await client.close(); }
     }
+  });
+
+  describe("the final picture overview", () => {
+    const name = "frame_contact_sheet_batch";
+    const pose = { x: 0, y: 0, rotation: 0, scale: 1, at: 0 };
+    const moves = [{ from: pose, to: { ...pose, at: 1, scale: 1.1 } }];
+    const review = () => {
+      const task = Task.parse({ state: "running", projectId: "prj_test", agent: "codex", hostId: "host_a", createdBy: { type: "scarlet", name: "Scarlet" },
+        id: "watch-rev", kind: "watch_review_check", instruction: "Check pictures",
+        context: { checksTaskId: "edit-task", version: "saved", finalReview: true, pictureReview: true } });
+      return connect({ taskId: task.id, task, agent: "codex", capabilities: { images: true, audio: false, files: false, briefTools: true } });
+    };
+    const header = (r: CallToolResult) => JSON.parse((r.content[0] as { text: string }).text);
+    const sheet = "/projects/prj_test/contact-sheet";
+
+    it("pages saved rows and pictures together and preserves global labels on replay and failed rows", async () => {
+      const rows = Array.from({ length: 10 }, (_, i) => ({ start: i * 2, end: i * 2 + 1, kind: "graphic", framing: [{ ...pose, at: i * 2 }] }));
+      mock.state.extra = (req, res) => {
+        if (req.path.endsWith("/tasks/watch-rev/picture-review")) return reply(res, { version: "saved", rows, moves, movesTruncated: true });
+        if (req.path !== sheet) return false;
+        const { from, to } = req.body as { from: number; to: number };
+        return reply(res, { state: "ready", windows: [{ id: from === 16 ? "older" : "saved", clock: "timeline",
+          range: { start: from, end: to }, timestamps: [from], columns: 1, jpeg: "eA==" }] });
+      };
+      const client = await review();
+      try {
+        const tool = (await client.listTools()).tools.find(t => t.name === name)!;
+        expect(tool.inputSchema.properties).toHaveProperty("overviewPage");
+        const first = await ok(client, name, { overviewPage: 1 });
+        expect(header(first)).toMatchObject({ overviewPage: 1, nextOverviewPage: 2, total: 8, totalRows: 10, nextCursor: null,
+          moves, movesTruncated: true, rows: rows.slice(0, 8).map((row, index) => ({ ...row, index })) });
+        expect(first.content.filter(c => c.type === "image")).toHaveLength(8);
+        expect(textOf(first)).not.toContain("receipt");
+        const last = await ok(client, name, { overviewPage: 2 });
+        const { batchId } = header(last);
+        expect(header(last)).toEqual({ batchId, version: "saved", overviewPage: 2, nextOverviewPage: null, total: 2, totalRows: 10,
+          nextCursor: null, rows: [{ ...rows[8], index: 8 }, { ...rows[9], index: 9 }] });
+        expect(textOf(last)).toMatch(/"index":8,"error":"Pictures belong to a different version/);
+        expect(last.content.filter(c => c.type === "image")).toHaveLength(1);
+        expect((await ok(client, name, { batchId, cursor: 0 })).content).toEqual(last.content);
+        const tail = await ok(client, name, { batchId, cursor: 1 });
+        expect(header(tail)).toMatchObject({ overviewPage: 2, nextOverviewPage: null, nextCursor: null });
+        expect(header(tail)).not.toHaveProperty("rows");
+        expect(sent(sheet)).toHaveLength(rows.length);
+        expect(sent(sheet).map(r => r.body)).toEqual(expect.arrayContaining(rows.map(row =>
+          ({ version: "saved", from: row.start, to: row.end, mode: "uniform", count: 4, overview: true }))));
+        expect(mock.requests.filter(r => r.path.endsWith("/picture-review"))).toHaveLength(1);
+      } finally { await client.close(); }
+    });
+
+    it("retries an overview from the wrong version and returns camera moves even with no rows", async () => {
+      let reads = 0;
+      mock.state.extra = (req, res) => req.path.endsWith("/picture-review") &&
+        reply(res, { version: reads++ ? "saved" : "other", moves, rows: [] });
+      const client = await review();
+      try {
+        expect((await call(client, name, { overviewPage: 1, windows: [{ from: 0, to: 1 }] })).isError).toBe(true);
+        expect((await call(client, name, { overviewPage: 1 })).isError).toBe(true);
+        const empty = await ok(client, name, { overviewPage: 1 });
+        expect(header(empty)).toMatchObject({ moves, rows: [], total: 0, nextOverviewPage: null, nextCursor: null });
+        expect((await call(client, name, { overviewPage: 2 })).isError).toBe(true);
+        expect(sent(sheet)).toHaveLength(0);
+        expect(reads).toBe(2);
+      } finally { await client.close(); }
+    });
   });
 
   it("lets the check that sorts a request read the editor's skills and nothing else", async () => {

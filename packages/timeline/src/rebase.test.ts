@@ -378,6 +378,14 @@ describe("makeTimeMap", () => {
 });
 
 describe("changedSpots", () => {
+  it("compares a repeated shot at its actual placement on a fixed clock", () => {
+    const before = take();
+    const after = applyOps(before, [{ op: "addClip", trackId: "v1", clip: makeMediaClip("m1", 4, 6, 20) }]);
+    expect(changedSpots(before, after, { fixedClock: true })).toEqual([
+      { before: { start: 20, end: 22 }, after: { start: 20, end: 22 } },
+    ]);
+  });
+
   it.each([24, 29.97, 30, 59.94, 60])("finds single-frame trims at %s fps", (fps) => {
     const lastFrame = 300;
     const before = timelineFromKeepRanges(P, "m1", [{ start: 0, end: lastFrame / fps }]);
