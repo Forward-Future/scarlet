@@ -16,6 +16,8 @@ export type RailSection = "you" | "low" | "working" | "done";
 
 /** One applied edit backing a rail row (a combined cross-request row holds one or more members across threads). */
 export interface RailEditMember {
+  /** Only this member of a combined row has a running revision. */
+  busy?: boolean;
   threadId: string;
   edit: Omit<ThreadEdit, "at">;
 }
@@ -748,7 +750,7 @@ function rowSignature(row: RailRow): string {
     row.spent ?? null, row.tipMeta ?? null, row.tipDetail ?? null, row.ariaLabel ?? null,
     row.logControl, row.logLabel, !!row.open, !!row.showInChat, !!row.safeEdit,
     row.callIndex ?? null, row.conversationCut ?? null,
-    row.members.map(m => [m.threadId, editKey(m.edit), m.edit.check ?? null, m.edit.checks?.length ?? 0]),
+    row.members.map(m => [m.threadId, editKey(m.edit), !!m.busy, m.edit.check ?? null, m.edit.checks?.length ?? 0]),
     row.nests.map(n => [n.key, !!n.needs, n.interruption ?? null]),
     row.moment ? [
       row.moment.key, row.moment.more, row.moment.unfolded,
@@ -763,7 +765,8 @@ function rowSignature(row: RailRow): string {
 
 function infoSignature(info: RailInfo): string {
   const editsCount = info.edits?.length ?? 0;
-  return `${info.threadOrder ?? 0}|${info.listLoaded !== false ? 1 : 0}|${editsCount}|${info.rows.map(rowSignature).join("\n")}`;
+  // A fresh projection can put the same rows on a new timeline, making their cues safe to display.
+  return `${info.projection?.head ?? ""}|${info.threadOrder ?? 0}|${info.listLoaded !== false ? 1 : 0}|${editsCount}|${info.rows.map(rowSignature).join("\n")}`;
 }
 
 /** A small number standing for one object, the same number for as long as that object lives. */

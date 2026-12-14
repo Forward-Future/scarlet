@@ -205,6 +205,7 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
     const railMembers: RailEditMember[] = rowEdits.map(e => ({
       threadId: thread.id,
       edit: e,
+      busy: entryMembers ? entryMembers.some(m => m.key === editKey(e) && m.busy) : row.busy,
     }));
     const spotClips = singleEdit ? clipsBySpot.get(editKey(singleEdit)) : undefined;
     const brollSection = singleEdit?.kind === "broll" && brollSections
@@ -435,6 +436,7 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
       const railMembers: RailEditMember[] = rowEdits.map(e => ({
         threadId: thread.id,
         edit: e,
+        busy: isWorking(revising(e)?.state),
       }));
       const shownChange = changeForEdit(thread, shown.changeId);
       const rowTip = editRowTooltip(shown, {

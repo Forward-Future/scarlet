@@ -8,6 +8,7 @@ import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { appliedReviewChange, makeTimeMap, planPlaybackSegments, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
 import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, isProjectEditTask, isRejectRequest, mapSpotAcrossTimelines, matchesEdit, locatedSpot, requestText, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type Task, type ThreadEdit } from "@scarlet/shared";
+import { timelineCues } from "./timelineCues";
 import { reviewBarMarks } from "../../components/review/reviewBarMarks";
 import { useReviewed, useRevising, useThreadEdits } from "../../components/review/threadEditState";
 import { QueueInChat, useRewordingHold, type QueuedRequest } from "../../components/chat/QueueInChat";
@@ -215,7 +216,7 @@ export function Workspace() {
       buildThreads({ changes, tasks: requestTasks.filter(t => !takenFromQueue(t) || again.has(t.id)), notes: notesStillAsked(notes, requestTasks) }));
   }, [changes, requestTasks, notes]);
   const ordered = useMemo(() => [...threads].sort((a, b) => parseTimestamp(a.createdAt) - parseTimestamp(b.createdAt)), [threads]);
-  const { justLanded, landedAt } = useLandingTracker(changes, current.reviewStatus);
+  const { justLanded, landedAt, hasLanding } = useLandingTracker(changes, current.reviewStatus);
 
   // Waiting questions stay in strict arrival (FIFO) order: newly arriving questions join the end
   // of the queue instead of displacing the question the editor is currently answering.
@@ -300,17 +301,19 @@ export function Workspace() {
   // Newly submitted localized spot/range request highlighted in Working and on the timeline without shifting the view.
   const [selectedPendingSpot, setSelectedPendingSpot] = useState<{ taskId: string; keepView: boolean; openCount: number }>();
   const closedForPendingSpot = useRef(false);
-  const pendingRequests = useMemo(() => {
+  const locatedRequests = useMemo(() => {
     const out: { task: Task; range: TimeRange & { version?: string } }[] = [];
     for (const t of requestTasks) {
       if (!isProjectEditTask(t) || t.createdBy.type !== "human") continue;
       if (t.state !== "queued" && t.state !== "claimed" && t.state !== "running") continue;
-      if (t.changeIds.length > 0) continue;
+      if (t.changeIds.length > 0 && !isWorking(t.state)) continue;
       const range = locatedSpot(t);
       if (range) out.push({ task: t, range });
     }
     return out;
   }, [requestTasks]);
+  // Selection belongs to the pending request only. Its working bracket can outlive the first save.
+  const pendingRequests = useMemo(() => locatedRequests.filter(({ task }) => !task.changeIds.length), [locatedRequests]);
   useEffect(() => {
     if (!selectedPendingSpot) return;
     const inList = pendingRequests.some(item => item.task.id === selectedPendingSpot.taskId
@@ -468,7 +471,7 @@ export function Workspace() {
   }, [pass?.id, tasks]); // eslint-disable-line react-hooks/exhaustive-deps
   const carrying = useMemo(() => {
     const versions = new Set(carryingVersions(pass, passThread?.changes ?? [], changes));
-    for (const { range } of pendingRequests) {
+    for (const { range } of locatedRequests) {
       if (range.version && range.version !== "head" && range.version !== timeline?.version) versions.add(range.version);
     }
     if (pendingRequests.length) {
@@ -487,16 +490,16 @@ export function Workspace() {
       }
     }
     return [...versions];
-  }, [pass, passThread, changes, pendingRequests, tasks, timeline?.version]);
+  }, [pass, passThread, changes, locatedRequests, pendingRequests, tasks, timeline?.version]);
   const footage = useCarryingFootage(current.id, timeline, carrying, fps);
   const queueMapSpot = useMemo(
     () => mapSpotAcrossTimelines(v => v === timeline?.version ? timeline : footage.at(v), fps),
     [timeline, footage, fps],
   );
   // Tasks retain the clock they were submitted on. A concurrent edit can move or remove that footage.
-  const pendingSpotTasks = useMemo(() => {
+  const mappedSpotTasks = useMemo(() => {
     const maps = new Map<string, ReturnType<typeof makeTimeMap>>();
-    return pendingRequests.map(({ task, range: original }) => {
+    return locatedRequests.map(({ task, range: original }) => {
       const { version } = original;
       if (!version || version === "head" || version === timeline?.version) return { task, original, range: original };
       const from = footage.at(version);
@@ -508,7 +511,8 @@ export function Workspace() {
       const range = start !== null && end !== null && start <= end ? { start, end } : undefined;
       return { task, original, range };
     });
-  }, [pendingRequests, timeline, footage, fps]);
+  }, [locatedRequests, timeline, footage, fps]);
+  const pendingSpotTasks = useMemo(() => mappedSpotTasks.filter(({ task }) => !task.changeIds.length), [mappedSpotTasks]);
   const activePendingSpot = useMemo(() => {
     if (!selectedPendingSpot) return undefined;
     const match = pendingSpotTasks.find(item => item.task.id === selectedPendingSpot.taskId
@@ -3173,6 +3177,7 @@ export function Workspace() {
       rail.report("__pending_spots__");
       return;
     }
+    const stretches = new Map(mappedSpotTasks.map(({ task, range }) => [task.id, range]));
     const work: { task: Task; original?: TimeRange; range?: TimeRange }[] = [...pendingSpotTasks, ...otherWork.map(task => ({ task, original: taskSpotRange(task) }))];
     const rows: RailRow[] = work.map(({ task, original, range }) => {
       const display = range ?? original ?? { start: 0, end: 0 };
@@ -3196,7 +3201,7 @@ export function Workspace() {
         place: "working",
         label,
         rawLabel: label,
-        stretch: range,
+        stretch: stretches.get(task.id),
         combinable: false,
         word: status,
         workingStatus: status,
@@ -3230,7 +3235,7 @@ export function Workspace() {
       rows,
       listLoaded: true,
     });
-  }, [rail, pendingSpotTasks, otherWork, editingPaused, nextQueuedId, queueStatusKey, handedOffAt, ordered.length, rootOf, activePendingSpot?.task.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [rail, pendingSpotTasks, mappedSpotTasks, otherWork, editingPaused, nextQueuedId, queueStatusKey, handedOffAt, ordered.length, rootOf, activePendingSpot?.task.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => rail.report("__pending_spots__"), [rail]);
   // Exporting is the next step once the video has edits and nothing waits: no question, no pass, no flagged edit the
   // editor hasn't decided, and no request Scarlet is on or has waiting its turn. The header's Export is white until
@@ -4116,6 +4121,9 @@ export function Workspace() {
                 <span aria-hidden="true">·</span>
                 <button type="button" title="Play Before (\)" onClick={letGo(() => chooseCutSide("before"))}>Show Before</button>
               </div> : undefined,
+            activity: onWorkingClock && !expandedCut && !suggestion && head && timeline?.version === head && head === current.project.head
+              ? timelineCues(head, railView.sections.working, hasLanding ? ordered : [], id => rail.info(id)?.projection,
+                id => justLanded(id) ? landedAt(id) : undefined) : undefined,
             marks: source ? noteDots : beforeCut ? [] : suggestion && lineFocus ? marks : shownMarks, fit: fitTimeline, focus: lineFocus, label: onVideo, compareHost: reviewingEdit ? compareHost : undefined, above: rejectedCard ?? editCard ?? callCard ?? suggestCard, foot: undoFoot,
             gaps: cutKey && !afterFallback ? [...gaps, ...stagedGaps] : callGaps ?? (stagedGaps.length ? stagedGaps : undefined),
             skippedRanges: afterFallback ? (stagedCalls.length ? stagedCalls.map(c => c.removed) : undefined)

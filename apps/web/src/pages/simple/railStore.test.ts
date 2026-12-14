@@ -37,6 +37,21 @@ function makeRow(over: Partial<RailRow> & Pick<RailRow, "key" | "threadId" | "th
 }
 
 describe("RailStore", () => {
+  it("refreshes timeline activity when unchanged rows catch up to a new version", () => {
+    const store = new RailStore();
+    const heard = vi.fn();
+    store.subscribe(heard);
+    const report = (head: string) => store.report("a", {
+      rows: [], projection: { threadId: "a", key: head, head, edits: [] },
+    });
+    report("one");
+    report("one");
+    expect(heard).toHaveBeenCalledTimes(1);
+    report("two");
+    expect(heard).toHaveBeenCalledTimes(2);
+    expect(store.info("a")?.projection?.head).toBe("two");
+  });
+
   it("counts the rows from each request and notifies only when the reported rows change", () => {
     const store = new RailStore();
     const heard = vi.fn();

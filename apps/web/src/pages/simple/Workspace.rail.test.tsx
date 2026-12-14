@@ -4391,6 +4391,7 @@ describe("the workspace and its column of edits", () => {
   });
 
   it("closes the old open edit, keeps the submitted range highlighted on the timeline and in Working, and leaves the composer clean when submitting a new highlighted spot edit", async () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
@@ -4539,12 +4540,21 @@ describe("the workspace and its column of edits", () => {
       expect(usePlayerStore.getState().time).toBeCloseTo(5);
       expect(container.querySelector(".simple-timeline-band.is-kept.is-proposed")).not.toBeNull();
 
+      // The first save retires the pending selection, but this request is still working on the same footage.
+      const bracket = () => container.querySelector<HTMLElement>('[data-cue="working"]');
+      const left = bracket()?.style.left;
+      expect(left).toBeTruthy();
+      data = { ...data, tasks: data.tasks.map(t => t.id === createdSpotTask.id ? { ...t, changeIds: ["first"] } : t) };
+      await act(async () => { useProjectStore.setState({ current: data }); });
+      expect(bracket()?.style.left).toBe(left);
+
       data = {
         ...data,
         tasks: data.tasks.map(t => t.id === createdSpotTask.id ? Task.parse({ ...t, state: "done", finishedAt: "2026-12-01T10:01:20.000Z" }) : t),
       };
       await act(async () => { useProjectStore.setState({ current: data }); });
       await act(async () => {});
+      expect(bracket()).toBeNull();
       // Only the request about the whole video is left there.
       expect([...workingBody.querySelectorAll("button.simple-edit")].map(b => b.querySelector(".review-poster-time")?.textContent ?? null)).toEqual([null]);
       expect(container.querySelector(".simple-timeline-band")).toBeNull();
