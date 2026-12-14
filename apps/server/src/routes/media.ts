@@ -37,6 +37,7 @@ import { isEditorMedia } from "../services/libraryMedia.js";
 import { withFolderVideo } from "../services/videoFolders.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { annotateMissingMedia } from "../services/mediaPath.js";
+import { refreshMediaProjection } from "../services/mediaProjection.js";
 import { latestTranscription, settleAlignment, startTranscription, transcriptionHeld } from "../services/transcription.js";
 import { waveformPauses } from "../services/waveformPauses.js";
 import { getWaveform, readWaveformCache } from "../services/waveforms.js";
@@ -749,7 +750,6 @@ export function mediaRoutes(ctx: Ctx) {
     let sphericalView: { pose: SphericalCameraPose; height: number } | undefined;
     const camera = c.req.query("sphericalCamera");
     if (camera !== undefined) {
-      if (media.projection !== "equirectangular") throw badRequest("unsupported_projection", "This recording is not a tagged equirectangular 360° video.");
       if (native || c.req.query("area") !== undefined || c.req.query("grid") === "1")
         throw badRequest("bad_camera", "Inspect a spherical view at an output width without area or grid.");
       const angles = camera.split(",");
@@ -764,6 +764,10 @@ export function mediaRoutes(ctx: Ctx) {
     // A recording moved or deleted outside Scarlet is asked for with every scrub.
     const info = file ? await stat(file).catch(() => undefined) : undefined;
     if (!file || !info) throw notFound("source file");
+    if (sphericalView && (media.projection ?? await refreshMediaProjection(ctx, media.projectId, media.id,
+        AbortSignal.any([c.req.raw.signal, ctx.projectSignal(media.projectId)]))) !== "equirectangular") {
+      throw badRequest("unsupported_projection", "This recording is not a tagged equirectangular 360° video.");
+    }
     const source = media.kind === "graphic" ? graphicFileStamp(file, media, info) ?? info : info;
     const preview = c.req.query("preview") === "1" && !native && format === "jpeg" && !sphericalView;
     // An agent's closer look: one area of the picture, in percent of it, and lines at round percents to name an area by.
