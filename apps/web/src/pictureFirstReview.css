@@ -21,7 +21,7 @@
   max-width: max(681px, var(--review-picture-width, 100%));
   width: 100%;
   margin: 0 auto;
-  padding: 4px 0;
+  padding: 8px 0 0;
   background: transparent;
   border: 0;
   border-top: 1px solid #373737;
