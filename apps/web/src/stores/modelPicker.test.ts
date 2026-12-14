@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it } from "vitest";
+import { RECOMMENDED_MODELS } from "@scarlet/shared";
 import { isConfiguredAgent, type OnlineAgent } from "./hosts";
 import { hiddenModelChoices, isModelHidden, newProjectModel, useModelPreferences } from "./modelPicker";
 
@@ -122,6 +123,26 @@ it("only enables the recommended frontier models by default for Claude Code, Cod
   const hidden = hiddenModelChoices(prefs(), catalog);
   expect(hidden.has(catalog[1]!)).toBe(false);
   expect(hidden.has(catalog[2]!)).toBe(false);
+});
+
+it("shows newer Codex releases of a recommended family on refresh and keeps explicit choices", () => {
+  const original = RECOMMENDED_MODELS.codex;
+  RECOMMENDED_MODELS.codex = ["gpt-2.9-example"];
+  try {
+    const prefs = { hidden: [], shown: [], favorites: [] };
+    const models = ["gpt-2.9-example", "gpt-2.10-example", "gpt-3-example", "gpt-2.8-example", "gpt-3-other", "gpt-3-example-mini"];
+    const catalog = models.map(model => ({ agent: "codex" as const, key: "codex:" + model }));
+    const visible = (choices: typeof catalog, hidden: string[] = [], shown: string[] = []) => {
+      const excluded = hiddenModelChoices({ ...prefs, hidden, shown }, choices);
+      return choices.filter(choice => !excluded.has(choice)).map(choice => choice.key);
+    };
+    expect(visible(catalog.slice(0, 1))).toEqual(["codex:gpt-2.9-example"]);
+    expect(visible(catalog)).toEqual(["codex:gpt-2.9-example", "codex:gpt-2.10-example", "codex:gpt-3-example"]);
+    expect(visible(catalog, ["codex:gpt-2.10-example"], ["codex:gpt-3-other"]))
+      .toEqual(["codex:gpt-2.9-example", "codex:gpt-3-example", "codex:gpt-3-other"]);
+  } finally {
+    RECOMMENDED_MODELS.codex = original;
+  }
 });
 
 it("resolves recommended models anywhere in each catalog and respects explicit choices", () => {

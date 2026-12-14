@@ -36,6 +36,8 @@ Settings → Models & accounts (combined from Accounts and Models on 2026-12-07;
 
 Under **Manage visible models**, the provider tabs let the editor browse models to show or hide (2026-12-13). Scarlet remembers the last tab on this computer. If it’s unavailable, Scarlet shows the default model’s provider or the first available tab until it returns. Browsing leaves **Default model for new projects** and the model above each project’s chat alone.
 
+When Codex lists a newer version of a recommended GPT model, Scarlet shows it in the selector by default (2026-12-13). The editor’s choices to hide or show individual models still apply. In Manage visible models and the model selector, spaces and hyphens match each other when searching by name.
+
 Hearing, Vision and Image generation show the active model or `None` when none is available. The editor removed `Automatic` from all three menus on 2026-12-10. Opening Settings leaves existing defaults alone. Choosing the displayed model saves it as an explicit choice. Only Image generation offers `Off`.
 
 Image generation lists each available image generator once. The chat models that can ask it to make an image stay out of this list.
