@@ -7,7 +7,7 @@ import { useProjectStore } from "../stores/project";
 import { useSkillsStore } from "../stores/skills";
 import { useUiStore } from "../stores/ui";
 import { startAppLog, stopAppLog } from "./appLog";
-import { showThisComputer } from "../stores/computerScope";
+import { showThisComputer, useLinkedProjectCatalog } from "../stores/computerScope";
 import { dispatchWsEvent, followThisComputer, leaveProject, reconnectRealtime, startRealtime, subscribeProject } from "./realtime";
 import { importLocalFile } from "./upload";
 
@@ -425,6 +425,15 @@ it("keeps the project's connection open through Settings, which hears this compu
   expect(named("skl_there")).toBe(false);
   here.hear({ type: "skill.updated", skill: { ...skill, id: "skl_here" } });
   expect(named("skl_here")).toBe(true);
+
+  // A linked project's model selector still follows the studio's providers while Settings manages local accounts.
+  const host = { ...buildDb().hosts[0]!, id: "host_studio", online: true };
+  project.hear({ type: "host.updated", host });
+  here.hear({ type: "host.updated", host: { ...host, id: "host_here" } });
+  expect(useLinkedProjectCatalog.getState().hosts.map(h => h.id)).toContain("host_studio");
+  expect(useLinkedProjectCatalog.getState().hosts.map(h => h.id)).not.toContain("host_here");
+  expect(useHostsStore.getState().hosts.map(h => h.id)).toContain("host_here");
+  expect(useHostsStore.getState().hosts.map(h => h.id)).not.toContain("host_studio");
 
   const refresh = vi.fn();
   const load = vi.spyOn(useHostsStore.getState(), "load").mockResolvedValue();

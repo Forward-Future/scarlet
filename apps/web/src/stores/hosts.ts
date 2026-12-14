@@ -19,6 +19,7 @@ interface HostsState {
   refreshingModels: boolean;
   refreshingQuota: boolean;
   load(): Promise<void>;
+  loadModelSettings(): Promise<void>;
   refreshModels(): Promise<void>;
   refreshQuota(opts?: { force?: boolean }): Promise<void>;
   apply(host: AgentHost): void;
@@ -60,6 +61,7 @@ function remoteHostStarting(
 }
 
 export const useHostsStore = create<HostsState>((set, get) => {
+  let settingsReadId = 0;
   async function loadHosts(fromStartupRetry = false) {
     clearTimeout(retryTimer);
     retryTimer = undefined;
@@ -69,18 +71,7 @@ export const useHostsStore = create<HostsState>((set, get) => {
     const read = reports.begin();
     const seq = ++started;
     const current = sameComputer();
-    const settingsRead = readSettings().then((r) => {
-      if (current() && r?.settings) {
-        set({
-          modelSettings: {
-            listening: r.settings.listening,
-            watching: r.settings.watching,
-            imageGeneration: r.settings.imageGeneration,
-            taskModels: r.settings.taskModels,
-          },
-        });
-      }
-    }).catch(() => {});
+    const settingsRead = get().loadModelSettings();
     try {
       const { hosts } = await computerApi().hosts();
       if (seq < shown || !current()) return;
@@ -88,7 +79,6 @@ export const useHostsStore = create<HostsState>((set, get) => {
       retries = 0;
       const merged = read.merge(hosts);
       set({ hosts: merged, status: "ready", error: null });
-      void settingsRead;
       if (remoteHostStarting(merged, get())) {
         const wait = STARTUP_RETRY_MS[startupRetries++];
         if (wait !== undefined) {
@@ -108,6 +98,7 @@ export const useHostsStore = create<HostsState>((set, get) => {
       if (wait !== undefined) retryTimer = setTimeout(() => { retryTimer = undefined; if (get().status === "error") void loadHosts(false); }, wait);
     } finally {
       read.end();
+      await settingsRead;
     }
   }
 
@@ -123,6 +114,15 @@ export const useHostsStore = create<HostsState>((set, get) => {
   refreshingQuota: false,
   load() {
     return loadHosts(false);
+  },
+  async loadModelSettings() {
+    const id = ++settingsReadId;
+    const current = sameComputer();
+    // An older host scan or picker read must not bring back warnings after a refresh or a saved change.
+    try {
+      const result = await readSettings();
+      if (current() && id === settingsReadId && result?.settings) get().applyModelSettings(result.settings);
+    } catch { /* Keep the last known choices if the computer did not answer. */ }
   },
   refreshModels() {
     if (pendingRefresh) return pendingRefresh;
@@ -197,6 +197,7 @@ export const useHostsStore = create<HostsState>((set, get) => {
     if (!remoteHostStarting(next, get())) clearStartupRetry(true);
   },
   applyModelSettings(settings) {
+    settingsReadId++;
     set({
       modelSettings: {
         listening: settings.listening,

@@ -3,7 +3,8 @@ import { useShallow } from "zustand/react/shallow";
 import type { Change, Note } from "@scarlet/timeline";
 import { closingCheckFailed, continuousBrollSections, editRevisionCount, editVersion, exportOfferRange, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, offersExport, requestTargetKey, requestText, threadEditList, type Learning, type RunChoice, type Task, type ThreadEdit } from "@scarlet/shared";
 import { currentRunChoice, PROJECT_MODEL_UNAVAILABLE } from "../../components/agent/AgentChip";
-import { ModelRecovery } from "../../components/agent/ModelRecovery";
+import { ModelRecovery, retryModelKey, ReviewModelProblem } from "../../components/agent/ModelRecovery";
+import { modelRequestError } from "../../components/agent/modelWarnings";
 import { MessageAttachments } from "../../components/agent/ComposerAttachments";
 import { ImagePreviewModal } from "../../components/ui/ImagePreviewModal";
 import { RequestMetrics, RunBundle, runEnded, Said, type RunRecovery } from "../../components/review/RunBundle";
@@ -23,6 +24,7 @@ import { firstCutDeliveries, isRecheck, isRedo, requestTarget, revisionTarget, t
 import { useKeptAfterStop } from "../../lib/revisionNotices";
 import { useClippedExpand, useSameItems } from "../../lib/uiHooks";
 import { useNearView } from "../../lib/useNearView";
+import { useHostsStore } from "../../stores/hosts";
 import { useProjectStore } from "../../stores/project";
 import { useShownCut } from "../../stores/shownCut";
 import { useSkillsStore } from "../../stores/skills";
@@ -244,7 +246,9 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   const { entries } = useMemo(() => threadConversation(thread, notes, events, firstCuts, handOffs), [thread, notes, events, firstCuts, handOffs]);
   // Why a press on one of this thread's requests failed (Stop, Resume, Retry), and which request. The line is that
   // request's own: it reads at the end of its block and goes where the block goes, above the message box too.
-  const [failed, setFailed] = useState<{ run: string; text: string }>();
+  const [failed, setFailed] = useState<{ run: string; text: string; model?: { choice?: RunChoice; key: string } }>();
+  const projectModel = useProjectStore(s => failed?.model && s.current?.project.chatModel);
+  const changedModel = useHostsStore(s => !!failed?.model && failed.model.key !== retryModelKey(s, projectModel, failed.model.choice));
   // The calls listed in the pass's open list. Held here and not on the pass's line: a request that moves between the
   // conversation and the place above the message box is mounted anew, and a list the editor opened must not close by
   // itself then. Which list is open is held by the workspace, for the same reason.
@@ -334,10 +338,19 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     hadPassLine.current = passLine;
   }, [passLine]); // eslint-disable-line react-hooks/exhaustive-deps
   // Each press starts clean: the last failure's line doesn't stay under a request once the same action works.
-  const attempt = (run: string, job: Promise<unknown>) => { setFailed(undefined); void job.catch(e => setFailed({ run, text: errorMessage(e) })); };
+  const attempt = (run: string, job: Promise<unknown>, choice?: RunChoice) => {
+    const project = useProjectStore.getState().current?.project.chatModel;
+    const hosts = useHostsStore.getState();
+    setFailed(undefined);
+    void job.catch(e => {
+      const issue = modelRequestError(e);
+      const model = issue ? { choice, key: retryModelKey(hosts, project, choice) } : undefined;
+      setFailed({ run, text: issue ?? errorMessage(e), model });
+    });
+  };
   // Nor once the request has moved on by itself: a Stop refused because the run had just ended has nothing left to press.
   const runStates = thread.tasks.map(t => `${t.id}:${t.state}`).join();
-  useEffect(() => setFailed(undefined), [runStates]);
+  useEffect(() => setFailed(undefined), [runStates, changedModel]);
 
   /** Something that belongs to no run: a note left on a change, a decision the engine recorded. Part of the request's own conversation. */
   const loose = (entry: ThreadEntry, i: number, trail?: ReactNode) => {
@@ -615,18 +628,24 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
       }
       else if (e.kind === "system" && e.taskId === task.id) {
         // The card's own row says it stopped or couldn't finish; only a specific reason adds to that.
-        if (!UNSAID.test(e.text)) said.push(<p key={i} className={`req-say is-note${e.tone === "bad" ? " is-bad" : ""}`}>{e.text}</p>);
         const action = e.action;
+        if (action && task.state === "failed" && task.context.reviewRepair && !task.startedAt) {
+          if (failed?.run !== run.root) said.push(<ReviewModelProblem key={i} task={task} fallback={e.text} />);
+        } else if (!UNSAID.test(e.text)) {
+          said.push(<p key={i} className={`req-say is-note${e.tone === "bad" ? " is-bad" : ""}`}>{e.text}</p>);
+        }
         // Asked again since, and done: picking the old one up would do the same work a second time. The same words
         // about another cut or edit were other work, and leave this one to pick up.
         const redone = [...allTasks, ...doneTranscriptions].some(t => t.state === "done" && Date.parse(t.createdAt ?? "") > Date.parse(task.createdAt ?? "") && requestText(t) === requestText(task)
           && requestTargetKey(t, threadChanges) === requestTargetKey(task, threadChanges));
         if (action && !redone) {
           const label = action.label === "Resume agent" ? "Resume" : "Retry";
+          const retryWith = (choice: RunChoice | null = currentRunChoice()) => attempt(run.root, retryTask(action.taskId, choice), choice ?? undefined);
+          const retry = () => retryWith();
           recovery = {
-            label, run: () => attempt(run.root, retryTask(action.taskId)),
-            alternative: action.access && <ModelRecovery task={task} reason={action.access} label={label}
-              onChoose={choice => attempt(run.root, retryTask(action.taskId, choice))} />,
+            label, run: retry,
+            controls: isProjectEditTask(task) ? <ModelRecovery task={task} reason={action.access} label={label}
+              onRetry={retry} onChoose={retryWith} /> : undefined,
           };
         }
       }

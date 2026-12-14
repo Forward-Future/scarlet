@@ -1,30 +1,27 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { usePopupState } from "../../lib/pageVisibility";
 import { Link, useMatch } from "react-router-dom";
-import { inspectSelectedModels, type RunChoice, type SelectedModelsReport, type Task } from "@scarlet/shared";
+import { inspectSelectedModels, type RunChoice, type Task } from "@scarlet/shared";
 import { activeDevice } from "../../lib/client";
 import { useActiveComputer } from "../../lib/activeComputer";
-import { readSettings } from "../../lib/settingsSaves";
 import { showsThisComputer } from "../../lib/computerApi";
-import { errorMessage } from "../../lib/requestError";
-import { useProjectStore } from "../../stores/project";
-import { isDesktop, type AgentPick, type HostStatus } from "../../lib/desktop";
-import { AGENT_LABEL, isConfiguredAgent, onlineAgents, useHostsStore } from "../../stores/hosts";
-import { modelChoices, selectVisibleModel, useModelPreferences, visibleModelChoices } from "../../stores/modelPicker";
+import { isDesktop, type HostStatus } from "../../lib/desktop";
+import { AGENT_LABEL, isConfiguredAgent, useHostsStore } from "../../stores/hosts";
+import { useAgentAvailability, useModelSelection } from "./useModelSelection";
+import { modelIssueSummary, relevantModelIssues } from "./modelWarnings";
 import { ModelSelectorPanel } from "./ModelSelectorPicker";
 import { ModelRefreshButton, ModelRefreshFeedback, useModelRefresh } from "./ModelRefresh";
 import { compactReasonLabel, describeHelperModels } from "./ModelSelectorParts";
 import { ComputerIcon } from "../ui/ComputerIcon";
 import { EffortDial, GaugeIcon } from "./ModelControls";
-import { describeModelOptions, effortLevel, normalizeSpeedTier, supportedOptions } from "./modelOptions";
+import { describeModelOptions, effortLevel } from "./modelOptions";
 import { providerShortName } from "./subscriptionQuota";
 import { useUiStore } from "../../stores/ui";
 import { AgentSignIn, AgentUpdate, canSignIn, useLocalHost } from "../shell/AgentSignIn";
 import { Icon } from "../ui/primitives";
 import { MENU_ITEM_CLASS } from "../shell/WorkspaceNavigation";
 
-export const PROJECT_MODEL_UNAVAILABLE = "This project’s model is unavailable. Choose another model.";
-export const NO_AGENT_REASON = "Sign in with Claude, ChatGPT or Google to let Scarlet edit";
+export { currentRunChoice, NO_AGENT_REASON, PROJECT_MODEL_UNAVAILABLE, useAgentAvailability } from "./useModelSelection";
 
 /** True when `choice` picks a different model, effort, or speed tier than `task` is currently set to run with. */
 export function runChoiceDiffers(task: Pick<Task, "agent" | "model" | "effort" | "fast" | "serviceTier">, choice: RunChoice): boolean {
@@ -43,66 +40,6 @@ export function resumeRunChoice(tasks: readonly Pick<Task, "state" | "resumesAft
   return choice && tasks.some(t => t.state === "queued" && (t.heldAfterFailures || t.resumesAfterProjectStop) && !t.startedAt && runChoiceDiffers(t, choice)) ? choice : undefined;
 }
 
-/** Which agent, model, effort and speed the next instruction goes to, resolved against what is online. */
-export function useAgentAvailability(scope: "app" | "project" = "app") {
-  const hosts = useHostsStore((s) => s.hosts);
-  const customOpenaiModels = useHostsStore((s) => s.customOpenaiModels);
-  const customClaudeModels = useHostsStore((s) => s.customClaudeModels);
-  const customGeminiModels = useHostsStore((s) => s.customGeminiModels);
-  const appModel = useUiStore((s) => s.agent);
-  const projectModel = useProjectStore(s => scope === "project" ? s.current?.project.chatModel : undefined);
-  const hidden = useModelPreferences((s) => s.hidden);
-  const shown = useModelPreferences((s) => s.shown);
-  const favorites = useModelPreferences((s) => s.favorites);
-  const tuningByModel = useModelPreferences((s) => s.tuningByModel);
-  return agentAvailability({ hosts, customOpenaiModels, customClaudeModels, customGeminiModels }, appModel,
-    { hidden, shown, favorites, tuningByModel }, projectModel);
-}
-
-/** Read the pick when an action runs. A control that doesn't display it can skip model-list subscriptions. */
-export function currentRunChoice() {
-  return agentAvailability(useHostsStore.getState(), useUiStore.getState().agent, useModelPreferences.getState(),
-    useProjectStore.getState().current?.project.chatModel).effective;
-}
-
-function agentAvailability(
-  { hosts, customOpenaiModels, customClaudeModels, customGeminiModels }: Pick<ReturnType<typeof useHostsStore.getState>,
-    "hosts" | "customOpenaiModels" | "customClaudeModels" | "customGeminiModels">,
-  appModel: AgentPick,
-  { hidden, shown, favorites, tuningByModel }: Pick<ReturnType<typeof useModelPreferences.getState>,
-    "hidden" | "shown" | "favorites" | "tuningByModel">,
-  projectModel?: AgentPick,
-) {
-  const pick = projectModel ?? appModel;
-  const agents = onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
-  const available = modelChoices(agents);
-  const choices = visibleModelChoices(available, pick, { hidden, shown, favorites });
-  // A project pinned to a local model must never silently send its next edit to a cloud provider.
-  const selected = !projectModel ? selectVisibleModel(choices, pick, agents, favorites)
-    : pick.model === undefined ? selectVisibleModel(choices.filter(m => m.agent === pick.agent), pick, agents)
-    : choices.find(m => m.agent === pick.agent && m.model === pick.model);
-  const same = pick.agent === selected?.agent && pick.model === selected?.model;
-  const remembered = selected ? tuningByModel[selected.key] : undefined;
-  const rawEffort = same ? pick.effort : remembered?.effort;
-  const rawTier = selected
-    ? normalizeSpeedTier(selected.agent, selected.profiles, same ? pick.serviceTier : remembered?.serviceTier)
-    : undefined;
-  const effective = selected ? {
-    agent: selected.agent,
-    model: selected.model,
-    ...supportedOptions(selected.profiles, rawEffort, rawTier),
-  } : null;
-  const hasConfiguredHost = hosts.some(h => h.agents.some(isConfiguredAgent));
-  // Every model a signed-in agent offers is listed, so one that offers none is one whose list couldn't be read.
-  const missing = !!projectModel && !selected;
-  const unavailableReason = missing ? PROJECT_MODEL_UNAVAILABLE
-    : available.length ? "Show a model in Settings to start an edit"
-    : agents.length ? "Couldn’t read the model list. Refresh models to try again."
-    : hasConfiguredHost ? "The model is offline" : NO_AGENT_REASON;
-  const needsSignIn = !missing && !agents.length && !hasConfiguredHost;
-  return { pick, missing, agents, choices, selected, effective, none: !effective, unavailableReason, hasCatalog: available.length > 0, hasConfiguredHost, needsSignIn };
-}
-
 /** A grid, so that why a sign-in failed, which AgentSignIn draws after its button, is a row under the name and the button. */
 function SignInRows({ agents }: { agents: HostStatus["agents"] }) {
   return agents.map((a) => (
@@ -111,23 +48,6 @@ function SignInRows({ agents }: { agents: HostStatus["agents"] }) {
       <AgentSignIn agent={a} compact />
     </div>
   ));
-}
-
-/** Group the work affected by one sign-in problem so the picker only names that account once. */
-function linkedWarnings(report: SelectedModelsReport) {
-  const issues = [
-    ...report.explicitHelperIssues,
-    ...report.activeHelperIssues.filter(issue => !issue.explicit),
-  ];
-  const lines = report.signedOutProviders.map(provider => {
-    const roles = issues.filter(issue => issue.agent === provider.id).map(issue => issue.roleLabel);
-    const status = provider.status === "invalid_key" ? "Invalid key" : "Signed out";
-    return [provider.label, status, roles.join(", ")].filter(Boolean).join(" · ");
-  });
-  for (const issue of issues) {
-    if (!report.signedOutProviders.some(provider => provider.id === issue.agent)) lines.push(issue.message);
-  }
-  return lines;
 }
 
 /** True when an online host just registered and hasn't published its first assistant scan yet. */
@@ -177,19 +97,10 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
 }) {
   const inProject = !!useMatch("/p/:id/*");
   const setSetupOpen = useUiStore((s) => s.setAgentSetupOpen);
+  const { pick, missing, agents, choices, selected, effective, none, unavailableReason, hasCatalog, hasConfiguredHost,
+    choose, saveError } = useModelSelection(modelScope);
   const hosts = useHostsStore((s) => s.hosts);
-  const { pick, missing, agents, choices, selected, effective, none, unavailableReason, hasCatalog, hasConfiguredHost } = useAgentAvailability(modelScope);
-  const projectId = useProjectStore(s => modelScope === "project" ? s.current?.id : undefined);
-  const [saveError, setSaveError] = useState("");
-  const lastSave = useRef(0);
-  useEffect(() => {
-    lastSave.current++;
-    setSaveError("");
-  }, [projectId]);
   const hostsReady = useHostsStore(s => s.status === "ready");
-  const tuningByModel = useModelPreferences((s) => s.tuningByModel);
-  const setModelTuning = useModelPreferences((s) => s.setModelTuning);
-  const setAppModel = useUiStore((s) => s.setAgent);
   const localHost = useLocalHost();
   const modelRefresh = useModelRefresh();
   const activeComputer = useActiveComputer();
@@ -197,19 +108,13 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   const [open, setOpen] = usePopupState(false);
 
   useEffect(() => {
-    if (!open) return;
-    let active = true;
-    void readSettings().then(r => {
-      if (active && r?.settings) useHostsStore.getState().applyModelSettings(r.settings);
-    }).catch(() => {});
-    return () => { active = false; };
+    if (open) void useHostsStore.getState().loadModelSettings();
   }, [open]);
 
   const trigger = useRef<HTMLButtonElement>(null);
 
   const remote = Boolean(activeDevice) && !showsThisComputer();
   const remoteComputerName = remote ? activeComputer.name : undefined;
-  const settingsTitle = remote ? "Model settings on this computer" : "Model settings";
   const discoveringHost = hasDiscoveringHost(hosts);
   const localAgents = remote ? [] : (localHost?.agents ?? []);
 
@@ -220,29 +125,18 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
     settings: modelSettings,
     computerName: remoteComputerName,
   });
-  const linkedIssues = remote && modelReport.hasScannedOnlineHost ? linkedWarnings(modelReport) : [];
-  const taskModelIssues = modelReport.explicitHelperIssues.filter((i) => i.role === "task");
+  const helpers = relevantModelIssues(modelReport);
+  const issues = missing && modelReport.mainIssue ? [modelReport.mainIssue, ...helpers] : helpers;
+  const linkedIssues = remote && modelReport.hasScannedOnlineHost ? [
+    modelIssueSummary(issues, remoteComputerName),
+    ...modelReport.signedOutProviders.filter(p => !issues.some(i => i.agent === p.id)).map(p =>
+      `${p.label} · ${p.status === "invalid_key" ? "Invalid key" : "Signed out"}`),
+  ].filter(Boolean) : [];
+  const taskModelIssues = helpers.filter(i => i.role === "task");
   const effectiveUnavailableReason = missing && modelReport.mainIssue
     ? `${modelReport.mainIssue.message} Choose another model.`
     : unavailableReason;
-  const helperWarning = (() => {
-    const active = modelReport.activeHelperIssues;
-    const explicit = modelReport.explicitHelperIssues;
-    if (active.length) {
-      const explicitActive = active.filter((i) => i.explicit);
-      if (explicitActive.length) return explicitActive.map((i) => i.message).join(" ");
-      // Combine auto vision + hearing warnings for the same signed-out provider into one crisp sentence.
-      if (active.length === 2 && active[0]!.agent && active[0]!.agent === active[1]!.agent) {
-        const provider = AGENT_LABEL[active[0]!.agent];
-        const where = remoteComputerName ? ` on ${remoteComputerName}` : "";
-        return `${provider} is signed out${where} — Vision and Hearing aren’t available.`;
-      }
-      return active.map((i) => i.message).join(" ");
-    }
-    if (explicit.length) return explicit.map((i) => i.message).join(" ");
-    if (linkedIssues.length) return `${linkedIssues.join(". ")} on ${remoteComputerName}.`;
-    return undefined;
-  })();
+  const helperWarning = modelIssueSummary(helpers, remoteComputerName) || linkedIssues.join(". ") || undefined;
 
   // Installed on this computer but not signed in yet: offer the one-click sign-in.
   const needsSignIn = localAgents.filter((a) => a.installed && canSignIn(a.id) && a.loggedIn === false && !agents.some((x) => x.id === a.id));
@@ -309,47 +203,6 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
     );
   }
 
-  const saveProjectModel = (chatModel: AgentPick) => {
-    if (!projectId) return;
-    const attempt = ++lastSave.current;
-    setSaveError("");
-    void useProjectStore.getState().updateProject({ chatModel }, projectId).catch(error => {
-      if (lastSave.current === attempt) setSaveError(`Couldn’t save this project’s model. ${errorMessage(error)}`);
-    });
-  };
-  const setAgent = projectId ? saveProjectModel : setAppModel;
-  // Switching away and back restores this project's tuning without changing the defaults for other projects.
-  const tuningKey = (key: string) => projectId ? JSON.stringify([projectId, key]) : key;
-  const choose = (next: Partial<typeof pick>) => {
-    const base = effective ?? pick;
-    const targetAgent = next.agent ?? base.agent;
-    const targetModel = "model" in next ? next.model : base.model;
-    const switchingModel = targetAgent !== base.agent || targetModel !== base.model;
-    const choice = choices.find(m => m.agent === targetAgent && m.model === targetModel);
-
-    if (switchingModel) {
-      // Capture the outgoing model's explicit tuning before switching away if not stored yet.
-      if (selected && effective && !(tuningKey(selected.key) in tuningByModel) && (effective.effort || effective.serviceTier)) {
-        setModelTuning(tuningKey(selected.key), { effort: effective.effort, serviceTier: effective.serviceTier });
-      }
-      const remembered = choice ? tuningByModel[tuningKey(choice.key)] ?? tuningByModel[choice.key] : undefined;
-      const rawEffort = "effort" in next ? next.effort : remembered?.effort;
-      const rawTier = choice
-        ? normalizeSpeedTier(choice.agent, choice.profiles, "serviceTier" in next ? next.serviceTier : remembered?.serviceTier)
-        : next.serviceTier;
-      const resolved = supportedOptions(choice?.profiles ?? [], rawEffort, rawTier, Boolean(next.serviceTier));
-      setAgent({ agent: targetAgent, model: targetModel, ...resolved });
-      return;
-    }
-
-    const merged = { ...base, ...next };
-    const normalizedTier = choice ? normalizeSpeedTier(choice.agent, choice.profiles, merged.serviceTier) : merged.serviceTier;
-    const resolved = supportedOptions(choice?.profiles ?? [], merged.effort, normalizedTier, Boolean(next.serviceTier));
-    if (choice) {
-      setModelTuning(tuningKey(choice.key), { effort: resolved.effort, serviceTier: resolved.serviceTier });
-    }
-    setAgent({ ...merged, ...resolved });
-  };
   const { efforts, dialEffort, effortSummary, effortTitle, speed, speedSummary, isNonStandardSpeed } = describeModelOptions(selected, effective);
   const connecting = remote && !agents.length && stillConnecting(hostsReady, localHost, discoveringHost, remote);
   const linkedOffline = remote && !agents.length && !connecting && !needsSetup;
@@ -435,7 +288,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
             <Link
               to="/settings#models"
               aria-label="Model settings"
-              title={settingsTitle}
+              title="Model settings"
               onClick={() => setOpen(false)}
               className="flex size-[26px] items-center justify-center rounded-md text-muted transition-colors hover:bg-raised hover:text-fg"
             >
@@ -486,14 +339,14 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
           {linkedWarning && (
             <div data-linked-warnings role="status" className="max-h-36 shrink-0 overflow-y-auto border-t border-line/60 px-3 py-2 text-[12px] text-warn break-words">
               {linkedIssues.map((line, index) => <p key={index}>{line}</p>)}
-              {missing && !modelReport.signedOutProviders.some(provider => provider.id === pick.agent) && (
-                <p>{modelReport.mainIssue?.message ?? "This project’s model is unavailable."}</p>
+              {missing && !modelReport.mainIssue && (
+                <p>This project’s model is unavailable.</p>
               )}
               <p className="text-muted">
-                {missing && choices.length > 0 && "Choose another model. "}
-                {modelReport.signedOutProviders.some(provider => provider.status === "signed_out") || (needsSetup && !linkedIssues.length)
-                  ? `Sign in on ${remoteComputerName} in Scarlet’s Settings → Models & accounts.`
-                  : `Check Settings → Models & accounts in Scarlet on ${remoteComputerName}.`}
+                {missing && choices.length > 0 ? "Choose another model for this project."
+                  : modelReport.signedOutProviders.some(provider => provider.status === "signed_out") || (needsSetup && !linkedIssues.length)
+                    ? `Sign in on ${remoteComputerName} in Scarlet’s Settings → Models & accounts.`
+                    : "Check Settings → Models & accounts."}
               </p>
             </div>
           )}
@@ -502,7 +355,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
               {showRefresh && (
                 <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
                   <ModelRefreshButton action={modelRefresh} />
-                  {!choices.length && <Link to="/settings#models" title={settingsTitle} className="text-[12px] whitespace-nowrap text-muted hover:text-fg" onClick={() => setOpen(false)}>Model settings</Link>}
+                  {!choices.length && <Link to="/settings#models" title="Model settings" className="text-[12px] whitespace-nowrap text-muted hover:text-fg" onClick={() => setOpen(false)}>Model settings</Link>}
                 </div>
               )}
               <ModelRefreshFeedback action={modelRefresh} />

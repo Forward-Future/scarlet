@@ -56,7 +56,7 @@ export function Said({ text, lead, trail, className, fixed, full, children }: { 
 export interface RunRecovery {
   label: string;
   run(): void;
-  alternative?: ReactNode;
+  controls?: ReactNode;
 }
 
 /**
@@ -481,10 +481,8 @@ function FinishedRun({ task, events, attempts, changes, showStages, onExpandHist
   const state = runEnded(task);
   const aside = usage?.totalTokens ? <Tokens usage={usage} /> : undefined;
   const rows = result?.(aside);
-  const controls = !paused && recovery && <>
-    <button type="button" className="simple-link req-recover" onClick={recovery.run}>{recovery.label}</button>
-    {recovery.alternative}
-  </>;
+  const controls = !paused && recovery && (recovery.controls ??
+    <button type="button" className="simple-link req-recover" onClick={recovery.run}>{recovery.label}</button>);
   // A run that couldn't finish can be reported from here, with what went wrong.
   const report = failed && <ReportLink className="simple-link req-recover" about={`Couldn’t finish${task.error ? `: ${task.error}` : ""}`} />;
   const made = summary ?? (state ? stoppedSummary(task, finalChange) : runSummary(task, finalChange));
@@ -535,12 +533,13 @@ const PICKING_UP = "Picking up where it left off";
  */
 export function runEnded(task: Task) {
   return taskNeedsTranscripts(task) ? `Needs ${task.needsTranscripts!.length > 1 ? "transcripts" : "transcript"}`
-    : task.state === "cancelled" ? "Stopped" : task.state === "failed" ? "Couldn’t finish" : undefined;
+    : task.state === "cancelled" ? "Stopped" : task.state !== "failed" ? undefined
+    : task.context.reviewRepair ? "Couldn’t apply review fixes" : "Couldn’t finish";
 }
 
 /** What a run that stopped early still made, if anything. */
 function stoppedSummary(task: Task, change?: Change) {
-  return change ? runSummary({ ...task, state: "done" }, change) : "Nothing saved";
+  return change ? runSummary({ ...task, state: "done" }, change) : task.context.reviewRepair ? "Your edit is saved" : "Nothing saved";
 }
 
 /** The steps worth a row: a look at the project and a scan say nothing the stages don't. */

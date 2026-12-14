@@ -98,6 +98,18 @@ describe("buildThreads", () => {
     expect(kinds.filter((k) => k === "change")).toHaveLength(2);
   });
 
+  it("shows the review repair once when the retry result already names it", () => {
+    const instruction = "Fix problems found in final review";
+    const repair = task("repair", "done", { instruction, summary: instruction, changeIds: ["repair-change"],
+      createdBy: { type: "scarlet", name: "Scarlet" }, context: { threadId: "original",
+        reviewRepair: { asked: "Edit the interview", version: "v1", reviewId: "review", answers: [],
+          findings: [{ start: 4, check: "Repeated word" }] } } });
+    const changes = [change("repair-change", "approved", { taskId: repair.id, description: instruction })];
+    const [thread] = buildThreads({ tasks: [task("original", "done"), repair], changes, notes: [] });
+    const { entries } = threadConversation(thread!, []);
+    expect(entries.filter(e => e.taskId === repair.id).map(e => e.kind)).toEqual(["change"]);
+  });
+
   it("hides the automatic first-cut request but keeps the editor’s own instructions", () => {
     const instruction = "Make a first cut from this project’s footage and send it to me for review.";
     const first = task("first", "running", { instruction, context: { message: "Make first cut" } });

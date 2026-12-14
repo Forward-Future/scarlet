@@ -136,7 +136,7 @@ it.each(["local", "linked"])("opens Models & accounts in one click from a %s pro
   const picker = container.querySelector('[aria-label="Model selector"]')!;
   expect(!!picker.querySelector("[data-model-computer]")).toBe(computer === "linked");
   const settings = picker.querySelector<HTMLElement>('[aria-label="Model settings"]')!;
-  expect(settings.title).toBe(computer === "linked" ? "Model settings on this computer" : "Model settings");
+  expect(settings.title).toBe("Model settings");
   expect(settings.hasAttribute("aria-haspopup")).toBe(false);
   await act(async () => settings.click());
   expect(router.state.location).toMatchObject({ pathname: "/settings", hash: "#models" });
@@ -1580,7 +1580,7 @@ it("keeps setup and refresh in the linked picker when no account is signed in", 
   await act(() => trigger.click());
   const picker = container.querySelector('[aria-label="Model selector"]')!;
   expect(picker.querySelector("[data-linked-warnings]")?.textContent).toContain("Sign in on ");
-  expect(picker.querySelector('a[href="/settings#models"]')?.getAttribute("title")).toBe("Model settings on this computer");
+  expect(picker.querySelector('a[href="/settings#models"]')?.getAttribute("title")).toBe("Model settings");
   expect(useUiStore.getState().agentSetupOpen).toBe(false);
   const ready = buildDb().hosts[0]!;
   readHosts.mockResolvedValue({ hosts: [{ ...ready, agents: ready.agents.filter(agent => agent.loggedIn) }] });
@@ -1590,4 +1590,48 @@ it("keeps setup and refresh in the linked picker when no account is signed in", 
   expect(picker.querySelector('[role="radio"]')).toBeTruthy();
   expect(picker.querySelector("[data-linked-warnings]")).toBeNull();
   expect(picker.querySelector("[data-model-helpers]")).toBeNull();
+});
+
+it("replaces an unavailable project model on a linked computer while helpers are unavailable", async () => {
+  const host = modelHost([]);
+  host.agents = [
+    { id: "gemini", installed: true, loggedIn: true, models: ["example"], modelLabels: { example: "Gemini Example" },
+      modelOptions: { example: { efforts: [], speeds: [], inputModalities: ["audio", "video"] } } },
+    { id: "claude", installed: true, loggedIn: true, models: ["opus"] },
+  ];
+  const { container, root } = setupModelRefresh(host);
+  const previous = useProjectStore.getState();
+  onTestFinished(async () => { await act(() => useProjectStore.setState(previous, true)); });
+  const project = { ...buildDb().projects[0]!, chatModel: { agent: "codex" as const, model: "missing" } };
+  useProjectStore.setState({ current: { id: project.id, project, timeline: null, media: [], changes: [],
+    notes: [], renders: [], tasks: [], taskEvents: {} } });
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue("2f1b15a7-5282-4989-9b16-2fb18f7114c5");
+  const settings = { ...buildDb().settings, listening: "codex:missing", watching: "codex:missing" };
+  useHostsStore.setState({ modelSettings: settings });
+  vi.spyOn(api, "settings").mockResolvedValue({ settings });
+  const save = vi.spyOn(api, "updateProject").mockImplementation(async (_, body) => ({
+    project: { ...project, chatModel: body.chatModel },
+  }));
+  await act(() => root.render(<MemoryRouter><AgentChip variant="header" modelScope="project" /></MemoryRouter>));
+  const button = container.querySelector<HTMLButtonElement>(".simple-model")!;
+  expect(button.textContent).toContain("Choose model");
+  await act(async () => button.click());
+  const warnings = () => container.querySelector("[data-linked-warnings]")?.textContent ?? "";
+  expect(warnings()).toMatch(/Vision.*Hearing.*Choose another model/);
+  expect(warnings().match(/missing/g)).toHaveLength(1);
+  expect(warnings().match(/Linked device/g)).toHaveLength(1);
+  const choice = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent?.includes("Gemini Example"))!;
+  await act(async () => choice.click());
+  expect(save).toHaveBeenCalledWith(project.id, { chatModel: expect.objectContaining({ agent: "gemini", model: "example" }) });
+  expect(button.title).toContain("Gemini Example");
+  expect(button.textContent).not.toContain("Choose model");
+  expect(choice.getAttribute("aria-checked")).toBe("true");
+  expect(warnings()).not.toMatch(/Vision|Hearing|Choose another model/);
+  expect(button.title).not.toMatch(/missing/);
+  expect(button.querySelector(".menu-dot")).toBeNull();
+  await act(async () => useHostsStore.getState().applyModelSettings({ ...settings, taskModels: [
+    { id: "titles", name: "Titles", model: "codex:missing", description: "Titles" },
+  ] }));
+  expect(warnings()).toContain("Titles");
+  expect(warnings()).not.toMatch(/Vision|Hearing/);
 });

@@ -44,6 +44,9 @@ export { selectHeadRender, selectRender };
 type Status = "idle" | "loading" | "ready" | "error";
 
 export interface ProjectData {
+  /** Shared by the chat header and Settings, which can close before the save finishes. */
+  savingModel?: boolean;
+  modelSaveError?: string;
   playbackWindows?: boolean;
   /** Live pressure on the computer hosting this project, never restored from a saved tab. */
   resources?: ResourcePressure;
@@ -172,6 +175,10 @@ function currentAgents() {
   return onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
 }
 
+function sameChatModel(a: Project["chatModel"], b: Project["chatModel"]) {
+  return a?.agent === b?.agent && a?.model === b?.model && a?.effort === b?.effort && a?.serviceTier === b?.serviceTier;
+}
+
 /** Read once when the editor creates the project. */
 export function newProjectDefaults(agents: OnlineAgent[] = currentAgents()) {
   const chatModel = newProjectModel(useUiStore.getState().agent, agents, useModelPreferences.getState());
@@ -259,7 +266,11 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
   });
   const patch = (projectId: string, fn: (d: ProjectData) => Partial<ProjectData>) => {
     const cur = get().current;
-    if (cur?.id === projectId) set({ current: { ...cur, ...fn(cur) } });
+    if (cur?.id !== projectId) return;
+    const current = { ...cur, ...fn(cur) };
+    // Keep a failed save through unrelated edits, but never carry it onto another computer's new choice.
+    if (cur.modelSaveError && !sameChatModel(cur.project.chatModel, current.project.chatModel)) current.modelSaveError = undefined;
+    set({ current });
   };
   const updateMedia = (projectId: string, media: MediaAsset) => {
     const cur = get().current;
@@ -276,18 +287,28 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     const request = previous ? previous.request.then(send, send) : send();
     const choice = body.chatModel;
     modelWrites.set(projectId, { choice, request });
-    patch(projectId, d => ({ project: showHeld(heldFor(d)) }));
+    patch(projectId, d => ({ project: showHeld(heldFor(d)), savingModel: true, modelSaveError: undefined }));
+    let failure: string | undefined;
     try {
       const { project } = await request;
       // Older engines accept an update but discard fields they don't understand.
-      const saved = project.chatModel;
-      if (saved?.agent !== choice?.agent || saved?.model !== choice?.model ||
-        saved?.effort !== choice?.effort || saved?.serviceTier !== choice?.serviceTier) {
+      if (!sameChatModel(project.chatModel, choice)) {
         throw new Error("Update Scarlet on the computer hosting this project to save its model.");
       }
       return { project };
+    } catch (error) {
+      failure = `Couldn’t save this project’s model. ${errorMessage(error)}`;
+      throw error;
     } finally {
-      if (modelWrites.get(projectId)?.request === request) modelWrites.delete(projectId);
+      if (modelWrites.get(projectId)?.request === request) {
+        modelWrites.delete(projectId);
+        patch(projectId, d => {
+          if (!failure) return { savingModel: false };
+          // A socket update may have confirmed the same choice before the save reply timed out.
+          const project = showHeld(heldFor(d));
+          return { project, savingModel: false, modelSaveError: sameChatModel(project.chatModel, choice) ? undefined : failure };
+        });
+      }
     }
   };
   const addToLibrary = (project: Project, mediaCount: number) => {
@@ -592,6 +613,8 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           status: "ready", error: null, errorStatus: null, errorCode: null, missingProjectId: null,
           current: {
             id, project, timeline, ...playback, playbackWindows: detail.playbackWindows, resources: prev?.resources,
+            savingModel: modelWrites.has(id),
+            modelSaveError: sameChatModel(prev?.project.chatModel, project.chatModel) ? prev?.modelSaveError : undefined,
             changes: prev?.changes ?? [], notes: prev?.notes ?? [], learnings: prev?.learnings, tasks: prev?.tasks ?? [],
             learningsStatus: prev?.learnings ? undefined : "loading",
             // Keep the hand-off links with the held totals so a reconnect never counts a child twice.
@@ -871,7 +894,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         if (body.settings && get().current?.id === projectId) void get().loadBranches().catch(() => {});
       } catch (err) {
         // A timeline or settings update can arrive during the request. Drop only the failed optimistic changes.
-        if (rename || body.chatModel !== undefined) patch(projectId, d => {
+        if (rename) patch(projectId, d => {
           const h = heldFor(d);
           if (h.rename === rename) h.rename = undefined;
           return { project: showHeld(h) };

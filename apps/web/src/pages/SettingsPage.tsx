@@ -719,7 +719,7 @@ export function SettingsPage() {
             {tab === "connections" && <LinkedDevicesSettings />}
             {tab === "models" && (
               <>
-                <ModelSettings />
+                <ModelSettings projectOpen={!!liveProject} />
                 <SettingsCards height={480}>
                   <SettingsRevision.Provider value={revision}>
                     <TaskModelsSettings sync={devices?.librarySync?.taskModelSync} syncFailed={!!deviceError} />

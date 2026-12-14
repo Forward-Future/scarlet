@@ -33,7 +33,7 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
       { label: "Import & Export", target: "#import-export", keywords: "share skills styles preferences kit history undo looks transitions LUTs" },
     ],
     models: [
-      { label: "Model selector", target: "#model-selector", keywords: "default new projects favorites hidden show refresh" },
+      { label: "Model selector", target: "#model-selector", keywords: "current project model change effort speed default new projects favorites hidden show refresh" },
       { label: "Task models", target: labelled("task-models"), keywords: "editing tasks motion graphics add task saved configurations presets" },
       { label: "Hearing", target: labelled("hearing"), keywords: "audio sound listening" },
       { label: "Vision", target: labelled("vision"), keywords: "watch video" },

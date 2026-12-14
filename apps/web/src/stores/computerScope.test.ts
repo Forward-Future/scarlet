@@ -46,6 +46,22 @@ it("shows this computer's lists in Settings, and the project's again at once on 
   await vi.waitFor(() => expect(w.asked.filter(a => a === "studio hosts")).toHaveLength(2));
 });
 
+it("holds on to new project models reported during a refresh and ignores replies after leaving Settings", async () => {
+  const w = await remoteWindow();
+  await w.hosts.getState().load();
+  w.showThisComputer(true);
+  const studio = { ...buildDb().hosts[0]!, id: "host_studio", online: true };
+  const read = w.refreshLinkedProjectCatalog();
+  w.applyLinkedProjectHost(studio);
+  await read;
+  expect(w.useLinkedProjectCatalog.getState().hosts).toEqual([studio]);
+  const late = w.refreshLinkedProjectCatalog();
+  w.showThisComputer(false);
+  expect(w.hosts.getState().hosts).toEqual([studio]);
+  await late;
+  expect(w.useLinkedProjectCatalog.getState().hosts).toEqual([studio]);
+});
+
 it("keeps this computer’s prompt suggestions out of a project on another computer", async () => {
   const w = await remoteWindow();
   const { useUiStore } = await import("./ui");

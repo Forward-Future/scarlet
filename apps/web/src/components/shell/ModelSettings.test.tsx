@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act } from "react";
+import { selectOption } from "../../../test/selectOption";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
@@ -9,9 +10,115 @@ import { useHostsStore } from "../../stores/hosts";
 import { useUiStore } from "../../stores/ui";
 import { useModelPreferences } from "../../stores/modelPicker";
 import { api } from "../../lib/client";
+import * as client from "../../lib/client";
+import { useProjectStore } from "../../stores/project";
+import { showThisComputer } from "../../stores/computerScope";
+import { AgentChip } from "../agent/AgentChip";
 import { desktop, type HostStatus } from "../../lib/desktop";
 import { TaskModelsSettings } from "./TaskModelsSettings";
 import { ModelSettings } from "./ModelSettings";
+
+it.each(["local", "linked"])("shares the %s project's choice and tuning with the chat header, separately from new projects", async computer => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const before = useProjectStore.getState(), hosts = useHostsStore.getState(), prefs = useModelPreferences.getState();
+  const project = { ...buildDb().projects[0]!, name: "Interview", chatModel: { agent: "codex" as const, model: "missing" } };
+  const current = { id: project.id, project, timeline: null, media: [], changes: [], notes: [], renders: [], tasks: [], taskEvents: {} };
+  const projectHost = { ...buildDb().hosts[0]!, online: true, agents: [{
+    id: "claude" as const, installed: true, loggedIn: true, models: ["opus", "sonnet"], modelLabels: { opus: "Opus", sonnet: "Sonnet" },
+    modelOptions: { opus: { efforts: [{ id: "low" }, { id: "high" }], speeds: [{ id: "standard" }, { id: "fast" }] } },
+  }] };
+  const here = { ...projectHost, agents: [{ id: "ollama" as const, installed: true, loggedIn: true, models: ["local"] }] };
+  const defaultProjectModel = computer === "linked" ? { agent: "ollama" as const, model: "local" } : { agent: "claude" as const, model: "sonnet" };
+  const studio = "11111111-1111-4111-8111-111111111111";
+  const save = vi.spyOn(api, "updateProject").mockImplementation(async (_, body) => ({ project: { ...project, chatModel: body.chatModel } }));
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: buildDb().settings });
+  vi.spyOn(api, "hosts").mockResolvedValue({ hosts: [projectHost] });
+  useProjectStore.setState({ current });
+  useHostsStore.setState({ hosts: [projectHost], status: "ready", error: null });
+  useModelPreferences.setState({ defaultProjectModel, shown: ["claude:sonnet"],
+    hidden: computer === "linked" ? ["claude:opus"] : [], favorites: [], tuningByModel: {} });
+  const el = document.createElement("div");
+  const root = createRoot(el);
+  document.body.append(el);
+  const visit = async (settings: boolean) => {
+    await act(async () => {
+      if (computer === "linked") showThisComputer(settings);
+      root.render(<MemoryRouter>{settings ? <ModelSettings projectOpen /> : <AgentChip modelScope="project" variant="header" />}</MemoryRouter>);
+    });
+  };
+  const button = (selector: string) => el.querySelector<HTMLButtonElement>(selector)!;
+  const click = (selector: string) => act(async () => button(selector).click());
+  try {
+    if (computer === "linked") {
+      vi.spyOn(client, "activeDevice", "get").mockReturnValue(studio);
+      localStorage.setItem("scarlet.device." + studio, "Mac Studio");
+      const local = Object.create(api);
+      local.hosts = async () => ({ hosts: [here] });
+      vi.spyOn(client, "localApi").mockReturnValue(local);
+      vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+      vi.spyOn(api, "styleGuides").mockResolvedValue({ styleGuides: [] });
+    }
+    await visit(true);
+    expect(el.querySelector("#current-project-model")).not.toBeNull();
+    expect(el.textContent).toContain("Interview");
+    const source = button('[aria-label="Show models from"]');
+    if (computer === "linked") {
+      expect(source?.textContent).toContain("Mac Studio");
+      const toggle = button('[aria-label="Show Claude Code · Opus in selector"]');
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+      await act(() => toggle.click());
+      expect(button('[aria-label="Show Claude Code · Opus in selector"]').getAttribute("aria-checked")).toBe("true");
+      expect(el.querySelector('[aria-label="Show Ollama · local in selector"]')).toBeNull();
+      await selectOption(source, "This computer");
+      expect(el.querySelector('[aria-label="Show Ollama · local in selector"]')).not.toBeNull();
+      expect(el.querySelector('[aria-label="Show Claude Code · Opus in selector"]')).toBeNull();
+      expect(save).not.toHaveBeenCalled();
+    } else expect(source).toBeNull();
+    expect(button("#default-project-model").textContent).toContain(computer === "linked" ? "local" : "Sonnet");
+    expect(button("#current-project-model").textContent).toContain("unavailable");
+    await click("#current-project-model");
+    expect(el.querySelector('[role="dialog"]')!.textContent).not.toContain("local");
+    await click('[aria-label="Claude Code · Opus"]');
+    await click('[aria-label="Tune Opus options"]');
+    await click('[aria-label="Effort"] [role="radio"]:last-child');
+    await click('[aria-label="Speed"] [role="radio"]:last-child');
+    const tuned = { agent: "claude", model: "opus", effort: "high", serviceTier: "fast" };
+    expect(save).toHaveBeenLastCalledWith(project.id, { chatModel: tuned });
+    expect(useProjectStore.getState().current?.project.chatModel).toEqual(tuned);
+    await visit(false);
+    expect(button(".simple-model").title).toContain("Opus · High effort · Fast");
+    await click(".simple-model");
+    await click('[aria-label="Claude Code · Sonnet"]');
+    await visit(true);
+    expect(button("#current-project-model").textContent).toBe("Sonnet");
+    await click("#current-project-model");
+    await click('[aria-label="Claude Code · Opus"]');
+    expect(save).toHaveBeenLastCalledWith(project.id, { chatModel: tuned });
+    expect(useModelPreferences.getState().defaultProjectModel).toEqual(defaultProjectModel);
+    let reject!: (error: Error) => void;
+    save.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+    await click('[aria-label="Claude Code · Sonnet"]');
+    expect(useProjectStore.getState().current?.savingModel).toBe(true);
+    await visit(false);
+    await act(async () => reject(new Error("Connection lost.")));
+    expect(button(".simple-model").title).toContain("Connection lost.");
+    expect(useProjectStore.getState().current?.savingModel).toBeFalsy();
+    await visit(true);
+    expect(button("#current-project-model").textContent).toContain("Opus");
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain("Connection lost.");
+    await act(() => root.render(<MemoryRouter><ModelSettings /></MemoryRouter>));
+    expect(el.querySelector("#current-project-model")).toBeNull();
+  } finally {
+    await act(async () => { root.unmount(); showThisComputer(false); });
+    el.remove();
+    localStorage.removeItem("scarlet.device." + studio);
+    useProjectStore.setState(before, true);
+    useHostsStore.setState(hosts, true);
+    useModelPreferences.setState(prefs, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
 
 it("sets a persistent default for new projects with the full model selector and effort/speed tuning without changing the editor model", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

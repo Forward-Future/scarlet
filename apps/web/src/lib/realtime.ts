@@ -10,6 +10,7 @@ import { showsThisComputer } from "./computerApi";
 import { appLog, errorName, withoutAddresses } from "./appLog";
 import { reportImportCheck } from "./upload";
 import { useHostsStore } from "../stores/hosts";
+import { applyLinkedProjectHost } from "../stores/computerScope";
 import { closeTrashedTab, tabKey } from "../stores/projectTabs";
 import { useProjectStore } from "../stores/project";
 import { useSkillsStore } from "../stores/skills";
@@ -253,6 +254,8 @@ function connect() {
         confirmedProjectId = parsed.data.found ? currentProjectId : null;
         pendingSubscription?.finish();
       }
+    } else if (showsThisComputer() && parsed.data.type === "host.updated") {
+      applyLinkedProjectHost(parsed.data.host);
     } else if (!showsThisComputer() || !OWN_NEWS.has(parsed.data.type)) dispatchWsEvent(parsed.data);
   };
   ws.onclose = (e) => {
