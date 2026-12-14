@@ -201,10 +201,14 @@ export const Task = z.object({
       sample: z.literal(true).optional(),
       /** A watch_review_check that is the request's final review: it watches and hears what the request changed, not only what watch-throughs found. */
       finalReview: z.literal(true).optional(),
+      /** The completed request placed supporting pictures on the reviewed timeline. */
+      pictureReview: z.literal(true).optional(),
       /** One editing pass for a completed final review. Observations are on the reviewed version, never cut edges. */
       reviewRepair: z.object({
         reviewId: Id,
         version: Id,
+        /** The exact marked picture ranges on the reviewed version, before rounding for playback. */
+        pictureScope: z.array(TimeRange).optional(),
         asked: z.string(),
         answers: z.array(z.object({ question: z.string(), answer: z.string() })),
         findings: z.array(z.object({
@@ -662,7 +666,7 @@ export const CreateTaskRequest = z.object({
   serviceTier: AgentOptionId.optional(),
   instruction: z.string().min(1),
   voiceTranscript: z.string().optional(),
-  context: Task.shape.context.removeDefault().omit({ dialogueOperation: true, dialogueRange: true, layers: true, reviewRepair: true, projectChoiceAtDispatch: true }).optional(),
+  context: Task.shape.context.removeDefault().omit({ dialogueOperation: true, dialogueRange: true, layers: true, pictureReview: true, reviewRepair: true, projectChoiceAtDispatch: true }).optional(),
 });
 export type CreateTaskRequest = z.infer<typeof CreateTaskRequest>;
 

@@ -1,5 +1,5 @@
 import { mapSpotAcrossTimelines, requestText, selectedRange, type Task } from "@scarlet/shared";
-import { subtractRanges, timelineDuration, unplayedRanges, type Timeline, type TimelineOp } from "@scarlet/timeline";
+import { sameJson, subtractRanges, timelineDuration, unplayedRanges, type Timeline, type TimelineOp, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict, HttpError } from "../errors.js";
 import { assertSelectedModelsAvailable } from "./modelValidation.js";
@@ -15,7 +15,7 @@ export type Repairs = NonNullable<Task["context"]["reviewRepair"]>["findings"];
 
 /** Findings describe what played, not the exact frames to remove. Let one editing run inspect them together and
  * use the same tools, model and review settings as the request. It takes a normal turn in the project's queue. */
-export function queueRepairs(ctx: Ctx, task: Task, check: Task, findings: Repairs) {
+export function queueRepairs(ctx: Ctx, task: Task, check: Task, findings: Repairs, pictureScope?: TimeRange[]) {
   const version = check.context.version;
   if (!version || !findings.length || task.createdBy.type !== "human" || task.agent === "api") return;
   // The spoken-directions check can finish beside the watch-through. Add its evidence to the same queued
@@ -34,7 +34,9 @@ export function queueRepairs(ctx: Ctx, task: Task, check: Task, findings: Repair
     return true;
   });
   if (!findings.length) return;
-  const waiting = existing.find(t => t.state === "queued" && !t.startedAt && !t.resumeRootId);
+  // A spoken direction and a marked visual review can have different permission to remove footage.
+  const waiting = existing.find(t => t.state === "queued" && !t.startedAt && !t.resumeRootId &&
+    sameJson(t.context.reviewRepair?.pictureScope, pictureScope));
   if (waiting) {
     const repair = waiting.context.reviewRepair!;
     saveTask(ctx, { ...waiting, context: { ...waiting.context, reviewRepair: { ...repair, findings: [...repair.findings, ...findings] } } });
@@ -66,7 +68,7 @@ export function queueRepairs(ctx: Ctx, task: Task, check: Task, findings: Repair
       dialogueOperation: local ? "local-pauses" : "none", dialogueRange: c.dialogueRange,
       ...(selectedRange(c) || local ? { time: c.time, end: c.end, mediaId: c.mediaId, version: c.version } : {}),
       markedRange: c.markedRange, layers: ["footage"],
-      reviewRepair: { reviewId: check.id, version, asked: root.context.asked ?? requestText(root), answers: requestAnswers(ctx, task), findings },
+      reviewRepair: { reviewId: check.id, version, pictureScope, asked: root.context.asked ?? requestText(root), answers: requestAnswers(ctx, task), findings },
     },
   });
   // A signed-out editor must not block the queue. Keep the findings on a retryable request.
@@ -104,9 +106,20 @@ export function guardReviewRepair(ctx: Ctx, task: Task, head: string, before: Ti
   const fps = ctx.repos.projects.header(task.projectId)?.settings.fps;
   const map = mapSpotAcrossTimelines(id => id === repair.version ? reviewed : before, fps);
   const mapped = repair.findings.flatMap(f => {
-    const range = map({ start: Math.max(0, f.start - REVIEW_HANDLE), end: Math.min(duration, (f.end ?? f.start) + REVIEW_HANDLE) },
-      repair.version, before.version);
-    return range ? [range] : [];
+    // Match the finding on the reviewer's millisecond clock. Keep its handles inside
+    // that exact placement, even if another use of the selected source is nearby.
+    const mark = repair.pictureScope?.find(r => +r.start.toFixed(3) <= f.start && f.start < +r.end.toFixed(3));
+    if (repair.pictureScope && !mark) return [];
+    const start = Math.max(mark?.start ?? 0, f.start - REVIEW_HANDLE);
+    const end = Math.min(mark?.end ?? duration, (f.end ?? f.start) + REVIEW_HANDLE);
+    const range = map({ start, end }, repair.version, before.version);
+    if (!range) return [];
+    if (mark && before.version !== repair.version) {
+      // One copy may have been removed since review. Its source can still map to another copy.
+      const back = map(range, before.version, repair.version);
+      if (!back || Math.abs(back.start - start) > 1e-6 || Math.abs(back.end - end) > 1e-6) return [];
+    }
+    return [range];
   });
   // Projecting just the endpoints can straddle a section inserted after the review.
   const allowed = before.version === repair.version ? mapped : subtractRanges(mapped, unplayedRanges(before, reviewed, fps));

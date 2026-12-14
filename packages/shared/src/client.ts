@@ -3,6 +3,7 @@
  * browsers (uses global fetch). Used by the web UI, MCP server and agent host.
  */
 import type { FilesOnTheWay } from "./devices.js";
+import type { PictureReview } from "./inspection.js";
 import type { MediaPreferenceRequest, WatchedFolder } from "./api.js";
 import type { EditReviewRequest, UsageCheckpoint } from "./telemetry.js";
 import type { GenerateImageRequest, ImageGenerateResult, Listener, ListenResult, SubmittedImageMeta, WatchResult } from "./capabilities.js";
@@ -173,6 +174,9 @@ export class ScarletClient extends ClientTransport {
 
   contactSheet(projectId: string, request: z.input<typeof SheetRequest>, signal?: AbortSignal) {
     return this.request<InspectionResult>("POST", `/projects/${encodeURIComponent(projectId)}/contact-sheet`, request, { signal });
+  }
+  pictureReview(taskId: string) {
+    return this.withResource("tasks", taskId, path => this.get<PictureReview>(path + "/picture-review"));
   }
   /** Frames of an edit at the given timeline seconds, with unsaved `ops` applied to the version first. */
   timelinePictures(projectId: string, request: z.input<typeof TimelinePicturesRequest>, signal?: AbortSignal) {
