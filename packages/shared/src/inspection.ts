@@ -232,7 +232,10 @@ export const SheetOptions = {
 };
 export const SheetRequest = z.object({
   ...SheetOptions, mediaId: z.string().min(1).optional(), version: z.string().min(1).optional(),
+  overview: z.literal(true).optional(),
 }).refine(v => !v.mediaId || !v.version, "Choose source mediaId or timeline version")
+  .refine(v => !v.overview || (v.version && v.version !== "head" && v.mode === "uniform" && v.count === 4 &&
+    v.focus === undefined && v.to - v.from <= SCENE_SHEET_SECONDS + WINDOW_SLACK), "Use a bounded placement on the reviewed version")
   .refine(v => v.to > v.from, "Choose a window that ends after it starts")
   .refine(v => v.mode !== "scene" || v.to - v.from <= SCENE_SHEET_SECONDS + WINDOW_SLACK, `Look for shot changes in windows up to ${SCENE_SHEET_SECONDS} seconds`)
   .refine(v => v.mode !== "activity" || v.to <= v.from + 12 + WINDOW_SLACK, "Check screen activity in windows up to twelve seconds")
@@ -387,6 +390,21 @@ export interface CutEvent extends TimeRange {
   kind: "black" | "freeze" | "level-rise" | "level-drop";
   deltaDb?: number;
 }
+export type ReviewPose = { at: number; x: number; y: number; scale: number; rotation: number };
+export type ReviewMove = { from: ReviewPose; to: ReviewPose };
+export type ReviewPassage = TimeRange & { transcript?: string };
+export interface PictureReview {
+  version: string;
+  moves: ReviewMove[];
+  movesTruncated?: true;
+  rows: Array<ReviewPassage & {
+    kind: "graphic" | "image" | "video" | "camera";
+    before?: ReviewPassage;
+    after?: ReviewPassage;
+    framing: ReviewPose[];
+  }>;
+}
+
 export interface InspectionWindow {
   label: string;
   clock: "source" | "timeline";

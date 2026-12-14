@@ -16,7 +16,7 @@ import { now } from "../db.js";
 import { isEditReply } from "../services/editConversation.js";
 import { followUpInstruction, hostTaskPrompt } from "../services/taskPrompts.js";
 import { currentProjection } from "../services/reviewProjection.js";
-import { prepareWatchCompletion, warmWatchReviewChecks } from "../services/watchReviewCheck.js";
+import { prepareWatchCompletion, reviewPictures, warmWatchReviewChecks } from "../services/watchReviewCheck.js";
 import { readPassRepeats } from "../services/passRepeats.js";
 import { callSentBack, prepareNextDecision } from "../services/changes.js";
 import { jsonBody, requireProjectHeader, requireScoped } from "./util.js";
@@ -224,6 +224,9 @@ export function taskRoutes(ctx: Ctx) {
     const taskModels = handOffTypes(ctx, task).map(({ id, name, description, by }) => ({ id, name, description, by }));
     return c.json({ task, checksTaskAttempts: true, events, ...(listener && { listener }), ...(watcher && { watcher }), ...(imageGenerator && { imageGenerator }), ...(taskModels.length && { taskModels }) });
   });
+
+  r.on("GET", ["/tasks/:taskId/picture-review", "/projects/:projectId/tasks/:taskId/picture-review"], async c =>
+    c.json(await reviewPictures(ctx, requireTask(c.req.param("taskId"), c.req.param("projectId")))));
 
   // Called by agent hosts before each run. workDir is the task artifact directory on the host; timeLimit is the run's
   // limit in minutes; shell=0 is for a run its host relaunched without its harness's shell (Codex where Windows has no

@@ -1,5 +1,8 @@
 import { mapSpotAcrossTimelines, requestText, selectedRange, type Task } from "@scarlet/shared";
-import { subtractRanges, timelineDuration, unplayedRanges, type Timeline, type TimelineOp } from "@scarlet/timeline";
+import {
+  applyOps, changedSpots, clipEnd, makeTimeMap, mergeRanges, sameJson, subtractRanges, timelineDuration, unplayedRanges,
+  type Timeline, type TimelineOp, type TimeRange,
+} from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict, HttpError } from "../errors.js";
 import { assertSelectedModelsAvailable } from "./modelValidation.js";
@@ -15,7 +18,7 @@ export type Repairs = NonNullable<Task["context"]["reviewRepair"]>["findings"];
 
 /** Findings describe what played, not the exact frames to remove. Let one editing run inspect them together and
  * use the same tools, model and review settings as the request. It takes a normal turn in the project's queue. */
-export function queueRepairs(ctx: Ctx, task: Task, check: Task, findings: Repairs) {
+export function queueRepairs(ctx: Ctx, task: Task, check: Task, findings: Repairs, pictureScope?: TimeRange[]) {
   const version = check.context.version;
   if (!version || !findings.length || task.createdBy.type !== "human" || task.agent === "api") return;
   // The spoken-directions check can finish beside the watch-through. Add its evidence to the same queued
@@ -34,7 +37,9 @@ export function queueRepairs(ctx: Ctx, task: Task, check: Task, findings: Repair
     return true;
   });
   if (!findings.length) return;
-  const waiting = existing.find(t => t.state === "queued" && !t.startedAt && !t.resumeRootId);
+  // A spoken direction and a marked visual review can have different permission to remove footage.
+  const waiting = existing.find(t => t.state === "queued" && !t.startedAt && !t.resumeRootId &&
+    sameJson(t.context.reviewRepair?.pictureScope, pictureScope));
   if (waiting) {
     const repair = waiting.context.reviewRepair!;
     saveTask(ctx, { ...waiting, context: { ...waiting.context, reviewRepair: { ...repair, findings: [...repair.findings, ...findings] } } });
@@ -66,7 +71,7 @@ export function queueRepairs(ctx: Ctx, task: Task, check: Task, findings: Repair
       dialogueOperation: local ? "local-pauses" : "none", dialogueRange: c.dialogueRange,
       ...(selectedRange(c) || local ? { time: c.time, end: c.end, mediaId: c.mediaId, version: c.version } : {}),
       markedRange: c.markedRange, layers: ["footage"],
-      reviewRepair: { reviewId: check.id, version, asked: root.context.asked ?? requestText(root), answers: requestAnswers(ctx, task), findings },
+      reviewRepair: { reviewId: check.id, version, pictureScope, asked: root.context.asked ?? requestText(root), answers: requestAnswers(ctx, task), findings },
     },
   });
   // A signed-out editor must not block the queue. Keep the findings on a retryable request.
@@ -102,14 +107,104 @@ export function guardReviewRepair(ctx: Ctx, task: Task, head: string, before: Ti
   if (!reviewed) throw conflict("stale_review", "The reviewed edit is no longer available.");
   const duration = timelineDuration(reviewed);
   const fps = ctx.repos.projects.header(task.projectId)?.settings.fps;
-  const map = mapSpotAcrossTimelines(id => id === repair.version ? reviewed : before, fps);
-  const mapped = repair.findings.flatMap(f => {
-    const range = map({ start: Math.max(0, f.start - REVIEW_HANDLE), end: Math.min(duration, (f.end ?? f.start) + REVIEW_HANDLE) },
-      repair.version, before.version);
-    return range ? [range] : [];
+  const handles = repair.findings.flatMap(f => {
+    // Match the finding on the reviewer's millisecond clock. Keep its handles inside
+    // that exact placement, even if another use of the selected source is nearby.
+    const mark = repair.pictureScope?.find(r => +r.start.toFixed(3) <= f.start && f.start < +r.end.toFixed(3));
+    if (repair.pictureScope && !mark) return [];
+    const start = Math.max(mark?.start ?? 0, f.start - REVIEW_HANDLE);
+    const end = Math.min(mark?.end ?? duration, (f.end ?? f.start) + REVIEW_HANDLE);
+    return [{ start, end }];
   });
-  // Projecting just the endpoints can straddle a section inserted after the review.
-  const allowed = before.version === repair.version ? mapped : subtractRanges(mapped, unplayedRanges(before, reviewed, fps));
+  let allowed = handles;
+  if (before.version !== repair.version) {
+    const map = mapSpotAcrossTimelines(id => id === repair.version ? reviewed : before, fps);
+    const mapped = repair.pictureScope ? survivingPassages(reviewed, before, handles, fps)
+      : handles.flatMap(r => map(r, repair.version, before.version) ?? []);
+    allowed = subtractRanges(mapped, unplayedRanges(before, reviewed, fps));
+  }
   const outside = (ops && rippleOutsideSelection(before, ops, allowed)) ?? removalOutsideSelection(before, after, allowed);
   if (outside) throw badRequest("cut_scope", "A final review repair can only remove footage in the reported passages. Check their current locations.");
+  if (repair.pictureScope && changesOutsidePassages(before, after, allowed, fps)) {
+    throw badRequest("cut_scope", "A marked visual repair can only change the reported passages. Check their current locations and keep the whole change inside them.");
+  }
+}
+
+const epsilon = 1e-6;
+
+/** Split the destination at clip edges from either version. A cut on one may be inside a
+ * continuous shot on the other, and the two sides of that edge can land in different places. */
+function mappedEdges(from: Timeline, to: Timeline, fps: number, ranges: TimeRange[] = []) {
+  const map = makeTimeMap(from, to, fps), back = makeTimeMap(to, from, fps);
+  const edges = (tl: Timeline) => tl.tracks.flatMap(t => t.clips.flatMap(c => [c.timelineIn, clipEnd(c)]));
+  const duration = timelineDuration(to);
+  const points = new Set([0, duration, ...edges(to)]);
+  for (const t of [...edges(from), ...ranges.flatMap(r => [r.start, r.end])]) {
+    for (const side of ["left", "right"] as const) {
+      const at = map(t, side);
+      if (at !== null && at >= 0 && at <= duration) points.add(at);
+    }
+  }
+  // The two sides of a fractional-frame join may map a few ulps apart. Count that ripple once.
+  const sorted = [...points].sort((a, b) => a - b);
+  return { map, back, points: sorted.filter((t, i) => !i || t - sorted[i - 1]! > epsilon) };
+}
+
+/** A handle can lose an edge or have a different shot moved into its middle. Check each
+ * surviving piece both ways so a deleted placement cannot grant access to another copy. */
+function survivingPassages(reviewed: Timeline, before: Timeline, handles: TimeRange[], fps = 30) {
+  const { map, back, points } = mappedEdges(reviewed, before, fps, handles);
+  const ranges = mergeRanges(handles, epsilon);
+  const allowed: TimeRange[] = [];
+  for (let i = 1; i < points.length; i++) {
+    const start = points[i - 1]!, end = points[i]!;
+    const a = back(start, "right"), b = back(end, "left");
+    if (a === null || b === null || a >= b || !ranges.some(r => r.start <= a + epsilon && b <= r.end + epsilon)) continue;
+    const left = map(a, "right"), right = map(b, "left");
+    if (left !== null && right !== null && Math.abs(left - start) <= epsilon && Math.abs(right - end) <= epsilon)
+      allowed.push({ start, end });
+  }
+  return mergeRanges(allowed, epsilon);
+}
+
+/** Compare the actual result, including full timelines. Moving a shot or adding a copy must not
+ * carry permission along with its source. Only a ripple inside a passage can move its clock. */
+function changesOutsidePassages(before: Timeline, after: Timeline, allowed: TimeRange[], fps = 30) {
+  const passages = mergeRanges(allowed, epsilon);
+  const contains = (start: number, end: number) =>
+    passages.some(r => r.start <= start + epsilon && end <= r.end + epsilon);
+  const delta = timelineDuration(after) - timelineDuration(before);
+  const ripples: TimelineOp[] = [];
+  if (Math.abs(delta) > epsilon) {
+    // Read insertions as cuts in reverse. Only a stretch whose two neighbours meet on
+    // the shorter edit is a ripple. Work backwards so each join is still in the input clock.
+    const [longer, shorter] = delta < 0 ? [before, after] : [after, before];
+    const { back, points } = mappedEdges(longer, shorter, fps);
+    const longEnd = timelineDuration(longer), shortEnd = timelineDuration(shorter);
+    const missing = unplayedRanges(longer, shorter, fps);
+    for (const at of points.reverse()) {
+      // A longer overlay removed at the same time can cover the whole cut in the missing ranges.
+      // The footage meeting at the join tells us the exact length of the ripple.
+      const left = at <= epsilon ? 0 : back(at, "left");
+      const right = at >= shortEnd - epsilon ? longEnd : back(at, "right");
+      if (left === null || right === null || right - left <= epsilon ||
+          !missing.some(r => r.start <= left + epsilon && right <= r.end + epsilon)) continue;
+      const duration = right - left;
+      const start = delta < 0 ? left : at;
+      if (!contains(start, start + duration)) return true;
+      ripples.push(delta < 0 ? { op: "rippleDelete", start: left, end: right } : { op: "rippleInsertGap", at, duration });
+      const shift = delta < 0 ? -duration : duration;
+      for (const r of passages) {
+        if (r.start > start + epsilon) r.start += shift;
+        if (r.end > start + epsilon) r.end += shift;
+      }
+    }
+  }
+  const aligned = ripples.length ? applyOps(before, ripples) : before;
+  // A question can add a to-do without changing any frames. The end of a passage is exclusive.
+  const protectedMarkers = (tl: Timeline) => tl.markers.filter(m =>
+    !passages.some(r => r.start <= m.time + epsilon && m.time < r.end && (m.end ?? m.time) <= r.end + epsilon));
+  if (!sameJson(protectedMarkers(aligned), protectedMarkers(after))) return true;
+  return changedSpots(aligned, after, { gap: 0, fps, fixedClock: true })
+    .some(spot => !contains(spot.before.start, spot.before.end) || !contains(spot.after.start, spot.after.end));
 }
