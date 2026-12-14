@@ -1505,6 +1505,9 @@ export interface GraphicRenderResult {
   elapsedMs: number;
 }
 
+/** A missing font needs an editor decision. These check pictures are never a finished graphic. */
+type GraphicFontChecks = Omit<GraphicRenderResult, "format" | "output"> & { format: "checks"; output: string[] };
+
 /** How long a failed drawing waits for its other pages to stop and shut their encoders before it says why it failed. */
 const WORKERS_STOP_MS = 5_000;
 
@@ -1560,14 +1563,18 @@ class NeedsAlpha extends Error {}
  * Draw the page at every frame of `duration`. Writes ProRes 4444 with alpha by default, or with `autoFormat` picks
  * lossless PNG for static pages, visually lossless BT.709 H.264 MP4 (`-crf 10`) for full-screen opaque animations,
  * and ProRes 4444 for animations with transparency.
+ * With a missingFontCheckTimes callback, a missing font can return only the requested PNGs alongside
+ * the output path. The caller owns those temporary files and removes them after checking them.
  */
-export async function renderGraphic(opts: GraphicRenderOptions): Promise<GraphicRenderResult> {
+export function renderGraphic(opts: GraphicRenderOptions): Promise<GraphicRenderResult>;
+export function renderGraphic(opts: GraphicRenderOptions, missingFontCheckTimes: () => readonly number[]): Promise<GraphicRenderResult | GraphicFontChecks>;
+export async function renderGraphic(opts: GraphicRenderOptions, missingFontCheckTimes?: () => readonly number[]): Promise<GraphicRenderResult | GraphicFontChecks> {
   const started = performance.now();
   let progress = 0;
   try {
     return await renderGraphicAttempt({
       ...opts, onProgress: fraction => { progress = fraction; opts.onProgress?.(fraction); },
-    }, started, true);
+    }, started, true, missingFontCheckTimes);
   } catch (error) {
     if (!(error instanceof NeedsAlpha)) throw error;
     opts.signal?.throwIfAborted();
@@ -1575,11 +1582,12 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
     // workers and removed their parts. Redraw once with alpha, keeping progress moving forward.
     return renderGraphicAttempt({
       ...opts, onProgress: fraction => opts.onProgress?.(progress + (1 - progress) * fraction),
-    }, started, false);
+    }, started, false, missingFontCheckTimes);
   }
 }
 
-async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number, allowMp4: boolean): Promise<GraphicRenderResult> {
+async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number, allowMp4: boolean,
+  missingFontCheckTimes?: () => readonly number[]): Promise<GraphicRenderResult | GraphicFontChecks> {
   const total = Math.max(1, Math.round(opts.duration * opts.fps));
   // Each worker runs in its own single-tab Chrome process rather than sharing tabs inside one browser: sharing one
   // chrome-headless-shell across 4 tabs caused bottom scrolling layers to drop out under load (2026-12-02). Two
@@ -1755,6 +1763,13 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       }
       if (total >= 4) holds = [{ start: 0, end: total / opts.fps }];
     } else {
+      // For a font decision keep the movie's probes, independent worker pages and frame checks.
+      // Only the requested frames need files. A movie seek reads the first frame at or after t.
+      const samples = missingFonts.length && missingFontCheckTimes
+        ? missingFontCheckTimes().map(t => Math.min(total - 1, Math.max(0, Math.ceil(t * opts.fps - 1e-6))))
+        : undefined;
+      const wanted = new Set(samples);
+      const files = new Map<number, string>();
       const runs = frameRuns(total, slots.length);
       const ext = path.extname(targetOutput);
       const stop = new AbortController();
@@ -1766,6 +1781,36 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       const workerSpans: Array<Array<{ startFrame: number; endFrame: number; png?: Buffer }>> = runs.map(() => []);
       const tempFiles: string[] = [];
       const drawRun = async (slot: { browser: Browser; page: CdpPage }, run: FrameRun, k: number) => {
+        if (samples) {
+          let synced = false;
+          for (let i = run.start; i < run.end; i++) {
+            stop.signal.throwIfAborted();
+            const cached = prefetched.get(i);
+            const changed = !cached && await seekFrame(slot.browser, slot.page, (i / opts.fps) * 1000, synced, frameChecks);
+            if (!cached) synced = true;
+            // An unexpected transparent frame restarts the movie with alpha and a fresh frame
+            // history. Check changed MP4 frames here too, even if we won't keep their pictures.
+            const verifyAlpha = format === "mp4" && changed;
+            // A saved design can report no motion as well as a missing font. Stop comparing
+            // as soon as two frames differ, just as in the movie path.
+            const compareMotion = identicalFrames && (cached || changed);
+            if (wanted.has(i) || verifyAlpha || compareMotion) {
+              const png = cached ?? await captureFrame(slot.browser, slot.page);
+              if (!cached) drawn++;
+              if (compareMotion) trackIdentical(png);
+              if (verifyAlpha && !pngIsFullyOpaque(png)) throw new NeedsAlpha();
+              if (wanted.has(i)) {
+                const file = replaceExt(opts.output, `.check-${i}.png`);
+                tempFiles.push(file);
+                await writeFile(file, png, { signal: stop.signal });
+                files.set(i, file);
+              }
+            }
+            done[k] = i + 1 - run.start;
+            opts.onProgress?.(done.reduce((a, b) => a + b, 0) / total);
+          }
+          return;
+        }
         const parts = workerParts[k]!;
         const spans = workerSpans[k]!;
         let seq = 0;
@@ -1872,6 +1917,17 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
         await Promise.race([settled, stopped.then(() => Promise.race([settled, new Promise<void>(resolve => { grace = setTimeout(resolve, WORKERS_STOP_MS); })]))]);
         clearTimeout(grace);
         if (failure) throw failure.error;
+        if (samples) {
+          // Only a completed check transfers its pictures to the caller. Validation errors,
+          // cancellation and alpha retries clean up everything this attempt started writing.
+          stop.signal.throwIfAborted();
+          tempFiles.length = 0;
+          const problems = [...new Set([...probeProblems, ...slots.flatMap(s => s.page.problems)])].slice(0, 10);
+          return {
+            format: "checks", output: samples.map(frame => files.get(frame)!), frames: total, drawn,
+            missingFonts, installedFonts, problems, identicalFrames, ...(hasAnimationHook && { hasAnimationHook: true }), elapsedMs: Math.round(performance.now() - started),
+          };
+        }
         if (opts.autoFormat && identicalFrames && reference) {
           format = "png";
           targetOutput = replaceExt(opts.output, ".png");
@@ -1900,7 +1956,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
         }
       } catch (error) {
         // A format retry occurs before assembly, so no final MP4 belongs to this attempt.
-        if (!(error instanceof NeedsAlpha)) await rm(targetOutput, { force: true });
+        if (!samples && !(error instanceof NeedsAlpha)) await rm(targetOutput, { force: true });
         throw error;
       } finally {
         opts.signal?.removeEventListener("abort", stopAll);

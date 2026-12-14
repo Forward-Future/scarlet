@@ -129,6 +129,184 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     } finally { slow.mockRestore(); }
   });
 
+  it("saves only the selected checks for a missing font, keeps their order and never starts the movie encoder", async () => {
+    const htmlFile = path.join(dir, "font-check.html");
+    const output = path.join(dir, "font-check.mov");
+    await fs.writeFile(htmlFile, PAGE);
+    const result = await renderGraphic({
+      htmlFile, width: 320, height: 180, scale: 2, fps: 10, duration: 30, output, autoFormat: true,
+      ffmpegPath: path.join(dir, "no-encoder"),
+    }, () => [0.8, 0, 0.8, 0.25]);
+    expect(result).toMatchObject({ format: "checks", frames: 300, missingFonts: [{ family: "Scarlet Test Missing Face", sample: "Hi" }] });
+    if (result.format !== "checks") throw new Error("Expected check pictures only");
+    expect(result.output).toHaveLength(4);
+    expect(new Set(result.output).size).toBe(3);
+    expect(result.drawn).toBeLessThan(result.frames);
+    expect(result.output[0]).toBe(result.output[2]);
+    await expect(fs.stat(output)).rejects.toMatchObject({ code: "ENOENT" });
+    const [settled, start, , moving] = result.output;
+    expect(await probeMedia(settled!)).toMatchObject({ width: 640, height: 360, hasAlpha: true });
+    const size = { width: 320, height: 180 };
+    const right = async (file: string) => (await graphicCoverage(file, [0], size))[0]!.box!.right;
+    expect(await right(settled!)).toBeCloseTo(0.5, 1);
+    expect(await right(start!)).toBeLessThan(0.2);
+    // The first movie frame at or after .25 s at 10 fps is .3 s.
+    expect(await right(moving!)).toBeCloseTo(0.18, 1);
+  });
+
+  it("matches a scripted movie's intervening seeks and resets state between worker runs for missing-font checks", async () => {
+    const htmlFile = path.join(dir, "font-script.html");
+    await fs.writeFile(htmlFile, `<!doctype html><style>
+      body{font:14px "Scarlet Test Missing Face",sans-serif}
+      div{position:absolute;inset:0 0 0 50%;background:red;display:none}
+      </style>Hi<div></div><script>
+        window.scarletSeek = async t => {
+          if (t === 0.1) document.querySelector("div").style.display = "block";
+        };
+      </script>`);
+    const opts = { htmlFile, width: 160, height: 80, fps: 10, duration: 1, pages: 2, autoFormat: true, output: path.join(dir, "font-script.mov") };
+    const times = [0.3, 0.6, 0];
+    const clear = { keepClear: [[60, 20, 90, 80]] };
+    const movie = await renderGraphic(opts);
+    const expected = (await graphicCoverage(movie.output, times, opts, clear)).map(check => check.coveredPercent);
+    // Frame 1 reveals the layer until the second worker starts with a fresh page at frame 5.
+    expect(expected).toEqual([[100], [0], [0]]);
+    const checks = await renderGraphic({ ...opts, ffmpegPath: path.join(dir, "no-encoder") }, () => times);
+    if (checks.format !== "checks") throw new Error("Expected check pictures only");
+    const actual = await Promise.all(checks.output.map(async file => (await graphicCoverage(file, [0], opts, clear))[0]!.coveredPercent));
+    expect(actual).toEqual(expected);
+    expect(checks.output).toHaveLength(3);
+  });
+
+  it("lets each worker paint changed frames before later scripted checks", async () => {
+    const htmlFile = path.join(dir, "font-transparent-opening.html");
+    await fs.writeFile(htmlFile, `<!doctype html><style>
+      body{font:14px "Scarlet Test Missing Face",sans-serif}
+      div{position:absolute;inset:0 0 0 50%;background:red;display:none}
+    </style>Hi<div></div><script>
+      let painted = false;
+      window.scarletSeek = t => {
+        if (t === 0.1 || t === 0.6) {
+          document.body.style.color = "blue";
+          const wait = window.__scarletClock.waitPaint;
+          window.__scarletClock.waitPaint = async () => { await wait(); painted = true; };
+        }
+        if ((t === 0.2 || t === 0.7) && painted) document.querySelector("div").style.display = "block";
+      };
+    </script>`);
+    const opts = { htmlFile, width: 160, height: 80, fps: 10, duration: 1, pages: 2, autoFormat: true, output: path.join(dir, "transparent-opening.mov") };
+    const movie = await renderGraphic(opts);
+    const times = [0.3, 0.8];
+    const sample = await renderGraphic(opts, () => times);
+    if (sample.format !== "checks") throw new Error("Expected check pictures only");
+    const clear = { keepClear: [[60, 20, 90, 80]] };
+    for (const [i, time] of times.entries()) {
+      for (const file of [movie.output, sample.output[i]!]) {
+        expect((await graphicCoverage(file, [time], opts, clear))[0]!.coveredPercent).toEqual([100]);
+      }
+    }
+  });
+
+  it("deletes the samples when cancelled by the last progress update", async () => {
+    const htmlFile = path.join(dir, "cancel-checks.html");
+    await fs.writeFile(htmlFile, PAGE);
+    const controller = new AbortController();
+    await expect(renderGraphic({
+      htmlFile, width: 160, height: 80, fps: 10, duration: 0.4, pages: 2,
+      output: path.join(dir, "cancel-checks.mov"), signal: controller.signal,
+      onProgress: fraction => { if (fraction === 1) controller.abort(); },
+    }, () => [0, 0.3])).rejects.toThrow(/abort/i);
+    expect((await fs.readdir(dir)).filter(f => f.startsWith("cancel-checks.check-"))).toEqual([]);
+  });
+
+  it("retains the no-motion diagnostic for a scripted title missing its font", async () => {
+    const htmlFile = path.join(dir, "font-no-motion.html");
+    await fs.writeFile(htmlFile, `<!doctype html><style>body{font:14px "Scarlet Test Missing Face",sans-serif}</style>
+      Hi<script>window.scarletSeek = () => {};</script>`);
+    const result = await renderGraphic({
+      htmlFile, width: 160, height: 80, fps: 10, duration: 0.5, pages: 2, autoFormat: true,
+      output: path.join(dir, "font-no-motion.mov"), ffmpegPath: path.join(dir, "no-encoder"),
+    }, () => [0.1]);
+    expect(result).toMatchObject({ format: "checks", hasAnimationHook: true, identicalFrames: true });
+    expect(result.missingFonts).toHaveLength(1);
+  });
+
+  it("keeps image checks on every animation frame even when the page opens without an image", async () => {
+    const htmlFile = path.join(dir, "no-initial-image.html");
+    await fs.writeFile(htmlFile, PAGE);
+    const checkImages = vi.fn();
+    const progress: number[] = [];
+    const result = await renderGraphic({
+      htmlFile, width: 160, height: 80, fps: 10, duration: 0.5, pages: 2,
+      output: path.join(dir, "no-initial-image.mov"), checkImages, onProgress: n => progress.push(n),
+    }, () => [0.1]);
+    expect(result).toMatchObject({ format: "checks", frames: 5, output: [expect.any(String)] });
+    expect(checkImages).toHaveBeenCalledTimes(5);
+    expect(progress.length).toBeGreaterThan(1);
+    expect(progress).toEqual([...progress].sort((a, b) => a - b));
+    expect(progress.at(-1)).toBe(1);
+  });
+
+  it("still checks an image that appears between missing-font samples", async () => {
+    const htmlFile = path.join(dir, "font-picture.html");
+    await fs.writeFile(path.join(dir, "photo.png"), Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=", "base64",
+    ));
+    await fs.writeFile(htmlFile, `<!doctype html><style>
+      body{font:14px "Scarlet Test Missing Face",sans-serif}
+    </style>Hi<img width="40" height="40" src="photo.png">
+    <script>
+      window.scarletSeek = t => { document.images[0].style.width = t === 0.2 ? "120px" : "40px"; };
+    </script>`);
+    const output = path.join(dir, "font-picture.mov");
+    await expect(renderGraphic({
+      htmlFile, width: 160, height: 80, fps: 10, duration: 0.5, pages: 1, output,
+      checkImages: images => { if (images.some(image => image.width >= 120)) throw new Error("image too large"); },
+    }, () => [0, 0.4])).rejects.toThrow("image too large");
+    await expect(fs.stat(path.join(dir, "font-picture.check-0.png"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(output)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("keeps the movie fallback for scripted opaque openings that can retry with alpha between probes", async () => {
+    const htmlFile = path.join(dir, "font-opening.html");
+    await fs.writeFile(htmlFile, `<!doctype html><style>
+      html{background:blue;font:14px "Scarlet Test Missing Face",sans-serif}
+      </style>Hi<script>
+      let seen = false;
+      window.scarletSeek = t => {
+        if (t === 0) seen = true;
+        document.documentElement.style.background = t === 0.1 ? "transparent" : seen ? "red" : "blue";
+      };</script>`);
+    const opts = { htmlFile, width: 160, height: 80, fps: 10, duration: 1, pages: 1, autoFormat: true, output: path.join(dir, "font-opening.mov") };
+    const movie = await renderGraphic(opts);
+    expect(movie.format).toBe("mov");
+    const sample = await renderGraphic({ ...opts, output: path.join(dir, "retry.mov") }, () => [0.3]);
+    expect(sample.missingFonts).toHaveLength(1);
+    // Once the retry has selected the transparent path, its frame history is known.
+    if (sample.format !== "checks") throw new Error("Expected checks on the alpha retry");
+    const jpg = path.join(dir, "after-alpha-retry.jpg");
+    await fs.writeFile(jpg, await graphicOver(movie.output, 0.3, null, opts));
+    for (const file of [jpg, sample.output[0]!]) expect((await pixel(file, 80, 40))[0]).toBeGreaterThan(235);
+
+    // A truly opaque movie can retain frame zero, so the worker begins at frame one.
+    await fs.writeFile(htmlFile, (await fs.readFile(htmlFile, "utf8")).replace("t === 0.1", "false"));
+    const opaque = await renderGraphic({ ...opts, output: path.join(dir, "stays-opaque.mov"), ffmpegPath: path.join(dir, "no-encoder") }, () => [0, 0.3]);
+    if (opaque.format !== "checks") throw new Error("Expected check pictures only");
+    expect((await pixel(opaque.output[0]!, 80, 40))[0]).toBeGreaterThan(235);
+    expect((await pixel(opaque.output[1]!, 80, 40))[2]).toBeGreaterThan(235);
+  });
+
+  it("leaves normal animation rendering alone when all fonts are present", async () => {
+    const htmlFile = path.join(dir, "font-present.html");
+    const output = path.join(dir, "font-present.mov");
+    await fs.writeFile(htmlFile, PAGE.replace('"Scarlet Test Missing Face", ', ""));
+    const plan = vi.fn(() => [0]);
+    const result = await renderGraphic({ htmlFile, width: 320, height: 180, fps: 10, duration: 0.5, output, pages: 1 }, plan);
+    expect(plan).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ format: "mov", frames: 5, drawn: 5, missingFonts: [] });
+    expect(await probeMedia(output)).toMatchObject({ width: 320, height: 180, hasAlpha: true, fps: 10 });
+  });
+
   it("writes every frame with alpha, steps CSS animations by the frame's time, and names a font it couldn't find", async () => {
     const html = path.join(dir, "bar.html");
     await fs.writeFile(html, PAGE);
