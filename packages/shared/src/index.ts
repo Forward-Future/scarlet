@@ -48,6 +48,8 @@ export {
   skillCommands,
   skillExtends,
   skillInherits,
+  skillLeftToRead,
+  skillLookupLine,
   skillOperation,
   skillGuides,
   skillLeadTasks,

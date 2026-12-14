@@ -430,6 +430,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         return text("Playback was not recorded. Retry with the same receipt.");
       }
       if (heard && task?.kind === "instruction_check") await postEvent({ type: "log", text: "", data: { kind: "instruction_evidence", clock: "edit", version, from, to } });
+      if (saw && task?.kind === "instruction_check") await postEvent({ type: "log", text: "", data: { kind: "instruction_evidence", clock: "edit", version, from, to, watched: true } });
       return json({ confirmed: true, version, from, to });
     });
 
@@ -821,31 +822,35 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     },
   );
 
-  // The edit itself, sharp: what frame_contact_sheet draws 320 wide and watch_video 360 high.
+  // The edit itself, sharp: what frame_contact_sheet draws 320 wide and watch_video 360 high, up to the video's own
+  // size, or one part of it closer (`area`), drawn from the edit at the video's size.
   // Review checks need evidence of what the saved version actually shows.
   const canPreviewOps = !task || (!task.context.evidenceOnly && (isProjectEditTask(task) || isHandOff(task)));
   if (caps.images) tool(
     "timeline_frame",
     (canPreviewOps ? "Look at the edit or preview unsaved ops, such as moving a graphic and reframing the camera together. " : "Look at the saved edit. ") +
-      "See frames of a version (default head) at TIMELINE seconds, every layer drawn together (graphics, captions, B-roll, insets, framing, blur, colour, transitions), up to 1280 pixels wide. " +
+      "See frames of a version (default head) at TIMELINE seconds, every layer drawn together (graphics, captions, B-roll, insets, framing, blur, colour, transitions), up to the video's own size. `area` looks closer at one part of the picture, drawn from the edit at the video's size, in percent of the video's frame. " +
       "Read a caption's or a graphic's text, check an overlay's edges and what shows round it, a crop, a blur's place or the colour. frame_contact_sheet shows more moments, smaller; watch_video or watch shows motion; media_frame shows a recording's own frame.",
     {
       version: z.string().min(1).optional().describe("The edit's version; default head"),
       ...(canPreviewOps && { ops: TimelinePicturesRequest.shape.ops.describe("Raw timeline operations such as addClip or updateClip with transforms and keyframes. Draw them together on this version without saving. Times refer to the resulting preview.") }),
       times: z.array(z.number().finite().nonnegative()).min(1).max(6).describe("Timeline seconds, up to 6"),
-      width: z.number().int().min(320).max(1280).optional().describe("Width in pixels, default 1280"),
+      width: z.number().int().min(320).max(7680).optional().describe("Width in pixels, default 1280, never past the video's own"),
+      area: percentBox.optional().describe("Only this part of the picture: [left, top, right, bottom] in percent of the video's frame"),
     },
-    async ({ version, ops, times, width }) => {
+    async ({ version, ops, times, width, area }) => {
+      if (area && !(area[2]! > area[0]! && area[3]! > area[1]!)) throw new Error("Give an area that ends right of and below where it starts: [left, top, right, bottom] in percent.");
       const asked = nextBaseAsk();
       const pinned = version && version !== "head" ? version : (await getHeader()).project.head;
       if (!pinned) throw new Error("The timeline has no footage yet.");
       const preview = canPreviewOps && Array.isArray(ops) && ops.length > 0;
-      const { pictures } = await client.timelinePictures(projectId, { version: pinned, times, width: width ?? 1280, ...(preview && { ops }) });
+      const { pictures } = await client.timelinePictures(projectId, { version: pinned, times, width: width ?? 1280, ...(preview && { ops }),
+        ...(area && { area: area.map(n => n / 100) }) });
       if (!preview) session.sawPictures(pinned, pictures.map(p => p.time), asked);
       if (!preview && task?.kind === "instruction_check") await postEvent({ type: "log", text: "",
         data: { kind: "instruction_evidence", version: pinned, times: pictures.map(p => p.time) } });
       const label = preview ? `Unsaved preview based on version ${pinned}` : `The edit (version ${pinned})`;
-      return { content: [{ type: "text" as const, text: `${label} at ${pictures.map(p => `${p.time.toFixed(3)} s`).join(", ")}, ${width ?? 1280}px wide, in that order.` },
+      return { content: [{ type: "text" as const, text: `${label} at ${pictures.map(p => `${p.time.toFixed(3)} s`).join(", ")}, ${area ? `area [${area.join(", ")}] % of the frame, up to ` : "up to "}${width ?? 1280}px wide, in that order.` },
         ...pictures.map(p => ({ type: "image" as const, data: p.jpeg, mimeType: "image/jpeg" }))] };
     },
   );

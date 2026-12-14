@@ -162,6 +162,9 @@ pub struct TaskPrompt {
     /// Launch the CLI with its own to-do tool on, so the plan it keeps reaches Scarlet.
     #[serde(default)]
     pub plan: bool,
+    /// Scarlet's tools (unprefixed) the run's helper agents may have, where its harness runs helpers. Empty: no helpers.
+    #[serde(default)]
+    pub helper_tools: Vec<String>,
     /// What to tell a model whose harness ended its turn on a tool Scarlet refused, `{tool}` standing for the tool.
     #[serde(default)]
     pub refused_tool: Option<String>,

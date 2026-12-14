@@ -640,3 +640,48 @@ fn gives_a_request_its_own_tools_with_the_shell_sandboxed_and_the_control_files_
     let planned = build_claude_command(None, None, None, "SYS", "x", None, false, true, Some(&ws), &mcp, "claude", Path::new("/w/.scarlet"));
     assert_eq!(planned.args[planned.args.iter().position(|a| a == "--tools").unwrap() + 1], "ToolSearch,Bash,Read,Write,Edit,Glob,Grep,WebSearch,WebFetch,TaskCreate,TaskUpdate,TodoWrite");
 }
+
+#[test]
+fn gives_a_request_one_kind_of_helper_with_only_its_tools_and_refuses_claude_codes_own() {
+    // None until 2026-12-13. Allowing only the helper didn't stop Claude Code's own types: each is refused by name.
+    let mcp = McpSpec { command: "node".into(), args: vec![], env: BTreeMap::new() };
+    let ws = Workspace { bin_dir: None, read_dirs: vec![] };
+    let mut cmd = build_claude_command(None, None, None, "SYS", "x", None, false, false, Some(&ws), &mcp, "claude", Path::new("/w/.scarlet"));
+    command::add_helpers(&mut cmd, &["watch_video".into(), "timeline_frame".into()]);
+    let after = |flag: &str| cmd.args[cmd.args.iter().position(|a| a == flag).unwrap() + 1].clone();
+    assert_eq!(after("--tools"), "ToolSearch,Bash,Read,Write,Edit,Glob,Grep,WebSearch,WebFetch,Agent,Task");
+    assert!(!after("--allowedTools").contains("Agent"));
+    let agents: Value = serde_json::from_str(&after("--agents")).unwrap();
+    assert_eq!(agents.as_object().unwrap().keys().collect::<Vec<_>>(), vec!["helper"]);
+    assert_eq!(agents["helper"]["tools"], json!(["mcp__scarlet__watch_video", "mcp__scarlet__timeline_frame"]));
+    let refused = after("--disallowedTools");
+    let refused: Vec<&str> = refused.split(',').collect();
+    for kind in ["claude", "general-purpose", "Explore", "Plan"] {
+        assert!(refused.contains(&format!("Agent({kind})").as_str()), "{kind}");
+    }
+    assert_eq!(refused.len(), 2 * command::CLAUDE_BUILT_IN_HELPERS.len());
+    // None given, none added.
+    let mut plain = build_claude_command(None, None, None, "SYS", "x", None, false, false, Some(&ws), &mcp, "claude", Path::new("/w/.scarlet"));
+    command::add_helpers(&mut plain, &[]);
+    assert!(!plain.args.iter().any(|a| a == "--agents"));
+}
+
+#[test]
+fn stops_a_run_when_a_helper_scarlet_doesnt_give_starts_work() {
+    let mut st = ClaudeState::default();
+    let call = |id: &str, kind: Option<&str>| {
+        let mut input = json!({ "description": "x", "prompt": "y" });
+        if let Some(k) = kind { input["subagent_type"] = json!(k); }
+        json!({ "type": "assistant", "message": { "id": format!("m_{id}"), "content": [{ "type": "tool_use", "id": id, "name": "Agent", "input": input }] } }).to_string()
+    };
+    let inside = |parent: &str| json!({ "type": "assistant", "parent_tool_use_id": parent, "message": { "id": format!("m_in_{parent}"), "content": [{ "type": "text", "text": "Looking." }] } }).to_string();
+    parse_claude_line(&call("h1", Some("helper")), &mut st);
+    parse_claude_line(&inside("h1"), &mut st);
+    assert!(!st.should_stop && !st.stray_helper_ran);
+    parse_claude_line(&call("s1", Some("some-new-type")), &mut st);
+    parse_claude_line(&json!({ "type": "user", "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "s1", "is_error": true, "content": "denied" }] } }).to_string(), &mut st);
+    assert!(!st.should_stop);
+    parse_claude_line(&call("s2", None), &mut st);
+    parse_claude_line(&inside("s2"), &mut st);
+    assert!(st.should_stop && st.stray_helper_ran);
+}

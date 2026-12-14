@@ -264,7 +264,9 @@ export function reviewerFor(ctx: Ctx, task: Task, selected = reviewModel(ctx)): 
   if (selected.by) return selected.by;
   const env = (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS;
   const caps = workspaceCapabilities(taskCapabilities(task, env));
-  const own: Listener = { agent: task.agent, ...(task.model && { model: task.model }) };
+  // The request's own model reviews at the effort and tier the editor chose for it.
+  const own: Listener = { agent: task.agent, ...(task.model && { model: task.model }), ...(task.effort && { effort: task.effort }),
+    ...(task.serviceTier && { serviceTier: task.serviceTier }) };
   if (caps.videoFiles && caps.files && canHear(caps)) return own;
   return mediaHelperFor(ctx, "watching") ?? own;
 }

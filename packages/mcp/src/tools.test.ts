@@ -1355,9 +1355,11 @@ describe("timeline_framing", () => {
     const c = await connect({ taskId: "task-waits" });
     try {
       await ok(c, "timeline_get");
-      const refused = await call(c, "timeline_propose", { ops: [{ op: "updateClip", clipId: "s0", patch: { transform: { cropLeft: 0.1, cropTop: 0.1, cropRight: 0.2, cropBottom: 0.1 } } }],
-        intent: "requested", description: "Cropped the demo.", reason: "The window is the subject." });
-      expect(textOf(refused)).toContain("no area says what viewers may see");
+      // The look answered but gave no area within the call: the save goes in as asked and says so.
+      const saved = JSON.parse(textOf(await ok(c, "timeline_propose", { ops: [{ op: "updateClip", clipId: "s0", patch: { transform: { cropLeft: 0.1, cropTop: 0.1, cropRight: 0.2, cropBottom: 0.1 } } }],
+        intent: "requested", description: "Cropped the demo.", reason: "The window is the subject." })).split("\n")[0]!);
+      expect(saved.noAreaUnanswered).toEqual([expect.objectContaining({ mediaId: "scr" })]);
+      expect(saved.noAreaUnansweredNext).toContain("what the framing shows there is unchecked");
       expect(waited.map(([what]) => what)).toEqual(expect.arrayContaining(["scr/picture-cuts", "scr/show-area"]));
       // Claude Code's calls wait 240 s at most: each wait has what the ones before it left.
       expect(waited.reduce((sum, [, wait]) => sum + wait, 0)).toBeLessThanOrEqual(240);
@@ -1457,7 +1459,7 @@ describe("timeline_framing", () => {
       } finally { await c.close(); }
     });
 
-    it("refuses a save that frames the recording past its area, and one that frames part of a picture with no area", async () => {
+    it("refuses a save that frames the recording past its area, and saves one that frames part of a picture with no area, saying so", async () => {
       const c = await connect();
       try {
         await ok(c, "timeline_get");
@@ -1465,15 +1467,16 @@ describe("timeline_framing", () => {
           intent: "requested", description: "Cropped the demo.", reason: "The window is the subject." }));
         expect(past).toContain("Not saved.");
         expect(past).toContain("past it right 20%");
-        const none = textOf(await call(c, "timeline_propose", { ops: [{ op: "updateClip", clipId: "cam", patch: { transform: { scale: 1.4 } } }],
-          intent: "requested", description: "Punched in.", reason: "Emphasis." }));
-        expect(none).toContain("no area says what viewers may see");
-        expect(none).toContain("m1 source 0-60 s");
         expect(proposed()).toHaveLength(0);
+        // No area on record and no look answered: saved as asked, with the stretch named.
+        const none = JSON.parse(textOf(await ok(c, "timeline_propose", { ops: [{ op: "updateClip", clipId: "cam", patch: { transform: { scale: 1.4 } } }],
+          intent: "requested", description: "Punched in.", reason: "Emphasis." })).split("\n")[0]!);
+        expect(none.noAreaUnanswered).toEqual([expect.objectContaining({ mediaId: "m1", from: 0, to: 60 })]);
+        expect(proposed()).toHaveLength(1);
         // Inside the area it saves.
         await ok(c, "timeline_propose", { ops: [{ op: "updateClip", clipId: "s0", patch: { transform: { cropLeft: 0.1, cropTop: 0.1, cropRight: 0.2, cropBottom: 0.1 } } }],
           intent: "requested", description: "Cropped the demo.", reason: "The window is the subject." });
-        expect(proposed()).toHaveLength(1);
+        expect(proposed()).toHaveLength(2);
       } finally { await c.close(); }
     });
 
@@ -2018,8 +2021,13 @@ describe("hearing and seeing the edit itself", () => {
     try {
       const r = await ok(c, "timeline_frame", { times: [3.5, 12] });
       expect(r.content.map(part => part.type)).toEqual(["text", "image", "image"]);
-      expect(textOf(r)).toBe("The edit (version v7) at 3.500 s, 12.000 s, 1280px wide, in that order.");
+      expect(textOf(r)).toBe("The edit (version v7) at 3.500 s, 12.000 s, up to 1280px wide, in that order.");
       expect(sent("/projects/prj_test/timeline-pictures")[0]!.body).toEqual({ version: "v7", times: [3.5, 12], width: 1280 });
+      // One part of the frame, closer: asked in percent, sent as fractions of the frame.
+      const closer = await ok(c, "timeline_frame", { times: [3.5], area: [60, 70, 100, 100], width: 1600 });
+      expect(textOf(closer)).toBe("The edit (version v7) at 3.500 s, area [60, 70, 100, 100] % of the frame, up to 1600px wide, in that order.");
+      expect(sent("/projects/prj_test/timeline-pictures")[1]!.body).toEqual({ version: "v7", times: [3.5], width: 1600, area: [0.6, 0.7, 1, 1] });
+      expect(textOf(await call(c, "timeline_frame", { times: [3.5], area: [60, 70, 40, 100] }))).toContain("Give an area that ends right of and below");
     } finally { await c.close(); mock.state.project.head = pristine.head; }
   });
 

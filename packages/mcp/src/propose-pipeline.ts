@@ -71,7 +71,7 @@ import type { SessionErrorHelpers } from "./media-state.js";
 import type { registerPerception } from "./perception-tools.js";
 import { CAMERA_MOTION_NEXT, newCameraMotions } from "./camera-motion.js";
 import { newReturnFramings, RETURN_FRAMING_NEXT } from "./return-framing.js";
-import { NO_AREA_UNCHECKED_NEXT, showAreaFindings, showAreaRefusal, type NoAreaSet, type RecordingAreas } from "./show-area.js";
+import { NO_AREA_UNANSWERED_NEXT, NO_AREA_UNCHECKED_NEXT, showAreaFindings, showAreaRefusal, type NoAreaSet, type RecordingAreas } from "./show-area.js";
 import { insetStretches, presetInset, type FaceReading, type InsetPresenter, type PresetInset } from "./sync-layout.js";
 import { json, noteUnmeasured, type ToolResult } from "./tool-result.js";
 
@@ -204,17 +204,19 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     client.get<RecordingAreas & { error?: string }>(`/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}/show-area?wait=${waitSeconds}`);
 
   /**
-   * Every save an agent makes goes through here: one that frames footage past the area viewers may see, or on part of a
-   * picture no area was given for, is refused with each place named. Where no frame can be looked at, because the
-   * request's model doesn't see pictures, the stretches with no area are saved as asked and returned to be reported. A pass framed 399 screen clips in one save and
-   * showed another app beside the demo for a third of their time (2026-11-16); asked for the window on a frame, the
-   * same model boxed it to a fifth of a percent.
+   * Every save an agent makes goes through here: one that frames footage past the area viewers may see is refused with
+   * each place named. Footage framed on part of a picture no area was given for is looked at first, within this call's
+   * time, and saved as asked: what is still unset comes back to be reported, apart for a request whose model doesn't see
+   * pictures (nobody could look) and for looks that hadn't answered yet (they carry on, and a later save is checked
+   * against the areas they give). A pass framed 399 screen clips in one save and showed another app beside the demo for
+   * a third of their time (2026-11-16); asked for the window on a frame, the same model boxed it to a fifth of a percent.
+   * Until 2026-12-13 a stretch whose look hadn't answered refused the save, deciding for the model (rule 5).
    */
-  async function insideShowAreas(before: Timeline | null, laid: Timeline, readProject: ProjectRead = getProject): Promise<NoAreaSet[]> {
+  async function insideShowAreas(before: Timeline | null, laid: Timeline, readProject: ProjectRead = getProject): Promise<{ unchecked: NoAreaSet[]; unanswered: NoAreaSet[] }> {
     const { project } = await readProject();
     const ids = new Set<string>();
     showAreaFindings(before, laid, project.media, project.settings, id => { ids.add(id); return undefined; });
-    if (!ids.size) return [];
+    if (!ids.size) return { unchecked: [], unanswered: [] };
     const cannotLook = new Set<string>();
     const known = new Map<string, RecordingAreas>();
     await Promise.all([...ids].map(async id => { const areas = await recordingAreas(id).catch(withoutOnce(`failed to read the areas viewers may see in ${id}`, undefined)); if (areas) known.set(id, areas); }));
@@ -244,10 +246,9 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       found = showAreaFindings(before, laid, project.media, project.settings, id => known.get(id));
       if (!answers.some(Boolean)) break;
     }
-    const unchecked = found.noArea.filter(n => cannotLook.has(n.mediaId));
-    const refusal = showAreaRefusal({ ...found, noArea: found.noArea.filter(n => !cannotLook.has(n.mediaId)) });
+    const refusal = showAreaRefusal({ ...found, noArea: [] });
     if (refusal) throw new Error(refusal);
-    return unchecked;
+    return { unchecked: found.noArea.filter(n => cannotLook.has(n.mediaId)), unanswered: found.noArea.filter(n => !cannotLook.has(n.mediaId)) };
   }
 
   /**
@@ -403,7 +404,8 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     // The summary leaves the saved timeline out, so the edit is laid on its base here, once, for the checks before and after saving.
     const made = body.timeline ?? (body.ops && before ? body === askedFor && askedMade ? askedMade
       : (() => { try { return applyOps(before, body.ops!); } catch { return undefined; } })() : undefined);
-    const noAreaUnchecked = author.type === "agent" && made ? await insideShowAreas(before, made, readProject) : [];
+    const { unchecked: noAreaUnchecked, unanswered: noAreaUnanswered } = author.type === "agent" && made
+      ? await insideShowAreas(before, made, readProject) : { unchecked: [], unanswered: [] };
     const req: ProposeChangeRequest = {
       ...body,
       fromVersion: before && before.version !== "draft" ? before.version : undefined,
@@ -569,7 +571,10 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       duration: duration ?? (timeline ? timelineDuration(timeline) : undefined),
       diff: lines,
       ...(onWholeFrames.length && { onWholeFrames }),
-      ...(noAreaUnchecked.length && { noAreaUnchecked: noAreaUnchecked.slice(0, 20), noAreaUncheckedNext: NO_AREA_UNCHECKED_NEXT }),
+      ...(noAreaUnchecked.length && { noAreaUnchecked: noAreaUnchecked.slice(0, 20), ...(noAreaUnchecked.length > 20 && { noAreaUncheckedMore: noAreaUnchecked.length - 20 }),
+        noAreaUncheckedNext: NO_AREA_UNCHECKED_NEXT }),
+      ...(noAreaUnanswered.length && { noAreaUnanswered: noAreaUnanswered.slice(0, 20), ...(noAreaUnanswered.length > 20 && { noAreaUnansweredMore: noAreaUnanswered.length - 20 }),
+        noAreaUnansweredNext: NO_AREA_UNANSWERED_NEXT }),
       ...(notApplied && { notApplied: { ...notApplied, next: notApplied.editorAsked?.length ? `${NOT_APPLIED_NEXT} ${EDITOR_ASKED_NEXT}` : NOT_APPLIED_NEXT } }),
       ...(unframed.length && { unframedBeside: unframed, next: UNFRAMED_NEXT }),
       ...(loud.length && { soundOverSound: loud, soundOverSoundNext: ADDED_SOUND_NEXT }),

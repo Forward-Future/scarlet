@@ -113,6 +113,31 @@ pub(super) fn strip_compat_flag(args: &mut Vec<String>, flag: &str) -> bool {
     args.len() < before
 }
 
+/// The one helper type a request's agent may start: it has Scarlet's tools that only watch, hear and read.
+pub const CLAUDE_HELPER: &str = "helper";
+/// Claude Code's helper tool, by its name now and before.
+const CLAUDE_HELPER_TOOLS: [&str; 2] = ["Agent", "Task"];
+/// Claude Code's own helper types, refused by name: each would have every tool of the run, Scarlet's saving tools
+/// included. Allowing only the helper doesn't stop them (claude 2.1.341, 2026-12-13); a type not named here that runs
+/// anyway stops the run (`stray_helpers`).
+pub const CLAUDE_BUILT_IN_HELPERS: [&str; 9] = ["claude", "general-purpose", "Explore", "Plan", "statusline-setup", "claude-code-guide", "fork", "web-fetch", "output-style-setup"];
+const HELPER_ABOUT: &str = "Watches, hears and reads parts of the edit and its recordings with Scarlet's tools and reports what it finds, so several stretches can be checked at once. It changes nothing.";
+const HELPER_PROMPT: &str = "You look at and listen to the parts of a video edit you are asked about with the tools you have, and report what you find, plainly and with times. You cannot change the edit.";
+
+/// Give a request's run its helpers: one type, with the Scarlet tools named, and Claude Code's own types refused.
+pub fn add_helpers(cmd: &mut RunnerCommand, helper_tools: &[String]) {
+    if helper_tools.is_empty() {
+        return;
+    }
+    let Some(at) = cmd.args.iter().position(|a| a == "--tools").map(|i| i + 1) else { return };
+    let Some(tools) = cmd.args.get(at).cloned() else { return };
+    cmd.args[at] = format!("{tools},{}", CLAUDE_HELPER_TOOLS.join(","));
+    let helper = json!({ CLAUDE_HELPER: { "description": HELPER_ABOUT, "prompt": HELPER_PROMPT,
+        "tools": helper_tools.iter().map(|t| format!("mcp__scarlet__{t}")).collect::<Vec<_>>() } });
+    let refused = CLAUDE_HELPER_TOOLS.iter().flat_map(|tool| CLAUDE_BUILT_IN_HELPERS.iter().map(move |kind| format!("{tool}({kind})"))).collect::<Vec<_>>().join(",");
+    cmd.args.extend(["--agents".into(), helper.to_string(), "--disallowedTools".into(), refused]);
+}
+
 /// Put `env` in the command's `--settings`, where it wins over the editor's own Claude Code settings.
 pub fn add_settings_env(cmd: &mut RunnerCommand, env: &BTreeMap<String, String>) {
     let Some(at) = cmd.args.iter().position(|a| a == "--settings").map(|i| i + 1) else { return };

@@ -242,7 +242,10 @@ export const TimelinePicturesRequest = z.object({
   version: z.string().min(1),
   ops: z.array(z.record(z.unknown())).max(2000).optional(),
   times: z.array(z.number().finite().nonnegative()).min(1).max(12),
-  width: z.number().int().min(320).max(1280).default(960),
+  /** The picture's longer side in pixels; never past the video's own size. */
+  width: z.number().int().min(320).max(7680).default(960),
+  /** Only this part of the picture, drawn from the video at its own size: [left, top, right, bottom] as fractions of it. */
+  area: z.array(z.number().min(0).max(1)).length(4).refine(([l, t, r, b]) => r! > l! && b! > t!, "Give an area that ends right of and below where it starts").optional(),
 });
 /** Moments of a saved version whose frames are drawn at the video's size and read for flat strips along their edges. */
 export const TimelineEdgesRequest = z.object({

@@ -233,6 +233,22 @@ export async function renderTimelineFrame(project: Project, timeline: Timeline, 
   return renderTimelineFrameFFmpeg(project, timeline, range, mediaRoot, signal, maxDimension, inputs);
 }
 
+/**
+ * One part of a drawn picture, closer: `area` is [left, top, right, bottom] as fractions of it, drawn up to `width`
+ * pixels across and never past its own pixels. A frame of the edit drawn at the video's size and cut down this way shows
+ * small text and thin edges a whole frame at a model's picture size blurs away.
+ */
+export async function cropPicture(jpeg: Buffer, area: readonly [number, number, number, number], width: number, signal?: AbortSignal): Promise<Buffer> {
+  const [left, top, right, bottom] = area;
+  const { stdout } = await runCapture(resolveFfmpeg(), [
+    ...FFMPEG_BASE_ARGS, "-f", "image2pipe", "-c:v", "mjpeg", "-i", "pipe:0",
+    "-vf", `crop=iw*${right - left}:ih*${bottom - top}:iw*${left}:ih*${top},scale='trunc(min(${width},iw)/2)*2':-2:flags=lanczos`,
+    "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "3", "-f", "image2pipe", "pipe:1",
+  ], { signal, stdin: jpeg });
+  if (!stdout.length) throw new Error("No picture came out of the crop");
+  return stdout;
+}
+
 /** The reference path is also used for matched comparisons on the same edit. */
 export async function renderTimelineFrameFFmpeg(project: Project, timeline: Timeline, range: TimeRange, mediaRoot: string, signal?: AbortSignal, maxDimension = 160,
   inputs?: Pick<GraphOptions, "pictureSource" | "decoder" | "fontDirs" | "lutRoots" | "transitionPacks" | "chromePath" | "captionRenderer"> & Pick<FrameOptions, "onFallback">) {

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildClaudeCommand, CLAUDE_SENSITIVE_DENY_READ, claudeCanRunBare, claudeRunUsage, newClaudeState, parseClaudeLine } from "./claude.js";
+import { buildClaudeCommand, CLAUDE_BUILT_IN_HELPERS, CLAUDE_SENSITIVE_DENY_READ, claudeCanRunBare, claudeRunUsage, newClaudeState, parseClaudeLine } from "./claude.js";
 import { buildCodexCommand, tomlString } from "./codex.js";
 import { newCodexState, parseCodexLine } from "./codexParse.js";
 import { acpMcpServer, buildGeminiCommand, geminiDir, isScarletMcpPermission, namesPath, newGeminiState, parseGeminiLine, permissionOutcome, workspacePermission } from "./geminiAcp.js";
@@ -178,6 +178,38 @@ describe("claude stream-json parser", () => {
     // With its plan asked for too, both.
     const planned = buildClaudeCommand({ instruction: "x", systemPrompt: "SYS", mcp, workspace, plan: true }, "claude", "/w/.scarlet");
     expect(planned.args[planned.args.indexOf("--tools") + 1]).toBe("ToolSearch,Bash,Read,Write,Edit,Glob,Grep,WebSearch,WebFetch,TaskCreate,TaskUpdate,TodoWrite");
+  });
+  it("gives a request one kind of helper, with only the Scarlet tools it is given, and refuses Claude Code's own", () => {
+    // None until 2026-12-13. Allowing only the helper didn't stop Claude Code's own types: each is refused by name.
+    const workspace = { binDir: "/w/.tools", readDirs: [] };
+    const cmd = buildClaudeCommand({ instruction: "x", systemPrompt: "SYS", mcp, workspace, helperTools: ["watch_video", "timeline_frame"] }, "claude", "/w/.scarlet");
+    const after = (flag: string) => cmd.args[cmd.args.indexOf(flag) + 1];
+    expect(after("--tools")).toBe("ToolSearch,Bash,Read,Write,Edit,Glob,Grep,WebSearch,WebFetch,Agent,Task");
+    expect(after("--allowedTools")).not.toContain("Agent");
+    const agents = JSON.parse(after("--agents"));
+    expect(Object.keys(agents)).toEqual(["helper"]);
+    expect(agents.helper.tools).toEqual(["mcp__scarlet__watch_video", "mcp__scarlet__timeline_frame"]);
+    const refused = after("--disallowedTools").split(",");
+    for (const type of ["claude", "general-purpose", "Explore", "Plan"]) expect(refused).toContain(`Agent(${type})`);
+    expect(refused).toHaveLength(2 * CLAUDE_BUILT_IN_HELPERS.length);
+    // A side check, which has no workspace, gets none.
+    const check = buildClaudeCommand({ instruction: "x", systemPrompt: "SYS", mcp, helperTools: ["watch_video"] }, "claude", "/w/.scarlet");
+    expect(check.args).not.toContain("--agents");
+    expect(check.args[check.args.indexOf("--tools") + 1]).toBe("ToolSearch");
+  });
+  it("stops a run when a helper of a type Scarlet doesn't give starts work, and lets the helper's work through", () => {
+    const st = newClaudeState();
+    const call = (id: string, type?: string) => JSON.stringify({ type: "assistant", message: { id: `m_${id}`, content: [{ type: "tool_use", id, name: "Agent", input: { description: "x", prompt: "y", ...(type && { subagent_type: type }) } }] } });
+    const inside = (parent: string) => JSON.stringify({ type: "assistant", parent_tool_use_id: parent, message: { id: `m_in_${parent}`, content: [{ type: "text", text: "Looking." }] } });
+    parseClaudeLine(call("h1", "helper"), st);
+    parseClaudeLine(inside("h1"), st);
+    expect([st.shouldStop, st.strayHelperRan]).toEqual([false, undefined]);
+    parseClaudeLine(call("s1", "some-new-type"), st);
+    parseClaudeLine(JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "s1", is_error: true, content: "denied" }] } }), st);
+    expect(st.shouldStop).toBe(false);
+    parseClaudeLine(call("s2"), st);
+    parseClaudeLine(inside("s2"), st);
+    expect([st.shouldStop, st.strayHelperRan]).toEqual([true, true]);
   });
   it("runs a CLI without Scarlet's own variables, the workspace's launchers first on its PATH", () => {
     const env = workspaceEnv({ PATH: "/usr/bin", SCARLET_TOKEN: "secret", scarlet_server: "http://x", HOME: "/h" }, { binDir: "/w/.tools", readDirs: [] });

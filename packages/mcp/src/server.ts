@@ -111,7 +111,7 @@ const EVIDENCE_TOOLS: ReadonlySet<string> = new Set([
 const LEARNING_CHECK_TOOLS: ReadonlySet<string> = new Set(["skills_list", "learning_suggest"]);
 /** Only read the recording and playback. The engine saves any resulting To dos. */
 const INSTRUCTION_CHECK_TOOLS = new Set(["timeline_get", "timeline_at", "timeline_transcript", "timeline_frame",
-  "source_audio", "playback_confirm", "transcript_get"]);
+  "source_audio", "watch_video", "playback_confirm", "transcript_get"]);
 /** Only read the finished edit. The engine flags unfixed watch findings or leaves To dos. */
 /**
  * The final review watches and hears the finished edit, reads what the recordings show and what the editor's style and

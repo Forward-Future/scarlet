@@ -71,6 +71,19 @@ export function commandGuides(command: string, library: readonly Skill[]): Skill
   return library.filter(skill => skill.enabled && skillRuns(skill).includes(command));
 }
 
+/**
+ * What a prompt carries of a workflow it leaves to be read when it applies (rule 17), in place of its text, after its
+ * name and description.
+ */
+export function skillLookupLine(id: string): string {
+  return `Read this workflow when it applies using skills_list with skillId "${id}".`;
+}
+
+/** A skill a prompt carries only as its name, description and the line that says how to read it. */
+export function skillLeftToRead(skill: Pick<Skill, "id" | "content">): boolean {
+  return skill.content === skillLookupLine(skill.id);
+}
+
 /** Explicit inheritance is unconditional. A call in the body can apply to just one part of the job. */
 export function skillInherits(skill: Pick<Skill, "content">): string[] {
   return headerList(skill.content, "extends");
