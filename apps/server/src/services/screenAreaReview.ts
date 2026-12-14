@@ -31,7 +31,7 @@ async function reviewRecording(ctx: Ctx, projectId: string, mediaId: string) {
   if (!pending.length) return;
   const media = ctx.repos.projects.getMedia(mediaId);
   if (media?.projectId !== projectId || media.kind !== "video") return;
-  const state = await showArea(ctx, media, { waitMs: 240_000 });
+  const state = await showArea(ctx, media, { waitMs: 240_000, awaitEdges: true });
   if (!state.done || ctx.projectSignal(projectId).aborted) return;
   for (const saved of pending) {
     try {

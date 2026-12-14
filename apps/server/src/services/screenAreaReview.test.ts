@@ -159,3 +159,13 @@ it("keeps a newer area when a delayed check answers the same frame", async () =>
   const result = await showArea(ctx, screen, { waitMs: 5000 });
   expect(result.areas[0]!.area[0]).toBeCloseTo(0.25, 1);
 });
+
+it("rechecks the remaining area if another box is removed during the reading", async () => {
+  const change = placeDemo();
+  const { ctx } = app;
+  await editShowAreas(ctx, screen, { set: [{ at: 3, area: [0.25, 0, 0.75, 1] }, { at: 9, area: [0, 0, 1, 1] }] });
+  await editShowAreas(ctx, screen, { remove: [9] });
+  await settle();
+  expect(flagged()).toEqual([change.id]);
+  expect(flags(change)).toHaveLength(1);
+});
