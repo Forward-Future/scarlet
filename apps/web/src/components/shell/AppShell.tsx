@@ -93,6 +93,8 @@ function Page() {
     const onTrash = (event: Event) => {
       if ((event as CustomEvent<string>).detail !== tabKey(kept.id, activeDevice || undefined)) return;
       last.current = null;
+      rememberProject(null);
+      useUiStore.setState({ settingsReturnTo: null });
       shown(n => n + 1);
     };
     window.addEventListener(PROJECT_TRASHED, onTrash);

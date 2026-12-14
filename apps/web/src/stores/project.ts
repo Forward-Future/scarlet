@@ -27,6 +27,7 @@ import type { AudioTrackSelection, Change, MediaAsset, Note, Project, Timeline }
 import { activeDevice, api, errorMessage } from "../lib/client";
 import { syncServerUnkept } from "../lib/keptEdits";
 import { reportPlaybackRenderProgress } from "../lib/playbackProgress";
+import { projectNotFound } from "../lib/requestError";
 import { subscribeProject } from "../lib/realtime";
 import { mergeTaskEvents } from "../lib/taskActivity";
 import { failure, requestLog } from "../lib/requestLog";
@@ -95,6 +96,7 @@ interface ProjectState {
 
   current: ProjectData | null;
   trashedProject: TrashedProject | null;
+  missingProjectId: string | null;
   status: Status;
   error: string | null;
   errorStatus: number | null;
@@ -519,6 +521,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
 
     current: null,
     trashedProject: null,
+    missingProjectId: null,
     status: "idle",
     error: null,
     errorStatus: null,
@@ -540,7 +543,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         // Restore the entire tab together. A first visit still holds the outgoing editor inert.
         versionLookup = undefined;
         set({ status: restored ? "ready" : "loading", error: null, errorStatus: null, errorCode: null,
-          current: restored ? { ...restored, resources: undefined, loadRevision: request } : tab ? get().current : null, trashedProject: null });
+          current: restored ? { ...restored, resources: undefined, loadRevision: request } : tab ? get().current : null, trashedProject: null, missingProjectId: null });
       }
       // A second read can reuse the first subscription. Its pressure report is not in the workspace response.
       const events: WsEvent[] = opening?.id === id && opening.device === activeDevice
@@ -586,7 +589,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         const playback = playbackOnLoad(prev, { id, project, media: detail.project.media }, { restored, before },
           check && { movieId: check.movieId, keys: check.keys, result: checked });
         set({
-          status: "ready", error: null, errorStatus: null, errorCode: null,
+          status: "ready", error: null, errorStatus: null, errorCode: null, missingProjectId: null,
           current: {
             id, project, timeline, ...playback, playbackWindows: detail.playbackWindows, resources: prev?.resources,
             changes: prev?.changes ?? [], notes: prev?.notes ?? [], learnings: prev?.learnings, tasks: prev?.tasks ?? [],
@@ -671,7 +674,9 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         const message = errorMessage(err);
         const errorStatus = err instanceof ScarletApiError ? err.status : null;
         const errorCode = err instanceof ScarletApiError ? err.code : null;
-        set({ status: "error", error: message, errorStatus, errorCode, trashedProject, current: trashedProject || !same ? null : get().current });
+        const missingProjectId = trashedProject || projectNotFound(err, id) ? id : null;
+        set({ status: "error", error: message, errorStatus, errorCode, trashedProject, missingProjectId,
+          current: missingProjectId || !same ? null : get().current });
         if (!trashedProject && get().current?.id === id) {
           replayPending();
           patch(id, d => ({ reviewStatus: d.reviewStatus ? "error" : undefined, reviewError: message }));
