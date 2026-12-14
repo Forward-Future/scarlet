@@ -1,7 +1,9 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { clock, timelineDuration } from "@scarlet/timeline";
 import { blurOnPointerClick, releaseTextField } from "../../lib/hotkeys";
 import { clientForDevice, IS_MOCK } from "../../lib/client";
+import { PageCovered } from "../../lib/pageVisibility";
+import { usePlayerStore } from "../../stores/player";
 import { previewRevision, tabKey } from "../../stores/projectTabs";
 import { selectHeadRender } from "../../stores/project";
 import { openGridPlayback, type Cut, type GridPlayback, type Workspace } from "./GridPreviewPlayback";
@@ -23,14 +25,17 @@ type PreviewProps = {
   cache?: Map<string, Workspace>;
   speed?: number;
   onTime(time: number): void;
-  onSelect(startPlayback?: boolean): "reloading" | void;
-  playback?: { sequence: number; playing: boolean };
+  onSelect(): void;
+  /** Switching computers reloads the window, so wait for a possible double-click first. */
+  onSwitchDevice?(startPlayback: boolean): void;
+  onExpand(): void;
+  playing: boolean;
   onPlaying(playing: boolean): void;
 };
 
 /** Each tile owns its media clock. It never attaches to the editor's transport or switches its device. */
 export function GridPreview(props: PreviewProps) {
-  const { projectId, device, revision, playback, name, onSelect, cache } = props;
+  const { projectId, device, revision, name, cache } = props;
   const client = clientForDevice(device);
   const key = tabKey(projectId, device);
   // Restore the same cut immediately after expanding a monitor. Recheck it in the background as usual.
@@ -38,13 +43,13 @@ export function GridPreview(props: PreviewProps) {
     const data = cache?.get(key);
     return revision && data && previewRevision(data.project) === revision ? { data } : undefined;
   });
-  const [playing, setPlaying] = useState(false);
-  const lastCommand = useRef<number>(undefined);
   const [time, setTime] = useState(Math.max(0, props.initialTime));
   const data = read?.data;
   const timeline = data?.timeline;
   const duration = useMemo(() => timeline ? timelineDuration(timeline) : 0, [timeline]);
   const playable = !!timeline && duration > 0;
+  const playing = playable && props.playing;
+  const picture = useGridPicture(props, playable);
 
   // Keep the current cut steady while it plays. Pick up edits made in the background when it stops.
   useEffect(() => {
@@ -72,14 +77,8 @@ export function GridPreview(props: PreviewProps) {
     return () => window.removeEventListener("scarlet:reconnected", retry);
   }, [read, data]);
 
-  function play(value: boolean) {
-    setPlaying(value);
-    props.onPlaying(value);
-  }
   useEffect(() => {
-    if (!read || !playback || lastCommand.current === playback.sequence) return;
-    lastCommand.current = playback.sequence;
-    play(playable && playback.playing);
+    if (read && !playable && props.playing) props.onPlaying(false);
   });
 
   function move(value: number) {
@@ -99,7 +98,7 @@ export function GridPreview(props: PreviewProps) {
     return <div className="grid-preview" data-unsized={aspect === undefined ? "" : undefined}>
       <button type="button" className="grid-preview-picture" title={select} aria-label={select}
         style={aspect ? { "--picture-aspect": aspect } as CSSProperties : undefined}
-        onClick={event => { blurOnPointerClick(event); onSelect(); }}>
+        {...picture}>
         {!read ? <Spinner /> : data ? empty : "Preview unavailable"}
       </button>
       {aspect && <div className="grid-preview-controls" aria-hidden="true" />}
@@ -110,13 +109,46 @@ export function GridPreview(props: PreviewProps) {
 
   const { width, height, fps } = data.project.settings;
   return <GridCut key={`${timeline.version}:${width}x${height}@${fps}`} {...data} client={client} timeline={timeline}
-    name={name} speed={props.speed} onSelect={onSelect} duration={duration} time={Math.min(time, duration)}
-    onTime={move} playing={playing} onPlaying={play} />;
+    name={name} speed={props.speed} picture={picture} duration={duration} time={Math.min(time, duration)}
+    onTime={move} playing={playing} onPlaying={props.onPlaying} />;
 }
 
-function GridCut(props: Cut & Pick<PreviewProps, "name" | "speed" | "onTime" | "onSelect" | "onPlaying"> & { playing: boolean; time: number }) {
+// Select immediately so the sidebar and Space follow the click. Wait for a possible
+// double-click before starting audio or switching computers. Pause and keys stay immediate.
+function useGridPicture(props: PreviewProps, playable: boolean) {
+  const covered = useContext(PageCovered);
+  const pending = useRef<AbortController>(undefined);
+  useLayoutEffect(() => () => pending.current?.abort(), [covered, props.playing]);
+
+  function onClick(event: MouseEvent<HTMLButtonElement>) {
+    blurOnPointerClick(event);
+    pending.current?.abort();
+    if (event.detail > 1) return;
+    const { onSwitchDevice, onPlaying, playing } = props;
+    if (!onSwitchDevice) props.onSelect();
+    if (!playable && !onSwitchDevice) return;
+    const activate = () => onSwitchDevice ? onSwitchDevice(playable && !playing) : onPlaying(!playing);
+    if (!event.detail || playing) return activate();
+
+    const controller = new AbortController();
+    pending.current = controller;
+    const cancel = () => controller.abort();
+    window.addEventListener("pointerdown", cancel, { capture: true, signal: controller.signal });
+    const timer = window.setTimeout(() => {
+      cancel();
+      activate();
+    }, 230);
+    controller.signal.addEventListener("abort", () => window.clearTimeout(timer), { once: true });
+  }
+  return { onClick, onDoubleClick() { pending.current?.abort(); props.onExpand(); } };
+}
+
+function GridCut(props: Cut & Pick<PreviewProps, "name" | "speed" | "onTime" | "playing" | "onPlaying"> & {
+  time: number; picture: ReturnType<typeof useGridPicture>;
+}) {
   const { project, timeline, duration, client, playing, time, name, onPlaying, onTime } = props;
   const { width, height, fps } = project.settings;
+  const muted = usePlayerStore(s => s.muted);
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<GridPlayback>(undefined);
   const savedFile = useRef<string>(undefined);
@@ -172,15 +204,10 @@ function GridCut(props: Cut & Pick<PreviewProps, "name" | "speed" | "onTime" | "
   // Allocate a decoder only on Play. Opening four projects should cost just their still frames.
   useLayoutEffect(() => {
     const el = video.current!;
-    if (!playing) {
-      if (!el.paused && !el.ended && stream.current) latest.current.onTime(Math.min(duration, stream.current.sourceTime()));
-      el.pause();
-      return;
-    }
+    if (!playing) return;
     let current = true;
     setFailed(false);
     setWaiting(true);
-    el.muted = true;
     try {
       const start = latest.current.time >= duration ? 0 : latest.current.time;
       if (start !== latest.current.time) latest.current.onTime(start);
@@ -193,7 +220,12 @@ function GridCut(props: Cut & Pick<PreviewProps, "name" | "speed" | "onTime" | "
       el.playbackRate = el.defaultPlaybackRate;
       void el.play().catch(() => { if (current) failedPlayback(); });
     } catch { failedPlayback(); }
-    return () => { current = false; };
+    // React runs layout cleanups before the next tile starts, in either grid order.
+    return () => {
+      current = false;
+      if (!el.paused && !el.ended && stream.current) latest.current.onTime(Math.min(duration, stream.current.sourceTime()));
+      el.pause();
+    };
   }, [playing, duration]);
 
   function seek(at: number) {
@@ -231,12 +263,9 @@ function GridCut(props: Cut & Pick<PreviewProps, "name" | "speed" | "onTime" | "
   return <div className="grid-preview" onPointerDown={event => releaseTextField(event.target)}>
     <button type="button" className="grid-preview-picture" {...hold} title={transport} aria-label={transport}
       style={{ "--picture-aspect": width / height } as CSSProperties}
-      onClick={event => {
-        blurOnPointerClick(event);
-        if (props.onSelect(!playing) !== "reloading") onPlaying(!playing);
-      }}>
+      {...props.picture}>
       <span className="grid-preview-frame">
-        <video ref={video} muted playsInline preload="none" aria-hidden="true" onTimeUpdate={followClock}
+        <video ref={video} muted={muted} playsInline preload="none" aria-hidden="true" onTimeUpdate={followClock}
           onWaiting={() => setWaiting(true)} onPlaying={ready} onLoadedData={ready} onSeeked={ready}
           onPause={event => { if (playing && stream.current && event.currentTarget.paused) onPlaying(false); }}
           onEnded={() => { onTime(duration); onPlaying(false); }} />

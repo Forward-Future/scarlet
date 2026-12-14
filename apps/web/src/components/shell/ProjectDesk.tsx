@@ -81,7 +81,6 @@ function useCatalog(enabled: boolean, tabs: ProjectTab[]) {
   }, [list, local, peers, view]);
 }
 
-type Command = { sequence: number; playing: boolean };
 const playAfterSwitch = "scarlet.playAfterComputerSwitch";
 
 export function ProjectRoute() {
@@ -141,9 +140,8 @@ function Projects({ tabbed }: { tabbed: boolean }) {
     if (expanding && !grid) setExpanding(undefined);
   }, [expanding, grid]);
   const previews = useRef(new Map<string, Workspace>());
-  const sequence = useRef(0);
-  const [commands, setCommands] = useState(new Map<string, Command>());
-  const [playing, setPlaying] = useState(new Set<string>());
+  // Selection owns the sidebar. Only one tile can own playback, including a pending start or a hold.
+  const [playingKey, setPlayingKey] = useState<string>();
   const closing = useRef<string | undefined>(undefined);
 
   const tabs = useMemo(() => {
@@ -214,17 +212,8 @@ function Projects({ tabbed }: { tabbed: boolean }) {
   useLayoutEffect(() => {
     const keep = new Set(visibleKeys);
     for (const k of previews.current.keys()) if (!keep.has(k)) previews.current.delete(k);
-    setCommands(prev => prev.size ? new Map([...prev].filter(([k]) => grid && keep.has(k))) : prev);
-    setPlaying(prev => prev.size ? new Set([...prev].filter(k => grid && keep.has(k))) : prev);
-  }, [grid, monitorKeys]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Tiles have their own play state, separate from the editor's transport.
-  // Pause pending starts as well as playing tiles without dropping their decoders.
-  useLayoutEffect(() => {
-    if (!grid || !covered) return;
-    const pause = { sequence: ++sequence.current, playing: false };
-    setCommands(new Map(visibleKeys.map(k => [k, pause])));
-  }, [covered, grid, monitorKeys]); // eslint-disable-line react-hooks/exhaustive-deps
+    setPlayingKey(prev => grid && !covered && prev && keep.has(prev) ? prev : undefined);
+  }, [grid, covered, monitorKeys]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function change(next: TabSession) {
     latest.current = next;
@@ -298,11 +287,6 @@ function Projects({ tabbed }: { tabbed: boolean }) {
     if (closeMissing) closeTrashedTab(key);
   }, [closeMissing, key]);
 
-  function playSelected(start: boolean) {
-    const command = { sequence: ++sequence.current, playing: start };
-    setCommands(prev => new Map(prev).set(key, command));
-  }
-
   // Selecting a project on another computer reloads the window. Carry that click across once.
   useEffect(() => {
     if (!tabbed) return;
@@ -310,14 +294,14 @@ function Projects({ tabbed }: { tabbed: boolean }) {
       const target = sessionStorage.getItem(playAfterSwitch);
       if (!target) return;
       sessionStorage.removeItem(playAfterSwitch);
-      if (grid && active && target === key) playSelected(true);
+      if (grid && !covered && active && target === key) setPlayingKey(key);
     } catch { /* Session storage is optional. */ }
   }, [tabbed]);
 
   useHotkeys(event => {
     if (!grid || !active || !matchesShortcut(event, "playPause")) return;
     event.preventDefault();
-    if (!event.repeat) playSelected(!playing.has(key));
+    if (!event.repeat) setPlayingKey(prev => prev === key ? undefined : key);
   });
 
   const [playerToolsHost, setPlayerToolsHost] = useState<HTMLDivElement | null>(null);
@@ -354,6 +338,7 @@ function Projects({ tabbed }: { tabbed: boolean }) {
           {visible.map(tab => {
             const selected = tab.key === key;
             const choose = () => select(tab, true);
+            const expand = () => select(tab, false);
             const previewAspect = tab.offline || tab.head === null || tab.duration === 0 ? null
               : tab.settings && tab.settings.width / tab.settings.height;
             return <section key={tab.key} className="project-monitor" data-selected={selected} aria-label={tab.name}>
@@ -367,32 +352,25 @@ function Projects({ tabbed }: { tabbed: boolean }) {
                   </>}
                 </button>
                 <button type="button" className="btn-icon" title={'Expand ' + tab.name} aria-label={'Expand ' + tab.name}
-                  onClick={e => { blurOnPointerClick(e); select(tab, false); }}><Icon name="fullscreen" /></button>
+                  onClick={e => { blurOnPointerClick(e); expand(); }}><Icon name="fullscreen" /></button>
                 <button type="button" className="project-tab-close" title={`Close ${tab.name}`} aria-label={`Close ${tab.name}`}
                   onClick={() => close(tab)}><Icon name="x" size={12} /></button>
               </header>
               <GridPreview previewAspect={previewAspect} cache={previews.current} projectId={tab.id} device={tab.device} revision={previewRevision(tab)}
                 name={tab.name} initialTime={places.get(tab.key)?.time ?? 0} speed={places.get(tab.key)?.speed}
-                onSelect={start => {
-                  if (tab.device === device) return choose();
+                onSelect={choose} onExpand={expand} playing={playingKey === tab.key}
+                onSwitchDevice={tab.device === device ? undefined : start => {
                   if (start) {
                     try { sessionStorage.setItem(playAfterSwitch, tab.key); }
                     catch { /* Still open the project if storage is unavailable. */ }
                   }
                   choose();
-                  return "reloading";
-                }} playback={commands.get(tab.key)}
+                }}
                 onTime={time => {
                   places.set(tab.key, { time, speed: places.get(tab.key)?.speed });
                   if (selected && useProjectStore.getState().current?.id === id) usePlayerStore.getState().setTime(time);
                 }}
-                onPlaying={value => setPlaying(prev => {
-                  if (prev.has(tab.key) === value) return prev;
-                  const next = new Set(prev);
-                  if (value) next.add(tab.key);
-                  else next.delete(tab.key);
-                  return next;
-                })} />
+                onPlaying={value => setPlayingKey(prev => value ? tab.key : prev === tab.key ? undefined : prev)} />
             </section>;
           })}
         </div>
