@@ -1,8 +1,23 @@
 import { expect, it } from "vitest";
+import { REVIEW_TASK_ID, TASK_MODELS_MAX } from "@scarlet/shared";
 import { Db, openDb } from "../db.js";
 import { migrate, retireDefaultCuttingTask } from "../dbMigrations.js";
 import { createRepos } from "./index.js";
 import { deepMerge } from "./settings.js";
+
+it("persists the automatic review separately so older releases can read a full list of tasks", () => {
+  const db = openDb(":memory:");
+  const { settings } = createRepos(db, "none");
+  const tasks = Array.from({ length: TASK_MODELS_MAX }, (_, i) => ({ id: "custom-" + i, name: "Task", description: "", model: "same" }));
+  const review = { id: REVIEW_TASK_ID, name: "Review", description: "", model: "claude:reviewer", effort: "high" };
+  settings.update({ taskModels: [...tasks, review] });
+  const raw = () => JSON.parse((db.prepare("SELECT json FROM settings WHERE id = 1").get() as { json: string }).json);
+  expect(raw().taskModels).toEqual(tasks);
+  expect(settings.update({ checkIn: settings.get().checkIn }).taskModels).toEqual([...tasks, review]);
+  expect(settings.update({ taskModels: tasks }).taskModels).toEqual(tasks);
+  expect(raw().finalReviewer).toBeUndefined();
+  db.close();
+});
 
 it("reads an Off saved before as the engine Scarlet ships with, since transcription can't be turned off", () => {
   const repos = createRepos(openDb(":memory:"), "whispercpp");

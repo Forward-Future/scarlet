@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { TASK_MODELS_MAX, taskModelChoice, taskModelId, type AgentHost, type AgentId, type TaskModelType } from "@scarlet/shared";
+import { REVIEW_TASK_ID, TASK_MODELS_MAX, taskModelChoice, taskModelId, type AgentHost, type AgentId, type TaskModelType } from "@scarlet/shared";
 import { AGENT_LABEL, onlineAgents, useHostsStore, type OnlineAgent } from "../../stores/hosts";
 import { hiddenModelChoices, modelChoices, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
 import { TaskModelPicker } from "../agent/TaskModelPicker";
@@ -16,7 +16,7 @@ export function taskModelName(hosts: readonly AgentHost[], by: { agent: string; 
 
 /**
  * Which models handle specialized work (Settings → Models): built-in Hearing and Vision helpers for models that can't
- * hear audio or watch video, plus editable editing tasks (Motion graphics, and any the editor adds) whose work the
+ * hear audio or watch video, a built-in final review, plus editable editing tasks (Motion graphics, and any the editor adds) whose work the
  * main model hands off.
  */
 export function TaskModelsSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
@@ -30,6 +30,10 @@ export function TaskModelsSettings({ onSignIn }: { onSignIn?: () => void } = {})
   // Delete asks first, as every press that deletes does.
   const [deleting, setDeleting] = useState<TaskModelType>();
   if (!value) return error ? <InlineError>{error}</InlineError> : null;
+  const editable = value.filter(type => type.id !== REVIEW_TASK_ID);
+  const review: TaskModelType = value.find(type => type.id === REVIEW_TASK_ID) ?? {
+    id: REVIEW_TASK_ID, name: "Review", description: "", model: "same",
+  };
   const agents = onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
   // The selector shows the models the editor shows in the chat's, and the one already chosen for a row.
   const all = modelChoices(agents);
@@ -72,13 +76,25 @@ export function TaskModelsSettings({ onSignIn }: { onSignIn?: () => void } = {})
       <div className="task-models-group">
         <h3 className="eyebrow task-models-group-head">Editing tasks</h3>
         <ul className="task-models-list" aria-label="Task models">
-          {value.map(type => (
+          {editable.map(type => (
             <TaskModelRow key={type.id} type={type} choices={choicesFor(type)} agents={agents} missing={missingFor(type)} focus={focusId === type.id}
               onFocused={() => setFocusId(undefined)} onChange={patch => update(type.id, patch)}
               onDelete={() => setDeleting(type)} />
           ))}
+          <li className="task-model-row task-model-helper" aria-labelledby="review-heading">
+            <div className="task-model-text">
+              <span id="review-heading" className="task-model-helper-name">Review</span>
+              <p className="task-model-helper-status">Checks the finished edit automatically.</p>
+            </div>
+            <div className="task-model-pick">
+              <TaskModelPicker id="automatic-review-model" label="Model for Review" value={review.model}
+                effort={review.effort} serviceTier={review.serviceTier} choices={choicesFor(review)} agents={agents}
+                missing={missingFor(review)} onChange={next => save(next.model === "same" ? editable
+                  : [...editable, clean({ ...review, model: next.model, effort: next.effort, serviceTier: next.serviceTier })])} />
+            </div>
+          </li>
         </ul>
-        {value.length < TASK_MODELS_MAX && (
+        {editable.length < TASK_MODELS_MAX && (
           <div className="task-models-add">
             <button type="button" className="btn-quiet" onClick={add}><Icon name="plus" size={12} />Add task</button>
           </div>

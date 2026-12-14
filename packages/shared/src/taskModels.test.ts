@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_TASK_MODELS, TASK_MODELS_MAX, TaskModelType, taskModelChoice, taskModelId, taskModelKey } from "./taskModels.js";
+import { ServerSettings } from "./api.js";
+import { REVIEW_TASK_ID, DEFAULT_TASK_MODELS, TASK_MODELS_MAX, TaskModelType, taskModelChoice, taskModelId, taskModelKey } from "./taskModels.js";
 
 describe("TaskModelType", () => {
+  it("keeps the full editing task allowance alongside one automatic reviewer", () => {
+    const tasks = Array.from({ length: TASK_MODELS_MAX }, (_, i) => ({ id: "task-" + i, name: "Custom" }));
+    const review = { id: REVIEW_TASK_ID, name: "Review", model: "claude:reviewer" };
+    const schema = ServerSettings.shape.taskModels;
+    expect(schema.safeParse([...tasks, review]).success).toBe(true);
+    expect(schema.safeParse([...tasks, { id: "extra", name: "Extra" }]).success).toBe(false);
+    expect(schema.safeParse([review, review]).success).toBe(false);
+  });
+
   it("fills in an empty description and the chat's model, and trims the name", () => {
     expect(TaskModelType.parse({ id: "color", name: "  Color  " })).toEqual({ id: "color", name: "Color", description: "", model: "same" });
   });

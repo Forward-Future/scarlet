@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
-import { DEFAULT_TASK_MODELS, TASK_MODELS_MAX, type ServerSettings } from "@scarlet/shared";
+import { DEFAULT_TASK_MODELS, REVIEW_TASK_ID, TASK_MODELS_MAX, type ServerSettings } from "@scarlet/shared";
 import { buildDb } from "../../lib/mock/fixtures";
 import { api } from "../../lib/client";
 import { useHostsStore } from "../../stores/hosts";
@@ -222,4 +222,39 @@ it("leaves Enter and Esc to an input method that is composing a task's name", as
   } finally {
     await cleanup();
   }
+});
+
+it("always offers one automatic review alongside editable tasks, even with no starter tasks", async () => {
+  const { container, saved, cleanup } = await setup([]);
+  try {
+    const pick = container.querySelector<HTMLButtonElement>("#automatic-review-model")!;
+    expect(pick.textContent).toContain("Main model");
+    expect(container.querySelector('[aria-label="Delete Review"]')).toBeNull();
+    expect(names(container)).toEqual([]);
+    await act(async () => pick.click());
+    await act(async () => document.querySelector<HTMLElement>('[role=radio][aria-label="Gemini · Gemini 3 Pro"]')!.click());
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Tune Gemini 3 Pro options"]')!.click());
+    const high = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Effort"] [role="radio"]')].find(b => b.textContent === "High")!;
+    await act(async () => high.click());
+    expect(saved().taskModels).toEqual([{ id: REVIEW_TASK_ID, name: "Review", description: "", model: "gemini:gemini-3-pro", effort: "high" }]);
+    expect(pick.textContent).toContain("High");
+    const same = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Models"] [role="radio"]')].find(r => r.textContent?.startsWith("Main model"))!;
+    await act(async () => same.click());
+    expect(saved().taskModels).toEqual([]);
+    expect(pick.textContent).toContain("Main model");
+  } finally { await cleanup(); }
+});
+
+it("keeps a custom task named Review separate from the built-in reviewer", async () => {
+  const { container, saved, cleanup } = await setup([
+    { id: "review", name: "Review", model: "same", description: "Check captions" },
+    { id: REVIEW_TASK_ID, name: "Review", model: "claude:opus", description: "" },
+  ]);
+  try {
+    expect(names(container)).toEqual(["Review"]);
+    expect(container.querySelector("#automatic-review-model")!.textContent).toContain("Opus 5.5");
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Delete Review"]')!.click());
+    await act(async () => inDialog(container, "Delete").click());
+    expect(saved().taskModels.map(t => t.id)).toEqual([REVIEW_TASK_ID]);
+  } finally { await cleanup(); }
 });

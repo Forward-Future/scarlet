@@ -75,6 +75,8 @@ A house guide that says “always protect the sponsor read” can drop out of th
 
 For contributors editing a guide, put its trigger in the frontmatter description and the desired editorial result in the body. Explain how the footage or the brief can change that judgment. Keep field definitions, numerical limits imposed by the API, retry instructions and permission rules with the tool. A pacing guideline may contain a number an editor can change. A frame boundary or an enforced limit needs an implementation and a test. [All shipped workflows](../skills/README.md)
 
+A workflow may put `lead-task: motion-graphics` in its header to give the entire request to the model selected for that editing task ID. This only applies when the editor directly selects that skill on a new edit or a marked passage. A linked guide, a skill used earlier in the video, a reply or a dialogue command keeps the original model. A `runs:` header alone still supplies guidance for a hand-off. Review is automatic and cannot be assigned as a hand-off.
+
 ## How to verify a change
 
 - For a new **operation**, call it with no skill selected, after reading a guide, and with a different guide pinned. Hold the tool arguments, settings, scope and evidence constant. Compare which tools are offered and what gets saved or staged. Exercise settings and scope through each applicable write path, including final adjusted ranges. [MCP integration tests](../packages/mcp/src/server.test.ts) · [Engine tests with an empty skill library](../apps/server/src/aiBoundary.test.ts) · [Dialogue planning tests](../packages/mcp/src/dialogue-plan.test.ts)

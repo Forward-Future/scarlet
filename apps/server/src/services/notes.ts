@@ -4,6 +4,7 @@ import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest } from "../errors.js";
 import { createTask, parseAssignTo } from "./tasks.js";
+import { skillLead } from "./taskModels.js";
 import { assertSelectedModelsAvailable } from "./modelValidation.js";
 import { requireProjectLocalPauseTarget } from "./taskAttempt.js";
 import { ensureBranchHead } from "./branches.js";
@@ -47,7 +48,11 @@ export async function createNote(ctx: Ctx, user: User, projectId: string, input:
     // What the editor said is sent as they said it: the model reads their own words, never a rewording of them.
     const text = input.text;
     const ts = now();
-    const target = input.assignTo ? parseAssignTo(input.assignTo, ctx.settings().defaultAgent) : null;
+    const assigned = input.assignTo ? parseAssignTo(input.assignTo, ctx.settings().defaultAgent) : null;
+    const original = assigned && { ...assigned, effort: input.effort, serviceTier: input.serviceTier };
+    const lead = original && original.agent !== "api" && !caller && !input.changeId
+      ? skillLead(ctx, project.id, text, input.skillIds) : undefined;
+    const target = lead ?? original;
     if (target) {
       assertSelectedModelsAvailable(ctx, {
         agent: target.agent,
@@ -80,10 +85,12 @@ export async function createNote(ctx: Ctx, user: User, projectId: string, input:
         kind: "note",
         agent: target.agent,
         model: target.model,
-        effort: input.effort,
-        serviceTier: input.serviceTier,
+        effort: target.effort,
+        serviceTier: target.serviceTier,
         instruction: text,
         context: {
+          ...(lead && original && { projectChoiceAtDispatch: original }),
+          ...(input.allowUnavailableHelpers && { allowUnavailableHelpers: true }),
           branch: project.branch,
           branchId: project.branchId,
           skillIds: input.skillIds,

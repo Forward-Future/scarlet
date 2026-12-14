@@ -1,6 +1,6 @@
 import { AGENT_LABEL, isExtraProvider, modelIdLabel, type AgentAvailability, type AgentHost, type AgentId } from "./agents.js";
 import { chooseImageGenerator, chooseListener, chooseWatcher, harnessGeneratesImages, imageGeneratorForAgent, modelAbilities, modelInputModalities, modelHearsAudioFiles, modelWatchesVideoFiles } from "./capabilities.js";
-import { mediaModelKey, type MediaModelSetting, taskModelChoice, type TaskModelType } from "./taskModels.js";
+import { REVIEW_TASK_ID, mediaModelKey, type MediaModelSetting, taskModelChoice, type TaskModelType } from "./taskModels.js";
 
 /** Primary CLI subscription providers shown in a stable order on every computer. */
 export const PRIMARY_PROVIDERS = ["claude", "codex", "gemini"] as const satisfies readonly AgentId[];
@@ -429,6 +429,8 @@ export function inspectSelectedModels(params: {
     }
 
     for (const type of settings.taskModels ?? []) {
+      // The automatic review has its own fallback and reports it at review time.
+      if (type.id === REVIEW_TASK_ID) continue;
       const choice = taskModelChoice(type);
       if (!choice) continue;
       if (!Object.hasOwn(AGENT_LABEL, choice.agent) || choice.agent === "api") continue;

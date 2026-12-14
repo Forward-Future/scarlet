@@ -1,5 +1,6 @@
 import {
   AgentId,
+  agentTarget,
   dialogueCommand,
   harnessResumes,
   isAsideTask,
@@ -43,6 +44,8 @@ import { actorFor, agentName, logActivity, quote } from "./activity.js";
 import { applyChoicesWhenDone, applySettledCuts, retireStaleSaves } from "./changes.js";
 import { saveLayers } from "./layerCheck.js";
 import { skillEditEnded, startLearningCheck } from "./learnings.js";
+import { skillLead } from "./taskModels.js";
+import { assertSelectedModelsAvailable } from "./modelValidation.js";
 import { renamedTo } from "./skillSeed.js";
 import { notify } from "./notify.js";
 import { splitPromptSuggestion, wantsPromptSuggestion } from "./promptSuggestion.js";
@@ -162,7 +165,7 @@ export function stagesCut(kind: TaskKind, change: Change): boolean {
   return kind === "revise" || change.intent === "suggestion" && (["ready", "revising"].includes(change.state) || !!change.replacedBy);
 }
 
-function requestedDialogue(ctx: Ctx, text: string) {
+export function requestedDialogue(ctx: Ctx, text: string) {
   const commands = skillCommands(text).filter(command => command.name);
   if (!commands.length) return;
   const library = ctx.repos.skills.select("1=1");
@@ -800,14 +803,30 @@ export function rewordTask(ctx: Ctx, user: User, task: Task, text: string, skill
   // Reworded, the request is the editor's own words: what the app had worded for them, such as an undo, no longer stands.
   const skills = skillIds?.length ? [...new Set(skillIds)] : undefined;
   const styleGuides = styleGuideIds?.length ? [...new Set(styleGuideIds)] : undefined;
-  const saved = saveTask(ctx, { ...task, instruction, context: { ...task.context, ...message, skillIds: skills, styleGuideIds: styleGuides, asked: undefined,
+  // A queued command can be replaced with a different one, including a return to the project model.
+  const previous = task.context.projectChoiceAtDispatch;
+  const lead = (task.kind === "edit" || task.kind === "note") && task.context.threadId === task.id
+    && !task.context.changeId && !task.context.sample && !task.context.evidenceOnly && !task.context.recordTranscriptDigests
+    && !task.context.spawnedFromTaskId && !task.context.checksTaskId && !task.resumeRootId && task.createdBy.type === "human"
+    ? skillLead(ctx, task.projectId, text, skills) : undefined;
+  const original = previous ?? { agent: task.agent, model: task.model, effort: task.effort, fast: task.fast, serviceTier: task.serviceTier };
+  const run = lead ?? (previous?.agent ? previous : undefined);
+  if (run?.agent) assertSelectedModelsAvailable(ctx, {
+    agent: run.agent, model: run.model, kind: task.kind,
+    allowUnavailableHelpers: task.context.allowUnavailableHelpers, fromLinkedComputer: task.context.fromLinkedComputer,
+  });
+  const saved = saveTask(ctx, { ...task, instruction,
+    ...(run?.agent && { agent: run.agent, model: run.model, effort: run.effort, fast: lead ? undefined : original.fast, serviceTier: run.serviceTier }),
+    context: { ...task.context, ...message, skillIds: skills, styleGuideIds: styleGuides, asked: undefined,
+    projectChoiceAtDispatch: lead ? original : undefined,
     ...(fromLinkedComputer() && { fromLinkedComputer: true }),
     ...(editsDialogue(task.kind) && { dialogueOperation: requestedDialogue(ctx, text) ?? "none", dialogueRange: undefined, layers: undefined }) }, rewordingUntil: undefined });
   // The prompt quotes a request's notes beside its instruction, so a note left with the old words would ask them still.
   for (const id of task.kind === "revise" || task.kind === "note" ? task.context.noteIds ?? [] : []) {
     const note = ctx.repos.notes.get(id);
     if (!note || note.projectId !== task.projectId || note.text !== said) continue;
-    const reworded = ctx.repos.notes.put({ ...note, text, voiceTranscript: undefined, updatedAt: now() });
+    const reworded = ctx.repos.notes.put({ ...note, text, voiceTranscript: undefined, updatedAt: now(),
+      ...(run && { assignedTo: agentTarget(saved.agent, saved.model) }) });
     ctx.bus.publish({ type: "note.updated", projectId: reworded.projectId, note: reworded });
   }
   logActivity(ctx, { projectId: task.projectId, actor: actorFor(user), type: "request.reworded",
