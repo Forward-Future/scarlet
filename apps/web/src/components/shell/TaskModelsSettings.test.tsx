@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
-import { DEFAULT_TASK_MODELS, REVIEW_TASK_ID, TASK_MODELS_MAX, type ServerSettings } from "@scarlet/shared";
+import { DEFAULT_TASK_MODELS, REVIEW_TASK_ID, TASK_MODELS_MAX, taskModelRevision, type TaskModelSyncView, type ServerSettings } from "@scarlet/shared";
 import { buildDb } from "../../lib/mock/fixtures";
 import { api } from "../../lib/client";
 import { useHostsStore } from "../../stores/hosts";
@@ -29,7 +29,10 @@ async function setup(taskModels: ServerSettings["taskModels"] = DEFAULT_TASK_MOD
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  await act(async () => root.render(<MemoryRouter><TaskModelsSettings /></MemoryRouter>));
+  const render = (sync?: TaskModelSyncView, failed = false) => act(async () => {
+    root.render(<MemoryRouter><TaskModelsSettings sync={sync} syncFailed={failed} /></MemoryRouter>);
+  });
+  await render();
   await act(async () => {});
   const cleanup = async () => {
     await act(async () => root.unmount());
@@ -39,7 +42,7 @@ async function setup(taskModels: ServerSettings["taskModels"] = DEFAULT_TASK_MOD
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   };
-  return { container, update, cleanup, saved: () => saved };
+  return { container, update, cleanup, render, saved: () => saved };
 }
 
 const names = (c: HTMLElement) => [...c.querySelectorAll<HTMLInputElement>(".task-model-name")].map(i => i.value);
@@ -96,13 +99,15 @@ it("adds a task named New task, renames it, describes it, and deletes one", asyn
     const add = [...container.querySelectorAll("button")].find(b => b.textContent === "Add task")!;
     await act(async () => add.click());
     expect(names(container)).toEqual(["Motion graphics", "New task"]);
-    expect(update).toHaveBeenLastCalledWith({ taskModels: [...DEFAULT_TASK_MODELS, { id: "new-task", name: "New task", description: "", model: "same" }] });
+    const id = saved().taskModels[1]!.id;
+    expect(id).toMatch(/^task-[a-z0-9]+$/);
+    expect(update).toHaveBeenLastCalledWith({ taskModels: [...DEFAULT_TASK_MODELS, { id, name: "New task", description: "", model: "same" }] });
     // The new row's name is ready to type over.
     const name = container.querySelectorAll<HTMLInputElement>(".task-model-name")[1]!;
     expect(document.activeElement).toBe(name);
     await typeInto(name, "  Captions ");
     await act(async () => name.blur());
-    expect(saved().taskModels[1]).toEqual({ id: "new-task", name: "Captions", description: "", model: "same" });
+    expect(saved().taskModels[1]).toEqual({ id, name: "Captions", description: "", model: "same" });
     const description = container.querySelector<HTMLTextAreaElement>('[aria-label="What counts as Captions"]')!;
     expect(description.placeholder).toBe("What counts as this work");
     await typeInto(description, "Words on screen\nfor what's said.");
@@ -123,7 +128,7 @@ it("adds a task named New task, renames it, describes it, and deletes one", asyn
     await act(async () => inDialog(container, "Delete").click());
     expect(container.querySelector("dialog")).toBeNull();
     expect(names(container)).toEqual(["Captions"]);
-    expect(saved().taskModels.map(t => t.id)).toEqual(["new-task"]);
+    expect(saved().taskModels.map(t => t.id)).toEqual([id]);
   } finally {
     await cleanup();
   }
@@ -256,5 +261,51 @@ it("keeps a custom task named Review separate from the built-in reviewer", async
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Delete Review"]')!.click());
     await act(async () => inDialog(container, "Delete").click());
     expect(saved().taskModels.map(t => t.id)).toEqual([REVIEW_TASK_ID]);
+  } finally { await cleanup(); }
+});
+
+it("shows sync in the card and open picker, and waits for confirmation of the visible choice", async () => {
+  const { container, saved, render, cleanup } = await setup();
+  const peer = { id: "laptop", name: "Laptop" };
+  const status = () => container.querySelector<HTMLElement>(".task-models-head [data-sync-state]");
+  const view = (state: TaskModelSyncView["peers"][number]["state"]): TaskModelSyncView =>
+    ({ revision: taskModelRevision(saved()), peers: [{ ...peer, state }] });
+  try {
+    expect(status()).toBeNull();
+    await render(view("synced"));
+    expect(status()?.textContent).toBe("Synced with linked computers");
+    expect(status()?.title).toContain("Laptop");
+    await act(async () => container.querySelector<HTMLButtonElement>("#automatic-review-model")!.click());
+    const picker = () => document.querySelector('[role=dialog] [data-sync-state]');
+    expect(picker()?.textContent).toBe("Synced with linked computers");
+    await act(async () => document.querySelector<HTMLElement>('[role=radio][aria-label="Gemini · Gemini 3 Pro"]')!.click());
+    // Even an old, successful device report cannot confirm the new choice.
+    expect(picker()?.getAttribute("data-sync-state")).toBe("syncing");
+    await render(view("syncing"));
+    expect(status()?.textContent).toBe("Syncing with linked computers…");
+    await render(view("synced"));
+    expect(picker()?.getAttribute("data-sync-state")).toBe("synced");
+    await render(view("offline"));
+    expect(status()?.textContent).toContain("Syncs on reconnect");
+    await render(view("unsupported"));
+    expect(status()?.textContent).toBe("Update Scarlet to sync");
+    await render(view("out_of_sync"));
+    expect(status()?.getAttribute("data-sync-state")).toBe("out_of_sync");
+    await render(view("synced"), true);
+    expect(status()?.textContent).toBe("Couldn’t check sync");
+  } finally { await cleanup(); }
+});
+
+it("edits just the chosen task when another computer changed Review before the card refreshed", async () => {
+  const { container, saved, render, cleanup } = await setup();
+  try {
+    await render({ revision: taskModelRevision(saved()), peers: [{ id: "laptop", name: "Laptop", state: "synced" }] });
+    const field = container.querySelector<HTMLInputElement>(".task-model-name")!;
+    await typeInto(field, "Titles");
+    const review = { id: REVIEW_TASK_ID, name: "Review", model: "claude:opus", description: "" };
+    const incoming = { ...saved(), taskModels: [...DEFAULT_TASK_MODELS, review] };
+    vi.mocked(api.settings).mockResolvedValue({ settings: incoming, transcriptionAvailable: true });
+    await leave(field);
+    expect(saved().taskModels).toEqual([{ ...DEFAULT_TASK_MODELS[0], name: "Titles" }, review]);
   } finally { await cleanup(); }
 });

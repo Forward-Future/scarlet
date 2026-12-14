@@ -62,6 +62,8 @@ function forStorage(raw: string | undefined, previous: ServerSettings, merged: S
 }
 
 export class SettingsRepo {
+  /** When linking is available, record model revisions in the same transaction as the choices. */
+  onTaskModelsChanged?: (previous: ServerSettings, next: ServerSettings) => void;
   private cache: ServerSettings | null = null;
   private raw?: string;
   private revision = 0;
@@ -156,6 +158,9 @@ export class SettingsRepo {
       // A first save also passes through the policy revision trigger.
       if (this.raw === undefined) this.db.prepare("INSERT INTO settings (id, json) VALUES (1, ?)").run(JSON.stringify(previous));
       this.db.prepare("UPDATE settings SET json = ? WHERE id = 1").run(JSON.stringify(forStorage(this.raw, previous, merged, patch)));
+      if (this.onTaskModelsChanged && ["listening", "watching", "imageGeneration", "taskModels"].some(key => key in patch)) {
+        this.onTaskModelsChanged(previous, this.get());
+      }
     });
     return this.get();
   }

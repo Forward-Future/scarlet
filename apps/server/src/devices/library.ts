@@ -5,8 +5,8 @@ import { basename, extname, join } from "node:path";
 import { Readable } from "node:stream";
 import { lutProblem } from "@scarlet/render";
 import {
-  SavedLut, Skill, SkillVersion, StyleGuideRecord, TransitionPack, sharedLibraryKinds, worstLibrarySyncState,
-  type LibrarySyncState, type LibrarySyncView, type PeerLibrarySync, type SharedLibraryKind, type WsEvent,
+  SavedLut, Skill, SkillVersion, StyleGuideRecord, TransitionPack, sharedLibraryKinds, taskModelRevision, worstLibrarySyncState,
+  type LibrarySyncState, type LibrarySyncView, type PeerLibrarySync, type SharedLibraryKind, type TaskModelSyncView, type WsEvent,
 } from "@scarlet/shared";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
@@ -19,6 +19,7 @@ import { deleteTransitionPack, isValidTransitionFilename, listTransitionPacks, M
 import { digest, FileEntry, Id, inside, listFiles, receiveFile, relativeFile } from "./files.js";
 import type { DeviceLinks } from "./links.js";
 import { callByOwnNames, mergeSkills, ownName, replaceSkill, type SkillCopy } from "./skillMerge.js";
+import { MODEL_INDEX, TaskModelSync } from "./taskModelSync.js";
 import { readReply } from "./transport.js";
 
 const Kind = z.enum(["skill","style","lut","transition"]);
@@ -73,6 +74,8 @@ interface PeerTrack {
   verifiedAt: number;
   errors: Partial<Record<Kind, string>>;
   fetchError?: string;
+  models?: { revision: string; checkedEdit: number } | "unsupported" | "error";
+  modelsBehindSince?: number;
   aheadSince: Map<string, number>;
 }
 
@@ -95,6 +98,8 @@ export class SharedLibrary {
   private localEditsSinceStart = new Set<string>();
   private peerState = new Map<string, PeerTrack>();
   private loggedLocalErrors: Partial<Record<Kind, string>> = {};
+  private readonly models: TaskModelSync;
+  private modelEdit = 0;
   private lastStatusSig = "";
   private readonly onBusEvent = (event: WsEvent) => {
     if (this.applying || !LOCAL_LIBRARY_EVENTS.has(event.type)) return;
@@ -103,6 +108,11 @@ export class SharedLibrary {
   constructor(private links:DeviceLinks) {
     this.ctx.db.exec(`CREATE TABLE IF NOT EXISTS linked_assets (kind TEXT NOT NULL,id TEXT NOT NULL,time INTEGER NOT NULL,
       origin TEXT NOT NULL,deleted INTEGER NOT NULL,fingerprint TEXT NOT NULL,PRIMARY KEY(kind,id))`);
+    this.models = new TaskModelSync(links, () => {
+      // Picking a previous value still needs a fresh confirmation, even if a cached check matched it.
+      this.modelEdit++;
+      this.notifyLocalChange();
+    });
     this.ctx.bus.on("ws", this.onBusEvent);
     this.ctx.shutdown.addEventListener("abort", () => {
       this.ctx.bus.off("ws", this.onBusEvent);
@@ -124,7 +134,7 @@ export class SharedLibrary {
     clearTimeout(this.startTimer); this.startTimer = undefined;
     clearTimeout(this.pokeTimer); this.pokeTimer = undefined;
   }
-  /** Called when a local style, skill, LUT, or transition changes: records the revision and schedules a peer poke. */
+  /** Record local changes and schedule a peer check after rapid edits settle. */
   notifyLocalChange() {
     if (!this.links.enabled() || this.ctx.shutdown.aborted) return;
     this.scan();
@@ -164,21 +174,42 @@ export class SharedLibrary {
       state: view.state,
       kinds: view.kinds,
       syncing: view.syncing,
+      taskModelSync: view.taskModelSync,
       peers: view.peers.map(p => ({ id: p.id, state: p.state, kinds: p.kinds, pending: p.pending, error: p.error })),
     });
     if (sig === this.lastStatusSig) return;
     this.lastStatusSig = sig;
     this.ctx.bus.publish({ type: "devices.updated" });
   }
-  /** Live, truthful sync status across all linked computers for styles, skills, transitions, and LUTs. */
+  private modelStatus(now: number): TaskModelSyncView | undefined {
+    const computers = this.links.peers().filter(p => this.links.sameAccount(p.id));
+    if (!computers.length) return;
+    const revision = taskModelRevision(this.ctx.settings());
+    const peers = computers.map(({ id, name, online }): TaskModelSyncView["peers"][number] => {
+      const track = this.peerState.get(id);
+      if (!this.links.enabled() || !online) return { id, name, state: "offline" };
+      if (track?.fetchError || track?.models === "error") return { id, name, state: "out_of_sync" };
+      if (!track?.models) return { id, name, state: "syncing" };
+      if (track.models === "unsupported") return { id, name, state: "unsupported" };
+      if (track.models.checkedEdit === this.modelEdit && track.models.revision === revision) {
+        track.modelsBehindSince = undefined;
+        return { id, name, state: "synced" };
+      }
+      track.modelsBehindSince ??= now;
+      return { id, name, state: now - track.modelsBehindSince < SYNC_GRACE_MS ? "syncing" : "out_of_sync" };
+    });
+    return { revision, peers };
+  }
+
   status(now = Date.now()): LibrarySyncView {
     const peers = this.links.enabled() ? this.links.peers() : [];
+    const taskModelSync = this.modelStatus(now);
     const peerIds = new Set(peers.map(p => p.id));
     for (const trackedId of this.peerState.keys()) {
       if (!peerIds.has(trackedId)) this.peerState.delete(trackedId);
     }
     if (!peers.length) {
-      return { state: "synced", kinds: emptyKinds("synced"), syncing: false, peers: [] };
+      return { state: "synced", kinds: emptyKinds("synced"), syncing: false, peers: [], taskModelSync };
     }
     const { saved, current, localErrors } = this.scan();
     const localMap = new Map<string, Revision>();
@@ -318,7 +349,8 @@ export class SharedLibrary {
     return {
       state: aggState,
       kinds: aggKinds,
-      syncing: aggState === "syncing" || peerViews.some(p => p.state === "syncing"),
+      syncing: aggState === "syncing" || peerViews.some(p => p.state === "syncing") || !!taskModelSync?.peers.some(p => p.state === "syncing"),
+      taskModelSync,
       peers: peerViews,
     };
   }
@@ -412,7 +444,25 @@ export class SharedLibrary {
     const track = this.trackFor(peerId);
     let revisions:Revision[];
     try {
-      revisions = z.array(Revision).max(MAX_REVISIONS).parse(await readReply(await this.links.request(peerId,"/library/index",{signal:AbortSignal.timeout(7000)})));
+      const sameAccount = this.links.sameAccount(peerId);
+      const checkedEdit = this.modelEdit;
+      const reply = await readReply(await this.links.request(peerId, "/library/index", {
+        signal: AbortSignal.timeout(7000), headers: sameAccount ? { accept: MODEL_INDEX } : undefined,
+      }));
+      if (this.ctx.shutdown.aborted || !this.links.enabled()) return;
+      const index = Array.isArray(reply) ? { revisions: reply } : z.object({ revisions: z.unknown(), models: z.unknown() }).parse(reply);
+      revisions = z.array(Revision).max(MAX_REVISIONS).parse(index.revisions);
+      if (sameAccount && this.links.sameAccount(peerId)) {
+        // A newer or malformed preference must never block an unrelated skill or style.
+        try {
+          track.models = "models" in index
+            ? { revision: this.models.accept(index.models, Date.now() + MAX_FUTURE_SKEW_MS), checkedEdit }
+            : "unsupported";
+        } catch {
+          track.models = "error";
+          this.ctx.log("[devices] Couldn’t sync task models. Will retry.");
+        }
+      }
       track.fetchError = undefined;
       track.verifiedAt = Date.now();
       track.revisions = new Map(revisions.map(r => [itemKey(r.kind, r.id), r]));
@@ -471,14 +521,19 @@ export class SharedLibrary {
     if (!ok) throw new Error("Invalid library asset filename.");
     return inside(kind === "lut" ? this.ctx.paths.luts : this.ctx.paths.transitions,item.path);
   }
-  async receive(path:string,req:Request): Promise<Response> {
+  async receive(path:string,req:Request,sameAccount = false): Promise<Response> {
     if (path === "/library/poke" && req.method === "POST") {
       await this.sync();
       return new Response(null, { status: 204 });
     }
     if (req.method !== "GET") throw notFound("Shared asset");
     const {saved,current,localErrors} = this.scan();
-    if (path === "/library/index") return Response.json([...saved].filter(([k,r]) => !localErrors[r.kind] && (r.deleted || current.has(k))).map(([,r]) => r).map(({fingerprint,...r})=>r));
+    if (path === "/library/index") {
+      const revisions = [...saved].filter(([k,r]) => !localErrors[r.kind] && (r.deleted || current.has(k)))
+        .map(([, { fingerprint, ...r }]) => r);
+      if (!sameAccount || req.headers.get("accept") !== MODEL_INDEX) return Response.json(revisions);
+      return Response.json({ revisions, models: this.models.snapshot() });
+    }
     const [, , rawKind, rawId, part] = path.split("/");
     const kind = Kind.parse(rawKind), id = Id.parse(rawId), key = itemKey(kind,id);
     if (localErrors[kind]) throw conflict("library_unreadable", localErrors[kind]!);

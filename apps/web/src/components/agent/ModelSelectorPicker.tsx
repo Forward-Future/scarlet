@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { usePopupState } from "../../lib/pageVisibility";
 import type { AgentEffort, AgentId, AgentOptionId } from "@scarlet/shared";
 import { isComposing } from "../../lib/hotkeys";
@@ -12,6 +12,9 @@ import { ModelRow, ModelScopeBar, ModelSearch, scopeModels, type PickerScope } f
 import { moveSelectorFocus, placeModelSelector } from "./modelSelectorLayout";
 import { QuotaDetails, QuotaSummaryButton } from "./QuotaDetails";
 import { isQuotaStale, summarizeQuota } from "./subscriptionQuota";
+
+/** Settings can keep the scope of a change visible while the selector covers its card. */
+export const ModelPickerFooter = createContext<React.ReactNode>(null);
 
 export interface ModelPickerSpecialOption {
   /** Stored value, such as "same" or "off". */
@@ -102,6 +105,7 @@ export function ModelSelectorPicker({
   onConfirm,
   onChange,
 }: ModelSelectorPickerProps) {
+  const footer = useContext(ModelPickerFooter);
   const [open, setOpen] = usePopupState(false);
   const trigger = useRef<HTMLButtonElement>(null);
 
@@ -236,6 +240,7 @@ export function ModelSelectorPicker({
           emptyMessage={emptyMessage ?? "No models available."}
           onPick={choice => onChange({ model: choice.key })}
           onTune={tuning => onChange({ model: value, ...tuning })}>
+          {footer && <div className="flex shrink-0 border-t border-line px-3.5 py-2">{footer}</div>}
           {onConfirm && (
             <div className="flex justify-end border-t border-line px-2 py-1.5">
               <button type="button" className="btn-primary" disabled={!chosen} onClick={() => {

@@ -184,9 +184,10 @@ export function LinkedDevicesSettings() {
       {view.state === "on" && view.peers.length > 0 && <div className="linked-setting-row linked-sync-row">
         <div className="min-w-0 flex-1">
           <strong>Synced automatically</strong>
-          <small>Styles, skills, custom transitions, and LUTs sync across your computers. Projects, media, and settings stay on each one.</small>
+          <small>Styles, skills, custom transitions, and LUTs sync across your computers. Projects, media, and sign-ins stay on each one.</small>
+          <small>Task models sync across computers on the same Tailscale account. Check their sync status in Models &amp; accounts.</small>
         </div>
-        <SyncStatus query={{ devices: view, syncedLabel: "Up to date" }} />
+        <SyncStatus query={{ devices: view, syncedLabel: "Library up to date" }} />
       </div>}
       {view.state === "on" && <div className="linked-awake-row">
         <div className="min-w-0 flex-1">

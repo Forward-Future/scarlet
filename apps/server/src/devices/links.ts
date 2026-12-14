@@ -454,6 +454,12 @@ export class DeviceLinks {
     });
   }
 
+  /** Project access granted to another owner never grants access to change our model preferences. */
+  sameAccount(id: string) {
+    const row = this.row(id);
+    return this.signedIn() && !!row && !row.removed && !row.requires_approval;
+  }
+
   /** How this computer is currently reaching a linked computer over the link, when known. */
   peerRoute(id: string): { route: FileSendRoute; relay?: string } | undefined {
     const row = this.row(id);
@@ -1249,7 +1255,7 @@ export class DeviceLinks {
     const download = /^\/api\/exports\/([\w-]+)\/file$/.exec(url.pathname);
     if (download && (req.method === "GET" || req.method === "HEAD")) return downloadHostExport(this.ctx, peerId, download[1]!, req);
     if (url.pathname === "/api/exports" && req.method === "GET") return Response.json({ renders: this.ctx.renders.exports().filter(r => r.export?.deviceId === peerId) });
-    if (url.pathname.startsWith("/library/")) return this.library.receive(url.pathname, req);
+    if (url.pathname.startsWith("/library/")) return this.library.receive(url.pathname, req, !row.requires_approval);
     // Updating this computer from another of the editor's: how its update stands, and restarting into it.
     if (url.pathname === "/app-update" && req.method === "GET") return Response.json({ update: this.updates.current() });
     if (url.pathname === "/app-update/check" && req.method === "POST") return Response.json({ update: this.updates.askCheck() });

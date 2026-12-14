@@ -2,6 +2,7 @@
  * Task models: kinds of work the editor gives to a model of their choosing (Settings → Models). The model running a
  * request hands each piece of such work to that model (`hand_off`), and its edits join the request.
  */
+import { contentHash } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import { AgentEffort, AgentOptionId, ModelTuning } from "./agents.js";
 
@@ -30,6 +31,16 @@ export const TaskModelType = z.object({
   serviceTier: AgentOptionId.optional(),
 });
 export type TaskModelType = z.infer<typeof TaskModelType>;
+
+/** Lets an open picker distinguish a confirmed choice from an older sync report still in flight. */
+export function taskModelRevision({ listening, watching, imageGeneration, taskModels }: {
+  listening: MediaModelSetting;
+  watching: MediaModelSetting;
+  imageGeneration: MediaModelSetting;
+  taskModels: TaskModelType[];
+}): string {
+  return contentHash({ listening, watching, imageGeneration, taskModels });
+}
 
 /** The starter kind of work every editor begins with. It can be renamed, given a model or deleted like any custom task. */
 export const DEFAULT_TASK_MODELS: TaskModelType[] = [
