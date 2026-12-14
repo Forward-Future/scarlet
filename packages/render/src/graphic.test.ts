@@ -129,6 +129,40 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     } finally { slow.mockRestore(); }
   });
 
+  it("draws only the selected checks for a missing font, keeps their order and never starts the movie encoder", async () => {
+    const htmlFile = path.join(dir, "font-check.html");
+    const output = path.join(dir, "font-check.mov");
+    await fs.writeFile(htmlFile, PAGE);
+    const result = await renderGraphic({
+      htmlFile, width: 320, height: 180, scale: 2, fps: 10, duration: 30, output, autoFormat: true,
+      ffmpegPath: path.join(dir, "no-encoder"),
+    }, () => [0.8, 0, 0.8, 0.25]);
+    expect(result).toMatchObject({ format: "checks", frames: 300, drawn: 3, missingFonts: [{ family: "Scarlet Test Missing Face", sample: "Hi" }] });
+    if (result.format !== "checks") throw new Error("Expected check pictures only");
+    expect(result.output).toHaveLength(4);
+    expect(result.output[0]).toBe(result.output[2]);
+    await expect(fs.stat(output)).rejects.toMatchObject({ code: "ENOENT" });
+    const [settled, start, , moving] = result.output;
+    expect(await probeMedia(settled!)).toMatchObject({ width: 640, height: 360, hasAlpha: true });
+    const size = { width: 320, height: 180 };
+    const right = async (file: string) => (await graphicCoverage(file, [0], size))[0]!.box!.right;
+    expect(await right(settled!)).toBeCloseTo(0.5, 1);
+    expect(await right(start!)).toBeLessThan(0.2);
+    // The first movie frame at or after .25 s at 10 fps is .3 s.
+    expect(await right(moving!)).toBeCloseTo(0.18, 1);
+  });
+
+  it("leaves normal animation rendering alone when all fonts are present", async () => {
+    const htmlFile = path.join(dir, "font-present.html");
+    const output = path.join(dir, "font-present.mov");
+    await fs.writeFile(htmlFile, PAGE.replace('"Scarlet Test Missing Face", ', ""));
+    const plan = vi.fn(() => [0]);
+    const result = await renderGraphic({ htmlFile, width: 320, height: 180, fps: 10, duration: 0.5, output, pages: 1 }, plan);
+    expect(plan).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ format: "mov", frames: 5, drawn: 5, missingFonts: [] });
+    expect(await probeMedia(output)).toMatchObject({ width: 320, height: 180, hasAlpha: true, fps: 10 });
+  });
+
   it("writes every frame with alpha, steps CSS animations by the frame's time, and names a font it couldn't find", async () => {
     const html = path.join(dir, "bar.html");
     await fs.writeFile(html, PAGE);

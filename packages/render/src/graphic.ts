@@ -1505,6 +1505,9 @@ export interface GraphicRenderResult {
   elapsedMs: number;
 }
 
+/** A missing font needs an editor decision. These check pictures are never a finished graphic. */
+type GraphicFontChecks = Omit<GraphicRenderResult, "format" | "output"> & { format: "checks"; output: string[] };
+
 /** How long a failed drawing waits for its other pages to stop and shut their encoders before it says why it failed. */
 const WORKERS_STOP_MS = 5_000;
 
@@ -1560,14 +1563,18 @@ class NeedsAlpha extends Error {}
  * Draw the page at every frame of `duration`. Writes ProRes 4444 with alpha by default, or with `autoFormat` picks
  * lossless PNG for static pages, visually lossless BT.709 H.264 MP4 (`-crf 10`) for full-screen opaque animations,
  * and ProRes 4444 for animations with transparency.
+ * With a missingFontCheckTimes callback, a missing font returns only the requested PNGs alongside
+ * the output path. The caller owns those temporary files and removes them after checking them.
  */
-export async function renderGraphic(opts: GraphicRenderOptions): Promise<GraphicRenderResult> {
+export function renderGraphic(opts: GraphicRenderOptions): Promise<GraphicRenderResult>;
+export function renderGraphic(opts: GraphicRenderOptions, missingFontCheckTimes: () => readonly number[]): Promise<GraphicRenderResult | GraphicFontChecks>;
+export async function renderGraphic(opts: GraphicRenderOptions, missingFontCheckTimes?: () => readonly number[]): Promise<GraphicRenderResult | GraphicFontChecks> {
   const started = performance.now();
   let progress = 0;
   try {
     return await renderGraphicAttempt({
       ...opts, onProgress: fraction => { progress = fraction; opts.onProgress?.(fraction); },
-    }, started, true);
+    }, started, true, missingFontCheckTimes);
   } catch (error) {
     if (!(error instanceof NeedsAlpha)) throw error;
     opts.signal?.throwIfAborted();
@@ -1575,11 +1582,12 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
     // workers and removed their parts. Redraw once with alpha, keeping progress moving forward.
     return renderGraphicAttempt({
       ...opts, onProgress: fraction => opts.onProgress?.(progress + (1 - progress) * fraction),
-    }, started, false);
+    }, started, false, missingFontCheckTimes);
   }
 }
 
-async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number, allowMp4: boolean): Promise<GraphicRenderResult> {
+async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number, allowMp4: boolean,
+  missingFontCheckTimes?: () => readonly number[]): Promise<GraphicRenderResult | GraphicFontChecks> {
   const total = Math.max(1, Math.round(opts.duration * opts.fps));
   // Each worker runs in its own single-tab Chrome process rather than sharing tabs inside one browser: sharing one
   // chrome-headless-shell across 4 tabs caused bottom scrolling layers to drop out under load (2026-12-02). Two
@@ -1593,6 +1601,24 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       { browser: firstBrowser, page: await openGraphicPage(firstBrowser, url, size, opts.signal) },
     ];
     const { missing: missingFonts, installed: installedFonts } = await prepare(firstBrowser, slots[0]!.page);
+    if (missingFonts.length && missingFontCheckTimes) {
+      // Use the same page, fonts and pixel scale. A movie seek reads the first frame at or after the
+      // requested time. Draw each one once in time order, then restore the order of the requested checks.
+      const frames = missingFontCheckTimes().map(t => Math.min(total - 1, Math.max(0, Math.ceil(t * opts.fps - 1e-6))));
+      const files = new Map<number, string>();
+      const page = slots[0]!.page;
+      for (const frame of [...new Set(frames)].sort((a, b) => a - b)) {
+        opts.signal?.throwIfAborted();
+        const file = replaceExt(opts.output, `.check-${frame}.png`);
+        const png = await frameAt(firstBrowser, page, frame / opts.fps * 1000, { images: opts.checkImages });
+        await writeFile(file, png, { signal: opts.signal });
+        files.set(frame, file);
+      }
+      return {
+        format: "checks", output: frames.map(frame => files.get(frame)!), frames: total, drawn: files.size,
+        missingFonts, installedFonts, problems: [...new Set(page.problems)].slice(0, 10), elapsedMs: Math.round(performance.now() - started),
+      };
+    }
     const hasAnimationHook = await evaluate<boolean>(
       firstBrowser,
       slots[0]!.page,

@@ -892,16 +892,8 @@ function resolveCheckTimeline(ctx: Ctx, project: Project, o: GraphicRenderReques
   }
 }
 
-/** Measure coverage and optional preview check pictures over the edit for a rendered graphic artifact. */
-async function collectGraphicChecks(
-  ctx: Ctx,
-  project: Project,
-  artifact: string,
-  o: GraphicRenderRequest,
-  dims: { fps: number; duration: number },
-  taskId: string | undefined,
-  signal: AbortSignal,
-) {
+/** Plan both the graphic samples and the edit behind them against the same timeline version. */
+function planGraphicChecks(ctx: Ctx, project: Project, o: GraphicRenderRequest, dims: { fps: number; duration: number }) {
   const { base: baseTimeline, preview: timeline } = resolveCheckTimeline(ctx, project, o);
   const checkAt = timeline ? o.checkAt : undefined;
   const checkVersion = baseTimeline?.version;
@@ -912,8 +904,25 @@ async function collectGraphicChecks(
     : [];
   const checkTimes = (o.checkTimes?.length ? o.checkTimes : defaultCheckTimes(dims.duration, dims.fps, extra))
     .map(t => Math.min(t, Math.max(0, dims.duration - 1 / dims.fps)));
+  return { timeline, checkAt, checkVersion, timingNotices, checkTimes };
+}
+
+/** Measure the finished graphic or a still for each planned time, over the same edit in either case. */
+async function collectGraphicChecks(
+  ctx: Ctx,
+  project: Project,
+  artifact: string | readonly string[],
+  o: GraphicRenderRequest,
+  dims: { fps: number; duration: number },
+  taskId: string | undefined,
+  signal: AbortSignal,
+  plan = planGraphicChecks(ctx, project, o, dims),
+) {
+  const { timeline, checkAt, checkVersion, timingNotices, checkTimes } = plan;
   const { width, height } = project.settings;
-  const coverage = await graphicCoverage(artifact, checkTimes, { width, height }, { signal, keepClear: o.keepClear });
+  const measure = (file: string, times: number[]) => graphicCoverage(file, times, { width, height }, { signal, keepClear: o.keepClear });
+  const coverage = typeof artifact === "string" ? await measure(artifact, checkTimes)
+    : await Promise.all(checkTimes.map(async (t, i) => (await measure(artifact[i]!, [t]))[0]!));
   let pictures: Array<{ jpeg?: string; backgroundJpeg?: string } | undefined> = [];
   if (o.pictures) {
     // Match renderTimelineFrame's longest side so the same camera area is visible in both pictures.
@@ -939,7 +948,7 @@ async function collectGraphicChecks(
             return null;
           });
       }
-      const composite = await graphicOver(artifact, t, background, size, { signal }).catch((error: unknown) => {
+      const composite = await graphicOver(typeof artifact === "string" ? artifact : artifact[i]!, t, background, size, { signal }).catch((error: unknown) => {
         if (!signal.aborted) checkPictureFailed("overlay", t, error);
         return undefined;
       });
@@ -1151,6 +1160,7 @@ function executePreparedGraphic(
       const readability = createScreenshotReadabilityTracker(assetMeta, width, height);
 
       const noticed = new Map<string, string>();
+      let fontChecks: ReturnType<typeof planGraphicChecks> | undefined;
       const drawn = await renderGraphic({
         htmlFile: page, width, height, scale, fps, duration, output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal,
         checkImages: (samples: GraphicImageSample[]) => {
@@ -1162,6 +1172,9 @@ function executePreparedGraphic(
           readability.observeLegibility(sample);
         },
         onProgress: hooks?.onProgress,
+      }, () => {
+        fontChecks = planGraphicChecks(ctx, project, o, { fps, duration });
+        return fontChecks.checkTimes;
       });
       if (!design && !drawn.missingFonts.length && drawn.hasAnimationHook && drawn.identicalFrames && drawn.frames > 2 && duration >= 0.5) {
         throw badRequest(
@@ -1174,17 +1187,18 @@ function executePreparedGraphic(
       if (readabilityWarnings.length) notices.push(...readabilityWarnings);
       const identicalFrames = Boolean(design && drawn.identicalFrames);
       if (identicalFrames) notices.push(NO_MOTION);
-      const artifact = drawn.output;
       const format = drawn.format ?? "mov";
-      const { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices } = await collectGraphicChecks(ctx, project, artifact, o, { fps, duration }, input.taskId, signal);
+      const { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices } =
+        await collectGraphicChecks(ctx, project, drawn.output, o, { fps, duration }, input.taskId, signal, fontChecks);
       const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: [...notices, ...timingNotices, ...drawn.problems], checks, ...(o.keepClear && { keepClear: o.keepClear }), ...(checkAt !== undefined && { checkAt, checkVersion }),
         width, height, fps, duration, renderMs: drawn.elapsedMs };
       const drawnLine = `task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} ${duration}s ${width}x${height}${scale !== 1 ? ` drawn-at=${Math.round(width * scale)}x${Math.round(height * scale)}` : ""}@${fps} format=${format} drawn in ${humanDuration(drawn.elapsedMs)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}${drawn.problems.length ? ` problems=${drawn.problems.length}` : ""}`;
-      if (drawn.missingFonts.length) {
+      if (drawn.format === "checks" || drawn.missingFonts.length) {
         ctx.log(`[graphics] graphic-not-added ${drawnLine} missing-fonts=${drawn.missingFonts.length}: the editor chooses a font`);
         return base;
       }
 
+      const artifact = drawn.output;
       // Measure whether the rendered graphic covers the full frame once settled, and whether either edge fades.
       const lastFrame = Math.max(0, duration - 1 / fps);
       // Even a completely opaque asset can leave the camera visible beside it when fitted.
