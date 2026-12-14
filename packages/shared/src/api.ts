@@ -100,6 +100,7 @@
  *
  *  Graphics and the style guide
  *   POST   /projects/:id/web-captures { url, width?, height?, scale?, fullPage?, locate? } → { png, title, url, text, width, height, scale, headings, quotes?, postLinks? }
+ *   POST   /projects/:id/graphics/preview   same multipart as /graphics → layout checks only, no import
  *   POST   /projects/:id/graphics   multipart (options: GraphicRenderRequest, html?, asset*) → GraphicRenderResponse
  *   GET    /projects/:id/graphics/:mediaId               → { html, source, width, height, fps, duration }
  *   PUT    /projects/:id/style-guide SaveStyleGuideRequest → { styleGuide: StyleGuide }   (replaces the project's guide)

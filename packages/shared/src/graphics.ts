@@ -140,7 +140,9 @@ const GraphicCheck = z.object({
 });
 
 export const GraphicRenderResponse = z.object({
-  /** Absent when the graphic was not imported (a font is missing). */
+  /** Layout samples are temporary. Only a completed full render can be placed on the timeline. */
+  previewOnly: z.literal(true).optional(),
+  /** Absent for layout previews and missing fonts. */
   media: z.unknown().optional(),
   /** The page Scarlet kept for this graphic, to read or revise. */
   source: z.string().optional(),

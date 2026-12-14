@@ -317,7 +317,21 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(savedHtml).toContain("const DURATION = 0.6;");
     expect(savedHtml).toContain('<div class="ff-byline" style="display:none !important"></div>');
 
-    // Second identical call reuses the rendered media immediately without launching Chrome/ffmpeg again.
+    // Even an exact cache hit must keep the layout preview separate from placeable media.
+    const { task } = await api.createTask(projectId, { kind: "edit", agent: "claude", instruction: "Try this title" });
+    const running = workspace.ctx.repos.tasks.put({ ...task, state: "running", startedAt: new Date().toISOString() });
+    const tryLayout = await session(agentCapabilities("claude"), running);
+    const preview = await tryLayout("graphic_render", {
+      styleGuideId: createdGuide.styleGuide.id, graphicId: "gfx_ff_full_article",
+      name: "CIRG statement", duration: 0.6, fields, previewOnly: true,
+    });
+    expect(preview.isError, textOf(preview)).toBeFalsy();
+    const sampled = JSON.parse(textOf(preview));
+    expect(sampled).toMatchObject({ previewOnly: true, added: false, reused: true });
+    expect(sampled.mediaId).toBeUndefined();
+    expect(sampled.source).toBeUndefined();
+
+    // The next full call still reuses the rendered media without redrawing it.
     const second = await call("graphic_render", {
       styleGuideId: "ff-test",
       graphicId: "Full-screen article",
