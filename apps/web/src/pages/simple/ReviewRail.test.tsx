@@ -233,18 +233,19 @@ it("opens an interior cut from the original sample and guides the comparison onl
   store.dispose();
 });
 
-it("shows the empty state and Done count but hides Working until something is underway", async () => {
+it("keeps Working visible above Done when the project is empty or has only finished edits", async () => {
   const store = new RailStore();
   await show(store);
   expect(container.querySelector(".simple-review-empty")?.textContent).toBe("Edits Scarlet makes show up here.");
   const sections = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")];
   expect(sections.map(b => b.textContent)).toEqual(["Working0", "Done0"]);
   expect(sections.every(b => b.disabled && b.getAttribute("aria-expanded") === "false" && !!b.querySelector("svg"))).toBe(true);
-  expect(sections.filter(b => !b.hidden).map(b => b.textContent)).toEqual(["Done0"]);
+  expect(sections.every(b => !b.hidden)).toBe(true);
   await act(async () => { report(store); });
   await show(store);
   const mixed = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")];
   expect(mixed.filter(b => !b.hidden).map(b => [b.textContent, b.disabled, !!b.querySelector("svg")])).toEqual([
+    ["Working0", true, true],
     ["Done3", false, true],
   ]);
   expect(container.querySelector("h2.review-sec svg")).toBeNull();
