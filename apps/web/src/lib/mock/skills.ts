@@ -83,12 +83,19 @@ function pendingLearning(store: MockStore, projectId: string, learningId: string
 export function approveLearning(store: MockStore, projectId: string, learningId: string, body: ApproveLearningRequest = {}) {
   const learning = pendingLearning(store, projectId, learningId);
   const skill = store.skillById(body.skillId ?? learning.skillId);
-  const replaces = skill.id === learning.skillId ? learning.replaces : undefined;
-  Object.assign(learning, { skillId: skill.id, replaces, state: "saving", error: undefined });
+  const sameSkill = skill.id === learning.skillId;
+  const clarification = sameSkill ? learning.clarification : undefined;
+  const { resolution } = body;
+  if (clarification && !resolution) throw new ScarletApiError(409, "answer_required", "Choose an answer or reword the rule first.");
+  if (resolution && !clarification?.choices.some(c => c.label === resolution.label && c.rule === resolution.rule
+    && JSON.stringify(c.replaces) === JSON.stringify(resolution.replaces)))
+    throw new ScarletApiError(409, "answer_changed", "This answer no longer applies. Check the rule again.");
+  const { rule, replaces } = resolution ?? learning;
+  Object.assign(learning, { skillId: skill.id, rule, replaces: sameSkill ? replaces : undefined, state: "saving", error: undefined, clarification: undefined });
   store.emitLearning(projectId, learning);
   void (async () => {
     await sleep(1800);
-    skill.content = withLearning(skill.content, learning.rule, replaces);
+    skill.content = withLearning(skill.content, learning.rule, learning.replaces);
     skill.version += 1;
     skill.updatedAt = now();
     (store.db.skillVersions[skill.id] ??= []).push({ version: skill.version, content: skill.content,
@@ -104,7 +111,7 @@ export function reviseLearning(store: MockStore, projectId: string, learningId: 
   const learning = pendingLearning(store, projectId, learningId);
   const revised = ReviseLearningRequest.safeParse(body);
   if (!revised.success) throw new ScarletApiError(400, "invalid_request", "A rule is one line of up to 280 characters.");
-  Object.assign(learning, { rule: revised.data.rule, error: undefined });
+  Object.assign(learning, { rule: revised.data.rule, error: undefined, clarification: undefined });
   store.emitLearning(projectId, learning);
   return { learning: { ...learning } };
 }
@@ -112,6 +119,7 @@ export function reviseLearning(store: MockStore, projectId: string, learningId: 
 export function declineLearning(store: MockStore, projectId: string, learningId: string) {
   const learning = pendingLearning(store, projectId, learningId);
   learning.state = "declined";
+  learning.clarification = undefined;
   store.emitLearning(projectId, learning);
   return { learning: { ...learning } };
 }

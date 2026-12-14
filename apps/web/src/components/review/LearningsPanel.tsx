@@ -1,6 +1,6 @@
 import { PageCovered } from "../../lib/pageVisibility";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { Learning, LearningDecision } from "@scarlet/shared";
+import type { Learning, LearningDecision, LearningResolution } from "@scarlet/shared";
 import { errorMessage } from "../../lib/client";
 import { clock } from "../../lib/format";
 import { isComposing } from "../../lib/hotkeys";
@@ -122,12 +122,17 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(learning.rule);
   const [rewritten, setRewritten] = useState<string | null>(null);
+  // A choice previews exactly which wording and passages Approve will send. A fresh question needs its own answer.
+  const [answer, setAnswer] = useState<LearningResolution>();
+  const clarification = !saving && !rewritten && chosen === learning.skillId ? learning.clarification : undefined;
+  const resolution = clarification?.choices.find(choice => choice === answer);
+  const shownRule = resolution?.rule ?? learning.rule;
   const field = useRef<HTMLTextAreaElement>(null);
   const ruleEl = useRef<HTMLParagraphElement>(null);
   const returnFocus = useRef(false);
   const revised = useRef<Promise<boolean>>(Promise.resolve(true));
-  const now = useRef({ editing, draft, rule: learning.rule });
-  now.current = { editing: now.current.editing, draft, rule: learning.rule };
+  const now = useRef({ editing, draft, rule: shownRule });
+  now.current = { editing: now.current.editing, draft, rule: shownRule };
   const store = useProjectStore.getState;
 
   const cancel = useRef(() => {});
@@ -142,6 +147,7 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
     setEditing(false);
     const rule = now.current.draft.replace(/\s+/g, " ").trim();
     if (!keep || !rule || rule === now.current.rule) { setDraft(now.current.rule); return; }
+    setAnswer(undefined);
     setRewritten(rule);
     setError("");
     // An Approve pressed while this saves doesn't go ahead if it fails. The next one approves the rule as it shows.
@@ -157,7 +163,7 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
     if (saving || busy) return;
     now.current.editing = true;
     rewording.current = takeEsc;
-    setDraft(d => error ? d : learning.rule);
+    setDraft(d => error ? d : shownRule);
     setEditing(true);
   }
   useEffect(() => {
@@ -193,12 +199,12 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
     catch (err) { setError(errorMessage(err)); }
     finally { setBusy(false); }
   }
-  const problem = error || learning.error;
+  const problem = error || (!learning.clarification && learning.error);
   // A short reason stays on its line; a long one folds behind See why.
   const longWhy = !!problem && problem.length > 90;
   const from = learning.learnedFrom?.decisions.length ? learning.learnedFrom : undefined;
   // What it replaces was quoted from the skill it was offered for. Sent to another skill, it replaces none of that.
-  const replacesList = chosen === learning.skillId && learning.replaces?.length ? learning.replaces : [];
+  const replacesList = chosen === learning.skillId ? (resolution ?? learning).replaces ?? [] : [];
   const replaces = replacesList.length ? quoted(replacesList) : "";
   const skillName = options.find(o => o.value === chosen)?.label;
   const hasSaid = !from && learning.said.trim().length > 0;
@@ -225,7 +231,14 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
           onClick={canEdit ? startRewording : undefined}
           onKeyDown={canEdit ? e => {
             if ((e.key === "Enter" || e.key === " ") && !isComposing(e)) { e.preventDefault(); startRewording(); }
-          } : undefined}>{rewritten ?? learning.rule}</p>}
+          } : undefined}>{rewritten ?? shownRule}</p>}
+    {clarification && <div className="learn-question" role="group" aria-label={clarification.question}>
+      <p>{clarification.question}</p>
+      <div className="learn-choices">{clarification.choices.map(choice =>
+        <button key={choice.label} type="button" aria-pressed={choice === resolution} disabled={busy}
+          onClick={() => { setError(""); setAnswer(choice); }}>{choice.label}</button>
+      )}</div>
+    </div>}
     {problem && !saving && (error || !longWhy
       ? <p className="learn-problem" role={error ? "alert" : undefined}>{error ? problem : `Not saved. ${problem}`}</p>
       // A save that changed nothing explains itself at length, in the words of the run that tried. It reads as one
@@ -242,7 +255,7 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
       <div className="learn-meta">
         {/* A narrow panel cuts the skill's name short, so the whole name is on hover. */}
         <PreferenceSelect compact label="Skill to save this to" options={options} value={chosen} valueLabel={skillName ?? "Choose a skill"} title={skillName}
-          disabled={saving || busy} onChange={setSkillId} />
+          disabled={saving || busy} onChange={id => { setAnswer(undefined); setSkillId(id); }} />
         {hasDetails && (
           <span className="learn-from-item dot-item">
             <span className="dot-sep" aria-hidden="true"> · </span>
@@ -254,10 +267,10 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
       </div>
       <span className="learn-decide">{saving ? <span className="learn-saving working-text" role="status">Saving…</span> : <>
         {/* A skill that was deleted since isn't on offer: the dropdown asks for one, and Approve waits for it. */}
-        <button type="button" className="btn-primary" disabled={busy || !options.some(o => o.value === chosen)}
+        <button type="button" className="btn-primary" disabled={busy || (!!clarification && !resolution) || !options.some(o => o.value === chosen)}
           onClick={() => void decide(async () => {
             if (missing) throw new Error(unavailableReason);
-            if (await revised.current) await store().approveLearning(learning.id, chosen, effective ?? undefined);
+            if (await revised.current) await store().approveLearning(learning.id, { ...effective, skillId: chosen, ...(resolution && { resolution }) });
           })}>Approve</button>
         <button type="button" className="edit-card-icon" aria-label="Decline" title="Decline" disabled={busy}
           onClick={() => void decide(async () => { await revised.current; await store().declineLearning(learning.id); })}><Icon name="x" size={12} /></button>
