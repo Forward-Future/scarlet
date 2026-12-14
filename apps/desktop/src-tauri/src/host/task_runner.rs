@@ -44,21 +44,6 @@ pub(super) struct Prepared {
     pub(super) mcp: McpSpec,
 }
 
-/// Remove the sign-in the OpenCode runner copied into the isolated home. The bridge removes it when it
-/// exits gracefully; a run this host hard-killed on cancel never gets to, so the host does it here instead,
-/// still leaving the session the resumed attempt carries on in. The next spawn recreates it from the
-/// current sign-in. Callers guard it with the newer-attempt check, like the token file.
-fn remove_copied_opencode_auth(task_id: &str, dir: &Path) {
-    let mut home = dir.as_os_str().to_os_string();
-    home.push(".opencode");
-    let auth = PathBuf::from(home).join("data").join("opencode").join("auth.json");
-    match std::fs::remove_file(&auth) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => log::warn!("task {task_id}: could not remove its copied OpenCode sign-in: {e}"),
-    }
-}
-
 fn remove_cli_sessions(task_id: &str, dir: &Path, real: Option<&Path>, claude_dir: Option<&Path>) {
     if let (Some(real), Some(claude_dir)) = (real, claude_dir) {
         if let Err(e) = remove_claude_sessions(real, claude_dir) {
@@ -214,9 +199,7 @@ impl HostRuntime {
         if let Err(e) = remove_control_files(dir) {
             log::warn!("task {task_id}: could not clean its folder: {e}");
         }
-        if task.agent == "opencode" && !self.newer_attempt_in_dir(task, run, dir) {
-            remove_copied_opencode_auth(task_id, dir);
-        }
+        self.remove_copied_opencode_auth_if_owner(task, run, dir).await;
         // A run the host cut short keeps its CLI session: the attempt that resumes it carries on there.
         // So does one whose completion never landed: the engine takes it for interrupted and resumes it.
         // So does one the engine handed to a later attempt, as a pause does, though the host never stopped it.
@@ -262,6 +245,35 @@ impl HostRuntime {
         }
     }
 
+    /// Remove the sign-in the OpenCode runner copied into the isolated home, leaving the session the resumed
+    /// attempt carries on in. The desktop host calls it after every OpenCode process exits, before posting a
+    /// question or retrying a failed resume, so a cancel or retry never leaves the copy behind. The next spawn
+    /// recreates it from the current sign-in. The method rechecks `newer_attempt_in_dir` before each attempt,
+    /// so a newer attempt that starts during backoff keeps its copy.
+    pub(super) async fn remove_copied_opencode_auth_if_owner(&self, task: &Task, run: Option<&Arc<RunningTask>>, dir: &Path) {
+        if task.agent != "opencode" {
+            return;
+        }
+        let mut home = dir.as_os_str().to_os_string();
+        home.push(".opencode");
+        let auth = PathBuf::from(home).join("data").join("opencode").join("auth.json");
+        for attempt in 1..=3 {
+            if self.newer_attempt_in_dir(task, run, dir) {
+                return;
+            }
+            match tokio::fs::remove_file(&auth).await {
+                Ok(()) => return,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+                Err(e) if attempt == 3 => {
+                    log::warn!("task {}: could not remove its copied OpenCode sign-in: {e}", task.id);
+                    return;
+                }
+                Err(_) if attempt == 1 => tokio::time::sleep(Duration::from_millis(25)).await,
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+    }
+
     /// An attempt the editor stopped can still be winding down when the attempt that resumes it is at work in the
     /// folder they share. The folder and its CLI session are then the newer attempt's, to clean when it ends.
     fn newer_attempt_in_dir(&self, task: &Task, run: Option<&Arc<RunningTask>>, dir: &Path) -> bool {
@@ -283,6 +295,7 @@ impl HostRuntime {
     /// again. The file holding the engine token goes now, rather than at the folder's prune two weeks on.
     pub(super) async fn ask_editor(&self, task: &Task, question: &str, session_id: Option<&str>, cancel: &CancellationToken, run: Option<&Arc<RunningTask>>) {
         let dir = run.map(|r| r.run_dir.lock().unwrap().clone()).unwrap_or_else(|| self.run_dir(task));
+        self.remove_copied_opencode_auth_if_owner(task, run, &dir).await;
         // Confirm with the engine even when a provider reported tool success.
         for attempt in 1..=3 {
             let posted = tokio::select! {
@@ -295,9 +308,6 @@ impl HostRuntime {
                     if !self.newer_attempt_in_dir(task, run, &dir) {
                         if let Err(e) = remove_token_file(&dir) {
                             log::warn!("task {}: could not remove the file with its token: {e}", task.id);
-                        }
-                        if task.agent == "opencode" {
-                            remove_copied_opencode_auth(&task.id, &dir);
                         }
                     }
                     return;
@@ -407,6 +417,7 @@ impl HostRuntime {
             task: Some(task.id.clone()),
         };
         let mut result = run_agent(options(prepared)).await;
+        self.remove_copied_opencode_auth_if_owner(&task, run.as_ref(), &active_dir).await;
         log_exit(&task.id, result.exit_code);
         // One report per claim replaces the last, so a failed resume's tokens go with the fresh run's.
         let mut usage = result.usage.clone();
@@ -424,6 +435,7 @@ impl HostRuntime {
                     }
                     live.set_base(usage.clone());
                     result = run_agent(options(p)).await;
+                    self.remove_copied_opencode_auth_if_owner(&task, run.as_ref(), &active_dir).await;
                     log_exit(&task.id, result.exit_code);
                 }
                 Err(e) => {
