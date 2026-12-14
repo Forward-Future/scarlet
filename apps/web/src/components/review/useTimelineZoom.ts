@@ -177,6 +177,18 @@ export function useTimelineZoom(track: RefObject<HTMLDivElement | null>, start: 
     animation.current = requestAnimationFrame(tick);
   }, [cancel, paint]);
 
+  // During a thumb drag a new cut keeps this instance. Keep Fit fitted, or
+  // carry the zoomed window within the new bounds, including its media samples.
+  const previousTotal = useRef(total);
+  useLayoutEffect(() => {
+    const was = previousTotal.current;
+    previousTotal.current = total;
+    if (was === total) return;
+    const view = live.current.target ?? live.current.view;
+    const span = view.span >= was ? total : clamp(view.span, minSpan, total);
+    move({ from: clamp(view.from, start, end - span), span });
+  }, [start, end, total, minSpan, move]);
+
   const stopZoom = useCallback(() => {
     if (live.current.target) move(live.current.view);
   }, [move]);

@@ -22,7 +22,7 @@ export interface ThreadEdit extends EditRef {
   /** Explicitly related saves are one decision. A linked to-do still has its own Add target. */
   decision?: { members: EditRef[]; todo?: EditRef & { label: string; text: string; range: TimeRange } };
   /** Disjoint parts of one review row, in the same clock as its range. A removed passage occupies only its join. */
-  affected?: Array<TimeRange & { kind?: EditKind; removedSeconds?: number }>;
+  affected?: Array<TimeRange & { kind?: EditKind; removedSeconds?: number; changeId?: string }>;
   label: string;
   range: TimeRange;
   /** Timeline position of a removal, inside its playable context. */

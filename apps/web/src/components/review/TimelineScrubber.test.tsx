@@ -1157,3 +1157,79 @@ it("places descending ruler ticks over reversed footage and labels the incoming 
   await render([makeMediaClip("med", 10, 20, 0), makeMediaClip("med", 0, 10, 10)]);
   expect([tickAt(45), tickAt(50), tickAt(55)]).toEqual(["0:19", "0:00", "0:01"]);
 });
+
+it("keeps the editor's keys on the same control through a live save without taking them from another field", async () => {
+  const draw = (duration: number, subjectKey = "same") => act(async () => root.render(
+    <TimelineScrubber duration={duration} subjectKey={subjectKey} frameAt={() => undefined}
+      onSeek={t => seeks.push(t)} activity={[{ kind: "cut", start: 10, end: 12, id: "join", landedAt: Date.now() }]} />));
+  const slider = () => container.querySelector<HTMLElement>(".timeline-slider")!;
+  const zoom = () => container.querySelector<HTMLInputElement>(".timeline-zoom-slider")!;
+  await draw(60);
+  slider().focus();
+  await draw(58);
+  expect(document.activeElement).toBe(slider());
+  zoom().focus();
+  await draw(56);
+  expect(document.activeElement).toBe(zoom());
+  const text = document.createElement("textarea");
+  container.before(text);
+  try {
+    text.focus();
+    await draw(55);
+    expect(document.activeElement).toBe(text);
+    slider().focus();
+    await draw(54, "another");
+    expect(document.activeElement).not.toBe(slider());
+    expect(seeks).toEqual([]);
+  } finally { text.remove(); }
+});
+
+it("returns the keys after a zoom drag even if it ends outside the slider or is cancelled", async () => {
+  await show();
+  const zoom = container.querySelector<HTMLInputElement>(".timeline-zoom-slider")!;
+  for (const type of ["pointerup", "pointercancel", "blur"]) {
+    await act(async () => {
+      zoom.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 5, button: 0 }));
+      zoom.focus();
+    });
+    await act(async () => {
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 6 }));
+      expect(document.activeElement).toBe(zoom);
+      window.dispatchEvent(type === "blur" ? new Event("blur") : new PointerEvent(type, { pointerId: 5 }));
+    });
+    expect(document.activeElement).not.toBe(zoom);
+  }
+  expect(seeks).toEqual([]);
+});
+
+it("keeps a held zoom thumb through a live save while the timeline receives the new duration", async () => {
+  const draw = (duration: number) => act(async () => root.render(
+    <TimelineScrubber duration={duration} subjectKey="same" frameAt={() => undefined} onSeek={t => seeks.push(t)}
+      activity={[{ kind: "working", start: 10, end: 12, id: "working" }]} />));
+  const slider = () => container.querySelector<HTMLInputElement>(".timeline-zoom-slider")!;
+  await draw(60);
+  const held = slider();
+  await act(async () => {
+    held.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 5, button: 0 }));
+    held.focus();
+  });
+  await draw(54);
+  expect(slider()).toBe(held);
+  expect(container.querySelector(".timeline-clock")?.textContent).toContain("0:54");
+  const tick = (label: string) => [...container.querySelectorAll<HTMLElement>(".ruler-major")].find(t => t.textContent === label)!;
+  expect(parseFloat(tick("0:05").style.left)).toBeCloseTo(500 / 54);
+  await draw(72);
+  expect(parseFloat(tick("0:10").style.left)).toBeCloseTo(1000 / 72);
+  expect(slider().value).toBe("0");
+  expect(container.querySelector("[data-cue]")).toBeNull();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(held, "80");
+    held.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const level = held.value;
+  expect(Number(level)).toBeGreaterThan(0);
+  await act(async () => { window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 5 })); });
+  expect(slider().value).toBe(level);
+  expect(document.activeElement).not.toBe(slider());
+  expect(seeks).toEqual([]);
+});

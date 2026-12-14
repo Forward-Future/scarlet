@@ -41,6 +41,7 @@ import { EditBeforePreview, useEditBefore, type BeforePlayback } from "../compon
 import { useApprovalComparison } from "../components/review/SideBySideComparison";
 import { ReviewBar } from "../components/review/ReviewBar";
 import type { ReviewBarMark } from "../components/review/reviewBarMarks";
+import type { TimelineCue } from "../components/review/TimelineActivity";
 import { PlayerTimeline, type CutAdjustOptions, type TimelineDot, type TimelineGap } from "../components/review/TimelineScrubber";
 import { BeforeToggle } from "../components/review/BeforeToggle";
 import type { CutPlaybackWindow, PreparedCut } from "../components/review/usePrepareNextCut";
@@ -137,6 +138,7 @@ interface PreviewProps {
     nextCutPlayback?: PreparedCut;
     markReview?: MarkedFrame["review"];
     marks: TimelineDot[];
+    activity?: readonly TimelineCue[];
     typedTimes?: number[];
     seekFromMessage?: Ref<(time: number) => void>;
     /** Changes each time the editor asks to see the whole timeline. */
@@ -1193,7 +1195,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
               audioFrom: playingBefore ? sameClockBefore : undefined, scaleWith: playingBefore ? laneTimeline : sameClockBefore } }} frameAt={frameAt} onSeek={seekFull} onSelectTime={selectTime} onScrubStart={scrubStart}
             onAddTime={simple.onPick ? time => { seekFull(time); selectTime(time, "add"); } : undefined}
             range={simple.onRange ? shownRange : undefined} onRange={simple.onRange ? markRange : undefined} fps={fps}
-            typedTimes={simple.typedTimes} marks={simple.marks} fit={simple.fit} gaps={simple.gaps} skippedRanges={simple.skippedRanges} onGap={simple.onGap} onBand={simple.onBand} cutAdjust={simple.cutAdjust} displayClock={simple.displayClock}
+            typedTimes={simple.typedTimes} activity={simple.activity} marks={simple.marks} fit={simple.fit} gaps={simple.gaps} skippedRanges={simple.skippedRanges} onGap={simple.onGap} onBand={simple.onBand} cutAdjust={simple.cutAdjust} displayClock={simple.displayClock}
             highlight={simple.focus ?? (selectedEdit
               ? editFocus(selectedEdit, duration) ?? (duration > 0 ? { key: `whole:${selectedKey}`, view: { start: 0, end: duration } } : undefined)
               : undefined)} />

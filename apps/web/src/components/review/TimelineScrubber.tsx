@@ -12,6 +12,8 @@ import type { ExpandedCut } from "../../lib/expandedCut";
 import type { ScrubRelease } from "../../lib/player";
 import type { WaveformMedia } from "./TimelineWaveform";
 import { ScrubPreview, type HoverVideo } from "../player/ScrubPreview";
+import { TimelineActivity, type TimelineCue } from "./TimelineActivity";
+import { usePlayerStore } from "../../stores/player";
 import { TimelineRuler } from "./TimelineRuler";
 import { savedTimelineView, useTimelineZoom, type Playhead } from "./useTimelineZoom";
 import { FloatingScrubLoupe, type ScrubLens } from "./FloatingScrubLoupe";
@@ -106,6 +108,7 @@ interface TimelineScrubberProps {
    * that view's timeline marks. Hovering one shows only the frame and its time, and names one waiting on the editor.
    */
   marks?: TimelineDot[];
+  activity?: readonly TimelineCue[];
   /** Times mentioned in the unsent message, on this timeline. */
   typedTimes?: number[];
   /** Footage other cuts took out, marked over the version the timeline shows. */
@@ -187,6 +190,29 @@ export function TimelineScrubber(props: TimelineScrubberProps) {
   const nudged = useRef<NudgedEdge>(undefined);
   const held = useRef<HeldStills>(undefined);
   const subjectKey = JSON.stringify(subject);
+  // A saved version replaces the slider, but keyboard focus belongs to this project and mix.
+  const focusedControl = useMemo(() => ({ current: -1 }), [subjectKey]);
+  // A live save can change duration while the pointer owns the native thumb. Keep this
+  // instance through release, still passing it the latest timeline and playhead.
+  const [zoomDrag, setZoomDrag] = useState<{ key: string; subject: string; pointer: number; input: HTMLInputElement }>();
+  const holdingZoom = zoomDrag?.subject === subjectKey;
+  useLayoutEffect(() => {
+    if (!zoomDrag) return;
+    if (!holdingZoom) { setZoomDrag(undefined); return; }
+    const end = (event: Event) => {
+      if (event instanceof PointerEvent && event.pointerId !== zoomDrag.pointer) return;
+      zoomDrag.input.blur();
+      setZoomDrag(undefined);
+    };
+    window.addEventListener("pointerup", end, true);
+    window.addEventListener("pointercancel", end, true);
+    window.addEventListener("blur", end);
+    return () => {
+      window.removeEventListener("pointerup", end, true);
+      window.removeEventListener("pointercancel", end, true);
+      window.removeEventListener("blur", end);
+    };
+  }, [zoomDrag, holdingZoom]);
   // Restore only on a fresh mount. Live edits keep the previous cut underneath
   // the new one as before, but a tab cannot borrow another version's pictures.
   const filmstripKey = tab && tabKey ? JSON.stringify([tabKey, key]) : undefined;
@@ -207,19 +233,32 @@ export function TimelineScrubber(props: TimelineScrubberProps) {
     playbackLog("timeline rebuilt", changed);
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   return <HeldStillsContext.Provider value={carry}>
-    <Scrubber key={key} {...props} subject={subjectKey} kept={kept} nudged={nudged} />
+    <Scrubber key={holdingZoom ? zoomDrag.key : key} {...props} subject={subjectKey} focusedControl={focusedControl}
+      kept={kept} nudged={nudged} activity={holdingZoom ? undefined : props.activity} onZoomPress={e => {
+        if (e.button === 0 && !zoomDrag) setZoomDrag({ key, subject: subjectKey, pointer: e.pointerId, input: e.currentTarget });
+      }} />
   </HeldStillsContext.Provider>;
 }
 
-function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, subject, subjectKey, kept, nudged, foot,
-  pictureAspect = 16 / 9, frameAt, previewStrip, hoverVideo, onSeek, onSelectTime, onScrubStart, highlight, marks, typedTimes, gaps, skippedRanges, onGap, onBand, cutAdjust, fit, range, onRange, onAddTime, fps = 30, displayClock }:
-  TimelineScrubberProps & { subject: string; kept: RefObject<KeptView | undefined>; nudged: RefObject<NudgedEdge | undefined> }) {
+function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, subject, subjectKey, focusedControl, onZoomPress, kept, nudged, foot,
+  pictureAspect = 16 / 9, frameAt, previewStrip, hoverVideo, onSeek, onSelectTime, onScrubStart, highlight, marks, activity, typedTimes, gaps, skippedRanges, onGap, onBand, cutAdjust, fit, range, onRange, onAddTime, fps = 30, displayClock }:
+  TimelineScrubberProps & { subject: string; focusedControl: RefObject<number>; onZoomPress: (e: PointerEvent<HTMLInputElement>) => void;
+    kept: RefObject<KeptView | undefined>; nudged: RefObject<NudgedEdge | undefined> }) {
+  const scrubbing = usePlayerStore(s => !!s.scrubGesture);
   // The message box's icon is open: the passage the message is about lights up.
   const aimLit = useUiStore(s => s.aimLit);
   const total = Number.isFinite(duration) ? Math.max(0, duration) : 0;
   const picking = useRangePicker(s => s.active) && !!onRange && total > 0;
   const end = start + total;
   const slider = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    // Remember only a control that still had the keys as it left. Never pull them back from another field.
+    const controls = [slider.current!, ...panel.current!.querySelectorAll<HTMLElement>(".timeline-zoom-row > button, .timeline-zoom-slider")];
+    if (document.activeElement === document.body) controls[focusedControl.current]?.focus({ preventScroll: true });
+    focusedControl.current = -1;
+    return () => { focusedControl.current = controls.findIndex(control => control === document.activeElement); };
+  }, [focusedControl]);
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
     const el = slider.current!;
@@ -571,7 +610,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
           if (next > 0 && span > 0) zoomBy(span / next, undefined, true);
         }}
         // Let go of after a drag, the slider gives Space and ← → back to the player. Reached by Tab, it keeps them.
-        onPointerUp={e => e.currentTarget.blur()} />
+        onPointerDown={onZoomPress} />
       <button type="button" className="timeline-zoom-step" aria-label="Zoom in" aria-keyshortcuts={zoomInBinding === "+" ? "plus =" : ariaKeyShortcut(zoomInBinding)} title={zoomInLabel ? `Zoom in (${zoomInLabel})` : "Zoom in"}
         disabled={shownSpan <= minSpan} onClick={e => { blurOnPointerClick(e); zoomBy(2); }}>+</button>
       <output className="timeline-zoom-level" data-zoom={zoomPercent} aria-label={zoomSays} title={zoomSays}>{zoomShown}</output>
@@ -585,7 +624,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
     && hasZoomableAudio(waveform, waveLens.time, start, end);
   const sliderClass = `timeline-slider${waveZoomActive ? " is-wave-zoom" : ""}${picking ? " is-picking-range" : ""}`;
 
-  return <div className="timeline-panel" onKeyDown={e => handleZoomKey(e.nativeEvent)}>
+  return <div ref={panel} className="timeline-panel" onKeyDown={e => handleZoomKey(e.nativeEvent)}>
     <div ref={track} className={marking.marking || cutTrim.active ? "timeline-track is-marking" : "timeline-track"}><ScrubPreview suspended={!!lens || picking} start={from} duration={span} pictureAspect={pictureAspect} frameAt={frameAt} hoverVideo={hoverVideo} note={markNote || addNote || undefined} pin={waiting?.time} displayClock={displayClock}
       dragHint={fps > 0 && Number.isFinite(fps) ? <><span aria-hidden="true">↑</span> Drag up for frame by frame</> : undefined}>
     <TimelineSlider ref={slider} className={sliderClass} playhead={playhead} start={start} end={end} from={from} span={span}
@@ -678,6 +717,9 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
           e.stopPropagation();
           onRange(undefined);
         }} />}
+      {!!activity?.length && <TimelineActivity cues={activity} trackWidth={width} view={{ start: from, end: to }}
+        interacting={scrubbing || picking || marking.marking || cutTrim.active || !!lens || !!target
+          || samples.from !== from || samples.span !== span} />}
       <div className="timeline-lanes">
         <MediaLanes start={samples.from} duration={samples.span} visibleStart={from} visibleSpan={span}
           pictureAspect={pictureAspect} frameAt={frameAt} preview={previewStrip} waveform={waveform} />
