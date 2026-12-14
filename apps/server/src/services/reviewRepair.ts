@@ -1,6 +1,6 @@
 import { mapSpotAcrossTimelines, requestText, selectedRange, type Task } from "@scarlet/shared";
 import {
-  applyOps, changedSpots, makeTimeMap, mergeRanges, sameJson, subtractRanges, timelineDuration, unplayedRanges,
+  applyOps, changedSpots, clipEnd, makeTimeMap, mergeRanges, sameJson, subtractRanges, timelineDuration, unplayedRanges,
   type Timeline, type TimelineOp, type TimeRange,
 } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -107,25 +107,22 @@ export function guardReviewRepair(ctx: Ctx, task: Task, head: string, before: Ti
   if (!reviewed) throw conflict("stale_review", "The reviewed edit is no longer available.");
   const duration = timelineDuration(reviewed);
   const fps = ctx.repos.projects.header(task.projectId)?.settings.fps;
-  const map = mapSpotAcrossTimelines(id => id === repair.version ? reviewed : before, fps);
-  const mapped = repair.findings.flatMap(f => {
+  const handles = repair.findings.flatMap(f => {
     // Match the finding on the reviewer's millisecond clock. Keep its handles inside
     // that exact placement, even if another use of the selected source is nearby.
     const mark = repair.pictureScope?.find(r => +r.start.toFixed(3) <= f.start && f.start < +r.end.toFixed(3));
     if (repair.pictureScope && !mark) return [];
     const start = Math.max(mark?.start ?? 0, f.start - REVIEW_HANDLE);
     const end = Math.min(mark?.end ?? duration, (f.end ?? f.start) + REVIEW_HANDLE);
-    const range = map({ start, end }, repair.version, before.version);
-    if (!range) return [];
-    if (mark && before.version !== repair.version) {
-      // One copy may have been removed since review. Its source can still map to another copy.
-      const back = map(range, before.version, repair.version);
-      if (!back || Math.abs(back.start - start) > 1e-6 || Math.abs(back.end - end) > 1e-6) return [];
-    }
-    return [range];
+    return [{ start, end }];
   });
-  // Projecting just the endpoints can straddle a section inserted after the review.
-  const allowed = before.version === repair.version ? mapped : subtractRanges(mapped, unplayedRanges(before, reviewed, fps));
+  let allowed = handles;
+  if (before.version !== repair.version) {
+    const map = mapSpotAcrossTimelines(id => id === repair.version ? reviewed : before, fps);
+    const mapped = repair.pictureScope ? survivingPassages(reviewed, before, handles, fps)
+      : handles.flatMap(r => map(r, repair.version, before.version) ?? []);
+    allowed = subtractRanges(mapped, unplayedRanges(before, reviewed, fps));
+  }
   const outside = (ops && rippleOutsideSelection(before, ops, allowed)) ?? removalOutsideSelection(before, after, allowed);
   if (outside) throw badRequest("cut_scope", "A final review repair can only remove footage in the reported passages. Check their current locations.");
   if (repair.pictureScope && changesOutsidePassages(before, after, allowed, fps)) {
@@ -133,10 +130,46 @@ export function guardReviewRepair(ctx: Ctx, task: Task, head: string, before: Ti
   }
 }
 
+const epsilon = 1e-6;
+
+/** Split the destination at clip edges from either version. A cut on one may be inside a
+ * continuous shot on the other, and the two sides of that edge can land in different places. */
+function mappedEdges(from: Timeline, to: Timeline, fps: number, ranges: TimeRange[] = []) {
+  const map = makeTimeMap(from, to, fps), back = makeTimeMap(to, from, fps);
+  const edges = (tl: Timeline) => tl.tracks.flatMap(t => t.clips.flatMap(c => [c.timelineIn, clipEnd(c)]));
+  const duration = timelineDuration(to);
+  const points = new Set([0, duration, ...edges(to)]);
+  for (const t of [...edges(from), ...ranges.flatMap(r => [r.start, r.end])]) {
+    for (const side of ["left", "right"] as const) {
+      const at = map(t, side);
+      if (at !== null && at >= 0 && at <= duration) points.add(at);
+    }
+  }
+  // The two sides of a fractional-frame join may map a few ulps apart. Count that ripple once.
+  const sorted = [...points].sort((a, b) => a - b);
+  return { map, back, points: sorted.filter((t, i) => !i || t - sorted[i - 1]! > epsilon) };
+}
+
+/** A handle can lose an edge or have a different shot moved into its middle. Check each
+ * surviving piece both ways so a deleted placement cannot grant access to another copy. */
+function survivingPassages(reviewed: Timeline, before: Timeline, handles: TimeRange[], fps = 30) {
+  const { map, back, points } = mappedEdges(reviewed, before, fps, handles);
+  const ranges = mergeRanges(handles, epsilon);
+  const allowed: TimeRange[] = [];
+  for (let i = 1; i < points.length; i++) {
+    const start = points[i - 1]!, end = points[i]!;
+    const a = back(start, "right"), b = back(end, "left");
+    if (a === null || b === null || a >= b || !ranges.some(r => r.start <= a + epsilon && b <= r.end + epsilon)) continue;
+    const left = map(a, "right"), right = map(b, "left");
+    if (left !== null && right !== null && Math.abs(left - start) <= epsilon && Math.abs(right - end) <= epsilon)
+      allowed.push({ start, end });
+  }
+  return mergeRanges(allowed, epsilon);
+}
+
 /** Compare the actual result, including full timelines. Moving a shot or adding a copy must not
  * carry permission along with its source. Only a ripple inside a passage can move its clock. */
 function changesOutsidePassages(before: Timeline, after: Timeline, allowed: TimeRange[], fps = 30) {
-  const epsilon = 1e-6;
   const passages = mergeRanges(allowed, epsilon);
   const contains = (start: number, end: number) =>
     passages.some(r => r.start <= start + epsilon && end <= r.end + epsilon);
@@ -146,16 +179,20 @@ function changesOutsidePassages(before: Timeline, after: Timeline, allowed: Time
     // Read insertions as cuts in reverse. Only a stretch whose two neighbours meet on
     // the shorter edit is a ripple. Work backwards so each join is still in the input clock.
     const [longer, shorter] = delta < 0 ? [before, after] : [after, before];
-    const map = makeTimeMap(longer, shorter, fps);
+    const { back, points } = mappedEdges(longer, shorter, fps);
     const longEnd = timelineDuration(longer), shortEnd = timelineDuration(shorter);
-    for (const removed of unplayedRanges(longer, shorter, fps).reverse()) {
-      const at = removed.start <= epsilon ? 0 : map(removed.start, "left");
-      const right = removed.end >= longEnd - epsilon ? shortEnd : map(removed.end, "right");
-      if (at === null || right === null || Math.abs(at - right) > epsilon) continue;
-      const duration = removed.end - removed.start;
-      const start = delta < 0 ? removed.start : at;
+    const missing = unplayedRanges(longer, shorter, fps);
+    for (const at of points.reverse()) {
+      // A longer overlay removed at the same time can cover the whole cut in the missing ranges.
+      // The footage meeting at the join tells us the exact length of the ripple.
+      const left = at <= epsilon ? 0 : back(at, "left");
+      const right = at >= shortEnd - epsilon ? longEnd : back(at, "right");
+      if (left === null || right === null || right - left <= epsilon ||
+          !missing.some(r => r.start <= left + epsilon && right <= r.end + epsilon)) continue;
+      const duration = right - left;
+      const start = delta < 0 ? left : at;
       if (!contains(start, start + duration)) return true;
-      ripples.push(delta < 0 ? { op: "rippleDelete", ...removed } : { op: "rippleInsertGap", at, duration });
+      ripples.push(delta < 0 ? { op: "rippleDelete", start: left, end: right } : { op: "rippleInsertGap", at, duration });
       const shift = delta < 0 ? -duration : duration;
       for (const r of passages) {
         if (r.start > start + epsilon) r.start += shift;

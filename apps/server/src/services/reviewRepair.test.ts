@@ -138,3 +138,43 @@ it("keeps questions attached to the reviewed passage and lets existing markers f
   expect(() => check([{ op: "updateMarker", markerId: "chapter", patch: { time: 52 } }], true)).toThrow(/reported passages/);
   expect(() => check([{ op: "rippleDelete", start: 52, end: 53 }], true)).not.toThrow();
 });
+
+it.each([false, true])("separates an overlay change from a ripple through it (full timeline %s)", full => {
+  const tl = footage();
+  const scope = [{ start: 31, end: 37 }];
+  const withCard = applyOps(tl, [card(32, 4)]);
+  const overlay = withCard.tracks[0]!.clips.find(c => c.timelineIn === 32)!;
+  expect(() => proposal(withCard, withCard, 34, scope)([
+    { op: "removeClip", clipId: overlay.id }, { op: "rippleDelete", start: 33, end: 34 },
+  ], full)).not.toThrow();
+  const check = proposal(tl, tl, 34, scope);
+  const gap: TimelineOp = { op: "rippleInsertGap", at: 33, duration: 1 };
+  expect(() => check([gap, card(32, 4)], full)).not.toThrow();
+  expect(() => check([gap, card(30, 6)], full)).toThrow(/reported passages/);
+});
+
+it.each([false, true])("follows the reviewed shot when two interior scenes trade places (full timeline %s)", full => {
+  const tl = footage();
+  const shots = [[0, 32], [32, 36], [36, 40], [40, 44], [44, 60]] as const;
+  tl.tracks[0]!.clips = shots.map(([start, end]) => makeMediaClip("camera", start, end, start, { id: "at" + start }));
+  const before = applyOps(tl, [
+    { op: "moveClip", clipId: "at32", timelineIn: 40 },
+    { op: "moveClip", clipId: "at40", timelineIn: 32 },
+  ]);
+  before.version = "later";
+  const check = proposal(tl, before, 34, [{ start: 31, end: 37 }]);
+  expect(() => check([{ op: "rippleDelete", start: 33, end: 34 }], full)).toThrow(/reported passages/);
+  expect(() => check([card(33)], full)).toThrow(/reported passages/);
+  expect(() => check([card(41)], full)).not.toThrow();
+  expect(() => check([{ op: "rippleDelete", start: 41, end: 42 }], full)).not.toThrow();
+});
+
+it("keeps the surviving part of a handle after a trim through its edge", () => {
+  const tl = footage();
+  const before = applyOps(tl, [{ op: "rippleDelete", start: 30.75, end: 31.25 }]);
+  before.version = "later";
+  const check = proposal(tl, before, 34, [{ start: 31, end: 37 }]);
+  expect(() => check([card(33, 1)])).not.toThrow();
+  expect(() => check([card(30.7, 1)], true)).toThrow(/reported passages/);
+  expect(() => check([card(35.5, 1)], true)).not.toThrow();
+});
