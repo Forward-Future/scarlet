@@ -495,6 +495,10 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   };
   // The overview stays on the finished video's clock while the detailed lanes can include removed footage.
   const assetColor = useUiStore(s => s.reviewBarAssetColor);
+  // Keep both controls on the same project and mix. Saves update the bar in place.
+  const timelineSubject = JSON.stringify([
+    activeDevice, current.id, source ? ["file", source.id] : shownCut.branchId ? ["version", shownCut.branchId] : ["name", branchKey],
+  ]);
   const overviewDuration = simple.displayClock?.duration ?? (cutDuration || duration);
   const overviewLastFrame = Math.max(0, (Math.ceil(overviewDuration * fps - 1e-6) - 1) / fps);
   const overviewFrame = useCallback((t: number, exact?: boolean) =>
@@ -1159,7 +1163,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
         </div>
         {/* Keep the overview's preview decoder outside the monitor and independent of the zoomed timeline. */}
         {!expanded && !source && (cut || change || draftVersion) && simple.overview &&
-          <ReviewBar key={JSON.stringify([activeDevice, current.id, shownCut.timeline?.version, overviewDuration])}
+          <ReviewBar key={timelineSubject} version={shownCut.timeline?.version}
             marks={simple.overview.marks} duration={overviewDuration} timeAt={simple.displayClock?.toDisplay}
             frameAt={overviewFrame} hoverVideo={simple.displayClock ? undefined : hoverVideo}
             assetColor={assetColor} fps={fps} onSeek={t => seekFull(overviewTime(t))} onSelectTime={t => selectTime(overviewTime(t))}
@@ -1173,9 +1177,8 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
         </div>}
         <ReviewTransportContext.Provider value={reviewHost}>{simple.above}</ReviewTransportContext.Provider>
         <div>
-          <PlayerTimeline tab={tab} tabKey={returnKey} expandedCut={expandedCut} activeShortcuts={active && !expanded} subjectKey={JSON.stringify([
-            activeDevice, current.id, source ? ["file", source.id] : shownCut.branchId ? ["version", shownCut.branchId] : ["name", branchKey],
-          ])} foot={simple.foot} duration={duration} pictureAspect={pictureAspect} previewStrip={laneStrip} hoverVideo={hoverVideo}
+          <PlayerTimeline tab={tab} tabKey={returnKey} expandedCut={expandedCut} activeShortcuts={active && !expanded} subjectKey={timelineSubject}
+            foot={simple.foot} duration={duration} pictureAspect={pictureAspect} previewStrip={laneStrip} hoverVideo={hoverVideo}
             waveform={{ media: current.media, mediaPaused: current.project.mediaPaused, source, timeline: laneTimeline, ...sameClockBefore && {
               audioFrom: playingBefore ? sameClockBefore : undefined, scaleWith: playingBefore ? laneTimeline : sameClockBefore } }} frameAt={frameAt} onSeek={seekFull} onSelectTime={selectTime} onScrubStart={scrubStart}
             onAddTime={simple.onPick ? time => { seekFull(time); selectTime(time, "add"); } : undefined}
