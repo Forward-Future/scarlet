@@ -75,6 +75,8 @@ export interface ProbeResult {
   pixFmt?: string;
   /** HDR or camera Log the video stream declares (`pictureColorOf`); absent for an ordinary BT.709 or untagged picture. */
   color?: PictureColor;
+  /** Stitched monoscopic 360° projection confirmed from the video stream's embedded metadata. */
+  projection?: MediaAsset["projection"];
   sampleRate?: number;
   channels?: number;
   /** Overall bitrate in bits/s, if the container reports one. */
@@ -112,7 +114,15 @@ interface FfprobeStream {
   channels?: number;
   nb_frames?: string;
   disposition?: { attached_pic?: number };
-  side_data_list?: Array<{ side_data_type?: string; rotation?: number }>;
+  side_data_list?: Array<{
+    side_data_type?: string;
+    rotation?: number;
+    projection?: string;
+    yaw?: number;
+    pitch?: number;
+    roll?: number;
+    type?: string;
+  }>;
   bits_per_raw_sample?: string;
   /** `-show_data`'s hex dump of the codec configuration. */
   extradata?: string;
@@ -126,6 +136,20 @@ export interface FfprobeOutput {
 const ALPHA_PIX_FMTS = /^(yuva|rgba|bgra|argb|abgr|gbrap|ya\d|ayuv|vuya|pal8)/;
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif", ".heic", ".avif"]);
 const IMAGE_FORMATS = /(^|,)(image2|png_pipe|jpeg_pipe|webp_pipe|bmp_pipe|tiff_pipe|gif|heif|avif)($|,)/;
+
+/** Require a complete 2:1 sphere with a single view and the stored axes; a wide picture alone is just a wide picture. */
+function sphericalProjection(file: string, formatName: string | undefined, video: FfprobeStream): MediaAsset["projection"] {
+  if (path.extname(file).toLowerCase() !== ".mp4" || !formatName?.split(",").includes("mp4")) return;
+  if (!video.width || !video.height || video.width !== video.height * 2) return;
+  const sar = parseRate(video.sample_aspect_ratio?.replace(":", "/"));
+  if ((sar > 0 && sar !== 1) || Number(video.tags?.rotate ?? 0) % 360 !== 0) return;
+  const sideData = video.side_data_list ?? [];
+  const mapping = sideData.find(data => data.side_data_type === "Spherical Mapping");
+  if (mapping?.projection !== "equirectangular" || (mapping.yaw ?? 0) || (mapping.pitch ?? 0) || (mapping.roll ?? 0)) return;
+  if (sideData.some(data => data.side_data_type === "Display Matrix" ||
+    (data.side_data_type === "Stereo 3D" && data.type !== "2D"))) return;
+  return "equirectangular";
+}
 
 /** MP4 carries the sample index and AVC decoder configuration in its headers. */
 export function hasIndexedAvc(asset: Pick<MediaAsset, "kind" | "hasAlpha" | "originalPlaybackType">) {
@@ -451,6 +475,7 @@ async function readProbe(file: string, bin: string, key: string, stamp?: string,
   }
   const videoStart = Number(video?.start_time) - Number(json.format?.start_time);
   const audioStart = Number(audio?.start_time) - Number(json.format?.start_time);
+  const projection = video && videoStreams.length === 1 && !isStillImage ? sphericalProjection(file, formatName, video) : undefined;
   return {
     path: file,
     // A chunk's zero-based clock can be mapped back to source frames only for
@@ -486,6 +511,7 @@ async function readProbe(file: string, bin: string, key: string, stamp?: string,
     audioDuration: Number(audio?.duration) || undefined,
     pixFmt: video?.pix_fmt,
     color,
+    ...(projection && { projection }),
     sampleRate: audio?.sample_rate ? Number(audio.sample_rate) : undefined,
     channels: audio?.channels,
     bitrate: Number.isFinite(bitrate) ? bitrate : undefined,
@@ -649,6 +675,7 @@ export function probeToAssetFields(probe: ProbeResult) {
   return {
     // `read` says the camera's own metadata was read too (`cameraColor`), so an older read is done again once.
     ...(probe.hasVideo && !probe.isStillImage && { color: { ...probe.color, read: COLOR_READ } }),
+    ...(probe.projection && { projection: probe.projection }),
     duration: probe.duration || undefined,
     fps: probe.fps || undefined,
     width: probe.width || undefined,

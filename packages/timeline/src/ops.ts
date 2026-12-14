@@ -8,6 +8,8 @@ import { duplicateClipId, WritableTimeline, Clip, Effect, Marker, Track, Timelin
 import type { CaptionClip } from "./timelineSchema.js";
 import { newId } from "./ids.js";
 import { firstIndexBy } from "./intervals.js";
+import { shiftSphericalCamera } from "./sphericalCamera.js";
+import { timelineOffsetForSource } from "./speedRamp.js";
 import { clipEnd, descendingCuts, findClipLocation, pictureOrder, sourceAt } from "./time.js";
 
 /** Two times this close are the same instant: far under a sample, far over floating-point error. */
@@ -390,7 +392,8 @@ function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId, batch
       const patch = { ...op.patch };
       delete patch.id;
       delete patch.kind;
-      const next: Record<string, unknown> = { ...found.track.clips[found.index], ...patch };
+      const original = found.track.clips[found.index]!;
+      const next: Record<string, unknown> = { ...original, ...patch };
       // A null transition takes the transition off: the join is a straight cut again.
       if (next.transitionIn === null) delete next.transitionIn;
       // A null split edit says the sound cuts with its picture again.
@@ -398,11 +401,28 @@ function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId, batch
       // A null mask, keyframes, speed ramp, blend mode, reverse, or freeze frame takes it off.
       if (next.mask === null) delete next.mask;
       if (next.keyframes === null) delete next.keyframes;
+      if (next.sphericalCamera === null) delete next.sphericalCamera;
       if (next.speedKeyframes === null) delete next.speedKeyframes;
       if (next.blendMode === null) delete next.blendMode;
       if (next.reverse === null) delete next.reverse;
       if (next.freezeFrame === null) delete next.freezeFrame;
       const merged = Clip.parse(next);
+      if (original.kind === "media" && original.sphericalCamera?.keyframes?.length && merged.kind === "media" &&
+          original.mediaId === merged.mediaId && !!original.reverse === !!merged.reverse &&
+          !!original.freezeFrame === !!merged.freezeFrame && !Object.hasOwn(patch, "sphericalCamera")) {
+        // Keep the camera on the same footage when the playback start moves. A supplied camera already uses the new clock.
+        let headShift = 0;
+        if (original.freezeFrame) {
+          // The held frame stays at sourceIn. Resizing changes sourceOut, but the head moves on the timeline clock.
+          if (merged.sourceIn === original.sourceIn && merged.sourceOut !== original.sourceOut) {
+            headShift = merged.timelineIn - original.timelineIn;
+          }
+        } else {
+          const sourceShift = original.reverse ? original.sourceOut - merged.sourceOut : merged.sourceIn - original.sourceIn;
+          if (sourceShift !== 0) headShift = timelineOffsetForSource(original, sourceShift);
+        }
+        if (headShift !== 0) merged.sphericalCamera = shiftSphericalCamera(original.sphericalCamera, -headShift);
+      }
       found.track.clips[found.index] = merged;
       if (batch) batch.touched.add(found.track);
       else sortClips(found.track);
@@ -621,6 +641,7 @@ export function trimHead<T extends Clip>(clip: T, at: number): T {
       ...(clip.keyframes?.length && { keyframes: clip.keyframes.map(key => ({ ...key, time: key.time - delta })) }),
       ...(clip.volumeKeyframes?.length && { volumeKeyframes: clip.volumeKeyframes.map(key => ({ ...key, time: key.time - delta })) }),
       ...(clip.speedKeyframes?.length && { speedKeyframes: clip.speedKeyframes.map(key => ({ ...key, time: key.time - delta })) }),
+      ...(clip.sphericalCamera && { sphericalCamera: shiftSphericalCamera(clip.sphericalCamera, -delta) }),
     };
     if (clip.freezeFrame) {
       // Keep the frozen frame at `sourceIn`; shorten `sourceOut` by the trimmed duration.

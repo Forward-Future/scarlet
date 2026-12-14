@@ -6,6 +6,41 @@ import * as exec from "./exec.js";
 import { resolveFfmpeg, runCapture, spawnStats } from "./exec.js";
 import { hevcRowParallel, hexDump, probeMedia, probeToAssetFields, singleLayerHevc } from "./probe.js";
 
+it("identifies only a complete monoscopic sphere from the video's projection metadata", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-projection-"));
+  const stream = { codec_type: "video", width: 5760, height: 2880 };
+  const spherical = { side_data_type: "Spherical Mapping", projection: "equirectangular", yaw: 0, pitch: 0, roll: 0 };
+  const mono = { side_data_type: "Stereo 3D", type: "2D" };
+  const run = vi.spyOn(exec, "runCapture");
+  const probe = async (video: Record<string, unknown>, container = "mov,mp4,m4a,3gp,3g2,mj2") => {
+    run.mockResolvedValueOnce({ code: 0, stdout: Buffer.from(JSON.stringify({
+      format: { format_name: container, duration: "1.5" }, streams: [{ ...stream, ...video }],
+    })), stderr: "" });
+    return probeMedia(join(dir, "test.mp4"));
+  };
+  try {
+    const tagged = await probe({ side_data_list: [mono, spherical] });
+    expect(tagged.projection).toBe("equirectangular");
+    expect(probeToAssetFields(tagged).projection).toBe("equirectangular");
+    expect((await probe({ side_data_list: [spherical] })).projection).toBe("equirectangular");
+    for (const stream of [
+      {},
+      { height: 5760, side_data_list: [spherical] },
+      { sample_aspect_ratio: "4:3", side_data_list: [spherical] },
+      { side_data_list: [{ ...spherical, projection: "tiled equirectangular" }] },
+      { side_data_list: [{ ...spherical, yaw: 30 }] },
+      { side_data_list: [{ ...mono, type: "side by side" }, spherical] },
+      { side_data_list: [{ side_data_type: "Display Matrix", rotation: 90 }, spherical] },
+    ]) {
+      expect((await probe(stream)).projection).toBeUndefined();
+    }
+    expect((await probe({ side_data_list: [spherical] }, "matroska,webm")).projection).toBeUndefined();
+  } finally {
+    run.mockRestore();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 it("reads the length of a recording whose container leaves it out, once for as long as the file is the same", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-probe-"));
   try {
