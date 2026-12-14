@@ -15,7 +15,7 @@ function proposal(reviewed: Timeline, before: Timeline, at: number, pictureScope
     versions: { get: () => ({ timeline: reviewed }) },
     projects: { header: () => ({ settings: { fps: 30 } }) },
   } } as unknown as Ctx;
-  const task = { projectId: reviewed.projectId, context: { reviewRepair: {
+  const task = { projectId: reviewed.projectId, changeIds: [], context: { reviewRepair: {
     reviewId: "check", version: reviewed.version, pictureScope, asked: "Add graphics", answers: [],
     findings: [{ start: at, check: "Check the picture here." }],
   } } } as Task;
@@ -70,6 +70,27 @@ const card = (at: number, length = 2): TimelineOp => ({
   op: "addClip", trackId: "v1", clip: makeMediaClip("exhibit", 0, length, at),
 });
 
+it("follows the middle passage after two saves restore the original duration", () => {
+  const reviewed = footage();
+  const before = applyOps(reviewed, [
+    { op: "rippleDelete", start: 21, end: 22 }, { op: "rippleInsertGap", at: 51, duration: 1 },
+  ]);
+  before.version = "later";
+  const ctx = { repos: {
+    versions: { get: () => ({ timeline: reviewed }) },
+    changes: { get: (id: string) => ({ taskId: "task", state: "approved", autoApplied: true,
+      appliedVersion: id === "cut" ? "shorter" : "later", appliedOnto: id === "cut" ? reviewed.version : "shorter" }) },
+    projects: { header: () => ({ settings: { fps: 30 } }) },
+  } } as unknown as Ctx;
+  const task = { id: "task", projectId: reviewed.projectId, changeIds: ["cut", "gap"], context: { reviewRepair: {
+    version: reviewed.version, pictureScope: [{ start: 21, end: 55 }],
+    findings: [21, 34, 53].map(start => ({ start, end: start + 1, check: "Check this passage." })),
+  } } } as Task;
+  const place = (at: number) => guardReviewRepair(ctx, task, before.version, before, applyOps(before, [card(at, 1)]));
+  expect(() => place(30)).not.toThrow();
+  expect(() => place(37)).toThrow(/reported passages/);
+});
+
 it.each([false, true])("checks the whole visual change, including both ends of a move (full timeline %s)", full => {
   const tl = footage();
   const overlay = makeMediaClip("exhibit", 0, 2, 53);
@@ -82,6 +103,9 @@ it.each([false, true])("checks the whole visual change, including both ends of a
   expect(() => check([card(50)], full)).toThrow(/reported passages/);
   expect(() => check([card(51), card(56)], full)).toThrow(/reported passages/);
   expect(() => check([card(58, 4)], full)).toThrow(/reported passages/);
+  // Even a disabled clip can extend the exported video with blank frames.
+  const tail = makeMediaClip("unused", 0, 2, 60, { enabled: false });
+  expect(() => check([{ op: "addClip", trackId: "v1", clip: tail }], full)).toThrow(/reported passages/);
   expect(() => check([{ op: "addClip", trackId: "v1", clip: makeMediaClip("camera", 51, 53, 60) }], full)).toThrow(/reported passages/);
   expect(() => check([{ op: "updateClip", clipId: overlay.id, patch: { opacity: 0.5 } }], full)).not.toThrow();
   expect(() => check([{ op: "updateTrack", trackId: "v1", patch: { hidden: true } }], full)).toThrow(/reported passages/);

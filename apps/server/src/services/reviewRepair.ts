@@ -116,13 +116,18 @@ export function guardReviewRepair(ctx: Ctx, task: Task, head: string, before: Ti
     const end = Math.min(mark?.end ?? duration, (f.end ?? f.start) + REVIEW_HANDLE);
     return [{ start, end }];
   });
+  // Protect footage added by other edits before this repair. A later save in this same
+  // repair may refine its own work, even when it replaced a graphic without changing its ID.
+  const base = repair.pictureScope ? repairBase(ctx, task, before) : before;
   let allowed = handles;
-  if (before.version !== repair.version) {
-    const map = mapSpotAcrossTimelines(id => id === repair.version ? reviewed : before, fps);
-    const mapped = repair.pictureScope ? survivingPassages(reviewed, before, handles, fps)
-      : handles.flatMap(r => map(r, repair.version, before.version) ?? []);
-    allowed = subtractRanges(mapped, unplayedRanges(before, reviewed, fps));
+  if (base.version !== repair.version) {
+    const map = mapSpotAcrossTimelines(id => id === repair.version ? reviewed : base, fps);
+    const mapped = repair.pictureScope ? survivingPassages(reviewed, base, handles, fps)
+      : handles.flatMap(r => map(r, repair.version, base.version) ?? []);
+    allowed = subtractRanges(mapped, unplayedRanges(base, reviewed, fps));
   }
+  // A cut and an insertion elsewhere can move a passage without changing total duration.
+  if (base !== before) allowed = survivingPassages(base, before, allowed, fps);
   const outside = (ops && rippleOutsideSelection(before, ops, allowed)) ?? removalOutsideSelection(before, after, allowed);
   if (outside) throw badRequest("cut_scope", "A final review repair can only remove footage in the reported passages. Check their current locations.");
   if (repair.pictureScope && changesOutsidePassages(before, after, allowed, fps)) {
@@ -131,6 +136,19 @@ export function guardReviewRepair(ctx: Ctx, task: Task, head: string, before: Ti
 }
 
 const epsilon = 1e-6;
+
+/** Walk back only uninterrupted, automatically applied saves of this repair. */
+function repairBase(ctx: Ctx, task: Task, before: Timeline): Timeline {
+  let start = before.version;
+  for (let i = task.changeIds.length - 1; i >= 0; i--) {
+    const change = ctx.repos.changes.get(task.changeIds[i]!);
+    if (change?.taskId !== task.id || !change.autoApplied || change.state !== "approved" ||
+        change.appliedVersion !== start || !change.appliedOnto) continue;
+    start = change.appliedOnto;
+  }
+  if (start === before.version) return before;
+  return ctx.repos.versions.get(task.projectId, start)?.timeline ?? before;
+}
 
 /** Split the destination at clip edges from either version. A cut on one may be inside a
  * continuous shot on the other, and the two sides of that edge can land in different places. */
@@ -201,6 +219,8 @@ function changesOutsidePassages(before: Timeline, after: Timeline, allowed: Time
     }
   }
   const aligned = ripples.length ? applyOps(before, ripples) : before;
+  // Disabled clips can extend an export without changing any visible or audible clip.
+  if (Math.abs(timelineDuration(aligned) - timelineDuration(after)) > epsilon) return true;
   // A question can add a to-do without changing any frames. The end of a passage is exclusive.
   const protectedMarkers = (tl: Timeline) => tl.markers.filter(m =>
     !passages.some(r => r.start <= m.time + epsilon && m.time < r.end && (m.end ?? m.time) <= r.end + epsilon));

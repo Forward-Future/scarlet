@@ -910,7 +910,7 @@ it("reviews and repairs omissions between separated visuals throughout the marke
   expect(final.scope).toEqual([{ start: 21, end: 55 }]);
   expect(final.betweenVisuals?.passages).toEqual([{ start: 25, end: 47, transcript: "The company disagreed." }]);
   const inside = { start: 34, end: 35, check: "The quoted reply is missing." };
-  const first = { start: 21, check: "Missing label on the first frame." };
+  const first = { start: 21, end: 22, check: "Missing label on the first frame." };
   const clipped = { start: 54, end: 56, check: "The exhibit cuts off." };
   done(check, JSON.stringify([
     first, inside, clipped, { start: 19, end: 21, check: "Before the selection." },
@@ -934,6 +934,37 @@ it("reviews and repairs omissions between separated visuals throughout the marke
   expect(() => place(40)).toThrow(/reported passages/);
   expect(head().version).toBe(before);
   expect(place(34).change).toMatchObject({ state: "approved", autoApplied: true });
+  const shift = (timelineIn: number) => proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: repair.id, intent: "requested", description: "Adjust the reply after checking it", skipRender: true,
+    ops: [{ op: "moveClip", clipId: "reply", timelineIn }],
+  });
+  expect(() => shift(57)).toThrow(/reported passages/);
+  expect(shift(33).change).toMatchObject({ state: "approved", autoApplied: true });
+  expect(shift(34).change).toMatchObject({ state: "approved", autoApplied: true });
+  expect(() => shift(40)).toThrow(/reported passages/);
+  // Replacing a graphic keeps its ID. Checking and refining its framing still belongs to the repair.
+  ctx.repos.projects.putMedia(projectId, { ...ctx.repos.projects.getMedia("card")!, id: "revision", name: "revised.mov" }, "ready");
+  const revise = (clipId: string, patch: { mediaId?: string; opacity?: number }) => proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: repair.id, intent: "requested", description: "Refine the exhibit", skipRender: true,
+    ops: [{ op: "updateClip", clipId, patch }],
+  });
+  expect(revise("exhibit22", { mediaId: "revision" }).change.state).toBe("approved");
+  expect(revise("exhibit22", { opacity: 0.9 }).change.state).toBe("approved");
+  // A different request's picture is protected even if a split gives part of it a new ID.
+  proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: makeEdit().id, intent: "requested", description: "Add a separate label", skipRender: true,
+    ops: [{ op: "addClip", trackId: "v2", clip: { id: "other", kind: "media", mediaId: "card", timelineIn: 31, sourceIn: 0, sourceOut: 2 } }],
+  });
+  expect(() => revise("other", { opacity: 0.5 })).toThrow(/reported passages/);
+  proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: repair.id, intent: "requested", description: "Split and add the closing note", skipRender: true,
+    ops: [
+      { op: "splitClip", clipId: "other", at: 32, newClipId: "right" },
+      { op: "addClip", trackId: "v2", clip: { id: "last", kind: "media", mediaId: "card", timelineIn: 53, sourceIn: 0, sourceOut: 2 } },
+    ],
+  });
+  expect(() => revise("right", { opacity: 0.5 })).toThrow(/reported passages/);
+  expect(revise("last", { opacity: 0.9 }).change.state).toBe("approved");
 });
 
 it("pairs the shot after a reading with the move into the next visual, even across a long introduction", () => {
