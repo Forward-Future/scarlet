@@ -71,6 +71,13 @@ digests, all five updater signatures using that revision's key, and the source r
 both Mac bundles. Newer commits on main do not delay confirmation. The journal records the
 verified tag and commit so interrupted status updates can resume against the same release.
 
+### After a split
+
+Keep unresolved groups separate. Once a group lands and a single PR remains in the
+retry list, the Studio can check that PR together with fresh approvals while the
+previous release publishes. GitHub remains the source of approval for every revision.
+A withdrawal or a change of revision still excludes that request.
+
 ## Studio operations
 
 The installed coordinator runs as a per-user LaunchAgent and needs the Studio awake with
