@@ -13,7 +13,7 @@ import { hostTaskPrompt, taskPrompt } from "./taskPrompts.js";
 import { retryTask } from "./taskRecovery.js";
 import { appendTaskEvent, completeTask, createTask, saveTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
-import { pictureOverview, visualReviewContext } from "./betweenVisuals.js";
+import { markedPictureScope, pictureOverview, visualReviewContext } from "./betweenVisuals.js";
 import { currentProjection } from "./reviewProjection.js";
 import { checkWatchReviews, fitCheck, prepareWatchCompletion, reviewAppliedPass, warmWatchReviewChecks, watchReviewCheckContext } from "./watchReviewCheck.js";
 
@@ -1019,6 +1019,18 @@ it("locates a skip inside a continuous recording even when no gap in coverage is
   expect(final.betweenVisuals).toBeUndefined();
   expect(final.recordingSplices).toEqual({ total: 1, joins: [{ at: 24, mediaId: "recording", fromSource: 4, toSource: 9 }] });
   expect(taskPrompt(ctx, check).instruction).toContain("fromSource");
+});
+
+it("reviews the exact source selection when its placement plays backwards", () => {
+  const { task, graphicChange } = setupEditWithWatch("none");
+  const tl = head();
+  const camera = tl.tracks.find(t => t.id === "v1")!.clips[0]!;
+  if (camera.kind !== "media") throw new Error("Expected a camera clip");
+  camera.reverse = true;
+  const project = app.ctx.repos.projects.get(projectId)!;
+  const markedRange = { mediaId: "cam", start: 42, end: 48 };
+  expect(markedPictureScope(project, tl, { ...task, context: { markedRange } }, [graphicChange], () => tl, 60))
+    .toEqual([{ start: 12, end: 18 }]);
 });
 
 it("keeps evidence within both the marked passage and the review, even with existing graphics", () => {

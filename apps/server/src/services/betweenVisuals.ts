@@ -29,7 +29,9 @@ function requested(head: Timeline, task: Task, read: (version: string) => Timeli
   const original = from ? read(from) : undefined;
   if (from && !original) return [];
   try {
-    const placements = mergeRanges(selectionPlacements(head, cutAnchorOn(anchor, head, original)));
+    // Source time runs backwards on reversed clips. Order each placement before merging copies.
+    const placements = mergeRanges(selectionPlacements(head, cutAnchorOn(anchor, head, original))
+      .map(({ start, end }) => start <= end ? { start, end } : { start: end, end: start }));
     return reviewed.flatMap(r => placements.map(p => ({ start: Math.max(r.start, p.start), end: Math.min(r.end, p.end) })))
       .filter(r => r.start < r.end);
   } catch { return []; } // Don't quote from a selection that no longer maps to this version.
