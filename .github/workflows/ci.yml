@@ -156,7 +156,7 @@ jobs:
   # PRs already cover the Mac-specific engine tests in build-and-test.
   macos-engine:
     name: macOS engine
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'repository_dispatch')
     runs-on: macos-26
     timeout-minutes: 45
     env:
