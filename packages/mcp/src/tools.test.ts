@@ -1472,6 +1472,7 @@ describe("timeline_framing", () => {
         const none = JSON.parse(textOf(await ok(c, "timeline_propose", { ops: [{ op: "updateClip", clipId: "cam", patch: { transform: { scale: 1.4 } } }],
           intent: "requested", description: "Punched in.", reason: "Emphasis." })).split("\n")[0]!);
         expect(none.noAreaUnanswered).toEqual([expect.objectContaining({ mediaId: "m1", from: 0, to: 60 })]);
+        expect(proposed()[0]).toMatchObject({ pendingAreaMedia: ["m1"] });
         expect(proposed()).toHaveLength(1);
         // Inside the area it saves.
         await ok(c, "timeline_propose", { ops: [{ op: "updateClip", clipId: "s0", patch: { transform: { cropLeft: 0.1, cropTop: 0.1, cropRight: 0.2, cropBottom: 0.1 } } }],

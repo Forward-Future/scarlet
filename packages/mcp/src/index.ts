@@ -5,3 +5,4 @@ export { buildPromptParts, buildSystemPrompt, stripFrontmatter, PLAN_STEPS, SCAR
 export type { PromptContext, PromptParts } from "./prompt.js";
 export * from "./analysis.js";
 export { timelineWords } from "./timeline-perception.js";
+export { showAreaFindings } from "./show-area.js";

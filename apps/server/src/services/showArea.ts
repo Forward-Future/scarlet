@@ -10,7 +10,7 @@ import { resolveMediaFileAsync } from "@scarlet/render";
 import { AREA_HOLDS_AT, AREA_PICTURE_CHANGE, AREA_SIDES, SHOW_EDGE_HEIGHT, SHOW_EDGE_STEP, SHOW_EDGE_VERSION, SHOW_EDGE_WIDTH, assignAreas, edgeBits, edgeBytes, sideFits,
   type AreaBox, type AreaSide, type HeldArea, type ShowArea, type Task, type TaskAttempt } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
-import { badRequest, notFound } from "../errors.js";
+import { badRequest, conflict, notFound } from "../errors.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
 import { waitFor } from "../events.js";
 import { taskCapabilities, areaAt, wholePicture } from "@scarlet/shared";
@@ -19,6 +19,7 @@ import { clip, humanDuration } from "../logText.js";
 import { FINISHED_TASK, areaCheckSaved, createTask } from "./tasks.js";
 import { requireActiveAttempt, requireWritableTask } from "./taskAttempt.js";
 import { pictureChanges } from "./pictureCuts.js";
+import { reviewPendingAreas } from "./screenAreaReview.js";
 import { effectiveRenderLimits } from "./machine.js";
 import { FRAME_MEMORY_WAIT_MS } from "./pictureWork.js";
 import { withFrames, type VideoMedia } from "./pictureReading.js";
@@ -166,6 +167,10 @@ export async function editShowAreas(ctx: Ctx, media: VideoMedia, edit: ShowAreaE
           ? `Save just the area for ${target.mediaId} at ${target.at} s with no removals.`
           : "This check has no frame to save.");
       }
+      // An editor can correct the permitted area while this check is waiting or reading the frame.
+      const newer = ctx.db.prepare(`SELECT 1 FROM show_areas WHERE media_id = ? AND abs(at - ?) < 0.0005
+        AND created_at > ? AND json_extract(json, '$.checkedBy') IS NULL`).get(media.id, target.at, task.createdAt);
+      if (newer) throw conflict("area_changed", "The area was set after this check started. The newer area stands.");
     }
     for (const at of edit.remove ?? []) ctx.db.prepare("DELETE FROM show_areas WHERE media_id = ? AND abs(at - ?) < 0.0005").run(media.id, at);
     for (const row of rows) {
@@ -173,6 +178,7 @@ export async function editShowAreas(ctx: Ctx, media: VideoMedia, edit: ShowAreaE
       const stored = task?.kind === "area_check" ? { ...row, checkedBy: task.id } : row;
       ctx.db.prepare("INSERT INTO show_areas (media_id, at, json, created_at) VALUES (?, ?, ?, ?)").run(media.id, row.at, JSON.stringify(stored), new Date().toISOString());
     }
+    if (rows.length) ctx.db.afterCommit(() => reviewPendingAreas(ctx, media.projectId, [media.id]));
   })();
 }
 

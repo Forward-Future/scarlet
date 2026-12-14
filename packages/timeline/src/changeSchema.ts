@@ -211,6 +211,8 @@ export const Change = z.object({
   ops: z.array(z.record(z.unknown())).optional(),
   /** A visual placed with its own supporting camera move. Both belong to the same review decision. */
   framedVisualId: Id.optional(),
+  /** Recordings whose newly framed clips still need a check when the permitted area becomes known. */
+  pendingAreaMedia: z.array(Id).optional(),
   /** All the work in this save serves one review decision. Keys are local to a request. */
   reviewGroup: z.string().trim().min(1).max(100).optional(),
   /** Whether the visible spots can be approved independently. Absent on older rows. */

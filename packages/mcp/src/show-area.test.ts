@@ -32,6 +32,19 @@ describe("an edit against the areas viewers may see", () => {
     expect(found.outside[0]).toMatchObject({ mediaId: "screen", clipId: "a", from: 0, to: 10, area: [10, 10, 80, 90], beyond: { right: 10 } });
     expect(showAreaRefusal(found)).toContain("past it right 10%");
   });
+  it("revisits a saved crop even without another edit, keeping only that change’s original source and framing", () => {
+    const wide = { ...inside, cropRight: 0.1 };
+    const previous = clip("old", "screen", 15, 10, 5, wide);
+    const before = timeline([...base.tracks[0]!.clips as MediaClip[], previous]);
+    const saved = clip("a", "screen", 0, 0, 10, wide);
+    const applied = timeline([saved, previous]);
+    const revisit = (current: Timeline) => showAreaFindings(before, current, media, canvas, known, { mediaId: "screen", applied });
+    expect(revisit(applied).outside).toMatchObject([{ clipId: "a", beyond: { right: 10 } }]);
+    expect(revisit(timeline([{ ...saved, sourceIn: 1, sourceOut: 11 }, previous])).outside).toEqual([]);
+    expect(revisit(timeline([{ ...saved, mediaId: "cam" }, previous])).outside).toEqual([]);
+    expect(revisit(timeline([{ ...saved, transform: { ...wide, cropRight: 0 } }, previous])).outside).toEqual([]);
+    expect(revisit(timeline([saved], [clip("cover", "cam", 0, 0, 10)])).outside).toEqual([]);
+  });
   it("asks for an area where a clip shows part of a picture that has none", () => {
     const found = showAreaFindings(base, timeline([clip("a", "screen", 0, 0, 10), clip("b", "screen", 10, 60, 10, { scale: 1.5 })]), media, canvas, known);
     expect(found.noArea).toEqual([expect.objectContaining({ mediaId: "screen", from: 50, to: 100, at: expect.any(Number) })]);
