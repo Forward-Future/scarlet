@@ -96,6 +96,9 @@ it.each([[1, 1], [3, 3], [8, 4]])("limits %i requested HEVC sessions to %i witho
   vi.spyOn(exec, "runFfmpeg").mockImplementation(async args => {
     if (args.includes("-ss")) {
       expect(args).toContain("videotoolbox");
+      const input = args.slice(0, args.indexOf("-i"));
+      expect(input).toContain("-threads:v");
+      expect(input[input.indexOf("-threads:v") + 1]).toBe("2");
       starts.push(Number(args[args.indexOf("-ss") + 1]));
       peak = Math.max(peak, ++active);
     } else manifest = await readFile(args[args.indexOf("-i") + 1]!, "utf8");
@@ -181,4 +184,20 @@ it("stops all HEVC sessions on cancellation without retrying", async () => {
     vi.restoreAllMocks();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+it("bounds both the original decode and the ProRes encoder for transparent preview copies", async () => {
+  vi.spyOn(probe, "probeMedia").mockResolvedValue({
+    fps: 30, hasVideo: true, videoCodec: "prores", duration: 5, width: 3840, height: 2160, hasAlpha: true,
+  } as probe.ProbeResult);
+  const run = vi.spyOn(exec, "runFfmpeg").mockResolvedValue({ stderr: "" });
+  try {
+    await makeProxy("title.mov", "copy.mov", { height: 540 });
+    const args = run.mock.calls[0]![0];
+    const input = args.slice(0, args.indexOf("-i")), output = args.slice(args.indexOf("-i") + 2);
+    expect(input).toContain("-thread_type:v");
+    expect(input[input.indexOf("-thread_type:v") + 1]).toBe("slice");
+    expect(output).toContain("prores_ks");
+    expect(output[output.indexOf("-thread_type:v") + 1]).toBe("slice");
+  } finally { vi.restoreAllMocks(); }
 });

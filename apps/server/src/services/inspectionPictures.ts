@@ -113,11 +113,11 @@ export function inspectionPictures(ctx: Ctx) {
       async function read<T>(demand: AbortSignal, fn: (inputs: Inputs, signal: AbortSignal) => Promise<T>) {
         const active = AbortSignal.any([projectSignal, demand]);
         try { return await lane.run(signal =>
-          fn({ pictureSource: previewPictures(mediaRoot, { signal }), decoder, lutRoots, fontDirs, chromePath }, signal), { signal: active }); }
+          fn({ pictureSource: previewPictures(mediaRoot, { signal }), decoder, lutRoots, fontDirs, chromePath }, signal), { signal: active, composite: project.settings }); }
         catch (error) {
           active.throwIfAborted();
           retried("pictures", `[inspection] reading ${timeline.version} again from the originals on the CPU: ${clip((error as Error).message, 300)}`);
-          return lane.run(signal => fn({ lutRoots, fontDirs, chromePath }, signal), { signal: active });
+          return lane.run(signal => fn({ lutRoots, fontDirs, chromePath }, signal), { signal: active, composite: project.settings });
         }
       }
       const changes = new Set<number>();

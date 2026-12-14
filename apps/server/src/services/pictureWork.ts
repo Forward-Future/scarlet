@@ -95,6 +95,8 @@ interface PictureOptions {
   priority?: LanePriority;
   signal?: AbortSignal;
   gpu?: boolean;
+  /** Size of the timeline being composited for a background check, before the final downscale. */
+  composite?: { width: number; height: number };
   demand?: FrameDemand;
   /** A polling caller can return "preparing" immediately instead of holding its connection. */
   defer?: Error;
@@ -102,13 +104,16 @@ interface PictureOptions {
   thumbnail?: boolean;
 }
 
+interface PictureTurn { rank: number; gpu: boolean; large: boolean }
+
 export class PictureLane {
   private active = 0;
   private activeEditor = 0;
+  private largeComposites = 0;
   private pressure = new AbortController();
   /** The agent's decodes let in past `slots` while the editor looks, each on the GPU (`frameDecoder`). */
   private extraActive = 0;
-  private readonly waiting: Array<{ rank: number; gpu: boolean; start(extra: boolean): void; pause(low: boolean): void }> = [];
+  private readonly waiting: Array<PictureTurn & { start(extra: boolean): void; pause(low: boolean): void }> = [];
   private editorRunning = 0;
   private editorLast = -Infinity;
 
@@ -120,9 +125,18 @@ export class PictureLane {
   constructor(readonly slots: number, readonly reserved = 1, private readonly now = () => performance.now(),
     private readonly limits?: () => RenderLimits, private readonly shutdown?: AbortSignal) {}
 
-  private room(rank: number, low: boolean) {
+  private room({ rank, large }: PictureTurn, low: boolean) {
+    // Several inputs can be decoded at full resolution even for one small JPEG.
+    // Keep two UHD checks in flight across batches, leaving other slots for lighter jobs.
+    if (large && this.largeComposites >= 2) return false;
     if (low) return rank >= 2 && !this.activeEditor && this.active < this.slots + this.reserved;
     return this.active < this.slots + (rank >= 2 ? this.reserved : 0);
+  }
+
+  private reserve({ rank, large }: PictureTurn) {
+    this.active++;
+    if (rank >= 2) this.activeEditor++;
+    if (large) this.largeComposites++;
   }
 
   memoryChanged(limits: RenderLimits) {
@@ -171,7 +185,8 @@ export class PictureLane {
   private async turn<T>(job: (signal: AbortSignal) => Promise<T>, options: PictureOptions, signal?: AbortSignal) {
     const { demand } = options;
     if (demand) demand.priority = wanted(demand);
-    const turn = { rank: rankOf(demand?.priority ?? options.priority), gpu: !!options.gpu };
+    const large = !!options.composite && options.composite.width * options.composite.height >= 3840 * 2160;
+    const turn = { rank: rankOf(demand?.priority ?? options.priority), gpu: !!options.gpu && !large, large };
     signal?.throwIfAborted();
     const asked = this.now();
     if (turn.rank >= 2) {
@@ -184,9 +199,8 @@ export class PictureLane {
     let extra: boolean | undefined;
     try {
       const low = this.paused();
-      if (this.room(turn.rank, low)) {
-        this.active++;
-        if (turn.rank >= 2) this.activeEditor++;
+      if (this.room(turn, low)) {
+        this.reserve(turn);
         extra = false;
       } else if (!low && this.extraRoom(turn.gpu && turn.rank === 0)) { this.extraActive++; extra = true; }
       else {
@@ -210,6 +224,7 @@ export class PictureLane {
       if (turn.rank >= 2) { this.editorRunning--; this.editorLast = this.now(); }
       if (extra !== undefined) {
         if (turn.rank >= 2) this.activeEditor--;
+        if (turn.large) this.largeComposites--;
         if (extra) this.extraActive--; else this.active--;
         this.admit();
       }
@@ -222,7 +237,7 @@ export class PictureLane {
     }
   }
 
-  private wait(turn: { rank: number; gpu: boolean }, signal: AbortSignal | undefined, options: PictureOptions, low: boolean) {
+  private wait(turn: PictureTurn, signal: AbortSignal | undefined, options: PictureOptions, low: boolean) {
     const { demand, defer, thumbnail } = options;
     return new Promise<boolean>((resolve, reject) => {
       let timeout: NodeJS.Timeout | undefined;
@@ -232,6 +247,7 @@ export class PictureLane {
         signal?.removeEventListener("abort", cancel);
       };
       const entry = {
+        large: turn.large,
         get rank() { return turn.rank; },
         get gpu() { return turn.gpu && turn.rank === 0; },
         start: (past: boolean) => { clean(); resolve(past); },
@@ -279,10 +295,10 @@ export class PictureLane {
     const low = paused ?? this.paused();
     // Deferring a polling reader removes it from the line.
     for (const w of [...this.waiting]) w.pause(low);
-    for (let index; (index = this.waiting.findIndex(w => this.room(w.rank, low))) >= 0;) {
-      this.active++;
-      if (this.waiting[index]!.rank >= 2) this.activeEditor++;
-      this.waiting.splice(index, 1)[0]!.start(false);
+    for (let index; (index = this.waiting.findIndex(w => this.room(w, low))) >= 0;) {
+      const next = this.waiting.splice(index, 1)[0]!;
+      this.reserve(next);
+      next.start(false);
     }
     if (low) return;
     for (let index; (index = this.waiting.findIndex(w => this.extraRoom(w.gpu))) >= 0;) {

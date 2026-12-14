@@ -90,12 +90,11 @@ describe("useStyleSoundWaveforms", () => {
 
     const decodedSamples = new Float32Array(400);
     for (let i = 160; i < 240; i++) decodedSamples[i] = 0.9;
-    class FakeOfflineAudioContext {
-      decodeAudioData = vi.fn(async () => ({
-        numberOfChannels: 1,
-        getChannelData: () => decodedSamples,
-      }));
-    }
+    const decode = vi.fn(async (_raw: ArrayBuffer) => ({
+      numberOfChannels: 1,
+      getChannelData: () => decodedSamples,
+    }));
+    class FakeOfflineAudioContext { decodeAudioData = decode; }
     vi.stubGlobal("OfflineAudioContext", FakeOfflineAudioContext);
 
     const now = "2026-12-02T00:00:00.000Z";
@@ -130,5 +129,6 @@ describe("useStyleSoundWaveforms", () => {
     expect(Math.max(...latest.sfx_asset!.slice(16, 24))).toBe(1);
     expect(latest.sfx_asset![39]).toBe(0);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(decode.mock.calls[0]?.[0]).toBe(fakeBytes);
   });
 });

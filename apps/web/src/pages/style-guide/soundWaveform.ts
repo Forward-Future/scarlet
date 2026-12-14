@@ -180,7 +180,7 @@ async function decodeBarsFromBytes(raw: ArrayBuffer): Promise<number[] | null> {
   if (OfflineCtor) {
     // 128-frame offline context decodes MP3/M4A/OGG without touching macOS CoreAudio output hardware.
     const ctx = new OfflineCtor(1, 128, 48000);
-    const buffer = await decodeAudioData(ctx, raw.slice(0));
+    const buffer = await decodeAudioData(ctx, raw);
     const channels = Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c));
     return extractWaveformBars(channels, SOUND_WAVEFORM_BARS);
   }
@@ -189,7 +189,7 @@ async function decodeBarsFromBytes(raw: ArrayBuffer): Promise<number[] | null> {
   if (LiveCtor) {
     const ctx = new LiveCtor();
     try {
-      const buffer = await decodeAudioData(ctx, raw.slice(0));
+      const buffer = await decodeAudioData(ctx, raw);
       const channels = Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c));
       return extractWaveformBars(channels, SOUND_WAVEFORM_BARS);
     } finally {

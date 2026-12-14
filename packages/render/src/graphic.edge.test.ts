@@ -6,7 +6,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { capturePage, graphicCoverage, graphicOver, hasChrome, isPublicIp, readCaptureMeta, renderGraphic, renderGraphicStill, runCapture, startPublicWebProxy } from "./index.js";
-import { resolveFfmpeg, spawnStats } from "./exec.js";
+import { resolveFfmpeg, spawnObserver, spawnStats } from "./exec.js";
 
 let dir: string;
 
@@ -43,6 +43,24 @@ describe("reading a graphic back", () => {
     expect(await graphicCoverage(movie, [0, 0.5], { width: 64, height: 64 })).toEqual([{ time: 0, box: null }, { time: 0.5, box: null }]);
     expect(await graphicCoverage(movie, [0], { width: 64, height: 64 }, { keepClear: [[10, 10, 90, 90]] }))
       .toEqual([{ time: 0, box: null, coveredPercent: [0] }]);
+  });
+
+  it("bounds simultaneous movie checks and keeps every sample in request order", async () => {
+    const file = await alphaMovie("checks.mov", "red@0.5");
+    const times = [0.6, 0.1, 0.4, 0.3, 0.5, 0.2, 0.1];
+    const previous = spawnObserver.spawned;
+    let active = 0, peak = 0;
+    spawnObserver.spawned = child => {
+      peak = Math.max(peak, ++active);
+      child.once("close", () => { active--; });
+    };
+    try {
+      const samples = await graphicCoverage(file, times, { width: 64, height: 64 });
+      expect(samples.map(s => s.time)).toEqual(times);
+      expect(samples.every(s => s.alphaShare && s.alphaShare > 0.45 && s.alphaShare < 0.55)).toBe(true);
+      expect(peak).toBe(3);
+      expect(active).toBe(0);
+    } finally { spawnObserver.spawned = previous; }
   });
 
   it("finds the whole frame drawn in an opaque graphic, measured at no less than two pixels", async () => {

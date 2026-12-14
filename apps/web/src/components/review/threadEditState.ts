@@ -38,8 +38,8 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
   const [loaded, setLoaded] = useState<LoadedList | undefined>(() => {
     // A tab restores the engine's exact list for this cut and its flags, then checks it again below.
     if (!applied || !thread || !head) return;
-    const saved = cache?.forProject(projectId).threadEdits.get(key);
-    if (saved?.version === head) return { key, threadId: thread.id, edits: saved.edits, keptCalls: saved.keptCalls, head };
+    const saved = cache?.forProject(projectId).threadEdits.get(thread.id);
+    if (saved?.key === key) return { key, threadId: thread.id, edits: saved.result.edits, keptCalls: saved.result.keptCalls, head };
   });
   // Only an uncached first read can leave the column counting conversations in place of edits.
   const [opening, setOpening] = useState(() => applied && !!head && !loaded);
@@ -58,9 +58,9 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
       if (result.version !== head) return;
       const lists = cache?.forProject(projectId).threadEdits;
       if (lists) {
-        // New cuts give every thread a new key. Keep only recent lists in this tab.
-        lists.delete(key);
-        lists.set(key, result);
+        // A tab can only restore one cut. Replace a request’s earlier list, even when just its review flags changed.
+        lists.delete(thread.id);
+        lists.set(thread.id, { key, result });
         if (lists.size > MAX_TAB_LISTS) lists.delete(lists.keys().next().value!);
       }
       setLoaded({ key, threadId: thread.id, edits: result.edits, head, keptCalls: result.keptCalls });

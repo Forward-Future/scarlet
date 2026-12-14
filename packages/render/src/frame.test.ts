@@ -86,6 +86,8 @@ it("falls back once after a frame helper crashes, keeping the same time and inde
     expect(spy).toHaveBeenCalledTimes(2);
     const hardware = spy.mock.calls[0]![1], cpu = spy.mock.calls[1]![1];
     expect(hardware).toContain("videotoolbox");
+    expect(hardware.slice(0, hardware.indexOf("-i"))).toContain("-threads:v");
+    expect(cpu).not.toContain("-threads:v");
     expect(hardware[hardware.indexOf("-filter_threads") + 1]).toBe("1");
     expect(cpu).not.toContain("-hwaccel");
     expect(cpu).not.toContain("-filter_threads");

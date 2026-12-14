@@ -293,39 +293,52 @@ export function resolveSupportedMime(codecs: string[]): string | undefined {
 
 /** Splits an arbitrary chunked byte stream into complete top-level ISO-BMFF boxes. */
 export class BoxFramer {
-  private buf = new Uint8Array(0);
+  private buf = new Uint8Array(16);
+  private used = 0;
+  private size = 0;
 
   push(chunk: Uint8Array): Array<{ type: string; bytes: Uint8Array }> {
-    if (!chunk.length) return [];
-    let data: Uint8Array;
-    if (this.buf.length) {
-      data = new Uint8Array(this.buf.length + chunk.length);
-      data.set(this.buf, 0);
-      data.set(chunk, this.buf.length);
-    } else {
-      data = chunk;
-    }
     const boxes: Array<{ type: string; bytes: Uint8Array }> = [];
     let offset = 0;
-    while (offset + 8 <= data.length) {
-      let size = readU32(data, offset);
-      const type = readType(data, offset + 4);
-      let hdr = 8;
-      if (size === 1) {
-        if (offset + 16 > data.length) break;
-        size = readU32(data, offset + 8) * 4294967296 + readU32(data, offset + 12);
-        hdr = 16;
+    while (offset < chunk.length) {
+      if (!this.size) {
+        // A split header needs either 8 bytes or, for an extended box, 16.
+        const header = this.used < 8 ? 8 : 16;
+        const take = Math.min(header - this.used, chunk.length - offset);
+        this.buf.set(chunk.subarray(offset, offset + take), this.used);
+        this.used += take;
+        offset += take;
+        if (this.used < header) break;
+        let size = readU32(this.buf, 0);
+        if (size === 1) {
+          if (header === 8) continue;
+          size = readU32(this.buf, 8) * 4294967296 + readU32(this.buf, 12);
+        }
+        if (size < header || !Number.isSafeInteger(size)) {
+          this.used = 0;
+          break;
+        }
+        this.size = size;
       }
-      if (size < hdr) {
-        // Malformed box size; drop remaining bytes rather than looping forever.
-        this.buf = new Uint8Array(0);
-        return boxes;
+      // Fill ordinary fragments directly in their final array. A huge declared size
+      // must not reserve gigabytes on a short read. Grow those boxes as data arrives.
+      const take = Math.min(this.size - this.used, chunk.length - offset);
+      if (this.used + take > this.buf.length) {
+        const capacity = this.size <= 16 * 1024 * 1024 ? this.size
+          : Math.min(this.size, Math.max(this.used + take, this.buf.length * 2));
+        const grown = new Uint8Array(capacity);
+        grown.set(this.buf.subarray(0, this.used));
+        this.buf = grown;
       }
-      if (offset + size > data.length) break;
-      boxes.push({ type, bytes: data.slice(offset, offset + size) });
-      offset += size;
+      this.buf.set(chunk.subarray(offset, offset + take), this.used);
+      this.used += take;
+      offset += take;
+      if (this.used === this.size) {
+        boxes.push({ type: readType(this.buf, 4), bytes: this.buf.subarray(0, this.used) });
+        this.buf = new Uint8Array(16);
+        this.used = this.size = 0;
+      }
     }
-    this.buf = offset < data.length ? data.slice(offset) : new Uint8Array(0);
     return boxes;
   }
 }
@@ -744,7 +757,7 @@ class FastFileStreamController {
         } else if (box.type === "moof") {
           pendingMoof = box.bytes;
         } else if (box.type === "mdat" && pendingMoof) {
-          firstFrags.push(concatBytes([pendingMoof, box.bytes]));
+          firstFrags.push(pendingMoof, box.bytes);
           pendingMoof = null;
         }
       }
@@ -772,7 +785,7 @@ class FastFileStreamController {
       for (const box of framer.push(value)) {
         if (box.type === "moof") pendingMoof = box.bytes;
         else if (box.type === "mdat" && pendingMoof) {
-          frags.push(concatBytes([pendingMoof, box.bytes]));
+          frags.push(pendingMoof, box.bytes);
           pendingMoof = null;
         }
       }

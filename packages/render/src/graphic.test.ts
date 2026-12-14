@@ -5,7 +5,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createProject, makeMediaClip, type Project, type Timeline } from "@scarlet/timeline";
 import { ChromeNotFound, chromeCandidates, findChrome, graphicCoverage, graphicOver, hasChrome, pdfPageCount, pdfPages, pngIsFullyOpaque, renderPdfDocument, probeMedia, renderGraphic, renderGraphicStill, renderTimelineFrame, runCapture, type GraphicLegibilitySample } from "./index.js";
 import { resolveFfmpeg, resolveFfprobe } from "./exec.js";
-import { frameRuns } from "./graphic.js";
+import { frameRuns, GRAPHIC_CODEC_ARGS } from "./graphic.js";
+import { FrameEncoder } from "./graphicEncoder.js";
 import * as cdp from "./chromeCdp.js";
 
 let dir: string;
@@ -43,6 +44,27 @@ describe("splitting a graphic's frames between tabs", () => {
     expect(frameRuns(3, 4)).toEqual([{ start: 0, end: 1 }, { start: 1, end: 2 }, { start: 2, end: 3 }]);
     expect(frameRuns(90, 1)).toEqual([{ start: 0, end: 90 }]);
   });
+});
+
+it("writes ProRes frames while Chrome is still drawing the start of a graphic", async () => {
+  // A worker can be drawing 4K frames. A long probe or a queue per core delays the
+  // first packet and keeps many full-size PNG and 10-bit alpha pictures in memory.
+  const { stdout: png } = await runCapture(resolveFfmpeg(), [
+    "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=512x256,format=rgba", "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "-",
+  ]);
+  const output = path.join(dir, "streaming.mov");
+  const encoder = new FrameEncoder(output, { fps: 30, codecArgs: [...GRAPHIC_CODEC_ARGS, "-flush_packets", "1"] });
+  try {
+    await encoder.write(png, 5);
+    // Wait for actual video data, beyond the small MOV header, without closing stdin.
+    await vi.waitFor(async () => expect((await fs.stat(output)).size).toBeGreaterThan(1024), { timeout: 5000 });
+    await encoder.write(png, 2);
+    await encoder.close();
+    const { stdout } = await runCapture(resolveFfprobe(), ["-v", "error", "-show_entries", "stream=nb_frames", "-of", "csv=p=0", output]);
+    expect(stdout.toString().trim()).toBe("7");
+  } finally {
+    await encoder.abort();
+  }
 });
 
 describe.skipIf(process.platform === "win32")("a Chrome that never answers", () => {

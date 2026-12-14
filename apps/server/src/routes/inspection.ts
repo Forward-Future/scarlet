@@ -263,7 +263,7 @@ export function inspectionRoutes(ctx: Ctx) {
           .catch(error => { signal.throwIfAborted(); ctx.log(`[inspection] drawing ${range.start.toFixed(2)} s from the originals: ${(error as Error).message}`);
             return renderTimelineFrame(project, timeline, range, root, signal, drawn, { lutRoots, fontDirs, chromePath }); });
         return area ? cropPicture(whole, area, body.width, signal) : whole;
-      }, { signal }), project.id);
+      }, { signal, composite: project.settings }), project.id);
       return { time: asked, jpeg: jpeg.toString("base64") };
     }));
     return c.json({ pictures });
@@ -289,7 +289,7 @@ export function inspectionRoutes(ctx: Ctx) {
       const drawn = await ctx.track(lane.run(signal =>
         renderTimelineGray(project, timeline, range, root, signal, { pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs, chromePath })
           .catch(error => { signal.throwIfAborted(); ctx.log(`[inspection] reading the edges at ${range.start.toFixed(2)} s from the originals: ${(error as Error).message}`);
-            return renderTimelineGray(project, timeline, range, root, signal, { lutRoots, fontDirs, chromePath }); }), { signal }), project.id);
+            return renderTimelineGray(project, timeline, range, root, signal, { lutRoots, fontDirs, chromePath }); }), { signal, composite: project.settings }), project.id);
       return { time: asked, sides: edgeStrips(drawn.gray, drawn.width, drawn.height) };
     }));
     return c.json({ frames } satisfies TimelineEdgesResult);

@@ -6,7 +6,7 @@ import type { ProjectTab } from "./projectTabs";
 
 export interface ProjectTabState {
   workspace?: ProjectData;
-  threadEdits: Map<string, Awaited<ReturnType<typeof api.threadEdits>>>;
+  threadEdits: Map<string, { key: string; result: Awaited<ReturnType<typeof api.threadEdits>> }>;
   picture?: { key: string; time: number; frame: HTMLCanvasElement };
   poster?: { url: string; revision?: number; picture: Blob };
   filmstrip?: { key: string; strips: ShownStrip[] };
