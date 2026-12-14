@@ -163,8 +163,10 @@ it.each(["current", "older"])("imports the original watched recording after Loca
   drop("first.wav");
   await scan();
   await scan();
-  await vi.waitFor(() => expect(media()[0]?.status).toBe("ready"));
+  // Both imports return before the background job fingerprints the audio.
+  await Promise.all(app.ctx.pending);
   const first = media()[0]!;
+  expect(first).toMatchObject({ status: "ready", hash: expect.any(String) });
   const other = join(root, "other.wav");
   await ffmpeg(["-f", "lavfi", "-i", "sine=f=880:d=0.3", "-y", other]);
   const moved = await call(`/projects/${project}/media/${first.id}/relink`, "PUT", { path: other });
@@ -184,7 +186,8 @@ it.each(["current", "older"])("imports the original watched recording after Loca
   expect(result.status).toBe(201);
   const added = (await result.json()).media;
   expect(added.id).not.toBe(first.id);
-  await vi.waitFor(() => expect(app.ctx.repos.projects.getMedia(added.id)?.hash).toBe(first.hash));
+  await Promise.all(app.ctx.pending);
+  expect(app.ctx.repos.projects.getMedia(added.id)).toMatchObject({ status: "ready", hash: first.hash });
   expect((await (await original()).json()).media.id).toBe(added.id);
   expect(media()).toHaveLength(2);
 });

@@ -40,25 +40,36 @@ Do not run untrusted code with the maintainer’s credentials or grant those cre
 
 The Studio waits two minutes from the oldest eligible request. While Desktop builds a merged
 release, the same worker can start checks for one more combined PR on integrated main.
-This requires at least two compatible requests. Later arrivals and conflicts stay queued.
-A preview can neither merge nor reject a request. Only after the public release verifies does
+This requires at least two compatible requests. The preview follows changes to main and
+can pick up more compatible requests in two-minute groups. A preview can neither merge
+nor reject a request. Only after the public release verifies does
 the worker release and reacquire the shared locks, refresh the clean deployment checkout,
 and recheck the base, requests, reviews and protected checks. It combines the approved commits
 in request order without editing the checkout. Multiple requests use one temporary pull request
 with all original commits as ancestors. A single request uses its original pull request.
 Both paths require the live protected checks and a review check. A base change invalidates the
-candidate. The coordinator never relaxes branch protection.
+candidate. If a Desktop build started independently, candidate checks can still run.
+The coordinator waits for Desktop to finish before merging.
+
+Immediately before merging, the Studio checks once more for eligible arrivals. If it can add
+any, it creates a combined PR, freezes that group and requires fresh checks and review.
+Later requests stay queued so an ongoing stream of arrivals cannot postpone the merge forever.
+The coordinator never relaxes branch protection.
 
 A conflicting change gets an error on its original status. Once the other changes land,
 resolve the conflict on the source branch and verify the revised change before submitting again.
-Failed combined checks split the group into smaller candidates. New requests wait for the next
-group. A failed release after merge stays under the same locks while the release watchdog runs.
+If combined checks fail, the Studio waits for the workflow to finish and retries just the
+failed jobs once on the same combined revision. A persistent failure splits the group into
+smaller candidates, each checked separately without adding new requests.
+A failed release after merge stays under the same locks while the release watchdog runs.
 Inspect and repair the existing Desktop run if necessary. Do not start a second deployment.
 
-Only a merge to main starts publication. Before reporting success the coordinator checks that
-the newest integrated main includes every approved head, verifies the successful Desktop run
-and stable tag, checks the public feed and all seven package digests, verifies all five updater
-signatures, and checks the source revision in both Mac bundles.
+Only a merge to main starts publication. The coordinator resolves the public stable tag and
+checks that its commit contains the merge and every approved head, and is still on main.
+It verifies the successful Desktop run for that commit, the public feed, all seven package
+digests, all five updater signatures using that revision's key, and the source revision in
+both Mac bundles. Newer commits on main do not delay confirmation. The journal records the
+verified tag and commit so interrupted status updates can resume against the same release.
 
 ## Studio operations
 
