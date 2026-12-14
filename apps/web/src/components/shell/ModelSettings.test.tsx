@@ -231,6 +231,15 @@ it("enables only recommended frontier models by default across Claude Code, Code
     expect(activeLabels()).toEqual(["GPT-6.2-Sol", "GPT-6.2-Astra"]);
     expect(hiddenLabels()).toEqual(["GPT-6.1-Sol", "GPT-6-Luna"]);
 
+    const hidden = hiddenLabels()[0]!;
+    const filter = container.querySelector<HTMLInputElement>('input[aria-label="Filter models"]')!;
+    await act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(filter, hidden.replaceAll("-", " "));
+      filter.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(activeLabels()).toEqual([]);
+    expect(hiddenLabels()).toEqual([hidden]);
+
     await act(() => switchProvider("Gemini").click());
     expect(activeLabels()).toEqual(["Gemini 4 Neon"]);
     expect(hiddenLabels()).toEqual(["Gemini 4 Carbon", "Gemini 3.8 Flash"]);
