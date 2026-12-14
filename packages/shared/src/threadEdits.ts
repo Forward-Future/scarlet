@@ -957,6 +957,7 @@ export function* filterSupersededEditSteps(
   projectChanges: readonly Change[] | undefined,
   isAfter: (candidate: Change, origin: Change) => boolean,
   read?: (version: string) => Timeline | undefined,
+  mutationsOf = clipMutations,
 ): Generator<void, SavedEdit[]> {
   if (!edits.length) return edits;
   // A framing edit follows the very same clip identities through later moves, splits and removals as a placement.
@@ -1004,7 +1005,7 @@ export function* filterSupersededEditSteps(
     if (ids.length) markerTouches.push({ change: other, ids });
     if (afterAny(other, clipOrigins)) {
       if (other.ops?.length) {
-        const mut = clipMutations(other, read);
+        const mut = mutationsOf(other, read);
         if (mut) mutationsByChange.set(other.id, mut);
       } else if (read) {
         hasFullTimelineSaves = true;

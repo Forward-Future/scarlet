@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { AddMarkerOp, contentHash, emptyTimeline, sameContent, stableStringify, Id, WritableTimeline, type Author, type Marker, type Project, type Timeline } from "@scarlet/timeline";
+import { clipMutations, type ClipMutations, type ReviewVersionReader } from "@scarlet/shared";
+import { AddMarkerOp, contentHash, emptyTimeline, sameContent, stableStringify, Id, WritableTimeline, type Author, type Change, type Marker, type Project, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, notFound } from "../errors.js";
@@ -54,11 +55,41 @@ const reviewBudget = 16 * 1024 * 1024;
 type ReviewPool = { bytes: number; entries: Map<symbol, { timeline: Timeline; bytes: number }> };
 const reviewPools = new WeakMap<Ctx, ReviewPool>();
 
-export function reviewTimelines(ctx: Ctx, projectId: string, head?: Timeline) {
+// Every earlier overlay or zoom follows the same splits through later cuts. Keep just the
+// resulting clip IDs for this reader, even when the corresponding timelines have been evicted.
+// Stop admitting entries after 32K IDs (charging each entry for its maps and sets too).
+function reviewClipMutations(): typeof clipMutations {
+  const known = new WeakMap<Change, ClipMutations | undefined>();
+  let remaining = 32_768;
+  return (change, read) => {
+    if (known.has(change)) return known.get(change);
+    if (!read || !remaining) return clipMutations(change, read);
+    let complete = true;
+    const result = clipMutations(change, version => {
+      const timeline = read(version);
+      if (!timeline) complete = false;
+      return timeline;
+    });
+    // A missing version can hide a generated child. Retry it on the next request for this change.
+    if (!complete) return result;
+    let cost = 8;
+    if (result) {
+      cost += result.removed.size + result.replacedMedia.size * 2 + result.disabled.size + result.enabled.size + result.removedTracks.size;
+      for (const children of result.splits.values()) cost += 1 + children.length;
+    }
+    if (cost <= remaining) {
+      remaining -= cost;
+      known.set(change, result);
+    }
+    return result;
+  };
+}
+
+export function reviewTimelines(ctx: Ctx, projectId: string, head?: Timeline): ReviewVersionReader {
   let pool = reviewPools.get(ctx);
   if (!pool) reviewPools.set(ctx, pool = { bytes: 0, entries: new Map() });
   const keys = new Map<string, symbol>();
-  return (version: string) => {
+  const read = (version: string) => {
     if (head && head.version === version) return head;
     const key = keys.get(version) ?? Symbol();
     const hit = pool.entries.get(key);
@@ -82,6 +113,7 @@ export function reviewTimelines(ctx: Ctx, projectId: string, head?: Timeline) {
     }
     return timeline;
   };
+  return Object.assign(read, { clipMutations: reviewClipMutations() });
 }
 
 /** Resolve "head" / a version id / undefined to a timeline. No head → emptyTimeline. */
