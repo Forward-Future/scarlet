@@ -1,7 +1,7 @@
 /** Requests: what the editor asked and pointed at, how a run of it went, and what a host is told and reports. */
 import { z } from "zod/v3";
 import { Author, Id, LocalTranscriptionModel, Seconds, TimeRange } from "@scarlet/timeline";
-import { AgentEffort, AgentId, AgentOptionId, ModelOptions } from "./agents.js";
+import { AgentEffort, AgentId, AgentOptionId, ModelOptions, RunChoice } from "./agents.js";
 import { agentCapabilities } from "./capabilities.js";
 import { WATCH_SLOWEST } from "./inspection.js";
 import { SkillSlug } from "./skills.js";
@@ -262,6 +262,8 @@ export const Task = z.object({
       /** The local passage established on the first save, in this immutable version's timeline seconds. */
       dialogueRange: z.object({ version: Id, start: Seconds, end: Seconds }).optional(),
       skillIds: z.array(Id).optional(),
+      /** Project picker when an explicitly invoked skill assigned a different lead for this run. */
+      projectChoiceAtDispatch: RunChoice.optional(),
       /** Style guides explicitly referenced with @name for this request. */
       styleGuideIds: z.array(Id).optional(),
       /** The thread this task belongs to. Defaults to the task's own id (a new thread). */
@@ -651,7 +653,7 @@ export const CreateTaskRequest = z.object({
   serviceTier: AgentOptionId.optional(),
   instruction: z.string().min(1),
   voiceTranscript: z.string().optional(),
-  context: Task.shape.context.removeDefault().omit({ dialogueOperation: true, dialogueRange: true, layers: true, reviewRepair: true }).optional(),
+  context: Task.shape.context.removeDefault().omit({ dialogueOperation: true, dialogueRange: true, layers: true, reviewRepair: true, projectChoiceAtDispatch: true }).optional(),
 });
 export type CreateTaskRequest = z.infer<typeof CreateTaskRequest>;
 

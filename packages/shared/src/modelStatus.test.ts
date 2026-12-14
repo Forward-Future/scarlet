@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { REVIEW_TASK_ID } from "./taskModels.js";
 import type { AgentHost } from "./agents.js";
 import {
   blockingSelectedModelIssues,
@@ -70,6 +71,15 @@ describe("summarizeComputerProviders", () => {
 });
 
 describe("inspectSelectedModels", () => {
+  it("leaves an offline reviewer to the automatic check without blocking the edit", () => {
+    const report = inspectSelectedModels({
+      hosts: [studioHost()],
+      main: { agent: "claude" },
+      settings: { taskModels: [{ id: REVIEW_TASK_ID, name: "Review", description: "", model: "gemini:reviewer" }] },
+    });
+    expect(report.explicitHelperIssues).toEqual([]);
+  });
+
   it("flags explicitly selected Vision and Editing task models when Gemini is signed out on a linked computer", () => {
     const report = inspectSelectedModels({
       hosts: [studioHost()],
