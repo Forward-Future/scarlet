@@ -323,9 +323,9 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
         : usesCanvasStage(tf) ? Math.floor(p.pos * fps + .001)
         : fillsFrames(clip, asset, fps) ? wholeFrameShift(clip, asset, p, fps) ?? p.pos * fps
         : Math.round(p.pos * fps);
-      // A loop is trimmed after fps, rounding its duration to whole canvas
-      // ticks. A fractional overlay window can stay open past the loop's EOF.
-      const end = looped ? Math.min(last, shift + Math.round(precision(p.vis) * fps)) : last;
+      // A recorded hold represents the same pictures as normal decoding through
+      // the last visible tick. Only stills and explicit freezes round their duration.
+      const end = held ? Math.min(last, shift + Math.round(precision(p.vis) * fps)) : last;
       for (let i = first; i < end; i++) {
         if (covered[i]) continue;
         const elapsed = Math.max(0, i - shift) / fps;

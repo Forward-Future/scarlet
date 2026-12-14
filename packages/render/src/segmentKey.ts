@@ -47,6 +47,8 @@ export interface SegmentKeyOptions {
   previousPictureClock?: boolean;
   /** Verify a queued job from before the last picture was held through a fractional cut. */
   previousTrimTail?: boolean;
+  /** Verify a queued job from before generated graphic holds covered their final tick. */
+  previousGraphicHold?: boolean;
   /** A whole program is split into picture sections after this fingerprint is taken. */
   assembled?: boolean;
   /** Verify interrupted jobs from before ramp audio was aligned by sample. */
@@ -226,13 +228,18 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
     track.kind === "video" && !track.hidden && endsWithinFrameSlack(p, settings.fps)) || undefined;
   const trimTail = (!format.previousTrimTail && track.kind === "video" && !track.hidden &&
     clip.kind === "media" && needsTrimTail(clip, asset, p, win!, settings.fps)) || undefined;
+  // A program or playback job can split the graphic after keying it. Include even a
+  // fraction of a hold at the start of a section when it owns the first picture.
+  const graphicHold = (!format.previousGraphicHold && track.kind === "video" && !track.hidden && rest.opacity !== 0 &&
+    asset?.kind === "graphic" && !still && !freeze && !rest.reverse && !rest.speedKeyframes?.length &&
+    asset.graphic?.holds?.some(h => h.start < win!.end && h.end > win!.start)) || undefined;
   // Camera Log footage converted to ordinary colour (`clipLogConversion`): the conversion and its maths' revision.
   // Absent for every other clip, so their keys stay as they were.
   const conversion = track.kind === "video" && !track.hidden && !!asset && isMovingAsset(asset) ? clipLogConversion(asset.color, mergedEffects) : undefined;
   const fromLog = conversion && { ...conversion, revision: LOG_CONVERSION_REVISION };
   if (!renderSourceHash(asset) || mergedEffects.some(effect => effect.enabled && effect.type === "lut")) {
     // Pending/legacy sources and external LUTs retain the old placement-sensitive identity.
-    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), pictureClock, frameFill, lastFrame, endSlack, trimTail, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
+    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), pictureClock, frameFill, lastFrame, endSlack, trimTail, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
   }
   const { sourceIn, sourceOut: _out, ...input } = rest;
   const audioStart = rest.audioFadeIn || rest.audioFadeOut || rest.volumeKeyframes?.length ? p.local0 : 0;
@@ -246,7 +253,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   return { ...input, placement, media: mediaFingerprint(asset, format),
     seek: fnum(freeze ? sourceIn : win!.start), sourceDuration: fnum(freeze ? p.vis : win!.duration),
     videoStart: fnum(videoStart), audioStart: fnum(audioStart), rampStart, shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
-    pictureClock, videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, endSlack, trimTail, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
+    pictureClock, videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, endSlack, trimTail, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
 }
 
 /** Fingerprint the rendered window independently of its absolute timeline position. */

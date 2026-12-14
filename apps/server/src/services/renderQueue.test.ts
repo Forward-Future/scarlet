@@ -5,7 +5,7 @@ import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vitest";
 import { DELIVERY_AUDIO_REVISION, FfmpegError, MissingFilterError, missingTextFilterMessage, packSeekableGraphic, rememberGraphicStamp, restoreGraphicFile, runCapture, seekableGraphicsSupported, segmentKey } from "@scarlet/render";
-import { createProject, makeMediaClip, planTransitions, sha256, stableStringify, timelineFromKeepRanges, Transform, type Effect, type Project } from "@scarlet/timeline";
+import { createProject, makeMediaClip, makeTrack, planTransitions, sha256, stableStringify, timelineFromKeepRanges, Transform, type Effect, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { downloadHostExport } from "../devices/export.js";
@@ -2404,13 +2404,20 @@ it.each(["playback", "full", "export"] as const)("rebuilds %s with the updated a
 });
 
 it.each((["playback", "full", "export"] as const).flatMap(kind =>
-  (["before-frame-placement", "before-trim-tail"] as const).map(revision => ({ kind, revision }))),
+  (["before-frame-placement", "before-trim-tail", "before-graphic-hold"] as const).map(revision => ({ kind, revision }))),
 )("rebuilds $kind after a fractional cut without losing a queued job ($revision)", async ({ kind, revision }) => {
   const { ctx } = workspace;
   ctx.repos.projects.putMedia(project.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mp4",
     duration: 30, fps: project.settings.fps - 0.00001, hasAudio: true }, "ready");
   const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 1.75 }, { start: 4, end: 8 }]);
-  if (revision === "before-trim-tail") {
+  if (revision === "before-graphic-hold") {
+    ctx.repos.projects.putMedia(project.id, { id: "title", kind: "graphic", name: "Title", path: "title.mov",
+      duration: 4, fps: project.settings.fps, hasAudio: false, graphic: { source: "title.html", holds: [{ start: 0, end: 4 }] } }, "ready");
+    const overlay = makeTrack("video", "Title");
+    overlay.clips.push(makeMediaClip("title", 0, 2 + 0.254 / project.settings.fps, 0));
+    timeline.tracks.push(overlay);
+  }
+  if (revision !== "before-frame-placement") {
     const camera = timeline.tracks[0]!.clips[0]!;
     if (camera.kind === "media") camera.transform = Transform.parse({ scale: 0.3, x: 0.3, y: 0.3 });
   }

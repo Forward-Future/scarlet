@@ -535,6 +535,10 @@ async function writeFilterGraph(
       ? localStart + (Math.round(p.pos * fps) / fps - p.pos)
       : localStart;
 
+    // A recorded hold replaces decoded graphic frames. Its position and duration can
+    // both round down, so supply one extra tick and let the overlay window own the cut.
+    // Explicit freezes and stills keep their normal duration.
+    const loopTrim = heldStatic ? `trim=end_frame=${Math.ceil(p.vis * fps) + 1}` : `trim=duration=${fnum(p.vis)}`;
     if (smooth && (still || freeze)) {
       // Static image or freeze frame: prepare frame 0 once (toneMap, effects, crop, pre-scale, pad).
       // When neither transform nor mask animates, finish the static transform and mask on frame 0
@@ -558,7 +562,7 @@ async function writeFilterGraph(
       chain.push(...stages.prepare);
       if (staticStill) chain.push(...stages.animate);
       chain.push("loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`);
-      chain.push(`trim=duration=${fnum(p.vis)}`);
+      chain.push(loopTrim);
       chain.push(`setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`);
       if (!staticStill) chain.push(...stages.animate);
     } else if (smooth) {
@@ -604,7 +608,7 @@ async function writeFilterGraph(
       const fit = transformChain(tf, W, H, { tenBit, opaque, singleFrame: opts.singleFrame || fittedOnce, name: () => `round${labelN++}` }, frameAspect);
       if (fittedOnce) chain.push(...fit);
       if (!opts.singleFrame) {
-        chain.push("loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`, `trim=duration=${fnum(p.vis)}`);
+        chain.push("loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`, loopTrim);
       }
       chain.push(`setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`);
       if (!fittedOnce) chain.push(...fit);
