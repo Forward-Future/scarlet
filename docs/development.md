@@ -158,15 +158,15 @@ Early Access builds check for a newer published version of their edition on laun
 
 To build an Early Access update, select **Actions → Desktop → Run workflow**, choose the release source branch and enter the numeric **Early Access version** (for example `0.1.4`). Use a new version above the last published Early Access installer. Leaving the field empty builds the regular app. The read-only Early Access run retains the existing app identity and produces verified artifacts for Apple Silicon, Intel and Windows x64. The Mac setup helper is in the Apple Silicon artifact. Publish both DMGs, the Windows setup executable and the helper as a prerelease in the downloads repository, disclose the ad hoc Mac signatures and unsigned Windows installer, and link that release from the matching `v<version>-early-access.1` source tag. [Early Access downloads](https://github.com/Forward-Future/scarlet-releases/releases)
 
-The root package version sets the start of each release series. The patch number increases with the commit’s first-parent distance from the baseline. Reruns reuse the version, concurrent pushes get distinct versions, and a push containing several commits can skip numbers. Run `pnpm release:version for-commit` in a full clone to see a commit’s installer version. To start a new series, run `pnpm release:version set X.Y.Z` and commit all version changes together.
+The root package version sets the start of each release series. The patch number increases with the commit’s first-parent distance from the baseline. Reruns reuse the version. A release batch containing several commits can skip numbers. Run `pnpm release:version for-commit` in a full clone to see a commit’s installer version. To start a new series, run `pnpm release:version set X.Y.Z` and commit all version changes together.
 
 Stable Scarlet on macOS, Windows and Ubuntu checks the public update feed at startup and every five minutes while open. It downloads the right installer, app archive or `.deb`, verifies its signature and version, then offers **Restart to update**. On macOS, quitting also installs a ready update silently. On Windows and Ubuntu, only **Restart to update** installs it: Windows runs its installer window and Ubuntu runs `apt-get install` on the verified package through `pkexec` (asking for the editor's password and bringing any new system packages the release needs), so closing Scarlet normally never pops up an installer or password prompt. Only the copy the package installed at `/usr/bin/scarlet-desktop` updates itself. Users on 0.1.20 or earlier need to install a release containing the updater once.
 
 Set the encrypted `TAURI_SIGNING_PRIVATE_KEY` secret in the GitHub `release` environment, restricted to `main`. Its public half must match `apps/desktop/src-tauri/tauri.stable.conf.json`. Keep a secure backup. The publisher verifies all five update signatures with that pinned key before making a version visible.
 
-The repository Actions variable `SCARLET_STABLE_RELEASES` controls what a successful push to `main` publishes.
+With `SCARLET_BATCH_RELEASES=true`, the repository Actions variable `SCARLET_STABLE_RELEASES` selects the signing mode for each scheduled release.
 
-- `false` or unset runs CI and builds installers for testing.
+- `false` or unset pauses the Studio queue. PR checks and manual test builds remain available.
 - `macos-signed` signs both Mac apps and disk images with Apple Developer ID and requires successful notarization before publishing. Windows installers stay unsigned and the release page warns Windows users. The updater still verifies every platform.
 - `true` also signs the Windows packages with Azure Artifact Signing. Both platforms must pass signing before publication.
 
