@@ -1523,6 +1523,33 @@ it("keeps a preview-quality export when caching pauses, including one restored a
   } finally { hold.resolve(); }
 });
 
+it("captures the Mac HDR choice for Original exports and separates both cache keys", async () => {
+  const { ctx } = workspace;
+  const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_project, _timeline, _cache, file) => {
+    writeFileSync(file, "video");
+  });
+  const high = { ...section(), kind: "export" as const, range: null };
+  const original = { ...high, exportOptions: { bestQuality: true } };
+  const highKey = ctx.renders.keyFor(project, high);
+  const software = ctx.renders.request(original);
+  expect(software.accelerateHdrExports).toBeUndefined();
+  await settle();
+  ctx.repos.settings.update({ render: { accelerateHdrExports: true } });
+  expect(ctx.renders.keyFor(project, high)).toBe(highKey);
+  const accelerated = ctx.renders.request(original);
+  ctx.repos.settings.update({ render: { hwaccel: "none" } });
+  expect(renderKeys.renderOutputFormat(ctx, project, original).accelerateHdrExports).toBeUndefined();
+  await settle();
+  if (process.platform === "darwin") {
+    expect(accelerated.key).not.toBe(software.key);
+    expect(accelerated.previewContentKey).not.toBe(software.previewContentKey);
+    expect(encode.mock.lastCall?.[4]).toMatchObject({ best: true, accelerateHdrExports: true, hwaccel: "auto" });
+  } else {
+    expect(accelerated.key).toBe(software.key);
+    expect(accelerated.accelerateHdrExports).toBeUndefined();
+  }
+});
+
 it("encodes exports and previews as the hardware setting says: software for none, hardware for auto or a named device", async () => {
   const { ctx } = workspace;
   const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_project, _timeline, _cache, file) => {

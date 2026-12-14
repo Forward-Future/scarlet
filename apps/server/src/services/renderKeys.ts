@@ -103,7 +103,7 @@ export interface RenderVersion {
   sections?: { fps: number; ranges: TimeRange[]; legacy?: TimeRange[]; limit?: TimelinePlanningError };
 }
 
-export type RenderFormat = { height: number; hwaccel: NonNullable<Render["hwaccel"]> };
+export type RenderFormat = { height: number; hwaccel: NonNullable<Render["hwaccel"]>; accelerateHdrExports?: true };
 
 /**
  * What a playback section reads: the section as asked and the frame-snapped range its cache key names. Older queued
@@ -187,7 +187,10 @@ export function renderOutputFormat(
   height = renderOutputHeight(ctx, project.settings, input),
 ): RenderFormat {
   // The editor's choice holds for exports too: "none" encodes in software, a named device uses that one.
-  return { height, hwaccel: ctx.settings().render.hwaccel };
+  const { hwaccel, accelerateHdrExports } = ctx.settings().render;
+  const original = input.kind === "export" && input.quality === "delivery" && input.exportOptions?.bestQuality;
+  const mac = process.platform === "darwin" && (hwaccel === "auto" || hwaccel === "videotoolbox");
+  return { height, hwaccel, ...(original && mac && accelerateHdrExports && { accelerateHdrExports: true }) };
 }
 
 export function renderKeyFor(
@@ -415,7 +418,7 @@ export function computeRenderContentKey(
   versions: Map<string, RenderVersion>,
   project: Project,
   input: RenderInput,
-  output: Pick<Render, "height" | "hwaccel"> = renderOutputFormat(ctx, project, input),
+  output: Partial<RenderFormat> = renderOutputFormat(ctx, project, input),
   mode?: "local" | "export",
   legacyTransitions = false,
   sources?: SourceStats,
@@ -434,7 +437,7 @@ export function computeRenderContentKey(
   if (range.end <= range.start) return undefined;
   const settings = ctx.settings().render;
   const hwaccel = output?.hwaccel ?? settings.hwaccel;
-  const encoder = hwaccel + (input.hdrPreview ? "-hdr" : "");
+  const encoder = hwaccel + (input.hdrPreview ? "-hdr" : output?.accelerateHdrExports ? "-hdr-vt" : "");
   // Either picture renderer may have been available when a job was queued.
   const otherRenderer = previousRevision === "other-renderer" || previousRevision === "before-ramp-audio-other-renderer" ||
     previousRevision === "before-trim-tail-other-renderer";

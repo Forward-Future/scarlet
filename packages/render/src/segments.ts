@@ -11,7 +11,7 @@ import path from "node:path";
 import { isPlaybackWindow, mergeRanges, planPlaybackSegments, planSegments, sourceClockAnchors, timelineDuration, TimelinePlanningError } from "@scarlet/timeline";
 import type { Clip, Project, Timeline, TimeRange } from "@scarlet/timeline";
 import { hdrEncoder } from "./hdrExport.js";
-import { withRenderEncoder, type VideoEncoder } from "./encoder.js";
+import { hardwareEncoderFailure, withRenderEncoder, type VideoEncoder } from "./encoder.js";
 import { hasVisibleCaptions } from "./captionCues.js";
 import { captionRendererKind } from "./chromeCaptions.js";
 import { FfmpegError, LOCAL_MEDIA_INPUT, failureReason, logElapsed, logRender, requireDrawtext, runFfmpeg, runFields, sampleCount, spawnObserver } from "./exec.js";
@@ -120,6 +120,8 @@ export async function assembleSegments(files: string[], output: string, opts: As
 }
 
 export interface CachedRenderOptions extends RenderOptions {
+  /** Opt in to hardware HEVC Main 10 for Original quality HDR exports on Mac. */
+  accelerateHdrExports?: boolean;
   /** Publish the first sections sooner when resuming a preemptible preview. */
   shortPreviewRuns?: boolean;
   /** Let interactive work go first between batches, before acquiring any shared segment. May return a release callback run when the batch finishes. */
@@ -499,18 +501,24 @@ export async function renderFullCached(
       return renderSections(project, timeline, cacheDir, output, selected, recovering);
     };
     if (options.videoEncoder) return render({ ...options, videoEncoder: options.videoEncoder });
-    const hdr = await hdrEncoder(project, timeline, options, options.exportRange);
+    const size = outputSize(project.settings, quality, options.height, options.exportHeight);
+    const warnings: string[] = [];
+    const hdr = await hdrEncoder(project, timeline, options, options.exportRange,
+      options.accelerateHdrExports ? { ...size, warn: message => warnings.push(message) } : undefined);
     if (hdr) {
       try {
-        return await render({ ...options, videoEncoder: hdr, pictureSource: undefined });
+        const result = await render({ ...options, videoEncoder: hdr, pictureSource: undefined });
+        result.warnings.unshift(...warnings);
+        return result;
       } catch (error) {
         if (!hdr.name.startsWith("hevc_") || options.signal?.aborted || !(error instanceof FfmpegError)) throw error;
+        if (exporting && !hardwareEncoderFailure(error, hdr.name)) throw error;
+        // Restart the whole export so cached sections from different encoders never share a file.
         const retry = await start({ ...options, hwaccel: "none" });
-        retry.warnings.unshift("Hardware HDR preview failed. Retried in software.");
+        retry.warnings.unshift(exporting ? "Hardware HDR export failed. Retried in software." : "Hardware HDR preview failed. Retried in software.");
         return retry;
       }
     }
-    const size = outputSize(project.settings, quality, options.height, options.exportHeight);
     return withRenderEncoder({ ...size, fps: project.settings.fps }, options, render);
   };
   try {
