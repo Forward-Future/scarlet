@@ -1505,8 +1505,8 @@ export interface GraphicRenderResult {
   elapsedMs: number;
 }
 
-/** A missing font needs an editor decision. These check pictures are never a finished graphic. */
-type GraphicFontChecks = Omit<GraphicRenderResult, "format" | "output"> & { format: "checks"; output: string[] };
+/** A layout preview or a font decision can return samples. These pictures are never a finished graphic. */
+type GraphicSamples = Omit<GraphicRenderResult, "format" | "output"> & { format: "checks"; output: string[] };
 
 /** How long a failed drawing waits for its other pages to stop and shut their encoders before it says why it failed. */
 const WORKERS_STOP_MS = 5_000;
@@ -1559,22 +1559,33 @@ const GRAPHIC_RENDER_CHROME_ARGS = [
 
 class NeedsAlpha extends Error {}
 
+/** A movie seek reads the first frame at or after t. Match it for both kinds of check. */
+export function graphicSampleFrames(times: readonly number[], total: number, fps: number) {
+  return times.map(t => {
+    // Movie seeks use microseconds. Treat times that encode to the same timestamp as
+    // a frame boundary as that exact frame, including fractional rates such as 29.97.
+    const nearest = Math.round(t * fps);
+    const frame = fnum(nearest / fps) === fnum(t) ? nearest : Math.ceil(t * fps);
+    return Math.min(total - 1, Math.max(0, frame));
+  });
+}
+
 /**
  * Draw the page at every frame of `duration`. Writes ProRes 4444 with alpha by default, or with `autoFormat` picks
  * lossless PNG for static pages, visually lossless BT.709 H.264 MP4 (`-crf 10`) for full-screen opaque animations,
  * and ProRes 4444 for animations with transparency.
- * With a missingFontCheckTimes callback, a missing font can return only the requested PNGs alongside
+ * With check times, a missing font or an explicit layout preview can return only the requested PNGs alongside
  * the output path. The caller owns those temporary files and removes them after checking them.
  */
 export function renderGraphic(opts: GraphicRenderOptions): Promise<GraphicRenderResult>;
-export function renderGraphic(opts: GraphicRenderOptions, missingFontCheckTimes: () => readonly number[]): Promise<GraphicRenderResult | GraphicFontChecks>;
-export async function renderGraphic(opts: GraphicRenderOptions, missingFontCheckTimes?: () => readonly number[]): Promise<GraphicRenderResult | GraphicFontChecks> {
+export function renderGraphic(opts: GraphicRenderOptions, checkTimes: () => readonly number[], mode?: "preview"): Promise<GraphicRenderResult | GraphicSamples>;
+export async function renderGraphic(opts: GraphicRenderOptions, checkTimes?: () => readonly number[], mode?: "preview"): Promise<GraphicRenderResult | GraphicSamples> {
   const started = performance.now();
   let progress = 0;
   try {
     return await renderGraphicAttempt({
       ...opts, onProgress: fraction => { progress = fraction; opts.onProgress?.(fraction); },
-    }, started, true, missingFontCheckTimes);
+    }, started, true, checkTimes, mode);
   } catch (error) {
     if (!(error instanceof NeedsAlpha)) throw error;
     opts.signal?.throwIfAborted();
@@ -1582,12 +1593,12 @@ export async function renderGraphic(opts: GraphicRenderOptions, missingFontCheck
     // workers and removed their parts. Redraw once with alpha, keeping progress moving forward.
     return renderGraphicAttempt({
       ...opts, onProgress: fraction => opts.onProgress?.(progress + (1 - progress) * fraction),
-    }, started, false, missingFontCheckTimes);
+    }, started, false, checkTimes, mode);
   }
 }
 
 async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number, allowMp4: boolean,
-  missingFontCheckTimes?: () => readonly number[]): Promise<GraphicRenderResult | GraphicFontChecks> {
+  checkTimes?: () => readonly number[], mode?: "preview"): Promise<GraphicRenderResult | GraphicSamples> {
   const total = Math.max(1, Math.round(opts.duration * opts.fps));
   // Each worker runs in its own single-tab Chrome process rather than sharing tabs inside one browser: sharing one
   // chrome-headless-shell across 4 tabs caused bottom scrolling layers to drop out under load (2026-12-02). Two
@@ -1601,6 +1612,34 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       { browser: firstBrowser, page: await openGraphicPage(firstBrowser, url, size, opts.signal) },
     ];
     const { missing: missingFonts, installed: installedFonts } = await prepare(firstBrowser, slots[0]!.page);
+    if (mode === "preview" && checkTimes) {
+      // A layout check uses the documented stateless seek contract. Even the last sample
+      // of a long animation costs one seek, with no movie, import or intermediate frames.
+      const frames = graphicSampleFrames(checkTimes(), total, opts.fps);
+      const files = new Map<number, string>();
+      const page = slots[0]!.page;
+      const picks = [...new Set(frames)].sort((a, b) => a - b);
+      try {
+        for (const frame of picks) {
+          opts.signal?.throwIfAborted();
+          const file = replaceExt(opts.output, `.check-${frame}.png`);
+          const png = await frameAt(firstBrowser, page, frame / opts.fps * 1000, {
+            images: opts.checkImages, legibility: missingFonts.length ? undefined : opts.checkLegibility,
+          });
+          files.set(frame, file);
+          await writeFile(file, png, { signal: opts.signal });
+          opts.onProgress?.(files.size / picks.length);
+        }
+        opts.signal?.throwIfAborted();
+      } catch (error) {
+        await Promise.allSettled([...files.values()].map(file => rm(file, { force: true })));
+        throw error;
+      }
+      return {
+        format: "checks", output: frames.map(frame => files.get(frame)!), frames: total, drawn: files.size,
+        missingFonts, installedFonts, problems: [...new Set(page.problems)].slice(0, 10), elapsedMs: Math.round(performance.now() - started),
+      };
+    }
     const hasAnimationHook = await evaluate<boolean>(
       firstBrowser,
       slots[0]!.page,
@@ -1764,9 +1803,9 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       if (total >= 4) holds = [{ start: 0, end: total / opts.fps }];
     } else {
       // For a font decision keep the movie's probes, independent worker pages and frame checks.
-      // Only the requested frames need files. A movie seek reads the first frame at or after t.
-      const samples = missingFonts.length && missingFontCheckTimes
-        ? missingFontCheckTimes().map(t => Math.min(total - 1, Math.max(0, Math.ceil(t * opts.fps - 1e-6))))
+      // Only the requested frames need files.
+      const samples = missingFonts.length && checkTimes
+        ? graphicSampleFrames(checkTimes(), total, opts.fps)
         : undefined;
       const wanted = new Set(samples);
       const files = new Map<number, string>();
@@ -2455,7 +2494,9 @@ export async function graphicOver(movie: string, time: number, background: Buffe
   const graphicInput = still ? ["-i", movie] : ["-ss", fnum(time), "-i", movie];
   // Video graphics are BT.709 limited-range; still PNG graphics are full-range RGB straight from Chrome.
   const color = still ? "" : ":in_color_matrix=bt709:in_range=tv";
-  const graphicScale = `[1:v]scale=${w}:${h}:force_original_aspect_ratio=decrease:force_divisible_by=2${color},format=rgba[g]`;
+  // A seek between movie frames leaves a positive timestamp. Start the returned picture at
+  // zero so the one-frame overlay cannot emit the bare background before it arrives.
+  const graphicScale = `[1:v]setpts=PTS-STARTPTS,scale=${w}:${h}:force_original_aspect_ratio=decrease:force_divisible_by=2${color},format=rgba[g]`;
   const { stdout } = await runCapture(resolveFfmpeg(opts.ffmpegPath), [
     ...FFMPEG_BASE_ARGS, ...base, ...graphicInput,
     "-filter_complex", `[0:v]scale=${w}:${h},format=rgba[b];${graphicScale};[b][g]overlay=x=(W-w)/2:y=(H-h)/2:format=auto,format=yuvj420p`,

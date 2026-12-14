@@ -106,6 +106,39 @@ describe("relativeLinks", () => {
 });
 
 describe("graphic_render", () => {
+  it("tries a layout without importing it, then renders the chosen version through the ordinary path", async () => {
+    const page = { html: "<p>Demo</p>", duration: 4, checkTimes: [0.5, 2], checkAt: 7 };
+    routes["POST /projects/prj_1/graphics/preview"] = () => renderResult({ previewOnly: true, media: undefined, source: undefined });
+    routes["POST /projects/prj_1/graphics"] = () => renderResult();
+    const c = await connect();
+    const draft = await call(c, "graphic_render", { ...page, previewOnly: true });
+    expect(firstJson(draft)).toMatchObject({ added: false, previewOnly: true, preview: expect.stringContaining("Motion") });
+    expect(firstJson(draft)).not.toHaveProperty("mediaId");
+    expect(images(draft)).toEqual(["SlBFR0E="]);
+    expect(sentTo("POST /projects/prj_1/graphics")).toHaveLength(0);
+    const final = await call(c, "graphic_render", page);
+    expect(firstJson(final)).toMatchObject({ mediaId: "med_gfx" });
+    expect(firstJson(final)).not.toHaveProperty("previewOnly");
+    const forms = sent.map(s => s.init!.body as FormData);
+    expect(forms).toHaveLength(2);
+    expect(forms[0]!.get("options")).toEqual(forms[1]!.get("options"));
+    expect(await (forms[0]!.get("html") as Blob).text()).toEqual(page.html);
+  });
+
+  it("keeps a queued layout check unsaved and preserves the missing-font decision when collected", async () => {
+    routes["POST /projects/prj_1/graphics/preview"] = () => ({ status: "queued", jobId: "grj_layout", queuePosition: 1, elapsedSeconds: 0 });
+    routes["GET /projects/prj_1/graphics/jobs/grj_layout"] = () => renderResult({
+      previewOnly: true, media: undefined, source: undefined, missingFonts: [{ family: "Brand", sample: "Hi" }], installedFonts: ["Arial"],
+    });
+    const c = await connect();
+    const pending = firstJson(await call(c, "graphic_render", { html: "<p>Hi</p>", duration: 1, previewOnly: true }));
+    expect(pending.jobId).toBe("grj_layout");
+    expect((await call(c, "graphic_render", { jobId: pending.jobId, previewOnly: true })).isError).toBe(true);
+    const result = firstJson(await call(c, "graphic_render", { jobId: pending.jobId }));
+    expect(result).toMatchObject({ added: false, previewOnly: true, installedFonts: ["Arial"], next: expect.stringContaining("ask them") });
+    expect(sentTo("POST /projects/prj_1/graphics")).toHaveLength(0);
+  });
+
   it("compares the planned shot with the card and measures the areas that must stay visible", async () => {
     const keepClear = [[23, 14, 48, 85], [48, 50, 64, 67]];
     const opaqueBox = { left: 0.58, top: 0.08, right: 0.98, bottom: 0.92 };
