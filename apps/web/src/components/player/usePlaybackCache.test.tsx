@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { fullRenderContext, ScarletApiError, type Render } from "@scarlet/shared";
 import { api } from "../../lib/client";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
+import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
 import { usePlaybackCache } from "./usePlaybackCache";
 
@@ -35,6 +36,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   useProjectStore.setState(initialStore, true);
+  usePlayerStore.setState({ playing: false });
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -45,6 +47,22 @@ const listed = (...renders: Render[]) => vi.spyOn(api, "renders").mockResolvedVa
 const show = (options: Options, paused?: boolean) => act(async () => root.render(<Cache options={options} paused={paused} />));
 const after = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const state = () => container.textContent;
+
+it.each(["on-demand", "off"] as const)("does no full HDR work on open with %s background previews", async backgroundRender => {
+  vi.spyOn(api, "renders").mockResolvedValue({ renders: [], fullRenderKeys: {
+    context: "ctx", preview: "key", delivery: "output", hdrPreview: "hdr", backgroundRender,
+  } });
+  const request = vi.spyOn(api, "requestRender").mockResolvedValue({ render: render("done", { hdrPreview: true }) });
+  await show({ version, automatic: true, hdrPreview: true });
+  await after(10_000);
+  expect(request).not.toHaveBeenCalled();
+  await act(async () => usePlayerStore.setState({ playing: true }));
+  await after(1000);
+  expect(request).toHaveBeenCalledTimes(backgroundRender === "on-demand" ? 1 : 0);
+  if (backgroundRender === "off") await act(async () => start());
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(state()).toContain("ready");
+});
 
 it("uses the saved file a version already has, and asks for nothing more", async () => {
   // A cancelled render and one for other settings are not this version's file.

@@ -442,7 +442,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
           </div>
 
           {isMacPlatform() && (
-            <div id="faster-hdr-exports" className="flex items-center justify-between gap-4 pt-3.5">
+            <div id="faster-hdr-exports" className="flex items-center justify-between gap-4 py-3.5">
               <div className="min-w-0">
                 <div className="text-[13px] font-medium text-fg">Faster HDR exports</div>
                 <p className="mt-0.5 text-[12px] text-muted">{canAccelerateHdr
@@ -457,6 +457,50 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
               />
             </div>
           )}
+          {isMacPlatform() && (
+            <div id="mac-renderer" className="flex flex-col gap-3 pt-3.5 not-last:pb-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+              <div className="min-w-0">
+                <label className="block text-[13px] font-medium text-fg" htmlFor="rd-mac-renderer">Mac renderer</label>
+                <p className="mt-0.5 text-[12px] text-muted">With Faster HDR exports on, Automatic uses Metal for supported shots. Apple Native also handles HDR previews and color adjustments. Compatibility uses FFmpeg for the picture.</p>
+              </div>
+              <div className="sm:w-48 shrink-0">
+                <PreferenceSelect id="rd-mac-renderer" value={rd.macRenderer ?? "auto"} disabled={busy || !canAccelerateHdr}
+                  options={[{ value: "auto", label: "Automatic" },
+                    { value: "apple", label: "Apple Native" },
+                    { value: "ffmpeg", label: "Compatibility" }]}
+                  onChange={macRenderer => void choose({ render: { ...rd, macRenderer } })} />
+              </div>
+            </div>
+          )}
+
+          <div id="background-render" className="flex flex-col gap-3 pt-3.5 not-last:pb-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+            <div className="min-w-0">
+              <label className="block text-[13px] font-medium text-fg" htmlFor="rd-background-render">Background previews</label>
+              <p className="mt-0.5 text-[12px] text-muted">Choose when to prepare the full timeline. Off keeps existing previews and lets you play and export edits.</p>
+            </div>
+            <div className="sm:w-48 shrink-0">
+              <PreferenceSelect id="rd-background-render" value={rd.backgroundRender ?? "automatic"} disabled={busy}
+                options={[{ value: "automatic", label: "On open" },
+                  { value: "on-demand", label: "On first play" },
+                  { value: "off", label: "Off" }]}
+                onChange={backgroundRender => void choose({ render: { ...rd, backgroundRender } })} />
+            </div>
+          </div>
+
+          <div id="memory-reserve" className="flex flex-col gap-3 pt-3.5 not-last:pb-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+            <div className="min-w-0">
+              <label className="block text-[13px] font-medium text-fg" htmlFor="rd-memory-reserve">Memory reserve</label>
+              <p className="mt-0.5 text-[12px] text-muted">Reduce parallel work when available memory drops below this target. Scarlet adapts the target to this computer.</p>
+            </div>
+            <div className="sm:w-48 shrink-0">
+              <PreferenceSelect id="rd-memory-reserve" value={rd.memoryReserveGB ?? 0} disabled={busy}
+                options={[{ value: 0, label: "Automatic" },
+                  { value: 8, label: "8 GB" },
+                  { value: 16, label: "16 GB" },
+                  { value: 24, label: "24 GB" }]}
+                onChange={memoryReserveGB => void choose({ render: { ...rd, memoryReserveGB } })} />
+            </div>
+          </div>
         </div>
 
         {showCustomModel && (

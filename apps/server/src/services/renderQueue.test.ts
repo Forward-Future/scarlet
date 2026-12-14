@@ -1524,6 +1524,24 @@ it("keeps a preview-quality export when caching pauses, including one restored a
   } finally { hold.resolve(); }
 });
 
+it.skipIf(process.platform !== "darwin" || process.arch !== "arm64")("keeps the queued HDR renderer when preferences change", async () => {
+  const { ctx } = workspace;
+  const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_project, _timeline, _cache, file) => {
+    writeFileSync(file, "video");
+  });
+  const original = { ...section(), kind: "export" as const, range: null, exportOptions: { bestQuality: true } };
+  ctx.repos.settings.update({ render: { accelerateHdrExports: true, macRenderer: "apple" } });
+  const first = ctx.renders.request(original);
+  ctx.repos.settings.update({ render: { macRenderer: "ffmpeg" } });
+  await settle();
+  expect(encode.mock.lastCall?.[4].macRenderer).toBe("apple");
+  const other = ctx.renders.request(original);
+  expect(other.key).not.toBe(first.key);
+  expect(other.previewContentKey).not.toBe(first.previewContentKey);
+  await settle();
+  expect(encode.mock.lastCall?.[4].macRenderer).toBe("ffmpeg");
+});
+
 it("captures the Mac HDR choice for Original exports and separates both cache keys", async () => {
   const { ctx } = workspace;
   const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_project, _timeline, _cache, file) => {

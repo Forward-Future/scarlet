@@ -8,6 +8,10 @@ Settings → Updates is the one page for Scarlet updates (2026-12-10). It sits j
 
 On Mac, Settings → Advanced → **Faster HDR exports** sits below **Hardware acceleration** (2026-12-14). It starts off. It lets Original quality use this Mac’s video encoder for HDR, with software as a fallback. Turning off Hardware acceleration disables the switch and remembers the choice.
 
+**Mac renderer** uses Automatic by default. On Apple silicon, Automatic processes compatible HDR export sections in Metal when Faster HDR exports is on. Apple Native also processes compatible HDR previews and converts opaque, color-adjusted camera shots to HDR after FFmpeg applies the grade. Compatibility uses FFmpeg for movie pictures and keeps the selected hardware encoder. Unsupported sections use FFmpeg in every mode.
+
+**Background previews** controls preparation of the whole edit. On open keeps the existing behavior. On first play waits until playback starts. Off leaves playback and explicit exports available. **Memory reserve** reduces parallel work when available RAM falls below a soft target. Automatic follows the existing thresholds. A chosen reserve can raise the threshold to at most 40% of installed RAM.
+
 Settings → Advanced → Alpha features includes **Project tabs and grid** (2026-12-10). It starts off. This computer’s choice applies to the window even when the project is on a linked computer.
 
 Search settings sits under the Settings title in the sidebar. ⌘F on Mac or Ctrl+F focuses it. As the editor types, matches and their sections take the place of the section list. A click or ↑/↓ and Enter opens the section and briefly outlines the match. Esc clears the search and restores the list without leaving Settings.

@@ -14,7 +14,7 @@ import { hdrEncoder } from "./hdrExport.js";
 import { hardwareEncoderFailure, withRenderEncoder, type VideoEncoder } from "./encoder.js";
 import { hasVisibleCaptions } from "./captionCues.js";
 import { captionRendererKind } from "./chromeCaptions.js";
-import { FfmpegError, LOCAL_MEDIA_INPUT, failureReason, logElapsed, logRender, requireDrawtext, runFfmpeg, runFields, sampleCount, spawnObserver } from "./exec.js";
+import { FfmpegError, LOCAL_MEDIA_INPUT, failureReason, logElapsed, logRender, requireDrawtext, resolveFfprobe, runCapture, runFfmpeg, runFields, sampleCount, spawnObserver } from "./exec.js";
 import { copyOriginalPicture, wholeOriginalPicture } from "./pictureCopy.js";
 import { deliveryRuns, nativeMovie, nativePictureKey, nativeUhdDelivery, pictureConcurrency } from "./nativeMovie.js";
 import { renderProgramAudio, renderSectionSound } from "./programAudio.js";
@@ -484,6 +484,25 @@ export function exportPictureRanges(project: Project, picture: Timeline, duratio
   return planSegments(project, picture, seconds, duration);
 }
 
+class IncompatibleHevcSections extends Error {}
+
+// The concat demuxer keeps only the first HEVC configuration. Compare the
+// decoder headers and clocks, including reused sections from a different Mac.
+async function checkHevcSections(files: string[], opts: RenderOptions) {
+  const unique = [...new Set(files)];
+  if (unique.length < 2) return;
+  let expected: string | undefined;
+  await renderBatch(unique.length, 2, opts.signal, async (i, signal) => {
+    const { stdout } = await runCapture(resolveFfprobe(opts.ffprobePath), [
+      "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=time_base,extradata_hash",
+      "-show_data_hash", "sha256", "-of", "csv=p=0", ...LOCAL_MEDIA_INPUT, unique[i]!,
+    ], { signal });
+    const data = stdout.toString().trim();
+    if (!data.includes("SHA256:") || (expected && data !== expected)) throw new IncompatibleHevcSections();
+    expected = data;
+  });
+}
+
 /** Render only the segments missing from `cacheDir`, then concatenate everything into `output`. */
 export async function renderFullCached(
   project: Project,
@@ -507,10 +526,20 @@ export async function renderFullCached(
       options.accelerateHdrExports ? { ...size, warn: message => warnings.push(message) } : undefined);
     if (hdr) {
       try {
-        const result = await render({ ...options, videoEncoder: hdr, pictureSource: undefined });
+        // A failed join can discard all the native work. Only report frames
+        // belonging to the movie that made it through assembly.
+        let nativeFrames = 0;
+        const result = await render({ ...options, videoEncoder: hdr, pictureSource: undefined,
+          onNativeFrames: count => { nativeFrames += count; } });
+        if (nativeFrames) options.onNativeFrames?.(nativeFrames);
         result.warnings.unshift(...warnings);
         return result;
       } catch (error) {
+        if (hdr.nativeHdr && !options.signal?.aborted && error instanceof IncompatibleHevcSections) {
+          const retry = await start({ ...options, macRenderer: "ffmpeg" });
+          retry.warnings.unshift("HDR sections used different video settings. Rebuilt the picture with FFmpeg.");
+          return retry;
+        }
         if (!hdr.name.startsWith("hevc_") || options.signal?.aborted || !(error instanceof FfmpegError)) throw error;
         if (exporting && !hardwareEncoderFailure(error, hdr.name)) throw error;
         // Restart the whole export so cached sections from different encoders never share a file.
@@ -630,7 +659,8 @@ async function renderSections(project: Project, timeline: Timeline, cacheDir: st
   // concurrent hardware encoder sessions and per-process frame buffers stay bounded.
   // After an interruption, publish two sections per worker before returning to larger, more
   // efficient batches. A second interruption then loses less work without slowing the whole job.
-  const maxRunParts = exporting ? 1 : concurrency > 1 ? Math.min(4, RUN_PARTS) : RUN_PARTS;
+  // A single HDR preview output can require several full-resolution decoders.
+  const maxRunParts = exporting || opts.hdrPreview ? 1 : concurrency > 1 ? Math.min(4, RUN_PARTS) : RUN_PARTS;
   const batchDelivery = nativeUhdDelivery(size, opts) && !opts.extraArgs?.length && !opts.splits?.length;
   const runs = batchDelivery ? deliveryRuns(todo, project.settings.fps, concurrency)
     : planRuns(todo, parts, maxRunParts, opts.shortPreviewRuns ? concurrency : 0);
@@ -733,6 +763,8 @@ async function renderSections(project: Project, timeline: Timeline, cacheDir: st
   }, recovering);
   opts.stopBeforeBatch?.throwIfAborted();
 
+  if (opts.videoEncoder.nativeHdr) await checkHevcSections(segments.map(s => s.file), opts);
+  opts.stopBeforeBatch?.throwIfAborted();
   opts.onAssembling?.();
   const assembling = Date.now();
   await withStagedFile(output, "assembly.mp4", async assembled => {

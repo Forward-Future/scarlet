@@ -70,6 +70,7 @@ export interface RenderOptions {
   /** Original quality preserves HDR and uses 320 kb/s sound. */
   best?: boolean;
   accelerateHdrExports?: boolean;
+  macRenderer?: "auto" | "apple" | "ffmpeg";
   /** Output height in px (width follows the project aspect). Defaults to project height. */
   height?: number;
   /** Extra font directories searched before OS defaults (e.g. style guide and attachment fonts). */

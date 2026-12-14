@@ -23,6 +23,11 @@ export const SOURCE_PREVIEW_SECONDS = 8;
 export const CONVERTED_LOG_CURVES: readonly string[] = ["S-Log", "S-Log2", "S-Log3", "Apple Log", "V-Log", "C-Log", "C-Log2", "C-Log3",
   "N-Log", "F-Log", "F-Log2", "LogC", "LogC4", "D-Log"];
 
+/** HEVC Main 10 target shared by the Mac encoder and the Original quality estimate, in megabits per second. */
+export function macHdrMbps(width: number, height: number, fps: number) {
+  return Math.max(12, Math.min(140, Math.round(width * height * fps * 0.16 / 1e6)));
+}
+
 /** Default short edge for preview renders and source proxies. */
 export const DEFAULT_PREVIEW_HEIGHT = 540;
 

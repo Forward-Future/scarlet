@@ -139,7 +139,7 @@ it("keeps what the editor wrote about how Scarlet talks when the save fails, to 
   expect(el.querySelector(".talking-to-you")?.textContent).not.toContain("The engine is offline.");
 });
 
-it("shows only language and hardware acceleration on Advanced and saves each right away", async () => {
+it("shows language and hardware acceleration on Advanced and saves each right away", async () => {
   const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } as typeof settings }));
   await open("/settings#advanced");
   // No Save button, and internal knobs (preview quality, handle seconds, concurrency, OpenAI model, encoder list) stay out of view.
@@ -161,6 +161,20 @@ it("shows only language and hardware acceleration on Advanced and saves each rig
   await act(async () => hardwareAccel().click());
   expect(save).toHaveBeenLastCalledWith({ render: expect.objectContaining({ hwaccel: "auto" }) });
   expect(hardwareAccel().getAttribute("aria-checked")).toBe("true");
+});
+
+it("saves Mac processing, background previews and memory choices independently", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+  const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } }));
+  await open("/settings#advanced");
+  const renderer = el.querySelector<HTMLButtonElement>("#rd-mac-renderer")!;
+  expect(renderer.textContent).toBe("Automatic");
+  await selectOption(renderer, "Apple Native");
+  await selectOption(el.querySelector<HTMLButtonElement>("#rd-background-render")!, "On first play");
+  await selectOption(el.querySelector<HTMLButtonElement>("#rd-memory-reserve")!, "16 GB");
+  expect(save).toHaveBeenLastCalledWith({ render: { ...settings.render, macRenderer: "apple", backgroundRender: "on-demand", memoryReserveGB: 16 } });
+  await act(async () => hardwareAccel().click());
+  expect(renderer.disabled).toBe(true);
 });
 
 it("saves faster HDR exports on Mac and honors the main hardware switch", async () => {

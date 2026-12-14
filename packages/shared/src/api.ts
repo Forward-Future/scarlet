@@ -362,6 +362,7 @@ export function cachedShare(videos: Array<{ cache: SourceCacheStatus; seconds: n
 }
 
 export interface FullRenderKeys {
+  backgroundRender?: "automatic" | "on-demand" | "off";
   context: string;
   preview: string;
   hdrPreview?: string;
@@ -400,6 +401,7 @@ export const RenderKind = z.enum(["segment", "full", "proxy", "preview", "playba
 export type RenderKind = z.infer<typeof RenderKind>;
 
 export const RenderState = z.enum(["queued", "running", "done", "failed", "cancelled"]);
+const MacRenderer = z.enum(["auto", "apple", "ffmpeg"]);
 const HardwareEncoder = z.enum(["none", "auto", "nvenc", "qsv", "videotoolbox"]);
 
 const ExportOptions = z.object({
@@ -447,6 +449,7 @@ export const Render = z.object({
   projectSettings: ProjectSettings.optional(),
   hwaccel: HardwareEncoder.optional(),
   accelerateHdrExports: z.literal(true).optional(),
+  macRenderer: MacRenderer.optional(),
   range: TimeRange.nullable().default(null),
   /** A shorter playback file uses its complete section's picture and sound clocks. */
   playbackSection: TimeRange.optional(),
@@ -679,6 +682,9 @@ export const ServerSettings = z.object({
     concurrencyChosen: z.boolean().optional(),
     hwaccel: HardwareEncoder.default("auto"),
     accelerateHdrExports: z.boolean().optional(),
+    macRenderer: MacRenderer.optional(),
+    backgroundRender: z.enum(["automatic", "on-demand", "off"]).optional(),
+    memoryReserveGB: z.union([z.literal(0), z.literal(8), z.literal(16), z.literal(24)]).optional(),
   }),
   /** Default agent for new tasks when the UI doesn't pick one. */
   defaultAgent: AgentId.default("claude"),
