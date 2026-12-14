@@ -1637,9 +1637,8 @@ export function Workspace() {
     ? (() => {
         const busy = isWorking(activePendingSpot.task.state);
         const { start, end } = activePendingSpot.range;
-        const bandLabel = end > start
-          ? `${busy ? "Working" : "Queued"} · ${lengthLabel(end - start)}`
-          : busy ? "Working…" : "Up next";
+        const duration = end > start ? lengthLabel(end - start) : undefined;
+        const bandLabel = busy ? duration : duration ? `Queued · ${duration}` : "Up next";
         const key = `spot:${activePendingSpot.task.id}:${activePendingSpot.openCount}`;
         const base = focusAround(activePendingSpot.range, cutDuration ?? 0, bandLabel, { tone: "kept", undecided: true, key })
           ?? { key, view: { start: 0, end: cutDuration ?? 0 }, band: activePendingSpot.range, bandLabel, tone: "kept" as const, undecided: true };

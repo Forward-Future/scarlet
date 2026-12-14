@@ -4390,6 +4390,19 @@ describe("the workspace and its column of edits", () => {
     expect(document.querySelector("dialog[open]")).toBeNull();
   });
 
+  it("marks a running edit at a single time without repeating its Working status on the timeline", async () => {
+    const { data } = setupReview();
+    const task = Task.parse({ ...data.tasks.at(-1)!, id: "spot", state: "running", instruction: "Zoom here",
+      question: undefined, questionChoices: undefined, context: { time: 7, version: data.project.head } });
+    useProjectStore.setState({ current: { ...data, tasks: [task], changes: [], notes: [] } });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+
+    const row = container.querySelector<HTMLButtonElement>('.review-sec-body[aria-label="Working"] button.simple-edit')!;
+    await act(async () => row.click());
+    expect(row.querySelector(".review-work-step")?.textContent).toBe("Working on your edit");
+    expect(container.querySelector(".simple-timeline-cut.is-kept.is-proposed")?.textContent).toBe("");
+  });
+
   it("closes the old open edit, keeps the submitted range highlighted on the timeline and in Working, and leaves the composer clean when submitting a new highlighted spot edit", async () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
     const db = buildDb();
@@ -4517,7 +4530,7 @@ describe("the workspace and its column of edits", () => {
       // The submitted 0:07–0:09 range stays highlighted on the timeline.
       const band = container.querySelector<HTMLElement>(".simple-timeline-band.is-kept.is-proposed");
       expect(band).not.toBeNull();
-      expect(band?.textContent).toContain("Working");
+      expect(band?.textContent).toBe("2.0 s");
 
       // Esc clears the submitted highlight cleanly.
       await act(async () => {

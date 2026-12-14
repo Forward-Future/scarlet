@@ -997,7 +997,7 @@ it("keeps the current timeline zoom and scroll steady when entering or clearing 
   await act(async () => root.render(
     <TimelineScrubber subjectKey="prj:main" start={0} duration={300} playhead={120} fps={30}
       activeShortcuts frameAt={() => undefined} onSeek={t => seeks.push(t)} onScrubStart={() => released}
-      highlight={{ key: "spot:tsk_1:1", view: { start: 114, end: 125 }, band: { start: 119, end: 120 }, bandLabel: "Working · 1.0 s", tone: "kept", undecided: true, keepView: true }} />,
+      highlight={{ key: "spot:tsk_1:1", view: { start: 114, end: 125 }, band: { start: 119, end: 120 }, bandLabel: "1.0 s", tone: "kept", undecided: true, keepView: true }} />,
   ));
   await zoomed();
   expect(container.querySelector(".simple-timeline-band.is-kept.is-proposed")).not.toBeNull();
