@@ -612,6 +612,50 @@ it("says the video is empty when there is nothing to play", () => {
   expect(() => openCutStream(document.createElement("video"), [], 0, async () => new ArrayBuffer(0), () => {})).toThrow("This video is empty.");
 });
 
+it.each(["cold", "prepared", "legacy", "1.5x"])("counts the second render if it arrives first, then plays after both appends (%s)", async mode => {
+  const fixture = mediaFixture();
+  const { video, buffer, offsets } = fixture;
+  vi.spyOn(video, "paused", "get").mockReturnValue(true);
+  const play = vi.spyOn(video, "play").mockResolvedValue();
+  // At 1:16.529 only two frames remain before the next section. The next
+  // section was already cached on the second attempt in the report.
+  const start = 76.529;
+  const ranges = [{ start: 2213 / 30, end: 76.6 }, { start: 76.6, end: 80.1 }];
+  const release: ((bytes: ArrayBuffer) => void)[] = [];
+  const windows = mode === "cold";
+  const load = Object.assign(vi.fn((_range: { start: number }) => new Promise<ArrayBuffer>(resolve => release.push(resolve))),
+    { windowFps: mode === "legacy" ? undefined : 30 });
+  const stream = openCutStream(video, ranges, start, load, vi.fn());
+  const progress: number[][] = [];
+  vi.spyOn(buffer, "appendBuffer").mockImplementation(() => { offsets.push(buffer.timestampOffset); });
+  player.attach(video, { ...stream, prepare() {}, startBuffer: () => stream.startBuffer?.(mode === "prepared" ? ranges[0] : undefined),
+    bufferThrough: (from, to, signal) =>
+      stream.bufferThrough(from, to, signal, (done, total) => progress.push([done, total])) });
+  try {
+    if (mode === "1.5x") video.playbackRate = 1.5;
+    player.play();
+    fixture.media.dispatchEvent(new Event("sourceopen"));
+    release[1]!(new ArrayBuffer(2));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(progress).toEqual([[0, 2], [1, 2]]);
+    expect(offsets).toEqual([]);
+    expect(load.mock.calls.map(([range]) => range)).toEqual(windows ? [
+      { start: 76.1, end: 76.6, window: true }, { start: 76.6, end: 77.6, window: true },
+    ] : ranges);
+    release[0]!(new ArrayBuffer(2));
+    await vi.advanceTimersByTimeAsync(0);
+    buffer.dispatchEvent(new Event("updateend"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(play).not.toHaveBeenCalled();
+    expect(offsets).toEqual([windows ? 76.1 : ranges[0]!.start, 76.6]);
+    buffer.dispatchEvent(new Event("updateend"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(progress).toEqual([[0, 2], [1, 2], [2, 2]]);
+    expect(play).toHaveBeenCalledOnce();
+    expect(video.currentTime).toBe(start);
+  } finally { player.detach(); stream.dispose(); }
+});
+
 it("reports preroll section progress as sections append", async () => {
   const fixture = mediaFixture();
   const { video } = fixture;
