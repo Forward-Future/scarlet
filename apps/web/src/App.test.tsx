@@ -206,8 +206,16 @@ it.each(["local", "linked"])("keeps the same %s editor and player through Settin
       expect(loadTabs().tabs).toMatchObject([{ name: project.name, device }]);
       expect(usePlayerStore.getState().time).toBe(5);
       expect(loadedAgain).not.toHaveBeenCalled();
+      // A deletion on the other computer while Settings covers the editor also retires its Back destination.
+      await key(",", true);
+      await waitFor(() => expect(back()?.getAttribute("href")).toBe(address));
+      const { closeTrashedTab, tabKey } = await import("./stores/projectTabs");
+      await act(async () => closeTrashedTab(tabKey(PRJ, device)));
+      expect(back()?.getAttribute("href")).toBe("/");
+      expect(localStorage.getItem("scarlet.lastProject")).toBeNull();
+      expect(picture.isConnected).toBe(false);
       // The library belongs to this computer and still needs the window to change computers.
-      await act(async () => { window.history.pushState(null, "", "/"); window.dispatchEvent(new PopStateEvent("popstate")); });
+      await key("Escape");
       await vi.waitFor(() => expect(loadedAgain).toHaveBeenCalledWith("/"));
     }
   } finally {

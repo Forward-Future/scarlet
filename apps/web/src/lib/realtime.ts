@@ -10,6 +10,7 @@ import { showsThisComputer } from "./computerApi";
 import { appLog, errorName, withoutAddresses } from "./appLog";
 import { reportImportCheck } from "./upload";
 import { useHostsStore } from "../stores/hosts";
+import { closeTrashedTab, tabKey } from "../stores/projectTabs";
 import { useProjectStore } from "../stores/project";
 import { useSkillsStore } from "../stores/skills";
 import { useStyleGuidesStore } from "../stores/styleGuides";
@@ -70,6 +71,12 @@ function logEvent(ev: WsEvent) {
 export function dispatchWsEvent(ev: WsEvent) {
   logEvent(ev);
   switch (ev.type) {
+    case "activity.added": {
+      // The engine sends a project event to subscribers and a library event for background tabs.
+      const id = ev.projectId ?? ev.entry.data.projectId;
+      if (ev.entry.type === "project.deleted" && typeof id === "string") closeTrashedTab(tabKey(id, activeDevice));
+      return;
+    }
     case "watched_folders.updated":
       window.dispatchEvent(new CustomEvent("scarlet:watched-folders", { detail: { projectId: ev.projectId } }));
       return;
