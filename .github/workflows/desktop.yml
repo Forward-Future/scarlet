@@ -13,7 +13,7 @@ on:
 permissions:
   contents: read
 
-# Serialize stable pushes into one release slot so release builds don't run two 5-Mac-job matrices
+# Serialize stable pushes into one release slot so release builds don't run two Mac matrices
 # in parallel and starve open PRs of GitHub's 5-Mac runner limit. The active release finishes while
 # GitHub keeps only the newest pending push behind it. Check builds still cancel superseded runs.
 # Manual runs and retries stay independent.

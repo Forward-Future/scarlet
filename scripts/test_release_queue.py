@@ -610,6 +610,39 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(q.client("enqueue", 1, SHA), 0)
         self.assertEqual(self.api.call_count, 2)
 
+    def test_last_retry_joins_fresh_requests_while_its_peer_publishes(self):
+        state = self.setup_batch()
+        state["active"] = dict(members=[[9, "old"]], tip="old", number=9, base="previous")
+        state["retry"] = [MEMBERS[:1]]
+        q.save(state)
+        original = self.api.side_effect
+        self.api.side_effect = lambda path: (
+            dict(pr("old"), merged=True, merge_commit_sha="merged")
+            if path == "pulls/9" else original(path))
+        self.mock("discover", lambda: iter(MEMBERS))
+        self.mock("compose", lambda base, candidates: ("tip", candidates, []))
+        self.mock("git", Mock())
+        self.mock("publish_candidate", Mock())
+        self.mock("finish", lambda queued, merged: q.prepare_next(queued, "base"))
+        q.tick(json.loads(q.JOURNAL.read_text()))
+        saved = json.loads(q.JOURNAL.read_text())
+        self.assertEqual(saved["active"], state["active"])
+        self.assertEqual(saved["retry"], [])
+        self.assertEqual(saved["next"]["members"], MEMBERS)
+        q.publish_candidate.assert_called_once_with(saved, slot="next")
+        self.assertFalse(any("PUT" in c.args for c in self.api.call_args_list))
+
+    def test_unresolved_split_groups_stay_separate(self):
+        for retries in ([MEMBERS[:1], MEMBERS[1:]], [MEMBERS]):
+            state = self.setup_batch()
+            state["retry"] = retries.copy()
+            self.api.side_effect = None
+            self.api.return_value = dict(pr("tip", True), merged=True, merge_commit_sha="merged")
+            finish = self.mock("finish", Mock())
+            q.tick(state)
+            finish.assert_called_once_with(state, "merged")
+            self.assertEqual(state["retry"], retries)
+
     def test_dirty_checkout_never_pulls(self):
         git = self.mock(
             "git",

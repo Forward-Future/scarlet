@@ -17,6 +17,7 @@ class DesktopPermissionsTest < Minitest::Test
     installers = workflow.fetch("jobs")
     @build = installers.fetch("build")
     @shell_tests = installers.fetch("shell-tests")
+    @ci = YAML.safe_load(File.read(File.join(workflows, "ci.yml")), aliases: true).fetch("jobs")
     @linux_workflow = YAML.safe_load(File.read(File.join(workflows, "linux-desktop.yml")))
     @linux = @linux_workflow.fetch("jobs").fetch("ubuntu")
   end
@@ -109,9 +110,8 @@ class DesktopPermissionsTest < Minitest::Test
   end
 
   def test_reusable_ci_does_not_leave_checkout_credentials_for_builds_or_tests
-    ci = YAML.safe_load(File.read(File.expand_path("../workflows/ci.yml", __dir__)))
-    %w[build-and-test windows-engine-shard].each do |name|
-      steps = ci.fetch("jobs").fetch(name).fetch("steps")
+    %w[build-and-test macos-engine windows-engine-shard].each do |name|
+      steps = @ci.fetch(name).fetch("steps")
       checkouts = steps.select { |step| step["uses"].to_s.start_with?("actions/checkout@") }
       refute_empty checkouts, name
       checkouts.each { |step| assert_equal false, step.dig("with", "persist-credentials"), name }
@@ -119,8 +119,7 @@ class DesktopPermissionsTest < Minitest::Test
   end
 
   def test_prs_compile_and_test_the_desktop_shell
-    ci = YAML.safe_load(File.read(File.expand_path("../workflows/ci.yml", __dir__)))
-    job = ci.fetch("jobs").fetch("build-and-test")
+    job = @ci.fetch("build-and-test")
     rust = job.dig("strategy", "matrix", "include").to_h { |entry| [entry.fetch("name"), entry["rust"]] }
     assert_equal({"Linux" => nil, "macOS" => "always", "Windows" => "always"}, rust)
     assert_equal "${{ matrix.rust == 'always' }}",
@@ -134,13 +133,28 @@ class DesktopPermissionsTest < Minitest::Test
     assert_includes mac_pr, "node scripts/run-macos-pr-tests.mjs"
     mac_full = job.fetch("steps").select { |step| step["if"] == "runner.os == 'macOS' && github.event_name != 'pull_request'" }.map { |step| step["run"] }
     assert_includes mac_full, "pnpm --filter @scarlet/web test"
-    assert_includes mac_full, "pnpm -r --filter '!@scarlet/web' test"
-    shard = ci.fetch("jobs").fetch("windows-engine-shard")
+    assert_includes mac_full, "pnpm -r --filter '!@scarlet/web' --filter '!@scarlet/server' test"
+    shard = @ci.fetch("windows-engine-shard")
     assert_equal "windows-latest", shard.fetch("runs-on")
     assert_equal [1, 2, 3], shard.dig("strategy", "matrix", "shard")
-    summary = ci.fetch("jobs").fetch("windows-engine")
+    summary = @ci.fetch("windows-engine")
     assert_equal "Build and test (Windows engine)", summary.fetch("name")
     assert_equal ["windows-engine-shard"], summary.fetch("needs")
+  end
+
+  def test_full_mac_engine_suite_runs_in_parallel_only_on_main
+    main = @ci.fetch("build-and-test")
+    engine = @ci.fetch("macos-engine")
+    assert_equal MAIN_PUSH, engine.fetch("if")
+    refute engine.key?("needs")
+    refute engine.key?("continue-on-error")
+    mac = main.dig("strategy", "matrix", "include").find { |target| target["name"] == "macOS" }
+    assert_equal mac.fetch("os"), engine.fetch("runs-on")
+    # Keep the same checkout, Node version, pinned media tools, browser and workspace build.
+    setup = main.fetch("steps").take_while { |step| step["run"] != "pnpm -r build" }
+    assert_equal setup, engine.fetch("steps").take(setup.length)
+    assert_equal ["pnpm -r build", "pnpm --filter @scarlet/server test"], engine.fetch("steps").drop(setup.length).map { |step| step.fetch("run") }
+    assert_includes @jobs.dig("publish", "needs"), "ci"
   end
 
   def test_release_watchdog_uses_minimal_permissions_and_targets_main_desktop
