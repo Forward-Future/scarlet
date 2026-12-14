@@ -252,9 +252,11 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
   const harness = ctx.capabilities ?? (ctx.task && (!ctx.agent || ctx.task.agent === ctx.agent)
     ? taskCapabilities(ctx.task)
     : agentCapabilities(ctx.agent, undefined, ctx.author?.model));
-  // A listen has its harness's file tools too, since Gemini hears a passage only by opening its file (`taskPrompt`). A
-  // hand-off edits the video for its request, with the tools a request has.
-  const caps = ctx.task && (isProjectEditTask(ctx.task) || ctx.task.kind === "listen_check" || ctx.task.kind === "image_generate" || ctx.task.kind === "watch_review_check" || ctx.task.kind === "hand_off" || ctx.task.kind === "learn_from_video") ? workspaceCapabilities(harness) : harness;
+  // Both reviews and the listening helper can open playback files in their workspace.
+  // Each check's allowlist still limits it to its own read tools.
+  const caps = ctx.task && (isProjectEditTask(ctx.task) || ctx.task.kind === "listen_check" || ctx.task.kind === "image_generate"
+    || ctx.task.kind === "instruction_check" || ctx.task.kind === "watch_review_check" || ctx.task.kind === "hand_off"
+    || ctx.task.kind === "learn_from_video") ? workspaceCapabilities(harness) : harness;
 
   const authoring = ctx.task?.kind === "skill_from_change" ? ctx.task.context : undefined;
   const server = new McpServer(

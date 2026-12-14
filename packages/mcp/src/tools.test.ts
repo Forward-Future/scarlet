@@ -2149,6 +2149,32 @@ describe("watch_video and watch", () => {
   const clip = (body: { mediaId?: string; version?: string; from: number; to: number; slow?: number }) => ({ state: "ready", mp4: Buffer.from("mp4-bytes").toString("base64"),
     clock: body.mediaId ? "source" : "edit", id: body.mediaId ?? body.version, from: body.from, to: body.to, sound: !body.slow, labelled: true, slow: body.slow ?? 1 });
 
+  it.each([false, true])("opens playback files for a read-only spoken instruction check (brief tools: %s)", async briefTools => {
+    const span = { version: "v1", from: 0, to: 2 };
+    mock.state.extra = (req, res) => req.path === "/projects/prj_test/watch-clip"
+      ? reply(res, clip(req.body as Parameters<typeof clip>[0]))
+      : req.path === "/projects/prj_test/edit-audio" ? reply(res, { state: "ready", wav: "UklGRg==", ...span }) : false;
+    const task = Task.parse({ ...base, id: "spoken-playback", kind: "instruction_check", instruction: "Check the spoken directions",
+      createdBy: { type: "scarlet", name: "Scarlet" }, context: { checksTaskId: edit.id, version: "v1" } });
+    // The harness can play files but only gets a file viewer when Scarlet gives this check a workspace.
+    const client = await connect({ taskId: task.id, task,
+      capabilities: { images: true, audio: false, audioFiles: true, videoFiles: true, files: false, briefTools } });
+    try {
+      const tools = await reachableTools(client);
+      expect(tools.map(t => t.name).sort()).toEqual(["playback_confirm", "source_audio", "timeline_at", "timeline_frame",
+        "timeline_get", "timeline_transcript", "transcript_get", "watch_video"]);
+      for (const t of tools) expect(toolAnnotations(t.name).readOnlyHint, t.name).toBe(true);
+      expect(tools.find(t => t.name === "timeline_frame")!.inputSchema.properties).not.toHaveProperty("ops");
+      const { listen } = JSON.parse(textOf(await ok(client, "source_audio", span)));
+      expect(readFileSync(listen, "utf8")).toBe("RIFF");
+      const { watch, receipt } = JSON.parse(textOf(await ok(client, "watch_video", span)));
+      expect(readFileSync(watch, "utf8")).toBe("mp4-bytes");
+      await ok(client, "playback_confirm", { receipt, saw: "A title", heard: "Speech" });
+      expect(sent("/projects/prj_test/tasks/spoken-playback/events").map(r => r.body)).toContainEqual(
+        expect.objectContaining({ data: expect.objectContaining({ kind: "edit_heard", confirmed: true, watched: true, ...span }) }));
+    } finally { await client.close(); }
+  });
+
   it.each([false, true])("uses the assigned video input and records sound only if offered (audio=%s)", async audio => {
     mock.state.extra = (req, res) => req.path === "/projects/prj_test/watch-clip"
       ? reply(res, clip(req.body as Parameters<typeof clip>[0])) : false;
