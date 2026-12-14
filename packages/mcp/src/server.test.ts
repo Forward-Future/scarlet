@@ -2575,11 +2575,52 @@ describe("skills_list and misc", () => {
       mock.state.extra = undefined;
       await session.close();
     }
-    // A rule approved in Learnings is saved with no one to answer: what the save can't settle goes back beside the rule.
-    const rule = await connect("tsk_rule", undefined, { ...task, id: "tsk_rule", context: { skillId: "skl_house", learningId: "lrn_1" } });
+  });
+
+  it("asks about a conflicting learning without pausing the save of the other approved rules", async () => {
+    const task = Task.parse({ id: "tsk_rule", projectId: "prj_test", kind: "skill_edit", agent: "claude", state: "running",
+      instruction: "Save the two rules.", context: { skillId: "skl_house", learningId: "lrn_1", learningIds: ["lrn_1", "lrn_2"] },
+      hostId: "host_a", createdBy: { type: "human", name: "Editor" } });
+    const ended = await connect(task.id, undefined, { ...task, state: "done" });
     try {
-      expect((await rule.listTools()).tools.map(tool => tool.name).sort()).toEqual(["skill_save_edit", "skills_list", "task_log"]);
-    } finally { await rule.close(); }
+      expect((await ended.listTools()).tools.map(tool => tool.name)).not.toContain("task_question");
+    } finally { await ended.close(); }
+    const session = await connect(task.id, undefined, task);
+    const endpoint = `/projects/prj_test/tasks/${task.id}`;
+    const args = { ruleNumber: 2, question: "Should the opening have music too?", choices: [
+      { label: "Leave the opening quiet", rule: "Use music throughout except during the opening." },
+      { label: "Include the opening", rule: "Use music throughout.", replaces: ["Keep the opening quiet."] },
+    ] };
+    mock.state.extra = (req, res) => {
+      if (req.path !== `${endpoint}/learning-question` && req.path !== `${endpoint}/skill-edit`) return false;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(req.path.endsWith("/learning-question") ? { learning: { id: "lrn_2" } } : { skill: { id: "skl_house", version: 2 } }));
+      return true;
+    };
+    try {
+      const { tools } = await session.listTools();
+      expect(tools.map(tool => tool.name).sort()).toEqual(["skill_save_edit", "skills_list", "task_log", "task_question"]);
+      const question = tools.find(t => t.name === "task_question")!;
+      expect(Object.keys(question.inputSchema.properties ?? {}).sort()).toEqual(["choices", "question", "ruleNumber"]);
+      expect(question.description).toContain("without pausing");
+      for (const invalid of [{ text: "Should the opening have music?" }, { ...args, question: "x".repeat(141) },
+        { ...args, choices: args.choices.slice(0, 1) }, { ...args, ruleNumber: 0 }]) {
+        expect((await session.callTool({ name: "task_question", arguments: invalid })).isError).toBe(true);
+      }
+      expect(mock.requests.some(r => r.path.endsWith("/learning-question"))).toBe(false);
+      const result = await session.callTool({ name: "task_question", arguments: args }) as CallToolResult;
+      expect(firstJson(result)).toEqual({ learningId: "lrn_2", ruleNumber: 2, asked: true });
+      expect(mock.requests).toContainEqual(expect.objectContaining({ method: "POST", path: `${endpoint}/learning-question`,
+        body: { ...args, hostId: "host_a", skillId: "skl_house" } }));
+      expect(mock.requests.some(r => r.path.endsWith("/question"))).toBe(false);
+      const saved = await session.callTool({ name: "skill_save_edit", arguments: { description: "House rules",
+        instructions: "Keep the opening quiet. Leave the pauses between speakers." } });
+      expect(saved.isError).toBeFalsy();
+      expect(mock.requests.some(r => r.path === `${endpoint}/skill-edit`)).toBe(true);
+    } finally {
+      mock.state.extra = undefined;
+      await session.close();
+    }
   });
 
   it("gives the check that reads a request only the skills and the rule to offer, and no other run that tool", async () => {
@@ -2604,7 +2645,7 @@ describe("skills_list and misc", () => {
       const tools = (await session.listTools()).tools;
       expect(tools.map(t => t.name).sort()).toEqual(["learning_suggest", "skills_list"]);
       const tool = tools.find(t => t.name === "learning_suggest")!;
-      expect(Object.keys(tool.inputSchema.properties ?? {}).sort()).toEqual(["from", "replaces", "rule", "skill"]);
+      expect(Object.keys(tool.inputSchema.properties ?? {}).sort()).toEqual(["clarification", "from", "replaces", "rule", "skill"]);
       // It only adds to a list the editor reviews, with what the skill says that the rule would replace.
       expect(tool.description).toContain("nothing in the skill changes unless they approve it");
       expect(tool.description).toContain("quote each passage of that skill the rule contradicts or overrides, word for word");
@@ -2617,6 +2658,14 @@ describe("skills_list and misc", () => {
       const replacing = { ...offer, replaces: ["Cut a breath short."] };
       expect((await session.callTool({ name: "learning_suggest", arguments: replacing }) as CallToolResult).isError).toBeFalsy();
       expect(mock.requests.at(-1)).toMatchObject({ method: "POST", path: endpoint, body: replacing });
+      expect(tool.description).toContain("give clarification instead of top-level replaces");
+      const clarify = { ...offer, clarification: { question: "Should this also apply in the opening?", choices: [
+        { label: "Keep the opening as is", rule: "Leave the breath before a punchline except in the opening." },
+        { label: "Include the opening", rule: offer.rule, replaces: ["Cut breaths in the opening."] },
+      ] } };
+      expect((await session.callTool({ name: "learning_suggest", arguments: clarify })).isError).toBeFalsy();
+      expect(mock.requests.at(-1)).toMatchObject({ method: "POST", path: endpoint, body: clarify });
+      expect(mock.requests.at(-1)!.body).not.toHaveProperty("replaces");
       // A rule from the editor's decisions cites them, with what they were in a few words.
       expect(tool.description).toContain("When the rule comes from what the editor decided, give from: the ids of the decisions it comes from");
       const decided = { ...offer, from: { decisions: ["call:chg_1:3", "rejected:chg_2:0"], what: "cuts you rejected" } };

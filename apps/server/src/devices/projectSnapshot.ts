@@ -238,7 +238,7 @@ function transferredLearning(ctx: Ctx, row: Row, tasks: ReadonlySet<string>) {
   // Startup would turn an unfinished approval into a new skill edit on this computer.
   if (learning.state === "saving") {
     row.state = "suggested";
-    row.json = JSON.stringify({ ...learning, state: row.state, approvedBy: undefined, runWith: undefined, editTaskId: undefined, approvedAfter: undefined });
+    row.json = JSON.stringify({ ...learning, state: row.state, approvedBy: undefined, runWith: undefined, editTaskId: undefined });
   }
 }
 

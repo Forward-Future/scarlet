@@ -771,6 +771,21 @@ it("keeps a queued request's hold, new words and early start as the engine answe
   expect(store().tasks).toEqual([running]);
 });
 
+it("keeps a learning question received before approval returns", async () => {
+  const rule: Learning = { id: "lrn_1", projectId: PRJ, rule: "Leave the breath.", said: "Keep the breath.", taskId: "tsk_1",
+    skillId: "skl_dialogue", state: "suggested" };
+  open({ learnings: [rule] });
+  const clarification = { question: "Even on short lines?", choices: [
+    { label: "Yes", rule: "Leave the breath on every line." }, { label: "No", rule: "Leave the breath only on long lines." },
+  ] };
+  vi.spyOn(api, "approveLearning").mockImplementation(async () => {
+    initial.applyEvent({ type: "learning.updated", projectId: PRJ, learning: { ...rule, clarification } });
+    return { learning: { ...rule, state: "saving" } };
+  });
+  await initial.approveLearning(rule.id, { skillId: rule.skillId });
+  expect(store().learnings).toEqual([{ ...rule, clarification }]);
+});
+
 it("keeps a learning the editor revised or declined as the engine answers, and sends nothing with no project open", async () => {
   const { db } = open();
   const rule: Learning = { id: "lrn_1", projectId: PRJ, rule: "Leave the breath.", said: "Keep the breath.", taskId: db.tasks[0]!.id,

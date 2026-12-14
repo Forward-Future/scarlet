@@ -1,6 +1,6 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { z } from "zod/v3";
-import { AgentId, ApproveLearningRequest, EditSkillRequest, ReviseLearningRequest, SettleSkillConflictRequest, SkillTextEditRequest, SkillSlug, SuggestLearningRequest, TaskSkillDraft, UpsertSkillRequest, savedLearningIds, skillEditTarget, skillTaskTarget, type Learning, type Skill } from "@scarlet/shared";
+import { AgentId, ApproveLearningRequest, ClarifyLearningRequest, EditSkillRequest, ReviseLearningRequest, SettleSkillConflictRequest, SkillTextEditRequest, SkillSlug, SuggestLearningRequest, TaskSkillDraft, UpsertSkillRequest, savedLearningIds, skillEditTarget, skillTaskTarget, type Learning, type Skill } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { editSkillText } from "../services/skillTextEdits.js";
@@ -9,7 +9,7 @@ import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js
 import { conflict, forbidden, notFound } from "../errors.js";
 import { assistantSkills, taskSkills, createSkill, deleteSkill, latestSkillEdit, reviseSkillContent, saveSkillText, skillEdits, settleConflict, skillHistory, updateSkill } from "../services/skills.js";
 import { createTask, FINISHED_TASK, saveTask } from "../services/tasks.js";
-import { approveLearning, declineLearning, openLearnings, requireApprovedLearningEdit, reviseLearning, suggestLearning } from "../services/learnings.js";
+import { approveLearning, clarifyLearning, declineLearning, openLearnings, requireApprovedLearningEdit, reviseLearning, suggestLearning } from "../services/learnings.js";
 import { actorFor, agentName, logActivity, quote } from "../services/activity.js";
 import { jsonBody, requireProjectHeader, requireScoped } from "./util.js";
 
@@ -103,18 +103,33 @@ export function skillRoutes(ctx: Ctx) {
     return c.json({ task }, 201);
   });
 
+  const editTarget = { skillId: z.string(), hostId: z.string() };
+  function requireEdit(c: Context<AppEnv>, body: { skillId: string; hostId: string }) {
+    const projectId = c.req.param("id")!;
+    const task = ctx.repos.tasks.get(c.req.param("taskId")!);
+    if (!task || task.projectId !== projectId) throw notFound("skill task");
+    const target = skillEditTarget(task, projectId);
+    if (!target || task.createdBy.id !== c.var.user.id || target.skillId !== body.skillId || target.hostId !== body.hostId) {
+      throw forbidden("This task is not authorized to change this skill");
+    }
+    requireActiveAttempt(ctx, requestAttempt(c.req.raw), projectId, task.id);
+    return { task, skill: requireSkill(target.skillId) };
+  }
+
+  r.post("/projects/:id/tasks/:taskId/learning-question", async (c) => {
+    const body = await jsonBody(c, ClarifyLearningRequest.extend(editTarget).strict());
+    const learning = ctx.db.transaction(() => {
+      const { task, skill } = requireEdit(c, body);
+      return clarifyLearning(ctx, task, skill, body);
+    }, "immediate")();
+    return c.json({ learning });
+  });
+
   r.post("/projects/:id/tasks/:taskId/skill-edit", async (c) => {
-    const body = await jsonBody(c, TaskSkillDraft.extend({ skillId: z.string(), hostId: z.string() }).strict());
+    const body = await jsonBody(c, TaskSkillDraft.extend(editTarget).strict());
     const projectId = c.req.param("id");
     const skill = ctx.db.transaction(() => {
-      const task = ctx.repos.tasks.get(c.req.param("taskId"));
-      if (!task || task.projectId !== projectId) throw notFound("skill task");
-      const target = skillEditTarget(task, projectId);
-      if (!target || task.createdBy.id !== c.var.user.id || target.skillId !== body.skillId || target.hostId !== body.hostId) {
-        throw forbidden("This task is not authorized to change this skill");
-      }
-      requireActiveAttempt(ctx, requestAttempt(c.req.raw), projectId, task.id);
-      const skill = requireSkill(target.skillId);
+      const { task, skill } = requireEdit(c, body);
       // The model supplies prose. Scarlet owns the name, the rest of the header and the version history.
       const content = reviseSkillContent(skill, body);
       // A lost response may be sent again.
@@ -123,7 +138,7 @@ export function skillRoutes(ctx: Ctx) {
       const rules = savedLearningIds(task);
       if (rules.length) {
         if (task.resultSkillId) throw conflict("learning_already_saved", "This task has already saved the approved rule.");
-        const approved = rules.map(id => requireLearning(projectId, id)).filter(l => l.state === "saving" && l.skillId === skill.id);
+        const approved = rules.map(id => requireLearning(projectId, id)).filter(l => l.state === "saving" && !l.clarification && l.skillId === skill.id);
         if (!approved.length) throw conflict("learning_settled", "This rule is no longer approved for this skill.");
         const saving = requireApprovedLearningEdit(skill, body, approved);
         // A save of several rules says which it carried. The rest go back to the editor when it ends.

@@ -37,7 +37,7 @@ describe("scarlet server", () => {
     opts: { body?: unknown; token?: string; form?: FormData; headers?: Record<string, string> } = {},
   ): Promise<{ status: number; json: T; res: Response }> {
     const headers: Record<string, string> = { ...(opts.headers ?? {}) };
-    const skillTaskId = /^\/projects\/[^/]+\/tasks\/([^/]+)\/(?:skill(?:-edit)?|learnings)$/.exec(path)?.[1];
+    const skillTaskId = /^\/projects\/[^/]+\/tasks\/([^/]+)\/(?:skill(?:-edit)?|learnings|learning-question)$/.exec(path)?.[1];
     const startedAt = skillTaskId && scarlet.ctx.repos.tasks.get(skillTaskId)?.startedAt;
     if (skillTaskId && startedAt) {
       headers["X-Scarlet-Task"] = skillTaskId;
@@ -1215,8 +1215,8 @@ describe("scarlet server", () => {
     const prompt = (await api<{ systemPrompt: string; instruction: string }>("GET", `/tasks/${saving.editTaskId}/prompt`)).json;
     expect(prompt.instruction).toContain(`shown that it replaces what the skill says here:\n- “${quote}”`);
     expect(prompt.systemPrompt).toContain("take out approved passages it contradicts or repeats, so the skill says one thing");
-    expect(prompt.systemPrompt).toContain("If the skill says otherwise somewhere they weren’t shown, or anything else needs their decision, save nothing and end by quoting what it says and asking");
-    expect(prompt.systemPrompt).toContain("quoting anything the rule replaced");
+    expect(prompt.systemPrompt).toContain("ask the editor with `task_question`");
+    expect(prompt.systemPrompt).not.toContain("end by quoting");
 
     // A conflict they weren't shown stops the save, and they read it under the rule.
     const stopped = "The skill also says “Keep the cold open.”, which cuts the laugh in the open.";
@@ -1227,15 +1227,14 @@ describe("scarlet server", () => {
     expect(scarlet.ctx.repos.skills.get(skill.id)?.version).toBe(1);
     await api("POST", `/tasks/${saving.editTaskId}/complete`, { body: { state: "done", summary: stopped } });
     expect(scarlet.ctx.repos.learnings.get(rule.id)).toMatchObject({ state: "suggested", error: stopped, replaces: [quote] });
-    // Approving again, the next save is told they read it.
+    // Retrying a legacy error grants no permission to change passages quoted in a folded explanation.
     const again = (await approve()).json.learning;
-    expect(again).toMatchObject({ state: "saving", approvedAfter: stopped });
+    expect(again).toMatchObject({ state: "saving", replaces: [quote] });
     expect(again.error).toBeUndefined();
     const retold = (await api<{ instruction: string }>("GET", `/tasks/${again.editTaskId}/prompt`)).json.instruction;
-    expect(retold).toContain(`The last attempt to save it changed nothing and said: “${stopped}” They read that and approved again.`);
+    expect(retold).not.toContain(stopped);
 
-    // Learnings has no message box, so a save that asks the editor something doesn't wait for an answer that can't
-    // come: it saves nothing, and the rule goes back to them with the question, to reword or approve again.
+    // Older hosts can still post an ordinary task question. It must not stall later saves.
     const asking = "Should the rule cover the cold open too, or should the open keep its cut?";
     await api("POST", `/hosts/${host.id}/claim`, { body: { taskId: again.editTaskId } });
     const startedAt = scarlet.ctx.repos.tasks.get(again.editTaskId!)!.startedAt;
@@ -1245,7 +1244,7 @@ describe("scarlet server", () => {
 
     // Sent to another skill instead, it replaces nothing there.
     const moved = (await approve({ skillId: other.id })).json.learning;
-    expect(moved).toMatchObject({ state: "saving", skillId: other.id, approvedAfter: asking });
+    expect(moved).toMatchObject({ state: "saving", skillId: other.id });
     expect(moved.replaces).toBeUndefined();
     expect((await api<{ instruction: string }>("GET", `/tasks/${moved.editTaskId}/prompt`)).json.instruction).toContain("shown nothing in it that the rule would replace.");
 
@@ -1257,12 +1256,37 @@ describe("scarlet server", () => {
     expect(scarlet.ctx.repos.learnings.get(rule.id)).toMatchObject({ state: "suggested", error: "Keep the cold open as it is?" });
     // Another rule keeps unrelated prose, can rewrite its approved quotation, and can return an extra conflict.
     const extra = (await api<{ learning: Learning }>("POST", offer, { body: { rule: "Keep the room laughing", skill: skill.id, replaces: [quote] } })).json.learning;
-    const approveExtra = () => api<{ learning: Learning }>("POST", `/projects/${project.id}/learnings/${extra.id}/approve`, { body: {} });
+    const approveExtra = (body = {}) => api<{ learning: Learning }>("POST", `/projects/${project.id}/learnings/${extra.id}/approve`, { body });
     const first = (await approveExtra()).json.learning;
     await api("POST", `/hosts/${host.id}/claim`, { body: { taskId: first.editTaskId } });
+    const url = `/projects/${project.id}/tasks/${first.editTaskId}/learning-question`;
+    const keep = { label: "Keep the opening", rule: "Keep the room laughing after the opening.", replaces: [quote] };
+    const change = { label: "Include the opening", rule: "Keep the room laughing.", replaces: [quote, "Keep the cold open."] };
+    const clarification = { question: "Should this apply to the opening too?", choices: [keep, change] };
+    const body = { skillId: skill.id, hostId: host.id, ruleNumber: 1, ...clarification };
+    expect((await api("POST", url, { body: { ...body, ruleNumber: 2 } })).status).toBe(400);
+    expect((await api("POST", url, { body: { ...body, skillId: other.id } })).status).toBe(403);
+    expect((await api("POST", url, { body: { ...body, hostId: "different" } })).status).toBe(403);
+    expect((await api("POST", url, { body, headers: { "X-Scarlet-Task-Started-At": "old" } })).status).toBe(409);
+    expect((await api("POST", url, { body: { ...body, choices: [keep, keep] } })).status).toBe(400);
+    expect((await api("POST", url, { body: { ...body, choices: [keep, { ...change, replaces: ["Invented passage."] }] } })).status).toBe(400);
+    expect((await api("POST", url, { body })).status).toBe(200);
+    // Once a question is pending, even a valid save of the original rule has to wait.
+    expect((await api("POST", `/projects/${project.id}/tasks/${first.editTaskId}/skill-edit`, {
+      body: { ...draft, instructions: "Keep the cold open.\n\n## Laughs\n\nKeep the room laughing." },
+    })).status).toBe(409);
     await api("POST", `/tasks/${first.editTaskId}/complete`, { body: { state: "done", summary: stopped } });
-    const confirmed = (await approveExtra()).json.learning;
+    const pending = scarlet.ctx.repos.learnings.get(extra.id)!;
+    expect(pending).toMatchObject({ state: "suggested", clarification });
+    expect(pending.error).toBeUndefined();
+    expect((await approveExtra()).status).toBe(409);
+    expect((await approveExtra({ resolution: { ...keep, replaces: change.replaces } })).status).toBe(409);
+    expect((await approveExtra({ resolution: change, skillId: other.id })).status).toBe(409);
+    const confirmed = (await approveExtra({ resolution: change })).json.learning;
+    expect(confirmed.clarification).toBeUndefined();
+    expect(confirmed.rule).toBe(change.rule);
     expect(confirmed.replaces).toEqual([quote, "Keep the cold open."]);
+    expect(scarlet.ctx.repos.tasks.get(confirmed.editTaskId!)!.instruction).toContain(change.rule);
     await api("POST", `/hosts/${host.id}/claim`, { body: { taskId: confirmed.editTaskId } });
     for (const instructions of ["## Laughs\n\nKeep the room laughing. Always remove the sponsor.", "## Laughs\n\nAlways remove the sponsor."]) {
       const extra = await api<{ error: { code: string } }>("POST", `/projects/${project.id}/tasks/${confirmed.editTaskId}/skill-edit`, { body: { ...draft, instructions } });
@@ -1274,6 +1298,25 @@ describe("scarlet server", () => {
     expect(saved.json.skill.version).toBe(2);
     expect(saved.json.skill.content).toContain("Keep the room laughing.");
     await api("POST", `/tasks/${confirmed.editTaskId}/complete`, { body: { state: "done" } });
+
+    // When the initial check sees the conflict, show the question on the first review.
+    const preserve = { label: "Keep the exception", rule: "Shorten pauses except during laughter." };
+    const override = { label: "Shorten all", rule: "Shorten every pause.", replaces: [change.rule] };
+    const early = { question: "Should pauses during laughter stay?", choices: [preserve, override] };
+    const proposal = { rule: "Shorten long pauses.", skill: skill.id, clarification: early };
+    const proposed = (await api<{ learning: Learning }>("POST", offer, { body: proposal })).json.learning;
+    expect(proposed.clarification).toEqual(early);
+    const accept = (resolution: typeof preserve) => api<{ learning: Learning }>("POST",
+      `/projects/${project.id}/learnings/${proposed.id}/approve`, { body: { resolution } });
+    // An answer can't replace a passage that was changed while the question was open.
+    await api("PATCH", `/skills/${skill.id}`, { body: { action: "patch", baseVersion: 2,
+      edits: [{ oldText: change.rule, newText: "Keep the audience laughing." }] } });
+    expect((await accept(override)).status).toBe(409);
+    const accepted = (await accept(preserve)).json.learning;
+    expect(accepted.rule).toBe(preserve.rule);
+    expect(accepted.replaces).toBeUndefined();
+    expect(accepted.clarification).toBeUndefined();
+    await api("POST", `/tasks/${accepted.editTaskId}/cancel`);
 
     for (const open of [asked.id, check.id]) await api("POST", `/tasks/${open}/cancel`);
   });
@@ -1492,14 +1535,27 @@ describe("scarlet server", () => {
     // Something no rule was shown to replace still can't change.
     expect((await api("POST", `/projects/${project.id}/tasks/${batch}/skill-edit`,
       { body: draft("Keep the cold open short.\n\nNever cut laughter.\n\nKeep the room tone.\n\nLeave the breath before a punchline.") })).status).toBe(409);
-    // It carries two of the three, the replaced passage going with the rule that replaces it; the third goes back with why.
+    // A question for the third rule leaves the other two free to save.
+    const question = { question: "How long should the last look stay?", choices: [
+      { label: "Just a beat", rule: "Hold the last look for a beat." },
+      { label: "Until the end", rule: "Hold the last look through the end." },
+    ] };
+    const ask = (ruleNumber: number) => api("POST", `/projects/${project.id}/tasks/${batch}/learning-question`,
+      { body: { ruleNumber, hostId: host.id, skillId: skill.id, ...question } });
+    expect((await ask(3)).status).toBe(200);
     const saved = await api<{ skill: Skill }>("POST", `/projects/${project.id}/tasks/${batch}/skill-edit`,
       { body: draft("Keep the cold open.\n\nNever cut laughter.\n\nLeave the breath before a punchline.\n\nKeep the room tone.") });
     expect(saved.status).toBe(200);
     expect(scarlet.ctx.repos.tasks.get(batch)!.resultLearningIds).toEqual([laughter!.id, tone!.id]);
+    expect((await ask(1)).status).toBe(409);
     await api("POST", `/tasks/${batch}/complete`, { body: { state: "done", summary: "Saved two rules. The skill says “Hold on the speaker”, so the last look needs your call." } });
     expect([laughter!, tone!].map(r => learning(r.id).state)).toEqual(["saved", "saved"]);
-    expect(learning(look!.id)).toMatchObject({ state: "suggested", error: "Saved two rules. The skill says “Hold on the speaker”, so the last look needs your call." });
+    expect(learning(look!.id)).toMatchObject({ state: "suggested", clarification: question });
+    expect(learning(look!.id).error).toBeUndefined();
+    const url = `/projects/${project.id}/learnings/${look!.id}`;
+    await api("PATCH", url, { body: { rule: "Hold the last look until the smile." } });
+    expect(learning(look!.id).clarification).toBeUndefined();
+    expect((await api("POST", url + "/approve", { body: { resolution: question.choices[0] } })).status).toBe(409);
     // The skill's history notes the rules that save carried.
     const history = (await api<{ versions: { note?: string }[] }>("GET", `/skills/${skill.id}`)).json.versions;
     expect(history.some(v => v.note === "Never cut laughter. Keep the room tone.")).toBe(true);

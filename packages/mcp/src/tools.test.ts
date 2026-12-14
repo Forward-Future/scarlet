@@ -2545,6 +2545,18 @@ describe("tool annotations", () => {
     try {
       const tools = [...(await c.listTools()).tools, ...await reachableTools(c)];
       expect(tools.map(t => t.name)).toEqual(expect.arrayContaining(["dialogue_check_join", "dialogue_apply_cuts", "timeline_propose", "captions_generate"]));
+      // A learning can ask on the initial offer or during the save. Its choices repeat rule and replaces,
+      // and the question on a save has different fields from the one a normal editing request asks.
+      for (const [kind, name] of [["learning_check", "learning_suggest"], ["skill_edit", "task_question"]] as const) {
+        const learning = Task.parse({ ...task, kind, hostId: "host_a", context: kind === "learning_check"
+          ? { checksTaskId: "tsk_asked" } : { skillId: "skl_house", learningId: "lrn_1" } });
+        const session = await connect({ agent, taskId: learning.id, task: learning, author: { type: "agent", id: agent, name: agent } });
+        try {
+          const tool = (await reachableTools(session)).find(t => t.name === name)!;
+          expect(tool.inputSchema.properties).toHaveProperty(kind === "learning_check" ? "clarification" : "ruleNumber");
+          tools.push(tool);
+        } finally { await session.close(); }
+      }
       const untyped: string[] = [];
       const walk = (node: unknown, path: string) => {
         if (!node || typeof node !== "object") return;

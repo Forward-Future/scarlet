@@ -328,9 +328,6 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     // A request to design or update a style guide edits no video. It gets chat, file reading, and preview rendering tools.
     if (ctx.task?.kind === "style_guide_edit" && !STYLE_GUIDE_EDIT_TOOLS.has(name)) return false;
     if (ctx.task?.kind === "learn_from_video" && !LEARN_TOOLS.has(name)) return false;
-    // A rule approved in Learnings is saved with no one to answer a question: what the save can't settle goes back to
-    // the editor beside the rule, in its closing words.
-    if (name === "task_question" && ctx.task?.kind === "skill_edit" && ctx.task.context.learningId) return false;
     // Every request is read for a standing rule by a learning check, which has that tool and the skills. The run that
     // edits doesn't offer rules as well, so the editor never gets the same rule twice in two wordings.
     if (ctx.task?.kind === "learning_check" ? !LEARNING_CHECK_TOOLS.has(name) : name === "learning_suggest") return false;
