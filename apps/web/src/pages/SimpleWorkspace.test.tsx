@@ -5301,7 +5301,7 @@ it("keeps project usage one icon wide after editing and updates the open breakdo
   expect(button.textContent).toBe("");
   expect(button.querySelector("svg")).not.toBeNull();
   const price = (0.14).toLocaleString(undefined, { style: "currency", currency: "USD" });
-  expect(button.title).toBe(`Project usage · 12K tokens · ${price} est.`);
+  expect(button.title).toBe(`Project usage\n12K tokens\n${price} est.`);
   expect(dialog()).toBeNull();
   await click(button);
   expect(document.activeElement).toBe(dialog());
@@ -5314,11 +5314,11 @@ it("keeps project usage one icon wide after editing and updates the open breakdo
   await act(async () => useProjectStore.getState().applyEvent({
     type: "task.usage", projectId: PRJ, taskId: done.id, usage: { ...usage, inputTokens: 11000, totalTokens: 13000, estimatedApiCostUsd: null },
   }));
-  expect(button.title).toBe("Project usage · 13K tokens · Cost unavailable");
+  expect(button.title).toBe("Project usage\n13K tokens\nCost unavailable");
   expect(dialog()!.querySelector("dd")?.textContent).toBe((13000).toLocaleString());
   expect(dialog()!.textContent).toContain("Unavailable");
   await act(async () => useProjectStore.setState(state => ({ current: { ...state.current!, taskUsageStatus: "error" } })));
-  expect(button.title).toBe("Project usage · History unavailable");
+  expect(button.title).toBe("Project usage\nHistory unavailable");
   expect(dialog()!.textContent).toContain("These figures may be incomplete.");
   expect(dialog()!.textContent).not.toContain("Total tokens");
   await act(async () => { dialog()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
