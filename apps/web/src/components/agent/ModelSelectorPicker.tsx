@@ -408,7 +408,9 @@ export function ModelSelectorPanel({
         }
         moveSelectorFocus(event, panel.current, searchField.current);
       }}
-      className="fixed z-50 flex w-[276px] !max-w-[calc(100vw-16px)] flex-col overflow-y-auto card shadow-2xl outline-none"
+      // Size for the selected model up front so opening the effort slider doesn't move the menu.
+      style={{ width: Math.max(276, options.efforts.length * 46) }}
+      className="fixed z-50 flex !max-w-[calc(100vw-16px)] flex-col overflow-y-auto card shadow-2xl outline-none"
     >
       {header}
       {choices.length > 0 && (

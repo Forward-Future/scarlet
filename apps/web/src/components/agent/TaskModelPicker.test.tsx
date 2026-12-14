@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -165,6 +167,35 @@ it("lets the editor select thinking effort and speed with the same tuning dock a
   expect(byLabel("Tune gpt-6.2-sol options").textContent).toContain("High");
   expect(byLabel("Tune gpt-6.2-sol options").textContent).toContain("Fast");
 });
+
+it.runIf(process.platform === "darwin")("fits long effort labels on one line without overlapping or clipping", async () => {
+  const efforts = ["Low", "Medium", "High", "Extra", "Max", "Deep", "Thorough"].map((label, i) => ({ id: String(i), label }));
+  const model = choice("claude", "example", "Example", { profiles: [{ efforts, speeds: [] }] });
+  await show({ value: model.key, choices: [model], effort: "6" });
+  await open();
+  await act(async () => byLabel("Tune Example options").click());
+
+  // Measure actual line breaks in WebKit. Happy DOM has no text layout.
+  const css = (await import("../../index.css?inline")).default;
+  const html = `<!doctype html><style>${css}</style>${panel()!.outerHTML}`;
+  const measure = `(() => {
+    const group = document.querySelector('[aria-label="Effort"]');
+    const bounds = group.closest('[role="dialog"]').getBoundingClientRect();
+    let right = bounds.left;
+    return [...group.querySelectorAll('button')].map(button => {
+      const range = document.createRange();
+      range.selectNodeContents(button);
+      const text = range.getBoundingClientRect();
+      const fits = range.getClientRects().length === 1 && text.left > right && text.right < bounds.right;
+      right = text.right;
+      return fits;
+    });
+  })()`;
+  const output = execFileSync("xcrun", ["swift", join(import.meta.dirname, "../../../test/measureLayout.swift")], {
+    input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 90_000,
+  });
+  expect(JSON.parse(output)).toEqual(efforts.map(() => true));
+}, 120_000);
 
 it("keeps a saved model that isn't signed in chosen, right under Main model", async () => {
   const onChange = vi.fn();

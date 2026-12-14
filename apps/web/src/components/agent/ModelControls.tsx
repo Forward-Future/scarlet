@@ -72,6 +72,11 @@ export function EffortSlider({ options, value, visualId, onChange }: {
     );
   }
 
+  // On crowded scales, center the end labels under their stops using the drawer's side padding.
+  // On shorter scales the wide gaps need only half a step at either end, plus the track inset.
+  const endLabels = options.length >= 6
+    ? "first:-ml-2 last:-mr-2"
+    : "first:flex-[0.5_0_13px] first:text-left last:flex-[0.5_0_13px] last:text-right";
   const settledRatio = visualIndex > 0 ? visualIndex / (options.length - 1) : 0;
   const displayRatio = dragRatio ?? settledRatio;
   const isDragging = dragRatio !== null;
@@ -176,8 +181,7 @@ export function EffortSlider({ options, value, visualId, onChange }: {
           }`}
         />
       </div>
-      {/* Each end label gets half a step plus the track inset. Keep long labels in their own column. */}
-      <div className="mt-1 flex items-start">
+      <div className="mt-1 flex items-start gap-1">
         {options.map((o, i) => {
           const isSelected = value === o.id;
           const isVisual = visualIndex === i;
@@ -189,7 +193,7 @@ export function EffortSlider({ options, value, visualId, onChange }: {
               aria-checked={isSelected}
               title={o.title}
               onClick={() => { if (!draggedRef.current) onChange(o.id); }}
-              className={`flex-1 rounded text-center text-[11px] leading-[18px] wrap-anywhere transition-colors first:flex-[0.5_0_13px] first:text-left last:flex-[0.5_0_13px] last:text-right focus-visible:outline-offset-2 ${
+              className={`flex-1 rounded text-center text-[11px] leading-[18px] whitespace-nowrap transition-colors ${endLabels} focus-visible:outline-offset-2 ${
                 isSelected
                   ? "font-semibold text-fg"
                   : isVisual
