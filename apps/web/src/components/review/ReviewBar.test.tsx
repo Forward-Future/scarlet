@@ -135,6 +135,24 @@ it("previews the closest cut at its join, then the edit or the asset without mov
   expect(openCut).not.toHaveBeenCalled();
 });
 
+it("clears a stale preview without losing focus when an edit changes the footage at the same time", async () => {
+  await render({ version: "v1" });
+  const bar = slider();
+  bar.focus();
+  await pointer("pointermove", 250);
+  await tick();
+  const bubble = host.querySelector<HTMLElement>(".scrub-preview")!;
+  expect(bubble.hidden).toBe(false);
+  await render({ version: "v2" });
+  expect(document.activeElement).toBe(bar);
+  expect(bubble.hidden).toBe(true);
+  expect(host.querySelector<HTMLElement>(".review-bar-cursor")!.hidden).toBe(true);
+  await pointer("pointermove", 500);
+  await tick();
+  expect(bubble.hidden).toBe(false);
+  expect(frameAt).toHaveBeenLastCalledWith(50, false);
+});
+
 it("keeps the preview off the opened card until the pointer moves again", async () => {
   await render();
   const bubble = host.querySelector<HTMLElement>(".scrub-preview")!;
