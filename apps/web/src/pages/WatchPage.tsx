@@ -865,6 +865,9 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     } else setExpanded(true);
   }
   const view = draftVersion ? "Suggested video" : source ? "Source preview" : hasCut ? "The video" : "Footage";
+  const sourceTip = source?.kind === "audio"
+    ? "You’re listening to the original recording. Scarlet’s edits aren’t included yet."
+    : "You’re watching the original recording. Scarlet’s edits aren’t shown yet.";
   const resolveLeadIn = useCallback(() => {
     const rawTime = openingJoin && reviewCut ? reviewCut.start : usePlayerStore.getState().time;
     const targetTime = Math.max(0, Math.min(rawTime, lastFrame));
@@ -1148,7 +1151,9 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
             key={JSON.stringify([selection, threadView?.threadId, threadView?.selected?.changeId, threadView?.request])}
             project={current.project} timeline={displayedTimeline} original={original} duration={duration} before={before} coarse onAfter={after} />
             : hasPreview && <MonitorPlayback playing={playing} playable={playable}
-            sourceLabel={source && <span className="monitor-source" title={source.name}>{source.kind === "audio" ? "Raw audio" : "Raw video"}</span>}
+            sourceLabel={source && <span className="monitor-source" role="note" tabIndex={0} title={sourceTip} aria-description={sourceTip}>
+              {source.kind === "audio" ? "Original audio" : "Original footage"}
+            </span>}
             onToggle={() => player.toggle()}>
             <PlayerTime end={duration} displayClock={simple.displayClock} coarse />
           </MonitorPlayback>}

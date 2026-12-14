@@ -1898,8 +1898,11 @@ it("scrubs and labels raw footage before the first edit, then switches to the ed
   expect(scrubber()).toBeTruthy();
   expect(scrubber()?.getAttribute("aria-valuemax")).toBe(String(file.duration));
   const label = () => container.querySelector<HTMLElement>(".monitor-playback .monitor-source");
-  expect(label()?.textContent).toBe("Raw video");
-  expect(label()?.title).toBe(file.name);
+  expect(label()?.textContent).toBe("Original footage");
+  await act(async () => { label()!.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
+  expect(document.querySelector(".button-tip")?.textContent).toBe("You’re watching the original recording. Scarlet’s edits aren’t shown yet.");
+  await act(async () => { label()!.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" })); });
+  expect(document.querySelector(".button-tip")).toBeNull();
   await pressReviewBar(800, 2);
   expect(usePlayerStore.getState().time).toBeCloseTo(file.duration! / 2);
   await event(() => edited);
@@ -11235,7 +11238,8 @@ it("scrubs the raw audio in Notes without carrying over the video's review rows 
   await openMedia();
   await click(container.querySelector(`button[aria-label="Take notes on ${file.name}"]`)!);
   expect(bar()?.getAttribute("aria-label")).toBe("Full video scrubber");
-  expect(container.querySelector(".monitor-source")?.textContent).toBe("Raw audio");
+  expect(container.querySelector(".monitor-source")?.textContent).toBe("Original audio");
+  expect(container.querySelector(".monitor-source")?.getAttribute("title")).toBe("You’re listening to the original recording. Scarlet’s edits aren’t included yet.");
   await pressReviewBar(1200, 2);
   expect(usePlayerStore.getState().time).toBeCloseTo(file.duration! * 0.75);
   await click(container.querySelector(".notes-mode-back")!);

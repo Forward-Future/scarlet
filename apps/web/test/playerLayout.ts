@@ -96,7 +96,7 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
       expect(playback.bottom, context).toBeLessThanOrEqual(monitor.bottom);
       expect(controls.bottom, context).toBeLessThanOrEqual(monitor.bottom);
       // When the picture is too narrow, the controls share the surrounding black bars.
-      const controlsWidth = Math.max(picture.width, layout.raw ? 440 : 360);
+      const controlsWidth = Math.max(picture.width, layout.raw ? 480 : 360);
       const inset = 10 + Math.max(0, (width - controlsWidth) / 2);
       near(playback.left, inset, "fullscreen playback left inset");
       near(width - controls.right, inset, "fullscreen controls right inset");
@@ -141,7 +141,7 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
     expect(playback.bottom, `${context}: playback above timeline`).toBeLessThanOrEqual(viewport.bottom + 1);
     expect(controls.bottom, `${context}: controls above timeline`).toBeLessThanOrEqual(viewport.bottom + 1);
     expect(playback.right, `${context}: play and speed/fullscreen never overlap`).toBeLessThan(controls.left);
-    if (picture.width > (layout.raw ? 290 : 150)) {
+    if (picture.width > (layout.raw ? 340 : 150)) {
       near(playback.left, picture.left, "playback aligned with video left edge");
       near(controls.right, picture.right, "controls aligned with video right edge");
     }
