@@ -178,6 +178,8 @@ export interface RailView {
   working: number;
   done: number;
   pastHour: boolean;
+  /** Some row sits at 10:00 or later, so times need room for two minute digits. */
+  pastTenMinutes: boolean;
   findByKey(key: string): UnifiedRailRow | undefined;
   findOpen(): UnifiedRailRow | undefined;
   findForEdit(threadId: string, ref: EditRef): UnifiedRailRow | undefined;
@@ -647,9 +649,11 @@ function buildUnifiedRail(unifiedRows: readonly UnifiedRailRow[], lingerState: R
   const sectionByKey = new Map<string, RailSection>();
 
   let pastHour = false;
+  let pastTenMinutes = false;
   for (const unified of unifiedRows) {
     sections[unified.section].push(unified);
     if (Math.floor(Math.max(0, unified.displayAt)) >= 3600) pastHour = true;
+    if (Math.floor(Math.max(0, unified.displayAt)) >= 600) pastTenMinutes = true;
 
     const held = unified.place === "done" ? lingerState.of(unified.key) : undefined;
     const dispSec = held ? "you" : unified.section;
@@ -703,6 +707,7 @@ function buildUnifiedRail(unifiedRows: readonly UnifiedRailRow[], lingerState: R
     working: sections.working.length,
     done: sections.done.length,
     pastHour,
+    pastTenMinutes,
     findByKey: key => byKey.get(key),
     findOpen: () => {
       for (const list of orderedSections) {
