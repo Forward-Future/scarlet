@@ -60,6 +60,13 @@ the newest integrated main includes every approved head, verifies the successful
 and stable tag, checks the public feed and all seven package digests, verifies all five updater
 signatures, and checks the source revision in both Mac bundles.
 
+### After a split
+
+Keep unresolved groups separate. Once a group lands and a single PR remains in the
+retry list, the Studio can check that PR together with fresh approvals while the
+previous release publishes. GitHub remains the source of approval for every revision.
+A withdrawal or a change of revision still excludes that request.
+
 ## Studio operations
 
 The installed coordinator runs as a per-user LaunchAgent and needs the Studio awake with

@@ -474,6 +474,12 @@ def tick(state):
         pr = api(f"pulls/{b['number']}")
         if pr["merged"]:
             require(pr["head"]["sha"] == b["tip"], "Merged head changed")
+            # Once one half has landed, a lone remaining PR no longer has a
+            # failed peer to isolate it from. Let discovery group its still-live
+            # GitHub request with new arrivals while this release publishes.
+            # The normal preview/verification save persists both changes together.
+            if len(state["retry"]) == 1 and len(state["retry"][0]) == 1:
+                state["retry"] = []
             finish(state, pr["merge_commit_sha"])
             return
         if not valid(pr, b["tip"], len(b["members"]) > 1):
