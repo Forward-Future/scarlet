@@ -73,7 +73,14 @@ export interface PeerLibrarySync {
   error?: string;
 }
 
+/** Confirmed against the saved Task models choices on each computer on the same account. */
+export interface TaskModelSyncView {
+  revision: string;
+  peers: { id: string; name: string; state: LibrarySyncState | "unsupported" }[];
+}
+
 export interface LibrarySyncView {
+  taskModelSync?: TaskModelSyncView;
   state: LibrarySyncState;
   kinds: Record<SharedLibraryKind, LibrarySyncState>;
   syncing: boolean;

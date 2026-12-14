@@ -288,7 +288,10 @@ describe("LinkedDevicesSettings", () => {
     });
     expect(text()).toContain("Synced automatically");
     expect(text()).toContain("Styles, skills, custom transitions, and LUTs sync across your computers.");
-    expect(el.querySelector(".linked-sync-row .sync-status")?.textContent).toBe("Up to date");
+    expect(text()).toContain("Task models sync across computers on the same Tailscale account.");
+    expect(text()).toContain("Check their sync status in Models & accounts.");
+    expect(text()).toContain("Projects, media, and sign-ins stay on each one.");
+    expect(el.querySelector(".linked-sync-row .sync-status")?.textContent).toBe("Library up to date");
   });
 
   it("shows signed-out providers in amber on connected linked computers", async () => {

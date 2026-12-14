@@ -4,6 +4,7 @@ import { conflict } from "../errors.js";
 
 /** Settings are a single JSON row; zod defaults fill anything missing. */
 const DEFAULT_SETTINGS_INPUT = { transcription: {}, render: {} };
+const TASK_MODEL_KEYS = ["listening", "watching", "imageGeneration", "taskModels", "taskModelConfigurations"] as const;
 
 type LocalProvider = "whispercpp" | "none";
 export type DefaultProvider = LocalProvider | (() => LocalProvider);
@@ -49,9 +50,10 @@ function forStorage(raw: string | undefined, previous: ServerSettings, merged: S
     stored.transcription = { ...(stored.transcription as ServerSettings["transcription"]), elevenLabs: null };
   }
   // Pickers replace their whole selection, including its tuning, only when changed.
-  for (const key of ["listening", "watching", "imageGeneration", "taskModels"] as const) {
+  for (const key of TASK_MODEL_KEYS) {
     if (patch[key] === undefined && original[key] != null) stored[key] = original[key];
   }
+  if (patch.taskModelConfigurations === null) delete stored.taskModelConfigurations;
   // Older releases sharing this library treat every task as a hand-off and accept only 20.
   // Keep the automatic reviewer outside that list on disk so they can still read and save settings.
   if (patch.taskModels !== undefined) {
@@ -62,6 +64,8 @@ function forStorage(raw: string | undefined, previous: ServerSettings, merged: S
 }
 
 export class SettingsRepo {
+  /** When linking is available, record model revisions in the same transaction as the choices. */
+  onTaskModelsChanged?: (previous: ServerSettings, next: ServerSettings) => void;
   private cache: ServerSettings | null = null;
   private raw?: string;
   private revision = 0;
@@ -156,6 +160,9 @@ export class SettingsRepo {
       // A first save also passes through the policy revision trigger.
       if (this.raw === undefined) this.db.prepare("INSERT INTO settings (id, json) VALUES (1, ?)").run(JSON.stringify(previous));
       this.db.prepare("UPDATE settings SET json = ? WHERE id = 1").run(JSON.stringify(forStorage(this.raw, previous, merged, patch)));
+      if (this.onTaskModelsChanged && TASK_MODEL_KEYS.some(key => key in patch)) {
+        this.onTaskModelsChanged(previous, this.get());
+      }
     });
     return this.get();
   }

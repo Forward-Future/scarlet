@@ -2,6 +2,7 @@
  * Task models: kinds of work the editor gives to a model of their choosing (Settings → Models). The model running a
  * request hands each piece of such work to that model (`hand_off`), and its edits join the request.
  */
+import { contentHash } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import { AgentEffort, AgentOptionId, ModelTuning } from "./agents.js";
 
@@ -40,6 +41,35 @@ export const DEFAULT_TASK_MODELS: TaskModelType[] = [
 export const REVIEW_TASK_ID = "scarlet-final-review";
 
 export const TASK_MODELS_MAX = 20;
+
+/** A complete snapshot of the Task models card. Never include accounts or other saved configurations. */
+export const TaskModelChoices = z.object({
+  listening: MediaModelSetting,
+  watching: MediaModelSetting,
+  imageGeneration: MediaModelSetting,
+  taskModels: z.array(TaskModelType).max(TASK_MODELS_MAX + 1).refine(types => {
+    const reviews = types.filter(t => t.id === REVIEW_TASK_ID).length;
+    return reviews <= 1 && types.length - reviews <= TASK_MODELS_MAX;
+  }, "Choose up to one reviewer in addition to the editing tasks."),
+});
+export type TaskModelChoices = z.infer<typeof TaskModelChoices>;
+
+export const TaskModelConfiguration = z.object({
+  id: z.string().regex(/^[a-z0-9]{12}$/),
+  name: z.string().trim().min(1).max(60),
+  settings: TaskModelChoices,
+});
+export type TaskModelConfiguration = z.infer<typeof TaskModelConfiguration>;
+
+/** A sync report confirms both current choices and all saved configurations, regardless of their display order. */
+export function taskModelRevision({ listening, watching, imageGeneration, taskModels, taskModelConfigurations }: TaskModelChoices & {
+  taskModelConfigurations?: TaskModelConfiguration[];
+}): string {
+  const choices = { listening, watching, imageGeneration, taskModels };
+  if (!taskModelConfigurations?.length) return contentHash(choices);
+  const sorted = [...taskModelConfigurations].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  return contentHash({ ...choices, taskModelConfigurations: sorted });
+}
 
 /** A model as a task type saves it: "agent:model", with nothing after the colon for the CLI's own default. */
 export function taskModelKey(choice: { agent: string; model?: string }): string {

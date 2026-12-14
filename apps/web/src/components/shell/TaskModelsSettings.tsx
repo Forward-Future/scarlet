@@ -1,11 +1,18 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { REVIEW_TASK_ID, TASK_MODELS_MAX, taskModelChoice, taskModelId, type AgentHost, type AgentId, type TaskModelType } from "@scarlet/shared";
+import { newId } from "@scarlet/timeline";
+import { REVIEW_TASK_ID, TASK_MODELS_MAX, taskModelChoice, taskModelRevision, type ServerSettings, type TaskModelSyncView, type AgentHost, type AgentId, type TaskModelType } from "@scarlet/shared";
 import { AGENT_LABEL, onlineAgents, useHostsStore, type OnlineAgent } from "../../stores/hosts";
 import { hiddenModelChoices, modelChoices, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
+import { describeModelSync } from "../../lib/librarySync";
+import { SyncStatusView } from "../ui/SyncStatus";
+import { ModelPickerFooter } from "../agent/ModelSelectorPicker";
 import { TaskModelPicker } from "../agent/TaskModelPicker";
 import { isComposing } from "../../lib/hotkeys";
 import { ConfirmDialog, Icon, InlineError } from "../ui/primitives";
 import { MediaModelRows } from "./ListeningSettings";
+import { sameComputer } from "../../lib/computerApi";
+import { saveSettings } from "../../lib/settingsSaves";
+import { TaskModelConfigurations } from "./TaskModelConfigurations";
 import { useServerSetting } from "./useServerSetting";
 
 /** A model's plain name, as the hosts signed in to it call it: its label, else its id, else its agent's name. */
@@ -19,17 +26,44 @@ export function taskModelName(hosts: readonly AgentHost[], by: { agent: string; 
  * hear audio or watch video, a built-in final review, plus editable editing tasks (Motion graphics, and any the editor adds) whose work the
  * main model hands off.
  */
-export function TaskModelsSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
+export function TaskModelsSettings({ onSignIn, sync, syncFailed = false }: {
+  onSignIn?: () => void;
+  sync?: TaskModelSyncView;
+  syncFailed?: boolean;
+} = {}) {
   const { hosts, customOpenaiModels, customClaudeModels, customGeminiModels, status } = useHostsStore();
   const prefs = useModelPreferences();
   const listening = useServerSetting("listening");
   const watching = useServerSetting("watching");
   const imageGeneration = useServerSetting("imageGeneration");
-  const { value, error, choose } = useServerSetting("taskModels");
+  const tasks = useServerSetting("taskModels");
+  const { value, error, choose, busy } = tasks;
+  const configurations = useServerSetting("taskModelConfigurations");
+  const [committing, setCommitting] = useState(false);
   const [focusId, setFocusId] = useState<string>();
   // Delete asks first, as every press that deletes does.
   const [deleting, setDeleting] = useState<TaskModelType>();
   if (!value) return error ? <InlineError>{error}</InlineError> : null;
+  const saving = committing || busy || listening.busy || watching.busy || imageGeneration.busy;
+  const choices = listening.value && watching.value && imageGeneration.value
+    ? { listening: listening.value, watching: watching.value, imageGeneration: imageGeneration.value, taskModels: value }
+    : undefined;
+  const revision = sync && !saving && choices && configurations.value !== null
+    ? taskModelRevision({ ...choices, taskModelConfigurations: configurations.value }) : undefined;
+  const commit = async (edit: (current: ServerSettings) => Partial<ServerSettings>) => {
+    const current = sameComputer();
+    setCommitting(true);
+    try {
+      const { settings } = await saveSettings(edit);
+      if (!current()) return;
+      for (const field of [listening, watching, imageGeneration, tasks, configurations]) field.accept(settings);
+      useHostsStore.getState().applyModelSettings(settings);
+    } finally {
+      setCommitting(false);
+    }
+  };
+  const display = describeModelSync(sync, revision, syncFailed);
+  const syncLabel = display && <SyncStatusView display={display} />;
   const editable = value.filter(type => type.id !== REVIEW_TASK_ID);
   const review: TaskModelType = value.find(type => type.id === REVIEW_TASK_ID) ?? {
     id: REVIEW_TASK_ID, name: "Review", description: "", model: "same",
@@ -37,7 +71,7 @@ export function TaskModelsSettings({ onSignIn }: { onSignIn?: () => void } = {})
   const agents = onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
   // The selector shows the models the editor shows in the chat's, and the one already chosen for a row.
   const all = modelChoices(agents);
-  const save = (next: TaskModelType[]) => void choose(next);
+  const save = (edit: (rows: TaskModelType[]) => TaskModelType[]) => void choose(edit(value), sync ? edit : undefined);
   const clean = (type: TaskModelType): TaskModelType => ({
     id: type.id,
     name: type.name,
@@ -46,11 +80,12 @@ export function TaskModelsSettings({ onSignIn }: { onSignIn?: () => void } = {})
     ...(type.model !== "same" && type.effort ? { effort: type.effort } : {}),
     ...(type.model !== "same" && type.serviceTier ? { serviceTier: type.serviceTier } : {}),
   });
-  const update = (id: string, patch: Partial<TaskModelType>) => save(value.map(t => t.id === id ? clean({ ...t, ...patch }) : t));
+  const update = (id: string, patch: Partial<TaskModelType>) => save(rows => rows.map(t => t.id === id ? clean({ ...t, ...patch }) : t));
   const add = () => {
-    const id = taskModelId("New task", value.map(t => t.id));
+    // Two computers can each add their first task while disconnected.
+    const id = `task-${newId()}`;
     setFocusId(id);
-    save([...value, { id, name: "New task", description: "", model: "same" }]);
+    save(rows => [...rows, { id, name: "New task", description: "", model: "same" }]);
   };
   const hidden = hiddenModelChoices(prefs, all);
   const choicesFor = (type: TaskModelType) => all.filter(c => !hidden.has(c) || c.key === type.model);
@@ -60,20 +95,27 @@ export function TaskModelsSettings({ onSignIn }: { onSignIn?: () => void } = {})
     return saved && { ...saved, name: taskModelName(hosts, saved) };
   };
   return (
+    <ModelPickerFooter.Provider value={syncLabel}>
     <section className="card task-models-card" aria-labelledby="task-models-heading">
       <div className="task-models-head">
-        <h2 id="task-models-heading">Task models</h2>
+        <div className="section-title-with-sync flex-wrap">
+          <h2 id="task-models-heading">Task models</h2>
+          {syncLabel && <span role="status" className="inline-flex">{syncLabel}</span>}
+        </div>
         <p>Choose which models hear audio, watch video, generate images, or take over specific kinds of edits.</p>
+        {choices && configurations.value !== null && <TaskModelConfigurations choices={choices} configurations={configurations.value ?? []}
+          linked={!!sync?.peers.length} busy={saving} commit={commit} />}
+        {configurations.error && <InlineError>{configurations.error}</InlineError>}
       </div>
 
-      <div className="task-models-group">
+      <div className="task-models-group" inert={committing}>
         <h3 className="eyebrow task-models-group-head">Audio, video &amp; images</h3>
         <ul className="task-models-list" aria-label="Audio, video and image models">
           <MediaModelRows listening={listening} watching={watching} imageGeneration={imageGeneration} onSignIn={onSignIn} />
         </ul>
       </div>
 
-      <div className="task-models-group">
+      <div className="task-models-group" inert={committing}>
         <h3 className="eyebrow task-models-group-head">Editing tasks</h3>
         <ul className="task-models-list" aria-label="Task models">
           {editable.map(type => (
@@ -89,8 +131,11 @@ export function TaskModelsSettings({ onSignIn }: { onSignIn?: () => void } = {})
             <div className="task-model-pick">
               <TaskModelPicker id="automatic-review-model" label="Model for Review" value={review.model}
                 effort={review.effort} serviceTier={review.serviceTier} choices={choicesFor(review)} agents={agents}
-                missing={missingFor(review)} onChange={next => save(next.model === "same" ? editable
-                  : [...editable, clean({ ...review, model: next.model, effort: next.effort, serviceTier: next.serviceTier })])} />
+                missing={missingFor(review)} onChange={next => save(rows => {
+                  const tasks = rows.filter(t => t.id !== REVIEW_TASK_ID);
+                  return next.model === "same" ? tasks
+                    : [...tasks, clean({ ...review, model: next.model, effort: next.effort, serviceTier: next.serviceTier })];
+                })} />
             </div>
           </li>
         </ul>
@@ -104,8 +149,9 @@ export function TaskModelsSettings({ onSignIn }: { onSignIn?: () => void } = {})
       {error && <div className="mt-2"><InlineError>{error}</InlineError></div>}
       {deleting && <ConfirmDialog open danger onClose={() => setDeleting(undefined)} title={`Delete “${deleting.name}”?`} confirmLabel="Delete"
         body="Scarlet stops handing this kind of work to a separate model. Your main model handles it instead."
-        onConfirm={() => save(value.filter(t => t.id !== deleting.id))} />}
+        onConfirm={() => save(rows => rows.filter(t => t.id !== deleting.id))} />}
     </section>
+    </ModelPickerFooter.Provider>
   );
 }
 
@@ -120,12 +166,13 @@ function TaskModelRow({ type, choices, agents, missing, focus, onFocused, onChan
   onChange(patch: Partial<TaskModelType>): void;
   onDelete(): void;
 }) {
-  const [name, setName] = useState(type.name);
-  const [description, setDescription] = useState(type.description);
+  // A linked edit can arrive while the editor is typing. Only untouched fields follow it immediately.
+  const [draftName, setName] = useState<string>();
+  const [draftDescription, setDescription] = useState<string>();
+  const name = draftName ?? type.name;
+  const description = draftDescription ?? type.description;
   const nameField = useRef<HTMLInputElement>(null);
   const descriptionField = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => setName(type.name), [type.name]);
-  useEffect(() => setDescription(type.description), [type.description]);
   useEffect(() => {
     if (!focus) return;
     nameField.current?.focus();
@@ -150,13 +197,12 @@ function TaskModelRow({ type, choices, agents, missing, focus, onFocused, onChan
   const saveName = () => {
     const next = name.trim();
     // A name can't be empty: an emptied one goes back to what it was.
-    if (!next) return setName(type.name);
-    setName(next);
-    if (next !== type.name) onChange({ name: next });
+    setName(undefined);
+    if (next && next !== type.name) onChange({ name: next });
   };
   const saveDescription = () => {
     const next = description.replace(/\s+/g, " ").trim();
-    setDescription(next);
+    setDescription(undefined);
     if (next !== type.description) onChange({ description: next });
   };
   const onFieldKeyDown = (e: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
@@ -169,8 +215,8 @@ function TaskModelRow({ type, choices, agents, missing, focus, onFocused, onChan
       // Esc puts the field back as it was saved, and stops there instead of leaving Settings.
       e.preventDefault();
       e.stopPropagation();
-      if (e.currentTarget === nameField.current) setName(type.name);
-      else setDescription(type.description);
+      if (e.currentTarget === nameField.current) setName(undefined);
+      else setDescription(undefined);
     }
   };
   const shownName = type.name;

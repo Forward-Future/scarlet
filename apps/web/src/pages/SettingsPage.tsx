@@ -540,7 +540,7 @@ export type SettingsTab = (typeof tabs)[number];
 // Old links to tabs that were folded into another one.
 const movedTabs: Record<string, string> = { "#tools": "/settings/skills", "#storage": "/settings#usage", "#actions": "/settings/skills", "#accounts": "/settings#models" };
 // Links to one card keep their hash, so the card can scroll itself into view, and open the section it's in.
-const cardTabs: Record<string, string> = { "#parallel": "advanced", "#hosts": "models", "#youtube": "models", "#linked-settings": "connections" };
+const cardTabs: Record<string, string> = { "#parallel": "advanced", "#hosts": "models", "#youtube": "connectors", "#linked-settings": "connections" };
 
 // Normally the shell already read preferences. Reserve room for the server-backed
 // cards on a cold entry. Local controls stay usable even if that read fails.
@@ -574,7 +574,11 @@ export function SettingsPage() {
   useEffect(() => {
     const refresh = () => setRevision(n => n + 1);
     window.addEventListener("scarlet:media-preferences", refresh);
-    return () => window.removeEventListener("scarlet:media-preferences", refresh);
+    window.addEventListener("scarlet:reconnected", refresh);
+    return () => {
+      window.removeEventListener("scarlet:media-preferences", refresh);
+      window.removeEventListener("scarlet:reconnected", refresh);
+    };
   }, []);
   useLayoutEffect(() => {
     const selector = target ?? (hash === "#import-export" || hash === "#hosts" || hash === "#parallel" ? hash : null);
@@ -637,7 +641,7 @@ export function SettingsPage() {
   const skillsUnread = useSkillsStore(s => s.status === "idle");
   useEffect(() => { if (skillsUnread) void useSkillsStore.getState().load(); }, [skillsUnread]);
   // Where this computer can't be linked to others, Linked computers would be an empty page, so it isn't listed.
-  const { view: devices } = useDeviceList();
+  const { view: devices, error: deviceError } = useDeviceList();
   const canLink = devicesAvailable && devices?.state !== "unavailable";
   const learnEnabled = useUiStore(s => !!s.alphaFeatures.learnFromVideos);
   const listed = (t: SettingsTab) => (t.id !== "connections" || canLink) && (t.id !== "learn" || learnEnabled);
@@ -717,13 +721,20 @@ export function SettingsPage() {
               <>
                 <ModelSettings />
                 <SettingsCards height={480}>
-                  <SettingsRevision.Provider value={revision}><TaskModelsSettings /></SettingsRevision.Provider>
+                  <SettingsRevision.Provider value={revision}>
+                    <TaskModelsSettings sync={devices?.librarySync?.taskModelSync} syncFailed={!!deviceError} />
+                  </SettingsRevision.Provider>
                 </SettingsCards>
                 <ProviderSettings />
+              </>
+            )}
+            {tab === "connectors" && (
+              <>
+                <DriveConnection />
+                <NarrationConnection />
                 <YouTubeSettings />
               </>
             )}
-            {tab === "connectors" && <><DriveConnection /><NarrationConnection /></>}
             {tab === "media" && (
               <>
                 <FfmpegSetupCard />

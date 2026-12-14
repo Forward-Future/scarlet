@@ -426,6 +426,16 @@ it("keeps the project's connection open through Settings, which hears this compu
   here.hear({ type: "skill.updated", skill: { ...skill, id: "skl_here" } });
   expect(named("skl_here")).toBe(true);
 
+  const refresh = vi.fn();
+  const load = vi.spyOn(useHostsStore.getState(), "load").mockResolvedValue();
+  window.addEventListener("scarlet:media-preferences", refresh);
+  onTestFinished(() => window.removeEventListener("scarlet:media-preferences", refresh));
+  project.hear({ type: "task_models.updated" });
+  expect(refresh).not.toHaveBeenCalled();
+  here.hear({ type: "task_models.updated" });
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(load).toHaveBeenCalledOnce();
+
   // Lost, this computer's connection is made again, and the project's never notices.
   here.drop();
   vi.advanceTimersByTime(5_000);

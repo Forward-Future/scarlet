@@ -40,7 +40,8 @@ export function useServerSetting<K extends keyof ServerSettings>(key: K) {
     }).catch(e => { if (current) setError(errorMessage(e)); });
     return () => { current = false; };
   }, [key, revision]);
-  const choose = async (next: ServerSettings[K]) => {
+  // A linked list may have changed since it was shown. Replay only the editor's operation on the latest list.
+  const choose = async (next: ServerSettings[K], edit?: (current: ServerSettings[K]) => ServerSettings[K]) => {
     const turn = ++latest.current;
     const current = sameComputer();
     setValue(next);
@@ -49,7 +50,7 @@ export function useServerSetting<K extends keyof ServerSettings>(key: K) {
     try {
       const update: Partial<ServerSettings> = {};
       update[key] = next;
-      const savedSettings = (await saveSettings(update)).settings;
+      const savedSettings = (await saveSettings(edit ? settings => ({ ...update, [key]: edit(settings[key]) }) : update)).settings;
       const saved = savedSettings[key];
       confirmed.current = saved;
       if (current()) {
@@ -68,5 +69,13 @@ export function useServerSetting<K extends keyof ServerSettings>(key: K) {
       if (turn === latest.current) setBusy(false);
     }
   };
-  return { value, busy, error, choose };
+  // A single save can restore a group of settings. Older reads must not undo any part of it.
+  const accept = (settings: ServerSettings) => {
+    latest.current++;
+    confirmed.current = settings[key];
+    setValue(settings[key]);
+    setError("");
+    setBusy(false);
+  };
+  return { value, busy, error, choose, accept };
 }

@@ -118,6 +118,10 @@ export function dispatchWsEvent(ev: WsEvent) {
     case "youtube.upload.updated":
       useYouTubeStore.getState().applyUpload(ev.upload);
       return;
+    case "task_models.updated":
+      void useHostsStore.getState().load();
+      window.dispatchEvent(new Event("scarlet:media-preferences"));
+      return;
     case "devices.updated":
       window.dispatchEvent(new CustomEvent("scarlet:device-change", { detail: ev.type }));
       return;
@@ -307,7 +311,7 @@ export function reconnectRealtime(force = false) {
 
 /** What a computer reports of itself rather than of a project: the lists Settings shows. */
 const OWN_NEWS: ReadonlySet<WsEvent["type"]> = new Set<WsEvent["type"]>(["host.updated", "skill.updated", "style_guide.updated",
-  "style_guide.deleted", "learn_session.updated", "learn_session.deleted", "youtube.connection.updated", "youtube.upload.updated", "devices.updated"]);
+  "style_guide.deleted", "learn_session.updated", "learn_session.deleted", "youtube.connection.updated", "youtube.upload.updated", "devices.updated", "task_models.updated"]);
 
 /**
  * A linked project keeps its own connection. This one carries local import requests and, while Settings is open,
