@@ -10,7 +10,7 @@ function footage() {
   return reviewed;
 }
 
-function repair(reviewed: Timeline, before: Timeline, at: number, pictureScope?: TimeRange[]) {
+function proposal(reviewed: Timeline, before: Timeline, at: number, pictureScope?: TimeRange[]) {
   const ctx = { repos: {
     versions: { get: () => ({ timeline: reviewed }) },
     projects: { header: () => ({ settings: { fps: 30 } }) },
@@ -19,10 +19,13 @@ function repair(reviewed: Timeline, before: Timeline, at: number, pictureScope?:
     reviewId: "check", version: reviewed.version, pictureScope, asked: "Add graphics", answers: [],
     findings: [{ start: at, check: "Check the picture here." }],
   } } } as Task;
-  return (start: number, end: number, fullTimeline = false) => {
-    const ops: TimelineOp[] = [{ op: "rippleDelete", start, end }];
+  return (ops: TimelineOp[], fullTimeline = false) =>
     guardReviewRepair(ctx, task, before.version, before, applyOps(before, ops), fullTimeline ? undefined : ops);
-  };
+}
+
+function repair(...args: Parameters<typeof proposal>) {
+  const check = proposal(...args);
+  return (start: number, end: number, fullTimeline = false) => check([{ op: "rippleDelete", start, end }], fullTimeline);
 }
 
 it("clips repair handles to the marked picture range, preserving handles on an unmarked pass", () => {
@@ -61,4 +64,77 @@ it("does not move a repair from a deleted placement onto another copy of the foo
   before.version = "later";
   const cut = repair(tl, before, 2, [{ start: 1, end: 4 }]);
   expect(() => cut(2, 2.5)).toThrow(/reported passages/);
+});
+
+const card = (at: number, length = 2): TimelineOp => ({
+  op: "addClip", trackId: "v1", clip: makeMediaClip("exhibit", 0, length, at),
+});
+
+it.each([false, true])("checks the whole visual change, including both ends of a move (full timeline %s)", full => {
+  const tl = footage();
+  const overlay = makeMediaClip("exhibit", 0, 2, 53);
+  tl.tracks[0]!.clips.push(overlay);
+  const check = proposal(tl, tl, 54, [{ start: 21, end: 55 }]);
+  const move = (timelineIn: number): TimelineOp => ({ op: "moveClip", clipId: overlay.id, timelineIn });
+  expect(() => check([move(51)], full)).not.toThrow();
+  expect(() => check([move(56)], full)).toThrow(/reported passages/);
+  expect(() => check([card(54)], full)).toThrow(/reported passages/);
+  expect(() => check([card(50)], full)).toThrow(/reported passages/);
+  expect(() => check([card(51), card(56)], full)).toThrow(/reported passages/);
+  expect(() => check([card(58, 4)], full)).toThrow(/reported passages/);
+  expect(() => check([{ op: "addClip", trackId: "v1", clip: makeMediaClip("camera", 51, 53, 60) }], full)).toThrow(/reported passages/);
+  expect(() => check([{ op: "updateClip", clipId: overlay.id, patch: { opacity: 0.5 } }], full)).not.toThrow();
+  expect(() => check([{ op: "updateTrack", trackId: "v1", patch: { hidden: true } }], full)).toThrow(/reported passages/);
+});
+
+it.each([false, true])("allows a local reframe but not one spanning protected footage (full timeline %s)", full => {
+  const tl = footage();
+  const check = proposal(tl, tl, 34, [{ start: 21, end: 55 }]);
+  const raw = tl.tracks[0]!.clips[0]!.id;
+  const reframe = (clipId: string): TimelineOp => ({ op: "updateClip", clipId, patch: { transform: { x: 0.1 } } });
+  expect(() => check([reframe(raw)], full)).toThrow(/reported passages/);
+  expect(() => check([
+    { op: "splitClip", clipId: raw, at: 33, newClipId: "middle" },
+    { op: "splitClip", clipId: "middle", at: 36, newClipId: "last" },
+    reframe("middle"),
+  ], full)).not.toThrow();
+  expect(() => proposal(tl, tl, 34)([reframe(raw)], full)).not.toThrow();
+});
+
+it.each([false, true])("keeps visual repairs on the reviewed footage after a ripple (full timeline %s)", full => {
+  const tl = footage();
+  const before = applyOps(tl, [{ op: "rippleDelete", start: 0, end: 5 }]);
+  before.version = "later";
+  const check = proposal(tl, before, 54, [{ start: 21, end: 55 }]);
+  expect(() => check([card(48)], full)).not.toThrow();
+  expect(() => check([card(53)], full)).toThrow(/reported passages/);
+  const cut: TimelineOp = { op: "rippleDelete", start: 46, end: 47 };
+  expect(() => check([cut, card(47)], full)).not.toThrow();
+  expect(() => check([cut, card(48)], full)).toThrow(/reported passages/);
+  const gap = (at: number): TimelineOp => ({ op: "rippleInsertGap", at, duration: 1 });
+  expect(() => check([gap(48), card(48, 1)], full)).not.toThrow();
+  expect(() => check([gap(54)], full)).toThrow(/reported passages/);
+});
+
+it("keeps a new shot inserted since the review out of the repair", () => {
+  const tl = footage();
+  const before = applyOps(tl, [{ op: "rippleInsertGap", at: 34, duration: 1 }, card(34, 1)]);
+  before.version = "later";
+  const check = proposal(tl, before, 34, [{ start: 21, end: 55 }]);
+  expect(() => check([card(32)], true)).not.toThrow();
+  expect(() => check([card(33)], true)).toThrow(/reported passages/);
+  expect(() => check([card(35)], true)).not.toThrow();
+});
+
+it("keeps questions attached to the reviewed passage and lets existing markers follow a cut", () => {
+  const tl = footage();
+  tl.markers.push({ id: "chapter", time: 58, text: "Credits", kind: "chapter", resolved: false });
+  const check = proposal(tl, tl, 54, [{ start: 21, end: 55 }]);
+  const question = (time: number): TimelineOp => ({
+    op: "addMarker", marker: { id: "question", time, text: "Which exhibit?", kind: "todo", resolved: false },
+  });
+  expect(() => check([question(52)])).not.toThrow();
+  expect(() => check([question(55)])).toThrow(/reported passages/);
+  expect(() => check([{ op: "updateMarker", markerId: "chapter", patch: { time: 52 } }], true)).toThrow(/reported passages/);
+  expect(() => check([{ op: "rippleDelete", start: 52, end: 53 }], true)).not.toThrow();
 });

@@ -923,6 +923,17 @@ it("reviews and repairs omissions between separated visuals throughout the marke
   expect(repairFindings()).toEqual([first, inside, { ...clipped, end: 55 }]);
   expect(reviewRepairs()[0]!.context.reviewRepair?.pictureScope).toEqual(final.scope);
   expect(ctx.repos.tasks.get(task.id)!.reviewPlayback?.unwatched).toEqual(final.scope);
+
+  const repair = saveTask(ctx, { ...reviewRepairs()[0]!, state: "running" });
+  const before = head().version;
+  const place = (at: number) => proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: repair.id, intent: "requested", description: "Show the reply", skipRender: true,
+    ops: [{ op: "addClip", trackId: "v2", clip: { id: "reply", kind: "media", mediaId: "card", timelineIn: at, sourceIn: 0, sourceOut: 2 } }],
+  });
+  expect(() => place(57)).toThrow(/reported passages/);
+  expect(() => place(40)).toThrow(/reported passages/);
+  expect(head().version).toBe(before);
+  expect(place(34).change).toMatchObject({ state: "approved", autoApplied: true });
 });
 
 it("pairs the shot after a reading with the move into the next visual, even across a long introduction", () => {

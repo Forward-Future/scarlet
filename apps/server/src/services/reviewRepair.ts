@@ -1,5 +1,8 @@
 import { mapSpotAcrossTimelines, requestText, selectedRange, type Task } from "@scarlet/shared";
-import { sameJson, subtractRanges, timelineDuration, unplayedRanges, type Timeline, type TimelineOp, type TimeRange } from "@scarlet/timeline";
+import {
+  applyOps, changedSpots, makeTimeMap, mergeRanges, sameJson, subtractRanges, timelineDuration, unplayedRanges,
+  type Timeline, type TimelineOp, type TimeRange,
+} from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict, HttpError } from "../errors.js";
 import { assertSelectedModelsAvailable } from "./modelValidation.js";
@@ -125,4 +128,46 @@ export function guardReviewRepair(ctx: Ctx, task: Task, head: string, before: Ti
   const allowed = before.version === repair.version ? mapped : subtractRanges(mapped, unplayedRanges(before, reviewed, fps));
   const outside = (ops && rippleOutsideSelection(before, ops, allowed)) ?? removalOutsideSelection(before, after, allowed);
   if (outside) throw badRequest("cut_scope", "A final review repair can only remove footage in the reported passages. Check their current locations.");
+  if (repair.pictureScope && changesOutsidePassages(before, after, allowed, fps)) {
+    throw badRequest("cut_scope", "A marked visual repair can only change the reported passages. Check their current locations and keep the whole change inside them.");
+  }
+}
+
+/** Compare the actual result, including full timelines. Moving a shot or adding a copy must not
+ * carry permission along with its source. Only a ripple inside a passage can move its clock. */
+function changesOutsidePassages(before: Timeline, after: Timeline, allowed: TimeRange[], fps = 30) {
+  const epsilon = 1e-6;
+  const passages = mergeRanges(allowed, epsilon);
+  const contains = (start: number, end: number) =>
+    passages.some(r => r.start <= start + epsilon && end <= r.end + epsilon);
+  const delta = timelineDuration(after) - timelineDuration(before);
+  const ripples: TimelineOp[] = [];
+  if (Math.abs(delta) > epsilon) {
+    // Read insertions as cuts in reverse. Only a stretch whose two neighbours meet on
+    // the shorter edit is a ripple. Work backwards so each join is still in the input clock.
+    const [longer, shorter] = delta < 0 ? [before, after] : [after, before];
+    const map = makeTimeMap(longer, shorter, fps);
+    const longEnd = timelineDuration(longer), shortEnd = timelineDuration(shorter);
+    for (const removed of unplayedRanges(longer, shorter, fps).reverse()) {
+      const at = removed.start <= epsilon ? 0 : map(removed.start, "left");
+      const right = removed.end >= longEnd - epsilon ? shortEnd : map(removed.end, "right");
+      if (at === null || right === null || Math.abs(at - right) > epsilon) continue;
+      const duration = removed.end - removed.start;
+      const start = delta < 0 ? removed.start : at;
+      if (!contains(start, start + duration)) return true;
+      ripples.push(delta < 0 ? { op: "rippleDelete", ...removed } : { op: "rippleInsertGap", at, duration });
+      const shift = delta < 0 ? -duration : duration;
+      for (const r of passages) {
+        if (r.start > start + epsilon) r.start += shift;
+        if (r.end > start + epsilon) r.end += shift;
+      }
+    }
+  }
+  const aligned = ripples.length ? applyOps(before, ripples) : before;
+  // A question can add a to-do without changing any frames. The end of a passage is exclusive.
+  const protectedMarkers = (tl: Timeline) => tl.markers.filter(m =>
+    !passages.some(r => r.start <= m.time + epsilon && m.time < r.end && (m.end ?? m.time) <= r.end + epsilon));
+  if (!sameJson(protectedMarkers(aligned), protectedMarkers(after))) return true;
+  return changedSpots(aligned, after, { gap: 0, fps, fixedClock: true })
+    .some(spot => !contains(spot.before.start, spot.before.end) || !contains(spot.after.start, spot.after.end));
 }
