@@ -321,6 +321,18 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .cut-preview:not([data-expanded="true"]):has(.timeline-foot) .watch-monitor .monitor-clock { display: none; }
 .cut-preview:not([data-expanded="true"]):has(.timeline-foot) .watch-monitor .monitor-playback { padding-right: 2px; }
 .monitor-clock { color: var(--color-muted); font: 11px var(--font-time); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.monitor-source {
+  cursor: help;
+  flex: none;
+  margin-inline: 4px 6px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgb(255 255 255 / 9%);
+  color: var(--color-muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
 .monitor-clock strong { font-weight: 500; color: var(--color-fg); }
 /* Unified monitor loading presentation for slow cut loads, cold renders, and pause-to-apply catch-ups:
    brief outgoing-frame hold, dimmed lead-in still, and one centered frosted progress card. */
@@ -489,6 +501,11 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
 .watch-monitor { position: relative; aspect-ratio: var(--picture-aspect); container-type: size; }
 .video-surface { position: absolute; inset: 0; display: grid; place-items: center; grid-template: 100% / 100%; }
 .video-frame { position: relative; width: min(100%, calc(100cqh * var(--picture-aspect))); aspect-ratio: var(--picture-aspect); }
+@container (max-width: 340px) {
+  /* Keep the source label clear of the controls on narrow pictures. */
+  .cut-preview:not([data-expanded]) .watch-monitor:has(.monitor-source) .monitor-playback { left: auto; right: calc(50% + 4px); max-width: none; }
+  .cut-preview:not([data-expanded]) .watch-monitor:has(.monitor-source) .monitor-controls { left: calc(50% + 4px); right: auto; }
+}
 @container (max-width: 150px) {
   /* Keep the play button and right-side controls separated even under an ultra-narrow portrait frame. */
   .cut-preview:not([data-expanded="true"]) .watch-monitor .monitor-playback { left: auto; right: calc(50% + 20px); max-width: none; }
@@ -510,18 +527,24 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
   }
   .video-frame:hover::after { opacity: 1; }
 }
-/* Full screen shows only the picture on black; the player's two pills and the pointer wait on stillness, and return on movement, focus or the open speed menu. */
+/* Full screen keeps the scrubber against the picture, even when the controls fade.
+   Reserve its row and move it up through any letterboxing below the image. */
 .cut-preview[data-expanded="true"] .watch-viewport {
-  padding-bottom: 0;
+  padding-bottom: var(--monitor-review-height);
+}
+.cut-preview[data-expanded="true"] .watch-viewport > .review-bar {
+  transform: translateY(min(0px, (100cqw / var(--picture-aspect) - 100cqh) / 2));
 }
 .cut-preview[data-expanded="true"] .watch-monitor {
   width: 100%; height: 100%; aspect-ratio: auto;
   /* The whole screen stays clickable. Inset the controls by the black bars, leaving enough
      room for the clock and speed buttons side by side on very narrow footage. */
   --controls-bottom: calc(10px + max(0px, (100cqh - 100cqw / var(--picture-aspect)) / 2));
-  --controls-side: calc(10px + max(0px, (100cqw - max(360px, 100cqh * var(--picture-aspect))) / 2));
+  --controls-side: calc(10px + max(0px, (100cqw - max(var(--controls-min-width, 360px), 100cqh * var(--picture-aspect))) / 2));
   background: #000; border: 0; overflow: hidden;
 }
+/* Leave room for the source label alongside the full-screen clock on portrait footage. */
+.cut-preview[data-expanded="true"] .watch-monitor:has(.monitor-source) { --controls-min-width: 480px; }
 .cut-preview[data-expanded="true"] .watch-monitor .monitor-playback {
   top: auto; bottom: var(--controls-bottom); left: var(--controls-side);
 }

@@ -5,6 +5,8 @@ import baseCss from "../src/index.css?inline";
 import workspaceCss from "../src/workspace.css?inline";
 import simpleCss from "../src/simple.css?inline";
 import reviewCss from "../src/components/review/ReviewBar.css?inline";
+import scrubberCss from "../src/pages/simple/pictureFirstScrubber.css?inline";
+import pictureCss from "../src/pages/simple/pictureFirst.css?inline";
 
 type PlayerExample = { aspect: number; markup: string; expanded?: boolean };
 
@@ -13,9 +15,9 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
   // Give each size its own stage so a measurement never depends on reflow after resizing another case.
   const stages = examples.flatMap(({ aspect, markup, expanded }) =>
     (expanded ? ["fullscreen"] : ["tall", "wide", "short"]).map(shape =>
-      `<div class="workspace-stage simple-stage" data-shape="${shape}" data-aspect="${aspect}">${markup}</div>`));
+      `<div data-workspace class="workspace-stage simple-stage" data-shape="${shape}" data-aspect="${aspect}">${markup}</div>`));
   const html = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-    <style>${baseCss}\n${workspaceCss}\n${simpleCss}\n${reviewCss}
+    <style>${baseCss}\n${workspaceCss}\n${simpleCss}\n${reviewCss}\n${scrubberCss}\n${pictureCss}
       [data-shape] { position: absolute; top: 0; left: 0; }
       [data-shape=tall] { width: 800px; height: 780px; }
       [data-shape=wide] { width: 1050px; height: 480px; }
@@ -54,7 +56,7 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
       layouts.push({ aspect: Number(stage.dataset.aspect), shape: stage.dataset.shape, width, height,
         viewport: viewport.toJSON(), monitor: monitor.toJSON(), picture: picture.toJSON(),
         review: stage.querySelector(".review-bar")?.getBoundingClientRect().toJSON(), preview,
-        basic: !!stage.querySelector(".review-bar[data-basic]"),
+        basic: !!stage.querySelector(".review-bar[data-basic]"), raw: !!stage.querySelector(".monitor-source"),
         rail: stage.querySelector(".review-bar-slider")?.getBoundingClientRect().toJSON(),
         surface: rect(".video-surface").toJSON(),
         background: getComputedStyle(monitorElement).backgroundColor,
@@ -71,12 +73,10 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
     input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 90_000,
   });
   const layouts: { aspect: number; shape: string; width: number; height: number; viewport: DOMRect; monitor: DOMRect;
-    picture: DOMRect; review?: DOMRect; basic: boolean; rail?: DOMRect; surface: DOMRect; background: string; playbackOpacity: string; controlsOpacity: string;
+    picture: DOMRect; review?: DOMRect; basic: boolean; raw: boolean; rail?: DOMRect; surface: DOMRect; background: string; playbackOpacity: string; controlsOpacity: string;
     preview?: { waiting: DOMRect; ready: DOMRect };
     transportTop: number; timelineBottom: number; playback: DOMRect; controls: DOMRect }[] = JSON.parse(output);
   expect(layouts).toHaveLength(stages.length);
-  const CONTROLS_GAP = 8;
-  const CONTROLS_BAR = 42;
   for (const layout of layouts) {
     const { aspect, shape, width, height, viewport, monitor, picture, review, surface, playback, controls } = layout;
     const context = `${shape} aspect ${aspect} in a ${width}×${height} stage (viewport ${viewport.width}×${viewport.height})`;
@@ -86,18 +86,27 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
     expect(viewport.height, context).toBeGreaterThan(0);
     if (shape === "fullscreen") {
       near(monitor.width, width, "fullscreen monitor width");
-      near(monitor.height, height, "fullscreen monitor height");
+      expect(layout.basic, context).toBe(true);
+      near(monitor.height + review!.height, height, "fullscreen monitor and scrubber height");
+      near(review!.top, picture.bottom, "fullscreen scrubber flush with picture");
+      near(layout.rail!.left, picture.left, "fullscreen scrubber left edge");
+      near(layout.rail!.right, picture.right, "fullscreen scrubber right edge");
+      expect(layout.rail!.bottom, context).toBeLessThanOrEqual(height + 1);
       // Fullscreen overlays play and controls inside the bottom corners of the picture.
       expect(playback.bottom, context).toBeLessThanOrEqual(monitor.bottom);
       expect(controls.bottom, context).toBeLessThanOrEqual(monitor.bottom);
-      near(playback.left - picture.left, 10, "fullscreen playback left inset");
-      near(picture.right - controls.right, 10, "fullscreen controls right inset");
+      // When the picture is too narrow, the controls share the surrounding black bars.
+      const controlsWidth = Math.max(picture.width, layout.raw ? 480 : 360);
+      const inset = 10 + Math.max(0, (width - controlsWidth) / 2);
+      near(playback.left, inset, "fullscreen playback left inset");
+      near(width - controls.right, inset, "fullscreen controls right inset");
       near(picture.bottom - playback.bottom, 10, "fullscreen playback bottom inset");
       near(picture.bottom - controls.bottom, 10, "fullscreen controls bottom inset");
       expect(playback.right, context).toBeLessThan(controls.left);
       continue;
     }
-    const availableHeight = viewport.height - CONTROLS_BAR - (review?.height ?? 0);
+    const controlsGap = layout.basic ? 2 : 8;
+    const availableHeight = viewport.height - 34 - controlsGap - (review?.height ?? 0);
     const fittedWidth = Math.min(viewport.width, availableHeight * aspect);
     const fittedHeight = fittedWidth / aspect;
     near(monitor.width, fittedWidth, "monitor width");
@@ -108,7 +117,7 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
     near(picture.x + picture.width / 2, viewport.x + viewport.width / 2, "picture center x");
     if (review) {
       near(review.top, picture.bottom, "review bar flush with the picture");
-      near(review.height, layout.basic ? 4 : 64, "scrubber height");
+      near(review.height, layout.basic ? 16 : 64, "scrubber height");
       near(review.width, picture.width, "review bar fits the picture");
       near(layout.rail!.left, picture.left, "scrubbing starts at the left edge of the picture");
       near(layout.rail!.right, picture.right, "scrubbing ends at the right edge of the picture");
@@ -120,19 +129,19 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
     // The video + controls unit is vertically centered inside the viewport.
     near(picture.top - viewport.top, viewport.bottom - controls.bottom, "vertical centering of video + controls");
     near(layout.timelineBottom, height, "timeline docked to the bottom of the window");
-    expect(layout.transportTop - controls.bottom, `${context}: clearance below controls`).toBeGreaterThanOrEqual(CONTROLS_GAP - 1);
+    expect(layout.transportTop - controls.bottom, `${context}: clearance below controls`).toBeGreaterThanOrEqual(7);
     // The picture floats: no monitor box backing behind it.
     const [, , , opacity = 1] = layout.background.match(/[\d.]+/g)!.map(Number);
     expect(opacity, `${context}: no monitor backing`).toBe(0);
     // Play, playback speed and full screen sit just below the video window, visible without hover and never overlapping.
     expect(Number(layout.playbackOpacity), `${context}: playback visible`).toBe(1);
     expect(Number(layout.controlsOpacity), `${context}: controls visible`).toBe(1);
-    near(playback.top - (review ?? picture).bottom, CONTROLS_GAP, "playback gap");
-    near(controls.top - (review ?? picture).bottom, CONTROLS_GAP, "controls gap");
+    near(playback.top - (review ?? picture).bottom, controlsGap, "playback gap");
+    near(controls.top - (review ?? picture).bottom, controlsGap, "controls gap");
     expect(playback.bottom, `${context}: playback above timeline`).toBeLessThanOrEqual(viewport.bottom + 1);
     expect(controls.bottom, `${context}: controls above timeline`).toBeLessThanOrEqual(viewport.bottom + 1);
     expect(playback.right, `${context}: play and speed/fullscreen never overlap`).toBeLessThan(controls.left);
-    if (picture.width > 150) {
+    if (picture.width > (layout.raw ? 340 : 150)) {
       near(playback.left, picture.left, "playback aligned with video left edge");
       near(controls.right, picture.right, "controls aligned with video right edge");
     }

@@ -2160,18 +2160,16 @@ export function Workspace() {
   };
   const latestActions = useRef(actions);
   latestActions.current = actions;
-  const overview = useMemo(() => {
-    // A save can arrive before its timeline. Keep scrubbing the video still on screen.
-    if (!timeline || !head) return undefined;
-    if (!showReviewBar) return { marks: undefined };
-    const marks = reviewBarMarks({ timeline, media, threads: ordered, reviews: backgroundReview, open: (thread, edit, part) => {
+  const reviewMarks = useMemo(() => {
+    // A save can arrive before its timeline. Keep the marks for the video still on screen.
+    if (!showReviewBar || !timeline || !head) return undefined;
+    return reviewBarMarks({ timeline, media, threads: ordered, reviews: backgroundReview, open: (thread, edit, part) => {
       latestActions.current.openEdit(thread, edit, undefined, true);
       setBarTarget({ threadId: thread.id, edit, part });
     } });
-    return { marks };
   }, [showReviewBar, timeline, head, media, ordered, backgroundReview]);
   // The red mark picks one decision, even when its row groups several edits or is already in Done.
-  const reviewingMark = !!barSelection && !!overview?.marks?.some(m => m.edit && editKey(m.edit) === editKey(barSelection.edit));
+  const reviewingMark = !!barSelection && !!reviewMarks?.some(m => m.edit && editKey(m.edit) === editKey(barSelection.edit));
   /** Keep: a combined row of the column keeps every edit under it. */
   function keepShown() {
     if (!reviewingEdit || !focusThread) return;
@@ -4107,7 +4105,7 @@ export function Workspace() {
           {/* An applied cut plays on the version before it, where the working cut's times don't hold, and a suggestion's
               dots are all its own: neither has dots beside its band. */}
           <CutPreview simple={{ markReview, seekFromMessage, typedTimes, displayClock, expandedCut, hasTopHeader: notesMode,
-            overview: onWorkingClock || displayClock || expandedCut || previewVersion === head ? overview : undefined,
+            reviewMarks: onWorkingClock || displayClock || expandedCut || previewVersion === head ? reviewMarks : undefined,
             notice: notesMode ? <NoteSavedNotice saved={noteSaved} boxBusy={written || speaking || !!rewordingItem} onEditInstead={saved => void editInsteadOfNote(saved)} onBackToEdit={backToVideo} onDone={() => setNoteSaved(undefined)} />
               : afterFallback && !source ? <div className="cut-fallback-notice" role="status">
                 <span>{afterSource?.version === head
