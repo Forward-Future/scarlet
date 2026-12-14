@@ -827,6 +827,11 @@ export const TaskPrompt = z.object({
   /** Launch the CLI with its own to-do tool on, so the plan it keeps reaches Scarlet (`plan` in capabilities.ts). */
   plan: z.boolean().optional(),
   /**
+   * Scarlet's tools (unprefixed) the run's helper agents may have, where its harness runs helpers (`HELPER_TOOLS` in
+   * capabilities.ts). Absent, the host gives the run no helpers.
+   */
+  helperTools: z.array(z.string()).optional(),
+  /**
    * What the host tells the model after refusing it a tool that isn't Scarlet's, with `{tool}` standing for the tool's
    * name. A host given none says it in its own words.
    */

@@ -595,31 +595,25 @@ it("records the agent's plan each time its harness changes it, and nothing else"
   app.ctx.bus.off("ws", heard);
 });
 
-it("launches no run with a to-do tool unless SCARLET_AGENT_CAPS turns one on, and then never a pass or a request about one cut", async () => {
+it("launches Claude Code and Codex runs with their own to-do tool, a pass too, unless SCARLET_AGENT_CAPS turns it off", async () => {
   const told = async (task: Task) => (await api<TaskPrompt>("GET", `/tasks/${task.id}/prompt`)).body;
-  // The chat shows what Scarlet is doing this moment, not a plan, so no harness is given its to-do tool or asked for steps.
+  // Off until 2026-12-13, when the chat stopped showing a plan; the tool is the model's to keep its steps.
   for (const agent of ["claude", "codex"] as const) {
     const prompt = await told(await claimed(agent));
-    expect(prompt.plan, agent).toBeUndefined();
-    expect(prompt.systemPrompt, agent).not.toContain("# Your steps");
+    expect(prompt.plan, agent).toBe(true);
+    expect(prompt.systemPrompt, agent).toContain(PLAN_STEPS);
   }
-  // Turned on where the engine runs, a request with no stages of Scarlet's is launched with it and asked to lay out its steps.
-  app.ctx.options.env = { SCARLET_AGENT_CAPS: '{"plan":true}' };
-  expect((await told(await claimed("codex"))).plan).toBe(true);
+  for (const task of [await claimed("claude", "/first-cut-dialogue"), await claimed("claude", "Start it later.", { cutIndex: 1 })]) {
+    expect((await told(task)).plan, task.instruction).toBe(true);
+  }
+  // The tool and the line about it go together: apart from that line, the run is told the same, word for word.
   const edit = await claimed();
   const on = await told(edit);
-  expect(on.plan).toBe(true);
-  expect(on.systemPrompt).toContain(PLAN_STEPS);
-  // A dialogue pass and a request about one staged cut are launched and told exactly as before, even then.
-  for (const task of [await claimed("claude", "/first-cut-dialogue"), await claimed("claude", "Start it later.", { cutIndex: 1 })]) {
-    const prompt = await told(task);
-    expect(prompt.plan, task.instruction).toBeUndefined();
-    expect(prompt.systemPrompt, task.instruction).not.toContain("# Your steps");
-  }
-  // The tool and the ask go together: apart from the ask, the run is told the same, word for word.
-  app.ctx.options.env = {};
+  app.ctx.options.env = { SCARLET_AGENT_CAPS: '{"plan":false}' };
   const plain = await told(edit);
+  expect(plain.plan).toBeUndefined();
   expect(on.systemPrompt.replace(`\n\n${PLAN_STEPS}`, "")).toBe(plain.systemPrompt);
+  app.ctx.options.env = {};
 });
 
 it("logs a run starting, asking and being answered, without what was asked or answered", async () => {

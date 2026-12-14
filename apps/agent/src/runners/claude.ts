@@ -26,6 +26,19 @@ const CLAUDE_WORKSPACE_ALLOWED = [...CLAUDE_WORKSPACE_TOOLS, "WebFetch(domain:*)
  * marked `anthropic/alwaysLoad` (`ALWAYS_LOADED_TOOLS` in the MCP server) is sent whole from the start.
  */
 const CLAUDE_TOOL_SEARCH = "ToolSearch";
+/** The one helper type a request's agent may start: it has Scarlet's tools that only watch, hear and read. */
+export const CLAUDE_HELPER = "helper";
+/** Claude Code's helper tool, by its name now and before. */
+const CLAUDE_HELPER_TOOLS = ["Agent", "Task"];
+/**
+ * Claude Code's own helper types, refused by name: each would have every tool of the run, Scarlet's saving tools
+ * included. Allowing only the helper doesn't stop them (claude 2.1.341, 2026-12-13); a type not named here that runs
+ * anyway stops the run (`strayHelpers`).
+ */
+export const CLAUDE_BUILT_IN_HELPERS = ["claude", "general-purpose", "Explore", "Plan", "statusline-setup", "claude-code-guide", "fork", "web-fetch", "output-style-setup"];
+const HELPER_ABOUT = "Watches, hears and reads parts of the edit and its recordings with Scarlet's tools and reports what it finds, so several stretches can be checked at once. It changes nothing.";
+const HELPER_PROMPT = "You look at and listen to the parts of a video edit you are asked about with the tools you have, and report what you find, plainly and with times. You cannot change the edit.";
+export const STRAY_HELPER = "Claude Code started a helper Scarlet doesn't give, which could change the edit, so Scarlet stopped the run.";
 /** Credential stores and Scarlet's own data directories that a sandboxed shell must never read. */
 export const CLAUDE_SENSITIVE_DENY_READ = [
   "~/.ssh",
@@ -126,6 +139,9 @@ export interface ClaudeParseState {
   plan: ClaudePlanState;
   /** Whether Claude Code is currently compacting the session's context. */
   compacting?: boolean;
+  /** Helper calls of a type Scarlet doesn't give, by tool use id; one that runs stops the run (`STRAY_HELPER`). */
+  strayHelpers?: Set<string>;
+  strayHelperRan?: boolean;
 }
 
 export function newClaudeState(): ClaudeParseState {
@@ -185,6 +201,12 @@ export function parseClaudeLine(line: string, st: ClaudeParseState): RunnerEvent
     return events;
   }
 
+  if ((type === "assistant" || type === "user") && typeof msg.parent_tool_use_id === "string" && st.strayHelpers?.has(msg.parent_tool_use_id)) {
+    // A helper Scarlet refused is at work: stop before it can change anything.
+    st.strayHelperRan = true;
+    st.shouldStop = true;
+    return events;
+  }
   if (type === "assistant" || type === "user") {
     const message = msg.message as { id?: unknown; model?: unknown; usage?: unknown; content?: ContentBlock[] | string } | undefined;
     const content = message?.content;
@@ -218,6 +240,9 @@ export function parseClaudeLine(line: string, st: ClaudeParseState): RunnerEvent
         const through = toolCallTarget(made.name, made.input);
         const b = through ? { id: made.id, name: `mcp__scarlet__${through.name}`, input: through.input } : made;
         const pretty = prettyToolName(b.name);
+        if (CLAUDE_HELPER_TOOLS.includes(b.name) && (b.input as { subagent_type?: unknown } | null)?.subagent_type !== CLAUDE_HELPER) {
+          (st.strayHelpers ??= new Set()).add(b.id);
+        }
         if (planCall(st.plan, b.name, b.id, b.input)) {
           events.push(...planChange(st.plan));
         } else if (isQuestionTool(b.name) && questionText(b.input)) {
@@ -231,6 +256,10 @@ export function parseClaudeLine(line: string, st: ClaudeParseState): RunnerEvent
         }
       } else if (block.type === "tool_result") {
         const b = block as { tool_use_id: string; content?: unknown; is_error?: boolean };
+        if (!b.is_error && st.strayHelpers?.has(b.tool_use_id)) {
+          st.strayHelperRan = true;
+          st.shouldStop = true;
+        }
         if (planResult(st.plan, b.tool_use_id, !!b.is_error, b.content, msg.tool_use_result)) {
           events.push(...planChange(st.plan));
         } else if (st.pendingQuestion && b.tool_use_id === st.pendingQuestion.id && !b.is_error) {
@@ -313,7 +342,7 @@ export function claudeCanRunBare(env: NodeJS.ProcessEnv): boolean {
 
 /** Build the exact command line (pure, for tests and for reporting). */
 export function buildClaudeCommand(
-  opts: Pick<RunAgentOptions, "model" | "effort" | "fast" | "serviceTier" | "systemPrompt" | "instruction" | "mcp" | "resumeSession" | "plan" | "workspace" | "settingsEnv">,
+  opts: Pick<RunAgentOptions, "model" | "effort" | "fast" | "serviceTier" | "systemPrompt" | "instruction" | "mcp" | "resumeSession" | "plan" | "helperTools" | "workspace" | "settingsEnv">,
   bin: string,
   tmpDir: string,
   bare = false,
@@ -335,7 +364,9 @@ export function buildClaudeCommand(
     : { enabled: true, allowUnsandboxedCommands: false };
   const control = `//${tmpDir.replace(/\\/g, "/").replace(/^\/+/, "")}/**`;
   const permissions = ws ? { blockReadsOutsideWorkingDirectories: true, allow: ["WebFetch(domain:*)"], deny: [`Read(${control})`, `Edit(${control})`] } : undefined;
-  const tools = [CLAUDE_TOOL_SEARCH, ...(ws ? CLAUDE_WORKSPACE_TOOLS : []), ...(opts.plan ? CLAUDE_PLAN_TOOLS : [])];
+  // A request's helpers: one type, with Scarlet's tools that change nothing; Claude Code's own types are refused.
+  const helpers = ws && opts.helperTools?.length ? opts.helperTools : undefined;
+  const tools = [CLAUDE_TOOL_SEARCH, ...(ws ? CLAUDE_WORKSPACE_TOOLS : []), ...(opts.plan ? CLAUDE_PLAN_TOOLS : []), ...(helpers ? CLAUDE_HELPER_TOOLS : [])];
   const args = [
     "-p",
     ...(bare ? ["--bare"] : []),
@@ -360,6 +391,10 @@ export function buildClaudeCommand(
     systemPath,
     "--permission-mode",
     "dontAsk",
+    ...(helpers ? [
+      "--agents", JSON.stringify({ [CLAUDE_HELPER]: { description: HELPER_ABOUT, prompt: HELPER_PROMPT, tools: helpers.map(t => `mcp__scarlet__${t}`) } }),
+      "--disallowedTools", CLAUDE_HELPER_TOOLS.flatMap(tool => CLAUDE_BUILT_IN_HELPERS.map(type => `${tool}(${type})`)).join(","),
+    ] : []),
     // Sessions persist so a run paused on a question can continue with the answer.
     ...(opts.resumeSession ? ["--resume", opts.resumeSession] : []),
     ...(opts.model ? ["--model", opts.model] : []),
@@ -520,7 +555,7 @@ export async function runClaude(opts: RunAgentOptions): Promise<RunAgentResult> 
       return early;
     }
     const mcpFailed = st.mcpStatus === "failed";
-    const ok = !mcpFailed && !st.resultIsError && (outcome.code === 0 || st.result !== undefined);
+    const ok = !mcpFailed && !st.strayHelperRan && !st.resultIsError && (outcome.code === 0 || st.result !== undefined);
     if (!ok && !st.started && !mcpFailed && runOpts.workspace && sandboxUnavailableFailure(outcome.stderr, st.result)) {
       runLog("sandbox unavailable; trying again without shell tools");
       const told = await runOpts.promptWithoutShell?.().catch(() => undefined);
@@ -545,7 +580,7 @@ export async function runClaude(opts: RunAgentOptions): Promise<RunAgentResult> 
       }
     }
     reportSteps(claudeStepsReport(st), runOpts.onEvent, runLog);
-    const error = ok ? undefined : mcpFailed ? MCP_FAILED : st.resultIsError ? st.result : exitError("claude", outcome);
+    const error = ok ? undefined : st.strayHelperRan ? STRAY_HELPER : mcpFailed ? MCP_FAILED : st.resultIsError ? st.result : exitError("claude", outcome);
     return {
       ok,
       summary: st.result || tailSummary(st.texts),

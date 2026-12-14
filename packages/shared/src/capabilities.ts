@@ -40,10 +40,9 @@ export interface AgentCapabilities {
   /** Character target for paging long MCP text responses. Configurable per harness. */
   resultChars?: number;
   /**
-   * Scarlet can launch the harness with its own to-do tool on, and the plan its model keeps there reaches Scarlet as
-   * `plan` task events. Off, the model has no such tool and the chat shows no plan. The tool and its description are
-   * the harness's. Where it is on, the engine launches a run with the tool, and asks for the steps, only when the
-   * chat will show them (`taskPrompt` in `apps/server/src/services/tasks.ts`).
+   * Scarlet launches the harness with its own to-do tool on, for the model to keep its steps on a long edit. The plan it
+   * keeps there reaches Scarlet as `plan` task events, which the chat doesn't show. The tool and its description are the
+   * harness's (`taskPrompt` in `apps/server/src/services/taskPrompts.ts` says which runs get it).
    */
   plan: boolean;
   /** Prefix the harness uses when it exposes Scarlet's MCP tools to the model. */
@@ -95,24 +94,35 @@ export function toolWait(caps: Pick<AgentCapabilities, "toolWaitSeconds">, margi
 
 // A 58-minute transcript exceeded Claude Code's result window and was saved to a file its
 // file-disabled session couldn't read. Leave headroom below its 50,000-character spill point.
+/**
+ * Scarlet's tools a request's helper agents have: they watch, hear and read the edit and its recordings and report,
+ * and change nothing. A harness that runs helpers (Claude Code's `Agent`) gets one helper type with these tools only;
+ * every other helper type is refused, since it would have the request's saving tools. Helpers were off for every
+ * request until 2026-12-13.
+ */
+export const HELPER_TOOLS: readonly string[] = ["timeline_get", "timeline_at", "timeline_transcript", "timeline_frame", "timeline_join_audit",
+  "source_audio", "watch_video", "media_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "screen_text", "screen_reading",
+  "transcript_get", "transcript_search", "dialogue_check_join", "style_guide_get", "skills_list"];
+
 export const DEFAULT_RESULT_CHARS = 40_000;
 
-// `plan` is off for every harness. On 2026-11-08 Claude Code, given the tool and one sentence asking for its steps, laid
-// them out within twelve seconds in each of eleven real requests, at a median of about 15 seconds a request. Since
-// 2026-11-10 the chat shows only what Scarlet is doing this moment, not a plan, so no run pays for one.
-// SCARLET_AGENT_CAPS='{"plan":true}' still turns Claude Code's on. Codex's has not been measured.
+// `plan` is on for Claude Code and Codex: the model keeps its own steps on a long edit with its harness's to-do tool. On
+// 2026-11-08 Claude Code laid them out within twelve seconds in each of eleven real requests, at a median of about 15
+// seconds a request. The chat has shown only what Scarlet is doing this moment since 2026-11-10, so the plan was turned
+// off as a cost nobody saw; on 2026-12-13 it came back for the model's own use (rule 5: don't take a harness's tool away).
+// SCARLET_AGENT_CAPS='{"plan":false}' turns it off.
 const KNOWN: Record<string, AgentCapabilities> = {
   // What each harness delivers launched with Scarlet's tools only, as a side check is. A request is launched with its
   // harness's own shell, file and web tools as well (`workspaceCapabilities`).
   // claude -p then runs with tool search alone (--tools ToolSearch, no file tools); Claude models take images but not audio.
   // Plan: Claude Code 2.1.316 has TaskCreate and TaskUpdate (TodoWrite before it) only when --tools names them.
-  claude: { images: true, audio: false, files: false, plan: false, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240, resume: true, unlistedDefault: true },
+  claude: { images: true, audio: false, files: false, plan: true, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240, resume: true, unlistedDefault: true },
   // The catalog tells us when to send audio blocks through this client.
   // Plan: Codex 0.166 has update_plan only with tools.update_plan.enabled, and reports it as `todo_list` items.
   // Resume: a Codex run keeps its thread in a private Codex home beside its task folder, out of the user's own list.
   // Brief tools: Codex has no built-in deferred tool search like Claude Code; sending all ~80 full tool schemas
   // upfront costs ~55k tokens per session before the first turn, while `briefTools` cuts the listing to ~4.3k tokens.
-  codex: { images: true, audio: false, files: true, plan: false, briefTools: true, toolWaitSeconds: 240, resume: true },
+  codex: { images: true, audio: false, files: true, plan: true, briefTools: true, toolWaitSeconds: 240, resume: true },
   // agy acp then runs with Scarlet's permission handler allowing only Scarlet MCP tools (no file tools); audio forwarding from MCP is unverified. Its runner reads no plan.
   // Brief tools: agy 1.x keeps about 60 KB of MCP tool definitions a session and drops the largest past it, listing
   // nothing in their place. On 2026-11-19 it dropped seven of Scarlet's 50 (117 KB), timeline_propose and

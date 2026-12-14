@@ -64,10 +64,15 @@ pub struct ClaudeState {
     pub plan: ClaudePlan,
     /// Whether Claude Code is currently compacting the session's context.
     pub compacting: bool,
+    /// Helper calls of a type Scarlet doesn't give, by tool use id; one that runs stops the run (`STRAY_HELPER`).
+    pub stray_helpers: std::collections::HashSet<String>,
+    pub stray_helper_ran: bool,
 }
 
 /// Why a run whose Scarlet MCP server failed has failed: Claude Code carries on without it and calls the run a success.
 const MCP_FAILED: &str = "Scarlet's MCP server failed to start, so Claude Code had no editing tools.";
+/// Why a run that started a helper Scarlet doesn't give has failed.
+pub(crate) const STRAY_HELPER: &str = "Claude Code started a helper Scarlet doesn't give, which could change the edit, so Scarlet stopped the run.";
 
 /// The run's usage: the result totals, else the sum of the messages seen before the process stopped.
 pub fn claude_run_usage(st: &ClaudeState, model: Option<&str>) -> Option<AgentUsage> {
@@ -118,6 +123,10 @@ pub async fn run_claude(mut opts: RunOptions) -> RunResult {
         // A run on Ollama, LM Studio or OpenRouter keeps to it whatever the editor's own Claude Code settings say.
         if let Some(env) = super::providers::settings_env(&o.agent, &o.env) {
             command::add_settings_env(&mut cmd, &env);
+        }
+        // Helpers watch, hear and read for a request, which has its workspace; a side check has none.
+        if workspace.is_some() {
+            command::add_helpers(&mut cmd, &o.helper_tools);
         }
         cmd
     };
@@ -181,7 +190,7 @@ pub async fn run_claude(mut opts: RunOptions) -> RunResult {
             return result;
         }
         let mcp_failed = s.mcp_status.as_deref() == Some("failed");
-        let ok = !mcp_failed && !s.result_is_error && (outcome.code == Some(0) || s.result.is_some());
+        let ok = !mcp_failed && !s.stray_helper_ran && !s.result_is_error && (outcome.code == Some(0) || s.result.is_some());
         if !ok && !s.started && !mcp_failed && shell.is_some() && sandbox_unavailable_failure(&outcome.stderr, s.result.as_deref()) {
             log::warn!("claude sandbox unavailable; retrying without shell tools");
             shell = None;
@@ -224,6 +233,8 @@ pub async fn run_claude(mut opts: RunOptions) -> RunResult {
         };
         let error = if ok {
             None
+        } else if s.stray_helper_ran {
+            Some(STRAY_HELPER.into())
         } else if mcp_failed {
             Some(MCP_FAILED.into())
         } else if s.result_is_error {

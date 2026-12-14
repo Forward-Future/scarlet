@@ -426,9 +426,9 @@ it("launches every request with its harness's own tools, a dialogue pass include
       const task = createTask(app.ctx, { projectId: project.id, kind: "edit", agent, instruction: "Show the article where I mention it", context, createdBy: scarlet });
       const launched = await api<TaskPrompt>("GET", `/tasks/${task.id}/prompt?workDir=${encodeURIComponent("/work/t/artifacts")}`).then(r => r.body);
       expect([launched.workspace, launched.refusedTool], agent).toEqual([true, OUTSIDE]);
-      // The prompt says what the run has, and that B-roll and graphics are the editor's to ask for.
+      // The prompt says what the run has, and the stock b-roll skill that B-roll and graphics are the editor's to ask for.
       expect(launched.systemPrompt).toContain("a shell, sandboxed to this task's folder");
-      expect(launched.systemPrompt).toContain("B-roll and graphics are made when the editor asked for them, in their words or in a skill of theirs, never on your own initiative.");
+      expect(launched.systemPrompt).toContain("Add B-roll and motion graphics only when the editor asks for them, in their words or a skill of theirs.");
     }
   }
   const asker = createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "gemini", instruction: "Frame the demo", createdBy: scarlet });

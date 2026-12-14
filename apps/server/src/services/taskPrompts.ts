@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { readReview } from "./reviewProjection.js";
 import { buildPromptParts, type EarlierRequest } from "@scarlet/mcp/prompt";
-import { taskCapabilities, cutText, finishReview, harnessResumes, wellFormed, isAsideTask, isHandOff, isImageGenerate, isLearnFromVideo, isLayerCheck, isLearningCheck, isListenCheck, isProjectEditTask, isRejectRequest, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, taskRunKind, workspaceCapabilities, type Skill, type Task, type TaskPrompt } from "@scarlet/shared";
+import { HELPER_TOOLS, taskCapabilities, cutText, finishReview, harnessResumes, wellFormed, isAsideTask, isHandOff, isImageGenerate, isLearnFromVideo, isLayerCheck, isLearningCheck, isListenCheck, isProjectEditTask, isRejectRequest, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, workspaceCapabilities, type Skill, type Task, type TaskPrompt } from "@scarlet/shared";
 import type { Change, Project } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now as nowIso } from "../db.js";
@@ -178,8 +178,8 @@ function* promptSteps(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: bo
   // chat will show the plan. A dialogue pass shows the stages Scarlet measures and a request about one staged cut its
   // own two, and a skill edit changes no video: none is given the tool or asked, so each runs exactly as it did.
   const capabilities = taskCapabilities(task, (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS);
-  const plans = task.kind !== "skill_from_change" && !isAsideTask(task) && !taskRunKind(task)
-    && capabilities.plan;
+  // A pass too: its run is the longest, and its steps are the model's to keep (passes had none until 2026-12-13).
+  const plans = task.kind !== "skill_from_change" && !isAsideTask(task) && capabilities.plan;
   // The final review and the spoken-directions check hear and watch the edit through files they open, as a listen does;
   // an image-generation helper also reads prepared reference files and generated images in its own workspace/brain directories.
   const listens = isListenCheck(task) || isImageGenerate(task) || isLearnFromVideo(task) || task.kind === "watch_review_check"
@@ -273,6 +273,8 @@ function* promptSteps(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: bo
   // A listen is launched with its harness's own tools as well: Gemini hears a passage only by opening its file there.
   const launch = {
     ...(plans && { plan: true }),
+    // A request may have helpers that watch, hear and read for it and change nothing (none until 2026-12-13).
+    ...(isProjectEditTask(task) && !aside && !c.evidenceOnly && { helperTools: [...HELPER_TOOLS] }),
     ...((!aside || listens) && !capabilities.mcpOnly && { workspace: true }),
     ...(extendedCacheTtl && { extendedCacheTtl: true }),
     refusedTool: aside && !listens ? REFUSED_TOOL : REFUSED_OUTSIDE,
