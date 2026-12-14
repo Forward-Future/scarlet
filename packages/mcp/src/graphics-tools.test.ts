@@ -111,7 +111,7 @@ describe("graphic_render", () => {
     const c = await connect({ task, capabilities: { ...full, briefTools: true } });
     const index = (await c.listTools()).tools.find(t => t.name === "tool_call")!.description!;
     const help = texts(await call(c, "tool_help", { name: "graphic_render" })).join("");
-    return { index, help };
+    return { index, help, client: c };
   };
 
   it("keeps the ordinary listing stable and offers layout checks in the graphic parameters", async () => {
@@ -119,6 +119,8 @@ describe("graphic_render", () => {
     expect(edit.index).toContain("graphic_render: Draw a motion graphic");
     expect(edit.index).not.toContain("previewOnly");
     expect(edit.help).toContain("previewOnly");
+    const titles = editTask({ kind: "edit", context: { dialogueOperation: "none", layers: ["graphics"] } });
+    expect((await graphicHelp(titles)).help).toContain("previewOnly");
     const graphics = editTask({ kind: "hand_off", context: { dialogueOperation: "none", handOff: { typeId: "motion-graphics", name: "Titles", brief: "Draw the title" } } });
     expect((await graphicHelp(graphics)).help).toContain("previewOnly");
   });
@@ -126,6 +128,17 @@ describe("graphic_render", () => {
   it.each([
     ["first cut", editTask({ kind: "edit", context: { dialogueOperation: "first-cut" } })],
     ["pauses", editTask({ kind: "note", context: { dialogueOperation: "local-pauses" } })],
+    ["follow-up repair", editTask({ kind: "edit", context: {
+      dialogueOperation: "none", reviewRepair: {
+        reviewId: "tsk_review", version: "ver_1", asked: "Edit the interview", answers: [],
+        findings: [{ start: 1, check: "Check the cut" }],
+      },
+    } })],
+    ["local dialogue range", editTask({ kind: "edit", context: {
+      dialogueOperation: "none", dialogueRange: { version: "ver_1", start: 1, end: 3 },
+    } })],
+    ["footage edit", editTask({ kind: "edit", context: { dialogueOperation: "none", layers: ["footage"] } })],
+    ["mixed footage edit", editTask({ kind: "edit", context: { dialogueOperation: "none", layers: ["footage", "graphics"] } })],
     ["cut revision", editTask({ kind: "revise", context: { dialogueOperation: "none", cutIndex: 0 } })],
     ["staged cut", editTask({ kind: "revise", context: { dialogueOperation: "none" }, stagedCutRevision: true })],
     ["review of all cuts", editTask({ kind: "edit", context: { dialogueOperation: "none", reviewAllCuts: true } })],
@@ -137,15 +150,16 @@ describe("graphic_render", () => {
     ["other hand-off", editTask({ kind: "hand_off", context: { dialogueOperation: "none", handOff: { typeId: "dialogue", name: "Talk", brief: "Trim" } } })],
     ["standalone", undefined],
   ] as const)("keeps previews out of %s and never turns a draft into a full save", async (_, task) => {
-    const { index, help } = await graphicHelp(task);
+    const { index, help, client } = await graphicHelp(task);
     expect(index).not.toContain("previewOnly");
     expect(help).toContain("Draw a motion graphic");
     expect(help).not.toContain("previewOnly");
     const c = await connect({ task });
     const graphic = (await c.listTools()).tools.find(t => t.name === "graphic_render")!;
     expect(graphic.inputSchema.properties).not.toHaveProperty("previewOnly");
-    const draft = await call(c, "graphic_render", { html: "<p>Draft</p>", duration: 1, previewOnly: true });
-    expect(draft.isError).toBe(true);
+    const draft = { html: "<p>Draft</p>", duration: 1, previewOnly: true };
+    expect((await call(c, "graphic_render", draft)).isError).toBe(true);
+    expect((await call(client, "tool_call", { name: "graphic_render", arguments: draft })).isError).toBe(true);
     expect(sentTo("POST /projects/prj_1/graphics")).toHaveLength(0);
     expect(sentTo("POST /projects/prj_1/graphics/preview")).toHaveLength(0);
   });
