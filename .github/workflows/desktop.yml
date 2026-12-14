@@ -4,11 +4,10 @@ run-name: >-
   ${{ github.ref == 'refs/heads/main' && github.event_name == 'repository_dispatch' &&
   github.event.action == 'scarlet-stable' && vars.SCARLET_BATCH_RELEASES == 'true' &&
   github.actor == 'mberman84' && github.event.client_payload.revision == github.sha &&
+  (vars.SCARLET_STABLE_RELEASES == 'true' || vars.SCARLET_STABLE_RELEASES == 'macos-signed') &&
   format('Scarlet stable {0}', github.sha) || format('Desktop {0} {1}', github.event_name, github.sha) }}
 
 on:
-  push:
-    branches: [main]
   repository_dispatch:
     types: [scarlet-stable]
   workflow_dispatch:
@@ -21,40 +20,32 @@ on:
 permissions:
   contents: read
 
-# Stable releases and their retries share one slot. A skipped push or denied
-# dispatch must never replace the pending release. Keep manual builds separate.
+# Stable releases and their retries share one slot. Manual builds and denied
+# dispatches must never replace the pending release.
 concurrency:
   group: >-
-    ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' &&
-    ((github.event_name == 'push' && vars.SCARLET_BATCH_RELEASES != 'true') ||
-    (github.event_name == 'repository_dispatch' && github.event.action == 'scarlet-stable' &&
-    vars.SCARLET_BATCH_RELEASES == 'true' && github.actor == 'mberman84' &&
-    github.event.client_payload.revision == github.sha)) &&
-    ((vars.SCARLET_STABLE_RELEASES == 'true' || vars.SCARLET_STABLE_RELEASES == 'macos-signed') &&
-    'stable' || github.run_attempt == '1' && github.ref) || github.run_id }}
-  cancel-in-progress: >-
-    ${{ github.event_name == 'push' && vars.SCARLET_BATCH_RELEASES != 'true' &&
-    github.run_attempt == '1' && vars.SCARLET_STABLE_RELEASES != 'true' &&
-    vars.SCARLET_STABLE_RELEASES != 'macos-signed' }}
+    ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.event_name == 'repository_dispatch' &&
+    github.event.action == 'scarlet-stable' && vars.SCARLET_BATCH_RELEASES == 'true' &&
+    github.actor == 'mberman84' && github.event.client_payload.revision == github.sha &&
+    (vars.SCARLET_STABLE_RELEASES == 'true' || vars.SCARLET_STABLE_RELEASES == 'macos-signed') &&
+    'stable' || github.run_id }}
+  cancel-in-progress: false
 
 jobs:
-  # The push path bootstraps this workflow until the Studio takes over.
   ci:
     if: >-
-      github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'push' && vars.SCARLET_BATCH_RELEASES != 'true') ||
-      (github.event_name == 'repository_dispatch' && github.event.action == 'scarlet-stable' &&
-      vars.SCARLET_BATCH_RELEASES == 'true' && github.actor == 'mberman84' &&
-      github.event.client_payload.revision == github.sha))
+      github.ref == 'refs/heads/main' && github.event_name == 'repository_dispatch' &&
+      github.event.action == 'scarlet-stable' && vars.SCARLET_BATCH_RELEASES == 'true' &&
+      github.actor == 'mberman84' && github.event.client_payload.revision == github.sha &&
+      (vars.SCARLET_STABLE_RELEASES == 'true' || vars.SCARLET_STABLE_RELEASES == 'macos-signed')
     uses: ./.github/workflows/ci.yml
 
   version:
     if: >-
-      github.event_name == 'workflow_dispatch' || (github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'push' && vars.SCARLET_BATCH_RELEASES != 'true') ||
-      (github.event_name == 'repository_dispatch' && github.event.action == 'scarlet-stable' &&
-      vars.SCARLET_BATCH_RELEASES == 'true' && github.actor == 'mberman84' &&
-      github.event.client_payload.revision == github.sha)))
+      github.event_name == 'workflow_dispatch' || (github.ref == 'refs/heads/main' && github.event_name == 'repository_dispatch' &&
+      github.event.action == 'scarlet-stable' && vars.SCARLET_BATCH_RELEASES == 'true' &&
+      github.actor == 'mberman84' && github.event.client_payload.revision == github.sha &&
+      (vars.SCARLET_STABLE_RELEASES == 'true' || vars.SCARLET_STABLE_RELEASES == 'macos-signed'))
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.number.outputs.version }}
@@ -98,11 +89,10 @@ jobs:
     uses: ./.github/workflows/desktop-build.yml
     with:
       release: &stable-release >-
-        ${{ github.ref == 'refs/heads/main' &&
-        ((github.event_name == 'push' && vars.SCARLET_BATCH_RELEASES != 'true') ||
-        (github.event_name == 'repository_dispatch' && github.event.action == 'scarlet-stable' &&
-        vars.SCARLET_BATCH_RELEASES == 'true' && github.actor == 'mberman84' &&
-        github.event.client_payload.revision == github.sha)) &&
+        ${{ github.ref == 'refs/heads/main' && github.event_name == 'repository_dispatch' &&
+        github.event.action == 'scarlet-stable' && vars.SCARLET_BATCH_RELEASES == 'true' &&
+        github.actor == 'mberman84' && github.event.client_payload.revision == github.sha &&
+        (vars.SCARLET_STABLE_RELEASES == 'true' || vars.SCARLET_STABLE_RELEASES == 'macos-signed') &&
         (needs.version.outputs.signing == 'true' || needs.version.outputs.signing == 'macos-signed') }}
       windows_signing: ${{ needs.version.outputs.signing == 'true' }}
       version: ${{ needs.version.outputs.version }}

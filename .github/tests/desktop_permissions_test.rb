@@ -6,11 +6,11 @@ require "tmpdir"
 
 class DesktopPermissionsTest < Minitest::Test
   MAIN = "github.ref == 'refs/heads/main'"
-  LEGACY_PUSH = "github.event_name == 'push' && vars.SCARLET_BATCH_RELEASES != 'true'"
   STUDIO_DISPATCH = "github.event_name == 'repository_dispatch' && github.event.action == 'scarlet-stable' && " \
                     "vars.SCARLET_BATCH_RELEASES == 'true' && github.actor == 'mberman84' && " \
                     "github.event.client_payload.revision == github.sha"
-  RELEASE_SOURCE = "#{MAIN} && ((#{LEGACY_PUSH}) || (#{STUDIO_DISPATCH}))"
+  SIGNING_ENABLED = "(vars.SCARLET_STABLE_RELEASES == 'true' || vars.SCARLET_STABLE_RELEASES == 'macos-signed')"
+  RELEASE_SOURCE = "#{MAIN} && #{STUDIO_DISPATCH} && #{SIGNING_ENABLED}"
   STABLE_RELEASE = "${{ #{RELEASE_SOURCE} && (needs.version.outputs.signing == 'true' || needs.version.outputs.signing == 'macos-signed') }}"
 
   def setup
@@ -42,7 +42,7 @@ class DesktopPermissionsTest < Minitest::Test
   def test_main_builds_all_installers
     # Psych versions using YAML 1.1 read the key 'on' as true.
     trigger = @entry["on"] || @entry.fetch(true)
-    assert_equal({"branches" => ["main"]}, trigger.fetch("push"))
+    refute trigger.key?("push"), "Merging a PR must not start a release"
     assert_equal %w[aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc],
       @build.dig("strategy", "matrix", "include").map { |target| target.fetch("triple") }.sort
     assert_equal false, @build.dig("strategy", "fail-fast")
@@ -150,7 +150,7 @@ class DesktopPermissionsTest < Minitest::Test
   def test_full_mac_engine_suite_runs_in_parallel_only_on_main
     main = @ci.fetch("build-and-test")
     engine = @ci.fetch("macos-engine")
-    assert_equal "#{MAIN} && (github.event_name == 'push' || github.event_name == 'repository_dispatch')", engine.fetch("if")
+    assert_equal "#{MAIN} && github.event_name == 'repository_dispatch'", engine.fetch("if")
     refute engine.key?("needs")
     refute engine.key?("continue-on-error")
     mac = main.dig("strategy", "matrix", "include").find { |target| target["name"] == "macOS" }
@@ -229,14 +229,14 @@ class DesktopPermissionsTest < Minitest::Test
     end
   end
 
-  def test_only_authorized_studio_requests_replace_main_pushes
+  def test_only_authorized_signed_studio_requests_start_stable_releases
     trigger = @entry["on"] || @entry.fetch(true)
-    assert_equal %w[push repository_dispatch workflow_dispatch], trigger.keys.sort
+    assert_equal %w[repository_dispatch workflow_dispatch], trigger.keys.sort
     assert_equal({"types" => ["scarlet-stable"]}, trigger.fetch("repository_dispatch"))
-    assert_equal "${{ #{MAIN} && #{STUDIO_DISPATCH} && format('Scarlet stable {0}', github.sha) || format('Desktop {0} {1}', github.event_name, github.sha) }}",
+    assert_equal "${{ #{RELEASE_SOURCE} && format('Scarlet stable {0}', github.sha) || format('Desktop {0} {1}', github.event_name, github.sha) }}",
       @entry.fetch("run-name")
     # The only two jobs without prerequisites own the event gates. Ignored
-    # pushes and stale requests never allocate an installer or CI runner.
+    # or stale requests never allocate an installer or CI runner.
     assert_equal %w[ci version], @jobs.select { |_, job| !job.key?("needs") }.keys.sort
     assert_equal RELEASE_SOURCE, @jobs.dig("ci", "if")
     assert_equal "github.event_name == 'workflow_dispatch' || (#{RELEASE_SOURCE})", @jobs.dig("version", "if")
@@ -246,13 +246,11 @@ class DesktopPermissionsTest < Minitest::Test
   end
 
   def test_stable_builds_serialize_in_one_slot_and_share_one_publish_queue
-    signing = "vars.SCARLET_STABLE_RELEASES == 'true' || vars.SCARLET_STABLE_RELEASES == 'macos-signed'"
-    # Re-runs of an eligible signed release share the same slot. Ignored events
-    # get unique groups so they cannot displace a pending release.
-    assert_equal "${{ github.workflow }}-${{ #{RELEASE_SOURCE} && ((#{signing}) && 'stable' || github.run_attempt == '1' && github.ref) || github.run_id }}",
+    # Every signed retry shares the release slot. Manual builds and ignored
+    # dispatches cannot cancel an active release or displace one waiting.
+    assert_equal "${{ github.workflow }}-${{ #{RELEASE_SOURCE} && 'stable' || github.run_id }}",
       @entry.dig("concurrency", "group")
-    cancel_condition = "#{LEGACY_PUSH} && github.run_attempt == '1' && vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'macos-signed'"
-    assert_equal "${{ #{cancel_condition} }}", @entry.fetch("concurrency").fetch("cancel-in-progress")
+    assert_equal false, @entry.dig("concurrency", "cancel-in-progress")
     assert_equal({"group" => "publish-desktop-stable", "queue" => "max"}, @jobs.dig("publish", "concurrency"))
     # The Linux package runs inside Desktop's group. A group of its own named after the calling workflow would wait on
     # the run that called it.
