@@ -68,8 +68,7 @@
   min-width: 0;
   padding-bottom: 8px;
 }
-[data-workspace] .simple-connection:empty,
-[data-workspace] .review-rail-foot > .review-sec[hidden] { display: none; }
+[data-workspace] .simple-connection:empty { display: none; }
 
 /* All rows retain their second line, including live work, while the active edit alone gets an amber edge. */
 [data-workspace] .simple-rail .review-rail-list { padding: 0 6px 12px 11px; }
@@ -107,7 +106,6 @@
   background: var(--color-warn);
 }
 [data-workspace] .review-rail-foot > .review-sec svg { margin-left: auto; }
-[data-workspace] .review-rail-foot > .review-sec[hidden] + .review-sec-body + .review-sec { border-top: 0; }
 
 @container (width < 380px) {
   [data-workspace] .review-rail .conversation-row,

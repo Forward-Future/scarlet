@@ -1694,7 +1694,7 @@ describe("the workspace and its column of edits", () => {
     const edits = container.querySelector<HTMLElement>("#simple-review-rail")!;
     expect(edits.querySelector(".conversation-heading")).toBeNull();
     expect([...container.querySelectorAll(".review-sec:not([hidden]) > span")].map(el => el.textContent))
-      .toEqual(["Needs review", "Done"]);
+      .toEqual(["Needs review", "Working", "Done"]);
     expect(edits.querySelector(".review-rail-list .conversation-row")).toBeNull();
     const done = edits.querySelector<HTMLButtonElement>(".review-rail-foot .review-sec:last-of-type")!;
     expect(done.textContent).toBe("Done2");
@@ -2779,7 +2779,7 @@ describe("the workspace and its column of edits", () => {
     const sections = [...rail.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")];
     expect(sections.map(b => b.textContent)).toEqual(["Working0", "Done0"]);
     expect(sections.every(b => b.disabled)).toBe(true);
-    expect(sections.filter(b => !b.hidden).map(b => b.textContent)).toEqual(["Done0"]);
+    expect(sections.every(b => !b.hidden)).toBe(true);
     expect(sections.every(b => !!b.querySelector("svg"))).toBe(true);
   });
 
@@ -3772,7 +3772,8 @@ describe("the workspace and its column of edits", () => {
     const workingCount = () => workingBtn().querySelector<HTMLElement>(".review-sec-count")!;
 
     expect(workingBtn().textContent).toBe("Working0");
-    expect(workingBtn().hidden).toBe(true);
+    expect(workingBtn().hidden).toBe(false);
+    expect(workingBtn().disabled).toBe(true);
     expect(workingBtn().getAttribute("aria-expanded")).toBe("false");
     expect(workingBody().hidden).toBe(true);
     expect(workingCount().classList.contains("is-bumped")).toBe(false);
@@ -3851,7 +3852,8 @@ describe("the workspace and its column of edits", () => {
       await act(async () => { useProjectStore.setState({ current: currentData }); });
       await act(async () => {});
       expect(workingBtn().textContent).toBe("Working0");
-      expect(workingBtn().hidden).toBe(true);
+      expect(workingBtn().hidden).toBe(false);
+      expect(workingBtn().disabled).toBe(true);
       expect(workingBtn().getAttribute("aria-expanded")).toBe("false");
     } finally {
       vi.useRealTimers();

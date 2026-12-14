@@ -440,7 +440,7 @@ export function ReviewRail({ conversations, projectId, store, sample, firstResul
   const section = (name: "Working" | "Done", key: "working" | "done", count: number) => {
     const shown = (key === "done" ? doneOpen : open.working) && count > 0;
     return <>
-      <button type="button" hidden={key === "working" && !count} className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
+      <button type="button" className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
         onClick={letGo(key === "done" && !shown ? openDone : () => onOpen(key, !shown))}>
         {sectionLabel(name, count, key === "working" && !shown ? workingBump : undefined)}
         <Icon name="chevron" size={10} />
