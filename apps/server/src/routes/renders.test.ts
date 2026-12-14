@@ -539,12 +539,17 @@ it("queues every fragment of a preparation at once, and stops them all when its 
   const { ctx } = workspace;
   // Both fragments must stay live until the simulated disconnect.
   ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+  const bothStarted = Promise.withResolvers<void>();
+  let started = 0;
   const encode = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, _file, opts) => {
+    if (++started === 2) bothStarted.resolve();
     await new Promise<void>(resolve => opts.signal!.addEventListener("abort", () => resolve(), { once: true }));
   });
   const controller = new AbortController();
   const request = prepare([0, 15], controller.signal);
-  await vi.waitFor(() => expect(encode).toHaveBeenCalledTimes(2));
+  await bothStarted.promise;
+  expect(encode).toHaveBeenCalledTimes(2);
   expect(ctx.repos.renders.select()).toHaveLength(2);
   controller.abort();
   expect((await request).status).toBe(499);
