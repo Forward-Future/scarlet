@@ -35,6 +35,7 @@ import { devicesAvailable, useDeviceList } from "../lib/linkedDevices";
 import { computerApi, sameComputer } from "../lib/computerApi";
 import { lastSettings, readSettings, saveSettings } from "../lib/settingsSaves";
 import { desktop } from "../lib/desktop";
+import { isMacPlatform } from "../lib/shortcutLabels";
 import { useBeforeUnloadGuard, useEscapeToLeave } from "../lib/uiHooks";
 import { Link, Navigate, Outlet, useBlocker, useLocation, useMatch, useNavigate, useOutletContext } from "react-router-dom";
 import { ModelSettings } from "../components/shell/ModelSettings";
@@ -306,6 +307,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
     ? transcriptionModels.map(option => option.value === "elevenlabs" ? { ...option, label: `ElevenLabs ${familyLabel} (cloud)` } : option)
     : transcriptionModels;
   const rd = settings.render;
+  const canAccelerateHdr = rd.hwaccel === "auto" || rd.hwaccel === "videotoolbox";
   const languageValue = !tr.language || tr.language === "auto" ? "" : canonicalTranscriptionLanguage(tr.language);
   const languageOptions = languageValue && !transcriptionLanguages.some(o => o.value === languageValue)
     ? [...transcriptionLanguages, { value: languageValue, label: languageValue }]
@@ -426,7 +428,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
             </div>
           </div>
 
-          <div id="hardware-acceleration" className="flex items-center justify-between gap-4 pt-3.5">
+          <div id="hardware-acceleration" className="flex items-center justify-between gap-4 pt-3.5 not-last:pb-3.5">
             <div className="min-w-0">
               <div className="text-[13px] font-medium text-fg">Hardware acceleration</div>
               <p className="mt-0.5 text-[12px] text-muted">Use graphics hardware for faster previews and exports. Turn off if video looks glitchy.</p>
@@ -438,6 +440,23 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
               label="Hardware acceleration"
             />
           </div>
+
+          {isMacPlatform() && (
+            <div id="faster-hdr-exports" className="flex items-center justify-between gap-4 pt-3.5">
+              <div className="min-w-0">
+                <div className="text-[13px] font-medium text-fg">Faster HDR exports</div>
+                <p className="mt-0.5 text-[12px] text-muted">{canAccelerateHdr
+                  ? "Use this Mac’s video encoder for HDR at Original quality. File size and fine detail may vary. Scarlet uses software if needed."
+                  : "Turn on Hardware acceleration to use this Mac’s video encoder for HDR at Original quality."}</p>
+              </div>
+              <Toggle
+                checked={canAccelerateHdr && !!rd.accelerateHdrExports}
+                disabled={busy || !canAccelerateHdr}
+                onChange={enabled => void choose({ render: { ...rd, accelerateHdrExports: enabled } })}
+                label="Faster HDR exports"
+              />
+            </div>
+          )}
         </div>
 
         {showCustomModel && (

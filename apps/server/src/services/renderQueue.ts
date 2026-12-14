@@ -286,7 +286,9 @@ export class RenderQueue {
             const input: RenderInput = { ...render, quality: render.quality ?? "preview" };
             const mode = render.previewContentKey?.startsWith("local-v1-") ? "local" : undefined;
             this.assertQueuedSourceUnchanged(render, saved);
-            const format = renderOutputFormat(this.ctx, saved, input, render.height);
+            // Migrate only the old hardware policy. Never opt a queued Original export into a different codec.
+            const { height, hwaccel } = renderOutputFormat(this.ctx, saved, input, render.height);
+            const format = { height, hwaccel };
             render = { ...render, ...format, key: this.keyFor(saved, input, format),
               previewContentKey: this.renderContentKey(saved, input, format, mode) };
           } catch (error) {
@@ -371,7 +373,7 @@ export class RenderQueue {
     return { ...effective, media: this.ctx.repos.projects.assets(effective.id, sourceIds) };
   }
 
-  private renderContentKey(project: Project, input: RenderInput, output?: Pick<Render, "height" | "hwaccel">, mode?: "local" | "export", legacyTransitions = false): string | undefined {
+  private renderContentKey(project: Project, input: RenderInput, output?: Partial<RenderFormat>, mode?: "local" | "export", legacyTransitions = false): string | undefined {
     return computeRenderContentKey(this.ctx, this.versions, project, input, output, mode, legacyTransitions, this.sources);
   }
 
@@ -585,13 +587,13 @@ export class RenderQueue {
       return updated;
     }
     let cached = previewContentKey ? this.cachedPreview(previewContentKey) : undefined;
-    if (!cached && format.hwaccel === "auto" && isVideoExport(input)) {
+    if (!cached && !format.accelerateHdrExports && format.hwaccel === "auto" && isVideoExport(input)) {
       // A complete software export already on disk can be delivered without encoding again.
       const legacy = { ...format, hwaccel: "none" as const };
       cached = this.ctx.repos.renders.select("key = ? AND state = 'done'", [this.keyFor(project, input, legacy)], "created_at DESC")
         .find(row => row.hwaccel === "none" && row.previewContentKey && this.available(row) && this.isCurrent(row, project));
     }
-    const { height, hwaccel } = format;
+    const { height } = format;
     const width = Math.round((project.settings.width * height) / project.settings.height / 2) * 2;
     const duration = input.range ? input.range.end - input.range.start : undefined;
     const render: Render = this.ctx.repos.renders.put({
@@ -606,7 +608,7 @@ export class RenderQueue {
       export: kept,
       ...(youtubeUploadId && { youtubeUploadId }),
       projectSettings: project.settings,
-      hwaccel,
+      ...format,
       range: input.range,
       ...(input.playbackSection && { playbackSection: input.playbackSection }),
       key,
@@ -620,7 +622,6 @@ export class RenderQueue {
       finishedAt: cached ? now() : undefined,
       durationSeconds: cached?.durationSeconds ?? duration,
       width,
-      height,
       changeId: input.changeId,
       createdAt: now(),
     });
@@ -1396,6 +1397,7 @@ export class RenderQueue {
         const custom = render.kind === "export" ? {
           exportHeight: render.height, exportRange: render.range ?? undefined, omitCaptions: render.exportOptions?.omitCaptions,
           best: render.exportOptions?.bestQuality,
+          accelerateHdrExports: render.accelerateHdrExports,
         } : {};
         const worker = this.running.get(id);
         const fullPreview = isFullPreview(render);

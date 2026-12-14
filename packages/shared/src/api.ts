@@ -405,7 +405,7 @@ const HardwareEncoder = z.enum(["none", "auto", "nvenc", "qsv", "videotoolbox"])
 const ExportOptions = z.object({
   height: z.number().int().min(2).max(16384).multipleOf(2).optional(),
   omitCaptions: z.boolean().optional(),
-  /** Original quality: encode in software at about the source's own rate, with 320 kb/s sound. A larger file than a delivery render. */
+  /** Original quality preserves HDR and uses 320 kb/s sound. */
   bestQuality: z.boolean().optional(),
 });
 
@@ -446,6 +446,7 @@ export const Render = z.object({
   /** Settings captured when queued. Older render rows lack these fields. */
   projectSettings: ProjectSettings.optional(),
   hwaccel: HardwareEncoder.optional(),
+  accelerateHdrExports: z.literal(true).optional(),
   range: TimeRange.nullable().default(null),
   /** A shorter playback file uses its complete section's picture and sound clocks. */
   playbackSection: TimeRange.optional(),
@@ -677,6 +678,7 @@ export const ServerSettings = z.object({
     /** Set when `concurrency` is saved; until then the engine sizes it to the computer (`renderConcurrency`). */
     concurrencyChosen: z.boolean().optional(),
     hwaccel: HardwareEncoder.default("auto"),
+    accelerateHdrExports: z.boolean().optional(),
   }),
   /** Default agent for new tasks when the UI doesn't pick one. */
   defaultAgent: AgentId.default("claude"),

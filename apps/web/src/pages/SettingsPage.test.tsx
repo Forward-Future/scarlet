@@ -163,6 +163,33 @@ it("shows only language and hardware acceleration on Advanced and saves each rig
   expect(hardwareAccel().getAttribute("aria-checked")).toBe("true");
 });
 
+it("saves faster HDR exports on Mac and honors the main hardware switch", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+  const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } }));
+  await open();
+  await typeInto(settingsSearch(), "HEVC");
+  expect(results()[0]?.textContent).toBe("Faster HDR exportsAdvanced");
+  await searchKey("Enter");
+  const hdr = el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Faster HDR exports"]')!;
+  expect(hdr.getAttribute("aria-checked")).toBe("false");
+  await act(async () => hdr.click());
+  expect(save).toHaveBeenLastCalledWith({ render: { ...settings.render, accelerateHdrExports: true } });
+  await act(async () => hardwareAccel().click());
+  expect(hdr.disabled).toBe(true);
+  expect(hdr.getAttribute("aria-checked")).toBe("false");
+  await act(async () => hardwareAccel().click());
+  expect(hdr.disabled).toBe(false);
+  expect(hdr.getAttribute("aria-checked")).toBe("true");
+});
+
+it("hides the Mac HDR setting and search result on other computers", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT");
+  await open("/settings#advanced");
+  expect(el.querySelector("#faster-hdr-exports")).toBeNull();
+  await typeInto(settingsSearch(), "HEVC");
+  expect(results()).toHaveLength(0);
+});
+
 it("keeps an uncommon saved transcription language selectable in the dropdown", async () => {
   vi.mocked(api.settings).mockResolvedValue({
     settings: { ...settings, transcription: { ...settings.transcription, language: "uk" } },

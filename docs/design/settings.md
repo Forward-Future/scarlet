@@ -6,6 +6,8 @@ When the editor opens Settings from a video, playback pauses. Back and Esc retur
 
 Settings → Updates is the one page for Scarlet updates (2026-12-10). It sits just above About in the sidebar and carries the ready or issue dot. **Updates** in ⋯, the header shortcut in the editor, Projects and Settings, and **View updates** in About all open this page. The shortcut stays out of the page’s own heading. The computer list shows versions, status and the actions to check or install updates on one or all computers. **In this update** lists changes in a pending update when available. **What’s new** shows the installed release history. Back and Esc return to the project or Projects.
 
+On Mac, Settings → Advanced → **Faster HDR exports** sits below **Hardware acceleration** (2026-12-14). It starts off. It lets Original quality use this Mac’s video encoder for HDR, with software as a fallback. Turning off Hardware acceleration disables the switch and remembers the choice.
+
 Settings → Advanced → Alpha features includes **Project tabs and grid** (2026-12-10). It starts off. This computer’s choice applies to the window even when the project is on a linked computer.
 
 Search settings sits under the Settings title in the sidebar. ⌘F on Mac or Ctrl+F focuses it. As the editor types, matches and their sections take the place of the section list. A click or ↑/↓ and Enter opens the section and briefly outlines the match. Esc clears the search and restores the list without leaving Settings.
