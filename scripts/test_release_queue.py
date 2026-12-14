@@ -127,6 +127,14 @@ class QueueTests(unittest.TestCase):
         self.api.return_value.append(dict(user=dict(id=4), state="APPROVED"))
         self.assertTrue(q.reviewed(1))
 
+    def test_preview_uses_live_main_instead_of_cached_pr_base(self):
+        self.api.side_effect = [dict(object=dict(sha="latest"))]
+        run = self.mock("run", Mock(return_value="latest"))
+        with patch("release_conflicts.check") as check:
+            q.preview_request(pr(SHA), SHA)
+        run.assert_called_once_with("git", "rev-parse", "--verify", "latest^{commit}")
+        self.assertEqual(check.call_args.args[:2], ("latest", SHA))
+
     def test_enqueue_checks_again_after_a_preview(self):
         self.mock("identity", Mock())
         self.mock("status", Mock(return_value=None))
@@ -213,7 +221,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(q.checks.call_count, 2)
 
     def test_bad_request_does_not_hold_up_a_ready_peer(self):
-        for reason in ("failed", "waiting", "review", "withdraw", "draft", "conflict", "unknown", "changed", "stale"):
+        for reason in ("failed", "waiting", "review", "withdraw", "draft", "conflict", "unknown", "changed", "retargeted"):
             with self.subTest(reason=reason):
                 self.landing()
                 first = self.pulls["pulls/1"]
@@ -231,11 +239,44 @@ class QueueTests(unittest.TestCase):
                 elif reason == "changed":
                     first["head"]["sha"] = OTHER
                 else:
-                    first["base"]["sha"] = "old"
+                    first["base"]["ref"] = "other"
                 q.landing_tick()
                 self.assertEqual(self.merged, [2])
                 if reason == "conflict":
                     self.assertEqual(q.post.call_args_list[0].args[2], "error")
+
+    def test_cached_base_after_another_landing_does_not_block_the_approved_head(self):
+        self.landing()
+        self.pulls["pulls/2"]["base"]["sha"] = "old"
+        q.landing_tick()
+        self.assertEqual(self.merged, [1, 2])
+        self.assertEqual(q.landing_state()["2"]["sha"], OTHER)
+
+    def test_conflict_from_an_old_base_cannot_reject_an_approved_head(self):
+        self.landing(MEMBERS[:1])
+        first = self.pulls["pulls/1"]
+        first["base"]["sha"] = "old"
+        first["mergeable"] = False
+        q.landing_tick()
+        self.assertEqual(self.merged, [1])
+        self.assertEqual(q.post.call_args.args[2], "pending")
+
+    def test_stale_base_does_not_override_a_protected_merge_refusal(self):
+        self.landing(MEMBERS[:1])
+        self.pulls["pulls/1"]["base"]["sha"] = "old"
+        api = self.api.side_effect
+
+        def refuse(path, method="GET", **data):
+            if method == "PUT":
+                self.assertEqual(data["sha"], SHA)
+                return dict(merged=False)
+            return api(path, method, **data)
+
+        self.api.side_effect = refuse
+        q.landing_tick()
+        self.assertEqual(self.merged, [])
+        q.post.assert_not_called()
+        self.assertNotIn("merge", q.landing_state()["1"])
 
     def test_lost_merge_response_resumes_without_a_second_put(self):
         self.landing(MEMBERS[:1])
