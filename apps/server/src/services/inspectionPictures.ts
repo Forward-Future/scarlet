@@ -8,6 +8,7 @@ import type { Ctx } from "../context.js";
 import { clip, throttledLog } from "../logText.js";
 import { AnalysisCache } from "./analysisCache.js";
 import { pictureDecoder, pictureLane } from "./pictureWork.js";
+import { overviewSheet } from "./pictureOverview.js";
 import { previewPictures } from "./previewPictures.js";
 
 type Mode = "uniform" | "scene" | "activity";
@@ -74,7 +75,7 @@ export function inspectionPictures(ctx: Ctx) {
   // A GPU or a preview copy that fails does so for every block read, so the retry is logged once a minute.
   const retried = throttledLog(line => ctx.log(line));
 
-  return async (project: Project, timeline: Timeline, requested: TimeRange, mode: Mode, count: number, focus?: number, requestSignal?: AbortSignal): Promise<InspectionWindow> => {
+  return async (project: Project, timeline: Timeline, requested: TimeRange, mode: Mode, count: number, focus?: number, requestSignal?: AbortSignal, overview = false): Promise<InspectionWindow> => {
     const projectSignal = ctx.projectSignal(project.id);
     const subscriber = requestSignal ? AbortSignal.any([projectSignal, requestSignal]) : projectSignal;
     const fps = project.settings.fps, range = snapRange(requested, fps);
@@ -84,7 +85,7 @@ export function inspectionPictures(ctx: Ctx) {
     const inspectionKey = () => ctx.renders.withSources(project.id, timeline.version, () => ctx.renders.inspectionKey(project, timeline.version));
     const identity = await inspectionKey();
     if (!identity) throw new Error("No stable timeline pictures.");
-    const key = JSON.stringify([identity, first, end, mode, count, focus]);
+    const key = JSON.stringify([identity, first, end, overview ? "overview-v1" : mode, count, focus]);
     const analysis = await sheets.get(key, demand => ctx.track((async () => {
       const signal = AbortSignal.any([projectSignal, demand]);
       const cached = await ctx.renders.coveringPreview(project, timeline.version, range, mode === "activity" ? height : Math.min(height, 180));
@@ -92,6 +93,7 @@ export function inspectionPictures(ctx: Ctx) {
       if (file) {
         try {
           const origin = cached.range?.start ?? 0;
+          if (overview) return await pictureLane(ctx).run(signal => overviewSheet(first, end, fps, { file, origin }, signal), { signal });
           return await pictureLane(ctx).run(signal =>
             contactSheet(file, { start: range.start - origin, end: range.end - origin }, { origin, fps, count, mode, focus, signal }), { signal });
         } catch (error) {
@@ -120,6 +122,9 @@ export function inspectionPictures(ctx: Ctx) {
           return lane.run(signal => fn({ lutRoots, fontDirs, chromePath }, signal), { signal: active });
         }
       }
+      if (overview) return read(signal, (inputs, active) => overviewSheet(first, end, fps, {
+        project, timeline, options: { ...inputs, mediaRoot, height: Math.min(height, 432) },
+      }, active));
       const changes = new Set<number>();
       const tiles = new Map<number, Buffer>();
       function indicesFor(detected: number[]) {

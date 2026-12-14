@@ -212,11 +212,12 @@ export function inspectionRoutes(ctx: Ctx) {
       if (body.to > timelineDuration(timeline) + 0.000001) throw badRequest("outside_timeline", "Window exceeds timeline duration.");
       const projectSignal = ctx.projectSignal(project.id);
       try {
-        const window = await pictures(ctx.repos.projects.withMedia(project), timeline, range, body.mode, body.count, body.focus, c.req.raw.signal);
+        const window = await pictures(ctx.repos.projects.withMedia(project), timeline, range, body.mode, body.count, body.focus, c.req.raw.signal, body.overview);
         return c.json({ state: "ready", windows: [window] } satisfies InspectionResult);
       } catch (err) {
         projectSignal.throwIfAborted();
         c.req.raw.signal.throwIfAborted();
+        if (body.overview) throw badRequest("picture_overview_unavailable", "Could not sample this placement. Inspect its frames directly.");
         // The rendered preview is a render of the whole window. Windows were two minutes at most before evenly spaced
         // frames could span any length, and drawing a few frames of a whole edit mustn't queue a render of all of it.
         if (body.to - body.from > SCENE_SHEET_SECONDS + 1e-6) {

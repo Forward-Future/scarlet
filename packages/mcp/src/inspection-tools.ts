@@ -302,13 +302,18 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   async function preparePictures(request: PictureRequest, signal?: AbortSignal): Promise<PreparedPictures> {
     let windows: InspectionWindow[] = [];
     const result = await inspect(() => client.contactSheet(projectId, request, signal), ready => { windows = ready; }, signal);
+    if (request.overview) {
+      const [w] = windows;
+      if (windows.length !== 1 || !w?.jpeg || !w.timestamps.length) throw new Error("No pictures returned for this row. Retry the overview page.");
+      if (w.clock !== "timeline" || w.id !== request.version) throw new Error("Pictures belong to a different version. Retry the overview page.");
+    }
     return { request, result, windows };
   }
   async function deliverPictures({ request, result, windows }: PreparedPictures) {
     for (const w of windows) {
       if (!w.jpeg || !w.timestamps.length) continue;
       if (w.clock === "timeline" && caps.images) {
-        readPassage(w.id, w.range);
+        if (!request.overview) readPassage(w.id, w.range);
         session.sawPictures(w.id, w.timestamps, sheetOrder.get(request)!);
       }
       const key = JSON.stringify([w.clock, w.id, w.range]);
@@ -348,16 +353,45 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   // One call waits for the whole batch, a margin under the harness's tool deadline (toolWaitSeconds): 25 s for a
   // client Scarlet didn't launch, as before.
   const batches = new PictureBatches(preparePictures, { waitMs: toolWait(caps, 20) * 1000 });
+  const reviewer = caps.images && task?.kind === "watch_review_check" && task.context.finalReview && task.context.pictureReview ? task : undefined;
+  const overviewPages = new Map<string, number>();
+  let review: ReturnType<typeof client.pictureReview> | undefined;
+  function overview() {
+    const version = reviewer?.context.version;
+    if (!reviewer || !version || version === "head") throw new Error("The overview needs a saved version to review.");
+    return review ??= client.pictureReview(reviewer.id).then(plan => {
+      if (plan.version !== version) throw new Error("The overview belongs to a different version. Retry the overview page.");
+      return plan;
+    }).catch(error => { review = undefined; throw error; });
+  }
   tool("frame_contact_sheet_batch",
-    "Inspect 1–8 independent picture windows together, each as frame_contact_sheet takes one. One call returns every window's sheet, labeled by the index of its original window. If any took longer, nextCursor is set: collect the rest with batchId and that cursor until null. Activity sheets check every frame for pause decisions.",
-    { windows: z.array(SheetInput).min(1).max(8).optional(), batchId: z.string().min(1).optional(), cursor: z.number().int().nonnegative().default(0) },
-    async ({ windows, batchId, cursor }) => {
-      if (!!windows === !!batchId || (windows && cursor)) throw new Error("Submit windows or collect a batchId with its cursor.");
-      const id = batchId ?? batches.start(await pinPictures(windows!.map(sheetRequest)));
+    "Inspect 1–8 independent picture windows together, each as frame_contact_sheet takes one. One call returns every window's sheet, labeled by the index of its original window. If any took longer, nextCursor is set: collect the rest with batchId and that cursor until null. Activity sheets check every frame for pause decisions." +
+      (reviewer ? " For the saved edit, overviewPage 1 returns camera moves and up to eight visual rows with pictures. Row indices count from zero across pages. Finish each batch before requesting nextOverviewPage. Stills leave motion between samples unverified." : ""),
+    { windows: z.array(SheetInput).min(1).max(8).optional(), batchId: z.string().min(1).optional(), cursor: z.number().int().nonnegative().default(0),
+      ...(reviewer && { overviewPage: z.number().int().min(1).optional().describe("Page of eight visual rows, starting at 1. Give this alone.") }) },
+    async ({ windows, batchId, cursor, overviewPage: requestedPage }) => {
+      const overviewPage = reviewer && typeof requestedPage === "number" ? requestedPage : undefined;
+      if (overviewPage && (windows || batchId || cursor)) throw new Error("Give overviewPage alone.");
+      if (!overviewPage && (!!windows === !!batchId || (windows && cursor))) throw new Error("Submit windows or collect a batchId with its cursor.");
+      const pageNumber = overviewPage ?? (batchId ? overviewPages.get(batchId) : undefined);
+      const plan = pageNumber ? await overview() : undefined;
+      const offset = pageNumber ? (pageNumber - 1) * 8 : 0;
+      if (plan && offset && offset >= plan.rows.length) throw new Error("No more overview pages. Start at 1 and follow nextOverviewPage.");
+      const rows = plan?.rows.slice(offset, offset + 8) ?? [];
+      const id = batchId ?? batches.start(await pinPictures(plan ? rows.map<PictureRequest>(({ start, end }) => ({
+        version: plan.version, from: start, to: end, mode: "uniform", count: 4, overview: true,
+      })) : windows!.map(sheetRequest)));
+      if (overviewPage) overviewPages.set(id, overviewPage);
       const page = await batches.collect(id, cursor);
-      const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify({ batchId: id, total: page.total, nextCursor: page.nextCursor }) }, ...answeredWith(windows ?? [])];
+      const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify({
+        batchId: id, total: page.total, nextCursor: page.nextCursor,
+        ...(plan && pageNumber && { version: plan.version, overviewPage: pageNumber, totalRows: plan.rows.length,
+          nextOverviewPage: offset + page.total < plan.rows.length ? pageNumber + 1 : null,
+          ...(pageNumber === 1 && !cursor && { moves: plan.moves, ...(plan.movesTruncated && { movesTruncated: true }) }),
+          ...(!cursor && { rows: rows.map((row, index) => ({ ...row, index: offset + index })) }) }),
+      }) }, ...answeredWith(windows ?? [])];
       for (const item of page.items) {
-        content.push({ type: "text", text: JSON.stringify({ index: item.index, ...("error" in item && { error: item.error }) }) });
+        content.push({ type: "text", text: JSON.stringify({ index: offset + item.index, ...("error" in item && { error: item.error }) }) });
         if ("pictures" in item) content.push(...(await deliverPictures(item.pictures)).content);
       }
       return { content };
