@@ -25,6 +25,7 @@ class DesktopPermissionsTest < Minitest::Test
     @ci = YAML.safe_load(File.read(File.join(workflows, "ci.yml")), aliases: true).fetch("jobs")
     @linux_workflow = YAML.safe_load(File.read(File.join(workflows, "linux-desktop.yml")))
     @linux = @linux_workflow.fetch("jobs").fetch("ubuntu")
+    @fedora = @linux_workflow.fetch("jobs").fetch("fedora")
   end
 
   def test_parallel_release_optimization_is_limited_to_intel_installers
@@ -423,8 +424,13 @@ class DesktopPermissionsTest < Minitest::Test
     linux_upload = @linux.fetch("steps").find { |step| step["name"] == "Upload the verified Linux candidate" }
     refute linux_upload.key?("if"), "A failed Linux job must not upload a release candidate"
     assert_equal "scarlet-desktop-x86_64-unknown-linux-gnu", linux_upload.dig("with", "name")
+    fedora_upload = @fedora.fetch("steps").find { |step| step["name"] == "Upload the verified Fedora candidate" }
+    refute fedora_upload.key?("if"), "A failed Fedora job must not upload a release candidate"
+    assert_equal "error", fedora_upload.dig("with", "if-no-files-found")
+    assert_operator fedora_upload.dig("with", "name"), :start_with?, "scarlet-desktop-"
     assert_equal "scarlet-desktop-*", publish.fetch("steps").find { |step| step["uses"].to_s.start_with?("actions/download-artifact@") }.dig("with", "pattern")
     signing = publish.fetch("steps").find { |step| step.to_s.include?("secrets.TAURI_SIGNING_PRIVATE_KEY") }
     assert_includes signing.fetch("run"), "Ubuntu-24.04-amd64.deb"
+    assert_includes signing.fetch("run"), "Fedora-x86_64.rpm"
   end
 end

@@ -36,26 +36,84 @@ fn waits(failed: &Option<(String, u32, Instant)>, version: &str, now: Instant) -
     failed.as_ref().is_some_and(|(failed, failures, at)| failed == version && now.duration_since(*at) < retry_after(*failures))
 }
 
-/// The release manifest's entry for this copy. The Ubuntu app is always installed from the release's .deb, so it asks
-/// for that by name rather than leaving the updater to guess the kind of package from the binary.
-#[cfg(not(target_arch = "aarch64"))]
-const LINUX_TARGET: &str = "linux-x86_64-deb";
-#[cfg(target_arch = "aarch64")]
-const LINUX_TARGET: &str = "linux-aarch64-deb";
+/// Which Linux package manager manages an installed Scarlet release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LinuxPackageManager {
+    /// Ubuntu/Debian `.deb` installed with `apt-get` (`install-update.sh ... deb`).
+    Apt,
+    /// Fedora `.rpm` installed with `dnf` (`install-update.sh ... rpm`).
+    Dnf,
+}
 
-/// The .deb installs with apt-get (install-update.sh). Elsewhere, such as Arch, the system's own package manager
-/// installed this copy and updates it.
+impl LinuxPackageManager {
+    fn detect() -> Option<Self> {
+        Self::detect_from(
+            Path::new(LINUX_APT).exists(),
+            Path::new(LINUX_DNF5).exists() || Path::new(LINUX_DNF).exists(),
+        )
+    }
+
+    fn detect_from(has_apt: bool, has_dnf: bool) -> Option<Self> {
+        if has_apt {
+            Some(Self::Apt)
+        } else if has_dnf {
+            Some(Self::Dnf)
+        } else {
+            None
+        }
+    }
+
+    fn target(self) -> &'static str {
+        match (self, cfg!(target_arch = "aarch64")) {
+            (Self::Apt, false) => "linux-x86_64-deb",
+            (Self::Apt, true) => "linux-aarch64-deb",
+            (Self::Dnf, false) => "linux-x86_64-rpm",
+            (Self::Dnf, true) => "linux-aarch64-rpm",
+        }
+    }
+
+    fn format(self) -> &'static str {
+        match self {
+            Self::Apt => "deb",
+            Self::Dnf => "rpm",
+        }
+    }
+
+    fn matches_magic(self, bytes: &[u8]) -> bool {
+        match self {
+            Self::Apt => bytes.starts_with(b"!<arch>\ndebian-binary"),
+            Self::Dnf => bytes.starts_with(&[0xED, 0xAB, 0xEE, 0xDB]),
+        }
+    }
+
+    fn bad_magic_error(self) -> &'static str {
+        match self {
+            Self::Apt => "the release's Ubuntu download isn't a Debian package",
+            Self::Dnf => "the release's Fedora download isn't an RPM package",
+        }
+    }
+}
+
+/// Supported Linux package managers for in-app updates (`install-update.sh`). Elsewhere, such as Arch, the system's own
+/// package manager installed this copy and updates it.
 const LINUX_APT: &str = "/usr/bin/apt-get";
+const LINUX_DNF: &str = "/usr/bin/dnf";
+const LINUX_DNF5: &str = "/usr/bin/dnf5";
 
-/// Where the Ubuntu package puts the app. A copy anywhere else wasn't installed from it and can't be updated with it.
+/// Where the Linux packages put the app. A copy anywhere else wasn't installed from them and can't be updated with them.
 const LINUX_INSTALLED_EXE: &str = "/usr/bin/scarlet-desktop";
 
-/// The window's words when the editor closed Ubuntu's password prompt instead of installing.
+/// The window's words when the editor closed Linux's password prompt instead of installing.
 const LINUX_CANCELED: &str = "Update canceled. Choose Restart to update to try again.";
 
 fn updater(app: &AppHandle) -> tauri_plugin_updater::Result<Updater> {
     let builder = app.updater_builder();
-    let builder = if cfg!(target_os = "linux") { builder.target(LINUX_TARGET) } else { builder };
+    let builder = if cfg!(target_os = "linux") {
+        let target = LinuxPackageManager::detect().unwrap_or(LinuxPackageManager::Apt).target();
+        builder.target(target)
+    } else {
+        builder
+    };
     builder.build()
 }
 
@@ -67,10 +125,10 @@ pub fn configured(app: &AppHandle) -> bool {
 /// Why this copy can't replace itself, when it can't. A Mac app opened from its disk image or from Downloads before it
 /// was moved runs from a read-only copy that macOS made, and an update would go nowhere.
 pub fn cannot_update_in_place(exe: &Path) -> Option<&'static str> {
-    cannot_update_with(exe, Path::new(LINUX_APT).exists())
+    cannot_update_with(exe, LinuxPackageManager::detect())
 }
 
-fn cannot_update_with(exe: &Path, has_apt: bool) -> Option<&'static str> {
+fn cannot_update_with(exe: &Path, linux_pkg: Option<LinuxPackageManager>) -> Option<&'static str> {
     let path = exe.to_string_lossy();
     if cfg!(target_os = "macos") && path.contains("/AppTranslocation/") {
         return Some("it runs from a copy macOS made because it wasn't moved to Applications");
@@ -80,9 +138,9 @@ fn cannot_update_with(exe: &Path, has_apt: bool) -> Option<&'static str> {
         return Some("it runs from a read-only volume");
     }
     if cfg!(target_os = "linux") && exe != Path::new(LINUX_INSTALLED_EXE) {
-        return Some("it wasn't installed from Scarlet's Ubuntu package");
+        return Some("it wasn't installed from Scarlet's Linux package");
     }
-    if cfg!(target_os = "linux") && !has_apt {
+    if cfg!(target_os = "linux") && linux_pkg.is_none() {
         return Some("your system's package manager installed it, so it updates from there");
     }
     None
@@ -276,22 +334,25 @@ impl Package {
 fn install(update: Update, package: &Package) -> Result<(), String> {
     let bytes = package.read()?;
     if cfg!(target_os = "linux") {
-        return apt_install(&bytes, &package.sha256);
+        let manager = LinuxPackageManager::detect()
+            .ok_or_else(|| "your system's package manager installed it, so it updates from there".to_owned())?;
+        return linux_install(manager, &bytes, &package.sha256);
     }
     update.install(bytes).map_err(|e| e.to_string())
 }
 
-/// What installs the release on Ubuntu, as root. The Linux desktop workflow installs a newer package over the installed
-/// one with this same script.
+/// What installs the release on Linux (Ubuntu `.deb` or Fedora `.rpm`), as root. The Linux desktop workflow installs a
+/// newer package over the installed one with this same script.
 const LINUX_INSTALL: &str = include_str!("../linux/install-update.sh");
 
-/// Install the verified .deb, asking for the editor's password with Ubuntu's own prompt (pkexec). The package goes to the
-/// script through a pipe, never as a file the editor's other programs could swap while the prompt is up.
-fn apt_install(bytes: &[u8], sha256: &str) -> Result<(), String> {
-    if !bytes.starts_with(b"!<arch>\ndebian-binary") {
-        return Err("the release's Ubuntu download isn't a Debian package".into());
+/// Install the verified `.deb` or `.rpm`, asking for the editor's password with polkit (`pkexec`). The package goes to
+/// the script through a pipe, never as a file the editor's other programs could swap while the prompt is up.
+fn linux_install(manager: LinuxPackageManager, bytes: &[u8], sha256: &str) -> Result<(), String> {
+    if !manager.matches_magic(bytes) {
+        return Err(manager.bad_magic_error().into());
     }
-    let mut child = std::process::Command::new("/usr/bin/pkexec").args(["/bin/sh", "-c", LINUX_INSTALL, "scarlet-update", sha256])
+    let mut child = std::process::Command::new("/usr/bin/pkexec")
+        .args(["/bin/sh", "-c", LINUX_INSTALL, "scarlet-update", sha256, manager.format()])
         .stdin(std::process::Stdio::piped()).spawn().map_err(|e| format!("couldn’t start pkexec: {e}"))?;
     // A closed prompt or a failed install stops reading early; how it ended says why.
     let sent = child.stdin.take().map(|mut stdin| stdin.write_all(bytes));
@@ -593,23 +654,36 @@ mod tests {
     }
 
     #[test]
-    fn only_the_copy_the_ubuntu_package_installed_updates_itself() {
-        assert!(cannot_update_with(Path::new("/usr/bin/scarlet-desktop"), true).is_none());
+    fn only_the_copy_the_linux_package_installed_updates_itself() {
+        assert!(cannot_update_with(Path::new("/usr/bin/scarlet-desktop"), Some(LinuxPackageManager::Apt)).is_none());
+        assert!(cannot_update_with(Path::new("/usr/bin/scarlet-desktop"), Some(LinuxPackageManager::Dnf)).is_none());
         let unpacked = Path::new("/home/me/Downloads/scarlet/usr/bin/scarlet-desktop");
-        assert_eq!(cannot_update_with(unpacked, true).is_some(), cfg!(target_os = "linux"));
+        assert_eq!(cannot_update_with(unpacked, Some(LinuxPackageManager::Apt)).is_some(), cfg!(target_os = "linux"));
+        assert_eq!(cannot_update_with(unpacked, Some(LinuxPackageManager::Dnf)).is_some(), cfg!(target_os = "linux"));
     }
 
     #[test]
-    fn a_linux_copy_without_apt_leaves_updates_to_its_package_manager() {
-        // Arch and other distributions install Scarlet with their own package manager, which can't take a .deb.
+    fn a_linux_copy_without_apt_or_dnf_leaves_updates_to_its_package_manager() {
+        // Arch and other distributions install Scarlet with their own package manager, which can't take a .deb or .rpm.
         let installed = Path::new("/usr/bin/scarlet-desktop");
-        assert_eq!(cannot_update_with(installed, false).is_some(), cfg!(target_os = "linux"));
+        assert_eq!(cannot_update_with(installed, None).is_some(), cfg!(target_os = "linux"));
+        assert!(cannot_update_with(installed, Some(LinuxPackageManager::Apt)).is_none());
+        assert!(cannot_update_with(installed, Some(LinuxPackageManager::Dnf)).is_none());
     }
 
     #[test]
-    fn ubuntu_installs_a_release_with_apt_so_new_dependencies_come_too() {
+    fn linux_installs_releases_with_apt_or_dnf_so_new_dependencies_come_too() {
         assert!(LINUX_INSTALL.contains("/usr/bin/apt-get install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confnew"));
-        assert!(apt_install(b"<html>not a package</html>", "").unwrap_err().contains("isn't a Debian package"));
+        assert!(LINUX_INSTALL.contains("/usr/bin/dnf install -y"));
+        assert!(LINUX_INSTALL.contains("/usr/bin/dnf5 install -y"));
+        assert!(linux_install(LinuxPackageManager::Apt, b"<html>not a package</html>", "").unwrap_err().contains("isn't a Debian package"));
+        assert!(linux_install(LinuxPackageManager::Dnf, b"<html>not a package</html>", "").unwrap_err().contains("isn't an RPM package"));
+        assert_eq!(LinuxPackageManager::detect_from(true, false), Some(LinuxPackageManager::Apt));
+        assert_eq!(LinuxPackageManager::detect_from(false, true), Some(LinuxPackageManager::Dnf));
+        assert_eq!(LinuxPackageManager::detect_from(false, false), None);
+        assert!(LinuxPackageManager::Apt.matches_magic(b"!<arch>\ndebian-binary\n"));
+        assert!(LinuxPackageManager::Dnf.matches_magic(&[0xED, 0xAB, 0xEE, 0xDB, 0x03, 0x00]));
+        assert!(!LinuxPackageManager::Dnf.matches_magic(b"!<arch>\ndebian-binary\n"));
     }
 
     #[test]

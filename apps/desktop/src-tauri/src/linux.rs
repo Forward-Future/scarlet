@@ -1,7 +1,21 @@
+use std::path::Path;
 use tauri::Manager;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use webkit2gtk::glib::{self, prelude::{Cast, ObjectType}};
 use webkit2gtk::{PermissionRequestExt, SettingsExt, UserMediaPermissionRequest, UserMediaPermissionRequestExt, WebViewExt};
+
+/// Mitigate WebKitGTK 4.1 DMA-BUF blank windows/EGL crashes on Wayland with proprietary NVIDIA drivers.
+/// Must run before GTK/WebKit initializes. Explicit user overrides are always respected; Intel/AMD Mesa
+/// drivers keep hardware DMA-BUF rendering enabled.
+pub fn prepare_display() {
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+        || std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v.eq_ignore_ascii_case("wayland"));
+    let nvidia = Path::new("/proc/driver/nvidia/version").exists();
+    if wayland && nvidia && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        // SAFETY: Called once at the very start of main() before spawning any threads or initializing GTK.
+        unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1"); }
+    }
+}
 
 /// WebKitGTK denies unhandled microphone requests. Let the editor grant the main webview access for voice input.
 pub fn enable_voice_input(window: &tauri::WebviewWindow) -> tauri::Result<()> {
