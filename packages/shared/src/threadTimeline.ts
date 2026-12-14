@@ -1,5 +1,5 @@
 import { clipEnd, clipRange, findClip, firstIndex, firstIndexBy, historyLineage, makeStagedCutMapper, makeTimeMap, mergeRanges, sourceAt, sourceToTimeline, straightenJoinFades, timelineDuration, unplayedRanges, withHandles, type Change, type Clip, type MediaClip, type Timeline, type TimeRange } from "@scarlet/timeline";
-import { framedPassage } from "./editKind.js";
+import { framedPassage, type clipMutations } from "./editKind.js";
 import { groupReviewEdits } from "./reviewGroups.js";
 import type { Thread } from "./threads.js";
 import { filterSupersededEditSteps, finishReview, matchesEdit, NAMED_SLACK, savedEditSteps, type ProjectFiles, type SavedEdit, type ThreadEdit } from "./threadEdits.js";
@@ -94,13 +94,16 @@ function playsAll(before: Timeline, span: TimeRange, head: Timeline, between: Ti
 /** The current footage of calls whose proposed cut was left out. A missing passage has no playable range. */
 export type KeptCallRanges = Record<string, TimeRange | null>;
 
+/** A reader for one fixed history can share split calculations across its threads. */
+export type ReviewVersionReader = ((version: string) => Timeline | undefined) & { clipMutations?: typeof clipMutations };
+
 /** Return playable ranges on the working cut, never mixing clocks from different versions or branches. */
 export function threadTimeline(...args: Parameters<typeof threadTimelineSteps>): ThreadEdit[] {
   return finishReview(threadTimelineSteps(...args));
 }
 
 export function* threadTimelineSteps(thread: Thread, head: Timeline, links: ReviewVersionLink[],
-  readVersion: (version: string) => Timeline | undefined, fps: number, media?: ProjectFiles, projectChanges?: readonly Change[], keptCalls?: KeptCallRanges): Generator<void, ThreadEdit[]> {
+  readVersion: ReviewVersionReader, fps: number, media?: ProjectFiles, projectChanges?: readonly Change[], keptCalls?: KeptCallRanges): Generator<void, ThreadEdit[]> {
   const { lineage, undone } = historyLineage(links, head.version);
   const duration = timelineDuration(head);
   if (!duration) return [];
@@ -147,6 +150,7 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     projectChanges,
     isAfter,
     read,
+    readVersion.clipMutations,
   );
   const headClips = new Map<string, Clip>();
   const pictures = new Set<string>();
