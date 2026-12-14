@@ -8,7 +8,7 @@ import { Link } from "react-router-dom";
 import { ModelRefreshButton, ModelRefreshFeedback, useModelRefresh } from "../agent/ModelRefresh";
 import { ModelSelectorPicker } from "../agent/ModelSelectorPicker";
 import { AGENT_LABEL, onlineAgents, useHostsStore } from "../../stores/hosts";
-import { hiddenModelChoices, modelChoices, newProjectModel, OPT_IN_PROVIDERS, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
+import { hiddenModelChoices, modelChoices, modelSearchText, newProjectModel, OPT_IN_PROVIDERS, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
 import { useUiStore } from "../../stores/ui";
 import { FavoriteButton } from "../agent/FavoriteButton";
 import { AgentSignIn, canSignIn, SIGN_IN_ORDER, useLocalHost } from "./AgentSignIn";
@@ -68,7 +68,7 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
   const localAgents = isDesktop() && !IS_MOCK && !remote ? (localHost?.agents ?? []) : [];
   const agents = onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
   const choices = modelChoices(agents);
-  const query = search.trim().toLowerCase();
+  const query = modelSearchText(search);
   const onlineProviders = agents.filter(a => choices.some(m => m.agent === a.id)).map(a => a.id);
   const disconnectedLocal = localAgents.filter(a => a.installed && canSignIn(a.id) && a.loggedIn === false && !onlineProviders.includes(a.id));
   const disconnectedIds = disconnectedLocal.map(a => a.id);
@@ -99,7 +99,7 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
     }
     : undefined;
   const visible = catalog.filter(m => !isHidden(m)).length;
-  const matches = catalog.filter(m => `${m.label} ${m.model ?? ""}`.toLowerCase().includes(query));
+  const matches = catalog.filter(m => !query || modelSearchText(`${m.label} ${m.model ?? ""}`).includes(query));
 
   const favoriteRows = matches.filter(m => !isHidden(m) && favorites.includes(m.key));
   const activeRows = matches.filter(m => !isHidden(m) && !favorites.includes(m.key));
