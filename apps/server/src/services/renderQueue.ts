@@ -1308,7 +1308,7 @@ export class RenderQueue {
                   this.ctx.bus.publish({ type: "render.updated", projectId: queued.projectId, render: queued });
                   if (ac.signal.reason === yieldForMemory) {
                     job.waitForMemory = true;
-                    if (isVideoExport(queued) || queued.export) job.serialAfterPressure = true;
+                    if (isVideoExport(queued) || queued.export || queued.hdrPreview) job.serialAfterPressure = true;
                   }
                   if (this.priority(job) === Priority.FullCache) {
                     job.restartDelay = Math.min(1_600, job.restartDelay ? job.restartDelay * 2 : 200);
@@ -1443,9 +1443,11 @@ export class RenderQueue {
         // Freeing the encoders can look like a full recovery on the next sample. Starting all of them
         // again can exhaust memory before even one section makes it into the cache.
         const most = job.serialAfterPressure ? 1 : renderConcurrency(this.ctx.settings());
-        const fullConcurrency = fullPreview && !render.export ? Math.min(most, BACKGROUND_SLOTS) : most;
+        // HDR previews decode the originals. Keep a single section in flight even
+        // when there is room for several low-resolution proxy renders.
+        const fullConcurrency = fullPreview && !render.export ? (render.hdrPreview ? 1 : Math.min(most, BACKGROUND_SLOTS)) : most;
         encoding = await this.ctx.render.renderFullCached(project, timeline, this.ctx.paths.segments(project.id), output, {
-          ...opts, ...custom, concurrency: fullConcurrency,
+          ...opts, ...custom, macRenderer: render.macRenderer, concurrency: fullConcurrency,
           automaticConcurrency: !this.ctx.settings().render.concurrencyChosen,
           shortPreviewRuns: this.priority(job) === Priority.FullCache && !!job.restartDelay,
           beforePictureBatch: worker ? signal => this.acquirePictureBatch(worker, fullPreview, signal) : undefined,

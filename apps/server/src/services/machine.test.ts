@@ -27,6 +27,15 @@ it("says the settings that change decoding, encoding and transcription", () => {
   expect(settingsLine(settings)).toBe("hwaccel=auto preview_height=720 render_concurrency=2 transcription=whispercpp local_model=whispercpp media_storage=auto check_in=balanced");
 });
 
+it("reserves headroom without raising the emergency stop threshold", () => {
+  const settings = ServerSettings.parse({ transcription: {}, render: { memoryReserveGB: 16 } });
+  const GB = 1024 ** 3;
+  const host = { cores: 16, memory: 64 * GB, available: 12 * GB, system: "darwin" };
+  expect(effectiveRenderLimits(settings, host)).toEqual({ concurrency: 2, burst: 0, lowMemory: true });
+  expect(effectiveRenderLimits(settings, { ...host, available: 18 * GB }).lowMemory).toBe(false);
+  expect(effectiveRenderLimits(settings, { ...host, memory: 8 * GB, available: 4 * GB }).lowMemory).toBe(false);
+});
+
 it("runs as many render jobs as the computer has room for, unless someone chose a number", () => {
   const GB = 1024 ** 3;
   // A laptop keeps the two it always had; an 18-core, 36 GB Mac runs four; a workstation stops at eight.

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { create } from "zustand";
-import { previewPixelHeight, type MediaAsset, type Project, type Timeline } from "@scarlet/timeline";
+import { clipEnd, previewPixelHeight, type MediaAsset, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { api } from "../../lib/client";
 import { playsChosenTrack } from "../../lib/upload";
 import { usePlaybackCache } from "./usePlaybackCache";
@@ -15,14 +15,15 @@ const useSdr = create<boolean>(() => {
 // again. Kept per project, file, render settings and transfer, so other footage and changed settings try HDR afresh.
 const useFallbacks = create<Partial<Record<string, Fallback>>>(() => ({}));
 
-export function timelineHdr(media: MediaAsset[], timeline?: Timeline | null): Transfer | undefined {
+export function timelineHdr(media: MediaAsset[], timeline?: Timeline | null, range?: TimeRange): Transfer | undefined {
   if (!timeline) return;
   const hdr = new Map(media.filter(m => m.kind === "video" && m.color?.hdr).map(m => [m.id, m.color!.hdr]));
   if (!hdr.size) return;
   for (const track of timeline.tracks) {
     if (track.kind !== "video" || track.hidden) continue;
     for (const clip of track.clips) {
-      if (clip.kind === "media" && clip.enabled !== false && clip.opacity !== 0 && hdr.has(clip.mediaId)) return hdr.get(clip.mediaId);
+      if (clip.kind === "media" && clip.enabled !== false && clip.opacity !== 0 && hdr.has(clip.mediaId) &&
+          (!range || (clip.timelineIn < range.end && clipEnd(clip) > range.start))) return hdr.get(clip.mediaId);
     }
   }
 }

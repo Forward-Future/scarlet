@@ -1,6 +1,7 @@
-import { clipEnd, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { clipEnd, macHdrMbps, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { resolve } from "node:path";
 import { FFMPEG_BASE_ARGS, FfmpegError, ffmpegEncoders, fnum, MissingFilterError, resolveFfmpeg, runCapture } from "./exec.js";
+import { nativeFrameBinary } from "./nativeFrames.js";
 import { transferTag } from "./hdrConversion.js";
 import type { HdrTransfer } from "./hdr.js";
 import type { VideoEncoder } from "./encoder.js";
@@ -17,10 +18,22 @@ interface MacExport {
   warn: (message: string) => void;
 }
 
-function hevcTags(hdr: HdrTransfer, tags: string[]) {
+function hevcMetadata(hdr: HdrTransfer) {
   // VideoToolbox can omit the transfer tag even with -color_trc. Write it into the HEVC stream as well.
-  const metadata = "hevc_metadata=colour_primaries=9:transfer_characteristics=" + (hdr === "hlg" ? 18 : 16) + ":matrix_coefficients=9";
-  return ["-tag:v", "hvc1", "-bsf:v", metadata, ...tags];
+  return "hevc_metadata=colour_primaries=9:transfer_characteristics=" + (hdr === "hlg" ? 18 : 16) + ":matrix_coefficients=9";
+}
+function hevcTags(hdr: HdrTransfer, tags: string[]) {
+  return ["-tag:v", "hvc1", "-bsf:v", hevcMetadata(hdr), ...tags];
+}
+
+// All sections, including FFmpeg fallbacks, must share the same picture
+// order. Native sessions emit one in-order sample per input frame.
+function macMovie(encoder: VideoEncoder, opts: RenderOptions, bitrate: number): VideoEncoder {
+  const transfer = encoder.hdr;
+  if (!transfer || encoder.name !== "hevc_videotoolbox" || process.platform !== "darwin" || process.arch !== "arm64" ||
+      opts.softwareDecode || !(opts.macRenderer === "apple" || (opts.macRenderer === "auto" && opts.quality === "delivery")) ||
+      !nativeFrameBinary()) return encoder;
+  return { ...encoder, args: [...encoder.args, "-bf", "0"], nativeHdr: { transfer, bitrate, metadata: hevcMetadata(transfer) } };
 }
 
 /** Decide once for the entire video, including any SDR-only sections. Unused files and audio-only clips don't count. */
@@ -60,7 +73,8 @@ export async function hdrEncoder(project: Project, timeline: Timeline, opts: Ren
     const bin = resolveFfmpeg(opts.ffmpegPath);
     const name = "hevc_videotoolbox";
     // About 80 Mb/s at UHD 60. Size the target for the selected resolution, including portrait exports.
-    const rate = Math.max(12, Math.min(140, Math.round(width * height * fps * 0.16 / 1e6))) + "M";
+    const mbps = macHdrMbps(width, height, fps);
+    const rate = mbps + "M";
     const args = ["-allow_sw", "0", "-profile:v", "main10", "-b:v", rate, "-g", String(Math.max(1, Math.round(fps * 2))), ...hevcTags(hdr, tags)];
     try {
       // A listed encoder can lack P010 or fail to open a session at the requested size on this Mac.
@@ -68,7 +82,7 @@ export async function hdrEncoder(project: Project, timeline: Timeline, opts: Ren
       if (/\bp010le\b/.test(stdout.toString())) {
         await runCapture(bin, [...FFMPEG_BASE_ARGS, "-f", "lavfi", "-i", `color=s=${width}x${height}:r=${fnum(fps)}`,
           "-frames:v", "1", "-c:v", name, ...args, "-pix_fmt", "p010le", "-f", "null", "-"], { signal: opts.signal });
-        return { name, args, hdr, pixelFormat: "p010le", cacheKey: name + "-delivery-" + rate + "-" + hdr + HDR_PICTURE_REVISION };
+        return macMovie({ name, args, hdr, pixelFormat: "p010le", cacheKey: name + "-delivery-" + rate + "-" + hdr + HDR_PICTURE_REVISION }, opts, mbps * 1e6);
       }
     } catch (error) {
       if (opts.signal?.aborted || !(error instanceof FfmpegError)) throw error;
@@ -83,7 +97,7 @@ export async function hdrEncoder(project: Project, timeline: Timeline, opts: Ren
     const name = "hevc_" + device;
     if (device && available.has(name)) {
       const args = ["-profile:v", "main10", "-b:v", "6M", ...hevcTags(hdr, tags)];
-      return { name, args, hdr, pixelFormat: "p010le", cacheKey: name + "-preview-" + hdr + HDR_PICTURE_REVISION };
+      return macMovie({ name, args, hdr, pixelFormat: "p010le", cacheKey: name + "-preview-" + hdr + HDR_PICTURE_REVISION }, opts, 6e6);
     }
   }
   // Check the actual encoder before starting. Some FFmpeg builds silently substitute 8 bits for an unsupported format.

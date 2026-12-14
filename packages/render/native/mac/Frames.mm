@@ -51,6 +51,7 @@ static id<MTLTexture> texture(CVMetalTextureCacheRef cache, CVPixelBufferRef pix
     BOOL anchored;
     BOOL alpha;
 }
+@property(nonatomic) BOOL tenBit;
 - (instancetype)initWithPath:(NSString *)path;
 - (BOOL)matches:(NSString *)path;
 - (CVPixelBufferRef)pixelsForLayer:(NSDictionary *)layer indexedSeek:(BOOL)enabled;
@@ -137,7 +138,8 @@ static CVPixelBufferRef newSurface(size_t width, size_t height) {
     reader = [[AVAssetReader alloc] initWithAsset:asset error:&error];
     require(reader, error.localizedDescription ?: @"Cannot create media reader");
     NSDictionary *settings = @{
-        (id)kCVPixelBufferPixelFormatTypeKey: @(alpha ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+        (id)kCVPixelBufferPixelFormatTypeKey: @(alpha ? kCVPixelFormatType_32BGRA :
+            self.tenBit ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
         (id)kCVPixelBufferMetalCompatibilityKey: @YES, (id)kCVPixelBufferIOSurfacePropertiesKey: @{}
     };
     output = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:track outputSettings:settings];
@@ -280,6 +282,47 @@ float3 videoCode(float3 rgb, float a) {
     float y = dot(rgb,float3(.2126,.7152,.0722));
     return (float3(16.,128.,128.) * a + float3(219.*y,224.*(rgb.br-y)/float2(1.8556,1.5748))) / 255.;
 }
+// Match hdrConversion.ts in display light. Keep the 10-bit YCbCr code values
+// in a 16-bit float attachment so compositing does not quantize to SDR.
+float3 toHDR(float3 rgb, bool pq) {
+    float3 light = 203.f * pow(saturate(rgb), float3(2.4f));
+    float3 wide = float3(dot(light,float3(.627404,.329283,.043313)),
+                         dot(light,float3(.069097,.919540,.011363)),
+                         dot(light,float3(.016391,.088013,.895596)));
+    float3 encoded;
+    if (pq) {
+        float3 y = pow(wide / 10000.f, float3(2610.f / 16384.f));
+        encoded = pow((.8359375f + 18.8515625f*y) / (1.f + 18.6875f*y), float3(2523.f/32.f));
+    } else {
+        float luma = dot(wide, float3(.2627,.678,.0593));
+        float3 y = min(1.f, wide * (pow(max(1.e-12f, luma / 1000.f), -1.f/6.f) / 1000.f));
+        encoded = select(.17883277f * log(max(1.e-8f,12.f*y-.28466892f)) + .55991073f, sqrt(3.f*y), y <= 1.f/12.f);
+    }
+    float y = dot(encoded, float3(.2627,.678,.0593));
+    return float3(64.f + 876.f*y, 512.f + 896.f*(encoded.br-y)/float2(1.8814,1.4746));
+}
+// Opaque graded cuts arrive as bounded planar 4:2:0 frames from FFmpeg.
+// Convert a 2x2 block and write directly into the compression pool.
+kernel void liftGrade(device const uchar *input [[buffer(0)]], constant uint &pq [[buffer(1)]],
+                      texture2d<float, access::write> yPlane [[texture(0)]],
+                      texture2d<float, access::write> uvPlane [[texture(1)]],
+                      uint2 tid [[thread_position_in_grid]]) {
+    uint w = yPlane.get_width(), h = yPlane.get_height();
+    uint2 p = tid * 2;
+    if (p.x >= w || p.y >= h) return;
+    uint offset = w*h + tid.y*(w/2) + tid.x;
+    float2 c = (float2(input[offset], input[offset + w*h/4]) - 128.f) / 224.f;
+    float3 delta = float3(1.5748*c.y, -.187324*c.x - .468124*c.y, 1.8556*c.x);
+    float2 chroma = 0;
+    for (uint j = 0; j < 2; ++j) for (uint i = 0; i < 2; ++i) {
+        uint2 q = p + uint2(i,j);
+        float y = (float(input[q.y*w + q.x]) - 16.f) / 219.f;
+        float3 code = toHDR(y + delta, pq != 0);
+        yPlane.write(float4(round(code.r)*(64.f/65535.f)), q);
+        chroma += code.gb;
+    }
+    uvPlane.write(float4(round(chroma*.25)*(64.f/65535.f),0,1),tid);
+}
 fragment float4 picture(Vertex in [[stage_in]], constant Params &p [[buffer(0)]],
                         texture2d<float> primary [[texture(0)]], texture2d<float> chroma [[texture(1)]]) {
     constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
@@ -316,7 +359,8 @@ fragment float4 picture(Vertex in [[stage_in]], constant Params &p [[buffer(0)]]
     // In a planar export the canvas stores Y, Cb, Cr and alpha in its
     // four channels. Keep one chroma sample at the center of each 2x2 block
     // so scaling and repacking do not filter the camera's color twice.
-    bool planar = p.tint.w > 0;
+    bool hdr = p.tint.w >= 2;
+    bool planar = p.tint.w == 1 || (hdr && p.canvas.z == 2);
     if (p.canvas.z > 0) {
         float2 cuv = uv;
         if (planar) {
@@ -324,7 +368,8 @@ fragment float4 picture(Vertex in [[stage_in]], constant Params &p [[buffer(0)]]
             cuv = (center - p.dest.xy) * step + p.crop.xy;
         }
         float2 encoded = every ? averaged : zoom ? cubic(chroma, cuv, p.crop).rg : chroma.sample(linearSampler, cuv).rg;
-        if (planar) color = float4(color.r, encoded, 1.);
+        if (p.canvas.z == 2) color = float4(float3(color.r, encoded) * (65535.f/64.f), 1.);
+        else if (planar) color = float4(color.r, encoded, 1.);
         else {
             float y = (color.r * 255. - 16.) / 219.;
             float2 c = (encoded * 255. - 128.) / 224.;
@@ -335,6 +380,8 @@ fragment float4 picture(Vertex in [[stage_in]], constant Params &p [[buffer(0)]]
         if (p.canvas.w == 0 && !every) color.rgb *= color.a;
         if (planar) color.rgb = videoCode(color.rgb, color.a);
     }
+    if (hdr && p.canvas.z != 2 && color.a > 0)
+        color.rgb = toHDR(color.rgb / color.a, p.tint.w == 3) * color.a;
     float distance = rounded(q, p.dest.zw, p.style.y);
     float edge = p.style.y > 0 ? saturate(.5 - distance) : float(distance <= 0);
     color *= edge;
@@ -391,14 +438,17 @@ kernel void packVideo(texture2d<float, access::read> input [[texture(0)]],
     uint2 p = tid * 2;
     uint w = input.get_width(), h = input.get_height();
     if (p.x >= w || p.y >= h) return;
-    if (packing == 2) {
+    if (packing == 2 || packing == 3) {
         float2 chroma = 0;
         for (uint y = 0; y < 2; ++y) for (uint x = 0; x < 2; ++x) {
             float3 yuv = input.read(p + uint2(x,y)).rgb;
-            yPlane.write(float4(yuv.r),p+uint2(x,y));
+            float code = packing == 3 ? round(yuv.r)*(64.f/65535.f) : yuv.r;
+            yPlane.write(float4(code),p+uint2(x,y));
             chroma += yuv.gb;
         }
-        uvPlane.write(float4(chroma * .25,0,1),tid);
+        chroma *= .25;
+        if (packing == 3) chroma = round(chroma)*(64.f/65535.f);
+        uvPlane.write(float4(chroma,0,1),tid);
         return;
     }
     const bool direct = packing != 0;
@@ -486,8 +536,9 @@ static void writeNV12(CVPixelBufferRef pixels, size_t width, size_t height) {
 @interface Renderer : NSObject {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
-    id<MTLRenderPipelineState> pipeline;
-    id<MTLComputePipelineState> converter, scaler;
+    id<MTLRenderPipelineState> pipeline, hdrPipeline;
+    MTLRenderPipelineDescriptor *hdrDescriptor;
+    id<MTLComputePipelineState> converter, scaler, lift;
     id<MTLBuffer> packed;
     CVMetalTextureCacheRef textures;
     CVPixelBufferRef canvas;
@@ -519,6 +570,9 @@ static void writeNV12(CVPixelBufferRef pixels, size_t width, size_t height) {
     attachment.destinationRGBBlendFactor = attachment.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
     pipeline = [device newRenderPipelineStateWithDescriptor:desc error:&error];
     require(pipeline, error.localizedDescription ?: @"Cannot build Metal compositor");
+    attachment.pixelFormat = MTLPixelFormatRGBA16Float;
+    hdrDescriptor = desc;
+    lift = [device newComputePipelineStateWithFunction:[library newFunctionWithName:@"liftGrade"] error:&error];
     converter = [device newComputePipelineStateWithFunction:[library newFunctionWithName:@"packVideo"] error:&error];
     require(converter, error.localizedDescription ?: @"Cannot build Metal converter");
     scaler = [device newComputePipelineStateWithFunction:[library newFunctionWithName:@"scalePlane"] error:&error];
@@ -536,9 +590,12 @@ static void writeNV12(CVPixelBufferRef pixels, size_t width, size_t height) {
     // Two layers can show different times of one movie. Each needs a cursor
     // so that reading the inset never rewinds the background decode.
     NSString *key = occurrence ? [NSString stringWithFormat:@"%ld:%@", (long)occurrence, file] : file;
+    const BOOL tenBit = [layer[@"tenBit"] boolValue];
+    if (tenBit) key = [@"10:" stringByAppendingString:key];
     FrameSource *source = sources[key];
     if (!source || (![checked containsObject:key] && ![source matches:file])) {
         source = [[FrameSource alloc] initWithPath:file];
+        source.tenBit = tenBit;
         sources[key] = source;
     }
     [checked addObject:key];
@@ -590,19 +647,27 @@ static void writeNV12(CVPixelBufferRef pixels, size_t width, size_t height) {
 - (void)render:(NSDictionary *)request {
     int w = [request[@"width"] intValue], h = [request[@"height"] intValue];
     NSArray *frames = request[@"frames"];
-    BOOL nv12 = [request[@"packing"] isEqual:@"nv12"];
+    BOOL hdr = [request[@"packing"] isEqual:@"p010"];
+    BOOL nv12 = [request[@"packing"] isEqual:@"nv12"] || hdr;
     BOOL compressed = [request[@"format"] isEqual:@"jpeg"];
     require(w > 0 && h > 0 && w <= 8192 && h <= 8192 && w*h <= 36000000 &&
             [frames isKindOfClass:NSArray.class] && frames.count && frames.count <= 4096 &&
             (compressed || [request[@"format"] isEqual:@"bgra"]), @"Invalid frame request");
-    if (nv12) require(!compressed && !(w % 2) && !(h % 2), @"Invalid NV12 request");
+    if (nv12) require(!compressed && !(w % 2) && !(h % 2), @"Invalid 4:2:0 request");
     // The most samples a side for one pixel of a check picture. Playback keeps the pictures its cached sections hold.
     const float check = compressed && request[@"check"] == (__bridge id)kCFBooleanTrue ? 64 : 0;
     HardwareEncoder writer;
     uint32_t direct = nv12 && request[@"avc"] != nil;
-    if (direct) writer.start(w,h,request[@"avc"],frames.count);
+    if (hdr) {
+        require(request[@"hevc"][@"transfer"] && !direct, @"Expected a Main 10 session");
+        if (!hdrPipeline) hdrPipeline = [device newRenderPipelineStateWithDescriptor:hdrDescriptor error:nullptr];
+        require(hdrPipeline, @"Cannot build HDR compositor");
+        writer.start(w, h, request[@"hevc"], frames.count);
+        direct = true;
+    } else if (direct) writer.start(w,h,request[@"avc"],frames.count);
     const bool planar = direct && request[@"avc"][@"planar"] == (__bridge id)kCFBooleanTrue;
-    const uint32_t packing = planar ? 2 : direct;
+    const uint32_t packing = hdr ? 3 : planar ? 2 : direct;
+    const float colorMode = hdr ? ([request[@"hevc"][@"transfer"] isEqual:@"hlg"] ? 2.f : 3.f) : float(planar);
     const bool copy = direct && request[@"avc"][@"copy"] == (__bridge id)kCFBooleanTrue;
     const BOOL indexedSeek = request[@"indexedSeek"] == (__bridge id)kCFBooleanTrue;
     std::deque<Flight> queueing;
@@ -618,11 +683,39 @@ static void writeNV12(CVPixelBufferRef pixels, size_t width, size_t height) {
     NSMutableSet<NSString *> *checked = [NSMutableSet new];
     NSMutableArray *canvasLease = [NSMutableArray new];
     id<MTLTexture> canvasTexture = nil;
+    const BOOL graded = [request[@"planarInput"] boolValue];
+    if (graded) require(hdr && lift, @"Cannot convert the graded picture");
+    id<MTLBuffer> inputs[3] = {nil, nil, nil};
     size_t prepareAt = 0;
     SmartCopy::Run candidate{};
     for (size_t i = 0; i < frames.count; ++i) @autoreleasepool {
         NSArray *layers = frames[i];
         require([layers isKindOfClass:NSArray.class] && layers.count <= 64, @"Too many layers");
+        if (graded) {
+            // Reuse a buffer only after sendFirst has waited for its commands.
+            NSMutableArray *held = [NSMutableArray new];
+            auto &input = inputs[i % 3];
+            if (!input) input = [device newBufferWithLength:w*h*3/2 options:MTLResourceStorageModeShared];
+            require(input && fread(input.contents, 1, input.length, stdin) == input.length, @"Incomplete graded picture");
+            id target = CFBridgingRelease(writer.surface());
+            auto surface = (__bridge CVPixelBufferRef)target;
+            auto commands = [queue commandBuffer];
+            auto kernel = [commands computeCommandEncoder];
+            require(kernel, @"Cannot start the HDR converter");
+            const uint32_t pq = colorMode == 3;
+            @try {
+                [kernel setComputePipelineState:lift];
+                [kernel setBuffer:input offset:0 atIndex:0];
+                [kernel setBytes:&pq length:sizeof(pq) atIndex:1];
+                [kernel setTexture:texture(textures, surface, MTLPixelFormatR16Unorm, 0, held) atIndex:0];
+                [kernel setTexture:texture(textures, surface, MTLPixelFormatRG16Unorm, 1, held) atIndex:1];
+                [kernel dispatchThreads:MTLSizeMake(w/2,h/2,1) threadsPerThreadgroup:MTLSizeMake(16,16,1)];
+            } @finally { [kernel endEncoding]; }
+            [commands commit];
+            queueing.push_back({commands, target, held});
+            if (queueing.size() >= 3) sendFirst();
+            continue;
+        }
         if (copy && w == 3840 && h == 2160 && i == prepareAt) {
             auto eligible = [&](size_t k) -> NSDictionary * {
                 NSArray *group = frames[k];
@@ -674,11 +767,18 @@ static void writeNV12(CVPixelBufferRef pixels, size_t width, size_t height) {
             const bool videoRange = CVPixelBufferGetPixelFormatType(single) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
             const bool unchanged = videoRange && originalSize(layer, w, h) &&
                 CVPixelBufferGetWidth(single) == w && CVPixelBufferGetHeight(single) == h;
+            if (hdr && [layer[@"tenBit"] boolValue] && originalSize(layer, w, h) &&
+                CVPixelBufferGetPixelFormatType(single) == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange &&
+                CVPixelBufferGetWidth(single) == w && CVPixelBufferGetHeight(single) == h) {
+                queueing.push_back({nil, (__bridge id)single, nil});
+                if (queueing.size() >= 3) sendFirst();
+                continue;
+            }
             if (unchanged && !direct) {
                 writeNV12(single, w, h);
                 continue;
             }
-            if (direct && videoRange && [layer[@"opacity"] doubleValue] == 1 && ![layer[@"radius"] doubleValue] &&
+            if (direct && !hdr && videoRange && [layer[@"opacity"] doubleValue] == 1 && ![layer[@"radius"] doubleValue] &&
                 x <= 0 && y <= 0 && x+width >= w && y+height >= h) {
                 if (unchanged) {
                     queueing.push_back({nil, (__bridge id)single, nil});
@@ -711,6 +811,15 @@ static void writeNV12(CVPixelBufferRef pixels, size_t width, size_t height) {
                 continue;
             }
         }
+        if (hdr && !canvasTexture) {
+            auto desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+                width:w height:h mipmapped:NO];
+            desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+            desc.storageMode = MTLStorageModePrivate;
+            canvasTexture = [device newTextureWithDescriptor:desc];
+            require(canvasTexture, @"Cannot allocate HDR canvas");
+            if (!packed) packed = [device newBufferWithLength:4 options:MTLResourceStorageModeShared];
+        }
         if (!canvasTexture) {
             if (!canvas || CVPixelBufferGetWidth(canvas) != w || CVPixelBufferGetHeight(canvas) != h) {
                 if (canvas) { CVPixelBufferRelease(canvas); canvas = nullptr; }
@@ -729,12 +838,12 @@ static void writeNV12(CVPixelBufferRef pixels, size_t width, size_t height) {
         auto attachment = pass.colorAttachments[0];
         attachment.texture = canvasTexture;
         attachment.loadAction = MTLLoadActionClear;
-        attachment.clearColor = planar ? MTLClearColorMake(16./255.,128./255.,128./255.,1.) : MTLClearColorMake(0,0,0,1);
+        attachment.clearColor = hdr ? MTLClearColorMake(64,512,512,1) : planar ? MTLClearColorMake(16./255.,128./255.,128./255.,1.) : MTLClearColorMake(0,0,0,1);
         attachment.storeAction = MTLStoreActionStore;
         id<MTLCommandBuffer> commands = [queue commandBuffer];
         id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
         require(encoder, @"Cannot make render encoder");
-        [encoder setRenderPipelineState:pipeline];
+        [encoder setRenderPipelineState:hdr ? hdrPipeline : pipeline];
         // Keep IOSurfaces leased until the GPU has finished sampling every layer,
         // even if one file appears at multiple times in this same composite.
         @try {
@@ -752,8 +861,12 @@ static void writeNV12(CVPixelBufferRef pixels, size_t width, size_t height) {
                     single ?: [self readLayer:layer checked:checked occurrence:occurrence indexedSeek:indexedSeek];
                 [held addObject:(__bridge id)pixels];
                 bool yuv = CVPixelBufferIsPlanar(pixels);
-                auto primary = texture(textures, pixels, yuv ? MTLPixelFormatR8Unorm : MTLPixelFormatBGRA8Unorm, 0, held);
-                auto secondary = yuv ? texture(textures, pixels, MTLPixelFormatRG8Unorm, 1, held) : primary;
+                bool tenBit = hdr && [layer[@"tenBit"] boolValue];
+                if (tenBit) require(CVPixelBufferGetPixelFormatType(pixels) == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                                    @"Expected a ten-bit video surface");
+                auto primary = texture(textures, pixels, tenBit ? MTLPixelFormatR16Unorm :
+                    yuv ? MTLPixelFormatR8Unorm : MTLPixelFormatBGRA8Unorm, 0, held);
+                auto secondary = yuv ? texture(textures, pixels, tenBit ? MTLPixelFormatRG16Unorm : MTLPixelFormatRG8Unorm, 1, held) : primary;
                 [encoder setFragmentTexture:primary atIndex:0];
                 [encoder setFragmentTexture:secondary atIndex:1];
                 NSArray *border = layer[@"borderRGBA"] ?: @[@0,@0,@0,@0];
@@ -761,11 +874,11 @@ static void writeNV12(CVPixelBufferRef pixels, size_t width, size_t height) {
                 Params params = {
                     {[layer[@"x"] floatValue], [layer[@"y"] floatValue], [layer[@"w"] floatValue], [layer[@"h"] floatValue]},
                     {[layer[@"sx"] floatValue], [layer[@"sy"] floatValue], [layer[@"sw"] floatValue], [layer[@"sh"] floatValue]},
-                    {(float)w, (float)h, (float)yuv, (float)isImage(file)},
+                    {(float)w, (float)h, tenBit ? 2.f : float(yuv), (float)isImage(file)},
                     {[layer[@"opacity"] floatValue], [layer[@"radius"] floatValue], [layer[@"shadow"] boolValue] ? 1.f : 0.f, [layer[@"border"] floatValue]},
                     {[border[0] floatValue], [border[1] floatValue], [border[2] floatValue], [border[3] floatValue]},
                     {[shadow[0] floatValue], [shadow[1] floatValue], [shadow[2] floatValue], [shadow[3] floatValue]},
-                    {[shadow[4] floatValue], [shadow[5] floatValue], [shadow[6] floatValue], (float)planar},
+                    {[shadow[4] floatValue], [shadow[5] floatValue], [shadow[6] floatValue], colorMode},
                     {check, (float)shifted, 0, 0}
                 };
                 [encoder setVertexBytes:&params length:sizeof(params) atIndex:0];
@@ -783,8 +896,8 @@ static void writeNV12(CVPixelBufferRef pixels, size_t width, size_t height) {
             [pack setBytes:&packing length:sizeof(packing) atIndex:1];
             if (direct) {
                 auto surface = (__bridge CVPixelBufferRef)target;
-                [pack setTexture:texture(textures, surface, MTLPixelFormatR8Unorm, 0, held) atIndex:1];
-                [pack setTexture:texture(textures, surface, MTLPixelFormatRG8Unorm, 1, held) atIndex:2];
+                [pack setTexture:texture(textures, surface, hdr ? MTLPixelFormatR16Unorm : MTLPixelFormatR8Unorm, 0, held) atIndex:1];
+                [pack setTexture:texture(textures, surface, hdr ? MTLPixelFormatRG16Unorm : MTLPixelFormatRG8Unorm, 1, held) atIndex:2];
             }
             [pack dispatchThreads:MTLSizeMake(w/2,h/2,1) threadsPerThreadgroup:MTLSizeMake(16,16,1)];
             [pack endEncoding];
@@ -828,6 +941,8 @@ static void writeNV12(CVPixelBufferRef pixels, size_t width, size_t height) {
     if (direct) {
         while (!queueing.empty()) sendFirst();
         writer.finish();
+        // Full-resolution HDR readers can each retain a decode queue while the worker is idle.
+        if (hdr) { [sources removeAllObjects]; [order removeAllObjects]; CVMetalTextureCacheFlush(textures, 0); }
         const uint32_t finished = copy ? UINT32_MAX - 1 : UINT32_MAX;
         writeBytes(&finished, 4);
         if (copy) {

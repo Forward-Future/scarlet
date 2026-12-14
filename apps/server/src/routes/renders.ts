@@ -586,6 +586,7 @@ export function renderRoutes(ctx: Ctx) {
     const target = c.req.query("currentDelivery") !== "true" && version && version !== "head" ? version : project.head;
     const full = target && { projectId: project.id, version: target, kind: "full" as const, range: null };
     const fullRenderKeys = full ? {
+      backgroundRender: ctx.settings().render.backgroundRender,
       context: fullRenderContext({ ...project, head: target }),
       delivery: ctx.renders.keyFor(project, { ...full, quality: "delivery" }),
       hdrPreview: ctx.renders.keyFor(project, { ...full, quality: "preview", hdrPreview: true }),

@@ -3,6 +3,7 @@ import { fullRenderContext, ScarletApiError, type PlaybackCacheStatus, type Rend
 import type { Project } from "@scarlet/timeline";
 import { api } from "../../lib/client";
 import { selectHeadRender, selectRender, useProjectStore } from "../../stores/project";
+import { usePlayerStore } from "../../stores/player";
 import { useUiStore } from "../../stores/ui";
 import { renderCompletion } from "../../lib/renderCompletion";
 import { errorName } from "../../lib/appLog";
@@ -50,6 +51,7 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
     let timer: ReturnType<typeof setTimeout>;
     const owner = automatic ? crypto.randomUUID() : undefined;
     let ownedId: string | undefined;
+    let stopWaitingForPlay: (() => void) | undefined;
     const release = (renderId: string) => { if (owner) void api.releaseRender(renderId, owner).catch(() => {}); };
     // One line each time the cache changes state (found ready, started, ready, failed), never for each poll or percent.
     let shownState: Cache["state"] | undefined, preparing = 0;
@@ -86,6 +88,8 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
     }
     async function read(action: "open" | "automatic" | "manual" | "poll", pendingId?: string) {
       const sequence = ++generation;
+      stopWaitingForPlay?.();
+      stopWaitingForPlay = undefined;
       waiting?.abort();
       clearTimeout(timer);
       const prepare = action === "automatic" || action === "manual";
@@ -96,6 +100,7 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
       }
       try {
         let cache: Cache;
+        let background: "automatic" | "on-demand" | "off" = "automatic";
         if (mediaId) {
           const status = await api.sourceCache(mediaId, prepare);
           cache = status.state === "ready" ? { ...status, url: api.sourceCacheUrl(mediaId, status.fileKey) } : status;
@@ -113,6 +118,7 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
           cache = renderStatus(render, hdrPreview);
         } else {
           const { renders, fullRenderKeys } = await api.renders(id, { kind: "full", version });
+          background = fullRenderKeys?.backgroundRender ?? "automatic";
           const expected = hdrPreview ? fullRenderKeys?.hdrPreview : fullRenderKeys?.preview;
           const matches = renders.filter(r => r.key === expected && r.state !== "cancelled");
           const render = matches.find(r => r.state === "done") ?? matches.find(r => r.state !== "failed") ?? matches[0];
@@ -125,7 +131,15 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
         if (ownedId === pendingId && cache.state !== "caching") ownedId = undefined;
         const needsPreparation = action === "open" ? cache.state !== "ready"
           : action === "poll" && mediaId && cache.state === "uncached";
-        const prepareSoon = !project.mediaPaused && automatic && needsPreparation;
+        const canPrepare = !project.mediaPaused && automatic && needsPreparation && background !== "off";
+        const waitForPlay = canPrepare && background === "on-demand" && !usePlayerStore.getState().playing;
+        if (waitForPlay && cache.state !== "caching") {
+          // Listen once per edit. Pausing must not cancel work that playback already requested.
+          stopWaitingForPlay = usePlayerStore.subscribe(state => {
+            if (live && state.playing) void read("automatic", pendingId);
+          });
+        }
+        const prepareSoon = canPrepare && !waitForPlay;
         setResult({ key, cache: prepareSoon && cache.state === "failed" ? { state: "uncached" } : cache });
         if (!prepareSoon && cache.state !== "caching") return;
 
@@ -188,6 +202,7 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
     void read("open");
     return () => {
       live = false;
+      stopWaitingForPlay?.();
       window.removeEventListener("scarlet:reconnected", onReconnected);
       waiting?.abort();
       clearTimeout(timer);

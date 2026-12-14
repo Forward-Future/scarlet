@@ -2,7 +2,7 @@ import { cachedComputer, useLocalComputer } from "../../lib/linkedDevices";
 import { computerChoice } from "../ui/ComputerIcon";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fullRenderContext, type RenderRequest } from "@scarlet/shared";
-import { captionExportHasCues, captionTracks, handoffAudioTracks, handoffLosses, NO_CAPTION_TRACK, NO_CAPTIONS_IN_RANGE, snapToFrame, timelineDuration, usedMedia, type TimeRange } from "@scarlet/timeline";
+import { macHdrMbps, captionExportHasCues, captionTracks, handoffAudioTracks, handoffLosses, NO_CAPTION_TRACK, NO_CAPTIONS_IN_RANGE, snapToFrame, timelineDuration, usedMedia, type TimeRange } from "@scarlet/timeline";
 import { activeDevice, IS_MOCK } from "../../lib/client";
 import { readChoice, rememberChoice } from "../../lib/localChoice";
 import { recordCheckpoint } from "../../lib/usageCheckpoints";
@@ -17,6 +17,9 @@ import { ReportLink } from "../shell/ReportLink";
 import { SlowProgressReport } from "../shell/SlowProgressReport";
 import { ExportInterruptionActions, ExportInterruptionMessage } from "../shell/ExportInterruptions";
 import { AspectGlyph, versionDisplayName } from "../shell/VersionSwitcher";
+import { timelineHdr } from "../player/hdrPreview";
+import { useServerSetting } from "../shell/useServerSetting";
+import { isMacPlatform } from "../../lib/shortcutLabels";
 import { ExportedFile } from "./ExportedFile";
 import { isYouTubeUploadActive, useYouTubePublish, YouTubePublishFooter, YouTubePublishView } from "./YouTubePublishView";
 
@@ -39,7 +42,7 @@ const TABS: Array<{ id: ExportTab; label: string }> = [
   { id: "youtube", label: "YouTube" },
 ];
 
-/** The export's quality levels, smallest first. Original quality encodes in software; High uses the computer's video encoder. */
+/** The export's quality levels, smallest first. */
 const QUALITY: Record<ExportQuality, { label: string; hint: string; video720Kbps: number; video4kKbps: number; audioKbps: number }> = {
   preview: {
     label: "Compressed", hint: "A smaller file for sharing a draft. Softer picture.",
@@ -57,14 +60,15 @@ const QUALITY: Record<ExportQuality, { label: string; hint: string; video720Kbps
 
 // The video rate varies with the footage and encoder. Interpolate between the bundled 720p interview
 // and the 4K export measurements in fe7b3f7d3, treating both as 30 fps. Audio has its own fixed target.
-function qualityOptions(width: number, height: number, fps: number, seconds: number | undefined) {
+function qualityOptions(width: number, height: number, fps: number, seconds: number | undefined, acceleratedHdr: boolean) {
   const scale = Math.sqrt(width * height / (1280 * 720));
   const fpsScale = Math.sqrt(fps / 30);
   return (Object.keys(QUALITY) as ExportQuality[]).map(value => {
     const { label, video720Kbps, video4kKbps, audioKbps } = QUALITY[value];
     // At the same aspect ratio, 4K is three times as wide as 720p.
     const videoKbps = scale <= 1 ? video720Kbps * scale : video720Kbps + (video4kKbps - video720Kbps) * (scale - 1) / 2;
-    const bytesPerSecond = (videoKbps * fpsScale + audioKbps) * 1000 / 8;
+    const kbps = acceleratedHdr && value === "best" ? macHdrMbps(width, height, fps) * 1000 : videoKbps * fpsScale;
+    const bytesPerSecond = (kbps + audioKbps) * 1000 / 8;
     const detail = seconds ? `≈ ${fmtBytes(Math.round(bytesPerSecond * seconds))}` : "—";
     return { value, label, detail };
   });
@@ -136,6 +140,7 @@ export function ExportSheet({ hasCut, initialRange, onClose }: { hasCut: boolean
 function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { current: ProjectData; hasCut: boolean; initialRange?: TimeRange; onClose(): void }) {
   const connected = useUiStore(s => s.wsStatus === "open");
   const localDevice = useLocalComputer();
+  const { value: renderSettings } = useServerSetting("render");
   const { project } = current;
   const jobKey = exportJobKey(current.id);
   const job = useExports(s => s.jobs[jobKey]);
@@ -280,6 +285,8 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
   const range = (tab === "video" || tab === "captions") && customRange
     ? { start: snapToFrame(parseClock(start), fps), end: snapToFrame(parseClock(end), fps) }
     : undefined;
+  const acceleratedHdr = !activeDevice && isMacPlatform() && !!renderSettings?.accelerateHdrExports &&
+    (renderSettings.hwaccel === "auto" || renderSettings.hwaccel === "videotoolbox") && !!timelineHdr(current.media, current.timeline, range);
   const invalidRange = range && !(range.start >= 0 && range.end > range.start && range.end <= duration);
   const custom = format === "mp4" && (!!range || !!chosenHeight || quality !== "delivery");
   const level = QUALITY[quality];
@@ -521,7 +528,7 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
                     <div>
                       <div className="export-row-label mb-2">Quality</div>
                       <Segmented id="export-quality" label="Quality" disabled={!!busy} value={quality} onChange={setQuality}
-                        options={qualityOptions(outWidth, outHeight, fps, outDuration)} />
+                        options={qualityOptions(outWidth, outHeight, fps, outDuration, acceleratedHdr)} />
                       <p className="mt-1.5 text-description text-muted">{level.hint}</p>
                     </div>
                     <div className="export-divider export-section">

@@ -186,6 +186,7 @@ export const scarletRenderAdapter: RenderAdapter = {
         opts.onWarning?.("Could not copy the mixed sound. Trying the video preview.");
       }
     }
+    let nativeFrames = 0;
     const { encoder, rendered, warnings, captionFallback } = await R.renderFullCached(inputs, timeline, cacheDir, outputPath, {
       temporaryLevels: opts.temporaryLevels,
       exportHeight: opts.exportHeight,
@@ -202,6 +203,8 @@ export const scarletRenderAdapter: RenderAdapter = {
       hdrPreview: opts.hdrPreview,
       best: opts.best,
       accelerateHdrExports: opts.accelerateHdrExports,
+      macRenderer: opts.macRenderer,
+      onNativeFrames: count => { nativeFrames += count; },
       pictureSource: opts.quality === "preview" && !opts.hdrPreview && opts.exportHeight === undefined ? previewPictures(opts.mediaRoot) : undefined,
       mediaRoot: opts.mediaRoot,
       lutRoots: opts.lutRoots,
@@ -218,6 +221,7 @@ export const scarletRenderAdapter: RenderAdapter = {
     });
     if (captionFallback) opts.onCaptionFallback?.();
     for (const warning of warnings) opts.onWarning?.(warning);
+    if (opts.macRenderer) R.logRender(`[render] mac_renderer=${opts.macRenderer} native_frames=${nativeFrames} encoder=${encoder}`);
     return { encoder, rendered };
   },
 };

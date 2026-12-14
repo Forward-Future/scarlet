@@ -139,7 +139,8 @@ export function settingsRoutes(ctx: Ctx) {
     ctx.telemetry.refreshPreference();
     const after = settingsLine(settings);
     if (after !== before) ctx.log(`[lifecycle] settings_changed ${after}`);
-    if (previous.hwaccel !== settings.render.hwaccel || previous.previewHeight !== settings.render.previewHeight) {
+    if (previous.hwaccel !== settings.render.hwaccel || previous.previewHeight !== settings.render.previewHeight ||
+        previous.macRenderer !== settings.render.macRenderer || previous.backgroundRender !== settings.render.backgroundRender) {
       ctx.bus.publish({ type: "render.settings.updated" });
     }
     return c.json({ settings: canUseLibraryPaths(c) ? settings : settingsWithoutPaths(settings) });

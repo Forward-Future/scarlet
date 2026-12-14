@@ -8,7 +8,7 @@ import type { RenderOptions, RenderResult } from "./render.js";
 import type { SegmentInfo } from "./segmentKey.js";
 import { withTempDir } from "./segmentUtils.js";
 
-type Selection = Pick<RenderOptions, "softwareDecode" | "hwaccel" | "hdrPreview" | "best" | "videoEncoder" | "smartCopy">;
+type Selection = Pick<RenderOptions, "softwareDecode" | "hwaccel" | "hdrPreview" | "best" | "videoEncoder" | "smartCopy" | "macRenderer">;
 
 // The queue and the individual picture cache must both honor the opt-out.
 export function nativePictureKey(encoderKey: string, opts: Selection, recovery?: "other-renderer") {
@@ -16,12 +16,14 @@ export function nativePictureKey(encoderKey: string, opts: Selection, recovery?:
   const active = !!enabled(opts);
   const native = recovery === "other-renderer" ? !active : active;
   if (!native) return encoderKey;
+  if (opts.videoEncoder?.nativeHdr) return encoderKey + (opts.macRenderer === "apple" ? "-native-hdr-grade-v1" : "-native-hdr-v1");
   return encoderKey + (opts.smartCopy === false ? "-native-sdr-v1-encode" : "-native-sdr-v1");
 }
 
 function enabled(opts: Selection) {
-  return !opts.softwareDecode && opts.hwaccel !== "none" && !opts.hdrPreview && !opts.best &&
-    !opts.videoEncoder?.hdr && nativeFrameBinary();
+  if (opts.macRenderer === "ffmpeg" || opts.softwareDecode || opts.hwaccel === "none") return;
+  if (opts.videoEncoder?.nativeHdr) return nativeFrameBinary();
+  return !opts.hdrPreview && !opts.best && !opts.videoEncoder?.hdr && nativeFrameBinary();
 }
 
 export function nativeUhdDelivery(size: { width: number; height: number }, opts: Selection & Pick<RenderOptions, "quality">) {
@@ -149,7 +151,8 @@ export function avcQuality(value: number, uhdDelivery: boolean) {
 }
 
 export async function nativeMovie(project: Project, timeline: Timeline, range: TimeRange, output: string,
-  size: { width: number; height: number }, opts: RenderOptions, outputArgs: string[]): Promise<RenderResult | undefined> {
+  size: { width: number; height: number }, opts: RenderOptions, outputArgs: string[],
+  gradedPicture?: string[]): Promise<RenderResult | undefined> {
   const binary = enabled(opts);
   if (!binary || !opts.pictureOnly || !opts.videoEncoder || opts.extraArgs?.length) return;
   const fps = project.settings.fps;
@@ -168,9 +171,12 @@ export async function nativeMovie(project: Project, timeline: Timeline, range: T
     // source seeks, layer windows and local clocks that its cache key describes.
     const frames: NativeRequest["frames"] = [];
     let hasAvcSource = false;
-    for (const window of batch ? pieces.map(p => p.range) : [opts.playbackSection ?? range]) {
+    if (gradedPicture) {
+      if (!opts.videoEncoder.nativeHdr || pieces.length !== 1) return;
+      for (let i = 0; i < count; ++i) frames.push([]);
+    } else for (const window of batch ? pieces.map(p => p.range) : [opts.playbackSection ?? range]) {
       const plan = await nativePlan(project, timeline, {
-        ...size, format: "bgra", mediaRoot: opts.mediaRoot, start: window.start,
+        ...size, format: "bgra", outputHdr: opts.videoEncoder.nativeHdr?.transfer, mediaRoot: opts.mediaRoot, start: window.start,
         count: frame(window.end) - frame(window.start), singleFrame: false,
         transitions: opts.transitions, signal: opts.signal,
         pictureSource: opts.quality === "delivery" || opts.exportHeight !== undefined ? undefined : opts.pictureSource,
@@ -195,7 +201,11 @@ export async function nativeMovie(project: Project, timeline: Timeline, range: T
           interval: preview ? Math.max(1, Math.round(fps / 2)) : 250, boundaries: batch ? ends.slice(0, -1) : undefined }
       : undefined;
     if (!avc && encoder.name === "h264_videotoolbox") return;
-    const prescale = avc ? await settsClock(opts.ffmpegPath, opts.signal) : "";
+    const hdr = encoder.nativeHdr;
+    const hevc = hdr ? { ...movieClock(fps), transfer: hdr.transfer, bitrate: hdr.bitrate,
+      interval: Math.max(1, Math.round(fps * (preview ? .5 : 2))) } : undefined;
+    const clock = avc ?? hevc;
+    const prescale = clock ? await settsClock(opts.ffmpegPath, opts.signal) : "";
     if (prescale === undefined) return;
     // Hardware returns one complete, in-order access unit per picture. The
     // elementary stream carries no container clock, so stamp it on remux.
@@ -203,20 +213,26 @@ export async function nativeMovie(project: Project, timeline: Timeline, range: T
     // individual MP4 writers when that conversion could lose a clock tick.
     const continuous = batch && opts.cacheIntermediate && avc && avc.scale <= 1_000_000 &&
       pieces.every(part => dirname(resolve(part.output)) === dirname(resolve(output)));
-    const encode = avc ? [
-      "-y", "-f", "h264", "-framerate", fnum(fps), "-i", "pipe:0", "-an", "-c:v", "copy",
-      "-bsf:v", "setts=ts=N*" + avc.ticks + ":duration=" + avc.ticks + ":time_base=1/" + avc.scale + prescale,
+    const encode = clock ? [
+      "-y", "-f", hevc ? "hevc" : "h264", "-framerate", fnum(fps), "-i", "pipe:0", "-an", "-c:v", "copy",
+      ...(hdr ? ["-tag:v", "hvc1"] : []),
+      "-bsf:v", (hdr ? hdr.metadata + "," : "") + "setts=ts=N*" + clock.ticks + ":duration=" + clock.ticks + ":time_base=1/" + clock.scale + prescale,
       ...(continuous ? ["-f", "segment", "-segment_format", "mp4",
-        "-segment_format_options", "video_track_timescale=" + avc.scale,
+        "-segment_format_options", "video_track_timescale=" + clock.scale,
         "-segment_frames", ends.slice(0, -1).join(","), "-reset_timestamps", "1"]
-        : ["-video_track_timescale", String(avc.scale)]),
+        : ["-video_track_timescale", String(clock.scale)]),
       ...(opts.cacheIntermediate ? [] : ["-movflags", "+faststart"]),
     ] : [
       "-y", "-f", "rawvideo", "-pix_fmt", "nv12", "-video_size", size.width + "x" + size.height,
       "-framerate", fnum(fps), "-i", "pipe:0", "-an",
       "-vf", "setparams=range=tv:colorspace=bt709", ...outputArgs,
     ];
-    const pictures = { ...size, fps, format: "bgra" as const, frames, packing: "nv12" as const, avc, indexedSeek: opts.playbackSection ? true : undefined };
+    const inputPicture = gradedPicture && { ffmpegPath: opts.ffmpegPath, args: [
+      ...gradedPicture, "-an", "-r", fnum(fps), "-c:v", "rawvideo", "-threads", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1",
+    ] };
+    const pictures = { ...size, fps, format: "bgra" as const, frames,
+      planarInput: gradedPicture ? true as const : undefined,
+      packing: hevc ? "p010" as const : "nv12" as const, avc, hevc, indexedSeek: opts.playbackSection ? true : undefined };
     // VideoToolbox inserts a verified IDR with headers at every delivery
     // boundary. Preview splits retain their original, independent encoders.
     let copied = 0;
@@ -233,7 +249,7 @@ export async function nativeMovie(project: Project, timeline: Timeline, range: T
         const live = preview && avc && !opts.splits?.length ? opts.playbackMux : undefined;
         const input = shared
           ? takeFrames(shared, last - first, progress)
-          : renderFramePlan(binary, { ...pictures, frames: frames.slice(first, last), parallelFirstFrame: live ? true : undefined }, opts.signal, onCopied);
+          : renderFramePlan(binary, { ...pictures, frames: frames.slice(first, last), parallelFirstFrame: live ? true : undefined }, opts.signal, onCopied, inputPicture);
         if (live) {
           const inputEnd = encode.indexOf("pipe:0") + 1;
           await runFfmpeg(["-probesize", "32", "-analyzeduration", "1", ...encode, part.output,
