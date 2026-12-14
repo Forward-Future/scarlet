@@ -1269,9 +1269,11 @@ export class ScarletClient extends ClientTransport {
       sampleThreadId?: string;
     }>("/settings");
   }
-  updateSettings(body: Partial<ServerSettings>) {
+  /** Pass the task model revision read before editing to avoid overwriting a concurrent change. */
+  updateSettings(body: Partial<ServerSettings>, expectedTaskModelRevision?: string) {
     this.settingsBatch = undefined;
-    return this.patch<{ settings: ServerSettings }>("/settings", body);
+    return this.patch<{ settings: ServerSettings }>("/settings", expectedTaskModelRevision === undefined
+      ? body : { ...body, expectedTaskModelRevision });
   }
   async requestMediaPreferences(projectId: string, body: MediaPreferenceRequest, signal?: AbortSignal) {
     const result = await this.request<{ saved: string[]; settings: MediaPreferenceRequest }>(

@@ -1015,8 +1015,18 @@
 }
 /* Task models: Audio & video helpers (Hearing, Vision) and editable editing tasks in one card. */
 .task-models-card { container-type: inline-size; padding: 20px; }
-.task-models-head h2 { font-size: 15px; line-height: 1.25; font-weight: 600; letter-spacing: -.02em; color: var(--color-fg); }
-.task-models-head p { margin-top: 4px; font-size: 13px; line-height: 1.45; color: var(--color-muted); }
+.task-models-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; }
+.task-models-head > * { grid-column: 1 / -1; }
+.task-configuration-actions { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: 6px; margin-top: 12px; }
+@container (min-width: 500px) {
+  .task-models-head:not(:has(#task-configuration)) > .section-title-with-sync { grid-column: 1; }
+  .task-configuration-actions:not(:has(#task-configuration)) { grid-area: 1 / 2; margin-top: 0; }
+}
+.task-configuration-actions label { margin-right: 2px; font-size: 12px; color: var(--color-muted); }
+.task-configuration-actions .preference-select { width: 172px; max-width: 100%; }
+.task-configuration-actions :is(.btn-quiet, .btn-ghost) { min-height: 28px; padding: 4px 9px; font-size: 12px; }
+.task-models-head > .section-title-with-sync h2 { font-size: 15px; line-height: 1.25; font-weight: 600; letter-spacing: -.02em; color: var(--color-fg); }
+.task-models-head > p { margin-top: 4px; font-size: 13px; line-height: 1.45; color: var(--color-muted); }
 .task-models-group { margin-top: 16px; }
 .task-models-group + .task-models-group { margin-top: 18px; }
 .task-models-group-head { padding: 7px 0; border-bottom: 1px solid var(--color-line); }

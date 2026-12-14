@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { newId } from "@scarlet/timeline";
-import { REVIEW_TASK_ID, TASK_MODELS_MAX, taskModelChoice, taskModelRevision, type TaskModelSyncView, type AgentHost, type AgentId, type TaskModelType } from "@scarlet/shared";
+import { REVIEW_TASK_ID, TASK_MODELS_MAX, taskModelChoice, taskModelRevision, type ServerSettings, type TaskModelSyncView, type AgentHost, type AgentId, type TaskModelType } from "@scarlet/shared";
 import { AGENT_LABEL, onlineAgents, useHostsStore, type OnlineAgent } from "../../stores/hosts";
 import { hiddenModelChoices, modelChoices, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
 import { describeModelSync } from "../../lib/librarySync";
@@ -10,6 +10,9 @@ import { TaskModelPicker } from "../agent/TaskModelPicker";
 import { isComposing } from "../../lib/hotkeys";
 import { ConfirmDialog, Icon, InlineError } from "../ui/primitives";
 import { MediaModelRows } from "./ListeningSettings";
+import { sameComputer } from "../../lib/computerApi";
+import { saveSettings } from "../../lib/settingsSaves";
+import { TaskModelConfigurations } from "./TaskModelConfigurations";
 import { useServerSetting } from "./useServerSetting";
 
 /** A model's plain name, as the hosts signed in to it call it: its label, else its id, else its agent's name. */
@@ -33,15 +36,32 @@ export function TaskModelsSettings({ onSignIn, sync, syncFailed = false }: {
   const listening = useServerSetting("listening");
   const watching = useServerSetting("watching");
   const imageGeneration = useServerSetting("imageGeneration");
-  const { value, error, choose, busy } = useServerSetting("taskModels");
+  const tasks = useServerSetting("taskModels");
+  const { value, error, choose, busy } = tasks;
+  const configurations = useServerSetting("taskModelConfigurations");
+  const [committing, setCommitting] = useState(false);
   const [focusId, setFocusId] = useState<string>();
   // Delete asks first, as every press that deletes does.
   const [deleting, setDeleting] = useState<TaskModelType>();
   if (!value) return error ? <InlineError>{error}</InlineError> : null;
-  const saving = busy || listening.busy || watching.busy || imageGeneration.busy;
-  const revision = sync && !saving && listening.value && watching.value && imageGeneration.value
-    ? taskModelRevision({ listening: listening.value, watching: watching.value, imageGeneration: imageGeneration.value, taskModels: value })
+  const saving = committing || busy || listening.busy || watching.busy || imageGeneration.busy;
+  const choices = listening.value && watching.value && imageGeneration.value
+    ? { listening: listening.value, watching: watching.value, imageGeneration: imageGeneration.value, taskModels: value }
     : undefined;
+  const revision = sync && !saving && choices && configurations.value !== null
+    ? taskModelRevision({ ...choices, taskModelConfigurations: configurations.value }) : undefined;
+  const commit = async (edit: (current: ServerSettings) => Partial<ServerSettings>) => {
+    const current = sameComputer();
+    setCommitting(true);
+    try {
+      const { settings } = await saveSettings(edit);
+      if (!current()) return;
+      for (const field of [listening, watching, imageGeneration, tasks, configurations]) field.accept(settings);
+      useHostsStore.getState().applyModelSettings(settings);
+    } finally {
+      setCommitting(false);
+    }
+  };
   const display = describeModelSync(sync, revision, syncFailed);
   const syncLabel = display && <SyncStatusView display={display} />;
   const editable = value.filter(type => type.id !== REVIEW_TASK_ID);
@@ -83,16 +103,19 @@ export function TaskModelsSettings({ onSignIn, sync, syncFailed = false }: {
           {syncLabel && <span role="status" className="inline-flex">{syncLabel}</span>}
         </div>
         <p>Choose which models hear audio, watch video, generate images, or take over specific kinds of edits.</p>
+        {choices && configurations.value !== null && <TaskModelConfigurations choices={choices} configurations={configurations.value ?? []}
+          linked={!!sync?.peers.length} busy={saving} commit={commit} />}
+        {configurations.error && <InlineError>{configurations.error}</InlineError>}
       </div>
 
-      <div className="task-models-group">
+      <div className="task-models-group" inert={committing}>
         <h3 className="eyebrow task-models-group-head">Audio, video &amp; images</h3>
         <ul className="task-models-list" aria-label="Audio, video and image models">
           <MediaModelRows listening={listening} watching={watching} imageGeneration={imageGeneration} onSignIn={onSignIn} />
         </ul>
       </div>
 
-      <div className="task-models-group">
+      <div className="task-models-group" inert={committing}>
         <h3 className="eyebrow task-models-group-head">Editing tasks</h3>
         <ul className="task-models-list" aria-label="Task models">
           {editable.map(type => (

@@ -6,7 +6,7 @@ Your other computers (Settings › Linked computers, `LinkedDevicesSettings`; th
 
 The button says **Update Scarlet** without a count, even when several computers are ready (the editor’s choice on 2026-12-10). Opening it shows which computers can update.
 
-Task models sync automatically across computers signed in to the same Tailscale account (2026-12-14). A computer that was offline catches up when it reconnects. Linked computers points to Models & accounts for task model sync status, separate from the shared library’s status. Provider sign-ins and speech transcription settings stay on each computer.
+Task models and saved task model configurations sync automatically across computers signed in to the same Tailscale account (2026-12-14). A computer that was offline catches up when it reconnects. Linked computers points to Models & accounts for task model sync status, separate from the shared library’s status. Provider sign-ins and speech transcription settings stay on each computer.
 
 For a project on a linked computer, provider warnings stay in Project Info, the picker and the chat (the editor’s choice on 2026-12-09). There’s no separate status dialog. Project Info shows only accounts that need attention. The picker names the affected work and offers Refresh. If a request needs a sign-in, the chat says which computer to use and keeps any available retry options. Local sign-in stays available for projects on this computer.
 

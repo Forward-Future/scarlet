@@ -137,7 +137,7 @@
 import { z } from "zod/v3";
 import { AlphaFeatures } from "./alpha.js";
 import { CheckIn } from "./checkIn.js";
-import { DEFAULT_TASK_MODELS, MediaModelSetting, REVIEW_TASK_ID, TASK_MODELS_MAX, TaskModelType } from "./taskModels.js";
+import { DEFAULT_TASK_MODELS, TaskModelChoices, TaskModelConfiguration } from "./taskModels.js";
 
 /** The longest "Talking to you" the editor can write: a few short lines of how they like to be spoken to. */
 export const TALKING_TO_YOU_MAX = 2000;
@@ -703,25 +703,25 @@ export const ServerSettings = z.object({
    * Which model hears audio for a request whose own model can't hear: "auto" (the best one signed in), "off", or
    * one model as "agent:model" (`chooseListener`). Shown as Hearing in Settings → Models.
    */
-  listening: MediaModelSetting.default("auto"),
+  listening: TaskModelChoices.shape.listening.default("auto"),
   /**
    * Which model watches video for a request whose own model can't: "auto" (the best one signed in), "off", or
    * one model as "agent:model" (`chooseWatcher`). Shown as Vision in Settings → Models.
    */
-  watching: MediaModelSetting.default("auto"),
+  watching: TaskModelChoices.shape.watching.default("auto"),
   /**
    * Which helper generates or edits images through its harness's built-in image generator: "auto", "off", or
    * one entry as "agent:model" (`chooseImageGenerator`). Shown as Image generation in Settings → Models.
    */
-  imageGeneration: MediaModelSetting.default("auto"),
+  imageGeneration: TaskModelChoices.shape.imageGeneration.default("auto"),
   /**
    * Kinds of work the editor gives to a model of their choosing, each with what counts as it (Settings → Models → Task
    * models). The model running a request hands such work to that model with `hand_off`. "same" leaves it with the chat's.
    */
-  taskModels: z.array(TaskModelType).max(TASK_MODELS_MAX + 1).refine(types => {
-    const reviews = types.filter(t => t.id === REVIEW_TASK_ID).length;
-    return reviews <= 1 && types.length - reviews <= TASK_MODELS_MAX;
-  }, "Choose up to one reviewer in addition to the editing tasks.").default(DEFAULT_TASK_MODELS),
+  taskModels: TaskModelChoices.shape.taskModels.default(DEFAULT_TASK_MODELS),
+  taskModelConfigurations: z.array(TaskModelConfiguration)
+    .refine(items => new Set(items.map(item => item.id)).size === items.length, "Repeated task model configuration.")
+    .optional(),
   /** How local footage is stored on import: instant clone when free or leave in place (`auto`), always leave in place (`link`), or always copy (`copy`). */
   mediaStorage: MediaStorageMode.default("auto"),
   /** Additional local folders whose videos are offered when selecting footage from another computer. Scarlet's default video folder is always included. */

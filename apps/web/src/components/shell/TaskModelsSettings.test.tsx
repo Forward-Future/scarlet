@@ -8,9 +8,10 @@ import { buildDb } from "../../lib/mock/fixtures";
 import { api } from "../../lib/client";
 import { useHostsStore } from "../../stores/hosts";
 import { useModelPreferences } from "../../stores/modelPicker";
+import { SettingsRevision } from "./useServerSetting";
 import { TaskModelsSettings } from "./TaskModelsSettings";
 
-async function setup(taskModels: ServerSettings["taskModels"] = DEFAULT_TASK_MODELS) {
+async function setup(taskModels: ServerSettings["taskModels"] = DEFAULT_TASK_MODELS, initial: Partial<ServerSettings> = {}) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const oldHosts = useHostsStore.getState();
   const oldPrefs = useModelPreferences.getState();
@@ -23,14 +24,14 @@ async function setup(taskModels: ServerSettings["taskModels"] = DEFAULT_TASK_MOD
     },
   ] }] });
   useModelPreferences.setState({ hidden: [], favorites: [] });
-  let saved: ServerSettings = { ...buildDb().settings, taskModels };
+  let saved: ServerSettings = { ...buildDb().settings, taskModels, ...initial };
   vi.spyOn(api, "settings").mockImplementation(async () => ({ settings: saved, transcriptionAvailable: true }));
   const update = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: (saved = { ...saved, ...patch }) }));
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  const render = (sync?: TaskModelSyncView, failed = false) => act(async () => {
-    root.render(<MemoryRouter><TaskModelsSettings sync={sync} syncFailed={failed} /></MemoryRouter>);
+  const render = (sync?: TaskModelSyncView, failed = false, revision = 0) => act(async () => {
+    root.render(<MemoryRouter><SettingsRevision.Provider value={revision}><TaskModelsSettings sync={sync} syncFailed={failed} /></SettingsRevision.Provider></MemoryRouter>);
   });
   await render();
   await act(async () => {});
@@ -307,5 +308,141 @@ it("edits just the chosen task when another computer changed Review before the c
     vi.mocked(api.settings).mockResolvedValue({ settings: incoming, transcriptionAvailable: true });
     await leave(field);
     expect(saved().taskModels).toEqual([{ ...DEFAULT_TASK_MODELS[0], name: "Titles" }, review]);
+  } finally { await cleanup(); }
+});
+
+const click = (button: HTMLElement) => act(async () => button.click());
+const action = (c: HTMLElement, label: string) => [...c.querySelectorAll<HTMLButtonElement>(".task-configuration-actions button")]
+  .find(b => b.textContent?.trim() === label)!;
+const configName = (c: HTMLElement) => c.querySelector<HTMLInputElement>("#configuration-name")!;
+async function saveAs(c: HTMLElement, name: string) {
+  await click(action(c, c.querySelector("#task-configuration") ? "Save as…" : "Save configuration"));
+  await typeInto(configName(c), name);
+  await click(inDialog(c, "Save"));
+}
+async function selectConfig(c: HTMLElement, name: string) {
+  await click(c.querySelector<HTMLButtonElement>("#task-configuration")!);
+  await click([...document.querySelectorAll<HTMLElement>("#task-configuration-choices [role=option]")].find(o => o.textContent?.trim() === name)!);
+}
+
+it("saves the complete Task models card, waits for linked confirmation, and restores one configuration in a single change", async () => {
+  const custom = {
+    listening: { model: "test:audio", effort: "high", serviceTier: "fast" },
+    watching: "test:video", imageGeneration: "off",
+    taskModels: [
+      { id: "credits", name: "Credits", description: "End credits", model: "claude:opus", serviceTier: "fast" },
+      { id: REVIEW_TASK_ID, name: "Review", description: "", model: "gemini:gemini-3-pro", effort: "high" },
+    ],
+  };
+  const { container, saved, render, update, cleanup } = await setup(custom.taskModels, custom);
+  const report = () => render({ revision: taskModelRevision(saved()), peers: [{ id: "laptop", name: "Laptop", state: "synced" }] });
+  const status = () => container.querySelector("[data-sync-state]")?.getAttribute("data-sync-state");
+  try {
+    await report();
+    const first = taskModelRevision(saved());
+    await saveAs(container, "  Finishing  ");
+    const copy = saved().taskModelConfigurations![0]!;
+    expect(copy).toEqual({ id: expect.stringMatching(/^[a-z0-9]{12}$/), name: "Finishing", settings: custom });
+    expect(update).toHaveBeenLastCalledWith({ taskModelConfigurations: [copy] }, first);
+    expect(status()).toBe("syncing");
+    await report();
+    expect(status()).toBe("synced");
+    await click(container.querySelector<HTMLButtonElement>(".task-models-add button")!);
+    expect(container.querySelector("#task-configuration")?.textContent).toBe("Custom");
+    expect(copy.settings).toEqual(custom);
+    await selectConfig(container, "Finishing");
+    await click(inDialog(container, "Cancel"));
+    expect(names(container)).toEqual(["Credits", "New task"]);
+    await saveAs(container, "Draft");
+    expect(container.querySelector("#task-configuration")?.textContent).toBe("Draft");
+    const revision = taskModelRevision(saved());
+    update.mockClear();
+    await selectConfig(container, "Finishing");
+    expect(update).toHaveBeenCalledExactlyOnceWith(custom, revision);
+    expect(names(container)).toEqual(["Credits"]);
+    expect(container.querySelector("#automatic-review-model")?.textContent).toContain("High");
+    expect(saved().taskModelConfigurations).toHaveLength(2);
+    expect(container.querySelector("#task-configuration")?.textContent).toBe("Finishing");
+  } finally { await cleanup(); }
+});
+
+it("keeps configuration names distinct, allows renaming and replacing, and deletes only the copy", async () => {
+  const { container, update, saved, cleanup } = await setup();
+  const manage = () => click(action(container, "Manage…"));
+  try {
+    await click(action(container, "Save configuration"));
+    await typeInto(configName(container), "   ");
+    expect(inDialog(container, "Save").disabled).toBe(true);
+    await typeInto(configName(container), "Draft");
+    await click(inDialog(container, "Save"));
+    const id = saved().taskModelConfigurations?.[0]?.id;
+    await saveAs(container, "  draft  ");
+    expect(container.querySelector("dialog")?.textContent).toContain("already has that name");
+    expect(update).toHaveBeenCalledTimes(1);
+    await click(inDialog(container, "Cancel"));
+    await manage();
+    await click(container.querySelector<HTMLButtonElement>('[aria-label="Rename Draft"]')!);
+    await typeInto(configName(container), "Quick cuts");
+    await click(inDialog(container, "Rename"));
+    expect(saved().taskModelConfigurations?.[0]).toMatchObject({ id, name: "Quick cuts" });
+    await click(container.querySelector<HTMLButtonElement>(".task-models-add button")!);
+    const tasks = saved().taskModels;
+    await manage();
+    await click(inDialog(container, "Replace…"));
+    await click(inDialog(container, "Replace"));
+    expect(saved().taskModelConfigurations?.[0]).toMatchObject({ id, settings: { taskModels: tasks } });
+    await manage();
+    await click(container.querySelector<HTMLButtonElement>('[aria-label="Delete Quick cuts"]')!);
+    expect(saved().taskModelConfigurations).toHaveLength(1);
+    await click(inDialog(container, "Delete"));
+    expect(saved().taskModelConfigurations).toEqual([]);
+    expect(saved().taskModels).toEqual(tasks);
+    expect(action(container, "Save configuration")).toBeTruthy();
+  } finally { await cleanup(); }
+});
+
+it("shows a failed switch and preserves the current choices until retry succeeds", async () => {
+  const { container, saved, update, cleanup } = await setup();
+  try {
+    await saveAs(container, "Interview");
+    await click(container.querySelector<HTMLButtonElement>(".task-models-add button")!);
+    await selectConfig(container, "Interview");
+    update.mockRejectedValueOnce(new Error("Couldn’t save changes."));
+    await click(inDialog(container, "Switch"));
+    expect(container.querySelector("dialog")?.textContent).toContain("Couldn’t save changes.");
+    expect(names(container)).toEqual(["Motion graphics", "New task"]);
+    await click(inDialog(container, "Switch"));
+    expect(saved().taskModels).toEqual(DEFAULT_TASK_MODELS);
+    expect(names(container)).toEqual(["Motion graphics"]);
+  } finally { await cleanup(); }
+});
+
+it("does not silently save a different setup after a linked change while naming it", async () => {
+  const { container, saved, render, update, cleanup } = await setup();
+  try {
+    await click(action(container, "Save configuration"));
+    await typeInto(configName(container), "Draft");
+    const incoming = { ...saved(), taskModels: [] };
+    vi.mocked(api.settings).mockResolvedValue({ settings: incoming });
+    await render(undefined, false, 1);
+    expect(names(container)).toEqual([]);
+    await click(inDialog(container, "Save"));
+    expect(container.querySelector("dialog")?.textContent).toContain("Your task models changed");
+    expect(update).not.toHaveBeenCalled();
+  } finally { await cleanup(); }
+});
+
+it("distinguishes same-name copies made offline and applies the chosen one", async () => {
+  const base = { listening: "auto", watching: "auto", imageGeneration: "auto", taskModels: DEFAULT_TASK_MODELS };
+  const { container, saved, cleanup } = await setup(DEFAULT_TASK_MODELS, { taskModelConfigurations: [
+    { id: "bbbbbbbbbbbb", name: "Interview", settings: { ...base, imageGeneration: "off", taskModels: [] } },
+    { id: "aaaaaaaaaaaa", name: "Interview", settings: base },
+  ] });
+  try {
+    await selectConfig(container, "Interview (2)");
+    expect(saved().imageGeneration).toBe("off");
+    expect(container.querySelector("#image-generation-model")?.textContent).toBe("Off");
+    expect(names(container)).toEqual([]);
+    expect(saved().taskModelConfigurations).toHaveLength(2);
   } finally { await cleanup(); }
 });

@@ -52,7 +52,7 @@ function TailnetAccessRow({ peer, busy }: { peer: TailnetPeer; busy: boolean }) 
 /**
  * Settings → Linked computers → Your other computers (the editor's design of 2026-12-01: one sign-in on each computer, nothing
  * else). Sign in opens Tailscale's page in the browser; every computer signed in to the same account shows up here by
- * itself, and its projects in the Projects list. Built like the YouTube card in Accounts. A computer that goes offline
+ * itself, and its projects in the Projects list. Built like the YouTube card in Connectors. A computer that goes offline
  * stays listed, with Reconnect, until it is removed or this one signs out, even while this computer's own link is down.
  */
 export function LinkedDevicesSettings() {

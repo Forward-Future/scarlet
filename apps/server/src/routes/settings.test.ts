@@ -251,6 +251,9 @@ it("preserves every engine preference when the library is closed and reopened", 
     defaultAgent: "codex", checkIn: "less", learningChecks: false, promptSuggestions: false, talkingToYou: "Be brief.",
     listening: { model: "test:ears", effort: "low" }, watching: "test:eyes", imageGeneration: "off",
     taskModels: [{ id: "titles", name: "Titles", description: "Opening credits", model: "test:titles", effort: "high", serviceTier: "fast" }],
+    taskModelConfigurations: [{ id: "abcdefghijkl", name: "Draft", settings: {
+      listening: "off", watching: "auto", imageGeneration: "test:images", taskModels: [],
+    } }],
     mediaStorage: "copy", remoteVideoFolders: [dataDir], alphaFeatures: { learnFromVideos: true, projectTabs: true },
   } satisfies Required<ServerSettings>;
   const saved = await save(choices);
@@ -264,4 +267,6 @@ it("preserves every engine preference when the library is closed and reopened", 
   await app.ctx.close();
   app = createApp({ dataDir, skillsSeedDir: join(dataDir, "none"), env: {}, log: () => {} });
   expect(app.ctx.settings()).toEqual({ ...choices, taskModels: [] });
+  await save({ taskModelConfigurations: null });
+  expect(app.ctx.settings().taskModelConfigurations).toBeUndefined();
 });

@@ -69,5 +69,13 @@ export function useServerSetting<K extends keyof ServerSettings>(key: K) {
       if (turn === latest.current) setBusy(false);
     }
   };
-  return { value, busy, error, choose };
+  // A single save can restore a group of settings. Older reads must not undo any part of it.
+  const accept = (settings: ServerSettings) => {
+    latest.current++;
+    confirmed.current = settings[key];
+    setValue(settings[key]);
+    setError("");
+    setBusy(false);
+  };
+  return { value, busy, error, choose, accept };
 }

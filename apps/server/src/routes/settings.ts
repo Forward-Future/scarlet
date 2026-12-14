@@ -1,9 +1,9 @@
 import { Hono } from "hono";
-import { selectedLocalModel, type ServerSettings, UsageCheckpoint } from "@scarlet/shared";
+import { selectedLocalModel, type ServerSettings, taskModelRevision, UsageCheckpoint } from "@scarlet/shared";
 import { z } from "zod/v3";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
-import { badRequest, forbidden } from "../errors.js";
+import { badRequest, conflict, forbidden } from "../errors.js";
 import { refuseHeadlessPath } from "../headless.js";
 import { mediaPreferenceChoices } from "../services/mediaPreferences.js";
 import { settingsLine } from "../services/machine.js";
@@ -20,7 +20,8 @@ import { canUseLibraryPaths } from "./libraryAccess.js";
 function settingsWithoutPaths(settings: ServerSettings): ServerSettings {
   const { whisperCppPath, whisperModelPath, ...transcription } = settings.transcription;
   if (whisperCppPath || whisperModelPath) transcription.localModel = selectedLocalModel(settings.transcription);
-  return { ...settings, transcription, remoteVideoFolders: [] };
+  // Saved task descriptions are for the local editor and the same-account sync channel only.
+  return { ...settings, transcription, remoteVideoFolders: [], taskModelConfigurations: undefined };
 }
 
 /** Count real human editing requests across the library (capped at 3), ignoring the pre-seeded sample task. */
@@ -104,10 +105,11 @@ export function settingsRoutes(ctx: Ctx) {
   });
 
   r.patch("/settings", async (c) => {
-    const patch = await jsonBody(c, z.record(z.unknown()));
-    if (!canUseLibraryPaths(c) && Object.keys(patch).some(k => !["talkingToYou", "checkIn", "learningChecks"].includes(k))) {
+    const body = await jsonBody(c, z.object({ expectedTaskModelRevision: z.string().optional() }).catchall(z.unknown()));
+    if (!canUseLibraryPaths(c) && Object.keys(body).some(k => !["talkingToYou", "checkIn", "learningChecks"].includes(k))) {
       throw forbidden("Use settings_update to request media preferences with the editor’s approval.");
     }
+    const { expectedTaskModelRevision, ...patch } = body;
     if ("dialogue" in patch) throw badRequest("dialogue_settings_moved", "Dialogue preferences are in your skills now: edit the one that guides the dialogue pass.");
     if ("remoteVideoFolders" in patch) {
       refuseHeadlessPath(ctx);
@@ -123,10 +125,14 @@ export function settingsRoutes(ctx: Ctx) {
     const before = settingsLine(ctx.settings());
     // A custom transcription adapter is a program the engine runs, and its model a file it opens: the operator's to set.
     // What would be saved is compared, not the patch, so no spelling of the patch gets past.
-    const settings = ctx.repos.settings.update(patch, ctx.options.headless ? (next, previous) => {
-      if (next.transcription.whisperCppPath !== previous.transcription.whisperCppPath ||
-          next.transcription.whisperModelPath !== previous.transcription.whisperModelPath) refuseHeadlessPath(ctx);
-    } : undefined);
+    const settings = ctx.repos.settings.update(patch, (next, previous) => {
+      if (ctx.options.headless && (next.transcription.whisperCppPath !== previous.transcription.whisperCppPath ||
+          next.transcription.whisperModelPath !== previous.transcription.whisperModelPath)) refuseHeadlessPath(ctx);
+      // Compare inside the same transaction as the write. A linked change may have arrived since the editor read the list.
+      if (expectedTaskModelRevision !== undefined && expectedTaskModelRevision !== taskModelRevision(previous)) {
+        throw conflict("task_models_changed", "Task models changed while you were editing. Review the latest choices and try again.");
+      }
+    });
     ctx.telemetry.refreshPreference();
     const after = settingsLine(settings);
     if (after !== before) ctx.log(`[lifecycle] settings_changed ${after}`);

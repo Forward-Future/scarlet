@@ -7,7 +7,7 @@ import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serve } from "@hono/node-server";
-import { AgentId, DEFAULT_TASK_MODELS, REVIEW_TASK_ID, ScarletClient, TASK_HEADER, TASK_MODELS_MAX, UsageResponse, type ComputerKind, type FileSend } from "@scarlet/shared";
+import { AgentId, DEFAULT_TASK_MODELS, REVIEW_TASK_ID, ScarletClient, TASK_HEADER, TASK_MODELS_MAX, taskModelRevision, UsageResponse, type ComputerKind, type FileSend } from "@scarlet/shared";
 import { createProject, timelineFromKeepRanges } from "@scarlet/timeline";
 import { WebSocket } from "ws";
 import { afterEach, expect, it, onTestFailed, vi } from "vitest";
@@ -2525,6 +2525,137 @@ it("syncs the whole Task models card after a save and confirms it only when the 
   expect(laptop.links.library.status().taskModelSync?.peers[0]?.state).toBe("synced");
 }, 15_000);
 
+const savedChoices = {
+  listening: { model: "test:audio", effort: "high", serviceTier: "fast" },
+  watching: "test:video", imageGeneration: "off",
+  taskModels: [
+    { id: "credits", name: "Credits", description: "Closing credits", model: "test:titles" },
+    { id: REVIEW_TASK_ID, name: "Review", description: "", model: "test:review", effort: "high" },
+  ],
+};
+
+it("syncs saved configurations on first link and confirms changes without applying them", async () => {
+  const account = new Account();
+  account.approve = true;
+  const studio = await machine("Studio", account), laptop = await machine("Laptop", account);
+  const defaults = laptop.ctx.settings();
+  const preset = { id: "aaaaaaaaaaaa", name: "Interview", settings: savedChoices };
+  await studio.client.updateSettings({ taskModelConfigurations: [preset] });
+  await studio.links.signIn();
+  await laptop.links.signIn();
+  await linked(studio.links, laptop.links);
+  studio.links.library.stop();
+  laptop.links.library.stop();
+  await laptop.links.library.sync();
+  await studio.links.library.sync();
+  const peer = () => studio.links.library.status().taskModelSync?.peers[0]?.state;
+  expect(peer()).toBe("synced");
+  expect(laptop.ctx.settings()).toEqual({ ...defaults, taskModelConfigurations: [preset] });
+  expect((await laptop.remote(studio.links).settings()).settings).not.toHaveProperty("taskModelConfigurations");
+
+  const updated = { ...preset, name: "Podcast", settings: { ...savedChoices, watching: "off" } };
+  await studio.client.updateSettings({ taskModelConfigurations: [updated] });
+  expect(peer()).toBe("syncing");
+  await vi.waitFor(() => {
+    expect(laptop.ctx.settings()).toEqual({ ...defaults, taskModelConfigurations: [updated] });
+    expect(peer()).toBe("synced");
+  }, { timeout: 6_000 });
+
+  await laptop.client.updateSettings(updated.settings);
+  await studio.links.library.sync();
+  expect(studio.ctx.settings()).toMatchObject({ ...updated.settings, taskModelConfigurations: [updated] });
+  await studio.client.updateSettings({ taskModelConfigurations: [] });
+  await laptop.links.library.sync();
+  await studio.links.library.sync();
+  expect(laptop.ctx.settings()).toMatchObject({ ...updated.settings, taskModelConfigurations: [] });
+  expect(peer()).toBe("synced");
+}, 15_000);
+
+it("rejects a stale task model save atomically and accepts a retry against the latest configuration", async () => {
+  const { studio, laptop } = await paired();
+  studio.links.library.stop();
+  laptop.links.library.stop();
+  const read = async () => taskModelRevision((await laptop.client.settings()).settings);
+  const original = await read();
+  const preset = { id: "aaaaaaaaaaaa", name: "Interview", settings: savedChoices };
+  await studio.client.updateSettings({ taskModelConfigurations: [preset] });
+  await laptop.links.library.sync();
+  const synced = laptop.ctx.settings();
+  const stale = { status: 409, code: "task_models_changed", message: expect.stringContaining("try again") };
+  await expect(laptop.client.updateSettings({ listening: "off", taskModelConfigurations: [], checkIn: "less" }, original))
+    .rejects.toMatchObject(stale);
+  expect(laptop.ctx.settings()).toEqual(synced);
+
+  const current = await read();
+  await studio.client.updateSettings({ watching: "test:video" });
+  await laptop.links.library.sync();
+  await expect(laptop.client.updateSettings({ taskModelConfigurations: [] }, current)).rejects.toMatchObject(stale);
+  expect(laptop.ctx.settings()).toMatchObject({ watching: "test:video", taskModelConfigurations: [preset] });
+
+  const latest = await read();
+  await laptop.client.updateSettings({ checkIn: "less" });
+  const renamed = { ...preset, name: "Documentary" };
+  const { settings } = await laptop.client.updateSettings({ taskModelConfigurations: [renamed] }, latest);
+  expect(settings).toMatchObject({ checkIn: "less", watching: "test:video", taskModelConfigurations: [renamed] });
+  expect(settings).not.toHaveProperty("expectedTaskModelRevision");
+  await studio.links.library.sync();
+  expect(studio.ctx.settings().taskModelConfigurations).toEqual([renamed]);
+});
+
+it("merges offline configuration additions, updates and deletions independently on reconnect", async () => {
+  const { studio, laptop, account } = await paired();
+  studio.links.library.stop();
+  laptop.links.library.stop();
+  const a = { id: "aaaaaaaaaaaa", name: "Interview", settings: savedChoices };
+  const b = { id: "bbbbbbbbbbbb", name: "Tutorial", settings: savedChoices };
+  const c = { id: "cccccccccccc", name: "Credits", settings: { ...savedChoices, listening: "off" } };
+  const d = { id: "dddddddddddd", name: "Trailer", settings: { ...savedChoices, taskModels: [] } };
+  await studio.client.updateSettings({ taskModelConfigurations: [a, b] });
+  await laptop.links.library.sync();
+  await studio.links.library.sync();
+  for (const computer of account.computers.values()) computer.online = false;
+  await Promise.all([studio.links.refresh(), laptop.links.refresh()]);
+  const updated = { ...a, settings: { ...savedChoices, imageGeneration: "test:images" } };
+  await studio.client.updateSettings({ taskModelConfigurations: [updated, b, c] });
+  await laptop.client.updateSettings({ taskModelConfigurations: [a, d] });
+  for (const { links } of [studio, laptop]) expect(links.library.status().taskModelSync?.peers[0]?.state).toBe("offline");
+
+  for (const computer of account.computers.values()) computer.online = true;
+  await Promise.all([studio.links.reconnect(laptop.links.id), laptop.links.reconnect(studio.links.id)]);
+  await laptop.links.library.sync();
+  await studio.links.library.sync();
+  await laptop.links.library.sync();
+  for (const { ctx, links } of [studio, laptop]) {
+    expect(ctx.settings().taskModelConfigurations).toEqual([updated, c, d]);
+    expect(ctx.settings().taskModels).toEqual(DEFAULT_TASK_MODELS);
+    expect(links.library.status().taskModelSync?.peers[0]?.state).toBe("synced");
+  }
+});
+
+it("reads earlier model sync records without treating missing configurations as deletion or confirmation", async () => {
+  const { studio, laptop } = await paired();
+  await studio.client.updateSettings({ listening: "test:studio" });
+  await laptop.client.updateSettings({ watching: "test:laptop" });
+  studio.links.library.stop();
+  laptop.links.library.stop();
+  laptop.ctx.db.exec("UPDATE linked_task_models SET json=json_remove(json, '$.configurations')");
+  const preset = { id: "aaaaaaaaaaaa", name: "Interview", settings: savedChoices };
+  await laptop.client.updateSettings({ taskModelConfigurations: [preset] });
+  laptop.links.library.stop();
+  const request = laptop.links.request.bind(laptop.links);
+  vi.spyOn(laptop.links, "request").mockImplementation(async (peer, path, ...args) => {
+    const response = await request(peer, path, ...args);
+    if (path !== "/library/index") return response;
+    const index = await response.json() as { models: { configurations?: unknown } };
+    delete index.models.configurations;
+    return Response.json(index);
+  });
+  await studio.links.library.sync();
+  await laptop.links.library.sync();
+  expect(laptop.ctx.settings()).toMatchObject({ listening: "test:studio", watching: "test:laptop", taskModelConfigurations: [preset] });
+  expect(laptop.links.library.status(Date.now() + 30_000).taskModelSync?.peers[0]?.state).toBe("out_of_sync");
+});
+
 it("rechecks a reverted choice and restores imported task order without losing an independent addition", async () => {
   const { studio, laptop } = await paired();
   studio.links.library.stop();
@@ -2647,12 +2778,15 @@ it("keeps task models separate when different accounts approve each other for pr
   await view();
   expect((await change(true)).ok).toBe(true);
   await linked(local.links, other.links);
-  await local.client.updateSettings({ listening: "test:local" });
+  await local.client.updateSettings({ listening: "test:local",
+    taskModelConfigurations: [{ id: "aaaaaaaaaaaa", name: "Private", settings: savedChoices }] });
   await other.client.updateSettings({ watching: "test:other" });
   await local.links.library.sync();
   await other.links.library.sync();
   expect(local.ctx.settings()).toMatchObject({ listening: "test:local", watching: "auto" });
   expect(other.ctx.settings()).toMatchObject({ listening: "auto", watching: "test:other" });
+  expect(other.ctx.settings().taskModelConfigurations).toBeUndefined();
+  expect((await other.remote(local.links).settings()).settings).not.toHaveProperty("taskModelConfigurations");
   for (const { links } of [local, other]) expect(links.library.status().taskModelSync?.peers ?? []).toEqual([]);
 });
 

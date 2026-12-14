@@ -1,5 +1,5 @@
 import {
-  DEFAULT_TASK_MODELS, MediaModelSetting, REVIEW_TASK_ID, TASK_MODELS_MAX, TaskModelType, taskModelRevision, type ServerSettings,
+  DEFAULT_TASK_MODELS, MediaModelSetting, REVIEW_TASK_ID, TASK_MODELS_MAX, TaskModelConfiguration, TaskModelType, taskModelRevision, type ServerSettings,
 } from "@scarlet/shared";
 import { sameJson } from "@scarlet/timeline";
 import { z } from "zod/v3";
@@ -12,22 +12,29 @@ const choice = clock.extend({ value: MediaModelSetting });
 const task = clock.extend({
   id: TaskModelType.shape.id, position: z.number().int().nonnegative().safe(), value: TaskModelType.nullable(),
 });
+const configuration = clock.extend({ id: TaskModelConfiguration.shape.id, value: TaskModelConfiguration.nullable() });
 const Snapshot = z.object({
   listening: choice, watching: choice, imageGeneration: choice,
   // Keep removals so an offline machine cannot bring back a deleted task or an old Review override.
   tasks: z.array(task).max(5000),
+  // A peer with the original Task models sync protocol has no saved configurations yet.
+  configurations: z.array(configuration).max(5000).default([]),
 });
 type Snapshot = z.infer<typeof Snapshot>;
 type Clock = z.infer<typeof clock>;
-type Models = Pick<ServerSettings, "listening" | "watching" | "imageGeneration" | "taskModels">;
+type Models = Pick<ServerSettings, "listening" | "watching" | "imageGeneration" | "taskModels" | "taskModelConfigurations">;
 const newer = (a: Clock, b: Clock) => a.time > b.time || (a.time === b.time && a.origin > b.origin);
 
 function settings(snapshot: Snapshot): Models {
-  const { listening, watching, imageGeneration, tasks } = snapshot;
+  const { listening, watching, imageGeneration, tasks, configurations } = snapshot;
   const taskModels = tasks.filter(t => t.value).sort((a, b) =>
     Number(a.id === REVIEW_TASK_ID) - Number(b.id === REVIEW_TASK_ID) ||
     a.position - b.position || (a.id < b.id ? -1 : 1)).map(t => t.value!);
-  return { listening: listening.value, watching: watching.value, imageGeneration: imageGeneration.value, taskModels };
+  const models: Models = { listening: listening.value, watching: watching.value, imageGeneration: imageGeneration.value, taskModels };
+  if (configurations.length) {
+    models.taskModelConfigurations = configurations.flatMap(row => row.value ? [row.value] : []).sort((a, b) => a.id < b.id ? -1 : 1);
+  }
+  return models;
 }
 
 /** Older libraries have no edit dates. Existing choices beat untouched defaults, and any subsequent edit beats both. */
@@ -52,7 +59,18 @@ function local(models: Models, origin: string, previous?: Snapshot): Snapshot {
     const old = tasks.get(id);
     if (!active.has(id) && old?.value !== null) tasks.set(id, { ...stamp(old, false), id, position: 0, value: null });
   }
-  const snapshot = { listening: media("listening"), watching: media("watching"), imageGeneration: media("imageGeneration"), tasks: [...tasks.values()] };
+  // A saved configuration is a single named snapshot. Editing it never changes the active choices.
+  const configurations = new Map(previous?.configurations?.map(row => [row.id, row]));
+  const saved = new Map(models.taskModelConfigurations?.map(value => [value.id, value]));
+  for (const id of new Set([...configurations.keys(), ...saved.keys()])) {
+    const old = configurations.get(id);
+    const value = saved.get(id) ?? null;
+    if (!old || !sameJson(old.value, value)) configurations.set(id, { ...stamp(old, false), id, value });
+  }
+  const snapshot = {
+    listening: media("listening"), watching: media("watching"), imageGeneration: media("imageGeneration"),
+    tasks: [...tasks.values()], configurations: [...configurations.values()],
+  };
   // An import can reorder the list. A simple deletion must leave all other rows' clocks alone.
   const ordered = settings(snapshot).taskModels;
   if (models.taskModels.some((row, i) => ordered[i]?.id !== row.id)) {
@@ -66,23 +84,27 @@ function local(models: Models, origin: string, previous?: Snapshot): Snapshot {
 
 function merge(here: Snapshot, there: Snapshot): Snapshot {
   const latest = <T extends Clock>(a: T, b: T) => newer(b, a) ? b : a;
-  const tasks = new Map(here.tasks.map(t => [t.id, t]));
-  for (const row of there.tasks) {
-    const old = tasks.get(row.id);
-    tasks.set(row.id, old ? latest(old, row) : row);
-  }
+  const mergeRows = <T extends Clock & { id: string }>(localRows: T[], remoteRows: T[]) => {
+    const merged = new Map(localRows.map(row => [row.id, row]));
+    for (const row of remoteRows) {
+      const old = merged.get(row.id);
+      merged.set(row.id, old ? latest(old, row) : row);
+    }
+    return [...merged.values()];
+  };
   // Concurrent additions can exceed the editor's limit. Keep the local list intact and still sync
   // the independent helpers and Review. The differing lists stay unconfirmed until there is room.
-  const rows = [...tasks.values()];
+  const rows = mergeRows(here.tasks, there.tasks);
   const full = rows.filter(t => t.value && t.id !== REVIEW_TASK_ID).length > TASK_MODELS_MAX;
   return {
     listening: latest(here.listening, there.listening), watching: latest(here.watching, there.watching),
     imageGeneration: latest(here.imageGeneration, there.imageGeneration),
+    configurations: mergeRows(here.configurations, there.configurations),
     tasks: full ? [...here.tasks.filter(t => t.id !== REVIEW_TASK_ID), ...rows.filter(t => t.id === REVIEW_TASK_ID)] : rows,
   };
 }
 
-/** Only these four settings travel. Keep the clocks separate from linked_assets, which older builds prune. */
+/** Only active and saved task model choices travel. Keep the clocks separate from linked_assets, which older builds prune. */
 export class TaskModelSync {
   private receiving = false;
 
@@ -112,12 +134,14 @@ export class TaskModelSync {
   /** Return the other computer's actual choices, before merging, for the confirmation shown in Settings. */
   accept(input: unknown, maxTime: number): string {
     const remote = Snapshot.parse(input);
-    const ids = new Set<string>();
-    for (const row of remote.tasks) {
-      if (ids.has(row.id) || (row.value && row.id !== row.value.id)) throw new Error("Invalid linked task.");
-      ids.add(row.id);
+    for (const rows of [remote.tasks, remote.configurations]) {
+      const ids = new Set<string>();
+      for (const row of rows) {
+        if (ids.has(row.id) || (row.value && row.id !== row.value.id)) throw new Error("Invalid linked task model entry.");
+        ids.add(row.id);
+      }
     }
-    if ([remote.listening, remote.watching, remote.imageGeneration, ...remote.tasks].some(r => r.time > maxTime)) {
+    if ([remote.listening, remote.watching, remote.imageGeneration, ...remote.tasks, ...remote.configurations].some(r => r.time > maxTime)) {
       throw new Error("Linked model timestamp is too far in the future.");
     }
     const ctx = this.links.ctx;

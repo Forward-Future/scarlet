@@ -34,12 +34,11 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
     ],
     models: [
       { label: "Model selector", target: "#model-selector", keywords: "default new projects favorites hidden show refresh" },
-      { label: "Task models", target: labelled("task-models"), keywords: "editing tasks motion graphics add task" },
+      { label: "Task models", target: labelled("task-models"), keywords: "editing tasks motion graphics add task saved configurations presets" },
       { label: "Hearing", target: labelled("hearing"), keywords: "audio sound listening" },
       { label: "Vision", target: labelled("vision"), keywords: "watch video" },
       { label: "Image generation", target: labelled("image-generation"), keywords: `generate images illustrations ${IMAGE_GENERATORS.map(g => g.label).join(" ")}` },
       { label: "Providers", target: "#hosts", keywords: `sign in login switch account update all API key endpoint ${Object.values(AGENT_LABEL).join(" ")}`, available: desktop },
-      { label: "YouTube", target: "#youtube-settings", keywords: "connect channel upload google sign in" },
     ],
     connections: [
       { label: "Your other computers", target: "#linked-settings", keywords: "link devices tailscale network remote sync reconnect stay awake sleep" },
@@ -47,6 +46,7 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
     connectors: [
       { label: "ElevenLabs narration", target: named("ElevenLabs narration"), keywords: "voice text to speech generate API key MCP" },
       { label: "Google Drive", target: named("Google Drive"), keywords: "connect disconnect sign in import files footage linked computers" },
+      { label: "YouTube", target: "#youtube-settings", keywords: "connect channel upload google sign in" },
     ],
     media: [
       { label: "Video tools (FFmpeg)", target: labelled("ffmpeg-setup"), keywords: "install playback", available: local },

@@ -540,7 +540,7 @@ export type SettingsTab = (typeof tabs)[number];
 // Old links to tabs that were folded into another one.
 const movedTabs: Record<string, string> = { "#tools": "/settings/skills", "#storage": "/settings#usage", "#actions": "/settings/skills", "#accounts": "/settings#models" };
 // Links to one card keep their hash, so the card can scroll itself into view, and open the section it's in.
-const cardTabs: Record<string, string> = { "#parallel": "advanced", "#hosts": "models", "#youtube": "models", "#linked-settings": "connections" };
+const cardTabs: Record<string, string> = { "#parallel": "advanced", "#hosts": "models", "#youtube": "connectors", "#linked-settings": "connections" };
 
 // Normally the shell already read preferences. Reserve room for the server-backed
 // cards on a cold entry. Local controls stay usable even if that read fails.
@@ -726,10 +726,15 @@ export function SettingsPage() {
                   </SettingsRevision.Provider>
                 </SettingsCards>
                 <ProviderSettings />
+              </>
+            )}
+            {tab === "connectors" && (
+              <>
+                <DriveConnection />
+                <NarrationConnection />
                 <YouTubeSettings />
               </>
             )}
-            {tab === "connectors" && <><DriveConnection /><NarrationConnection /></>}
             {tab === "media" && (
               <>
                 <FfmpegSetupCard />
