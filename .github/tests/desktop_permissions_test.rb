@@ -5,12 +5,17 @@ require "open3"
 require "tmpdir"
 
 class DesktopPermissionsTest < Minitest::Test
-  MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-  STABLE_RELEASE = "#{MAIN_PUSH} && (needs.version.outputs.signing == 'true' || needs.version.outputs.signing == 'macos-signed')"
+  MAIN = "github.ref == 'refs/heads/main'"
+  LEGACY_PUSH = "github.event_name == 'push' && vars.SCARLET_BATCH_RELEASES != 'true'"
+  STUDIO_DISPATCH = "github.event_name == 'repository_dispatch' && github.event.action == 'scarlet-stable' && " \
+                    "vars.SCARLET_BATCH_RELEASES == 'true' && github.actor == 'mberman84' && " \
+                    "github.event.client_payload.revision == github.sha"
+  RELEASE_SOURCE = "#{MAIN} && ((#{LEGACY_PUSH}) || (#{STUDIO_DISPATCH}))"
+  STABLE_RELEASE = "${{ #{RELEASE_SOURCE} && (needs.version.outputs.signing == 'true' || needs.version.outputs.signing == 'macos-signed') }}"
 
   def setup
     workflows = File.expand_path("../workflows", __dir__)
-    @entry = YAML.safe_load(File.read(File.join(workflows, "desktop.yml")))
+    @entry = YAML.safe_load(File.read(File.join(workflows, "desktop.yml")), aliases: true)
     @jobs = @entry.fetch("jobs")
     workflow = YAML.safe_load(File.read(File.join(workflows, "desktop-build.yml")), aliases: true)
     @installer_secrets = (workflow["on"] || workflow.fetch(true)).fetch("workflow_call").fetch("secrets")
@@ -145,7 +150,7 @@ class DesktopPermissionsTest < Minitest::Test
   def test_full_mac_engine_suite_runs_in_parallel_only_on_main
     main = @ci.fetch("build-and-test")
     engine = @ci.fetch("macos-engine")
-    assert_equal MAIN_PUSH, engine.fetch("if")
+    assert_equal "#{MAIN} && (github.event_name == 'push' || github.event_name == 'repository_dispatch')", engine.fetch("if")
     refute engine.key?("needs")
     refute engine.key?("continue-on-error")
     mac = main.dig("strategy", "matrix", "include").find { |target| target["name"] == "macOS" }
@@ -224,12 +229,29 @@ class DesktopPermissionsTest < Minitest::Test
     end
   end
 
+  def test_only_authorized_studio_requests_replace_main_pushes
+    trigger = @entry["on"] || @entry.fetch(true)
+    assert_equal %w[push repository_dispatch workflow_dispatch], trigger.keys.sort
+    assert_equal({"types" => ["scarlet-stable"]}, trigger.fetch("repository_dispatch"))
+    assert_equal "${{ #{MAIN} && #{STUDIO_DISPATCH} && format('Scarlet stable {0}', github.sha) || format('Desktop {0} {1}', github.event_name, github.sha) }}",
+      @entry.fetch("run-name")
+    # The only two jobs without prerequisites own the event gates. Ignored
+    # pushes and stale requests never allocate an installer or CI runner.
+    assert_equal %w[ci version], @jobs.select { |_, job| !job.key?("needs") }.keys.sort
+    assert_equal RELEASE_SOURCE, @jobs.dig("ci", "if")
+    assert_equal "github.event_name == 'workflow_dispatch' || (#{RELEASE_SOURCE})", @jobs.dig("version", "if")
+    %w[build linux].each { |job| assert_equal "version", @jobs.dig(job, "needs") }
+    refute @jobs.fetch("build").key?("if")
+    assert_equal "${{ !inputs.early_access_version }}", @jobs.dig("linux", "if")
+  end
+
   def test_stable_builds_serialize_in_one_slot_and_share_one_publish_queue
-    cancel_condition = "github.event_name == 'push' && github.run_attempt == '1' && vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'macos-signed'"
-    group = @entry.dig("concurrency", "group")
-    assert_includes group, "(github.event_name != 'push' || github.run_attempt != '1') && github.run_id"
-    assert_includes group, "(vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'macos-signed') && github.ref"
-    assert_includes group, "'stable'"
+    signing = "vars.SCARLET_STABLE_RELEASES == 'true' || vars.SCARLET_STABLE_RELEASES == 'macos-signed'"
+    # Re-runs of an eligible signed release share the same slot. Ignored events
+    # get unique groups so they cannot displace a pending release.
+    assert_equal "${{ github.workflow }}-${{ #{RELEASE_SOURCE} && ((#{signing}) && 'stable' || github.run_attempt == '1' && github.ref) || github.run_id }}",
+      @entry.dig("concurrency", "group")
+    cancel_condition = "#{LEGACY_PUSH} && github.run_attempt == '1' && vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'macos-signed'"
     assert_equal "${{ #{cancel_condition} }}", @entry.fetch("concurrency").fetch("cancel-in-progress")
     assert_equal({"group" => "publish-desktop-stable", "queue" => "max"}, @jobs.dig("publish", "concurrency"))
     # The Linux package runs inside Desktop's group. A group of its own named after the calling workflow would wait on
@@ -258,8 +280,8 @@ class DesktopPermissionsTest < Minitest::Test
     assert_equal ["Build the engine sidecar (Node SEA)"], linux_secret_steps.map { |step| step.fetch("name") }
     build_youtube_steps = @build.fetch("steps").select { |step| step.to_s.include?("secrets.SCARLET_YOUTUBE_CLIENT_SECRET") }
     assert_equal ["Build the engine sidecar (Node SEA)"], build_youtube_steps.map { |step| step.fetch("name") }
-    assert_equal "${{ #{STABLE_RELEASE} }}", @jobs.dig("build", "with", "release")
-    assert_equal "${{ !inputs.release || (!inputs.early_access && #{MAIN_PUSH}) }}", @build.fetch("if")
+    assert_equal STABLE_RELEASE, @jobs.dig("build", "with", "release")
+    assert_equal "${{ !inputs.release || (!inputs.early_access && #{RELEASE_SOURCE}) }}", @build.fetch("if")
     assert_equal "${{ inputs.release && matrix.sign && 'release' || 'desktop-build' }}", @build.fetch("environment")
     secret_steps = @build.fetch("steps").select { |step| step.to_s.include?("secrets.APPLE_") }
     assert_equal ["inputs.release && matrix.sign && runner.os == 'macOS'"], secret_steps.map { |step| step.fetch("if") }
@@ -395,7 +417,7 @@ class DesktopPermissionsTest < Minitest::Test
     assert_equal STABLE_RELEASE, publish.fetch("if")
     assert_equal %w[version build linux ci], publish.fetch("needs")
     assert_equal "./.github/workflows/ci.yml", @jobs.dig("ci", "uses")
-    assert_equal MAIN_PUSH, @jobs.dig("ci", "if")
+    assert_equal RELEASE_SOURCE, @jobs.dig("ci", "if")
     assert_equal({"contents" => "write"}, publish.fetch("permissions"))
     upload = @build.fetch("steps").find { |step| step["uses"].to_s.start_with?("actions/upload-artifact@") }
     refute upload.key?("if"), "Failed native jobs must not upload a release candidate"

@@ -6,13 +6,13 @@ const headSha = "a".repeat(40);
 const newerSha = "b".repeat(40);
 const bot = { id: 41898282, login: "github-actions[bot]" };
 
-function makeFixture({ mainSha = headSha, runs = [], jobs = [], issues = [], latestRelease = null } = {}) {
+function makeFixture({ batched = false, mainSha = headSha, runs = [], jobs = [], issues = [], latestRelease = null } = {}) {
   const calls = [];
   const state = { issues: structuredClone(issues), reruns: [] };
   const fetchImpl = async (url, { method = "GET", body } = {}) => {
     const route = new URL(url).pathname.replace("/repos/Forward-Future/scarlet", "");
     const parsed = body ? JSON.parse(body) : undefined;
-    calls.push({ method, route, body: parsed });
+    calls.push({ method, route, body: parsed, query: new URL(url).searchParams });
     if (method === "GET" && route === "/git/ref/heads/main") return Response.json({ object: { sha: mainSha } });
     if (method === "GET" && route === "/actions/workflows/desktop.yml/runs") return Response.json({ workflow_runs: runs });
     if (method === "GET" && /^\/actions\/runs\/\d+$/.test(route)) {
@@ -49,6 +49,7 @@ function makeFixture({ mainSha = headSha, runs = [], jobs = [], issues = [], lat
     run: workflowRun => handleDesktopWorkflowRun({
       repository: "Forward-Future/scarlet",
       token: "fixture-token",
+      batched,
       run: workflowRun,
       fetchImpl,
       retryDelayMs: 0,
@@ -57,6 +58,7 @@ function makeFixture({ mainSha = headSha, runs = [], jobs = [], issues = [], lat
     checkLatest: () => checkLatestMainDesktopRun({
       repository: "Forward-Future/scarlet",
       token: "fixture-token",
+      batched,
       fetchImpl,
       retryDelayMs: 0,
       sleep: async () => {},
@@ -67,9 +69,9 @@ function makeFixture({ mainSha = headSha, runs = [], jobs = [], issues = [], lat
 test("ignores non-push and non-main Desktop runs", async () => {
   const fx = makeFixture();
   assert.deepEqual(await fx.run({ id: 1, event: "workflow_dispatch", head_branch: "main", conclusion: "failure" }),
-    { action: "noop", reason: "not-main-push" });
+    { action: "noop", reason: "not-release" });
   assert.deepEqual(await fx.run({ id: 2, event: "push", head_branch: "other", conclusion: "failure" }),
-    { action: "noop", reason: "not-main-push" });
+    { action: "noop", reason: "not-release" });
   assert.equal(fx.calls.length, 0);
 });
 
@@ -212,4 +214,61 @@ test("a late successful retry leaves a newer failed run’s alert open", async (
   assert.equal(previousAttempt.reason, "newer-alert");
   assert.equal(fx.state.issues[0].state, "open");
   assert.equal(fx.calls.some(call => call.route.endsWith("/comments")), false);
+});
+
+const dispatch = {
+  id: 73, run_number: 33, run_attempt: 1, event: "repository_dispatch",
+  actor: { login: "mberman84" }, head_branch: "main", head_sha: headSha,
+  display_title: `Scarlet stable ${headSha}`, status: "completed", conclusion: "failure",
+  html_url: "https://github.com/Forward-Future/scarlet/actions/runs/73",
+};
+
+test("only the coordinator's authorized dispatch counts as a batched release", async () => {
+  const fx = makeFixture({ batched: true });
+  for (const change of [
+    { event: "push" }, { event: "push", conclusion: "success" }, { event: "workflow_dispatch" },
+    { actor: { login: "another-user" } }, { actor: null }, { head_branch: "dev" },
+    { display_title: `Scarlet stable ${newerSha}` }, { display_title: "Skipped dispatch", conclusion: "success" },
+  ]) {
+    assert.equal((await fx.run({ ...dispatch, ...change })).action, "noop");
+  }
+  assert.equal(fx.calls.length, 0);
+  const legacy = makeFixture();
+  assert.equal((await legacy.run(dispatch)).action, "noop");
+  assert.equal(legacy.calls.length, 0);
+});
+
+test("a later landing on main does not suppress a batched release retry or its alert", async () => {
+  const fx = makeFixture({ batched: true, mainSha: newerSha, runs: [dispatch] });
+  assert.deepEqual(await fx.run(dispatch), { action: "rerun-failed-jobs", runId: 73 });
+  assert.deepEqual(await fx.run({ ...dispatch, run_attempt: 2 }), { action: "opened-issue", issueNumber: 501 });
+  assert.deepEqual(await fx.run({ ...dispatch, run_attempt: 3, conclusion: "success" }),
+    { action: "closed-issue", issueNumber: 501 });
+  assert.deepEqual(fx.state.reruns, ["/actions/runs/73/rerun-failed-jobs"]);
+  assert.equal(fx.calls.some(c => c.route === "/git/ref/heads/main"), false);
+  assert.ok(fx.calls.filter(c => c.route.endsWith("/runs")).every(c => c.query.get("event") === "repository_dispatch"));
+});
+
+test("scheduled checks skip unrelated runs and never count a skipped push as a recovery", async () => {
+  const fx = makeFixture({ batched: true, mainSha: newerSha, runs: [
+    { ...dispatch, id: 75, run_number: 35, event: "push", conclusion: "success" },
+    { ...dispatch, id: 74, run_number: 34, display_title: "Skipped dispatch", conclusion: "success" },
+    { ...dispatch, run_attempt: 2 },
+  ] });
+  assert.deepEqual(await fx.checkLatest(), { action: "opened-issue", issueNumber: 501 });
+  assert.equal(fx.calls[0].query.get("event"), "repository_dispatch");
+  assert.equal(fx.calls[0].query.get("branch"), "main");
+});
+
+test("a newer authorized dispatch or attempt supersedes old failure notifications", async () => {
+  const next = { ...dispatch, id: 74, run_number: 34, head_sha: newerSha, display_title: `Scarlet stable ${newerSha}` };
+  for (const newer of [
+    { ...next, conclusion: "success" }, { ...next, status: "in_progress", conclusion: null },
+    { ...dispatch, run_attempt: 2, status: "queued", conclusion: null }, { ...next, run_attempt: 2 },
+  ]) {
+    const fx = makeFixture({ batched: true, runs: [newer, dispatch] });
+    assert.equal((await fx.run(dispatch)).action, "noop");
+    assert.equal((await fx.run({ ...dispatch, run_attempt: 1, conclusion: "timed_out" })).action, "noop");
+    assert.equal(fx.calls.some(c => c.method !== "GET"), false);
+  }
 });

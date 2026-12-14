@@ -6,13 +6,16 @@ import shutil
 import subprocess
 import sys
 
-from release_queue import ROOT, LOCKS, identity, clean
+from release_queue import ROOT, LOCKS, PUBLISHER, identity, clean, landing_state, load
 
 LABEL = "ai.forwardfuture.scarlet-release-queue"
 if __name__ == "__main__":
     import cryptography  # noqa: F401 - required for production verification
     identity()
     clean()
+    landing_state()  # Refuse unfinished combined PRs from the previous service.
+    if load(PUBLISHER).get("active"):
+        sys.exit("Wait until the current release is verified before upgrading")
     if any(not path.is_file() for path in LOCKS):
         sys.exit("Check the existing shared lock paths")
     if subprocess.check_output(["sysctl", "-n", "hw.model"], text=True).strip() != "Mac15,14":

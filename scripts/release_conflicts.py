@@ -101,7 +101,7 @@ def check(base, head, others):
                 warn(f"#{number}", paths)
         count += 1
     print(
-        f"Compared with main and {count} open Scarlet PRs. The release queue checks the final batch."
+        f"Compared with main and {count} open Scarlet PRs. The release queue checks each PR against main."
     )
 
 

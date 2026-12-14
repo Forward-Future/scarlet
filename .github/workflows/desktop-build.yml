@@ -42,7 +42,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Apple's first notarization can take several hours.
     timeout-minutes: ${{ inputs.release && matrix.sign && startsWith(matrix.os, 'macos-') && 360 || 90 }}
-    if: ${{ !inputs.release || (!inputs.early_access && github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    # Validate the original event again before entering a signing environment.
+    if: >-
+      ${{ !inputs.release || (!inputs.early_access && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'push' && vars.SCARLET_BATCH_RELEASES != 'true') ||
+      (github.event_name == 'repository_dispatch' && github.event.action == 'scarlet-stable' &&
+      vars.SCARLET_BATCH_RELEASES == 'true' && github.actor == 'mberman84' &&
+      github.event.client_payload.revision == github.sha))) }}
     environment: ${{ inputs.release && matrix.sign && 'release' || 'desktop-build' }}
     strategy: &desktop-targets
       fail-fast: false
