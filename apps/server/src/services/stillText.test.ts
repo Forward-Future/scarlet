@@ -1,0 +1,34 @@
+import { describe, expect, it } from "vitest";
+import type { ScreenLine } from "../transcribe/screenTextModel.js";
+import { joinPieces, stillPieces } from "./stillText.js";
+
+describe("stillPieces", () => {
+  it("reads a screen's picture whole, no wider than a recording's is read", () => {
+    expect(stillPieces(3840, 2160)).toEqual({ width: 1920, height: 1080, tall: 1080, tops: [0] });
+    expect(stillPieces(800, 451)).toEqual({ width: 800, height: 452, tall: 452, tops: [0] });
+  });
+  it("reads a long page in pieces that share more than a line, down to its end", () => {
+    const { width, height, tall, tops } = stillPieces(2160, 15_000);
+    expect([width, height]).toEqual([1280, 8888]);
+    expect(tops[0]).toBe(0);
+    expect(tops.at(-1)! + tall).toBe(height);
+    tops.slice(1).forEach((top, i) => expect(tops[i]! + tall - top).toBeGreaterThanOrEqual(160));
+  });
+});
+
+describe("joinPieces", () => {
+  const line = (text: string, box: ScreenLine["box"], confidence = 0.95): ScreenLine => ({ text, confidence, box, at: [...text].map((_, i) => (i + 0.5) / text.length) });
+
+  it("gives each line once, in reading order, as fractions of the picture, from the piece that shows it whole", () => {
+    const lines = joinPieces([
+      { top: 0, lines: [line("The first line", [100, 20, 500, 60]), line("cut at the piece's foot", [100, 1060, 700, 1088])] },
+      { top: 928, lines: [line("cut at the piece's foot", [100, 132, 700, 172]), line("The last line", [100, 200, 500, 240])] },
+    ], 1000, 2000);
+    expect(lines.map(l => [l.text, l.box])).toEqual([
+      ["The first line", [0.1, 0.01, 0.5, 0.03]], ["cut at the piece's foot", [0.1, 0.53, 0.7, 0.55]], ["The last line", [0.1, 0.564, 0.5, 0.584]]]);
+    expect(lines[0]!.at).toHaveLength("The first line".length);
+  });
+  it("leaves out icons and what the reader isn't sure of", () => {
+    expect(joinPieces([{ top: 0, lines: [line("•••", [0, 0, 40, 20]), line("Q", [0, 40, 20, 60], 0.4)] }], 100, 100)).toEqual([]);
+  });
+});

@@ -1,6 +1,6 @@
 /** Tools and failure paths server.test.ts leaves alone: sync, crossfades, comparisons, auditions, notes, annotations and what goes to stderr. */
 import "./cutSummaries.testkit.js";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -99,6 +99,37 @@ it("takes back the run's doubt about a named edit with edit_flag withdraw, and a
     expect([neither.isError, textOf(neither)]).toEqual([true, expect.stringContaining("Give check, or withdraw")]);
     expect(sent(path).map(req => req.body)).toEqual([{ withdraw: true, changeId: "opening", spot: 0, taskId: "task-review" }]);
   } finally { await c.close(); }
+});
+
+// Highlights were timed and placed by hand off a frame: one ran seconds ahead of the voice, one sat half a line low (2026-12-15).
+it("says when each line of a picture the model will show is read, from where its graphic starts", async () => {
+  const workDir = mkdtempSync(join(tmpdir(), "scarlet-picture-text-"));
+  writeFileSync(join(workDir, "page.png"), "a page");
+  mock.state.timeline = { ...emptyTimeline("prj_test"), version: "cut", tracks: [{ id: "v1", kind: "video", name: "Camera", muted: false, hidden: false, clips: [makeMediaClip("m1", 0, 20, 0, { id: "c1" })] }] };
+  mock.state.transcripts = { m1: { id: "t1", mediaId: "m1", segments: [{ id: "s1", start: 0, end: 20, text: "",
+    words: "so it says labs have engaged with the government to disclose recent finds".split(" ").map((text, i) => ({ text, start: 4 + i * .5, end: 4.4 + i * .5 })) }] } };
+  const lines = [{ text: "Labs have engaged with", box: [0.1, 0.2, 0.52, 0.25] }, { text: "the government to disclose", box: [0.1, 0.26, 0.6, 0.31] }, { text: "recent finds.", box: [0.1, 0.32, 0.4, 0.37] }];
+  let sentFile = "";
+  mock.state.extra = (req, res) => {
+    if (req.path !== "/projects/prj_test/picture-text") return false;
+    sentFile = (req.body as { raw: string }).raw;
+    return reply(res, { width: 1600, height: 900, lines });
+  };
+  const c = await connect({ workDir, capabilities: { images: true, audio: false, files: true, shell: true, plan: false } });
+  try {
+    const read = JSON.parse(textOf(await ok(c, "screen_reading", { picture: "page.png", from: 5, to: 12 })));
+    expect(read).toMatchObject({ range: [5, 12], picture: { path: "page.png", width: 1600, height: 900, lines: 3 }, marks: [
+      { mark: [0.1, 0.2, 0.52, 0.25, 0.5, 2.4], words: "Labs have engaged with" },
+      { mark: [0.1, 0.26, 0.6, 0.31, 2.5, 4.4], words: "the government to disclose" },
+      { mark: [0.1, 0.32, 0.4, 0.37, 4.5, 5.4], words: "recent finds." }] });
+    expect(sentFile).toContain("a page");
+    const elsewhere = JSON.parse(textOf(await ok(c, "screen_reading", { picture: "page.png", from: 0, to: 5.4 })));
+    expect(elsewhere).toMatchObject({ marks: [], text: lines.map(l => ({ text: l.text, box: l.box })) });
+    expect(textOf(await c.callTool({ name: "screen_reading", arguments: { picture: "../page.png" } }) as never)).not.toContain("marks");
+  } finally {
+    await c.close();
+    rmSync(workDir, { recursive: true, force: true });
+  }
 });
 
 describe("audio_sync", () => {

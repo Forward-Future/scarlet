@@ -103,6 +103,7 @@ describe("reading a frame", () => {
     const best = [1, 1, 0, 1, 2, 4, 3];
     const scores = new Float32Array(best.length * 5).fill(0.01);
     best.forEach((c, t) => { scores[t * 5 + c] = 0.9; });
-    expect(readLetters(scores, 0, best.length, 5, letters)).toEqual({ text: "aab c", confidence: expect.closeTo(0.9, 5) });
+    expect(readLetters(scores, 0, best.length, 5, letters)).toEqual({ text: "aab c", confidence: expect.closeTo(0.9, 5),
+      at: [0.5, 3.5, 4.5, 5.5, 6.5].map(step => expect.closeTo(step / 7, 5)) });
   });
 });

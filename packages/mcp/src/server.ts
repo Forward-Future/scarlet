@@ -573,7 +573,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     });
 
     const perception = registerPerception({
-      tool, client, projectId,
+      tool, client, projectId, artifactDir,
       otherInputWords: async (mediaId, words) => (await session.otherInput(mediaId, words)).other,
       seesFrames: caps.images,
       resultChars: caps.resultChars,

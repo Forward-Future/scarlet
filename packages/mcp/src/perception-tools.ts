@@ -2,6 +2,7 @@
  * Read-only tools that let any model verify an edit from measurements: the edited transcript in
  * playback order, a deterministic audit of each join, version diffs and a per-media profile.
  */
+import { basename } from "node:path";
 import { z } from "zod/v3";
 import { DEFAULT_RESULT_CHARS, ScarletApiError, type ProjectDetail, type ScarletClient, type SoundLevels, type WaveformResponse } from "@scarlet/shared";
 import { sourceAt, timelineDuration, type MediaClip, type Project, type Timeline, type TimeRange, type TranscriptWord } from "@scarlet/timeline";
@@ -11,7 +12,9 @@ import { measuredDenoise, noiseReductionOptions } from "./noise-reduction.js";
 import { levelProfile, pauseStats, retakeGroups } from "./media-profile.js";
 import { json, noteEvidenceMiss, text, type ToolRegistrar } from "./tool-result.js";
 import { requireMediaAsset } from "./media-state.js";
-import { OTHER_INPUT, pct1 } from "./analysis.js";
+import { OTHER_INPUT, pct1, round2, round3 } from "./analysis.js";
+import { readAloud, type PictureLine } from "./read-aloud.js";
+import { readArtifact } from "./workspace-files.js";
 import { screenReadings, type ScreenLine } from "./screen-reading.js";
 import { motionSpans, type DetailFrame, type MotionSecond } from "./screen-motion.js";
 import type { RecordingCut } from "./brief-pictures.js";
@@ -46,6 +49,8 @@ interface PerceptionDeps {
   readWaveform(mediaId: string, from: number, to: number, points: number): Promise<WaveformResponse>;
   /** Note on stderr a read that failed and was answered without. Media still being prepared is not one. */
   unavailable(what: string, err: unknown): void;
+  /** The task's own folder, where the agent keeps its files. */
+  artifactDir(): Promise<string> | string;
   /** Whether this run has the frame tools: its harness shows the model images and the editor left them on. */
   seesFrames: boolean;
   /** Character target for paging long text responses (`AgentCapabilities.resultChars`). */
@@ -459,13 +464,30 @@ export function registerPerception(deps: PerceptionDeps) {
     });
 
   tool("screen_reading",
-    "Where the speaker reads aloud from the screen, on a version of the edit (default head): each reading is a run of the words heard that is found, in the same order, in the text on screen of a recording whose picture plays as they are said. `from`-`to` are TIMELINE seconds of the words, `source` the recording's seconds, `said` the words heard, `matched` how many of them were found on screen, `lines` the lines they were found on, and `box` the area those lines cover as [left, top, right, bottom] in percent of the SOURCE picture: the units of screen_text, and of timeline_framing's `show`. A stretch with no reading is one where the speaker says nothing that is on screen: a demo, a comment, or text read too loosely to match. The text on screen is read by a text recognizer, so a misread word can split a reading in two, and a number read aloud as words doesn't match its digits. `mediaId` chooses the recording whose text to match; by default every recording whose picture plays and whose sound isn't the one heard. A recording's text is read once and kept: while it is still being read, the answer says how far it has got; call again for the rest. Readings are listed in time order, 100 at a time; `offset` pages on.",
+    "Where the speaker reads aloud from the screen, on a version of the edit (default head), or with `picture` when each line of a page you will show is read, for a highlight that follows the voice. " +
+      "`picture` is a file in this task's folder: a page capture, or a frame or crop of a recording. Its own text is found and lined up with the words heard between `from` and `to`, and `marks` holds one entry for each line each time it is read, in the order it is said, so a sentence begun again is there twice: `mark` as [left, top, right, bottom, start, end], the box in fractions of that picture and the seconds after `from`, which are the graphic's own seconds when `from` is where it starts, and `words`, what is read of that line. " +
+      "Without `picture`, each reading is a run of the words heard that is found, in the same order, in the text on screen of a recording whose picture plays as they are said. `from`-`to` are TIMELINE seconds of the words, `source` the recording's seconds, `said` the words heard, `matched` how many of them were found on screen, `lines` the lines they were found on, and `box` the area those lines cover as [left, top, right, bottom] in percent of the SOURCE picture: the units of screen_text, and of timeline_framing's `show`. A stretch with no reading is one where the speaker says nothing that is on screen: a demo, a comment, or text read too loosely to match. The text on screen is read by a text recognizer, so a misread word can split a reading in two, and a number read aloud as words doesn't match its digits. `mediaId` chooses the recording whose text to match; by default every recording whose picture plays and whose sound isn't the one heard. A recording's text is read once and kept: while it is still being read, the answer says how far it has got; call again for the rest. Readings are listed in time order, 100 at a time; `offset` pages on.",
     { version: z.string().optional(), from: z.number().min(0).optional().describe("Timeline seconds"), to: z.number().min(0).optional().describe("Timeline seconds"),
       mediaId: z.string().optional().describe("The recording whose text on screen to match"),
+      picture: z.string().min(1).optional().describe("A picture in this task's folder, to find when its own lines are read"),
       offset: z.number().int().min(0).default(0) },
-    async ({ version, from, to, mediaId, offset }) => {
+    async ({ version, from, to, mediaId, picture, offset }) => {
       const [tl, { project }] = await Promise.all([deps.peekTimeline(version ?? "head"), deps.getProject()]);
       const range = { start: from ?? 0, end: to ?? timelineDuration(tl) };
+      if (picture) {
+        const file = new FormData();
+        file.append("file", new Blob([await readArtifact(await deps.artifactDir(), picture)]), basename(picture));
+        const [page, transcripts] = await Promise.all([
+          client.post<{ width: number; height: number; lines: PictureLine[] }>(`/projects/${encodeURIComponent(deps.projectId)}/picture-text`, file),
+          wordsFor(tl, project)]);
+        const reads = readAloud(timelineWords(tl, transcripts, range), page.lines, page.width / page.height);
+        const shown = reads.slice(offset, offset + 100), left = reads.length - offset - shown.length;
+        return json({ version: tl.version, range: [range.start, range.end], picture: { path: picture, width: page.width, height: page.height, lines: page.lines.length },
+          marks: shown.map(r => ({ mark: [...r.box, round2(r.from - range.start), round2(r.to - range.start)], words: r.text })),
+          ...(!reads.length && { note: "None of this picture's text is said in this range.",
+            text: page.lines.slice(0, 40).map(l => ({ text: l.text.slice(0, 80), box: l.box.map(round3) })) }),
+          ...(left > 0 && { next: `offset ${offset + shown.length} for the next ${Math.min(100, left)}` }) });
+      }
       const found = await readingsOn(tl, project, range, { mediaId, wait: 20 });
       if (!found) return text(`Version ${tl.version} plays no transcribed speech.`);
       const { readings, ids, unread } = found;

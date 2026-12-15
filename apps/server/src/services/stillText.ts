@@ -1,0 +1,85 @@
+/**
+ * The text in one picture, such as a page capture or a crop of a recording: each line, its box and where its letters
+ * sit. It is read with the reader that follows a recording's screen (screenText.ts), so a page is measured the same way
+ * whether he scrolls it or a graphic shows it.
+ */
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, open, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { probeMedia, resolveFfmpeg, runCapture } from "@scarlet/render";
+import type { Ctx } from "../context.js";
+import { badRequest } from "../errors.js";
+import { audioWorker } from "../transcribe/audioWorker.js";
+import type { ScreenLine } from "../transcribe/screenTextModel.js";
+import { MIN_CONFIDENCE, sameLine, screenTextModels } from "./screenText.js";
+
+/** A line of text in a picture: its box as fractions of the picture (left, top, right, bottom), and where each letter sits across that box, 0 to 1. */
+export interface StillLine { text: string; box: [number, number, number, number]; at: number[] }
+export interface StillText { width: number; height: number; lines: StillLine[] }
+
+/** A picture is read at most this wide: a wide one as a recording's screen is, a tall page captured at a phone's or a
+ * column's width with its words still large. */
+const WIDE = 1920, TALL = 1280;
+/** A tall page is read a piece at a time. Each piece shows again more than a line of the one above, so no line is only ever seen cut. */
+const PIECE = 1088, AGAIN = 160;
+const KEPT = 40;
+
+const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
+
+/** The size a picture is read at and the top of each piece of it. */
+export function stillPieces(width: number, height: number) {
+  const across = even(Math.min(width, width >= height ? WIDE : TALL)), down = even(height * across / width), tall = Math.min(down, PIECE);
+  const tops: number[] = [];
+  for (let top = 0; ; top += PIECE - AGAIN) {
+    if (top + tall >= down) { tops.push(down - tall); break; }
+    tops.push(top);
+  }
+  return { width: across, height: down, tall, tops };
+}
+
+/** The lines of all the pieces, as fractions of the picture, each once: of a line two pieces show, the one read whole. */
+export function joinPieces(pieces: ReadonlyArray<{ top: number; lines: readonly ScreenLine[] }>, width: number, height: number): StillLine[] {
+  const lines: Array<StillLine & { confidence: number }> = [];
+  for (const { top, lines: found } of pieces) for (const line of found) {
+    if (line.confidence < MIN_CONFIDENCE || !/[\p{L}\p{N}]/u.test(line.text)) continue;
+    const [x0, y0, x1, y1] = line.box;
+    const read = { text: line.text, confidence: line.confidence, at: line.at ?? [],
+      box: [x0 / width, (top + y0) / height, x1 / width, (top + y1) / height] as StillLine["box"] };
+    const known = lines.findIndex(other => sameLine(other, read));
+    if (known < 0) lines.push(read);
+    else if (read.box[3] - read.box[1] > lines[known]!.box[3] - lines[known]!.box[1]) lines[known] = read;
+  }
+  return lines.sort((a, b) => a.box[1] - b.box[1] || a.box[0] - b.box[0]).map(({ confidence: _, ...line }) => line);
+}
+
+const kept = new Map<string, StillText>();
+
+const notAPicture = () => badRequest("not_a_picture", "This file isn't a picture Scarlet can read.");
+
+/** Read the text in a picture's bytes. What is see-through is read over mid grey. */
+export async function stillText(ctx: Ctx, picture: Uint8Array, signal: AbortSignal): Promise<StillText> {
+  const key = createHash("sha256").update(picture).digest("hex");
+  const known = kept.get(key);
+  if (known) return known;
+  await mkdir(ctx.paths.tmp, { recursive: true });
+  const file = join(ctx.paths.tmp, `still-text-${randomUUID()}`), frames = `${file}.rgb`;
+  try {
+    await writeFile(file, picture, { flag: "wx", mode: 0o600 });
+    const probed = await probeMedia(file, { signal }).catch((error: unknown) => { if (signal.aborted) throw error; return undefined; });
+    if (!probed?.width || !probed.height) throw notAPicture();
+    const { width, height, tall, tops } = stillPieces(probed.width, probed.height);
+    const row = width * 3;
+    const { stdout } = await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-v", "error", "-i", file, "-filter_complex",
+      `[0:v]scale=${width}:${height}:flags=area,format=rgba[p];color=c=0x808080:s=${width}x${height}[g];[g][p]overlay=shortest=1:format=rgb,format=rgb24`,
+      "-frames:v", "1", "-f", "rawvideo", "pipe:1"], { signal, maxStdout: row * height + 1024 });
+    if (stdout.length < row * height) throw notAPicture();
+    const out = await open(frames, "wx", 0o600);
+    try { for (const top of tops) await out.write(stdout, top * row, tall * row); } finally { await out.close(); }
+    const [finder, reader, letters] = await screenTextModels(ctx, signal);
+    const read = await audioWorker.request<ScreenLine[][]>({ kind: "screenText", frames, width, height: tall, finder, reader, letters, places: true }, { signal });
+    const result: StillText = { width: probed.width, height: probed.height, lines: joinPieces(tops.map((top, i) => ({ top, lines: read[i] ?? [] })), width, height) };
+    kept.set(key, result);
+    if (kept.size > KEPT) kept.delete(kept.keys().next().value!);
+    return result;
+  } finally { await Promise.all([rm(file, { force: true }), rm(frames, { force: true })]); }
+}

@@ -21,8 +21,9 @@ export const SCREEN_TEXT_MODELS = {
     size: 1416, sha256: "e025a66d31f327ba0c232e03f407ae8d105e1e709e7ccb3f408aa778c24e70d6" },
 } satisfies Record<string, PinnedModel>;
 
-/** One line of text found on a frame: its words, how sure the reader was (0..1), and its box in the frame's pixels. */
-export interface ScreenLine { text: string; confidence: number; box: [number, number, number, number] }
+/** One line of text found on a frame: its words, how sure the reader was (0..1), and its box in the frame's pixels.
+ * `at`, when asked for, is where each letter of the text sits across the box, 0 to 1. */
+export interface ScreenLine { text: string; confidence: number; box: [number, number, number, number]; at?: number[] }
 
 /** A box around text, in the pixels of the map the finder returned. */
 export interface FoundBox { x0: number; y0: number; x1: number; y1: number }
@@ -77,19 +78,28 @@ export function findBoxes(map: Float32Array, width: number, height: number): Fou
   return boxes;
 }
 
-/** The letters of a line from the reader's scores: the best class at each step, repeats and blanks (class 0) dropped. */
+/** The letters of a line from the reader's scores: the best class at each step, repeats and blanks (class 0) dropped.
+ * `at` is the step each letter was read at, as a share of all the steps. */
 export function readLetters(scores: Float32Array, offset: number, steps: number, classes: number, letters: readonly string[]) {
   let text = "", last = 0, sure = 0, kept = 0;
+  const at: number[] = [];
   for (let t = 0; t < steps; t++) {
     let best = 0, top = -Infinity;
     for (let c = 0; c < classes; c++) {
       const v = scores[offset + t * classes + c]!;
       if (v > top) { top = v; best = c; }
     }
-    if (best !== 0 && best !== last) { text += letters[best] ?? ""; sure += top; kept++; }
+    if (best !== 0 && best !== last) {
+      const letter = letters[best] ?? "";
+      text += letter;
+      for (let i = 0; i < letter.length; i++) at.push((t + 0.5) / steps);
+      sure += top;
+      kept++;
+    }
     last = best;
   }
-  return { text: text.trim(), confidence: kept ? sure / kept : 0 };
+  const said = text.trim(), before = text.length - text.trimStart().length;
+  return { text: said, confidence: kept ? sure / kept : 0, at: at.slice(before, before + said.length) };
 }
 
 /** The reader's classes: blank, the dictionary's letters in order, then a space. */
@@ -133,12 +143,13 @@ const lastFrames = new Map<string, { rgb: Buffer; lines: ScreenLine[] }>();
 const SAME_PIXELS = 2.5;
 
 /** Lines already read, by fingerprint. Kept for the helper's life, newest last. */
-const lineMemory = new Map<string, { text: string; confidence: number }>();
+const lineMemory = new Map<string, Omit<ScreenLine, "box">>();
 const LINE_MEMORY = 20_000;
 
-/** Read every frame in `frames` (packed RGB, `width` by `height`, one after another): the lines of text on each. */
+/** Read every frame in `frames` (packed RGB, `width` by `height`, one after another): the lines of text on each, with
+ * where their letters sit when `places` asks for it. */
 export async function runScreenTextWorker(frames: string, width: number, height: number, finder: string, reader: string, dictionary: string,
-  sessions?: Sessions): Promise<ScreenLine[][]> {
+  sessions?: Sessions, places = false): Promise<ScreenLine[][]> {
   const ort = loadRuntime();
   const letters = letterClasses(await readFile(dictionary, "utf8"));
   const all = await readFile(frames);
@@ -165,7 +176,7 @@ export async function runScreenTextWorker(frames: string, width: number, height:
     for (const box of boxes) {
       const same = before?.lines.find(l => iou(l.box, box) >= 0.7);
       if (same && boxDifference(before!.rgb, rgb, width, box) < SAME_PIXELS) {
-        lines.push({ text: same.text, confidence: same.confidence, box });
+        lines.push({ ...same, box });
         continue;
       }
       const key = fingerprint(rgb, width, box);
@@ -198,8 +209,10 @@ export async function runScreenTextWorker(frames: string, width: number, height:
         const tensor = result[session.outputNames[0]!]!;
         return { scores: tensor.data as Float32Array, steps: tensor.dims[1]!, classes: tensor.dims[2]! };
       }, { sessions });
-      batch.forEach(({ box, key }, k) => {
-        const read = readLetters(scores, k * steps * classes, steps, classes, letters);
+      batch.forEach(({ box, key, width }, k) => {
+        const found = readLetters(scores, k * steps * classes, steps, classes, letters);
+        // The steps run over the widest line of the batch, which the others are padded to.
+        const read = { ...found, at: found.at.map(share => Math.min(1, share * wide / width)) };
         lineMemory.set(key, read);
         if (lineMemory.size > LINE_MEMORY) lineMemory.delete(lineMemory.keys().next().value!);
         lines.push({ ...read, box });
@@ -208,5 +221,5 @@ export async function runScreenTextWorker(frames: string, width: number, height:
     out.push(lines);
     lastFrames.set(`${width}x${height}`, { rgb: Buffer.from(rgb), lines });
   }
-  return out;
+  return places ? out : out.map(lines => lines.map(({ at: _, ...line }) => line));
 }
