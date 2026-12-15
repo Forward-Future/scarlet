@@ -1,6 +1,6 @@
 /** Laying the editor's saved shots: which recording is which, where the presenter sits, and the parts Scarlet draws itself. */
 import { clipEnd, describeShot, faceStretches, placeShot, showsLook, usualFace, type MediaAsset, type PageAsk, type PlacedShot, type Project, type ShotBox, type ShotLayer, type ShotLook, type ShotPicture, type Timeline } from "@scarlet/timeline";
-import { areaAt, extractGraphicSlots, isGraphicRenderPending, SaveShotPicture, SaveShotRequest, styleGuideDesign, styleGuideShot, type ActiveStyleGuide, type GraphicRenderPending, type GraphicRenderResponse, type ScarletClient, type StyleGuideShot } from "@scarlet/shared";
+import { areaAt, extractGraphicSlots, isGraphicRenderPending, SaveShotPicture, SaveShotRequest, ScarletApiError, styleGuideDesign, styleGuideShot, type ActiveStyleGuide, type GraphicRenderPending, type GraphicRenderResponse, type ScarletClient, type StyleGuideShot } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { pct1, round3 } from "./analysis.js";
 import { boxArea, boxMeet, placeFrame, type Box } from "./framing.js";
@@ -42,21 +42,22 @@ export const OfferShotInput = SaveShotRequest.pick({ name: true, when: true, rep
 export type OfferShotInput = z.infer<typeof OfferShotInput>;
 
 /** The looks a run has put to the editor. A later save of its own can change one, and then it has to offer the new one. */
-export function createShotOffers({ client, projectId, taskId }: Pick<ShotsDeps, "client" | "projectId" | "taskId">) {
+export function createShotOffers({ client, projectId, taskId, waitLeft }: Pick<ShotsDeps, "client" | "projectId" | "taskId" | "waitLeft">) {
   let open: Array<{ name: string; look: ShotLook }> = [];
   return {
     /** Ask about a look, or save one the editor asked to keep. Not being able to never costs the edit it came with. */
-    async put({ save, ...body }: OfferShotInput, version?: string): Promise<Record<string, unknown>> {
+    async put({ save, ...asked }: OfferShotInput, version?: string): Promise<Record<string, unknown>> {
+      const body = { ...asked, version, ...(waitLeft && { wait: waitLeft(40, 120) }) };
       try {
         if (save || !taskId) {
-          const { shot, styleGuide, replaced, notes } = await client.saveShot(projectId, { ...body, version });
+          const { shot, styleGuide, replaced, notes } = await client.saveShot(projectId, body);
           return { shotSaved: shot.name, in: `@${styleGuide.name}`, ...(replaced && { replaced }), notes };
         }
-        const { offer, look, notes } = await client.offerShot(projectId, taskId, { ...body, version });
+        const { offer, look, notes } = await client.offerShot(projectId, taskId, body);
         open = [...open.filter(o => o.name !== offer.name), { name: offer.name, look }];
         return { shotOffered: offer.name, ...(offer.replaces && { newLookFor: offer.replaces.name }), next: "The editor sees its picture and answers once this request is done. Don't ask them about it in your reply.", notes };
       } catch (error) {
-        return { shotNotOffered: error instanceof Error ? error.message : String(error) };
+        return { shotNotOffered: error instanceof Error ? error.message : String(error), ...(error instanceof ScarletApiError && error.code === "still_looking" && { next: "Call timeline_propose again with `offerShot` alone." }) };
       }
     },
     /** The offered looks a save took out of the video. Each is said once. */
@@ -110,7 +111,8 @@ export interface ShotCard {
   cuts: Partial<Record<"in" | "out", number>>;
 }
 
-class StillDrawing extends Error {}
+/** Work a call ran out of time for. It carries on, and the same call again picks it up. */
+class StillWorking extends Error {}
 
 /** Faces and roles hold for a run: every use of a shot in a video is fitted from the same reading. */
 export function createShots(deps: ShotsDeps) {
@@ -141,21 +143,27 @@ export function createShots(deps: ShotsDeps) {
     throw new Error(`There is no saved shot called “${ref}”. ${known.length ? `Saved: ${known.join(", ")}.` : "None are saved yet."}`);
   };
 
-  /** Where the presenter usually sits in a recording, from the same few seconds of it every time. Undefined with no one face in it, or not read in time. */
+  /** Where the presenter usually sits in a recording, from the same few minutes of it every time. Undefined with no one face in it, or when it couldn't be read. */
   const face = (media: MediaAsset): Promise<ShotBox | undefined> => {
     let known = faces.get(media.id);
     if (!known) {
-      const wait = left(30, 40);
-      const stretches = faceStretches(media.duration ?? 0);
+      const stretches = faceStretches(media.duration ?? 0), wait = left(30, 90);
       known = Promise.all(stretches.map(s => client.get<FaceReading>(
         `/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(media.id)}/faces?from=${s.from.toFixed(3)}&to=${s.to.toFixed(3)}&wait=${wait}`)
         .then(r => ({ ...r, spans: r.spans.map(p => ({ ...p, start: Math.max(p.start, s.from), end: Math.min(p.end, s.to) })).filter(p => p.end > p.start) }))))
         .then(read => {
-          // Half a reading would fit this use differently from the next.
-          if (read.some(r => r.done === false)) { faces.delete(media.id); return undefined; }
+          const unread = read.filter(r => r.done === false), failed = unread.find(r => r.error);
+          if (failed) throw new Error(failed.error);
+          // Laid on half a reading, this use would be framed differently from the next.
+          if (unread.length) throw new StillWorking(`Scarlet is still finding where the presenter sits in “${media.name}”. Nothing was saved. Call again with the same arguments: it carries on looking.`);
           return usualFace(read.flatMap(r => r.spans), stretches.reduce((n, s) => n + s.to - s.from, 0));
         })
-        .catch(error => { faces.delete(media.id); deps.unavailableOnce?.(`the presenter's place in ${media.id}`, error); return undefined; });
+        .catch(error => {
+          faces.delete(media.id);
+          if (error instanceof StillWorking) throw error;
+          deps.unavailableOnce?.(`the presenter's place in ${media.id}`, error);
+          return undefined;
+        });
       faces.set(media.id, known);
     }
     return known;
@@ -208,11 +216,11 @@ export function createShots(deps: ShotsDeps) {
     try {
       while (isGraphicRenderPending(outcome)) {
         const wait = left(20, 200);
-        if (wait <= 1) throw new StillDrawing(`Scarlet is still drawing ${what}. Nothing was saved. Call again with the same arguments: it carries on drawing.`);
+        if (wait <= 1) throw new StillWorking(`Scarlet is still drawing ${what}. Nothing was saved. Call again with the same arguments: it carries on drawing.`);
         outcome = await client.waitGraphicRender(projectId, outcome.jobId, wait);
       }
     } catch (error) {
-      if (!(error instanceof StillDrawing)) finished();
+      if (!(error instanceof StillWorking)) finished();
       throw error;
     }
     finished();

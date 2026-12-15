@@ -32,6 +32,8 @@ export const SaveShotRequest = z.object({
   pictures: z.array(SaveShotPicture).max(SHOT_LIMITS.layers).optional(),
   /** The style it goes in, by id or name: the one the request works in when absent. */
   styleGuideId: z.string().trim().min(1).max(120).optional(),
+  /** Seconds to wait for the presenter to be found in the recordings, when they haven't been looked at yet. */
+  wait: z.number().finite().min(0).max(240).optional(),
 });
 export type SaveShotRequest = z.infer<typeof SaveShotRequest>;
 

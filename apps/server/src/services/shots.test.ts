@@ -8,6 +8,8 @@ import type { StyleGuideRecord, Task, User } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { actorFor } from "./activity.js";
 import { proposeChange } from "./changes.js";
+import { faces } from "./faces.js";
+import * as machine from "./machine.js";
 import { answerShotOffer, offerShot, saveShot, shotOfferPicture } from "./shots.js";
 import { createStyleGuide, styleGuideAssetPaths, updateStyleGuide } from "./styleGuides.js";
 import { createTask, saveTask } from "./tasks.js";
@@ -82,6 +84,35 @@ it("keeps a shot the editor asked for, with its own copy of the card's design an
   updateStyleGuide(ctx(), editor, ctx().repos.styleGuides.get(style.id)!, { shots: [] });
   expect(picture()).toBeUndefined();
   await vi.waitFor(() => expect(existsSync(file)).toBe(false));
+});
+
+it("draws the picture the editor is asked by on a computer low on memory", async () => {
+  const limits = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true });
+  try {
+    const { offer } = await offerShot(ctx(), head(), request(), beside);
+    expect(readFileSync(shotOfferPicture(ctx(), project.id, offer.id), "utf8")).toBe("PICTURE");
+  } finally { limits.mockRestore(); }
+});
+
+it("waits to know which recording the presenter is in, and never guesses it", async () => {
+  ctx().repos.projects.putMedia(project.id, { id: "scr", name: "scr.mp4", path: "scr.mp4", kind: "video", duration: 60, width: 3840, height: 2160, hasAudio: true }, "ready");
+  save([{ op: "addClip", trackId: "cards", clip: { id: "page", kind: "media", mediaId: "scr", timelineIn: 20, sourceIn: 20, sourceOut: 40 } }] as EditOp[]);
+  const page = { name: "Page", when: "a page to read", from: 20, to: 40 }, read = vi.mocked(faces), found = read.getMockImplementation()!;
+  try {
+    // Still at it when the time is up: the recordings aren't told apart by what isn't known yet.
+    read.mockImplementation(async (...args) => ({ ...await found(...args), spans: [], done: false }));
+    await expect(saveShot(ctx(), editor, head(), { ...page, wait: 0 })).rejects.toMatchObject({ code: "still_looking", message: expect.stringContaining("cam.mp4") });
+    expect(read.mock.lastCall![3]).toMatchObject({ waitMs: 0 });
+    read.mockImplementation(async (...args) => ({ ...await found(...args), spans: [], done: false, error: "No detector" }));
+    await expect(saveShot(ctx(), editor, head(), page)).rejects.toMatchObject({ code: "name_the_camera", message: expect.stringContaining("cam.mp4") });
+    expect(shots() ?? []).toHaveLength(0);
+    // Named, it goes in without a face to fit another recording by.
+    const { notes } = await saveShot(ctx(), editor, head(), { ...page, camera: "cam", screen: "scr" });
+    expect(notes[0]).toContain("couldn't look for a face");
+    expect(shots()[0]!.layers.map(l => l.plays)).toEqual(["screen"]);
+  } finally { read.mockImplementation(found); }
+  await saveShot(ctx(), editor, head(), page);
+  expect(shots()[0]!.layers[0]).toMatchObject({ plays: "screen", fills: true });
 });
 
 it("asks about a look once: not one already saved, nor one the editor turned down", async () => {

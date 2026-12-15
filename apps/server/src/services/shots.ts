@@ -27,18 +27,24 @@ import { resolveTimeline } from "./timeline.js";
 type ShotDraft = Omit<StyleGuideShot, "id" | "createdAt" | "updatedAt" | "pictureAssetId">;
 interface ReadDraft { shot: ShotDraft; look: ShotLook; from: number; to: number; at: number; version: string; notes: string[]; picture?: Buffer }
 
-const PICTURE_WIDTH = 1280;
-/** How long a shot waits for the presenter's face to be found in the camera. Read once, it is kept. */
-const FACE_WAIT_MS = 60_000;
+const PICTURE_WIDTH = 1280, PICTURE_WAIT_MS = 45_000;
+/** How long a shot waits for the presenter's face to be found in the recordings. Read once, it is kept. */
+const FACE_WAIT_SECONDS = 60;
 
-/** Where the presenter usually sits in a recording. */
-async function presenter(ctx: Ctx, media: MediaAsset & { projectId: string }, signal?: AbortSignal): Promise<ShotBox | undefined> {
+/** Where the presenter usually sits in a recording, or why Scarlet can't say yet: it is still looking, or it couldn't look. */
+interface Presenter { face?: ShotBox; unknown?: "looking" | "failed" }
+
+async function presenter(ctx: Ctx, media: MediaAsset & { projectId: string }, waitMs: number, signal?: AbortSignal): Promise<Presenter> {
   const stretches = faceStretches(media.duration ?? 0);
   const read = await Promise.all(stretches.map(async s => {
-    const found = await faces(ctx, media, s, { waitMs: FACE_WAIT_MS, signal });
-    return { done: found.done, spans: found.spans.map(p => ({ ...p, start: Math.max(p.start, s.from), end: Math.min(p.end, s.to) })).filter(p => p.end > p.start) };
+    const found = await faces(ctx, media, s, { waitMs, signal });
+    return { done: found.done, error: found.error, spans: found.spans.map(p => ({ ...p, start: Math.max(p.start, s.from), end: Math.min(p.end, s.to) })).filter(p => p.end > p.start) };
   }));
-  return read.some(r => !r.done) ? undefined : usualFace(read.flatMap(r => r.spans), stretches.reduce((n, s) => n + s.to - s.from, 0));
+  signal?.throwIfAborted();
+  const unread = read.filter(r => !r.done), error = unread.find(r => r.error)?.error;
+  if (error) throw new Error(error);
+  if (unread.length) return { unknown: "looking" };
+  return { face: usualFace(read.flatMap(r => r.spans), stretches.reduce((n, s) => n + s.to - s.from, 0)) };
 }
 
 /** The recordings behind a stretch: the camera has the presenter in it, and the screen ran beside it for most of its length. */
@@ -48,21 +54,31 @@ async function recordings(ctx: Ctx, timeline: Timeline, media: readonly (MediaAs
   for (const c of clips) if (c.kind === "media") played.set(c.mediaId, (played.get(c.mediaId) ?? 0) + clipEnd(c) - c.timelineIn);
   const here = media.filter(m => m.kind === "video" && clips.some(c => c.kind === "media" && c.mediaId === m.id && c.timelineIn < body.to && clipEnd(c) > body.from))
     .sort((a, b) => (played.get(b.id) ?? 0) - (played.get(a.id) ?? 0));
-  const face = new Map<string, ShotBox | undefined>();
-  const look = async (m: MediaAsset & { projectId: string }) => {
-    if (!face.has(m.id)) face.set(m.id, await presenter(ctx, m, signal).catch((error: unknown) => { signal?.throwIfAborted(); ctx.log(`[shots] ${m.id}: no face read: ${clip(errorMessage(error))}`); return undefined; }));
-    return face.get(m.id);
+  const looked = new Map<string, Presenter>(), until = Date.now() + (body.wait ?? FACE_WAIT_SECONDS) * 1000;
+  // Which recording is the camera is read from this, so what isn't known yet is never taken for nobody there.
+  const look = async (m: MediaAsset & { projectId: string }): Promise<Presenter> => {
+    let found = looked.get(m.id);
+    if (!found) {
+      found = await presenter(ctx, m, Math.max(0, until - Date.now()), signal).catch((error: unknown): Presenter => { signal?.throwIfAborted(); ctx.log(`[shots] ${m.id}: no face read: ${clip(errorMessage(error))}`); return { unknown: "failed" }; });
+      looked.set(m.id, found);
+    }
+    if (found.unknown === "looking") throw conflict("still_looking", `Scarlet is still finding where the presenter sits in “${m.name}”, so nothing was kept. It carries on looking: ask again in a minute.`);
+    return found;
   };
   const named = (id: string | undefined, part: string) => {
     if (id && !media.some(m => m.id === id)) throw badRequest("unknown_recording", `${id}, given as the ${part}, isn't in this project.`);
     return id;
   };
   let camera = named(body.camera, "camera");
-  const screen = named(body.screen, "screen");
-  if (!camera) for (const m of here.filter(m => m.id !== screen)) if (await look(m)) { camera = m.id; break; }
-  const length = media.find(m => m.id === camera)?.duration ?? 0;
-  return { camera, screen: screen ?? here.find(m => m.id !== camera && (!camera || (m.duration ?? 0) >= length / 2))?.id,
-    face: camera ? await look(media.find(m => m.id === camera)!) : undefined };
+  const screen = named(body.screen, "screen"), unread: string[] = [];
+  if (!camera) for (const m of here.filter(m => m.id !== screen)) {
+    const found = await look(m);
+    if (found.face) { camera = m.id; break; }
+    if (found.unknown) unread.push(`“${m.name}” (${m.id})`);
+  }
+  if (!camera && unread.length) throw badRequest("name_the_camera", `Scarlet couldn't look for the presenter in ${unread.join(" and ")}. Say which recording they are in with \`camera\`, and which is of the screen with \`screen\`.`);
+  const length = media.find(m => m.id === camera)?.duration ?? 0, sits = camera ? await look(media.find(m => m.id === camera)!) : undefined;
+  return { camera, screen: screen ?? here.find(m => m.id !== camera && (!camera || (m.duration ?? 0) >= length / 2))?.id, face: sits?.face, unread: !!sits?.unknown };
 }
 
 const visibleText = (html: string) => [...new Set(html.replace(/<(style|script|title)\b[\s\S]*?<\/\1\s*>/gi, " ").replace(/<!--[\s\S]*?-->/g, " ").split(/<[^>]*>/)
@@ -163,14 +179,14 @@ export async function readProjectShot(ctx: Ctx, project: Project, body: SaveShot
   const version = body.version ?? project.head, timeline = resolveTimeline(ctx, project, version);
   const media = ctx.repos.projects.listMedia(project.id).map(m => ({ ...m, projectId: project.id }));
   const { width, height, fps } = project.settings, canvas = { width, height, fps };
-  const { camera, screen, face } = await recordings(ctx, timeline, media, body, signal);
+  const { camera, screen, face, unread } = await recordings(ctx, timeline, media, body, signal);
   await measureCards(ctx, project, timeline, media, body, signal);
   const asking = <T>(read: () => T): T => { try { return read(); } catch (error) { throw badRequest("bad_shot", errorMessage(error)); } };
   const reading = asking(() => readShot(timeline, media, { from: body.from, to: body.to, at: body.at, canvas, camera, screen }));
   if (!reading.layers.some(l => l.plays === "camera" || l.plays === "screen")) throw badRequest("no_recording", "Neither the camera nor the screen shows there, so there is no layout to keep. Name the recording with `camera` or `screen` if it does.");
   const notes: string[] = [], designs: StyleGuideGraphic[] = [], layers: ShotLayer[] = [];
   const named = (id: string | undefined) => `${id} (${media.find(m => m.id === id)?.name})`;
-  if (camera) notes.push(`The camera is ${named(camera)}${face ? "" : ", with no one face found in it, so another recording isn't fitted to sit the same"}.`);
+  if (camera) notes.push(`The camera is ${named(camera)}${face ? "" : `, ${unread ? "where Scarlet couldn't look for a face" : "with no one face found in it"}, so another recording isn't fitted to sit the same`}.`);
   if (reading.layers.some(l => l.plays === "screen")) notes.push(`The screen is ${named(screen)}.`);
   const drawn = new Map<string, PictureDesign>();
   for (const [i, layer] of reading.layers.entries()) {
@@ -195,7 +211,10 @@ export async function readProjectShot(ctx: Ctx, project: Project, body: SaveShot
   return { shot, look: lookOf({ ...reading, layers }), from: reading.from, to: reading.to, at: reading.at, version, notes, picture: await still(ctx, project, timeline, reading.at, signal) };
 }
 
-/** A frame of the video at a moment. A shot is kept without one when it can't be drawn. */
+/**
+ * A frame of the video at a moment. It is the picture the editor is asked by, so it goes ahead with their own: a Mac low
+ * on memory holds a run's pictures for as long as it is. A shot is kept without one when it can't be drawn in time.
+ */
 async function still(ctx: Ctx, project: Project, timeline: Timeline, at: number, signal?: AbortSignal): Promise<Buffer | undefined> {
   const { fps } = project.settings, frame = Math.floor(at * fps + 1e-6), root = ctx.paths.media(project.id);
   const range = { start: frame / fps, end: (frame + 1) / fps };
@@ -203,7 +222,7 @@ async function still(ctx: Ctx, project: Project, timeline: Timeline, at: number,
   try {
     return await pictureLane(ctx).run(lane => renderTimelineFrame(project, timeline, range, root, lane, PICTURE_WIDTH, { ...inputs, pictureSource: previewPictures(root, { signal: lane }) })
       .catch((error: unknown) => { lane.throwIfAborted(); ctx.log(`[shots] drawing ${at.toFixed(2)} s from the originals: ${clip(errorMessage(error))}`);
-        return renderTimelineFrame(project, timeline, range, root, lane, PICTURE_WIDTH, inputs); }), { signal, composite: project.settings });
+        return renderTimelineFrame(project, timeline, range, root, lane, PICTURE_WIDTH, inputs); }), { signal: AbortSignal.any([AbortSignal.timeout(PICTURE_WAIT_MS), ...(signal ? [signal] : [])]), priority: true, composite: project.settings });
   } catch (error) {
     signal?.throwIfAborted();
     ctx.log(`[shots] no picture of ${project.id} at ${at.toFixed(2)} s: ${clip(errorMessage(error))}`);

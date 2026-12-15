@@ -1000,12 +1000,15 @@ export function describeShot(shot: Pick<SavedShot, "layers" | "duration" | "canv
   });
 }
 
-/** Source seconds of a recording to look for the presenter in: the same ones each time, so every use of a shot in a video is fitted alike. */
-export function faceStretches(duration: number, count = 8, seconds = 6): Array<{ from: number; to: number }> {
+/**
+ * Source seconds of a recording to look for the presenter in: the same ones each time, so every use of a shot in a video
+ * is fitted alike. Whole minutes: faces are read a minute at a time, so a shorter look would cost as much and tell less.
+ */
+export function faceStretches(duration: number, count = 5, seconds = 60): Array<{ from: number; to: number }> {
   if (duration <= count * seconds) return [{ from: 0, to: duration }];
   return Array.from({ length: count }, (_, i) => {
-    const middle = (i + 0.5) * duration / count;
-    return { from: middle - seconds / 2, to: middle + seconds / 2 };
+    const from = Math.floor((i + 0.5) * duration / count / seconds) * seconds;
+    return { from, to: Math.min(duration, from + seconds) };
   });
 }
 

@@ -44,8 +44,8 @@ function insetFraming(project: Project, asset: Pick<MediaAsset, "width" | "heigh
 export interface FaceReading {
   /** The source seconds read. A span can run on past them: only its seconds inside count. */
   from?: number; to?: number;
-  /** False while the stretch is still being read. */
-  done?: boolean;
+  /** False while the stretch is still being read, with why when reading stopped. */
+  done?: boolean; error?: string;
   spans: ReadonlyArray<{ track: number; start: number; end: number; box: readonly [number, number, number, number]; eyes: readonly [number, number]; confidence: number }>;
 }
 

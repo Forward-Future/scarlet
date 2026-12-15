@@ -1,8 +1,8 @@
 import { emptyTimeline, makeMediaClip, makeTrack, Transform, type ClipMask, type MediaClip, type Project, type Timeline } from "@scarlet/timeline";
-import type { ScarletClient } from "@scarlet/shared";
+import { ScarletApiError, type ScarletClient } from "@scarlet/shared";
 import { expect, it } from "vitest";
 import type { RecordingAreas } from "./show-area.js";
-import { createShots, shotReport, type LaidShot, type ShotUse } from "./shots.js";
+import { createShotOffers, createShots, shotReport, type LaidShot, type ShotUse } from "./shots.js";
 
 const mask = (x: number, width: number): ClipMask => ({ shape: "rect", x, y: 0.5, width, height: 1, feather: 0, invert: false });
 const face = [0.45, 0.2, 0.61, 0.5] as [number, number, number, number], canvas = { width: 1920, height: 1080 };
@@ -22,10 +22,10 @@ const video = (): Timeline => ({ ...emptyTimeline("prj"), tracks: [
   { ...makeTrack("video", "Screen", "t_scr"), clips: [makeMediaClip("scr", 0, 45, 0, { id: "s1" }), makeMediaClip("scr", 45, 80, 45, { id: "s2" })] },
   { ...makeTrack("video", "Camera", "t_cam"), clips: [makeMediaClip("cam", 0, 80, 0, { id: "c1" })] },
 ] });
-function shots(areas?: RecordingAreas["areas"]) {
+function shots(areas?: RecordingAreas["areas"], reading: object = { done: true }) {
   const client = {
     activeStyleGuides: async () => ({ styleGuides: [{ id: "sg", name: "house", graphics: [], shots: [beside, corner] }] }),
-    get: async (path: string) => ({ done: true, spans: path.includes("/cam/") ? [{ track: 1, start: 0, end: 600, box: face, eyes: [0.5, 0.3], confidence: 1 }] : [] }),
+    get: async (path: string) => ({ ...reading, spans: path.includes("/cam/") ? [{ track: 1, start: 0, end: 600, box: face, eyes: [0.5, 0.3], confidence: 1 }] : [] }),
   } as unknown as ScarletClient;
   return createShots({ client, projectId: "prj", recordingAreas: async () => ({ done: true, areas: areas ?? [], unset: [] }) });
 }
@@ -58,4 +58,20 @@ it("shows what was there, inside what viewers may see, and says what no longer f
   // Laid again it stays put: a camera over the page doesn't push it out a second time.
   const once = await lay({ shot: "Page with me in the corner", show: [40, 40, 80, 70] });
   expect(area(pages(await lay({ shot: "Page with me in the corner" }, undefined, once.timeline))[0]!)).toEqual(area(pages(once)[0]!));
+});
+
+it("lays nothing on half a look for the presenter, and lays the saved numbers when it can't look", async () => {
+  const use = { shot: "Page beside me", from: 40, to: 50 };
+  await expect(shots(undefined, { done: false }).lay(video(), project, use)).rejects.toThrow(/still finding where the presenter sits in “.*same arguments/);
+  const laid = await shots(undefined, { done: false, error: "No detector" }).lay(video(), project, { ...use, camera: "cam", screen: "scr" });
+  expect(laid.fitted).toBeUndefined();
+  expect(laid.layers.map(l => l.clipIds.length)).toEqual([1, 2]);
+});
+
+it("says to offer a look again while the presenter is still being found", async () => {
+  const waits: unknown[] = [];
+  const client = { offerShot: async (_project: string, _task: string, body: { wait?: number }) => { waits.push(body.wait); throw new ScarletApiError(409, "still_looking", "Still finding them."); } } as unknown as ScarletClient;
+  const offers = createShotOffers({ client, projectId: "prj", taskId: "tsk", waitLeft: () => 55 });
+  expect(await offers.put({ name: "Page", when: "a page", from: 40, to: 50 }, "v1")).toEqual({ shotNotOffered: "Still finding them.", next: expect.stringContaining("`offerShot` alone") });
+  expect(waits).toEqual([55]);
 });

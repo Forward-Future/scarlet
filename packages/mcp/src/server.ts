@@ -533,7 +533,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       client, projectId, taskId: ctx.taskId, task: ctx.task, author: ctx.author,
       caps, session, errors, waitLeft, postEvent, sourceFrame: inspection.sourceFrame,
       getPerception: () => perception, explained: createExplained(),
-      offers: createShotOffers({ client, projectId, taskId: ctx.taskId }),
+      offers: createShotOffers({ client, projectId, taskId: ctx.taskId, waitLeft }),
     });
 
     // One reading of the presenter's place and of the saved shots, for every use in this run.

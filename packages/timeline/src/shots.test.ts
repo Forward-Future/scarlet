@@ -245,7 +245,8 @@ describe("fitting a shot to where the presenter sits", () => {
     expect(usualFace([look(1, 0, 0.2), look(2, 0, 0.7), look(1, 10, 0.2), look(2, 10, 0.7)], 12)).toBeUndefined();
     // A face in a picture on a page the screen recording scrolls past.
     expect(usualFace([look(1, 0, 0.42)], 48)).toBeUndefined();
-    expect(faceStretches(800)).toHaveLength(8);
+    expect(faceStretches(2700).map(s => s.from)).toEqual([240, 780, 1320, 1860, 2400]);
+    expect(faceStretches(310).at(-1)).toEqual({ from: 240, to: 300 });
     expect(faceStretches(30)).toEqual([{ from: 0, to: 30 }]);
   });
 });
