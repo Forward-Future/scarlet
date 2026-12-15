@@ -36,14 +36,14 @@ it("keeps one workspace icon from preparation through installation", async () =>
     const trigger = () => container.querySelector<HTMLButtonElement>("button.update-trigger")!;
     expect(trigger().textContent).toBe("");
     expect(trigger().getAttribute("aria-label")).toBe("Update Scarlet");
-    expect(trigger().title).toBe("Preparing Scarlet update · 23%");
+    expect(trigger().getAttribute("aria-description")).toBe("Preparing Scarlet update · 23%");
     expect(trigger().childElementCount).toBe(1);
     expect(trigger().querySelector(".update-button-ring")).not.toBeNull();
 
     status.mockResolvedValue({ ready: commit, building: null });
     await poll();
     expect(trigger().textContent).toBe("");
-    expect(trigger().title).toBe("Scarlet update is ready to install");
+    expect(trigger().getAttribute("aria-description")).toBe("Scarlet update is ready to install");
     expect(trigger().classList.contains("is-ready")).toBe(true);
     expect(trigger().querySelector(".update-button-ring")).toBeNull();
     expect(trigger().querySelectorAll("svg")).toHaveLength(1);
@@ -57,7 +57,7 @@ it("keeps one workspace icon from preparation through installation", async () =>
     await poll();
     expect(container.querySelector(".computer-update-info")?.textContent).toContain("Preparing 10%");
     await act(async () => router.navigate(-1));
-    expect(trigger().title).toBe("Preparing Scarlet update · 10%");
+    expect(trigger().getAttribute("aria-description")).toBe("Preparing Scarlet update · 10%");
   } finally {
     await act(async () => root.unmount());
     router.dispose();

@@ -233,7 +233,7 @@ export function UpdateShortcut({ updates, workspace = false }: {
   if (!updates.visible || (workspace && !showMenu)) return null;
   const toneClass = tone === "ok" ? "is-ready" : tone === "warn" ? "is-warn" : "is-busy";
   if (showMenu) return <Dropdown floating align="right" width={262} label="Update Scarlet"
-    description={title} triggerTitle={workspace ? title : undefined} triggerClass={`update-trigger ${toneClass}`} onOpenChange={setOpen}
+    description={title} previewOnHover triggerClass={`update-trigger ${toneClass}`} onOpenChange={setOpen}
     button={<>
       {progress != null ? <UpdateProgressRing percent={progress} />
         : downloading ? <span className="update-trigger-spinner" aria-hidden="true" />
