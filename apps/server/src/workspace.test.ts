@@ -8130,6 +8130,20 @@ it("trims a pause up to the words at its edges, and says which stayed", async ()
     why: "Its start moved 100 ms later so “I will make” stays. Its end moved 100 ms earlier so “so” stays." }]);
 });
 
+it("saves a pause trim of a frame or two beside the other cuts of its save", async () => {
+  const { ctx } = workspace;
+  const { base } = dialoguePassInParts();
+  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/tighten-pauses-here",
+    context: { version: base, time: 5 }, createdBy: { type: "human", name: "Editor" } });
+  // A 0.45 s pause left at 0.40 s is a trim of one frame.
+  const saved = await api("POST", projectsPath() + "/dialogue-cuts", { taskId: task.id, fromVersion: base, description: "Tighten the pauses.", range: { start: 4, end: 8 },
+    cuts: [[4.5, 4.5 + 1 / 30], [5.2, 5.2 + 2 / 30], [6, 7]].map(([start, end]) => ({ kind: "pause", start, end, review: false, reason: "Shorten the wait." })) });
+  expect(saved.status).toBe(201);
+  const receipt = await saved.json();
+  const removed = ctx.repos.changes.get(receipt.changes[0].id)!.ops.map(op => op.op === "rippleDelete" ? Math.round((op.end - op.start) * 30) : 0);
+  expect(removed.sort((a, b) => a - b)).toEqual([1, 2, 30]);
+});
+
 it("limits each part of a local pause task to its first passage and finishes without a whole-edit repeat check", async () => {
   const { ctx } = workspace;
   const { base } = dialoguePassInParts();

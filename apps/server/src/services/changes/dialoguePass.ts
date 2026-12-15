@@ -132,6 +132,7 @@ const WORD_AT_EDGE = 0.15;
  */
 function clearOfWords(pause: TimeRange, wordsIn: ReturnType<typeof pauseWords>, fps: number): { range: TimeRange; why: string[] } | undefined {
   const inside = wordsIn(pause.start, pause.end), said = { start: [] as string[], end: [] as string[] };
+  if (!inside.length) return { range: pause, why: [] }; // However short: only a word can have it turned away.
   let { start, end } = pause;
   while (inside.length && inside[0]!.end - pause.start <= WORD_AT_EDGE) {
     start = Math.max(start, inside[0]!.end);
