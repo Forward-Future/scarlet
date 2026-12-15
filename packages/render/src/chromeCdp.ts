@@ -22,14 +22,17 @@ function chromeName(chrome: string): string {
 /** How long Chrome has to start, and a page to load. */
 const CHROME_START_MS = 30_000;
 const PAGE_LOAD_MS = 30_000;
+/** How long an open page has to answer one request. A first frame with several 4K pictures is slow on a busy computer,
+ * but never this slow: past it, the page's script is waiting for something that won't come. */
+const PAGE_ANSWER_MS = 60_000;
 
 /** `work`, unless `ms` pass first (an error saying `message`) or `signal` aborts. Leaves no timer or listener behind. */
-export async function within<T>(work: Promise<T>, ms: number, message: string, signal?: AbortSignal): Promise<T> {
+export async function within<T>(work: Promise<T>, ms: number, message: string | (() => Error), signal?: AbortSignal): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
   try {
     return await Promise.race([work, new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(message)), ms);
+      timer = setTimeout(() => reject(typeof message === "string" ? new Error(message) : message()), ms);
       if (!signal) return;
       onAbort = () => reject(new AbortError());
       if (signal.aborted) onAbort();
@@ -105,13 +108,29 @@ export interface GraphicPageOptions {
   /** Explicit browser; otherwise `findChrome`. */
   chromePath?: string;
   signal?: AbortSignal;
+  /** Milliseconds the page has to answer each request, such as one frame, before the drawing fails. Default 60 s. */
+  answerMs?: number;
 }
 
 export interface CdpPage {
   targetId: string;
   sessionId: string;
   problems: string[];
+  /** Milliseconds it has to answer one request. Zero when the caller times its own. */
+  answerMs?: number;
   dispose?: () => void;
+}
+
+/** The page never answered, so nothing more can be drawn from it. */
+export class PageStuck extends Error {}
+
+/** What the page answers to `request`, or a PageStuck naming the moment (`when`) and what the page itself reported. */
+export function answered<T>(page: CdpPage, request: Promise<T>, when?: string): Promise<T> {
+  const ms = page.answerMs ?? PAGE_ANSWER_MS;
+  if (!ms) return request;
+  return within(request, ms, () => new PageStuck(
+    `The page stopped answering${when ? ` ${when}` : ""}: something its script waits for never finished in ${Math.round(ms / 1000)} s. ` +
+    (page.problems.length ? `The page reported: ${page.problems.join("; ")}` : "The page reported no error. A picture that doesn't load settles nothing unless the script handles its error too.")));
 }
 
 /** How long a broken pipe waits for Chrome's exit to say why it broke. */
@@ -264,7 +283,7 @@ export async function openPage(
   url: string,
   size: { width: number; height: number; scale: number },
   signal?: AbortSignal,
-  opts?: { beforeNavigateScript?: string; allowRequest?: (url: string) => boolean | Promise<boolean>; newWindow?: boolean; pauseAnimations?: boolean; colorScheme?: "light" | "dark" },
+  opts?: { beforeNavigateScript?: string; allowRequest?: (url: string) => boolean | Promise<boolean>; newWindow?: boolean; pauseAnimations?: boolean; colorScheme?: "light" | "dark"; answerMs?: number },
 ): Promise<CdpPage> {
   const { targetId } = await browser.send("Target.createTarget", {
     url: "about:blank",
@@ -329,7 +348,7 @@ export async function openPage(
     if (!loaderId || loads.has(loaderId)) loaded();
     // Chrome exiting or a stop ends the wait at once, with its own reason.
     await within(Promise.race([load, browser.gone]), PAGE_LOAD_MS, "The graphic's page didn't finish loading within 30 s.", signal);
-    return { targetId, sessionId, problems, dispose: () => { unlisten(); } };
+    return { targetId, sessionId, problems, ...(opts?.answerMs !== undefined && { answerMs: opts.answerMs }), dispose: () => { unlisten(); } };
   } catch (error) {
     unlisten();
     throw error;
@@ -342,8 +361,9 @@ export async function closePage(browser: Browser, page: CdpPage): Promise<void> 
   await browser.send("Target.closeTarget", { targetId: page.targetId }).catch(() => undefined);
 }
 
-export async function evaluate<T>(browser: Browser, page: CdpPage, expression: string): Promise<T> {
-  const result = await browser.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, page.sessionId) as {
+/** What `expression` gives in the page. `when` names the moment for the error when the page never answers. */
+export async function evaluate<T>(browser: Browser, page: CdpPage, expression: string, when?: string): Promise<T> {
+  const result = await answered(page, browser.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, page.sessionId), when) as {
     result?: { value?: T }; exceptionDetails?: { text?: string; exception?: { description?: string } };
   };
   if (result.exceptionDetails) {

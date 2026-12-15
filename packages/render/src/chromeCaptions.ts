@@ -734,6 +734,7 @@ async function withCaptionTab<T>(
     if (!tab) {
       const page = await answered(openPage(entry.browser, entry.hostUrl, { width, height, scale: 1 }, signal, {
         allowRequest: reqUrl => reqUrl === entry.hostUrl || reqUrl.startsWith("data:") || reqUrl === "about:blank",
+        answerMs: 0,
       }));
       tab = { page, width, height };
     } else if (tab.width !== width || tab.height !== height) {

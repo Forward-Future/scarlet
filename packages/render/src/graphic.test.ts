@@ -521,6 +521,33 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(boxes.map(b => b.box?.left)).toEqual([0, expect.closeTo(0.4, 1), expect.closeTo(0.6, 1)]);
   });
 
+  // One page built its picture's address in its script, the picture never loaded, and six graphics waited on it until the
+  // edit ended (2026-12-15).
+  it("gives up on a page that never answers, naming the moment and what it couldn't load", async () => {
+    const html = path.join(dir, "stuck.html");
+    const page = (seek: string) => `<!doctype html><html><body style="margin:0;background:transparent"><canvas id="c"></canvas><script>
+      const FOLDER = "file:///nowhere/readings/";
+      const picture = new Image();
+      const ready = new Promise(done => { picture.onload = done; });
+      picture.src = FOLDER + "banner.png";
+      window.scarletSeek = async t => { ${seek} };</script></body></html>`;
+    const drawing = { htmlFile: html, width: 200, height: 100, fps: 4, duration: 1, answerMs: 1500 };
+    for (const autoFormat of [false, true]) {
+      await fs.writeFile(html, page("await ready;"));
+      const output = path.join(dir, `stuck-${autoFormat}.mov`);
+      const started = Date.now();
+      await expect(renderGraphic({ ...drawing, output, autoFormat })).rejects.toThrow(/stopped answering at 0 s.*never finished in 2 s.*file:\/\/\/nowhere\/readings\/banner\.png/);
+      // The probe before the drawing is told apart from a "no": the page isn't asked all over again.
+      expect(Date.now() - started).toBeLessThan(12_000);
+      await expect(fs.access(output)).rejects.toThrow();
+    }
+    // Stuck partway, in one of two tabs, and in a loop that never hands the page back.
+    await fs.writeFile(html, page("if (t > 0.6) await ready;"));
+    await expect(renderGraphic({ ...drawing, output: path.join(dir, "stuck-late.mov"), pages: 2 })).rejects.toThrow(/stopped answering at 0\.75 s/);
+    await fs.writeFile(html, page("while (true);"));
+    await expect(renderGraphicStill({ ...drawing, time: 0.5 })).rejects.toThrow(/stopped answering at 0\.5 s/);
+  }, 60_000);
+
   it("draws a PDF's pages for a model that can't open the file, and leaves out pages past its end", async () => {
     // Two pages, the first with a red heading.
     const page = (text: string, color: string) => `BT /F1 32 Tf ${color} rg 72 700 Td (${text}) Tj ET`;

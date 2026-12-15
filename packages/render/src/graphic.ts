@@ -16,6 +16,7 @@ import { rename, rm, writeFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import {
+  answered,
   ChromeNotFound,
   chromeCandidates,
   closePage,
@@ -24,6 +25,7 @@ import {
   hasChrome,
   inBrowser,
   openPage,
+  PageStuck,
   withGraphicBrowsers,
   within,
   type Browser,
@@ -438,9 +440,10 @@ const OPAQUE_ROOT = String.raw`(() => {
   return backdrop ? "backdrop" : false;
 })()`;
 
-function openGraphicPage(browser: Browser, url: string, size: { width: number; height: number; scale: number }, signal?: AbortSignal): Promise<CdpPage> {
+function openGraphicPage(browser: Browser, url: string, size: { width: number; height: number; scale: number }, opts: GraphicPageOptions): Promise<CdpPage> {
   const allowedOrigin = new URL(url).origin;
-  return openPage(browser, url, size, signal, {
+  return openPage(browser, url, size, opts.signal, {
+    ...(opts.answerMs !== undefined && { answerMs: opts.answerMs }),
     beforeNavigateScript: GRAPHIC_CLOCK_GUARD,
     // Hold Chrome's animation clock from navigation. Waiting until load can
     // paint past frame zero or lose a short animation before we can seek it.
@@ -460,11 +463,11 @@ async function prepare(browser: Browser, page: CdpPage, stretch?: { hold: Graphi
     const { hold, duration } = stretch, ms = (seconds: number) => fnum(seconds * 1000, 3);
     await evaluate(browser, page, `(() => { window.__scarletHold = { start: ${ms(hold.start)}, end: ${ms(hold.end)}, made: ${ms(hold.made)}, length: ${ms(duration)} }; })()`);
   }
-  return evaluate<{ missing: MissingFont[]; installed: string[] }>(browser, page, PREPARE);
+  return evaluate<{ missing: MissingFont[]; installed: string[] }>(browser, page, PREPARE, "while its fonts and pictures loaded");
 }
 
 async function captureFrame(browser: Browser, page: CdpPage): Promise<Buffer> {
-  const { data } = await browser.send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true, captureBeyondViewport: false, fromSurface: true }, page.sessionId) as { data: string };
+  const { data } = await answered(page, browser.send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true, captureBeyondViewport: false, fromSurface: true }, page.sessionId), "while a frame was drawn") as { data: string };
   return Buffer.from(data, "base64");
 }
 
@@ -1447,9 +1450,17 @@ interface FrameChecks {
   legibility?: CheckLegibility;
 }
 
+const atSecond = (ms: number) => `at ${fnum(ms / 1000, 2)} s`;
+
+/** A measurement that fails counts as a no, but a page that never answers has nothing left to draw. */
+const unlessStuck = (error: unknown): false => {
+  if (error instanceof PageStuck) throw error;
+  return false;
+};
+
 async function seekFrame(browser: Browser, page: CdpPage, ms: number, detectChange = false, checks?: FrameChecks): Promise<boolean> {
   const seek = `window.__scarletFrame(${fnum(ms, 3)}, true, ${detectChange})`;
-  if (!checks?.images && !checks?.legibility) return evaluate<boolean>(browser, page, seek);
+  if (!checks?.images && !checks?.legibility) return evaluate<boolean>(browser, page, seek, atSecond(ms));
   // Inspect in the same trip as the seek when the frame changes, so even short swaps between preview times are covered.
   const fields = [
     "changed",
@@ -1460,6 +1471,7 @@ async function seekFrame(browser: Browser, page: CdpPage, ms: number, detectChan
     browser,
     page,
     `${seek}.then(changed => (changed || !${detectChange}) ? { ${fields} } : { changed })`,
+    atSecond(ms),
   );
   if (res.samples) checks.images?.(res.samples);
   if (res.legibility) checks.legibility?.(res.legibility);
@@ -1623,7 +1635,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
   return withGraphicBrowsers({ ...opts, extraArgs: GRAPHIC_RENDER_CHROME_ARGS }, async (firstBrowser, url, openBrowser) => {
     const size = { width: opts.width, height: opts.height, scale };
     const slots: Array<{ browser: Browser; page: CdpPage }> = [
-      { browser: firstBrowser, page: await openGraphicPage(firstBrowser, url, size, opts.signal) },
+      { browser: firstBrowser, page: await openGraphicPage(firstBrowser, url, size, opts) },
     ];
     const stretch = opts.hold && { hold: opts.hold, duration: opts.duration };
     const { missing: missingFonts, installed: installedFonts } = await prepare(firstBrowser, slots[0]!.page, stretch);
@@ -1631,7 +1643,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       firstBrowser,
       slots[0]!.page,
       'typeof window.scarletSeek === "function" || document.getAnimations().length > 0',
-    ).catch(() => false);
+    ).catch(unlessStuck);
     const checkLegibility = missingFonts.length ? undefined : opts.checkLegibility;
     const frameChecks: FrameChecks | undefined = opts.checkImages || checkLegibility
       ? { images: opts.checkImages, legibility: checkLegibility }
@@ -1645,7 +1657,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
     let drawn = 0;
     const prefetched = new Map<number, Buffer>();
     const maybeStill = (total > 2 || (opts.autoFormat && total >= 1)) &&
-      await evaluate<boolean>(firstBrowser, slots[0]!.page, STILL).catch(() => false);
+      await evaluate<boolean>(firstBrowser, slots[0]!.page, STILL).catch(unlessStuck);
     if (maybeStill) {
       const first = await frameAt(firstBrowser, slots[0]!.page, 0, frameChecks);
       drawn = 1;
@@ -1684,7 +1696,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       // ahead to the end of the timeline, and discard the probe tab before starting the worker render loop.
       const lastIdx = total - 1;
       const probeMode = (ms: number, isEnd: boolean) =>
-        evaluate<"solid" | "backdrop" | false>(firstBrowser, slots[0]!.page, `(async () => { await window.__scarletFrame(${fnum(ms, 3)}${isEnd ? ", true" : ""}); return ${OPAQUE_ROOT}; })()`).catch(() => false as const);
+        evaluate<"solid" | "backdrop" | false>(firstBrowser, slots[0]!.page, `(async () => { await window.__scarletFrame(${fnum(ms, 3)}${isEnd ? ", true" : ""}); return ${OPAQUE_ROOT}; })()`, atSecond(ms)).catch(unlessStuck);
       const firstMode = await probeMode(0, false);
       let rootOpaque = Boolean(firstMode);
       let needPixelSamples = firstMode === "backdrop";
@@ -1744,7 +1756,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       const needed = Math.min(workers, remaining);
       const openWorkerSlot = async (existingBrowser?: Browser) => {
         const b = existingBrowser ?? await openBrowser();
-        const page = await openGraphicPage(b, url, size, opts.signal);
+        const page = await openGraphicPage(b, url, size, opts);
         await prepare(b, page, stretch);
         return { browser: b, page };
       };
@@ -2013,7 +2025,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
 export async function renderGraphicStill(opts: GraphicPageOptions & { time: number; outputWidth?: number }): Promise<{ png: Buffer; missingFonts: MissingFont[]; installedFonts: string[]; problems: string[] }> {
   return withGraphicBrowsers({ ...opts, extraArgs: GRAPHIC_RENDER_CHROME_ARGS }, async (browser, url) => {
     const scale = opts.outputWidth ? opts.outputWidth / opts.width : 1;
-    const page = await openGraphicPage(browser, url, { width: opts.width, height: opts.height, scale }, opts.signal);
+    const page = await openGraphicPage(browser, url, { width: opts.width, height: opts.height, scale }, opts);
     const { missing: missingFonts, installed: installedFonts } = await prepare(browser, page);
     const png = await frameAt(browser, page, opts.time * 1000);
     return { png, missingFonts, installedFonts, problems: page.problems };
