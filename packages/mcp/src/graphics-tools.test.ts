@@ -1,13 +1,14 @@
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ScarletClient, StyleGuideRecord, type AgentCapabilities, type Task } from "@scarlet/shared";
 import { applyOps, emptyTimeline, makeMediaClip, TimelineOp } from "@scarlet/timeline";
-import { relativeLinks } from "./graphics-tools.js";
+import { relativeLinks } from "./page-files.js";
 import { clearanceOption, type CameraCheck } from "./graphic-clearance.js";
 import { createScarletMcpServer, type ScarletMcpContext } from "./server.js";
 
@@ -106,6 +107,44 @@ describe("relativeLinks", () => {
 });
 
 describe("graphic_render", () => {
+  // The tool says to link pictures by absolute path or file address. Seven of the seven pages that did so with a picture
+  // from the task's own folder were drawn without it, and six of them never finished (2026-12-15).
+  it("sends the task's own pictures with a page that names them by their whole address, however its script puts it together", async () => {
+    mkdirSync(join(workDir, "readings"));
+    for (const name of ["banner.png", "body two.png", "readings/post.png", "readings/reply.png", "later.png"]) writeFileSync(join(workDir, name), name);
+    const rendered = () => renderResult({ media: { id: "med_gfx", name: "Reading", kind: "video" } });
+    routes["POST /projects/prj_1/graphics"] = rendered;
+    const c = await connect();
+    const sentPage = async (args: Record<string, unknown>) => {
+      const before = sentTo("POST /projects/prj_1/graphics").length;
+      const r = await call(c, "graphic_render", { duration: 3, ...args });
+      expect(r.isError, texts(r).join(" ")).toBeFalsy();
+      const fd = sentTo("POST /projects/prj_1/graphics")[before]!.init!.body as FormData;
+      const files = Object.fromEntries(await Promise.all((fd.getAll("asset") as File[]).map(async f => [f.name, await f.text()] as const)));
+      const page = fd.get("html") as File | null;
+      return { html: page ? await page.text() : undefined, files, options: JSON.parse(String(fd.get("options"))) as Record<string, unknown> };
+    };
+    const address = pathToFileURL(workDir).href;
+    // Whole addresses, one with a space, as a link and as a plain path.
+    const linked = await sentPage({ html: `<img src="${address}/banner.png"><img src='${workDir}/body%20two.png'><p>${workDir}-old/banner.png</p>` });
+    expect(linked.html).toBe(`<img src="task-files/banner.png"><img src='task-files/body%20two.png'><p>${workDir}-old/banner.png</p>`);
+    expect(linked.files).toEqual({ "task-files/banner.png": "banner.png", "task-files/body two.png": "body two.png" });
+    // The folder in one string and the name in another, joined or in a template.
+    const joined = await sentPage({ html: `<script>const BASE = '${address}/readings/', ROOT = "${workDir}";
+      a.src = BASE + 'post.png'; b.src = \`\${BASE}reply.png\`; c.src = ROOT + '/banner.png'; d.src = BASE + 'gone.png';</script>` });
+    expect(joined.html).toContain(`BASE = 'task-files/readings/', ROOT = "task-files"`);
+    expect(joined.files).toEqual({ "task-files/readings/post.png": "readings/post.png", "task-files/readings/reply.png": "readings/reply.png", "task-files/banner.png": "banner.png" });
+    // A page sent as text is read as if it sat in the task's folder.
+    expect((await sentPage({ html: `<img src="readings/post.png"><img src="gone.png">` })).files).toEqual({ "readings/post.png": "readings/post.png" });
+    // In a revision's changes and in a design's slot. A slot's words that happen to be a file's name bring nothing in.
+    const revised = await sentPage({ basedOn: "med_old", replacements: [{ find: "old.png", replace: `${address}/later.png` }] });
+    expect(revised.options.replacements).toEqual([{ find: "old.png", replace: "task-files/later.png" }]);
+    expect(revised.files).toEqual({ "task-files/later.png": "later.png" });
+    const filled = await sentPage({ styleGuideId: "sg_1", graphicId: "gfx_1", fields: { image: `${workDir}/banner.png`, caption: "later.png" } });
+    expect(filled.options.fields).toEqual({ image: "task-files/banner.png", caption: "later.png" });
+    expect(filled.files).toEqual({ "task-files/banner.png": "banner.png" });
+  });
+
   it("compares the planned shot with the card and measures the areas that must stay visible", async () => {
     const keepClear = [[23, 14, 48, 85], [48, 50, 64, 67]];
     const opaqueBox = { left: 0.58, top: 0.08, right: 0.98, bottom: 0.92 };

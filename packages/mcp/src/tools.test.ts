@@ -12,7 +12,7 @@ import { applyOps, emptyTimeline, makeMediaClip, OpError, timelineDuration, type
 import { z } from "zod/v3";
 import { toolAnnotations } from "./annotations.js";
 import { syncRate } from "./audio-sync.js";
-import { relativeLinks } from "./graphics-tools.js";
+import { relativeLinks } from "./page-files.js";
 import { ALWAYS_LOADED_TOOLS, createScarletMcpServer, transcriptionNote, validateOps, type ScarletMcpContext } from "./server.js";
 import { describeError, formatZodError } from "./tool-result.js";
 import { makeState, startMockServer, type MockServer, type RecordedRequest } from "./mock-server.js";

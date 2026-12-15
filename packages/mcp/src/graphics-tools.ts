@@ -45,6 +45,7 @@ import { graphicChecks, visualWords } from "./visual-cues.js";
 import { round3 } from "./analysis.js";
 import { percentBox } from "./mcp-schema.js";
 import type { Explained } from "./explained.js";
+import { fromTaskFolder, namedFiles } from "./page-files.js";
 import { biggerThanSaved, ShotCheckInput, styleFiles, type ShotCard, type Shots, type ShotUse } from "./shots.js";
 import { errorText, json, notePreparing, type ToolRegistrar, type ToolResult } from "./tool-result.js";
 
@@ -76,6 +77,8 @@ interface GraphicsDeps {
   /** Ephemeral harness directory (`SCARLET_GEMINI_DIR`) for reading generated images saved in the run's own brain folder. */
   geminiDir?: string;
   postEvent?(ev: Omit<TaskEvent, "taskId">): Promise<{ posted: boolean; error?: string }>;
+  /** The task artifact directory. */
+  artifactDir(): Promise<string> | string;
   /** A file in the task artifact directory. */
   readArtifact(path: string): Promise<Buffer<ArrayBuffer>>;
   /** Write a file there, and say where it went. */
@@ -176,35 +179,6 @@ async function readBrainImage(geminiDir: string, requestedPath: string): Promise
   return undefined;
 }
 
-/**
- * The files a page links to by a path relative to it, each once, as a browser reads the link: percent-decoded, and as
- * written when it isn't valid percent-encoding. Links with a scheme and absolute paths are left out.
- */
-export function relativeLinks(html: string): string[] {
-  const links = new Set<string>();
-  for (const match of html.matchAll(/(?:\b(?:src|href)\s*=\s*|url\(\s*)(?:"([^"]*)"|'([^']*)'|([^"')\s>]+))/gi)) {
-    let link = (match[1] ?? match[2] ?? match[3] ?? "").trim().split(/[?#]/, 1)[0]!;
-    if (!link) continue;
-    try { link = decodeURIComponent(link); } catch { /* A stray % is part of the file's name. */ }
-    if (/^[a-z][a-z0-9+.-]*:/i.test(link) || link.startsWith("/") || link.startsWith("\\")) continue;
-    links.add(link);
-  }
-  return [...links];
-}
-
-/** Quoted local asset filenames inside inline scripts (e.g. `"shot.png"`), bundled only when the file exists on disk. */
-function scriptAssetLinks(html: string): string[] {
-  const links = new Set<string>();
-  for (const match of html.matchAll(/(?:"([^"\r\n<>]{1,240})"|'([^'\r\n<>]{1,240})')/g)) {
-    let link = (match[1] ?? match[2] ?? "").trim().split(/[?#]/, 1)[0]!;
-    if (!link || !/\.(?:png|jpe?g|webp|gif|svg|avif|woff2?|ttf|otf)$/i.test(link)) continue;
-    try { link = decodeURIComponent(link); } catch { /* Keep literal if not percent-encoded. */ }
-    if (/^[a-z][a-z0-9+.-]*:/i.test(link) || link.startsWith("/") || link.startsWith("\\")) continue;
-    links.add(link);
-  }
-  return [...links];
-}
-
 export function registerGraphics(deps: GraphicsDeps) {
   const { tool, client } = deps;
   // Retain only the geometry across a queued render, never the pictures or timeline.
@@ -217,25 +191,39 @@ export function registerGraphics(deps: GraphicsDeps) {
     unavailableOnce: deps.errors?.unavailableOnce ?? (() => {}),
   };
 
-  /** The page a harness with file tools wrote, and the files it links to by relative path (HTML attributes, CSS url, or JS strings). */
-  async function pageFromArtifact(path: string, extraAssets: readonly string[] = []): Promise<{ html: string; assets: Array<{ name: string; data: Buffer<ArrayBuffer> }> }> {
-    const html = (await deps.readArtifact(path)).toString("utf8");
-    const folder = dirname(path);
-    const assets: Array<{ name: string; data: Buffer<ArrayBuffer> }> = [];
-    const seen = new Set<string>();
-    for (const link of [...relativeLinks(html), ...scriptAssetLinks(html), ...extraAssets]) {
-      if (seen.has(link)) continue;
-      seen.add(link);
-      const data = await deps.readArtifact(join(folder, link)).catch(() => undefined);
-      if (data) assets.push({ name: link, data });
+  type SentFile = { name: string; data: Buffer<ArrayBuffer> };
+
+  /** What the model wrote for a page, with the task files it names: by a path relative to the page, or by their whole address. */
+  async function withItsFiles<T extends { html?: string; replacements?: GraphicReplacement[]; fields?: Record<string, z.infer<typeof TemplateField>> }>(
+    written: T, folder?: string, extraAssets: readonly string[] = [],
+  ): Promise<T & { assets: SentFile[] }> {
+    const dir = await deps.artifactDir();
+    const dirs = [...new Set([dir, await realpath(dir).catch(() => dir)])];
+    const own = (text: string) => fromTaskFolder(text, dirs);
+    const html = written.html === undefined ? undefined : own(written.html);
+    const replacements = written.replacements?.map(change => ({ ...change, replace: own(change.replace) }));
+    const fields = written.fields && Object.fromEntries(Object.entries(written.fields).map(([slot, value]) => [slot, typeof value === "string" ? own(value) : value]));
+    const assets: SentFile[] = [];
+    const bring = async (name: string, path: string) => {
+      if (assets.some(asset => asset.name === name)) return;
+      const data = await deps.readArtifact(path).catch(() => undefined);
+      if (data) assets.push({ name, data });
+    };
+    // A slot's words can themselves be a file's name: only a whole address brings one in.
+    const slots = Object.entries(fields ?? {}).flatMap(([slot, value]) => typeof value === "string" && value !== written.fields![slot] ? [JSON.stringify(value)] : []);
+    // A change can be a whole piece of the page, or a name alone.
+    const changes = (replacements ?? []).flatMap(({ replace }) => [replace, JSON.stringify(replace)]);
+    for (const text of [html, ...changes, ...slots]) {
+      if (text) for (const { name, path } of namedFiles(text, dir, folder)) await bring(name, path);
     }
-    return { html, assets };
+    for (const name of extraAssets) await bring(name, join(folder ?? ".", name));
+    return { ...written, ...(html !== undefined && { html }), ...(replacements && { replacements }), ...(fields && { fields }), assets };
   }
 
   /** Only an explicit file or recording-frame slot attaches an image. A caption can itself be a file name. */
   async function picturesInFields(given: Record<string, z.infer<typeof TemplateField>>) {
     const fields: Record<string, GraphicFieldValue> = {};
-    const assets: Array<{ name: string; data: Buffer<ArrayBuffer> }> = [];
+    const assets: SentFile[] = [];
     const attached = new Map<string, string>();
     for (const [slot, value] of Object.entries(given)) {
       if (typeof value !== "object" || Array.isArray(value)) { fields[slot] = value; continue; }
@@ -379,8 +367,8 @@ export function registerGraphics(deps: GraphicsDeps) {
         if (styleGuideId && (html !== undefined || path !== undefined || basedOn !== undefined)) {
           return errorText("Pass styleGuideId + graphicId without html, path, or basedOn.");
         }
-        const page = path ? await pageFromArtifact(path, extraAssets) : undefined;
-        const pictures = fields && await picturesInFields(fields);
+        const page = await withItsFiles({ html: path ? (await deps.readArtifact(path)).toString("utf8") : html, replacements, fields }, path && dirname(path), extraAssets);
+        const pictures = page.fields && await picturesInFields(page.fields);
         let checkOps = shotOps;
         let checkVersion = shotCheck?.version;
         if (framing) {
@@ -404,7 +392,7 @@ export function registerGraphics(deps: GraphicsDeps) {
         const playhead = context && !context.mediaId ? context.time : undefined;
         const fd = new FormData();
         fd.append("options", JSON.stringify({
-          styleGuideId, graphicId, fields: pictures?.fields, replacements,
+          styleGuideId, graphicId, fields: pictures?.fields, replacements: page.replacements,
           basedOn, duration, width, height, fps, name, checkTimes, keepClear,
           checkAt: checkAt ?? playhead ?? 0,
           ...(checkVersion && { checkVersion }),
@@ -413,10 +401,9 @@ export function registerGraphics(deps: GraphicsDeps) {
           pictures: deps.caps.images && !shotCheck,
           provenance: { name: deps.author.name, model: deps.author.model },
         }));
-        const source = page?.html ?? html;
         // As a file, so its line breaks arrive as written.
-        if (source !== undefined) fd.append("html", new Blob([source], { type: "text/html" }), "index.html");
-        for (const asset of [...(page?.assets ?? []), ...(pictures?.assets ?? [])]) fd.append("asset", new Blob([asset.data]), asset.name);
+        if (page.html !== undefined) fd.append("html", new Blob([page.html], { type: "text/html" }), "index.html");
+        for (const asset of [...page.assets, ...(pictures?.assets ?? [])]) fd.append("asset", new Blob([asset.data]), asset.name);
         outcome = await client.startGraphicRender(deps.projectId, fd, waitSeconds);
       }
       if (isGraphicRenderPending(outcome)) {

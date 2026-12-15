@@ -607,6 +607,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       imageGenerator: ctx.imageGenerator,
       geminiDir: ctx.geminiDir,
       postEvent,
+      artifactDir,
       readArtifact: async path => readArtifact(await artifactDir(), path),
       writeArtifact: async (path, data) => writeArtifact(await artifactDir(), path, data),
       sourceFrameBytes: inspection.sourceFrameBytes,
