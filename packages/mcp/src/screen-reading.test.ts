@@ -39,6 +39,18 @@ describe("screenReadings", () => {
     expect(reading!.source[0]).toBeCloseTo(13);
   });
 
+  // A visual pass ran 33 web searches for pages the speaker had open, address and all (2026-12-15).
+  it("gives the web address above a passage as it starts, and none where the screen shows none", () => {
+    const address = (text: string, y: number, start = 10, end = 25): ScreenLine => ({ start, end, text, box: [0.2, y, 0.6, y + 0.02] });
+    const page = (...more: ScreenLine[]) => screenReadings(timeline(), said("leave your lineage pure do not investigate origin", 3), new Map([["screen", [...lines, ...more]]]))[0]!.page;
+    expect(page()).toBeUndefined();
+    // The browser's own bar over a link in the page, and neither a file's name nor a line below what is read.
+    expect(page(address("see example.org/other for more", 0.4), address("< > C https://news.example.com/a/lineage?id=2 ☆", 0.06))).toBe("https://news.example.com/a/lineage?id=2");
+    expect(page(address("notes.final.md", 0.06), address("example.org/footer", 0.9))).toBeUndefined();
+    // The page open before this one is not the page read from.
+    expect(page(address("example.org/before", 0.06, 10, 11))).toBeUndefined();
+  });
+
   it("matches only text on screen as it is said, and not a few common words", () => {
     // "price per million tokens" is on screen only from source 26, timeline 14.
     expect(screenReadings(timeline(), said("the price per million tokens", 2), new Map([["screen", lines]]))).toEqual([]);

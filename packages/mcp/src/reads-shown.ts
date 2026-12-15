@@ -13,10 +13,12 @@ import { readingsAt, type ScreenLine } from "./screen-reading.js";
 import type { TimelineWord } from "./timeline-perception.js";
 
 /** A passage read aloud off a recording's screen, with the moments of it to look at. */
-export interface Passage { from: number; to: number; said: string; mediaId: string; source: [number, number]; looks: number[] }
+export interface Passage { from: number; to: number; said: string; mediaId: string; source: [number, number]; looks: number[]; page?: string }
 /** How a passage plays on the finished picture. */
 export interface PassageShown {
   from: number; to: number; said: string; mediaId: string; source: [number, number];
+  /** The web address it was read at, where the recording shows one. */
+  page?: string;
   /** Percent of the moments looked at with the words being said on the picture. */
   shown: number;
   /** Seconds of it with those words nowhere on the picture. */
@@ -68,7 +70,7 @@ export function passagesRead(words: readonly TimelineWord[], lines: ReadonlyMap<
     return at && here !== undefined && here >= 0 ? [{ mediaId, source: (x: number) => at(x) ?? here, end: Infinity }] : [];
   })).filter(r => r.longest >= LEAST_RUN && r.to - r.from >= MIN_SECONDS).map(r => {
     const length = r.to - r.from, edge = Math.min(0.4, length / 4), looks = length < 2 ? 1 : Math.min(MOST_LOOKS, Math.max(2, Math.ceil(length / APART) + 1));
-    return { from: r.from, to: r.to, said: r.said, mediaId: r.mediaId, source: r.source,
+    return { from: r.from, to: r.to, said: r.said, mediaId: r.mediaId, source: r.source, ...(r.page && { page: r.page }),
       looks: looks === 1 ? [round2((r.from + r.to) / 2)] : Array.from({ length: looks }, (_, i) => round2(r.from + edge + i * (length - 2 * edge) / (looks - 1))) };
   });
 }
@@ -101,7 +103,7 @@ export function passagesShown(passages: readonly Passage[], words: readonly Time
       else missing.push([from, to]);
     });
     const tall = looks.flatMap(l => l.tall ?? []);
-    return [{ from: round2(passage.from), to: round2(passage.to), said: passage.said, mediaId: passage.mediaId, source: passage.source,
+    return [{ from: round2(passage.from), to: round2(passage.to), said: passage.said, mediaId: passage.mediaId, source: passage.source, ...(passage.page && { page: passage.page }),
       shown: Math.round(100 * looks.filter(l => l.shown).length / looks.length),
       ...(missing.length && { missing: missing.map(([a, b]) => [round2(a), round2(b)] as [number, number]) }),
       ...(tall.length && { tall: Math.round(Math.min(...tall) * 1000) / 10 }) }];

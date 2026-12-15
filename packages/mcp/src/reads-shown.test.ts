@@ -52,6 +52,13 @@ describe("what is read aloud, on the finished picture", () => {
     expect(looks.at(-1)!).toBeLessThan(to);
   });
 
+  it("keeps the address of the page it was read at", () => {
+    const bar = { start: 0, end: 400, text: "social.example.com/post/17", box: [0.2, 0.05, 0.5, 0.07] as [number, number, number, number] };
+    const [passage] = passagesRead(words, new Map([["screen", [...lines, bar]]]), recordingPlaces(tl, ["screen"], new Set(["camera"])));
+    expect(passage).toMatchObject({ page: "social.example.com/post/17" });
+    expect(passagesShown([passage!], words, new Map(passage!.looks.map(t => [t, []])), 16 / 9)).toMatchObject([{ page: "social.example.com/post/17", shown: 0 }]);
+  });
+
   it("says how much of it the viewer can read as it is said, when they can't, and how tall its smallest lines are", () => {
     const [passage] = passages, [first, ...rest] = passage!.looks;
     // The camera alone at first, then the post as a drawn card: smaller, and set on other lines than the page.

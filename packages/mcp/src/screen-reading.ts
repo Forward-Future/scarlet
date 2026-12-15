@@ -29,6 +29,8 @@ export interface ScreenReading {
   lines: Array<{ text: string; box: [number, number, number, number] }>;
   /** The area those lines cover, as fractions of the source picture. */
   box: [number, number, number, number];
+  /** The web address on screen above them as the reading starts: the page they are on. */
+  page?: string;
 }
 
 /** A run must hold this many consecutive words found in the same order on screen. */
@@ -42,6 +44,19 @@ const JOIN_SECONDS = 2.5, JOIN_WORDS = 6;
 
 export const tokens = (text: string) => text.toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "")
   .split(/[^a-z0-9]+/).filter(Boolean);
+
+/** A web address as a browser shows it: a dotted name, then a path. A file's name or a sentence has no slash there. */
+const ADDRESS = /(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}\/\S*/i;
+
+/**
+ * The page a reading is on, from the address above its lines. A visual pass searched the web for pages the speaker had
+ * open (33 searches in one edit), and the closing check couldn't tell a passage read off a source from the speaker's own
+ * script (2026-12-15).
+ */
+function pageAt(lines: readonly ScreenLine[], at: number, top: number): string | undefined {
+  return lines.filter(l => l.start - SLACK <= at && at <= l.end + SLACK && l.box[3] <= top + 0.01 && ADDRESS.test(l.text))
+    .sort((a, b) => a.box[1] - b.box[1])[0]?.text.match(ADDRESS)?.[0].slice(0, 200);
+}
 
 interface Played { clip: MediaClip; mediaId: string }
 
@@ -123,8 +138,9 @@ export function readingsAt(words: ReadonlyArray<Pick<TimelineWord, "text" | "sta
       Math.max(...spans.map(s => s.box[2])), Math.max(...spans.map(s => s.box[3]))];
     const said = heard.slice(run.first, run.last + 1);
     const found = runs.filter(r => r.mediaId === run.mediaId && r.first >= run.first && r.last <= run.last).map(r => r.last - r.first + 1);
+    const page = pageAt(lines.get(run.mediaId)!, run.source[0], box[1]);
     return { from: round3(said[0]!.start), to: round3(said.at(-1)!.end), mediaId: run.mediaId, source: [round2(run.source[0]), round2(run.source[1])] as [number, number],
       said: said.map(w => w.text).join(" "), matched: found.reduce((n, x) => n + x, 0), longest: Math.max(...found),
-      lines: spans.map(s => ({ text: s.text, box: s.box })), box };
+      lines: spans.map(s => ({ text: s.text, box: s.box })), box, ...(page && { page }) };
   });
 }
