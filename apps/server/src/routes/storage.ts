@@ -8,7 +8,8 @@ import { pictureLane } from "../services/pictureWork.js";
 import { ALL_CACHE_SCOPES, claimProjectCache, clearClaimedCache, libraryDisk, missingSource, storageProjects, validateSelection } from "../services/storage.js";
 import { libraryMedia } from "../services/libraryMedia.js";
 import { purgeDate, removeTrashed } from "../services/trash.js";
-import { listFolderVideos, selectedFolderVideo, withFolderVideo } from "../services/videoFolders.js";
+import { browseVideos, browsingEnabled } from "../services/videoBrowser.js";
+import { defaultVideoFolder, resolveHomeDir, listFolderVideos, selectedFolderVideo, withFolderVideo } from "../services/videoFolders.js";
 import { canBrowseVideoFolders } from "./libraryAccess.js";
 import { jsonBody, optionalNumberParam } from "./util.js";
 
@@ -26,15 +27,24 @@ export function storageRoutes(ctx: Ctx) {
   // Settings › Media › All media and remote video selection: every file in projects plus videos in Scarlet's video folders.
   r.get("/storage/media", async c => {
     const canSendVideos = canBrowseVideoFolders(c);
+    const canBrowseFolders = canSendVideos && browsingEnabled(ctx);
+    const directory = c.req.query("directory");
+    if (directory !== undefined) {
+      if (!canBrowseFolders) throw forbidden("Enable folder browsing in Scarlet on the other computer.");
+      const offset = z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).safeParse(c.req.query("offset") ?? 0);
+      if (!offset.success) throw badRequest("offset", "Invalid directory page.");
+      c.header("Cache-Control", "no-store");
+      return c.json(await browseVideos(ctx, resolveHomeDir(ctx), defaultVideoFolder(ctx), directory, offset.data, c.req.raw.signal));
+    }
     let unavailable: HttpError | undefined;
     const [projects, folderVideos] = await Promise.all([
       libraryMedia(ctx),
       canSendVideos ? listFolderVideos(ctx, { signal: c.req.raw.signal, onUnavailable: error => { unavailable ??= error; } }) : [],
     ]);
-    if (unavailable && !folderVideos.length && !projects.some(p => p.files.length)) {
+    if (unavailable && !canBrowseFolders && !folderVideos.length && !projects.some(p => p.files.length)) {
       throw unavailable;
     }
-    return c.json({ projects, folderVideos, canSendVideos, canCheckFolderVideos: canSendVideos });
+    return c.json({ projects, folderVideos, canSendVideos, ...(canBrowseFolders && { canBrowseFolders, folderWarning: unavailable?.message }), canCheckFolderVideos: canSendVideos });
   });
   // An indexed item may have a name and duration even when the original cannot be opened.
   r.get("/storage/folder-videos/:videoId/check", async c => {

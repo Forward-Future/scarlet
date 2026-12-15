@@ -1253,15 +1253,16 @@ export class ScarletClient extends ClientTransport {
     return this.get<StorageResponse>("/storage");
   }
   /** Every file the editor added to their projects on this computer, by project, plus videos from shared folders. */
-  libraryMedia() {
-    return this.get<LibraryMediaResponse>("/storage/media");
+  libraryMedia(directory?: string, offset = 0) {
+    const query = directory ? `?directory=${encodeURIComponent(directory)}&offset=${offset}` : "";
+    return this.get<LibraryMediaResponse>("/storage/media" + query);
   }
   checkFolderVideo(videoId: string, signal?: AbortSignal) {
     return this.request<{ ready: true }>("GET", `/storage/folder-videos/${encodeURIComponent(videoId)}/check`, undefined, { signal });
   }
   /** Thumbnail frame for a video in Scarlet's default video folder or an enabled shared folder. */
-  folderVideoFrameUrl(videoId: string, w = 160) {
-    return this.fileUrl(`/storage/folder-videos/${encodeURIComponent(videoId)}/frame`, { w });
+  folderVideoFrameUrl(videoId: string, w = 160, t?: number) {
+    return this.fileUrl(`/storage/folder-videos/${encodeURIComponent(videoId)}/frame`, { w, t });
   }
   cleanStorage(selection: StorageCleanup) {
     return this.post<{ projects: number }>("/storage/cleanup", selection);

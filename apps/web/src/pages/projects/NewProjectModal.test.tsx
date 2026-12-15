@@ -394,6 +394,28 @@ const studioFolder = {
   ],
 };
 
+it("opens folders on the linked computer, previews a frame and keeps the selection across folders", async () => {
+  const peer = mockPeerClient({ libraryMedia: vi.fn(async (id?: string) => ({
+    projects: [], canBrowseFolders: true, canSendVideos: true,
+    directories: id === "root" ? [{ name: "Home", id: "home" }] : [],
+    folderVideos: id === "home" ? [{ ...studioFolder.folderVideos[0]!, id: "bv_one" }] : [],
+  })) });
+  vi.spyOn(client, "clientForDevice").mockReturnValue(peer);
+  await showLocalProject();
+  await act(async () => localButton("From another computer").click());
+  await act(async () => localButton("Folders").click());
+  const openHome = () => act(async () => container.querySelector<HTMLButtonElement>(".remote-folder")!.click());
+  await openHome();
+  await act(async () => localButton("Preview").click());
+  expect(peer.folderVideoFrameUrl).toHaveBeenCalledWith("bv_one", 640, 0);
+  expect(firstVideo().checked).toBe(false);
+  await act(async () => firstVideo().click());
+  await act(async () => localButton("Folders").click());
+  expect(container.textContent).not.toContain("No longer listed");
+  await openHome();
+  expect(firstVideo().checked).toBe(true);
+});
+
 it("retries failed previews without disturbing the other pictures, the selection or the suggested project name", async () => {
   const peer = mockPeerClient({ libraryMedia: vi.fn().mockResolvedValue(studioFolder) });
   vi.spyOn(client, "clientForDevice").mockReturnValue(peer);

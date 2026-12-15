@@ -14,6 +14,7 @@ export function computerKindFromName(name: string): ComputerKind | undefined {
 }
 
 export interface DeviceIdentity {
+  managedServer?: boolean;
   id: string;
   name: string;
   /** Absent on older peers and when the hardware doesn't identify itself. */
@@ -247,4 +248,10 @@ export interface ProjectMove {
   /** Total bytes saved by reusing files already present on the destination. */
   reusedBytes?: number;
   error?: string;
+}
+
+/** Both install paths run the same release's installer. The user supplies only the SSH destination. */
+export function serverInstallCommand(version: string) {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("Scarlet Server needs a stable release.");
+  return `curl -fsSL https://raw.githubusercontent.com/Forward-Future/scarlet/v${version}/scripts/scarlet-server.py | python3 - install`;
 }

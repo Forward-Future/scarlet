@@ -160,6 +160,7 @@ async function runServe(argv: string[]) {
     dataDir,
     skillsSeedDir,
     sampleDir,
+    managedServer: !solo && !headless && process.env.SCARLET_MANAGED_SERVER === "1",
     desktopPid: solo ? process.ppid : undefined,
     headless: headless ? { importDir, exportDir } : undefined,
     prepareSourceProxies: true,

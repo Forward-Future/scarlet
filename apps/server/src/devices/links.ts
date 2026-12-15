@@ -24,6 +24,7 @@ import { receiveMediaReuse } from "./mediaReuse.js";
 import { DeviceHandoffs } from "./handoff.js";
 import { downloadHostExport, saveOnDevice } from "./export.js";
 import { SharedLibrary } from "./library.js";
+import { serverControl, ServerAction } from "./scarletServer.js";
 import { AppUpdates, RestartAsk } from "./appUpdates.js";
 
 // Keep the old Scarlet ID reserved after revocation. A fresh greeting from the same approved
@@ -40,6 +41,7 @@ const DIAL_TIMEOUT_MS = 10_000;
 const OFFLINE_BACKOFF_MS = [3_000, 6_000, 12_000, 20_000] as const;
 
 interface PeerHealth {
+  managedServer?: boolean;
   lastConfirmedAt: number;
   ips: string[];
   failures: number;
@@ -319,7 +321,7 @@ export class DeviceLinks {
   async identity(): Promise<DeviceIdentity> {
     this.probeKind();
     const kind = this.detectedKind ?? computerKindFromName(this.name);
-    return { id: this.id, name: this.name, ...(kind && { kind }) };
+    return { id: this.id, name: this.name, ...(this.ctx.options.managedServer && { managedServer: true }), ...(kind && { kind }) };
   }
 
   private healthFor(node: string): PeerHealth {
@@ -479,7 +481,7 @@ export class DeviceLinks {
       const lastSeen = online ? undefined : peer?.lastSeen ?? (r.seen ? new Date(r.seen).toISOString() : undefined);
       // How many projects it has, once it has said: never a guess of 0.
       const projects = r.projects === null ? undefined : (JSON.parse(r.projects) as unknown[]).length;
-      return { ...peerIdentity(r), online, status, ...(lastSeen && { lastSeen }), ...(projects !== undefined && { projects }) };
+      return { ...peerIdentity(r), ...(this.health.get(r.node)?.managedServer && !r.requires_approval && { managedServer: true }), online, status, ...(lastSeen && { lastSeen }), ...(projects !== undefined && { projects }) };
     });
   }
 
@@ -874,6 +876,7 @@ export class DeviceLinks {
           seen=excluded.seen, requires_approval=excluded.requires_approval, removed=0 WHERE node=excluded.node`)
         .run(hello.id, node, hello.name, hello.kind ?? null, Date.now(), requiresApproval ? 1 : 0);
     })();
+    this.healthFor(node).managedServer = hello.managedServer;
     this.healthFor(node).receivedIdentity = true;
   }
 
@@ -1257,6 +1260,13 @@ export class DeviceLinks {
     if (url.pathname === "/api/exports" && req.method === "GET") return Response.json({ renders: this.ctx.renders.exports().filter(r => r.export?.deviceId === peerId) });
     if (url.pathname.startsWith("/library/")) return this.library.receive(url.pathname, req, !row.requires_approval);
     // Updating this computer from another of the editor's: how its update stands, and restarting into it.
+    const managingServer = url.pathname === "/server" ||
+      (this.ctx.options.managedServer && url.pathname.startsWith("/app-update"));
+    if (managingServer && (row.requires_approval || this.last.peers.find(p => p.id === node)?.requiresApproval)) throw forbidden();
+    if (url.pathname === "/server" && (req.method === "GET" || req.method === "POST")) {
+      const action = req.method === "POST" ? ServerAction.parse(await smallJson(req)) : undefined;
+      return Response.json(await serverControl(this.ctx, action));
+    }
     if (url.pathname === "/app-update" && req.method === "GET") return Response.json({ update: this.updates.current() });
     if (url.pathname === "/app-update/check" && req.method === "POST") return Response.json({ update: this.updates.askCheck() });
     if (url.pathname === "/app-update/restart" && req.method === "POST") {
