@@ -578,6 +578,14 @@ describe("drawing a graphic", () => {
         box: [0.05, 0.75, 0.55, 0.92],
       });
 
+      // A length between two frames ends on a whole one, and past that there is nothing to read: 3.01 s at 30 fps is 90.
+      drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) =>
+        times.map(time => time > 89 / 30 + 0.005
+          ? { time, box: null }
+          : { time, box: { left: 0.05, top: 0.75, right: 0.55, bottom: 0.92 }, opaqueShare: 0.1, alphaShare: 0.12 }));
+      const between = await draw({ options: { duration: 3.01, fps: 30, name: "Lower third" } });
+      expect((between.media as { graphic?: unknown })?.graphic).not.toHaveProperty("fadesOut");
+
       // A partly visible entrance is still a fade, even when the requested checks skip both ends.
       drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) =>
         times.map(time => ({ time, box: { left: 0, top: 0, right: 0.5, bottom: 1 },

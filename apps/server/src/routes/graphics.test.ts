@@ -303,6 +303,12 @@ describe.skipIf(!hasChrome())("graphics", () => {
     const again = await render({ basedOn: first.body.media!.id, fields: { Title: "Editor" } });
     expect(again.status).toBe(201);
     expect(readFileSync(again.body.source!, "utf8")).toContain("Daniel &amp; co<br><small>Editor</small>");
+    // Asked for again with only a new length, it is the same page.
+    const longer = await render({ basedOn: first.body.media!.id, duration: 1 });
+    expect(longer.status).toBe(201);
+    expect(longer.body.media!.duration).toBeCloseTo(1, 1);
+    expect(readFileSync(longer.body.source!, "utf8")).toContain("Daniel &amp; co<br><small>Host</small>");
+    expect(longer.body.problems.join(" ")).toContain("Drew the same page again");
     const wrong = await render({ basedOn: first.body.media!.id, fields: { Side: "left" } });
     expect(wrong.status).toBe(400);
     expect(JSON.stringify(wrong.body)).toContain("Available slots: Name, Title.");

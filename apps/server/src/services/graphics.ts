@@ -314,6 +314,13 @@ function defaultCheckTimes(duration: number, fps: number, extra: number[] = []) 
   return [...frames].sort((a, b) => a - b).map(n => n / fps);
 }
 
+/**
+ * When a graphic's last frame starts. It is drawn in whole frames, so a length between two frames ends a little before or
+ * after the one asked for, and looking one frame back from that could read past the last frame: 6 of the 33 cards one
+ * edit was told fade out were still up at full strength (2026-12-15).
+ */
+const lastFrameAt = (duration: number, fps: number) => Math.max(0, (Math.round(duration * fps) - 1) / fps);
+
 /** Compare each end with the nearby settled beat, since a different beat may fill much more of the frame. */
 function overlayFadesAt(edge: GraphicCoverage | undefined, settled: GraphicCoverage | undefined, samples: GraphicCoverage[]) {
   if (!edge) return false;
@@ -934,7 +941,7 @@ function planGraphicChecks(ctx: Ctx, project: Project, o: GraphicRenderRequest, 
       graphicEdgeMoves(timeline, project.media, checkAt, checkAt + dims.duration, project.settings.fps), timingNotices)
     : [];
   const checkTimes = (o.checkTimes?.length ? o.checkTimes : defaultCheckTimes(dims.duration, dims.fps, extra))
-    .map(t => Math.min(t, Math.max(0, dims.duration - 1 / dims.fps)));
+    .map(t => Math.min(t, lastFrameAt(dims.duration, dims.fps)));
   return { timeline, checkAt, checkVersion, timingNotices, checkTimes };
 }
 
@@ -1090,7 +1097,11 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
   if (input.html !== undefined) {
     resolvedHtml = input.html;
     captures = htmlCaptureSlots(resolvedHtml);
-  } else if (fromStyle || (based && (o.fields || o.replacements))) {
+  } else if (fromStyle || based) {
+    // Asked for again with only a new length, size or name, it is the same page (five such calls refused, 2026-12-15).
+    if (!fromStyle && !o.fields && !o.replacements) {
+      notices.push("Drew the same page again, with nothing on it changed. Send `fields`, `replacements` or a page to change what it shows.");
+    }
     const page = fromStyle ? fromStyle.graphic.html! : await readFile(based!.page, "utf8").catch(() => { throw notFound("graphic page"); });
     const name = fromStyle ? fromStyle.graphic.name : based!.media.name;
     const fill = (html: string, values: typeof o.fields) => instantiateGraphicTemplate(html, {
@@ -1259,7 +1270,7 @@ function executePreparedGraphic(
 
       const artifact = drawn.output;
       // Measure whether the rendered graphic covers the full frame once settled, and whether either edge fades.
-      const lastFrame = Math.max(0, duration - 1 / fps);
+      const lastFrame = lastFrameAt(duration, fps);
       // Even a completely opaque asset can leave the camera visible beside it when fitted.
       let fullFrame = coverage.some(c => (c.opaqueShare ?? 0) >= 0.85);
       const sampled = [...coverage];
