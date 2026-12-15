@@ -487,7 +487,7 @@ export interface PlaceShotOptions {
   page?: (ask: PageAsk) => ShotBox;
 }
 
-/** A page about to fill its place in a shot, over one clip of its recording. Boxes are fractions. */
+/** A page about to fill its place in a shot: one clip of its recording, or a picture given for it. Boxes are fractions. */
 export interface PageAsk {
   mediaId: string;
   /** Timeline seconds the clip plays over, and the source second in the middle of it. */
@@ -563,6 +563,16 @@ export function faceOff(layer: ShotLayer, here: { source: Size; face: ShotBox },
   const middle = (m: ReturnType<typeof mapOf>, f: ShotBox) => [m.bx + m.ax * (f[0] + f[2]) / 2, m.by + m.ay * (f[1] + f[3]) / 2] as const;
   const a = middle(was, layer.source.face), b = middle(now, here.face);
   return { x: r4(b[0] - a[0]), y: r4(b[1] - a[1]), size: r4(now.ay * (here.face[3] - here.face[1]) / (was.ay * (layer.source.face[3] - layer.source.face[1]))) };
+}
+
+/**
+ * The shot with a page drawn for the moment where it has the screen recording: a page is another one every day, and an
+ * edit that drew its pages could only copy a corner shot's numbers by hand (2026-12-15). Its place, the camera and
+ * their moves stay. Undefined for a shot with a picture of its own, or with no one page to give up.
+ */
+export function withDrawnPage<S extends Pick<SavedShot, "layers">>(shot: S): S | undefined {
+  const screens = shot.layers.filter(l => l.plays === "screen"), page = screens.length === 1 && screens[0]!.fills ? screens[0] : undefined;
+  return page && !shot.layers.some(l => l.plays === "picture" && !l.fixed) ? { ...shot, layers: shot.layers.map(l => l === page ? { ...l, plays: "picture" as const, name: "Page" } : l) } : undefined;
 }
 
 /** Lay a saved shot over a stretch of a timeline: the recordings there framed and moved as it has them, its copies, fixed pictures and this moment's pictures added on tracks in its order. */
@@ -677,6 +687,14 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
     };
   };
 
+  /** The camera over a page, in the page's place. */
+  const coversOf = (place: ShotBox, index: number): ShotBox[] => shot.layers.slice(index + 1).flatMap((l): ShotBox[] => {
+    const box = l.plays === "camera" && !l.copy && l.source ? placeOf(poseOf(l.transform), l.mask, l.source, canvas) : undefined, on = box && meet(box, place);
+    if (!on || !(on[2] - on[0] > 1e-3 && on[3] - on[1] > 1e-3) || areaOf(on) > 0.9 * areaOf(place)) return [];
+    const w = place[2] - place[0], h = place[3] - place[1];
+    return [[(on[0] - place[0]) / w, (on[1] - place[1]) / h, (on[2] - place[0]) / w, (on[3] - place[1]) / h]];
+  });
+
   /**
    * A page over one clip of its recording: in the shot's place, and the part of it asked for or already showing. What it
    * moved to by itself is kept, each part fitted to the place, unless the shot moves the place.
@@ -690,13 +708,7 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
       return there ? partIn(meet(boxOf(k.pose, source, canvas), past(there)), k.pose, source, canvas) : WHOLE;
     };
     const still = seen({ pose: poseAt(piece, middle - start), mask: path.findLast(k => k.at <= middle)?.mask ?? piece.mask });
-    const over = (l: ShotLayer): ShotBox[] => {
-      const box = l.plays === "camera" && !l.copy && l.source ? placeOf(poseOf(l.transform), l.mask, l.source, canvas) : undefined, on = box && meet(box, place);
-      if (!on || !(on[2] - on[0] > 1e-3 && on[3] - on[1] > 1e-3) || areaOf(on) > 0.9 * areaOf(place)) return [];
-      const w = place[2] - place[0], h = place[3] - place[1];
-      return [[(on[0] - place[0]) / w, (on[1] - place[1]) / h, (on[2] - place[0]) / w, (on[3] - place[1]) / h]];
-    };
-    const asked = opts.page?.({ mediaId: piece.mediaId, from: start, to: end, source: sourceAt(piece, middle), place, covers: shot.layers.slice(index + 1).flatMap(over), shows: still, across });
+    const asked = opts.page?.({ mediaId: piece.mediaId, from: start, to: end, source: sourceAt(piece, middle), place, covers: coversOf(place, index), shows: still, across });
     const part = partHolding(asked ?? still, across);
     if (!asked && !keys.length && path.length > 1) return { keys: path.map(k => ({ at: k.at, pose: showing(settled, partHolding(seen(k), across)), ease: k.ease })), settled: showing(settled, part), part };
     return { keys: keys.map(k => ({ ...k, pose: showing(k.pose, part) })), settled: showing(settled, part), part };
@@ -845,9 +857,11 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
     }
     const keys = absolute(layer), settled = poseOf(layer.transform);
     /** The shot's place and move for one picture, kept by the edge the saved one sat at when this one is another size. */
-    const placeFor = (mediaId: string, asset: MediaAsset): [PoseKey[], Pose] => {
+    const placeFor = (mediaId: string, asset: MediaAsset, a: number, b: number, existing?: MediaClip): [PoseKey[], Pose] => {
       if (layer.fills && layer.landed) {
-        const part = partHolding(WHOLE, acrossOf(layer.landed, size(mediaId), canvas));
+        const across = acrossOf(layer.landed, size(mediaId), canvas), was = existing?.shot?.id === shot.id ? existing.transform : undefined;
+        const shows: ShotBox = was ? [was.cropLeft, was.cropTop, 1 - was.cropRight, 1 - was.cropBottom] : WHOLE;
+        const part = partHolding(opts.page?.({ mediaId, from: a, to: b, source: (b - a) / 2, place: layer.landed, covers: coversOf(layer.landed, i), shows, across }) ?? shows, across);
         return [keys.map(k => ({ ...k, pose: showing(k.pose, part) })), showing(settled, part)];
       }
       const box = layer.fixed ? undefined : landedBox(asset.graphic?.box, settled);
@@ -862,7 +876,7 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
       const asset = assets.get(mediaId);
       if (!asset) throw new Error(`Media ${mediaId} is not in this project. graphic_render returns the id of a picture it drew.`);
       if (asset.kind === "audio") throw new Error(`${name(mediaId)} is a sound, not a picture.`);
-      const [path, rests] = placeFor(mediaId, asset);
+      const [path, rests] = placeFor(mediaId, asset, a, b, existing);
       if (existing) {
         run({ op: "updateClip", clipId: existing.id, patch: { ...patchFor(layer, existing, path, rests), opacity: layer.opacity ?? 1, shot: { id: shot.id, layer: i } } });
         return { trackId: made.tracks.find(t => t.clips.some(c => c.id === existing.id))!.id, id: existing.id };
@@ -916,7 +930,8 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
       for (const time of [from, to]) for (const l of layersOf(made)) if (l.clip.shot?.id === shot.id && l.clip.shot.layer === i && l.clip.timelineIn < time - 0.5 && clipEnd(l.clip) > time + 0.5)
         run({ op: "splitClip", clipId: l.clip.id, at: time, newClipId: newId("clip") });
       const there = layersOf(made).filter((l): l is Layer & { clip: MediaClip } => l.clip.kind === "media" && !own.has(l.clip.id) && !taken.has(l.clip.id) && ![...parts.values()].some(p => p.mediaId === (l.clip as MediaClip).mediaId)
-        && l.track > lowest && during(l.clip, start, end) && l.clip.timelineIn >= from - 0.5 && clipEnd(l.clip) <= to + 0.5);
+        // Under the camera, only what this shot or this save put there: the recording it covers plays there too.
+        && (l.track > lowest || l.clip.shot?.id === shot.id && l.clip.shot.layer === i || i < firstRecorded && !!opts.added?.has(l.clip.id)) && during(l.clip, start, end) && l.clip.timelineIn >= from - 0.5 && clipEnd(l.clip) <= to + 0.5);
       // Then what this save has just put there, then whatever is there, when that is one picture for each place.
       const before = there.filter(l => l.clip.shot?.id === shot.id && l.clip.shot.layer === i), added = there.filter(l => opts.added?.has(l.clip.id));
       const meant = before.length ? before : added.length ? added : there, tracks = [...new Set(meant.map(l => l.track))];

@@ -550,6 +550,19 @@ describe("drawing a graphic", () => {
       expect(page(css), css).toBeUndefined();
   });
 
+  it("draws a page for a shot at the size of its place there, unless it sets out its own", async () => {
+    missingFont();
+    const place = { width: 1280, height: 1080 }, size = async (html: string, options: object = {}) => {
+      const { width, height, problems } = await draw({ html, options: { duration: 3, name: "Page", place, ...options } });
+      return [width, height, problems.filter(p => p.startsWith("Drew the page"))];
+    };
+    expect(await size("<p>The page</p>")).toEqual([1280, 1080, []]);
+    expect(await size("<style>body { width: 640px; height: 540px }</style>")).toEqual([640, 540, ["Drew the page at the 640×540 it sets out for itself."]]);
+    // Written in the video's shape, it is drawn whole.
+    expect(await size("<style>body { width: 1280px; height: 720px }</style>")).toEqual([1280, 720, ["Drew the page at the 1280×720 it sets out for itself."]]);
+    expect(await size("<p>The page</p>", { width: 800, height: 600 })).toEqual([800, 600, []]);
+  });
+
   it("measures the opaque area and both animated edges of full-screen graphics and overlays", async () => {
     const mockMovie = async (opts: { output: string }) => {
       writeFileSync(opts.output, "fake-mov");

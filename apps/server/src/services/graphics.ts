@@ -1118,10 +1118,11 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
   const templatePage = fromStyle?.graphic.width && fromStyle?.graphic.height
     ? { width: fromStyle.graphic.width, height: fromStyle.graphic.height }
     : undefined;
-  const own = input.html !== undefined && !o.width && !o.height ? pageOwnSize(input.html, project.settings) : undefined;
-  const width = o.width ?? own?.width ?? templatePage?.width ?? basedPage?.width ?? project.settings.width;
-  const height = o.height ?? own?.height ?? templatePage?.height ?? basedPage?.height ?? project.settings.height;
-  if (own && own.width !== project.settings.width) notices.push(`Drew the page at the ${own.width}×${own.height} it sets out for itself, filling the video.`);
+  const frame = o.place ?? project.settings;
+  const own = input.html !== undefined && !o.width && !o.height ? pageOwnSize(input.html, frame) ?? (o.place && pageOwnSize(input.html, project.settings)) : undefined;
+  const width = o.width ?? own?.width ?? templatePage?.width ?? basedPage?.width ?? frame.width;
+  const height = o.height ?? own?.height ?? templatePage?.height ?? basedPage?.height ?? frame.height;
+  if (own && (own.width !== frame.width || own.height !== frame.height)) notices.push(`Drew the page at the ${own.width}×${own.height} it sets out for itself${o.place ? "" : ", filling the video"}.`);
   // The page is drawn at the video's resolution, however many pixels it is laid out in: a page laid out at 1920×1080
   // in a 4K project is drawn at 3840×2160, as a browser draws it on a sharper screen, rather than enlarged after.
   const outputScale = Math.min(project.settings.width / width, project.settings.height / height);

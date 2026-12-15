@@ -371,6 +371,48 @@ describe("graphic_render", () => {
     expect(withJob.isError).toBe(true);
   });
 
+  it("draws for a saved shot: its own design with the style named or not, another one in its place, and a page in the shape of the screen recording's", async () => {
+    const tl = emptyTimeline("prj_1"), move = { scale: 1.003, rotation: 0, x: 0, y: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 };
+    tl.version = "v_head";
+    tl.tracks[0]!.clips.push(makeMediaClip("cam", 0, 30, 0));
+    const media = [{ id: "cam", name: "cam.mov", kind: "video", duration: 30, width: 1920, height: 1080 }, { id: "med_gfx", name: "Drawn", kind: "graphic", file: "drawn.mov", duration: 6, width: 1920, height: 1080 }];
+    const camera = { plays: "camera", name: "Camera", source: { width: 1920, height: 1080 }, transform: { ...move, x: 0.3335, cropLeft: 0.3635, cropRight: 0.3035 } }, canvas = { width: 1920, height: 1080 };
+    const forms: Array<Record<string, unknown>> = [];
+    routes["GET /projects/prj_1"] = () => ({ project: { id: "prj_1", name: "Demo", head: "v_head", settings: { ...canvas, fps: 30, sampleRate: 48000 }, media } });
+    routes["GET /projects/prj_1/timeline"] = () => ({ timeline: tl });
+    routes["GET /style-guides/active"] = () => ({ styleGuides: [{ id: "sg_ff", name: "FF", graphics: [{ id: "gfx_card", name: "Float card", html: "<p>{{headline}}</p>" }, { id: "gfx_rail", name: "Rail", html: "<p></p>" }], shots: [
+      { id: "shot_card", name: "Me beside a card", when: "", duration: 6, canvas, layers: [camera, { plays: "picture", name: "Float card", graphicId: "gfx_card", fields: { cardWidth: "850" }, landed: [0.5, 0.1, 0.9, 0.5], transform: { ...move, scale: 1 } }] },
+      { id: "shot_page", name: "Page beside me", when: "", duration: 6, canvas, layers: [camera, { plays: "screen", name: "Screen", fills: true, landed: [0, 0, 0.6669, 1], transform: { ...move, x: -0.1665 } }] },
+    ] }] });
+    routes["POST /projects/prj_1/graphics"] = init => {
+      const { checkOps, ...options } = JSON.parse(String((init?.body as FormData).get("options")));
+      expect(checkOps.length).toBeGreaterThan(0);
+      forms.push(options);
+      return renderResult();
+    };
+    routes["POST /projects/prj_1/timeline-pictures"] = () => ({ pictures: [{ time: 10.5, jpeg: "UEFHRQ==" }] });
+    const c = await connect({ capabilities: { ...full } });
+    const draw = async (args: Record<string, unknown>) => { const r = await call(c, "graphic_render", args); expect(r.isError, texts(r)[0]).toBeFalsy(); return { asked: forms.at(-1)!, said: firstJson(r), pictures: images(r) }; };
+    const card = { shot: "Me beside a card", from: 10, to: 16 }, page = { ...card, shot: "Page beside me" };
+
+    const plain = await draw({ shot: card, fields: { headline: "Hi" } }), named = await draw({ shot: card, styleGuideId: "sg_ff", fields: { headline: "Hi" } });
+    expect(plain.asked).toMatchObject({ styleGuideId: "sg_ff", graphicId: "gfx_card", fields: { cardWidth: "850", headline: "Hi" }, duration: 6, checkAt: 10 });
+    // A run named the style a shot is saved in beside it, and was turned away twice (2026-12-15).
+    expect(named.asked).toEqual(plain.asked);
+    expect((await draw({ shot: card, styleGuideId: "sg_ff", graphicId: "Float card", fields: { headline: "Hi" } })).asked).toEqual(plain.asked);
+    // The pictures are the whole shot's.
+    expect([plain.asked.pictures, plain.pictures.at(-1)]).toEqual([false, "UEFHRQ=="]);
+    const other = (await draw({ shot: card, styleGuideId: "sg_ff", graphicId: "gfx_rail" })).asked;
+    expect(other).toMatchObject({ styleGuideId: "sg_ff", graphicId: "gfx_rail", duration: 6 });
+    expect(other).not.toHaveProperty("fields");
+    // Its place is two thirds of the video wide. One drawn in the video's shape is said to lose its sides.
+    const drawn = await draw({ shot: page, html: "<p>The page</p>" });
+    expect(drawn.asked).toMatchObject({ place: { width: 1280, height: 1080 }, duration: 6, checkAt: 10 });
+    expect(drawn.said.problems).toEqual(["In the shot 33% of it doesn't show: its place there is 1280×1080, another shape. Draw it in that shape."]);
+    expect(texts(await call(c, "graphic_render", { shot: page }))[0]).toContain("draw a page for it here with html");
+    expect(texts(await call(c, "graphic_render", { shot: card, keepClear: [[0, 0, 10, 10]] }))[0]).toContain("has its own framing");
+  });
+
   it("reads a page from the task folder with the linked files that exist beside it", async () => {
     writeFileSync(join(workDir, "page.html"), `<img src="logo.svg"><img src="missing.png"><img src="https://x.test/a.png">`);
     writeFileSync(join(workDir, "logo.svg"), "<svg/>");

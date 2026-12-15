@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { emptyTimeline, makeMediaClip, makeTrack } from "./builders.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import { applyOps } from "./ops.js";
-import { describeShot, faceOff, faceStretches, lookOf, placeShot, readShot, renewShot, sameLook, SavedShot, showsLook, usualFace, type PageAsk, type PlaceShotOptions, type ShotBox } from "./shots.js";
+import { describeShot, faceOff, faceStretches, lookOf, placeShot, readShot, renewShot, sameLook, SavedShot, showsLook, usualFace, withDrawnPage, type PageAsk, type PlaceShotOptions, type ShotBox } from "./shots.js";
 import { clipEnd } from "./time.js";
 import type { MediaClip, Timeline } from "./timelineSchema.js";
 
@@ -377,6 +377,32 @@ describe("a page in a shot", () => {
     expect(area(laid, 49)).toEqual([0, 0, 0.501, 0.751]);
     expect(at(laid, 49)).toMatchObject({ x: -0.1665, scale: 1.003 });
     expect(laid.keyframes!.map(k => k.ease)).toEqual([ease, "linear"]);
+  });
+
+  it("plays a page drawn for the moment where the shot has the screen recording", () => {
+    const which = withDrawnPage(saved(cornerVideo(), 0, 20))!, tl = cornerVideo();
+    const r = lay(tl, which, 40, 48, { screen: undefined, pictures: [{ mediaId: "page" }] });
+    // Under the camera, which is framed where it is, and over the recording, which plays on as it was.
+    const [recording, page, camera] = r.timeline.tracks.map(t => t.clips.find(c => c.timelineIn === 40 && clipEnd(c) === 48) as MediaClip | undefined);
+    expect([recording, page?.mediaId, camera?.mediaId]).toEqual([undefined, "page", "cam"]);
+    expect(page).toMatchObject({ transform: { x: 0, y: 0, scale: 1.003, cropLeft: 0, cropBottom: 0 }, shot: { id: "shot_page", layer: 0 } });
+    expect(camera!.transform).toEqual(corner);
+    // Laid again with no other, the page stays. A new one takes its place.
+    expect(lay(r.timeline, which, 40, 48, { screen: undefined }).timeline.tracks.map(t => t.clips.length)).toEqual(r.timeline.tracks.map(t => t.clips.length));
+    const next = lay(r.timeline, which, 40, 48, { screen: undefined, pictures: [{ mediaId: "card" }] }).timeline;
+    expect(next.tracks.flatMap(t => t.clips).filter(c => c.kind === "media" && ["page", "card"].includes(c.mediaId)).map(c => (c as MediaClip).mediaId)).toEqual(["card"]);
+    // A shot with a picture of its own has no page to give up.
+    expect(withDrawnPage(shot())).toBeUndefined();
+  });
+
+  it("shows the part asked for of a page drawn in another shape, and keeps it when the shot is laid again", () => {
+    const which = withDrawnPage(saved(splitVideo(), 0, 20))!, asks: PageAsk[] = [];
+    const page = (r: ReturnType<typeof lay>) => on(r.timeline, r.layers[1]!.trackId, 40, 48)[0]!;
+    const r = lay(splitVideo(), which, 40, 48, { screen: undefined, pictures: [{ mediaId: "page" }], page: ask => { asks.push(ask); return [0, 0.1, 0.6, 1]; } });
+    expect(asks).toEqual([{ mediaId: "page", from: 40, to: 48, source: 4, place: [0, 0, 0.6669, 1], covers: [], shows: [0, 0, 1, 1], across: expect.closeTo(0.6669, 4) }]);
+    expect(area(page(r))).toEqual([0, 0.1, 0.6, 1]);
+    expect(page(r)).toMatchObject({ mask: left, transform: { x: -0.1665, scale: 1.003 } });
+    expect(area(page(lay(r.timeline, which, 40, 48, { screen: undefined })))).toEqual([0, 0.1, 0.6, 1]);
   });
 
   it("names the camera over the page, in the page's place", () => {

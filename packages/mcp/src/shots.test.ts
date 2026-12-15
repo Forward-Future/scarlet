@@ -72,6 +72,39 @@ it("shows what was there, inside what viewers may see, and says what no longer f
   expect(area(pages(await lay({ shot: "Page with me in the corner" }, undefined, once.timeline))[0]!)).toEqual(area(pages(once)[0]!));
 });
 
+it("plays a page drawn for the moment in the screen recording's place", async () => {
+  const drawn = { id: "drawn", name: "NSA page", kind: "graphic", file: "drawn.mp4", duration: 10, width: 3840, height: 2160, hasAudio: false }, tall = { ...drawn, id: "tall", width: 1440, height: 2160 };
+  const files = { ...project, media: [...project.media, drawn, tall] } as unknown as Project, only = { ...files, media: files.media.filter(m => m.id !== "scr") } as Project;
+  const put = (use: Partial<ShotUse> & { shot: string }, on = video(), over = files) => shots().lay(on, over, { from: 40, to: 50, ...use });
+  const shown = (laid: LaidShot) => laid.timeline.tracks.flatMap(t => t.clips).filter((c): c is MediaClip => c.kind === "media" && !!c.shot && !c.shot.recording);
+  const laid = await put({ shot: "Page with me in the corner", pictures: ["drawn"] });
+  expect(shown(laid).map(c => [c.mediaId, c.timelineIn, c.sourceOut])).toEqual([["drawn", 40, 10]]);
+  // The recording under it is left as it was, and nothing is said of a page that shows whole.
+  expect(laid.timeline.tracks.find(t => t.id === "t_scr")!.clips).toEqual(video().tracks[0]!.clips);
+  expect(shotReport(laid)).not.toHaveProperty("pageCut");
+  // Laid again with none it stays, and the recording given as a picture is the page it had.
+  expect(shown(await put({ shot: "Page with me in the corner" }, laid.timeline)).map(c => c.mediaId)).toEqual(["drawn"]);
+  const back = await put({ shot: "Page with me in the corner", pictures: ["scr"] }, laid.timeline);
+  expect([shown(back).length, pages(back).length, shotReport(back).leftOut]).toEqual([0, 2, ["scr: the shot has no more places for a picture"]]);
+  // A video with no screen recording takes the shot too.
+  const alone = video();
+  alone.tracks.shift();
+  expect(shown(await put({ shot: "Page with me in the corner", pictures: ["drawn"] }, alone, only)).length).toBe(1);
+  // One in another shape says what no longer shows, and `show` picks the part that does.
+  const split = await put({ shot: "Page beside me", pictures: ["drawn"] });
+  expect(shotReport(split)).toMatchObject({ page: { region: [0, 0, 66.7, 100], shows: [{ hidden: 33 }] }, pageCut: expect.stringContaining("Give `show`") });
+  expect(area(shown(await put({ shot: "Page beside me", pictures: ["drawn"], show: [0, 10, 60, 90] }))[0]!)).toEqual([0, 5, 60, 95]);
+});
+
+it("draws a page at the size of its place, and a named design in place of the shot's own", async () => {
+  const card = (name: string, part?: string, otherDesign?: boolean) => shots().card(video(), project, { shot: name, from: 40, to: 50 }, part, otherDesign);
+  expect(await card("Page beside me")).toMatchObject({ part: "Page", start: 40, seconds: 10, place: { width: 1280, height: 1080 } });
+  const whole = await card("Page with me in the corner");
+  expect([whole.part, whole.graphicId, whole.place]).toEqual(["Page", undefined, undefined]);
+  await expect(card("Page beside me", "gfx_read")).rejects.toThrow(/no picture called “gfx_read”. It has “Page”/);
+  expect((await card("Page beside me", "gfx_read", true)).part).toBe("Page");
+});
+
 it("is the look the editor kept, so its framing is no news and the footage beside it isn't left unframed", async () => {
   const card = shot("Me beside a card", [{ plays: "camera", name: "Camera", source: { width: 3840, height: 2160 }, transform: Transform.parse({ x: -0.18, y: 0.09, scale: 1.18 }) }]);
   // The footage either side is either as recorded, or framed whole.

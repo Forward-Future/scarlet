@@ -42,6 +42,8 @@ export const GraphicRenderRequest = z.object({
   duration: z.number().positive().max(600).optional(),
   width: z.number().int().positive().max(8192).optional(),
   height: z.number().int().positive().max(8192).optional(),
+  /** The size of the place a saved shot gives this page, when that isn't the whole video: a page that sets out no size of its own is drawn at it. */
+  place: z.object({ width: z.number().int().positive().max(8192), height: z.number().int().positive().max(8192) }).optional(),
   fps: z.number().positive().max(120).optional(),
   name: z.string().trim().min(1).max(200).optional(),
   /** Timeline seconds to lay the check pictures over, on the head (or `checkVersion`) timeline. */

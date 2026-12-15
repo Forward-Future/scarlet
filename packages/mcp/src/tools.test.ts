@@ -3610,6 +3610,14 @@ describe("validateOps", () => {
     expect(validateOps([])).toEqual({ ok: true, ops: [] });
   });
 
+  it("reads which kind a clip is from what it plays, and still asks where that doesn't say", () => {
+    const at = { timelineIn: 1 }, media = { id: "c1", mediaId: "m1", sourceIn: 0, sourceOut: 2, ...at };
+    const checked = validateOps([{ op: "addClip", trackId: "v1", clip: media }, { op: "addTrack", track: { id: "v2", kind: "video", name: "Words", clips: [{ id: "c2", text: "Hi", timelineOut: 2, ...at }, { id: "c3", color: "#000000", timelineOut: 2, ...at }] } }]);
+    expect(checked).toMatchObject({ ok: true, ops: [{ clip: { kind: "media", mediaId: "m1" } }, { track: { clips: [{ kind: "caption", text: "Hi" }, { kind: "color", color: "#000000" }] } }] });
+    expect(validateOps([{ op: "addClip", trackId: "v1", clip: { id: "c1", ...at } }])).toMatchObject({ ok: false, error: expect.stringContaining("clip.kind") });
+    expect(validateOps([{ op: "addClip", trackId: "v1" }, null])).toMatchObject({ ok: false });
+  });
+
   it("names the op and the field that is wrong, and shows the op types", () => {
     const checked = validateOps([{ op: "rippleDelete", start: 1, end: 2 }, { op: "splitClip", clipId: "c1" }, { op: "moveClip", clipId: "c1", timelineIn: "soon" }, { clipId: "c1" }]);
     if (checked.ok) throw new Error("expected invalid ops");

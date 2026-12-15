@@ -1,5 +1,5 @@
 /** Laying the editor's saved shots: which recording is which, where the presenter sits, and the parts Scarlet draws itself. */
-import { clipEnd, describeShot, faceStretches, placeShot, showsLook, usualFace, type MediaAsset, type PageAsk, type PlacedShot, type Project, type ShotBox, type ShotLayer, type ShotLook, type ShotPicture, type Timeline } from "@scarlet/timeline";
+import { clipEnd, describeShot, faceStretches, placeShot, showsLook, usualFace, withDrawnPage, type MediaAsset, type PageAsk, type PlacedShot, type Project, type ShotBox, type ShotLayer, type ShotLook, type ShotPicture, type Timeline } from "@scarlet/timeline";
 import { areaAt, extractGraphicSlots, isGraphicRenderPending, SaveShotPicture, SaveShotRequest, ScarletApiError, styleGuideDesign, styleGuideShot, type ActiveStyleGuide, type GraphicRenderPending, type GraphicRenderResponse, type ScarletClient, type StyleGuideShot } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { pct1, round3 } from "./analysis.js";
@@ -24,7 +24,7 @@ export const ShotCheckInput = ShotPlace;
 export const ShotUseInput = ShotPlace.extend({
   pictures: z.array(z.union([z.string(), z.object({ mediaId: z.string(), from: z.number().nonnegative().optional().describe("TIMELINE seconds"), to: z.number().positive().optional(),
     part: z.string().optional().describe("Which of the shot's pictures it is, by name, when the shot has several") })])).max(20).optional()
-    .describe("What its card or page shows here: mediaIds graphic_render returned. Several play in turn, each from its `from`. Leave out to keep the picture placed there"),
+    .describe("What its card or page shows here: mediaIds graphic_render returned. Several play in turn, each from its `from`. A shot whose page is the screen recording takes one drawn for this moment in its place. Leave out to keep the picture placed there"),
 });
 export type ShotUse = z.infer<typeof ShotUseInput>;
 
@@ -114,6 +114,8 @@ export interface ShotCard {
   ops: PlacedShot["ops"];
   /** How large the shot plays the picture: 1 fills the frame with its page. */
   scale: number;
+  /** The size of the place a page fills, in the video's pixels, when that isn't the whole video. */
+  place?: { width: number; height: number };
   /** The ends where the camera cuts to or from the shot here instead of moving, in timeline seconds. */
   cuts: Partial<Record<"in" | "out", number>>;
 }
@@ -256,15 +258,17 @@ export function createShots(deps: ShotsDeps) {
   });
 
   /**
-   * Which part of the screen recording fills a page's place: the part asked for, clear of the camera over it, or what
-   * already shows there. A page is another one every day, so a shot keeps its place and never its crop.
+   * Which part of the screen recording, or of a picture given for it, fills a page's place: the part asked for, clear of
+   * the camera over it, or what already shows there. A page is another one every day, so a shot keeps its place and
+   * never its crop.
    */
   const pages = async (shot: StyleGuideShot, screen: string | undefined, use: ShotUse): Promise<{ laid: LaidPage[]; page?: (ask: PageAsk) => ShotBox }> => {
     const laid: LaidPage[] = [];
-    if (!screen || !shot.layers.some(l => l.plays === "screen" && l.fills)) return { laid };
-    const areas = await deps.recordingAreas?.(screen, left(20, 5)).catch(error => { deps.unavailableOnce?.(`the areas viewers may see in ${screen}`, error); return undefined; });
+    const recorded = !!screen && shot.layers.some(l => l.plays === "screen" && l.fills);
+    if (!recorded && !shot.layers.some(l => l.plays === "picture" && l.fills)) return { laid };
+    const areas = recorded ? await deps.recordingAreas?.(screen, left(20, 5)).catch(error => { deps.unavailableOnce?.(`the areas viewers may see in ${screen}`, error); return undefined; }) : undefined;
     return { laid, page: ask => {
-      const within = areas?.done ? areaAt(areas.areas, ask.source)?.area as Box | undefined : undefined;
+      const within = areas?.done && ask.mediaId === screen ? areaAt(areas.areas, ask.source)?.area as Box | undefined : undefined;
       const inside = within && boxMeet(ask.shows, within), asked = use.show?.map(n => n / 100) as Box | undefined;
       const placed = placeFrame(asked ?? (inside && boxArea(inside) > 0 ? inside : within) ?? ask.shows, within, asked ? ask.covers : [], 1 / ask.across);
       // Never more than viewers may see, which no save takes: what it leaves out of the part asked for is said instead.
@@ -276,27 +280,41 @@ export function createShots(deps: ShotsDeps) {
   };
 
   const canvasOf = ({ settings: { fps, width, height } }: Project) => ({ width, height, fps });
+  /**
+   * The shot as this use plays it: a page given for the moment takes the screen recording's place, and keeps it when the
+   * shot is laid again with none. The recording itself, given as a picture, is what plays there already.
+   */
+  const asUsed = (timeline: Timeline, shot: StyleGuideShot, use: ShotUse): StyleGuideShot => {
+    const drawn = withDrawnPage(shot);
+    if (!drawn) return shot;
+    const there = timeline.tracks.flatMap(t => t.kind === "video" ? t.clips.filter(c => c.timelineIn < use.to - 0.05 && clipEnd(c) > use.from + 0.05) : []);
+    const recorded = (id: string) => there.some(c => c.kind === "media" && c.mediaId === id && (!c.shot || c.shot.recording) && (c.timelineIn < use.from - 0.05 || clipEnd(c) > use.to + 0.05));
+    const given = use.pictures?.map(p => typeof p === "string" ? p : p.mediaId);
+    return (given ? given.some(id => !recorded(id)) : there.some(c => c.shot?.id === shot.id && !c.shot.recording && shot.layers[c.shot.layer]?.plays === "screen")) ? drawn : shot;
+  };
   const wholeFrames = (seconds: number, fps: number) => Math.round(seconds * fps) / fps;
 
-  /** What to draw for one of a shot's changing pictures: the only one, or the one asked for by name or design. */
-  const card = async (timeline: Timeline, project: Project, use: ShotUse, part?: string): Promise<ShotCard> => {
-    const found = await find(use.shot), { shot } = found, wanted = part?.trim().toLowerCase();
+  /** What to draw for one of a shot's changing pictures: the only one, or the one asked for by name or design. With `otherDesign`, a name that is none of the shot's own is a design to draw in the first one's place. */
+  const card = async (timeline: Timeline, project: Project, use: ShotUse, part?: string, otherDesign = false): Promise<ShotCard> => {
+    const found = await find(use.shot), shot = withDrawnPage(found.shot) ?? found.shot, wanted = part?.trim().toLowerCase();
     const open = shot.layers.filter(l => l.plays === "picture" && !l.fixed);
-    const layer = wanted ? open.find(l => l.graphicId === part!.trim() || l.name?.toLowerCase() === wanted) : open[0];
+    const own = wanted ? open.find(l => l.graphicId === part!.trim() || l.name?.toLowerCase() === wanted) : undefined, layer = own ?? (wanted && !otherDesign ? undefined : open[0]);
     if (!layer) throw new Error(!open.length ? `“${shot.name}” has no picture to draw: lay it with timeline_propose \`shots\`.`
       : `“${shot.name}” has no picture called “${part}”. It has ${open.map(l => `“${l.name ?? "Picture"}”`).join(", ")}.`);
     const placed = placeShot(timeline, project.media, shot, { from: use.from, to: use.to, canvas: canvasOf(project), ...await roles(timeline, project, shot, use), moveIn: use.moveIn, moveOut: use.moveOut, withoutPictures: true });
-    const start = placed.from + (layer.begins ?? 0);
+    const start = placed.from + (layer.begins ?? 0), { settings } = project;
+    const [wide, tall] = layer.fills && layer.landed ? [layer.landed[2] - layer.landed[0], layer.landed[3] - layer.landed[1]] : [1, 1], even = (n: number) => Math.round(n / 2) * 2;
     // The pictures of the whole shot need these parts: draw them beside its card, not after it.
     for (const p of drawnParts(found.guide, shot, placed, project.settings.fps)) if (!p.missing) void begin(found.guide, p.layer, p.seconds);
     return { found, part: layer.name ?? "Picture", ...(layer.graphicId && { graphicId: layer.graphicId }), ...(layer.fields && { fields: layer.fields }),
       start: round3(start), seconds: wholeFrames(placed.to - (layer.ends ?? 0) - start, project.settings.fps), ops: placed.ops, scale: layer.transform?.scale ?? 1,
+      ...((wide < 0.99 || tall < 0.99) && { place: { width: even(wide * settings.width), height: even(tall * settings.height) } }),
       cuts: { ...(placed.cuts.includes("in") && !layer.begins && { in: round3(placed.from) }), ...(placed.cuts.includes("out") && !layer.ends && { out: round3(placed.to) }) } };
   };
 
   /** Lay one shot over a timeline, its measured and drawn parts included. */
   const lay = async (timeline: Timeline, project: Project, use: ShotUse, opts: { found?: FoundShot; withoutPictures?: boolean; added?: ReadonlySet<string> } = {}): Promise<LaidShot> => {
-    const { guide, shot } = opts.found ?? await find(use.shot), { fps } = project.settings;
+    const { guide, shot: saved } = opts.found ?? await find(use.shot), shot = asUsed(timeline, saved, use), { fps } = project.settings;
     const { camera, screen } = await roles(timeline, project, shot, use);
     const recording = camera ? project.media.find(m => m.id === camera) : undefined;
     const sits = use.fit !== false && recording && shot.layers.some(l => l.plays === "camera" && l.source?.face) ? await face(recording) : undefined;
@@ -355,7 +373,7 @@ export function savedShotsSection(guide: Pick<ActiveStyleGuide, "graphics" | "sh
   if (!guide.shots?.length) return [];
   return [
     "", "### Saved shots",
-    `Whole layouts the editor finished and kept, exactly: framing, moves, timing and the look of what is beside or over them. When a moment calls for one, lay it with timeline_propose \`shots\` instead of building it again. For a graphic in it, graphic_render with the same \`shot\`, \`from\` and \`to\` has the design, size and length, so give only what this moment shows.${guide.shots.some(s => s.layers.some(l => l.fills && l.plays === "screen")) ? " For the screen recording in it, give \`show\`, the part viewers must see." : ""} style_guide_get with \`shot\` shows its picture. Which moments take one is yours to judge, and so is departing from one when the footage needs it.`,
+    `Whole layouts the editor finished and kept, exactly: framing, moves, timing and the look of what is beside or over them. When a moment calls for one, lay it with timeline_propose \`shots\` instead of building it again. For a graphic in it, graphic_render with the same \`shot\`, \`from\` and \`to\` has the design, size and length, so give only what this moment shows.${guide.shots.some(s => s.layers.some(l => l.fills && l.plays === "screen")) ? " For the screen recording in it, give \`show\`, the part viewers must see. A page you draw can play in its place: draw it with the same call, and give it in \`pictures\`." : ""} style_guide_get with \`shot\` shows its picture. Which moments take one is yours to judge, and so is departing from one when the footage needs it.`,
     ...guide.shots.map(s => {
       // What the model fills in each time. The rest of a design is the look, already set.
       const takes = s.layers.flatMap(l => {
