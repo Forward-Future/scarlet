@@ -210,10 +210,10 @@ it("shows the model name and effort dial and returns focus after keyboard naviga
   const oldHosts = useHostsStore.getState();
   const oldUi = useUiStore.getState();
   const savedPick = localStorage.getItem("scarlet.agent");
-  const model = "aurora-alpha";
+  const model = "sample-model";
   const host = { ...buildDb().hosts[0]!, online: true };
   useHostsStore.setState({ customOpenaiModels: [model], hosts: [{ ...host, agents: [{
-    id: "codex", installed: true, models: [model, "gpt-6-astra"], modelLabels: { [model]: "Aurora Alpha" },
+    id: "codex", installed: true, models: [model, "gpt-6-astra"], modelLabels: { [model]: "Sample Model" },
     modelOptions: {
       [model]: { efforts: [{ id: "medium" }, { id: "high" }], defaultEffort: "medium", speeds: [{ id: "priority" }] },
       "gpt-6-astra": { efforts: [{ id: "low" }], defaultEffort: "low", speeds: [] },
@@ -229,21 +229,21 @@ it("shows the model name and effort dial and returns focus after keyboard naviga
   try {
     await act(() => root.render(<MemoryRouter><AgentChip /></MemoryRouter>));
     const trigger = container.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
-    expect(trigger.textContent).toBe("Aurora Alpha");
+    expect(trigger.textContent).toBe("Sample Model");
     expect(trigger.querySelectorAll("svg")).toHaveLength(1);
     expect(trigger.title).toBe("Thinking effort: Medium (provider default)");
     expect(trigger.getAttribute("aria-label")).toContain(trigger.title);
     // What is picked is the model, by that name.
-    expect(trigger.getAttribute("aria-label")).toMatch(/^Model: Codex · Aurora Alpha\. .* Change model, effort or speed$/);
+    expect(trigger.getAttribute("aria-label")).toMatch(/^Model: Codex · Sample Model\. .* Change model, effort or speed$/);
     const defaultDial = trigger.querySelector("svg")!.innerHTML;
 
     await act(() => trigger.click());
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Model selector");
     await press("ArrowDown");
-    expect(document.activeElement?.getAttribute("aria-label")).toBe("Codex · Aurora Alpha · Custom");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Codex · Sample Model · Custom");
     // Tuning dock starts collapsed showing current effort & speed summary.
     expect(container.querySelector('[aria-label="Effort"]')).toBeNull();
-    await act(() => container.querySelector<HTMLButtonElement>('[aria-label="Tune Aurora Alpha · Custom options"]')!.click());
+    await act(() => container.querySelector<HTMLButtonElement>('[aria-label="Tune Sample Model · Custom options"]')!.click());
     const effortButtons = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="Effort"] [role="radio"]')];
     const high = effortButtons.find(button => button.textContent === "High")!;
     effortButtons.find(button => button.textContent === "Medium")!.focus();
@@ -253,7 +253,7 @@ it("shows the model name and effort dial and returns focus after keyboard naviga
     await press("Escape");
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(trigger);
-    expect(trigger.textContent).toBe("Aurora Alpha");
+    expect(trigger.textContent).toBe("Sample Model");
     expect(trigger.querySelector("svg")!.innerHTML).not.toBe(defaultDial);
     expect(trigger.title).toBe("Thinking effort: High");
     expect(trigger.getAttribute("aria-label")).toContain(trigger.title);
