@@ -110,7 +110,7 @@ function indexedLayers(timeline: Timeline) {
  * The transition a clip's picture is in at `t`: its own into it for the first half of that transition, or the next
  * clip's out of it for the half before that clip starts. Elsewhere none, so a transition is a change only at its join.
  */
-function transitionAt(candidates: (start: number, end: number) => Clip[], c: Clip, t: number, end: number): string | undefined {
+export function transitionAt(candidates: (start: number, end: number) => Clip[], c: Clip, t: number, end: number): string | undefined {
   if (c.kind === "media" && c.transitionIn && t < c.timelineIn + c.transitionIn.duration / 2) return `in|${stableStringify(c.transitionIn)}`;
   // The same join the planner finds (`planTransitions`): footage or a colour can be the picture a transition leaves.
   const next = candidates(end - JOIN_SLACK, end + JOIN_SLACK).find(n => n !== c && n.kind === "media" && n.transitionIn && meets(end, n.timelineIn));

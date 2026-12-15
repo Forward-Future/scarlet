@@ -1,8 +1,5 @@
-import { cutText, mapSpotAcrossTimelines, requestText, reviewRepairRanges, selectedRange, type Task } from "@scarlet/shared";
-import {
-  applyOps, changedSpots, clipEnd, makeTimeMap, mergeRanges, sameJson, subtractRanges, timelineDuration, unplayedRanges,
-  type Timeline, type TimelineOp, type TimeRange,
-} from "@scarlet/timeline";
+import { cutText, mapSpotAcrossTimelines, namedTimelineEdits, requestText, reviewRepairRanges, selectedRange, type SpotRangeMapper, type Task } from "@scarlet/shared";
+import { appliedReviewChange, mergeRanges, sameJson, type Change, type Timeline, type TimelineOp, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict, HttpError } from "../errors.js";
 import { assertSelectedModelsAvailable } from "./modelValidation.js";
@@ -10,11 +7,24 @@ import { requestAnswers, runRoot } from "./runAttempts.js";
 import { savedShotStretches } from "./styleGuides.js";
 import { createTask, saveTask } from "./tasks.js";
 import { now } from "../db.js";
-import { removalOutsideSelection, rippleOutsideSelection } from "./selectedRemoval.js";
+import { readLayers, type LayerReading, type LibraryMedia } from "./playedLayers.js";
+import { editMade, leftIn, outsideRepair, reportedPictures, stillPlays, throughLaterChanges, throughOwnSaves, withoutDecided, type Decided, type Reach } from "./repairReach.js";
 
 export { REVIEW_HANDLE } from "@scarlet/shared";
 
-export type Repairs = NonNullable<Task["context"]["reviewRepair"]>["findings"];
+type ReviewRepair = NonNullable<Task["context"]["reviewRepair"]>;
+export type Repairs = ReviewRepair["findings"];
+
+const library = (ctx: Ctx, projectId: string): LibraryMedia => new Map(ctx.repos.projects.listMedia(projectId).map(m => [m.id, m]));
+const frameRate = (ctx: Ctx, projectId: string) => ctx.repos.projects.header(projectId)?.settings.fps ?? 30;
+
+/** A repair may replace a reported picture over its whole length, so a request about any part of one takes turns with it. */
+function picturesIn(ctx: Ctx, projectId: string, repair: Pick<ReviewRepair, "version" | "pictureScope" | "findings">): TimeRange[] {
+  const reviewed = ctx.repos.versions.get(projectId, repair.version)?.timeline;
+  if (!reviewed) return [];
+  const media = library(ctx, projectId), layers = readLayers(reviewed, media), fps = frameRate(ctx, projectId);
+  return mergeRanges(reportedPictures(layers, reachOf(repair, layers, fps), media, fps).map(p => p.range));
+}
 
 /** Findings describe what played, not the exact frames to remove. Let one editing run inspect them together and
  * use the same tools, model and review settings as the request. It takes a normal turn in the project's queue. */
@@ -46,8 +56,8 @@ export function queueRepairs(ctx: Ctx, task: Task, check: Task, findings: Repair
   const waiting = existing.find(t => t.state === "queued" && !t.startedAt && !t.resumeRootId &&
     sameJson(t.context.reviewRepair?.pictureScope, pictureScope));
   if (waiting) {
-    const repair = waiting.context.reviewRepair!;
-    saveTask(ctx, { ...waiting, context: { ...waiting.context, reviewRepair: { ...repair, findings: [...repair.findings, ...findings] } } });
+    const repair = { ...waiting.context.reviewRepair!, findings: [...waiting.context.reviewRepair!.findings, ...findings] };
+    saveTask(ctx, { ...waiting, context: { ...waiting.context, reviewRepair: { ...repair, pictures: picturesIn(ctx, task.projectId, repair) } } });
     return;
   }
   const c = task.context;
@@ -79,7 +89,8 @@ export function queueRepairs(ctx: Ctx, task: Task, check: Task, findings: Repair
       ...(selectedRange(c) || local ? { time: c.time, end: c.end, mediaId: c.mediaId, version: c.version } : {}),
       markedRange: c.markedRange, layers: ["footage"],
       reviewRepair: { reviewId: check.id, reviewedTaskId: task.id, reviewWorkedMs: check.workedMs,
-        version, pictureScope, completedWork: completed ? cutText(completed, 800) : undefined,
+        version, pictureScope, pictures: picturesIn(ctx, task.projectId, { version, pictureScope, findings }),
+        completedWork: completed ? cutText(completed, 800) : undefined,
         asked: root.context.asked ?? requestText(root), answers: requestAnswers(ctx, task), findings },
     },
   });
@@ -106,126 +117,146 @@ export function requestedByEditor(ctx: Ctx, task: Task): boolean {
   return true;
 }
 
-/** Protect footage outside the reported passages, even when a tool uses a full timeline or multiple ripples.
- * Earlier repairs may have shifted a passage. Map its handles onto the exact version being edited. */
-export function guardReviewRepair(ctx: Ctx, task: Task, head: string, before: Timeline, after: Timeline, ops?: readonly TimelineOp[]) {
+/** The passages round what the review found, on the version it read. Their edges go out to whole frames, except where a
+ * mark ends: nothing past it was asked for. */
+function reachOf(repair: Pick<ReviewRepair, "pictureScope" | "findings">, reviewed: LayerReading, fps: number, settled: (f: Repairs[number]) => boolean = () => false): Reach {
+  const marks = repair.pictureScope, findings = repair.findings.filter(f => !settled(f));
+  const marked = (t: number) => marks?.some(m => m.start === t || m.end === t);
+  return {
+    open: mergeRanges(reviewRepairRanges({ ...repair, findings }, reviewed.duration).filter(r => r.end > r.start).map(({ start, end }) => ({
+      start: marked(start) ? start : Math.floor(start * fps + 1e-6) / fps, end: marked(end) ? end : Math.min(reviewed.duration, Math.ceil(end * fps - 1e-6) / fps) }))),
+    moments: findings.map(f => ({ start: Math.min(f.start, reviewed.duration - 1 / fps), end: Math.max(f.end ?? 0, f.start + 1 / fps) }))
+      .filter(m => !marks || marks.some(r => m.start < r.end && r.start < m.end)),
+    marks, closed: repair.findings.filter(settled).map(f => ({ start: f.start, end: f.end ?? f.start + 1 / fps, by: "editor" })), taken: [],
+  };
+}
+
+/** The versions between the one the review read and this one, oldest first: a row of them saved by this repair, its
+ * earlier attempts included, or by anything else reads as one. */
+function savesSince(ctx: Ctx, task: Task, reviewed: string, before: Timeline): { timeline: Timeline; own: boolean }[] {
+  const later = [{ timeline: before, own: false }];
+  const links = new Map(ctx.repos.versions.links(task.projectId).map(l => [l.version, l]));
+  const saves: { version: string; own: boolean }[] = [];
+  for (let at = before.version; at !== reviewed;) {
+    const link = links.get(at);
+    if (!link) return later;
+    links.delete(at);
+    const by = link.changeId ? ctx.repos.changes.get(link.changeId)?.taskId : undefined;
+    const maker = by === task.id ? task : by ? ctx.repos.tasks.get(by) : undefined;
+    const own = !!maker && runRoot(maker) === runRoot(task);
+    if (saves.at(-1)?.own !== own) saves.push({ version: at, own });
+    at = link.parent ?? "";
+  }
+  const read = saves.reverse().map(({ version, own }) => ({ own, timeline: version === before.version ? before : ctx.repos.versions.get(task.projectId, version)?.timeline }));
+  return read.every((save): save is { timeline: Timeline; own: boolean } => !!save.timeline) ? read : later;
+}
+
+type Keep = NonNullable<Change["kept"]>[number];
+
+/** One thing the editor decided by hand: about the edit at `spot` of a change, about what a change of their own did over
+ * `range`, or to leave in footage a pass would have cut. */
+interface Decision { what: string; change: Change; spot?: number; shown?: Keep["place"]; range?: TimeRange; leftIn?: { version: string; range: TimeRange } }
+
+/** What the editor decided by hand: the edits they kept, what they rejected, adjusted or undid themself, and their
+ * answers on a pass's cuts. What a tool decided for them decides nothing here. */
+function decidedByHand(ctx: Ctx, projectId: string): Decision[] {
+  const changes = ctx.repos.changes.select(`project_id = ? AND (json_extract(json, '$.kept') IS NOT NULL OR
+    json_extract(json, '$.cutChoices') IS NOT NULL OR (json_extract(json, '$.author.type') = 'human' AND json_extract(json, '$.taskId') IS NULL))`, [projectId]);
+  return changes.flatMap((change): Decision[] => {
+    if (change.state !== "approved") return [];
+    if (change.author.type === "human" && !change.taskId) return change.ranges.map(range => ({ what: "the editor’s own change", change, range }));
+    // A pass times its cuts on the version it cut. For a first cut that is the one that plays all the footage.
+    const version = change.firstCut ? change.appliedReview?.originalVersion : change.fromVersion;
+    return [
+      ...(change.kept ?? []).filter(k => !k.automatic).map(({ spot, place }) => ({ what: "an edit the editor kept", change, spot, shown: place })),
+      ...(change.cutChoices ?? []).filter(c => !c.automatic).flatMap(({ index, choice, start, end }): Decision[] => {
+        if (choice === "keep") return version ? [{ what: "footage the editor left in", change, leftIn: { version, range: { start, end } } }] : [];
+        const spot = change.appliedReview?.joins.findIndex(({ reviewIndex, removed }) =>
+          reviewIndex === undefined ? removed.start === start && removed.end === end : reviewIndex === index) ?? -1;
+        return spot < 0 ? [] : [{ what: "a cut the editor approved", change, spot }];
+      }),
+    ];
+  });
+}
+
+/** A finding on an edit the editor decided by hand is theirs to answer. */
+export function settledByEditor(ctx: Ctx, projectId: string, findings: Pick<Repairs[number], "changeId" | "spot">[]) {
+  const decided = findings.some(f => f.changeId !== undefined) ? decidedByHand(ctx, projectId) : [];
+  return (f: Pick<Repairs[number], "changeId" | "spot">) => decided.some(d => d.change.id === f.changeId && (d.range || d.spot === f.spot));
+}
+
+/** The versions either side of what the editor decided, and where it is on the second. */
+function placeOf({ change, spot = 0, shown, range: own, leftIn }: Decision, follow: SpotRangeMapper):
+  { from?: string; to: string; uncut?: string; range: TimeRange; cut?: boolean } | null | undefined {
+  if (leftIn) return { to: leftIn.version, range: leftIn.range };
+  const named = own ? undefined : namedTimelineEdits(change), applied = named ? change : appliedReviewChange(change);
+  const cutsOnly = !named && change.firstCut && !change.ops?.length && change.leftOut?.joins.length;
+  const listed = own ?? (named?.map(e => e.range) ?? (cutsOnly ? [] : applied.ranges))[spot];
+  // A cut Scarlet named no edit for comes after the edits it named, so only the Keep says where it was.
+  const range = listed ?? (shown && follow(shown.range, shown.version, applied.toVersion));
+  return range && { from: applied.fromVersion, to: applied.toVersion, uncut: change.leftOut?.version, range, cut: !listed };
+}
+
+/** A version and those it was made from. */
+function lineOf(ctx: Ctx, projectId: string, version: string) {
+  const parents = new Map(ctx.repos.versions.links(projectId).map(l => [l.version, l.parent]));
+  const line = new Set<string>();
+  for (let at: string | null | undefined = version; at && !line.has(at); at = parents.get(at)) line.add(at);
+  return line;
+}
+
+/** What the editor decided by hand that a repair could touch. That leaves out what a later request changed again, what
+ * they decided in another mix, and what goes over most of the video, such as its colour: that says nothing about one
+ * passage. */
+function decidedNear(ctx: Ctx, projectId: string, base: LayerReading, written: LayerReading, reach: Reach, media: LibraryMedia, fps: number): Decided[] {
+  const versions = new Map([base, written].map(reading => [reading.timeline.version, reading]));
+  const read = (version: string) => {
+    const timeline = versions.has(version) ? undefined : ctx.repos.versions.get(projectId, version)?.timeline;
+    if (timeline) versions.set(version, readLayers(timeline, media));
+    return versions.get(version);
+  };
+  const follow = mapSpotAcrossTimelines(version => read(version)?.timeline, fps);
+  const near = [...reach.open, ...reportedPictures(base, reach, media, fps).map(p => p.range)];
+  const line = lineOf(ctx, projectId, written.timeline.version);
+  return decidedByHand(ctx, projectId).filter(({ change }) => line.has(change.appliedVersion ?? change.toVersion)).flatMap(decision => {
+    const { what, shown } = decision, place = placeOf(decision, follow), on = place && read(place.to);
+    if (!on || place.range.end - place.range.start > on.duration / 2) return [];
+    const there = follow(place.range, place.to, base.timeline.version);
+    if (there && !near.some(r => there.start <= r.end && r.start <= there.end)) return [];
+    let made = leftIn(on, place.range);
+    if (place.from) {
+      const from = read(place.from), uncut = place.uncut ? read(place.uncut) : undefined, seen = shown && read(shown.version);
+      if (!from) return [];
+      made = editMade(from, on, place.range, media, fps, { uncut, cut: place.cut, byHand: !!decision.range });
+      // An edit saved again before they kept it is as it stood then.
+      if (seen && !stillPlays(made, seen, fps))
+        made = editMade(from, seen, shown.range, media, fps, { uncut, cut: !made.layers.size && !made.gone.length });
+    }
+    const at = ({ timeline }: LayerReading) => follow(made.range, made.on.timeline.version, timeline.version) ?? undefined;
+    return stillPlays(made, written, fps) ? [{ what, made, onBase: at(base), range: at(written) }] : [];
+  });
+}
+
+/** Keep a repair to what the review reported, on the exact version its save was written on. That version may be behind
+ * the video by now: the save is then replayed onto it, or not applied where the two meet, as anyone's is. */
+export function guardReviewRepair(ctx: Ctx, task: Task, before: Timeline, after: Timeline, ops?: readonly TimelineOp[]) {
   const repair = task.context.reviewRepair;
   if (!repair) return;
-  if (before.version !== head) throw conflict("stale_review", "Read the current edit and check the reported passages again before repairing them.");
-  const reviewed = ctx.repos.versions.get(task.projectId, repair.version)?.timeline;
+  const { projectId } = task;
+  const reviewed = before.version === repair.version ? before : ctx.repos.versions.get(projectId, repair.version)?.timeline;
   if (!reviewed) throw conflict("stale_review", "The reviewed edit is no longer available.");
-  const duration = timelineDuration(reviewed);
-  const fps = ctx.repos.projects.header(task.projectId)?.settings.fps;
-  const handles = reviewRepairRanges(repair, duration);
-  // Protect footage added by other edits before this repair. A later save in this same
-  // repair may refine its own work, even when it replaced a graphic without changing its ID.
-  const base = repair.pictureScope ? repairBase(ctx, task, before) : before;
-  let allowed = handles;
-  if (base.version !== repair.version) {
-    const map = mapSpotAcrossTimelines(id => id === repair.version ? reviewed : base, fps);
-    const mapped = repair.pictureScope ? survivingPassages(reviewed, base, handles, fps)
-      : handles.flatMap(r => map(r, repair.version, base.version) ?? []);
-    allowed = subtractRanges(mapped, unplayedRanges(base, reviewed, fps));
+  const fps = frameRate(ctx, projectId), media = library(ctx, projectId);
+  const written = readLayers(before, media);
+  let base = reviewed === before ? written : readLayers(reviewed, media);
+  let reach = reachOf(repair, base, fps, settledByEditor(ctx, projectId, repair.findings));
+  const saves = reviewed === before ? [] : savesSince(ctx, task, repair.version, before);
+  for (const [i, { timeline, own }] of saves.entries()) {
+    if (own && i === saves.length - 1) break;
+    const next = timeline === before ? written : readLayers(timeline, media);
+    reach = own ? throughOwnSaves(base, next, reach, media, fps) : throughLaterChanges(base, next, reach, media, fps);
+    base = next;
   }
-  // A cut and an insertion elsewhere can move a passage without changing total duration.
-  if (base !== before) allowed = survivingPassages(base, before, allowed, fps);
-  const outside = (ops && rippleOutsideSelection(before, ops, allowed)) ?? removalOutsideSelection(before, after, allowed);
-  if (outside) throw badRequest("cut_scope", "A final review repair can only remove footage in the reported passages. Check their current locations.");
-  if (repair.pictureScope && changesOutsidePassages(before, after, allowed, fps)) {
-    throw badRequest("cut_scope", "A marked visual repair can only change the reported passages. Check their current locations and keep the whole change inside them.");
-  }
-}
-
-const epsilon = 1e-6;
-
-/** Walk back only uninterrupted, automatically applied saves of this repair. */
-function repairBase(ctx: Ctx, task: Task, before: Timeline): Timeline {
-  let start = before.version;
-  for (let i = task.changeIds.length - 1; i >= 0; i--) {
-    const change = ctx.repos.changes.get(task.changeIds[i]!);
-    if (change?.taskId !== task.id || !change.autoApplied || change.state !== "approved" ||
-        change.appliedVersion !== start || !change.appliedOnto) continue;
-    start = change.appliedOnto;
-  }
-  if (start === before.version) return before;
-  return ctx.repos.versions.get(task.projectId, start)?.timeline ?? before;
-}
-
-/** Split the destination at clip edges from either version. A cut on one may be inside a
- * continuous shot on the other, and the two sides of that edge can land in different places. */
-function mappedEdges(from: Timeline, to: Timeline, fps: number, ranges: TimeRange[] = []) {
-  const map = makeTimeMap(from, to, fps), back = makeTimeMap(to, from, fps);
-  const edges = (tl: Timeline) => tl.tracks.flatMap(t => t.clips.flatMap(c => [c.timelineIn, clipEnd(c)]));
-  const duration = timelineDuration(to);
-  const points = new Set([0, duration, ...edges(to)]);
-  for (const t of [...edges(from), ...ranges.flatMap(r => [r.start, r.end])]) {
-    for (const side of ["left", "right"] as const) {
-      const at = map(t, side);
-      if (at !== null && at >= 0 && at <= duration) points.add(at);
-    }
-  }
-  // The two sides of a fractional-frame join may map a few ulps apart. Count that ripple once.
-  const sorted = [...points].sort((a, b) => a - b);
-  return { map, back, points: sorted.filter((t, i) => !i || t - sorted[i - 1]! > epsilon) };
-}
-
-/** A handle can lose an edge or have a different shot moved into its middle. Check each
- * surviving piece both ways so a deleted placement cannot grant access to another copy. */
-function survivingPassages(reviewed: Timeline, before: Timeline, handles: TimeRange[], fps = 30) {
-  const { map, back, points } = mappedEdges(reviewed, before, fps, handles);
-  const ranges = mergeRanges(handles, epsilon);
-  const allowed: TimeRange[] = [];
-  for (let i = 1; i < points.length; i++) {
-    const start = points[i - 1]!, end = points[i]!;
-    const a = back(start, "right"), b = back(end, "left");
-    if (a === null || b === null || a >= b || !ranges.some(r => r.start <= a + epsilon && b <= r.end + epsilon)) continue;
-    const left = map(a, "right"), right = map(b, "left");
-    if (left !== null && right !== null && Math.abs(left - start) <= epsilon && Math.abs(right - end) <= epsilon)
-      allowed.push({ start, end });
-  }
-  return mergeRanges(allowed, epsilon);
-}
-
-/** Compare the actual result, including full timelines. Moving a shot or adding a copy must not
- * carry permission along with its source. Only a ripple inside a passage can move its clock. */
-function changesOutsidePassages(before: Timeline, after: Timeline, allowed: TimeRange[], fps = 30) {
-  const passages = mergeRanges(allowed, epsilon);
-  const contains = (start: number, end: number) =>
-    passages.some(r => r.start <= start + epsilon && end <= r.end + epsilon);
-  const delta = timelineDuration(after) - timelineDuration(before);
-  const ripples: TimelineOp[] = [];
-  if (Math.abs(delta) > epsilon) {
-    // Read insertions as cuts in reverse. Only a stretch whose two neighbours meet on
-    // the shorter edit is a ripple. Work backwards so each join is still in the input clock.
-    const [longer, shorter] = delta < 0 ? [before, after] : [after, before];
-    const { back, points } = mappedEdges(longer, shorter, fps);
-    const longEnd = timelineDuration(longer), shortEnd = timelineDuration(shorter);
-    const missing = unplayedRanges(longer, shorter, fps);
-    for (const at of points.reverse()) {
-      // A longer overlay removed at the same time can cover the whole cut in the missing ranges.
-      // The footage meeting at the join tells us the exact length of the ripple.
-      const left = at <= epsilon ? 0 : back(at, "left");
-      const right = at >= shortEnd - epsilon ? longEnd : back(at, "right");
-      if (left === null || right === null || right - left <= epsilon ||
-          !missing.some(r => r.start <= left + epsilon && right <= r.end + epsilon)) continue;
-      const duration = right - left;
-      const start = delta < 0 ? left : at;
-      if (!contains(start, start + duration)) return true;
-      ripples.push(delta < 0 ? { op: "rippleDelete", start: left, end: right } : { op: "rippleInsertGap", at, duration });
-      const shift = delta < 0 ? -duration : duration;
-      for (const r of passages) {
-        if (r.start > start + epsilon) r.start += shift;
-        if (r.end > start + epsilon) r.end += shift;
-      }
-    }
-  }
-  const aligned = ripples.length ? applyOps(before, ripples) : before;
-  // Disabled clips can extend an export without changing any visible or audible clip.
-  if (Math.abs(timelineDuration(aligned) - timelineDuration(after)) > epsilon) return true;
-  // A question can add a to-do without changing any frames. The end of a passage is exclusive.
-  const protectedMarkers = (tl: Timeline) => tl.markers.filter(m =>
-    !passages.some(r => r.start <= m.time + epsilon && m.time < r.end && (m.end ?? m.time) <= r.end + epsilon));
-  if (!sameJson(protectedMarkers(aligned), protectedMarkers(after))) return true;
-  return changedSpots(aligned, after, { gap: 0, fps, fixedClock: true })
-    .some(spot => !contains(spot.before.start, spot.before.end) || !contains(spot.after.start, spot.after.end));
+  const decided = decidedNear(ctx, projectId, base, written, reach, media, fps);
+  const outside = outsideRepair({ base, reach: withoutDecided(reach, decided), before: written, after: readLayers(after, media), decided, ops }, media, fps);
+  if (outside) throw badRequest("cut_scope", outside);
 }

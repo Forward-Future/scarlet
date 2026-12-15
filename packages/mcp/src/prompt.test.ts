@@ -242,6 +242,13 @@ describe("an editing prompt", () => {
     expect(contextMessage).toContain("evidence only");
     expect(contextMessage).toContain("overlapping reports");
     expect(contextMessage).toContain("Verify each repair");
+    // What it can change, and that a refused save says so.
+    expect(contextMessage).toContain("you can cut, replace, add, split, move or retime anything up to 3 s either side of a finding");
+    expect(contextMessage).toContain("What you add is yours to change or take out again");
+    expect(contextMessage).toContain("A refused save says what fell outside and what it can change");
+    expect(contextMessage).not.toContain("the stretch the editor marked");
+    const marked = task({ reviewRepair: { ...reviewRepair, pictureScope: [{ start: 10, end: 30 }] } });
+    expect(buildPromptParts({ ...base, task: marked }).contextMessage).toContain("Stay inside the stretch the editor marked");
     expect(contextMessage).toContain("individual review of every cut");
     expect(contextMessage).not.toContain("the finished opening");
     expect(systemPrompt).toContain("only when the editor must provide");
@@ -722,7 +729,14 @@ describe("saying each thing once", () => {
     expect(prompt).toContain("final review");
     expect(prompt).toContain("automatic repair");
     expect(prompt).toContain('"needsInput":true');
+    expect(prompt).toContain("or when fixing the problem would undo what they asked for in their own words");
     expect(prompt).toContain("the specific question");
+    // After a small request the editor decides on each finding, so none is worded as a repair.
+    const small = buildSystemPrompt({ project: "", skills: [], watchReviewCheck: { asked: "Move me left", version: "v1", duration: 60, watches: [], appliedEdits: [], todos: [], final: { ...final, reportOnly: true } } });
+    expect(small).toContain("Scarlet repairs none of these, and the editor decides each one");
+    expect(small).toContain("The editor sees the problem on that edit, or as a To do where there is none");
+    expect(small).toContain("write the specific question in `check`");
+    expect(small).not.toMatch(/automatic repair|goes to repair|Scarlet can repair|"needsInput"/);
     expect(prompt).not.toContain("Scarlet leaves a To do there");
     expect(prompt).toContain("Hear every join in `joins`");
     expect(prompt).toContain("For every B-roll clip in `broll`, also inspect its exact entry and exit boundaries");
