@@ -876,6 +876,44 @@ it("starts a conversation timer on the first claim and never counts time in the 
   }
 });
 
+it("counts the reviewed request and check once through repair retries, excluding other requests in the thread", async () => {
+  const store = new RailStore();
+  const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
+  const original = Task.parse({
+    id: "first", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Edit the interview",
+    createdBy: { type: "human", name: "Editor" }, state: "failed", context: { threadId: "first" },
+    createdAt: ago(200), workedMs: 20_000, retryTaskId: "resumed",
+  });
+  const resumed: Task = { ...original, id: "resumed", state: "done", createdAt: ago(150), workedMs: 40_000,
+    retryTaskId: undefined, resumeRootId: original.id };
+  const unrelated: Task = { ...resumed, id: "other", resumeRootId: undefined, workedMs: 90_000, createdAt: ago(100) };
+  const repair: Task = {
+    ...original, id: "repair", createdBy: { type: "scarlet", name: "Scarlet" }, createdAt: ago(60),
+    context: { threadId: original.id, reviewRepair: { reviewedTaskId: resumed.id, reviewId: "review",
+      reviewWorkedMs: 15_000, version: "v1", asked: original.instruction, answers: [], findings: [{ start: 1, check: "Check title" }] } },
+    workedMs: 10_000, retryTaskId: "again",
+  };
+  const again: Task = { ...repair, id: "again", state: "queued", retryTaskId: undefined, resumeRootId: repair.id,
+    createdAt: ago(30), workedMs: 0 };
+  const display = async (task: Task) => {
+    const thread = buildThreads({ changes: [], tasks: [original, resumed, unrelated, repair, task], notes: [] })[0]!;
+    const conversations = emptyConversations({ rows: [{ thread, section: "working" }] });
+    await act(async () => root.render(<ReviewRail projectId={PRJ} store={store} conversations={conversations}
+      open={{ working: true, done: false }} onOpen={vi.fn()} />));
+  };
+  const elapsed = () => container.querySelector(".review-work-elapsed-time")?.textContent;
+  try {
+    await display(again);
+    act(() => { vi.advanceTimersByTime(5000); });
+    expect(elapsed()).toBe("1m 25s");
+    await display({ ...again, state: "running", startedAt: ago(0) });
+    act(() => { vi.advanceTimersByTime(3000); });
+    expect(elapsed()).toBe("1m 28s");
+  } finally {
+    store.dispose();
+  }
+});
+
 it("shows only elapsed work on edits, sums resumed attempts and freezes when paused", async () => {
   const { readFileSync } = await import("node:fs");
   const conversationsCss = readFileSync(`${import.meta.dirname}/conversations.css`, "utf8");

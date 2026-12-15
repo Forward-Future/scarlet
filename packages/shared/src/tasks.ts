@@ -206,6 +206,9 @@ export const Task = z.object({
       /** One editing pass for a completed final review. Observations are on the reviewed version, never cut edges. */
       reviewRepair: z.object({
         reviewId: Id,
+        /** The review itself stays outside the workspace. Its fixes continue the reviewed request's clock. */
+        reviewedTaskId: Id.optional(),
+        reviewWorkedMs: z.number().int().nonnegative().optional(),
         version: Id,
         /** The exact marked picture ranges on the reviewed version, before rounding for playback. */
         pictureScope: z.array(TimeRange).optional(),

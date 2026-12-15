@@ -319,6 +319,7 @@ it.each([false, true])("keeps findings outside a chart changed during final revi
   }
   const review = checks().at(-1)!;
   expect(!!review.context.recheckingWatchReview).toBe(retry);
+  saveTask(ctx, { ...review, workedMs: 15_000 });
 
   // An independent request revises the earlier graphic while the reviewer is watching the whole video.
   proposeChange(ctx, localUser(ctx), projectId, {
@@ -333,7 +334,9 @@ it.each([false, true])("keeps findings outside a chart changed during final revi
   done(review, JSON.stringify(retry ? [reading, changed, ending] : [reading, ending]));
 
   expect(repairFindings()).toEqual([reading]);
-  expect(reviewRepairs()[0]!.context.reviewRepair).toMatchObject({ reviewId: review.id, version: watchedVersion });
+  expect(reviewRepairs()[0]!.context.reviewRepair).toMatchObject({
+    reviewId: review.id, reviewedTaskId: task.id, reviewWorkedMs: 15_000, version: watchedVersion,
+  });
   expect(reviewNotes()).toEqual([ending.check]);
   expect(checks()).toHaveLength(retry ? 2 : 1);
 });
