@@ -8,6 +8,7 @@
  * `geminiTranscript.ts` reads live token counts from agy's transcript.
  */
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { hasApiKey } from "../detect.js";
@@ -78,10 +79,20 @@ type PendingStep =
   | "done";
 
 interface StartupFailure {
-  step: "initialize" | "authenticate" | "session_open" | "set_model";
+  /** `tools`: the session opened without Scarlet's tools. */
+  step: "initialize" | "authenticate" | "session_open" | "set_model" | "tools";
   code: number | undefined;
   detail: string;
 }
+
+/**
+ * agy gives a session's tools 5 seconds to start. Past that it opens the session without them and says nothing, and the
+ * model has none for its whole turn, even when they come up a moment later (agy 1.5.31, 2026-12-15). On a busy Mac a
+ * visual pass answered that Scarlet's tools weren't available and ended as if it had finished. So a session that opened
+ * without them is closed before anything is asked of the model, and started again this many times in all.
+ */
+const TOOL_STARTS = 3;
+const NO_TOOLS = "Scarlet's tools took too long to start, so Gemini had nothing to edit with. A very busy computer can cause this. Try again.";
 
 interface AttemptOutcome {
   result: RunAgentResult;
@@ -95,6 +106,7 @@ async function runGeminiAttempt(
   bin: string,
   ownDir: string | undefined,
   runLog: (line: string) => void,
+  lastStart: boolean,
 ): Promise<AttemptOutcome> {
   const gate = await acquireGeminiAuthGate(opts.signal);
   if (gate === "cancelled") {
@@ -138,8 +150,10 @@ async function runGeminiAttempt(
     return run;
   };
 
+  const readyFile = ownDir && opts.mcp.saysReady ? join(ownDir, "scarlet-tools-ready") : undefined;
   let logsBefore: LogSnapshot;
   try {
+    if (readyFile) await rm(readyFile, { force: true });
     if (ownDir) {
       copiedSignIn = await copySignIn(env, ownDir).catch((err: unknown) => {
         runLog(`the saved Google sign-in couldn't be copied to the run's folder: ${clip(errMsg(err))}`);
@@ -171,6 +185,8 @@ async function runGeminiAttempt(
   // For the host's log: lines that weren't JSON, and the requests of agy's own Scarlet turned down, by method name.
   let notJson = 0;
   const refusedRequests = new Set<string>();
+  // The session opened without Scarlet's tools, and the model hasn't used one since.
+  let toolsMissing = false;
   const hasGeminiKey = hasApiKey("gemini", env);
   const resuming = Boolean(opts.resumeSession);
   const sendUsage = createUsageReporter(opts.onUsage, opts.model);
@@ -221,7 +237,7 @@ async function runGeminiAttempt(
   };
 
   const mcpSpec = ownDir
-    ? { ...opts.mcp, env: { ...opts.mcp.env, SCARLET_GEMINI_DIR: ownDir } }
+    ? { ...opts.mcp, env: { ...opts.mcp.env, SCARLET_GEMINI_DIR: ownDir, ...(readyFile && { SCARLET_READY_FILE: readyFile }) } }
     : opts.mcp;
   const workspaceReadDirs = opts.workspace
     ? [...opts.workspace.readDirs, ...(ownDir ? [join(ownDir, "antigravity-cli", "brain")] : [])]
@@ -296,6 +312,7 @@ async function runGeminiAttempt(
   /** agy asking the client something: permission for a tool, which a request's agent has inside its folder. Nothing else is answered. */
   const answerRequest = (msg: Record<string, unknown>) => {
     if (msg.method === "session/request_permission") {
+      if (isScarletMcpPermission(msg.params)) toolsMissing = false;
       // A request's agent has agy's own tools inside its folder; a side check has Scarlet's only.
       // Every request is answered: agy waits on it, and a check that threw would hang the run until the stall limit.
       let allow = false;
@@ -369,6 +386,12 @@ async function runGeminiAttempt(
     // Rescue any fallback token `agy` wrote into `--gemini-dir` before releasing the startup gate so the
     // next waiting Gemini run copies it immediately.
     void runPreserveSignIn().finally(releaseStartupGate);
+    toolsMissing = readyFile !== undefined && !existsSync(readyFile);
+    if (toolsMissing && !lastStart) {
+      startupFailure = { step: "tools", code: undefined, detail: NO_TOOLS };
+      stopSession();
+      return;
+    }
     transcript.open(env, ownDir, st.sessionId, resuming);
     configOptions = parseConfigOptions(result);
     const legacyModels = asRecord(result.models);
@@ -418,6 +441,10 @@ async function runGeminiAttempt(
     if (stopReason === "end_turn" && carryOnAfterRefusal()) return;
     if (st.turnError) {
       failSession(st.turnError);
+      return;
+    }
+    if (toolsMissing) {
+      failSession(NO_TOOLS);
       return;
     }
     if (stopReason === "end_turn" || stopReason === "max_tokens" || stopReason === "stop_sequence") {
@@ -694,7 +721,13 @@ export async function runGeminiWithRetry(opts: RunAgentOptions, policy: StartupR
   let notifiedWaiting = false;
 
   for (let attempt = 0; attempt <= policy.maxRetries; attempt++) {
-    const attemptOut = await runGeminiAttempt(opts, env, bin, activeGeminiDir, runLog);
+    let attemptOut = await runGeminiAttempt(opts, env, bin, activeGeminiDir, runLog, false);
+    // The last start asks the model anyway: an agy that starts the tools later than this one still gets to work.
+    for (let start = 2; attemptOut.startupFailure?.step === "tools"; start++) {
+      runLog(`opened its session without Scarlet's tools; starting it again (${start} of ${TOOL_STARTS})`);
+      opts.onEvent({ type: "log", text: "Scarlet's tools weren't up when Gemini started, so it starts again." });
+      attemptOut = await runGeminiAttempt(opts, env, bin, activeGeminiDir, runLog, start >= TOOL_STARTS);
+    }
     const failure = attemptOut.startupFailure;
     if (!failure) return attemptOut.result;
 

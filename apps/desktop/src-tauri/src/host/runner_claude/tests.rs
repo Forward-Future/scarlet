@@ -628,7 +628,7 @@ printf '%s\n' '{done}'
 
 #[test]
 fn gives_a_request_its_own_tools_with_the_shell_sandboxed_and_the_control_files_closed() {
-    let mcp = McpSpec { command: "node".into(), args: vec![], env: BTreeMap::new() };
+    let mcp = McpSpec { command: "node".into(), args: vec![], env: BTreeMap::new(), says_ready: false };
     let ws = Workspace { bin_dir: None, read_dirs: vec!["/Applications/Google Chrome.app".into()] };
     let cmd = build_claude_command(None, None, None, "SYS", "x", None, false, false, Some(&ws), &mcp, "claude", Path::new("/w/.scarlet"));
     let after = |flag: &str| cmd.args[cmd.args.iter().position(|a| a == flag).unwrap() + 1].clone();
@@ -650,7 +650,7 @@ fn gives_a_request_its_own_tools_with_the_shell_sandboxed_and_the_control_files_
 #[test]
 fn gives_a_request_one_kind_of_helper_with_only_its_tools_and_refuses_claude_codes_own() {
     // None until 2026-12-13. Allowing only the helper didn't stop Claude Code's own types: each is refused by name.
-    let mcp = McpSpec { command: "node".into(), args: vec![], env: BTreeMap::new() };
+    let mcp = McpSpec { command: "node".into(), args: vec![], env: BTreeMap::new(), says_ready: false };
     let ws = Workspace { bin_dir: None, read_dirs: vec![] };
     let mut cmd = build_claude_command(None, None, None, "SYS", "x", None, false, false, Some(&ws), &mcp, "claude", Path::new("/w/.scarlet"));
     command::add_helpers(&mut cmd, &["watch_video".into(), "timeline_frame".into()]);

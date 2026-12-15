@@ -13,6 +13,8 @@ export interface McpSpec {
   command: string;
   args: string[];
   env: Record<string, string>;
+  /** This server puts down the file `SCARLET_READY_FILE` names once its agent asks for its tools. */
+  saysReady?: boolean;
 }
 
 export type CodexFallbackReason = "api_key" | "project_config" | "home_unavailable" | "auth_unavailable" | "isolation_unavailable" |

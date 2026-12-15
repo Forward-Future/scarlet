@@ -1706,3 +1706,92 @@ done
     assert!(rest.iter().any(|l| l.starts_with("READ=") && l.contains("\"optionId\":\"allow_once\"")));
     assert!(rest.iter().any(|l| l.starts_with("WRITE=") && l.contains("\"optionId\":\"reject_once\"")));
 }
+
+/// One run with an agy whose session has Scarlet's tools from its `up_on`th start, and whose model uses one when `uses`:
+/// how it ended, what agy did in turn, and how often the run said it starts again.
+#[cfg(unix)]
+async fn run_with_late_tools(up_on: u32, uses: bool, says_ready: bool) -> (RunResult, Vec<String>, usize) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (home, task, did) = (dir.path().join("home"), dir.path().join("task"), dir.path().join("did"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&task).unwrap();
+    let script = dir.path().join("fake-agy");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--gemini-dir" ]; then gemini_dir="$2"; fi
+  shift
+done
+echo start >> '{did}'
+starts=$(grep -c start '{did}')
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"agentCapabilities":{{"_meta":{{"antigravity":{{"systemPrompt":{{"append":true}}}}}}}}}}}}'
+      ;;
+    *'"method":"session/new"'*)
+      if [ -e "$gemini_dir/scarlet-tools-ready" ]; then echo stale >> '{did}'; fi
+      case "$line" in *"$gemini_dir/scarlet-tools-ready"*) ;; *) echo unnamed >> '{did}';; esac
+      if [ "$starts" -ge {up_on} ]; then : > "$gemini_dir/scarlet-tools-ready"; fi
+      echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s-tools","configOptions":[]}}}}'
+      ;;
+    *'"method":"session/prompt"'*)
+      echo prompt >> '{did}'
+      if [ {uses} = 1 ]; then
+        echo '{{"jsonrpc":"2.0","id":91,"method":"session/request_permission","params":{{"toolCall":{{"toolCallId":"t1","name":"call_mcp_tool","kind":"execute","rawInput":{{"ServerName":"scarlet","ToolName":"project_get","Arguments":{{}}}},"args":{{"ServerName":"scarlet","ToolName":"project_get","Arguments":{{}}}}}},"options":[{{"optionId":"allow_once","kind":"allow_once"}},{{"optionId":"reject_once","kind":"reject_once"}}]}}}}'
+        IFS= read -r permission
+      fi
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
+      ;;
+  esac
+done
+"#,
+            did = did.display(),
+            uses = u8::from(uses),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (mut opts, events) = crate::host::runner::testing::options("gemini", &task, Some(script.to_string_lossy().into_owned()));
+    opts.workspace = Some(crate::host::types::Workspace { bin_dir: None, read_dirs: Vec::new() });
+    opts.env.insert("HOME".into(), home.to_string_lossy().into_owned());
+    opts.env.insert("USERPROFILE".into(), home.to_string_lossy().into_owned());
+    opts.mcp.says_ready = says_ready;
+    let res = run_gemini(opts).await;
+    let did = std::fs::read_to_string(&did).unwrap().lines().map(String::from).collect();
+    let restarts = events.lock().unwrap().iter().filter(|e| e.text.contains("starts again")).count();
+    (res, did, restarts)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn starts_again_when_the_session_opened_without_scarlets_tools() {
+    let (res, did, restarts) = run_with_late_tools(2, true, true).await;
+    assert!(res.ok, "unexpected error: {:?}", res.error);
+    assert_eq!(did, ["start", "start", "prompt"]);
+    assert_eq!(restarts, 1);
+    let (_, did, _) = run_with_late_tools(1, true, true).await;
+    assert_eq!(did, ["start", "prompt"]);
+    // A server that doesn't say when it is ready is asked nothing.
+    let (res, did, _) = run_with_late_tools(9, false, false).await;
+    assert!(res.ok, "unexpected error: {:?}", res.error);
+    assert_eq!(did, ["start", "unnamed", "prompt"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fails_with_the_reason_when_scarlets_tools_never_come() {
+    let (res, did, _) = run_with_late_tools(9, false, true).await;
+    assert!(!res.ok);
+    assert!(res.error.unwrap().contains("took too long to start"));
+    assert_eq!(did, ["start", "start", "start", "prompt"]);
+    // The model had them after all.
+    let (res, _, _) = run_with_late_tools(9, true, true).await;
+    assert!(res.ok, "unexpected error: {:?}", res.error);
+}

@@ -982,6 +982,7 @@ export class AgentHost {
         SCARLET_MODEL: task.model ?? this.config.models?.[task.agent],
         SCARLET_WORKDIR: artifacts,
       }),
+      saysReady: true,
     };
     return { systemPrompt, instruction, promptJpeg: prompt.promptJpeg, resumeSession, extendedCacheTtl, plan, helperTools, refusedTool, workspace, promptWithoutShell, cwd, mcp };
   }
