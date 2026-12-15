@@ -6,6 +6,8 @@ import {
   fittedLayerSize,
   hasAnimatedCrop,
   hasAnimatedTransform,
+  heldRanShort,
+  holdsFrame,
   maskFilter,
   needsPerspectiveStage,
   previewCopyHeight,
@@ -27,6 +29,19 @@ it("asks for a full-size picture, not a negative one, when a clip's crops add up
   for (const crop of [{ cropLeft: 0.7, cropRight: 0.6 }, { cropTop: 0.5, cropBottom: 0.5 }, { cropTop: 1, cropBottom: 1 }]) {
     expect(proxyHeightForClip(clip(crop), asset, 1920, 1080)).toBeGreaterThanOrEqual(1080);
   }
+});
+
+it("sets apart only the held pictures that used to end a frame early", () => {
+  const fps = 30;
+  const held = (start: number, end: number) => ({ local0: 0, pos: start / fps, vis: (end - start) / fps, clipDur: (end - start) / fps });
+  const short = (start: number, end: number) => heldRanShort(held(start, end), fps, Math.round((end - start) - 1e-4));
+  // On whole frames, or ending more than half a frame into one, it lasted: its cached sections stand.
+  expect([[0, 10], [3, 9], [0, 10.6], [3.7, 9.6]].map(([a, b]) => short(a!, b!))).toEqual([false, false, false, false]);
+  // The two charts of the 2026-12-15 edit, one that rounded down at both ends, and a sliver at a section's start.
+  expect([[0, 10.408], [3.49, 8.98], [0, 0.408]].map(([a, b]) => short(a!, b!))).toEqual([true, true, true]);
+  expect(holdsFrame(held(0, 0.408), fps)).toBe(true);
+  // Ending within a millisecond of a frame's time is not into it.
+  expect([short(0, 10.02), holdsFrame(held(0, 0.02), fps)]).toEqual([false, false]);
 });
 
 it("asks a moving or zooming clip for the picture its closest pose needs, which a preview may stretch a little", () => {

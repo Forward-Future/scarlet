@@ -15,7 +15,7 @@ import { toneMapRevision } from "./hdr.js";
 import { renderSourceHash } from "./graphicKey.js";
 import { clipLogConversion, LOG_CONVERSION_REVISION } from "./logConversion.js";
 import { fnum } from "./exec.js";
-import { FRAME_CLOCKED, clipPlacement, endsJustPastFrame, endsWithinFrameSlack, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, needsTrimTail, previewCopyHeight, proxyHeightForClip, usesExtendedMotion, videoClockStart, wholeFrameShift } from "./graphTransform.js";
+import { FRAME_CLOCKED, clipPlacement, endsJustPastFrame, endsWithinFrameSlack, fillsFrames, hasAnimatedTransform, heldRanShort, holdsFrame, holdsSample, needsTrimTail, previewCopyHeight, proxyHeightForClip, usesExtendedMotion, videoClockStart, wholeFrameShift } from "./graphTransform.js";
 import { sectionPictureClock } from "./graphOptimize.js";
 import { isMovingAsset, isStillAsset } from "./probe.js";
 import { outputSize, type RenderQuality } from "./render.js";
@@ -144,7 +144,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   // of sound that is heard, from a file that has some.
   const heard = clip.kind === "media" && !freeze && !format.pictureOnly && !track.muted && clip.volume > 0 && !!source && !still &&
     (source.kind === "audio" || source.hasAudio !== false) && !!audioWin && holdsSample(audioWin.duration, settings.sampleRate);
-  if (track.kind !== "audio" && !holdsFrame(p, settings.fps, still || freeze) && !heard) return undefined;
+  if (track.kind !== "audio" && !holdsFrame(p, settings.fps) && !heard) return undefined;
   const { id: _id, label: _label, shot: _shot, timelineIn, ...rest } = clip;
   const placement = { start: fnum(p.pos), end: fnum(p.pos + p.vis), duration: fnum(p.vis) };
   if (rest.kind !== "media") {
@@ -159,7 +159,9 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
     if (format.pictureOnly && visual.kind === "caption") return { ...visual, words: undefined, placement, motion };
     const endSlack = (!format.previousMix && !format.previousPlacement && !format.previousOverlayEnd &&
       visual.kind === "color" && !track.hidden && endsWithinFrameSlack(p, settings.fps)) || undefined;
-    return { ...visual, placement, motion, ...(endSlack ? { endSlack } : {}) };
+    const lastFrame = (visual.kind === "color" && !track.hidden &&
+      heldRanShort(p, settings.fps, Math.ceil(p.vis * settings.fps - 1e-4))) || undefined;
+    return { ...visual, placement, motion, ...(endSlack ? { endSlack } : {}), ...(lastFrame ? { lastFrame } : {}) };
   }
   // The transition into a clip is drawn from `motion`, where it shows; elsewhere it changes nothing.
   delete (rest as Partial<typeof rest> & { transitionIn?: unknown }).transitionIn;
@@ -220,9 +222,11 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
       (!rest.reverse && !rest.speedKeyframes?.length && (asset.previewClock?.videoStart ?? 0) > win!.start))) || undefined;
   // Footage put on the project's frames (filled, or drawn with a smooth transform) ended on the frame nearest its end,
   // so a take that ran less than half a frame into its last frame had nothing there and the frame showed what was under
-  // it. The sections where a take ends so are set apart from the ones cached then; every other clip's key is as it was.
-  const lastFrame = (track.kind === "video" && !track.hidden && !!asset && isMovingAsset(asset) && !freeze &&
-    (frameFill || smoothTransform !== undefined) && endsJustPastFrame(p, settings.fps)) || undefined;
+  // it. A picture that is held could end a frame early too (`heldRanShort`). The sections where one ends so are set
+  // apart from the ones cached then; every other clip's key is as it was.
+  const lastFrame = (track.kind === "video" && !track.hidden && !!asset && (still || freeze
+    ? heldRanShort(p, settings.fps, Math.round(p.vis * settings.fps - 1e-4))
+    : isMovingAsset(asset) && (frameFill || smoothTransform !== undefined) && endsJustPastFrame(p, settings.fps))) || undefined;
   // Unfilled overlays (such as a camera inset at project fps) used to keep their raw end without `- FRAME_SLACK`,
   // and filled ones used an inclusive `between`, leaving a layer drawn for one extra frame when its end landed
   // inside `FRAME_SLACK` past a frame tick. Set only those affected sections apart from previously cached renders.

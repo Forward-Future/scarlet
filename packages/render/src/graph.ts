@@ -552,10 +552,9 @@ async function writeFilterGraph(
       ? localStart + (Math.round(p.pos * fps) / fps - p.pos)
       : localStart;
 
-    // A recorded hold replaces decoded graphic frames. Its position and duration can
-    // both round down, so supply one extra tick and let the overlay window own the cut.
-    // Explicit freezes and stills keep their normal duration.
-    const loopTrim = heldStatic ? `trim=end_frame=${Math.ceil(p.vis * fps) + 1}` : `trim=duration=${fnum(p.vis)}`;
+    // One picture held: a still, a freeze or a recorded hold. Its position and duration can both round down, which
+    // left its last frame empty, so supply one extra tick and let the overlay window own the cut.
+    const loopTrim = `trim=end_frame=${Math.ceil(p.vis * fps - 1e-6) + 1}`;
     if (smooth && (still || freeze)) {
       // Static image or freeze frame: prepare frame 0 once (toneMap, effects, crop, pre-scale, pad).
       // When neither transform nor mask animates, finish the static transform and mask on frame 0
@@ -670,8 +669,8 @@ async function writeFilterGraph(
         clipTime.push(`settb=1/${fnum(clock.rate, 12)}`, `setpts=PTS${signed(clock.start - clock.origin)}`,
           `trim=start_pts=0:end_pts=${clock.end - clock.origin}`);
       } else {
-        const trimDur = fnum(still ? p.vis : p.vis * speed);
-        clipTime.push(sharedStart === undefined ? (trimByEnd ? `trim=end=${trimDur}` : `trim=duration=${trimDur}`)
+        const trimDur = fnum(p.vis * speed);
+        clipTime.push(still ? loopTrim : sharedStart === undefined ? (trimByEnd ? `trim=end=${trimDur}` : `trim=duration=${trimDur}`)
           : `trim=start=${fnum(sharedStart)}:end=${fnum(sharedStart + p.vis)}`);
         clipTime.push(`setpts=(PTS-STARTPTS)${div}${localStart > 0 ? offset(localStart) : ""}`);
       }
@@ -759,6 +758,8 @@ async function writeFilterGraph(
       !tf.base.cropLeft && !tf.base.cropRight && !tf.base.cropTop && !tf.base.cropBottom &&
       !tf.base.cornerRadius && !tf.base.flipX && !tf.base.flipY && !tf.base.borderWidth && !tf.base.shadow;
     const constantAlpha = !opts.singleFrame && !hasAlphaVaryingEffect(trackEffects, true);
+    // A frame longer than it is on, as a still is held (`loopTrim`): the overlay window owns the cut.
+    const lasts = p.vis + 1 / fps;
     let body: string[];
     let canvasAligned = false;
     if (tf.mask && identity) {
@@ -789,7 +790,7 @@ async function writeFilterGraph(
     const once = !opts.singleFrame && p.vis * fps > 1 && (!identity || tf.mask || effects.length) &&
       !tf.base.shadow && staticOnStill(trackEffects ?? []);
     const chain = [
-      `color=c=${ffColor(clip.color, clip.opacity)}:s=${W}x${H}:r=${fnum(fps)}:d=${fnum(p.vis)}`,
+      `color=c=${ffColor(clip.color, clip.opacity)}:s=${W}x${H}:r=${fnum(fps)}:d=${fnum(lasts)}`,
       "format=yuva420p",
       ...(once ? ["trim=end_frame=1"] : []),
       ...effects,
@@ -799,8 +800,8 @@ async function writeFilterGraph(
     if (once) {
       // Keep the colour source's exact stopping rule on its own frame clock: a tick
       // rounded to microseconds must precede the duration, even at a fractional cut.
-      const micros = Math.round(Number(fnum(p.vis)) * 1e6);
-      chain.push(`tpad=stop_mode=clone:stop=${Math.ceil(p.vis * fps)}`, `select='lt(round(t*1000000),${micros})'`);
+      const micros = Math.round(Number(fnum(lasts)) * 1e6);
+      chain.push(`tpad=stop_mode=clone:stop=${Math.ceil(lasts * fps)}`, `select='lt(round(t*1000000),${micros})'`);
     }
     if (p.pos > 0) chain.push(`setpts=PTS+round(${fnum(p.pos)}/TB)`);
     // A colour can be the picture a transition leaves: it fades, dips or moves on the output clock as footage does.
@@ -1016,7 +1017,7 @@ async function writeFilterGraph(
       const reversed = Boolean(clip.reverse) && !freeze;
       const ramped = !freeze && Boolean(clip.speedKeyframes?.length);
       const clipEffects = track.effects?.length ? [...clip.effects, ...track.effects] : clip.effects;
-      const wantVideo = showVideo && asset.kind !== "audio" && holdsFrame(p, fps, still || freeze);
+      const wantVideo = showVideo && asset.kind !== "audio";
       const speed = clip.speed ?? 1;
       const win = mediaSourceWindow(clip, p.local0, p.vis);
       const audioWindow = heard && heard !== p ? mediaSourceWindow(clip, heard.local0, heard.vis) : win;

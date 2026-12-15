@@ -122,10 +122,17 @@ export function previewCopyHeight(needed: number): number {
 
 /** Whether a placed clip has a frame of the range to draw. One there for half a frame or more always did. A shorter
  * one does when a frame's time falls inside it: a take that runs a fraction of a frame into a section is still the
- * picture on the section's first frame, which the take after it does not draw. A still's length is counted in whole
- * frames, so less than half of one is none of it. The graph and its cache key share this. */
-export function holdsFrame(p: Placement, fps: number, still = false): boolean {
-  return p.vis >= 0.5 / fps || (!still && Math.ceil((p.pos - FRAME_SLACK) * fps) / fps < p.pos + p.vis - FRAME_SLACK);
+ * picture on the section's first frame, which the take after it does not draw. The graph and its cache key share this. */
+export function holdsFrame(p: Placement, fps: number): boolean {
+  return p.vis >= 0.5 / fps || Math.ceil((p.pos - FRAME_SLACK) * fps) / fps < p.pos + p.vis - FRAME_SLACK;
+}
+
+/** Whether a still, a held frame or a colour used to run out before the last frame that is its own. Its length was
+ * counted in whole frames (`frames`) from the frame nearest its start, so one ending partway into a frame could leave
+ * that frame showing what was under it: a one-frame flash before the next picture. It is now held a frame longer and
+ * the overlay's window ends it. The graph's cache key uses this to set those sections apart. */
+export function heldRanShort(p: Placement, fps: number, frames: number): boolean {
+  return Math.round(p.pos * fps - 1e-4) + frames <= Math.ceil((p.pos + p.vis - FRAME_SLACK) * fps) - 1;
 }
 
 /** Whether a placed clip ends a little way into a frame of its own: more than `FRAME_SLACK` past the frame's time and

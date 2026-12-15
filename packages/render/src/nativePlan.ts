@@ -253,7 +253,6 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
       if (!asset) return fallback("missing asset");
       if (asset.kind === "audio" || clip.opacity === 0) continue;
       const still = isStillAsset(asset), held = still || !!clip.freezeFrame;
-      if (!holdsFrame(p, fps, held)) continue;
       if (clip.reverse || clip.speedKeyframes?.length) return fallback("reverse or speed ramp");
       if (clip.blendMode && clip.blendMode !== "normal") return fallback("blend mode");
       const effect = clip.effects.find(changesPicture) ?? track.effects?.find(changesPicture);
@@ -323,10 +322,7 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
         : usesCanvasStage(tf) ? Math.floor(p.pos * fps + .001)
         : fillsFrames(clip, asset, fps) ? wholeFrameShift(clip, asset, p, fps) ?? p.pos * fps
         : Math.round(p.pos * fps);
-      // A recorded hold represents the same pictures as normal decoding through
-      // the last visible tick. Only stills and explicit freezes round their duration.
-      const end = held ? Math.min(last, shift + Math.round(precision(p.vis) * fps)) : last;
-      for (let i = first; i < end; i++) {
+      for (let i = first; i < last; i++) {
         if (covered[i]) continue;
         const elapsed = Math.max(0, i - shift) / fps;
         const local = looped ? Math.max(0, start + i / fps - clip.timelineIn) : p.local0 + elapsed;

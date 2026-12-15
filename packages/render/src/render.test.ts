@@ -1358,6 +1358,35 @@ describe("render", () => {
       }
     });
 
+    it("holds a still, a held frame or a colour through its last frame, wherever in a frame it ends", async () => {
+      // Two chart pictures met 0.4 of a frame into one: the first was counted out a frame early and the second starts
+      // on the frame after, so the frame between them showed only what was under them (2026-12-15).
+      const movie = { id: "blue", kind: "video" as const, name: "blue", path: "blue.mp4", duration: 4, fps: 30, width: 64, height: 64, hasAudio: false, hasAlpha: false };
+      stills.media = [{ id: "red", kind: "image", name: "red.png", path: "red.png", hasAlpha: false }, movie];
+      const keyframes = [{ time: 0, transform: { scale: 1 } }, { time: 0.3, transform: { scale: 1.2 } }];
+      // Where the first starts and the two meet, in frames; the frame in which they meet is the first one's.
+      for (const [start, cut] of [[0, 10.408], [0, 10.6], [3.4, 9.1], [3.49, 8.98], [3.7, 9.3]] as const) {
+        const from = start / 30, to = cut / 30, first = Math.ceil(start), firstNext = Math.ceil(cut);
+        const shown = ".".repeat(first) + "r".repeat(firstNext - first) + "b".repeat(20 - firstNext);
+        const next = makeMediaClip("blue", 1, 1 + (20 - cut) / 30, to, { freezeFrame: true });
+        const colour = { id: "colour", kind: "color" as const, timelineIn: from, timelineOut: to, color: "#FF0000", opacity: 1, enabled: true };
+        for (const [name, held] of [
+          ["still", makeMediaClip("red", 0, to - from, from)],
+          ["moving still", makeMediaClip("red", 0, to - from, from, { keyframes })],
+          ["colour", colour],
+        ] as const) {
+          const timeline = edit(track([held, next]));
+          expect([name, start, cut, centres(await pictures(stills, timeline, { start: 0, end: 20 / 30 }))]).toEqual([name, start, cut, shown]);
+          // A section that begins inside the frame the two meet in has only that sliver of the first.
+          const late = firstNext - 1;
+          expect([name, start, cut, centres(await pictures(stills, timeline, { start: late / 30, end: 20 / 30 }))]).toEqual([name, start, cut, shown.slice(late)]);
+        }
+      }
+      // A held frame of footage ends the same way, over the black background.
+      const frozen = edit(track([makeMediaClip("blue", 1, 1 + 5.7 / 30, 3.4 / 30, { freezeFrame: true })]));
+      expect(centres(await pictures(stills, frozen, { start: 0, end: 15 / 30 }))).toBe("....bbbbbb.....");
+    });
+
     it("holds an AVIF or HEIC photo, which FFmpeg opens as a movie rather than as an image", async (ctx) => {
       // A phone's photos are HEIC; AVIF is the same container. The image reader's loop option is unknown to it.
       const encoders = await ffmpeg.ffmpegEncoders();
@@ -1458,9 +1487,9 @@ describe("render", () => {
             `[4:v]trim=duration=1.266667,setpts=(PTS-STARTPTS),${fit},setpts=PTS+2.733333/TB[v12]`,
             `[s10][v12]${over}:enable='gte(t,2.732333)*lt(t,3.999)'[s13]`,
             `[5:a]${sound("1.266667")},${stereo},adelay=131200S:all=1[a14]`,
-            `color=c=0x00FF00@0.5:s=64x64:r=30:d=0.333333,format=yuva420p,${fit},setpts=PTS+round(0.166667/TB)[c15]`,
+            `color=c=0x00FF00@0.5:s=64x64:r=30:d=0.366667,format=yuva420p,${fit},setpts=PTS+round(0.166667/TB)[c15]`,
             `[s13][c15]${over}:enable='gte(t,0.165667)*lt(t,0.499)'[s16]`,
-            `[6:v]setsar=1,${fit},loop=loop=-1:size=1:start=0,settb=AVTB,setpts=N/30/TB,fps=30,trim=duration=0.333333,setpts=(PTS-STARTPTS),setpts=PTS+round(0.833333/TB)[v17]`,
+            `[6:v]setsar=1,${fit},loop=loop=-1:size=1:start=0,settb=AVTB,setpts=N/30/TB,fps=30,trim=end_frame=11,setpts=(PTS-STARTPTS),setpts=PTS+round(0.833333/TB)[v17]`,
             `[s16][v17]${over}:enable='gte(t,0.832333)*lt(t,1.165667)'[s18]`,
             `[7:v]trim=duration=0.333333,setpts=(PTS-STARTPTS),${fit},fade=t=out:st=0.233333:d=0.1:alpha=1,setpts=PTS+3.166667/TB[v19]`,
             `[s18][v19]${over}:enable='gte(t,3.165667)*lt(t,3.499)'[s20]`,
@@ -1479,8 +1508,8 @@ describe("render", () => {
           "-ss 1.433333 -t 0.833333 -i red.mp4 -ss 2 -t 0.333333 -i red.mp4",
         ]);
         expect(parts.map(part => createHash("sha256").update(part.graph).digest("hex"))).toEqual([
-          "d313164cfe1637c48b1ae1bd729f202b3a2176d6eba619cd220c4e714a77d155",
-          "4c1e9045e818568c9d60d70c51614b3b520bf2654906321d533edba990f821ca",
+          "b8164e6e6d6bb1aa5473aa79dab03affdd5f15d68c805510369637fcad2c2fbb",
+          "29ef862415e96415454391d447f0fd94e3a86b6910519df819fdc685894bf3b2",
           "67bb43a1c8460794310fb5f92abc01ea23fb612364e6b5d17a5bc13c5c698a19",
           "41b6d2195b5107405ed6dae5eeb6915fafb191042b547c3143de58d45a7edaf1",
           "f8851f861fde99c5cbda0ba773eeac5967b48763aeab12bf6d768e44df4fc3a1",
@@ -1653,21 +1682,24 @@ describe("render", () => {
       expect([await lit({ start: 3, end: 3.5 }), await lit({ start: 3.5, end: 4 })]).toEqual([whole.slice(0, 15), whole.slice(15)]);
     });
 
-    it("ends a still on its last whole frame, in whichever section the frame after it falls", async () => {
+    it("holds a still on its last frame when a section starts on that frame", async () => {
       const take = { id: "blue", kind: "video" as const, name: "blue", path: "blue.mp4", duration: 4, fps: 30, width: 64, height: 64, hasAudio: false, hasAlpha: false };
       const sections = [{ start: 3, end: 3.5 }, { start: 3.5, end: 4 }];
       for (const name of ["red.png", "blink.gif", "one.mp4"]) {
         const kind = name === "blink.gif" ? "graphic" : "image";
         stills.media = [take, { id: "still", kind, name, path: name, hasAlpha: kind === "graphic" }];
-        // A still's length is counted in whole frames: from frame 95 to a third of the way into frame 105 is ten, and frame 105 is the take's.
+        // As a caption or a take does, it keeps the frame it ends in: a third of the way into frame 105.
         const timeline = edit(track([makeMediaClip("blue", 0, 4, 0)]), track([makeMediaClip("still", 0, 10.35 / 30, 95 / 30)]));
         const whole = centres(await pictures(stills, timeline, { start: 3, end: 4 }));
-        expect([name, whole]).toEqual([name, "b".repeat(5) + "r".repeat(10) + "b".repeat(15)]);
+        expect([name, whole]).toEqual([name, "b".repeat(5) + "r".repeat(11) + "b".repeat(14)]);
         const parts: string[] = [];
         for (const range of sections) parts.push(centres(await pictures(stills, timeline, range)));
         expect([name, parts]).toEqual([name, [whole.slice(0, 15), whole.slice(15)]]);
-        // The section from frame 105 has nothing of the still to show, so it does not read it.
-        const graph = await buildFilterGraph(stills, timeline, sections[1]!, { mediaRoot: dir, pictureOnly: true });
+        // Ending within a millisecond of the frame's time, it has none of it: that frame is the take's, and the
+        // section from there does not read the still.
+        const short = edit(track([makeMediaClip("blue", 0, 4, 0)]), track([makeMediaClip("still", 0, 10.02 / 30, 95 / 30)]));
+        expect([name, centres(await pictures(stills, short, { start: 3, end: 4 }))]).toEqual([name, "b".repeat(5) + "r".repeat(10) + "b".repeat(15)]);
+        const graph = await buildFilterGraph(stills, short, sections[1]!, { mediaRoot: dir, pictureOnly: true });
         try { expect([name, graph.inputs.map(input => path.basename(input))]).toEqual([name, ["blue.mp4"]]); }
         finally { await graph.cleanup(); }
       }
@@ -2567,15 +2599,15 @@ describe("render", () => {
       const timeline = takes(105.35, still, "camera");
       return sections.flatMap(range => [segmentKey(project, timeline, range, preview), segmentKey(project, timeline, range, delivery)]).map((key, i) => key === previous[i]);
     };
-    // A still is drawn for whole frames, and a third of one is none.
+    // A still or a GIF's picture keeps the frame it ends in, as a take does. The second section was cached without it.
     expect(kept("still", [
       "1d272101f9d2a7b5fc126e9a725677ac9a3595a4b23afc2916ed97eb61eaccaa", "0dfa1926cc3814b26bebdd52365f33b68ad6c6d7e0f98cd33277c8482efc02c1",
       "f0b3868246fa6e4a88657dfc99ece3f5a447a385e29088053e685898e7e7ea87", "4486a5a644bf6c20968e62cbd3bb40f3b82a1876e298349c0a4508d170e2b4bc",
-    ])).toEqual([true, true, true, true]);
+    ])).toEqual([true, true, false, false]);
     expect(kept("gif", [
       "2daed0664cb1a80cbd2b21fc83dd775389105469ceee016b0abcc7a0d0aea151", "d061457157a07d202d35d7943fbf6c9610f25b07ed59bd84ec0b4c7d81d333a8",
       "f0b3868246fa6e4a88657dfc99ece3f5a447a385e29088053e685898e7e7ea87", "4486a5a644bf6c20968e62cbd3bb40f3b82a1876e298349c0a4508d170e2b4bc",
-    ])).toEqual([true, true, true, true]);
+    ])).toEqual([true, true, false, false]);
     // A clip that starts a fraction of a frame before the first section ends has no frame there. A silent take or a still has no sound
     // either. At 48 kHz, 10 µs rounds to zero samples, but 10.45 µs reaches the last sample of this section.
     const firstKey = (frame: number, second: string, both: boolean) => {
