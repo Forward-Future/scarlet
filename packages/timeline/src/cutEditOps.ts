@@ -31,14 +31,20 @@ interface LocatedJoin {
 
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-/** Locate a clean cut join near `at` on `tl` (after straightening join crossfades), or list the nearest join if none matches. */
+/**
+ * Locate a clean cut join near `at` on `tl` (after straightening join crossfades), or list the nearest join if none matches.
+ * A time anywhere in a join's own crossfade names that join: the checks that send a model here give a join by where its
+ * incoming sound starts, half the crossfade before the cut, and one frame's tolerance refused that by a rounded millisecond.
+ */
 function locateCutJoin(tl: Timeline, at: number, fps: number, media?: readonly MediaAsset[]): { join?: LocatedJoin; nearest?: number } {
   const near = 0.5 / fps;
   const tol = Math.max(1 / fps, 0.025);
   const duration = timelineDuration(tl);
   const assets = media ? new Map(media.map(a => [a.id, a])) : undefined;
   const tracks = straightenJoinFades(tl, fps);
-  const candidates: Array<LocatedJoin & { isVideo: boolean }> = [];
+  // Where each clip's sound starts and ends with its crossfades, before they were straightened.
+  const laid = new Map(tl.tracks.flatMap(t => t.clips.map(c => [c.id, c] as const)));
+  const candidates: Array<LocatedJoin & { isVideo: boolean; reach?: number }> = [];
 
   for (const track of tracks) {
     const isVideo = track.kind === "video";
@@ -61,7 +67,8 @@ function locateCutJoin(tl: Timeline, at: number, fps: number, media?: readonly M
       if (Math.abs(next.timelineIn - cEnd) > 1 / fps) continue;
       const missing = (next.sourceIn - c.sourceOut) / c.speed;
       if (missing <= near) continue;
-      candidates.push({ at: next.timelineIn, length: missing, kind: "interior", left: c, right: next, speed: c.speed, isVideo });
+      const cut = next.timelineIn, reach = Math.max(0, clipEnd(laid.get(c.id) ?? c) - cut, cut - (laid.get(next.id) ?? next).timelineIn);
+      candidates.push({ at: cut, length: missing, kind: "interior", left: c, right: next, speed: c.speed, isVideo, reach });
     }
   }
   if (!candidates.length) return {};
@@ -71,7 +78,8 @@ function locateCutJoin(tl: Timeline, at: number, fps: number, media?: readonly M
     return da - db;
   });
   const best = candidates[0]!;
-  if (Math.abs(best.at - at) <= tol) return { join: best };
+  const reach = Math.max(0, ...candidates.filter(c => Math.abs(c.at - best.at) <= near).map(c => c.reach ?? 0));
+  if (Math.abs(best.at - at) <= tol + reach) return { join: best };
   return { nearest: best.at };
 }
 

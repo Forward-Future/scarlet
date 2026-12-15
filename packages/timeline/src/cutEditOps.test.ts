@@ -100,6 +100,16 @@ describe("expandCutEdits", () => {
     const restored = applyOps(before, ops as Parameters<typeof applyOps>[1]);
     expect(clipEnd(restored.tracks[0]!.clips[0]!)).toBeCloseTo(18, 5);
 
+    // A check gives a join by where its incoming sound starts, half the crossfade early and rounded: a frame of
+    // tolerance missed that by a hair, and two tries went on reading the right time back out of the refusal.
+    for (const frames of [2, 6]) {
+      const tl = crossfadeJoins(before, undefined, [10, 16], frames / FPS).timeline;
+      const heard = 10 - frames / 2 / FPS;
+      expect(tl.tracks.flatMap(t => t.clips).some(c => Math.abs(c.timelineIn - heard) < 1e-6)).toBe(true);
+      const { edits } = expandCutEdits(tl, undefined, FPS, [{ op: "restoreCut", at: Math.floor(heard * 1000) / 1000 }]);
+      expect(edits[0]).toMatchObject({ at: 10, restored: true });
+    }
+
     expect(() => expandCutEdits(before, undefined, FPS, [{ op: "restoreCut", at: 13 }]))
       .toThrow(/No cut join at 13\.00 s\. The nearest cut join is at 10\.000 s\./);
   });
