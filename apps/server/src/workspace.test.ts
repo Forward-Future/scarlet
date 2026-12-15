@@ -4296,9 +4296,34 @@ it("lists a word a listener heard break off in the finished edit until it is cut
   expect(ctx.repos.tasks.get(pass.id)!.repeatAudit).toMatchObject({ remaining: found.remaining, noFindings: false,
     left: expect.arrayContaining([{ id: found.slips[0].id, kind: "slip", start: 3.5, end: 3.9, what: "A word breaks off: “And then the big bomb dropped. All— the major labs put out a”" }]) });
   expect((await api("POST", projectsPath() + `/tasks/${pass.id}/repeat-audit`, { version, keep: [{ id: "slip-unknown", reason: "Meant." }] })).status).toBe(400);
-  const kept = await check({ keep: [{ id: found.slips[0].id, reason: "He says it for effect." }] });
+  // A cut staged beside it leaves it playing. One that takes it settles it while the cut waits.
+  const stage = async (start: number, end: number) => (await (await api("POST", projectsPath() + "/dialogue-cuts", { taskId: pass.id, fromVersion: version, description: "Cut the start",
+    cuts: [{ start, end, review: true, reason: "A false start." }] })).json()).changes[0] as Change;
+  const beside = await stage(2.5, 3.5);
+  expect((await check({})).slips).toMatchObject([{ id: found.slips[0].id }]);
+  expect((await api("POST", `/changes/${beside.id}/reject`)).status).toBe(200);
+  const over = await stage(3.4, 4);
+  expect((await check({})).slips).toBeUndefined();
+  expect((await api("POST", `/changes/${over.id}/reject`)).status).toBe(200);
+  // What a hand-off of the pass kept, the pass isn't asked about again.
+  const handOff = createTask(ctx, { projectId: project.id, kind: "hand_off", agent: "codex", instruction: "Settle the joins", context: { checksTaskId: pass.id }, createdBy: { type: "agent", name: "codex", taskId: pass.id } });
+  appendTaskEvent(ctx, handOff, { type: "log", text: "", data: { kind: "repeat_kept", version, ids: ["slip-other"], decisions: [] } });
+  expect((await check({})).slips).toMatchObject([{ id: found.slips[0].id }]);
+  const settled = appendTaskEvent(ctx, handOff, { type: "log", text: "", data: { kind: "repeat_kept", version, ids: [found.slips[0].id], decisions: [] } });
+  expect((await check({})).slips).toBeUndefined();
+  ctx.db.prepare("DELETE FROM task_events WHERE id = ?").run(settled.id);
+  // Kept by a pass that can hear and never listened there: it stays kept, and the pass and the final review are told.
+  const kept = await check({ listenSeconds: 60, keep: [{ id: found.slips[0].id, reason: "He says it for effect." }] });
   expect(kept.slips).toBeUndefined();
   expect(kept.remaining).toBe(first.remaining);
+  expect(kept.keptUnheard).toEqual([{ id: found.slips[0].id, at: 3.5, heard: found.slips[0].heard }]);
+  const slipsLeft = () => ctx.repos.tasks.get(pass.id)!.repeatAudit!.left?.filter(l => l.kind === "slip") ?? [];
+  expect(slipsLeft()).toMatchObject([{ id: found.slips[0].id, what: expect.stringContaining("kept without hearing it") }]);
+  // Once it has heard the edit play there, the keep is its own decision. A run that can't hear is never told.
+  appendTaskEvent(ctx, ctx.repos.tasks.get(pass.id)!, { type: "log", text: "", data: { kind: "edit_heard", confirmed: true, version, from: 1, to: 6 } });
+  const again = await check({ listenSeconds: 60, keep: [{ id: found.slips[0].id, reason: "He says it for effect." }] });
+  expect(again.keptUnheard).toBeUndefined();
+  expect(slipsLeft()).toEqual([]);
 });
 
 it("lists each join that divides a sentence until it is repaired or kept with its reason, and finishes a pass that says done over one", async () => {
@@ -8084,6 +8109,25 @@ it("checks the final pause ranges against speech and keeps a short word between 
   expect(saved.status).toBe(201);
   const applied = ctx.repos.changes.get((await saved.json()).changes[0].id)!;
   expect(applied.ops).toMatchObject([{ start: expect.closeTo(5 + 2 / 30), end: 6 }, { start: 4, end: 5 }]);
+});
+
+it("trims a pause up to the words at its edges, and says which stayed", async () => {
+  const { ctx } = workspace;
+  const { base } = dialoguePassInParts();
+  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/tighten-pauses-here",
+    context: { version: base, time: 5 }, createdBy: { type: "human", name: "Editor" } });
+  // An aligner squeezed “I will make” against the line before the silence, and timed “so” a little early.
+  const words = [{ text: "threat.", start: 3.6, end: 3.94 }, { text: "I", start: 3.94, end: 4.08 }, { text: "will", start: 4.08, end: 4.08 },
+    { text: "make", start: 4.08, end: 4.08 }, { text: "so", start: 6.9, end: 7.06 }];
+  ctx.repos.transcripts.put({ id: "mic-words", projectId: project.id, mediaId: "mic", segments: [{ id: "s", text: "", start: 3.6, end: 7.06, words }] });
+  const submit = (start: number, end: number) => api("POST", projectsPath() + "/dialogue-cuts", { taskId: task.id, fromVersion: base, description: "Tighten the pause.",
+    range: { start: 4, end: 8 }, cuts: [{ kind: "pause", start, end, review: false, reason: "Shorten the wait." }] });
+  const saved = await submit(4, 7);
+  expect(saved.status).toBe(201);
+  const receipt = await saved.json();
+  expect(ctx.repos.changes.get(receipt.changes[0].id)!.ops).toEqual([{ op: "rippleDelete", start: expect.closeTo(4.1), end: expect.closeTo(6.9) }]);
+  expect(receipt.slivers).toEqual([{ asked: { start: 4, end: 7 }, saved: { start: 4.1, end: 6.9 },
+    why: "Its start moved 100 ms later so “I will make” stays. Its end moved 100 ms earlier so “so” stays." }]);
 });
 
 it("limits each part of a local pause task to its first passage and finishes without a whole-edit repeat check", async () => {

@@ -2137,6 +2137,36 @@ describe("hearing and seeing the edit itself", () => {
       // A later page of the same check starts no listening of its own.
       await ok(c, "dialogue_check_repeats", { version: "v7", offset: 25 });
       expect(audits().at(-1)).not.toHaveProperty("hearSeconds");
+      // One that records what was kept starts what is still to hear, and doesn't wait for it.
+      await ok(c, "dialogue_check_repeats", { version: "v7", keep: [{ id: "slip-1", reason: "He says it on purpose." }] });
+      expect(audits().at(-1)!.hearSeconds).toBe(0);
+    } finally { await c.close(); mock.state.project.head = pristine.head; }
+  });
+
+  it("answers a closing check that outlasts its call, and hands over what it found on the next one", async () => {
+    const audits = () => sent("/projects/prj_test/tasks/edit-task/repeat-audit").length, before = audits();
+    const repeat = { id: "r1", phrase: "the reason", first: { start: 1, end: 2 }, second: { start: 3, end: 4 }, before: "", after: "", atJoin: false, occurrences: { first: {} } };
+    let finish: (() => void) | undefined;
+    mock.state.extra = (req, res) => {
+      if (!req.path.endsWith("/repeat-audit")) return false;
+      finish = () => reply(res, { version: (req.body as { version: string }).version, heard: 1, staged: 0, remaining: 1, repeats: [repeat] });
+      return true;
+    };
+    mock.state.project.head = "v7";
+    // A harness that ends a call after seven seconds, with five of them kept for the answer itself.
+    const c = await connect({ taskId: "edit-task", capabilities: { toolWaitSeconds: 7 } });
+    try {
+      const read = async () => JSON.parse((await ok(c, "dialogue_check_repeats", { version: "v7" })).content[0]!.text as string);
+      expect(await read()).toMatchObject({ version: "v7", status: "reading", next: expect.stringContaining("Call again with the same arguments") });
+      expect(audits()).toBe(before + 1);
+      finish!();
+      expect(await read()).toMatchObject({ version: "v7", remaining: 1, repeats: [{ id: "r1", removable: ["first"] }] });
+      expect(audits()).toBe(before + 1);
+      // It was handed over once: the next check reads the edit afresh.
+      const again = read();
+      await vi.waitFor(() => expect(audits()).toBe(before + 2));
+      finish!();
+      expect(await again).toMatchObject({ remaining: 1 });
     } finally { await c.close(); mock.state.project.head = pristine.head; }
   });
 

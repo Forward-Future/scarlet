@@ -139,10 +139,9 @@ function closingLeftOn(ctx: Ctx, task: Task, head: Timeline, fps: number): Closi
   });
 }
 
-/** Picture or repeat ids the editing run explicitly kept with a reason during its closing checks. */
+/** Picture or repeat ids the editing run or a hand-off of it explicitly kept with a reason during its closing checks. */
 function keptClosingIds(ctx: Ctx, task: Task): Set<string> {
-  const attempts = runAttempts(task.projectId, runRoot(task));
-  const ids = ctx.repos.tasks.select(attempts.where, attempts.params).map(t => t.id);
+  const ids = runTaskIds(ctx, task);
   if (!ids.length) return new Set();
   const rows = ctx.db.prepare(`SELECT json_extract(json,'$.data') AS data FROM task_events
     WHERE task_id IN (SELECT value FROM json_each(?)) AND json_extract(json,'$.data.kind') = 'repeat_kept'`).all(JSON.stringify(ids)) as { data: string }[];

@@ -20,8 +20,9 @@ import { round3 } from "../util.js";
 import { placements } from "./dialogueRepeatAudit.js";
 import { matchWords } from "./editReadBack.js";
 import { mediaHelperFor } from "./helperModels.js";
+import type { HeardStretch } from "./joinsHeard.js";
 import { helperAnswer, listenFor, type ListenAsk } from "./listening.js";
-import { runRoot } from "./runAttempts.js";
+import { runAttempts, runRoot } from "./runAttempts.js";
 import { cancelTask, FINISHED_TASK } from "./tasks.js";
 import { repairsFindings, runTaskIds } from "./watchReviewCheck.js";
 
@@ -33,14 +34,22 @@ const PASSAGE = 2 * SOURCE_AUDIO_MOST;
 const OVERLAP = 3;
 /** Seconds either side of where one of a passage's files ends and the next begins: a word cut in two there breaks off in both. */
 const FILE_EDGE = 0.4;
-/** Words at the edge of a passage, where it cuts into the speech and the last of them always breaks off. */
+/** Words at an edge of a passage that speech runs across, where it cuts a word in two. */
 const EDGE_WORDS = 3;
+/** Seconds from a passage's edge a word can be and still count as reaching it: a transcript's times are that far off. */
+const REACHES = 0.3;
 /** Fewer unheard words than this aren't worth a listen: an edge moved out, not a line put back. */
 const LEAST_WORDS = 3;
 /** Times one passage is asked for again after its listener failed. */
 const TRIES = 2;
 /** Words shown either side of a slip. */
 const AROUND = 6;
+/** Seconds either side of a slip that have to play as they did when it was heard. */
+const BESIDE = 0.5;
+/** Seconds of the edit heard again either side of a place that changed, so a listener hears it in its line. */
+const CONTEXT = 3;
+/** Two stretches of footage this close at each end, in seconds, sound alike. */
+const ALIKE = 0.03;
 
 interface WrittenWord { text: string; token: string; cut: boolean }
 
@@ -64,7 +73,7 @@ export interface FoundSlip { mediaId: string; source: TimeRange; token: string; 
 /** The words that break off in what a listener wrote of a passage, placed by the words of the transcript around them. */
 export function slipsIn(answer: string, played: readonly PlayedWord[], passage: TimeRange, duration: number): FoundSlip[] {
   const written = writtenWords(answer);
-  const near = played.filter(w => w.end > passage.start - 0.3 && w.start < passage.end + 0.3);
+  const near = played.filter(w => w.end > passage.start - REACHES && w.start < passage.end + REACHES);
   // Read from the end: where the transcript has one “the” for “the— the model”, it is the one the line goes on from.
   const back = <T,>(list: readonly T[]) => [...list].reverse();
   const { inA, inB } = matchWords(back(written).map(w => w.token), back(near).map(w => w.token));
@@ -76,7 +85,11 @@ export function slipsIn(answer: string, played: readonly PlayedWord[], passage: 
     return undefined;
   };
   const files = Array.from({ length: Math.ceil((passage.end - passage.start) / SOURCE_AUDIO_MOST) - 1 }, (_, k) => passage.start + (k + 1) * SOURCE_AUDIO_MOST);
-  const first = passage.start > 0.05 ? EDGE_WORDS : 0, end = written.length - (passage.end < duration - 0.05 ? EDGE_WORDS : 0);
+  // A passage that starts in the quiet before a line hears its first word whole: “All—” can be what a line opens on.
+  const cutInto = (edge: number) => edge > 0.05 && edge < duration - 0.05 && near.some(w => w.start < edge + REACHES && w.end > edge - REACHES);
+  // Where it stops, the transcript can lack what is being said: the last word it hears can always be half a word.
+  const first = cutInto(passage.start) ? EDGE_WORDS : 0, end = written.length - (cutInto(passage.end) ? EDGE_WORDS : passage.end < duration - 0.05 ? 1 : 0);
+  const rate = (w: PlayedWord) => w.end > w.start ? (w.source.end - w.source.start) / (w.end - w.start) : 1;
   return written.flatMap((w, i): FoundSlip[] => {
     if (!w.cut || i < first || i >= end) return [];
     const heard = written.slice(Math.max(0, i - AROUND), i + AROUND + 1).map(x => x.text).join(" ");
@@ -84,11 +97,13 @@ export function slipsIn(answer: string, played: readonly PlayedWord[], passage: 
     const from = own?.start ?? before?.end ?? after?.start ?? 0, to = own?.end ?? after?.start ?? from;
     if (files.some(edge => edge > from - FILE_EDGE && edge < to + FILE_EDGE)) return [];
     if (own) return [{ mediaId: own.mediaId, source: own.source, token: w.token, heard, word: own.index }];
-    // The transcript doesn't have it: it sits between the words either side of it, or at the join between them.
+    // The transcript doesn't have it: it sits between the words either side of it, or at the join between them. One
+    // microphone's clip can run on for minutes while the next word is said on another: no further than that word.
+    const wait = Math.max(0, (after?.start ?? passage.end) - (before?.end ?? passage.start));
     const spaces = before && after && before.clip === after.clip
       ? [{ mediaId: before.mediaId, start: before.source.end, end: after.source.start }]
-      : [...(before ? [{ mediaId: before.mediaId, start: before.source.end, end: before.clipSource.end }] : []),
-        ...(after ? [{ mediaId: after.mediaId, start: after.clipSource.start, end: after.source.start }] : [])];
+      : [...(before ? [{ mediaId: before.mediaId, start: before.source.end, end: Math.min(before.clipSource.end, before.source.end + wait * rate(before)) }] : []),
+        ...(after ? [{ mediaId: after.mediaId, start: Math.max(after.clipSource.start, after.source.start - wait * rate(after)), end: after.source.start }] : [])];
     const space = spaces.sort((a, b) => (b.end - b.start) - (a.end - a.start))[0];
     return space ? [{ mediaId: space.mediaId, source: { start: space.start, end: Math.max(space.start, space.end) }, token: w.token, heard }] : [];
   });
@@ -144,16 +159,44 @@ function footageOf(project: Project, tl: Timeline, passage: TimeRange): Array<Ti
   });
 }
 
-/** Where on `tl` a slip still plays: at least half of the word, or of the space it was heard in. */
-function playsAt(project: Project, tl: Timeline, slip: FoundSlip): number[] {
-  const { start, end } = slip.source, length = end - start;
+/** Where a version plays a stretch of a recording, at least half of it, in timeline seconds. */
+function playsAt(project: Project, tl: Timeline, { mediaId, source: { start, end } }: Pick<FoundSlip, "mediaId" | "source">): TimeRange[] {
+  const length = end - start;
   const at = placements(project, tl).flatMap(({ clip, source }) => {
-    if (clip.mediaId !== slip.mediaId) return [];
+    if (clip.mediaId !== mediaId) return [];
     const from = Math.max(start, source.start), to = Math.min(end, source.end);
     const plays = length > 0.02 ? to - from >= length / 2 : start >= source.start - 0.02 && start <= source.end + 0.02;
-    return plays ? [round3(sourceToTimeline(clip, from))] : [];
-  }).sort((a, b) => a - b);
-  return at.filter((t, i) => i === 0 || t - at[i - 1]! > 0.1);
+    return plays ? [{ start: round3(sourceToTimeline(clip, from)), end: round3(sourceToTimeline(clip, Math.max(from, to))) }] : [];
+  }).sort((a, b) => a.start - b.start);
+  return at.filter((t, i) => i === 0 || t.start - at[i - 1]!.start > 0.1);
+}
+
+/** The footage a version plays within `BESIDE` of a place, each recording's pieces that run on from each other as one. */
+function beside(project: Project, tl: Timeline, place: TimeRange): Array<TimeRange & { mediaId: string }> {
+  const out: Array<TimeRange & { mediaId: string }> = [];
+  for (const piece of footageOf(project, tl, { start: place.start - BESIDE, end: place.end + BESIDE })
+    .sort((a, b) => a.mediaId < b.mediaId ? -1 : a.mediaId > b.mediaId ? 1 : a.start - b.start)) {
+    const last = out.at(-1);
+    if (last?.mediaId === piece.mediaId && piece.start - last.end < ALIKE) last.end = Math.max(last.end, piece.end);
+    else if (piece.end - piece.start > ALIKE) out.push({ ...piece });
+  }
+  return out;
+}
+const alike = (a: ReturnType<typeof beside>, b: ReturnType<typeof beside>) => a.length === b.length &&
+  a.every((f, i) => f.mediaId === b[i]!.mediaId && Math.abs(f.start - b[i]!.start) <= ALIKE && Math.abs(f.end - b[i]!.end) <= ALIKE);
+
+/** Whether a run heard the edit play a slip: the whole of it, in one of the stretches it heard, on the version that stretch played. */
+export function slipHeard(project: Project, slip: Pick<HeardSlip, "mediaId" | "source">, stretches: readonly HeardStretch[], read: (version: string) => Timeline | undefined): boolean {
+  return stretches.some(({ version, from, to }) => {
+    const tl = read(version);
+    return !!tl && playsAt(project, tl, slip).some(at => at.start >= from && at.end <= to);
+  });
+}
+
+/** The ids of a task's own attempts. */
+function attemptsOf(ctx: Ctx, task: Task): string[] {
+  const { where, params } = runAttempts(task.projectId, runRoot(task));
+  return ctx.repos.tasks.select(where, params).map(t => t.id);
 }
 
 /** Whether this request's dialogue is written down: one that cuts the dialogue of the whole video, before its final review. */
@@ -162,18 +205,24 @@ function hearsWhole(ctx: Ctx, task: Task, lead: Task, tl: Timeline, ids: readonl
   const cut = (by: readonly string[]) => !!ctx.db.prepare(`SELECT 1 FROM changes WHERE project_id = ? AND json_extract(json, '$.taskId') IN (SELECT value FROM json_each(?))
     AND json_array_length(json_extract(json, '$.cutReasons')) > 0 LIMIT 1`).get(task.projectId, JSON.stringify(by));
   // A hand-off that made none of the cuts, such as one for the visuals, leaves the words to the request it works for.
-  if (isHandOff(task) && !cut([task.id])) return false;
+  if (isHandOff(task) && !cut(attemptsOf(ctx, task))) return false;
   const root = ctx.repos.tasks.get(runRoot(lead)) ?? lead;
   return (taskDialogueOperation(root) === "first-cut" || cut(ids)) && repairsFindings(ctx, lead, tl.version, lead.context.branch);
 }
 
+/** A slip and where `tl` plays it, to its end. */
+type PlayedSlip = HeardSlip & { end: number };
+
 /**
  * The slips a listener wrote down in what `tl` plays. With `waitSeconds`, whatever of it no listener has heard yet in
  * this request is heard first, in passages side by side, for up to that long; what isn't back by then is there for the
- * next check. Footage heard on an earlier version isn't heard again: only a line put back is.
+ * next check. Footage heard on an earlier version isn't heard again: only a line put back is, and a place where a slip
+ * was heard and the edit has changed since. A slip stands while what plays beside it is what played when it was heard.
+ * “All right, so what have—” was listed again once it was cut, for the tenth of a second of quiet left where it had
+ * been (2026-12-15), and a word cut short by an edge would be once the edge had moved to play it whole.
  */
 export async function heardSlips(ctx: Ctx, task: Task, project: Project, tl: Timeline, waitSeconds: number | undefined, signal: AbortSignal):
-  Promise<{ slips: HeardSlip[]; unheard?: NonNullable<RepeatAuditResult["slipsUnheard"]> }> {
+  Promise<{ slips: PlayedSlip[]; unheard?: NonNullable<RepeatAuditResult["slipsUnheard"]> }> {
   const lead = isHandOff(task) ? ctx.repos.tasks.get(task.context.checksTaskId ?? "") ?? task : task;
   const ids = runTaskIds(ctx, lead);
   const listens = () => ctx.repos.tasks.select(`project_id = ? AND kind = 'listen_check' AND json_extract(json, '$.context.listenCheck.verbatim') = 1
@@ -182,6 +231,12 @@ export async function heardSlips(ctx: Ctx, task: Task, project: Project, tl: Tim
   const timelineOf = (version: string) => {
     if (!timelines.has(version)) timelines.set(version, ctx.repos.versions.get(task.projectId, version)?.timeline);
     return timelines.get(version);
+  };
+  const words = new Map<Timeline, PlayedWord[]>();
+  const wordsOn = (version: Timeline) => {
+    let played = words.get(version);
+    if (!played) words.set(version, played = playedWords(ctx, project, version));
+    return played;
   };
   /** Each passage asked for: what it plays, and how its listening went. */
   const asked = () => listens().flatMap(run => {
@@ -193,16 +248,49 @@ export async function heardSlips(ctx: Ctx, task: Task, project: Project, tl: Tim
       ...(answer && "answer" in answer && { answer: answer.answer }), error: answer && "error" in answer ? answer.error : run.error ?? undefined }];
   });
   type Asked = ReturnType<typeof asked>[number];
-  const holds = (a: Asked, w: PlayedWord) => a.footage.some(f => f.mediaId === w.mediaId && f.start <= (w.source.start + w.source.end) / 2 && (w.source.start + w.source.end) / 2 <= f.end);
+  const within = (w: PlayedWord, footage: ReadonlyArray<TimeRange & { mediaId: string }>) => {
+    const middle = (w.source.start + w.source.end) / 2;
+    return footage.some(f => f.mediaId === w.mediaId && f.start <= middle && middle <= f.end);
+  };
+  /** What the listeners wrote: the slips `tl` plays as they were heard, and the footage beside each it no longer does. */
+  const read = (runs: readonly Asked[]) => {
+    const found: Array<FoundSlip & { at: TimeRange }> = [], changed: Array<TimeRange & { mediaId: string }> = [];
+    for (const { answer, version, passage } of runs) {
+      if (answer === undefined) continue;
+      for (const slip of slipsIn(answer, wordsOn(version), passage, timelineDuration(version))) {
+        const heardAt = playsAt(project, version, slip).find(p => p.end >= passage.start && p.start <= passage.end);
+        if (!heardAt) continue;
+        const heard = beside(project, version, heardAt), places = playsAt(project, tl, slip);
+        const same = places.filter(at => alike(beside(project, tl, at), heard));
+        if (!places.length || same.length < places.length) changed.push(...heard);
+        // The passages either side of an edge can both hold it, and a scrap of a word is spelled as each listener hears it.
+        // The one that found the transcript's word places it best.
+        for (const at of same) {
+          const twice = found.findIndex(f => f.mediaId === slip.mediaId && Math.abs(f.at.start - at.start) < 0.5
+            && (f.token === slip.token || (f.word === undefined && slip.word === undefined)));
+          if (twice < 0) found.push({ ...slip, at });
+          else if (found[twice]!.word === undefined && slip.word !== undefined) found[twice] = { ...slip, at };
+        }
+      }
+    }
+    return { found: found.sort((a, b) => a.at.start - b.at.start), changed };
+  };
   const listener = () => mediaHelperFor(ctx, "listening");
   const duration = timelineDuration(tl);
   let unheard: NonNullable<RepeatAuditResult["slipsUnheard"]> | undefined;
   if (waitSeconds !== undefined && listener() && hearsWhole(ctx, task, lead, tl, ids)) {
-    const words = playedWords(ctx, project, tl);
-    const missing = (runs: Asked[]) => words.filter(w => !runs.some(a => (a.open || a.answer !== undefined) && holds(a, w)));
+    const live = (a: Asked) => a.open || a.answer !== undefined;
+    /** Whether a passage played the word with what plays beside it now. */
+    const asItPlays = (a: Asked, w: PlayedWord) => playsAt(project, a.version, w).some(at => at.end >= a.passage.start && at.start <= a.passage.end &&
+      alike(beside(project, a.version, at), beside(project, tl, w)));
+    const missing = (runs: Asked[]) => {
+      const { changed } = read(runs);
+      const again = wordsOn(tl).filter(w => within(w, changed) && !runs.some(a => live(a) && asItPlays(a, w)));
+      return wordsOn(tl).filter(w => !runs.some(a => live(a) && within(w, a.footage)) || again.some(c => w.end > c.start - CONTEXT && w.start < c.end + CONTEXT));
+    };
     const before = asked(), failed = before.filter(a => !a.open && a.answer === undefined);
     let blocked: string | undefined;
-    for (const { start, end } of passagesOver(missing(before).filter(w => failed.filter(a => holds(a, w)).length < TRIES), duration)) {
+    for (const { start, end } of passagesOver(missing(before).filter(w => failed.filter(a => within(w, a.footage)).length < TRIES), duration)) {
       const ask: ListenAsk = { version: tl.version, from: start, to: end, question: VERBATIM, verbatim: true };
       const started = await listenFor(ctx, task.id, ask, 0, false, signal, listener);
       if (started.state === "unavailable") { blocked = started.reason; break; }
@@ -223,24 +311,14 @@ export async function heardSlips(ctx: Ctx, task: Task, project: Project, tl: Tim
     if (open) unheard = { passages: open, reason: "A listener is still writing these down. Check again for what it hears." };
     else if (left) unheard = { passages: left, reason: blocked ?? after.findLast(a => a.answer === undefined)?.error ?? "The listener couldn’t finish." };
   }
-  const words = new Map<Timeline, PlayedWord[]>();
-  const found: FoundSlip[] = [];
-  for (const { answer, version, passage } of asked()) {
-    if (answer === undefined) continue;
-    let played = words.get(version);
-    if (!played) words.set(version, played = playedWords(ctx, project, version));
-    // The passages either side of an edge can both hold it, and a scrap of a word is spelled as each listener hears it.
-    // The one that found the transcript's word places it best.
-    for (const slip of slipsIn(answer, played, passage, timelineDuration(version))) {
-      const same = found.findIndex(f => f.mediaId === slip.mediaId && Math.abs(f.source.start - slip.source.start) < 0.5
-        && (f.token === slip.token || (f.word === undefined && slip.word === undefined)));
-      if (same < 0) found.push(slip);
-      else if (found[same]!.word === undefined && slip.word !== undefined) found[same] = slip;
-    }
-  }
-  const slips = found.flatMap(slip => playsAt(project, tl, slip).map((at, n): HeardSlip => ({
-    id: `slip-${createHash("sha256").update(JSON.stringify([slip.mediaId, slip.source.start.toFixed(1), slip.token, ...(n ? [n] : [])])).digest("hex").slice(0, 12)}`,
-    at, heard: slip.heard, mediaId: slip.mediaId, source: { start: round3(slip.source.start), end: round3(slip.source.end) }, ...(slip.word !== undefined && { word: slip.word }),
-  }))).sort((a, b) => a.at - b.at);
+  // One recording can play in two places.
+  const times = new Map<string, number>();
+  const slips = read(asked()).found.map((slip): PlayedSlip => {
+    const key = JSON.stringify([slip.mediaId, slip.source.start.toFixed(1), slip.token]), n = times.get(key) ?? 0;
+    times.set(key, n + 1);
+    return { id: `slip-${createHash("sha256").update(JSON.stringify([slip.mediaId, slip.source.start.toFixed(1), slip.token, ...(n ? [n] : [])])).digest("hex").slice(0, 12)}`,
+      at: slip.at.start, end: slip.at.end, heard: slip.heard, mediaId: slip.mediaId, source: { start: round3(slip.source.start), end: round3(slip.source.end) },
+      ...(slip.word !== undefined && { word: slip.word }) };
+  });
   return { slips, ...(unheard && { unheard }) };
 }

@@ -7,12 +7,13 @@ import type { Ctx } from "../context.js";
 import { badRequest, conflict } from "../errors.js";
 import { unreadPlaybackReason } from "./editReadBack.js";
 import { auditDialogueAudio } from "./dialogueRepeatAudit.js";
-import { heardSlips } from "./heardSlips.js";
+import { heardSlips, slipHeard } from "./heardSlips.js";
 import { openFlagsOf, prepareCutReview } from "./changes.js";
 import { appendTaskEvent, editsDialogue, saveTask } from "./tasks.js";
 import { resolveBranchHeader, resolveBranchProject } from "./branches.js";
 import { resolveTimeline } from "./timeline.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
+import { runTaskIds } from "./watchReviewCheck.js";
 import { heardJoinKeys, listenWindows, type HeardStretch } from "./joinsHeard.js";
 
 /**
@@ -58,8 +59,8 @@ const quoted = (text: string) => `“${text.length > QUOTE ? `${text.slice(0, QU
 const at3 = (n: number) => +n.toFixed(3);
 
 /**
- * What the closing check found that the pass neither changed nor kept, each where it plays and said in a line, kept
- * with the request for final review (`repeatAudit.left`). The editor's check-in setting governs what to flag if
+ * What the closing check found that the pass neither changed nor kept, and the slips it kept without hearing them, each
+ * where it plays and said in a line, kept with the request for final review (`repeatAudit.left`). The editor's check-in setting governs what to flag if
  * the review leaves any unresolved. A pass that finished with 17 of them unsaid left every one in the video
  * (2026-12-05).
  */
@@ -70,7 +71,7 @@ export function leftovers(found: {
   quietPhrases: Array<Pick<QuietDialogue, "id" | "start" | "end" | "text">>;
   fragments: Array<Pick<JoinFragment, "id" | "at" | "before" | "after">>;
   readBack: Array<Pick<ReadBackJoin, "id" | "at" | "heard" | "expected">>;
-  slips: Array<Pick<HeardSlip, "id" | "at" | "heard" | "source">>;
+  slips: Array<Pick<HeardSlip, "id" | "at" | "heard" | "source"> & { unheard?: true }>;
   pictures: PictureCheckFinding[];
   joins: Array<Pick<JoinHearing, "at" | "side" | "issue" | "heard" | "expected" | "keptWord">>;
 }): ClosingLeftover[] {
@@ -80,7 +81,7 @@ export function leftovers(found: {
       what: j.issue === "clipped" ? `A word sounds cut off at the cut: ${quoted(j.heard)}${j.expected ? ` where ${quoted(j.expected)} is said` : ""}`
         : `A leftover sound plays at the cut: ${quoted(j.heard)}${j.keptWord ? ` beside ${quoted(j.keptWord)}` : ""}` })),
     ...found.readBack.map(r => ({ id: r.id, kind: "readBack" as const, start: at3(r.at - 1), end: at3(r.at + 1), what: `Heard ${quoted(r.heard)} at the cut, where ${quoted(r.expected)} was meant to play` })),
-    ...found.slips.map(s => ({ id: s.id, kind: "slip" as const, start: at3(s.at), end: at3(s.at + Math.max(0.3, s.source.end - s.source.start)), what: `A word breaks off: ${quoted(s.heard)}` })),
+    ...found.slips.map(s => ({ id: s.id, kind: "slip" as const, start: at3(s.at), end: at3(s.at + Math.max(0.3, s.source.end - s.source.start)), what: `A word breaks off${s.unheard ? ", kept without hearing it" : ""}: ${quoted(s.heard)}` })),
     ...found.fragments.map(f => ({ id: f.id, kind: "fragment" as const, start: at3(f.at - 1), end: at3(f.at + 1), what: `A sentence is divided at the cut: ${quoted(`${f.before} ‖ ${f.after}`)}` })),
     ...found.shortPieces.map(p => ({ id: p.id, kind: "shortPiece" as const, start: at3(p.from), end: at3(p.to), what: `A ${p.seconds.toFixed(1)} s piece between two cuts: ${quoted(p.plays)}` })),
     ...found.quietPhrases.map(q => ({ id: q.id, kind: "quietPhrase" as const, start: at3(q.start), end: at3(q.end), what: `Said much quieter than the rest: ${quoted(q.text)}` })),
@@ -129,10 +130,14 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     const run = runAttempts(projectId, root);
     const attempts = ctx.repos.tasks.select(run.where, run.params);
     const ids = JSON.stringify(attempts.map(t => t.id));
-    const rows = ctx.db.prepare(`SELECT json_extract(json,'$.data') AS data FROM task_events
-      WHERE task_id IN (SELECT value FROM json_each(?)) AND json_extract(json,'$.data.kind') IN ('dialogue_preserved','repeat_kept','edit_heard')`).all(ids) as { data: string }[];
+    // What one run of the request decided to keep, a hand-off or the pass it works for, the next isn't asked again.
+    const own = new Set(attempts.map(t => t.id));
+    const together = JSON.stringify([...new Set([...own, ...runTaskIds(ctx, isHandOff(owner) ? ctx.repos.tasks.get(owner.context.checksTaskId ?? "") ?? owner : owner)])]);
+    const rows = ctx.db.prepare(`SELECT task_id, json_extract(json,'$.data') AS data FROM task_events
+      WHERE task_id IN (SELECT value FROM json_each(?)) AND json_extract(json,'$.data.kind') IN ('dialogue_preserved','repeat_kept','edit_heard')`).all(together) as { task_id: string; data: string }[];
     const kept = new Set<string>();
-    const heardStretches: HeardStretch[] = [];
+    /** What this run heard the edit play, and what any run of the request did. */
+    const heardStretches: HeardStretch[] = [], heardByAny: HeardStretch[] = [];
     const protectedRanges: TimeRange[] = [];
     const stagedRanges: TimeRange[] = [];
     /**
@@ -154,8 +159,11 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     for (const row of rows) {
       const data = JSON.parse(row.data);
       if (data.kind === "repeat_kept" && Array.isArray(data.ids)) for (const id of data.ids) kept.add(id);
-      if (data.kind === "edit_heard" && data.confirmed === true && typeof data.version === "string" && Number.isFinite(data.from) && Number.isFinite(data.to))
-        heardStretches.push({ version: data.version, from: data.from, to: data.to });
+      if (data.kind === "edit_heard" && data.confirmed === true && typeof data.version === "string" && Number.isFinite(data.from) && Number.isFinite(data.to)) {
+        const stretch = { version: data.version, from: data.from, to: data.to };
+        heardByAny.push(stretch);
+        if (own.has(row.task_id)) heardStretches.push(stretch);
+      }
       if (data.kind === "dialogue_preserved" && typeof data.version === "string") {
         const ranges = TimeRange.array().safeParse(data.ranges);
         if (ranges.success) mapRanges(data.version, ranges.data, protectedRanges);
@@ -236,11 +244,16 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     // A join read back from the finished edit is settled the same way: kept with its reason, or changed.
     const plays = (at: number) => !stagedRanges.some(s => s.start - frame <= at && at <= s.end + frame);
     const readBack = check.readBack.filter(r => !kept.has(r.id) && plays(r.at));
-    // A word heard breaking off is settled once the pass cuts it, stages it, or keeps it with its reason.
-    const slips = written.slips.filter(s => {
-      const span = { start: s.at, end: s.at + (s.source.end - s.source.start) };
-      return !kept.has(s.id) && !within(span, protectedRanges) && !stagedRanges.some(r => r.start < span.end + frame && r.end > span.start - frame);
-    });
+    // A word heard breaking off is settled once the pass cuts it, keeps it with its reason, or stages a cut that takes
+    // most of it: one that stops beside it leaves it playing.
+    const slips = written.slips.filter(s => !kept.has(s.id) && !within({ start: s.at, end: s.end }, protectedRanges) &&
+      !stagedRanges.some(r => Math.min(r.end, s.end) - Math.max(r.start, s.at) >= (s.end - s.at) / 2));
+    // One the pass kept by reading: the transcript joins a false start to the line said after it, so its words can't
+    // show the break. “All— the major AI labs” was kept as “natural delivery of ‘All the major AI labs’” that way, the
+    // one of six slips nobody had listened to (2026-12-15). It stays kept. The pass is told, and the final review hears it.
+    const versionOf = (v: string) => v === tl.version ? tl : ctx.repos.versions.get(projectId, v)?.timeline;
+    const keptUnheard = request.listenSeconds ? written.slips.filter(s => kept.has(s.id) && !slipHeard(project, s, heardByAny, versionOf)) : [];
+    const keptUnheardNow = keptUnheard.filter(s => request.keep.some(k => k.id === s.id));
     const readBackUnread = unreadPlaybackReason(check.unreadPlayback.filter(join => plays(join.at)));
     const unavailable = check.unavailable.map(u => `Couldn’t check ${u.mediaId}: ${u.reason}`);
     if (readBackUnread) unavailable.push(`Scarlet couldn’t check playback at every join. ${readBackUnread}`);
@@ -254,12 +267,12 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     // Every join this pass plays that the run hasn't heard the edit play: a transcript misses what an ear hears at a
     // join (a word cut off, a restart's first try left in), and a pass that never listened left 17 of them in a
     // 12-minute edit (2026-12-05). Only for a run that can hear, itself or through a model that listens for it.
-    const heardKeys = request.listenSeconds ? heardJoinKeys(heardStretches, v => v === tl.version ? tl : ctx.repos.versions.get(projectId, v)?.timeline) : undefined;
+    const heardKeys = request.listenSeconds ? heardJoinKeys(heardStretches, versionOf) : undefined;
     const notHeardAt = heardKeys ? check.played.filter(j => plays(j.at) && !heardKeys.has(j.key)).map(j => j.at) : [];
     const notHeard = heardKeys && notHeardAt.length
       ? { joins: notHeardAt.length, heard: check.played.length - notHeardAt.length, listen: listenWindows(notHeardAt, request.listenSeconds!, timelineDuration(tl)).slice(0, 12) }
       : undefined;
-    const left = leftovers({ repeats, silences, shortPieces, quietPhrases, fragments, readBack, slips, pictures, joins });
+    const left = leftovers({ repeats, silences, shortPieces, quietPhrases, fragments, readBack, slips: [...slips, ...keptUnheard.map(s => ({ ...s, unheard: true as const }))], pictures, joins });
     const noFindings = !check.repeats.length && !check.silences.length && !check.shortPieces.length && !check.quietPhrases.length && !check.fragments.length && !check.readBack.length && !written.slips.length && !joins.length && !unheardJoins.length && !unavailable.length &&
       !pictureFindings.length;
     // The receipt: what this reading left on the version it read, recorded with the request for the editor's window and
@@ -278,7 +291,8 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
       ...(fragments.length && { fragments: fragments.slice(request.offset, request.offset + 25) }),
       ...(readBack.length && request.offset < readBack.length && { readBack: readBack.slice(request.offset, request.offset + 25) }),
       ...(readBackUnread && { readBackUnread }),
-      ...(slips.length && { slips: slips.slice(0, 25) }), ...(written.unheard && { slipsUnheard: written.unheard }),
+      ...(slips.length && { slips: slips.slice(0, 25).map(({ end: _, ...slip }) => slip) }), ...(written.unheard && { slipsUnheard: written.unheard }),
+      ...(keptUnheardNow.length && { keptUnheard: keptUnheardNow.map(({ id, at, heard }) => ({ id, at, heard })) }),
       ...(pictures.length && request.offset < pictures.length && { pictures: pictures.slice(request.offset, request.offset + 25) }),
       ...(check.unavailable.length && { unavailable: check.unavailable }),
       ...(check.joins.length && { joins }), ...(unheardJoins.length && { unheardJoins }), ...(notHeard && { notHeard }),
