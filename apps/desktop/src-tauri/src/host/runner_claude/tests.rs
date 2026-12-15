@@ -594,6 +594,7 @@ for arg in "$@"; do
       ;;
   esac
 done
+cat > retry-prompt
 printf '%s\n' '{INIT}'
 printf '%s\n' '{done}'
 "#,
@@ -608,13 +609,18 @@ printf '%s\n' '{done}'
         opts.workspace = Some(crate::host::types::Workspace { bin_dir: Some(tools), read_dirs: vec![media_dir.clone()] });
         let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let called2 = called.clone();
+        opts.prompt_jpeg = Some("b2xk".into());
         opts.prompt_without_shell = Some(std::sync::Arc::new(move || {
             called2.store(true, std::sync::atomic::Ordering::SeqCst);
-            Box::pin(async { Some(("SYS_NO_SHELL".to_string(), "INST_NO_SHELL".to_string())) })
+            Box::pin(async { Some(serde_json::from_value(serde_json::json!({
+                "systemPrompt": "SYS_NO_SHELL", "instruction": "INST_NO_SHELL"
+            })).unwrap()) })
         }));
         let res = run_claude(opts).await;
         assert!(res.ok, "{res:?}");
         assert_eq!(res.summary, "Done without shell.");
+        // A missing picture on the replacement prompt clears the previous one and restores text input.
+        assert_eq!(std::fs::read_to_string(dir.path().join("retry-prompt")).unwrap(), "INST_NO_SHELL");
         assert!(!media_dir.exists());
         assert!(called.load(std::sync::atomic::Ordering::SeqCst));
     }

@@ -544,6 +544,17 @@ describe("AgentHost", { timeout: 30_000 }, () => {
       .toEqual([{ inputTokens: 105, outputTokens: 10, cacheReadTokens: 50, cacheWriteTokens: 0, reasoningTokens: 0 }]);
   });
 
+  it("passes the current picture together with the refreshed no-shell instructions", async () => {
+    const srv = await startServer();
+    srv.onPrompt = (_id, query) => query.shell === "0"
+      ? { systemPrompt: "Without shell", instruction: "Current cut", promptJpeg: "bmV3" }
+      : { systemPrompt: "With shell", instruction: "Earlier cut", promptJpeg: "b2xk" };
+    const { host } = makeHost(srv, async () => ({ ok: true, summary: "" }));
+    const prepared = await host.prepare(task);
+    expect(prepared.promptJpeg).toBe("b2xk");
+    expect(await prepared.promptWithoutShell()).toMatchObject({ systemPrompt: "Without shell", instruction: "Current cut", promptJpeg: "bmV3" });
+  });
+
   it("opens the original folder and artifacts with a fresh MCP identity on resume, so the CLI session is found again", async () => {
     const srv = await startServer();
     const { host } = makeHost(srv, async () => ({ ok: true, summary: "" }));

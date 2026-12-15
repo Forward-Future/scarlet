@@ -27,7 +27,9 @@ Scarlet's use of information received from Google APIs follows the [Google API S
 
 ## AI models
 
-When you ask Scarlet to edit, it sends the parts of your project the request needs (such as transcript text and frames) to the AI model you chose, under that provider's own terms. Scarlet never sends your YouTube keys or channel data to an AI model.
+When you ask Scarlet to edit, it can send project information such as transcript text and video frames to the AI model you chose, under that provider's own terms. For a general edit request, Scarlet may include up to six sample frames from the visible footage and their color readings in the first message. This can happen even if your message only mentions sound. Selecting only audio in the request's scope excludes these automatic pictures.
+
+Scarlet never sends your YouTube keys or channel data to an AI model.
 
 If you select OpenAI or ElevenLabs for speech transcription, Scarlet sends audio from the recordings you transcribe to the service you chose. If you enable ElevenLabs live dictation, Scarlet sends microphone audio to ElevenLabs as you speak during dictation. You can review the words before sending a message. Local transcription processes audio on your computer. These choices are separate from usage reporting.
 

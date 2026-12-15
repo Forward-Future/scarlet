@@ -56,10 +56,11 @@ export function registerLearnTools(deps: LearnToolsDeps) {
 
   if (target && deps.task) {
     const taskId = deps.task.id;
+    const selected = deps.task.context.learnVideoIds;
 
     tool(
       "learn_session_get",
-      "Read this Learn study: every reference video (with its duration, resolution, deterministic FFmpeg pacing/loudness/pause measurements, and pre-extracted key frames), plus the current draft Style and Skill.",
+      "Read this Learn study: selected reference videos (with their duration, resolution, deterministic FFmpeg pacing/loudness/pause measurements, and pre-extracted key frames), plus the current draft Style and Skill.",
       {},
       async () => {
         const { learnSession } = await client.learnSession(target.learnSessionId);
@@ -67,7 +68,7 @@ export function registerLearnTools(deps: LearnToolsDeps) {
           id: learnSession.id,
           name: learnSession.name,
           savedAt: learnSession.savedAt ?? null,
-          videos: learnSession.videos.map(v => ({
+          videos: learnSession.videos.filter(v => !selected?.length || selected.includes(v.id)).map(v => ({
             id: v.id,
             name: v.name,
             source: v.source,
@@ -166,6 +167,7 @@ export function registerLearnTools(deps: LearnToolsDeps) {
       "learn_save_draft",
       "Save or update the Learn session's Style draft, Skill draft, and optional suggested slug name (which names only an untitled study). Omitted sections stay as they are. " +
         "Keep every rule 100% transferable to future videos with zero topic, person, brand, or product names from the reference clips. " +
+        "For the learned color look, style.colorLook.references takes up to 8 inspected examples as {assetId: frameId, label?} from this study’s keyFrames. A short label describes the lighting or use. Only those stills are copied when the editor saves the study. " +
         "In style.graphics, write clean reusable HTML/CSS templates using data-slot=\"name\" (and data-slot-lines=\"name\" for lists) so Scarlet can populate them on any future video. " +
         "In skill.instructions, describe pacing, structure, camera/framing, dialogue rhythm, graphic timing, and audio mix in clear plain English referencing the linked @style.",
       TaskLearnDraft.shape,

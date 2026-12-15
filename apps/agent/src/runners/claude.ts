@@ -1,8 +1,8 @@
-/** Claude receives task text only on stdin. A side check can call only Scarlet MCP tools; a request has its shell, file and web tools too. */
+/** Claude receives the opening message on stdin. A side check can call only Scarlet MCP tools; a request has its shell, file and web tools too. */
 import { mkdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { writePrivateFile } from "../private-files.js";
-import { briefInput, COMPACTED, COMPACTING, COMPACTION_ENDED, CONTROL_DIR, DEFAULT_STALL_MS, isAuthError, isQuestionTool, nextPlanEvent, prettyToolName, questionText, toolCallTarget, workspaceEnv, type RunAgentOptions, type RunAgentResult, type RunnerEvent } from "./types.js";
+import { briefInput, COMPACTED, COMPACTING, COMPACTION_ENDED, CONTROL_DIR, DEFAULT_STALL_MS, isAuthError, isQuestionTool, nextPlanEvent, prettyToolName, questionText, refreshPromptWithoutShell, toolCallTarget, workspaceEnv, type RunAgentOptions, type RunAgentResult, type RunnerEvent } from "./types.js";
 import { earlyResult, exitError, jsonLine, resolveCli, runnerLog, spawnLines, tailSummary } from "./spawn.js";
 import { addUsage, claudeUsage, createUsageReporter, usageWithModel } from "./usage.js";
 import { reportSteps, stepsReport, stepTokensFromUsage, type StepsReport } from "./usageSteps.js";
@@ -342,7 +342,7 @@ export function claudeCanRunBare(env: NodeJS.ProcessEnv): boolean {
 
 /** Build the exact command line (pure, for tests and for reporting). */
 export function buildClaudeCommand(
-  opts: Pick<RunAgentOptions, "model" | "effort" | "fast" | "serviceTier" | "systemPrompt" | "instruction" | "mcp" | "resumeSession" | "plan" | "helperTools" | "workspace" | "settingsEnv">,
+  opts: Pick<RunAgentOptions, "model" | "effort" | "fast" | "serviceTier" | "systemPrompt" | "instruction" | "promptJpeg" | "mcp" | "resumeSession" | "plan" | "helperTools" | "workspace" | "settingsEnv">,
   bin: string,
   tmpDir: string,
   bare = false,
@@ -372,6 +372,7 @@ export function buildClaudeCommand(
     ...(bare ? ["--bare"] : []),
     "--output-format",
     "stream-json",
+    ...(opts.promptJpeg ? ["--input-format", "stream-json"] : []),
     "--verbose",
     "--mcp-config",
     mcpConfigPath,
@@ -406,7 +407,10 @@ export function buildClaudeCommand(
   return {
     file: bin,
     args,
-    stdin: opts.instruction,
+    stdin: opts.promptJpeg ? JSON.stringify({ type: "user", message: { role: "user", content: [
+      { type: "text", text: opts.instruction },
+      { type: "image", source: { type: "base64", media_type: "image/jpeg", data: opts.promptJpeg } },
+    ] } }) + "\n" : opts.instruction,
     files: { [mcpConfigPath]: JSON.stringify(mcpConfig, null, 2), [systemPath]: opts.systemPrompt },
   };
 }
@@ -486,8 +490,7 @@ export async function runClaude(opts: RunAgentOptions): Promise<RunAgentResult> 
   let runOpts = opts;
   // Claude Code has no native OS sandbox on Windows; never expose an unsandboxed shell under `dontAsk`.
   if (process.platform === "win32" && runOpts.workspace) {
-    const told = await runOpts.promptWithoutShell?.().catch(() => undefined);
-    runOpts = { ...runOpts, workspace: undefined, ...(told && { systemPrompt: told.systemPrompt, instruction: told.instruction }) };
+    runOpts = { ...await refreshPromptWithoutShell(runOpts), workspace: undefined };
   }
   const env = workspaceEnv(runOpts.env ?? process.env, runOpts.workspace);
   const bin = await resolveCli("claude", runOpts.bin, runOpts.env ?? process.env);
@@ -558,8 +561,7 @@ export async function runClaude(opts: RunAgentOptions): Promise<RunAgentResult> 
     const ok = !mcpFailed && !st.strayHelperRan && !st.resultIsError && (outcome.code === 0 || st.result !== undefined);
     if (!ok && !st.started && !mcpFailed && runOpts.workspace && sandboxUnavailableFailure(outcome.stderr, st.result)) {
       runLog("sandbox unavailable; trying again without shell tools");
-      const told = await runOpts.promptWithoutShell?.().catch(() => undefined);
-      runOpts = { ...runOpts, workspace: undefined, ...(told && { systemPrompt: told.systemPrompt, instruction: told.instruction }) };
+      runOpts = { ...await refreshPromptWithoutShell(runOpts), workspace: undefined };
       cmd = buildClaudeCommand(runOpts, bin, tmpDir, claudeCanRunBare(env));
       const cachedFlags = unsupportedClaudeFlags.get(stamp);
       if (cachedFlags) for (const flag of cachedFlags) stripClaudeCompatFlag(cmd.args, flag);

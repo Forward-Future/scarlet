@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { MultipartParseError, parseMultipartRequest } from "@remix-run/multipart-parser/future";
-import { embedMediaMeta, openSeekableGraphic, packedGraphicPath, fileInDirectoryAsync, graphicFileStamp, indexedFrameInput, heardAudio, heardAudioKey, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
+import { clipLogConversion, embedMediaMeta, openSeekableGraphic, packedGraphicPath, fileInDirectoryAsync, graphicFileStamp, indexedFrameInput, heardAudio, heardAudioKey, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import { MediaFolderPath, TranscriptionService, AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, WebSource } from "@scarlet/timeline";
@@ -304,11 +304,14 @@ export function mediaRoutes(ctx: Ctx) {
       highlights: z.number().min(-1).max(1).optional(), fade: z.number().min(0).max(0.3).optional(), shadowTint: tint.optional(), highlightTint: tint.optional(),
     }).strict();
     const body = await jsonBody(c, z.object({ name: z.string().min(1).max(255).optional(), text: z.string().optional(), attachmentId: z.string().optional(),
+      lutPurpose: z.enum(["look", "conversion"]).optional(),
       look: look.optional(), fromLog: z.object({ curve: z.string(), gamut: z.string().optional() }).optional() })
       .refine(b => [b.text, b.attachmentId, b.look].filter(v => v !== undefined).length === 1, { message: "provide `text`, `attachmentId` or `look`" })
+      .refine(b => !b.lutPurpose || !b.look, { message: "lutPurpose applies only to imported LUTs" })
       .refine(b => !b.fromLog || b.look, { message: "`fromLog` goes with a `look`" }), most + 65536);
     let { name, text } = body;
-    let folder = "luts";
+    // Older clients already treat an unmarked import as a conversion. Preserve their files and saved effects.
+    let folder = body.lutPurpose === "look" ? "looks" : "luts";
     if (body.look) {
       const fromLog = body.fromLog && logConversionFromParams(body.fromLog);
       if (body.fromLog && !fromLog) throw badRequest("bad_lut", `Scarlet has no conversion for ${body.fromLog.curve}${body.fromLog.gamut ? ` in ${body.fromLog.gamut}` : ""}.`);
@@ -339,7 +342,8 @@ export function mediaRoutes(ctx: Ctx) {
       await writeFile(part, text!);
       await rename(part, target);
     }
-    return c.json({ file, effect: { type: "lut", params: { file }, enabled: true } }, 201);
+    const params = { file, ...(body.lutPurpose && { look: body.lutPurpose === "look" }) };
+    return c.json({ file, effect: { type: "lut", params, enabled: true } }, 201);
   });
 
   r.post("/projects/:id/media/import", async (c) => {
@@ -768,13 +772,18 @@ export function mediaRoutes(ctx: Ctx) {
     }), { signal: AbortSignal.any([c.req.raw.signal, ctx.projectSignal(media.projectId)]), priority, thumbnail: true }))?.color;
     const hdr = color?.hdr;
     const sdrLook = color?.sdrLook;
-    const log = still ? undefined : logConversionOf(color);
     // A LUT drawn on the frame, to see a look before it goes on the clips: the project's own, or one the editor saved
     // for every project. Its name says its contents.
     const lutName = c.req.query("lut");
     const lut = lutName ? await fileInDirectoryAsync(ctx.paths.media(media.projectId), lutName)
       ?? resolveLutFile(lutName, ctx.paths.media(media.projectId), ctx.paths.lutRoots) : undefined;
     if (lutName && (!lut || !/\.(cube|3dl)$/i.test(lut))) throw badRequest("bad_lut", "lut is a .cube or .3dl file of this project's or a saved LUT's, as lut_create, asset_add or the LUT list gave it.");
+    // A style's LUT loses the project's looks/ prefix when copied. Use its explicit purpose.
+    const styleFile = lutName && /^([a-zA-Z0-9_-]+)\/assets\/([a-zA-Z0-9_-]+)\/[^/]+$/.exec(lutName.replaceAll("\\", "/"));
+    const saved = styleFile ? ctx.repos.styleGuides.get(styleFile[1]!)?.colorLook : undefined;
+    const look = !!styleFile && saved?.lutAssetId === styleFile[2] && saved?.lutPurpose === "look";
+    // Mirror the clip renderer. A conversion LUT already handles the camera curve.
+    const log = still ? undefined : clipLogConversion(color, lutName ? [{ type: "lut", enabled: true, params: { file: lutName, look } }] : []);
     const key = JSON.stringify([file, media.hash, source.size, source.mtimeMs, source.ctimeMs, t, native ? "source" : w, format, preview, area, !!grid, hdr, ...sdrLook ? [sdrLook] : [],
       ...log ? [log, LOG_CONVERSION_REVISION] : [], ...lut ? [lut] : []]);
     const frame = async (signal: AbortSignal, priority: PicturePriority) => {

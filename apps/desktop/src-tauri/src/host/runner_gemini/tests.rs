@@ -325,7 +325,7 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
   case "$line" in
     *'"method":"initialize"'*)
-      echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"agentCapabilities":{{"_meta":{{"antigravity":{{"systemPrompt":{{"append":true}}}}}}}}}}}}'
+      echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"agentCapabilities":{{"promptCapabilities":{{"image":true}},"_meta":{{"antigravity":{{"systemPrompt":{{"append":true}}}}}}}}}}}}'
       ;;
     *'"method":"session/new"'*)
       echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s-1","configOptions":[{{"id":"model","category":"model","currentValue":"gemini-3-flash"}},{{"id":"thought_level","category":"thought_level","currentValue":"medium"}}]}} }}'
@@ -363,6 +363,7 @@ async fn runs_acp_session_with_model_effort_permissions_and_usage() {
     let dir = tempfile::tempdir().unwrap();
     let (script, log_path) = fake_agy(dir.path(), false);
     let (mut opts, events) = crate::host::runner::testing::options("gemini", &task_dir(&dir), Some(script.to_string_lossy().into_owned()));
+    opts.prompt_jpeg = Some("b3BlbmluZw==".into());
     opts.model = Some("gemini-3.1-pro".into());
     opts.effort = Some("high".into());
     opts.instruction = "Trim the clip".into();
@@ -388,6 +389,8 @@ async fn runs_acp_session_with_model_effort_permissions_and_usage() {
     assert!(sent.contains(r#""id":100"#) && sent.contains(r#""optionId":"no""#));
     // agy ended the first turn on the refused shell command: the run carried on, and was told why.
     assert_eq!(sent.matches(r#""method":"session/prompt""#).count(), 2);
+    assert_eq!(sent.matches("b3BlbmluZw==").count(), 1);
+    assert!(sent.contains(r#""mimeType":"image/jpeg""#));
     assert!(sent.contains("Scarlet refused run_shell_command. Carry on."));
     let events = events.lock().unwrap();
     assert!(events.iter().any(|e| e.kind == "log"

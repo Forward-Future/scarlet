@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createProject, emptyTimeline, type MediaAsset } from "@scarlet/timeline";
+import { createProject, emptyTimeline, makeMediaClip, type MediaAsset } from "@scarlet/timeline";
+import { taskCapabilities } from "@scarlet/shared";
 import { createApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import type { Ctx } from "../context.js";
@@ -10,7 +11,8 @@ import { now } from "../db.js";
 import { watchFor } from "./listening.js";
 import * as machine from "./machine.js";
 import { handOff, unavailableHandOffTypes } from "./taskModels.js";
-import { taskPrompt } from "./taskPrompts.js";
+import * as color from "./sourceColor.js";
+import { hostTaskPrompt, taskPrompt } from "./taskPrompts.js";
 import { createTask } from "./tasks.js";
 import { storeVersion } from "./timeline.js";
 
@@ -73,6 +75,29 @@ afterEach(async () => {
 });
 
 describe("selected model validation and non-silent failures", () => {
+  it("keeps measurements and image tools on OpenCode without building a sheet its opening message cannot carry", async ({ onTestFinished }) => {
+    const cut = emptyTimeline(projectId);
+    cut.tracks[0]!.clips = [makeMediaClip(media.id, 0, 30, 0)];
+    const { version } = storeVersion(ctx, projectId, cut, { parent: null });
+    ctx.repos.projects.initializeHead(projectId, null, version);
+    const read = vi.spyOn(color, "readSourceColor").mockResolvedValue({ frames: [{
+      time: 12, width: 96, height: 54, jpeg: "/9j/", mean: .5, p01: .1, p10: .2, p50: .5, p90: .8, p99: .9,
+      meanRGB: [.5, .5, .5], saturation: 0, nearBlackPct: 0, nearWhitePct: 0, whitePct: 0, shadowContrast: null,
+    }] });
+    const pack = vi.spyOn(color, "packSourcePictures").mockResolvedValue({ columns: 1, timestamps: [12], jpeg: "/9j/" });
+    onTestFinished(() => { read.mockRestore(); pack.mockRestore(); });
+    const task = { ...createTask(ctx, { projectId, kind: "edit", agent: "opencode", instruction: "Improve the footage.",
+      context: { layers: ["look"] }, createdBy: { type: "human", name: "Editor" } }), inputModalities: ["text", "image"] };
+    expect(taskCapabilities(task).images).toBe(true);
+    const prompt = await hostTaskPrompt(ctx, task);
+    expect(pack).not.toHaveBeenCalled();
+    expect(prompt.promptJpeg).toBeUndefined();
+    expect(prompt.instruction).not.toContain("Opening picture sheet");
+    expect(prompt.instruction).toContain('[12,"med_cam",12,');
+    expect((await hostTaskPrompt(ctx, { ...task, agent: "openrouter" })).promptJpeg).toBe("/9j/");
+    expect(pack).toHaveBeenCalledOnce();
+  });
+
   it("blocks task creation with 409 when the selected main model is signed out on the online host", async () => {
     registerHost([
       { id: "claude", installed: true, loggedIn: true, model: "claude-opus-4-6", models: ["claude-opus-4-6"] },

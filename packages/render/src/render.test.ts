@@ -2039,6 +2039,61 @@ describe("render", () => {
       }
     });
 
+    it("resumes a partially encoded delivery on VideoToolbox after the other worker shuts down", async () => {
+      const { project, timeline } = fixture();
+      timeline.tracks = [{ ...timeline.tracks[0]!, clips: [makeMediaClip("m1", 0, 3, 0, { effects: [
+        { type: "grade", params: { exposure: .3 }, enabled: true },
+      ] })] }];
+      const bin = path.join(dir, "resume-vt-ffmpeg");
+      const capture = ffmpeg.runCapture, run = ffmpeg.runFfmpeg;
+      const available = vi.spyOn(ffmpeg, "ffmpegEncoders").mockResolvedValue(new Set(["h264_videotoolbox"]));
+      const probe = vi.spyOn(ffmpeg, "runCapture").mockImplementation((binary, args, options) =>
+        binary === bin && args.includes("-frames:v") ? Promise.resolve({ code: 0, stdout: Buffer.alloc(0), stderr: "" })
+          : capture(binary === bin ? resolveFfmpeg() : binary, args, options));
+      let batches = 0, drained = false;
+      const attempts: string[] = [], reused: number[] = [];
+      const encode = vi.spyOn(ffmpeg, "runFfmpeg").mockImplementation(async (args, options) => {
+        const pos = args.indexOf("-c:v");
+        const rewritten = [...args];
+        if (pos >= 0 && args[pos + 1] !== "copy") {
+          attempts.push(args[pos + 1]!);
+          if (attempts.length === 2) {
+            await fs.writeFile(args.at(-1)!, "partial video");
+            throw new ffmpeg.FfmpegError("encode failed", bin, args, 1,
+              "[vost#0:0/h264_videotoolbox @ 0x1] Error submitting video frame to the encoder: Generic error in an external library");
+          }
+          if (attempts.length > 2) expect(drained).toBe(true);
+          // Use a portable encoder to produce real sections for the simulated driver.
+          rewritten.splice(pos, args.indexOf("-pix_fmt", pos) - pos, "-c:v", "libx264");
+        }
+        return run(rewritten, { ...options, ffmpegPath: resolveFfmpeg() });
+      });
+      try {
+        const cache = path.join(dir, "resume-vt-cache");
+        const result = await renderFullCached(project, timeline, cache, path.join(dir, "resume-vt.mp4"), {
+          mediaRoot: dir, ffmpegPath: bin, quality: "delivery", hwaccel: "auto", softwareDecode: true, concurrency: 2,
+          segmentSeconds: 1, exportRange: { start: 0, end: 3 }, onReused: value => reused.push(value.seconds),
+          beforePictureBatch: async signal => {
+            // One worker publishes a section and fails on the next while its sibling is still in flight.
+            if (++batches !== 2) return;
+            await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+            drained = true;
+          },
+        });
+        expect(result.encoder).toBe("h264_videotoolbox");
+        expect(attempts).toEqual(Array(4).fill(result.encoder));
+        expect(reused).toEqual([1]);
+        expect(result.segments.map(s => s.cached)).toEqual([true, false, false]);
+        expect(result.warnings).toContainEqual(expect.stringMatching(/h264_videotoolbox.*one section at a time/));
+        expect((await fs.readdir(cache)).some(file => file.endsWith(".part.mp4"))).toBe(false);
+        expect((await probeOut(result.output)).duration).toBeCloseTo(3);
+      } finally {
+        encode.mockRestore();
+        probe.mockRestore();
+        available.mockRestore();
+      }
+    });
+
     it("retries an export on the next GPU under its own cache key when an encoder fails on footage", async () => {
       const { project, timeline } = fixture();
       const bin = path.join(dir, "driver-ffmpeg");

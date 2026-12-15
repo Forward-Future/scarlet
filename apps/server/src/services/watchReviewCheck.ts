@@ -1,3 +1,4 @@
+import { setImmediate as yieldToEditor } from "node:timers/promises";
 import { BRIEF_PICTURE_SECONDS, briefPictures, type BriefPicture, type RecordingCut } from "@scarlet/mcp/brief-pictures";
 import { stripFrontmatter, type WatchReviewCheckContext } from "@scarlet/mcp/prompt";
 import { CLEAR_HEARD_MOST, CLOSING_LEFTOVERS_MOST, editFlagGroup, FLAG_CHECK_MOST, FlagEditRequest, finishReview, inspectSelectedModels, isProjectEditTask, mapSpotAcrossTimelines, namedTimelineEdits, requestText, threadTimelineSteps, type AgentId, type ClosingLeftover, type Task } from "@scarlet/shared";
@@ -14,7 +15,7 @@ import { persistProposal } from "./changes/propose.js";
 import { helperAnswer, reviewerFor, watcherFor } from "./listening.js";
 import { computerNameForModelStatus, hostsWithOnline } from "./modelValidation.js";
 import { HEARD_AROUND, versionJoins } from "./joinsHeard.js";
-import { cachedPictureCuts, warmTimelinePictureCuts } from "./pictureCuts.js";
+import { cachedPictureCuts, timelineCutCandidates, warmTimelinePictureCuts } from "./pictureCuts.js";
 import { taskSkillContext } from "./skills.js";
 import { reviewModel } from "./taskModels.js";
 import { resolvePromptStyleGuides } from "./styleGuides.js";
@@ -376,6 +377,8 @@ export async function warmWatchReviewChecks(ctx: Ctx, check: Task, waitMs = 4000
     const task = request(ctx, check);
     const project = resolveBranchProject(ctx, task.projectId, check.context.branch ?? task.context.branch);
     const head = resolveTimeline(ctx, project, check.context.version);
+    // A primary recording with graphics has no secondary video to scan. Playback still covers the whole edit.
+    if (!timelineCutCandidates(project, head).length) return;
     const prepared = await readReview(projectReview(ctx, project, head, new Set(runChanges(ctx, task).map(c => c.id))));
     if (ctx.shutdown.aborted) return;
     const { scope } = reviewScopeOn(ctx, task, project, head, prepared);
@@ -420,7 +423,11 @@ function start(ctx: Ctx, task: Task, watchCheckIds: string[], again = false) {
   const project = resolveBranchHeader(ctx, task.projectId, task.context.branch, task.context.branchId);
   if (!project.head) return;
   const root = ctx.repos.tasks.get(runRoot(task)) ?? task;
-  const pictures = hasPictureReview(ctx.repos.projects.withMedia(project), resolveTimeline(ctx, project), root, changes);
+  // An effects-only change cannot place a supporting picture. Skip loading the full cut in the
+  // completion lock in this case. The independent review still watches the finished footage.
+  const effectsOnly = !repair && changes.every(c => c.state !== "approved" || (c.ops ?? []).every(op =>
+    op.op === "updateClip" && op.patch && typeof op.patch === "object" && Object.keys(op.patch).every(k => k === "effects")));
+  const pictures = !effectsOnly && hasPictureReview(ctx.repos.projects.withMedia(project), resolveTimeline(ctx, project), root, changes);
   // A removal can leave no graphic to sample. It still has an editorial cue to verify.
   if (repair && !pictures && !repair.findings.some(f => f.picture)) return;
   const selected = reviewModel(ctx);
@@ -460,10 +467,13 @@ function start(ctx: Ctx, task: Task, watchCheckIds: string[], again = false) {
     },
     createdBy: { type: "scarlet", name: "Scarlet" },
   });
-  // The edit can finish and release the next request before warming its review.
+  // Commit the review with the edit, but let the host receive completion before reading media or history.
   ctx.db.afterCommit(() => {
-    if (!ctx.shutdown.aborted) void ctx.track(warmWatchReviewChecks(ctx, check, 0), task.projectId);
+    if (!ctx.shutdown.aborted) void ctx.track(yieldToEditor().then(() => {
+      if (!ctx.shutdown.aborted) return warmWatchReviewChecks(ctx, check, 0);
+    }), task.projectId);
   });
+  return check;
 }
 
 /** A pass that waited on the editor's calls went in: its request's final review starts now. */
@@ -962,7 +972,8 @@ export function checkWatchReviews(ctx: Ctx, task: Task, prepared?: ReviewProject
       const req = request(ctx, task);
       const reason = taskFailureReason(task);
       if ((task.interrupted || reason === "network" || reason === "provider_error") && !task.context.recheckingWatchReview) {
-        return start(ctx, req, task.context.watchCheckIds ?? [], true);
+        start(ctx, req, task.context.watchCheckIds ?? [], true);
+        return;
       }
       if (req.context.reviewRepair) {
         reviewWarning(ctx, req, "task", "The independent picture check couldn’t finish.");
@@ -984,10 +995,8 @@ export function checkWatchReviews(ctx: Ctx, task: Task, prepared?: ReviewProject
     }
     if (task.state !== "done") return;
     if (isProjectEditTask(task)) {
-      if (task.context.reviewRepair) return start(ctx, task, []);
-      const before = ctx.repos.tasks.select(`project_id = ? AND kind = 'watch_review_check' AND json_extract(json, '$.context.checksTaskId') = ?`, [task.projectId, task.id]).length;
-      start(ctx, task, editWatchIdsFor(ctx, task));
-      const started = ctx.repos.tasks.select(`project_id = ? AND kind = 'watch_review_check' AND json_extract(json, '$.context.checksTaskId') = ?`, [task.projectId, task.id]).length > before;
+      if (task.context.reviewRepair) { start(ctx, task, []); return; }
+      const started = start(ctx, task, editWatchIdsFor(ctx, task));
       // A pass still waiting on the editor's calls is reviewed once it goes in; one no review will read is flagged now.
       if (!started && !finalReviews(ctx, task).length && !runChanges(ctx, task).some(c => c.state === "ready")) {
         const project = resolveBranchProject(ctx, task.projectId, task.context.branch);

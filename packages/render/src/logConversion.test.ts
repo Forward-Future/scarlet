@@ -4,12 +4,12 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CONVERTED_LOG_CURVES, createProject, timelineFromKeepRanges } from "@scarlet/timeline";
 import {
-  clipLogConversion, displaySignal, gamutToRec709, LOG_CURVES, logConversionFromParams, logConversionOf, logLutText,
+  clipLogConversion, displaySignal, gamutToRec709, LOG_C3_TRANSPORT, LOG_CURVES, logConversionFromParams, logConversionOf, logInputFilters, logLutFile, logLutText,
   setLogLutDirectory, type LogCurveId,
 } from "./logConversion.js";
 import { cameraColor, cameraXmlColor } from "./cameraMeta.js";
 import { lutProblem } from "./lutFile.js";
-import { buildFilterGraph, effectFilters, probeMedia, probeToAssetFields, resolveFfmpeg, runCapture, segmentKey } from "./index.js";
+import { buildFilterGraph, effectFilters, extractFrame, probeMedia, probeToAssetFields, renderTimelineFrameFFmpeg, resolveFfmpeg, runCapture, screenFrames, segmentKey } from "./index.js";
 
 let dir: string;
 beforeAll(async () => {
@@ -155,6 +155,64 @@ describe("a camera's own metadata", () => {
 });
 
 describe("Log footage in the edit", () => {
+  it("reads old LogC3 ProRes whose YUV frames declare an RGB matrix and reserved color tags", async () => {
+    const file = join(dir, "camera.mov");
+    // Reproduce the decoded frame metadata of an ALEXA ProRes 4444 sample. A seek also exercises
+    // FFmpeg's automatic conversion before the input trim, ahead of the requested LUT.
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x96:r=10:d=0.8",
+      "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuv444p10le", "-threads:v", "1",
+      "-bsf:v", "prores_metadata=color_primaries=0:color_trc=0:colorspace=0", "-y", file]);
+    const color = { log: "LogC", bitDepth: 12 };
+    const log = logConversionOf(color);
+    expect((await probeMedia(file)).repairYuvTags).toBe(true);
+    expect(await logInputFilters(file, { log })).toEqual([LOG_C3_TRANSPORT]);
+    const raw = await extractFrame(file, .3, { format: "png", width: 80 });
+    const normal = await extractFrame(file, .3, { format: "png", width: 80, log });
+    expect(raw.equals(normal)).toBe(false);
+    const native = await extractFrame(file, .3, { format: "png", native: true, log });
+    expect(native.readUInt32BE(16)).toBe(160);
+    const count = await screenFrames(file, { start: 0, end: .5 }, { fps: 6, width: 64, height: 32, log }, () => {});
+    expect(count).toBeGreaterThan(0);
+
+    const project = createProject("Camera", { width: 160, height: 96, fps: 10 });
+    project.media.push({ id: "cam", name: "Camera", kind: "video", path: file, ...probeToAssetFields(await probeMedia(file)), color });
+    const timeline = timelineFromKeepRanges(project.id, "cam", [{ start: 0, end: .8 }]);
+    const render = () => renderTimelineFrameFFmpeg(project, timeline, { start: .3, end: .4 }, dir, undefined, 80, { format: "png" });
+    const converted = await render();
+    for (const track of timeline.tracks) for (const clip of track.clips) if (clip.kind === "media") {
+      clip.effects = [{ type: "grade", params: { exposure: .5 }, enabled: true }];
+    }
+    const graded = await render();
+    expect(graded.readUInt32BE(16)).toBe(80);
+    expect(graded.equals(converted)).toBe(false);
+  }, 20_000);
+
+  it("keeps a valid ProRes transport matrix even when the clip requests a LogC3 conversion", async () => {
+    const file = join(dir, "valid-matrix.mov");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x96:r=10:d=0.8",
+      "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuv444p10le", "-threads:v", "1",
+      "-bsf:v", "prores_metadata=color_primaries=9:color_trc=14:colorspace=9", "-y", file]);
+    const source = await probeMedia(file);
+    expect(source.pixFmt).toBe("yuv444p12le");
+    expect(source.repairYuvTags).toBeUndefined();
+    const log = logConversionOf({ log: "LogC" })!;
+    expect(await logInputFilters(file, { log })).toEqual([]);
+    const frame = { format: "png" as const, width: 80 };
+    const direct = await extractFrame(file, .3, { ...frame, lut: logLutFile(log) });
+    expect(await extractFrame(file, .3, { ...frame, log })).toEqual(direct);
+    const project = createProject("Camera", { width: 160, height: 96, fps: 10 });
+    project.media.push({ id: "cam", name: "Camera", kind: "video", path: file, ...probeToAssetFields(source) });
+    const timeline = timelineFromKeepRanges(project.id, "cam", [{ start: 0, end: .8 }]);
+    for (const track of timeline.tracks) for (const clip of track.clips) if (clip.kind === "media") {
+      clip.effects = [{ type: "fromLog", params: { curve: "LogC" }, enabled: true }];
+    }
+    const built = await buildFilterGraph(project, timeline, { start: .3, end: .4 }, { mediaRoot: dir, singleFrame: true });
+    try {
+      expect(built.graph).toContain("logc3-awg3");
+      expect(built.graph).not.toContain(LOG_C3_TRANSPORT);
+    } finally { await built.cleanup(); }
+  }, 20_000);
+
   it("is converted first, once, and set apart in the cache by how it is converted", async () => {
     const file = join(dir, "cam.mkv");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=1", "-vf", "format=yuv420p10le", "-c:v", "ffv1", "-y", file]);
