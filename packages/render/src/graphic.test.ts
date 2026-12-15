@@ -269,6 +269,32 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(progress.at(-1)).toBe(1);
   });
 
+  it("goes straight to the pictures asked for once a slow page has taken its time over a missing font", async () => {
+    const htmlFile = path.join(dir, "font-slow.html");
+    // Opaque, so every changed frame would be drawn to be sure of it.
+    await fs.writeFile(htmlFile, `<!doctype html><style>html{background:blue;font:14px "Scarlet Test Missing Face",sans-serif}</style>
+      Hi<script>window.scarletSeek = t => { document.documentElement.style.background = t > 2 ? "red" : \`rgb(0,0,\${200 + Math.round(t * 20)})\`; };</script>`);
+    const now = performance.now.bind(performance);
+    let slow = 0, seeks = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now() + slow);
+    try {
+      const progress: number[] = [];
+      const result = await renderGraphic({
+        htmlFile, width: 160, height: 80, fps: 10, duration: 4, pages: 1, autoFormat: true, output: path.join(dir, "font-slow.mov"),
+        checkImages: () => { if (++seeks === 8) slow = 30_000; }, onProgress: n => progress.push(n),
+      }, () => [1, 3]);
+      if (result.format !== "checks") throw new Error("Expected check pictures only");
+      expect(result.missingFonts).toHaveLength(1);
+      expect(result.output).toHaveLength(2);
+      expect(new Set(await Promise.all(result.output.map(async file => (await fs.readFile(file)).toString("base64")))).size).toBe(2);
+      expect(result.drawn).toBeLessThan(15);
+      expect(seeks).toBeLessThan(15);
+      expect(progress.at(-1)).toBe(1);
+      // Frames nobody looked at aren't called the same.
+      expect(result.identicalFrames).toBe(false);
+    } finally { clock.mockRestore(); }
+  });
+
   it("still checks an image that appears between missing-font samples", async () => {
     const htmlFile = path.join(dir, "font-picture.html");
     await fs.writeFile(path.join(dir, "photo.png"), Buffer.from(

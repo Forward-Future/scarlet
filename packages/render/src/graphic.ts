@@ -1547,6 +1547,12 @@ type GraphicFontChecks = Omit<GraphicRenderResult, "format" | "output"> & { form
 
 /** How long a failed drawing waits for its other pages to stop and shut their encoders before it says why it failed. */
 const WORKERS_STOP_MS = 5_000;
+/**
+ * How long a page with a missing font is gone through frame by frame, as its movie would be. It isn't added, so what takes
+ * longer is never seen: an opaque page behind a wide blur took nine minutes to say its font isn't installed, with three
+ * graphics waiting behind it (2026-12-15).
+ */
+const FONT_CHECK_MS = 20_000;
 
 export interface FrameRun {
   /** First frame of the run. */
@@ -1810,6 +1816,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       const samples = missingFonts.length && missingFontCheckTimes
         ? missingFontCheckTimes().map(t => Math.min(total - 1, Math.max(0, Math.ceil(t * opts.fps - 1e-6))))
         : undefined;
+      const sampling = performance.now();
       const wanted = new Set(samples);
       const files = new Map<number, string>();
       const runs = frameRuns(total, slots.length);
@@ -1823,10 +1830,21 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       const workerSpans: Array<Array<{ startFrame: number; endFrame: number; png?: Buffer }>> = runs.map(() => []);
       const tempFiles: string[] = [];
       const drawRun = async (slot: { browser: Browser; page: CdpPage }, run: FrameRun, k: number) => {
+        const advance = (i: number) => {
+          done[k] = i + 1 - run.start;
+          opts.onProgress?.(done.reduce((a, b) => a + b, 0) / total);
+        };
         if (samples) {
           let synced = false;
           for (let i = run.start; i < run.end; i++) {
             stop.signal.throwIfAborted();
+            // Nothing drawn here is added: once going through the whole movie stops being quick, only the frames asked for are drawn.
+            if (!wanted.has(i) && performance.now() - sampling > FONT_CHECK_MS) {
+              identicalFrames = false;
+              reference = undefined;
+              advance(i);
+              continue;
+            }
             const cached = prefetched.get(i);
             const changed = !cached && await seekFrame(slot.browser, slot.page, (i / opts.fps) * 1000, synced, frameChecks);
             if (!cached) synced = true;
@@ -1848,8 +1866,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
                 files.set(i, file);
               }
             }
-            done[k] = i + 1 - run.start;
-            opts.onProgress?.(done.reduce((a, b) => a + b, 0) / total);
+            advance(i);
           }
           return;
         }
