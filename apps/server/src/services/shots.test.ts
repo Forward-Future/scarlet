@@ -123,8 +123,10 @@ it("takes the question back once the finished request's look is gone from the vi
   await new Promise(resolve => setTimeout(resolve, 700));
   expect(offers(task)).toHaveLength(1);
   moveTo(0);
-  await vi.waitFor(() => expect(offers(task)).toHaveLength(0), { timeout: 3000 });
-  expect(existsSync(shotOfferPicture(ctx(), project.id, offer.id))).toBe(false);
+  await vi.waitFor(() => {
+    expect(offers(task)).toHaveLength(0);
+    expect(existsSync(shotOfferPicture(ctx(), project.id, offer.id))).toBe(false);
+  }, { timeout: 3000 });
 });
 
 it("asks about the last look of a moment, not every step to it", async () => {
