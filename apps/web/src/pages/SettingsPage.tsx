@@ -113,7 +113,7 @@ function ElevenLabsTranscriptionOptions({ options, setup, primaryLanguage, busy,
   );
   if (!connection || connection === "disconnected") {
     return (
-      <div className="mx-5 mb-[18px] space-y-2">
+      <div className="transcription-sign-in space-y-2">
         {signIn}
         {connecting && <p role="status" className="text-xs text-muted">Finish sign-in and choose your workspace in your browser.</p>}
         {setup?.canSignIn === false && <p className="text-xs text-muted">Open Settings on this computer to sign in.</p>}
@@ -475,7 +475,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
                     placeholder={placeholder}
                     onChange={e => setCustomDraft(current => ({ ...current, [field]: e.target.value }))}
                   />
-                  <button type="button" className="btn-quiet" aria-label={`Choose ${label.toLowerCase()}`} onClick={async () => {
+                  <button type="button" className="btn-ghost" aria-label={`Choose ${label.toLowerCase()}`} onClick={async () => {
                     try {
                       const file = await desktop.pickFile(`Choose ${label.toLowerCase()}`);
                       if (file) setCustomDraft(current => ({ ...current, [field]: file }));

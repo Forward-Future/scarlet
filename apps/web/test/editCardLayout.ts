@@ -90,8 +90,9 @@ export function checkEditCardLayout(card: string, fullNote: string, player?: str
           failures.push({ selector, width: box.width, expected: card.width });
         }
       }
-      if (Math.abs(rect('.monitor-playback').left - card.left) > 1 ||
-          Math.abs(rect('.monitor-controls').right - card.right) > 1) failures.push('playback control alignment');
+      // The icons, not the 12px to press around them, stand on the card's edges.
+      if (Math.abs(rect('.monitor-playback').left + 12 - card.left) > 1 ||
+          Math.abs(rect('.monitor-controls').right - 12 - card.right) > 1) failures.push('playback control alignment');
       // An end handle extends beyond the timeline gutter. Check the same player
       // before and after it appears. A horizontal scrollbar steals client height
       // even when the picture has enough spare space to stay at full width.

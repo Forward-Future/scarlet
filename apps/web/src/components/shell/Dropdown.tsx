@@ -121,7 +121,7 @@ export function Dropdown({ button, children, align = "left", width = 260, label,
 }
 
 /** A row of a menu. A control that isn't a MenuItem, such as the model selector's row, takes the same shape from it. */
-export const MENU_ITEM_CLASS = "w-full min-h-8 rounded-md text-left px-2.5 py-1.5 text-[12.5px] enabled:hover:bg-raised focus-visible:bg-raised disabled:text-dim flex items-center gap-2.5 [&>svg]:shrink-0";
+export const MENU_ITEM_CLASS = "w-full min-h-8 rounded-md text-left px-2.5 py-1.5 text-[13px] enabled:hover:bg-raised focus-visible:bg-raised disabled:text-dim flex items-center gap-2.5 [&>svg]:shrink-0";
 
 export function MenuItem({ onClick, children, to, danger, disabled, title, description, className, "aria-label": ariaLabel }: { onClick?: () => void; children: ReactNode; to?: string; danger?: boolean; disabled?: boolean; title?: string; description?: string; className?: string; "aria-label"?: string }) {
   const cls = `${MENU_ITEM_CLASS} ${danger ? "text-bad" : "text-fg"}${className ? ` ${className}` : ""}`;

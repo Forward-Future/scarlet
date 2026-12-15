@@ -307,7 +307,7 @@ export function Field({ label, children, hint, htmlFor }: { label: string; child
         {label}
       </label>
       {children}
-      {hint && <div className="text-dim text-[11.5px] mt-1">{hint}</div>}
+      {hint && <div className="text-dim text-detail mt-1">{hint}</div>}
     </div>
   );
 }

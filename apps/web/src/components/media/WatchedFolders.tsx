@@ -21,12 +21,15 @@ function FolderRow({ watch, onStop, onOpenFolder }: { watch: WatchedFolder; onOp
   return <li className="py-1.5">
     <div className="flex items-start gap-2">
       <details className="min-w-0 flex-1">
-        <summary className="cursor-pointer text-muted hover:text-fg" title="Show folder and recent imports">
-          <bdi className="font-medium text-fg">{visibleName(watch.name)}</bdi>
-          {watch.results.length > 0 ? <>
-            {" · Recent imports · "}{watch.results.length - failed} added
-            {failed > 0 && <span className="text-warn"> · {failed} failed</span>}
-          </> : !watch.error && " · Waiting for new files"}
+        <summary className="fold text-muted hover:text-fg" title="Show folder and recent imports">
+          <Icon name="chevron" size={12} />
+          <span className="min-w-0">
+            <bdi className="font-medium text-fg">{visibleName(watch.name)}</bdi>
+            {watch.results.length > 0 ? <>
+              {" · Recent imports · "}{watch.results.length - failed} added
+              {failed > 0 && <span className="text-warn"> · {failed} failed</span>}
+            </> : !watch.error && " · Waiting for new files"}
+          </span>
         </summary>
         {watch.recursive && <p className="mt-1 text-muted">Includes subfolders</p>}
         {watch.mediaFolder && onOpenFolder && <button className="simple-link" type="button" onClick={() => onOpenFolder(watch.mediaFolder!)}>Open {visibleName(watch.mediaFolder)}</button>}
@@ -131,7 +134,7 @@ export function WatchedFolders({ projectId, projectName, header, compact, notice
         <Icon name="watch-folder" size={compact ? 17 : 16} />{!compact && label}
       </TipButton>, header)}
     {visible.length > 0 && <section aria-label="Watched folders" className="mb-3 border-b border-seam pb-1.5 text-[12px] [overflow-wrap:anywhere]">
-      <h3 className="text-[11.5px] font-medium text-dim">Watched folders</h3>
+      <h3 className="eyebrow">Watched folders</h3>
       <ul className="divide-y divide-seam">{visible.map(watch =>
         <FolderRow key={watch.id} watch={watch} onOpenFolder={currentFolder ? undefined : onOpenFolder} onStop={() => stop(watch.id)} />)}</ul>
     </section>}

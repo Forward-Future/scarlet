@@ -1,6 +1,10 @@
 import { clock } from "@scarlet/timeline";
 export { fileBaseName } from "./fileName";
 
+/** How wide the field a name is edited in is, in CSS ch: one a letter, and more for m, w and capitals, which are wider. */
+export const nameFieldWidth = (name: string, atLeast: number): number =>
+  Math.max(name.length + .4 * (name.match(/[mwA-Z]/g)?.length ?? 0), atLeast) + 1;
+
 export function relTime(iso?: string): string {
   if (!iso) return "";
   const t = Date.parse(iso);

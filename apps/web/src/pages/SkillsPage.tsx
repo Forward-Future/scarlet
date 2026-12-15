@@ -64,18 +64,18 @@ export function SkillsPage() {
         </Link>
       </SettingsSectionActions>
       <div className="skill-search relative">
-        <span className="absolute left-2 top-1/2 -translate-y-1/2 text-dim">
-          <Icon name="search" size={12} />
+        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-dim">
+          <Icon name="search" />
         </span>
-        <input className="field pl-7" placeholder="Search skills…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search skills" />
+        <input className="field pl-9" placeholder="Search skills…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search skills" />
       </div>
 
       <InlineError>{updateError}</InlineError>
       {filtered.length === 0 && <EmptyState icon="stack" title="No skills match" />}
 
       {Array.from(groups, ([category, group]) => group.length > 0 && (
-        <section key={category} aria-label={category} className="mb-5">
-          <h3 className="font-medium mb-2">{category}</h3>
+        <section key={category} aria-label={category} className="mb-7">
+          <h3 className="text-[15px] leading-tight font-semibold tracking-[-.02em] mb-2.5">{category}</h3>
           <ul className="skill-list card divide-y divide-line/60">
             {group.map((s) => (
               <li key={s.id} className="skill-row">

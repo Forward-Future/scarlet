@@ -23,8 +23,8 @@
   padding: 12px 14px;
   border: 1px solid var(--color-line);
   border-radius: 10px;
-  background: var(--color-raised);
-  box-shadow: 0 12px 30px #0008, 0 2px 7px #0003;
+  background: var(--color-panel);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 40%);
   outline: none;
   color: var(--color-muted);
   font-size: 13px;
@@ -70,18 +70,28 @@
 }
 
 /* All rows retain their second line, including live work, while the active edit alone gets an amber edge. */
-[data-workspace] .simple-rail .review-rail-list { padding: 0 6px 12px 11px; }
+/* The pictures start where the headings do, 20px in, and the arrows end one under another. A list keeps the 8px of its
+   scroll bar while everything in it fits, when the bar shows nothing, so one that grows past its room moves nothing. */
+[data-workspace] .simple-rail .review-rail-list { padding: 0 8px 12px 11px; }
+[data-workspace] .simple-rail .review-sec-body { padding-left: 11px; padding-right: 8px; }
+@media (forced-colors: none) {
+  [data-workspace] .simple-rail :is(.review-rail-scroll, .review-sec-body) { overflow-y: scroll; }
+  [data-workspace] .simple-rail :is(.review-rail-list, .review-sec-body) { padding-right: 0; }
+}
 [data-workspace] .review-rail :is(.review-rail-list, .simple-edits) { row-gap: 2px; }
+[data-workspace] .simple-rail .review-sec-body > .conversation-row + * { margin-top: 2px; }
 [data-workspace] .review-rail .conversation-row,
 [data-workspace] .review-rail .simple-pass-list.simple-edits > li > button.with-poster {
   min-height: 55px;
   padding-block: 7px;
-  padding-left: 12px;
+  padding-left: 9px;
   column-gap: 13px;
   font-size: 15px;
   line-height: 20px;
   color: #e5e5e7;
 }
+[data-workspace] .review-rail .conversation-row,
+[data-workspace] .review-rail .simple-pass-list.simple-edits > li:not(:has(> .edit-conversation)) > button.with-poster { padding-right: 7px; }
 [data-workspace] .review-rail .review-poster { width: 66px; height: 37px; border-radius: 5px; }
 [data-workspace] .review-rail .with-poster .simple-edit-words,
 [data-workspace] .review-rail .conversation-label > span { line-height: 20px; }
@@ -110,7 +120,6 @@
   [data-workspace] .review-rail .conversation-row,
   [data-workspace] .review-rail .simple-pass-list.simple-edits > li > button.with-poster {
     column-gap: 9px;
-    padding-left: 9px;
     font-size: 14px;
   }
   [data-workspace] .review-rail .review-poster { width: 52px; height: 30px; }

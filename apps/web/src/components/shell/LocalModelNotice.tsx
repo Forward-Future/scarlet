@@ -76,8 +76,9 @@ export function LocalModelNotice({ model, status }: { model: LocalTranscriptionM
     default: text = status === null ? "Model status unavailable" : "Checking model…";
   }
   const ready = status?.state === "ready";
-  const tone = ready ? "bg-ok" : status?.state === "failed" || status?.state === "invalid" ? "bg-warn" : "bg-dim";
-  return <div className="transcription-status">
+  const alert = status?.state === "failed" || status?.state === "invalid";
+  const tone = ready ? "bg-ok" : alert ? "bg-warn" : "bg-dim";
+  return <div className={`transcription-status${alert ? " is-alert" : ""}`}>
     <div role="status" className="flex min-w-0 items-baseline gap-2">
       <span aria-hidden className={`size-1.5 shrink-0 self-start mt-[6px] rounded-full ${tone}`} />
       <div className="min-w-0">
@@ -124,7 +125,7 @@ export function TranscriptionGuide({ crisper = false }: { crisper?: boolean }) {
         </span>
         <Icon name="chevron" size={14} />
       </summary>
-    ) : <summary className="cursor-pointer underline">Custom model setup</summary>}
+    ) : <summary className="fold hover:text-fg"><Icon name="chevron" size={12} />Custom model setup</summary>}
     <div className={crisper ? "transcription-instructions" : "mt-2 space-y-2"}>
       {crisper ? <>
         <p>Setup requires 64-bit Python 3.12 on Windows, Ubuntu 24.04 x86-64 or Apple silicon with macOS 14 or later. On Ubuntu, install <code>python3.12-venv</code>.</p>

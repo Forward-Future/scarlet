@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { absTime, clock, clockRange, distinctClock, fmtBytes, fmtRate, initials, inlineDay, pct, lengthLabel, playbackClock, plural, preciseRange, relTime, remainingTimeLabel, sameCalendarDay, tokenBreakdown, tokenLabel, trashedLine } from "./format";
+import { absTime, clock, clockRange, distinctClock, fmtBytes, fmtRate, initials, inlineDay, pct, lengthLabel, nameFieldWidth, playbackClock, plural, preciseRange, relTime, remainingTimeLabel, sameCalendarDay, tokenBreakdown, tokenLabel, trashedLine } from "./format";
 
 afterEach(() => vi.useRealTimers());
 
@@ -191,4 +191,11 @@ it("formats transfer speeds cleanly and ignores non-positive or non-finite value
   expect(fmtRate(512 * 1024)).toBe("512 KB/s");
   expect(fmtRate(14.8 * 1024 ** 2)).toBe("14.8 MB/s");
   expect(fmtRate(1.12 * 1024 ** 3)).toBe("1.12 GB/s");
+});
+
+it("gives a name's field room for its wide letters", () => {
+  expect(nameFieldWidth("skill", 9)).toBe(10);
+  expect(nameFieldWidth("editing-style", 9)).toBe(14);
+  // Measured in Windows' font: this name is 15.9ch wide.
+  expect(nameFieldWidth("common-mammals", 9)).toBeGreaterThan(16);
 });

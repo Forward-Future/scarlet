@@ -10,7 +10,7 @@ import { AgentChip, useAgentAvailability } from "../components/agent/AgentChip";
 import { errorMessage } from "../lib/client";
 import { computerApi } from "../lib/computerApi";
 import { chatFailure } from "./skills/chatFailure";
-import { clockTime, dayName } from "../lib/format";
+import { clockTime, dayName, nameFieldWidth } from "../lib/format";
 import { useDeviceList } from "../lib/linkedDevices";
 import { isActiveTask } from "../lib/taskRun";
 import { diffLines } from "../lib/textDiff";
@@ -445,7 +445,7 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
         {back}
         {/* The name is edited where it reads. It is saved as a slug ("My Skill" as my-skill). */}
         <input id="sk-name" ref={nameField} className="skill-name" aria-label="Name" aria-invalid={nameErr ? true : undefined} value={name} disabled={working || creating} placeholder="new-skill" spellCheck={false}
-          style={{ width: `calc(${Math.max(name.length, 9) + 1}ch + 18px)` }} onChange={(e) => { setNameErr(null); mark(setName)(e.target.value); }} />
+          style={{ width: `calc(${nameFieldWidth(name, 9)}ch + 18px)` }} onChange={(e) => { setNameErr(null); mark(setName)(e.target.value); }} />
         {nameErr && <span role="alert" className="text-bad text-[12px]">{nameErr}</span>}
         {unsaved && <span className="chip bg-warn/15 text-warn">Unsaved</span>}
         <div className="flex-1" />
@@ -577,14 +577,14 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
           {isNew && <p id="skill-style-help" className="px-4 pt-3 text-[13px] leading-5 text-muted">
             A skill tells Scarlet how you like to edit your videos. Describe what to keep, cut, or change in your own words.
           </p>}
-          {shownVersion ? <div ref={changesPane} className="flex-1 min-h-0 w-full overflow-y-auto bg-bg p-3 font-mono text-[12.5px] leading-5 skill-version-text max-md:min-h-[250px]"
+          {shownVersion ? <div ref={changesPane} className="flex-1 min-h-0 w-full overflow-y-auto bg-bg px-4 py-3 font-mono text-[12.5px] leading-5 skill-version-text max-md:min-h-[250px]"
             aria-label={comparing ? `Skill markdown, from ${comparing.computer}` : `Skill markdown, v${picked!.version}`}>
             <ChangedText lines={shownVersion.body} find={find} choose={comparing ? change => <div className="skill-choose">
               <button type="button" className="simple-link" disabled={busy || working} title={`Use ${comparing.computer}’s wording here`} onClick={() => void settleConflict(true, change)}>Accept</button>
               <button type="button" className="simple-link" disabled={busy || working} title="Keep the wording here as it is" onClick={() => void settleConflict(false, change)}>Reject</button>
             </div> : undefined} />
           </div> : <SkillInstructions
-            className="flex-1 w-full bg-bg p-3 font-mono text-[12.5px] leading-5 resize-none max-md:min-h-[250px]"
+            className="flex-1 w-full bg-bg px-4 py-3 font-mono text-[12.5px] leading-5 resize-none max-md:min-h-[250px]"
             value={body}
             box={editor}
             find={find}

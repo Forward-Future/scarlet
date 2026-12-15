@@ -51,11 +51,14 @@ function formatScrollCue(activeBelow: number, hiddenBelow: number, totalHidden: 
   return "More models below";
 }
 
+// A quiet link, bright enough to tell from the muted sentence it ends.
+const SIGN_IN_LINK = "font-medium text-fg underline decoration-transparent underline-offset-[3px] transition-colors hover:decoration-dim whitespace-nowrap";
+
 /** Where sign-in is managed: the setup dialog's own step when there is one, otherwise Settings. */
 export function ManageSignIn({ onSignIn }: { onSignIn?: () => void }) {
   return onSignIn
-    ? <button className="underline whitespace-nowrap" onClick={onSignIn}>Manage sign-in</button>
-    : <Link to="/settings#hosts" className="underline whitespace-nowrap">Manage sign-in</Link>;
+    ? <button className={SIGN_IN_LINK} onClick={onSignIn}>Manage sign-in</button>
+    : <Link to="/settings#hosts" className={SIGN_IN_LINK}>Manage sign-in</Link>;
 }
 
 function CurrentProjectModel() {
@@ -256,7 +259,7 @@ export function ModelSettings({ onSignIn, projectOpen = false }: { onSignIn?: ()
 
   return (
     <section id="model-selector" className="card p-5">
-      <SectionTitle right={<ModelRefreshButton action={refresh} />}>Model selector</SectionTitle>
+      <SectionTitle right={<span className="-mr-3"><ModelRefreshButton action={refresh} /></span>}>Model selector</SectionTitle>
       <ModelRefreshFeedback action={refresh} loadError={error} />
       {projectOpen && <CurrentProjectModel />}
       {(startingModel || selectable.length > 0) && (
@@ -315,12 +318,12 @@ export function ModelSettings({ onSignIn, projectOpen = false }: { onSignIn?: ()
             <input type="search" className="min-w-0 flex-1 bg-transparent text-fg outline-none" aria-label="Filter models" placeholder={`Filter ${AGENT_LABEL[active]} models…`} value={search} onChange={e => setSearch(e.target.value)} />
           </label>
           <span className="text-xs text-dim">{visible} of {catalog.length} shown</span>
-          <button className="btn-quiet" aria-label={`${visible ? "Hide" : "Show"} all ${AGENT_LABEL[active]} models`} onClick={() => setVisible(catalog.map(m => m.key), visible === 0)}>{visible ? "Hide all" : "Show all"}</button>
+          <button className="btn-quiet -mr-3" aria-label={`${visible ? "Hide" : "Show"} all ${AGENT_LABEL[active]} models`} onClick={() => setVisible(catalog.map(m => m.key), visible === 0)}>{visible ? "Hide all" : "Show all"}</button>
         </div>
         {(OPT_IN_PROVIDERS.includes(active) || Boolean(RECOMMENDED_MODELS[active])) && !visible && !query && <p className="pb-3 text-[13px] text-muted">{AGENT_LABEL[active]} offers {catalog.length} models. Turn on the models you want to see in the selector.</p>}
         {!matches.length && <p className="py-4 text-[13px] text-muted">No matching models.</p>}
         {matches.length > 0 && <>
-          <div className="relative">
+          <div className="relative -mr-[15px]">
             <div
               ref={listRef}
               onScroll={measureScroll}
@@ -329,7 +332,7 @@ export function ModelSettings({ onSignIn, projectOpen = false }: { onSignIn?: ()
               <div ref={contentRef} data-log-private>
                 {sections.map((section, index) => (
                   <section key={section.id} className={index > 0 ? "mt-2" : undefined}>
-                    <h4 className="eyebrow flex items-center gap-1.5 border-b border-line py-2">
+                    <h4 className="eyebrow flex items-center gap-1 border-b border-line py-2">
                       <span>{section.label}</span>
                       {section.count != null && <span className="tnum">· {section.count}</span>}
                     </h4>
@@ -353,10 +356,10 @@ export function ModelSettings({ onSignIn, projectOpen = false }: { onSignIn?: ()
               </div>
             </div>
             {scrollCue.canScrollUp && (
-              <div aria-hidden className="pointer-events-none absolute left-0 right-2 top-0 h-5 bg-gradient-to-b from-panel to-transparent" />
+              <div aria-hidden className="pointer-events-none absolute left-0 right-[15px] top-0 h-5 bg-gradient-to-b from-panel to-transparent" />
             )}
             {scrollCue.canScrollDown && (
-              <div aria-hidden className="pointer-events-none absolute left-0 right-2 bottom-0 h-8 bg-gradient-to-t from-panel via-panel/80 to-transparent" />
+              <div aria-hidden className="pointer-events-none absolute left-0 right-[15px] bottom-0 h-8 bg-gradient-to-t from-panel via-panel/80 to-transparent" />
             )}
           </div>
           {(scrollCue.canScrollDown || scrollCue.canScrollUp) && (

@@ -5,6 +5,8 @@ import type { TimelineDisplayClock } from "../../lib/timelineDisplayClock";
 
 const intervals = [.1, .25, .5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
 const MIN_MAPPED_TICK_PX = 56;
+/** The room a time takes after its tick, so the last one is written whenever it fits. */
+const labelRoom = (text: string) => 8 + text.length * 7;
 
 export const TimelineRuler = memo(function TimelineRuler({ start, duration, width, endInset, displayClock }: {
   start: number; duration: number; width: number; endInset: number; displayClock?: TimelineDisplayClock;
@@ -24,7 +26,7 @@ export const TimelineRuler = memo(function TimelineRuler({ start, duration, widt
       const fraction = step < 1 ? (time % 1).toFixed(2).slice(1) : "";
       if ((1 - offset) * width < endInset) break;
       ticks.push(<span key={i} className="ruler-major" style={{ left: `${offset * 100}%` }}>
-        {(1 - offset) * width >= 76 + endInset && <span>{stamp}{fraction}</span>}
+        {(1 - offset) * width >= labelRoom(stamp + fraction) + endInset && <span>{stamp}{fraction}</span>}
       </span>);
     }
   } else {
@@ -66,7 +68,7 @@ export const TimelineRuler = memo(function TimelineRuler({ start, duration, widt
         const stamp = clock(workTime);
         const fraction = step < 1 ? (workTime % 1).toFixed(2).slice(1) : "";
         ticks.push(<span key={`${idx}-${i}`} className="ruler-major" style={{ left: `${offset * 100}%` }}>
-          {(1 - offset) * width >= 76 + endInset && <span>{stamp}{fraction}</span>}
+          {(1 - offset) * width >= labelRoom(stamp + fraction) + endInset && <span>{stamp}{fraction}</span>}
         </span>);
       }
     }
