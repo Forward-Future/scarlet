@@ -749,6 +749,70 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
   return { ops, timeline: made, from: r4(from), to: r4(to), layers: placed.filter(Boolean), cuts, replaced, ...(fitted && { fitted }), alsoOver, lengths, landed };
 }
 
+/** What tells whether a video still has a look: its recordings where they settled, and how its pictures sat beside them. */
+export const ShotLook = z.array(z.object({ mediaId: Id.optional(), pose: z.record(z.number()) }));
+export type ShotLook = z.infer<typeof ShotLook>;
+
+export const lookOf = ({ layers, played }: Pick<ShotReading, "layers" | "played">): ShotLook => layers.flatMap((l, i) =>
+  l.plays === "color" || l.copy || l.fixed ? [] : [{ ...(l.plays !== "picture" && { mediaId: played[i]!.mediaId }), pose: poseOf(l.transform) }]);
+
+/** Whether a video still shows a look anywhere: the recording settles in that framing, with a picture where each of its own sat. A card redrawn with other words is the same look. */
+export function showsLook(timeline: Timeline, look: ShotLook): boolean {
+  const recordings = new Set(look.flatMap(l => l.mediaId ?? [])), layers = layersOf(timeline).flatMap(l => l.clip.kind === "media" ? [l.clip] : []);
+  const settles = (clip: MediaClip, pose: Pose) => [0, ...(clip.keyframes ?? []).map(k => k.time)].some(t => samePose(poseAt(clip, t), pose, 1e-3));
+  const bases = look.filter(l => l.mediaId), pictures = look.filter(l => !l.mediaId);
+  if (!bases.length) return false;
+  return layers.some(base => base.mediaId === bases[0]!.mediaId && settles(base, bases[0]!.pose as Pose)
+    && [...bases.slice(1), ...pictures].every(l => layers.some(c => (l.mediaId ? c.mediaId === l.mediaId : !recordings.has(c.mediaId)) && during(c, base.timelineIn, clipEnd(base)) && settles(c, l.pose as Pose))));
+}
+
+type ShotParts = { layers: readonly ShotLayer[]; designs?: ReadonlyArray<{ id: string; html?: string }> };
+const blank = (v: string | undefined) => !v?.trim();
+
+/** Whether a card sits where another did: the same framing, or by the same edge where it is another size. */
+function sitsAlike(a: ShotLayer, b: ShotLayer): boolean {
+  const p = poseOf(a.transform), q = poseOf(b.transform);
+  if (samePose(p, q, 2e-3)) return true;
+  if (a.plays !== "picture" || !a.landed || !b.landed || Math.abs(p.scale - q.scale) > 2e-3) return false;
+  const by = (i: 0 | 1) => {
+    const was = [a.landed![i], a.landed![i + 2]!] as const, now = [b.landed![i], b.landed![i + 2]!] as const;
+    return Math.abs((was[1] - was[0]) - (now[1] - now[0])) >= 0.005 && Math.abs(keepPlace(was, now)) < 0.004 || Math.abs(was[0] - now[0]) < 0.004;
+  };
+  return by(0) && by(1);
+}
+
+/** Whether two shots look the same: the same layers, sitting and set alike, each picture drawn by the same page. A setting only one of them gives is that use's own. */
+export function sameLook(a: ShotParts, b: ShotParts): boolean {
+  const own = (s: ShotParts) => s.layers.filter(l => !l.fixed), page = (s: ShotParts, l: ShotLayer) => s.designs?.find(d => d.id === l.graphicId)?.html;
+  const x = own(a), y = own(b);
+  return x.length === y.length && x.every((l, i) => {
+    const m = y[i]!;
+    return l.plays === m.plays && !!l.copy === !!m.copy && sitsAlike(l, m) && page(a, l) === page(b, m)
+      && Object.entries(l.fields ?? {}).every(([k, v]) => blank(v) || blank(m.fields?.[k]) || v === m.fields![k]);
+  });
+}
+
+/**
+ * A saved shot's new look, read from a place it was laid: what that place left out isn't part of the change. Where the
+ * video cut straight in or out, the shot keeps its moves, to and from where it settles now, and a setting the shot
+ * leaves open stays open.
+ */
+export function renewShot<T extends { layers: ShotLayer[] }>(old: Pick<SavedShot, "layers">, read: T): T {
+  if (old.layers.length !== read.layers.length || old.layers.some((l, i) => l.plays !== read.layers[i]!.plays || !!l.copy !== !!read.layers[i]!.copy)) return read;
+  return { ...read, layers: read.layers.map((now, i) => {
+    const was = old.layers[i]!, a = poseOf(was.transform), b = poseOf(now.transform);
+    const moves = (keys: readonly ShotKey[] | undefined, from: ShotKey["from"]) => (keys ?? []).filter(k => k.from === from);
+    // A key of the old move sits as far from where the shot settles as it did, unless it is the video's own framing.
+    const kept = (from: ShotKey["from"]) => moves(now.keys, from).length > 1 || moves(was.keys, from).length < 2 ? moves(now.keys, from) : moves(was.keys, from)
+      .map(k => k.rest ? k : { ...k, transform: Object.fromEntries(Object.entries(k.transform ?? {}).map(([p, v]) => [p, r4(v as number + b[p as keyof Pose] - a[p as keyof Pose])])) as ShotKey["transform"] });
+    const keys = [...kept("start"), ...kept("end")];
+    const fields = now.fields && Object.fromEntries(Object.entries(now.fields).map(([k, v]) => [k, was.fields && k in was.fields && blank(was.fields[k]) ? "" : v]));
+    const { keys: _keys, begins: _begins, ends: _ends, ...rest } = now;
+    return { ...rest, ...(keys.length && { keys }), ...(fields && { fields }),
+      ...((now.begins ?? was.begins) && { begins: now.begins ?? was.begins }), ...((now.ends ?? was.ends) && { ends: now.ends ?? was.ends }) };
+  }) };
+}
+
 const pick = (p: Pose) => ({ x: p.x, y: p.y, scale: p.scale });
 
 /** What a shot is, in a line the model reads before it looks at the picture: each layer's place and move. */

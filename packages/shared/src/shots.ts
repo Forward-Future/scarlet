@@ -1,6 +1,6 @@
 /** Keeping a moment's look: the editor's yes to a finished shot, or their asking for one to be saved. */
 import { z } from "zod/v3";
-import { Id, Seconds, SHOT_LIMITS } from "@scarlet/timeline";
+import { Id, Seconds, SHOT_LIMITS, type ShotLook } from "@scarlet/timeline";
 
 /** One of a shot's pictures, where what changes on it from one use to the next can't be told from its page. */
 export const SaveShotPicture = z.object({
@@ -59,4 +59,5 @@ export type AnswerShotOfferRequest = z.infer<typeof AnswerShotOfferRequest>;
 
 /** What keeping or offering a shot came to. `notes` says how it was read, so the caller can put a wrong guess right. */
 export interface SavedShotResult { shot: { id: string; name: string; when: string; layers: string[] }; styleGuide: { id: string; name: string }; replaced?: boolean; notes: string[] }
-export interface OfferedShotResult { offer: ShotOffer; layers: string[]; notes: string[] }
+/** `look` tells whether a later save changed what was offered. */
+export interface OfferedShotResult { offer: ShotOffer; look: ShotLook; layers: string[]; notes: string[] }

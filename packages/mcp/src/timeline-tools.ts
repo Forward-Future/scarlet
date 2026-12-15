@@ -51,7 +51,7 @@ import { DOUBLED_SOUND, doubledSoundText, FAST_RELEASE, fastReleases, introduced
 import { errorText, formatZodError, json, text, type ToolRegistrar } from "./tool-result.js";
 import type { SnappedEdge } from "./framing.js";
 import { computeFramingPlan, emptySideShiftError, findEmptySideShifts, FramingSpecSchema } from "./framing-plan.js";
-import { shotReport, ShotUseInput, type LaidShot, type Shots } from "./shots.js";
+import { OfferShotInput, shotReport, ShotUseInput, type LaidShot, type Shots } from "./shots.js";
 import { splitJoinEvidence, splitJoinLabel } from "./split-join.js";
 import { transitionOps } from "./transition.js";
 import { registerMulticamTools } from "./multicam-tools.js";
@@ -182,6 +182,7 @@ ${OPS_DOC}`,
         .describe("Optional camera framing ({ mediaId, trackId?, framings, to? }, same shape as timeline_framing, or an array of them) applied together on the base timeline or after any supplied operations or replacement. Save B-roll, graphics or other overlays with the camera moves made for them. Give each visual and its supporting moves a single timelineEdits entry, including any check or revision, so one Reject undoes both. Save independent zooms separately even when they overlap."),
       shots: z.array(ShotUseInput).min(1).max(30).optional()
         .describe("The editor's saved shots to lay, each over its stretch, after any `ops`: the camera and screen framed and moved as the shot has them, its copies and shades added, your pictures put in its place. Lay every use at once. Laying one where a shot was replaces it"),
+      offerShot: OfferShotInput.optional().describe("Offer to keep a finished look, so later videos start from it exactly: once the editor has corrected how a shot looks, or asked for a look, and it is one they'd want again. Give it with the save that settles it, or on its own after you've looked. Scarlet shows them its picture when this request is done and asks once"),
       withoutVisual: z.boolean().optional().describe("Save `framing` side-shifts (`align: \"left\" | \"right\"`) with nothing beside the speaker. Your skill or the editor's words say when an off-center framing over empty space is wanted."),
       intent: intentInput,
       reviewGroup: reviewGroupInput,
@@ -192,7 +193,7 @@ ${OPS_DOC}`,
       layeredSound: z.boolean().optional().describe("The same moment of a recording is meant to play on two clips at once, louder together: the save keeps them and lists each such stretch in `layeredSound`. Leave it out otherwise"),
       briefPictures: BriefPicturesInput,
     },
-    async ({ ops, timeline, description, reason, noteIds, fromVersion, intent, reviewGroup, autoApprove, timelineEdits, skipRender, range, pictureLayout, framing, shots, withoutVisual, withdraws, layeredSound, briefPictures }) => {
+    async ({ ops, timeline, description, reason, noteIds, fromVersion, intent, reviewGroup, autoApprove, timelineEdits, skipRender, range, pictureLayout, framing, shots, offerShot, withoutVisual, withdraws, layeredSound, briefPictures }) => {
       // Every clip edge the edit makes is measured on its recording, however the edit makes it: a ripple, a clip added
       // or trimmed, a whole new timeline. One pass built its video from added clips, which nothing measured, and began
       // a clip inside the end of an “uh”; the revision the editor then asked for trimmed that join by one frame, into
@@ -225,7 +226,10 @@ ${OPS_DOC}`,
         if (inside.length) throw new Error(inside.slice(0, 12).map(e => edgeInSoundText(e)).join("; ") +
           `${inside.length > 12 ? `; and ${inside.length - 12} more` : ""}. ${EDGES_IN_SOUND}`);
       };
-      if (!ops?.length && !timeline && !framing && !shots) throw new Error("Provide either nonempty `ops`, a replacement `timeline`, `framing` or `shots`.");
+      if (!ops?.length && !timeline && !framing && !shots) {
+        if (offerShot) return json(await proposePipeline.offers.put(offerShot));
+        throw new Error("Provide either nonempty `ops`, a replacement `timeline`, `framing` or `shots`.");
+      }
       if (ops && timeline) throw new Error("Provide only one of `ops` or `timeline`.");
       const before = fromVersion ? await peekTimeline(fromVersion) : await headTimelineOrNull();
       if (range && (typeof pictureLayout === "object" || !before || !ops?.length || ops.some(o => o.op !== "rippleDelete" || o.trackIds)))
@@ -438,6 +442,11 @@ ${OPS_DOC}`,
         for (const mediaId of new Set(splitJoins.flatMap(j => [j.left.mediaId, j.right.mediaId])))
           said.set(mediaId, await transcriptWords(mediaId, false).catch(withoutOnce(`failed to read the words of ${mediaId} beside a split join`, null)));
         notes.push(`Split joins: ${JSON.stringify(splitJoinEvidence(applyOps(before!, body.ops!), splitJoins, id => said.get(id)))}`);
+      }
+      if (offerShot && !result.isError) {
+        const saved = JSON.parse((result.content[0] as { text: string }).text) as { state: string; toVersion: string; notApplied?: unknown };
+        notes.push(JSON.stringify(saved.state === "approved" && !saved.notApplied ? await proposePipeline.offers.put(offerShot, saved.toVersion)
+          : { shotNotOffered: "This save isn't in the video yet. Offer the shot once it is." }));
       }
       return notes.length ? { ...result, content: [...result.content, ...notes.map(text => ({ type: "text" as const, text }))] } : result;
     },

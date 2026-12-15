@@ -51,7 +51,7 @@ import { pickLatestProject, resolveProjectSelection, sortProjectsNewestFirst } f
 import { createExplained } from "./explained.js";
 import { createProposePipeline } from "./propose-pipeline.js";
 import type { StagedReviewState } from "./staged-review.js";
-import { createShots } from "./shots.js";
+import { createShotOffers, createShots } from "./shots.js";
 import { registerTimelineTools } from "./timeline-tools.js";
 import {
   describeError,
@@ -530,6 +530,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       client, projectId, taskId: ctx.taskId, task: ctx.task, author: ctx.author,
       caps, session, errors, waitLeft, postEvent, sourceFrame: inspection.sourceFrame,
       getPerception: () => perception, explained: createExplained(),
+      offers: createShotOffers({ client, projectId, taskId: ctx.taskId }),
     });
 
     // One reading of the presenter's place and of the saved shots, for every use in this run.

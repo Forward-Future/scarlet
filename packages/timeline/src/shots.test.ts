@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { emptyTimeline, makeMediaClip, makeTrack } from "./builders.js";
 import type { MediaAsset } from "./mediaSchema.js";
-import { describeShot, faceOff, faceStretches, placeShot, readShot, SavedShot, usualFace, type PlaceShotOptions, type ShotBox } from "./shots.js";
+import { describeShot, faceOff, faceStretches, lookOf, placeShot, readShot, renewShot, sameLook, SavedShot, showsLook, usualFace, type PlaceShotOptions, type ShotBox } from "./shots.js";
 import { clipEnd } from "./time.js";
 import type { MediaClip, Timeline } from "./timelineSchema.js";
 
@@ -247,5 +247,50 @@ describe("fitting a shot to where the presenter sits", () => {
     expect(usualFace([look(1, 0, 0.42)], 48)).toBeUndefined();
     expect(faceStretches(800)).toHaveLength(8);
     expect(faceStretches(30)).toEqual([{ from: 0, to: 30 }]);
+  });
+});
+
+describe("telling looks apart", () => {
+  const box: ShotBox = [0.528, 0.276, 0.971, 0.67];
+  const files = media.map(m => m.id === "card" ? { ...m, graphic: { source: "card.html", box } } : m.id === "other" ? { ...m, duration: 10, graphic: { source: "other.html", box: [0.528, 0.1, 0.971, 0.846] as ShotBox } } : m);
+  const read = (tl: Timeline, from: number, to: number) => readShot(tl, files, { from, to, canvas, camera: "cam", screen: "scr" });
+  const named = (layers: ReturnType<typeof read>["layers"], fields?: Record<string, string>) => layers.map(l => l.name === "shade" || l.name === "Soft dark edge" ? { ...l, name: "shade", fixed: true, graphicId: "gfx_shade" } : l.plays === "picture" ? { ...l, name: "card", fields } : l);
+  const saved = { ...shot(), layers: named(read(sideShot(), 5, 15).layers, { side: "right", hold: "" }) };
+  // Laid over a hard cut to another layout, with a taller card and its hold set for that cut.
+  const laid = (extra: Partial<PlaceShotOptions> = {}, which = saved) => placeShot(sideShot(), files, which, { from: 25, to: 35, canvas, camera: "cam", screen: "scr", drawn: { 2: { mediaId: "shade" } }, pictures: [{ mediaId: "other" }], moveIn: false, moveOut: false, ...extra }).timeline;
+
+  it("knows a saved shot where it was laid, whatever the card's height and though it was cut in", () => {
+    const here = { layers: named(read(laid(), 25, 35).layers, { side: "right", hold: "1" }) };
+    expect(here.layers[1]!.keys ?? []).toHaveLength(0);
+    expect(sameLook(saved, here)).toBe(true);
+    expect(sameLook(saved, { layers: named(here.layers, { side: "left" }) })).toBe(false);
+  });
+
+  it("gives a corrected shot its new framing and keeps the moves that place left out", () => {
+    const tl = laid(), cam = on(tl, "t_cam", 26, 34)[0]!;
+    cam.transform = tf({ x: -0.22, y: 0.09, scale: 1.18 });
+    on(tl, "t_under", 26, 34)[0]!.transform = tf({ x: 0.959, y: 0.09, scale: 1.18, flipX: true });
+    const here = { layers: named(read(tl, 25, 35).layers, { side: "right", hold: "1" }) };
+    expect(sameLook(saved, here)).toBe(false);
+    const now = renewShot(saved, here).layers;
+    expect(now[1]!.transform).toMatchObject({ x: -0.22, y: 0.09, scale: 1.18 });
+    // The video's own framing stays where the move starts; the rest of it settles on the new one.
+    expect(now[1]!.keys!.map(k => [k.from, k.time, k.transform!.x])).toEqual([["start", 0, 0], ["start", 0.75, -0.22], ["end", 0.75, -0.22], ["end", 0, 0]]);
+    expect(now[3]!.fields).toEqual({ side: "right", hold: "" });
+  });
+
+  it("sees whether the video still has a look", () => {
+    const r = read(sideShot(), 5, 15), look = lookOf({ ...r, layers: named(r.layers) });
+    expect(look.map(l => l.mediaId)).toEqual(["cam", undefined]);
+    expect(showsLook(sideShot(), look)).toBe(true);
+    // Another card in the same place is the same look; the camera put back, or the card moved, isn't.
+    const other = sideShot(), card = other.tracks.at(-1)!.clips[0] as MediaClip;
+    card.mediaId = "other";
+    expect(showsLook(other, look)).toBe(true);
+    card.transform = tf({ y: 0 });
+    expect(showsLook(other, look)).toBe(false);
+    const undone = sideShot(), cam = undone.tracks.find(t => t.id === "t_cam")!.clips[1] as MediaClip;
+    delete cam.keyframes;
+    expect(showsLook(undone, look)).toBe(false);
   });
 });

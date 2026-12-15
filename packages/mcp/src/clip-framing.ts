@@ -357,7 +357,8 @@ export const EDGE_MOMENTS = 8;
  * poses of its move, a look at a time, in the order they play, the first moment of each look before any second. The
  * framing checks read boxes; a frame shows what they can't, as the render's own rounding (a crop of 0.15% read as
  * 1.6 px and played as 2 px of black along the bottom) or a dark edge in the recording that a crop keeps.
- * Pieces of a look the video had already, as a cut's, aren't drawn again.
+ * Pieces of a look the video had already, as a cut's, aren't drawn again, and a saved shot's own shade darkens an edge
+ * on purpose.
  */
 export function edgeMoments(before: Timeline | null, after: Timeline, media: readonly MediaAsset[]): EdgeMoment[] {
   const assets = new Map(media.map(m => [m.id, m]));
@@ -368,7 +369,8 @@ export function edgeMoments(before: Timeline | null, after: Timeline, media: rea
   const had = new Set(before ? pictures(before).map(look) : []);
   const looks = new Map<string, MediaClip>();
   for (const clip of pictures(after).sort((a, b) => a.timelineIn - b.timelineIn)) if (!had.has(look(clip)) && !looks.has(look(clip))) looks.set(look(clip), clip);
-  const lists = [...looks.values()].map(clip => poses(clip).map(at => ({ at: round3(at), clipId: clip.id, mediaId: clip.mediaId })));
+  const shades = after.tracks.filter(t => !t.hidden).flatMap(t => t.clips.filter(c => c.kind === "media" && c.enabled !== false && c.shot?.fixed));
+  const lists = [...looks.values()].map(clip => poses(clip).filter(at => !shades.some(s => s.timelineIn <= at && clipEnd(s) > at)).map(at => ({ at: round3(at), clipId: clip.id, mediaId: clip.mediaId })));
   const picked: EdgeMoment[] = [];
   for (let round = 0; picked.length < EDGE_MOMENTS && lists.some(l => l.length > round); round++) {
     for (const list of lists) if (list[round] && picked.length < EDGE_MOMENTS) picked.push(list[round]!);

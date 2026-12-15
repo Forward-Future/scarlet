@@ -6,9 +6,10 @@
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { graphicCoverage, renderTimelineFrame } from "@scarlet/render";
-import { escapeGraphicHtml, extractGraphicSlots, isHandOff, restoreGraphicTemplate, STYLE_GUIDE_LIMITS, StyleGuideShot,
+import { escapeGraphicHtml, extractGraphicSlots, instantiateGraphicTemplate, isHandOff, restoreGraphicTemplate, STYLE_GUIDE_LIMITS, StyleGuideShot,
   type OfferedShotResult, type SaveShotPicture, type SaveShotRequest, type SavedShotResult, type ShotOffer, type StyleGuideGraphic, type StyleGuideRecord, type Task, type User } from "@scarlet/shared";
-import { clipEnd, describeShot, faceStretches, newId, placeShot, readShot, SHOT_LIMITS, usualFace, type Author, type MediaAsset, type Project, type ShotBox, type ShotLayer, type Timeline } from "@scarlet/timeline";
+import { clipEnd, describeShot, faceStretches, lookOf, newId, placeShot, readShot, renewShot, sameLook, SHOT_LIMITS, ShotLook, showsLook, usualFace,
+  type Author, type MediaAsset, type Project, type ShotBox, type ShotLayer, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, conflict, notFound } from "../errors.js";
@@ -20,11 +21,11 @@ import { graphicMedia, mimeFor, settledBox } from "./graphics.js";
 import { pictureLane } from "./pictureWork.js";
 import { previewPictures } from "./previewPictures.js";
 import { createStyleGuide, listStyleGuides, resolveActiveStyleGuides, saveStyleGuideAsset, updateStyleGuide } from "./styleGuides.js";
-import { saveTask } from "./tasks.js";
+import { FINISHED_TASK, saveTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
 
 type ShotDraft = Omit<StyleGuideShot, "id" | "createdAt" | "updatedAt" | "pictureAssetId">;
-interface ReadDraft { shot: ShotDraft; from: number; to: number; at: number; version: string; notes: string[]; picture?: Buffer }
+interface ReadDraft { shot: ShotDraft; look: ShotLook; from: number; to: number; at: number; version: string; notes: string[]; picture?: Buffer }
 
 const PICTURE_WIDTH = 1280;
 /** How long a shot waits for the presenter's face to be found in the camera. Read once, it is kept. */
@@ -144,7 +145,6 @@ async function designOf(ctx: Ctx, project: Project, media: MediaAsset, label: st
   };
 }
 
-/** Read a stretch of a saved version as a shot, with a picture of it. */
 /** Where each drawn picture over the stretch has its solid part, read from the file for one drawn before Scarlet kept it. */
 async function measureCards(ctx: Ctx, project: Project, timeline: Timeline, media: MediaAsset[], { from, to }: { from: number; to: number }, signal?: AbortSignal): Promise<void> {
   const over = new Set(timeline.tracks.filter(t => t.kind === "video" && !t.hidden).flatMap(t => t.clips.flatMap(c => c.kind === "media" && c.enabled !== false && c.timelineIn < to && clipEnd(c) > from ? [c.mediaId] : [])));
@@ -157,7 +157,8 @@ async function measureCards(ctx: Ctx, project: Project, timeline: Timeline, medi
   }));
 }
 
-export async function readProjectShot(ctx: Ctx, project: Project, body: SaveShotRequest, guides: readonly StyleGuideRecord[], signal?: AbortSignal): Promise<ReadDraft> {
+/** Read a stretch of a saved version as a shot, with a picture of it. */
+export async function readProjectShot(ctx: Ctx, project: Project, body: SaveShotRequest, guides: readonly StyleGuideRecord[], old?: Pick<StyleGuideShot, "layers">, signal?: AbortSignal): Promise<ReadDraft> {
   if (!project.head) throw badRequest("no_timeline", "There is no saved video to read a shot from yet.");
   const version = body.version ?? project.head, timeline = resolveTimeline(ctx, project, version);
   const media = ctx.repos.projects.listMedia(project.id).map(m => ({ ...m, projectId: project.id }));
@@ -181,17 +182,17 @@ export async function readProjectShot(ctx: Ctx, project: Project, body: SaveShot
       made = await designOf(ctx, project, asset, layer.name, body.pictures?.find(p => p.mediaId === asset.id), guides);
       drawn.set(asset.id, made);
       if (made.design) designs.push(made.design);
-      const settings = Object.entries(made.fields ?? {}).filter(([, v]) => v), takes = made.design?.html && !made.fixed ? extractGraphicSlots(made.design.html).map(s => s.name).filter(n => !(n in (made!.fields ?? {}))) : [];
+      const open = old?.layers[i]?.fields, settings = Object.entries(made.fields ?? {}).filter(([k, v]) => v && open?.[k] !== ""), takes = made.design?.html && !made.fixed ? extractGraphicSlots(made.design.html).map(s => s.name).filter(n => !(n in (made!.fields ?? {}))) : [];
       notes.push(made.fixed ? `“${made.name}” looks the same every time, so Scarlet draws it.`
         : `“${made.name}” is this moment's: each use ${takes.length ? `fills in ${takes.join(", ")}` : "brings its own picture"}${settings.length ? `, and keeps ${settings.map(([k, v]) => `${k} ${v}`).join(", ")}` : ""}.`, ...(made.note ? [made.note] : []));
     }
     layers.push({ ...layer, name: made.name, ...(made.design && { graphicId: made.design.id }), ...(made.fixed && { fixed: true }), ...(made.fields && { fields: made.fields }) });
   }
-  const shot = asking(() => StyleGuideShot.omit({ id: true }).parse({ name: body.name, when: body.when, layers, duration: Math.round((reading.to - reading.from) * 1000) / 1000, canvas: { width, height },
+  const shot = asking(() => StyleGuideShot.omit({ id: true }).parse({ name: body.name, when: body.when, layers: old ? renewShot(old, { layers }).layers : layers, duration: Math.round((reading.to - reading.from) * 1000) / 1000, canvas: { width, height },
     from: { projectId: project.id, projectName: project.name.slice(0, 255), time: reading.from }, ...(designs.length && { designs }) }));
   // What was read must lay back down where it came from.
   asking(() => placeShot(timeline, media, { id: "shot", ...shot }, { from: reading.from, to: reading.to, canvas, camera, screen, withoutPictures: true }));
-  return { shot, from: reading.from, to: reading.to, at: reading.at, version, notes, picture: await still(ctx, project, timeline, reading.at, signal) };
+  return { shot, look: lookOf({ ...reading, layers }), from: reading.from, to: reading.to, at: reading.at, version, notes, picture: await still(ctx, project, timeline, reading.at, signal) };
 }
 
 /** A frame of the video at a moment. A shot is kept without one when it can't be drawn. */
@@ -261,7 +262,7 @@ const summed = (shot: Pick<StyleGuideShot, "id" | "name" | "when" | "layers" | "
 /** Keep a shot the editor asked for. */
 export async function saveShot(ctx: Ctx, user: User | null, project: Project, body: SaveShotRequest, opts: { taskId?: string; author?: Author; signal?: AbortSignal; check?: () => void } = {}): Promise<SavedShotResult> {
   const guide = styleFor(ctx, body, project.id, opts.taskId);
-  const draft = await readProjectShot(ctx, project, body, listStyleGuides(ctx), opts.signal);
+  const draft = await readProjectShot(ctx, project, body, listStyleGuides(ctx), taken(guide, body), opts.signal);
   opts.check?.();
   const saved = await putShot(ctx, user, guide, draft, body.replaces, opts.author);
   ctx.log(`[shots] ${saved.shot.id} ${saved.replaced ? "updated" : "saved"} in ${saved.guide.id} from ${project.id}`);
@@ -274,8 +275,15 @@ export async function saveShot(ctx: Ctx, user: User | null, project: Project, bo
 
 const offerFolder = (ctx: Ctx, projectId: string, offerId: string) => join(ctx.paths.project(projectId), "shot-offers", offerId);
 
+const dropFolders = async (ctx: Ctx, projectId: string, offers: Iterable<string>) => { for (const id of offers) await rm(offerFolder(ctx, projectId, id), { recursive: true, force: true }).catch(() => undefined); };
+
 /** The request the editor sees a run under: a hand-off works for another. */
 const requestOf = (ctx: Ctx, task: Task): Task => (isHandOff(task) && task.context.checksTaskId ? ctx.repos.tasks.get(task.context.checksTaskId) : null) ?? task;
+
+/** Drawing a design writes the clip's name and length into its page. Two pages apart only in those are the same design. */
+const plainPages = (shot: Pick<ShotDraft, "layers" | "designs">) => ({ layers: shot.layers,
+  designs: shot.designs?.map(d => ({ id: d.id, html: d.html && instantiateGraphicTemplate(d.html, { duration: 1, title: "design" }).html })) });
+const looksLike = (a: Pick<ShotDraft, "layers" | "designs">, b: Pick<ShotDraft, "layers" | "designs">) => sameLook(plainPages(a), plainPages(b));
 
 /**
  * Read a finished shot and put it to the editor at the end of the request. One of the same moment, or by the same name,
@@ -283,33 +291,86 @@ const requestOf = (ctx: Ctx, task: Task): Task => (isHandOff(task) && task.conte
  */
 export async function offerShot(ctx: Ctx, project: Project, task: Task, body: SaveShotRequest, opts: { signal?: AbortSignal; check?: () => void } = {}): Promise<OfferedShotResult> {
   const guide = styleFor(ctx, body, project.id, task.id), old = taken(guide, body);
-  const draft = await readProjectShot(ctx, project, body, listStyleGuides(ctx), opts.signal);
+  const draft = await readProjectShot(ctx, project, body, listStyleGuides(ctx), old, opts.signal);
+  // Asked once: not about a look they have, or one they turned down.
+  const kept = listStyleGuides(ctx).flatMap(g => g.shots).find(s => looksLike(s, draft.shot));
+  if (kept) throw conflict("shot_saved", `This is “${kept.name}” as it is already saved, so there is nothing to ask the editor.`);
+  for (const other of offersIn(ctx, project.id)) for (const o of other.shotOffers!) {
+    if (o.state !== "declined") continue;
+    const no = await readOffer(ctx, project.id, o.id);
+    if (no && looksLike(no, draft.shot)) throw conflict("shot_declined", `The editor was asked about this look as “${o.name}” and said no. Save it only if they ask for it.`);
+  }
   const id = newId("shot"), folder = offerFolder(ctx, project.id, id);
   await mkdir(folder, { recursive: true, mode: 0o700 });
   await writeFile(join(folder, "shot.json"), JSON.stringify(draft.shot), { mode: 0o600 });
+  await writeFile(join(folder, "look.json"), JSON.stringify(draft.look), { mode: 0o600 });
   if (draft.picture) await writeFile(join(folder, "picture.jpg"), draft.picture, { mode: 0o600 });
   const offer: ShotOffer = { id, name: draft.shot.name, when: draft.shot.when, ...(old && { replaces: { id: old.id, name: old.name } }),
     version: draft.version, from: draft.from, to: draft.to, at: draft.at, state: "offered", createdAt: now() };
+  const replaced: string[] = [];
   try {
     ctx.db.transaction(() => {
       opts.check?.();
       const target = requestOf(ctx, ctx.repos.tasks.get(task.id) ?? task);
       const same = (o: ShotOffer) => o.state === "offered" && (o.name.toLowerCase() === offer.name.toLowerCase() || !!o.replaces && o.replaces.id === offer.replaces?.id
         || Math.min(o.to, offer.to) - Math.max(o.from, offer.from) > Math.min(o.to - o.from, offer.to - offer.from) / 2);
-      for (const other of waitingOffers(ctx, project.id)) if (other.id !== target.id && other.shotOffers!.some(same))
-        saveTask(ctx, { ...other, shotOffers: other.shotOffers!.filter(o => !same(o)) });
-      saveTask(ctx, { ...target, shotOffers: [...(target.shotOffers ?? []).filter(o => !same(o)), offer].slice(-8) });
+      const without = (offers: readonly ShotOffer[] = []) => offers.filter(o => !same(o) || (replaced.push(o.id), false));
+      for (const other of waitingOffers(ctx, project.id)) if (other.id !== target.id && other.shotOffers!.some(same)) saveTask(ctx, { ...other, shotOffers: without(other.shotOffers) });
+      saveTask(ctx, { ...target, shotOffers: [...without(target.shotOffers), offer].slice(-8) });
     }, "immediate")();
   } catch (error) {
     await rm(folder, { recursive: true, force: true });
     throw error;
   }
+  await dropFolders(ctx, project.id, replaced);
   ctx.log(`[shots] ${id} offered by ${task.id}${old ? `, a new look for ${old.id}` : ""}`);
-  return { offer, layers: describeShot(draft.shot), notes: draft.notes };
+  return { offer, look: draft.look, layers: describeShot(draft.shot), notes: draft.notes };
 }
 
-const waitingOffers = (ctx: Ctx, projectId: string): Task[] => ctx.repos.tasks.select("project_id = ? AND json_extract(json, '$.shotOffers') IS NOT NULL", [projectId])
-  .filter(t => t.shotOffers?.some(o => o.state === "offered"));
+const offersIn = (ctx: Ctx, projectId: string): Task[] => ctx.repos.tasks.select("project_id = ? AND json_extract(json, '$.shotOffers') IS NOT NULL", [projectId]);
+const waitingOffers = (ctx: Ctx, projectId: string): Task[] => offersIn(ctx, projectId).filter(t => t.shotOffers?.some(o => o.state === "offered"));
+
+/** What was read of an offered shot. Undefined once its files are gone. */
+const readOffer = (ctx: Ctx, projectId: string, offerId: string): Promise<ShotDraft | undefined> =>
+  readFile(join(offerFolder(ctx, projectId, offerId), "shot.json"), "utf8").then(text => StyleGuideShot.omit({ id: true }).parse(JSON.parse(text))).catch(() => undefined);
+
+/**
+ * Take back an offer whose look the video no longer has: the editor undid it, or it was changed again since. While the
+ * request that made it is still at work it stays, for that request to offer the look it ends on.
+ */
+export async function dropChangedOffers(ctx: Ctx, projectId: string): Promise<void> {
+  const waiting = waitingOffers(ctx, projectId).filter(t => FINISHED_TASK.has(t.state)), project = waiting.length ? ctx.repos.projects.header(projectId) : null;
+  if (!project) return;
+  const timeline = resolveTimeline(ctx, project), gone = new Set<string>();
+  for (const { shotOffers } of waiting) for (const o of shotOffers!) if (o.state === "offered") {
+    const look = await readFile(join(offerFolder(ctx, projectId, o.id), "look.json"), "utf8").then(text => ShotLook.parse(JSON.parse(text))).catch(() => undefined);
+    if (!look || !showsLook(timeline, look)) gone.add(o.id);
+  }
+  if (!gone.size) return;
+  ctx.db.transaction(() => {
+    for (const task of waitingOffers(ctx, projectId)) if (task.shotOffers!.some(o => gone.has(o.id) && o.state === "offered"))
+      saveTask(ctx, { ...task, shotOffers: task.shotOffers!.filter(o => !gone.has(o.id) || o.state !== "offered") });
+  }, "immediate")();
+  await dropFolders(ctx, projectId, gone);
+  ctx.log(`[shots] ${projectId}: took back ${[...gone].join(", ")}: the video no longer has the look`);
+}
+
+/** Look at the waiting offers again whenever the video or a request changes, once it has settled. */
+export function wireShotOffers(ctx: Ctx) {
+  const waiting = new Map<string, ReturnType<typeof setTimeout>>();
+  ctx.bus.on("ws", event => {
+    if (event.type !== "change.updated" && event.type !== "project.updated" && event.type !== "branch.historyMoved" && !(event.type === "task.updated" && FINISHED_TASK.has(event.task.state))) return;
+    const { projectId } = event;
+    if (!projectId) return;
+    clearTimeout(waiting.get(projectId));
+    const timer = setTimeout(() => {
+      waiting.delete(projectId);
+      dropChangedOffers(ctx, projectId).catch((error: unknown) => ctx.log(`[shots] couldn't check what ${projectId} still offers: ${clip(errorMessage(error))}`));
+    }, 400);
+    timer.unref?.();
+    waiting.set(projectId, timer);
+  });
+}
 
 /** The editor's yes keeps the shot as its picture shows it, at once. Their no drops it. */
 export async function answerShotOffer(ctx: Ctx, user: User, project: Project, taskId: string, offerId: string, save: boolean): Promise<Task> {
@@ -329,14 +390,17 @@ export async function answerShotOffer(ctx: Ctx, user: User, project: Project, ta
     logActivity(ctx, { projectId: project.id, actor: actorFor(user), type: "shot.declined", summary: `${user.name} left the shot ${quote(offer.name)} out of their style`, data: { offerId } });
     return task;
   }
-  const shot = StyleGuideShot.omit({ id: true }).parse(JSON.parse(await readFile(join(folder, "shot.json"), "utf8").catch(() => { throw notFound("what was read of that shot"); })));
+  const shot = await readOffer(ctx, project.id, offerId);
+  if (!shot) throw notFound("what was read of that shot");
   const picture = await readFile(join(folder, "picture.jpg")).catch(() => undefined);
   // The style may have changed since: a shot it was a new look for may be gone, and then it is a new one.
   const guide = styleFor(ctx, offer.replaces && listStyleGuides(ctx).some(g => g.shots.some(s => s.id === offer.replaces!.id)) ? { name: offer.name, replaces: offer.replaces.id } : { name: offer.name }, project.id, taskId);
   waiting();
   const put = await putShot(ctx, user, guide, { shot, picture }, offer.replaces?.id);
   ctx.log(`[shots] ${offerId} kept as ${put.shot.id} in ${put.guide.id}`);
-  return settle({ state: "saved", saved: { styleGuideId: put.guide.id, styleGuideName: put.guide.name, shotId: put.shot.id } });
+  const task = settle({ state: "saved", saved: { styleGuideId: put.guide.id, styleGuideName: put.guide.name, shotId: put.shot.id } });
+  await dropFolders(ctx, project.id, [offerId]);
+  return task;
 }
 
 /** The picture of a shot the editor is asked about. */
