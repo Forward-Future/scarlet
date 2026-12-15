@@ -31,8 +31,9 @@ import {
   type StyleGuideRecord,
   type Task,
   type TaskEvent,
+  styleGuideShot,
 } from "@scarlet/shared";
-import { applyOps, makeMediaClip, makeTrack, type Author } from "@scarlet/timeline";
+import { applyOps, describeShot, makeMediaClip, makeTrack, type Author } from "@scarlet/timeline";
 import type { MediaSession } from "./media-session.js";
 import type { SessionErrorHelpers } from "./media-state.js";
 import type { RecordingAreas } from "./show-area.js";
@@ -911,14 +912,15 @@ export function registerGraphics(deps: GraphicsDeps) {
 
   tool(
     "style_guide_get",
-    "List library styles and starter sounds, or pass styleGuideId or name for the rules, graphics, captions, transitions and sounds. Add graphicId to inspect one template’s settings and editable slots. Render directly with graphic_render using styleGuideId, graphicId and fields. HTML is omitted unless requested.",
+    "List library styles and starter sounds, or pass styleGuideId or name for the rules, saved shots, graphics, captions, transitions and sounds. Add graphicId to inspect one template’s settings and editable slots, or give shot to see a saved shot’s picture and exact framing. Render directly with graphic_render using styleGuideId, graphicId and fields. HTML is omitted unless requested.",
     {
       styleGuideId: z.string().optional().describe("Style guide id to read"),
       name: z.string().optional().describe("Style guide slug (with or without leading @) to read"),
       graphicId: z.string().optional().describe("Graphic id or name inside the style. Select a single template to copy its source."),
+      shot: z.string().optional().describe("Saved shot id or name, in the style named or any of them"),
       ...sourceOptions,
     },
-    async ({ styleGuideId, name, graphicId, includeHtml, saveHtml }) => {
+    async ({ styleGuideId, name, graphicId, shot, includeHtml, saveHtml }) => {
       if (saveHtml && !graphicId) return errorText("Pass graphicId to copy a single graphic’s HTML.");
       const formatGraphicSummary = (gr: StyleGuideRecord["graphics"][number], withHtml: boolean) => {
         const { html, ...rest } = gr;
@@ -944,6 +946,7 @@ export function registerGraphics(deps: GraphicsDeps) {
           isDefault: g.isDefault,
           instructions: g.instructions,
           ...(g.captionStyle && Object.keys(g.captionStyle).length && { captionStyle: g.captionStyle }),
+          ...(g.shots.length && { shots: g.shots.map(s => ({ id: s.id, name: s.name, when: s.when, layers: describeShot(s) })) }),
           transitions: g.transitions,
           graphics: g.graphics.map(gr => formatGraphicSummary(gr, Boolean(includeHtml))),
           sounds: g.sounds.map(s => ({ ...s, volume: dbToLinearGain(s.volumeDb) })),
@@ -968,6 +971,16 @@ export function registerGraphics(deps: GraphicsDeps) {
         }
         return undefined;
       };
+      if (shot) {
+        const named = styleGuideId || name ? await resolveGuide() : undefined;
+        const guides = named ? [named] : styleGuideId || name ? [] : (await client.styleGuides()).styleGuides;
+        const guide = guides.find(g => styleGuideShot(g, shot)), saved = guide && styleGuideShot(guide, shot);
+        if (!saved) return errorText(`No saved shot “${shot}”. ${guides.some(g => g.shots.length) ? `There are: ${guides.flatMap(g => g.shots.map(s => `“${s.name}” in @${g.name}`)).join(", ")}.` : "None are saved there yet."}`);
+        const { designs: _designs, pictureAssetId, ...exact } = saved;
+        const picture = pictureAssetId && deps.caps.images ? await client.readStyleGuideAsset(guide.id, pictureAssetId).then(a => a.image, () => undefined) : undefined;
+        const { content } = json({ styleGuideId: guide.id, styleGuideName: guide.name, shot: exact });
+        return { content: [...content, ...(picture ? [{ type: "image" as const, mimeType: picture.mime, data: picture.data }] : [])] };
+      }
       if (graphicId && !styleGuideId && !name) {
         return errorText("Pass styleGuideId or name alongside graphicId.");
       }
@@ -1004,6 +1017,7 @@ export function registerGraphics(deps: GraphicsDeps) {
           hasCaptionStyle: Boolean(g.captionStyle && Object.keys(g.captionStyle).length),
           transitionsCount: g.transitions.length,
           graphicsCount: g.graphics.length,
+          ...(g.shots.length && { shots: g.shots.map(s => s.name) }),
           soundsCount: g.sounds.length,
           hasColorLook: Boolean(g.colorLook),
         })),

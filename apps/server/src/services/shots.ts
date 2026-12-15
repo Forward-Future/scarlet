@@ -248,11 +248,7 @@ async function putShot(ctx: Ctx, user: User | null, guide: StyleGuideRecord | un
     if (!current) throw notFound(`style ${id}`);
     const old = taken(current, { name: draft.shot.name, replaces }), at = now();
     const shot: StyleGuideShot = { ...draft.shot, id: old?.id ?? newId("shot"), ...(picture && { pictureAssetId: picture.asset.id }), createdAt: old?.createdAt ?? at, updatedAt: at };
-    const saved = updateStyleGuide(ctx, user, current, {
-      shots: old ? current.shots.map(s => s.id === old.id ? shot : s) : [...current.shots, shot],
-      ...(old?.pictureAssetId && picture && { assets: current.assets.filter(a => a.id !== old.pictureAssetId) }),
-    }, { author });
-    if (old?.pictureAssetId && picture) ctx.db.afterCommit(() => { void rm(join(ctx.paths.styleGuideAssets(id), old.pictureAssetId!), { recursive: true, force: true }).catch(() => undefined); });
+    const saved = updateStyleGuide(ctx, user, current, { shots: old ? current.shots.map(s => s.id === old.id ? shot : s) : [...current.shots, shot] }, { author });
     return { guide: saved, shot, replaced: !!old };
   }, "immediate")();
 }

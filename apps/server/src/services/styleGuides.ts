@@ -179,7 +179,10 @@ export function updateStyleGuide(
     : body.previewBackdrop !== undefined
       ? body.previewBackdrop
       : existing.previewBackdrop;
-  const nextAssets = body.assets !== undefined ? body.assets : existing.assets;
+  // A shot's picture goes with it: one taken out, or read again with a new picture.
+  const pictured = new Set(body.shots?.map(s => s.pictureAssetId));
+  const dropped = new Set(body.shots ? existing.shots.flatMap(s => s.pictureAssetId && !pictured.has(s.pictureAssetId) ? [s.pictureAssetId] : []) : []);
+  const nextAssets = (body.assets ?? existing.assets).filter(a => !dropped.has(a.id));
   const nextGraphics = body.graphics !== undefined
     ? backfillGraphicsFromAssets(body.graphics, nextAssets)
     : existing.graphics;
@@ -201,6 +204,7 @@ export function updateStyleGuide(
     updatedAt: now(),
   });
   const saved = ctx.repos.styleGuides.put(next);
+  if (dropped.size) ctx.db.afterCommit(() => { for (const id of dropped) void rm(join(ctx.paths.styleGuideAssets(existing.id), id), { recursive: true, force: true }).catch(() => undefined); });
   ctx.bus.publish({ type: "style_guide.updated", styleGuide: saved });
   if (user) {
     logActivity(ctx, {
