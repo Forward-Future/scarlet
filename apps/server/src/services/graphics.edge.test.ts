@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createProject, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
@@ -252,6 +252,19 @@ describe("drawing a graphic", () => {
       problems: [], elapsedMs: 12, page: readFileSync(opts.htmlFile, "utf8") }));
     drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) => times.map(time => ({ time, box: { left: 0.1, top: 0.7, right: 0.6, bottom: 0.9 } })));
   }
+
+  it("cleans up a failed layout check without writing any project media", async () => {
+    const { ctx } = workspace;
+    let folder: string | undefined;
+    drawing.renderGraphic.mockImplementation(async ({ htmlFile }: { htmlFile: string }) => {
+      folder = dirname(htmlFile);
+      throw new Error("sample failed");
+    });
+    await expect(draw({ previewOnly: true, options: { duration: 1 } })).rejects.toThrow("sample failed");
+    expect(folder).toBeTruthy();
+    expect(existsSync(folder!)).toBe(false);
+    expect(ctx.repos.projects.listMedia(project.id)).toEqual([]);
+  });
 
   it("asks for the page and how long it lasts before drawing anything", async () => {
     await expect(draw({ html: undefined, options: { duration: 4 } })).rejects.toMatchObject({ status: 400, code: "missing_page" });

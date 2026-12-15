@@ -83,6 +83,27 @@ describe.skipIf(!hasChrome())("graphics", () => {
     <div style="position:absolute;left:8%;bottom:10%;padding:6px 10px;background:#c81e3c;color:#fff;font:bold 16px Helvetica, Arial, sans-serif;animation:in .3s both">{{Name}}</div>
     <style>@keyframes in{from{opacity:0}}</style></body></html>`;
 
+  it("checks the shared layout, then collects a finished background render after other work", async () => {
+    const { task } = await api.createTask(projectId, { kind: "edit", agent: "claude", instruction: "Test this title" });
+    const running = workspace.ctx.repos.tasks.put({ ...task, context: { ...task.context, dialogueOperation: "first-cut" }, state: "running", startedAt: new Date().toISOString() });
+    const call = await session(agentCapabilities("claude"), running);
+    const html = PAGE.replace("{{Name}}", "Sample").replace("<html>", '<html style="width:160px;height:90px">');
+    const input = { html, duration: 1, checkTimes: [0.5] };
+    const draft = await call("graphic_render", { ...input, previewOnly: true });
+    expect(draft.isError, textOf(draft)).toBeFalsy();
+    const sample = JSON.parse(textOf(draft));
+    expect(sample).toMatchObject({ added: false, previewOnly: true, layout: { rootWidth: 160, rootHeight: 90, pixelWidth: 320 } });
+    expect(images(draft)).toHaveLength(1);
+    const started = await call("graphic_render", { ...input, width: sample.layout.rootWidth, height: sample.layout.rootHeight, background: true });
+    const { jobId } = JSON.parse(textOf(started));
+    expect(jobId).toBeTruthy();
+    expect((await call("project_get", {})).isError).toBeFalsy();
+    const result = await call("graphic_render", { jobId });
+    expect(result.isError, textOf(result)).toBeFalsy();
+    expect(JSON.parse(textOf(result))).toMatchObject({ mediaId: expect.stringMatching(/^med_/), width: 160, height: 90 });
+    expect(images(result)).toHaveLength(1);
+  });
+
   it("draws a page, shows it over the picture, reads it back and places it with timeline_propose", async () => {
     const call = await session(agentCapabilities("claude"));
     const drawn = await call("graphic_render", { html: PAGE.replace("{{Name}}", "Daniel"), duration: 1, name: "Daniel" });
@@ -317,7 +338,21 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(savedHtml).toContain("const DURATION = 0.6;");
     expect(savedHtml).toContain('<div class="ff-byline" style="display:none !important"></div>');
 
-    // Second identical call reuses the rendered media immediately without launching Chrome/ffmpeg again.
+    // Even an exact cache hit must keep the layout preview separate from placeable media.
+    const { task } = await api.createTask(projectId, { kind: "edit", agent: "claude", instruction: "Try this title" });
+    const running = workspace.ctx.repos.tasks.put({ ...task, state: "running", startedAt: new Date().toISOString() });
+    const tryLayout = await session(agentCapabilities("claude"), running);
+    const preview = await tryLayout("graphic_render", {
+      styleGuideId: createdGuide.styleGuide.id, graphicId: "gfx_ff_full_article",
+      name: "CIRG statement", duration: 0.6, fields, previewOnly: true,
+    });
+    expect(preview.isError, textOf(preview)).toBeFalsy();
+    const sampled = JSON.parse(textOf(preview));
+    expect(sampled).toMatchObject({ previewOnly: true, added: false, reused: true });
+    expect(sampled.mediaId).toBeUndefined();
+    expect(sampled.source).toBeUndefined();
+
+    // The next full call still reuses the rendered media without redrawing it.
     const second = await call("graphic_render", {
       styleGuideId: "ff-test",
       graphicId: "Full-screen article",
