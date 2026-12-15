@@ -1,7 +1,9 @@
-[data-workspace] .review-rail-list:has(> .first-edit-result) {
+[data-workspace] .simple-rail .review-rail-list:has(> .first-edit-result) {
   min-height: 100%;
   align-content: center;
-  padding: 0 0 0 5px;
+  /* As much as the column keeps on the right for its scroll bar and its resize handle. */
+  padding-left: 13px;
+  padding-bottom: 0;
 }
 .first-edit-result {
   margin: 12px auto 40px;

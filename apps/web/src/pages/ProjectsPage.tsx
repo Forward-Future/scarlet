@@ -383,7 +383,7 @@ export function ProjectsPage() {
       <Dropzone onPaths={paths => { void beginPaths(paths); }} label="Create a project from these files" notice={notice} className="flex-1 min-h-0 flex flex-col">
         {/* On macOS the window moves by its top edge here too, however far the page under it has scrolled. */}
         <div className="window-drag-strip" data-tauri-drag-region="deep" aria-hidden />
-        <div className="flex-1 min-h-0 overflow-y-auto">
+        <div className="flex-1 min-h-0 overflow-y-auto [scrollbar-gutter:stable]">
           <main className={empty || signIn ? "library-page library-welcome" : "library-page"}>
             <header className="library-heading" data-tauri-drag-region="deep">
               {/* In the Trash the title says where the editor is, and "Projects" before it is the way back. */}

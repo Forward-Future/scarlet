@@ -245,11 +245,11 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
         }}
         {...(inMenu && { role: "menuitem" })}
         className={inMenu ? `${MENU_ITEM_CLASS} text-fg`
-          : iconOnly ? "btn-icon aria-expanded:bg-raised aria-expanded:text-fg"
+          : iconOnly ? "btn-icon text-fg aria-expanded:bg-raised"
           : inHeader ? `${selected && !headerAttention ? "btn-icon" : "btn-quiet"} simple-model aria-expanded:bg-raised aria-expanded:text-fg${!connecting && (none || headerAttention) ? " needs-you" : ""}`
           : `inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] hover:text-fg ${none && !connecting ? "border-warn/40 text-warn" : "border-line text-muted hover:border-dim"}`}
       >
-        {iconOnly ? <EffortDial level={effortLevel(efforts, dialEffort?.id)} /> : inMenu ? <>
+        {iconOnly ? dialEffort ? <EffortDial level={effortLevel(efforts, dialEffort.id)} size={16} /> : <GaugeIcon size={16} /> : inMenu ? <>
           <EffortDial level={selected ? effortLevel(efforts, dialEffort?.id) : 0} />
           {emptyCatalog ? label : <>Model<span className="menu-value truncate">{label}</span></>}
           {needsAttention && <span className="menu-dot" aria-hidden />}
@@ -275,7 +275,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
           header={remote && (
             <div
               data-model-computer={remoteComputerName}
-              className="flex shrink-0 items-center justify-between gap-2 border-b border-line/60 bg-bg/60 px-3 py-1.5 text-[11.5px] text-muted"
+              className="flex shrink-0 items-center justify-between gap-2 border-b border-line/60 bg-bg/60 px-3 py-1.5 text-detail text-muted"
             >
               <span className="flex min-w-0 items-center gap-1.5">
                 {activeComputer.device && <ComputerIcon device={activeComputer.device} size={12} />}
@@ -307,7 +307,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
                   data-helper-warn="true"
                   title={helperNotice.title}
                   onClick={() => setOpen(false)}
-                  className="flex w-full items-center justify-between gap-2 border-t border-line/60 bg-bg/40 px-3 py-1.5 text-left text-[11.5px] text-warn transition-colors hover:bg-raised/60"
+                  className="flex w-full items-center justify-between gap-2 border-t border-line/60 bg-bg/40 px-3 py-1.5 text-left text-detail text-warn transition-colors hover:bg-raised/60"
                 >
                   <span className="flex min-w-0 items-center gap-1.5">
                     <span className="size-1.5 shrink-0 rounded-full bg-warn" aria-hidden />
@@ -324,7 +324,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
                   data-task-model-issue={issue.taskTypeId ?? issue.roleLabel}
                   title={issue.message}
                   onClick={() => setOpen(false)}
-                  className="flex w-full items-center justify-between gap-2 border-t border-line/60 bg-bg/40 px-3 py-1.5 text-left text-[11.5px] text-warn transition-colors hover:bg-raised/60"
+                  className="flex w-full items-center justify-between gap-2 border-t border-line/60 bg-bg/40 px-3 py-1.5 text-left text-detail text-warn transition-colors hover:bg-raised/60"
                 >
                   <span className="flex min-w-0 items-center gap-1.5">
                     <span className="size-1.5 shrink-0 rounded-full bg-warn" aria-hidden />

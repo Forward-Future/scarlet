@@ -311,7 +311,7 @@ export function ProjectInfoPill({ compact = false }: { compact?: boolean }) {
               useUiStore.getState().setProjectSettingsOpen(true);
             }}
           >
-            <Icon name="settings" size={13} />
+            <Icon name="monitor" size={14} />
             <span>Project settings…</span>
           </button>
         </div>

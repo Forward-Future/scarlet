@@ -42,6 +42,7 @@ async function launch() {
     }
     await restoreWorkspacePreferences();
     Object.assign(window, { scarletFlushSaves: saveBeforeClosing });
+    document.documentElement.dataset.platform = platform;
     startTitleBar(platform);
     startSelectionRelease();
     startFocusRing();

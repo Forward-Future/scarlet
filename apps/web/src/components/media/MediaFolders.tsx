@@ -155,7 +155,7 @@ export function RemovedMedia({ projectId, mediaCount }: { projectId: string; med
   };
   return <>
     {files.length > 0 && <details className="media-removed">
-      <summary>Removed files · {files.length}</summary>
+      <summary className="fold"><Icon name="chevron" size={12} /><span>Removed files · {files.length}</span></summary>
       {files.map(file => <div key={file.id}><bdi className="min-w-0 flex-1 truncate">{visibleName(file.name)}</bdi>
         <button type="button" className="simple-link" disabled={busy} onClick={() => void restore(file.id)}>Restore</button></div>)}
     </details>}

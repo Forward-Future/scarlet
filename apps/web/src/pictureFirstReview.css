@@ -47,6 +47,8 @@
   grid-template-columns: max-content 26px;
 }
 [data-workspace] .player-review-host .edit-card-side { gap: 4px; }
+/* As much room on the left as the key and that slot take on the right, so Before and After sit under the middle of the picture. */
+[data-workspace] .player-review-host .edit-card-side:has(.edit-card-before) { margin-left: 53px; }
 
 [data-workspace] .edit-card-heading {
   gap: 20px;
@@ -81,9 +83,10 @@
 .edit-card-full-note .edit-card-reason { margin-top: 6px; color: var(--color-muted); }
 
 /* Keep real comparisons together, including the original phrase for a cut. */
-[data-workspace] .edit-card-row { font-size: 15px; line-height: 21px; }
+[data-workspace] .edit-card-row { grid-template-columns: 56px minmax(0, 1fr); column-gap: 12px; font-size: 15px; line-height: 21px; }
 [data-workspace] .edit-card-row .edit-card-title { font-size: inherit; line-height: inherit; }
 [data-workspace] .edit-card-row:is([data-label="Why"], [data-label="Note"]) .edit-card-title { color: var(--color-muted); }
+[data-workspace] .edit-card-row:is([data-label="Proposal"], [data-label="To do"], [data-label="Edit"]) .edit-card-title { color: var(--color-fg); }
 [data-workspace] .edit-card-label { color: var(--color-muted); font-size: 13px; font-weight: 600; }
 [data-workspace] .edit-card-row[data-label="After"] :is(.edit-card-label, .edit-card-what) {
   color: var(--color-fg);

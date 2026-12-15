@@ -225,7 +225,7 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
       {...dropProps}
     >
       <div className="tx-head">
-        <h2 className="learn-title tx-title">Transitions</h2>
+        <h2 className="learn-heading tx-title">Transitions</h2>
         <div className="tx-head-actions">
           <button
             type="button"

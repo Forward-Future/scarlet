@@ -142,8 +142,10 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
     expect(controls.bottom, `${context}: controls above timeline`).toBeLessThanOrEqual(viewport.bottom + 1);
     expect(playback.right, `${context}: play and speed/fullscreen never overlap`).toBeLessThan(controls.left);
     if (picture.width > (layout.raw ? 340 : 150)) {
-      near(playback.left, picture.left, "playback aligned with video left edge");
-      near(controls.right, picture.right, "controls aligned with video right edge");
+      // The icons stand on the picture's edges, with the room to press around them outside it.
+      const outset = picture.width > 340 ? 12 : 0;
+      near(playback.left, picture.left - outset, "play icon aligned with video left edge");
+      near(controls.right, picture.right + outset, "full screen icon aligned with video right edge");
     }
   }
 }

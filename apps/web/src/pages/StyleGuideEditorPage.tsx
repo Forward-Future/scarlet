@@ -21,6 +21,7 @@ import { ConfirmDialog, ErrorState, Icon, InlineError, Loading, Modal, Spinner, 
 import { SyncStatus } from "../components/ui/SyncStatus";
 import { errorMessage } from "../lib/client";
 import { computerApi } from "../lib/computerApi";
+import { nameFieldWidth } from "../lib/format";
 import { chatFailure } from "./skills/chatFailure";
 import { pastedWordsWithPicture } from "../lib/dropTargets";
 import { builtinStyleGuideByName } from "../lib/builtinStyleGuides";
@@ -517,7 +518,7 @@ export function StyleGuideEditorPage() {
       <div className="skill-editor-toolbar" data-tauri-drag-region="deep">
         {back}
         <span className="style-guide-name-wrap">
-          <span className="text-dim font-mono text-[13px]" aria-hidden="true">@</span>
+          <span className="text-dim font-medium text-[14px]" aria-hidden="true">@</span>
           <input
             id="sg-name" data-save-on-blur=""
             className="skill-name"
@@ -527,7 +528,7 @@ export function StyleGuideEditorPage() {
             disabled={working || savingMeta}
             placeholder="my-style"
             spellCheck={false}
-            style={{ width: `calc(${Math.max(name.length, 9) + 1}ch + 16px)` }}
+            style={{ width: `calc(${nameFieldWidth(name, 9)}ch + 16px)` }}
             onChange={e => { setNameErr(null); setName(e.target.value); }}
             onBlur={() => void commitName()}
             onKeyDown={e => {
