@@ -7,7 +7,8 @@ import { CreateTaskRequest, CLOSING_LEFTOVERS_MOST, REVIEW_TASK_ID, type Closing
 import type { Change } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
-import { flagEdit, keepEdits, proposeChange, rejectChange, submitDialogueCuts } from "./changes.js";
+import { approveChange, flagEdit, keepEdits, proposeChange, rejectChange, saveCutChoices, submitDialogueCuts } from "./changes.js";
+import { adjustAppliedEdit } from "./cutHistory.js";
 import * as pictureCuts from "./pictureCuts.js";
 import { hostTaskPrompt, taskPrompt } from "./taskPrompts.js";
 import { retryTask } from "./taskRecovery.js";
@@ -16,6 +17,7 @@ import { claimTask } from "./taskQueue.js";
 import { resolveTimeline, storeVersion } from "./timeline.js";
 import { markedPictureScope, pictureOverview, visualReviewContext } from "./betweenVisuals.js";
 import { currentProjection } from "./reviewProjection.js";
+import { computeWorkspaceState } from "./workspaceState.js";
 import { checkWatchReviews, fitCheck, prepareWatchCompletion, reviewAppliedPass, warmWatchReviewChecks, watchReviewCheckContext } from "./watchReviewCheck.js";
 
 let app: ScarletApp;
@@ -567,9 +569,11 @@ it("on Less, tells the reviewer which concerns the editor already kept without h
   const review = checks()[0]!;
   const listed = watchReviewCheckContext(ctx, review).appliedEdits.find(e => e.changeId === edit.changeId);
   expect(listed).toMatchObject({ needsReview: false, keptChecks: [check] });
-  done(review, JSON.stringify([{ ...edit, start: 12, end: 15, check: "The inset hides the total." }]));
-  expect(repairFindings()).toMatchObject([{ ...edit, start: 12, end: 15, check: "The inset hides the total." }]);
-  expect(reviewNotes()).toEqual([check]);
+  done(review, JSON.stringify([{ ...edit, start: 12, end: 15, check: "The inset hides the total." },
+    { start: 40, end: 41, check: "A word plays twice." }]));
+  // The editor kept this card, so what is wrong with it is theirs to decide. The rest of the edit is still repaired.
+  expect(repairFindings()).toMatchObject([{ start: 40, end: 41, check: "A word plays twice." }]);
+  expect(reviewNotes()).toEqual([check, "The inset hides the total."]);
 });
 
 it("on Less, a local review never forwards a finding outside the section the reviewer saw", () => {
@@ -593,8 +597,8 @@ it("on Less, a local review never forwards a finding outside the section the rev
     { start: outside.start, end: outside.end, check: "The last sentence repeats." },
   ]));
   // No close playback, so the suspected clipped word still needs attention.
-  expect(repairFindings()).toEqual([{ start: 11.5, end: 12.5, check: LEFT[0]!.what, unverified: true }]);
-  expect(reviewNotes()).toEqual([]);
+  expect(reviewNotes()).toEqual([LEFT[0]!.what]);
+  expect(reviewRepairs()).toHaveLength(0);
 });
 
 it.each(["balanced", "more"] as const)("sends every unresolved closing measurement for verification on %s", checkIn => {
@@ -1370,7 +1374,7 @@ it("honors disabled playback tools and records a review that never returned a re
 
 function editScreenWithCuts(times: number[]) {
   const { ctx } = app;
-  const task = makeEdit();
+  const task = makeEdit("first-cut");
   ctx.repos.settings.update({ checkIn: "less" });
   ctx.repos.projects.putMedia(projectId, { id: "screen", name: "screen.mp4", path: "screen.mp4", kind: "video",
     width: 1920, height: 1080, duration: 90, hasAudio: true }, "ready");
@@ -1434,7 +1438,7 @@ it.each(["volume", "split", "ripple"] as const)("on Less, a %s edit leaves an ac
     check: "Do you want to keep this brief insert as a flashback?", needsInput: true }]));
   const flag = ctx.repos.changes.get(first.id)!.flags![0]!;
   keepEdits(ctx, projectId, { threadId: task.id, edits: [{ changeId: first.id, spot: flag.spot, recheck: flag.at }] });
-  const next = makeEdit();
+  const next = makeEdit("first-cut");
   proposeChange(ctx, localUser(ctx), projectId, {
     taskId: next.id, intent: "requested", description: "Adjust the camera clip", skipRender: true,
     ops: kind === "volume" ? [{ op: "updateClip", clipId: "raw", patch: { volume: 0.5 } }]
@@ -1728,13 +1732,13 @@ it("keeps review-all and the original brief on automatic repairs, without granti
   const { task, watchedVersion } = setupEditWithWatch("none");
   const asked = "Remove false starts from the introduction.";
   const c = { ...task.context, reviewAllCuts: true, message: "Add it", asked, fromLinkedComputer: true,
-    time: 1, end: 10, version: watchedVersion, mediaIds: ["cam"], skillIds: ["guide"] };
+    time: 1, end: 50, version: watchedVersion, mediaIds: ["cam"], skillIds: ["guide"] };
   saveTask(ctx, { ...ctx.repos.tasks.get(task.id)!, context: c });
   done(task, "Done");
   done(checks()[0]!, JSON.stringify([{ start: 5, end: 6, check: "A false start remains." }]));
   const repair = reviewRepairs()[0]!;
   expect(repair.context).toMatchObject({ reviewAllCuts: true, fromLinkedComputer: true,
-    time: 1, end: 10, mediaIds: ["cam"], skillIds: ["guide"], reviewRepair: { asked } });
+    time: 1, end: 50, mediaIds: ["cam"], skillIds: ["guide"], reviewRepair: { asked } });
   expect(CreateTaskRequest.parse({ ...repair }).context?.reviewRepair).toBeUndefined();
   const result = submitDialogueCuts(ctx, localUser(ctx), projectId, {
     fromVersion: watchedVersion, taskId: repair.id, description: "Removed a restart",
@@ -1744,7 +1748,7 @@ it("keeps review-all and the original brief on automatic repairs, without granti
   expect(head().version).toBe(watchedVersion);
 });
 
-it("protects other passages and refuses a stale save while repairing a reviewed moment", () => {
+it("protects other passages and never applies one repair twice while repairing a reviewed moment", () => {
   const { ctx } = app;
   const { task, watchedVersion } = setupEditWithWatch("none");
   done(task, "Done");
@@ -1762,7 +1766,8 @@ it("protects other passages and refuses a stale save while repairing a reviewed 
   expect(head().version).toBe(watchedVersion);
   expect(cut(5).change.state).toBe("approved");
   const corrected = head().version;
-  expect(() => cut(5)).toThrow(/current edit/);
+  // Its own save moved the video on. One written before that goes on where the two don't meet, and isn't applied where they do.
+  expect(cut(5)).toMatchObject({ change: { state: "ready" }, notApplied: { currentVersion: corrected } });
   expect(head().version).toBe(corrected);
 });
 
@@ -1803,7 +1808,7 @@ it("keeps a repair retryable without blocking later requests when the editing mo
 
 it.each(["revise", "remove"])("independently verifies a picture repair against the original brief once (%s)", action => {
   const { ctx } = app;
-  const { task } = setupEditWithWatch("none");
+  const { task } = setupEditWithWatch("none", "first-cut");
   done(task, "Finished.");
   const first = checks()[0]!;
   expect(taskPrompt(ctx, first).systemPrompt).toContain("exact spoken cue");
@@ -1840,9 +1845,168 @@ it.each(["revise", "remove"])("independently verifies a picture repair against t
 });
 
 it("does not verify a picture suggestion that saved nothing", () => {
-  const { task } = setupEditWithWatch("none");
+  const { task } = setupEditWithWatch("none", "first-cut");
   done(task, "Done");
   done(checks()[0]!, JSON.stringify([{ start: 10, end: 20, check: "Check the hold.", picture: "Possible timing issue" }]));
   done(reviewRepairs()[0]!, "The hold is intentional.");
   expect(checks()).toHaveLength(1);
+});
+
+/** A finished video, then a small request about it: the speaker farther left beside a bigger card, over 10–20 s. */
+function askForMove(context: Task["context"] = {}) {
+  const { ctx } = app;
+  const { task: first } = setupEditWithWatch("none");
+  done(first, "Done");
+  done(checks()[0]!, "[]");
+  const task = makeEdit();
+  saveTask(ctx, { ...task, instruction: "Move me farther left with a bigger graphic.", context: { ...task.context, ...context } });
+  const { change } = proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: task.id, intent: "requested", description: "Moved you left beside a bigger card", skipRender: true,
+    ops: [
+      { op: "splitClip", clipId: "raw", at: 10, newClipId: "beside" }, { op: "splitClip", clipId: "beside", at: 20, newClipId: "after" },
+      { op: "updateClip", clipId: "beside", patch: { transform: Transform.parse({ x: -0.25 }) } },
+      { op: "updateClip", clipId: "g1", patch: { transform: Transform.parse({ scale: 1.4 }) } },
+    ],
+    timelineEdits: [{ label: "You farther left", range: { start: 10, end: 20 } }, { label: "Bigger card", range: { start: 10, end: 20 } }],
+  });
+  done(task, "Moved you left beside a bigger card.");
+  return { task, change, check: checks().at(-1)! };
+}
+const waiting = () => computeWorkspaceState(app.ctx, projectId, { section: "needs_review" }).edits!.items;
+
+it("brings what a review holds against a small request to the editor and leaves what they asked for as it is", () => {
+  const { check, change } = askForMove();
+  expect(watchReviewCheckContext(app.ctx, check).final).toMatchObject({ reportOnly: true, scope: [{ start: 7, end: 23 }] });
+  expect(taskPrompt(app.ctx, check).systemPrompt).toContain("Scarlet repairs none of these");
+  expect(waiting()).toEqual([]);
+  const asked = head();
+  const hand = "At 14 s your raised hand leaves the left of the frame.";
+  const words = "At 21 s the word “so” plays twice.";
+  done(check, JSON.stringify([
+    { start: 13, end: 15, changeId: change.id, spot: 0, check: hand },
+    { start: 20.5, end: 21.5, check: words },
+    { start: 45, end: 46, check: "The ending repeats a word." },
+  ]));
+  expect(reviewRepairs()).toHaveLength(0);
+  expect(head().tracks).toEqual(asked.tracks);
+  // What they asked for waits for them with the reason. No edit is at fault for the word, so that is a To do, and the
+  // ending is no part of what they asked for.
+  expect(waiting().map(e => [e.label, e.check ?? e.todo])).toEqual([["You farther left + Bigger card", hand], [expect.any(String), words]]);
+});
+
+it("sends a closing measurement nobody cleared after a small request to its edit, and never repairs it", () => {
+  const { ctx } = app;
+  const { task: first } = setupEditWithWatch("none");
+  done(first, "Done");
+  done(checks()[0]!, "[]");
+  const task = makeEdit();
+  submitDialogueCuts(ctx, localUser(ctx), projectId, { fromVersion: head().version, taskId: task.id, description: "Cut the aside",
+    cuts: [{ start: 30, end: 32, review: false, kind: "retake", reason: "Said again right after." }] });
+  leaveFindings(task, [{ id: "join-30-in", kind: "join", start: 29.5, end: 30.5, what: LEFT[0]!.what }, { ...LEFT[2]!, start: 27.5, end: 28.5 }]);
+  done(task, "Cut the aside.");
+  const tracks = head().tracks;
+  done(checks().at(-1)!, "[]");
+  expect(reviewRepairs()).toHaveLength(0);
+  expect(head().tracks).toEqual(tracks);
+  // A quiet moment no edit made is not worth a To do of its own.
+  expect(reviewNotes()).toEqual([LEFT[0]!.what]);
+});
+
+it.each<[string, "repairs" | "reports", Task["context"], number[]]>([
+  ["a first cut", "repairs", { dialogueOperation: "first-cut" }, [4]],
+  ["several edits over most of the video", "repairs", {}, [4, 14, 24, 34, 44]],
+  ["several edits over most of the video, asked of a long passage", "repairs", { time: 2, end: 58 }, [4, 14, 24, 34, 44]],
+  ["two edits close together", "reports", {}, [4, 8]],
+  ["one edit", "reports", {}, [4]],
+  ["a reply on one edit, however far the changes went", "reports", { editIndex: 0 }, [4, 14, 24, 34, 44]],
+  ["a first cut of one passage", "reports", { dialogueOperation: "first-cut", time: 2, end: 12 }, [4, 8]],
+  ["the moment the editor pointed at, however far the changes went", "reports", { time: 4 }, [4, 14, 24, 34, 44]],
+])("after %s, the review %s", (_, outcome, context, cards) => {
+  const { ctx } = app;
+  const { task: first, graphicChange } = setupEditWithWatch("none");
+  done(first, "Done");
+  done(checks()[0]!, "[]");
+  const task = makeEdit();
+  saveTask(ctx, { ...task, context: { ...task.context, ...context, ...(context.time !== undefined && { version: head().version }),
+    ...(context.editIndex !== undefined && { changeId: graphicChange.id }) } });
+  proposeChange(ctx, localUser(ctx), projectId, { taskId: task.id, intent: "requested", description: "Added cards", skipRender: true,
+    ops: cards.map(at => ({ op: "addClip" as const, trackId: "v2", clip: { id: `card${at}`, kind: "media" as const, mediaId: "card", timelineIn: at + 0.5, sourceIn: 0, sourceOut: 1 } })),
+    timelineEdits: cards.map(at => ({ label: `Card at ${at}`, range: { start: at + 0.5, end: at + 1.5 } })) });
+  done(task, "Added cards.");
+  const check = checks().at(-1)!;
+  const repaired = outcome === "repairs";
+  expect(watchReviewCheckContext(ctx, check).final!.reportOnly).toBe(repaired ? undefined : true);
+  expect(taskPrompt(ctx, check).systemPrompt.includes("for automatic repair")).toBe(repaired);
+  const { version } = head();
+  done(check, JSON.stringify([{ start: 5, end: 5.5, check: "The card covers your face." }]));
+  expect(reviewRepairs()).toHaveLength(repaired ? 1 : 0);
+  expect(reviewNotes()).toEqual(repaired ? [] : ["The card covers your face."]);
+  if (repaired) expect(head().version).toBe(version);
+});
+
+it("replaces a reported graphic whole and goes on refining its own, while everything else stays", () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none", "first-cut");
+  ctx.repos.projects.putMedia(projectId, { id: "better", name: "better.mov", path: "better.mov", kind: "graphic", duration: 10, hasAudio: false }, "ready");
+  done(task, "Done");
+  done(checks()[0]!, JSON.stringify([{ start: 17, end: 19, check: "The chart’s last row is cut off." }]));
+  const [repair] = reviewRepairs();
+  // Another request about any part of the chart takes its turn, since the repair may change all of it.
+  expect(repair!.context.reviewRepair!.pictures).toEqual([{ start: 10, end: 20 }]);
+  const save = (ops: Parameters<typeof proposeChange>[3]["ops"]) => proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: repair!.id, intent: "requested", description: "Repaired the chart", skipRender: true, fromVersion: head().version, ops }).change.state;
+  const place = (id: string, start: number, end: number) => ({ op: "addClip" as const, trackId: "v2",
+    clip: { id, kind: "media" as const, mediaId: "better", timelineIn: start, sourceIn: 0, sourceOut: end - start } });
+  expect(save([{ op: "removeClip", clipId: "g1" }, place("mine", 10, 20)])).toBe("approved");
+  expect(save([{ op: "updateClip", clipId: "mine", patch: { transform: Transform.parse({ scale: 0.8 }) } }])).toBe("approved");
+  expect(save([{ op: "removeClip", clipId: "mine" }, place("shorter", 12, 20)])).toBe("approved");
+  const before = head();
+  expect(() => save([place("more", 40, 42)])).toThrow(/it changes the picture at 40\.00–42\.00 s\. It can change anything at 14\.00–22\.00 s; change or replace the picture at 10\.00–20\.00 s\./);
+  expect(head().version).toBe(before.version);
+  expect(before.tracks.flatMap(t => t.clips).map(c => c.id).sort()).toEqual(["raw", "shorter"]);
+});
+
+it.each(["the editor", "a tool"])("repairs a pass within what %s answered on its cuts", by => {
+  const { ctx } = app;
+  const user = localUser(ctx), { task } = setupEditWithWatch("none", "first-cut");
+  const cut = (start: number, review: boolean) => ({ start, end: start + 2, review, kind: "retake" as const, reason: "Said again right after." });
+  const pass = submitDialogueCuts(ctx, user, projectId, { fromVersion: head().version, taskId: task.id, description: "Cut the repeats", cuts: [cut(30, true), cut(40, true)] }).changes[0]!;
+  done(task, "Cut the repeats.");
+  expect(checks()).toHaveLength(0);
+  const staged = ctx.repos.changes.get(pass.id)!, byTool = by === "a tool" || undefined;
+  const answered = saveCutChoices(ctx, user, staged, { fromVersion: staged.fromVersion, toVersion: staged.toVersion, byTool,
+    choices: [{ index: 0, choice: "keep" }, { index: 1, choice: "cut" }] });
+  approveChange(ctx, user, answered, { restoredCuts: [0], byTool });
+  expect(head().tracks[0]!.clips.map(c => c.timelineIn)).toEqual([0, 40]);
+  done(checks()[0]!, JSON.stringify([{ start: 29, end: 33, check: "The sentence plays twice." }, { start: 39, end: 41, check: "The next one starts late." }]));
+  const save = (ops: Parameters<typeof proposeChange>[3]["ops"]) => () => proposeChange(ctx, user, projectId, {
+    taskId: reviewRepairs()[0]!.id, intent: "requested", description: "Repaired the repeats", skipRender: true, fromVersion: head().version, ops }).change.state;
+  const left = save([{ op: "rippleDelete", start: 30, end: 32 }]);
+  const cutIn = save([{ op: "rippleInsertGap", at: 40, duration: 2 }, { op: "addClip", trackId: "v1", clip: { id: "back", kind: "media", mediaId: "cam", timelineIn: 40, sourceIn: 40, sourceOut: 42 } }]);
+  if (byTool) {
+    expect(cutIn()).toBe("approved");
+    expect(left()).toBe("approved");
+  } else {
+    expect(left).toThrow(/changes footage the editor left in at 30\.00–32\.00 s\./);
+    expect(cutIn).toThrow(/changes a cut the editor approved at 40\.00 s\./);
+    // The words round them are still the repair's to fix.
+    expect(save([{ op: "rippleDelete", start: 33, end: 34 }])()).toBe("approved");
+  }
+});
+
+it("asks the editor about an edit they adjusted themself, even after a full edit", () => {
+  const { ctx } = app;
+  const user = localUser(ctx), { task: first, graphicChange } = setupEditWithWatch("none");
+  done(first, "Done");
+  done(checks()[0]!, "[]");
+  const { change } = adjustAppliedEdit(ctx, user, projectId, first.id,
+    { changeId: graphicChange.id, spot: 0, label: "Chart card", range: { start: 10, end: 20 } }, { start: 10, end: 16 }, head().version, "main");
+  const task = makeEdit("first-cut");
+  proposeChange(ctx, user, projectId, { taskId: task.id, intent: "requested", description: "Added cards", skipRender: true,
+    ops: [18, 40].map(at => ({ op: "addClip" as const, trackId: "v2", clip: { id: `card${at}`, kind: "media" as const, mediaId: "card", timelineIn: at, sourceIn: 0, sourceOut: 2 } })) });
+  done(task, "Added cards.");
+  const ends = "The chart goes before you finish the point.", typo = "The second card has a typo.";
+  done(checks().at(-1)!, JSON.stringify([{ start: 15, end: 16, changeId: change.id, spot: 0, check: ends }, { start: 41, end: 42, check: typo }]));
+  expect(repairFindings().map(f => f.check)).toEqual([typo]);
+  expect(reviewNotes()).toEqual([ends]);
 });

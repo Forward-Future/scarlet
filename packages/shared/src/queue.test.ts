@@ -379,6 +379,9 @@ it("keeps the separate passages under final review free of nearby work, includin
   expect(queue.hold(near)?.why).toBe("review-overlap");
   expect(queue.ordered().map(t => t.id)).toEqual(["gap", "spot"]);
   expect(queueWait(gap, [repair, gap], [])).toBeUndefined();
+  // A picture the repair may replace whole is off limits over its whole length, however far that is from the finding.
+  const swapping = { ...repair, context: { ...repair.context, reviewRepair: { ...repair.context.reviewRepair!, pictures: [{ start: 20, end: 58 }] } } };
+  expect(queueHolds([swapping, gap], [])(gap)?.why).toBe("review-overlap");
   const follow = task("follow", "queued", 2, { ...gap.context, threadId: repair.id });
   expect(queueHolds([repair, follow], [])(follow)?.why).toBe("same-thread");
   const resumed = { ...repair, id: "resumed", resumeRootId: repair.id };

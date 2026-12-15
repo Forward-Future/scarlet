@@ -337,7 +337,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
   } else {
     throw badRequest("missing_change", "provide `ops` or `timeline`");
   }
-  if (sourceTask?.context.reviewRepair) guardReviewRepair(ctx, sourceTask, project.head, base, next, body.ops);
+  if (sourceTask?.context.reviewRepair) guardReviewRepair(ctx, sourceTask, base, next, body.ops);
   assertMediaExists(ctx, next);
   assertLutsExist(ctx, project.id, next, base);
   if (!cutReasons && !fold && !body.range && sourceTask && selectedRange(sourceTask.context) && base.tracks.some(t => t.clips.length)) {

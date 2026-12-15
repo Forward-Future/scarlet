@@ -11,7 +11,7 @@ import { runRoot } from "./runAttempts.js";
 import { createTask } from "./tasks.js";
 import { resolveTimeline, reviewTodosSince } from "./timeline.js";
 import { queueRepairs, type Repairs } from "./reviewRepair.js";
-import { reviewLeftTodo } from "./watchReviewCheck.js";
+import { repairsFindings, reviewLeftTodo } from "./watchReviewCheck.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
 
 function start(ctx: Ctx, task: Task, instructionChanges: string[], again = false) {
@@ -154,7 +154,9 @@ function finish(ctx: Ctx, check: Task) {
     }
   }
   if (incomplete) ctx.log(`[instructions] incomplete check for ${task.id}`);
-  if (repairs.length) queueRepairs(ctx, task, check, repairs);
+  if (repairs.length && repairsFindings(ctx, task, version, check.context.branch)) queueRepairs(ctx, task, check, repairs);
+  // After a small request the check only tells the editor.
+  else markers.push(...repairs.map(({ start, check: text }) => ({ id: newId("mk"), kind: "todo" as const, text, time: start, resolved: false })));
   if (!markers.length) return incomplete ? retry() : undefined;
   const user = (task.createdBy.id && ctx.repos.users.get(task.createdBy.id)) || ctx.repos.users.primary() || { id: "editor", name: task.createdBy.name };
   ctx.db.savepoint(() => {

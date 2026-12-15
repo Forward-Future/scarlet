@@ -212,6 +212,8 @@ export const Task = z.object({
         version: Id,
         /** The exact marked picture ranges on the reviewed version, before rounding for playback. */
         pictureScope: z.array(TimeRange).optional(),
+        /** Where the pictures playing in the findings start and end on the reviewed version. A repair may replace one whole. */
+        pictures: z.array(TimeRange).optional(),
         /** The earlier pass's description of its work, separate from the editor's permission. */
         completedWork: z.string().max(800).optional(),
         asked: z.string(),
