@@ -54,6 +54,8 @@ export const ShotLayer = z.object({
   fixed: z.boolean().optional(),
   /** picture: the design's settings as this shot had them (a card's width, its side). Its words and pictures are each use's own. */
   fields: z.record(z.string().max(200)).optional(),
+  /** picture: where its solid part landed on the video, [left, top, right, bottom] in fractions, so a taller or wider one keeps the edge this one sat by. */
+  landed: ShotBox.optional(),
   color: RenderColor.optional(),
   /** Where it sits once any move in has settled. */
   transform: Transform,
@@ -141,6 +143,21 @@ function mapOf(pose: Pose, source: Size, canvas: Size) {
 function boxOf(pose: Pose, source: Size, canvas: Size): ShotBox {
   const { ax, ay, bx, by } = mapOf(pose, source, canvas);
   return [bx + ax * pose.cropLeft, by + ay * pose.cropTop, bx + ax * (1 - pose.cropRight), by + ay * (1 - pose.cropBottom)];
+}
+
+/** Where a graphic's solid part lands on the canvas in a pose. Undefined when the pose crops or turns it. */
+function landedBox(box: readonly number[] | undefined, pose: Pose): ShotBox | undefined {
+  if (!box || pose.rotation || pose.cropLeft || pose.cropRight || pose.cropTop || pose.cropBottom) return undefined;
+  const x = (n: number) => r4(0.5 + pose.x + pose.scale * (n - 0.5)), y = (n: number) => r4(0.5 + pose.y + pose.scale * (n - 0.5));
+  return [x(box[0]!), y(box[1]!), x(box[2]!), y(box[3]!)];
+}
+
+/** How far to move a card of another size along one axis so it stays by the edge the saved one sat closer to, or in the middle where that one did. */
+function keepPlace(was: readonly [number, number], now: readonly [number, number]): number {
+  if (Math.abs((was[1] - was[0]) - (now[1] - now[0])) < 0.005) return 0;
+  const before = was[0], after = 1 - was[1];
+  if (Math.abs(before - after) < 0.04) return r4((was[0] + was[1] - now[0] - now[1]) / 2);
+  return r4(before < after ? was[0] - now[0] : was[1] - now[1]);
 }
 
 type Layer = { track: number; clip: MediaClip | ColorClip };
@@ -308,12 +325,13 @@ export function readShot(timeline: Timeline, media: readonly MediaAsset[], opts:
     const base = role !== "picture" ? main.get(clip.mediaId) : undefined;
     const baseEffects = new Set(copy && base?.clip.kind === "media" ? base.clip.effects.map(e => JSON.stringify(e)) : []);
     const effects = role === "picture" || copy ? clip.effects.filter(e => e.enabled !== false && !baseEffects.has(JSON.stringify(e))) : [];
-    const asset = assets.get(clip.mediaId), last = clips.at(-1)!;
+    const asset = assets.get(clip.mediaId), last = clips.at(-1)!, landed = role === "picture" ? landedBox(asset?.graphic?.box, settled) : undefined;
     layers.push({
       plays: role,
       name: (copy ? still.flipX ? "Mirrored edge" : role === "camera" ? "Second camera picture" : "Second screen picture" : role === "camera" ? "Camera" : role === "screen" ? "Screen" : clip.label || asset?.name.replace(/\.[a-z0-9]{2,4}$/i, "") || "Picture").slice(0, SHOT_LIMITS.layerName),
       ...(copy && { copy: true }),
       ...(role !== "picture" && { source: { width: size(clip).width, height: size(clip).height } }),
+      ...(landed && { landed }),
       transform: { ...still, ...settled },
       ...(clip.mask && { mask: clip.mask }),
       ...(keys?.length && { keys: keys.slice(0, SHOT_LIMITS.keys) }),
@@ -381,6 +399,8 @@ export interface PlacedShot {
   alsoOver: Array<{ clipId: string; mediaId?: string; from: number; to: number }>;
   /** A picture that ends before its place does, or runs past it, so its own way out is cut off. */
   lengths: Array<{ mediaId: string; lasts: number; place: number }>;
+  /** Where each of this moment's pictures lands, and the sides of the video it runs past, as a taller page than the shot's does. */
+  landed: Array<{ mediaId: string; box: ShotBox; past: Array<"left" | "top" | "right" | "bottom"> }>;
 }
 
 /** How far the presenter may sit from where the shot has them before the camera is fitted: closer than this, the shot's exact numbers stand. */
@@ -605,7 +625,7 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
     return found;
   };
 
-  const lengths: PlacedShot["lengths"] = [];
+  const lengths: PlacedShot["lengths"] = [], landed: PlacedShot["landed"] = [];
   const content = shot.layers.map((l, i) => ({ l, i })).filter(({ l }) => l.plays === "picture" && !l.fixed);
   const taken = new Set<string>();
   const isPart = (p: ShotPicture, l: ShotLayer) => p.part?.trim().toLowerCase() === (l.name ?? "Picture").toLowerCase();
@@ -657,12 +677,23 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
       return;
     }
     const keys = absolute(layer), settled = poseOf(layer.transform);
+    /** The shot's place and move for one picture, kept by the edge the saved one sat at when this one is another size. */
+    const placeFor = (mediaId: string, asset: MediaAsset): [PoseKey[], Pose] => {
+      const box = layer.fixed ? undefined : landedBox(asset.graphic?.box, settled);
+      if (!box) return [keys, settled];
+      const dx = layer.landed ? keepPlace([layer.landed[0], layer.landed[2]], [box[0], box[2]]) : 0, dy = layer.landed ? keepPlace([layer.landed[1], layer.landed[3]], [box[1], box[3]]) : 0;
+      const here: ShotBox = [r4(box[0] + dx), r4(box[1] + dy), r4(box[2] + dx), r4(box[3] + dy)];
+      landed.push({ mediaId, box: here, past: [here[0] < -0.002 && "left" as const, here[1] < -0.002 && "top" as const, here[2] > 1.002 && "right" as const, here[3] > 1.002 && "bottom" as const].filter(side => side !== false) });
+      const shifted = (pose: Pose): Pose => ({ ...pose, x: r4(pose.x + dx), y: r4(pose.y + dy) });
+      return dx || dy ? [keys.map(k => ({ ...k, pose: shifted(k.pose) })), shifted(settled)] : [keys, settled];
+    };
     const lay = (mediaId: string, a: number, b: number, { existing, beside, skip = 0 }: { existing?: MediaClip; beside?: string; skip?: number } = {}): { trackId: string; id: string } => {
       const asset = assets.get(mediaId);
       if (!asset) throw new Error(`Media ${mediaId} is not in this project. graphic_render returns the id of a picture it drew.`);
       if (asset.kind === "audio") throw new Error(`${name(mediaId)} is a sound, not a picture.`);
+      const [path, rests] = placeFor(mediaId, asset);
       if (existing) {
-        run({ op: "updateClip", clipId: existing.id, patch: { ...patchFor(layer, existing, keys, settled), opacity: layer.opacity ?? 1, shot: { id: shot.id, layer: i } } });
+        run({ op: "updateClip", clipId: existing.id, patch: { ...patchFor(layer, existing, path, rests), opacity: layer.opacity ?? 1, shot: { id: shot.id, layer: i } } });
         return { trackId: made.tracks.find(t => t.clips.some(c => c.id === existing.id))!.id, id: existing.id };
       }
       const lasts = asset.kind === "image" ? Infinity : (asset.duration || asset.graphic?.duration || Infinity) - skip;
@@ -673,7 +704,7 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
       const trackId = next >= 0 && free(next, a, a + length) ? beside! : trackFor(i, a, a + length, label);
       const clip = makeMediaClip(mediaId, skip, skip + length, a, { volume: asset.hasAudio ? 1 : 0, opacity: layer.opacity ?? 1, videoFadeIn: layer.fadeIn ?? 0, videoFadeOut: layer.fadeOut ?? 0,
         effects: [...layer.effects ?? []], label: layer.fixed ? label : asset.name.replace(/\.[a-z0-9]{2,4}$/i, ""), shot: { id: shot.id, layer: i, ...(layer.fixed && { fixed: true }) }, ...(layer.blendMode && { blendMode: layer.blendMode }) });
-      const { mask, keyframes, transform } = patchFor(layer, clip, keys, settled);
+      const { mask, keyframes, transform } = patchFor(layer, clip, path, rests);
       run({ op: "addClip", trackId, clip: { ...clip, transform: transform as Transform, ...((keyframes as unknown[]).length ? { keyframes: keyframes as MediaClip["keyframes"] } : {}), ...(mask ? { mask: mask as ClipMask } : {}) } });
       return { trackId, id: clip.id };
     };
@@ -715,7 +746,7 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
 
   const alsoOver = layersOf(made).filter(l => l.track > lowest && !own.has(l.clip.id) && during(l.clip, from, to) && !partTracks.has(made.tracks[l.track]!.id))
     .map(l => ({ clipId: l.clip.id, ...(l.clip.kind === "media" && { mediaId: l.clip.mediaId }), from: r4(Math.max(from, l.clip.timelineIn)), to: r4(Math.min(to, clipEnd(l.clip))) }));
-  return { ops, timeline: made, from: r4(from), to: r4(to), layers: placed.filter(Boolean), cuts, replaced, ...(fitted && { fitted }), alsoOver, lengths };
+  return { ops, timeline: made, from: r4(from), to: r4(to), layers: placed.filter(Boolean), cuts, replaced, ...(fitted && { fitted }), alsoOver, lengths, landed };
 }
 
 const pick = (p: Pose) => ({ x: p.x, y: p.y, scale: p.scale });
@@ -724,7 +755,7 @@ const pick = (p: Pose) => ({ x: p.x, y: p.y, scale: p.scale });
 export function describeShot(shot: Pick<SavedShot, "layers" | "duration" | "canvas">): string[] {
   const pct = (n: number) => `${Math.round(n * 100)}%`;
   return shot.layers.map(l => {
-    const size = l.source ?? shot.canvas, pose = poseOf(l.transform), box = boxOf(pose, size, shot.canvas);
+    const size = l.source ?? shot.canvas, pose = poseOf(l.transform), box = l.landed ?? boxOf(pose, size, shot.canvas);
     const seen: ShotBox = [Math.max(0, box[0]), Math.max(0, box[1]), Math.min(1, box[2]), Math.min(1, box[3])];
     const whole = seen[0] <= 0.005 && seen[1] <= 0.005 && seen[2] >= 0.995 && seen[3] >= 0.995;
     const inFor = l.keys?.filter(k => k.from === "start").map(k => k.time) ?? [], outFor = l.keys?.filter(k => k.from === "end").map(k => k.time) ?? [];

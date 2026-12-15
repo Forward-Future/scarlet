@@ -145,6 +145,32 @@ describe("laying a shot", () => {
     expect(r.lengths).toEqual([{ mediaId: "card", lasts: 10, place: 9 }]);
   });
 
+  describe("a card of another size", () => {
+    // The card kept: 850 px wide on the right, moved up from the middle until it sat 5% from the top.
+    const box: ShotBox = [0.528, 0.276, 0.971, 0.67];
+    const sized = (id: string, b: ShotBox) => asset(id, { kind: "graphic", duration: 10, hasAudio: false, hasAlpha: true, graphic: { source: `${id}.html`, box: b } });
+    const files = [...media.filter(m => m.id !== "card"), sized("card", box), sized("same", box), sized("tall", [0.528, 0.1, 0.971, 0.846]), sized("page_long", [0.528, -0.1, 0.971, 1.1])];
+    const saved = { ...shot(), layers: readShot(sideShot(), files, { from: 5, to: 15, canvas, camera: "cam", screen: "scr" }).layers.map(l => l.name === "shade" ? { ...l, fixed: true, graphicId: "gfx_shade" } : l) };
+    const lay = (mediaId: string) => placeShot(sideShot(), files, saved, { from: 25, to: 35, canvas, camera: "cam", screen: "scr", drawn: { 2: { mediaId: "shade" } }, pictures: [{ mediaId }] });
+
+    it("remembers where the card landed, and lays one of the same size on the same numbers", () => {
+      expect(saved.layers[3]!.landed).toEqual([0.528, 0.05, 0.971, 0.444]);
+      const r = lay("same");
+      expect(on(r.timeline, r.layers[3]!.trackId, 25, 35)[0]!.transform).toMatchObject({ x: 0, y: -0.226 });
+      expect(r.landed).toEqual([{ mediaId: "same", box: [0.528, 0.05, 0.971, 0.444], past: [] }]);
+    });
+
+    it("keeps a taller one at the same distance from the edge the first sat by", () => {
+      const r = lay("tall");
+      expect(r.landed).toEqual([{ mediaId: "tall", box: [0.528, 0.05, 0.971, 0.796], past: [] }]);
+      expect(on(r.timeline, r.layers[3]!.trackId, 25, 35)[0]!.transform).toMatchObject({ x: 0, y: -0.05 });
+    });
+
+    it("says which side of the video a longer one runs past", () => {
+      expect(lay("page_long").landed[0]!.past).toEqual(["bottom"]);
+    });
+  });
+
   it("puts a page under the corner camera and over a screen recording, wherever there is a free track", () => {
     const tl = emptyTimeline("p");
     const corner = tf({ x: 0.38, y: 0.3, scale: 0.34, cropLeft: 0.33, cropRight: 0.3 });

@@ -2398,10 +2398,16 @@ export interface GraphicCoverage {
 }
 
 /** A check needs only one picture from a rendered PNG, ProRes MOV or H.264 MP4. */
+/**
+ * A movie's clock rounds each frame's time, so its last frame can sit a hair before the time asked for, and a seek past
+ * it reads nothing: 9 of 34 cards on one edit counted as faded out while they were still up at full strength, each
+ * reported as a card to draw again (2026-12-14).
+ */
+const SEEK_EARLY = 0.005;
 function graphicCheckInput(file: string, time?: number) {
   if (time === undefined) return ["-i", file];
   const decode = path.extname(file).toLowerCase() === ".mov" ? PRORES_INPUT : ["-threads:v", "4"];
-  return ["-ss", fnum(time), ...decode, "-i", file];
+  return ["-ss", fnum(Math.max(0, time - SEEK_EARLY)), ...decode, "-i", file];
 }
 
 /** Measure alpha on a quarter-size video canvas. Like an untransformed timeline clip, the
@@ -2498,7 +2504,8 @@ export async function graphicOver(movie: string, time: number, background: Buffe
   const graphicInput = graphicCheckInput(movie, still ? undefined : time);
   // Video graphics are BT.709 limited-range; still PNG graphics are full-range RGB straight from Chrome.
   const color = still ? "" : ":in_color_matrix=bt709:in_range=tv";
-  const graphicScale = `[1:v]scale=${w}:${h}:force_original_aspect_ratio=decrease:force_divisible_by=2${color},format=rgba[g]`;
+  // The seek lands a hair before the frame, so its clock starts there: laid at its own time it would miss the footage's one frame.
+  const graphicScale = `[1:v]setpts=PTS-STARTPTS,scale=${w}:${h}:force_original_aspect_ratio=decrease:force_divisible_by=2${color},format=rgba[g]`;
   const { stdout } = await runCapture(resolveFfmpeg(opts.ffmpegPath), [
     ...FFMPEG_BASE_ARGS, ...base, ...graphicInput,
     "-filter_complex", `[0:v]scale=${w}:${h},format=rgba[b];${graphicScale};[b][g]overlay=x=(W-w)/2:y=(H-h)/2:format=auto,format=yuvj420p`,

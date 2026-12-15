@@ -329,6 +329,13 @@ function overlayFadesAt(edge: GraphicCoverage | undefined, settled: GraphicCover
   return level > 0.002 && visible(edge) < level * 0.55;
 }
 
+/** Where a partial graphic sits once it is all there: the sample with the most of it solid, its shadow and glow left out. */
+export function settledBox(samples: readonly GraphicCoverage[]): [number, number, number, number] | undefined {
+  const most = samples.reduce<GraphicCoverage | undefined>((best, c) => c.box && (!best || (c.opaqueShare ?? 0) > (best.opaqueShare ?? 0)) ? c : best, undefined);
+  const b = most && (most.opaqueBox ?? most.box);
+  return b ? [b.left, b.top, b.right, b.bottom] : undefined;
+}
+
 /** A long hold can put all three regular samples after the entrance and before the return.
  * Check the moving picture too, and report edges that miss the move without retiming the edit. */
 function checkGraphicTiming(start: number, duration: number, fps: number, { entry, exit }: ReturnType<typeof graphicEdgeMoves>, notices: string[]) {
@@ -1277,6 +1284,7 @@ function executePreparedGraphic(
         ...(format === "png" && { duration }),
         ...(fullFrame && { fullFrame: true }),
         ...(!fullFrame && opaqueShares.length > 0 && { opaqueShare: Math.max(...opaqueShares) }),
+        ...(!fullFrame && settledBox(sampled) && { box: settledBox(sampled) }),
         ...(fadesIn && { fadesIn: true }),
         ...(fadesOut && { fadesOut: true }),
       };

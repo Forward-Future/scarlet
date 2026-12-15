@@ -184,6 +184,8 @@ export const MediaAsset = z.object({
     fullFrame: z.boolean().optional(),
     /** Largest fraction of the fitted video frame covered by opaque pixels in samples of a partial graphic. */
     opaqueShare: z.number().min(0).max(1).optional(),
+    /** Where those pixels sit once the graphic has settled, untransformed: [left, top, right, bottom] in fractions of the video. */
+    box: z.tuple([z.number(), z.number(), z.number(), z.number()]).optional(),
     /** True when a graphic starts clear or faint and comes into view over the underlying picture. */
     fadesIn: z.boolean().optional(),
     /** True when a graphic ends transparent or faded out (e.g. CSS/JS exit animation), revealing what sits beneath at its end. */

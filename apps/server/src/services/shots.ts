@@ -5,7 +5,7 @@
  */
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
-import { renderTimelineFrame } from "@scarlet/render";
+import { graphicCoverage, renderTimelineFrame } from "@scarlet/render";
 import { escapeGraphicHtml, extractGraphicSlots, isHandOff, restoreGraphicTemplate, STYLE_GUIDE_LIMITS, StyleGuideShot,
   type OfferedShotResult, type SaveShotPicture, type SaveShotRequest, type SavedShotResult, type ShotOffer, type StyleGuideGraphic, type StyleGuideRecord, type Task, type User } from "@scarlet/shared";
 import { clipEnd, describeShot, faceStretches, newId, placeShot, readShot, SHOT_LIMITS, usualFace, type Author, type MediaAsset, type Project, type ShotBox, type ShotLayer, type Timeline } from "@scarlet/timeline";
@@ -16,7 +16,7 @@ import { clip } from "../logText.js";
 import { errorMessage } from "../util.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { faces } from "./faces.js";
-import { graphicMedia, mimeFor } from "./graphics.js";
+import { graphicMedia, mimeFor, settledBox } from "./graphics.js";
 import { pictureLane } from "./pictureWork.js";
 import { previewPictures } from "./previewPictures.js";
 import { createStyleGuide, listStyleGuides, resolveActiveStyleGuides, saveStyleGuideAsset, updateStyleGuide } from "./styleGuides.js";
@@ -145,12 +145,25 @@ async function designOf(ctx: Ctx, project: Project, media: MediaAsset, label: st
 }
 
 /** Read a stretch of a saved version as a shot, with a picture of it. */
+/** Where each drawn picture over the stretch has its solid part, read from the file for one drawn before Scarlet kept it. */
+async function measureCards(ctx: Ctx, project: Project, timeline: Timeline, media: MediaAsset[], { from, to }: { from: number; to: number }, signal?: AbortSignal): Promise<void> {
+  const over = new Set(timeline.tracks.filter(t => t.kind === "video" && !t.hidden).flatMap(t => t.clips.flatMap(c => c.kind === "media" && c.enabled !== false && c.timelineIn < to && clipEnd(c) > from ? [c.mediaId] : [])));
+  await Promise.all(media.map(async (m, i) => {
+    if (!over.has(m.id) || !m.graphic || m.graphic.fullFrame || m.graphic.box) return;
+    const length = m.duration || m.graphic.duration || 0;
+    const box = settledBox(await graphicCoverage(join(ctx.paths.media(project.id), m.path), [length / 2, length * 0.7], project.settings, { signal }).catch(() => []));
+    signal?.throwIfAborted();
+    if (box) media[i] = { ...m, graphic: { ...m.graphic, box } };
+  }));
+}
+
 export async function readProjectShot(ctx: Ctx, project: Project, body: SaveShotRequest, guides: readonly StyleGuideRecord[], signal?: AbortSignal): Promise<ReadDraft> {
   if (!project.head) throw badRequest("no_timeline", "There is no saved video to read a shot from yet.");
   const version = body.version ?? project.head, timeline = resolveTimeline(ctx, project, version);
   const media = ctx.repos.projects.listMedia(project.id).map(m => ({ ...m, projectId: project.id }));
   const { width, height, fps } = project.settings, canvas = { width, height, fps };
   const { camera, screen, face } = await recordings(ctx, timeline, media, body, signal);
+  await measureCards(ctx, project, timeline, media, body, signal);
   const asking = <T>(read: () => T): T => { try { return read(); } catch (error) { throw badRequest("bad_shot", errorMessage(error)); } };
   const reading = asking(() => readShot(timeline, media, { from: body.from, to: body.to, at: body.at, canvas, camera, screen }));
   if (!reading.layers.some(l => l.plays === "camera" || l.plays === "screen")) throw badRequest("no_recording", "Neither the camera nor the screen shows there, so there is no layout to keep. Name the recording with `camera` or `screen` if it does.");

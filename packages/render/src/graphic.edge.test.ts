@@ -69,6 +69,14 @@ describe("reading a graphic back", () => {
     expect(await graphicCoverage(movie, [0.2], { width: 4, height: 4 })).toEqual([{ time: 0.2, box: full, opaqueBox: full, opaqueShare: 1, alphaShare: 1 }]);
   });
 
+  it("reads a movie's last frame when its clock rounds that frame a hair early", async () => {
+    const file = path.join(dir, "last-frame.mov"), fps = 29.970037973263832;
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", `color=c=red:s=64x64:r=${fps},format=yuva444p10le`, "-frames:v", "270",
+      "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-video_track_timescale", "600", file]);
+    // The 270th frame is at 8.97563 s, written as 8.975.
+    expect((await graphicCoverage(file, [269 / fps], { width: 64, height: 64 }))[0]).toMatchObject({ opaqueShare: 1 });
+  });
+
   it("measures opaque pixels in each area, excluding shadows and a hole, with one decode for a still", async () => {
     const file = path.join(dir, "hollow.png");
     // A square in the middle half, with the middle quarter punched out and a translucent shadow beyond it.

@@ -268,11 +268,13 @@ export function registerGraphics(deps: GraphicsDeps) {
   }
 
   /** The whole shot as it will play with a picture just drawn for it: its framing, copies, shade and card, moving together. */
-  const shotPictures = async (check: ShotCheck, mediaId: string, times: readonly number[]): Promise<ToolResult["content"]> => {
-    if (!deps.caps.images || !deps.shots) return [];
+  const shotPictures = async (check: ShotCheck, mediaId: string, times: readonly number[], problems: string[]): Promise<ToolResult["content"]> => {
+    if (!deps.shots) return [];
     try {
       const [base, { project }] = await Promise.all([deps.session.peekTimeline(check.version), deps.session.getProject()]);
       const laid = await deps.shots.lay(base, project, { ...check.use, pictures: [{ mediaId, part: check.card.part, ...check.alone }] }, { found: check.card.found, withoutPictures: true });
+      for (const { past, box } of laid.landed) if (past.length) problems.push(`In the shot it runs past the ${past.join(" and the ")} of the video, from ${Math.round(box[1] * 100)}% to ${Math.round(box[3] * 100)}% down and ${Math.round(box[0] * 100)}% to ${Math.round(box[2] * 100)}% across: show less of the page, or make it smaller.`);
+      if (!deps.caps.images) return [];
       const end = check.alone?.to ?? check.card.start + check.card.seconds, start = check.alone?.from ?? check.card.start;
       const at = [...new Set(times.map(t => round3(Math.min(start + t, end - 1 / project.settings.fps))))];
       const { pictures } = await client.timelinePictures(deps.projectId, { version: check.version, times: at, width: 960, ops: laid.ops });
@@ -446,7 +448,7 @@ export function registerGraphics(deps: GraphicsDeps) {
         }).catch(() => undefined) : undefined;
       const alternative = camera && result.media && !result.media.graphic?.fullFrame && overlap.length
         ? clearanceOption(camera, result) : undefined;
-      const extra: ToolResult["content"] = shotCheck && result.media ? await shotPictures(shotCheck, result.media.id, checks.map(c => c.time)) : [];
+      const extra: ToolResult["content"] = shotCheck && result.media ? await shotPictures(shotCheck, result.media.id, checks.map(c => c.time), problems) : [];
       let option;
       if (alternative && version && from !== undefined && result.media) {
         // Render on the exact version used for the original check. Never change the live cut.

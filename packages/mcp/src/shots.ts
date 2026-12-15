@@ -1,6 +1,6 @@
 /** Laying the editor's saved shots: which recording is which, where the presenter sits, and the parts Scarlet draws itself. */
 import { clipEnd, describeShot, faceStretches, placeShot, usualFace, type MediaAsset, type PlacedShot, type Project, type ShotBox, type ShotLayer, type ShotPicture, type Timeline } from "@scarlet/timeline";
-import { extractGraphicSlots, isGraphicRenderPending, styleGuideDesign, styleGuideShot, type ActiveStyleGuide, type ScarletClient, type StyleGuideShot } from "@scarlet/shared";
+import { extractGraphicSlots, isGraphicRenderPending, styleGuideDesign, styleGuideShot, type ActiveStyleGuide, type GraphicRenderPending, type GraphicRenderResponse, type ScarletClient, type StyleGuideShot } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { round3 } from "./analysis.js";
 import type { FaceReading } from "./sync-layout.js";
@@ -58,6 +58,8 @@ export interface ShotCard {
   /** The ends where the camera cuts to or from the shot here instead of moving, in timeline seconds. */
   cuts: Partial<Record<"in" | "out", number>>;
 }
+
+class StillDrawing extends Error {}
 
 /** Faces and roles hold for a run: every use of a shot in a video is fitted from the same reading. */
 export function createShots(deps: ShotsDeps) {
@@ -130,21 +132,55 @@ export function createShots(deps: ShotsDeps) {
     return { ...(camera && { camera }), ...(screen && { screen }) };
   };
 
+  /** Drawings under way, so asking for the same one again joins it. A finished one is the engine's to find again. */
+  const drawing = new Map<string, Promise<GraphicRenderPending | (GraphicRenderResponse & { media?: MediaAsset })>>();
+  const begin = (guide: Guide, layer: ShotLayer, seconds: number) => {
+    const options = { styleGuideId: guide.id, graphicId: layer.graphicId, ...(layer.fields && { fields: layer.fields }), duration: seconds, name: layer.name, pictures: false,
+      ...(deps.author && { provenance: { name: deps.author.name, model: deps.author.model } }) };
+    const key = JSON.stringify(options);
+    let begun = drawing.get(key);
+    if (!begun) {
+      const form = new FormData();
+      form.append("options", key);
+      begun = client.startGraphicRender(projectId, form, 0);
+      drawing.set(key, begun);
+      // A refusal is for the call that waits on it to report.
+      begun.catch(() => drawing.delete(key));
+    }
+    return { begun, finished: () => drawing.delete(key) };
+  };
+
   /** Draw a part nothing in changes, such as a shade, for the length it plays. The same one at the same length is drawn once. */
   const draw = async (guide: Guide, layer: ShotLayer, seconds: number, shotName: string): Promise<string> => {
-    const what = `“${layer.name ?? "a part"}” of “${shotName}”`;
-    const form = new FormData();
-    form.append("options", JSON.stringify({ styleGuideId: guide.id, graphicId: layer.graphicId, ...(layer.fields && { fields: layer.fields }), duration: seconds, name: layer.name, pictures: false,
-      ...(deps.author && { provenance: { name: deps.author.name, model: deps.author.model } }) }));
-    let outcome = await client.startGraphicRender(projectId, form, left(20, 200));
-    while (isGraphicRenderPending(outcome)) {
-      const wait = left(20, 200);
-      if (wait <= 1) throw new Error(`Scarlet is still drawing ${what}. Nothing was saved. Call again with the same arguments: it carries on drawing.`);
-      outcome = await client.waitGraphicRender(projectId, outcome.jobId, wait);
+    const what = `“${layer.name ?? "a part"}” of “${shotName}”`, { begun, finished } = begin(guide, layer, seconds);
+    let outcome = await begun;
+    try {
+      while (isGraphicRenderPending(outcome)) {
+        const wait = left(20, 200);
+        if (wait <= 1) throw new StillDrawing(`Scarlet is still drawing ${what}. Nothing was saved. Call again with the same arguments: it carries on drawing.`);
+        outcome = await client.waitGraphicRender(projectId, outcome.jobId, wait);
+      }
+    } catch (error) {
+      if (!(error instanceof StillDrawing)) finished();
+      throw error;
     }
+    finished();
     if (!outcome.media) throw new Error(`Scarlet couldn't draw ${what}: ${[...outcome.missingFonts.map(f => `the font ${f.family} isn't installed`), ...outcome.problems].join("; ") || "no picture came back"}.`);
     return outcome.media.id;
   };
+
+  /** The parts of a shot Scarlet draws itself over a stretch: how long each is drawn, and the second of it the stretch begins on. */
+  const drawnParts = (guide: Guide, shot: StyleGuideShot, plan: Pick<PlacedShot, "from" | "to" | "cuts">, fps: number) => shot.layers.flatMap((layer, index): Array<{ index: number; layer: ShotLayer; missing: boolean; seconds: number; from: number }> => {
+    if (layer.plays !== "picture" || !layer.fixed) return [];
+    const design = layer.graphicId ? styleGuideDesign(guide, layer.graphicId) : undefined;
+    const seconds = wholeFrames(plan.to - plan.from - (layer.begins ?? 0) - (layer.ends ?? 0), fps);
+    if (!design) return [{ index, layer, missing: true, seconds, from: 0 }];
+    if (seconds <= 2 / fps) return [];
+    // Where the camera cuts in or out, the part is there already: its own way in or out is drawn, and left outside the clip.
+    const from = plan.cuts.includes("in") && !layer.begins && design.hold ? Math.ceil(design.hold.start * fps) / fps : 0;
+    const after = plan.cuts.includes("out") && !layer.ends && design.hold && design.duration ? Math.ceil((design.duration - design.hold.end) * fps) / fps : 0;
+    return [{ index, layer, missing: false, seconds: wholeFrames(seconds + from + after, fps), from }];
+  });
 
   const canvasOf = ({ settings: { fps, width, height } }: Project) => ({ width, height, fps });
   const wholeFrames = (seconds: number, fps: number) => Math.round(seconds * fps) / fps;
@@ -158,6 +194,8 @@ export function createShots(deps: ShotsDeps) {
       : `“${shot.name}” has no picture called “${part}”. It has ${open.map(l => `“${l.name ?? "Picture"}”`).join(", ")}.`);
     const placed = placeShot(timeline, project.media, shot, { from: use.from, to: use.to, canvas: canvasOf(project), ...await roles(timeline, project, shot, use), moveIn: use.moveIn, moveOut: use.moveOut, withoutPictures: true });
     const start = placed.from + (layer.begins ?? 0);
+    // The pictures of the whole shot need these parts: draw them beside its card, not after it.
+    for (const p of drawnParts(found.guide, shot, placed, project.settings.fps)) if (!p.missing) void begin(found.guide, p.layer, p.seconds);
     return { found, part: layer.name ?? "Picture", ...(layer.graphicId && { graphicId: layer.graphicId }), ...(layer.fields && { fields: layer.fields }),
       start: round3(start), seconds: wholeFrames(placed.to - (layer.ends ?? 0) - start, project.settings.fps), ops: placed.ops,
       cuts: { ...(placed.cuts.includes("in") && !layer.begins && { in: round3(placed.from) }), ...(placed.cuts.includes("out") && !layer.ends && { out: round3(placed.to) }) } };
@@ -173,15 +211,9 @@ export function createShots(deps: ShotsDeps) {
     // The stretch is settled on the cuts and frames there first: what Scarlet draws lasts exactly that long.
     const plan = placeShot(timeline, project.media, shot, { ...base, withoutPictures: true });
     const drawn: Record<number, { mediaId: string; from?: number }> = {}, missing: string[] = [];
-    for (const [i, layer] of shot.layers.entries()) if (layer.plays === "picture" && layer.fixed) {
-      const design = layer.graphicId && styleGuideDesign(guide, layer.graphicId);
-      if (!design) { missing.push(layer.name ?? "a part Scarlet draws"); continue; }
-      const seconds = wholeFrames(plan.to - plan.from - (layer.begins ?? 0) - (layer.ends ?? 0), fps);
-      if (seconds <= 2 / fps) continue;
-      // Where the camera cuts in or out, the part is there already: its own way in or out is drawn, and left outside the clip.
-      const from = plan.cuts.includes("in") && !layer.begins && design.hold ? Math.ceil(design.hold.start * fps) / fps : 0;
-      const after = plan.cuts.includes("out") && !layer.ends && design.hold && design.duration ? Math.ceil((design.duration - design.hold.end) * fps) / fps : 0;
-      drawn[i] = { mediaId: await draw(guide, layer, wholeFrames(seconds + from + after, fps), shot.name), ...(from && { from }) };
+    for (const { index, layer, missing: gone, seconds, from } of drawnParts(guide, shot, plan, fps)) {
+      if (gone) missing.push(layer.name ?? "a part Scarlet draws");
+      else drawn[index] = { mediaId: await draw(guide, layer, seconds, shot.name), ...(from && { from }) };
     }
     const pictures = use.pictures?.map((p): ShotPicture => typeof p === "string" ? { mediaId: p } : p) ?? [];
     // What was just drawn isn't in the project as this call read it.
@@ -204,6 +236,7 @@ export function shotReport(laid: LaidShot) {
     ...(laid.cuts.length && { cuts: laid.cuts.map(c => `${c}: the video shows another layout there, so the move was left out`) }),
     ...(laid.fitted && { fitted: `the presenter sits elsewhere in this recording: ${laid.fitted.cropped ? "the camera's crop was moved" : `x ${laid.fitted.here.x}, y ${laid.fitted.here.y}, scale ${laid.fitted.here.scale} instead of ${laid.fitted.saved.x}, ${laid.fitted.saved.y}, ${laid.fitted.saved.scale}`} so they land where the shot had them` }),
     ...(laid.lengths.length && { lengths: laid.lengths.map(l => `${l.mediaId} lasts ${l.lasts} s and its place ${l.place} s`) }),
+    ...(laid.landed.some(l => l.past.length) && { past: laid.landed.filter(l => l.past.length).map(({ mediaId, past }) => `${mediaId} runs past the ${past.join(" and the ")} of the video`) }),
     ...(laid.alsoOver.length && { alsoOver: laid.alsoOver }),
     ...(laid.missing.length && { missing: `the style no longer has the design of ${laid.missing.map(m => `“${m}”`).join(", ")}, so it was left out` }),
   };
