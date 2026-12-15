@@ -1,6 +1,6 @@
 /** Reusable visual, caption, motion, sound, and color style guides. */
 import { z } from "zod/v3";
-import { CaptionStyle, Id, RenderColor, TransitionDirection, TransitionPackMode, TransitionType } from "@scarlet/timeline";
+import { CaptionStyle, Grade, Id, RenderColor, TransitionDirection, TransitionPackMode, TransitionType } from "@scarlet/timeline";
 import { RunChoice } from "./agents.js";
 import { BUILT_IN_STYLE_SOUNDS, findBuiltInStyleSound } from "./builtInSfx.js";
 import { SkillSlug } from "./skills.js";
@@ -196,12 +196,24 @@ export const StyleGuideColorAdjustments = z.object({
 });
 export type StyleGuideColorAdjustments = z.infer<typeof StyleGuideColorAdjustments>;
 
-/** Saved camera color look inside a style guide (sliders and/or an attached `.cube`/`.3dl` LUT asset). */
+/** A style keeps only the selected stills, separately from the footage they came from. */
+const ColorReferences = z.array(z.object({
+  assetId: Id,
+  label: z.string().trim().min(1).max(120).optional(),
+}).strict()).max(8);
+
+const StyleGrade = Grade.omit({ mask: true, matte: true });
+const LutPurpose = z.enum(["look", "conversion"]).describe("look grades ordinary color after camera conversion, conversion includes its own camera transform");
+
+/** Saved camera color look and optional examples of the intended result. */
 export const StyleGuideColorLook = z.object({
   name: z.string().trim().max(STYLE_GUIDE_LIMITS.colorLookName).default(""),
   notes: z.string().trim().max(STYLE_GUIDE_LIMITS.colorLookNotes).default(""),
   /** Optional `.cube`/`.3dl` LUT asset id stored in `StyleGuideRecord.assets`. */
   lutAssetId: Id.optional(),
+  grade: StyleGrade.optional(),
+  references: ColorReferences.optional(),
+  lutPurpose: LutPurpose.optional(),
   lutName: z.string().trim().max(STYLE_GUIDE_LIMITS.colorLookLutName).optional(),
   adjustments: StyleGuideColorAdjustments.default({}),
 });
@@ -425,6 +437,9 @@ const StyleGuideDefinitionColorLookInput = z.object({
   name: z.string().trim().max(STYLE_GUIDE_LIMITS.colorLookName).optional(),
   notes: z.string().trim().max(STYLE_GUIDE_LIMITS.colorLookNotes).optional(),
   lutAssetId: Id.optional(),
+  grade: StyleGrade.optional(),
+  references: ColorReferences.optional(),
+  lutPurpose: LutPurpose.optional(),
   lutName: z.string().trim().max(STYLE_GUIDE_LIMITS.colorLookLutName).optional(),
   adjustments: StyleGuideColorAdjustments.partial().optional(),
 });
@@ -684,7 +699,9 @@ export function parseStyleGuideDefinitionJson(
       out.colorLook = StyleGuideColorLook.parse({
         name: data.colorLook.name ?? "",
         notes: data.colorLook.notes ?? "",
-        ...(keepLut ? { lutAssetId: data.colorLook.lutAssetId, lutName: data.colorLook.lutName } : {}),
+        ...(keepLut ? { lutAssetId: data.colorLook.lutAssetId, lutName: data.colorLook.lutName, lutPurpose: data.colorLook.lutPurpose } : {}),
+        ...(data.colorLook.grade && { grade: data.colorLook.grade }),
+        ...(data.colorLook.references && { references: data.colorLook.references.filter(r => availableAssets.has(r.assetId)) }),
         adjustments: StyleGuideColorAdjustments.parse(data.colorLook.adjustments ?? {}),
       });
     }
@@ -750,6 +767,8 @@ export function serializeStyleGuideDefinition(guide: StyleGuideRecord): Record<s
             name: guide.colorLook.name,
             notes: guide.colorLook.notes,
             ...(guide.colorLook.lutName ? { lutName: guide.colorLook.lutName } : {}),
+            ...(guide.colorLook.grade && { grade: guide.colorLook.grade }),
+            ...(guide.colorLook.lutPurpose && { lutPurpose: guide.colorLook.lutPurpose }),
             adjustments: guide.colorLook.adjustments,
           },
         }

@@ -1,3 +1,4 @@
+import { imageDimensions } from "./image-dimensions.js";
 import { sampleFrames, sampleOptions, sampleSpeed, samplesDescription, visionSamples } from "./vision-samples.js";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -104,31 +105,6 @@ export async function deliverWav(
   return [{ type: "text", text: JSON.stringify({ listen: file, ...meta, how }) }];
 }
 
-/** Read pixel dimensions from PNG or JPEG headers without decoding the image. */
-function imageDimensions(buf: Buffer): { width: number; height: number } | undefined {
-  if (buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
-    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
-  }
-  if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
-    let i = 2;
-    while (i + 9 < buf.length) {
-      if (buf[i] !== 0xff) break;
-      while (i < buf.length && buf[i] === 0xff) i++;
-      if (i >= buf.length) break;
-      const marker = buf[i++]!;
-      if (marker === 0xd9 || marker === 0xda) break;
-      if (i + 2 > buf.length) break;
-      const len = buf.readUInt16BE(i);
-      if (len < 2 || i + len > buf.length) break;
-      if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) || (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)) {
-        if (len >= 7) return { width: buf.readUInt16BE(i + 5), height: buf.readUInt16BE(i + 3) };
-      }
-      i += len;
-    }
-  }
-  return undefined;
-}
-
 export function registerInspectionTools(deps: InspectionToolsDeps) {
   const { tool, client, projectId, taskId, task, caps, fetchImpl, session, errors, scanScopes, waitLeft, readPassage, postEvent, writeArtifact, listener, watcher } = deps;
   const { getProject, getHeader, nextBaseAsk, moveBase, baseTimeline, transcriptWords } = session;
@@ -144,7 +120,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   async function sourceFrameBytes(
     mediaId: string,
     t: number,
-    opts: { width?: number; native?: boolean; format?: "jpeg" | "png"; area?: readonly number[]; grid?: boolean; lut?: string } = {},
+    opts: { width?: number; native?: boolean; format?: "jpeg" | "png"; area?: readonly number[]; grid?: boolean; lut?: string; signal?: AbortSignal } = {},
   ): Promise<{ bytes: Buffer<ArrayBuffer>; mimeType: string }> {
     const { width = 640, native = false, format = "jpeg", area, grid, lut } = opts;
     const res = await client.withResource("media", mediaId, async path => {
@@ -155,7 +131,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       );
       const headers: Record<string, string> = {};
       if (client.token) headers.Authorization = `Bearer ${client.token}`;
-      const response = await fetchImpl(url, { headers });
+      const response = await fetchImpl(url, { headers, signal: opts.signal });
       if (!response.ok) {
         const body = await response.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
         throw new ScarletApiError(response.status, body?.error?.code ?? "frame_failed", body?.error?.message ?? response.statusText);

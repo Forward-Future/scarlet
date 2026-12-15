@@ -529,6 +529,8 @@ case "$args" in
     read -r request
     case "$request" in *'"environments":[]'*) ;; *) exit 15 ;; esac
     case "$request" in *'Cut without a shell'*) ;; *) exit 8 ;; esac
+    case "$request" in *'data:image/jpeg;base64,bmV3'*) ;; *) exit 16 ;; esac
+    case "$request" in *'data:image/jpeg;base64,b2xk'*) exit 17 ;; esac
     cat <<'EVENTS'
 {"id":3,"result":{"turn":{"id":"turn1"}}}
 {"method":"item/completed","params":{"threadId":"t_fb","turnId":"turn1","item":{"type":"agentMessage","phase":"final_answer","text":"Recovered without MXC."}}}
@@ -554,9 +556,12 @@ esac
             opts.timeout = Some(std::time::Duration::from_secs(10));
             let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let counted = asked.clone();
+            opts.prompt_jpeg = Some("b2xk".into());
             opts.prompt_without_shell = Some(Arc::new(move || {
                 counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Box::pin(async { Some(("SYS without a shell".to_string(), "Cut without a shell".to_string())) })
+                Box::pin(async { Some(serde_json::from_value(serde_json::json!({
+                    "systemPrompt": "SYS without a shell", "instruction": "Cut without a shell", "promptJpeg": "bmV3"
+                })).unwrap()) })
             }));
             let result = run_codex(opts).await;
             assert!(result.ok, "{result:?}");

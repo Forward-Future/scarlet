@@ -212,6 +212,8 @@ export const Task = z.object({
         version: Id,
         /** The exact marked picture ranges on the reviewed version, before rounding for playback. */
         pictureScope: z.array(TimeRange).optional(),
+        /** The earlier pass's description of its work, separate from the editor's permission. */
+        completedWork: z.string().max(800).optional(),
         asked: z.string(),
         answers: z.array(z.object({ question: z.string(), answer: z.string() })),
         findings: z.array(z.object({
@@ -828,6 +830,8 @@ export type CompleteTaskRequest = z.infer<typeof CompleteTaskRequest>;
 
 /** The one prompt every host gives its CLI, built by the engine. */
 export const TaskPrompt = z.object({
+  /** Optional contact sheet from the same edit as the first message. Bare base64, separate from the reusable instructions. */
+  promptJpeg: z.string().min(1).max(2_800_000).optional(),
   systemPrompt: z.string(),
   instruction: z.string(),
   /** Continue this CLI session with `instruction` (the editor's answer or warm follow-up). Absent: start a fresh run. */

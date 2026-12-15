@@ -29,7 +29,7 @@ export function indexLine(name: string, description: string, maxLead = INDEX_LIN
 const scarletName = (given: string) => given.trim().replace(/^(mcp__scarlet__|mcp_scarlet_|scarlet__|scarlet[._/:])/, "");
 
 const CALL_LEAD = "Calls one of Scarlet's tools listed below by its name, with its arguments, and returns that tool's own result. " +
-  `Read the tool's full description and parameters with ${TOOL_HELP} before you first call it. The tool checks its own arguments ` +
+  `For argument forms Scarlet hasn't already documented in the request, read ${TOOL_HELP} before first use. The tool checks its own arguments ` +
   "and says what it couldn't take. A tool listed on its own, outside this list, is called directly.";
 
 type ListTools = (request: { method: "tools/list"; params?: unknown }, extra: unknown) => Promise<{ tools: Tool[] }>;
@@ -137,7 +137,7 @@ export function listToolsBriefly(server: McpServer, maxChars = DEFAULT_RESULT_CH
     `Its tools: ${scarletTools(tools).map(t => t.name).join(", ")}.`;
 
   server.registerTool(TOOL_HELP, {
-    description: "A Scarlet tool's full description and parameters. Read it before you first call a tool.",
+    description: "A Scarlet tool's full description and parameters for argument forms Scarlet has not already supplied.",
     inputSchema: { name: z.string().optional().describe("The tool's name, such as transcript_get"),
       names: z.array(z.string()).min(1).optional().describe("Several tools' names instead, read in one call: every one that fits is read, in the order asked, and the rest are named at the end to ask for next") },
     annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: false },
@@ -179,7 +179,7 @@ export function listToolsBriefly(server: McpServer, maxChars = DEFAULT_RESULT_CH
   server.registerTool(TOOL_CALL, {
     description: CALL_LEAD,
     inputSchema: { name: z.string().min(1).describe("The tool's name, such as transcript_get"),
-      arguments: z.record(z.unknown()).optional().describe("The tool's arguments, as its parameters in tool_help give them") },
+      arguments: z.record(z.unknown()).optional().describe("The tool's arguments as documented by Scarlet or tool_help") },
   }, async ({ name, arguments: args }, extra) => {
     const tools = await everyTool(extra);
     const tool = scarletTools(tools).find(t => t.name === scarletName(name));

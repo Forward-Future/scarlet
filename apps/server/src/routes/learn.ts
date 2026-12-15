@@ -311,7 +311,7 @@ export function learnRoutes(ctx: Ctx) {
       }
       requireActiveAttempt(ctx, requestAttempt(c.req.raw), projectId, task.id);
       const { learnSessionId, hostId: _hostId, ...draft } = body;
-      const saved = applyLearnTaskDraft(ctx, learnSessionId, draft);
+      const saved = applyLearnTaskDraft(ctx, learnSessionId, draft, task.context.learnVideoIds);
       saveTask(ctx, { ...task, resultLearnSessionId: saved.id });
       return saved;
     }, "immediate")();

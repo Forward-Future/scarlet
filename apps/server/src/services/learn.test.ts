@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { withOtherWording, type LearnSession, type StyleGuideTransition, type User } from "@scarlet/shared";
+import { StyleGuideColorLook, withOtherWording, type LearnSession, type StyleGuideTransition, type User } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import * as ffmpeg from "../render/ffmpeg.js";
 import { editorFirst } from "./editorFirst.js";
@@ -11,6 +11,8 @@ import {
   addLearnVideoFromStream,
   applyLearnTaskDraft,
   createLearnSession,
+  deleteLearnVideo,
+  extractLearnVideoFrame,
   learnGraphicThumbnail,
   learnPreviewImagePath,
   learnVideoKeyFramePath,
@@ -70,6 +72,48 @@ describe("Learn reference frames", () => {
     await addLearnVideoFromStream(ctx(), study.id, "reference.mp4", Buffer.from("sample"));
     return study.id;
   }
+
+  it("publishes just the chosen still once, independent of the source video, and refuses other frames", async () => {
+    const id = await prepare(async time => Buffer.from(String(time)));
+    await waitForLearnPrep(ctx(), id);
+    const video = session(id).videos[0]!;
+    const frame = video.keyFrames[0]!;
+    const draft = (assetId: string) => ({ style: { colorLook: StyleGuideColorLook.parse({
+      name: "Studio", references: [{ assetId, label: "Daylight" }], grade: { saturation: 0.9 },
+    }) } });
+    expect(() => applyLearnTaskDraft(ctx(), id, draft("lf_other"))).toThrow(/key frame/);
+    expect(() => applyLearnTaskDraft(ctx(), id, draft(frame.id), ["lv_other"])).toThrow(/key frame/);
+    applyLearnTaskDraft(ctx(), id, draft(frame.id), [video.id]);
+    expect(ctx().repos.styleGuides.select()).toHaveLength(0);
+    const { styleGuide } = await saveLearnSessionToLibrary(ctx(), editor, id, { name: "daylight" });
+    expect(styleGuide.assets).toHaveLength(1);
+    expect(styleGuide.colorLook).toMatchObject({ references: [{ assetId: frame.id, label: "Daylight" }], grade: { saturation: 0.9 } });
+    const asset = styleGuide.assets[0]!;
+    const target = join(ctx().paths.styleGuideAssets(styleGuide.id), asset.id, asset.name);
+    rmSync(learnVideoKeyFramePath(ctx(), id, video.id, frame.id));
+    expect((await saveLearnSessionToLibrary(ctx(), editor, id)).styleGuide.assets).toEqual(styleGuide.assets);
+    expect(deleteLearnVideo(ctx(), id, video.id).styleDraft.colorLook?.references).toEqual([]);
+    expect(await readFile(target, "utf8")).toBe(String(frame.time));
+  });
+
+  it("uses the recording's tagged camera transform for the poster, saved examples and fresh inspections", async () => {
+    const study = createLearnSession(ctx(), editor);
+    const calls: unknown[] = [];
+    ctx().render = {
+      ...ctx().render,
+      probeMedia: async () => ({ kind: "video", duration: 2, hasAudio: false, color: { log: "S-Log3", gamut: "S-Gamut3.Cine" } }),
+      extractFrame: async (_file, _time, opts) => {
+        calls.push(opts.log);
+        return Buffer.from("picture");
+      },
+    };
+    await addLearnVideoFromStream(ctx(), study.id, "reference.mp4", Buffer.from("sample"));
+    await waitForLearnPrep(ctx(), study.id);
+    const video = session(study.id).videos[0]!;
+    await extractLearnVideoFrame(ctx(), study.id, video.id, 1);
+    expect(calls).toHaveLength(video.keyFrames.length + 2);
+    for (const log of calls) expect(log).toEqual({ curve: "slog3", gamut: "sgamut3cine" });
+  });
 
   it("reads two frames at a time and keeps the surviving pictures in order when the first finishes last", async () => {
     const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>();

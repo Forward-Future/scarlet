@@ -47,6 +47,7 @@ import type { FrameAdjustment, ProposePipeline } from "./propose-pipeline.js";
 import { InsetFraming, InsetPresenter, syncPictureOps } from "./sync-layout.js";
 import { sourceRangeToTimeline, sourceToTimeline, timelineWords } from "./timeline-perception.js";
 import { expandDips, type DipReport } from "./music-dips.js";
+import { proposalGrades, videoSources } from "./grade-patch.js";
 import { DOUBLED_SOUND, doubledSoundText, FAST_RELEASE, fastReleases, introducedStretchedGraphics, layeredSoundFound, OPS_DOC, STRETCHED_GRAPHIC, stretchedGraphicText, validateOps } from "./timeline-validation.js";
 import { errorText, formatZodError, json, text, type ToolRegistrar } from "./tool-result.js";
 import type { SnappedEdge } from "./framing.js";
@@ -89,7 +90,7 @@ export function registerTimelineTools(deps: TimelineToolsDeps) {
     "timeline_get",
     (authoring ? "Read the timeline version approved for the requested skill." : "Read a timeline version (default head).") + ` summary: per track, each clip with id, label, timeline in–out (timecodes and seconds), source range, speed, volume, fades, framing (scale, x, y, rotation, crops), mask, effects and transition in, plus markers. Pass optional from/to (TIMELINE seconds) to read one stretch; long summaries page automatically with a from cursor. full: the Timeline JSON with every clip property (transforms, masks, keyframes, effects, caption styles), taking from/to and paging the same way; ${FULL_TIMELINE_DEFAULTS} Read one stretch in full rather than the whole timeline. Clip ids are what ops reference. A media clip lasts (sourceOut - sourceIn) / speed on the timeline.`,
     { version: z.string().optional().describe(authoring ? "Defaults to the approved version" : "Version id; default head"),
-      format: z.enum(["summary", "full"]).default("summary"),
+      format: z.enum(["summary", "full", "sources"]).default("summary").describe("sources counts visible cuts and grades by recording and track."),
       from: z.number().finite().nonnegative().optional().describe("Optional start in TIMELINE seconds"),
       to: z.number().finite().positive().optional().describe("Optional exclusive end in TIMELINE seconds") },
     async ({ version, format, from, to }) => {
@@ -99,6 +100,20 @@ export function registerTimelineTools(deps: TimelineToolsDeps) {
       }
       if (from !== undefined && to !== undefined && to <= from) throw new Error("to must be greater than from.");
       const tl = await getTimeline(authoring?.version ?? version);
+      if (format === "sources") {
+        if (from !== undefined || to !== undefined) throw new Error("sources covers the whole timeline. Omit from/to or use summary for a passage.");
+        const sources = videoSources(tl);
+        const budget = caps.resultChars ?? DEFAULT_RESULT_CHARS;
+        const entries = [];
+        let used = 240;
+        for (const source of sources.sort((a, b) => b.clips - a.clips)) {
+          used += JSON.stringify(source).length + 1;
+          if (used > budget) break;
+          entries.push(source);
+        }
+        return json({ version: tl.version, duration: timelineDuration(tl), sources: entries,
+          ...(entries.length < sources.length && { omitted: sources.length - entries.length, more: "Use summary over a passage for the remaining sources." }) });
+      }
       if (format === "full") return text(fullTimelinePage(tl, { from, to, maxChars: caps.resultChars ?? DEFAULT_RESULT_CHARS }));
       const project = await getHeader();
       return text(summarizeTimelinePage(tl, project.project.settings.fps, {
@@ -165,6 +180,7 @@ export function registerTimelineTools(deps: TimelineToolsDeps) {
 ${OPS_DOC}`,
     {
       ops: z.array(z.record(z.unknown())).optional().describe("Operations to apply to the current head (see op types)"),
+      grades: z.array(z.record(z.unknown())).min(1).max(32).optional().describe("Instead of ops or timeline, save color_analyze variants as [{previewId}] on the version previewed, or [{mediaId, trackId?, grade, replaceGradeIndex?}] for all enabled uses on visible video tracks. clipIds can replace mediaId and trackId. Each clip once. Preserves other effects."),
       timeline: z.record(z.unknown()).optional().describe("Full replacement Timeline JSON (use for initial assemblies); omit when using ops"),
       description: z.string().min(1).describe("Short past-tense plain-English summary for the chat of what changed"),
       reason: editReasonInput.describe("Why you proposed the whole change. Give this for an unnamed edit or when several edits share one suggestion card."),
@@ -188,7 +204,7 @@ ${OPS_DOC}`,
       layeredSound: z.boolean().optional().describe("The same moment of a recording is meant to play on two clips at once, louder together: the save keeps them and lists each such stretch in `layeredSound`. Leave it out otherwise"),
       briefPictures: BriefPicturesInput,
     },
-    async ({ ops, timeline, description, reason, noteIds, fromVersion, intent, reviewGroup, autoApprove, timelineEdits, skipRender, range, pictureLayout, framing, withoutVisual, withdraws, layeredSound, briefPictures }) => {
+    async ({ ops, grades, timeline, description, reason, noteIds, fromVersion, intent, reviewGroup, autoApprove, timelineEdits, skipRender, range, pictureLayout, framing, withoutVisual, withdraws, layeredSound, briefPictures }) => {
       // Every clip edge the edit makes is measured on its recording, however the edit makes it: a ripple, a clip added
       // or trimmed, a whole new timeline. One pass built its video from added clips, which nothing measured, and began
       // a clip inside the end of an “uh”; the revision the editor then asked for trimmed that join by one frame, into
@@ -221,9 +237,16 @@ ${OPS_DOC}`,
         if (inside.length) throw new Error(inside.slice(0, 12).map(e => edgeInSoundText(e)).join("; ") +
           `${inside.length > 12 ? `; and ${inside.length - 12} more` : ""}. ${EDGES_IN_SOUND}`);
       };
-      if (!ops?.length && !timeline && !framing) throw new Error("Provide either nonempty `ops`, a replacement `timeline`, or `framing`.");
+      if (grades && (timeline || ops || pictureLayout || range)) throw new Error("Use grades without ops, timeline, pictureLayout or ripple range.");
+      if (!ops?.length && !timeline && !framing && !grades) throw new Error("Provide either nonempty `ops`, a replacement `timeline`, `grades`, or `framing`.");
       if (ops && timeline) throw new Error("Provide only one of `ops` or `timeline`.");
-      const before = fromVersion ? await peekTimeline(fromVersion) : await headTimelineOrNull();
+      const batch = grades && proposalGrades(session, grades, fromVersion === "head" ? (await peekTimeline("head")).version : fromVersion);
+      const version = batch?.version ?? fromVersion;
+      const before = version ? await peekTimeline(version) : await headTimelineOrNull();
+      if (batch) {
+        if (!before) throw new Error("Place footage on the timeline before grading it.");
+        ops = batch.expand(before);
+      }
       if (range && (typeof pictureLayout === "object" || !before || !ops?.length || ops.some(o => o.op !== "rippleDelete" || o.trackIds)))
         throw new Error("A bounded ripple edit takes only rippleDelete ops across all tracks on the existing timeline.");
       const body: ProposeChangeRequest = { description, reason, noteIds, intent, reviewGroup, autoApprove: !taskId && autoApprove === true ? true : undefined, timelineEdits, skipRender,
@@ -275,7 +298,9 @@ ${OPS_DOC}`,
       if (!timeline) {
         // A framing-only proposal starts on the pinned version and adds its generated ops below.
         ops ??= [];
-        const checked = validateOps(ops);
+        // A grade expands from complete, existing effect lists. Legacy sound effects on the same clips
+        // must stay byte-for-byte intact, including controls that were never set.
+        const checked = validateOps(ops, { preserveEffects: !!batch });
         if (!checked.ok) return errorText(checked.error);
         const expanded = await expandDips(checked.ops, before ?? emptyTimeline(projectId), speechOn);
         dips = expanded.dips;
@@ -325,7 +350,7 @@ ${OPS_DOC}`,
         // Dialogue removed here skips the edge placement and checks of dialogue_apply_cuts. Three removals on one pass
         // came this way, and an edge inside a sounding word is the clipped word the editor sends back. Each all-track
         // ripple is measured on the timeline it applies to, in order.
-        if (before) {
+        if (before && body.ops.some(o => o.op === "rippleDelete" && !o.trackIds)) {
           const { project } = await getProject();
           // Each ripple's timeline is laid first, so every edge is read at once, and each check below still sees just the
           // pages it would have had measured in turn. An op that can't be laid fails where the loop would have reached it.

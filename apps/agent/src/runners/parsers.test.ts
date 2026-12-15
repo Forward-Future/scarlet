@@ -162,6 +162,14 @@ describe("claude stream-json parser", () => {
     expect(evs).toEqual([{ type: "plan", text: "[x] Read the scene\n[>] Trim the pause\n[ ] Check the join",
       data: { steps: [{ text: "Read the scene", state: "done" }, { text: "Trim the pause", state: "in_progress" }, { text: "Check the join", state: "pending" }] } }]);
   });
+  it("keeps opening pictures out of the command line and reusable Claude instructions", () => {
+    const cmd = buildClaudeCommand({ instruction: "Look", systemPrompt: "SYS", mcp, promptJpeg: "b3BlbmluZw==" }, "claude", "/w/.scarlet");
+    expect(cmd.args[cmd.args.indexOf("--input-format") + 1]).toBe("stream-json");
+    expect(JSON.stringify([cmd.args, cmd.files])).not.toContain("b3BlbmluZw==");
+    expect(JSON.parse(cmd.stdin!)).toEqual({ type: "user", message: { role: "user", content: [
+      { type: "text", text: "Look" }, { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "b3BlbmluZw==" } },
+    ] } });
+  });
   it("gives a request's Claude Code its own shell, file and web tools, the shell sandboxed and the control files closed", () => {
     const workspace = { binDir: "/w/.tools", readDirs: ["/Applications/Google Chrome.app"] };
     const cmd = buildClaudeCommand({ instruction: "x", systemPrompt: "SYS", mcp, workspace }, "claude", "/w/.scarlet");

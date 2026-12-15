@@ -14,7 +14,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { hasApiKey, stripVars } from "../detect.js";
 import { privateDirectory, writePrivateFile } from "../private-files.js";
-import { DEFAULT_STALL_MS, workspaceEnv, type CodexFallbackReason, type RunAgentOptions, type RunAgentResult } from "./types.js";
+import { DEFAULT_STALL_MS, refreshPromptWithoutShell, workspaceEnv, type CodexFallbackReason, type RunAgentOptions, type RunAgentResult } from "./types.js";
 import { errMsg, resolveCli, runnerLog, spawnLines } from "./spawn.js";
 import { clip } from "../logText.js";
 import { codexResult, newCodexState, parseCodexLine } from "./codexParse.js";
@@ -245,13 +245,9 @@ export async function runCodex(opts: RunAgentOptions): Promise<RunAgentResult> {
   const switchToNoShell = async () => {
     withoutMxc = true;
     runLog("native MXC sandbox unavailable; retrying without shell tools");
-    const told = await opts.promptWithoutShell?.().catch((err) => {
+    opts = await refreshPromptWithoutShell(opts, err => {
       runLog(`kept its prompt, which says it has a shell: ${clip(errMsg(err))}`);
-      return undefined;
     });
-    if (told) {
-      opts = { ...opts, ...told };
-    }
   };
   const isolation = await isolatedCodexHome(opts.cwd, env, runLog).catch((err) => {
     runLog(`could not check for its own home: ${clip(errMsg(err))}`);

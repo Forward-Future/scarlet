@@ -3,6 +3,7 @@ import { z } from "zod/v3";
 import { timelinePlanningIssue } from "./time.js";
 import { Id, RenderColor, Seconds } from "./schemaBase.js";
 import { AudioTrackSelection } from "./mediaSchema.js";
+import { Grade } from "./grade.js";
 import { KeyframeEase } from "./easing.js";
 
 // ---------------------------------------------------------------------------
@@ -132,6 +133,12 @@ export const Effect = z.object({
   type: z.string(), // e.g. "blur", "lut", "eq", "compressor", "denoise"
   params: z.record(z.unknown()).default({}),
   enabled: z.boolean().default(true),
+}).superRefine((effect, ctx) => {
+  if (effect.type !== "grade") return;
+  const checked = Grade.safeParse(effect.params);
+  if (!checked.success) for (const issue of checked.error.issues) {
+    ctx.addIssue({ ...issue, path: ["params", ...issue.path] });
+  }
 });
 export type Effect = z.infer<typeof Effect>;
 

@@ -1068,6 +1068,9 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
         return `"${t.name}" pairs a sound @${guideName} doesn't have. Add the sound in sounds (a built-in starter, or a file attached with attach_file), or pair "builtin:<slug>".`;
       }
     }
+    for (const ref of colorLook?.references ?? []) {
+      if (!assetIds.has(ref.assetId)) return `Attach the reference still to @${guideName} first with attach_file.`;
+    }
     if (colorLook?.lutAssetId && !assetIds.has(colorLook.lutAssetId)) {
       return `LUT asset "${colorLook.lutAssetId}" isn't attached to @${guideName}. Attach the .cube/.3dl file with attach_file first.`;
     }
@@ -1079,6 +1082,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
     "Save to the editor's library style guides (the @name styles every project can use) when they ask: add or change a preferred transition, a reusable graphic/sting/overlay/intro/outro, a sound effect, the caption style, the colour look or the guide's written rules, attach a file to a guide, create a guide, or have Scarlet redesign one in its own chat. Read the guide with style_guide_get first. " +
       "To save something made in this request (\"save this swipe in @brand\"), read it from the timeline with timeline_get and save its exact settings: a transition's type, duration, direction, colour, graphicId (for sting) and pack (packId, packName, packMode) with any sound it is paired with, a graphic's HTML or attached asset, a caption track's style, or a colour effect's values (and attach its .cube/.3dl LUT with attach_file lutFile first when it uses one). " +
       "update merges: transitions, graphics and sounds are added, or replaced when their id is already in the guide, and every other item stays; removeTransitionIds, removeGraphicIds and removeSoundIds take items out; isDefault on a transition makes it the one the guide uses unless told otherwise, and Scarlet clears it from the others. instructions replaces the written rules whole and addInstructions adds a paragraph after them. Pass captionStyle: null or colorLook: null to clear those sections. A sound the guide doesn't have yet is a built-in starter (source \"builtin\", builtInId) or a file attached first with attach_file (source \"asset\", assetId); a transition pairs one by soundId (\"builtin:<slug>\" or the sound's id). " +
+      "For an approved color reference, attach_file copies one graded timelineFrame or an attached PNG/JPEG. Save its returned assetId and optional label in colorLook.references with update, keeping other wanted colorLook fields. Never save a project frame across projects unless the editor asked. Save only transferable grade settings, without masks or camera conversions. " +
       "attach_file adds a project video or sound (mediaId), a project/library LUT (lutFile), a file the editor attached to chat (attachmentId) or a file in the task artifact directory (path) to the guide and returns its assetId. edit_with_agent starts Scarlet on the guide in its own chat with a prompt, for work on its graphics and preview sheet. Changes are saved at once: say in your closing words what you saved and to which guide.",
     {
       action: z.enum(["create", "update", "attach_file", "edit_with_agent"]),
@@ -1097,6 +1101,8 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
       removeSoundIds: z.array(z.string().min(1)).max(64).optional(),
       isDefault: z.boolean().optional().describe("Whether this guide applies to every project unless another is named"),
       mediaId: z.string().min(1).optional().describe("For attach_file: a video, sound or image in this project's media"),
+      timelineFrame: z.object({ version: z.string().min(1), t: z.number().finite().nonnegative() }).strict().optional()
+        .describe("For attach_file: copy a still of the saved edit at timeline second t in this project, when the editor wants it saved in a style"),
       lutFile: z.string().min(1).max(4096).optional().describe("For attach_file: a .cube or .3dl LUT file from this project or the LUT library (e.g. from a clip's lut effect)"),
       attachmentId: z.string().min(1).optional().describe("For attach_file: a file the editor attached to chat"),
       path: z.string().min(1).max(4096).optional().describe("For attach_file: a file in the task artifact directory"),
@@ -1222,9 +1228,16 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           return json({ action: "update", saved: Object.keys(body), styleGuide: styleSummary(styleGuide) });
         }
         case "attach_file": {
-          if ([args.mediaId, args.lutFile, args.attachmentId, args.path].filter(Boolean).length !== 1) return errorText("Give one file for attach_file: mediaId, lutFile, attachmentId or path.");
+          if ([args.mediaId, args.lutFile, args.attachmentId, args.path, args.timelineFrame].filter(Boolean).length !== 1) return errorText("Give one file for attach_file: mediaId, lutFile, attachmentId, path or timelineFrame.");
           let saved: Awaited<ReturnType<ScarletClient["uploadStyleGuideAsset"]>>;
-          if (args.mediaId) {
+          if (args.timelineFrame) {
+            const { version, t } = args.timelineFrame;
+            const { pictures } = await client.timelineColorPictures(projectId, { version, times: [t], width: 768 });
+            const picture = pictures[0];
+            if (!picture?.png) return errorText("That frame of this edit was unavailable. Choose another moment.");
+            const image = new Blob([Buffer.from(picture.png, "base64")], { type: "image/png" });
+            saved = await client.uploadStyleGuideAsset(guide.id, image, `color-${Math.round(picture.time * 1000)}ms.png`);
+          } else if (args.mediaId) {
             const { project } = await session.getProject();
             if (!project.media.some(m => m.id === args.mediaId)) return errorText(`No media ${args.mediaId} in this project.`);
             saved = await client.uploadStyleGuideAsset(guide.id, { mediaId: args.mediaId });

@@ -159,7 +159,7 @@ const EFFECT_NAMES: Record<string, string> = {
   blur: "Blur", spotBlur: "Spot blur", pixelate: "Pixelate", flip: "Flip", vignette: "Vignette", grain: "Film grain",
   videoDenoise: "Video denoise", brightness: "Brightness", contrast: "Contrast", saturation: "Saturation",
   exposure: "Exposure", whiteBalance: "White balance", shadowsHighlights: "Shadows & highlights", colorBalance: "Color balance",
-  color: "Color adjustment", sharpen: "Sharpen", lut: "LUT",
+  color: "Color adjustment", grade: "Color grade", sharpen: "Sharpen", lut: "LUT",
   denoise: "Noise reduction", deesser: "De-esser", declick: "Click removal", pan: "Stereo pan", reverb: "Reverb",
   expander: "Expander", eq: "EQ", compressor: "Compressor", limiter: "Limiter", loudnorm: "Loudness", voiceCleanup: "Voice cleanup",
 };

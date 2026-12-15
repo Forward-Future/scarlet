@@ -1,4 +1,4 @@
-import { mapSpotAcrossTimelines, requestText, reviewRepairRanges, selectedRange, type Task } from "@scarlet/shared";
+import { cutText, mapSpotAcrossTimelines, requestText, reviewRepairRanges, selectedRange, type Task } from "@scarlet/shared";
 import {
   applyOps, changedSpots, clipEnd, makeTimeMap, mergeRanges, sameJson, subtractRanges, timelineDuration, unplayedRanges,
   type Timeline, type TimelineOp, type TimeRange,
@@ -46,6 +46,8 @@ export function queueRepairs(ctx: Ctx, task: Task, check: Task, findings: Repair
   }
   const c = task.context;
   const root = ctx.repos.tasks.get(runRoot(task)) ?? task;
+  // Earlier requests omit this same thread. Give a fresh repair the original pass's result as context.
+  const completed = task.summary?.trim() || task.reply?.trim();
   const local = c.dialogueOperation === "local-pauses";
   let unavailable: string | undefined;
   try {
@@ -71,7 +73,8 @@ export function queueRepairs(ctx: Ctx, task: Task, check: Task, findings: Repair
       ...(selectedRange(c) || local ? { time: c.time, end: c.end, mediaId: c.mediaId, version: c.version } : {}),
       markedRange: c.markedRange, layers: ["footage"],
       reviewRepair: { reviewId: check.id, reviewedTaskId: task.id, reviewWorkedMs: check.workedMs,
-        version, pictureScope, asked: root.context.asked ?? requestText(root), answers: requestAnswers(ctx, task), findings },
+        version, pictureScope, completedWork: completed ? cutText(completed, 800) : undefined,
+        asked: root.context.asked ?? requestText(root), answers: requestAnswers(ctx, task), findings },
     },
   });
   // A signed-out editor must not block the queue. Keep the findings on a retryable request.

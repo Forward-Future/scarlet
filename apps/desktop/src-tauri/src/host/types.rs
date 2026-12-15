@@ -148,6 +148,9 @@ pub struct CompleteTaskRequest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskPrompt {
+    /// Optional base64 JPEG of the current edit's representative pictures, for the opening turn only.
+    #[serde(default)]
+    pub prompt_jpeg: Option<String>,
     pub system_prompt: String,
     pub instruction: String,
     /// Continue this CLI session with `instruction` (the editor's answer or warm follow-up).

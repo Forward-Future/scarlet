@@ -39,6 +39,7 @@ import { registerDialogueReviewTools } from "./dialogue-review-tools.js";
 import { registerDialogueTools } from "./dialogue-tools.js";
 import { keptEditsNote } from "./editor-kept.js";
 import { registerGraphics } from "./graphics-tools.js";
+import { registerColorTools } from "./color-tools.js";
 import { listening, registerInspectionTools, watching } from "./inspection-tools.js";
 import { unsharedShape, watchRefusedArguments } from "./mcp-schema.js";
 import { registerMediaReplace } from "./media-replace-tools.js";
@@ -106,7 +107,7 @@ const EVIDENCE_TOOLS: ReadonlySet<string> = new Set([
   "project_get", "timeline_get", "timeline_at", "timeline_transcript", "timeline_frame", "timeline_join_audit",
   "transcript_get", "transcript_search", "media_profile", "waveform_get", "sound_picture", "source_audio", "watch_video",
   "screen_text", "screen_reading", "screen_motion", "media_frame", "frame_contact_sheet", "frame_contact_sheet_batch",
-  "faces", "notes_list", "skills_list", "style_guide_get", "attachment_read", "web_capture",
+  "color_analyze", "color_match", "color_track", "faces", "notes_list", "skills_list", "style_guide_get", "attachment_read", "web_capture",
 ]);
 /** A learning check reads one request for a standing rule. It can read the editor's skills and offer a rule, and nothing else. */
 const LEARNING_CHECK_TOOLS: ReadonlySet<string> = new Set(["skills_list", "learning_suggest"]);
@@ -118,7 +119,7 @@ const INSTRUCTION_CHECK_TOOLS = new Set(["timeline_get", "timeline_at", "timelin
  * The final review watches and hears the finished edit, reads what the recordings show and what the editor's style and
  * skills ask, and answers in words: it changes nothing.
  */
-const WATCH_REVIEW_CHECK_TOOLS = new Set(["timeline_get", "timeline_at", "timeline_transcript", "timeline_frame", "timeline_join_audit", "source_audio", "watch_video",
+const WATCH_REVIEW_CHECK_TOOLS = new Set(["color_analyze", "timeline_get", "timeline_at", "timeline_transcript", "timeline_frame", "timeline_join_audit", "source_audio", "watch_video",
   "media_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "playback_confirm", "screen_text", "screen_reading", "transcript_search", "style_guide_get", "skills_list"]);
 /** A layer check reads one request and the skills it names, and answers in words. */
 const LAYER_CHECK_TOOLS: ReadonlySet<string> = new Set(["skills_list"]);
@@ -523,6 +524,8 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       fetchImpl, session, errors, scanScopes, waitLeft, readPassage: revision.readPassage, postEvent,
       writeArtifact: writeFile,
     });
+
+    registerColorTools({ tool, client, projectId, caps, task: ctx.task, session, sourceFrameBytes: inspection.sourceFrameBytes });
 
     const proposePipeline = createProposePipeline({
       client, projectId, taskId: ctx.taskId, task: ctx.task, author: ctx.author,

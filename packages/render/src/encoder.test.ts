@@ -70,3 +70,45 @@ it.skipIf(process.platform === "win32")("retries busy hardware sessions at concu
   expect(res.warnings.join("\n")).toContain("retried the preview one section at a time");
   expect(res.warnings.join("\n")).toContain("retried with libx264");
 });
+
+it.skipIf(process.platform === "win32").each([
+  ["published", [4, 1, 2]],
+  ["busy", [4, 1, 2]],
+  ["busy then transient", [4, 1, 2]],
+  ["transient then busy", [4, 1, 2]],
+  ["cold", [4, 2]],
+  ["preview", [4, 2]],
+  ["driver crash", [4, 2]],
+  ["decoder failed", [4, 2]],
+  ["invalid input", [4]],
+  ["encoder warning before an input failure", [4]],
+  ["cancelled", [4]],
+  ["superseded", [4]],
+] as const)("bounds hardware recovery for a %s section failure", async (scenario, expected) => {
+  const cancel = new AbortController(), stop = new AbortController();
+  const attempts: number[] = [], encoders: string[] = [];
+  const render = withRenderEncoder({ width: 320, height: 180, fps: 30 }, {
+    quality: scenario === "preview" ? "preview" : "delivery", hwaccel: "auto", ffmpegPath: ffmpeg,
+    concurrency: 4, signal: cancel.signal, stopBeforeBatch: stop.signal, onProgress: (_fraction: number) => {},
+  }, async (attempt, sectionReady) => {
+    attempts.push(attempt.concurrency);
+    encoders.push(attempt.videoEncoder.name);
+    if (attempt.videoEncoder.name === "libx264") return { warnings: [] as string[] };
+    // A progress update alone does not mean the encoder published any reusable picture.
+    attempt.onProgress(1);
+    if (scenario !== "cold") sectionReady();
+    if (scenario === "cancelled") cancel.abort();
+    if (scenario === "superseded") stop.abort();
+    const busy = scenario === "busy" || (scenario === "busy then transient" && attempts.length === 1) ||
+      (scenario === "transient then busy" && attempts.length > 1);
+    const message = scenario === "encoder warning before an input failure" ? "[h264_nvenc @ 0x1] Using default preset\nError opening input file camera.mov" :
+      scenario === "invalid input" ? "Error opening input file camera.mov" :
+      scenario === "decoder failed" ? "[h264_nvenc @ 0x1] Using default preset\nError while decoding stream #0:0" :
+      busy ? "[h264_nvenc @ 0x1] device busy" : "[vost#0:0/h264_nvenc @ 0x1] Error submitting video frame to the encoder";
+    throw new FfmpegError("failed", ffmpeg, ["-c:v", "h264_nvenc"], scenario === "driver crash" ? -1073741819 : 1, message);
+  });
+  if (expected.length === 1) await expect(render).rejects.toThrow();
+  else await render;
+  expect(attempts).toEqual(expected);
+  expect(encoders).toEqual(expected.map(n => n === 2 ? "libx264" : "h264_nvenc"));
+});
