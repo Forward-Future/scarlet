@@ -15,7 +15,7 @@ import { ThreadEditReads, type ThreadEdits } from "./threadEditLists.js";
 import type { EditRef } from "./threadEdits.js";
 import type { StorageCleanup, StorageResponse } from "./storage.js";
 import type { LibraryMediaResponse, VideoFoldersResponse } from "./libraryMedia.js";
-import type { AcousticWordsRequest, EditAudioRequest, EditAudioResult, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, DialogueDetections, SourceAudioRequest, WatchClipRequest, WatchClipResult, SoundPictureRequest, SoundPictureLayout, SheetRequest, PictureInspectionRequest, TimelinePicturesRequest, TimelineEdgesRequest, TimelineEdgesResult, InspectionReviewRequest, InspectionResult, PictureActivityRequest, PictureActivityWindow, RepeatAuditRequest, RepeatAuditResult } from "./inspection.js";
+import type { AcousticWordsRequest, EditAudioRequest, EditAudioResult, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, DialogueDetections, SourceAudioRequest, WatchClipRequest, WatchClipResult, SoundPictureRequest, SoundPictureLayout, SheetRequest, PictureInspectionRequest, TimelinePicturesRequest, TimelineTextRequest, TimelineTextResult, TimelineEdgesRequest, TimelineEdgesResult, InspectionReviewRequest, InspectionResult, PictureActivityRequest, PictureActivityWindow, RepeatAuditRequest, RepeatAuditResult } from "./inspection.js";
 import type { AudioTrackSelection, Author, Change, CutAssessment, CutReview, DialogueVoiceRoles, MediaAsset, Note, Project, ProjectSettings, Timeline, TimelineDiff, TimeRange, Transcript, TranscriptWord, TransitionPackMode } from "@scarlet/timeline";
 import type { EditActionRequest, EditActionResponse, WorkspaceEditSection, WorkspaceStateResponse } from "./workspaceState.js";
 import type { TransitionPack } from "./transitions.js";
@@ -179,6 +179,10 @@ export class ScarletClient extends ClientTransport {
   }
   pictureReview(taskId: string) {
     return this.withResource("tasks", taskId, path => this.get<PictureReview>(path + "/picture-review"));
+  }
+  /** The text on the finished picture at some moments of a version. */
+  timelineText(projectId: string, request: z.input<typeof TimelineTextRequest>, signal?: AbortSignal) {
+    return this.request<TimelineTextResult>("POST", `/projects/${encodeURIComponent(projectId)}/timeline-text`, request, { signal });
   }
   /** Frames of an edit at the given timeline seconds, with unsaved `ops` applied to the version first. */
   timelinePictures(projectId: string, request: z.input<typeof TimelinePicturesRequest>, signal?: AbortSignal) {

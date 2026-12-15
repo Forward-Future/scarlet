@@ -3,8 +3,8 @@ import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
-import { audition, auditionEdit, auditionRange, soundPicture, contactSheet, cropPicture, edgeStrips, renderTimelineFrame, renderTimelineFrameFFmpeg, renderTimelineFramesFFmpeg, renderTimelineGray, fileInDirectoryAsync, hasLoudnessEffects, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveLoudness, resolveMediaFileAsync, reviewWindow, segmentKey, snapRange, watchClip, WatchClipTooLargeError, type WatchClipOptions, type HeardAudio, type PictureActivity } from "@scarlet/render";
-import { AcousticWordsRequest, EditAudioRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, PictureInspectionRequest, TimelineEdgesRequest, SourceAudioRequest, WatchClipRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, SCENE_SHEET_SECONDS, type CutEvent, type EditAudioResult, type WatchClipResult, type InspectionResult, type InspectionWindow, type PictureActivityWindow, type TimelineEdgesResult } from "@scarlet/shared";
+import { audition, auditionEdit, auditionRange, soundPicture, contactSheet, cropPicture, edgeStrips, renderTimelineFrame, renderTimelineFrameFFmpeg, renderTimelineFramesFFmpeg, renderTimelineGray, fileInDirectoryAsync, hasLoudnessEffects, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveLoudness, resolveMediaFileAsync, reviewWindow, screenFrameSize, segmentKey, snapRange, watchClip, WatchClipTooLargeError, type WatchClipOptions, type HeardAudio, type PictureActivity } from "@scarlet/render";
+import { AcousticWordsRequest, EditAudioRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, PictureInspectionRequest, TimelineEdgesRequest, TimelineTextRequest, SourceAudioRequest, WatchClipRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, SCENE_SHEET_SECONDS, type CutEvent, type EditAudioResult, type WatchClipResult, type InspectionResult, type InspectionWindow, type PictureActivityWindow, type TimelineEdgesResult, type TimelineTextLine, type TimelineTextResult } from "@scarlet/shared";
 import { applyOps, clipEnd, diffTimelines, timelineDuration, TimelineOp, type MediaAsset, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
 import { ffmpeg } from "../render/ffmpeg.js";
@@ -21,6 +21,7 @@ import { AnalysisCache } from "../services/analysisCache.js";
 import { resolveTimeline } from "../services/timeline.js";
 import { DrawnPieces } from "../services/drawnPieces.js";
 import { effectiveRenderLimits } from "../services/machine.js";
+import { framesText } from "../services/stillText.js";
 import { editorFirst } from "../services/editorFirst.js";
 import { RecentWork } from "../services/recentWork.js";
 import { emissionStorePaths } from "../services/recordingAudio.js";
@@ -237,6 +238,21 @@ export function inspectionRoutes(ctx: Ctx) {
   // Color comparisons revisit the same original frames across references, crops and candidate
   // looks. Coalesce pending reads too. The picture lane alone owns the per-machine concurrency limit.
   const colorFrames = new AnalysisCache<Buffer>(png => png.length, 24 * 1024 * 1024, Infinity);
+  /** One frame of an edit as a JPEG up to `across` pixels on its longer side: from the recordings' preview copies, else their originals. */
+  const editFrame = (project: Project, timeline: Timeline, range: TimeRange, across: number, signal: AbortSignal, finish = async (whole: Buffer, _: AbortSignal) => whole) =>
+    ctx.track(pictureLane(ctx).run(async signal => {
+      const root = ctx.paths.media(project.id);
+      const inputs = { lutRoots: ctx.paths.lutRoots, fontDirs: [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)], chromePath: ctx.options.env?.SCARLET_CHROME || undefined };
+      const whole = await renderTimelineFrame(project, timeline, range, root, signal, across, { ...inputs, pictureSource: previewPictures(root, { signal }) })
+        .catch(error => { signal.throwIfAborted(); ctx.log(`[inspection] drawing ${range.start.toFixed(2)} s from the originals: ${(error as Error).message}`);
+          return renderTimelineFrame(project, timeline, range, root, signal, across, inputs); });
+      return finish(whole, signal);
+    }, { signal, composite: project.settings }), project.id);
+  const frameAt = (timeline: Timeline, fps: number, time: number): TimeRange => {
+    const frame = Math.min(Math.max(0, Math.ceil(timelineDuration(timeline) * fps - 1e-6) - 1), Math.floor(time * fps + 1e-6));
+    return { start: frame / fps, end: (frame + 1) / fps };
+  };
+
   // Moments of an edit as the viewer would see them. With `ops`, the edit is laid on the version and drawn without
   // being saved, so an agent can look at a framing before it is in the video.
   r.post("/projects/:id/timeline-pictures", async c => {
@@ -272,11 +288,10 @@ export function inspectionRoutes(ctx: Ctx) {
     const identity = reusable ? await ctx.renders.withSources(project.id, savedVersion,
       () => ctx.renders.inspectionKey(project, savedVersion)) : undefined;
     const pictures = await Promise.all(body.times.map(async asked => {
-      const frame = Math.min(Math.max(0, Math.ceil(duration * fps - 1e-6) - 1), Math.floor(asked * fps + 1e-6));
-      const range = { start: frame / fps, end: (frame + 1) / fps };
-      const lutRoots = ctx.paths.lutRoots;
+      const range = frameAt(timeline, fps, asked);
       if (body.colorSamples) {
-        const items = looks.map(cut => ({ timeline: cut, key: identity && JSON.stringify([identity, frame, drawn,
+        const lutRoots = ctx.paths.lutRoots;
+        const items = looks.map(cut => ({ timeline: cut, key: identity && JSON.stringify([identity, Math.round(range.start * fps), drawn,
           segmentKey(project, cut, range, { quality: "preview", pictureOnly: true })]) }));
         const inputs = { lutRoots, fontDirs, chromePath, format: "png" as const };
         const images = await colorFrameBatch(colorFrames, items, signal, (cuts, active) => ctx.track(lane.run(async stop => {
@@ -286,15 +301,35 @@ export function inspectionRoutes(ctx: Ctx) {
         const [png, ...variants] = images.map(buffer => buffer.toString("base64"));
         return { time: range.start, png, ...(variants.length && { variants }) };
       }
-      const picture = await ctx.track(lane.run(async signal => {
-        const whole = await renderTimelineFrame(project, timeline, range, root, signal, drawn, { pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs, chromePath })
-          .catch(error => { signal.throwIfAborted(); ctx.log(`[inspection] drawing ${range.start.toFixed(2)} s from the originals: ${(error as Error).message}`);
-            return renderTimelineFrame(project, timeline, range, root, signal, drawn, { lutRoots, fontDirs, chromePath }); });
-        return area ? cropPicture(whole, area, body.width, signal) : whole;
-      }, { signal, composite: project.settings }), project.id);
+      const picture = await editFrame(project, timeline, range, drawn, signal, area && ((whole, stop) => cropPicture(whole, area, body.width, stop)));
       return { time: asked, jpeg: picture.toString("base64") };
     }));
     return c.json({ pictures });
+  });
+
+  // The text on the finished picture at some moments, whatever shows it: a recording, a still or a drawn page. A moment
+  // reads the same in every version that draws it the same, so a check after a save reads only what changed.
+  const frameText = new Map<string, TimelineTextLine[]>();
+  const MOST_FRAMES_READ = 2000;
+  r.post("/projects/:id/timeline-text", async c => {
+    const body = await jsonBody(c, TimelineTextRequest);
+    const id = c.req.param("id");
+    const project = resolveBranchProject(ctx, id, branchForAttempt(ctx, id, requestAttempt(c.req.raw)));
+    const timeline = resolveTimeline(ctx, project, body.version);
+    const signal = AbortSignal.any([c.req.raw.signal, ctx.projectSignal(project.id)]);
+    const asked = body.times.map(time => {
+      const range = frameAt(timeline, project.settings.fps, time);
+      return { time, range, key: `${project.id} ${segmentKey(project, timeline, range, { quality: "preview", pictureOnly: true })}` };
+    });
+    const found = new Map(asked.flatMap(({ key }) => { const lines = frameText.get(key); return lines ? [[key, lines] as const] : []; }));
+    const unread = [...new Map(asked.filter(a => !found.has(a.key)).map(a => [a.key, a.range])).entries()];
+    if (unread.length) {
+      const frames = await Promise.all(unread.map(([, range]) => editFrame(project, timeline, range, 1920, signal)));
+      const read = await ctx.track(framesText(ctx, frames, screenFrameSize(project.settings.width, project.settings.height), signal), project.id);
+      unread.forEach(([key], i) => { found.set(key, read[i]!); frameText.set(key, read[i]!); });
+      while (frameText.size > MOST_FRAMES_READ) frameText.delete(frameText.keys().next().value!);
+    }
+    return c.json({ pictures: asked.map(({ time, key }) => ({ time, lines: found.get(key)! })) } satisfies TimelineTextResult);
   });
 
   // Moments of a saved version drawn at the video's own size, read for flat strips along their edges: a line a pixel

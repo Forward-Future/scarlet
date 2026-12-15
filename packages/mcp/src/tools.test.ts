@@ -132,6 +132,35 @@ it("says when each line of a picture the model will show is read, from where its
   }
 });
 
+// Two passes left passages read off the screen with nothing of them in view, and nothing said so (2026-12-15).
+it("says whether each passage read aloud is on the finished picture, and carries on where a slow look stopped", async () => {
+  mock.state.project = { ...mock.state.project, media: [{ id: "cam", kind: "video", name: "cam.mov", duration: 60, hasAudio: true }, { id: "scr", kind: "video", name: "screen.mov", duration: 60, hasAudio: false }] };
+  mock.state.timeline = { ...emptyTimeline("prj_test"), version: "cut", tracks: [
+    { id: "v1", kind: "video", name: "Camera", muted: false, hidden: false, clips: [makeMediaClip("cam", 0, 40, 0, { id: "c1" })] },
+    { id: "v2", kind: "video", name: "Screen", muted: false, hidden: false, clips: [makeMediaClip("scr", 0, 5, 0, { id: "s1" })] }] };
+  const quote = "do not ignore this do not underestimate it yes we were briefed on something big";
+  mock.state.transcripts = { cam: { id: "t1", mediaId: "cam", segments: [{ id: "s1", start: 0, end: 40, text: "",
+    words: `so he said ${quote}`.split(" ").map((text, i) => ({ text, start: 20 + i * .4, end: 20.35 + i * .4 })) }] } };
+  const page = [{ text: "Do not ignore this. Do not underestimate it.", box: [0.2, 0.4, 0.7, 0.43] }, { text: "Yes, we were briefed on something big.", box: [0.2, 0.44, 0.7, 0.47] }];
+  const looked: number[][] = [];
+  mock.state.extra = (req, res) => {
+    if (req.path === "/projects/prj_test/media/scr/screen-text") return reply(res, { from: 0, to: 60, readSeconds: 60, done: true, spans: page.map(l => ({ ...l, start: 15, end: 40, mediaId: "scr" })) });
+    if (req.path !== "/projects/prj_test/timeline-text") return false;
+    const { times } = req.body as { times: number[] };
+    looked.push(times);
+    return reply(res, { pictures: times.map(time => ({ time, lines: time > 23 ? page : [] })) });
+  };
+  const c = await connect();
+  try {
+    const seen = JSON.parse(textOf(await ok(c, "screen_reading", { finished: true })));
+    expect(seen).toMatchObject({ version: "cut", recordings: ["scr"], passages: 1, list: [{ said: quote, mediaId: "scr", tall: 3 }] });
+    expect(seen.list[0].shown).toBeGreaterThan(0);
+    expect(seen.list[0].shown).toBeLessThan(100);
+    expect(seen.list[0].missing[0][0]).toBeCloseTo(21.2);
+    expect(looked.flat().length).toBeGreaterThanOrEqual(3);
+  } finally { await c.close(); }
+});
+
 describe("audio_sync", () => {
   function envelope(seed: number, length: number) {
     return Array.from({ length }, () => {

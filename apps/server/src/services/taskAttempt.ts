@@ -23,7 +23,7 @@ export function requireActiveAttempt(ctx: Ctx, attempt: TaskAttempt | undefined,
 // Some inspections accept a request body. Restrict everything else at the HTTP boundary,
 // including editor routes that do not need an attempt to change the project.
 const inspectionPosts = new Set([
-  "contact-sheet", "timeline-pictures", "timeline-edges", "picture-activity", "source-audio",
+  "contact-sheet", "timeline-pictures", "timeline-text", "timeline-edges", "picture-text", "picture-activity", "source-audio",
   "edit-audio", "sound-picture", "watch-clip", "web-captures", "documents/read", "dialogue-verbatim",
 ]);
 const reportPosts = new Set(["events", "usage", "tool-diagnostic", "complete"]);

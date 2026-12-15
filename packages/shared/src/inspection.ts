@@ -250,6 +250,11 @@ export const TimelinePicturesRequest = z.object({
   /** Only this part of the picture, drawn from the video at its own size: [left, top, right, bottom] as fractions of it. */
   area: z.array(z.number().min(0).max(1)).length(4).refine(([l, t, r, b]) => r! > l! && b! > t!, "Give an area that ends right of and below where it starts").optional(),
 });
+/** Moments of a saved version whose finished picture is read for its text, as a recording's screen is. */
+export const TimelineTextRequest = z.object({
+  version: z.string().min(1),
+  times: z.array(z.number().finite().nonnegative()).min(1).max(24),
+});
 /** A bounded, lossless sample for measurements. Crops are measured on these pixels without drawing another frame. */
 export const PictureInspectionRequest = TimelinePicturesRequest.extend({
   colorSamples: z.boolean().optional(),
@@ -266,6 +271,9 @@ export const TimelineEdgesRequest = z.object({
   times: z.array(z.number().finite().nonnegative()).min(1).max(12),
 });
 /** Each moment's strips: how many pixels of the video deep, for the sides that have one. */
+/** A line of text on a finished frame, its box as fractions of the frame (left, top, right, bottom). */
+export interface TimelineTextLine { text: string; box: [number, number, number, number] }
+export interface TimelineTextResult { pictures: Array<{ time: number; lines: TimelineTextLine[] }> }
 export interface TimelineEdgesResult {
   frames: Array<{ time: number; sides: Partial<Record<"top" | "bottom" | "left" | "right", number>> }>;
 }

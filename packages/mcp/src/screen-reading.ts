@@ -23,6 +23,8 @@ export interface ScreenReading {
   said: string;
   /** How many of them were found on screen. */
   matched: number;
+  /** The most of them found one after another. */
+  longest: number;
   /** The lines they were found on, top to bottom. */
   lines: Array<{ text: string; box: [number, number, number, number] }>;
   /** The area those lines cover, as fractions of the source picture. */
@@ -120,10 +122,9 @@ export function readingsAt(words: ReadonlyArray<Pick<TimelineWord, "text" | "sta
     const box: [number, number, number, number] = [Math.min(...spans.map(s => s.box[0])), Math.min(...spans.map(s => s.box[1])),
       Math.max(...spans.map(s => s.box[2])), Math.max(...spans.map(s => s.box[3]))];
     const said = heard.slice(run.first, run.last + 1);
-    const found = runs.filter(r => r.mediaId === run.mediaId && r.first >= run.first && r.last <= run.last)
-      .reduce((n, r) => n + r.last - r.first + 1, 0);
+    const found = runs.filter(r => r.mediaId === run.mediaId && r.first >= run.first && r.last <= run.last).map(r => r.last - r.first + 1);
     return { from: round3(said[0]!.start), to: round3(said.at(-1)!.end), mediaId: run.mediaId, source: [round2(run.source[0]), round2(run.source[1])] as [number, number],
-      said: said.map(w => w.text).join(" "), matched: found,
+      said: said.map(w => w.text).join(" "), matched: found.reduce((n, x) => n + x, 0), longest: Math.max(...found),
       lines: spans.map(s => ({ text: s.text, box: s.box })), box };
   });
 }

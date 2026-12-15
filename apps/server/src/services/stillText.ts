@@ -7,6 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { probeMedia, resolveFfmpeg, runCapture } from "@scarlet/render";
+import type { TimelineTextLine } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import { audioWorker } from "../transcribe/audioWorker.js";
@@ -55,6 +56,30 @@ export function joinPieces(pieces: ReadonlyArray<{ top: number; lines: readonly 
 const kept = new Map<string, StillText>();
 
 const notAPicture = () => badRequest("not_a_picture", "This file isn't a picture Scarlet can read.");
+
+/**
+ * Read the text on frames of one video, in order, as fractions of the frame. They go to the reader together, so a page
+ * that holds still from one to the next is read once.
+ */
+export async function framesText(ctx: Ctx, frames: readonly Buffer[], { width, height }: { width: number; height: number }, signal: AbortSignal): Promise<TimelineTextLine[][]> {
+  if (!frames.length) return [];
+  await mkdir(ctx.paths.tmp, { recursive: true });
+  const rgb = join(ctx.paths.tmp, `frames-text-${randomUUID()}.rgb`);
+  try {
+    const out = await open(rgb, "wx", 0o600);
+    try {
+      for (const frame of frames) {
+        const { stdout } = await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-v", "error", "-f", "image2pipe", "-c:v", "mjpeg", "-i", "pipe:0",
+          "-vf", `scale=${width}:${height}:flags=area,format=rgb24`, "-frames:v", "1", "-f", "rawvideo", "pipe:1"], { signal, stdin: frame });
+        if (stdout.length !== width * height * 3) throw new Error("A frame of the edit couldn't be read.");
+        await out.write(stdout);
+      }
+    } finally { await out.close(); }
+    const [finder, reader, letters] = await screenTextModels(ctx, signal);
+    const read = await audioWorker.request<ScreenLine[][]>({ kind: "screenText", frames: rgb, width, height, finder, reader, letters }, { signal });
+    return read.map(lines => joinPieces([{ top: 0, lines }], width, height).map(({ text, box }) => ({ text, box })));
+  } finally { await rm(rgb, { force: true }); }
+}
 
 /** Read the text in a picture's bytes. What is see-through is read over mid grey. */
 export async function stillText(ctx: Ctx, picture: Uint8Array, signal: AbortSignal): Promise<StillText> {

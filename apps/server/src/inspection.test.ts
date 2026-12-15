@@ -17,6 +17,7 @@ import { pictureDecoder, pictureLane } from "./services/pictureWork.js";
 import { previewPictures, previewIdentity } from "./services/previewPictures.js";
 import * as pictureCopies from "./services/previewPictures.js";
 import * as machine from "./services/machine.js";
+import * as stillText from "./services/stillText.js";
 import { createTask } from "./services/tasks.js";
 import { claimTask } from "./services/taskQueue.js";
 
@@ -1055,6 +1056,30 @@ it.skipIf(process.platform === "win32")("says plainly, with no path, which pictu
     expect(sheet!.timestamps).toHaveLength(5);
   } finally { vi.unstubAllEnvs(); }
 });
+
+it("reads the text on finished frames, and after a save only on the frames it changed", async () => {
+  const { ctx } = workspace;
+  const { id } = ctx.repos.projects.insert(createProject("Read aloud", { width: 320, height: 180, fps: 25 }));
+  ctx.paths.ensureProject(id);
+  await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=640x360:r=25:d=2",
+    "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", join(ctx.paths.media(id), "read.mp4")]);
+  ctx.repos.projects.putMedia(id, { id: "read", kind: "video", name: "read", path: "read.mp4", hasAudio: false, duration: 2, fps: 25, width: 640, height: 360 }, "ready");
+  const version = (second: Record<string, number> = {}) => {
+    const tl = emptyTimeline(id);
+    tl.tracks[0]!.clips = [makeMediaClip("read", 0, 1, 0, { id: "a" }), makeMediaClip("read", 1, 2, 1, { id: "b", transform: { x: 0, y: 0, scale: 1, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, ...second } })];
+    return storeVersion(ctx, id, tl, { parent: null }).version;
+  };
+  // The reading models aren't in the tests: each frame reads as one line of its own.
+  const read = vi.spyOn(stillText, "framesText").mockImplementation(async (_, frames) => frames.map(frame => [{ text: `${frame.length > 0}`, box: [0, 0, 1, 1] }]));
+  try {
+    const first = version();
+    expect((await client.timelineText(id, { version: first, times: [0.5, 1.5, 0.5] })).pictures).toEqual([0.5, 1.5, 0.5].map(time => ({ time, lines: [{ text: "true", box: [0, 0, 1, 1] }] })));
+    expect(read.mock.calls.map(([, frames]) => frames.length)).toEqual([2]);
+    await client.timelineText(id, { version: version({ scale: 1.5 }), times: [0.5, 1.5] });
+    expect(read.mock.calls.map(([, frames]) => frames.length)).toEqual([2, 1]);
+    expect(await client.timelineText(id, { version: "gone", times: [0.5] }).catch(error => error)).toMatchObject({ status: 404 });
+  } finally { read.mockRestore(); }
+}, 20000);
 
 it("reads the strip a crop a hair off the video's shape leaves along the edge of the drawn frame, and none once scaled to cover", async () => {
   const { ctx } = workspace;
