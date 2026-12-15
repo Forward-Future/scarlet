@@ -2,7 +2,7 @@
 import { beforeEach, expect, it } from "vitest";
 import { RECOMMENDED_MODELS } from "@scarlet/shared";
 import { isConfiguredAgent, type OnlineAgent } from "./hosts";
-import { hiddenModelChoices, isModelHidden, newProjectModel, useModelPreferences } from "./modelPicker";
+import { modelChoices, visibleModelChoices, hiddenModelChoices, isModelHidden, newProjectModel, useModelPreferences } from "./modelPicker";
 
 beforeEach(() => useModelPreferences.setState({ hidden: [], shown: [], favorites: [] }));
 
@@ -123,6 +123,15 @@ it("only enables the recommended frontier models by default for Claude Code, Cod
   const hidden = hiddenModelChoices(prefs(), catalog);
   expect(hidden.has(catalog[1]!)).toBe(false);
   expect(hidden.has(catalog[2]!)).toBe(false);
+});
+
+it("shows early access alongside recommended models until the editor hides it", () => {
+  const choices = modelChoices([{ id: "claude", hostNames: ["Studio"], models: ["opus", "example", "ordinary"],
+    modelLabels: {}, modelOptions: { example: [{ efforts: [], speeds: [], earlyAccess: true }] } }]);
+  const visible = () => visibleModelChoices(choices, { agent: "claude", model: "opus" }, useModelPreferences.getState());
+  expect(visible().map(c => c.label)).toEqual(["opus", "example"]);
+  useModelPreferences.getState().setVisible(["claude:example"], false);
+  expect(visible().map(c => c.label)).toEqual(["opus"]);
 });
 
 it("shows newer Codex releases of a recommended family on refresh and keeps explicit choices", () => {

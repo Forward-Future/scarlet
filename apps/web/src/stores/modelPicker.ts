@@ -12,6 +12,7 @@ export interface ModelChoice {
   name: string;
   label: string;
   custom?: boolean;
+  earlyAccess?: boolean;
   imageGenerator?: boolean;
   defaultEffort?: string;
   profiles: ModelOptions[];
@@ -48,6 +49,7 @@ export function modelChoices(agents: OnlineAgent[]): ModelChoice[] {
         name,
         label: info?.custom ? `${name} · Custom` : name,
         custom: info?.custom || undefined,
+        earlyAccess: profiles.some(p => p?.earlyAccess) || undefined,
         defaultEffort: profiles.every(p => p?.defaultEffort === defaultEffort) ? defaultEffort : undefined,
         profiles: profiles.filter(p => p !== undefined),
       };
@@ -130,7 +132,7 @@ function defaultHiddenKey(key: string): boolean {
 export function isModelHidden(
   prefs: Pick<ModelPreferences, "hidden" | "shown" | "favorites">,
   key: string,
-  opts?: { custom?: boolean; providerHasRecommended?: boolean },
+  opts?: { custom?: boolean; earlyAccess?: boolean; providerHasRecommended?: boolean },
 ): boolean {
   if (prefs.favorites.includes(key)) return false;
   if (prefs.hidden.includes(key)) return true;
@@ -138,7 +140,7 @@ export function isModelHidden(
   if (opts?.custom) return false;
   if (optInProvider(key)) return true;
   if (RECOMMENDED_MODELS[agentOfKey(key)]) {
-    if (isRecommendedModel(key)) return false;
+    if (opts?.earlyAccess || isRecommendedModel(key)) return false;
     if (opts?.providerHasRecommended === false) return false;
     return true;
   }
@@ -146,7 +148,7 @@ export function isModelHidden(
 }
 
 /** Resolve the provider defaults once per catalog, even when several task pickers use the same choices. */
-export function hiddenModelChoices<T extends Pick<ModelChoice, "agent" | "key" | "custom">>(
+export function hiddenModelChoices<T extends Pick<ModelChoice, "agent" | "key" | "custom" | "earlyAccess">>(
   prefs: Pick<ModelPreferences, "hidden" | "shown" | "favorites">,
   choices: readonly T[],
 ): Set<T> {
@@ -155,7 +157,7 @@ export function hiddenModelChoices<T extends Pick<ModelChoice, "agent" | "key" |
     if (RECOMMENDED_MODELS[agent] && !recommended.has(agent) && isRecommendedModel(key)) recommended.add(agent);
   }
   return new Set(choices.filter(choice => isModelHidden(prefs, choice.key, {
-    custom: choice.custom,
+    custom: choice.custom, earlyAccess: choice.earlyAccess,
     providerHasRecommended: recommended.has(choice.agent),
   })));
 }
