@@ -19,7 +19,7 @@ import { SMALL_TEXT_PERCENT } from "@scarlet/shared";
 import { clipEnd, sourceToTimeline, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { pct1, round2 } from "./analysis.js";
 import { CORNERS, boxArea, boxInCorner, boxMeet, clipFramingKey, coverOnText, frameShown, pictureBox, type Box, type Corner } from "./framing.js";
-import { CUT_SHOWN, cutShareOf, sourceOnScreen, type RecordingCut } from "./brief-pictures.js";
+import { CUT_SHOWN, cutShareOf, isOpaqueAsset, sourceOnScreen, type RecordingCut } from "./brief-pictures.js";
 import { readingsAt, type ScreenLine, type ScreenReading } from "./screen-reading.js";
 import { DETAIL_COLS, DETAIL_ROWS, SMALL, detailAreas, detailShare, type DetailFrame, type MotionSecond, type MotionSpan } from "./screen-motion.js";
 
@@ -48,6 +48,8 @@ export interface FrameHold {
   from: number; to: number; frame: number[];
   /** Source pixels shown per pixel of the video across the frame: under 1 the picture is enlarged past its own detail. */
   sourcePixels?: number;
+  /** With a full-screen picture or page over part of the hold: the parts in which the recording is seen, in timeline seconds. The rest here is about those. */
+  seen?: Array<[number, number]>;
   /** Lines of the recording's text (screen_text) the frame shows that a picture over it, such as a camera inset, sits on while it holds, up to five. */
   underCover?: string[];
   underCoverMore?: number;
@@ -256,6 +258,12 @@ export function framingReport(before: Timeline | null, after: Timeline, media: r
   const visible = after.tracks.map((track, index) => ({ track, index })).filter(({ track }) => track.kind === "video" && !track.hidden);
   const opaque = (c: MediaClip) => c.enabled !== false && c.opacity > 0 && assets.get(c.mediaId)?.kind !== "graphic";
   const layers = visible.flatMap(({ track, index }) => track.clips.filter((c): c is MediaClip => c.kind === "media" && opaque(c)).map(clip => ({ clip, index })));
+  // What hides a recording where it fills the video. A full-screen page Scarlet drew does as a recording does: the
+  // closing check asked about text under the inset and text too small on screens such a page was over, and a run
+  // answered 22 of its 36 findings with “covered by the full-screen graphic” (2026-12-14).
+  const hiders = [...layers, ...visible.flatMap(({ track, index }) => track.clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false &&
+    c.opacity >= 1 && assets.get(c.mediaId)?.kind === "graphic" && isOpaqueAsset(assets.get(c.mediaId))).map(clip => ({ clip, index })))];
+  const fills = (clip: MediaClip, t: number) => area(meet(pictureBox(clip, Math.max(0, t - clip.timelineIn), size(clip.mediaId), canvas), [0, 0, 1, 1])) >= 0.9;
   // A clip the edit added, turned on or framed otherwise.
   const changed = (c: MediaClip) => {
     const old = was.get(c.id);
@@ -309,8 +317,7 @@ export function framingReport(before: Timeline | null, after: Timeline, media: r
     };
     const clipCoveredWhole = (clip: MediaClip) => {
       const a = clip.timelineIn, b = clipEnd(clip);
-      return layers.some(l => l.index > index && l.clip.timelineIn <= a + 0.05 && clipEnd(l.clip) >= b - 0.05 &&
-        area(meet(pictureBox(l.clip, Math.max(0, (a + b) / 2 - l.clip.timelineIn), size(l.clip.mediaId), canvas), [0, 0, 1, 1])) >= 0.9);
+      return hiders.some(l => l.index > index && l.clip.timelineIn <= a + 0.05 && clipEnd(l.clip) >= b - 0.05 && fills(l.clip, (a + b) / 2));
     };
     const clipHasCover = (clip: MediaClip) => {
       const a = clip.timelineIn, b = clipEnd(clip);
@@ -397,8 +404,17 @@ export function framingReport(before: Timeline | null, after: Timeline, media: r
     for (const move of moves) Object.assign(move, moveSize(move.fromFrame, move.toFrame));
 
     /** Whether a full-screen opaque clip on a higher track completely hides this stretch at moment `t`. */
-    const opaqueAbove = (t: number) => layers.some(l => l.index > trackIndex && l.clip.timelineIn <= t && t < clipEnd(l.clip) &&
-      area(meet(pictureBox(l.clip, t - l.clip.timelineIn, size(l.clip.mediaId), canvas), [0, 0, 1, 1])) >= 0.9);
+    const opaqueAbove = (t: number) => hiders.some(l => l.index > trackIndex && l.clip.timelineIn <= t && t < clipEnd(l.clip) && fills(l.clip, t));
+    /** The parts of `from`–`to` in which no such clip hides the stretch. */
+    const seenIn = (from: number, to: number) => {
+      let parts = [{ from, to }];
+      for (const { clip, index } of hiders) {
+        const a = Math.max(from, clip.timelineIn), b = Math.min(to, clipEnd(clip));
+        if (index <= trackIndex || b <= a || !fills(clip, (a + b) / 2)) continue;
+        parts = parts.flatMap(p => [{ from: p.from, to: Math.min(p.to, a) }, { from: Math.max(p.from, b), to: p.to }]).filter(p => p.to - p.from > 0.02);
+      }
+      return parts;
+    };
     /** The pictures over the stretch at a moment, such as a camera inset, on the video: one that fills it is shown in its place, not over it. */
     const coversAt = (t: number) => layers.filter(l => l.index > trackIndex && l.clip.timelineIn <= t && t < clipEnd(l.clip))
       .map(l => pictureBox(l.clip, t - l.clip.timelineIn, size(l.clip.mediaId), canvas))
@@ -517,6 +533,8 @@ export function framingReport(before: Timeline | null, after: Timeline, media: r
         clear = new Set(clear ? [...clear].filter(c => here.includes(c)) : here);
       }
       if (!visibleSamples) continue;
+      const seen = seenIn(hold.from, hold.to);
+      if (seen.length && seen.reduce((n, p) => n + p.to - p.from, 0) < hold.to - hold.from - 0.05) hold.seen = seen.map((p): [number, number] => [r2(p.from), r2(p.to)]);
       for (const clock of runningClocks([...loneClocks.values()].sort((a, b) => a.at - b.at))) playerClocks.add(clock);
       if (playerClocks.size) hold.playerControls = [...playerClocks].slice(0, 3);
       const realBlanks = blanks.filter(b => b.to - b.from >= 0.8);
@@ -538,7 +556,7 @@ export function framingReport(before: Timeline | null, after: Timeline, media: r
       let readSaid: string | undefined;
       if (fh > 0) {
         for (const r of readings) {
-          if (r.mediaId !== run[0]!.mediaId || r.to <= hold.from || r.from >= hold.to) continue;
+          if (r.mediaId !== run[0]!.mediaId || !seen.some(p => Math.min(p.to, r.to) - Math.max(p.from, r.from) > Math.min(0.25, (r.to - r.from) / 2))) continue;
           const rHeights = r.lines
             .filter(l => { const cx = (l.box[0] + l.box[2]) / 2, cy = (l.box[1] + l.box[3]) / 2; return cx >= fBox[0] && cx <= fBox[2] && cy >= fBox[1] && cy <= fBox[3]; })
             .map(l => (l.box[3] - l.box[1]) / fh * 100);
@@ -581,7 +599,7 @@ export function framingReport(before: Timeline | null, after: Timeline, media: r
       const area0 = area(box);
       if (area0 <= 0) return { out, cover };
       for (const s of samples) {
-        if (s.t < start || s.t > end || !s.frame) continue;
+        if (s.t < start || s.t > end || !s.frame || opaqueAbove(s.t)) continue;
         const f = s.frame, fw = f[2] - f[0], fh = f[3] - f[1];
         out = Math.max(out, 1 - area(meet(box, f)) / area0);
         // The area on the video, and the pictures over it there.
@@ -797,4 +815,4 @@ export function moveSize(from: number[], to: number[]): { zoom?: number; shift?:
   return { zoom: Math.round((fw / tw - 1) * 1000) / 10, shift: Math.round(Math.max(dx, dy) * 1000) / 10 };
 }
 
-export const FRAMING_REPORT_NEXT = "hiddenUnderCover names the holds, in timeline seconds, where a picture over the recording hides something on it, and readOffPicture the passages, in timeline seconds, where the speaker reads aloud text the recording shows while it is off picture (each stretch's shownAfter and shownBefore reads). framed lists each stretch this edit framed, put on picture over another, moved the edges of or moved a picture over (a camera inset): where the frame holds and where it moves, as the area of the source picture that fills the video ([left, top, right, bottom] in percent, empty where the picture doesn't fill it), with each hold's sourcePixels, the source's pixels across the frame for each pixel across the video (under 1 the picture is enlarged past its own detail), underCover, the lines of the recording's text (screen_text) in the frame that a picture over it sits on, and cornersClearOfText, the corners where that picture would sit on none, coverHides, the things in the recording the frame shows (text, lines, pictures: anything that isn't flat background) that the picture over it hides, with each one's box and the percent of it hidden, and detailInCorners, how much of that picture would sit on such things in each corner, in percent (timeline_framing places a frame clear of it, or moves it), clippedText where a frame edge slices through lines of text, smallText where the text's usual height is small at the video's size (in percent and pixels of the video height), and blank where the framed picture shows almost nothing (such as a loading screen); readsHidden, the passages the speaker reads aloud there (screen_reading) whose lines the frame leaves out (outsideFrame) or a picture over it covers (underCover), in percent of those lines; actionHidden, the areas where the picture keeps changing (screen_motion) that it leaves out or covers, in percent of each area; and shownAfter and shownBefore, the video just after the stretch ends or just before it starts, with the recording off picture, while the recording still shows what the frame showed at that edge, up to a cut in the recording: lines of its text still there (showing, longest first), or nothing in the frame changed (unchanged), and stillEverywhere when nothing anywhere in the recording's picture changes, the pointer included, as a page left still or a capture that stopped leaves it, with the words heard over it (said), the passages of its text read aloud word for word (reads) and how far the speaker's eyes look down meanwhile (eyesDown: 0 level or up, 1 fully down; at a laptop below the camera they read about 0.5 or more, at the lens about 0.1), with where to see their face midway (look: the recording, its source second and the area in percent, for media_frame). A move marked onCut starts on a cut in the picture, and one marked screenChanged glides across a switch to a new screen, page or demo (`screenChangeAt`, the second the screen changes; a framing there with `over: 0` cuts with it); each move's zoom says how much larger the picture gets, in percent (negative when it gets smaller), and shift how far the frame's centre goes, in percent of the frame it leaves. frame_contact_sheet on the new version shows any of it as it plays.";
+export const FRAMING_REPORT_NEXT = "hiddenUnderCover names the holds, in timeline seconds, where a picture over the recording hides something on it, and readOffPicture the passages, in timeline seconds, where the speaker reads aloud text the recording shows while it is off picture (each stretch's shownAfter and shownBefore reads). framed lists each stretch this edit framed, put on picture over another, moved the edges of or moved a picture over (a camera inset): where the frame holds and where it moves, as the area of the source picture that fills the video ([left, top, right, bottom] in percent, empty where the picture doesn't fill it), with each hold's sourcePixels, the source's pixels across the frame for each pixel across the video (under 1 the picture is enlarged past its own detail), seen, the parts of it where the recording is on screen when a full-screen picture or page is over the rest, underCover, the lines of the recording's text (screen_text) in the frame that a picture over it sits on, and cornersClearOfText, the corners where that picture would sit on none, coverHides, the things in the recording the frame shows (text, lines, pictures: anything that isn't flat background) that the picture over it hides, with each one's box and the percent of it hidden, and detailInCorners, how much of that picture would sit on such things in each corner, in percent (timeline_framing places a frame clear of it, or moves it), clippedText where a frame edge slices through lines of text, smallText where the text's usual height is small at the video's size (in percent and pixels of the video height), and blank where the framed picture shows almost nothing (such as a loading screen); readsHidden, the passages the speaker reads aloud there (screen_reading) whose lines the frame leaves out (outsideFrame) or a picture over it covers (underCover), in percent of those lines; actionHidden, the areas where the picture keeps changing (screen_motion) that it leaves out or covers, in percent of each area; and shownAfter and shownBefore, the video just after the stretch ends or just before it starts, with the recording off picture, while the recording still shows what the frame showed at that edge, up to a cut in the recording: lines of its text still there (showing, longest first), or nothing in the frame changed (unchanged), and stillEverywhere when nothing anywhere in the recording's picture changes, the pointer included, as a page left still or a capture that stopped leaves it, with the words heard over it (said), the passages of its text read aloud word for word (reads) and how far the speaker's eyes look down meanwhile (eyesDown: 0 level or up, 1 fully down; at a laptop below the camera they read about 0.5 or more, at the lens about 0.1), with where to see their face midway (look: the recording, its source second and the area in percent, for media_frame). A move marked onCut starts on a cut in the picture, and one marked screenChanged glides across a switch to a new screen, page or demo (`screenChangeAt`, the second the screen changes; a framing there with `over: 0` cuts with it); each move's zoom says how much larger the picture gets, in percent (negative when it gets smaller), and shift how far the frame's centre goes, in percent of the frame it leaves. frame_contact_sheet on the new version shows any of it as it plays.";

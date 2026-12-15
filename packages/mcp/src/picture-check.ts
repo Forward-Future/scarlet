@@ -287,7 +287,10 @@ export function pictureFindings(
 
     for (const hold of stretch.holds) {
       if (!hold.frame.length) continue;
-      const dur = hold.to - hold.from;
+      // Where the recording is seen: a full-screen page over part of the hold hides it there.
+      const seen = hold.seen ?? [[hold.from, hold.to]];
+      const dur = seen.reduce((n, [from, to]) => n + to - from, 0);
+      const when = { from: seen[0]![0], to: seen.at(-1)![1] };
       const holdReads = (stretch.readsHidden ?? []).filter(r => r.to > hold.from && r.from < hold.to);
       const holdAction = (stretch.actionHidden ?? []).filter(a => a.to > hold.from && a.from < hold.to);
 
@@ -304,7 +307,7 @@ export function pictureFindings(
       if (hold.playerControls?.length && dur >= 1) {
         out.push({
           id: uniqueId(`picture-controls:${sourceKey(stretch, hold.from)}`), kind: "playerControls",
-          from: hold.from, to: hold.to, mediaId: stretch.mediaId, frame: hold.frame,
+          ...when, mediaId: stretch.mediaId, frame: hold.frame,
           showing: hold.playerControls.slice(0, 3),
         });
       }
@@ -317,7 +320,7 @@ export function pictureFindings(
         const extra = (hold.clippedText?.more ?? 0) + Math.max(0, (hold.clippedText?.lines.length ?? 0) - 4);
         out.push({
           id: uniqueId(`picture-clipped:${sourceKey(stretch, hold.from)}`), kind: "clippedText",
-          from: hold.from, to: hold.to, mediaId: stretch.mediaId, frame: hold.frame,
+          ...when, mediaId: stretch.mediaId, frame: hold.frame,
           ...(hold.clippedText && { sides: hold.clippedText.sides, lines, ...(extra > 0 && { more: extra }) }),
           ...(outsideReads.length && { reads: outsideReads.slice(0, 3) }),
         });
@@ -335,7 +338,7 @@ export function pictureFindings(
         const extra = (hold.underCoverMore ?? 0) + Math.max(0, realLines.length - 4);
         out.push({
           id: uniqueId(`picture-cover:${sourceKey(stretch, hold.from)}`), kind: "underCover",
-          from: hold.from, to: hold.to, mediaId: stretch.mediaId, frame: hold.frame,
+          ...when, mediaId: stretch.mediaId, frame: hold.frame,
           ...(lines && { lines, ...(extra > 0 && { more: extra }), ...(hold.cornersClearOfText && { cornersClearOfText: hold.cornersClearOfText }) }),
           ...(bigHides.length && { coverHides: bigHides.slice(0, 3), ...(hold.detailInCorners && { detailInCorners: hold.detailInCorners }) }),
           ...(coverReads.length && { reads: coverReads.slice(0, 3) }),
@@ -347,7 +350,7 @@ export function pictureFindings(
       if (hold.smallText) {
         out.push({
           id: uniqueId(`picture-small-text:${sourceKey(stretch, hold.from)}`), kind: "smallText",
-          from: hold.from, to: hold.to, mediaId: stretch.mediaId, frame: hold.frame,
+          ...when, mediaId: stretch.mediaId, frame: hold.frame,
           heightPct: hold.smallText.heightPct, heightPx: hold.smallText.heightPx, videoHeight: hold.smallText.videoHeight,
           lineCount: hold.smallText.lines, sample: hold.smallText.sample.slice(0, 3),
           ...(hold.smallText.readSaid && { readHeightPct: hold.smallText.readHeightPct, readSaid: hold.smallText.readSaid }),

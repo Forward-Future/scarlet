@@ -4,7 +4,7 @@ import type { BriefPicture } from "./brief-pictures.js";
 import { framingReport, type BesideEvidence, type FramedStretch } from "./framing-report.js";
 import { pictureFindings } from "./picture-check.js";
 import { returnFramings } from "./return-framing.js";
-import type { ScreenLine } from "./screen-reading.js";
+import type { ScreenLine, ScreenReading } from "./screen-reading.js";
 
 const clip = (id: string, mediaId: string, timelineIn: number, sourceIn: number, seconds: number) => ({ id, kind: "media", mediaId, timelineIn, sourceIn,
   sourceOut: sourceIn + seconds, speed: 1, enabled: true, opacity: 1, volume: 0 });
@@ -239,6 +239,40 @@ describe("pictureFindings", () => {
     // 3. Visible unframed v1 stretch (10..20) catches BOTH playerControls and underCover.
     expect(found.filter(f => f.kind === "playerControls")).toMatchObject([{ kind: "playerControls", mediaId: "screen", showing: ["0:02 / 0:14"] }]);
     expect(found.filter(f => f.kind === "underCover" && f.lines?.includes("$0.20 / MTok"))).toHaveLength(1);
+  });
+
+  it("asks nothing about a recording where a full-screen page is over it, and still asks where it is seen", () => {
+    const page = (id: string, hasAlpha: boolean): MediaAsset => ({ id, kind: "graphic", name: id, path: `${id}.mov`, width: 1920, height: 1080, duration: 20, hasAlpha, graphic: { source: `${id}.html`, ...(!hasAlpha && { fullFrame: true }) } });
+    const media: MediaAsset[] = [
+      { id: "camera", kind: "video", name: "cam", path: "cam.mp4", width: 1920, height: 1080 },
+      { id: "screen", kind: "video", name: "scr", path: "scr.mp4", width: 1920, height: 1080 },
+      page("page", false), page("card", true),
+    ];
+    const canvas = { width: 1920, height: 1080 };
+    // Ten seconds of a screen with the camera in its corner, and `over` on a track between them.
+    const found = (over: { mediaId: string; from: number; to: number; opacity?: number }) => {
+      const tl = applyOps(emptyTimeline("p-page"), [
+        { op: "addTrack", track: { id: "v2", kind: "video", name: "Pages", clips: [] } },
+        { op: "addTrack", track: { id: "v3", kind: "video", name: "Inset", clips: [] } },
+        { op: "addClip", trackId: "v1", clip: { id: "s", kind: "media", mediaId: "screen", timelineIn: 0, sourceIn: 100, sourceOut: 110, volume: 0 } },
+        { op: "addClip", trackId: "v2", clip: { id: "over", kind: "media", mediaId: over.mediaId, timelineIn: over.from, sourceIn: 0, sourceOut: over.to - over.from, volume: 0, opacity: over.opacity ?? 1 } },
+        { op: "addClip", trackId: "v3", clip: { id: "inset", kind: "media", mediaId: "camera", timelineIn: 0, sourceIn: 0, sourceOut: 10, volume: 1, transform: Transform.parse({ scale: 0.25, x: 0.35, y: 0.35 }) } },
+      ]);
+      const lines: ScreenLine[] = [
+        { start: 100, end: 110, text: "$0.20 / MTok", box: [0.80, 0.82, 0.92, 0.85] },
+        { start: 100, end: 110, text: "Frontier companies have engaged", box: [0.1, 0.3, 0.4, 0.314] },
+      ];
+      const readings: ScreenReading[] = [{ mediaId: "screen", from: 2, to: 6, source: [102, 106], said: "frontier companies have engaged", matched: 4, box: [0.1, 0.3, 0.4, 0.314], lines: [{ text: lines[1]!.text, box: [0.1, 0.3, 0.4, 0.314] }] }];
+      const evidence: BesideEvidence = { lines: new Map([["screen", lines]]), seconds: new Map(), cuts: new Map([["screen", []]]), words: [] };
+      return pictureFindings(tl, [], framingReport(null, tl, media, canvas, readings, [], evidence), []).map(f => [f.kind, f.from, f.to]);
+    };
+    // The page shows the words larger and clear of the inset: nothing of the screen under it is anyone's to fix.
+    expect(found({ mediaId: "page", from: 0, to: 10 })).toEqual([]);
+    // Over the reading alone, the screen is seen after it, with a price under the inset there.
+    expect(found({ mediaId: "page", from: 0, to: 7 })).toEqual([["underCover", 7, 10]]);
+    // A card the screen shows around, or a page let through, hides nothing.
+    expect(found({ mediaId: "card", from: 0, to: 10 })).toEqual([["underCover", 0, 10], ["smallText", 0, 10]]);
+    expect(found({ mediaId: "page", from: 0, to: 10, opacity: 0.5 })).toEqual([["underCover", 0, 10], ["smallText", 0, 10]]);
   });
 
   it("catches a player's clock shown alone that counts on with the recording, and not a time that stays put", () => {

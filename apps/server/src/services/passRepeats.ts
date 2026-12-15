@@ -40,6 +40,17 @@ const PICTURE_SAID: Record<PictureCheckFinding["kind"], string> = {
   playerControls: "A video player's controls show",
 };
 
+/**
+ * What an inset hides, as a finding says it: words read aloud, then lines of text, then anything else in the picture.
+ * “Text is hidden” was said of a bookshelf, and a review moved a page's layout around to clear it (2026-12-15).
+ */
+function hiddenSaid(finding: PictureCheckFinding): string {
+  const reads = (finding.reads as Array<{ said?: string }> | undefined)?.map(r => r.said).find(Boolean);
+  if (reads) return `Words read aloud are hidden under an inset: ${quoted(reads)}`;
+  const line = (finding.lines as string[] | undefined)?.[0];
+  return line ? `${PICTURE_SAID.underCover}: ${quoted(line)}` : "Part of the picture is hidden under an inset";
+}
+
 /** The longest quote of what plays that a leftover's note carries. */
 const QUOTE = 90;
 const quoted = (text: string) => `“${text.length > QUOTE ? `${text.slice(0, QUOTE - 1).trimEnd()}…` : text}”`;
@@ -58,7 +69,7 @@ export function leftovers(found: {
   quietPhrases: Array<Pick<QuietDialogue, "id" | "start" | "end" | "text">>;
   fragments: Array<Pick<JoinFragment, "id" | "at" | "before" | "after">>;
   readBack: Array<Pick<ReadBackJoin, "id" | "at" | "heard" | "expected">>;
-  pictures: Array<Pick<PictureCheckFinding, "id" | "kind" | "from" | "to">>;
+  pictures: PictureCheckFinding[];
   joins: Array<Pick<JoinHearing, "at" | "side" | "issue" | "heard" | "expected" | "keptWord">>;
 }): ClosingLeftover[] {
   const out: ClosingLeftover[] = [
@@ -71,7 +82,7 @@ export function leftovers(found: {
     ...found.shortPieces.map(p => ({ id: p.id, kind: "shortPiece" as const, start: at3(p.from), end: at3(p.to), what: `A ${p.seconds.toFixed(1)} s piece between two cuts: ${quoted(p.plays)}` })),
     ...found.quietPhrases.map(q => ({ id: q.id, kind: "quietPhrase" as const, start: at3(q.start), end: at3(q.end), what: `Said much quieter than the rest: ${quoted(q.text)}` })),
     ...found.silences.map(s => ({ id: s.id, kind: "silence" as const, start: at3(s.start), end: at3(s.end), what: `${s.seconds.toFixed(1)} s with no words` })),
-    ...found.pictures.map(p => ({ id: p.id, kind: "picture" as const, start: at3(p.from), end: at3(p.to), what: PICTURE_SAID[p.kind] })),
+    ...found.pictures.map(p => ({ id: p.id, kind: "picture" as const, start: at3(p.from), end: at3(p.to), what: p.kind === "underCover" ? hiddenSaid(p) : PICTURE_SAID[p.kind] })),
   ];
   return out.sort((a, b) => a.start - b.start).slice(0, CLOSING_LEFTOVERS_MOST);
 }
