@@ -247,7 +247,8 @@ export function taskRoutes(ctx: Ctx) {
     return c.json(ctx.db.transaction(() => {
       let task = requireTask(c.req.param("taskId"), c.req.param("projectId"));
       const queuedOnly = c.req.query("queuedOnly") === "1";
-      if (queuedOnly && !FINISHED_TASK.has(task.state) && (task.state !== "queued" || task.startedAt || (task.resumeRootId && !task.resumesAfterProjectStop))) {
+      // A run put back in line after a restart or an answer is waiting too, and its row offers only Remove.
+      if (queuedOnly && !FINISHED_TASK.has(task.state) && task.state !== "queued") {
         throw conflict("already_started", "Scarlet has already started on this request.");
       }
       // A connection drop can put the run back in line while Stop is on its way.
