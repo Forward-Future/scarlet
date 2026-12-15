@@ -322,7 +322,7 @@ export function savedShotsSection(guide: Pick<ActiveStyleGuide, "graphics" | "sh
   if (!guide.shots?.length) return [];
   return [
     "", "### Saved shots",
-    "Whole layouts the editor finished and kept, exactly: framing, moves, timing and the look of what is beside or over them. When a moment calls for one, lay it with timeline_propose `shots` instead of building it again; for its card or page, graphic_render with the same `shot`, `from` and `to` has the design, size and length, so give only what this moment shows. style_guide_get with `shot` shows its picture. Which moments take one is yours to judge, and so is departing from one when the footage needs it.",
+    `Whole layouts the editor finished and kept, exactly: framing, moves, timing and the look of what is beside or over them. When a moment calls for one, lay it with timeline_propose \`shots\` instead of building it again. For a graphic in it, graphic_render with the same \`shot\`, \`from\` and \`to\` has the design, size and length, so give only what this moment shows.${guide.shots.some(s => s.layers.some(l => l.fills && l.plays === "screen")) ? " For the screen recording in it, give \`show\`, the part viewers must see." : ""} style_guide_get with \`shot\` shows its picture. Which moments take one is yours to judge, and so is departing from one when the footage needs it.`,
     ...guide.shots.map(s => {
       // What the model fills in each time. The rest of a design is the look, already set.
       const takes = s.layers.flatMap(l => {
