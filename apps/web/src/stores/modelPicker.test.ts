@@ -81,6 +81,19 @@ it("keeps OpenRouter's long list out of the selector until a model is shown or s
   expect(isModelHidden(prefs(), "openrouter:google/gemini-3-pro")).toBe(false);
 });
 
+it("shows versioned Fable with Opus by default and respects an explicit hide", () => {
+  const prefs = () => useModelPreferences.getState();
+  const choices = ["opus", "claude-fable-5-2", "claude-fable-5-2[1m]", "claude-fable-5-1", "sonnet", "haiku"]
+    .map(model => ({ agent: "claude" as const, key: `claude:${model}` }));
+  const visible = () => {
+    const hidden = hiddenModelChoices(prefs(), choices);
+    return choices.filter(c => !hidden.has(c)).map(c => c.key);
+  };
+  expect(visible()).toEqual(["claude:opus", "claude:claude-fable-5-2", "claude:claude-fable-5-2[1m]"]);
+  prefs().setVisible(["claude:claude-fable-5-2[1m]"], false);
+  expect(visible()).toEqual(["claude:opus", "claude:claude-fable-5-2"]);
+});
+
 it("only enables the recommended frontier models by default for Claude Code, Codex, and Gemini", () => {
   const prefs = () => useModelPreferences.getState();
   // Recommended frontier models are enabled by default.
