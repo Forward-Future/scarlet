@@ -74,6 +74,7 @@ import { newReturnFramings, RETURN_FRAMING_NEXT } from "./return-framing.js";
 import { NO_AREA_UNANSWERED_NEXT, NO_AREA_UNCHECKED_NEXT, showAreaFindings, showAreaRefusal, type NoAreaSet, type RecordingAreas } from "./show-area.js";
 import { insetStretches, presetInset, type FaceReading, type InsetPresenter, type PresetInset } from "./sync-layout.js";
 import { json, noteUnmeasured, type ToolResult } from "./tool-result.js";
+import type { Explained } from "./explained.js";
 
 /** What to do about an edit another request's change kept off the video. Its own result says what met and where. */
 const NOT_APPLIED_NEXT = "Nothing was applied. Another request changed this footage after fromVersion. Read that passage on currentVersion and make the edit again there.";
@@ -130,10 +131,11 @@ export interface ProposePipelineDeps {
   postEvent(ev: Omit<TaskEvent, "taskId">): Promise<{ posted: boolean; error?: string }>;
   sourceFrame(mediaId: string, t: number, width: number, area?: readonly number[], grid?: boolean): Promise<{ data: string; mimeType: string }>;
   getPerception(): PerceptionApi;
+  explained: Explained;
 }
 
 export function createProposePipeline(deps: ProposePipelineDeps) {
-  const { client, projectId, taskId, task, author, caps, session, errors, waitLeft, postEvent, sourceFrame, getPerception } = deps;
+  const { client, projectId, taskId, task, author, caps, session, errors, waitLeft, postEvent, sourceFrame, getPerception, explained } = deps;
   const { getProject, getHeader, moveBase } = session;
   const { withoutOnce, together } = errors;
   /** Reads the project. A save passes one read of it to every check it makes, as the save doesn't change the media or settings they look at. */
@@ -608,7 +610,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       ...(insetNow?.content.length && { insetLook: insetNow.insets.map(i => ({ mediaId: i.mediaId, trackId: i.trackId, clips: i.clips,
         crop: i.crop.map(pct1), at: i.at })), insetLookNext: INSET_LOOK_NEXT }),
     };
-    const saved = json(result);
+    const saved = json(explained(result));
     const pictures = [...insetNow?.content ?? [], ...eyesNow, ...snapNow, ...inserts?.pictures ?? []];
     return pictures.length ? { ...saved, content: [...saved.content, ...pictures] } : saved;
   }
@@ -639,6 +641,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
   };
 
   return {
+    explained,
     ripplesOnFrames,
     recordingAreas,
     insideShowAreas,

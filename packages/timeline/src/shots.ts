@@ -48,7 +48,7 @@ export const ShotLayer = z.object({
   copy: z.boolean().optional(),
   /** The recording's own picture size, and where the presenter's face was in it, so another recording can be fitted to look the same. */
   source: z.object({ width: z.number().positive(), height: z.number().positive(), face: ShotBox.optional() }).optional(),
-  /** picture: the saved design in the same style that draws it. */
+  /** picture: the saved design that draws it, one of the shot's own or of its style's. */
   graphicId: Id.optional(),
   /** picture: nothing in it changes from one use to the next (a shade, a frame), so Scarlet draws it itself. */
   fixed: z.boolean().optional(),
@@ -346,6 +346,8 @@ export interface ShotPicture {
   mediaId: string;
   /** Timeline seconds it shows over. The whole of its place in the shot when absent; several follow one another. */
   from?: number; to?: number;
+  /** Which of the shot's pictures it is, by that layer's name, when the shot has several. In their order when absent. */
+  part?: string;
 }
 
 export interface PlaceShotOptions {
@@ -354,13 +356,13 @@ export interface PlaceShotOptions {
   camera?: string; screen?: string;
   /** What this moment shows, for the shot's own pictures. */
   pictures?: readonly ShotPicture[];
-  /** The shot's fixed pictures as drawn for this stretch, by layer. */
-  drawn?: Readonly<Record<number, string>>;
+  /** The shot's fixed pictures as drawn for this stretch, by layer, each with the second of it to begin at: past its way in, where the shot cuts in. */
+  drawn?: Readonly<Record<number, { mediaId: string; from?: number }>>;
   /** Where the presenter's face is in this camera's picture. Given, the camera is fitted so it lands where the shot has it. */
   face?: ShotBox;
   /** Whether the shot plays its move in and its move out, or cuts straight to where it settles. Absent: it moves where the video has the framing the move was made for, and cuts from any other layout. */
   moveIn?: boolean; moveOut?: boolean;
-  /** Lay the shot without its pictures, to look at the framing before they are drawn. */
+  /** Lay the shot with only the pictures given, to look at it before the rest are drawn. */
   withoutPictures?: boolean;
 }
 
@@ -548,7 +550,11 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
     });
     const pieces = made.tracks.find(t => t.id === part.trackId)!.clips.filter((c): c is MediaClip => c.kind === "media" && c.mediaId === part.mediaId && visual(c) && c.timelineIn >= from - frame / 2 && clipEnd(c) <= to + frame / 2)
       .sort((a, b) => a.timelineIn - b.timelineIn);
-    for (const piece of pieces) run({ op: "updateClip", clipId: piece.id, patch: { ...patchFor(layer, piece, newKeys, settled), opacity: layer.opacity ?? 1, blendMode: layer.blendMode ?? "normal" } });
+    for (const piece of pieces) {
+      const { mask, ...framing } = patchFor(layer, piece, newKeys, settled), opacity = layer.opacity ?? 1, blendMode = layer.blendMode ?? "normal";
+      // Only what the shot changes, so the save reads as the framing it is.
+      run({ op: "updateClip", clipId: piece.id, patch: { ...framing, ...((mask || piece.mask) && { mask }), ...(piece.opacity !== opacity && { opacity }), ...((piece.blendMode ?? "normal") !== blendMode && { blendMode }) } });
+    }
     based.set(layer.plays, { keys: newKeys, settled, saved: { keys, settled: settledSaved, source: savedSource }, mediaId: part.mediaId, pieces, trackIndex: () => made.tracks.findIndex(t => t.id === part.trackId) });
     placed[i] = { name: layer.name ?? layer.plays, plays: layer.plays, trackId: part.trackId, clipIds: pieces.map(p => p.id) };
   });
@@ -559,7 +565,7 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
   const copies = shot.layers.filter(l => l.copy);
   for (const clip of made.tracks.flatMap(t => t.kind === "video" && !partTracks.has(t.id) ? t.clips.filter(c => during(c, from, to)) : [])) {
     // This shot's own picture, laid before, is what this moment shows still when no other is given.
-    if (!given.length && clip.shot?.id === shot.id && shot.layers[clip.shot.layer]?.plays === "picture" && !shot.layers[clip.shot.layer]!.fixed) continue;
+    if (!given.length && !opts.withoutPictures && clip.shot?.id === shot.id && shot.layers[clip.shot.layer]?.plays === "picture" && !shot.layers[clip.shot.layer]!.fixed) continue;
     const laid = clip.shot !== undefined || clip.kind === "media" && clip.volume === 0 && copies.some(l => parts.get(l.plays as "camera")?.mediaId === clip.mediaId && !!l.transform.flipX === !!clip.transform?.flipX);
     if (!laid || given.some(p => clip.kind === "media" && p.mediaId === clip.mediaId && !clip.shot)) continue;
     // What it covers past this stretch stays, unless that is only a sliver.
@@ -602,8 +608,12 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
   const lengths: PlacedShot["lengths"] = [];
   const content = shot.layers.map((l, i) => ({ l, i })).filter(({ l }) => l.plays === "picture" && !l.fixed);
   const taken = new Set<string>();
+  const isPart = (p: ShotPicture, l: ShotLayer) => p.part?.trim().toLowerCase() === (l.name ?? "Picture").toLowerCase();
+  const lost = content.length > 1 ? given.find(p => p.part && !content.some(({ l }) => isPart(p, l))) : undefined;
+  if (lost) throw new Error(`“${shot.name}” has no picture called “${lost.part}”. It has ${content.map(({ l }) => `“${l.name ?? "Picture"}”`).join(", ")}.`);
   /** The pictures for one of the shot's own places: the only place takes them all, in turn; with several, one each. */
-  const forPlace = (n: number): ShotPicture[] => content.length === 1 ? given : given[n] ? [given[n]!] : [];
+  const unnamed = given.filter(p => !p.part);
+  const forPlace = (n: number): ShotPicture[] => content.length === 1 ? given : [...given.filter(p => p.part && isPart(p, content[n]!.l)), ...(unnamed[n] ? [unnamed[n]!] : [])];
   shot.layers.forEach((layer, i) => {
     if (placed[i]) return;
     const start = from + (layer.begins ?? 0), end = to - (layer.ends ?? 0);
@@ -647,7 +657,7 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
       return;
     }
     const keys = absolute(layer), settled = poseOf(layer.transform);
-    const lay = (mediaId: string, a: number, b: number, existing?: MediaClip, beside?: string): { trackId: string; id: string } => {
+    const lay = (mediaId: string, a: number, b: number, { existing, beside, skip = 0 }: { existing?: MediaClip; beside?: string; skip?: number } = {}): { trackId: string; id: string } => {
       const asset = assets.get(mediaId);
       if (!asset) throw new Error(`Media ${mediaId} is not in this project. graphic_render returns the id of a picture it drew.`);
       if (asset.kind === "audio") throw new Error(`${name(mediaId)} is a sound, not a picture.`);
@@ -655,34 +665,34 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
         run({ op: "updateClip", clipId: existing.id, patch: { ...patchFor(layer, existing, keys, settled), opacity: layer.opacity ?? 1, shot: { id: shot.id, layer: i } } });
         return { trackId: made.tracks.find(t => t.clips.some(c => c.id === existing.id))!.id, id: existing.id };
       }
-      const lasts = asset.kind === "image" ? Infinity : asset.duration || asset.graphic?.duration || Infinity;
+      const lasts = asset.kind === "image" ? Infinity : (asset.duration || asset.graphic?.duration || Infinity) - skip;
       const place = b - a, length = Math.min(place, lasts);
-      if (Math.abs(lasts - place) > frame * 2 && Number.isFinite(lasts)) lengths.push({ mediaId, lasts: r4(lasts), place: r4(place) });
+      if (!layer.fixed && Math.abs(lasts - place) > frame * 2 && Number.isFinite(lasts)) lengths.push({ mediaId, lasts: r4(lasts), place: r4(place) });
       // Pictures that follow one another share a track.
       const next = beside === undefined ? -1 : made.tracks.findIndex(t => t.id === beside);
       const trackId = next >= 0 && free(next, a, a + length) ? beside! : trackFor(i, a, a + length, label);
-      const clip = makeMediaClip(mediaId, 0, length, a, { volume: asset.hasAudio ? 1 : 0, opacity: layer.opacity ?? 1, videoFadeIn: layer.fadeIn ?? 0, videoFadeOut: layer.fadeOut ?? 0,
-        effects: [...layer.effects ?? []], label: layer.fixed ? label : asset.name.replace(/\.[a-z0-9]{2,4}$/i, ""), shot: { id: shot.id, layer: i }, ...(layer.blendMode && { blendMode: layer.blendMode }) });
+      const clip = makeMediaClip(mediaId, skip, skip + length, a, { volume: asset.hasAudio ? 1 : 0, opacity: layer.opacity ?? 1, videoFadeIn: layer.fadeIn ?? 0, videoFadeOut: layer.fadeOut ?? 0,
+        effects: [...layer.effects ?? []], label: layer.fixed ? label : asset.name.replace(/\.[a-z0-9]{2,4}$/i, ""), shot: { id: shot.id, layer: i, ...(layer.fixed && { fixed: true }) }, ...(layer.blendMode && { blendMode: layer.blendMode }) });
       const { mask, keyframes, transform } = patchFor(layer, clip, keys, settled);
       run({ op: "addClip", trackId, clip: { ...clip, transform: transform as Transform, ...((keyframes as unknown[]).length ? { keyframes: keyframes as MediaClip["keyframes"] } : {}), ...(mask ? { mask: mask as ClipMask } : {}) } });
       return { trackId, id: clip.id };
     };
     if (layer.fixed) {
-      const mediaId = opts.drawn?.[i];
-      if (!mediaId) return;
-      const { trackId, id } = lay(mediaId, start, end);
+      const drawn = opts.drawn?.[i];
+      if (!drawn) return;
+      const { trackId, id } = lay(drawn.mediaId, start, end, { skip: drawn.from });
       placed[i] = { name: label, plays: "picture", trackId, clipIds: [id] };
       own.add(id);
       return;
     }
-    if (opts.withoutPictures) return;
     const pictures = forPlace(content.findIndex(c => c.i === i));
+    if (opts.withoutPictures && !pictures.length) return;
     const ids: string[] = [];
     let trackId = "";
     if (pictures.length) pictures.forEach((p, n) => {
       const a = Math.max(start, p.from ?? (n && pictures[n - 1]!.to !== undefined ? pictures[n - 1]!.to! : start)), b = Math.min(end, p.to ?? pictures[n + 1]?.from ?? end);
       if (b - a < frame) throw new Error(`${name(p.mediaId)} has no time in “${shot.name}”, which runs ${from.toFixed(2)}–${to.toFixed(2)} s. Give several pictures \`from\` and \`to\` inside it, in turn.`);
-      const laid = lay(p.mediaId, a, b, undefined, trackId || undefined);
+      const laid = lay(p.mediaId, a, b, { beside: trackId || undefined });
       trackId ||= laid.trackId;
       ids.push(laid.id);
     });
@@ -692,7 +702,7 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
         && l.track > lowest && during(l.clip, start, end) && l.clip.timelineIn >= from - 0.5 && clipEnd(l.clip) <= to + 0.5);
       const track = there[0]?.track;
       for (const l of there.filter(l => l.track === track)) {
-        const laid = lay(l.clip.mediaId, l.clip.timelineIn, clipEnd(l.clip), l.clip);
+        const laid = lay(l.clip.mediaId, l.clip.timelineIn, clipEnd(l.clip), { existing: l.clip });
         trackId ||= laid.trackId;
         ids.push(laid.id);
         taken.add(l.clip.id);
@@ -735,13 +745,14 @@ export function faceStretches(duration: number, count = 8, seconds = 6): Array<{
   });
 }
 
-/** The presenter's usual face box in a recording, from the faces found in it: undefined with nobody in it, or two people sharing it. */
-export function usualFace(spans: ReadonlyArray<{ track: number; start: number; end: number; box: readonly number[] }>): ShotBox | undefined {
-  const seconds = new Map<number, number>();
-  for (const s of spans) seconds.set(s.track, (seconds.get(s.track) ?? 0) + s.end - s.start);
-  // A track is one person through one unbroken look, so the same presenter is many tracks: they are told apart by where they sit.
-  const total = [...seconds.values()].reduce((n, s) => n + s, 0);
-  if (total < 3) return undefined;
+/**
+ * The presenter's usual face box in a recording, from the faces found in the `looked` seconds of it: undefined with
+ * nobody in it, two people sharing it, or a face that only comes by, as a picture on a page in a screen recording does.
+ */
+export function usualFace(spans: ReadonlyArray<{ start: number; end: number; box: readonly number[] }>, looked: number): ShotBox | undefined {
+  // The same presenter is found again after every look away, so people are told apart by where they sit.
+  const total = spans.reduce((n, s) => n + s.end - s.start, 0);
+  if (!(total > 0)) return undefined;
   const middle = (p: 0 | 1 | 2 | 3) => {
     const sorted = [...spans].sort((a, b) => a.box[p]! - b.box[p]!);
     let seen = 0;
@@ -749,11 +760,8 @@ export function usualFace(spans: ReadonlyArray<{ track: number; start: number; e
     return sorted.at(-1)!.box[p]!;
   };
   const box: ShotBox = [r4(middle(0)), r4(middle(1)), r4(middle(2)), r4(middle(3))];
-  const together = spans.reduce((n, s) => {
-    const cx = (s.box[0]! + s.box[2]!) / 2, w = box[2] - box[0];
-    return Math.abs(cx - (box[0] + box[2]) / 2) > 1.5 * w ? n + s.end - s.start : n;
-  }, 0);
-  return together > total / 4 || !(box[2] > box[0] && box[3] > box[1]) ? undefined : box;
+  const here = spans.filter(s => Math.abs((s.box[0]! + s.box[2]!) / 2 - (box[0] + box[2]) / 2) <= 1.5 * (box[2] - box[0])).reduce((n, s) => n + s.end - s.start, 0);
+  return here < looked / 2 || total - here > total / 4 || !(box[2] > box[0] && box[3] > box[1]) ? undefined : box;
 }
 
 /** The source second a recording plays at a timeline moment, for a picture of the shot. */

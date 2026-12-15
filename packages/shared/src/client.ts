@@ -46,6 +46,7 @@ import type {
   TaskStyleGuideDraft,
   UpdateStyleGuideRequest,
 } from "./styleGuides.js";
+import type { AnswerShotOfferRequest, OfferedShotResult, SavedShotResult, SaveShotRequest } from "./shots.js";
 import type {
   AddLearnVideoUrlRequest,
   CreateLearnSessionRequest,
@@ -1205,6 +1206,21 @@ export class ScarletClient extends ClientTransport {
   }
   declineLearning(projectId: string, learningId: string) {
     return this.post<{ learning: Learning }>(`/projects/${projectId}/learnings/${learningId}/decline`, {});
+  }
+
+  /** Read a stretch of a saved version as a shot and keep it in a style. */
+  saveShot(projectId: string, body: SaveShotRequest) {
+    return this.post<SavedShotResult>(`/projects/${apiPathId(projectId)}/shots`, body);
+  }
+  /** Put a finished shot to the editor: it waits at the end of the request until they answer. */
+  offerShot(projectId: string, taskId: string, body: SaveShotRequest) {
+    return this.post<OfferedShotResult>(`/projects/${apiPathId(projectId)}/tasks/${apiPathId(taskId)}/shot-offers`, body);
+  }
+  answerShotOffer(projectId: string, taskId: string, offerId: string, body: AnswerShotOfferRequest) {
+    return this.post<{ task: Task }>(`/projects/${apiPathId(projectId)}/tasks/${apiPathId(taskId)}/shot-offers/${apiPathId(offerId)}`, body);
+  }
+  shotOfferPictureUrl(projectId: string, offerId: string) {
+    return this.fileUrl(`/projects/${apiPathId(projectId)}/shot-offers/${apiPathId(offerId)}/picture`);
   }
 
   // Activity and trash

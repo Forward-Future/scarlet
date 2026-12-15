@@ -963,6 +963,7 @@ describe("timeline_framing", () => {
         nextToZoom: 1,
       })]);
       expect(shifted.cameraMotionNext).toContain("doubleMove");
+      expect(shifted.cameraMotionNext).toContain("quickReversal");
 
       // 2. Previewing an emphasis zoom-out at 35.55..36.30 (0.65 s before cam_next_gfx at 36.95) warns BEFORE saving.
       const preview = JSON.parse(textOf(await ok(c, "timeline_framing", {
@@ -993,7 +994,8 @@ describe("timeline_framing", () => {
           nextToZoom: 1.45,
         }),
       ]);
-      expect(preview.cameraMotionNext).toContain("quickReversal");
+      // The save above explained it already.
+      expect(preview).not.toHaveProperty("cameraMotionNext");
 
       // 3. Closing check lists cameraMotion in pictures.
       await ok(c, "dialogue_check_repeats", { version: shifted.toVersion });

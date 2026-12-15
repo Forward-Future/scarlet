@@ -238,7 +238,19 @@ const PREPARE = String.raw`(async () => {
     });
     return mutObs;
   };
-  window.__scarletFrame = async (ms, waitPaint = true, detectChange = false) => {
+  // A page made for one length, drawn at another: its way in and its way out keep their own pace and only the part it
+  // sits still in stretches or shortens. Too short for both, they play faster by the same share.
+  const pageTime = (ms) => {
+    const h = window.__scarletHold;
+    if (!h) return ms;
+    const after = h.made - h.end, room = h.length - h.start - after;
+    const pace = room < 0 ? h.length / (h.start + after) : 1;
+    if (ms <= h.start * pace) return ms / pace;
+    if (ms >= h.length - after * pace) return Math.min(h.made, h.made - (h.length - ms) / pace);
+    return h.start + (ms - h.start) * (h.end - h.start) / room;
+  };
+  window.__scarletFrame = async (at, waitPaint = true, detectChange = false) => {
+    const ms = pageTime(at);
     const hasSeek = freezeIfSeek();
     let track = Boolean(detectChange && hasSeek && !hasDynamicMedia());
     let prevSheets = null, prevScroll = null;
@@ -443,7 +455,11 @@ function openGraphicPage(browser: Browser, url: string, size: { width: number; h
   });
 }
 
-async function prepare(browser: Browser, page: CdpPage) {
+async function prepare(browser: Browser, page: CdpPage, stretch?: { hold: GraphicHold; duration: number }) {
+  if (stretch) {
+    const { hold, duration } = stretch, ms = (seconds: number) => fnum(seconds * 1000, 3);
+    await evaluate(browser, page, `(() => { window.__scarletHold = { start: ${ms(hold.start)}, end: ${ms(hold.end)}, made: ${ms(hold.made)}, length: ${ms(duration)} }; })()`);
+  }
   return evaluate<{ missing: MissingFont[]; installed: string[] }>(browser, page, PREPARE);
 }
 
@@ -1460,10 +1476,15 @@ function replaceExt(file: string, ext: string): string {
   return (current ? file.slice(0, -current.length) : file) + ext;
 }
 
+/** The seconds a page sits still in, of the `made` it was made to last. */
+export interface GraphicHold { start: number; end: number; made: number }
+
 export interface GraphicRenderOptions extends GraphicPageOptions {
   /** Seconds. */
   duration: number;
   fps: number;
+  /** For a page whose timing is fixed, drawn at another length than it was made for: only the part it sits still in stretches. */
+  hold?: GraphicHold;
   /** Output path (`.mov` by default; with `autoFormat`, its extension may become `.png` or `.mp4`). */
   output: string;
   /**
@@ -1604,7 +1625,8 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
     const slots: Array<{ browser: Browser; page: CdpPage }> = [
       { browser: firstBrowser, page: await openGraphicPage(firstBrowser, url, size, opts.signal) },
     ];
-    const { missing: missingFonts, installed: installedFonts } = await prepare(firstBrowser, slots[0]!.page);
+    const stretch = opts.hold && { hold: opts.hold, duration: opts.duration };
+    const { missing: missingFonts, installed: installedFonts } = await prepare(firstBrowser, slots[0]!.page, stretch);
     const hasAnimationHook = await evaluate<boolean>(
       firstBrowser,
       slots[0]!.page,
@@ -1723,7 +1745,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       const openWorkerSlot = async (existingBrowser?: Browser) => {
         const b = existingBrowser ?? await openBrowser();
         const page = await openGraphicPage(b, url, size, opts.signal);
-        await prepare(b, page);
+        await prepare(b, page, stretch);
         return { browser: b, page };
       };
       if (page0Dirty) {

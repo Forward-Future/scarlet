@@ -51,6 +51,7 @@ import { DOUBLED_SOUND, doubledSoundText, FAST_RELEASE, fastReleases, introduced
 import { errorText, formatZodError, json, text, type ToolRegistrar } from "./tool-result.js";
 import type { SnappedEdge } from "./framing.js";
 import { computeFramingPlan, emptySideShiftError, findEmptySideShifts, FramingSpecSchema } from "./framing-plan.js";
+import { shotReport, ShotUseInput, type LaidShot, type Shots } from "./shots.js";
 import { splitJoinEvidence, splitJoinLabel } from "./split-join.js";
 import { transitionOps } from "./transition.js";
 import { registerMulticamTools } from "./multicam-tools.js";
@@ -70,12 +71,13 @@ export interface TimelineToolsDeps {
   session: MediaSession;
   errors: SessionErrorHelpers;
   proposePipeline: ProposePipeline;
+  shots: Shots;
   useStagedCut(): Promise<Error | undefined>;
   readApprovedExample(changeId: string): Promise<Change>;
 }
 
 export function registerTimelineTools(deps: TimelineToolsDeps) {
-  const { tool, client, projectId, taskId, task, authoring, caps, session, errors, proposePipeline, readApprovedExample } = deps;
+  const { tool, client, projectId, taskId, task, authoring, caps, session, errors, proposePipeline, shots: saved, readApprovedExample } = deps;
   const {
     getProject, getHeader, getTimeline, peekTimeline, cutAnchor, baseTimeline,
     headTimelineOrNull, transcriptWords, measureTimelinesInOrder,
@@ -160,7 +162,7 @@ export function registerTimelineTools(deps: TimelineToolsDeps) {
 
   tool(
     "timeline_propose",
-    `Propose an edit with \`ops\` on the base version, a full replacement \`timeline\`, or \`framing\` alone. Scarlet validates it and stores a new version, with short before/after previews when the editor opens the change. Directly requested edits apply at once, onto the current video when it moved since the base version; an edit that meets footage changed since then is not applied, and \`notApplied\` says where and the current version to make it on. Suggestions and alternatives wait for review. Every audible clip edge the edit makes, whichever op makes it, is measured on its recording: one inside a sounding word, or through a sound it would leave a piece of, refuses the edit with the quiet second beside it. Audible clips playing the same moment of one recording in sync add up in the mix: an edit that plays a moment louder that way than its base version did is refused with the clips, the stretch and both levels. Make the change it names over that stretch alone (turning down the copy the edit added or changed, and another when that alone can't), or pass \`layeredSound\` when the layering is meant. Returns the change id, state, affected timeline ranges, the new version id and a diff.
+    `Propose an edit with \`ops\` on the base version, a full replacement \`timeline\`, or \`framing\` or \`shots\` alone. Scarlet validates it and stores a new version, with short before/after previews when the editor opens the change. Directly requested edits apply at once, onto the current video when it moved since the base version; an edit that meets footage changed since then is not applied, and \`notApplied\` says where and the current version to make it on. Suggestions and alternatives wait for review. Every audible clip edge the edit makes, whichever op makes it, is measured on its recording: one inside a sounding word, or through a sound it would leave a piece of, refuses the edit with the quiet second beside it. Audible clips playing the same moment of one recording in sync add up in the mix: an edit that plays a moment louder that way than its base version did is refused with the clips, the stretch and both levels. Make the change it names over that stretch alone (turning down the copy the edit added or changed, and another when that alone can't), or pass \`layeredSound\` when the layering is meant. Returns the change id, state, affected timeline ranges, the new version id and a diff.
 
 ${OPS_DOC}`,
     {
@@ -178,6 +180,8 @@ ${OPS_DOC}`,
         .describe("A camera inset over the two clips' overlap, placed on the presenter where `faces` finds one face: `presenter` sets its corner, how much of them shows, its shape, size and rounded corners (bottom right, head and shoulders, a quarter of the video when omitted); `framing` sets the transform outright instead. Omit pictureLayout to use the submitted clip transforms."),
       framing: z.union([FramingSpecSchema, z.array(FramingSpecSchema).min(1).max(20)]).optional()
         .describe("Optional camera framing ({ mediaId, trackId?, framings, to? }, same shape as timeline_framing, or an array of them) applied together on the base timeline or after any supplied operations or replacement. Save B-roll, graphics or other overlays with the camera moves made for them. Give each visual and its supporting moves a single timelineEdits entry, including any check or revision, so one Reject undoes both. Save independent zooms separately even when they overlap."),
+      shots: z.array(ShotUseInput).min(1).max(30).optional()
+        .describe("The editor's saved shots to lay, each over its stretch, after any `ops`: the camera and screen framed and moved as the shot has them, its copies and shades added, your pictures put in its place. Lay every use at once. Laying one where a shot was replaces it"),
       withoutVisual: z.boolean().optional().describe("Save `framing` side-shifts (`align: \"left\" | \"right\"`) with nothing beside the speaker. Your skill or the editor's words say when an off-center framing over empty space is wanted."),
       intent: intentInput,
       reviewGroup: reviewGroupInput,
@@ -188,7 +192,7 @@ ${OPS_DOC}`,
       layeredSound: z.boolean().optional().describe("The same moment of a recording is meant to play on two clips at once, louder together: the save keeps them and lists each such stretch in `layeredSound`. Leave it out otherwise"),
       briefPictures: BriefPicturesInput,
     },
-    async ({ ops, timeline, description, reason, noteIds, fromVersion, intent, reviewGroup, autoApprove, timelineEdits, skipRender, range, pictureLayout, framing, withoutVisual, withdraws, layeredSound, briefPictures }) => {
+    async ({ ops, timeline, description, reason, noteIds, fromVersion, intent, reviewGroup, autoApprove, timelineEdits, skipRender, range, pictureLayout, framing, shots, withoutVisual, withdraws, layeredSound, briefPictures }) => {
       // Every clip edge the edit makes is measured on its recording, however the edit makes it: a ripple, a clip added
       // or trimmed, a whole new timeline. One pass built its video from added clips, which nothing measured, and began
       // a clip inside the end of an “uh”; the revision the editor then asked for trimmed that join by one frame, into
@@ -221,7 +225,7 @@ ${OPS_DOC}`,
         if (inside.length) throw new Error(inside.slice(0, 12).map(e => edgeInSoundText(e)).join("; ") +
           `${inside.length > 12 ? `; and ${inside.length - 12} more` : ""}. ${EDGES_IN_SOUND}`);
       };
-      if (!ops?.length && !timeline && !framing) throw new Error("Provide either nonempty `ops`, a replacement `timeline`, or `framing`.");
+      if (!ops?.length && !timeline && !framing && !shots) throw new Error("Provide either nonempty `ops`, a replacement `timeline`, `framing` or `shots`.");
       if (ops && timeline) throw new Error("Provide only one of `ops` or `timeline`.");
       const before = fromVersion ? await peekTimeline(fromVersion) : await headTimelineOrNull();
       if (range && (typeof pictureLayout === "object" || !before || !ops?.length || ops.some(o => o.op !== "rippleDelete" || o.trackIds)))
@@ -256,6 +260,19 @@ ${OPS_DOC}`,
           generated.push(...plan.ops);
           framingSnappedEdges.push(...plan.snappedEdges);
           next = applyOps(next, plan.ops);
+        }
+        return { timeline: next, ops: generated };
+      };
+      const laidShots: LaidShot[] = [];
+      const layShots = async (cur: Timeline): Promise<{ timeline: Timeline; ops: TimelineOp[] }> => {
+        const { project } = await getProject();
+        const generated: TimelineOp[] = [];
+        let next = cur;
+        for (const use of [...shots ?? []].sort((a, b) => a.from - b.from)) {
+          const laid = await saved.lay(next, project, use);
+          laidShots.push(laid);
+          generated.push(...laid.ops);
+          next = laid.timeline;
         }
         return { timeline: next, ops: generated };
       };
@@ -370,6 +387,15 @@ ${OPS_DOC}`,
           body.ops = [...body.ops, ...insetOps];
           cur = applyOps(cur, insetOps);
         }
+        if (shots) {
+          const laid = await layShots(cur);
+          body.ops = [...body.ops, ...laid.ops];
+          cur = laid.timeline;
+          // One shot with one picture is one decision: rejecting it takes the camera move and the shade with the card.
+          const pictures = laidShots.length === 1 ? laidShots[0]!.layers.filter(l => l.plays === "picture").at(-1) : undefined;
+          if (pictures?.clipIds.length === 1 && !framing) body.framedVisualId = pictures.clipIds[0];
+          if (!timelineEdits?.length && !ops.length && !framing) body.timelineEdits = laidShots.map(l => ({ label: l.name, range: { start: round3(l.from), end: round3(l.to) }, ...(reason && { reason }) }));
+        }
         if (framing) {
           if (!before || before.version === "draft") throw new Error("There is no saved timeline to frame yet.");
           const framed = await applyBundledFraming(cur);
@@ -395,11 +421,13 @@ ${OPS_DOC}`,
         await refuseClipIssues(parsed.data);
         await refuseEdgesInSound(before, parsed.data);
         if (inset) body.timeline = applyOps(parsed.data, syncPictureOps((await getProject()).project, parsed.data, await insetLayout(parsed.data)));
+        if (shots) body.timeline = (await layShots(body.timeline)).timeline;
         if (framing) body.timeline = (await applyBundledFraming(body.timeline)).timeline;
       }
       const result = await propose(body, before, frameChanges, { briefPictures });
       const fast = result.isError ? [] : fastReleases(ops ?? timeline);
       const notes = [insetNote, fast.length ? `${FAST_RELEASE}: ${JSON.stringify(fast)}` : undefined,
+        laidShots.length && !result.isError ? `shots: ${JSON.stringify(laidShots.map(shotReport))}` : undefined,
         dips.length ? `musicDips: ${JSON.stringify(dips)}` : undefined,
         framingSnappedEdges.length ? `framingSnappedEdges: ${JSON.stringify(framingSnappedEdges)}` : undefined,
         cutEdits.length ? `cutEdits: ${JSON.stringify(cutEdits.map(e => ({ op: e.op, at: round3(e.at), shift: round3(e.shift), ...(e.restored && { restored: true }), range: { start: round3(e.range.start), end: round3(e.range.end) } })))}` : undefined,

@@ -32,7 +32,7 @@ import {
   modelDisplayName,
 } from "@scarlet/shared";
 import { timelineDuration, type MediaClip, type TimeRange } from "@scarlet/timeline";
-import { addedAfterRequest, colorEvidence, pct1, round3 as r3 } from "./analysis.js";
+import { addedAfterRequest, colorEvidence, drawnMedia, pct1, round2, round3 as r3 } from "./analysis.js";
 import { createAudioOption, percentBox } from "./mcp-schema.js";
 import type { MediaSession } from "./media-session.js";
 import { eachRecording, RecordingList, recordingsAsked, requireMediaAsset, type SessionErrorHelpers } from "./media-state.js";
@@ -183,16 +183,19 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
 
   tool(
     "project_get",
-    "Get the project: settings (fps, width x height, aspect), media assets (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, status/missing/audioStreams/voiceRoles/source, provenance, drawn graphic page, and HDR/Log/colour tags — Scarlet already tone-maps HDR to SDR and converts known camera Log), the head version, otherVersions when the project has several mixes (name, shape, duration, version id, plus editing: true and taskState while an edit run is active — never treat an editing mix as finished), workspace status summary (Needs review/Safe edits/Working/Done counts, mixes, tasks, paused state), duration, and tracks. editContext holds the task's selection, change/cut index, and note IDs. Use edits_list, mix_list, tasks_list, or scarlet_status for full detail; use timeline_get for clips.",
-    {},
-    async () => {
+    "Get the project: settings, its files (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, where it came from, status when it isn't ready, and HDR/Log/colour tags — Scarlet already tone-maps HDR to SDR and converts known camera Log), the graphics Scarlet drew that the video plays (graphic_get reads one) and how many it doesn't, the head version, duration, tracks, workspace counts, and otherVersions when the project has several mixes (editing: true while an edit run is active — never treat an editing mix as finished). editContext holds the task's selection, change/cut index, and note IDs. Use timeline_get for clips, and edits_list, mix_list, tasks_list or scarlet_status for full detail.",
+    { drafts: z.boolean().optional().describe("Also list the drawn graphics no clip plays: earlier takes, and any not placed yet") },
+    async ({ drafts }) => {
       const asked = nextBaseAsk();
       const [detail, branchList, ws] = await Promise.all([
         client.workspace(projectId),
         client.branches(projectId, { duration: true, status: true }).catch(() => null),
         client.workspaceState(projectId, { summary: true }).catch(() => null),
       ]);
-      const media = detail.project.media.map((m) => ({
+      const drawn = drawnMedia(detail.project.media, detail.timeline), brief = (used: boolean) => detail.project.media.filter(m => drawn.get(m.id) === used)
+        .map(m => ({ id: m.id, name: m.name, ...(m.duration !== undefined && { duration: round2(m.duration) }), ...(m.graphic?.graphicId && { design: m.graphic.graphicId }) }));
+      const inUse = brief(true), notInUse = brief(false);
+      const media = detail.project.media.filter(m => !drawn.has(m.id)).map((m) => ({
         id: m.id, name: m.name, kind: m.kind, duration: m.duration, fps: m.fps, width: m.width, height: m.height,
         hasAudio: m.hasAudio, hasTranscript: Boolean(m.transcriptId),
         ...(m.status && m.status !== "ready" && { status: m.status }),
@@ -231,6 +234,8 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         editContext: task && { ...task.context, dialogueRange: session.localRange },
         duration: tl ? timelineDuration(tl) : 0,
         media,
+        ...(inUse.length && { graphics: inUse }),
+        ...(notInUse.length && { graphicsNotInVideo: drafts ? notInUse : notInUse.length }),
         ...(media.some(m => m.addedAfterThisRequest) && { addedLater: "The editor added the files marked addedAfterThisRequest after sending this request. They aren't part of it unless the editor's words name them." }),
         tracks: tl ? tl.tracks.map((t) => ({ id: t.id, kind: t.kind, name: t.name, clips: t.clips.length, muted: t.muted, hidden: t.hidden })) : [],
       });

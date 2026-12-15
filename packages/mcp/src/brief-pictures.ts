@@ -979,7 +979,8 @@ function collectGraphicExitContext(
       if (isOpaqueAsset(asset)) {
         opaqueLayers.push({ clip, order, source: { width: asset.width || canvas.width, height: asset.height || canvas.height } });
       }
-      if (asset.kind === "graphic" || asset.kind === "image") {
+      // A saved shot's shade already meets the cut settled (createShots).
+      if ((asset.kind === "graphic" || asset.kind === "image") && !clip.shot?.fixed) {
         // A held tail carrying the same picture offscreen is one continuous
         // appearance. Judge its exit on the tail, not at the internal split.
         const prev = graphics.at(-1);

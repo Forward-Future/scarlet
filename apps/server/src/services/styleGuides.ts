@@ -33,6 +33,7 @@ import {
   type StyleGuidePreviewRenderResponse,
   type StyleGuidePreviewSourceClip,
   type StyleGuidePreviewSourceProject,
+  type StyleGuideShot,
   type StyleGuideSound,
   type StyleGuideTransition,
   type Task,
@@ -127,6 +128,7 @@ export function createStyleGuide(
     transitions: body.transitions ?? [],
     graphics: backfillGraphicsFromAssets(body.graphics ?? [], assets),
     sounds: body.sounds ?? [],
+    shots: body.shots ?? [],
     ...(body.colorLook && { colorLook: body.colorLook }),
     source: extra.source,
     createdAt: ts,
@@ -194,6 +196,7 @@ export function updateStyleGuide(
     transitions: body.transitions !== undefined ? body.transitions : existing.transitions,
     graphics: nextGraphics,
     sounds: body.sounds !== undefined ? body.sounds : existing.sounds,
+    shots: body.shots !== undefined ? body.shots : existing.shots,
     colorLook: nextColorLook,
     updatedAt: now(),
   });
@@ -355,6 +358,7 @@ export function deleteStyleGuideAsset(
     graphics: nextGraphics,
     sounds: nextSounds,
     transitions: nextTransitions,
+    ...(existing.shots.some(s => s.pictureAssetId === assetId) && { shots: existing.shots.map(s => s.pictureAssetId === assetId ? { ...s, pictureAssetId: undefined } : s) }),
     colorLook: nextColorLook,
   });
   const folder = join(ctx.paths.styleGuideAssets(guideId), assetId);
@@ -1023,6 +1027,7 @@ export interface ResolvedPromptStyleGuide {
   transitions: StyleGuideTransition[];
   graphics: Array<StyleGuideGraphic & { volumeLinear?: number }>;
   sounds: Array<StyleGuideSound & { volumeLinear: number }>;
+  shots?: StyleGuideShot[];
   colorLook?: StyleGuideColorLook & { lutFile?: string; lutPath?: string };
 }
 
@@ -1072,6 +1077,7 @@ export function resolvePromptStyleGuides(ctx: Ctx, task: Task, activeSkills: rea
         transitions: g.transitions,
         graphics: g.graphics.map(gr => ({ ...gr, ...(gr.volumeDb !== undefined && { volumeLinear: dbToLinearGain(gr.volumeDb) }) })),
         sounds: g.sounds.map(s => ({ ...s, volumeLinear: dbToLinearGain(s.volumeDb) })),
+        ...(g.shots.length && { shots: g.shots }),
         ...(g.colorLook && {
           colorLook: {
             ...g.colorLook,
@@ -1131,6 +1137,7 @@ export function resolveActiveStyleGuides(ctx: Ctx, opts: { projectId?: string; t
     transitions: fallback.transitions,
     graphics: fallback.graphics.map(gr => ({ ...gr, ...(gr.volumeDb !== undefined && { volumeLinear: dbToLinearGain(gr.volumeDb) }) })),
     sounds: fallback.sounds.map(s => ({ ...s, volumeLinear: dbToLinearGain(s.volumeDb) })),
+    ...(fallback.shots.length && { shots: fallback.shots }),
     ...(fallback.colorLook && {
       colorLook: {
         ...fallback.colorLook,
@@ -1244,6 +1251,7 @@ export async function exportStyleGuideDefinition(ctx: Ctx, guideId: string): Pro
     for (const s of guide.sounds) {
       if (s.source === "asset" && s.assetId) referencedIds.add(s.assetId);
     }
+    for (const s of guide.shots) if (s.pictureAssetId) referencedIds.add(s.pictureAssetId);
     const orderedAssets = [
       ...guide.assets.filter(a => referencedIds.has(a.id)),
       ...guide.assets.filter(a => !referencedIds.has(a.id)),
@@ -1394,6 +1402,11 @@ export async function importStyleGuideDefinition(
     }
   }
 
+  const shots = parsed.shots?.map(({ pictureAssetId, ...shot }) => {
+    const picture = pictureAssetId && (assetIdMap.get(pictureAssetId) ?? (existingAssetIds.has(pictureAssetId) ? pictureAssetId : undefined));
+    return { ...shot, ...(picture && { pictureAssetId: picture }) };
+  });
+
   let colorLook = parsed.colorLook;
   if (colorLook && colorLook.lutAssetId) {
     const mapped = assetIdMap.get(colorLook.lutAssetId);
@@ -1507,6 +1520,7 @@ export async function importStyleGuideDefinition(
           ...(transitions !== undefined && { transitions }),
           ...(graphics !== undefined && { graphics }),
           ...(sounds !== undefined && { sounds }),
+          ...(shots !== undefined && { shots }),
           ...(colorLook !== undefined && { colorLook }),
           ...(addedAssets.length > 0 && { assets: [...current.assets, ...addedAssets] }),
           ...(previewMeta && { preview: previewMeta }),
@@ -1543,6 +1557,7 @@ export async function importStyleGuideDefinition(
         ...(decodedAssets.length === 0 && transitions !== undefined ? { transitions } : {}),
         ...(decodedAssets.length === 0 && graphics !== undefined ? { graphics } : {}),
         ...(decodedAssets.length === 0 && sounds !== undefined ? { sounds } : {}),
+        ...(decodedAssets.length === 0 && shots !== undefined ? { shots } : {}),
         ...(decodedAssets.length === 0 && colorLook ? { colorLook } : {}),
       },
       { source: "import" },
@@ -1563,6 +1578,7 @@ export async function importStyleGuideDefinition(
             ...(decodedAssets.length > 0 && transitions !== undefined && { transitions }),
             ...(decodedAssets.length > 0 && graphics !== undefined && { graphics }),
             ...(decodedAssets.length > 0 && sounds !== undefined && { sounds }),
+            ...(decodedAssets.length > 0 && shots !== undefined && { shots }),
             ...(decodedAssets.length > 0 && colorLook !== undefined && { colorLook }),
             ...(previewMeta && { preview: previewMeta }),
           });

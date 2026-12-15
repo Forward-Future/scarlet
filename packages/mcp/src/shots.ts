@@ -1,0 +1,231 @@
+/** Laying the editor's saved shots: which recording is which, where the presenter sits, and the parts Scarlet draws itself. */
+import { clipEnd, describeShot, faceStretches, placeShot, usualFace, type MediaAsset, type PlacedShot, type Project, type ShotBox, type ShotLayer, type ShotPicture, type Timeline } from "@scarlet/timeline";
+import { extractGraphicSlots, isGraphicRenderPending, styleGuideDesign, styleGuideShot, type ActiveStyleGuide, type ScarletClient, type StyleGuideShot } from "@scarlet/shared";
+import { z } from "zod/v3";
+import { round3 } from "./analysis.js";
+import type { FaceReading } from "./sync-layout.js";
+
+/** Where a saved shot goes. Only `shot`, `from` and `to` are needed: Scarlet measures the rest. */
+const ShotPlace = z.object({
+  shot: z.string().trim().min(1).describe("A saved shot's name or id"),
+  from: z.number().finite().nonnegative().describe("TIMELINE seconds. An edge near a cut lands on it"),
+  to: z.number().finite().positive(),
+  camera: z.string().optional().describe("The recording the presenter is in, only when Scarlet asks"),
+  screen: z.string().optional().describe("The screen recording, only when Scarlet asks"),
+  moveIn: z.boolean().optional().describe("Whether it plays its move in, or cuts straight to where it settles. Left out: it moves from the framing the move was made for and cuts from another layout"),
+  moveOut: z.boolean().optional(),
+  fit: z.boolean().optional().describe("false keeps the saved numbers when the presenter sits elsewhere in this recording. Left out: the camera is fitted so they land where the shot had them"),
+});
+export const ShotCheckInput = ShotPlace;
+export const ShotUseInput = ShotPlace.extend({
+  pictures: z.array(z.union([z.string(), z.object({ mediaId: z.string(), from: z.number().nonnegative().optional().describe("TIMELINE seconds"), to: z.number().positive().optional(),
+    part: z.string().optional().describe("Which of the shot's pictures it is, by name, when the shot has several") })])).max(20).optional()
+    .describe("What its card or page shows here: mediaIds graphic_render returned. Several play in turn, each from its `from`. Leave out to keep the picture placed there"),
+});
+export type ShotUse = z.infer<typeof ShotUseInput>;
+
+type Guide = Pick<ActiveStyleGuide, "id" | "name" | "graphics" | "shots">;
+export interface FoundShot { guide: Guide; shot: StyleGuideShot }
+
+export interface ShotsDeps {
+  client: ScarletClient;
+  projectId: string;
+  taskId?: string;
+  author?: { name?: string; model?: string };
+  /** Seconds left for this call, less a margin. */
+  waitLeft?(margin: number, most?: number): number;
+  unavailableOnce?(what: string, error?: unknown): void;
+}
+
+export interface LaidShot extends PlacedShot {
+  name: string;
+  /** Parts Scarlet draws whose design the style no longer has. */
+  missing: string[];
+}
+
+/** One changing picture of a shot as this stretch needs it: what draws it, its saved settings, and how long it plays. */
+export interface ShotCard {
+  found: FoundShot;
+  part: string;
+  /** Absent where the shot showed a picture no design draws: any image or clip goes there. */
+  graphicId?: string;
+  fields?: Record<string, string>;
+  /** Timeline seconds. */
+  start: number;
+  seconds: number;
+  /** The shot's framing over this stretch, laid without its pictures. */
+  ops: PlacedShot["ops"];
+  /** The ends where the camera cuts to or from the shot here instead of moving, in timeline seconds. */
+  cuts: Partial<Record<"in" | "out", number>>;
+}
+
+/** Faces and roles hold for a run: every use of a shot in a video is fitted from the same reading. */
+export function createShots(deps: ShotsDeps) {
+  const { client, projectId, taskId } = deps;
+  const left = (margin: number, most: number) => deps.waitLeft ? deps.waitLeft(margin, most) : most;
+  const faces = new Map<string, Promise<ShotBox | undefined>>();
+  let active: Promise<Guide[]> | undefined;
+
+  const guides = async (): Promise<Guide[]> => {
+    active ??= client.activeStyleGuides({ projectId, ...(taskId && { taskId }) }).then(r => r.styleGuides);
+    return active.catch(error => { active = undefined; throw error; });
+  };
+
+  const find = async (ref: string): Promise<FoundShot> => {
+    const own = await guides();
+    for (const guide of own) {
+      const shot = styleGuideShot(guide, ref);
+      if (shot) return { guide, shot };
+    }
+    // A shot can be saved while a request runs, or be named from another of the editor's styles.
+    const { styleGuides } = await client.styleGuides();
+    active = undefined;
+    for (const guide of styleGuides) {
+      const shot = styleGuideShot(guide, ref);
+      if (shot) return { guide, shot };
+    }
+    const known = styleGuides.flatMap(g => g.shots.map(s => `“${s.name}”`));
+    throw new Error(`There is no saved shot called “${ref}”. ${known.length ? `Saved: ${known.join(", ")}.` : "None are saved yet."}`);
+  };
+
+  /** Where the presenter usually sits in a recording, from the same few seconds of it every time. Undefined with no one face in it, or not read in time. */
+  const face = (media: MediaAsset): Promise<ShotBox | undefined> => {
+    let known = faces.get(media.id);
+    if (!known) {
+      const wait = left(30, 40);
+      const stretches = faceStretches(media.duration ?? 0);
+      known = Promise.all(stretches.map(s => client.get<FaceReading>(
+        `/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(media.id)}/faces?from=${s.from.toFixed(3)}&to=${s.to.toFixed(3)}&wait=${wait}`)
+        .then(r => ({ ...r, spans: r.spans.map(p => ({ ...p, start: Math.max(p.start, s.from), end: Math.min(p.end, s.to) })).filter(p => p.end > p.start) }))))
+        .then(read => {
+          // Half a reading would fit this use differently from the next.
+          if (read.some(r => r.done === false)) { faces.delete(media.id); return undefined; }
+          return usualFace(read.flatMap(r => r.spans), stretches.reduce((n, s) => n + s.to - s.from, 0));
+        })
+        .catch(error => { faces.delete(media.id); deps.unavailableOnce?.(`the presenter's place in ${media.id}`, error); return undefined; });
+      faces.set(media.id, known);
+    }
+    return known;
+  };
+
+  /** The recordings playing over a stretch, told apart by the presenter's face where the shot needs both or several play. */
+  const roles = async (timeline: Timeline, project: Project, shot: StyleGuideShot, use: ShotUse): Promise<{ camera?: string; screen?: string }> => {
+    const media = new Map(project.media.map(m => [m.id, m]));
+    const here = [...new Set(timeline.tracks.filter(t => t.kind === "video" && !t.hidden).flatMap(t => t.clips.flatMap(c =>
+      c.kind === "media" && c.enabled !== false && c.timelineIn < use.to && clipEnd(c) > use.from && media.get(c.mediaId)?.kind === "video" ? [c.mediaId] : [])))];
+    let { camera, screen } = use;
+    const needs = (role: "camera" | "screen") => shot.layers.some(l => l.plays === role);
+    const open = here.filter(id => id !== camera && id !== screen);
+    if (needs("camera") && !camera) {
+      if (open.length === 1) camera = open[0];
+      else if (open.length > 1) {
+        const with_ = (await Promise.all(open.map(async id => await face(media.get(id)!) ? id : undefined))).filter((id): id is string => !!id);
+        if (with_.length === 1) camera = with_[0];
+      }
+    }
+    if (needs("screen") && !screen) {
+      const others = here.filter(id => id !== camera);
+      if (others.length === 1) screen = others[0];
+    }
+    return { ...(camera && { camera }), ...(screen && { screen }) };
+  };
+
+  /** Draw a part nothing in changes, such as a shade, for the length it plays. The same one at the same length is drawn once. */
+  const draw = async (guide: Guide, layer: ShotLayer, seconds: number, shotName: string): Promise<string> => {
+    const what = `“${layer.name ?? "a part"}” of “${shotName}”`;
+    const form = new FormData();
+    form.append("options", JSON.stringify({ styleGuideId: guide.id, graphicId: layer.graphicId, ...(layer.fields && { fields: layer.fields }), duration: seconds, name: layer.name, pictures: false,
+      ...(deps.author && { provenance: { name: deps.author.name, model: deps.author.model } }) }));
+    let outcome = await client.startGraphicRender(projectId, form, left(20, 200));
+    while (isGraphicRenderPending(outcome)) {
+      const wait = left(20, 200);
+      if (wait <= 1) throw new Error(`Scarlet is still drawing ${what}. Nothing was saved. Call again with the same arguments: it carries on drawing.`);
+      outcome = await client.waitGraphicRender(projectId, outcome.jobId, wait);
+    }
+    if (!outcome.media) throw new Error(`Scarlet couldn't draw ${what}: ${[...outcome.missingFonts.map(f => `the font ${f.family} isn't installed`), ...outcome.problems].join("; ") || "no picture came back"}.`);
+    return outcome.media.id;
+  };
+
+  const canvasOf = ({ settings: { fps, width, height } }: Project) => ({ width, height, fps });
+  const wholeFrames = (seconds: number, fps: number) => Math.round(seconds * fps) / fps;
+
+  /** What to draw for one of a shot's changing pictures: the only one, or the one asked for by name or design. */
+  const card = async (timeline: Timeline, project: Project, use: ShotUse, part?: string): Promise<ShotCard> => {
+    const found = await find(use.shot), { shot } = found, wanted = part?.trim().toLowerCase();
+    const open = shot.layers.filter(l => l.plays === "picture" && !l.fixed);
+    const layer = wanted ? open.find(l => l.graphicId === part!.trim() || l.name?.toLowerCase() === wanted) : open[0];
+    if (!layer) throw new Error(!open.length ? `“${shot.name}” has no picture to draw: lay it with timeline_propose \`shots\`.`
+      : `“${shot.name}” has no picture called “${part}”. It has ${open.map(l => `“${l.name ?? "Picture"}”`).join(", ")}.`);
+    const placed = placeShot(timeline, project.media, shot, { from: use.from, to: use.to, canvas: canvasOf(project), ...await roles(timeline, project, shot, use), moveIn: use.moveIn, moveOut: use.moveOut, withoutPictures: true });
+    const start = placed.from + (layer.begins ?? 0);
+    return { found, part: layer.name ?? "Picture", ...(layer.graphicId && { graphicId: layer.graphicId }), ...(layer.fields && { fields: layer.fields }),
+      start: round3(start), seconds: wholeFrames(placed.to - (layer.ends ?? 0) - start, project.settings.fps), ops: placed.ops,
+      cuts: { ...(placed.cuts.includes("in") && !layer.begins && { in: round3(placed.from) }), ...(placed.cuts.includes("out") && !layer.ends && { out: round3(placed.to) }) } };
+  };
+
+  /** Lay one shot over a timeline, its measured and drawn parts included. */
+  const lay = async (timeline: Timeline, project: Project, use: ShotUse, opts: { found?: FoundShot; withoutPictures?: boolean } = {}): Promise<LaidShot> => {
+    const { guide, shot } = opts.found ?? await find(use.shot), { fps } = project.settings;
+    const { camera, screen } = await roles(timeline, project, shot, use);
+    const recording = camera ? project.media.find(m => m.id === camera) : undefined;
+    const sits = use.fit !== false && recording && shot.layers.some(l => l.plays === "camera" && l.source?.face) ? await face(recording) : undefined;
+    const base = { from: use.from, to: use.to, canvas: canvasOf(project), camera, screen, ...(sits && { face: sits }), moveIn: use.moveIn, moveOut: use.moveOut };
+    // The stretch is settled on the cuts and frames there first: what Scarlet draws lasts exactly that long.
+    const plan = placeShot(timeline, project.media, shot, { ...base, withoutPictures: true });
+    const drawn: Record<number, { mediaId: string; from?: number }> = {}, missing: string[] = [];
+    for (const [i, layer] of shot.layers.entries()) if (layer.plays === "picture" && layer.fixed) {
+      const design = layer.graphicId && styleGuideDesign(guide, layer.graphicId);
+      if (!design) { missing.push(layer.name ?? "a part Scarlet draws"); continue; }
+      const seconds = wholeFrames(plan.to - plan.from - (layer.begins ?? 0) - (layer.ends ?? 0), fps);
+      if (seconds <= 2 / fps) continue;
+      // Where the camera cuts in or out, the part is there already: its own way in or out is drawn, and left outside the clip.
+      const from = plan.cuts.includes("in") && !layer.begins && design.hold ? Math.ceil(design.hold.start * fps) / fps : 0;
+      const after = plan.cuts.includes("out") && !layer.ends && design.hold && design.duration ? Math.ceil((design.duration - design.hold.end) * fps) / fps : 0;
+      drawn[i] = { mediaId: await draw(guide, layer, wholeFrames(seconds + from + after, fps), shot.name), ...(from && { from }) };
+    }
+    const pictures = use.pictures?.map((p): ShotPicture => typeof p === "string" ? { mediaId: p } : p) ?? [];
+    // What was just drawn isn't in the project as this call read it.
+    const known = new Set(project.media.map(m => m.id));
+    const media = [...Object.values(drawn), ...pictures].map(p => p.mediaId).every(id => known.has(id)) ? project.media : (await client.project(projectId)).project.media;
+    const placed = placeShot(timeline, media, shot, { ...base, drawn, ...(pictures.length && { pictures }), ...(opts.withoutPictures && { withoutPictures: true }) });
+    return { ...placed, name: shot.name, missing };
+  };
+
+  return { guides, find, face, card, lay };
+}
+export type Shots = ReturnType<typeof createShots>;
+
+/** What laying a shot came to, for the save's result: the clips to revise it by, and anything that isn't as it was saved. */
+export function shotReport(laid: LaidShot) {
+  const content = laid.layers.filter(l => l.plays === "picture");
+  return {
+    shot: laid.name, from: round3(laid.from), to: round3(laid.to),
+    ...(content.length && { pictures: content.map(l => ({ trackId: l.trackId, clips: l.clipIds })) }),
+    ...(laid.cuts.length && { cuts: laid.cuts.map(c => `${c}: the video shows another layout there, so the move was left out`) }),
+    ...(laid.fitted && { fitted: `the presenter sits elsewhere in this recording: ${laid.fitted.cropped ? "the camera's crop was moved" : `x ${laid.fitted.here.x}, y ${laid.fitted.here.y}, scale ${laid.fitted.here.scale} instead of ${laid.fitted.saved.x}, ${laid.fitted.saved.y}, ${laid.fitted.saved.scale}`} so they land where the shot had them` }),
+    ...(laid.lengths.length && { lengths: laid.lengths.map(l => `${l.mediaId} lasts ${l.lasts} s and its place ${l.place} s`) }),
+    ...(laid.alsoOver.length && { alsoOver: laid.alsoOver }),
+    ...(laid.missing.length && { missing: `the style no longer has the design of ${laid.missing.map(m => `“${m}”`).join(", ")}, so it was left out` }),
+  };
+}
+
+/** The style's saved shots as a run reads them. */
+export function savedShotsSection(guide: Pick<ActiveStyleGuide, "graphics" | "shots">): string[] {
+  if (!guide.shots?.length) return [];
+  return [
+    "", "### Saved shots",
+    "Whole layouts the editor finished and kept, exactly: framing, moves, timing and the look of what is beside or over them. When a moment calls for one, lay it with timeline_propose `shots` instead of building it again; for its card or page, graphic_render with the same `shot`, `from` and `to` has the design, size and length, so give only what this moment shows. style_guide_get with `shot` shows its picture. Which moments take one is yours to judge, and so is departing from one when the footage needs it.",
+    ...guide.shots.map(s => {
+      // What the model fills in each time. The rest of a design is the look, already set.
+      const takes = s.layers.flatMap(l => {
+        const design = l.plays === "picture" && !l.fixed && l.graphicId ? styleGuideDesign(guide, l.graphicId) : undefined;
+        const names = design?.html ? extractGraphicSlots(design.html).map(f => f.name).filter(n => !(n in (l.fields ?? {}))) : [];
+        // The design's own note is said once, with the style's graphics, while the style still has it.
+        const listed = design && guide.graphics?.some(g => g.name === design.name);
+        return names.length ? [`“${l.name ?? "Its picture"}” takes ${names.join(", ")}${!listed && design!.usageRule ? ` (${design!.usageRule})` : ""}`] : [];
+      });
+      const shown = describeShot({ ...s, layers: s.layers.filter(l => !l.copy && !l.fixed) });
+      return `- “${s.name}”${s.when ? `: ${s.when}` : ""} (${shown.join("; ")})${takes.length ? `. ${takes.join("; ")}` : ""}`;
+    }),
+  ];
+}

@@ -21,6 +21,7 @@ import {
   renderPdfDocument,
   renderTimelineFrame,
   type GraphicCoverage,
+  type GraphicHold,
   type GraphicImageSample,
   type GraphicLegibilitySample,
   type ScarletCaptureMeta,
@@ -30,6 +31,8 @@ import {
   extractGraphicSlots,
   graphicEdgeMoves,
   instantiateGraphicTemplate,
+  readsItsLength,
+  styleGuideDesign,
   type GraphicRenderPending,
   type GraphicRenderRequest,
   type GraphicRenderResponse,
@@ -426,9 +429,7 @@ function resolveStyleGuideHtmlGraphic(
   const guide = ctx.repos.styleGuides.get(trimmedGuide)
     ?? ctx.repos.styleGuides.select("LOWER(name) = LOWER(?)", [slug])[0];
   if (!guide) throw notFound(`style guide ${quote(styleGuideRef)}`);
-  const trimmedGraphic = graphicRef.trim();
-  const graphic = guide.graphics.find(g => g.id === trimmedGraphic)
-    ?? guide.graphics.find(g => g.name.toLowerCase() === trimmedGraphic.toLowerCase());
+  const graphic = styleGuideDesign(guide, graphicRef);
   if (!graphic) {
     const known = guide.graphics.map(g => `${g.id} ("${g.name}")`).join(", ");
     throw notFound(`graphic ${quote(graphicRef)} in @${guide.name}${known ? ` (available: ${known})` : ""}`);
@@ -446,7 +447,7 @@ function resolveStyleGuideHtmlGraphic(
 async function computeGraphicRenderHash(
   folder: string,
   html: string,
-  params: { width: number; height: number; scale: number; fps: number; duration: number; outputScale: number; sourcePictures: string[] },
+  params: { width: number; height: number; scale: number; fps: number; duration: number; hold?: GraphicHold; outputScale: number; sourcePictures: string[] },
 ): Promise<string> {
   const hash = createHash("sha256");
   // Earlier renders can have lost brief moments of transparency between opacity samples.
@@ -988,6 +989,8 @@ interface PreparedProjectGraphic {
   outputScale: number;
   scale: number;
   duration: number;
+  /** A design whose timing is fixed, at another length than it was made for: the part it sits still in stretches. */
+  hold?: GraphicHold;
   resolvedHtml: string;
   captures: string[];
 }
@@ -1082,7 +1085,12 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
   } else {
     throw badRequest("missing_page", "Send the graphic's page as html, or pass styleGuideId and graphicId to instantiate a saved style graphic.");
   }
-  return { input, based, fromStyle, previous, design, fps, notices, width, height, outputScale, scale, duration, resolvedHtml, captures };
+  // A revision keeps the timing of the design it was drawn from, as long as the style still has it.
+  const guide = design && !fromStyle ? ctx.repos.styleGuides.get(design.styleGuideId) : undefined;
+  const saved = fromStyle?.graphic ?? (guide && styleGuideDesign(guide, design!.graphicId));
+  const hold = saved?.hold && saved.duration && saved.html && !readsItsLength(saved.html) && Math.abs(saved.duration - duration) > 1 / fps
+    ? { ...saved.hold, made: saved.duration } : undefined;
+  return { input, based, fromStyle, previous, design, fps, notices, width, height, outputScale, scale, duration, ...(hold && { hold }), resolvedHtml, captures };
 }
 
 function executePreparedGraphic(
@@ -1094,7 +1102,7 @@ function executePreparedGraphic(
   signal: AbortSignal,
   hooks?: GraphicExecutionHooks,
 ): Promise<GraphicRenderResponse> {
-  const { input, based, fromStyle, previous, design, fps, notices, width, height, outputScale, scale, duration, resolvedHtml, captures } = prepared;
+  const { input, based, fromStyle, previous, design, fps, notices, width, height, outputScale, scale, duration, hold, resolvedHtml, captures } = prepared;
   const o = input.options;
   return graphicLane(ctx).run(signal, async () => {
     checkAttempt();
@@ -1124,7 +1132,7 @@ function executePreparedGraphic(
         } catch { /* not a path inside the folder */ }
       }
       const sourcePictures = [...sources].sort();
-      const renderHash = fromStyle ? await computeGraphicRenderHash(folder, html, { width, height, scale, fps, duration, outputScale, sourcePictures }) : undefined;
+      const renderHash = fromStyle ? await computeGraphicRenderHash(folder, html, { width, height, scale, fps, duration, ...(hold && { hold }), outputScale, sourcePictures }) : undefined;
 
       // Reuse an identical ready style graphic already rendered in this project without launching Chrome or ffmpeg again.
       if (renderHash) {
@@ -1172,7 +1180,7 @@ function executePreparedGraphic(
       const noticed = new Map<string, string>();
       let fontChecks: ReturnType<typeof planGraphicChecks> | undefined;
       const drawn = await renderGraphic({
-        htmlFile: page, width, height, scale, fps, duration, output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal,
+        htmlFile: page, width, height, scale, fps, duration, ...(hold && { hold }), output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal,
         checkImages: (samples: GraphicImageSample[]) => {
           if (pictureCheck) checkSourcePictures(pictureCheck, outputScale, samples);
           readability.observeImages(samples);

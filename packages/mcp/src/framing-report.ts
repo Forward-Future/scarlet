@@ -243,7 +243,7 @@ const median = (values: number[]) => {
 
 /**
  * The stretches `after` frames that `before` framed otherwise: clips of a recording on one track, in a row, that the edit
- * added or whose transform or keyframes it changed, with the stretch they make together.
+ * added or whose transform or keyframes it changed, with the clip either side of them.
  */
 export function framingReport(before: Timeline | null, after: Timeline, media: readonly MediaAsset[], canvas: Size,
   readings: readonly ScreenReading[] = [], motion: readonly MotionSpan[] = [], beside?: BesideEvidence, smallTextUnder = SMALL_TEXT_PERCENT): FramedStretch[] {
@@ -258,13 +258,12 @@ export function framingReport(before: Timeline | null, after: Timeline, media: r
     const old = was.get(c.id);
     return old?.kind !== "media" || old.enabled === false || framing(old) !== framing(c);
   };
-  // A stretch whose edges the edit moved: trimmed at either end, or the recording turned off right beside it.
-  const edgesMoved = (run: readonly MediaClip[], track: Timeline["tracks"][number]) => {
-    const first = run[0]!, last = run.at(-1)!, from = first.timelineIn, to = clipEnd(last);
-    const a = was.get(first.id), b = was.get(last.id);
-    if ((a?.kind === "media" && a.sourceIn !== first.sourceIn) || (b?.kind === "media" && b.sourceOut !== last.sourceOut)) return true;
-    return track.clips.some(c => c.kind === "media" && c.mediaId === first.mediaId && c.enabled === false &&
-      (Math.abs(c.timelineIn - to) <= 0.05 || Math.abs(clipEnd(c) - from) <= 0.05) && (o => o?.kind === "media" && o.enabled !== false)(was.get(c.id)));
+  // A stretch whose edge the edit moved: trimmed there, or the recording turned off right beside it.
+  const edgeMoved = (run: readonly MediaClip[], side: "start" | "end", track: Timeline["tracks"][number]) => {
+    const clip = side === "start" ? run[0]! : run.at(-1)!, at = side === "start" ? clip.timelineIn : clipEnd(clip), old = was.get(clip.id);
+    if (old?.kind === "media" && (side === "start" ? old.sourceIn !== clip.sourceIn : old.sourceOut !== clip.sourceOut)) return true;
+    return track.clips.some(c => c.kind === "media" && c.mediaId === clip.mediaId && c.enabled === false &&
+      Math.abs((side === "start" ? clipEnd(c) : c.timelineIn) - at) <= 0.05 && (o => o?.kind === "media" && o.enabled !== false)(was.get(c.id)));
   };
   // The main picture is the lowest video track's. A recording whose sound doesn't play, laid above it and covering most
   // of the video, is shown in its place. The main picture can be silent too, beside a separate recorder's sound.
@@ -281,10 +280,24 @@ export function framingReport(before: Timeline | null, after: Timeline, media: r
     // A picture over the stretch, such as a camera inset, that the edit added, moved or sized anew changes what of it is seen.
     const coverChanged = (from: number, to: number) => layers.some(l => l.index > index && l.clip.timelineIn < to && clipEnd(l.clip) > from && changed(l.clip));
     const flush = () => {
-      const made = run.length && (run.some(changed) || edgesMoved(run, track) || coverChanged(run[0]!.timelineIn, clipEnd(run.at(-1)!))) ? stretch(run, track.id, index) : undefined;
-      // A picture that doesn't fill the video, such as a camera inset, has no frame to report, unless it is shown in place of the main picture.
-      if (made && ([...made.holds.map(h => h.frame), ...made.moves.map(m => m.toFrame)].some(f => f.length) || run.some(c => standsIn(c, index)))) out.push(made);
+      // Only what the edit touched, with a clip either side: one change in a camera that runs the whole video otherwise
+      // reported every framing in it, on every save (2026-12-14, 6,000 characters for eight seconds).
+      for (const part of before ? touched(run, track) : run.length ? [run] : []) {
+        const made = stretch(part, track.id, index);
+        // A picture that doesn't fill the video, such as a camera inset, has no frame to report, unless it is shown in place of the main picture.
+        if ([...made.holds.map(h => h.frame), ...made.moves.map(m => m.toFrame)].some(f => f.length) || part.some(c => standsIn(c, index))) out.push(made);
+      }
       run = [];
+    };
+    /** The parts of a stretch the edit changed, moved an edge of or changed the cover of, each with the clip before and after it. */
+    const touched = (clips: MediaClip[], own: Timeline["tracks"][number]): MediaClip[][] => {
+      const hit = clips.map((c, i) => changed(c) || coverChanged(c.timelineIn, clipEnd(c)) || i === 0 && edgeMoved(clips, "start", own) || i === clips.length - 1 && edgeMoved(clips, "end", own));
+      const parts: MediaClip[][] = [];
+      clips.forEach((clip, i) => {
+        if (!hit[i - 1] && !hit[i] && !hit[i + 1]) return;
+        if (parts.length && parts.at(-1)!.at(-1) === clips[i - 1]) parts.at(-1)!.push(clip); else parts.push([clip]);
+      });
+      return parts;
     };
     const clipCoveredWhole = (clip: MediaClip) => {
       const a = clip.timelineIn, b = clipEnd(clip);

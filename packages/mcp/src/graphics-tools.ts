@@ -42,6 +42,8 @@ import { clearanceOption, type CameraCheck } from "./graphic-clearance.js";
 import { graphicChecks, visualWords } from "./visual-cues.js";
 import { round3 } from "./analysis.js";
 import { percentBox } from "./mcp-schema.js";
+import type { Explained } from "./explained.js";
+import { ShotCheckInput, type ShotCard, type Shots, type ShotUse } from "./shots.js";
 import { errorText, json, notePreparing, type ToolRegistrar, type ToolResult } from "./tool-result.js";
 
 const TemplateField = z.union([
@@ -81,7 +83,13 @@ interface GraphicsDeps {
   /** Saved show-area bounds for in-memory `framing` previews. */
   recordingAreas?(mediaId: string, waitSeconds?: number): Promise<RecordingAreas | undefined>;
   errors?: Pick<SessionErrorHelpers, "withoutOnce" | "unavailableOnce">;
+  /** The editor's saved shots. */
+  shots?: Shots;
+  explained?: Explained;
 }
+
+/** A picture drawn for a saved shot, checked with the whole shot laid. `alone` when it is only part of the shot's stretch. */
+interface ShotCheck { use: ShotUse; card: ShotCard; version: string; alone?: { from: number; to: number } }
 
 const MAX_INLINE_GENERATED_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_SUBMIT_IMAGE_BYTES = 32 * 1024 * 1024;
@@ -199,6 +207,7 @@ export function registerGraphics(deps: GraphicsDeps) {
   const { tool, client } = deps;
   // Retain only the geometry across a queued render, never the pictures or timeline.
   const queuedChecks = new Map<string, CameraCheck>();
+  const queuedShots = new Map<string, ShotCheck>();
   const planDeps: PlanFramingDeps = {
     client, projectId: deps.projectId,
     recordingAreas: deps.recordingAreas ?? (async () => undefined),
@@ -258,6 +267,22 @@ export function registerGraphics(deps: GraphicsDeps) {
     return { fields, assets };
   }
 
+  /** The whole shot as it will play with a picture just drawn for it: its framing, copies, shade and card, moving together. */
+  const shotPictures = async (check: ShotCheck, mediaId: string, times: readonly number[]): Promise<ToolResult["content"]> => {
+    if (!deps.caps.images || !deps.shots) return [];
+    try {
+      const [base, { project }] = await Promise.all([deps.session.peekTimeline(check.version), deps.session.getProject()]);
+      const laid = await deps.shots.lay(base, project, { ...check.use, pictures: [{ mediaId, part: check.card.part, ...check.alone }] }, { found: check.card.found, withoutPictures: true });
+      const end = check.alone?.to ?? check.card.start + check.card.seconds, start = check.alone?.from ?? check.card.start;
+      const at = [...new Set(times.map(t => round3(Math.min(start + t, end - 1 / project.settings.fps))))];
+      const { pictures } = await client.timelinePictures(deps.projectId, { version: check.version, times: at, width: 960, ops: laid.ops });
+      return pictures.flatMap(p => [{ type: "text" as const, text: `“${check.card.found.shot.name}” at ${p.time.toFixed(2)} s:` }, { type: "image" as const, mimeType: "image/jpeg", data: p.jpeg }]);
+    } catch (err) {
+      deps.errors?.unavailableOnce?.("the picture of the whole shot", err);
+      return [];
+    }
+  };
+
   const checkPictures = (checks: GraphicRenderResponse["checks"]): ToolResult["content"] => {
     const content: ToolResult["content"] = [];
     if (!deps.caps.images) return content;
@@ -277,6 +302,7 @@ export function registerGraphics(deps: GraphicsDeps) {
     `Draw a motion graphic and add it to the project's media as a graphic with alpha, to place over the picture with timeline_propose (addClip of the returned mediaId on a video track above the footage; its clip can be shorter than the graphic). To use a saved HTML design from the active style, pass styleGuideId, graphicId, and fields (matching its listed slots, such as screenshot, image, headline, highlight, entryDuration or exitDuration — pass "" or [] to hide optional slots, pass {path} for a file in your task folder, or pass {mediaId, t, area?} to pull a full-native-resolution lossless PNG directly from a project screen recording or camera; when offered, match entryDuration and exitDuration to the camera glides in seconds, including both in the render length. Use 0 for a hard cut with no glide) or replacements (for custom templates without named slots) and omit html: Scarlet fills the saved template on the server so its exact brand geometry, masking, and motion stay intact without redrawing from scratch, and reuses an identical already-rendered graphic automatically. Saved designs keep the project's frame rate automatically (static holds render fast without lowering fps) and keep their layout and entrance motion intact. A saved template holds what its slots hold: pass "" or [] for a slot the content doesn't fill, pass custom html when no saved template fits, and control a saved template through its named fields such as exitDuration: 0 rather than replacing script code. A real picture reaches a slot or a page from a project recording (screen_text finds it, then {mediaId, t, area} or media_frame) or from the live page (web_capture). For a custom graphic with no saved template, send the page as html: a complete HTML document laid out at the project's size (or width/height, the page's own pixels; a revision or style template keeps its page's) and drawn at the video's resolution either way, so text and shapes stay sharp. Keep the outer canvas transparent where the footage should show through, or use an opaque background for full-screen graphics — using viewport units or the frame's pixels. Scarlet refuses a page that can't be seen as drawn: a custom page whose animation (window.scarletSeek or CSS/Web Animations) renders every frame the same, a highlight with too little contrast to see, or a picture enlarged past its pixels. What it notices about how the page sits over the footage (text with nothing behind it, crops apart from one another, a page cut into a thin strip, a box of text with no picture in it, a dark box with nothing setting it apart) comes back in problems for you to weigh against the editor's skills and style. Time: CSS @keyframes animations, Web Animations and SVG animations are paused and set to each frame's time. A page that drives its own clock (canvas, Lottie, procedural DOM/SVG) defines window.scarletSeek(seconds), called before each frame, which may return a promise. Scarlet draws parts of the graphic in parallel tabs, each starting partway through, so window.scarletSeek(seconds) must be deterministic and stateless: compute every visual property (opacity, transform, active beat, counts) directly from seconds instead of relying on CSS transition, incremental previous-frame state, or requestAnimationFrame/setInterval loops. Fonts load from @font-face rules or installed fonts. Link fonts and pictures by absolute path or file URL (an attachment's path works)${deps.caps.files ? " or, with path, by a path relative to the page" : ""}; Scarlet keeps them with the graphic. To revise a rendered graphic, pass basedOn with fields or text replacements, then point the clip at the new mediaId (updateClip). Only custom pages accept revised html with basedOn. For another layout use a new page or saved design. For a different length, render it again with the new duration (or trim sourceIn/sourceOut on a steady hold): timeline_propose refuses changing speed on rendered graphics because time-stretching skips or repeats their frames and makes motion stutter. Returns the mediaId, the page's path, the box the graphic covers at a few moments (fractions of the frame, left/top/right/bottom), errors the page raised and files it couldn't load${deps.caps.images ? ", and pictures of those moments over the edit at checkAt (pass optional `framing` to preview the graphic over a planned camera side-shift or zoom privately without saving to the live timeline, then pass the same `framing` to timeline_propose when placing the graphic)" : ""}. Long or queued renders keep running on the server and return status "queued" or "rendering" with a jobId instead of timing out — pass that jobId back to graphic_render to collect the finished graphic without re-rendering. A page whose text asks for a font that isn't installed or loaded is not added: missingFonts names each, and installedFonts lists common families this machine has. When the editor named the font, in their words or the style guide, ask them with task_question whether they will add its file or which installed font to use; never substitute it yourself. A font only you chose: pick an installed one and render again.`,
     {
       jobId: z.string().trim().min(1).optional().describe("A queued or in-progress graphic render id returned by an earlier graphic_render call, to wait for its finished result"),
+      ...(deps.shots && { shot: ShotCheckInput.optional().describe("Draw the card or page of one of the editor's saved shots, for the stretch it will be laid over, in place of styleGuideId, graphicId, duration, checkAt and framing: the shot has its design, settings and length, so `fields` needs only what this moment shows. The pictures returned are the whole shot as it will play. Then lay it with timeline_propose `shots`. graphicId names which picture, when the shot has several; html, path or basedOn draws that picture another way. For one of several pictures in turn, give checkAt and duration") }),
       styleGuideId: z.string().trim().min(1).max(120).optional().describe("Library style guide id (or @name) owning graphicId — instantiates the saved HTML template server-side without sending html"),
       graphicId: z.string().trim().min(1).max(120).optional().describe("Saved HTML graphic id (or name) inside styleGuideId"),
       fields: z.record(TemplateField).optional().describe("Slot values to fill into the saved style graphic (or basedOn graphic), e.g. headline, excerpt, highlight (string or string[]), ticker, duration-synced highlightStart/highlightEnd, entryDuration and exitDuration (seconds, when offered by the design, 0 for a cut); pass \"\" or [] to hide an optional slot. For a picture saved in the task folder pass {path: 'capture.png'} (including for web_capture or media_frame output), or pass {mediaId, t, area?} to pull a full-native-resolution lossless PNG directly from a project screen recording or camera without writing temp files. Plain strings remain literal. Supply original images or high-resolution web_capture files. A crop with too few pixels for its saved layout returns the visible and required sizes so you can recapture or reframe"),
@@ -298,20 +324,47 @@ export function registerGraphics(deps: GraphicsDeps) {
       checkTimes: z.array(z.number().nonnegative()).max(6).optional().describe("Seconds into the graphic to check. Defaults include holds and camera moves at the edges."),
     },
     async (args) => {
-      const { jobId, styleGuideId, graphicId, fields, replacements, html, basedOn, duration, width, height, fps, name, checkAt, framing, checkTimes, keepClear } = args;
+      const { jobId, replacements, html, basedOn, width, height, fps, name, framing, checkTimes, keepClear } = args;
+      let { styleGuideId, graphicId, fields, duration, checkAt } = args;
+      const shot = (args as { shot?: ShotUse }).shot;
       const path = (args as { path?: string }).path;
       const extraAssets = (args as { assets?: string[] }).assets;
       const waitSeconds = deps.waitLeft ? deps.waitLeft(20, 200) : 200;
       let outcome;
       let camera = jobId ? queuedChecks.get(jobId) : undefined;
+      let shotCheck = jobId ? queuedShots.get(jobId) : undefined;
       let previewCameraMotion: CameraMotionIssue[] = [];
       if (jobId) {
-        if (html !== undefined || path !== undefined || styleGuideId !== undefined || graphicId !== undefined || basedOn !== undefined || framing !== undefined || keepClear !== undefined) {
+        if (html !== undefined || path !== undefined || styleGuideId !== undefined || graphicId !== undefined || basedOn !== undefined || framing !== undefined || keepClear !== undefined || shot !== undefined) {
           return errorText("Pass jobId by itself to wait for a graphic render already in progress.");
         }
         outcome = await client.waitGraphicRender(deps.projectId, jobId, waitSeconds);
       } else {
         if (html !== undefined && path !== undefined) return errorText("Send html or path, not both.");
+        let shotOps: Array<Record<string, unknown>> | undefined;
+        if (shot && deps.shots) {
+          if (styleGuideId || framing || keepClear) return errorText("A saved shot has its own design and framing: pass shot without styleGuideId, framing or keepClear.");
+          const [{ project }, base] = await Promise.all([deps.session.getProject(), deps.session.headTimelineOrNull()]);
+          if (!base || base.version === "draft") return errorText("There is no saved timeline to lay a shot on yet.");
+          const card = await deps.shots.card(base, project, shot, graphicId), from = checkAt ?? card.start;
+          const drawnAnotherWay = html !== undefined || path !== undefined || basedOn !== undefined;
+          graphicId = undefined;
+          if (!drawnAnotherWay) {
+            if (!card.graphicId) return errorText(`“${card.part}” in “${card.found.shot.name}” is any image or clip, with no design to draw. Give its mediaId in timeline_propose \`shots[].pictures\`, or draw a page for it here with html.`);
+            styleGuideId = card.found.guide.id;
+            graphicId = card.graphicId;
+            fields = { ...card.fields, ...fields };
+          }
+          if (checkAt !== undefined || duration !== undefined) {
+            const last = round3(card.start + card.seconds);
+            if (from >= last || from < card.start - 0.05) return errorText(`checkAt must fall in that picture's place in the shot, ${card.start}–${last} s.`);
+            shotCheck = { use: shot, card, version: base.version, alone: { from, to: Math.min(last, from + (duration ?? last - from)) } };
+            duration ??= round3(last - from);
+          } else shotCheck = { use: shot, card, version: base.version };
+          duration ??= card.seconds;
+          checkAt = from;
+          shotOps = card.ops as Array<Record<string, unknown>>;
+        }
         if ((styleGuideId && !graphicId) || (!styleGuideId && graphicId)) {
           return errorText("Pass both styleGuideId and graphicId to instantiate a saved style graphic.");
         }
@@ -320,8 +373,8 @@ export function registerGraphics(deps: GraphicsDeps) {
         }
         const page = path ? await pageFromArtifact(path, extraAssets) : undefined;
         const pictures = fields && await picturesInFields(fields);
-        let checkOps: Array<Record<string, unknown>> | undefined;
-        let checkVersion: string | undefined;
+        let checkOps = shotOps;
+        let checkVersion = shotCheck?.version;
         if (framing) {
           const [{ project }, base] = await Promise.all([deps.session.getProject(), deps.session.headTimelineOrNull()]);
           if (!base || base.version === "draft") {
@@ -348,7 +401,8 @@ export function registerGraphics(deps: GraphicsDeps) {
           checkAt: checkAt ?? playhead ?? 0,
           ...(checkVersion && { checkVersion }),
           ...(checkOps?.length && { checkOps }),
-          pictures: deps.caps.images,
+          // A shot is shown whole, once its picture is drawn.
+          pictures: deps.caps.images && !shotCheck,
           provenance: { name: deps.author.name, model: deps.author.model },
         }));
         const source = page?.html ?? html;
@@ -362,6 +416,10 @@ export function registerGraphics(deps: GraphicsDeps) {
           if (queuedChecks.size >= 32) queuedChecks.delete(queuedChecks.keys().next().value!);
           queuedChecks.set(outcome.jobId, camera);
         }
+        if (shotCheck && !jobId) {
+          if (queuedShots.size >= 32) queuedShots.delete(queuedShots.keys().next().value!);
+          queuedShots.set(outcome.jobId, shotCheck);
+        }
         notePreparing();
         const detail = outcome.status === "queued"
           ? `Queued for graphic rendering (#${outcome.queuePosition} in line; ${outcome.elapsedSeconds} s elapsed).`
@@ -371,9 +429,10 @@ export function registerGraphics(deps: GraphicsDeps) {
           next: `${detail} No work was lost and it continues on the server. Carry on with other work, then call graphic_render with { jobId: ${JSON.stringify(outcome.jobId)} } to collect the finished graphic.`,
         });
       }
-      if (jobId) queuedChecks.delete(jobId);
+      if (jobId) { queuedChecks.delete(jobId); queuedShots.delete(jobId); }
       const result = outcome;
-      const checks = result.checks.map(({ jpeg: _jpeg, backgroundJpeg: _background, ...c }) => c);
+      // In a shot the picture has its own place and move, so its box on its own page says nothing of where it lands.
+      const checks = result.checks.map(({ jpeg: _jpeg, backgroundJpeg: _background, ...c }) => shotCheck ? { time: c.time } as typeof c : c);
       const overlap = checks.flatMap(c => (c.coveredPercent ?? []).flatMap((percent, i) => percent > 0
         ? [`At +${c.time} s, solid graphic pixels cover ${percent}% of keepClear area ${i + 1}.`] : []));
       const problems = [...result.problems, ...overlap];
@@ -387,7 +446,7 @@ export function registerGraphics(deps: GraphicsDeps) {
         }).catch(() => undefined) : undefined;
       const alternative = camera && result.media && !result.media.graphic?.fullFrame && overlap.length
         ? clearanceOption(camera, result) : undefined;
-      const extra: ToolResult["content"] = [];
+      const extra: ToolResult["content"] = shotCheck && result.media ? await shotPictures(shotCheck, result.media.id, checks.map(c => c.time)) : [];
       let option;
       if (alternative && version && from !== undefined && result.media) {
         // Render on the exact version used for the original check. Never change the live cut.
@@ -416,9 +475,9 @@ export function registerGraphics(deps: GraphicsDeps) {
         ...(result.media ? { mediaId: result.media.id, name: result.media.name, source: result.source } : { added: false }),
         ...(result.reused && { reused: true }),
         duration: result.duration, width: result.width, height: result.height, fps: result.fps,
-        ...(fadesOut && {
+        ...(fadesOut && !shotCheck && {
           fadesOut: true,
-          fadesOutNote: "The rendered picture clears at the end. Check how it moves during a smooth camera transition back to full screen. To replace a built-in fade with a slide, use fields.exitDuration: 0 when available and animate the clip with position keyframes, or check slideExitOption on the saved insert. For a hard cut, disable or trim the fade so the graphic survives at full presence until the cut.",
+          fadesOutNext: "The rendered picture clears at the end. Check how it moves during a smooth camera transition back to full screen. To replace a built-in fade with a slide, use fields.exitDuration: 0 when available and animate the clip with position keyframes, or check slideExitOption on the saved insert. For a hard cut, disable or trim the fade so the graphic survives at full presence until the cut.",
         }),
         ...(result.missingFonts.length && { missingFonts: result.missingFonts, ...(result.installedFonts && { installedFonts: result.installedFonts }),
           next: "Not added. A font the editor named: ask them whether they will add its file or which installed font to use. A font you chose: use an installed one." }),
@@ -426,12 +485,15 @@ export function registerGraphics(deps: GraphicsDeps) {
         ...(option && { clearanceOption: option }),
         ...(previewCameraMotion.length && { cameraMotion: previewCameraMotion.slice(0, 20), cameraMotionNext: CAMERA_MOTION_NEXT }),
         ...(result.keepClear && { keepClear: result.keepClear }),
-        ...(!result.media?.graphic?.fullFrame && result.checks.some(c => c.backgroundJpeg || c.coveredPercent) && {
-          clearance: "For a graphic meant to sit beside the speaker, compare the pictures with and without it. Check the whole speaker, including shoulders, hands and mic. opaqueBox bounds solid pixels in frame fractions. coveredPercent measures actual overlap with each keepClear area in order. If anything is covered unintentionally, adjust framing or layout and check again through the move and hold.",
+        ...(shotCheck && result.media && { shot: { name: shotCheck.card.found.shot.name, ...(Object.values(shotCheck.card.fields ?? {}).some(Boolean) && { savedSettings: Object.fromEntries(Object.entries(shotCheck.card.fields!).filter(([, v]) => v)) }),
+          ...(Object.keys(shotCheck.card.cuts).length && { cuts: { ...shotCheck.card.cuts, note: "The camera cuts straight to the shot (in) or away from it (out) here, so the picture should be there from its first frame, or stay to its last: use the design's own settings for that." } }),
+          next: `Lay it with timeline_propose shots: [{ shot, from: ${shotCheck.use.from}, to: ${shotCheck.use.to}, pictures: [${JSON.stringify(result.media.id)}] }].` } }),
+        ...(!shotCheck && !result.media?.graphic?.fullFrame && result.checks.some(c => c.backgroundJpeg || c.coveredPercent) && {
+          clearanceNext: "For a graphic meant to sit beside the speaker, compare the pictures with and without it. Check the whole speaker, including shoulders, hands and mic. opaqueBox bounds solid pixels in frame fractions. coveredPercent measures actual overlap with each keepClear area in order. If anything is covered unintentionally, adjust framing or layout and check again through the move and hold.",
         }),
         checks, ...(result.checkAt !== undefined && { checkAt: result.checkAt }), renderSeconds: round3(result.renderMs / 1000),
       };
-      return { content: [{ type: "text", text: JSON.stringify(summary) }, ...checkPictures(result.checks), ...extra] };
+      return { content: [{ type: "text", text: JSON.stringify(deps.explained ? deps.explained(summary) : summary) }, ...checkPictures(result.checks), ...extra] };
     },
   );
 

@@ -418,7 +418,7 @@ export function savePromptSnapshot(ctx: Ctx, taskId: string, systemPrompt: strin
 function unknownGraphics(ctx: Ctx, task: Task, activeSkills: readonly Skill[]): { unknownGraphics?: string[] } {
   const named = [...new Set(task.instruction.match(/\bgfx_[A-Za-z0-9_-]+/g) ?? [])];
   if (!named.length) return {};
-  const known = new Set(resolvePromptStyleGuides(ctx, task, activeSkills).flatMap(g => g.graphics.map(gr => gr.id)));
+  const known = new Set(resolvePromptStyleGuides(ctx, task, activeSkills).flatMap(g => [...g.graphics, ...(g.shots ?? []).flatMap(shot => shot.designs ?? [])].map(gr => gr.id)));
   const unknown = named.filter(id => !known.has(id));
   return unknown.length ? { unknownGraphics: unknown } : {};
 }

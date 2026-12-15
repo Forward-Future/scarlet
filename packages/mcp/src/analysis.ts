@@ -393,7 +393,9 @@ export function summarizeProject(project: Project, timeline: Timeline | null, br
     `Project "${project.name}" (${project.id}) — ${s.width}x${s.height} ${s.aspect} @ ${s.fps} fps, head version ${project.head ?? "none"}`,
     `Media (${project.media.length}):`,
   ];
+  const drawn = drawnMedia(project.media, timeline);
   for (const m of project.media) {
+    if (drawn.has(m.id)) continue;
     const dur = m.duration !== undefined ? `${m.duration.toFixed(2)} s` : "duration unknown";
     const extra = [
       m.fps ? `${m.fps} fps` : "",
@@ -407,10 +409,23 @@ export function summarizeProject(project: Project, timeline: Timeline | null, br
       .join(", ");
     lines.push(`  ${m.id} ${m.kind} "${m.name}" ${dur}${extra ? ` (${extra})` : ""}${mediaWords(m, brief?.requestedAt, brief?.taskId)}`);
   }
+  if (drawn.size) {
+    const used = [...drawn.values()].filter(Boolean).length;
+    lines.push(`  ${drawn.size} graphics Scarlet drew: ${used} in the video (timeline_get names each where it plays) and ${drawn.size - used} that no clip plays, earlier takes and any not placed yet (project_get \`drafts\` lists them)`);
+  }
   if (timeline) lines.push(summarizeTimeline(timeline, s.fps, brief));
   // The empty timeline's tracks are stated: three passes in three began by adding a video track "v1" and were refused.
   else lines.push("No timeline yet. The first edit starts from an empty one that already has a video track v1 and an audio track a1.");
   return lines.join("\n");
+}
+
+/**
+ * The graphics Scarlet drew, and whether the video plays each. An edit draws a card several times over, and every take
+ * stayed in the list a request starts from: 89 files, 77,000 characters, on a video with two recordings (2026-12-14).
+ */
+export function drawnMedia(media: readonly MediaAsset[], timeline: Timeline | null): Map<string, boolean> {
+  const played = new Set(timeline?.tracks.flatMap(t => t.clips.flatMap(c => c.kind === "media" ? [c.mediaId] : [])));
+  return new Map(media.filter(m => m.kind === "graphic" && m.graphic && m.provenance?.by === "agent").map(m => [m.id, played.has(m.id)]));
 }
 
 /** A file brought in while Scarlet worked or while the request waited. Files this request imported belong to it. */

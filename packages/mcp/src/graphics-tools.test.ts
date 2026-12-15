@@ -117,7 +117,7 @@ describe("graphic_render", () => {
     const options = JSON.parse(String((sentTo("POST /projects/prj_1/graphics")[0]!.init!.body as FormData).get("options")));
     expect(options.keepClear).toEqual(keepClear);
     expect(firstJson(result)).toMatchObject({ keepClear, checks: [{ time: 1, opaqueBox, coveredPercent: [0, 37.5] }] });
-    expect(firstJson(result).clearance).toContain("shoulders");
+    expect(firstJson(result).clearanceNext).toContain("shoulders");
     expect(firstJson(result).problems).toEqual(["At +1 s, solid graphic pixels cover 37.5% of keepClear area 2."]);
     expect(texts(result).join(" ")).not.toMatch(/YmFzZQ==|Y2FyZA==/);
     expect(images(result)).toEqual(["YmFzZQ==", "Y2FyZA=="]);
@@ -190,7 +190,7 @@ describe("graphic_render", () => {
     const c = await connect();
     const result = await call(c, "graphic_render", { html: "<p>Cutaway</p>", duration: 3 });
     expect(result.isError).toBeFalsy();
-    expect(firstJson(result).clearance).toBeUndefined();
+    expect(firstJson(result).clearanceNext).toBeUndefined();
   });
 
   it("reads the same cut the preview was drawn over and includes words after the card leaves", async () => {
@@ -353,16 +353,16 @@ describe("graphic_render", () => {
     expect(conflict.isError).toBe(true);
   });
 
-  it("surfaces fadesOut and fadesOutNote when a rendered graphic fades out before its final frame", async () => {
+  it("surfaces fadesOut and fadesOutNext when a rendered graphic fades out before its final frame", async () => {
     routes["POST /projects/prj_1/graphics"] = () => renderResult({
       media: { id: "med_gfx", name: "Lower third", kind: "graphic", graphic: { source: "graphics/med_gfx/index.html", fadesOut: true } },
     });
     const c = await connect();
     const out = firstJson(await call(c, "graphic_render", { html: "<p>fade</p>", name: "Lower third", duration: 4 }));
     expect(out.fadesOut).toBe(true);
-    expect(out.fadesOutNote).toContain("smooth camera transition back to full screen");
-    expect(out.fadesOutNote).toContain("replace a built-in fade with a slide");
-    expect(out.fadesOutNote).toContain("survives at full presence until the cut");
+    expect(out.fadesOutNext).toContain("smooth camera transition back to full screen");
+    expect(out.fadesOutNext).toContain("replace a built-in fade with a slide");
+    expect(out.fadesOutNext).toContain("survives at full presence until the cut");
   });
 });
 

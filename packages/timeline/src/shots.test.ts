@@ -38,7 +38,7 @@ function sideShot(): Timeline {
 const reading = () => readShot(sideShot(), media, { from: 5, to: 15, canvas, camera: "cam", screen: "scr" });
 const shot = (layers = reading().layers.map(l => l.name === "shade" ? { ...l, fixed: true, graphicId: "gfx_shade" } : l)) => ({ id: "shot_side", name: "Me beside a card", layers });
 const place = (tl: Timeline, from: number, to: number, extra: Partial<PlaceShotOptions> = {}, which = shot()) =>
-  placeShot(tl, media, which, { from, to, canvas, camera: "cam", screen: "scr", drawn: { 2: "shade" }, pictures: [{ mediaId: "other" }], ...extra });
+  placeShot(tl, media, which, { from, to, canvas, camera: "cam", screen: "scr", drawn: { 2: { mediaId: "shade" } }, pictures: [{ mediaId: "other" }], ...extra });
 const on = (tl: Timeline, trackId: string, from: number, to: number) => tl.tracks.find(t => t.id === trackId)!.clips.filter((c): c is MediaClip => c.kind === "media" && c.timelineIn < to - 1e-3 && clipEnd(c) > from + 1e-3);
 /** Where a clip's framing is at a second of the video. */
 const at = (c: MediaClip, t: number) => {
@@ -142,7 +142,7 @@ describe("laying a shot", () => {
   it("shows several pictures in turn, and says when one is shorter than its place", () => {
     const r = place(sideShot(), 25, 40, { pictures: [{ mediaId: "card" }, { mediaId: "other", from: 34 }] });
     expect(on(r.timeline, r.layers[3]!.trackId, 25, 40).map(c => [c.mediaId, c.timelineIn, clipEnd(c)])).toEqual([["card", 25, 34], ["other", 34, 40]]);
-    expect(r.lengths).toEqual([{ mediaId: "shade", lasts: 10, place: 15 }, { mediaId: "card", lasts: 10, place: 9 }]);
+    expect(r.lengths).toEqual([{ mediaId: "card", lasts: 10, place: 9 }]);
   });
 
   it("puts a page under the corner camera and over a screen recording, wherever there is a free track", () => {
@@ -215,9 +215,10 @@ describe("fitting a shot to where the presenter sits", () => {
 
   it("finds the usual face through short looks, and none where two people share the picture", () => {
     const look = (track: number, start: number, x: number) => ({ track, start, end: start + 5, box: [x, 0.2, x + 0.16, 0.5] });
-    expect(usualFace([look(1, 0, 0.42), look(2, 10, 0.43), look(3, 20, 0.41)])).toEqual([0.42, 0.2, 0.58, 0.5]);
-    expect(usualFace([look(1, 0, 0.2), look(2, 0, 0.7), look(1, 10, 0.2), look(2, 10, 0.7)])).toBeUndefined();
-    expect(usualFace([{ track: 1, start: 0, end: 1, box: [0.4, 0.2, 0.5, 0.5] }])).toBeUndefined();
+    expect(usualFace([look(1, 0, 0.42), look(2, 10, 0.43), look(3, 20, 0.41)], 18)).toEqual([0.42, 0.2, 0.58, 0.5]);
+    expect(usualFace([look(1, 0, 0.2), look(2, 0, 0.7), look(1, 10, 0.2), look(2, 10, 0.7)], 12)).toBeUndefined();
+    // A face in a picture on a page the screen recording scrolls past.
+    expect(usualFace([look(1, 0, 0.42)], 48)).toBeUndefined();
     expect(faceStretches(800)).toHaveLength(8);
     expect(faceStretches(30)).toEqual([{ from: 0, to: 30 }]);
   });

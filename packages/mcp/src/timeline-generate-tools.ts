@@ -206,7 +206,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
         }
       }
       const content: ToolResult["content"] = [...(saved?.content ?? []),
-        { type: "text", text: JSON.stringify({ ...(preview && { preview: true, saved: false }), mediaId, clips: plan.clips, ...(plan.insetClips && { insetClips: plan.insetClips }),
+        { type: "text", text: JSON.stringify(proposePipeline.explained({ ...(preview && { preview: true, saved: false }), mediaId, clips: plan.clips, ...(plan.insetClips && { insetClips: plan.insetClips }),
           ...(plan.snappedEdges.length && {
             snappedEdges: plan.snappedEdges,
             snappedEdgesNext: "Scarlet snapped each time in snappedEdges onto the nearest clip or cover cut so rounded times don't flash 1 frame of the previous framing or split sub-frame slivers. Check the before/at-cut pictures below and watch a short window across any snapped cut whose motion or timing matters (with watch_video or watch, using slow up to 30 for frame-by-frame playback) to confirm the snap makes sense — if a snap landed on the wrong shot or timing, adjust it.",
@@ -216,7 +216,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
           ...(acrossChange.length && { movesAcrossScreenChange: acrossChange }),
           ...(previewCameraMotion.length && { cameraMotion: previewCameraMotion.slice(0, 20), cameraMotionNext: CAMERA_MOTION_NEXT }),
           video: `${project.settings.width}x${project.settings.height}`, framings: report,
-          ...(unread && { textUnread: `The recording's text at ${unread} of these frames isn't read yet. It is being read now: a later call, or a preview, reports it.` }) }) }];
+          ...(unread && { textUnread: `The recording's text at ${unread} of these frames isn't read yet. It is being read now: a later call, or a preview, reports it.` }) })) }];
       if (caps.images && !saved?.isError) {
         const shown = plan.frames.map((f, index) => ({ f, index })).slice(picturesFrom, picturesFrom + FRAMING_PICTURES);
         // The picture a moment after the frame settles, and before it gives way to the next.

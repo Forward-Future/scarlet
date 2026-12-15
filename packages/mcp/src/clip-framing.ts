@@ -315,11 +315,13 @@ export function pictureBeneathShows(before: Timeline | null, after: Timeline, me
         let beneath: string | undefined;
         for (const [side, gap] of open) {
           const s0 = strip(side);
-          const shows = under.find(u => {
+          // The topmost picture reaching into the strip is the one that shows there.
+          const shows = under.findLast(u => {
             const [ul, ut, ur, ub] = pictureBox(u, at - u.timelineIn, size(u), canvas);
             return Math.min(ur, s0[2]) - Math.max(ul, s0[0]) >= halfPixel(side) && Math.min(ub, s0[3]) - Math.max(ut, s0[1]) >= halfPixel(side);
           });
-          if (!shows) continue;
+          // The same recording at the same moment, mirrored, is laid there to fill the edge the camera leaves as it moves aside.
+          if (!shows || shows.mediaId === clip.mediaId && !!shows.transform?.flipX !== !!clip.transform?.flipX) continue;
           shownGaps[side] = gap;
           beneath ??= shows.mediaId;
         }

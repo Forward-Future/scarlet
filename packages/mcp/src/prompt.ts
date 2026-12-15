@@ -9,6 +9,7 @@ import { canImportRequestedMedia, PROMPT_SUGGESTION_MAX, PROMPT_SUGGESTION_PREFI
 import type { CaptionStyle, Change, Note, Project, Timeline, TimelineDiff } from "@scarlet/timeline";
 import { clipById, describeDiff, formatTimecode } from "@scarlet/timeline";
 import { summarizeProject } from "./analysis.js";
+import { savedShotsSection } from "./shots.js";
 
 export interface InstructionCheckContext {
   asked: string;
@@ -452,6 +453,7 @@ function libraryStyleGuidesSection(guides: NonNullable<PromptContext["librarySty
         }),
       );
     }
+    lines.push(...savedShotsSection(g));
     if (g.sounds?.length) {
       lines.push(
         "",

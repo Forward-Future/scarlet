@@ -1220,10 +1220,10 @@ describe("timeline_propose", () => {
     expect(textOf(r)).toContain("clip does_not_exist not found");
   });
 
-  it("requires operations, a replacement timeline or framing", async () => {
+  it("requires operations, a replacement timeline, framing or shots", async () => {
     const r = (await client.callTool({ name: "timeline_propose", arguments: { intent: "requested", description: "x" } })) as CallToolResult;
     expect(r.isError).toBe(true);
-    expect(textOf(r)).toContain("or `framing`");
+    expect(textOf(r)).toContain("`framing` or `shots`");
   });
 
   it("names a picture an insert shows briefly where the recording it comes from cuts to another window and back", async () => {
