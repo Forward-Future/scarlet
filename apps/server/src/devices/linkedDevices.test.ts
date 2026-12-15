@@ -4098,6 +4098,7 @@ it("lets only a local editor manage a Scarlet Server over the same account", asy
   const editor = { baseUrl: computer.baseUrl, token: editorToken(computer.ctx) };
   const path = "/server/" + server.links.id;
   expect((await deviceRequest(computer, path)).status).toBe(403);
+  expect((await deviceRequest(computer, "/server-candidates")).status).toBe(403);
   expect((await deviceRequest(computer, "/install-server", "POST", { host: "server" })).status).toBe(403);
   expect((await deviceRequest(editor, "/install-server", "POST", { host: "-V" })).status).toBe(400);
   expect(await (await deviceRequest(editor, path)).json()).toMatchObject({ automatic: true, phase: "ready", renders: 0 });

@@ -13,6 +13,7 @@ import { localPath } from "../services/requestedMedia.js";
 import { canBrowseVideoFolders } from "./libraryAccess.js";
 import type { MediaAccess } from "./mediaImportAccess.js";
 import { fileUpload, isLink } from "../devices/sends.js";
+import { serverCandidates } from "../devices/serverCandidates.js";
 import { InstallHost, installServer, ServerAction, ServerStatus } from "../devices/scarletServer.js";
 import { DeviceId, readReply } from "../devices/transport.js";
 import { Id } from "../devices/files.js";
@@ -45,10 +46,26 @@ export function deviceRoutes(ctx: Ctx, access: MediaAccess) {
   };
   // Bound the live Tailscale status wait so slow helper startup (such as Windows cold boot) still reports remembered peers immediately.
   r.get("/", async c => view(c, await devices(ctx).view({ maxWaitMs: 300 })));
+  async function discover(c: Context<AppEnv>) {
+    if (!c.var.editor || fromLinkedComputer()) throw forbidden();
+    const view = await devices(ctx).view();
+    if (view.state !== "on" || !view.account) throw forbidden("Sign in to Tailscale first.");
+    return serverCandidates(view.account);
+  }
+  r.get("/server-candidates", async c => {
+    const list = await discover(c);
+    return c.json(list.map(({ id, name, ip, online }) => ({ id, name, ip, online })));
+  });
   r.post("/install-server", async c => {
     if (!c.var.editor) throw forbidden("Only the local editor can install Scarlet Server.");
-    const { host } = await jsonBody(c, InstallHost);
-    return c.json(await installServer(host));
+    const request = await jsonBody(c, z.union([InstallHost, z.object({
+      id: z.string().min(1).max(128), ip: z.string().ip({ version: "v4" }),
+      user: z.string().regex(/^[a-zA-Z0-9_][\w.-]{0,63}$/),
+    }).strict()]));
+    if ("host" in request) return c.json(await installServer(request.host));
+    const target = (await discover(c)).find(p => p.id === request.id && p.ip === request.ip && p.online);
+    if (!target) throw badRequest("server_missing", "This computer is no longer available. Refresh and try again.");
+    return c.json(await installServer(request.user + "@" + target.ip, target.keys));
   });
   r.on(["GET", "POST"], "/server/:id", async c => {
     if (!c.var.editor) throw forbidden("Only the local editor can manage Scarlet Server.");

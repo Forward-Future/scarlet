@@ -23,6 +23,10 @@ vi.mock("../../lib/linkedDevices", () => ({
   deviceCall: vi.fn(async (path: string, method = "GET", body?: unknown) => {
     state.calls.push(method + " " + path);
     if (body !== undefined) state.bodies.push(body);
+    if (path === "/server-candidates") return [
+      { id: "a", name: "Station", ip: "100.70.0.1", online: true },
+      { id: "b", name: "Spark", ip: "100.70.0.2", online: false },
+    ];
     if (path === "/install-server") return { id: studio.id, name: "Office", authURL: "https://login.tailscale.com/a/setup" };
     if (path.startsWith("/server/")) return { automatic: true, phase: "ready", version: "1.2.3", free: 30e9, tasks: 0, renders: 2, transcription: true };
     return path === "/sign-in" ? { ...state.view, state: "signingIn", authURL: "https://login.tailscale.com/a/abc" } : state.view;
@@ -324,6 +328,17 @@ it("keeps a cold computer list visible and offers a retry on failure", async () 
   expect(text()).toContain(state.readError);
   await act(async () => button("Retry")!.click());
   expect(state.refresh).toHaveBeenCalledOnce();
+});
+
+it("discovers Linux servers when expanded and installs only the selected online machine", async () => {
+  await show({ state: "on", account: "editor@example.com", device, peers: [] });
+  expect(state.calls).not.toContain("GET /server-candidates");
+  const setup = el.querySelector<HTMLInputElement>("#server-ssh")!.closest("details")!;
+  await act(async () => { setup.open = true; setup.dispatchEvent(new Event("toggle")); });
+  expect(el.querySelector<HTMLButtonElement>('[aria-label="Install Scarlet on Spark"]')?.disabled).toBe(true);
+  await act(async () => el.querySelector<HTMLButtonElement>('[aria-label="Install Scarlet on Station"]')!.click());
+  expect(state.bodies).toEqual([{ id: "a", ip: "100.70.0.1", user: "editor" }]);
+  expect(state.opened).toEqual(["https://login.tailscale.com/a/setup"]);
 });
 
 it("installs with the chosen SSH host, opens sign-in and manages only online servers", async () => {
