@@ -92,8 +92,10 @@ function reading(type: z.ZodTypeAny, value: unknown, found: Found, path = ""): u
       return taken ? reading(taken, value, found, path) : value;
     }
     case "ZodObject": {
-      if (!isRecord(value)) return value;
       const shape = (type as z.ZodObject<z.ZodRawShape>).shape;
+      // A stretch given as its two ends, where the schema takes them by name.
+      if (Array.isArray(value) && value.length === 2 && value.every(end => typeof end === "number") && shape.start && shape.end) return { start: value[0], end: value[1] };
+      if (!isRecord(value)) return value;
       const drops = def.unknownKeys === "strip" && (def.catchall?._def as Def | undefined)?.typeName === "ZodNever";
       const meant = (key: string) => shape[key] ? undefined : Object.keys(INSIDE).find(name => INSIDE[name] === key && shape[name] && value[name] === undefined);
       return Object.fromEntries(Object.entries(value).map(([given, held]) => {

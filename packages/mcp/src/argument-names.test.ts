@@ -88,6 +88,14 @@ describe("arguments named another way", () => {
     expect(readArguments("timeline_propose", propose, { description: "x", intent: "requested", timelineEdits: [{ kind: "framing", label: "a" }] }).args.timelineEdits).toEqual([{ kind: "reframe", label: "a" }]);
   });
 
+  // A save of the second full edit of 2026-12-15 went back whole for this.
+  it("reads a stretch given as its two ends", () => {
+    const save = z.object({ timelineEdits: z.array(z.object({ label: z.string(), range: z.object({ start: z.number(), end: z.number() }) })) });
+    expect(readArguments("timeline_propose", save, { timelineEdits: [{ label: "a", range: [262.2, 291.6] }] }).args.timelineEdits).toEqual([{ label: "a", range: { start: 262.2, end: 291.6 } }]);
+    const other = { timelineEdits: [{ label: "a", range: [262.2] }, { label: "b", range: ["1", "2"] }] };
+    expect(readArguments("timeline_propose", save, other).args).toEqual(other);
+  });
+
   it("shortens words too long for their card at a sentence or a word, and says so", () => {
     const save = z.object({ timelineEdits: z.array(z.object({ check: z.string().trim().min(1).max(120).optional() })), quote: z.string().max(10).optional() });
     const read = (check: string) => readArguments("timeline_propose", save, { timelineEdits: [{ check }] });
