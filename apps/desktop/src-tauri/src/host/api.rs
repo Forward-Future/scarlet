@@ -62,6 +62,16 @@ impl Api {
         Api { http, base: base_url.trim_end_matches('/').to_string(), token: token.to_string() }
     }
 
+    pub fn for_run(&self, run: Option<&str>) -> Self {
+        let mut api = self.clone();
+        if let Some(run) = run {
+            api.base.push_str(&format!("/api/model-runs/{run}"));
+        }
+        api
+    }
+
+    pub fn base(&self) -> &str { &self.base }
+
     pub fn token(&self) -> &str {
         &self.token
     }
@@ -160,8 +170,13 @@ impl Api {
             task: Option<Task>,
         }
         let r: R = self
-            .request(reqwest::Method::POST, &format!("/hosts/{host_id}/claim?wait={wait}"), Some(json!({ "agents": agents, "checkAgents": check_agents, "desktopPid": std::process::id() })), Some(Duration::from_secs(wait + 20)))
+            .request(reqwest::Method::POST, &format!("/hosts/{host_id}/claim?wait={wait}"), Some(json!({ "agents": agents, "checkAgents": check_agents, "linkedModels": true, "desktopPid": std::process::id() })), Some(Duration::from_secs(wait + 20)))
             .await?;
+        if let Some(run) = r.task.as_ref().and_then(|task| task.model_run.as_deref()) {
+            if run.len() != 64 || !run.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(ApiError { status: None, code: "invalid_run".into(), message: "Invalid linked request".into() });
+            }
+        }
         Ok(r.task)
     }
 
@@ -392,7 +407,7 @@ mod tests {
         let task = api.claim("host_1", 0, &["codex".to_string()], &[]).await.unwrap().unwrap();
         assert_eq!((task.id.as_str(), task.agent.as_str(), task.kind.as_str()), ("tsk_1", "codex", "edit"));
         let asked = engine.bodies("POST /api/hosts/host_1/claim?wait=25");
-        assert_eq!(asked[0], json!({ "agents": ["claude"], "checkAgents": ["claude", "codex"], "desktopPid": std::process::id() }));
+        assert_eq!(asked[0], json!({ "agents": ["claude"], "checkAgents": ["claude", "codex"], "linkedModels": true, "desktopPid": std::process::id() }));
         // An engine from before cancellations were reported on the heartbeat reports none.
         assert!(api.heartbeat("host_1", &[], &["tsk_1".to_string()]).await.unwrap().is_empty());
         assert_eq!(api.heartbeat("host_2", &[], &[]).await.unwrap(), ["tsk_9"]);

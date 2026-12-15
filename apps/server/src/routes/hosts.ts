@@ -2,8 +2,12 @@ import { Hono } from "hono";
 import { z } from "zod/v3";
 import { AgentAvailability, RegisterHostRequest, type AgentHost } from "@scarlet/shared";
 import { newId } from "@scarlet/timeline";
-import type { AppEnv } from "../auth.js";
+import { accessToken, bearerToken, type AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
+import { linkedDevices, devices } from "../devices/links.js";
+import { fromLinkedComputer } from "../devices/origin.js";
+import { forbidden } from "../errors.js";
+import { hostsWithOnline } from "../services/modelValidation.js";
 import { now } from "../db.js";
 import { waitFor } from "../events.js";
 import { claimTask } from "../services/taskQueue.js";
@@ -70,13 +74,14 @@ export function hostRoutes(ctx: Ctx) {
     // A cancellation or timeout/superseded recovery may have happened while the host was disconnected, or in another engine.
     const cancelled = body.running?.length ? ctx.db.prepare(`SELECT id FROM tasks WHERE state IN ('cancelled','failed','done')
       AND id IN (SELECT value FROM json_each(?))`).all(running) as { id: string }[] : [];
-    return c.json({ cancelled: cancelled.map(task => task.id) });
+    const remote = await linkedDevices(ctx)?.models.announce(requireHost(host.id), body.running);
+    return c.json({ cancelled: cancelled.map(task => task.id).concat(remote ?? []) });
   });
 
   r.post("/hosts/:hostId/claim", async (c) => {
     // `checkAgents`: runtimes with a free side-check slot, from a host that runs side checks in slots of their own.
     const body = await jsonBody(c, z.object({ taskId: z.string().optional(), agents: z.array(z.string()).optional(),
-      checkAgents: z.array(z.string()).optional(), desktopPid: z.number().int().positive().optional() }));
+      checkAgents: z.array(z.string()).optional(), linkedModels: z.boolean().optional(), desktopPid: z.number().int().positive().optional() }));
     const host = requireHost(c.req.param("hostId"));
     const desktopPid = body.desktopPid === ctx.options.desktopPid ? body.desktopPid : undefined;
     // A host that hung up can't receive a claim. Its task would sit claimed until recovery failed it.
@@ -86,16 +91,26 @@ export function hostRoutes(ctx: Ctx) {
     const fresh = seen(host);
     const waitSeconds = Math.min(60, Math.max(0, Number(c.req.query("wait") ?? 0) || 0));
     const deadline = Date.now() + waitSeconds * 1000;
+    const shared = body.linkedModels && !body.taskId && !fromLinkedComputer() &&
+      bearerToken(c.req.header("authorization")) === accessToken(ctx) ? linkedDevices(ctx)?.models : undefined;
+    shared?.ready(fresh);
     let task = claimTask(ctx, fresh, body.taskId, body.agents, desktopPid, body.checkAgents);
     while (!task && !body.taskId) {
+      if (shared?.pending) {
+        const remote = await shared.take(requireHost(host.id), body.agents ?? [], body.checkAgents, signal);
+        if (remote) return c.json(remote);
+        task = claimTask(ctx, requireHost(host.id), undefined, body.agents, desktopPid, body.checkAgents);
+        if (task) break;
+      }
       const started = Date.now();
       const timeout = Math.min(deadline - started, 25_000);
       if (timeout <= 0) break;
-      const fired = await waitFor(ctx.bus, "task.queued", timeout, undefined, signal);
+      const wake = shared?.wakeSignal;
+      const fired = await waitFor(ctx.bus, "task.queued", timeout, undefined, wake ? AbortSignal.any([wake, signal]) : signal);
       // Discount only the intentional wait. A late wake-up or slow database read still deserves a log.
       if (signal.aborted) break;
       c.set("claimWaitMs", (c.var.claimWaitMs ?? 0) + Math.min(timeout, Date.now() - started));
-      if (!fired) break;
+      if (!fired && !wake?.aborted) break;
       // An in-flight edit may have invalidated a sign-in while this claim was waiting.
       task = claimTask(ctx, requireHost(host.id), undefined, body.agents, desktopPid, body.checkAgents);
     }
@@ -108,7 +123,12 @@ export function hostRoutes(ctx: Ctx) {
   });
 
   r.get("/hosts", (c) => {
-    return c.json({ hosts: ctx.repos.hosts.select().map(withOnline) });
+    return c.json({ hosts: hostsWithOnline(ctx) });
+  });
+
+  r.all("/model-runs/:run/api/*", c => {
+    if (fromLinkedComputer() || bearerToken(c.req.header("authorization")) !== accessToken(ctx)) throw forbidden();
+    return devices(ctx).models.forward(c.req.param("run"), c.req.raw);
   });
 
   r.post("/hosts/quota/refresh", async (c) => {

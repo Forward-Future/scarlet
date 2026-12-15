@@ -522,7 +522,7 @@ async fn deliver_loop_retries_transient_503_completions_with_backoff_instead_of_
         summary: Some("All done.".into()),
         error: None,
         session_id: Some("sess_ok".into()),
-    });
+    }, None);
     let delivering = tokio::spawn(rt.clone().deliver_loop());
     until("the 503 completion to be retried and accepted", || engine.bodies("POST /api/tasks/tsk_503/complete").len() >= 2).await;
     let sent = engine.bodies("POST /api/tasks/tsk_503/complete");
@@ -691,7 +691,7 @@ async fn an_event_carries_the_time_the_cli_wrote_it_not_the_time_it_was_sent() {
     }).await;
     let dir = tempfile::tempdir().unwrap();
     let (rt, _sent) = runtime(&engine.url, dir.path());
-    let (sink, consumer) = rt.forward_events("tsk_late", Some("2026-11-08T10:00:00.000Z".into()));
+    let (sink, consumer) = rt.forward_events(rt.api.clone(), "tsk_late", Some("2026-11-08T10:00:00.000Z".into()));
     // The CLI writes two lines back to back, then asks its question and ends.
     let before = now_iso();
     sink(RunnerEvent::new("tool", "scarlet.timeline_get"));
