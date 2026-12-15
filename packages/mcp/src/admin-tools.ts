@@ -343,6 +343,9 @@ export interface ExportAndTaskToolsDeps {
 /** A kind of work the editor gave another model, as the engine tells a request of it. */
 export interface TaskModelOffer { id: string; name: string; description?: string; by: { agent: string; model?: string; label?: string } }
 
+/** One or two words of letters: what the working row's label has room for. */
+const ACTIVITY = /^\p{L}[\p{L}’-]*(?: \p{L}[\p{L}’-]*)?$/u;
+
 /** Registers export_otio, task events, and skills/learnings (immediately after registerGraphics). */
 export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
   const { tool, client, projectId, taskId, startedAt, task, agent, getHeader, artifactDir, exported, postEvent, taskModels, waitLeft } = deps;
@@ -375,18 +378,19 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
       stageResult: ProgressStage.shape.stageResult.describe("One plain sentence on what you have actually done in this stage so far. Replaces its last result."),
       excerpt: z.string().trim().min(1).max(280).optional()
         .describe("A short verbatim transcript quote for a linked dialogue edit, when it helps identify the passage"),
-      activity: z.string().trim().max(48).regex(/^[\p{L}][\p{L}’-]*(?: [\p{L}][\p{L}’-]*)?$/u, "Give the activity in one or two words of letters only, such as Checking captions. Put the rest in text.")
-        .optional().describe("Current one- or two-word action, e.g. Checking captions"), edits: z.array(z.object({
+      activity: z.string().trim().optional().describe("Current one- or two-word action, letters only, e.g. Checking captions"), edits: z.array(z.object({
       phrase: z.string().min(1).describe("Exact consecutive words in text, in reading order"),
       changeId: z.string().min(1), spot: z.number().int().nonnegative().default(0).describe("Zero-based index in timelineEdits, or affectedRanges when the proposal has no named edits"),
     })).max(32).optional() },
-    async ({ text: body, activity, stage, stageResult, excerpt, edits }) => {
+    async ({ text: body, activity: asked, stage, stageResult, excerpt, edits }) => {
+      // The label has room for two words. A longer one ("Placing sponsor segue") is left to the text rather than sending the update back.
+      const activity = asked && asked.length <= 48 && ACTIVITY.test(asked) ? asked : undefined;
       const { posted, error } = await postEvent({ type: "log", text: body, data: {
         kind: "editor_progress", ...(activity && { activity }),
         ...(stage && { stage, ...(stageResult && { stageResult }) }),
         ...(edits?.length && { edits, ...(excerpt && { excerpt }) }),
       } });
-      if (posted) return text("Logged.");
+      if (posted) return text(asked && !activity ? "Logged without the activity, which has room for one or two words." : "Logged.");
       // A task whose update was lost or refused is still a Scarlet task. It hears what failed, and the request goes on without the update.
       return text(error === undefined ? "Not running as a Scarlet task; message not posted."
         : `This update didn't reach the editor: ${error}. Carry on with the request unless the task itself has ended.`);

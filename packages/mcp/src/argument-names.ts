@@ -1,0 +1,172 @@
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod/v3";
+import type { ToolResult } from "./tool-result.js";
+
+/**
+ * What a call's arguments mean when some are named another way. The SDK drops an argument a tool has no parameter for
+ * without a word, so a run that asked timeline_transcript for `start` to `end` read the whole edit, and one that gave
+ * timeline_frame `t` was told `times` was missing: 468 arguments dropped and about 90 calls refused in 21,382 of the test
+ * edits to 2026-12-14. An argument that plainly names a parameter the tool has is read as it, and whatever is left over
+ * is said, so the model never thinks a setting took hold that didn't.
+ */
+const SAME: readonly (readonly string[])[] = [
+  ["version", "fromVersion", "baseVersion", "versionId", "baseVersionId"],
+  ["ops", "operations", "steps"],
+  ["from", "start"],
+  ["to", "end"],
+  ["time", "times", "t", "at", "timestamp", "timestamps", "seconds"],
+  ["sourceTime", "sourceTimes", "source", "sourceSeconds"],
+];
+/** The two ends of a stretch, and the parameters that take both as one. */
+const ENDS: readonly (readonly [string, string])[] = [["start", "end"], ["from", "to"]];
+const STRETCHES = ["range", "sourceRange"];
+/** A value said another way, where the parameter takes only certain words. */
+const SAID: Readonly<Record<string, string>> = { silence: "pause", note: "coaching", framing: "reframe", retake: "cut" };
+/** Words the editor reads on a card. One a little too long for it sent a whole save back (44 times to 2026-12-14). */
+const SHOWN = new Set(["check", "label", "summary", "reason", "description"]);
+
+export interface ReadArguments { args: Record<string, unknown>; note?: string }
+
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+const list = (names: readonly string[]) => names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0]!;
+
+/** The value as the parameter takes it: as given, as a list of one, or the one item of a list. */
+function fitting(parameter: z.ZodTypeAny, value: unknown): { value: unknown } | undefined {
+  const ways = [value, [value], ...(Array.isArray(value) && value.length === 1 ? value : [])];
+  const found = ways.findIndex(way => parameter.safeParse(way).success);
+  return found < 0 ? undefined : { value: ways[found] };
+}
+
+type Def = { typeName?: string; innerType?: z.ZodTypeAny; schema?: z.ZodTypeAny; type?: z.ZodTypeAny; effect?: { type: string };
+  options?: z.ZodTypeAny[]; values?: string[]; unknownKeys?: string; catchall?: z.ZodTypeAny; checks?: Array<{ kind: string; value?: number }> };
+
+/** Text that fits `most` characters: its first sentences if they say most of it, or else its words up to there and "…". */
+function shortened(text: string, most: number): string {
+  const sentence = Math.max(...[...text.slice(0, most).matchAll(/[.!?](?=\s)/g)].map(m => m.index + 1), 0);
+  if (sentence > most / 2) return text.slice(0, sentence);
+  const words = text.slice(0, most - 1);
+  return `${words.slice(0, Math.max(words.lastIndexOf(" "), most / 2)).replace(/[\s,;:–—-]+$/, "")}…`;
+}
+
+interface Found {
+  /** The path of each name the schema has no field for, such as `cuts[].occurrence`. */
+  left: Set<string>;
+  /** Words shortened to fit their card. */
+  short: Set<string>;
+}
+const empty = (): Found => ({ left: new Set(), short: new Set() });
+
+/** The value with its words as its schema takes them, and in `found` what of it the schema has no room for. */
+function reading(type: z.ZodTypeAny, value: unknown, found: Found, path = ""): unknown {
+  const def = type._def as Def;
+  switch (def.typeName) {
+    case "ZodOptional": case "ZodNullable": case "ZodDefault": case "ZodCatch": case "ZodReadonly": return reading(def.innerType!, value, found, path);
+    case "ZodEffects": return def.effect?.type === "preprocess" ? value : reading(def.schema!, value, found, path);
+    case "ZodString": {
+      const most = def.checks!.find(check => check.kind === "max")?.value;
+      if (typeof value !== "string" || !most || value.trim().length <= most || !SHOWN.has(path.slice(path.lastIndexOf(".") + 1))) return value;
+      found.short.add(`${path} to ${most} characters`);
+      return shortened(value.trim(), most);
+    }
+    case "ZodEnum": {
+      const said = typeof value === "string" && !def.values!.includes(value) ? SAID[value] : undefined;
+      return said && def.values!.includes(said) ? said : value;
+    }
+    case "ZodArray": return Array.isArray(value) ? value.map(item => reading(def.type!, item, found, `${path}[]`)) : value;
+    case "ZodUnion": {
+      const taken = def.options!.find(option => option.safeParse(reading(option, value, empty())).success);
+      return taken ? reading(taken, value, found, path) : value;
+    }
+    case "ZodObject": {
+      if (!isRecord(value)) return value;
+      const shape = (type as z.ZodObject<z.ZodRawShape>).shape;
+      const drops = def.unknownKeys === "strip" && (def.catchall?._def as Def | undefined)?.typeName === "ZodNever";
+      return Object.fromEntries(Object.entries(value).map(([key, held]) => {
+        const at = path ? `${path}.${key}` : key;
+        if (shape[key]) return [key, reading(shape[key]!, held, found, at)];
+        // A switch it doesn't have, turned off, is what the model gets.
+        if (drops && held !== undefined && held !== null && held !== false) found.left.add(at);
+        return [key, held];
+      }));
+    }
+    default: return value;
+  }
+}
+
+/** Read `given` as `tool`'s parameters. `reads` marks a tool that changes nothing: it goes ahead without an optional setting it can't take. */
+export function readArguments(tool: string, parameters: z.ZodTypeAny, given: Record<string, unknown>, reads = false): ReadArguments {
+  const { shape } = parameters as z.ZodObject<z.ZodRawShape>;
+  const args = { ...given };
+  const notes: string[] = [], took: string[] = [];
+  const open = (name: string) => !!shape[name] && args[name] === undefined;
+  const take = (names: readonly string[], name: string, value: unknown) => {
+    for (const key of names) delete args[key];
+    args[name] = value;
+    took.push(`${list(names)} as ${name}`);
+  };
+  for (const key of Object.keys(args)) {
+    if (shape[key] || args[key] === undefined || args[key] === null) continue;
+    for (const name of SAME.find(row => row.includes(key)) ?? []) {
+      const fit = open(name) && fitting(shape[name]!, args[key]);
+      if (fit) { take([key], name, fit.value); break; }
+    }
+  }
+  for (const [first, last] of ENDS) {
+    if (shape[first] || shape[last] || args[first] === undefined || args[last] === undefined) continue;
+    const stretch = { start: args[first], end: args[last] };
+    const name = STRETCHES.find(name => open(name) && shape[name]!.safeParse(stretch).success);
+    if (name) take([first, last], name, stretch);
+  }
+  if (args.id !== undefined && !shape.id) {
+    const ids = Object.keys(shape).filter(name => name.endsWith("Id") && open(name) && !shape[name]!.isOptional());
+    if (ids.length === 1) take(["id"], ids[0]!, args.id);
+  }
+  // Every save in a request says whether it was asked for, and most were: leaving it out, or putting the description
+  // there, sent a whole save back to be written again (22 times in the same edits).
+  if (shape.intent && !shape.intent.safeParse(args.intent).success && (args.intent === undefined || typeof args.intent === "string")) {
+    if (typeof args.intent === "string" && args.intent.includes(" ") && open("description")) take(["intent"], "description", args.intent);
+    args.intent = "requested";
+    notes.push("Its intent was read as requested.");
+  }
+  if (took.length) notes.unshift(`Read ${list(took)}.`);
+
+  const found = empty(), read = reading(parameters, args, found) as Record<string, unknown>, { left, short } = found;
+  if (short.size) notes.push(`Shortened ${list([...short])}: that is what its card has room for.`);
+  if (left.size) notes.push(`${tool} has no ${list([...left])}, so ${left.size > 1 ? "those were" : "that was"} left out.` +
+    ([...left].some(name => shape[name] === undefined && !/[.[]/.test(name)) ? ` It takes ${list(Object.keys(shape))}.` : ""));
+  if (reads) {
+    const checked = parameters.safeParse(read);
+    for (const { path: [name], message } of checked.success ? [] : checked.error.issues) {
+      // What it reads is never swapped for something else: a recording or version it can't take is still refused.
+      if (typeof name !== "string" || !(name in read) || !shape[name]?.isOptional() || /(ids?|version)$/i.test(name)) continue;
+      delete read[name];
+      notes.push(`Left out ${name}: ${message}.`);
+    }
+  }
+  return { args: read, ...(notes.length && { note: notes.join(" ") }) };
+}
+
+/** The tools that take these arguments as they stand, every one of them. */
+export function toolsTaking(parameters: ReadonlyMap<string, z.ZodTypeAny>, args: Record<string, unknown>): string[] {
+  return [...parameters].flatMap(([name, schema]) => {
+    const found = empty();
+    return schema.safeParse(reading(schema, args, found)).success && !found.left.size ? [name] : [];
+  });
+}
+
+type CallTool = (request: { method: "tools/call"; params: { name: string; arguments?: unknown } }, extra: unknown) => Promise<ToolResult>;
+
+/** Every tool's call is read this way before the SDK checks it, and what was read or left out is said after its result. */
+export function readArgumentNames(server: McpServer, parameters: ReadonlyMap<string, z.ZodTypeAny>, reads: (tool: string) => boolean) {
+  const handlers = (server.server as unknown as { _requestHandlers?: Map<string, CallTool> })._requestHandlers;
+  const called = handlers?.get("tools/call");
+  // Without it a call is checked as it was sent, which is no reason to stop a run from editing.
+  if (!handlers || !called) return;
+  handlers.set("tools/call", async (request, extra) => {
+    const { name, arguments: given = {} } = request.params, schema = parameters.get(name);
+    if (!schema || !isRecord(given)) return called(request, extra);
+    const { args, note } = readArguments(name, schema, given, reads(name));
+    const result = await called({ ...request, params: { ...request.params, arguments: args } }, extra);
+    return note ? { ...result, content: [...result.content, { type: "text" as const, text: note }] } : result;
+  });
+}

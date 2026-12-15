@@ -51,7 +51,7 @@ import { proposalGrades, videoSources } from "./grade-patch.js";
 import { DOUBLED_SOUND, doubledSoundText, FAST_RELEASE, fastReleases, introducedStretchedGraphics, layeredSoundFound, OPS_DOC, STRETCHED_GRAPHIC, stretchedGraphicText, validateOps } from "./timeline-validation.js";
 import { errorText, formatZodError, json, text, type ToolRegistrar } from "./tool-result.js";
 import type { SnappedEdge } from "./framing.js";
-import { computeFramingPlan, emptySideShiftError, findEmptySideShifts, FramingSpecSchema } from "./framing-plan.js";
+import { computeFramingPlan, emptySideShiftError, findEmptySideShifts, FramingSpecSchema, framingsThatHold } from "./framing-plan.js";
 import { OfferShotInput, shotReport, ShotUseInput, type LaidShot, type Shots } from "./shots.js";
 import { splitJoinEvidence, splitJoinLabel } from "./split-join.js";
 import { transitionOps } from "./transition.js";
@@ -266,10 +266,15 @@ ${OPS_DOC}`,
       let insetNote: string | undefined;
       let dips: DipReport[] = [];
       const framingSnappedEdges: SnappedEdge[] = [];
+      const framingsLeftOut: string[] = [];
       const applyBundledFraming = async (cur: Timeline): Promise<{ timeline: Timeline; ops: TimelineOp[] }> => {
         if (!framing) return { timeline: cur, ops: [] };
         const { project } = await getProject();
-        const specs = Array.isArray(framing) ? framing : [framing];
+        const specs = (Array.isArray(framing) ? framing : [framing]).map(asked => {
+          const { spec, leftOut } = framingsThatHold(asked, project.settings.fps);
+          if (leftOut) framingsLeftOut.push(leftOut);
+          return spec;
+        });
         const generated: TimelineOp[] = [];
         let next = cur;
         for (const spec of specs) {
@@ -459,6 +464,7 @@ ${OPS_DOC}`,
         laidShots.length && !result.isError ? `shots: ${JSON.stringify(laidShots.map(shotReport))}` : undefined,
         dips.length ? `musicDips: ${JSON.stringify(dips)}` : undefined,
         framingSnappedEdges.length ? `framingSnappedEdges: ${JSON.stringify(framingSnappedEdges)}` : undefined,
+        framingsLeftOut.length ? framingsLeftOut.join(" ") : undefined,
         cutEdits.length ? `cutEdits: ${JSON.stringify(cutEdits.map(e => ({ op: e.op, at: round3(e.at), shift: round3(e.shift), ...(e.restored && { restored: true }), range: { start: round3(e.range.start), end: round3(e.range.end) } })))}` : undefined,
         layered.length ? `layeredSound (copies of one moment playing together, louder than the edit started): ${JSON.stringify(layered)}` : undefined].filter((n): n is string => !!n);
       // Each split join as it will play: when each voice comes in and goes out, and the words it brings in or drops.

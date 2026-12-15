@@ -42,6 +42,7 @@ import { registerGraphics } from "./graphics-tools.js";
 import { registerColorTools } from "./color-tools.js";
 import { listening, registerInspectionTools, watching } from "./inspection-tools.js";
 import { unsharedShape, watchRefusedArguments } from "./mcp-schema.js";
+import { readArgumentNames, toolsTaking } from "./argument-names.js";
 import { registerMediaReplace } from "./media-replace-tools.js";
 import { registerMediaImportTools } from "./media-import-tools.js";
 import { registerMediaReadTools } from "./media-read-tools.js";
@@ -873,6 +874,8 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       await activeSession?.reportResult(name, "failed", began, 0, result);
     }
   });
-  if (caps.briefTools) listToolsBriefly(server, caps.resultChars, caps.toolDescriptionChars);
+  // A page is opened as asked or not at all: it takes too long to open one some other way.
+  readArgumentNames(server, toolParameters, name => { const { readOnlyHint, openWorldHint } = toolAnnotations(name); return !!readOnlyHint && !openWorldHint; });
+  if (caps.briefTools) listToolsBriefly(server, caps.resultChars, caps.toolDescriptionChars, args => toolsTaking(toolParameters, args));
   return server;
 }

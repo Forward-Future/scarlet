@@ -1,0 +1,100 @@
+import { describe, expect, it } from "vitest";
+import { z } from "zod/v3";
+import { readArguments, toolsTaking } from "./argument-names.js";
+import { callAsMeant } from "./brief-tools.js";
+
+const frame = z.object({ version: z.string().optional(), times: z.array(z.number()).min(1), width: z.number().int().positive().optional() });
+const transcript = z.object({ version: z.string().optional(), from: z.number().optional(), to: z.number().optional(), detail: z.enum(["lines", "words"]).default("lines") });
+const at = z.object({ time: z.number().optional(), times: z.array(z.number()).optional(), mediaId: z.string().optional(), sourceTime: z.number().optional(),
+  sourceTimes: z.array(z.number()).optional(), sourceRange: z.object({ start: z.number(), end: z.number() }).optional() });
+const propose = z.object({ ops: z.array(z.record(z.unknown())).optional(), description: z.string().min(1), fromVersion: z.string().optional(), intent: z.enum(["requested", "suggestion", "alternative"]),
+  framing: z.union([z.object({ at: z.number() }), z.array(z.object({ at: z.number() }))]).optional(),
+  timelineEdits: z.array(z.object({ kind: z.enum(["cut", "reframe", "other"]), label: z.string() })).optional() });
+
+describe("arguments named another way", () => {
+  // Each as a run sent it (test edits to 2026-12-14), where Scarlet dropped the argument or sent the call back.
+  it.each([
+    ["one time for a list of them", frame, { t: 962, version: "v1" }, { times: [962], version: "v1" }, "Read t as times."],
+    ["times under another name", frame, { at: [57, 200] }, { times: [57, 200] }, "Read at as times."],
+    ["a stretch's start and end", transcript, { start: 1710, end: 1755 }, { from: 1710, to: 1755 }, "Read start as from and end as to."],
+    ["source seconds", at, { mediaId: "med_1", sourceSeconds: [2336.4, 2355.1] }, { mediaId: "med_1", sourceTimes: [2336.4, 2355.1] }, "Read sourceSeconds as sourceTimes."],
+    ["one source second", at, { mediaId: "med_1", source: 2672.8 }, { mediaId: "med_1", sourceTime: 2672.8 }, "Read source as sourceTime."],
+    ["both ends of a range", at, { mediaId: "med_1", from: 2672, to: 2715 }, { mediaId: "med_1", sourceRange: { start: 2672, end: 2715 } }, "Read from and to as sourceRange."],
+    ["the version a save is made on", propose, { baseVersion: "v2", operations: [{ op: "x" }], description: "Cut it", intent: "requested" },
+      { fromVersion: "v2", ops: [{ op: "x" }], description: "Cut it", intent: "requested" }, "Read baseVersion as fromVersion and operations as ops."],
+    ["a save's description put in its intent", propose, { intent: "Moved the sponsor to the midpoint", ops: [] }, { description: "Moved the sponsor to the midpoint", intent: "requested", ops: [] },
+      "Read intent as description. Its intent was read as requested."],
+    ["a save with no intent", propose, { description: "Cut it" }, { description: "Cut it", intent: "requested" }, "Its intent was read as requested."],
+  ])("reads %s", (_name, schema, given, args, note) => {
+    expect(readArguments("tool", schema, given)).toEqual({ args, note });
+    expect(schema.safeParse(args).success).toBe(true);
+  });
+
+  it("reads the id a tool needs", () => {
+    expect(readArguments("render_status", z.object({ renderId: z.string(), inspectFile: z.boolean().optional() }), { id: "rnd_1" })).toEqual({ args: { renderId: "rnd_1" }, note: "Read id as renderId." });
+  });
+
+  it("leaves a call that names everything right exactly as it is", () => {
+    const given = { times: [1], width: 640 };
+    expect(readArguments("timeline_frame", frame, given)).toEqual({ args: given });
+    // A name the tool has is never read as another, and one already given is never written over.
+    expect(readArguments("timeline_frame", frame, { times: [1], t: 5 })).toEqual({ args: { times: [1], t: 5 },
+      note: "timeline_frame has no t, so that was left out. It takes version, times and width." });
+  });
+
+  it("says what a tool has no setting for, at any depth", () => {
+    expect(readArguments("timeline_transcript", transcript, { from: 1, columns: 5, words: true }).note)
+      .toBe("timeline_transcript has no columns and words, so those were left out. It takes version, from, to and detail.");
+    expect(readArguments("timeline_propose", propose, { description: "x", intent: "requested", framing: [{ at: 1, end: 5 }], timelineEdits: [{ kind: "cut", label: "a", start: 2 }], ops: [{ op: "addClip", anything: 1 }] }).note)
+      .toBe("timeline_propose has no framing[].end and timelineEdits[].start, so those were left out.");
+  });
+
+  it("says nothing of a switch a tool doesn't have when it is turned off", () => {
+    expect(readArguments("timeline_transcript", transcript, { from: 1, includeAudio: false })).not.toHaveProperty("note");
+  });
+
+  it("reads a kind said another way", () => {
+    expect(readArguments("timeline_propose", propose, { description: "x", intent: "requested", timelineEdits: [{ kind: "framing", label: "a" }] }).args.timelineEdits).toEqual([{ kind: "reframe", label: "a" }]);
+  });
+
+  it("shortens words too long for their card at a sentence or a word, and says so", () => {
+    const save = z.object({ timelineEdits: z.array(z.object({ check: z.string().trim().min(1).max(120).optional() })), quote: z.string().max(10).optional() });
+    const read = (check: string) => readArguments("timeline_propose", save, { timelineEdits: [{ check }] });
+    expect(read("Listen for the word before the cut.").note).toBeUndefined();
+    const two = read("Check whether the shorter line about the usage limits still makes sense here. I kept the second take because the first one stumbles over the number.");
+    expect(two.args).toEqual({ timelineEdits: [{ check: "Check whether the shorter line about the usage limits still makes sense here." }] });
+    expect(two.note).toBe("Shortened timelineEdits[].check to 120 characters: that is what its card has room for.");
+    const one = (read("Decide whether the Greptile segue belongs after the Relativity demo or closer to the middle of the video where the earlier chapter about pricing ends").args.timelineEdits as { check: string }[])[0]!.check;
+    expect(one).toBe("Decide whether the Greptile segue belongs after the Relativity demo or closer to the middle of the video where the…");
+    expect(save.safeParse({ timelineEdits: [{ check: one }] }).success).toBe(true);
+    // Words that find something in the footage are never rewritten.
+    expect(readArguments("dialogue_apply_cuts", save, { timelineEdits: [], quote: "hello there everyone" }).args.quote).toBe("hello there everyone");
+  });
+
+  it("reads on without a setting it can't take, and holds back a save that has one", () => {
+    const given = { from: 1, detail: "segments" };
+    expect(readArguments("timeline_transcript", transcript, given, true)).toEqual({ args: { from: 1 },
+      note: "Left out detail: Invalid enum value. Expected 'lines' | 'words', received 'segments'." });
+    expect(readArguments("timeline_propose", transcript, given)).toEqual({ args: given });
+  });
+});
+
+describe("a call through tool_call", () => {
+  it.each([
+    ["args", { name: "timeline_frame", args: { times: [1] } }],
+    ["the harness's own names", { ToolName: "timeline_frame", Args: { times: [1] }, ServerName: "scarlet" }],
+    ["Name and Params", { Name: "timeline_frame", Params: { times: [1] } }],
+    ["nothing round them", { name: "timeline_frame", times: [1] }],
+    ["an empty wrapper", { name: "timeline_frame", arguments: null, times: [1] }],
+  ])("is read with its arguments under %s", (_name, given) => {
+    expect(callAsMeant(given)).toEqual({ name: "timeline_frame", args: { times: [1] } });
+  });
+
+  it("finds the tools that take its arguments when it names none", () => {
+    const tools = new Map<string, z.ZodTypeAny>([["timeline_frame", frame], ["timeline_transcript", transcript], ["timeline_get", z.object({ from: z.number().optional() })]]);
+    expect(callAsMeant({ from: 0, to: 5 })).toEqual({ args: { from: 0, to: 5 } });
+    expect(toolsTaking(tools, { from: 0, to: 5 })).toEqual(["timeline_transcript"]);
+    expect(toolsTaking(tools, { from: 0 })).toEqual(["timeline_transcript", "timeline_get"]);
+    expect(toolsTaking(tools, { nothing: 0 })).toEqual([]);
+  });
+});

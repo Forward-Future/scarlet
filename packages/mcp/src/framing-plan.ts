@@ -52,6 +52,17 @@ export const FramingSpecSchema = z.object({
 export type FramingSpecInput = z.infer<typeof FramingSpecSchema>;
 
 /**
+ * The framings that hold for something. A run closes a stretch by naming the framing it goes back to where `to` ends it:
+ * that one holds for no time, and refusing it sent the whole list back (8 times in 8 runs to 2026-12-14).
+ */
+export function framingsThatHold<Spec extends FramingSpecInput>(spec: Spec, fps: number): { spec: Spec; leftOut?: string } {
+  const last = spec.framings.at(-1)!, i = spec.framings.length - 1;
+  if (!i || spec.to === undefined || Math.abs(spec.to - last.at) >= 1 / fps) return { spec };
+  return { spec: { ...spec, framings: spec.framings.slice(0, -1) },
+    leftOut: `framings[${i}] starts at ${last.at} s, where to ends the stretch, so it was left out: the picture goes back to how it was framed before.` };
+}
+
+/**
  * How long (seconds) nothing may sit beside the speaker inside a side-shifted (`align: "left" | "right"`) camera hold
  * before a save says so and asks for `withoutVisual`. Brief breaths between back-to-back graphics pass; a shift
  * saved ahead of its graphic, or held past it, comes back with where it is empty. Whether an off-center framing

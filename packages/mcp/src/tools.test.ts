@@ -311,6 +311,21 @@ describe("timeline_framing", () => {
     } finally { await c.close(); }
   });
 
+  it("leaves out a last framing that starts where the stretch ends, and says so", async () => {
+    const c = await connect();
+    try {
+      const closed = { mediaId: "scr", framings: [framings[0], { at: 10, show: [0, 0, 100, 100] }], to: 10 };
+      const edit = { description: "Zoomed in on the chart", reason: "Make the labels readable.", intent: "suggestion" };
+      await ok(c, "timeline_get");
+      const said = "framings[1] starts at 10 s, where to ends the stretch, so it was left out: the picture goes back to how it was framed before.";
+      expect((await ok(c, "timeline_propose", { ...edit, framing: closed })).content).toContainEqual({ type: "text", text: said });
+      const previewed = (await ok(c, "timeline_framing", { ...closed, preview: true })).content[0] as { text: string };
+      expect(JSON.parse(previewed.text)).toMatchObject({ leftOut: said, framings: [{ at: 0 }] });
+      expect(proposed()[0]!.ops).toMatchObject([{ op: "updateClip", clipId: "s0" }]);
+      expect((await call(c, "timeline_framing", { ...closed, to: 9 })).isError).toBe(true);
+    } finally { await c.close(); }
+  });
+
   it("leaves the timeline alone if any framing fails or the proposal is empty", async () => {
     mock.state.timeline!.tracks = mock.state.timeline!.tracks.filter(t => t.id !== "v2");
     const original = structuredClone(mock.state.timeline);
@@ -2016,6 +2031,31 @@ describe("hearing and seeing the edit itself", () => {
     } finally { await deaf.close(); }
   });
 
+  it("reads the video as a save sent beside the closing check left it", async () => {
+    const audits = () => sent("/projects/prj_test/tasks/edit-task/repeat-audit"), before = audits().length;
+    mock.state.project.head = "v7";
+    mock.state.extra = (req, res) => {
+      if (!req.path.endsWith("/repeat-audit")) return false;
+      const { version } = req.body as { version: string };
+      if (version !== "v7") return reply(res, { version, heard: 0, staged: 0, remaining: 0, repeats: [] });
+      mock.state.project.head = "v8";
+      mock.state.timeline = { ...mock.state.timeline!, version: "v8" };
+      return reply(res, { error: { code: "cut_changed", message: "Read the current edit and check its audio again." } }, 409);
+    };
+    const beside = await connect({ taskId: "edit-task" });
+    const timeline = mock.state.timeline;
+    try {
+      mock.state.timeline = { ...timeline!, version: "v7" };
+      expect(JSON.parse((await ok(beside, "dialogue_check_repeats", {})).content[0]!.text as string)).toMatchObject({ version: "v8" });
+      expect(audits().slice(before).map(r => (r.body as { version: string }).version)).toEqual(["v7", "v8"]);
+      // What it keeps was heard on the version it names, so that one is never read as another.
+      mock.state.project.head = "v7";
+      mock.state.timeline = { ...timeline!, version: "v7" };
+      expect((await call(beside, "dialogue_check_repeats", { version: "v7", keep: [{ id: "a", reason: "Meant" }] })).isError).toBe(true);
+      expect(audits()).toHaveLength(before + 3);
+    } finally { await beside.close(); mock.state.project.head = pristine.head; mock.state.timeline = timeline; }
+  });
+
   it("shows the edit sharp, every layer drawn, at the timeline seconds asked for", async () => {
     mock.state.extra = (req, res) => req.path === "/projects/prj_test/timeline-pictures"
       ? reply(res, { pictures: (req.body as { times: number[] }).times.map(time => ({ time, jpeg: "/9j/" })) }) : false;
@@ -2031,6 +2071,14 @@ describe("hearing and seeing the edit itself", () => {
       expect(textOf(closer)).toBe("The edit (version v7) at 3.500 s, area [60, 70, 100, 100] % of the frame, up to 1600px wide, in that order.");
       expect(sent("/projects/prj_test/timeline-pictures")[1]!.body).toEqual({ version: "v7", times: [3.5], width: 1600, area: [0.6, 0.7, 1, 1] });
       expect(textOf(await call(c, "timeline_frame", { times: [3.5], area: [60, 70, 40, 100] }))).toContain("Give an area that ends right of and below");
+      // A longer list is shown in part, the smallest picture stands in for a smaller one, and a time under another name is
+      // read: each of these came back with no picture at all (some 90 calls in the test edits to 2026-12-14).
+      const long = await ok(c, "timeline_frame", { times: [1, 2, 3, 4, 5, 6, 7, 8.5], width: 240 });
+      expect(textOf(long)).toBe("The edit (version v7) at 1.000 s, 2.000 s, 3.000 s, 4.000 s, 5.000 s, 6.000 s, up to 320px wide, in that order. Not shown, to ask for next: 7, 8.5 s.");
+      expect(long.content.filter(part => part.type === "image")).toHaveLength(6);
+      const named = await ok(c, "timeline_frame", { t: 9 });
+      expect(sent("/projects/prj_test/timeline-pictures").at(-1)!.body).toEqual({ version: "v7", times: [9], width: 1280 });
+      expect(named.content.at(-1)).toEqual({ type: "text", text: "Read t as times." });
     } finally { await c.close(); mock.state.project.head = pristine.head; }
   });
 

@@ -121,6 +121,18 @@ describe("brief tools", () => {
       expect(question).toEqual({ content: [{ type: "text", text: "task_question is listed on its own: call it directly." }], isError: true });
       expect((await through("tool_call", { name: "fake_text" })).isError).toBe(true);
       expect((await direct("tool_call", {})).isError).toBe(true);
+      // One Gemini is listed whole works through it too: seven runs were sent back for reading the timeline this way.
+      expect(textOf(await through("timeline_get"))).not.toMatch(/call it directly/);
+      // The harness's own names for a call, and arguments with no wrapper, are read as they were meant.
+      const said = await direct("fake_text", { word: "hello", times: 2 });
+      expect(await direct("tool_call", { name: "fake_text", args: { word: "hello", times: 2 } })).toEqual(said);
+      expect(await direct("tool_call", { ToolName: "fake_text", Args: { word: "hello", times: 2 } })).toEqual(said);
+      expect(await direct("tool_call", { name: "fake_text", word: "hello", times: 2 })).toEqual(said);
+      // Without a name, arguments only one reading tool takes are read by it; those of a tool that saves are named.
+      expect(await direct("tool_call", { mediaId: "med_1", from: 0, to: 60, granularity: "segment" }))
+        .toEqual(await direct("transcript_get", { mediaId: "med_1", from: 0, to: 60, granularity: "segment" }));
+      expect(textOf(await direct("tool_call", { version: "v1", description: "Cut it", cuts: [{ decision: "cut", kind: "pause", reason: "Dead air", summary: "Cut a pause", start: 1, end: 2 }] })))
+        .toBe("Give tool_call the name of the tool to call. These arguments fit dialogue_apply_cuts.");
     } finally {
       await gemini.close();
     }

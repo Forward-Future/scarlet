@@ -43,6 +43,8 @@ import { json, notePreparing, text, type ToolRegistrar, type ToolResult } from "
 
 /** Frames one contact sheet holds (`SheetOptions.count`). */
 const SHEET_MOST = 12;
+/** The most frames of the edit one call draws: a longer list is shown in part, with the rest to ask for. */
+const FRAMES_AT_ONCE = 6;
 
 const AFTER_WATCH = "Fix real problems within the request and verify the result. Use edit_flag for a decision about an existing edit. Reserve a todo for a decision, file or permission only the editor can supply.";
 
@@ -858,23 +860,24 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     {
       version: z.string().min(1).optional().describe("The edit's version; default head"),
       ...(canPreviewOps && { ops: TimelinePicturesRequest.shape.ops.describe("Raw timeline operations such as addClip or updateClip with transforms and keyframes. Draw them together on this version without saving. Times refer to the resulting preview.") }),
-      times: z.array(z.number().finite().nonnegative()).min(1).max(6).describe("Timeline seconds, up to 6"),
-      width: z.number().int().min(320).max(7680).optional().describe("Width in pixels, default 1280, never past the video's own"),
+      times: z.array(z.number().finite().nonnegative()).min(1).describe(`Timeline seconds, up to ${FRAMES_AT_ONCE} at once`),
+      width: z.number().int().positive().max(7680).optional().describe("Width in pixels, 320 or more, default 1280, never past the video's own"),
       area: percentBox.optional().describe("Only this part of the picture: [left, top, right, bottom] in percent of the video's frame"),
     },
-    async ({ version, ops, times, width, area }) => {
+    async ({ version, ops, times: wanted, width: wide = 1280, area }) => {
+      const times = wanted.slice(0, FRAMES_AT_ONCE), rest = wanted.slice(FRAMES_AT_ONCE), width = Math.max(320, wide);
       if (area && !(area[2]! > area[0]! && area[3]! > area[1]!)) throw new Error("Give an area that ends right of and below where it starts: [left, top, right, bottom] in percent.");
       const asked = nextBaseAsk();
       const pinned = version && version !== "head" ? version : (await getHeader()).project.head;
       if (!pinned) throw new Error("The timeline has no footage yet.");
       const preview = canPreviewOps && Array.isArray(ops) && ops.length > 0;
-      const { pictures } = await client.timelinePictures(projectId, { version: pinned, times, width: width ?? 1280, ...(preview && { ops }),
+      const { pictures } = await client.timelinePictures(projectId, { version: pinned, times, width, ...(preview && { ops }),
         ...(area && { area: area.map(n => n / 100) }) });
       if (!preview) session.sawPictures(pinned, pictures.map(p => p.time), asked);
       if (!preview && task?.kind === "instruction_check") await postEvent({ type: "log", text: "",
         data: { kind: "instruction_evidence", version: pinned, times: pictures.map(p => p.time) } });
       const label = preview ? `Unsaved preview based on version ${pinned}` : `The edit (version ${pinned})`;
-      return { content: [{ type: "text" as const, text: `${label} at ${pictures.map(p => `${p.time.toFixed(3)} s`).join(", ")}, ${area ? `area [${area.join(", ")}] % of the frame, up to ` : "up to "}${width ?? 1280}px wide, in that order.` },
+      return { content: [{ type: "text" as const, text: `${label} at ${pictures.map(p => `${p.time.toFixed(3)} s`).join(", ")}, ${area ? `area [${area.join(", ")}] % of the frame, up to ` : "up to "}${width}px wide, in that order.${rest.length ? ` Not shown, to ask for next: ${rest.join(", ")} s.` : ""}` },
         ...pictures.map(p => ({ type: "image" as const, data: p.jpeg, mimeType: "image/jpeg" }))] };
     },
   );

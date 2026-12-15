@@ -677,11 +677,24 @@ describe("timeline_first_cut", () => {
   it("rejects bad keep ranges readably", async () => {
     const r = (await client.callTool({
       name: "timeline_first_cut",
-      arguments: { intent: "requested", mediaId: "m1", keep: [{ start: 5, end: 2 }, { start: 0, end: 999 }], description: "x" },
+      arguments: { intent: "requested", mediaId: "m1", keep: [{ start: 5, end: 2 }, { start: 130, end: 999 }], description: "x" },
     })) as CallToolResult;
     expect(r.isError).toBe(true);
     expect(textOf(r)).toContain("keep[0]: end (2) must be greater than start (5)");
-    expect(textOf(r)).toContain("exceeds media duration 120");
+    expect(textOf(r)).toContain("keep[1]: start 130 is past the recording's end at 120 s");
+  });
+
+  it("plays a keep that runs on past the recording to its end, and says so", async () => {
+    const { timeline } = mock.state, { head } = mock.state.project;
+    const r = (await client.callTool({
+      name: "timeline_first_cut",
+      arguments: { intent: "requested", mediaId: "m1", keep: [{ start: 0, end: 125.4 }], description: "x", reason: "The whole recording, to cut from." },
+    })) as CallToolResult;
+    expect(r.isError, textOf(r)).toBeFalsy();
+    expect(textOf(r)).toContain("First edit: 1 clip(s), 120.00 s total");
+    expect(r.content.map(part => part.type === "text" ? part.text : "")).toContain("Kept to m1's footage: keep[0] ends at 120 s, where the recording does.");
+    mock.state.timeline = timeline;
+    mock.state.project.head = head;
   });
 });
 
@@ -2385,16 +2398,16 @@ describe("task events", () => {
 
   it("task_log and task_question post events and tell the agent to stop", async () => {
     await client.callTool({ name: "task_log", arguments: { text: "reading transcript" } });
-    // A label of three words is refused with what to send instead, not just "Invalid".
+    // A label of three words is left to the text, and the update reaches the editor.
     const long = await client.callTool({ name: "task_log", arguments: { text: "On the second section.", activity: "Cutting section two" } }) as CallToolResult;
-    expect(long.isError).toBe(true);
-    expect(textOf(long)).toContain("Give the activity in one or two words");
+    expect(long.isError).toBeFalsy();
+    expect(textOf(long)).toBe("Logged without the activity, which has room for one or two words.");
+    expect(mock.state.events.at(-1)!.data).toEqual({ kind: "editor_progress" });
     const q = (await client.callTool({ name: "task_question", arguments: { text: "Keep the intro?" } })) as CallToolResult;
     expect(textOf(q)).toContain("Stop now");
     expect(mock.state.events.map((e) => [e.type, e.text])).toEqual([
       ["log", "reading transcript"],
-      // Refused for its arguments, the label is in the task's history as any refusal is.
-      ["log", textOf(long)],
+      ["log", "On the second section."],
       ["question", "Keep the intro?"],
     ]);
     // A question with a few clear answers hands them over too, for the editor to pick with one press.
@@ -5917,6 +5930,17 @@ it("moves a first cut's edge off a piece of sound and reports it, and refuses a 
     expect(both.isError).toBe(true);
     expect(textOf(both)).toMatch(/keep\[1\] at 3\.55–4\.2 s does not play exactly #5–#9 of m1\.[^]*keep\[0\] ends at source 1\.70 s inside “back”, which is sounding there/);
     expect(posts()).toHaveLength(before + 1);
+    // Nothing plays before the first edge or after the last: each goes to the nearest quiet, on whichever side of its word.
+    const outer = await cut([{ start: .25, end: 2 }, { start: 3.55, end: 4.15 }]);
+    expect(outer.isError, textOf(outer)).toBeFalsy();
+    const { movedEdges } = JSON.parse(outer.content.map(part => part.type === "text" ? part.text : "").find(part => part.startsWith('{"movedEdges"'))!) as { movedEdges: Array<{ keep: number; edge: string; from: number; to: number; evidence: string }> };
+    expect(movedEdges.map(({ keep, edge, from }) => [keep, edge, from])).toEqual([[0, "start", .25], [1, "end", 4.15]]);
+    for (const moved of movedEdges) {
+      expect(Math.abs(moved.to - moved.from)).toBeLessThan(.5);
+      expect(moved.evidence).toMatch(/^the video (began|ended) inside “\w+”; the recording is quiet there$/);
+    }
+    const built = ProposeChangeRequest.parse(posts().at(-1)!.body).timeline!.tracks[0]!.clips;
+    expect([built[0], built[1]]).toMatchObject([{ sourceIn: movedEdges[0]!.to }, { sourceOut: movedEdges[1]!.to }]);
   } finally {
     Object.assign(mock.state, original);
     await c.close();

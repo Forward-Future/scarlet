@@ -2,7 +2,7 @@
  * dialogue_check_repeats' reading of a version: the engine's repeat check, with whether recordings of the same event
  * stay in line and what the picture does, and the pairs it heard, which dialogue_apply_cuts removes by id.
  */
-import type { RepeatEvidence, ScarletClient, Task } from "@scarlet/shared";
+import { ScarletApiError, type RepeatEvidence, type ScarletClient, type Task } from "@scarlet/shared";
 import { BRIEF_PICTURE_SECONDS, briefPictures, graphicEndsBeforeCut, graphicHoldsDuringReturn } from "./brief-pictures.js";
 import { cameraMotions } from "./camera-motion.js";
 import type { MediaSession } from "./media-session.js";
@@ -29,7 +29,7 @@ export interface DialogueRepeatCheckDeps {
 
 export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
   const { client, projectId, taskId, task, session, errors, proposePipeline, getPerception } = deps;
-  const { getProject, peekTimeline, readPrepared } = session;
+  const { getHeader, getProject, peekTimeline, readPrepared } = session;
   const { without } = errors;
   const { framedOn } = proposePipeline;
 
@@ -103,17 +103,30 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
     return job.catch(without("what the picture does", undefined));
   }
 
-  async function checkRepeats(version: string, keep?: Array<{ id: string; reason: string }>, offset?: number, asked?: number, piecesUnderAsked?: number, smallTextUnderAsked?: number, returnFramingUnderAsked?: number) {
+  async function checkRepeats(version: string | undefined, keep?: Array<{ id: string; reason: string }>, offset?: number, asked?: number, piecesUnderAsked?: number, smallTextUnderAsked?: number, returnFramingUnderAsked?: number) {
     if (asked !== undefined) silencesAsked = asked;
     if (piecesUnderAsked !== undefined) piecesAsked = piecesUnderAsked;
     if (smallTextUnderAsked !== undefined) smallTextAsked = smallTextUnderAsked;
     if (returnFramingUnderAsked !== undefined) returnFramingAsked = returnFramingUnderAsked;
     const silencesFrom = silencesAsked, piecesUnder = piecesAsked, smallTextUnder = smallTextAsked, returnFramingUnder = returnFramingAsked;
     if (!taskId) throw new Error("Check repeated dialogue from an editing task.");
+    if (keep?.length && !version) throw new Error("Give the version these were heard on: what you keep is what plays there.");
     // The check reads the edit as it is now unless it keeps something heard on the version named: the picture too.
-    const pictures = await checkPictures(keep?.length ? version : "head", smallTextUnder, returnFramingUnder);
-    const found = await client.checkDialogueRepeats(projectId, taskId, { version: !keep?.length && pictures ? pictures.version : version,
-      keep, offset, silencesFrom, piecesUnder, startedAt: task?.startedAt, ...(deps.listenSeconds && { listenSeconds: deps.listenSeconds }), ...(pictures && { pictures: { version: pictures.version, findings: pictures.findings } }) });
+    const read = async (again = false): Promise<{ found: Awaited<ReturnType<typeof client.checkDialogueRepeats>>; pictures: Awaited<ReturnType<typeof checkPictures>> }> => {
+      const pictures = await checkPictures(keep?.length ? version! : "head", smallTextUnder, returnFramingUnder);
+      const now = keep?.length ? version : pictures?.version ?? version ?? (await getHeader()).project.head;
+      if (!now) throw new Error("The timeline has no footage yet.");
+      try {
+        return { pictures, found: await client.checkDialogueRepeats(projectId, taskId!, { version: now,
+          keep, offset, silencesFrom, piecesUnder, startedAt: task?.startedAt, ...(deps.listenSeconds && { listenSeconds: deps.listenSeconds }), ...(pictures && { pictures: { version: pictures.version, findings: pictures.findings } }) }) };
+      } catch (err) {
+        // A save sent beside the check moved the video on while it read: it reads the video as that save left it (26 checks
+        // in 16 runs came back empty-handed for this, to 2026-12-14).
+        if (again || keep?.length || !(err instanceof ScarletApiError && err.code === "cut_changed")) throw err;
+        return read(true);
+      }
+    };
+    const { found, pictures } = await read();
     const sync = offset ? undefined : await checkSync(found.version);
     const result = { ...found, ...(sync && { sync }), ...(pictures?.unread?.length && { pictureUnread: pictures.unread }),
       ...(found.pictures?.some(p => p.kind === "offPicture") && { offPictureNext: OFF_PICTURE_NEXT }) };

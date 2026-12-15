@@ -44,7 +44,7 @@ import { CAMERA_MOTION_NEXT, newCameraMotions } from "./camera-motion.js";
 import { parseSubRip } from "./subrip.js";
 import { firstCutRanges, KeepsNeedRevision } from "./first-cut-ranges.js";
 import { cornerOf, CORNERS, coverOnText, frameShown, boxInCorner, type Box } from "./framing.js";
-import { computeFramingPlan, emptySideShiftError, findEmptySideShifts, FramingEntrySchema } from "./framing-plan.js";
+import { computeFramingPlan, emptySideShiftError, findEmptySideShifts, FramingEntrySchema, framingsThatHold } from "./framing-plan.js";
 import { moveCrossesScreenChange } from "./framing-report.js";
 import {
   editReasonInput,
@@ -104,9 +104,10 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       fromVersion: z.string().optional().describe("Version the framing applies to. Defaults to the version you last read."),
       briefPictures: BriefPicturesInput,
     },
-    async ({ intent, reviewGroup, mediaId, trackId, framings, to, preview, withoutVisual, description, reason, timelineEdits, noteIds, fromVersion, briefPictures, ...rest }) => {
+    async ({ intent, reviewGroup, mediaId, trackId, framings: asked, to, preview, withoutVisual, description, reason, timelineEdits, noteIds, fromVersion, briefPictures, ...rest }) => {
       const picturesFrom = (rest as { picturesFrom?: number }).picturesFrom ?? 0;
       const { project } = await getProject();
+      const { spec: { framings }, leftOut } = framingsThatHold({ mediaId, trackId, framings: asked, to }, project.settings.fps);
       const before = fromVersion ? await peekTimeline(fromVersion) : await baseTimeline();
       if (before.version === "draft") throw new Error("There is no saved timeline to frame yet.");
       const fraction = (box: readonly number[]) => box.map(n => n / 100) as Box;
@@ -208,6 +209,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       }
       const content: ToolResult["content"] = [...(saved?.content ?? []),
         { type: "text", text: JSON.stringify(proposePipeline.explained({ ...(preview && { preview: true, saved: false }), mediaId, clips: plan.clips, ...(plan.insetClips && { insetClips: plan.insetClips }),
+          ...(leftOut && { leftOut }),
           ...(plan.snappedEdges.length && {
             snappedEdges: plan.snappedEdges,
             snappedEdgesNext: "Scarlet snapped each time in snappedEdges onto the nearest clip or cover cut so rounded times don't flash 1 frame of the previous framing or split sub-frame slivers. Check the before/at-cut pictures below and watch a short window across any snapped cut whose motion or timing matters (with watch_video or watch, using slow up to 30 for frame-by-frame playback) to confirm the snap makes sense — if a snap landed on the wrong shot or timing, adjust it.",
@@ -350,6 +352,12 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
         if (end < r.end) trimmed.push(`keep[${i}] ends where ${mediaId} ends, leaving out ${round3(r.end - end)} s of ${layer!.mediaId} after it`);
         r.start = start; r.end = end;
       });
+      // A keep that runs on past the recording plays to its end: ten runs in ten were sent back for a rounded length (to 2026-12-14).
+      if (media.duration !== undefined) ranges.forEach((r, i) => {
+        if (r.end <= media.duration! + 0.01 || r.start >= media.duration!) return;
+        trimmed.push(`keep[${i}] ends at ${media.duration} s, where the recording does`);
+        r.end = media.duration!;
+      });
       const placement = placed.evidence;
       if (anchor?.mediaId && anchor.time !== undefined && anchor.end !== undefined &&
           (mediaId !== anchor.mediaId || ranges.some(r => r.start < anchor.time! || r.end > anchor.end!)))
@@ -358,7 +366,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       ranges.forEach((r, i) => {
         if (r.end <= r.start) problems.push(`keep[${i}]: end (${r.end}) must be greater than start (${r.start})`);
         if (media.duration !== undefined && r.end > media.duration + 0.01) {
-          problems.push(`keep[${i}]: end ${r.end} exceeds media duration ${media.duration}`);
+          problems.push(`keep[${i}]: start ${r.start} is past the recording's end at ${media.duration} s`);
         }
       });
       if (revise && problems.length) throw revise;
@@ -396,6 +404,27 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
           if (e.side === "in" ? to >= r.end - .05 : to <= r.start + .05) continue;
           movedEdges.push({ keep: i, edge, from: r[edge], to, evidence: `${Math.round(e.fragment.seconds * 1000)} ms of ${e.word ? `“${e.word}”` : "a sound the transcript has no word for"} played at ${e.fragment.db} dBFS; quiet there is ${e.fragment.quietDb} dBFS` });
           r[edge] = to;
+        }
+        tl = build();
+        sounding = await measure(tl);
+      }
+      // Nothing plays before the video's first edge or after its last, so one inside a sound goes to the nearest quiet
+      // the recording has, and is reported. A camera that ran before the screen recording put the start of nearly every
+      // whole-recording first cut inside a mouse click: 25 of 28 refusals here were that one edge (to 2026-12-14).
+      const outer = new Map<"start" | "end", { to: number; evidence: string }>();
+      for (const e of sounding) {
+        const i = rangeOf(tl, e.clipId), r = ranges[i], edge = e.side === "in" ? "start" as const : "end" as const;
+        if (!r || outer.has(edge) || i !== (edge === "start" ? 0 : ranges.length - 1)) continue;
+        const [quiet] = [e.wholeAt, e.withoutAt].flatMap(at => at === undefined ? [] : [round3(r[edge] + at - e.source)])
+          .filter(at => at >= 0 && at <= (media.duration ?? Infinity) && (edge === "start" ? at < r.end - .05 : at > r.start + .05))
+          .sort((a, b) => Math.abs(a - r[edge]) - Math.abs(b - r[edge]));
+        if (quiet !== undefined) outer.set(edge, { to: quiet, evidence: `the video ${edge === "start" ? "began" : "ended"} inside ${e.word ? `“${e.word}”` : "a sound"}; the recording is quiet there` });
+      }
+      if (outer.size) {
+        for (const [edge, { to, evidence }] of outer) {
+          const i = edge === "start" ? 0 : ranges.length - 1;
+          movedEdges.push({ keep: i, edge, from: ranges[i]![edge], to, evidence });
+          ranges[i]![edge] = to;
         }
         tl = build();
         sounding = await measure(tl);
