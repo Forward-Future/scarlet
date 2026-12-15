@@ -66,6 +66,23 @@ export function textTall(lines: ReadonlyArray<Pick<StillLine, "text" | "box">>):
   return Math.round(middle.tall * 1000) / 10;
 }
 
+/** What a line says in letters and digits alone: how a line read off a frame is told from the words of a page. */
+const plain = (text: string) => text.normalize("NFKD").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+/**
+ * The lines of a graphic's own words that are no taller than `limit` percent on any frame they were read on, smallest
+ * first. The words in a picture it shows are left out: small print on a page is the page's.
+ */
+export function smallWords(frames: ReadonlyArray<ReadonlyArray<Pick<StillLine, "text" | "box">>>, own: Iterable<string>, limit: number, scale = 1): Array<{ text: string; tall: number }> {
+  const words = [...own].map(plain).filter(Boolean), tallest = new Map<string, { text: string; tall: number }>();
+  for (const { text, box } of frames.flat()) {
+    const said = plain(text), tall = Math.round((box[3] - box[1]) * scale * 1000) / 10;
+    if (said.length < 3 || !words.some(w => w.includes(said)) || tall <= (tallest.get(said)?.tall ?? 0)) continue;
+    tallest.set(said, { text, tall });
+  }
+  return [...tallest.values()].filter(line => line.tall <= limit).sort((a, b) => a.tall - b.tall);
+}
+
 const kept = new Map<string, StillText>();
 
 const notAPicture = () => badRequest("not_a_picture", "This file isn't a picture Scarlet can read.");

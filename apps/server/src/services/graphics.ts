@@ -32,6 +32,8 @@ import {
   extractGraphicSlots,
   graphicEdgeMoves,
   instantiateGraphicTemplate,
+  phoneText,
+  readOnAPhone,
   readsItsLength,
   restoreGraphicTemplate,
   styleGuideDesign,
@@ -60,7 +62,7 @@ import { pictureLane } from "./pictureWork.js";
 import { previewPictures } from "./previewPictures.js";
 import { cachedScreenTextAt, screenTextReady, type ScreenTextSpan } from "./screenText.js";
 import { cutLineNotes, heldParts } from "./cutLines.js";
-import { framesText, textTall } from "./stillText.js";
+import { framesText, smallWords, textTall } from "./stillText.js";
 import { relieveDiskSpaceIfLow } from "./storage.js";
 import { prepareGraphicMovie } from "./graphicStorage.js";
 import { resolveTimeline } from "./timeline.js";
@@ -984,21 +986,35 @@ function planGraphicChecks(ctx: Ctx, project: Project, o: GraphicRenderRequest, 
 const TEXT_WAIT_MS = 20_000;
 
 /**
- * How tall most of the text is at each check, read off the drawn frames as the video shows them. A page looks fine to a
+ * The text at each check with how tall it is, read off the drawn frames as the video shows them. A page looks fine to a
  * model at any size, and all three test edits laid pages with text too small for a phone (2026-12-15). A graphic waits
  * for no download, so it is read only where the reader already is.
  */
-async function textHeights(ctx: Ctx, project: Project, artifact: string | readonly string[], times: readonly number[], signal: AbortSignal): Promise<Array<number | undefined>> {
+async function drawnText(ctx: Ctx, project: Project, artifact: string | readonly string[], times: readonly number[], signal: AbortSignal): Promise<Awaited<ReturnType<typeof framesText>>> {
   const stop = AbortSignal.any([signal, AbortSignal.timeout(TEXT_WAIT_MS)]);
   try {
     if (!await screenTextReady(ctx)) return [];
     const size = screenFrameSize(project.settings.width, project.settings.height);
     const frames = await Promise.all(times.map((t, i) => graphicOver(typeof artifact === "string" ? artifact : artifact[i]!, t, null, size, { signal: stop })));
-    return (await framesText(ctx, frames, size, stop)).map(textTall);
+    return await framesText(ctx, frames, size, stop);
   } catch (error) {
     if (!signal.aborted) ctx.log(`[graphics] text-height-failed project=${logId(project.id)} ${errorMessage(error).slice(0, 200)}`);
     return [];
   }
+}
+
+/**
+ * The text of a graphic a phone can't show readable, in words. A figure beside the limit was read past: told 2.1 where
+ * 2.1 could not be read, a pass kept two explainers whose words were 15 to 19 px (2026-12-15). `size` is the share of the
+ * video the graphic fills where it is going.
+ */
+export function smallTextNotes(text: Awaited<ReturnType<typeof framesText>>, own: Iterable<string>, canvas: { width: number; height: number }, size = 1): string[] {
+  const { couldNot } = phoneText(canvas), small = smallWords(text, own, couldNot, size);
+  if (small.length) {
+    return [`Too small to read on a phone, each with its height in percent of the video's: ${small.slice(0, 6).map(line => `${quote(line.text)} ${line.tall}`).join(", ")}${small.length > 6 ? `, and ${small.length - 6} more` : ""}. ${readOnAPhone(canvas)}`];
+  }
+  const most = Math.max(0, ...text.map(lines => Math.round((textTall(lines) ?? 0) * size * 10) / 10));
+  return most > 0 && most <= couldNot ? [`Most of its text is ${most} percent of the video's height. ${readOnAPhone(canvas)}`] : [];
 }
 
 /** The lines of text a graphic's crops go through, read where the reader already is, as the heights are. */
@@ -1028,7 +1044,7 @@ async function collectGraphicChecks(
   const measure = (file: string, times: number[]) => graphicCoverage(file, times, { width, height }, { signal, keepClear: o.keepClear });
   const coverage = typeof artifact === "string" ? await measure(artifact, checkTimes)
     : await Promise.all(checkTimes.map(async (t, i) => (await measure(artifact[i]!, [t]))[0]!));
-  const tall = textHeights(ctx, project, artifact, checkTimes, signal);
+  const reading = drawnText(ctx, project, artifact, checkTimes, signal);
   let pictures: Array<{ jpeg?: string; backgroundJpeg?: string } | undefined> = [];
   if (o.pictures) {
     // Match renderTimelineFrame's longest side so the same camera area is visible in both pictures.
@@ -1074,11 +1090,11 @@ async function collectGraphicChecks(
       return picture;
     }, { signal, composite: timeline ? project.settings : undefined })));
   }
-  const heights = await tall;
+  const text = await reading, heights = text.map(textTall);
   const checks = coverage.map(({ time, box, opaqueBox, coveredPercent }, i) => ({
     time, box, ...(opaqueBox && { opaqueBox }), ...(coveredPercent && { coveredPercent }), ...(heights[i] && { textTall: heights[i] }), ...pictures[i],
   }));
-  return { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices };
+  return { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices, text };
 }
 
 interface PreparedProjectGraphic {
@@ -1169,7 +1185,7 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
     captures = htmlCaptureSlots(resolvedHtml);
   } else if (fromStyle || based) {
     // Asked for again with only a new length, size or name, it is the same page (five such calls refused, 2026-12-15).
-    if (!fromStyle && !o.fields && !o.replacements) {
+    if (!fromStyle && !o.fields && !o.replacements && [o.duration, o.width, o.height].every(asked => asked === undefined)) {
       notices.push("Drew the same page again, with nothing on it changed. Send `fields`, `replacements` or a page to change what it shows.");
     }
     const page = fromStyle ? fromStyle.graphic.html! : await readFile(based!.page, "utf8").catch(() => { throw notFound("graphic page"); });
@@ -1298,7 +1314,7 @@ function executePreparedGraphic(
       const assetMeta = await loadScreenshotAssetMeta(ctx, project, folder);
       const readability = createScreenshotReadabilityTracker(assetMeta, width, height);
       const parts = heldParts({ width, height });
-      const shortened = shortenedText();
+      const shortened = shortenedText(), own = new Set<string>();
 
       const noticed = new Map<string, string>();
       const notice = (key: string, message: string) => { if (!noticed.has(key)) noticed.set(key, message); };
@@ -1314,6 +1330,7 @@ function executePreparedGraphic(
           checkGraphicLegibility(sample, { isCustom: !design, report: notice });
           readability.observeLegibility(sample);
           shortened.observe(sample);
+          for (const words of sample.ownText ?? []) own.add(words);
         },
         onProgress: hooks?.onProgress,
       }, () => {
@@ -1327,13 +1344,15 @@ function executePreparedGraphic(
         );
       }
       notices.push(...noticed.values());
-      const readabilityWarnings = drawn.missingFonts.length ? [] : [...readability.warnings(), ...shortened.notes(), ...await slicedText(ctx, project, folder, parts.held(duration), signal)];
-      if (readabilityWarnings.length) notices.push(...readabilityWarnings);
+      const slicing = drawn.missingFonts.length ? [] : slicedText(ctx, project, folder, parts.held(duration), signal);
       const identicalFrames = Boolean(design && drawn.identicalFrames);
       if (identicalFrames) notices.push(NO_MOTION);
       const format = drawn.format ?? "mov";
-      const { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices } =
+      const { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices, text } =
         await collectGraphicChecks(ctx, project, drawn.output, o, { fps, duration }, input.taskId, signal, fontChecks);
+      const { width: across, height: down } = project.settings, size = o.place ? Math.max(o.place.width / across, o.place.height / down) : 1;
+      const readabilityWarnings = drawn.missingFonts.length ? [] : [...smallTextNotes(text, own, project.settings, size), ...readability.warnings(), ...shortened.notes(), ...await slicing];
+      notices.push(...readabilityWarnings);
       const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: [...notices, ...timingNotices, ...drawn.problems], checks, ...(o.keepClear && { keepClear: o.keepClear }), ...(checkAt !== undefined && { checkAt, checkVersion }),
         width, height, fps, duration, renderMs: drawn.elapsedMs };
       const drawnLine = `task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} ${duration}s ${width}x${height}${scale !== 1 ? ` drawn-at=${Math.round(width * scale)}x${Math.round(height * scale)}` : ""}@${fps} format=${format} drawn in ${humanDuration(drawn.elapsedMs)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}${drawn.problems.length ? ` problems=${drawn.problems.length}` : ""}`;

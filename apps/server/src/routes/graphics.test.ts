@@ -308,7 +308,8 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(longer.status).toBe(201);
     expect(longer.body.media!.duration).toBeCloseTo(1, 1);
     expect(readFileSync(longer.body.source!, "utf8")).toContain("Daniel &amp; co<br><small>Host</small>");
-    expect(longer.body.problems.join(" ")).toContain("Drew the same page again");
+    expect(longer.body.problems.join(" ")).not.toContain("Drew the same page again");
+    expect((await render({ basedOn: first.body.media!.id, name: "Copy" })).body.problems.join(" ")).toContain("Drew the same page again");
     const wrong = await render({ basedOn: first.body.media!.id, fields: { Side: "left" } });
     expect(wrong.status).toBe(400);
     expect(JSON.stringify(wrong.body)).toContain("Available slots: Name, Title.");

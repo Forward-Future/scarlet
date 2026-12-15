@@ -594,6 +594,8 @@ export interface GraphicLegibilitySample {
   plainTextCards: Array<{ width: number; height: number; lines: number; words: number; text: string; reason: "quote-box" | "arrow-box" | "text-only-card" }>;
   /** Text in a box that ends what doesn't fit in dots or at its edge, the share of it the box has room for (1 when it fits), and what shows before the dots. */
   boxedText?: Array<{ text: string; room: number; shown?: string }>;
+  /** The words in view that the page sets itself, not those in its pictures. */
+  ownText?: string[];
 }
 
 const LEGIBILITY_SAMPLES = String.raw`(() => {
@@ -1454,17 +1456,20 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
   }
 
   // 7. Text whose own box ends it early: dots, a line clamp, or one long line past the edge.
-  const boxedText = [];
+  // The words of each element go along, so what is read off the drawn frame can be told from the words in its pictures.
+  const boxedText = [], ownText = [];
+  const tidy = words => words.trim().replace(/\s+/g, " ").slice(0, 120);
   for (const el of all) {
-    if (boxedText.length >= 24) break;
-    const own = el instanceof HTMLElement ? [...el.childNodes].filter(n => n.nodeType === 3 && n.data.trim()) : [];
-    if (!own.length) continue;
+    if (boxedText.length >= 24 && ownText.length >= 80) break;
+    const own = [...el.childNodes].filter(n => n.nodeType === 3 && n.data.trim());
+    if (!own.length || /^(?:script|style|title|desc)$/i.test(el.tagName)) continue;
     const s = getStyle(el);
-    if (s.visibility !== "visible" || !(el.clientWidth > 8) || !(el.clientHeight > 4)) continue;
+    if (s.visibility !== "visible" || getEffOp(el) < 0.5) continue;
+    if (ownText.length < 80) ownText.push(tidy(el.textContent));
+    if (boxedText.length >= 24 || !(el instanceof HTMLElement) || !(el.clientWidth > 8) || !(el.clientHeight > 4)) continue;
     const oneLine = s.overflowX !== "visible" && /^(?:nowrap|pre)$/.test(s.whiteSpace);
     const clamped = s.overflowY !== "visible" && /^\d+$/.test(s.webkitLineClamp || "");
-    if ((!oneLine && !clamped) || getEffOp(el) < 0.5) continue;
-    const tidy = words => words.trim().replace(/\s+/g, " ").slice(0, 120);
+    if (!oneLine && !clamped) continue;
     const over = (needs, has) => needs > has + 2 ? has / needs : 1;
     let room = Math.min(oneLine ? over(el.scrollWidth, el.clientWidth) : 1, clamped ? over(el.scrollHeight, el.clientHeight) : 1), shown;
     // Dots replace the end of a line that is over by any part of a pixel. Its words then have a second, shorter box: what shows.
@@ -1484,7 +1489,7 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
   }
 
   return { unbackedText, unbackedImageStrips, skinnyImageCrops, smallTextImages, invisibleHighlights, bareArrowTextCards, flatDarkCards, plainTextCards,
-    ...(boxedText.length && { boxedText }) };
+    ...(boxedText.length && { boxedText }), ...(ownText.length && { ownText }) };
 })()`;
 
 /** The pictures in view on a frame, and when that frame is, in seconds. A frame that changes nothing isn't sampled again. */

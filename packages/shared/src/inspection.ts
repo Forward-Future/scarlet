@@ -210,9 +210,15 @@ export const SMALL_TEXT_PERCENT = 2.5;
  */
 export const textPercentFor = (percent: number, { width, height }: { width: number; height: number }) => percent * (width / height) / (16 / 9);
 
-/** How tall text has to be on this video to be read on a phone: from 19 settled frames of three 16:9 edits (2026-12-15). */
+/** The heights of lines, in percent of this video's, that a phone showed readable and that it did not: from 19 settled frames of three 16:9 edits (2026-12-15). */
+export function phoneText(canvas: { width: number; height: number }) {
+  const [could, couldNot] = [2.7, 2.1].map(percent => Math.round(textPercentFor(percent, canvas) * 10) / 10) as [number, number];
+  return { could, couldNot };
+}
+
+/** How tall text has to be on this video to be read on a phone. */
 export function readOnAPhone(canvas: { width: number; height: number }): string {
-  const [could, couldNot] = [2.7, 2.1].map(percent => Math.round(textPercentFor(percent, canvas) * 10) / 10);
+  const { could, couldNot } = phoneText(canvas);
   return `On a phone, lines of ${could} or more could be read and lines of ${couldNot} or less could not.`;
 }
 

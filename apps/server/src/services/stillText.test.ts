@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ScreenLine } from "../transcribe/screenTextModel.js";
-import { joinPieces, stillPieces, textTall } from "./stillText.js";
+import { joinPieces, smallWords, stillPieces, textTall } from "./stillText.js";
 
 describe("stillPieces", () => {
   it("reads a screen's picture whole, no wider than a recording's is read", () => {
@@ -43,5 +43,24 @@ describe("textTall", () => {
   it("says nothing of a name or a bare label", () => {
     expect(textTall([line("— 2026 —", 0.02), line("CEO", 0.03)])).toBeUndefined();
     expect(textTall([])).toBeUndefined();
+  });
+});
+
+describe("smallWords", () => {
+  const line = (text: string, tall: number) => ({ text, box: [0.1, 0.2, 0.4, 0.2 + tall] as [number, number, number, number] });
+  const own = ["What “post-quantum” means", "Laptops, desktops & massive data centers", "Current lock holds", "RSA"];
+
+  it("names the page's own words a phone can't show, smallest first, and leaves out the small print of a page it shows", () => {
+    const frames = [
+      [line("What \"post-quantum\" means", 0.05), line("Laptops, desktops &", 0.021), line("CURRENT LOCK HOLDS", 0.014), line("7:33 PM · Dec 2, 2026", 0.012)],
+      [line("CURRENT LOCK HOLDS", 0.016), line("RSA", 0.03)],
+    ];
+    expect(smallWords(frames, own, 2.1)).toEqual([{ text: "CURRENT LOCK HOLDS", tall: 1.6 }, { text: "Laptops, desktops &", tall: 2.1 }]);
+  });
+
+  it("goes by the frame a line is tallest on, at the size the graphic has where it goes", () => {
+    const frames = [[line("Current lock holds", 0.01)], [line("Current lock holds", 0.03)]];
+    expect(smallWords(frames, own, 2.1)).toEqual([]);
+    expect(smallWords(frames, own, 2.1, 0.6)).toEqual([{ text: "Current lock holds", tall: 1.8 }]);
   });
 });

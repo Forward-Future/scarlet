@@ -303,6 +303,26 @@ describe.skipIf(!hasChrome())("graphics", () => {
     } finally { vi.restoreAllMocks(); await rm(work, { recursive: true }); }
   });
 
+  // Told only "textTall": 2.1 where 2.1 can't be read, a pass kept two explainers set in 15 to 19 px (2026-12-15).
+  it("names the words of its own a graphic sets too small for a phone, and says when most of a page it shows is", async () => {
+    const work = await mkdtemp(join(dir, "small-words-"));
+    vi.spyOn(screenText, "screenTextReady").mockResolvedValue(true);
+    const line = (text: string, tall: number) => ({ text, box: [0.1, 0.2, 0.4, 0.2 + tall] as [number, number, number, number] });
+    const read = vi.spyOn(stillText, "framesText").mockImplementation(async (_ctx, frames) => frames.map(() => [line("What it means", 0.05), line("LAPTOPS AND PHONES", 0.016), line("a photo's caption", 0.012)]));
+    try {
+      await writeFile(join(work, "explainer.html"), `<!doctype html><body style="margin:0;background:#101010;color:#f4f4f4;font:9px Helvetica,Arial,sans-serif"><h1>What it means</h1><p style="text-transform:uppercase">Laptops and phones</p></body>`);
+      const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
+      const own = await call("graphic_render", { path: "explainer.html", width: 320, height: 180, duration: 2, fps: 2 });
+      expect(own.isError, textOf(own)).toBeFalsy();
+      expect(textOf(own)).toContain("Too small to read on a phone, each with its height in percent of the video's: “LAPTOPS AND PHONES” 1.6. On a phone, lines of 2.7 or more could be read and lines of 2.1 or less could not.");
+      expect(textOf(own)).not.toContain("caption”");
+      expect(workspace.ctx.repos.projects.listMedia(projectId).some(m => m.graphic?.readabilityWarnings?.some(w => w.includes("LAPTOPS AND PHONES")))).toBe(true);
+      read.mockImplementation(async (_ctx, frames) => frames.map(() => [line("A page's words at the size of its small print", 0.018)]));
+      await writeFile(join(work, "page.html"), `<!doctype html><body style="margin:0;background:#101010"><div style="width:200px;height:100px;background:#eee"></div></body>`);
+      expect(textOf(await call("graphic_render", { path: "page.html", width: 320, height: 180, duration: 2, fps: 2 }))).toContain("Most of its text is 1.8 percent of the video's height.");
+    } finally { vi.restoreAllMocks(); await rm(work, { recursive: true }); }
+  });
+
   // A card's source line went out as "words.filippo.io · Dec 2, 20…" and nothing said so (2026-12-15).
   it("says which words a card cuts short with dots, and keeps quiet about words that fit or only open", async () => {
     const work = await mkdtemp(join(dir, "cut-short-"));

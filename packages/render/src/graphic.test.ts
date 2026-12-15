@@ -1022,6 +1022,8 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     </body></html>`);
     const seen: GraphicLegibilitySample[] = [];
     await renderGraphic({ htmlFile: file, width: 320, height: 180, fps: 5, duration: 0.6, output: path.join(dir, "boxed-text.mov"), autoFormat: true, pages: 1, checkLegibility: s => seen.push(s) });
+    expect(new Set(seen.flatMap(s => s.ownText ?? []))).toEqual(new Set(["words.example.com · Dec 2, 2026", "example.com · Dec 2, 2026", "Dec 2, 2026",
+      "Four lines of words in a box that holds only two of them", "These words wrap as they please", "Opening wide"]));
     // A third of a pixel over, and its last characters are dots: a card's date went out as "Dec 2, 20…" by 2 px (2026-12-15).
     const shown = new Map(seen.flatMap(s => s.boxedText ?? []).map(t => [t.text, t.shown]));
     expect(shown.get("Dec 2, 2026")).toMatch(/^Dec 2, 20?2?$/);
