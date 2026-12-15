@@ -360,13 +360,13 @@ async function resolvePauseCut(tl: Timeline, ref: { mediaId: string; afterWord: 
   const around = notes.length ? undefined
     : await sources.sound?.(ref.mediaId, { start: before.end, end: after.start }, true).catch(readWithout(sources, `failed to read the sound around a word cut on ${ref.mediaId}`, undefined));
   const read = !unwritten.length && (notes.length || around?.runs.length) ? await readAround() : undefined;
+  // Words the transcript stretched over the stretch count with it: “would” ran 1.4 s there, over “in fact, what it”.
+  const missed = read ? heardOnlyVerbatim(read.transcript, read.heard, w => w).filter(r => r.source.end > before.start && r.source.start < after.end) : [];
   // A note says only that sound is there, and the agent can't hear it. Read on its own, the stretch from the word before
   // to the word after says what it is: Whisper had written “great. I'm” where the recording says “great, but it hasn't all
   // been great. I'm”, a restart it smoothed away, and a pass that couldn't trim the pause left both takes in (2026-11-16).
   // Beside the trim, only words count: a breath or a laugh there plays as it did, and the trim saves.
   if (around?.runs.length && read) {
-    // Words the transcript stretched over the stretch count with it: “would” ran 1.4 s there, over “in fact, what it”.
-    const missed = heardOnlyVerbatim(read.transcript, read.heard, w => w).filter(r => r.source.end > before.start && r.source.start < after.end);
     const cutThrough = missed.some(r => throughWords(r.source, read.heard));
     speechInTrim ||= cutThrough;
     if (missed.length) notes.push(`The transcript has nothing between ${said} for ${(after.start - before.end).toFixed(2)} s, ` +
@@ -374,6 +374,10 @@ async function resolvePauseCut(tl: Timeline, ref: { mediaId: string; afterWord: 
         on(r.source.start).toFixed(2)}–${on(r.source.end).toFixed(2)} s on version ${tl.version})`).join(" and ")} there. ` +
       (cutThrough ? `A trim would cut through those words.` : `The trim takes out only the quiet beside those words, and they play on.`));
   }
+  // Whether the trim takes out all there is: every sound inside it, with quiet at both edges, and no word read there that
+  // would play on beside it. That sound goes or stays as one thing, so the trim as placed is a cut the model can decide on.
+  const taken = (r: TimeRange) => r.start > cut.start + 1e-6 && r.end < cut.end - 1e-6;
+  const soundWhole = speechInTrim && [...held?.runs ?? [], ...unwritten.map(r => r.source), ...missed.map(r => r.source)].every(taken);
   let heard: string | undefined;
   if (unwritten.length) heard = `The scan reads “${scanned.filter(w => w.end > before.start - 1 && w.start < after.end + 1).map(w => w.text.trim()).join(" ")}” there, where the transcript has “${before.text.trim()} ${after.text.trim()}”.`;
   else if (notes.length && read?.said) heard = `Read on its own, ${read.from.toFixed(2)}–${read.to.toFixed(2)} s in ${ref.mediaId} (${on(read.from).toFixed(2)}–${
@@ -422,7 +426,7 @@ async function resolvePauseCut(tl: Timeline, ref: { mediaId: string; afterWord: 
     return { from, to, said: text, transcript, heard: reading.map(toWord) };
   }
   return { start, end, words: `pause after “${before.text.trim()}”`, problems: cut.problems, notes,
-    holdsSound: speechInTrim, ...(heard && { heard }), ...(cut.breath && { breath: cut.breath }),
+    holdsSound: speechInTrim, soundWhole, ...(heard && { heard }), ...(cut.breath && { breath: cut.breath }),
     source: { start: round3(cut.start), end: round3(cut.end) }, plays: round3(plays) };
 }
 
@@ -430,11 +434,12 @@ async function resolvePauseCut(tl: Timeline, ref: { mediaId: string; afterWord: 
  * What a pause given in timeline seconds holds besides quiet, recording by recording: words the transcript has there,
  * words only the scan read, and sound at speaking level no word explains. A pause named by its word is read for all
  * three (resolvePauseCut); one typed in seconds was applied as typed, words and all (found reviewing the planner,
- * 2026-11-20).
+ * 2026-11-20). `whole`: it takes no transcript word, and all it holds lies inside it with quiet at both edges.
  */
-export async function secondsPauseHolds(tl: Timeline, range: TimeRange, sources: DialoguePlanSources): Promise<string[]> {
+export async function secondsPauseHolds(tl: Timeline, range: TimeRange, sources: DialoguePlanSources): Promise<{ found: string[]; whole: boolean }> {
   const project = await sources.project();
   const found: string[] = [];
+  let whole = true;
   for (const clip of audibleClipsInTrackOrder(tl)) {
     const lo = Math.max(range.start, clip.timelineIn), hi = Math.min(range.end, clip.timelineIn + clipDuration(clip));
     if (hi - lo <= 1e-6 || !project.media.some(m => m.id === clip.mediaId && (m.kind === "audio" || m.hasAudio))) continue;
@@ -444,12 +449,14 @@ export async function secondsPauseHolds(tl: Timeline, range: TimeRange, sources:
     if (!words?.length) continue;
     const where = (start: number, end: number) => `${sourceToTimeline(clip, start).toFixed(2)}–${sourceToTimeline(clip, end).toFixed(2)} s on version ${tl.version} (${start.toFixed(2)}–${end.toFixed(2)} s in ${clip.mediaId})`;
     const middle = (w: TimeRange) => (w.start + w.end) / 2;
+    const taken = (r: TimeRange) => r.start > from + 1e-6 && r.end < to - 1e-6;
     // A word the range only reaches into is its edge's, which the join check measures; one whose middle is inside is in the pause.
     const said = words.filter(w => w.text.trim() && middle(w) > from && middle(w) < to);
     if (said.length) found.push(`It holds “${said.map(w => w.text.trim()).join(" ")}” at ${where(said[0]!.start, said.at(-1)!.end)}.`);
     const unwritten = unwrittenScanWords(sources.evidence, clip.mediaId, words, from, to).unwritten
       .filter(r => middle(r.source) > from && middle(r.source) < to);
     if (unwritten.length) found.push(`The scan read ${unwritten.map(r => `“${r.text}” at ${where(r.source.start, r.source.end)}`).join(" and ")} there, words the transcript doesn't have.`);
+    if (said.length || !unwritten.every(r => taken(r.source))) whole = false;
     if (said.length || unwritten.length) continue;
     // Read sound across the whole pause range. Only ignore a brief tail/onset touch of a straddling word that
     // dialogueJoinChecker can snap off at an edge; speech further inside a long straddling token (such as "org" after
@@ -467,12 +474,13 @@ export async function secondsPauseHolds(tl: Timeline, range: TimeRange, sources:
       const seconds = unexpected.reduce((n, r) => n + (r.end - r.start), 0);
       const insideWord = [...new Set(unexpected.flatMap(r =>
         [...startWords, ...endWords].filter(w => r.start < w.end && w.start < r.end).map(w => w.text.trim()).filter(Boolean)))];
+      if (insideWord.length || !unexpected.every(taken)) whole = false;
       found.push(insideWord.length
         ? `It holds ${seconds.toFixed(2)} s of sound at speaking level inside ${insideWord.map(t => `“${t}”`).join(" / ")}, at ${unexpected.map(r => where(r.start, r.end)).join(", ")}.`
         : `It holds ${seconds.toFixed(2)} s of sound at speaking level that no word explains, at ${unexpected.map(r => where(r.start, r.end)).join(", ")}.`);
     }
   }
-  return found;
+  return { found, whole };
 }
 
 type CutRef = { kind?: DialogueCutKind; occurrence?: RepeatOccurrence; start?: number; end?: number; mediaId?: string; fromWord?: number; toWord?: number; afterWord?: number; leave?: number; voiceIn?: number };

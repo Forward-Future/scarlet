@@ -161,14 +161,22 @@ export async function adjustDecisionEdges(
       .filter(Boolean).join(" ").slice(0, 800);
     if (found.inWord) d.inWord = true;
   }));
+  // A pause trim with a whole sound in it waits for the model's word on that sound, whatever its join measured.
+  removals.forEach((c, i) => {
+    if (!c.soundHeld) return;
+    const d = decisions[i]!;
+    if (c.decision === "cut") Object.assign(d, { review: true, held: [d.held, c.soundHeld].filter(Boolean).join(" ").slice(0, 800) });
+    report.push({ cut: c.input, kind: c.kind, ...(c.words && { words: c.words }), asked: c.decision, outcome: "review", range: [r2(d.start), r2(d.end)], evidence: c.soundHeld });
+  });
   // A cut the model decided that Scarlet held only for how its join measured applies as placed when the model said
-  // so. A hold for the selection or footage marked to keep stays: that is the editor's, not a measurement. So does an
+  // so. A hold for the selection or footage marked to keep stays: that is the editor's, not a measurement. So does one
+  // for a sound a pause trim takes with it, which no join measures. So does an
   // edge inside a word that is sounding there: offered the way round, one pass sent 21 of its 33 saves with
   // unsureJoins cut and applied ten such edges (2026-11-16). A same-word join applies too (2026-11-21): no word is
   // clipped there, and whether a join no one has heard goes in is the model's call, by its skill.
   if (req.unsureJoins === "cut") decisions.forEach((d, i) => {
     const c = removals[i]!;
-    if (c.decision !== "cut" || !d.review || !d.held || d.held === CROSSES_SCOPE || inSound.get(c.input)?.inWord) return;
+    if (c.decision !== "cut" || !d.review || !d.held || d.held === CROSSES_SCOPE || c.soundHeld || inSound.get(c.input)?.inWord) return;
     const { unheard: _staged, ...applied } = d;
     decisions[i] = { ...applied, review: false, held: undefined, originalRange: undefined, appliedAsPlaced: true };
     const line = report.findLast(l => l.cut === c.input);

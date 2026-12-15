@@ -4938,8 +4938,10 @@ it("says what the recording holds between two words, in the transcript and in wh
   const heard = [{ text: "You", start: 2, end: 2.4 }, { text: "can", start: 2.5, end: 2.9 }, { text: "see,", start: 3.1, end: 3.5 },
     { text: "you", start: 4.2, end: 4.35 }, { text: "can", start: 4.35, end: 4.5 }, { text: "see", start: 4.6, end: 5 }];
   let reads = 0;
+  const submitted: object[][] = [];
   mock.state.extra = (req, res) => {
     let result;
+    if (req.path.endsWith("/dialogue-cuts")) submitted.push((req.body as { cuts: object[] }).cuts);
     if (req.path.endsWith("/dialogue-detections")) {
       const { from, to, keptSide } = req.body as { from: number; to: number; keptSide?: { cachedOnly?: boolean } };
       expect(keptSide).toBeDefined();
@@ -4963,21 +4965,26 @@ it("says what the recording holds between two words, in the transcript and in wh
     const read = textOf(await editor.callTool({ name: "transcript_get", arguments: { mediaId: "m1" } }) as CallToolResult);
     expect(read.split("\n").slice(1)).toEqual(["#0 2.00-2.40 You", "#1 2.50-2.90 can",
       "  · 1.70 s gap, 0.70 s of it sound at speaking level that no word explains (3.10–3.50, 4.20–4.50)", "#2 4.60-5.00 see", "#3 5.05-5.30 all"]);
-    // Trimmed as a pause by the word it follows, the sound in it would come out too: a pause trim removes quiet only,
-    // so it is left out with what sounds there.
-    const refused = await apply({ kind: "pause", reason: "Wait before “see”.", mediaId: "m1", afterWord: 1, leave: .25, decision: "cut" });
-    expect(refused.needsRevision).toBe(true);
-    expect(refused.disputedEdges).toEqual([{ cuts: [0], reason: "cuts[0]: This pause holds 0.70 s of sound at speaking level that no word explains " +
-      "(3.10–3.50, 4.20–4.50 s in m1, 3.10–3.50, 4.20–4.50 s on version restart). A pause trim removes quiet only, so this one was not saved. " +
+    // Trimmed as a pause by the word it follows, the sound in it would come out too. The trim takes it whole, so it waits
+    // for the agent's decision with what sounds there; nothing is applied.
+    const staged = await apply({ kind: "pause", reason: "Wait before “see”.", mediaId: "m1", afterWord: 1, leave: .25, decision: "cut" });
+    expect(staged.notSaved).toBeUndefined();
+    const holds = "This pause holds 0.70 s of sound at speaking level that no word explains " +
+      "(3.10–3.50, 4.20–4.50 s in m1, 3.10–3.50, 4.20–4.50 s on version restart). " +
       "Read on its own, 2.00–5.50 s in m1 (2.00–5.50 s on version restart) says “You can see, you can see”, where the transcript has “can see”. " +
-      "Decide on those words as you would on any: a take said again is a retake to cut, and words that belong play as they are. " +
-      "To remove sound there, give the range in timeline seconds as the kind of cut it is." }]);
+      "A shorter pause doesn't decide on that, so the trim is staged where you placed it, with the sound in it: cut it if what sounds is a false start, " +
+      "a take said again or a stray noise, keep it if it belongs. The quiet either side of one that belongs can still go, in timeline seconds.";
+    expect(staged.gate.decisions).toMatchObject([{ cut: 0, kind: "pause", outcome: "review", evidence: holds }]);
+    expect(submitted.at(-1)).toMatchObject([{ kind: "pause", review: true, held: holds }]);
     expect(reads).toBe(1);
     expect(mock.state.timeline.version).toBe(tl.version);
     // Given in seconds, the pause is read the same way: it holds the first “see”.
     const typed = await apply({ kind: "pause", reason: "Wait before “see”.", start: 3, end: 4.1, decision: "cut" });
-    expect(typed.needsRevision).toBe(true);
-    expect(typed.disputedEdges[0].reason).toContain("It holds 0.40 s of sound at speaking level that no word explains, at 3.10–3.50 s on version restart");
+    expect(typed.gate.decisions).toMatchObject([{ outcome: "review", evidence: expect.stringContaining("It holds 0.40 s of sound at speaking level that no word explains, at 3.10–3.50 s on version restart") }]);
+    // A range that stops inside that sound would leave a piece of it: it is not saved.
+    const through = await apply({ kind: "pause", reason: "Wait before “see”.", start: 3.3, end: 4.1, decision: "cut" });
+    expect(through.needsRevision).toBe(true);
+    expect(through.disputedEdges[0].reason).toContain("A pause trim removes quiet only, so this one was not saved.");
     // Cut as the take it is, up to the quiet before the second “you can”, that take's start still plays before “see”.
     const partly = await apply({ kind: "retake", reason: "First take.", start: 3, end: 4.1, decision: "cut", keepRepeat: ["You can"] });
     expect(partly.unexplainedSound).toEqual([{ at: 4.2, mediaId: "m1", seconds: .3, after: "can", before: "see", sourceSeconds: [4.2, 4.5] }]);

@@ -108,6 +108,43 @@ describe("dialogue plan", () => {
     expect(line!.evidence).toContain("Saved as you placed it");
   });
 
+  it("stages a pause trim that takes a whole sound no word explains, with what is read there, whatever unsureJoins says", async () => {
+    // Said: “what is happening? Us— We also have”. The transcript has “happening? We”, with 1.6 s between them. Two passes
+    // over one recording asked for this trim, were refused it for the sound it holds, and never came back: “Us—” played
+    // in both videos (2026-12-15).
+    const stored = [{ text: "what", start: .4, end: .6 }, { text: "is", start: .6, end: .75 }, { text: "happening?", start: .8, end: 1.3 },
+      { text: "We", start: 2.94, end: 3.1 }, { text: "also", start: 3.1, end: 3.4 }];
+    const said = [...stored.slice(0, 3), { text: "us", start: 1.98, end: 2.26 }, ...stored.slice(3)];
+    const rms = Array.from({ length: 250 }, (_, i) => said.some(w => w.start <= i / 50 && i / 50 < w.end) ? .12 : .001);
+    const planned = async (sound: { start: number; end: number }, over: Partial<Parameters<typeof planDialogueCuts>[0]> = {}) => {
+      const { tl, sources } = laidOut([take(0, 5, 0)]);
+      sources.pages = () => [{ mediaId: "mic", start: 0, end: 5, edges: joinEvidence(stored, { from: 0, to: 5, peaks: rms, rms, speechActivity: said.map(({ start, end }) => ({ start, end })) }) }];
+      sources.words = async () => stored;
+      sources.sound = async (_id, range) => {
+        const run = { start: Math.max(sound.start, range.start), end: Math.min(sound.end, range.end) };
+        return run.end > run.start ? { seconds: run.end - run.start, runs: [run] } : { seconds: 0, runs: [] };
+      };
+      sources.readKeptWords = async () => said;
+      return planDialogueCuts({ tl, localPauses: false, cuts: [cut({ kind: "pause", mediaId: "mic", afterWord: 2, leave: .12, reason: "Long wait." })], ...over }, sources);
+    };
+    for (const unsureJoins of [undefined, "cut"] as const) {
+      const { plan, line } = await whenSaved(planned(said[3]!, { unsureJoins }));
+      expect(plan.decisions).toMatchObject([{ kind: "pause", review: true, reason: "Long wait.",
+        held: expect.stringContaining("This pause holds 0.28 s of sound at speaking level that no word explains") }]);
+      expect(plan.decisions[0]!.start).toBeLessThan(1.98);
+      expect(plan.decisions[0]!.end).toBeGreaterThan(2.26);
+      expect(line).toMatchObject({ cut: 0, asked: "cut", outcome: "review" });
+      expect(line!.evidence).toContain("says “what is happening? us We also”, where the transcript has “happening? We”");
+      expect(line!.evidence).toContain("cut it if what sounds is a false start, a take said again or a stray noise, keep it if it belongs");
+    }
+    // Staged by the agent itself, it reads the same evidence.
+    const own = await whenSaved(planned(said[3]!, { cuts: [cut({ kind: "pause", mediaId: "mic", afterWord: 2, leave: .12, decision: "review" })] }));
+    expect(own.line).toMatchObject({ outcome: "review", evidence: expect.stringContaining("no word explains") });
+    // A sound that runs on past where the trim ends would be cut in two: that trim is still turned away.
+    const through = await planned({ start: 1.98, end: 2.94 });
+    expect(through.outcome === "needsRevision" && through.disputedEdges[0]!.reason).toContain("A pause trim removes quiet only, so this one was not saved.");
+  });
+
   it("a pause cannot remove a spoken word by its transcript index", async () => {
     const { tl, sources } = fixture();
     // Word #1 is “first”. A word range removes that word, unlike afterWord, which trims the quiet following it.
@@ -134,11 +171,14 @@ describe("dialogue plan", () => {
     const [dispute] = over.outcome === "needsRevision" ? over.disputedEdges : [];
     expect(dispute!.reason).toContain("It holds “first” at 1.80–2.20 s on version");
     expect(dispute!.reason).toContain("A pause trim removes quiet only, so this one was not saved.");
-    // Words only the scan read are words too.
+    // Words only the scan read are words too: whole inside the range, they wait for the agent's decision with it.
     sources.evidence.scans.push({ ...page, segments: [{ id: "s", start: 1, end: 3.86, text: "", words: [...words.slice(0, 2), { start: 2.7, end: 2.9, text: "so" }, words[2]!] }] });
-    const heard = await plan(2.4, 3.2);
-    expect(heard.outcome).toBe("needsRevision");
-    expect(heard.outcome === "needsRevision" && heard.disputedEdges[0]!.reason).toContain("The scan read “so” at 2.70–2.90 s on version");
+    const heard = await whenSaved(plan(2.4, 3.2));
+    expect(heard.plan.decisions).toMatchObject([{ start: 2.4, end: 3.2, review: true, kind: "pause", reason: "Wait.", held: expect.stringContaining("The scan read “so” at 2.70–2.90 s on version") }]);
+    expect(heard.line).toMatchObject({ outcome: "review", asked: "cut", evidence: expect.stringContaining("keep it if it belongs") });
+    // A range whose edge goes through them is not one to decide on as placed.
+    const through = await plan(2.75, 3.2);
+    expect(through.outcome === "needsRevision" && through.disputedEdges[0]!.reason).toContain("A pause trim removes quiet only, so this one was not saved.");
     sources.evidence.scans.length = 0;
     // Quiet throughout, it saves.
     expect(await plan(2.4, 3.2)).toMatchObject({ outcome: "ready", decisions: [{ review: false }] });
@@ -1480,10 +1520,7 @@ describe("restart cuts that run past the restart", () => {
     const plan = await planDialogueCuts({ tl, localPauses: false, cuts: [cut({ kind: "pause", mediaId: "mic", afterWord: 0, leave: 0.2 })] }, sources);
     expect(windows.length).toBeGreaterThan(1);
     for (const [from, to] of windows) expect(to - from).toBeLessThanOrEqual(8 + 1e-6);
-    expect(plan.outcome).toBe("needsRevision");
-    if (plan.outcome === "needsRevision") {
-      expect(plan.disputedEdges[0]!.reason).toContain("actually");
-    }
+    expect(plan).toMatchObject({ outcome: "ready", decisions: [{ review: true, held: expect.stringContaining("says “one actually two”, where the transcript has “one two”") }] });
 
     // On a very long pause (3 minutes), skip silent middle stretches so only bounded active chunks are read.
     const longTl = laidOut([take(0, 190, 0)]).tl;
@@ -1504,9 +1541,6 @@ describe("restart cuts that run past the restart", () => {
     };
     const longPlan = await planDialogueCuts({ tl: longTl, localPauses: false, cuts: [cut({ kind: "pause", mediaId: "mic", afterWord: 0, leave: 0.2 })] }, sources);
     expect(windows.length).toBeLessThanOrEqual(4);
-    expect(longPlan.outcome).toBe("needsRevision");
-    if (longPlan.outcome === "needsRevision") {
-      expect(longPlan.disputedEdges[0]!.reason).toContain("middle");
-    }
+    expect(longPlan).toMatchObject({ outcome: "ready", decisions: [{ review: true, held: expect.stringContaining("middle") }] });
   });
 });
