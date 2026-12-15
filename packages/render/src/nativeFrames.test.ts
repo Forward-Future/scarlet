@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createProject, emptyTimeline } from "@scarlet/timeline";
 import { renderTimelineFrame } from "./frame.js";
 import { resolveFfmpeg, runCapture, runFfmpeg, settsClock } from "./exec.js";
-import { closeNativeFrames, nativeFrameBinary, renderFramePlan, UnsupportedPicture } from "./nativeFrames.js";
+import { closeNativeFrames, releaseIdleFrames, nativeFrameBinary, renderFramePlan, UnsupportedPicture } from "./nativeFrames.js";
 import { avcQuality, deliveryRuns, movieClock, nativeMovie, nativePictureKey, pictureConcurrency } from "./nativeMovie.js";
 import type { NativeRequest } from "./nativePlan.js";
 
@@ -136,6 +136,18 @@ describe.skipIf(process.platform === "win32")("resident frame helper", () => {
       "let count = 0;\nrequire('readline').createInterface({ input: process.stdin }).on('line', line => {\n" +
       "count++;\nconst request = JSON.parse(line);\n" + script + "\n});\n", { mode: 0o755 });
   };
+
+  it("keeps an active movie through memory cleanup and retires the helper between requests", async () => {
+    await helper("for (const frame of request.frames) process.stdout.write(Buffer.concat([Buffer.from([16,0,0,0]), Buffer.alloc(16, count)]));");
+    const movie = renderFramePlan(binary, { ...plan, frames: [[], []] });
+    expect((await movie.next()).done).toBe(false);
+    expect(releaseIdleFrames()).toBe(false);
+    expect((await movie.next()).done).toBe(false);
+    expect((await movie.next()).done).toBe(true);
+    expect(releaseIdleFrames()).toBe(true);
+    expect(releaseIdleFrames()).toBe(false);
+    for await (const frame of renderFramePlan(binary, plan)) expect(frame[0]).toBe(1);
+  });
 
   it("assembles partial packets, reuses a healthy process and retires an interrupted one", async () => {
     await helper("for (const frame of request.frames) { process.stdout.write(Buffer.from([16])); " +
