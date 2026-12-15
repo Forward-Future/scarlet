@@ -619,6 +619,7 @@ describe("a card a few frames off the camera's cut", () => {
     { id: "maths", kind: "graphic", duration: 7.5, width: 1920, height: 1080, hasAlpha: true, graphic: { source: "maths.html", opaqueShare: 0.3 } },
     { id: "fades", kind: "graphic", duration: 7.5, width: 1920, height: 1080, hasAlpha: true, graphic: { source: "fades.html", opaqueShare: 0.3, fadesIn: true, fadesOut: true } },
     { id: "badge", kind: "graphic", duration: 7.5, width: 1920, height: 1080, hasAlpha: true, graphic: { source: "badge.html", opaqueShare: 0.04 } },
+    { id: "leaves", kind: "graphic", duration: 7.5, width: 1920, height: 1080, hasAlpha: true, graphic: { source: "leaves.html", opaqueShare: 0.3, fadesIn: true, fadesOut: true, holds: [{ start: 0.8, end: 6.8 }] } },
   ] as MediaAsset[];
   /** 1:12 of an edit (2026-12-15): him pushed in beside a card, then the next take at full frame. */
   const camera = applyOps(emptyTimeline("p"), [
@@ -659,6 +660,14 @@ describe("a card a few frames off the camera's cut", () => {
       expect(flashesOntoCuts(camera, after, assets, hd, all).ops).toEqual([]);
       expect(newBriefPictures(camera, after, assets, hd)).toEqual([]);
     }
+  });
+
+  it("leaves one trimmed a couple of frames short of its own fade, and still catches one trimmed while it shows", () => {
+    // Its last 0.7 s take it off the picture: 0.07 s short of the end it has gone, half way through it hasn't.
+    expect(newBriefPictures(camera, card(66, 72.04, "leaves", [], 7.43 - 6.04), assets, hd)).toEqual([]);
+    expect(newBriefPictures(camera, card(cut - 2 / FPS, 78, "leaves", [], 0.1), assets, hd)).toEqual([]);
+    expect(newBriefPictures(camera, card(66, 72.04, "leaves", [], 7.15 - 6.04), assets, hd)).toHaveLength(1);
+    expect(newBriefPictures(camera, card(cut - 2 / FPS, 78, "leaves", [], 0.4), assets, hd)).toHaveLength(1);
   });
 
   it("leaves one where the recording only plays on across a split, one hidden under a full picture, and one that was there before", () => {
