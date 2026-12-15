@@ -30,7 +30,7 @@ Requests waiting their turn are bubbles at the end of the chat (`QueueInChat`), 
 
 Replies and preview errors keep the names and versions of video tools the editor needs to install or update. Commands and raw diagnostic output stay out of the chat.
 
-A failed request has **Report this problem** under its explanation. While a request is running, the [report prompt](report-a-problem.md) clears as soon as a step, a transcript or work handed off to another task advances.
+A failed request has [**Report this problem**](report-a-problem.md) under its explanation. A running edit stays quiet even if a step takes a long time (2026-12-14).
 
 When a send fails because of a model, the message box gives one explanation per unavailable model or account. The warning clears after a working selection and the unsent draft stays in place (2026-12-14).
 

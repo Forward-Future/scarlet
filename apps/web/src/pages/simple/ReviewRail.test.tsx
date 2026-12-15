@@ -92,28 +92,20 @@ it("skips the entry fades of a restored tab without stopping live activity or la
   store.dispose();
 });
 
-it("shares one report link below Working until all delayed requests advance", async () => {
+it("keeps long-running edits in Working without a delay warning", async () => {
   vi.stubGlobal("__TAURI_INTERNALS__", {});
   const tasks = ["one", "two"].map((id): Task => ({ ...buildDb().tasks[0]!, id, state: "running", changeIds: [], instruction: id }));
   const threads = buildThreads({ changes: [], tasks, notes: [] });
   const conversations = emptyConversations({ rows: threads.map(thread => ({ thread, section: "working" })) });
   const store = new RailStore();
-  const tick = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
-  const advance = (id: string) => act(() => useProjectStore.setState(s => ({ current: { ...s.current!,
-    taskEvents: { ...s.current!.taskEvents, [id]: [{ type: "log", text: "Checking timing." }] },
-  } })));
-  const links = () => container.querySelectorAll('.review-sec-body[aria-label="Working"] [data-log-control="report-problem"]');
   await act(async () => root.render(<ReviewRail projectId={PRJ} store={store} conversations={conversations}
     open={{ working: true, done: false }} onOpen={vi.fn()} />));
-  tick(59_999);
-  expect(links()).toHaveLength(0);
-  tick(1);
-  expect(links()).toHaveLength(1);
-  expect(links()[0]!.closest(".conversation-row")).toBeNull();
-  advance("one");
-  expect(links()).toHaveLength(1);
-  advance("two");
-  expect(links()).toHaveLength(0);
+  act(() => { vi.advanceTimersByTime(8 * 60_000); });
+  const working = container.querySelector('.review-sec-body[aria-label="Working"]')!;
+  expect(working.querySelectorAll(".review-work-step")).toHaveLength(2);
+  expect(working.textContent).not.toContain("Taking longer than expected?");
+  expect(working.querySelector('[data-log-control="report-problem"]')).toBeNull();
+  store.dispose();
 });
 
 it("lists every safe edit as a row of its own in Done, each at its own time, and the heading counts the rows", async () => {
