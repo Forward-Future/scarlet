@@ -15,7 +15,7 @@ const ShotPlace = z.object({
   to: z.number().finite().positive(),
   camera: z.string().optional().describe("The recording the presenter is in. Left out, Scarlet looks for them in each recording playing there"),
   screen: z.string().optional().describe("The screen recording, only when Scarlet asks"),
-  show: percentBox.optional().describe("In a shot with the screen recording in it: the part of its picture viewers must see, [left, top, right, bottom] in percent, as in timeline_framing. It fills the page's place, clear of a camera over it. Left out: what the recording shows there now. For several parts in turn, add `framing` to the same call, each with the page's place as its `region`"),
+  show: percentBox.optional().describe("In a shot with the screen recording in it: the part of its picture viewers must see and the room you want around it, [left, top, right, bottom] in percent, as in timeline_framing. It fills the page's place, clear of a camera over it. Left out: what the recording shows there now. For several parts in turn, add `framing` to the same call, each with the page's place as its `region`"),
   moveIn: z.boolean().optional().describe("Whether it plays its move in, or cuts straight to where it settles. Left out: it moves from the framing the move was made for and cuts from another layout"),
   moveOut: z.boolean().optional(),
   fit: z.boolean().optional().describe("false keeps the saved numbers when the presenter sits elsewhere in this recording. Left out: the camera is fitted so they land where the shot had them"),
