@@ -106,6 +106,7 @@ export function splitAgentTarget(value: string) {
 
 const ModelOption = z.object({ id: AgentOptionId, label: z.string().optional(), description: z.string().optional() });
 export const ModelOptions = z.object({
+  earlyAccess: z.boolean().optional(),
   inputModalities: z.array(z.string()).optional(),
   efforts: z.array(ModelOption),
   speeds: z.array(ModelOption),
