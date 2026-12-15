@@ -2,6 +2,7 @@ import { PageCovered } from "../../lib/pageVisibility";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { keyboardFocused } from "../../lib/focusRing";
+import { roomAbove } from "../../lib/titleBar";
 
 /** `el` carries the name (its `title`); `host` is the control the pointer or the keyboard is on, which the note hangs from. */
 interface Shown { el: HTMLElement; host: HTMLElement; tip: string }
@@ -127,8 +128,9 @@ export function InstantTips({ within, except }: { within: string; except?: strin
         const box = shown.host.getBoundingClientRect();
         const { offsetHeight: height, offsetWidth: width } = panel;
         const above = box.top - 6 - height;
-        panel.style.top = `${above >= 8 ? above : Math.min(box.bottom + 6, window.innerHeight - height - 8)}px`;
-        panel.style.left = `${Math.max(8, Math.min(box.left + box.width / 2 - width / 2, window.innerWidth - width - 8))}px`;
+        const left = Math.max(8, Math.min(box.left + box.width / 2 - width / 2, window.innerWidth - width - 8));
+        panel.style.top = `${roomAbove(above, left) ? above : Math.min(box.bottom + 6, window.innerHeight - height - 8)}px`;
+        panel.style.left = `${left}px`;
       }
       frame = requestAnimationFrame(place);
     };
