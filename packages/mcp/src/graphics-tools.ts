@@ -604,7 +604,7 @@ export function registerGraphics(deps: GraphicsDeps) {
       (deps.task?.context.evidenceOnly ? " When present, postLinks lists up to 24 linked or embedded X posts on the page. These URLs are leads only. Open the original and verify its author, date and meaning before use." : ""),
     {
       url: z.string().describe("The page's web address"),
-      locate: CapturePhrases.optional().describe("Up to 8 phrases to locate in the screenshot for cropping or highlighting. quotes lists up to 3 matches per phrase, each an array of line boxes (left, top, right, bottom as fractions of the whole picture). Matches page text ignoring case and whitespace differences, not words inside images. An empty list means no complete match in view. When each line of the picture is read aloud is screen_reading's to say, with this file as `picture`."),
+      locate: CapturePhrases.optional().describe("Up to 8 phrases to locate in the screenshot for cropping or highlighting. quotes lists up to 3 matches per phrase, each an array of line boxes (left, top, right, bottom as fractions of the whole picture). Matches page text ignoring case and whitespace differences, not words inside images. An empty list means no complete match in view. edges are the rows between the lines round a quote: a crop whose top and bottom sit on them cuts no line. When each line of the picture is read aloud is screen_reading's to say, with this file as `picture`."),
       width: z.number().int().min(320).max(3840).optional().describe("Browser width in CSS pixels; default 1920. A narrower window wraps the page into a narrower column with larger text within the picture. Your skill says which width a layout takes"),
       height: z.number().int().min(240).max(4000).optional().describe("Browser height in CSS pixels; default 1080"),
       scale: z.number().min(1).max(4).optional().describe("Pixels drawn per CSS pixel, 1 to 4; default 4, which over 1920 × 1080 is 8K (7680 × 4320)"),
@@ -617,7 +617,7 @@ export function registerGraphics(deps: GraphicsDeps) {
       type Typography = { headingFontPx?: number; bodyFontPx?: number; contentWidth?: number; scrollWidth?: number };
       const shot = await deps.client.post<{ png: string; title: string; url: string; text: string; width: number; height: number; cssWidth?: number; scale?: number;
         typography?: Typography; background?: "light" | "dark"; postLinks?: string[];
-        headings: Array<{ text: string; box: Box }>; quotes?: Array<{ text: string; matches: Box[][] }> }>(
+        headings: Array<{ text: string; box: Box }>; quotes?: Array<{ text: string; matches: Box[][]; edges?: number[] }> }>(
         `/projects/${deps.projectId}/web-captures`, { url, width, height, fullPage, locate, ...(scale !== undefined && { scale }), ...(colorScheme && { colorScheme }) });
       let host = "page";
       try { host = new URL(shot.url).hostname.replace(/^www\./, "").replace(/[^a-z0-9.-]/gi, "") || host; } catch { /* the default name */ }

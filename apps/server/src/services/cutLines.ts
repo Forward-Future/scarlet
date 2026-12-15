@@ -1,6 +1,6 @@
 /**
  * Lines of text that the edge of a crop goes through. A model picks a crop by looking at the page, and a line sliced in
- * half looks the same to it as one left out: 19 of 84 crops on the cards of four test edits went through one
+ * half looks the same to it as one left out: 25 of 72 crops on the cards of three test edits went through one
  * (2026-12-15). What a card shows of each picture is known as it is drawn, so the line is read off the picture itself.
  */
 import { readFile } from "node:fs/promises";
@@ -52,16 +52,23 @@ export function heldParts(page: { width: number; height: number }) {
   };
 }
 
-/** A box the reader draws round a line has this much air above and below its letters: an edge there cuts nothing. */
-const AIR = 0.25;
+/**
+ * How much of a line's letters an edge has to cross. Counted in strokes on the picture itself: the reader's boxes hug
+ * their letters (a twentieth of the box is air, as a rule), so an edge just inside one shaves the tall letters' tops,
+ * and an edge a little lower shows the next line's as a row of dots. A few tails (g, y) at the foot are let go.
+ */
+const STROKES = 3, STROKE_SHARE = 0.06;
+/** An edge this far outside a box, as a share of it, can still meet its letters. */
+const NEAR = 0.1;
+export type Strokes = (box: StillLine["box"], y: number) => { at: number; most: number } | undefined;
 /** A line of which less than this share is inside the crop's sides stands beside it. */
 const WITHIN = 0.4;
 
 export interface CutLine { side: "top" | "bottom"; text: string; /** Where the edge would show the line whole, and where it would leave it out. */ whole: number; without: number }
 export interface CutEnds { side: "left" | "right"; text: string; lines: number; /** Where the edge would show them whole. */ whole: number }
 
-/** The lines the edges of `part` go through, of a picture's `lines`. */
-export function cutLines(lines: readonly Pick<StillLine, "text" | "box">[], part: Part, cropped: HeldPart["cropped"]): Array<CutLine | CutEnds> {
+/** The lines the edges of `part` go through, of a picture's `lines`. Without the picture's strokes, a line's box stands for its letters. */
+export function cutLines(lines: readonly Pick<StillLine, "text" | "box">[], part: Part, cropped: HeldPart["cropped"], strokes?: Strokes): Array<CutLine | CutEnds> {
   const [left, top, right, bottom] = part, found: Array<CutLine | CutEnds> = [];
   const inColumn = ({ box: [l, , r] }: Pick<StillLine, "box">) => Math.min(r, right) - Math.max(l, left) > WITHIN * (r - l);
   const column = lines.filter(inColumn);
@@ -71,8 +78,12 @@ export function cutLines(lines: readonly Pick<StillLine, "text" | "box">[], part
   const below = ({ box: [, t, , b] }: Pick<StillLine, "box">) => (b + Math.min(1, b + (b - t), ...column.filter(l => middle(l) >= b).map(l => l.box[1]))) / 2;
   for (const [i, side, edge] of [[1, "top", top], [3, "bottom", bottom]] as const) {
     if (!cropped[i]) continue;
-    const through = column.filter(({ box: [, t, , b] }) => edge > t + AIR * (b - t) && edge < b - AIR * (b - t))
-      .sort((a, b) => b.text.length - a.text.length)[0];
+    // How deep the edge is inside a line's box, as a share of it: of two lines it touches, the one it is deeper in.
+    const deep = ({ box: [, t, , b] }: Pick<StillLine, "box">) => Math.min(edge - t, b - edge) / (b - t);
+    const through = column.filter(line => {
+      const crossed = deep(line) > -NEAR ? strokes?.(line.box, edge) : undefined;
+      return crossed ? crossed.at >= Math.max(Math.min(STROKES, crossed.most / 2), crossed.most * STROKE_SHARE) : deep(line) > NEAR;
+    }).sort((a, b) => deep(b) - deep(a) || b.text.length - a.text.length)[0];
     if (!through) continue;
     const over = above(through), under = below(through);
     found.push({ side, text: through.text, ...(side === "top" ? { whole: over, without: under } : { whole: under, without: over }) });
@@ -108,7 +119,10 @@ export async function cutLineNotes(ctx: Ctx, folder: string, parts: readonly Hel
       "-vf", `crop=${width}:${to - from}:0:${from}`, "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-compression_level", "1", "pipe:1"], { signal, maxStdout: 512 * 1024 * 1024 })).stdout;
     const lines = (await stillText(ctx, picture, signal)).lines.map(({ text, box: [l, t, r, b] }) => ({ text,
       box: [l, (from + t * (to - from)) / height, r, (from + b * (to - from)) / height] as StillLine["box"] }));
-    const cut = cutLines(lines, part, cropped);
+    const { stdout: grey } = await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-v", "error", "-f", "image2pipe", "-i", "pipe:0",
+      "-vf", "format=gray", "-frames:v", "1", "-f", "rawvideo", "pipe:1"], { signal, stdin: picture, maxStdout: 512 * 1024 * 1024 });
+    const cut = cutLines(lines, part, cropped, grey.length === width * (to - from)
+      ? ([l, t, r, b], y) => strokesAt(grey, width, [l * width, t * height - from, r * width, b * height - from], y * height - from) : undefined);
     if (!cut.length) continue;
     const edge = (value: number) => String(Number(value.toFixed(height > 8000 ? 5 : 4)));
     const said = cut.map(c => "lines" in c
@@ -117,6 +131,32 @@ export async function cutLineNotes(ctx: Ctx, folder: string, parts: readonly Hel
     notes.push(`The crop of ${basename(file)} slices text: ${said.join(", and ")}. Edges are fractions of the whole picture. A line cut on purpose can stay.`);
   }
   return notes;
+}
+
+/**
+ * How many strokes of a line's letters stand on both sides of `y` in a grey picture, and how many its fullest row has.
+ * Undefined where the letters can't be told from what is behind them.
+ */
+export function strokesAt(grey: Uint8Array, width: number, box: [number, number, number, number], y: number): ReturnType<Strokes> {
+  const height = Math.floor(grey.length / width);
+  const [x0, y0, x1, y1] = [Math.max(0, Math.round(box[0])), Math.max(0, Math.round(box[1])), Math.min(width, Math.round(box[2])), Math.min(height, Math.round(box[3]))];
+  const counts = new Uint32Array(256), all = (x1 - x0) * (y1 - y0);
+  if (all <= 0) return undefined;
+  for (let row = y0; row < y1; row++) for (let x = x0; x < x1; x++) counts[grey[row * width + x]!]!++;
+  const behind = counts.indexOf(Math.max(...counts));
+  let far = 0;
+  for (let level = 0; level < 256; level++) if (counts[level]! > all * 0.004) far = Math.max(far, Math.abs(level - behind));
+  if (far < 40) return undefined;
+  const inked = (row: number, x: number) => Math.abs(grey[row * width + x]! - behind) > far * 0.4;
+  const strokes = (rows: number[]) => {
+    let runs = 0, was = false;
+    for (let x = x0; x < x1; x++) { const is = rows.every(row => inked(row, x)); if (is && !was) runs++; was = is; }
+    return runs;
+  };
+  let most = 0;
+  for (let row = y0; row < y1; row++) most = Math.max(most, strokes([row]));
+  const edge = Math.round(y);
+  return { at: edge > 0 && edge < height ? strokes([edge - 1, edge]) : 0, most };
 }
 
 /** The file in `folder` that Chrome loaded from `path`, whose first parts name the server and its folder. */

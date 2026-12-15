@@ -679,7 +679,7 @@ describe("web_capture", () => {
 
   it("passes the chosen phrases and gives back precise line boxes without selecting a quote or a crop", async () => {
     const locate = ["the original wording", "not here"];
-    const quotes = [{ text: locate[0], matches: [[{ left: 0.1, top: 0.12345, right: 0.6, bottom: 0.12555 }]] }, { text: locate[1], matches: [] }];
+    const quotes = [{ text: locate[0], matches: [[{ left: 0.1, top: 0.12345, right: 0.6, bottom: 0.12555 }]], edges: [0.1227, 0.1263] }, { text: locate[1], matches: [] }];
     const url = "https://example.com/post";
     routes["POST /projects/prj_1/web-captures"] = () => ({ ...shot(url), quotes });
     const c = await connect();

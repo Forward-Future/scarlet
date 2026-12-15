@@ -236,6 +236,15 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
         res.end();
         return;
       }
+      if (req.url === "/column") {
+        // Fourteen lines 30 px apart from 40 px down, a paragraph's gap after the sixth, beside a sidebar out of step with them.
+        const line = (i: number) => `Line number ${i} of the story<br>`;
+        res.end(`<!doctype html><title>Column</title><body style="margin:0;height:900px;font:20px/30px Arial">
+          <div style="position:absolute;left:20px;top:40px;width:260px">${Array.from({ length: 6 }, (_, i) => line(i)).join("")}</div>
+          <div style="position:absolute;left:20px;top:300px;width:260px">${Array.from({ length: 8 }, (_, i) => line(i + 6)).join("")}</div>
+          <div style="position:absolute;left:320px;top:31px;font-size:12px;line-height:19px">${"Side<br>".repeat(30)}</div>`);
+        return;
+      }
       if (req.url === "/quote") {
         res.end(`<!doctype html><meta charset="utf-8"><body style="margin:0;font:20px/30px monospace">
           <div style="display:none">Only these words</div>
@@ -341,6 +350,20 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     expect(full.quotes![5]!.matches[0]).toHaveLength(2);
     expect(full.quotes![0]!.matches[0]![0]!.left).toBeCloseTo(first!.left, 3);
     expect(full.quotes![0]!.matches[0]![1]!.top * full.height).toBeCloseTo(second!.top * shot.height / 2, 1);
+  }, process.platform === "win32" ? 180_000 : 30_000);
+
+  it("gives the rows between the lines round a quote, where a crop cuts none of them", async () => {
+    const shot = await capturePage({ url: `${base}/column`, width: 400, height: 900, locate: ["number 5 of the", "nothing here"] });
+    const [quote, missing] = shot.quotes!;
+    const rows = quote!.edges!.map(y => Math.round(y * 900));
+    // Half way between two lines; half a line clear of each where the paragraphs part; and past both ends of the text.
+    expect(rows).toHaveLength(16);
+    for (const [i, y] of [40, 70, 100, 130, 160, 190].entries()) expect(Math.abs(rows[i]! - y)).toBeLessThanOrEqual(i ? 2 : 10);
+    expect(rows[6]).toBeGreaterThan(218);
+    expect(rows[6]).toBeLessThan(rows[7]!);
+    expect(rows[7]).toBeLessThan(302);
+    for (const [i, y] of [330, 360, 390, 420, 450, 480, 510].entries()) expect(Math.abs(rows[i + 8]! - y)).toBeLessThanOrEqual(2);
+    expect(missing).toEqual({ text: "nothing here", matches: [] });
   }, process.platform === "win32" ? 180_000 : 30_000);
 
   it("keeps a long page drawn sharp to what one picture holds, and refuses a window too large for one", async () => {

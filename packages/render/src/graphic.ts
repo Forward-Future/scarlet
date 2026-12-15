@@ -2124,8 +2124,8 @@ export interface PageCapture {
   postLinks?: string[];
   /** The page's headings and the part of the picture each sits in, as fractions of it. */
   headings: Array<{ text: string; box: { left: number; top: number; right: number; bottom: number } }>;
-  /** Each occurrence has one box per line, in fractions of the saved picture. */
-  quotes?: Array<{ text: string; matches: Array<Array<{ left: number; top: number; right: number; bottom: number }>> }>;
+  /** Each occurrence has one box per line, and `edges` the rows between the lines round it, all in fractions of the saved picture. */
+  quotes?: Array<{ text: string; matches: Array<Array<{ left: number; top: number; right: number; bottom: number }>>; edges?: number[] }>;
 }
 
 /** Work in layout coordinates. A quote can wrap or cross links and emphasis, so a paragraph's
@@ -2166,8 +2166,40 @@ const QUOTE_BOXES = String.raw`(phrases, width, height) => {
     return false;
   }
   const fraction = n => Math.round(n * 100000) / 100000;
+  // Where a crop's top or bottom goes between two lines, from ten lines above a match to ten below. A model given only
+  // the quote's own lines put a margin round them, and it ran through another line on 25 of 72 crops (2026-12-15).
+  function edgesRound(lines, near) {
+    const left = Math.min(...lines.map(l => l.left)), right = Math.max(...lines.map(l => l.right));
+    const top = lines[0].top, bottom = lines.at(-1).bottom, reach = 20 * (lines[0].bottom - top);
+    const rects = [];
+    let higher = false, lower = false;
+    for (let i = Math.max(0, near - 300); i < Math.min(spans.length, near + 300); i++) {
+      range.selectNodeContents(spans[i].node);
+      for (const r of range.getClientRects()) {
+        const from = r.left + scrollX, t = r.top + scrollY, b = t + r.height;
+        // Its own column: a sidebar's lines sit at other heights.
+        if (!r.width || !r.height || Math.min(right, from + r.width) - Math.max(left, from) < 0.3 * Math.min(r.width, right - left) || clipped(spans[i].node, r)) continue;
+        if (b < top - reach) higher = true;
+        else if (t > bottom + reach) lower = true;
+        else rects.push({ top: t, bottom: b });
+      }
+    }
+    const rows = [];
+    for (const r of rects.sort((a, b) => a.top - b.top)) {
+      const row = rows.at(-1);
+      if (row && Math.min(row.bottom, r.bottom) - r.top > 0.5 * Math.min(row.bottom - row.top, r.bottom - r.top)) row.bottom = Math.max(row.bottom, r.bottom);
+      else rows.push(r);
+    }
+    const first = rows.findIndex(r => r.bottom > top), last = rows.findLastIndex(r => r.top < bottom), edges = [];
+    for (let i = Math.max(higher ? 1 : 0, first - 10); i <= Math.min(rows.length - (lower ? 1 : 0), last + 11); i++) {
+      const above = rows[i - 1], below = rows[i], half = Math.min(...[above, below].filter(Boolean).map(r => r.bottom - r.top)) / 2;
+      if (above && below && below.top - above.bottom <= 4 * half) edges.push((above.bottom + below.top) / 2);
+      else edges.push(...(above ? [above.bottom + half] : []), ...(below ? [below.top - half] : []));
+    }
+    return edges.map(y => fraction(Math.min(1, Math.max(0, y / height))));
+  }
   return phrases.map(phrase => {
-    const matches = [];
+    const matches = [], edges = new Set();
     const literal = phrase.trim().split(/\s+/).map(word => word.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&")).join("\\s+");
     if (!literal) return { text: phrase, matches };
     let cursor = 0;
@@ -2195,9 +2227,10 @@ const QUOTE_BOXES = String.raw`(phrases, width, height) => {
       if (!lines.length || lines.length > 24) continue;
       matches.push(lines.map(r => ({ left: fraction(r.left / width), top: fraction(r.top / height),
         right: fraction(r.right / width), bottom: fraction(r.bottom / height) })));
+      for (const y of edgesRound(lines, cursor)) edges.add(y);
       if (matches.length === 3) break;
     }
-    return { text: phrase, matches };
+    return { text: phrase, matches, ...(edges.size && { edges: [...edges].sort((a, b) => a - b) }) };
   });
 }`;
 
