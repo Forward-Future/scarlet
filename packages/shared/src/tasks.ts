@@ -217,6 +217,8 @@ export const Task = z.object({
         findings: z.array(z.object({
           start: Seconds, end: Seconds.optional(), check: z.string().min(1).max(600),
           changeId: z.string().optional(), spot: z.number().int().nonnegative().optional(),
+          /** Viewer evidence and original success criterion, separate from the short card. */
+          picture: z.string().max(1800).optional(),
           unverified: z.literal(true).optional(),
         })).min(1),
       }).optional(),

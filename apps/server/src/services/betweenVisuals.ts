@@ -123,7 +123,7 @@ export function markedPictureScope(project: Project, head: Timeline, task: Task,
   if (!(task.context.markedRange ?? selectedRange(task.context))) return;
   const ids = baseCameraIds(project, head);
   const info = supportingPictures(project, head, task, changes, ids);
-  if (!info) return;
+  if (!info && !task.context.reviewRepair) return;
   // Even a misplaced insert or a selection that no longer maps cannot grant a repair outside the mark.
   return requested(head, task, read, [{ start: 0, end: duration }]);
 }
@@ -206,7 +206,14 @@ export function pictureOverview(ctx: Ctx, project: Project, head: Timeline, task
           return clip ? [pose(clip, t)] : [];
         });
         const startTime = at === first ? span.start : at / fps, endTime = stop === end ? span.end : stop / fps;
+        const cues = within(startTime, endTime);
+        // Long rows can be read in full with timeline_transcript. Preserve both boundaries.
+        const wordTimes = (cues.length > 96 ? [...cues.slice(0, 48), ...cues.slice(-48)] : cues).map(i => {
+          const w = words[i]!;
+          return [seconds(w.start), seconds(w.end), cutText(w.text, 80)] as [number, number, string];
+        });
         result.rows.push({ kind: span.kind, ...passage(startTime, endTime), framing,
+          ...(wordTimes.length && { wordTimes }),
           ...(at === first && frame(cursor) < first && { before: passage(cursor, span.start) }) });
       }
       cursor = Math.max(cursor, span.end);
