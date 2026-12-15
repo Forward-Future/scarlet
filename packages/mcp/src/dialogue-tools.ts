@@ -28,6 +28,7 @@ import {
   type TranscriptWord,
 } from "@scarlet/timeline";
 import { round2 } from "./analysis.js";
+import { BRIEF_PICTURE_SECONDS } from "./brief-pictures.js";
 import { DialogueEvidence } from "./dialogue-decisions.js";
 import {
   checkDialogueJoin,
@@ -188,9 +189,10 @@ Repeats: an independent speech reading lists repeated phrases, both occurrences 
       silencesFrom: z.number().finite().min(0.3).max(30).optional().describe("Shortest silence to list, in seconds, from the pace the skill asks for"),
       piecesUnder: z.number().finite().min(0.1).max(10).optional().describe("Longest short piece to list, in seconds, from the pace the skill asks for"),
       smallTextUnder: z.number().finite().min(0.5).max(10).optional().describe("Line height, in percent of the video's height, under which framed text is listed as smallText, from the readability the skill asks for"),
-      returnFramingUnder: z.number().finite().min(0).max(10).optional().describe("Seconds at the start of the video or after a full-screen overlay ends within which a framing or zoom change is listed as returnFraming, from what your skill asks for (0 disables)") },
-    async ({ version, keep, offset, silencesFrom, piecesUnder, smallTextUnder, returnFramingUnder }) =>
-      json(fitRepeatPage(await checkRepeats(version, keep, offset, silencesFrom, piecesUnder, smallTextUnder, returnFramingUnder), offset ?? 0, caps.resultChars ?? DEFAULT_RESULT_CHARS)));
+      returnFramingUnder: z.number().finite().min(0).max(10).optional().describe("Seconds at the start of the video or after a full-screen overlay ends within which a framing or zoom change is listed as returnFraming, from what your skill asks for (0 disables)"),
+      picturesUnder: z.number().finite().min(0.1).max(10).optional().describe(`Longest picture between two others to list as brief, in seconds, from the shortest hold your skill allows (${BRIEF_PICTURE_SECONDS} when omitted)`) },
+    async ({ version, keep, offset, silencesFrom, piecesUnder, smallTextUnder, returnFramingUnder, picturesUnder }) =>
+      json(fitRepeatPage(await checkRepeats(version, keep, offset, silencesFrom, piecesUnder, smallTextUnder, returnFramingUnder, picturesUnder), offset ?? 0, caps.resultChars ?? DEFAULT_RESULT_CHARS)));
 
   tool("dialogue_check_join",
     `Check dialogue removals on a timeline version before saving them; this changes nothing. Give one range, or up to 100 as \`cuts\`, each given the same way. ${cutCoordinates} Where two words run together with no pause, an edge goes at the lowest level between them when that is at room tone (${DIP_DBFS} dBFS or lower) or a trough well under the sound either side, and the removal's other edge has a pause; an edge in sound with no quiet nearby moves to the nearest such trough. A word reference keeps its exact performance; alternativeWordRanges lists other indices that leave the same transcript text, with their edge problems and dips: submit the indices of the delivery you choose. A slow check returns status "measuring", the readings done and the zero-based pendingCuts: repeat the same arguments on the returned version after retryAfterSeconds.

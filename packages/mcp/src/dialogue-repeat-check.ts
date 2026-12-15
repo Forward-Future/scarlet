@@ -69,23 +69,23 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
     return job.catch(without("the sync check", undefined));
   }
 
-  // The silence, piece, text-size and return-framing bars the model last asked the check for: the checks Scarlet runs after a save count by them too.
-  let silencesAsked: number | undefined, piecesAsked: number | undefined, smallTextAsked: number | undefined, returnFramingAsked: number | undefined;
+  // The silence, piece, text-size, return-framing and brief-picture bars the model last asked the check for: the checks Scarlet runs after a save count by them too.
+  let silencesAsked: number | undefined, piecesAsked: number | undefined, smallTextAsked: number | undefined, returnFramingAsked: number | undefined, picturesAsked: number | undefined;
   /**
    * What the picture does on a version, for the closing check: brief pictures, quick framing shifts or jump cuts after
    * returning from full-screen overlays, off-picture stretches, glides across screen changes, clipped text, content
    * under an inset, small unreadable text, and blank/loading screens.
    */
   const pictureChecks = new Map<string, Promise<{ version: string; findings: ReturnType<typeof pictureFindings>; unread?: string[] } | undefined>>();
-  function checkPictures(version: string, smallTextUnder?: number, returnFramingUnder?: number) {
-    const key = `${version}@${smallTextUnder ?? ""}@${returnFramingUnder ?? ""}`;
+  function checkPictures(version: string, smallTextUnder?: number, returnFramingUnder?: number, picturesUnder?: number) {
+    const key = `${version}@${smallTextUnder ?? ""}@${returnFramingUnder ?? ""}@${picturesUnder ?? ""}`;
     let job = pictureChecks.get(key);
     if (!job) {
       job = (async () => {
         const [{ project }, tl] = await Promise.all([getProject(), peekTimeline(version)]);
         const [framed, cuts] = await Promise.all([framedOn(null, tl, smallTextUnder),
           getPerception().cutsOn(tl, project, { wait: 10 }).catch(without("where the recordings cut", undefined))]);
-        const brief = briefPictures(tl, project.media, project.settings, BRIEF_PICTURE_SECONDS, cuts?.cuts);
+        const brief = briefPictures(tl, project.media, project.settings, picturesUnder ?? BRIEF_PICTURE_SECONDS, cuts?.cuts);
         const returns = returnFramings(tl, project.media, project.settings, { windowSeconds: returnFramingUnder, existingBrief: brief });
         const motions = cameraMotions(tl, project.media, project.settings);
         const graphicEnds = graphicEndsBeforeCut(tl, project.media, project.settings, brief);
@@ -103,17 +103,18 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
     return job.catch(without("what the picture does", undefined));
   }
 
-  async function checkRepeats(version: string | undefined, keep?: Array<{ id: string; reason: string }>, offset?: number, asked?: number, piecesUnderAsked?: number, smallTextUnderAsked?: number, returnFramingUnderAsked?: number) {
+  async function checkRepeats(version: string | undefined, keep?: Array<{ id: string; reason: string }>, offset?: number, asked?: number, piecesUnderAsked?: number, smallTextUnderAsked?: number, returnFramingUnderAsked?: number, picturesUnderAsked?: number) {
     if (asked !== undefined) silencesAsked = asked;
     if (piecesUnderAsked !== undefined) piecesAsked = piecesUnderAsked;
     if (smallTextUnderAsked !== undefined) smallTextAsked = smallTextUnderAsked;
     if (returnFramingUnderAsked !== undefined) returnFramingAsked = returnFramingUnderAsked;
-    const silencesFrom = silencesAsked, piecesUnder = piecesAsked, smallTextUnder = smallTextAsked, returnFramingUnder = returnFramingAsked;
+    if (picturesUnderAsked !== undefined) picturesAsked = picturesUnderAsked;
+    const silencesFrom = silencesAsked, piecesUnder = piecesAsked, smallTextUnder = smallTextAsked, returnFramingUnder = returnFramingAsked, picturesUnder = picturesAsked;
     if (!taskId) throw new Error("Check repeated dialogue from an editing task.");
     if (keep?.length && !version) throw new Error("Give the version these were heard on: what you keep is what plays there.");
     // The check reads the edit as it is now unless it keeps something heard on the version named: the picture too.
     const read = async (again = false): Promise<{ found: Awaited<ReturnType<typeof client.checkDialogueRepeats>>; pictures: Awaited<ReturnType<typeof checkPictures>> }> => {
-      const pictures = await checkPictures(keep?.length ? version! : "head", smallTextUnder, returnFramingUnder);
+      const pictures = await checkPictures(keep?.length ? version! : "head", smallTextUnder, returnFramingUnder, picturesUnder);
       const now = keep?.length ? version : pictures?.version ?? version ?? (await getHeader()).project.head;
       if (!now) throw new Error("The timeline has no footage yet.");
       try {

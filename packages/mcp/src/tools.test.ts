@@ -963,6 +963,29 @@ describe("timeline_framing", () => {
     }
   });
 
+  it("lists as brief what the skill's own shortest hold rules out, from then on", async () => {
+    const card = (id: string) => ({ id, kind: "graphic" as const, name: `${id}.mp4`, path: `${id}.mp4`, duration: 6, width: 1920, height: 1080, hasAudio: false, hasAlpha: false, graphic: { source: `graphics/${id}/index.html`, fullFrame: true } });
+    mock.state.project.media = [...mock.state.project.media, card("g_one"), card("g_two")];
+    // Two full-screen cards with 1.3 s of camera between them.
+    mock.state.timeline = { ...mock.state.timeline, version: "v_hold", tracks: [
+      { id: "v1", kind: "video", name: "Camera", muted: false, hidden: false, clips: [makeMediaClip("m1", 0, 20, 0, { id: "cam" })] },
+      { id: "v2", kind: "video", name: "Cards", muted: false, hidden: false, clips: [makeMediaClip("g_one", 0, 4, 4, { id: "one", volume: 0 }), makeMediaClip("g_two", 0, 4, 9.3, { id: "two", volume: 0 })] }] };
+    const found: string[][] = [], prevExtra = mock.state.extra;
+    mock.state.extra = (req, res) => {
+      if (req.method !== "POST" || !req.path.endsWith("/repeat-audit")) return prevExtra ? prevExtra(req, res) : false;
+      const body = req.body as { version: string; pictures?: { findings: Array<{ kind: string; from: number }> } };
+      found.push((body.pictures?.findings ?? []).filter(f => f.kind === "brief").map(f => String(f.from)));
+      return reply(res, { version: body.version, heard: 0, staged: 0, remaining: 0, repeats: [], pictures: body.pictures?.findings });
+    };
+    const c = await connect({ taskId: "tsk_hold" });
+    try {
+      await ok(c, "dialogue_check_repeats", { version: "v_hold" });
+      await ok(c, "dialogue_check_repeats", { version: "v_hold", picturesUnder: 1.5 });
+      await ok(c, "dialogue_check_repeats", { version: "v_hold" });
+      expect(found).toEqual([[], ["8"], ["8"]]);
+    } finally { mock.state.extra = prevExtra; await c.close(); }
+  });
+
   it("reports cameraMotion on timeline_propose, timeline_framing preview/save, and dialogue_check_repeats for double zoom-outs and quick zoom reversals", async () => {
     mock.state.project.media = [
       ...mock.state.project.media,
