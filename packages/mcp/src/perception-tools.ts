@@ -541,7 +541,9 @@ export function registerPerception(deps: PerceptionDeps) {
         list: page.map(r => ({ from: r.from, to: r.to, mediaId: r.mediaId, source: r.source, said: r.said.length > 160 ? `${r.said.slice(0, 157)}…` : r.said,
           matched: r.matched, box: pct(r.box),
           lines: r.lines.slice(0, 8).map(l => ({ text: l.text.slice(0, 80), box: pct(l.box) })), ...(r.lines.length > 8 && { moreLines: r.lines.length - 8 }) })),
-        ...(left > 0 && { next: `offset ${offset + page.length} for the next ${Math.min(100, left)}` }) });
+        ...(left > 0 && { next: `offset ${offset + page.length} for the next ${Math.min(100, left)}` }),
+        // The visual pass that planned from this list never learned its text was too small to read (2026-12-15).
+        ...(page.length > 0 && { onceShown: "With their pictures in, call this again with `finished: true`: it says when each passage can be read on the finished picture, and whether it is tall enough for a phone." }) });
     });
 
   tool("screen_motion",

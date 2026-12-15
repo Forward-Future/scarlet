@@ -158,6 +158,10 @@ it("says whether each passage read aloud is on the finished picture, and carries
     expect(seen.list[0].shown).toBeLessThan(100);
     expect(seen.list[0].missing[0][0]).toBeCloseTo(21.2);
     expect(looked.flat().length).toBeGreaterThanOrEqual(3);
+    // The list a visual pass plans from says how to check them once their pictures are in.
+    mock.state.timeline.tracks[1]!.clips = [makeMediaClip("scr", 0, 40, 0, { id: "s1" })];
+    const plan = JSON.parse(textOf(await ok(c, "screen_reading", {})));
+    expect(plan).toMatchObject({ readings: 1, onceShown: expect.stringContaining("`finished: true`") });
   } finally { await c.close(); }
 });
 
