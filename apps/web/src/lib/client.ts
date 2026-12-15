@@ -121,6 +121,15 @@ export function clientForDevice(id?: string): ScarletApi {
   return client;
 }
 
+/**
+ * Point the window at another computer's engine without loading it again. Only `switchComputer` (lib/switchComputer.ts)
+ * calls it, with the lists and the connection that go with it.
+ */
+export function setActiveDevice(id: string) {
+  api = clientForDevice(id);
+  activeDevice = id;
+}
+
 export function connectDesktopEngine(url: string, token: string) {
   serverUrl = url;
   localClient = new ScarletClient({ baseUrl: url, token, previewFrames: true, ...clientTransport });

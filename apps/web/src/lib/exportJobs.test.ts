@@ -822,3 +822,21 @@ it("reconciles repeated lost host-save responses without rendering or choosing a
   await download!.getState().getFile();
   expect(copy.mock.calls[0]![1]).toBe(peer.fileUrl(`/exports/${pending.request.owner}/file`));
 });
+
+it("saves a timeline file again from the computer the export began on after a tab moved the window to another", async () => {
+  const studio = "12345678-1234-4123-8123-123456789abc";
+  const client = await import("./client");
+  client.connectDesktopEngine("http://127.0.0.1:5999", "token");
+  vi.spyOn(api, "recordCheckpoint").mockResolvedValue();
+  vi.spyOn(api, "me").mockResolvedValue({} as Awaited<ReturnType<typeof api.me>>);
+  const address = api.otioUrl(PRJ, project.project.head!);
+  const there = vi.spyOn(clientForDevice(studio), "otioUrl");
+  asked.save.mockImplementationOnce(async () => {
+    client.setActiveDevice(studio);
+    throw "The export stopped arriving from the engine.";
+  });
+  try { await exportFile(project, { ...video, name: "cut.otio", format: "otio" }); }
+  finally { client.setActiveDevice(""); }
+  expect(asked.save.mock.calls).toEqual([[DESTINATION.ticket, address], [DESTINATION.ticket, address]]);
+  expect(there).not.toHaveBeenCalled();
+});

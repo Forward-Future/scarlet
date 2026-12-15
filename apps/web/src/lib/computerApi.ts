@@ -15,6 +15,6 @@ export const setThisComputer = (on: boolean) => { thisComputer = on; };
 
 /** For a read on its way: whether the lists on screen are still those of the computer it asked. */
 export function sameComputer() {
-  const asked = thisComputer;
-  return () => asked === thisComputer;
+  const asked = thisComputer, client = api;
+  return () => asked === thisComputer && client === api;
 }

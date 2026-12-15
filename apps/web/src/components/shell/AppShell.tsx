@@ -1,27 +1,21 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPath, useLocation, useMatch, useNavigate, useOutlet } from "react-router-dom";
 import { activeDevice, IS_MOCK } from "../../lib/client";
-import { readSettings } from "../../lib/settingsSaves";
-import { sameComputer, showsThisComputer } from "../../lib/computerApi";
+import { showsThisComputer } from "../../lib/computerApi";
 import { appLog } from "../../lib/appLog";
 import { desktop } from "../../lib/desktop";
 import { player } from "../../lib/player";
 import { PageCovered } from "../../lib/pageVisibility";
 import { useHotkeys } from "../../lib/hotkeys";
 import { followThisComputer, reconnectRealtime, startRealtime } from "../../lib/realtime";
+import { loadComputer, resumeWork } from "../../lib/switchComputer";
 import { useAuthStore } from "../../stores/auth";
 import { showThisComputer } from "../../stores/computerScope";
-import { useHostsStore } from "../../stores/hosts";
-import { useLearnStore } from "../../stores/learn";
-import { useLutsStore } from "../../stores/luts";
 import { PROJECT_TRASHED, tabKey } from "../../stores/projectTabs";
 import { useRangePicker } from "../../stores/rangePicker";
 import { useProjectStore } from "../../stores/project";
-import { useSkillsStore } from "../../stores/skills";
-import { useStyleGuidesStore } from "../../stores/styleGuides";
-import { readPromptSuggestions, useUiStore } from "../../stores/ui";
+import { useUiStore } from "../../stores/ui";
 import { useYouTubeStore } from "../../stores/youtube";
-import { resumeAllImports } from "../media/importQueue";
 import { scheduleStorageScan } from "../../lib/storage";
 import { VideoToolsForImport } from "./FfmpegSetup";
 import { MediaImportAccess } from "./MediaImportAccess";
@@ -106,7 +100,8 @@ function Page() {
     shown(n => n + 1);
   }, [ready, here]);
   // Import requests always belong to this computer, even while a linked project is on screen.
-  useEffect(() => activeDevice ? followThisComputer() : undefined, []);
+  const linked = !!activeDevice;
+  useEffect(() => linked ? followThisComputer() : undefined, [linked]);
   return <>
     {(kept || (project && ready)) && <PageCovered.Provider value={covered}>
       <div ref={editor} inert={covered} className={`flex flex-1 min-h-0 flex-col${covered ? " fixed inset-0 invisible" : ""}`}
@@ -207,36 +202,16 @@ export function AppShell() {
     if (status !== "ready") return;
     let active = true;
     const syncLoaded = () => {
-      const current = sameComputer();
-      const suggestions = readPromptSuggestions();
-      void readSettings().then(({ settings, editorRequests, sampleThreadId }) => {
-        if (!active || !current()) return;
-        const ui = useUiStore.getState();
-        ui.setDefaultAgent(settings.defaultAgent);
-        ui.setAlphaFeatures(settings.alphaFeatures ?? {});
-        ui.setEditorUsage(editorRequests, sampleThreadId);
-        suggestions(settings.promptSuggestions);
-      }).catch(() => {
-        if (active && current()) useUiStore.setState({ alphaFeaturesLoaded: true });
-      });
-      void useHostsStore.getState().load();
-      void useProjectStore.getState().loadList();
-      void useStyleGuidesStore.getState().load();
-      if (useSkillsStore.getState().status !== "idle") void useSkillsStore.getState().load();
-      if (useLearnStore.getState().status !== "idle") void useLearnStore.getState().load();
-      if (useLutsStore.getState().status !== "idle") void useLutsStore.getState().load();
-      const yt = useYouTubeStore.getState();
-      if (yt.loaded) void yt.loadStatus();
+      loadComputer(() => active);
       const openProject = useProjectStore.getState().current;
-      if (openProject) void yt.loadProjectUploads(openProject.id);
+      if (openProject) void useYouTubeStore.getState().loadProjectUploads(openProject.id);
     };
     syncLoaded();
     const onReconnected = () => {
       if (!active) return;
       syncLoaded();
       window.dispatchEvent(new Event("scarlet:device-change"));
-      void import("../../lib/exportJobs").then(jobs => jobs.resumeExports()).catch(() => undefined);
-      void resumeAllImports().catch(() => undefined);
+      resumeWork();
     };
     window.addEventListener("scarlet:reconnected", onReconnected);
     return () => {

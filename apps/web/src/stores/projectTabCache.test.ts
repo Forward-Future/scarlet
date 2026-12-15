@@ -1,19 +1,25 @@
 // @vitest-environment happy-dom
 import { expect, it } from "vitest";
 import { buildDb } from "../lib/mock/fixtures";
+import { noteOpened } from "../lib/switchComputer";
 import { ProjectTabCache } from "./projectTabCache";
-import { projectTab } from "./projectTabs";
+import { projectTab, type ProjectTab } from "./projectTabs";
 
-it("keeps four recent tabs and drops closed projects, including a local twin of a linked tab", () => {
+it("keeps four recent tabs, whichever computer they are on, and drops closed projects, including a local twin of a linked tab", () => {
   const cache = new ProjectTabCache();
   const first = cache.forProject("a");
   const second = cache.forProject("b");
   for (const id of ["c", "d", "e"]) cache.forProject(id);
   expect(cache.forProject("b")).toBe(second);
   expect(cache.forProject("a")).not.toBe(first);
-  const local = cache.forProject("copy");
-  cache.retain([{ id: "copy", key: "studio/copy", name: "Linked", device: "studio" }]);
-  expect(cache.forProject("copy")).not.toBe(local);
+  const linked: ProjectTab = { id: "copy", key: "studio/copy", name: "Linked", device: "studio" };
+  const copy = cache.forProject("copy");
+  cache.retain([linked]);
+  expect(cache.peek("copy")).toBe(copy);
+  expect(cache.peek("b")).toBeUndefined();
+  noteOpened("copy");
+  cache.retain([linked]);
+  expect(cache.peek("copy")).toBeUndefined();
 });
 
 it("discards the old picture and edits when the catalog reports another cut or format", () => {

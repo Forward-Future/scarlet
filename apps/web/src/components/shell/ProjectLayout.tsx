@@ -12,6 +12,7 @@ import { matchesShortcut, matchesShortcutRelease } from "../../stores/shortcuts"
 import { PageCovered } from "../../lib/pageVisibility";
 import { player } from "../../lib/player";
 import { leaveProject, reconnectRealtime } from "../../lib/realtime";
+import { noteOpened } from "../../lib/switchComputer";
 import { clearAttachmentPreviews } from "../../lib/attachmentKinds";
 import { onFlushSaves } from "../../lib/pendingSaves";
 import { saveVersionPlace } from "../../stores/versionPlaces";
@@ -407,7 +408,9 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
 
   // Restore a visited tab before the first paint of its selected tab button.
   useLayoutEffect(() => {
-    if (id && !prepared?.claim(id)) void (switching ? load(id, 0, { workspace: cache?.forProject(id).workspace }) : load(id));
+    noteOpened(id);
+    const workspace = tabbed ? cache?.peek(id)?.workspace : undefined;
+    if (id && !prepared?.claim(id)) void (switching || workspace ? load(id, 0, { workspace }) : load(id));
     return () => {
       leaveProject(id);
       clearAttachmentPreviews(id);

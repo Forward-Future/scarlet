@@ -4,7 +4,7 @@ import { clipsAt, type Timeline } from "@scarlet/timeline";
 import { AgentId, DEFAULT_ALPHA_FEATURES, type AlphaFeatures, type EditRef } from "@scarlet/shared";
 import { desktop, isDesktop, type AgentPick } from "../lib/desktop";
 import { appLog, errorName } from "../lib/appLog";
-import { draftOwnerKey, draftStorageKey, readDraftValue, saveDraftValue } from "./draftParts";
+import { draftOwnerKey, draftsByComputer, draftStorageKey, readDraftValue, saveDraftValue } from "./draftParts";
 import type { ExportDownload } from "../lib/exportDownload";
 
 /** Playhead context the agent panel attaches to the next instruction. */
@@ -314,12 +314,12 @@ interface UiState {
   setWsStatus(s: UiState["wsStatus"]): void;
 }
 
-const DRAFTS_KEY = draftStorageKey("scarlet.drafts.v1");
+const draftsKey = () => draftStorageKey("scarlet.drafts.v1");
 
 /** Messages being written when Scarlet last closed, by project and thread. */
 function loadDrafts(): Record<string, ComposerDraft> {
   try {
-    const saved: unknown = JSON.parse(readDraftValue(DRAFTS_KEY) ?? "{}");
+    const saved: unknown = JSON.parse(readDraftValue(draftsKey()) ?? "{}");
     if (!saved || typeof saved !== "object" || Array.isArray(saved)) return {};
     return Object.fromEntries(Object.entries(saved as Record<string, Partial<ComposerDraft>>).flatMap(([owner, draft]) => {
       if (!draft || typeof draft.agentDraft !== "string") return [];
@@ -534,5 +534,9 @@ useUiStore.subscribe((state, previous) => {
   if (state.draftOwner && (state.agentDraft || state.agentContext || state.replyQuote)) {
     drafts[state.draftOwner] = currentDraft(state);
   }
-  saveDraftValue(DRAFTS_KEY, Object.keys(drafts).length ? JSON.stringify(drafts) : null);
+  saveDraftValue(draftsKey(), Object.keys(drafts).length ? JSON.stringify(drafts) : null);
+});
+// All of it is saved, and may be newer there when Scarlet is open twice.
+draftsByComputer({
+  show: () => useUiStore.setState({ savedDrafts: loadDrafts(), draftOwner: null, agentDraft: "", agentContext: null, replyQuote: undefined, noteAsEdit: undefined }),
 });

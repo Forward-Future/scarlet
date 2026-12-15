@@ -62,3 +62,15 @@
   .project-desk-body[data-grid] { flex-direction: column-reverse; }
   .project-desk-body[data-grid] .project-desk-editor { flex: 0 0 42%; width: 100%; }
 }
+/* A tab as it was left, over the live editor until that has caught up (tabStill.ts). */
+.project-desk-editor:has(> .project-tab-still:not(:empty)) { position: relative; isolation: isolate; }
+/* Media reaches up beside the tabs, where the still doesn't. */
+.project-desk-editor:has(> .project-tab-still:not(:empty)) > :not(.project-tab-still) { clip-path: inset(0); }
+.project-tab-still { position: absolute; inset: 0; z-index: 2147483647; display: flex; flex-direction: column; background: var(--color-bg); pointer-events: none; }
+.project-tab-still:empty { display: none; }
+/* The tab being left stands in: a press on it must not reach the one behind it. */
+.project-tab-still[data-other] { pointer-events: auto; }
+:is(.project-tab-still, .project-tab-tools-still), :is(.project-tab-still, .project-tab-tools-still) * { animation: none !important; transition: none !important; }
+.project-tab-tools[data-covered] { position: relative; flex: none; }
+.project-tab-tools[data-covered] > :not(.project-tab-tools-still) { visibility: hidden; }
+.project-tab-tools-still { position: absolute; inset: 0; pointer-events: none; }

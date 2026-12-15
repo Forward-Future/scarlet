@@ -312,13 +312,21 @@ export function reconnectRealtime(force = false) {
   connect();
 }
 
+/** The window is on another computer now. Its connection is a first one: nothing was missed while it was down. */
+export function moveRealtime() {
+  connectedBefore = false;
+  missedConnection = false;
+  reconnectRealtime(true);
+}
+
 /** What a computer reports of itself rather than of a project: the lists Settings shows. */
 const OWN_NEWS: ReadonlySet<WsEvent["type"]> = new Set<WsEvent["type"]>(["host.updated", "skill.updated", "style_guide.updated",
   "style_guide.deleted", "learn_session.updated", "learn_session.deleted", "youtube.connection.updated", "youtube.upload.updated", "devices.updated", "task_models.updated"]);
 
 /**
- * A linked project keeps its own connection. This one carries local import requests and, while Settings is open,
- * this computer's news, such as a sign-in that went through. Returns a stop function.
+ * A linked project keeps its own connection. This one carries local import requests, the progress of files still being
+ * copied into this computer's projects and, while Settings is open, this computer's news, such as a sign-in that went
+ * through. Returns a stop function.
  */
 export function followThisComputer(): () => void {
   let ws: WebSocket | undefined;
@@ -337,7 +345,7 @@ export function followThisComputer(): () => void {
       let raw: unknown;
       try { raw = JSON.parse(String(e.data)); } catch { return; }
       const parsed = WsEvent.safeParse(raw);
-      if (!left && parsed.success && (parsed.data.type === "media_import_access.updated" ||
+      if (!left && parsed.success && (parsed.data.type === "media_import_access.updated" || parsed.data.type === "media.import.checking" ||
           (showsThisComputer() && OWN_NEWS.has(parsed.data.type)))) dispatchWsEvent(parsed.data);
     };
     ws.onclose = () => { if (!left) retry = window.setTimeout(follow, 2000); };
