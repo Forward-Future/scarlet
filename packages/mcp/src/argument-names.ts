@@ -29,8 +29,8 @@ const cutsOnly = (args: Record<string, unknown>) => Array.isArray(args.ops) && a
 const INTENTS: readonly (readonly [string, RegExp])[] = [["suggestion", /^(?:suggest|propos|preview|idea|recommend|optional\b)/i], ["alternative", /^(?:alternat|option\b|options\b|variant|variation)/i]];
 /** A value said another way, where the parameter takes only certain words. */
 const SAID: Readonly<Record<string, string>> = { silence: "pause", note: "coaching", framing: "reframe", retake: "cut" };
-/** Words the editor reads on a card. One a little too long for it sent a whole save back (44 times to 2026-12-14). */
-const SHOWN = new Set(["check", "label", "summary", "reason", "description"]);
+/** Words the editor reads on a card or beside the work. One a little too long for it sent a whole save back (44 times to 2026-12-14). */
+const SHOWN = new Set(["check", "label", "summary", "reason", "description", "stageResult"]);
 
 export interface ReadArguments { args: Record<string, unknown>; note?: string }
 
@@ -53,6 +53,12 @@ function shortened(text: string, most: number): string {
   if (sentence > most / 2) return text.slice(0, sentence);
   const words = text.slice(0, most - 1);
   return `${words.slice(0, Math.max(words.lastIndexOf(" "), most / 2)).replace(/[\s,;:–—-]+$/, "")}…`;
+}
+
+/** The object a parameter takes, under what makes it optional. */
+function objectOf(type: z.ZodTypeAny | undefined): z.ZodObject<z.ZodRawShape> | undefined {
+  const def = type?._def as Def | undefined;
+  return def?.typeName === "ZodObject" ? type as z.ZodObject<z.ZodRawShape> : def?.innerType || def?.schema ? objectOf(def.innerType ?? def.schema) : undefined;
 }
 
 interface Found {
@@ -116,6 +122,15 @@ export function readArguments(tool: string, parameters: z.ZodTypeAny, given: Rec
     args[name] = value;
     took.push(`${list(names)} as ${name}`);
   };
+  // A parameter that holds a thing and where it goes, given as the thing's name with where it goes beside it:
+  // graphic_render's `shot: {shot, from, to}` as shot, from and to.
+  for (const name of Object.keys(args)) {
+    const whole = typeof args[name] === "string" ? objectOf(shape[name]) : undefined;
+    if (!whole?.shape[name]) continue;
+    const parts = [name, ...Object.keys(whole.shape).filter(key => key !== name && !shape[key] && args[key] !== undefined)];
+    const value = Object.fromEntries(parts.map(key => [key, args[key]]));
+    if (parts.length > 1 && whole.safeParse(value).success) take(parts, name, value);
+  }
   for (const key of Object.keys(args)) {
     if (shape[key] || args[key] === undefined || args[key] === null) continue;
     for (const name of SAME.find(row => row.includes(key)) ?? []) {
@@ -144,7 +159,7 @@ export function readArguments(tool: string, parameters: z.ZodTypeAny, given: Rec
   if (took.length) notes.unshift(`Read ${list(took)}.`);
 
   const found = empty(), read = reading(parameters, args, found) as Record<string, unknown>, { left, short } = found;
-  if (short.size) notes.push(`Shortened ${list([...short])}: that is what its card has room for.`);
+  if (short.size) notes.push(`Shortened ${list([...short])}: that is what there is room for.`);
   if (left.size) notes.push(`${tool} has no ${list([...left])}, so ${left.size > 1 ? "those were" : "that was"} left out.` +
     ([...left].some(name => shape[name] === undefined && !/[.[]/.test(name)) ? ` It takes ${list(Object.keys(shape))}.` : ""));
   if (reads) {

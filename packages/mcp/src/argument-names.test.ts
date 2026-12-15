@@ -70,6 +70,15 @@ describe("arguments named another way", () => {
     expect(read({ changeId: "chg_1", spot: 1, index: 0 }).args).toEqual({ timelineEdits: [{ label: "a", replaces: { changeId: "chg_1", spot: 1, index: 0 } }] });
   });
 
+  it("reads a thing and where it goes, given side by side, as the one setting that holds both", () => {
+    const render = z.object({ shot: z.object({ shot: z.string(), from: z.number(), to: z.number() }).optional(), name: z.string().optional(), checkAt: z.number().optional() });
+    expect(readArguments("graphic_render", render, { shot: "Me beside a card", from: 650.349, to: 656.02, name: "Pushback" })).toEqual({
+      args: { shot: { shot: "Me beside a card", from: 650.349, to: 656.02 }, name: "Pushback" }, note: "Read shot, from and to as shot." });
+    // Without where it goes, there is nothing to put together: the call is refused as it was, and says what is missing.
+    expect(readArguments("graphic_render", render, { shot: "Me beside a card", checkAt: 650 })).toEqual({ args: { shot: "Me beside a card", checkAt: 650 } });
+    expect(readArguments("graphic_render", render, { shot: { shot: "Me beside a card", from: 1, to: 2 } })).toEqual({ args: { shot: { shot: "Me beside a card", from: 1, to: 2 } } });
+  });
+
   it("says nothing of a switch a tool doesn't have when it is turned off", () => {
     expect(readArguments("timeline_transcript", transcript, { from: 1, includeAudio: false })).not.toHaveProperty("note");
   });
@@ -84,7 +93,7 @@ describe("arguments named another way", () => {
     expect(read("Listen for the word before the cut.").note).toBeUndefined();
     const two = read("Check whether the shorter line about the usage limits still makes sense here. I kept the second take because the first one stumbles over the number.");
     expect(two.args).toEqual({ timelineEdits: [{ check: "Check whether the shorter line about the usage limits still makes sense here." }] });
-    expect(two.note).toBe("Shortened timelineEdits[].check to 120 characters: that is what its card has room for.");
+    expect(two.note).toBe("Shortened timelineEdits[].check to 120 characters: that is what there is room for.");
     const one = (read("Decide whether the Greptile segue belongs after the Relativity demo or closer to the middle of the video where the earlier chapter about pricing ends").args.timelineEdits as { check: string }[])[0]!.check;
     expect(one).toBe("Decide whether the Greptile segue belongs after the Relativity demo or closer to the middle of the video where the…");
     expect(save.safeParse({ timelineEdits: [{ check: one }] }).success).toBe(true);
