@@ -158,6 +158,7 @@ export interface ServerOptions {
   skillsSeedDir?: string;
   /** The folder holding the sample project's sample.json and video, shipped with the desktop app. */
   sampleDir?: string;
+  managedServer?: boolean;
   env?: NodeJS.ProcessEnv;
   log?: (message: string) => void;
   render?: RenderAdapter;

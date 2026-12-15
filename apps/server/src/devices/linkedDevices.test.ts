@@ -4040,3 +4040,38 @@ it("queues a linked folder copy before checking a large private duplicate and se
   } finally { gate.resolve(); await reply; }
   await vi.waitFor(() => expect(laptop.ctx.repos.projects.importedMedia(project.id, video.importId)?.hash).toBe(hash), { timeout: 10_000 });
 });
+
+it("lets only a local editor manage a Scarlet Server over the same account", async () => {
+  const account = new Account();
+  account.approve = true;
+  const server = await machine("Server", account);
+  server.ctx.options.managedServer = true;
+  await writeFile(join(server.root, "server-status.json"), JSON.stringify({ automatic: true, phase: "ready" }));
+  const computer = await machine("Editor", account);
+  await server.links.signIn();
+  await computer.links.signIn();
+  await linked(server.links, computer.links);
+  expect((await computer.links.view()).peers[0]?.managedServer).toBe(true);
+  const editor = { baseUrl: computer.baseUrl, token: editorToken(computer.ctx) };
+  const path = "/server/" + server.links.id;
+  expect((await deviceRequest(computer, path)).status).toBe(403);
+  expect((await deviceRequest(computer, "/install-server", "POST", { host: "server" })).status).toBe(403);
+  expect((await deviceRequest(editor, "/install-server", "POST", { host: "-V" })).status).toBe(400);
+  expect(await (await deviceRequest(editor, path)).json()).toMatchObject({ automatic: true, phase: "ready", renders: 0 });
+  expect((await deviceRequest(editor, path, "POST", { action: "other" })).status).toBe(400);
+  expect((await deviceRequest(editor, path, "POST", { action: "restart" })).status).toBe(200);
+  expect(await readFile(join(server.root, "server-action"), "utf8")).toBe("restart");
+  expect((await deviceRequest(editor, path, "POST", { action: "manual" })).status).toBe(409);
+});
+
+it("keeps server management private even after allowing another owner to edit projects", async () => {
+  const { local, other, here, change, fromOther } = await discovered();
+  local.ctx.options.managedServer = true;
+  await local.links.refresh();
+  await other.links.refresh();
+  await other.links.setApproval(here.node, true);
+  expect((await change(true)).ok).toBe(true);
+  await linked(local.links, other.links);
+  expect((await fromOther("/server", "restart")).status).toBe(403);
+  expect((await fromOther("/api/devices/install-server", { host: "server" })).status).toBe(403);
+});
