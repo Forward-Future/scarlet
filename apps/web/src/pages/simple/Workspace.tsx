@@ -480,6 +480,8 @@ export function Workspace() {
     if (pendingRequests.length) {
       const activeRuns = new Set(tasks.filter(t => t.state === "claimed" || t.state === "running" || t.state === "waiting_for_user").map(t => t.resumeRootId ?? t.id));
       for (const task of tasks) {
+        const reviewed = task.context.reviewRepair?.version;
+        if (reviewed && reviewed !== timeline?.version && (task.state === "queued" || activeRuns.has(task.resumeRootId ?? task.id))) versions.add(reviewed);
         if (!activeRuns.has(task.resumeRootId ?? task.id)) continue;
         for (const id of task.changeIds ?? []) {
           const v = changes.find(c => c.id === id)?.toVersion;
@@ -3076,7 +3078,7 @@ export function Workspace() {
   // have no row left whose press would take it away.
   const taskStates = tasks.map(t => `${t.id}:${t.state}`).join();
   useEffect(() => setMenuError(""), [taskStates]);
-  const { queued, byId: queue, transfer, nextQueuedId, queuedWord, queueStatusKey } = useWorkspaceQueue({
+  const { queued, byId: queue, transfer, queueHint, nextQueuedId, queuedWord, queueStatusKey } = useWorkspaceQueue({
     projectId: current.id, tasks, changes, rootOf, mapSpot: queueMapSpot, paused: editingPaused,
     drafting: written && (!notesMode || !!noteAsEdit) && !aimed?.changeId && !(conversation ? conversationQuestion || conversationTarget : activeAskedTask),
     pass: actions.pass, spots: pendingSpotTasks, cutName,
@@ -4002,7 +4004,7 @@ export function Workspace() {
       : null)}
     {!queueByComposer && !notesMode && queueRows}
   </div>;
-  const reviewList = <ReviewRail projectId={current.id} store={rail} hidden={notesMode || !!conversation}
+  const reviewList = <ReviewRail projectId={current.id} queueHint={queueHint} store={rail} hidden={notesMode || !!conversation}
     firstResult={firstResult}
     sample={sampleChange && sampleDuration && cutDuration
       ? { changeId: sampleChange.id, before: sampleDuration, after: cutDuration } : undefined}

@@ -368,6 +368,27 @@ it("lets non-conflicting highlighted spot edits run in parallel while still wait
   expect(queueWait(sourceClipTask, [graphics, sourceClipTask], [])).toEqual({ kind: "run", task: graphics });
 });
 
+it("keeps the separate passages under final review free of nearby work, including on a resumed run", () => {
+  const repair = task("fix", "running", 0, { layers: ["footage"], reviewRepair: {
+    reviewId: "review", asked: "Check the video", version: "v1", answers: [],
+    findings: [{ start: 20, end: 25, check: "Timing" }, { start: 100, check: "Picture" }],
+  } });
+  const gap = task("gap", "queued", 2, { time: 60, version: "v1" });
+  const near = task("spot", "queued", 1, { time: 92, version: "v1" }); // Three seconds around the finding and five between concurrent edits.
+  const queue = projectQueue([repair, near, gap], []);
+  expect(queue.hold(near)?.why).toBe("review-overlap");
+  expect(queue.ordered().map(t => t.id)).toEqual(["gap", "spot"]);
+  expect(queueWait(gap, [repair, gap], [])).toBeUndefined();
+  const follow = task("follow", "queued", 2, { ...gap.context, threadId: repair.id });
+  expect(queueHolds([repair, follow], [])(follow)?.why).toBe("same-thread");
+  const resumed = { ...repair, id: "resumed", resumeRootId: repair.id };
+  const root = { ...repair, state: "failed" as const, changeIds: ["saved"] };
+  const saved = { id: "saved", toVersion: "v1", ranges: [{ start: 59, end: 62 }] } as Change;
+  expect(queueWait(gap, [root, resumed, gap], [saved])).toEqual({ kind: "run", task: resumed });
+  const waiting = { ...repair, state: "waiting_for_user" as const };
+  expect(queueWait(gap, [waiting, gap], [])).toEqual({ kind: "question", task: waiting });
+});
+
 it("maps spots across saved versions so non-overlapping work stays parallel while shifted collisions serialize", () => {
   const v1 = emptyTimeline("p");
   v1.version = "v1";
@@ -396,6 +417,14 @@ it("maps spots across saved versions so non-overlapping work stays parallel whil
   const farFootage = { ...task("far", "queued", 2, { time: 300, end: 302, version: "v3" }), kind: "note" as const };
   expect(queueWait(sameFootage, [first, sameFootage], [], mapSpot)).toEqual({ kind: "run", task: first });
   expect(queueWait(farFootage, [first, farFootage], [], mapSpot)).toBeUndefined();
+
+  const repair = task("repair", "running", 0, { layers: ["footage"], reviewRepair: {
+    reviewId: "check", version: "v1", asked: "Check the video", answers: [], findings: [{ start: 20, check: "Timing" }],
+  } });
+  const reviewed = projectQueue([repair, sameFootage, farFootage], [], mapSpot);
+  expect(reviewed.hold(sameFootage)?.why).toBe("review-overlap");
+  expect(reviewed.hold(farFootage)).toBeUndefined();
+  expect(queueHolds([repair, farFootage], [])(farFootage)?.why).toBe("review-unknown");
 });
 
 it("names the request a queued one is held behind, and why they take turns", () => {

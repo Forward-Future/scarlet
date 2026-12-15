@@ -13,3 +13,5 @@ Working keeps showing the current step and elapsed time even when an edit goes a
 In Working, each row follows only its own request, including retries and work handed off for that request. Starting a new session keeps the current activity in place. While handed-off work starts, the row names that work (2026-12-13).
 
 In Working, the timer for each edit or conversation starts when Scarlet starts work. Sending and waiting in the queue show only the request’s status beside any timeline time. If work pauses or goes back in the queue, the timer holds at the time already worked and continues from there when work resumes (2026-12-11).
+
+In Working, hover over Queued, Up next or another waiting status to see why the request is waiting. Keyboard focus on the row shows the same hint. Only the status has a hover hint. A request about a specific time can run alongside final review fixes when Scarlet can tell the passages are separate (2026-12-14).

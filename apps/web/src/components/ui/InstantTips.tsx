@@ -30,7 +30,7 @@ export function InstantTips({ within, except }: { within: string; except?: strin
   const covered = useContext(PageCovered);
   useEffect(() => {
     if (covered) return;
-    const named = `${within} :is(${CONTROL}, .edit-version, .queue-next, .monitor-source)[title], ${within} :is(button, [role="button"]):not([title]) > [title]:only-child`;
+    const named = `${within} :is(${CONTROL}, .edit-version, .queue-next, .review-work-step, .monitor-source)[title], ${within} :is(button, [role="button"]):not([title]) > [title]:only-child`;
     const left = (el: Element) => (except ? el.matches(except) : false) || el.closest("dialog") !== null;
     let current: Shown | undefined;
     let byKeyboard = false;
@@ -95,7 +95,9 @@ export function InstantTips({ within, except }: { within: string; except?: strin
       if (!(e.target instanceof HTMLElement) || !keyboardFocused(e.target)) return;
       if (current?.host === e.target) { byKeyboard = true; return; }
       const face = e.target.childElementCount === 1 ? e.target.firstElementChild : null;
-      const el = e.target.matches(named) ? e.target : face instanceof HTMLElement && face.matches(named) ? face : null;
+      const status = e.target.matches(CONTROL) ? e.target.querySelector<HTMLElement>(".review-work-step[title]") : null;
+      const el = e.target.matches(named) ? e.target : face instanceof HTMLElement && face.matches(named) ? face
+        : status?.matches(named) ? status : null;
       if (!el || left(el)) return;
       show(el);
       byKeyboard = true;
@@ -123,7 +125,7 @@ export function InstantTips({ within, except }: { within: string; except?: strin
       // A control that leaves (the card moves on to the next edit) or turns off takes its note with it. So does one
       // whose press opened a dialog, which is drawn over the page and the note.
       const dialog = document.querySelector("dialog[open]:not(.is-non-modal)");
-      if (!shown.host.isConnected || (shown.host as HTMLButtonElement).disabled || (dialog && !dialog.contains(shown.host))) { hideRef.current(); return; }
+      if (!shown.el.isConnected || !shown.host.isConnected || (shown.host as HTMLButtonElement).disabled || (dialog && !dialog.contains(shown.host))) { hideRef.current(); return; }
       if (panel) {
         const box = shown.host.getBoundingClientRect();
         const { offsetHeight: height, offsetWidth: width } = panel;
