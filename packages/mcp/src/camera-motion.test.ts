@@ -25,6 +25,21 @@ function makeTimeline(ops: object[]): Timeline {
 }
 
 describe("cameraMotions", () => {
+  it("lists a framing held for less than the skill allows only when asked, glide or straight cut", () => {
+    // 20 s of camera: pushed in from 5 s to 6 s, straight back out 1.3 s later, and cut closer 1.2 s after that.
+    const clip = (id: string, at: number, to: number, look: object) => ({ op: "addClip", trackId: "v1", clip: { id, kind: "media", mediaId: "camera", sourceIn: at, sourceOut: to, timelineIn: at, ...look } });
+    const tl = makeTimeline([
+      clip("pushed", 0, 7.3, { transform: wide, keyframes: [
+        { time: 5, transform: { x: 0, y: 0, scale: 1.003 }, ease: [0.3, 0, 0.2, 1] }, { time: 6, transform: { x: 0, y: 0, scale: 1.12 }, ease: "linear" }] }),
+      clip("back", 7.3, 8.5, { transform: wide }),
+      clip("closer", 8.5, 20, { transform: punched }),
+    ]);
+    const holds = (holdUnder?: number) => cameraMotions(tl, media, canvas, { holdUnder }).filter(m => m.issue === "shortHold").map(m => [m.from, m.to, m.gap, m.clip, m.nextClip]);
+    expect(holds()).toEqual([]);
+    expect(holds(1.25)).toEqual([[7.3, 8.5, 1.2, "back", "closer"]]);
+    expect(holds(1.5)).toEqual([[6, 7.3, 1.3, "pushed", "back"], [7.3, 8.5, 1.2, "back", "closer"]]);
+  });
+
   it("catches a snapped double zoom-out left behind when a graphic shifts earlier (0:26 bug)", () => {
     const tl = makeTimeline([
       { op: "addClip", trackId: "v1", clip: { id: "c_hold", kind: "media", mediaId: "camera", sourceIn: 79, sourceOut: 80.84, timelineIn: 21.55, transform: zoomedSideCrop } },

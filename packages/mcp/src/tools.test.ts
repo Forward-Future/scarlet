@@ -980,7 +980,7 @@ describe("timeline_framing", () => {
     const c = await connect({ taskId: "tsk_hold" });
     try {
       await ok(c, "dialogue_check_repeats", { version: "v_hold" });
-      await ok(c, "dialogue_check_repeats", { version: "v_hold", picturesUnder: 1.5 });
+      await ok(c, "dialogue_check_repeats", { version: "v_hold", holdsUnder: 1.5 });
       await ok(c, "dialogue_check_repeats", { version: "v_hold" });
       expect(found).toEqual([[], ["8"], ["8"]]);
     } finally { mock.state.extra = prevExtra; await c.close(); }

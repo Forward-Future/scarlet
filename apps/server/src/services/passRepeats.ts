@@ -82,7 +82,7 @@ export function leftovers(found: {
     ...found.shortPieces.map(p => ({ id: p.id, kind: "shortPiece" as const, start: at3(p.from), end: at3(p.to), what: `A ${p.seconds.toFixed(1)} s piece between two cuts: ${quoted(p.plays)}` })),
     ...found.quietPhrases.map(q => ({ id: q.id, kind: "quietPhrase" as const, start: at3(q.start), end: at3(q.end), what: `Said much quieter than the rest: ${quoted(q.text)}` })),
     ...found.silences.map(s => ({ id: s.id, kind: "silence" as const, start: at3(s.start), end: at3(s.end), what: `${s.seconds.toFixed(1)} s with no words` })),
-    ...found.pictures.map(p => ({ id: p.id, kind: "picture" as const, start: at3(p.from), end: at3(p.to), what: p.kind === "underCover" ? hiddenSaid(p) : PICTURE_SAID[p.kind] })),
+    ...found.pictures.map(p => ({ id: p.id, kind: "picture" as const, start: at3(p.from), end: at3(p.to), what: p.kind === "underCover" ? hiddenSaid(p) : p.issue === "shortHold" ? "The camera moves again after holding only a moment" : PICTURE_SAID[p.kind] })),
   ];
   return out.sort((a, b) => a.start - b.start).slice(0, CLOSING_LEFTOVERS_MOST);
 }

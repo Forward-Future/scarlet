@@ -4,7 +4,7 @@ import { round2, round3 } from "./analysis.js";
 import { BRIEF_PICTURE_SECONDS, isOpaqueAsset, sourceOnScreen } from "./brief-pictures.js";
 import { boxArea, boxMeet, frameInRegionShown, maskRectAt, pictureBox, type Box } from "./framing.js";
 
-export type CameraMotionKind = "doubleMove" | "snapMove" | "quickReversal";
+export type CameraMotionKind = "doubleMove" | "snapMove" | "quickReversal" | "shortHold";
 
 /**
  * A broken or jarring camera/framing move sequence on a visible recording:
@@ -14,6 +14,8 @@ export type CameraMotionKind = "doubleMove" | "snapMove" | "quickReversal";
  *   the same recording (such as a leftover zoom-out or zoom-in at a shifted edge).
  * - `quickReversal`: the framing zooms out and quickly zooms back in (within `gapSeconds`, default 2 s) or zooms in
  *   and immediately pulls back out (under 1 s) with only a brief steady hold between moves.
+ * - `shortHold`: any other framing held for less than `holdUnder` between two changes of it, listed only when the
+ *   check is asked for it, since how long a framing should hold is the skill's to say.
  */
 export interface CameraMotionIssue {
   issue: CameraMotionKind;
@@ -27,7 +29,7 @@ export interface CameraMotionIssue {
   nextClip?: string;
   /** Timeline second of the abrupt framing snap, for `snapMove` and snapped `doubleMove`. */
   snapAt?: number;
-  /** Steady hold seconds between the two moves, for `quickReversal` and paused `doubleMove`. */
+  /** Steady hold seconds between the two moves, for `quickReversal`, `shortHold` and paused `doubleMove`. */
   gap?: number;
   /** Effective zoom (`1` = full frame width) at the start and end of the first move or snap. */
   fromZoom: number;
@@ -40,6 +42,8 @@ export interface CameraMotionIssue {
 export interface CameraMotionOptions {
   /** Max steady hold (seconds) between zooming out and zooming right back in. Defaults to `CAMERA_MOTION_GAP_SECONDS` (2 s). */
   gapSeconds?: number;
+  /** The shortest a framing may hold between two changes of it, in seconds. Omitted, `shortHold` isn't looked for. */
+  holdUnder?: number;
 }
 
 interface Layer {
@@ -213,7 +217,7 @@ export function cameraMotions(
   canvas: { width: number; height: number },
   opts: CameraMotionOptions = {},
 ): CameraMotionIssue[] {
-  const gapSeconds = opts.gapSeconds ?? CAMERA_MOTION_GAP_SECONDS;
+  const gapSeconds = opts.gapSeconds ?? CAMERA_MOTION_GAP_SECONDS, holdUnder = opts.holdUnder ?? 0;
   const assets = new Map(media.map(m => [m.id, m]));
   const layers: Layer[] = timeline.tracks.flatMap((track, order) => track.kind !== "video" || track.hidden ? [] :
     track.clips.flatMap(clip => {
@@ -374,7 +378,7 @@ export function cameraMotions(
       }
 
       const significantMoves = mergedMoves.filter(m => framingChanged(m.fromState, m.toState));
-      if (!significantMoves.length) continue;
+      if (!significantMoves.length && !(holdUnder && cuts.length > 1)) continue;
 
       const events: FramingEvent[] = [...significantMoves, ...cuts].sort((a, b) =>
         a.from - b.from || (a.kind === "cut" ? -1 : 1) - (b.kind === "cut" ? -1 : 1),
@@ -459,11 +463,19 @@ export function cameraMotions(
       // Pass 2: Consecutive framing changes with a short steady hold between them (at least one smooth move).
       for (let i = 0; i < events.length - 1; i++) {
         const a = events[i]!, b = events[i + 1]!;
-        if (a.kind === "cut" && b.kind === "cut") continue;
         if ((a.kind === "cut" && consumedCuts.has(i)) || (b.kind === "cut" && consumedCuts.has(i + 1))) continue;
         const gap = b.from - a.to;
         if (gap < -1e-4) continue;
         if (opaqueCutawayBetween(trackOrder, a.to, b.from)) continue;
+        // A cut right at the end of a move is one change of framing, told above where it snaps.
+        const short = gap < holdUnder - 1e-4 && (gap > SNAP_MARGIN || (a.kind === "move" && b.kind === "move"));
+        const next = b.kind === "cut" ? b.endClipId : b.startClipId;
+        const held = () => found.push({
+          issue: "shortHold", from: round3(a.to), to: round3(b.from), mediaId, clip: a.endClipId,
+          ...(next !== a.endClipId && { nextClip: next }), gap: round3(Math.max(0, gap)),
+          fromZoom: round2(a.fromState.zoom), toZoom: round2(a.toState.zoom), nextFromZoom: round2(b.fromState.zoom), nextToZoom: round2(b.toState.zoom),
+        });
+        if (a.kind === "cut" && b.kind === "cut") { if (short) held(); continue; }
 
         const dirA = zoomDir(a.fromState, a.toState);
         const dirB = zoomDir(b.fromState, b.toState);
@@ -502,7 +514,7 @@ export function cameraMotions(
             nextFromZoom: round2(b.fromState.zoom),
             nextToZoom: round2(b.toState.zoom),
           });
-        }
+        } else if (short) held();
       }
     }
   }
