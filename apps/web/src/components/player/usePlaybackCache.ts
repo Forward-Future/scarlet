@@ -3,7 +3,6 @@ import { fullRenderContext, ScarletApiError, type PlaybackCacheStatus, type Rend
 import type { Project } from "@scarlet/timeline";
 import { api } from "../../lib/client";
 import { selectHeadRender, selectRender, useProjectStore } from "../../stores/project";
-import { usePlayerStore } from "../../stores/player";
 import { useUiStore } from "../../stores/ui";
 import { renderCompletion } from "../../lib/renderCompletion";
 import { errorName } from "../../lib/appLog";
@@ -15,6 +14,8 @@ const SOCKET_POLL_MS = 15_000;
 interface Cache extends PlaybackCacheStatus {
   url?: string;
   renderId?: string;
+  /** Only the monitor showing this version may start its deferred preview. */
+  onFirstPlay?: () => void;
   /** A confirmed running preview, distinct from a queued job or a pending request. */
   rendering?: boolean;
 }
@@ -51,7 +52,6 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
     let timer: ReturnType<typeof setTimeout>;
     const owner = automatic ? crypto.randomUUID() : undefined;
     let ownedId: string | undefined;
-    let stopWaitingForPlay: (() => void) | undefined;
     const release = (renderId: string) => { if (owner) void api.releaseRender(renderId, owner).catch(() => {}); };
     // One line each time the cache changes state (found ready, started, ready, failed), never for each poll or percent.
     let shownState: Cache["state"] | undefined, preparing = 0;
@@ -88,8 +88,6 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
     }
     async function read(action: "open" | "automatic" | "manual" | "poll", pendingId?: string) {
       const sequence = ++generation;
-      stopWaitingForPlay?.();
-      stopWaitingForPlay = undefined;
       waiting?.abort();
       clearTimeout(timer);
       const prepare = action === "automatic" || action === "manual";
@@ -131,15 +129,13 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
         if (ownedId === pendingId && cache.state !== "caching") ownedId = undefined;
         const needsPreparation = action === "open" ? cache.state !== "ready"
           : action === "poll" && mediaId && cache.state === "uncached";
-        const canPrepare = !project.mediaPaused && automatic && needsPreparation && background !== "off";
-        const waitForPlay = canPrepare && background === "on-demand" && !usePlayerStore.getState().playing;
-        if (waitForPlay && cache.state !== "caching") {
-          // Listen once per edit. Pausing must not cancel work that playback already requested.
-          stopWaitingForPlay = usePlayerStore.subscribe(state => {
-            if (live && state.playing) void read("automatic", pendingId);
-          });
+        const canPrepare = !project.mediaPaused && automatic && needsPreparation;
+        if (canPrepare && background === "on-demand" && cache.state !== "caching") {
+          cache.onFirstPlay = () => {
+            if (live && sequence === generation) void read("automatic", pendingId);
+          };
         }
-        const prepareSoon = canPrepare && !waitForPlay;
+        const prepareSoon = canPrepare && background === "automatic";
         setResult({ key, cache: prepareSoon && cache.state === "failed" ? { state: "uncached" } : cache });
         if (!prepareSoon && cache.state !== "caching") return;
 
@@ -202,7 +198,6 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
     void read("open");
     return () => {
       live = false;
-      stopWaitingForPlay?.();
       window.removeEventListener("scarlet:reconnected", onReconnected);
       waiting?.abort();
       clearTimeout(timer);
