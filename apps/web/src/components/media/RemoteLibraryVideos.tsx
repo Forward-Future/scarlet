@@ -661,11 +661,13 @@ export function RemoteLibraryModal({
 }
 
 function FramePreview({ client, video }: { client: ScarletApi; video: RemoteVideoItem }) {
+  const frame = useRef<HTMLDivElement>(null);
+  useEffect(() => { frame.current?.scrollIntoView?.({ block: "nearest" }); }, []);
   const [seconds, setSeconds] = useState(0);
   const [failed, setFailed] = useState(false);
   const seek = (time: number) => { setFailed(false); setSeconds(time); };
   return (
-    <div className="remote-frame">
+    <div ref={frame} className="remote-frame">
       {failed ? <span className="text-xs">Frame unavailable</span> :
         <img key={seconds} src={client.folderVideoFrameUrl(video.id, 640, seconds)} alt={video.name} onError={() => setFailed(true)} />}
       <div className="flex items-center justify-center gap-3 text-xs">

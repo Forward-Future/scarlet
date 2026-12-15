@@ -183,10 +183,10 @@ export function VideoFoldersSettings() {
       <div className="video-folder-row">
         <div className="video-folder-info">
           <div className="video-folder-name-row"><strong>Browse from linked computers</strong></div>
-          <p className="text-xs text-muted mt-1">Linked computers can see folder names, preview videos and copy selected videos. Whole computer includes connected drives. Originals stay untouched.</p>
-          <p className="text-xs text-muted mt-1">Off keeps the existing list of videos from projects and the folders below.</p>
+          <p className="text-xs text-muted mt-1">Linked computers can see folder names, preview videos and copy selected videos. Whole computer includes connected drives.</p>
+          <p className="text-xs text-muted mt-1">Off keeps sharing videos from projects and the folders below.</p>
         </div>
-        <PreferenceSelect label="Browse from linked computers" value={mode} disabled={!info || saving}
+        <PreferenceSelect compact label="Browse from linked computers" value={mode} disabled={!info || saving}
           options={[{ value: "off", label: "Off" }, { value: "folders", label: "Folders below" }, { value: "computer", label: "Whole computer" }]}
           onChange={next => {
             setSaving(true);
