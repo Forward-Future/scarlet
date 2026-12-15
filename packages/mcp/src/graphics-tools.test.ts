@@ -618,6 +618,11 @@ describe("web_capture", () => {
     await call(c, "web_capture", { url: "https://example.com/post", colorScheme: "dark" });
     expect(body(sentTo("POST /projects/prj_1/web-captures")[1]!)).toEqual({ url: "https://example.com/post", colorScheme: "dark" });
     expect((await call(c, "web_capture", { url: "https://example.com/post", colorScheme: "sepia" })).isError).toBe(true);
+    // A site with one look draws it whatever was asked for, and the picture isn't in the answer to see that.
+    routes["POST /projects/prj_1/web-captures"] = () => ({ ...shot("https://example.com/post"), background: "dark" });
+    const ignored = firstJson(await call(c, "web_capture", { url: "https://example.com/post", colorScheme: "light" }));
+    expect(ignored).toMatchObject({ background: "dark", backgroundNote: expect.stringContaining("drew itself dark though light was asked for") });
+    expect(firstJson(await call(c, "web_capture", { url: "https://example.com/post", colorScheme: "dark" }))).not.toHaveProperty("backgroundNote");
   });
 
   // How a graphic should look is the editor's skills' and style's to say, once (docs/AI-AGENTS.md rules 3 and 5).

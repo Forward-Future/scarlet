@@ -246,8 +246,12 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
           <div style="margin-top:450px">Still below</div><p>Price<br>changed</p></body>`);
         return;
       }
+      if (req.url === "/one-look") {
+        res.end(`<!doctype html><html><body style="margin:0;background:#333;color:oklch(0.95 0 0)"><h1>Review group</h1><p>A page with one look, whatever the reader's browser asks for.</p></body></html>`);
+        return;
+      }
       if (req.url === "/scheme") {
-        res.end(`<!doctype html><html><head><style>body{margin:0;width:200px;height:120px;background:#fff}@media (prefers-color-scheme: dark){body{background:#111}}</style></head><body><script>document.title=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';</script></body></html>`);
+        res.end(`<!doctype html><html><head><style>body{margin:0;width:200px;height:120px;background:#fff}@media (prefers-color-scheme: dark){body{background:#111;color:#eee}}</style></head><body><p>Words enough for a reader to read here.</p><script>document.title=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';</script></body></html>`);
         return;
       }
       res.end(`<!doctype html><html><head><title>Field notes</title></head><body style="margin:0;font:16px sans-serif">
@@ -298,6 +302,10 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     expect(light.title).toBe("light");
     expect(dark.title).toBe("dark");
     expect(light.png.equals(dark.png)).toBe(false);
+    expect([light.background, dark.background]).toEqual(["light", "dark"]);
+    // A site can draw itself one way whatever is asked for.
+    const ignored = await capturePage({ url: `${base}/one-look`, width: 400, height: 200, colorScheme: "light" });
+    expect(ignored.background).toBe("dark");
   }, process.platform === "win32" ? 180_000 : 30_000);
 
   it("draws an 8K picture of a 1080p window at scale 4, its words laid out as at 1080p", async () => {

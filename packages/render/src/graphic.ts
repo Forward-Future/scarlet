@@ -2077,6 +2077,8 @@ export interface PageCapture {
   scale: number;
   /** Measured CSS font sizes and text column width of the captured page. */
   typography?: PageCaptureTypography;
+  /** Whether its words are light on dark or dark on light. A site can ignore the `colorScheme` asked for. */
+  background?: "light" | "dark";
   /** Links to X posts found on the page. Leads only, not fetched or verified. */
   postLinks?: string[];
   /** The page's headings and the part of the picture each sits in, as fractions of it. */
@@ -2162,6 +2164,15 @@ const QUOTE_BOXES = String.raw`(phrases, width, height) => {
 const PAGE_FACTS = String.raw`(() => {
   const height = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
   const scrollWidth = Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0);
+  // How bright a colour is, 0 to 255, however the page writes it (rgb, oklch, color-mix).
+  const dot = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const brightness = color => {
+    dot.clearRect(0, 0, 1, 1);
+    dot.fillStyle = color;
+    dot.fillRect(0, 0, 1, 1);
+    const [r, g, b] = dot.getImageData(0, 0, 1, 1).data;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
   const headingEls = [...document.querySelectorAll("h1, h2, h3")].slice(0, 40).map(h => {
     const r = h.getBoundingClientRect();
     const s = getComputedStyle(h);
@@ -2172,9 +2183,10 @@ const PAGE_FACTS = String.raw`(() => {
       left: r.left + scrollX, top: r.top + scrollY, right: r.right + scrollX, bottom: r.bottom + scrollY,
       fontSize: Number.isFinite(fs) && fs > 0 ? fs : 0,
       visible: s.display !== "none" && s.visibility === "visible",
+      ink: brightness(s.color),
     };
   }).filter(h => h.visible && h.text && h.right > h.left && h.bottom > h.top);
-  const headings = headingEls.map(({ fontSize: _fs, visible: _v, ...rest }) => rest);
+  const headings = headingEls.map(({ fontSize: _fs, visible: _v, ink: _i, ...rest }) => rest);
   // Articles often link a post behind a date or embed. Keep only public permalinks,
   // never query strings from the page. Reading these attributes makes no requests.
   const postLinks = new Map();
@@ -2229,6 +2241,7 @@ const PAGE_FACTS = String.raw`(() => {
       if (Number.isFinite(fs) && fs >= 8) {
         samples.push({
           fs,
+          ink: brightness(s.color),
           w: r.width,
           weight: Math.min(txt.length, 400),
           left: r.left + scrollX,
@@ -2255,6 +2268,8 @@ const PAGE_FACTS = String.raw`(() => {
   const bodyFontPx = bodyRaw ? Math.round(bodyRaw * 10) / 10 : undefined;
   const contentWidth = colRaw ? Math.round(Math.min(Math.max(innerWidth, scrollWidth), colRaw)) : undefined;
   const overflowWidth = scrollWidth > innerWidth + 8 ? Math.round(scrollWidth) : undefined;
+  // A page's words are light on dark or dark on light, so their colour says which, whatever draws the background.
+  const ink = wMedian([...samples, ...headingEls.map(h => ({ ink: h.ink, weight: Math.min(h.text.length, 400) }))], x => x.ink);
   const typography = (headingFontPx || bodyFontPx || contentWidth || overflowWidth)
     ? {
       ...(headingFontPx && { headingFontPx }),
@@ -2273,7 +2288,7 @@ const PAGE_FACTS = String.raw`(() => {
       fs: Math.round(s.fs * 10) / 10, chars: s.weight,
     })),
   ];
-  return { title: document.title, url: location.href, text: (document.body ? document.body.innerText : "").slice(0, 20000), height, headings, postLinks: [...postLinks.values()], ...(typography && { typography }), blocks };
+  return { title: document.title, url: location.href, text: (document.body ? document.body.innerText : "").slice(0, 20000), height, headings, postLinks: [...postLinks.values()], ...(ink !== undefined && { background: ink > 128 ? "dark" : "light" }), ...(typography && { typography }), blocks };
 })()`;
 
 /** The most pixels one page capture holds: an 8K window is 33 million, so this leaves room for a long page at 8K. */
@@ -2311,7 +2326,7 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
         .catch((error: Error) => { throw error instanceof AbortError ? error : new Error(error.message.replace(/the graphic's page/gi, "the page")); });
       await browser.send("Emulation.setDefaultBackgroundColorOverride", {}, page.sessionId);
       await within(new Promise(resolve => setTimeout(resolve, 1500)), 5000, "", opts.signal);
-      const facts = await evaluate<{ title: string; url: string; text: string; height: number; postLinks: string[];
+      const facts = await evaluate<{ title: string; url: string; text: string; height: number; postLinks: string[]; background?: PageCapture["background"];
         typography?: PageCaptureTypography;
         blocks?: Array<{ left: number; top: number; right: number; bottom: number; fs: number; chars: number; heading?: boolean }>;
         headings: Array<{ text: string; left: number; top: number; right: number; bottom: number }> }>(browser, page, PAGE_FACTS);
@@ -2374,6 +2389,7 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       // The picture's own size, from its header: what Chrome drew, which a page can't talk it out of.
       const drawn = png.length >= 24 ? { width: png.readUInt32BE(16), height: png.readUInt32BE(20) } : undefined;
       return { png, title: facts.title, url: facts.url, text: facts.text, ...(quotes && { quotes }),
+        ...(facts.background && { background: facts.background }),
         ...(facts.postLinks.length && { postLinks: facts.postLinks }),
         width: drawn?.width ?? Math.round(opts.width * used), height: drawn?.height ?? Math.round(height * used),
         cssWidth: opts.width, scale: used, ...(facts.typography && { typography: facts.typography }), headings };

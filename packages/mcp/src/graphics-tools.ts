@@ -610,7 +610,7 @@ export function registerGraphics(deps: GraphicsDeps) {
       type Box = { left: number; top: number; right: number; bottom: number };
       type Typography = { headingFontPx?: number; bodyFontPx?: number; contentWidth?: number; scrollWidth?: number };
       const shot = await deps.client.post<{ png: string; title: string; url: string; text: string; width: number; height: number; cssWidth?: number; scale?: number;
-        typography?: Typography; postLinks?: string[];
+        typography?: Typography; background?: "light" | "dark"; postLinks?: string[];
         headings: Array<{ text: string; box: Box }>; quotes?: Array<{ text: string; matches: Box[][] }> }>(
         `/projects/${deps.projectId}/web-captures`, { url, width, height, fullPage, locate, ...(scale !== undefined && { scale }), ...(colorScheme && { colorScheme }) });
       let host = "page";
@@ -647,6 +647,9 @@ export function registerGraphics(deps: GraphicsDeps) {
         ...(shot.scale && shot.scale !== 1 && { scale: shot.scale }),
         ...(typ && { typography: typ }),
         ...(readabilityNote && { readabilityNote }),
+        // Two pages asked for light came back dark on one edit (2026-12-15), and the highlights chosen for light couldn't be seen on them.
+        ...(shot.background && { background: shot.background }),
+        ...(colorScheme && shot.background && shot.background !== colorScheme && { backgroundNote: `The site drew itself ${shot.background} though ${colorScheme} was asked for. A highlight on it has to show on ${shot.background}.` }),
         title: shot.title, url: shot.url,
         ...(deps.task?.context.evidenceOnly && shot.postLinks?.length && { postLinks: shot.postLinks }),
         headings: shot.headings.map(h => ({ text: h.text, box: { left: round3(h.box.left), top: round3(h.box.top), right: round3(h.box.right), bottom: round3(h.box.bottom) } })),
