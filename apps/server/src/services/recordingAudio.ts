@@ -153,9 +153,13 @@ async function keep(ctx: Paths, projectId: string, mediaId: string, source: stri
     // With less room than this the caches are being cleared, this one with them.
     const free = await freeDiskBytes(dirname(kept.wav));
     if (free !== undefined && free < CRITICAL_DISK_BYTES) return;
-    // On the disk before it has its name: after a power cut, sound that never reached it would read as silence.
     const handle = await open(wav, "r+");
-    try { await handle.sync(); } finally { await handle.close(); }
+    try {
+      // A track with no sound in it decodes to nothing, which the next read wouldn't take for a whole decode.
+      if (!await isCompleteUncompressedWav(handle, RATE)) return;
+      // On the disk before it has its name: after a power cut, sound that never reached it would read as silence.
+      await handle.sync();
+    } finally { await handle.close(); }
     if (gone() || JSON.stringify(await stamp(source, audio)) !== JSON.stringify(identity)) return;
     await move(wav, kept.wav);
   } catch (error) {
@@ -200,12 +204,15 @@ export async function recordingWav(ctx: Paths, projectId: string, mediaId: strin
     // The decode outlives the request that started it, so that request's signal doesn't stop it for the others.
     const decode = async (): Promise<Decode> => {
       const began = performance.now();
-      const layout = extractWav(file, wav, { audio }).then(() => wavLayout(wav));
+      let cutShort = false;
+      const layout = extractWav(file, wav, { audio, onCutShort: () => { cutShort = true; } }).then(() => wavLayout(wav));
       if (log) void layout.then(d => log(`[audio] ${fileId(file)} decoded whole for reading: ${humanDuration(d.samples / RATE * 1000)} of sound in ${humanDuration(performance.now() - began)}`),
         error => throttled(log)(`decode:${key}`, `[audio] ${fileId(file)} couldn't be decoded whole after ${humanDuration(performance.now() - began)}: ${clip(errorMessage(error))}`))
         .catch(() => { /* A log line never breaks what it describes. */ });
       const made = await layout;
-      const kept = await keep(ctx, projectId, mediaId, file, audio, identity, wav, rename, () => !!created.gone);
+      // Kept, one that a drive's hiccup cut short would leave the rest of the recording unheard for good.
+      if (cutShort) log?.(`[audio] ${fileId(file)} couldn't be read to its end: its decode isn't kept`);
+      const kept = cutShort ? undefined : await keep(ctx, projectId, mediaId, file, audio, identity, wav, rename, () => !!created.gone);
       return { ...made, wav: kept ?? wav, kept: !!kept };
     };
     const decoded = readKept(ctx, projectId, mediaId, identity).then(async kept => {

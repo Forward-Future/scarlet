@@ -143,6 +143,13 @@ describe("the whole mix's sound effects in the player and in the export", () => 
       // An export that has no picture to encode beside its sound mixes as many as it asks for.
       await render("as-asked", 1, 4);
       expect(most).toBe(4);
+      // One that has mixes no more at once for encoding more pictures at once, and one at a time when it is held to that.
+      for (const [concurrency, together] of [[4, 2], [1, 1]] as const) {
+        most = 0;
+        const cache = path.join(dir, `beside-${concurrency}`);
+        await renderFullCached(camera, edit(1), cache, path.join(dir, `beside-${concurrency}.mp4`), { mediaRoot: dir, quality: "preview", hwaccel: "none", concurrency });
+        expect(most).toBe(together);
+      }
     } finally { spy.mockRestore(); }
   });
 

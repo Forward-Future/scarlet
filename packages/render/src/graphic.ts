@@ -25,6 +25,7 @@ import {
   hasChrome,
   inBrowser,
   openPage,
+  PageError,
   withGraphicBrowsers,
   within,
   type Browser,
@@ -1567,12 +1568,13 @@ export function frameRuns(total: number, count: number): FrameRun[] {
 const SHARED_FRAMES = 8;
 
 /**
- * How far apart, of 255, two browsers' pictures of one frame may be. A page with layers of its own (`will-change`) can
- * come out up to four levels different in a few dozen pixels and up to twenty in eight of 4K's 8.3 million, which
- * nobody sees. One that remembers what it drew before differs by far more, or in far more places.
+ * How far apart two browsers' pictures of one frame may be: more than so many of 255 levels in no more than a share of the
+ * pixels. A layer that first shows part-way (`will-change`) can fall on its pixels differently in a page that jumped past
+ * that moment: along the edges of faint words by up to nine levels in one pixel of 2,200, and in an installed Chrome by
+ * up to 56 in 28 of 4K's 8.3 million, which nobody sees. A page that remembers what it drew before differs by far more,
+ * or in far more places.
  */
-const JOIN_LEVELS = 4;
-const JOIN_STRAYS = { few: 1 / 100_000, most: 32 };
+const JOIN_LIMITS = [[4, 1 / 1000], [16, 1 / 100_000], [64, 0]] as const;
 
 /** The next run for a browser with nothing to draw: one nobody has yet, or the later half of the longest that is left. */
 export function takeRun(runs: Array<FrameRun | TakenRun>): TakenRun | undefined {
@@ -1669,7 +1671,7 @@ export async function renderGraphic(opts: GraphicRenderOptions, missingFontCheck
       if (error instanceof NeedsAlpha) allowMp4 = false;
       else if (error instanceof NeedsOneTab) {
         pages = 1;
-        logRender("[graphics] a page that started part-way drew its first frame differently: drawing the whole graphic on one tab");
+        logRender("[graphics] a page that started part-way failed or drew its first frame differently: drawing the whole graphic on one tab");
       } else throw error;
       opts.signal?.throwIfAborted();
       before = progress;
@@ -1805,9 +1807,15 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
     // Only frame 0 is kept from the probe: drawn first in a fresh tab, it is the frame a run from 0 draws. Any other
     // probe frame came after a jump across the graphic, and Chrome draws a frame from where its tab was left.
     for (const i of [...prefetched.keys()]) if (i !== 0) prefetched.delete(i);
+    /**
+     * Draw a page as it loaded, before its first jump. A layer keeps how its pixels fell where Chrome first drew it, and
+     * how far a page got before that jump was chance: two of them then drew one frame a little differently.
+     */
+    const settle = (browser: Browser, page: CdpPage) => captureFrame(browser, page);
     const openWorkerPage = async (browser: Browser) => {
       const page = await openGraphicPage(browser, url, size, opts.signal);
       await prepare(browser, page);
+      await settle(browser, page);
       return page;
     };
     /** Chrome draws a frame from where its tab was left, so a tab that has been elsewhere in the graphic is replaced. */
@@ -1888,7 +1896,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
         if (!before?.next || !run?.first) return;
         const { next } = before, { first } = run;
         before.next = run.first = undefined;
-        if (!await pngsLookAlike(next, first, JOIN_LEVELS, JOIN_STRAYS)) throw new NeedsOneTab();
+        if (!await pngsLookAlike(next, first, JOIN_LIMITS)) throw new NeedsOneTab();
         run.joined = true;
         report();
       };
@@ -2020,6 +2028,8 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
         } else if (page0Dirty && prefetched.size < total) {
           // The probe tab already sought across the timeline: no end-of-graphic state may leak into early frames.
           await renewPage(slot);
+        } else if (!page0Dirty) {
+          await settle(slot.browser, slot.page);
         }
         drawing.add(k);
         try {
@@ -2028,7 +2038,10 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
             const run = takeRun(runs);
             if (!run) break;
             if (again) await renewPage(slot);
-            await drawRun(slot, run, k);
+            await drawRun(slot, run, k).catch((error: unknown) => {
+              // A page that leans on an earlier frame can break where it starts part-way. One tab draws it, or says what's wrong.
+              throw run.start > 0 && error instanceof PageError ? new NeedsOneTab() : error;
+            });
           }
         } finally {
           drawing.delete(k);
@@ -2180,7 +2193,7 @@ export interface PageCapture {
   typography?: PageCaptureTypography;
   /** Links to X posts found on the page. Leads only, not fetched or verified. */
   postLinks?: string[];
-  /** The page had been loading for `PAGE_LOAD_GRACE_MS` since its document was read, and something it asked for hadn't come. */
+  /** Something the page asked for hadn't come, and nothing had for `PAGE_LOAD_GRACE_MS`. */
   stillLoading?: true;
   /** The page's headings and the part of the picture each sits in, as fractions of it. */
   headings: Array<{ text: string; box: { left: number; top: number; right: number; bottom: number } }>;
@@ -2391,10 +2404,13 @@ export const MAX_PAGE_CAPTURE_HEIGHT = 60_000;
 export const PAGE_CAPTURE_PIECE_HEIGHT = 8192;
 
 /**
- * How long a page on the web may go on loading once its document has been read. Of 88 pages an editor's runs captured in
- * five days to 2026-12-14, 8 hadn't finished at 30 s and gave no picture; the rest took 10 s or less, two aside.
+ * How long a page on the web is waited for when nothing more of it comes, once its document has been read. Of 88 pages an
+ * editor's runs captured in five days to 2026-12-14, 8 hadn't finished at 30 s and gave no picture; the rest took 10 s or
+ * less, two aside.
  */
 export const PAGE_LOAD_GRACE_MS = 8_000;
+/** How long each step of taking a page's picture may take. One whose script never rests answers nothing. */
+const PAGE_STEP_MS = 60_000;
 
 /**
  * Open a page on the web in headless Chrome and take its picture: the window, or the whole page down to its end. The
@@ -2419,12 +2435,13 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       const page = await openPage(browser, opts.url, { width: opts.width, height: opts.height, scale }, opts.signal,
         { allowRequest, loadGraceMs: PAGE_LOAD_GRACE_MS, ...(opts.colorScheme && { colorScheme: opts.colorScheme }) })
         .catch((error: Error) => { throw error instanceof AbortError ? error : new Error(error.message.replace(/the graphic's page/gi, "the page")); });
-      await browser.send("Emulation.setDefaultBackgroundColorOverride", {}, page.sessionId);
+      const step = <T>(work: Promise<T>) => within(work, PAGE_STEP_MS, "The page stopped responding while its picture was taken.", opts.signal);
+      await step(browser.send("Emulation.setDefaultBackgroundColorOverride", {}, page.sessionId));
       await within(new Promise(resolve => setTimeout(resolve, 1500)), 5000, "", opts.signal);
-      const facts = await evaluate<{ title: string; url: string; text: string; height: number; postLinks: string[];
+      const facts = await step(evaluate<{ title: string; url: string; text: string; height: number; postLinks: string[];
         typography?: PageCaptureTypography;
         blocks?: Array<{ left: number; top: number; right: number; bottom: number; fs: number; chars: number; heading?: boolean }>;
-        headings: Array<{ text: string; left: number; top: number; right: number; bottom: number }> }>(browser, page, PAGE_FACTS);
+        headings: Array<{ text: string; left: number; top: number; right: number; bottom: number }> }>(browser, page, PAGE_FACTS));
       const wanted = opts.fullPage ? Math.max(opts.height, Math.min(Math.ceil(facts.height), opts.maxHeight ?? 12_000)) : opts.height;
       // A whole page too long for one picture at this scale is drawn a little less sharp, in quarter steps, rather
       // than cut short, when the caller left the choice to fit it.
@@ -2433,7 +2450,7 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
         const fit = Math.max(1, Math.floor(4 * Math.min(scale, Math.sqrt(MAX_PAGE_CAPTURE_PIXELS / (opts.width * wanted)), MAX_PAGE_CAPTURE_HEIGHT / wanted)) / 4);
         if (fit < scale) {
           used = fit;
-          await browser.send("Emulation.setDeviceMetricsOverride", { width: opts.width, height: opts.height, deviceScaleFactor: used, mobile: false }, page.sessionId);
+          await step(browser.send("Emulation.setDeviceMetricsOverride", { width: opts.width, height: opts.height, deviceScaleFactor: used, mobile: false }, page.sessionId));
           await within(new Promise(resolve => setTimeout(resolve, 500)), 5000, "", opts.signal);
         }
       }
@@ -2441,19 +2458,19 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       const longest = Math.floor(Math.min(MAX_PAGE_CAPTURE_PIXELS / (opts.width * used * used), MAX_PAGE_CAPTURE_HEIGHT / used));
       const height = opts.fullPage ? Math.max(opts.height, Math.min(wanted, longest)) : opts.height;
       const quotes = opts.locate?.length
-        ? await evaluate<PageCapture["quotes"]>(browser, page, `(${QUOTE_BOXES})(${JSON.stringify(opts.locate)}, ${opts.width}, ${height})`)
+        ? await step(evaluate<PageCapture["quotes"]>(browser, page, `(${QUOTE_BOXES})(${JSON.stringify(opts.locate)}, ${opts.width}, ${height})`))
         : undefined;
-      const shoot = async (top: number, tall: number) => Buffer.from((await browser.send("Page.captureScreenshot", { format: "png",
-        captureBeyondViewport: !!opts.fullPage, clip: { x: 0, y: top, width: opts.width, height: tall, scale: 1 } }, page.sessionId) as { data: string }).data, "base64");
+      const shoot = async (top: number, tall: number) => Buffer.from((await step(browser.send("Page.captureScreenshot", { format: "png",
+        captureBeyondViewport: !!opts.fullPage, clip: { x: 0, y: top, width: opts.width, height: tall, scale: 1 } }, page.sessionId)) as { data: string }).data, "base64");
       let png: Buffer;
       if (height * used <= PAGE_CAPTURE_PIECE_HEIGHT) png = await shoot(0, height);
       else {
         // Each piece a whole number of CSS pixels that is a whole number of the picture's, at any scale in quarter steps.
-        const step = Math.max(4, Math.floor(PAGE_CAPTURE_PIECE_HEIGHT / used / 4) * 4);
+        const tall = Math.max(4, Math.floor(PAGE_CAPTURE_PIECE_HEIGHT / used / 4) * 4);
         const pieces: Buffer[] = [];
-        for (let top = 0; top < height; top += step) {
+        for (let top = 0; top < height; top += tall) {
           opts.signal?.throwIfAborted();
-          pieces.push(await shoot(top, Math.min(step, height - top)));
+          pieces.push(await shoot(top, Math.min(tall, height - top)));
         }
         png = await stackPngs(pieces);
       }

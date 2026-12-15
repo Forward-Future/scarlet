@@ -141,7 +141,7 @@ const limits = {
   check: Math.max(2, Math.min(4, Math.floor(availableParallelism() / 6))),
 };
 
-export async function* renderNativeFrames(project: Project, timeline: Timeline, opts: NativePlanOptions & Pick<OutputPlan, "check">) {
+export async function* renderNativeFrames(project: Project, timeline: Timeline, opts: NativePlanOptions) {
   const binary = nativeFrameBinary();
   if (!binary) throw new UnsupportedPicture();
   opts.signal?.throwIfAborted();

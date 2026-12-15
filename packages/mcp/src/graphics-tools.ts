@@ -582,7 +582,7 @@ export function registerGraphics(deps: GraphicsDeps) {
         ...(typ && { typography: typ }),
         ...(readabilityNote && { readabilityNote }),
         title: shot.title, url: shot.url,
-        ...(shot.stillLoading && { stillLoading: "Taken while something on the page was still loading, 8 s after its document was read. Look for a picture, a font or a section that hasn't come." }),
+        ...(shot.stillLoading && { stillLoading: "Taken while something on the page was still loading. Look for a picture, a font, its styling or a section that hasn't come." }),
         ...(deps.task?.context.evidenceOnly && shot.postLinks?.length && { postLinks: shot.postLinks }),
         headings: shot.headings.map(h => ({ text: h.text, box: { left: round3(h.box.left), top: round3(h.box.top), right: round3(h.box.right), bottom: round3(h.box.bottom) } })),
         ...(shot.quotes && { quotes: shot.quotes }), text: shot.text,

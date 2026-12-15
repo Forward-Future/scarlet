@@ -499,7 +499,8 @@ export function renderRoutes(ctx: Ctx) {
     const wait = optionalNumberParam(c.req.query("wait"), "wait");
     if (wait !== undefined) {
       const timeout = AbortSignal.timeout(Math.round(Math.max(0, Math.min(120, wait)) * 1000));
-      return c.json({ render: await waitForRender(ctx, render, AbortSignal.any([ctx.shutdown, c.req.raw.signal, timeout])), waited: true });
+      // A wait that ends because Scarlet is quitting wasn't one: the tool pauses before it asks again.
+      return c.json({ render: await waitForRender(ctx, render, AbortSignal.any([ctx.shutdown, c.req.raw.signal, timeout])), waited: !ctx.shutdown.aborted });
     }
     if (c.req.query("inspectFile") !== "true" || render.state !== "done") return c.json({ render });
     const file = render.path && await fileInDirectoryAsync(ctx.paths.renders(render.projectId), render.path);

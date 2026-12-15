@@ -13,19 +13,21 @@ afterEach(async () => { vi.restoreAllMocks(); vi.useRealTimers(); await rm(dir, 
 const ctx = () => ({ paths: { tmp: dir, waveforms: () => dir, proxies: () => dir } });
 const signal = new AbortController().signal;
 
-/** Three seconds at 16 kHz where each sample is its own index, behind the LIST chunk FFmpeg writes. */
-function decodeAsFfmpeg() {
-  return vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, target) => {
-    const samples = 3 * 16000, list = Buffer.from("LIST\x04\x00\x00\x00INFO", "latin1");
-    const head = Buffer.alloc(36);
-    head.write("RIFF", 0); head.write("WAVEfmt ", 8); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22);
-    head.writeUInt32LE(16000, 24); head.writeUInt32LE(32000, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34);
-    const data = Buffer.alloc(8 + samples * 2);
-    data.write("data", 0); data.writeUInt32LE(samples * 2, 4);
-    for (let i = 0; i < samples; i++) data.writeInt16LE(i % 30000, 8 + i * 2);
-    await writeFile(target, Buffer.concat([head, list, data]));
-  });
+/** A 16 kHz WAV where each sample is its own index, behind the LIST chunk FFmpeg writes. */
+async function wavAsFfmpeg(target: string, samples: number) {
+  const list = Buffer.from("LIST\x04\x00\x00\x00INFO", "latin1");
+  const head = Buffer.alloc(36);
+  head.write("RIFF", 0); head.write("WAVEfmt ", 8); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22);
+  head.writeUInt32LE(16000, 24); head.writeUInt32LE(32000, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34);
+  const data = Buffer.alloc(8 + samples * 2);
+  data.write("data", 0); data.writeUInt32LE(samples * 2, 4);
+  for (let i = 0; i < samples; i++) data.writeInt16LE(i % 30000, 8 + i * 2);
+  await writeFile(target, Buffer.concat([head, list, data]));
 }
+
+/** Every recording decodes to three seconds, or to as many samples as asked. */
+const decodeAsFfmpeg = (samples = 3 * 16000) =>
+  vi.spyOn(ffmpeg, "extractWav").mockImplementation((_file, target) => wavAsFfmpeg(target, samples));
 
 it("decodes a recording once for every reader and cuts windows from that decode", async () => {
   const source = join(dir, "interview.mp4");
@@ -211,6 +213,32 @@ it("keeps no decode while the drive is nearly full, or one larger than a quarter
   vi.mocked(diskSpace.freeDiskBytes).mockResolvedValue(undefined);
   await truncate(source, 380_000);
   (await recordingWav(library, "p", "med_1", source, signal)).release();
+  expect(await kept()).toEqual([]);
+});
+
+it("doesn't keep a decode that stops where the recording couldn't be read, so a drive's hiccup isn't for good", async () => {
+  vi.useFakeTimers();
+  const { source, library, kept, scratch } = await footage();
+  decodeAsFfmpeg().mockImplementationOnce(async (_file, target, opts) => { opts?.onCutShort?.(); await wavAsFfmpeg(target, 20_000); });
+  const short = await recordingWav(library, "p", "med_1", source, signal);
+  expect([short.samples, await kept(), await scratch()]).toEqual([20_000, [], [expect.stringMatching(/^recording-/)]]);
+  short.release();
+  // It goes as a decode that isn't kept does, and the next read hears the whole recording.
+  await vi.advanceTimersByTimeAsync(121_000);
+  const next = await recordingWav(library, "p", "med_1", source, signal);
+  expect([next.samples, await kept()]).toEqual([48000, [next.wav]]);
+  next.release();
+});
+
+it("shares the decode of a track with no sound in it, which isn't kept", async () => {
+  const { source, library, kept } = await footage();
+  const decode = decodeAsFfmpeg(0);
+  for (let read = 0; read < 3; read++) {
+    const page = await recordingWav(library, "p", "med_1", source, signal);
+    expect([page.samples, (await page.pcm(0, 5)).length]).toEqual([0, 0]);
+    page.release();
+  }
+  expect(decode).toHaveBeenCalledTimes(1);
   expect(await kept()).toEqual([]);
 });
 

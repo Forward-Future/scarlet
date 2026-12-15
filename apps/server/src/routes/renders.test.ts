@@ -61,7 +61,7 @@ beforeEach(() => {
   version = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 30 }]), { parent: null }).version;
 });
 afterEach(async () => {
-  await workspace.ctx.close();
+  if (!workspace.ctx.shutdown.aborted) await workspace.ctx.close();
   vi.restoreAllMocks();
   rmSync(directory, { recursive: true, force: true });
 });
@@ -745,6 +745,19 @@ it("stops waiting for a render when its caller goes away", async () => {
   await Promise.resolve(waiting).catch(() => undefined);
   finish();
   await settle();
+});
+
+it("doesn't call it a wait when Scarlet quits, so a tool pauses before it asks again", async () => {
+  const { ctx } = workspace;
+  vi.spyOn(ctx.render, "renderRange").mockImplementation((_p, _t, _r, _file, opts) =>
+    new Promise<void>((_resolve, reject) => { opts?.signal?.addEventListener("abort", () => reject(opts.signal!.reason as Error)); }));
+  const { id } = section();
+  await vi.waitFor(() => expect(ctx.repos.renders.get(id)?.state).toBe("running"));
+  const listening = ctx.bus.listenerCount("render.finished"), waiting = read(`/renders/${id}?wait=60`);
+  await vi.waitFor(() => expect(ctx.bus.listenerCount("render.finished")).toBe(listening + 1));
+  const closed = ctx.close();
+  expect((await waiting).body).toMatchObject({ render: { id }, waited: false });
+  await closed;
 });
 
 it("answers 404 for a render that isn't there, or isn't in the project named", async () => {

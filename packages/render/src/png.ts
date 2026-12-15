@@ -95,11 +95,11 @@ export function pngIsFullyOpaque(png: Buffer): boolean {
 }
 
 /**
- * Whether two pictures look the same: no pixel's colour, as bright as its alpha shows it, is more than `levels` of 255
- * apart, but for a `few` of them, a share of all, that may be up to `most` apart. Reads a 4K picture a few rows at a
- * time, so nothing else waits for the whole of it.
+ * Whether two pictures look the same: for each of `limits`, no more than `share` of the pixels have a colour, as bright
+ * as its alpha shows it, more than `levels` of 255 apart. Reads a 4K picture a few rows at a time, so nothing else waits
+ * for the whole of it.
  */
-export async function pngsLookAlike(a: Buffer, b: Buffer, levels: number, { few = 0, most = levels } = {}): Promise<boolean> {
+export async function pngsLookAlike(a: Buffer, b: Buffer, limits: ReadonlyArray<readonly [levels: number, share: number]>): Promise<boolean> {
   if (a.equals(b)) return true;
   const [one, two] = [pngImage(a), pngImage(b)];
   const { width, height, colorType } = one;
@@ -112,7 +112,8 @@ export async function pngsLookAlike(a: Buffer, b: Buffer, levels: number, { few 
     return { rows, prior: new Uint8Array(stride), row: new Uint8Array(stride) };
   }));
   const [p, q] = pictures as [typeof pictures[0], typeof pictures[0]];
-  let allowed = Math.floor(width * height * few);
+  const left = limits.map(([levels, share]) => ({ levels: levels * 255, pixels: Math.floor(width * height * share) }));
+  const least = Math.min(...left.map(limit => limit.levels));
   for (let y = 0; y < height; y++) {
     if (y % 64 === 63) await turn();
     for (const picture of pictures) {
@@ -123,7 +124,7 @@ export async function pngsLookAlike(a: Buffer, b: Buffer, levels: number, { few 
       const s = channels === 4 ? p.row[i + 3]! : 255, t = channels === 4 ? q.row[i + 3]! : 255;
       let apart = Math.abs(s - t) * 255;
       for (let c = i; c < i + 3; c++) apart = Math.max(apart, Math.abs(p.row[c]! * s - q.row[c]! * t));
-      if (apart > levels * 255 && (apart > most * 255 || allowed-- <= 0)) return false;
+      if (apart > least) for (const limit of left) if (apart > limit.levels && limit.pixels-- <= 0) return false;
     }
   }
   return true;

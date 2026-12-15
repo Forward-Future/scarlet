@@ -618,6 +618,26 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(await frames(4)).toBe(await frames(1));
   });
 
+  it("draws every page once before its first jump, so how far Chrome had got by then changes no picture", async () => {
+    const htmlFile = path.join(dir, "first-draw.html");
+    await fs.writeFile(htmlFile, PAGE);
+    const first = new Map<string, "drawn" | "moved">(), send = cdp.Browser.prototype.send;
+    const spy = vi.spyOn(cdp.Browser.prototype, "send").mockImplementation(function (this: cdp.Browser, method, params, page) {
+      const did = method === "Page.captureScreenshot" ? "drawn" : String(params?.expression).includes("__scarletFrame(") ? "moved" : undefined;
+      if (page && did && !first.has(page)) first.set(page, did);
+      return send.call(this, method, params, page);
+    });
+    try {
+      // To find a graphic's format, one more page looks through it first. None of what it draws is kept.
+      for (const [autoFormat, moved] of [[false, 0], [true, 1]] as const) {
+        first.clear();
+        await renderGraphic({ htmlFile, width: 160, height: 90, fps: 30, duration: 1, pages: 3, autoFormat, output: path.join(dir, "first-draw.mov") });
+        expect(first.size).toBeGreaterThanOrEqual(3 + moved);
+        expect([...first.values()].filter(did => did === "moved")).toHaveLength(moved);
+      }
+    } finally { spy.mockRestore(); }
+  });
+
   /** A page whose card is painted by the first seek near the start, for good, and a moving dot. */
   const REMEMBERS = `<!doctype html><style>
       html,body{margin:0;background:transparent}
@@ -645,6 +665,23 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     } finally {
       start.mockRestore();
     }
+  });
+
+  it("draws a page that only works from the start on one tab, and says what failed when that fails too", async () => {
+    // Its words come as it passes half a second, and move from then on.
+    const page = (words: string) => `<!doctype html><style>p{position:absolute;color:#fff}</style><script>
+      let words;
+      window.scarletSeek = t => {
+        if (t >= .5 && t < .6) words ??= ${words};
+        if (t > .6) words.style.left = t * 100 + "px";
+      };
+    </script><body>`;
+    const opts = { width: 160, height: 90, fps: 30, duration: 1, pages: 3 };
+    const htmlFile = path.join(dir, "from-the-start.html"), output = path.join(dir, "from-the-start.mov");
+    await fs.writeFile(htmlFile, page(`document.body.appendChild(Object.assign(document.createElement("p"), { textContent: "Hello" }))`));
+    expect((await renderGraphic({ ...opts, htmlFile, output })).frames).toBe(30);
+    await fs.writeFile(htmlFile, page("undefined"));
+    await expect(renderGraphic({ ...opts, htmlFile, output })).rejects.toThrow(/The graphic's page failed: TypeError/);
   });
 
   it("says nothing about the frames of a drawing that is thrown away", async () => {

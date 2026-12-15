@@ -727,6 +727,8 @@ async function renderSections(project: Project, timeline: Timeline, cacheDir: st
     try {
       const file = await renderProgramAudio(project, timeline, cacheDir, {
         ...opts,
+        // The picture's encoders are counted apart. Held to one, as after a failure, the sound keeps to one too.
+        concurrency: opts.concurrency === 1 ? 1 : undefined,
         onMixWarning: warn,
         exportRange: opts.exportRange ? { start: ranges[0]!.start, end: ranges.at(-1)!.end } : undefined,
         probes,

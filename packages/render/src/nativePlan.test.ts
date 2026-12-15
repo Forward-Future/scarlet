@@ -1,6 +1,6 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { applyOps, createProject, emptyTimeline, makeMediaClip, makeTrack, Transform, type MediaClip } from "@scarlet/timeline";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { resolveFfmpeg, runCapture } from "./exec.js";
@@ -315,6 +315,21 @@ describe("native picture composition", () => {
     expect(await plan()).toBeUndefined();
     under.effects[0]!.enabled = false;
     expect((await plan())!.frames[0]!.map(l => l.opacity)).toEqual([1, .5]);
+  });
+
+  it("draws the recording under a photo that moves for a check, as FFmpeg does, and nowhere else", async () => {
+    const { project, plan, timeline } = fixture(makeMediaClip("camera", 0, 3, 0));
+    project.media.push({ id: "photo", kind: "image", name: "Photo", path: "picture.png", width, height, hasAudio: false, hasAlpha: false });
+    const top = makeTrack("video", "Overlay"), photo = makeMediaClip("photo", 0, 3, 0);
+    top.clips.push(photo);
+    timeline.tracks.push(top);
+    const drawn = async (check: boolean) => (await plan({ start: 1, check }))!.frames[0]!.map(layer => basename(layer.path));
+    expect([await drawn(true), await drawn(false)]).toEqual([["picture.png"], ["picture.png"]]);
+    photo.keyframes = [{ time: 0, transform: { scale: 1 } }, { time: 3, transform: { scale: 1.2 } }];
+    expect([await drawn(true), await drawn(false)]).toEqual([["camera.mp4", "picture.png"], ["picture.png"]]);
+    photo.keyframes = undefined;
+    photo.transform = Transform.parse({ cropTop: .1, cropBottom: .1, scale: 1.3 });
+    expect([await drawn(true), await drawn(false)]).toEqual([["camera.mp4", "picture.png"], ["picture.png"]]);
   });
 
   it("draws a rectangular reveal and recognizes the overlap of a dissolve", async () => {

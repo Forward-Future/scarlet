@@ -1,6 +1,6 @@
 ## December 15, 2026
 
-- Motion graphics are drawn two to four times faster when your computer has memory to spare.
+- Motion graphics are drawn up to four times faster on a computer with many processor cores and memory to spare.
 - On a Mac with Apple silicon, Scarlet checks the pictures of its own edits about twice as fast, so requests finish sooner.
 - Scarlet starts its next step the moment a preview or a sound it waited for is ready.
 - After a cut, parts of the video that only moved often play without waiting for their sound to be prepared again.

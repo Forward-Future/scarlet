@@ -438,7 +438,7 @@ static bool originalSize(NSDictionary *layer, int w, int h) {
         [layer[@"w"] doubleValue] == w && [layer[@"h"] doubleValue] == h;
 }
 
-static NSData *jpeg(CVPixelBufferRef pixels) {
+static NSData *jpeg(CVPixelBufferRef pixels, double quality) {
     size_t width = CVPixelBufferGetWidth(pixels), height = CVPixelBufferGetHeight(pixels);
     size_t stride = CVPixelBufferGetBytesPerRow(pixels);
     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
@@ -450,7 +450,7 @@ static NSData *jpeg(CVPixelBufferRef pixels) {
     require(image, @"Cannot prepare JPEG");
     NSMutableData *result = [NSMutableData data];
     CGImageDestinationRef dest = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)result, CFSTR("public.jpeg"), 1, nullptr);
-    if (dest) CGImageDestinationAddImage(dest, image, (__bridge CFDictionaryRef)@{(id)kCGImageDestinationLossyCompressionQuality:@0.93});
+    if (dest) CGImageDestinationAddImage(dest, image, (__bridge CFDictionaryRef)@{(id)kCGImageDestinationLossyCompressionQuality:@(quality)});
     CGImageRelease(image);
     bool ok = dest && CGImageDestinationFinalize(dest);
     if (dest) CFRelease(dest);
@@ -660,10 +660,6 @@ static void writeNV12(CVPixelBufferRef pixels, size_t width, size_t height) {
             }
             if (insertion != HardwareEncoder::Insertion::AdjacentIDR || !candidate.advanceToNextSync()) candidate = {};
         }
-        // Nothing but stills goes into FFmpeg's JPEG straight from RGB, and shows its own colors.
-        const float shifted = check && [layers indexOfObjectPassingTest:^BOOL(NSDictionary *layer, NSUInteger, BOOL *) {
-            return [layer isKindOfClass:NSDictionary.class] && !isImage(layer[@"path"]);
-        }] != NSNotFound;
         NSMutableArray *held = [NSMutableArray new];
         NSArray *first = nil;
         if (!i && direct && layers.count == 2 && !copy && !planar &&
@@ -744,8 +740,12 @@ static void writeNV12(CVPixelBufferRef pixels, size_t width, size_t height) {
         @try {
             NSMutableDictionary *seen = layers.count > 1 ? [NSMutableDictionary new] : nil;
             NSUInteger slot = 0;
+            // A recording's samples are the ones that show shifted in a check, with everything laid over it. A picture
+            // under every recording and drawn graphic keeps its own colors.
+            bool shifted = false;
             for (NSDictionary *layer in layers) {
                 NSString *file = layer[@"path"];
+                shifted |= check && !isImage(file);
                 NSInteger occurrence = [seen[file] integerValue];
                 seen[file] = @(occurrence + 1);
                 CVPixelBufferRef pixels = first ? (__bridge CVPixelBufferRef)first[slot++] :
@@ -766,7 +766,7 @@ static void writeNV12(CVPixelBufferRef pixels, size_t width, size_t height) {
                     {[border[0] floatValue], [border[1] floatValue], [border[2] floatValue], [border[3] floatValue]},
                     {[shadow[0] floatValue], [shadow[1] floatValue], [shadow[2] floatValue], [shadow[3] floatValue]},
                     {[shadow[4] floatValue], [shadow[5] floatValue], [shadow[6] floatValue], (float)planar},
-                    {check, shifted, 0, 0}
+                    {check, (float)shifted, 0, 0}
                 };
                 [encoder setVertexBytes:&params length:sizeof(params) atIndex:0];
                 [encoder setFragmentBytes:&params length:sizeof(params) atIndex:0];
@@ -808,7 +808,9 @@ static void writeNV12(CVPixelBufferRef pixels, size_t width, size_t height) {
         require(CVPixelBufferLockBaseAddress(canvas, kCVPixelBufferLock_ReadOnly) == kCVReturnSuccess, @"Cannot read rendered frame");
         @try {
             if (compressed) {
-                NSData *bytes = jpeg(canvas);
+                // A check goes to a model with every later turn. This holds as much detail as FFmpeg's at 1.4 times its size,
+                // where the player's quality takes 2.2 times.
+                NSData *bytes = jpeg(canvas, check ? .65 : .93);
                 uint32_t size = (uint32_t)bytes.length;
                 writeBytes(&size, 4);
                 writeBytes(bytes.bytes, size);

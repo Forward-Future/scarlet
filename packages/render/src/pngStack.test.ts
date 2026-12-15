@@ -115,7 +115,7 @@ describe("PNG graphics and captures", () => {
     const alike = (change: (pixels: Uint8Array) => void, filter = 0) => {
       const pixels = image.pixels.slice();
       change(pixels);
-      return pngsLookAlike(encode(image, y => y % 5), encode({ ...image, pixels }, () => filter), 4);
+      return pngsLookAlike(encode(image, y => y % 5), encode({ ...image, pixels }, () => filter), [[4, 0]]);
     };
     expect(await alike(() => {})).toBe(true);
     expect(await alike(() => {}, 4)).toBe(true);
@@ -128,21 +128,28 @@ describe("PNG graphics and captures", () => {
     expect(await alike(p => { p[last] = 255; })).toBe(true);
     expect(await alike(p => { p[last] = 255; p[last + 3] = 4; })).toBe(true);
 
-    // A few pixels may be further apart: here 2 of 9,100, and not by any amount.
-    const stray = (places: number[], by: number) => {
+    // A few pixels may be further apart, and fewer still by much: of these 9,100, four by over 4 levels, two of them by
+    // over 16, and none by over 32.
+    const strays = (...by: number[]) => {
       const pixels = image.pixels.slice();
-      for (const at of places) { image.pixels.set([100, 100, 100, 255], at * 4); pixels.set([100 + by, 100, 100, 255], at * 4); }
-      return pngsLookAlike(encode(image, () => 1), encode({ ...image, pixels }, () => 2), 4, { few: 1 / 4000, most: 32 });
+      for (const [i, levels] of by.entries()) {
+        const at = (7 + i * 1200) * 4;
+        image.pixels.set([100, 100, 100, 255], at);
+        pixels.set([100 + levels, 100, 100, 255], at);
+      }
+      return pngsLookAlike(encode(image, () => 1), encode({ ...image, pixels }, () => 2), [[4, 4 / 9100], [16, 2 / 9100], [32, 0]]);
     };
-    expect(await stray([7, 5000], 32)).toBe(true);
-    expect(await stray([7, 5000], 33)).toBe(false);
-    expect(await stray([7, 70, 5000], 5)).toBe(false);
+    expect(await strays(16, 16, 32, 32)).toBe(true);
+    expect(await strays(16, 16, 32, 33)).toBe(false);
+    expect(await strays(16, 17, 32, 32)).toBe(false);
+    expect(await strays(5, 5, 5, 5, 4, 4)).toBe(true);
+    expect(await strays(5, 5, 5, 5, 5)).toBe(false);
 
     const rgb = noise(9, 3, 3, 22), brighter = { ...rgb, pixels: rgb.pixels.map(v => (v > 250 ? v - 5 : v + 5)) };
-    expect(await pngsLookAlike(encode(rgb, () => 1), encode(rgb, () => 2), 0)).toBe(true);
-    expect(await pngsLookAlike(encode(rgb, () => 1), encode(brighter, () => 2), 4)).toBe(false);
-    expect(await pngsLookAlike(encode(rgb, () => 1), encode(noise(3, 9, 3, 22), () => 1), 255)).toBe(false);
-    expect(await pngsLookAlike(encode(rgb, () => 1), encode(noise(9, 3, 4, 22), () => 1), 255)).toBe(false);
+    expect(await pngsLookAlike(encode(rgb, () => 1), encode(rgb, () => 2), [[0, 0]])).toBe(true);
+    expect(await pngsLookAlike(encode(rgb, () => 1), encode(brighter, () => 2), [[4, 0]])).toBe(false);
+    expect(await pngsLookAlike(encode(rgb, () => 1), encode(noise(3, 9, 3, 22), () => 1), [[255, 1]])).toBe(false);
+    expect(await pngsLookAlike(encode(rgb, () => 1), encode(noise(9, 3, 4, 22), () => 1), [[255, 1]])).toBe(false);
   });
 
   it("checks every alpha byte across filtered rows and split chunks, even after tagging or joining", async () => {

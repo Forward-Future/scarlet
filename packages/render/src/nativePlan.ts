@@ -6,7 +6,7 @@ import { hasVisibleCaptions } from "./captionCues.js";
 import { effectKind } from "./effects.js";
 import { even, fnum } from "./exec.js";
 import type { GraphOptions } from "./graph.js";
-import { overlayWindow, sectionPictureClock } from "./graphOptimize.js";
+import { coverScale, overlayWindow, sectionPictureClock } from "./graphOptimize.js";
 import { clipPlacement, colorToRgba, fillsFrames, fittedLayerSize, hasAnimatedCrop, holdsFrame, pictureEase, previewCopyHeight, proxyHeightForClip,
   resolveTransform, roundedCanvasAspect, smoothWorkingSize, usesCanvasStage, wholeFrameShift, type AnimatedTransform,
   type FrameAspect } from "./graphTransform.js";
@@ -54,6 +54,8 @@ export interface NativePlanOptions extends Pick<GraphOptions, "mediaRoot" | "pic
   format: NativeRequest["format"];
   /** A paused seek uses the source picture on screen at start. A playback section starts a new decode there. */
   singleFrame?: boolean;
+  /** A picture for a model to check, in the colors FFmpeg gives one: they depend on which recordings are in the picture. */
+  check?: boolean;
   /** The first unsupported feature in this section. Never include media or project identifiers. */
   onFallback?: (reason: string) => void;
 }
@@ -373,6 +375,9 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
         }
         if (frames[i]!.length >= 64) return fallback("layer limit");
         frames[i]!.push(layer);
+        // FFmpeg leaves out what a photo hides only while the photo is plain and stays put. Under one that moves, the
+        // recording is still in the picture, and a check of it has the colors of both.
+        if (opts.check && still && coverScale(clip, p, track.effects) === undefined) continue;
         if (!source.hasAlpha && layer.opacity === 1 && !layer.radius && layer.x <= 0 && layer.y <= 0 &&
             layer.x + layer.w >= width && layer.y + layer.h >= height) covered[i] = 1;
       }

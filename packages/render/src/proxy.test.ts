@@ -216,7 +216,8 @@ it("reads a held picture of a graphic once, and makes the same small copy as rea
     const run = vi.spyOn(exec, "runFfmpeg");
     await makeProxy(whole, join(dir, "a.mov"), { height: 90 });
     await makeProxy(shared, join(dir, "b.mov"), { height: 90 });
-    expect(run.mock.calls.map(([args]) => args.includes("-bsf:v"))).toEqual([false, true]);
+    // FFmpeg before 7 refuses the packet filter, and a third run makes that copy without it.
+    expect(run.mock.calls.slice(0, 2).map(([args]) => args.includes("-bsf:v"))).toEqual([false, true]);
     const copy = await readFile(join(dir, "a.mov"));
     expect((await readFile(join(dir, "b.mov"))).equals(copy)).toBe(true);
     // An older FFmpeg refuses the packet filter: the copy is made from every repeat instead.
