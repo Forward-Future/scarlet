@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { expectDownloadMenu } from "../../test/updateMenu";
 import { openOptions, selectOption } from "../../test/selectOption";
 import type { LinkedDevicesView, ServerSettings } from "@scarlet/shared";
 import { act } from "react";
@@ -1143,6 +1144,15 @@ it("shows imported preferences immediately in General and refreshes them again a
   await press("Undo selected…");
   await press("Undo changes");
   expect(field.value).toBe("");
+});
+
+it("shows the update download in Settings", async () => {
+  const updateStatus = await import("../lib/updateStatus");
+  const building = { revision: "1.5.0", done: 0.19, step: 0, stepStarted: 0, stepSeconds: 0 };
+  vi.spyOn(updateStatus, "useUpdateStatus").mockReturnValue({ ready: null, building, source: "release" });
+  await open();
+  await act(async () => { el.querySelector<HTMLButtonElement>(".page-heading button.update-trigger")!.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
+  expectDownloadMenu(19);
 });
 
 it("marks Updates in the sidebar and hides the header shortcut on its destination", async () => {

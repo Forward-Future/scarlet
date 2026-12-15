@@ -191,6 +191,9 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     }
     // A host that can't run the request never reads the project's queue for it.
     const task = ctx.repos.tasks.parse(row.json);
+    // A signed-in provider here has first refusal, even if another computer asks first.
+    if (host.id.startsWith("linked_") && hostsWithOnline(ctx).some(h => h.online &&
+        !h.id.startsWith("linked_") && claimInputs(ctx, h, task))) continue;
     const inputs = claimInputs(ctx, host, task);
     if (!inputs) {
       logBlocked(row, "capability");

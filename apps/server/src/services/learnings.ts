@@ -3,6 +3,7 @@ import { ADD_MESSAGE, isLearningCheck, isSkillEdit, namedTimelineEdits, REJECT_M
 import type { Change } from "@scarlet/timeline";
 import { stripFrontmatter, type LearningCheckContext } from "@scarlet/mcp/prompt";
 import { clock, newId } from "@scarlet/timeline";
+import { hostsWithOnline } from "./modelValidation.js";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { clip } from "../logText.js";
@@ -60,7 +61,7 @@ const RECENT_ASSISTANT_FAILURE_MS = 15 * 60 * 1000;
  * or when its latest finished task recently failed with a setup, model, or rate-limit error.
  */
 function assistantUnavailableForLearning(ctx: Ctx, agent: string, model?: string): boolean {
-  const hosts = ctx.repos.hosts.select();
+  const hosts = hostsWithOnline(ctx);
   if (hosts.length > 0) {
     const ready = hosts.some(h => h.agents.some(a => a.id === agent && a.installed && a.loggedIn !== false));
     if (!ready) return true;

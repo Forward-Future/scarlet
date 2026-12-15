@@ -84,14 +84,14 @@ fn platform_string() -> String {
 /// once. Left unsent, the engine takes the run for still under way until its worker has been silent for 90 seconds.
 #[derive(Default)]
 struct Undelivered {
-    completions: StdMutex<Vec<(String, CompleteTaskRequest)>>,
+    completions: StdMutex<Vec<(String, CompleteTaskRequest, Option<String>)>>,
     added: Notify,
 }
 
 impl Undelivered {
-    fn hand_over(&self, task_id: &str, body: CompleteTaskRequest) {
+    fn hand_over(&self, task_id: &str, body: CompleteTaskRequest, model_run: Option<String>) {
         log::info!("task {task_id}: its completion waits for the engine to come back");
-        self.completions.lock().unwrap().push((task_id.to_string(), body));
+        self.completions.lock().unwrap().push((task_id.to_string(), body, model_run));
         self.added.notify_one();
     }
 }
@@ -346,8 +346,8 @@ impl HostRuntime {
             let completions = std::mem::take(&mut *self.undelivered.completions.lock().unwrap());
             let mut retry = Vec::new();
             let mut any_ok = false;
-            for (task_id, body) in completions {
-                match self.api.complete_task(&task_id, &body).await {
+            for (task_id, body, model_run) in completions {
+                match self.api.for_run(model_run.as_deref()).complete_task(&task_id, &body).await {
                     Ok(ack) => {
                         any_ok = true;
                         log_completion(&task_id, &body, Some(&ack), 0);
@@ -355,7 +355,7 @@ impl HostRuntime {
                     // Gone again or transiently unavailable: keep trying with backoff (and carry over to the next engine).
                     Err(e) if e.status.is_none() || matches!(e.status, Some(408 | 429 | 500 | 502 | 503 | 504)) => {
                         log::warn!("complete failed for task {task_id}: {e}");
-                        retry.push((task_id, body));
+                        retry.push((task_id, body, model_run));
                     }
                     Err(e) => log::warn!("complete failed for task {task_id}: {e}"),
                 }

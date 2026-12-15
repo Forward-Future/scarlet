@@ -384,8 +384,8 @@ it("names the ring’s progress when another computer is ready", async () => {
   await act(async () => root.render(<MemoryRouter><Workspace /></MemoryRouter>));
   await refresh();
   expect(trigger().querySelector(".update-button-ring")).not.toBeNull();
-  expect(trigger().title).toBe("Scarlet v1.5.0 is ready on Mac Studio · Updating on Mac mini (36%)");
-  expect(trigger().getAttribute("aria-description")).toBe(trigger().title);
+  expect(trigger().getAttribute("aria-description")).toBe("Scarlet v1.5.0 is ready on Mac Studio · Updating on Mac mini (36%)");
+  expect(trigger().title).toBe("");
 });
 
 it("keeps the menu open as each computer finishes its own download", async () => {
@@ -413,6 +413,38 @@ it("keeps the menu open as each computer finishes its own download", async () =>
   expect(trigger().textContent).toBe("Update Scarlet");
   expect(requests).toEqual([]);
   expect(desktop.restartForUpdate).not.toHaveBeenCalled();
+});
+
+it("previews without taking focus, bridges the menu gap and pins on click", async () => {
+  await open();
+  const menu = () => document.querySelector<HTMLElement>('[role="menu"]');
+  const point = (element: Element, type: string, pointerType = "mouse") => act(async () => {
+    element.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType }));
+    await vi.advanceTimersByTimeAsync(50);
+  });
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(300); });
+  await point(trigger(), "pointerover", "touch");
+  expect(menu()).toBeNull();
+  const focus = document.activeElement;
+  await point(trigger(), "pointerover");
+  await settle();
+  expect(menu()?.textContent).toContain("Mac Studio");
+  expect(document.activeElement).toBe(focus);
+  await point(trigger(), "pointerout");
+  await point(menu()!, "pointerover");
+  await settle();
+  expect(menu()).not.toBeNull();
+  await point(menu()!, "pointerout");
+  await settle();
+  expect(menu()).toBeNull();
+  await point(trigger(), "pointerover");
+  await press(trigger());
+  await point(trigger(), "pointerout");
+  await settle();
+  expect(menu()).not.toBeNull();
+  await press(trigger());
+  expect(menu()).toBeNull();
+  expect(requests).toHaveLength(0);
 });
 
 // Last because an accepted local restart lasts until Scarlet closes.

@@ -15,6 +15,7 @@ import { DeviceId, Hello, PeerAgent, forwardHeaders, isClientAbort, readBoundedJ
 import { linkedConnectorRoute, markConnectorPeer } from "./connectorAccess.js";
 import { PEER_HEADER, peerJson } from "./origin.js";
 import { computerName, netBinary, netHostname, TailnetNet, type LinkNet, type NetFactory, type NetPeer, type NetStatus } from "./net.js";
+import { SharedModels } from "./sharedModels.js";
 import { ProjectMoves } from "./moves.js";
 import { FileArrivals } from "./arrivals.js";
 import { IncomingSends } from "./incomingSends.js";
@@ -150,6 +151,7 @@ export interface LinkOptions {
  * projects, open them live, move them and share the library. Nothing is reachable while this computer is signed out.
  */
 export class DeviceLinks {
+  readonly models: SharedModels;
   private deviceId: string;
   get id(): string { return this.deviceId; }
   readonly name: string;
@@ -234,6 +236,7 @@ export class DeviceLinks {
     this.arrivals = new FileArrivals(this);
     this.library = new SharedLibrary(this);
     this.updates = new AppUpdates(this);
+    this.models = new SharedModels(this);
     instances.set(ctx, this);
     if (this.signedIn()) void this.start().catch(e => ctx.log("[devices] " + (e as Error).message));
     ctx.shutdown.addEventListener("abort", () => this.stop(), { once: true });
@@ -396,6 +399,7 @@ export class DeviceLinks {
       JSON.stringify(this.rows().map(r => [r.id, r.name, r.kind, this.peerStatus(r)]));
     if (!force && sig === this.lastPublishedState) return;
     this.lastPublishedState = sig;
+    void this.models.refresh();
     this.ctx.bus.publish({ type: "devices.updated" });
   }
 
@@ -822,6 +826,7 @@ export class DeviceLinks {
     }
     if (verifications.length) await Promise.allSettled(verifications);
 
+    void this.models.refresh();
     // Each computer's project list, kept current every half minute so it shows while that computer sleeps.
     if (now - this.listed > CATALOG_REFRESH_MS) { this.listed = now; void this.catalogs().catch(() => {}); }
     this.notifyChanged();
@@ -1210,6 +1215,10 @@ export class DeviceLinks {
       return Response.json({ ok: true });
     }
     this.noteAlive(node);
+    if (url.pathname.startsWith("/models/")) {
+      if (row.requires_approval || this.last.peers.find(p => p.id === node)?.requiresApproval) throw forbidden();
+      return this.models.receive(peerId, url, req);
+    }
     if (url.pathname === "/ping" && req.method === "GET") {
       return Response.json({ ok: true, id: this.id, name: this.name });
     }
