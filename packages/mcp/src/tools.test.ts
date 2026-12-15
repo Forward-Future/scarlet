@@ -126,6 +126,19 @@ it("says when each line of a picture the model will show is read, from where its
     const elsewhere = JSON.parse(textOf(await ok(c, "screen_reading", { picture: "page.png", from: 0, to: 5.4 })));
     expect(elsewhere).toMatchObject({ marks: [], text: lines.map(l => ({ text: l.text, box: l.box })) });
     expect(textOf(await c.callTool({ name: "screen_reading", arguments: { picture: "../page.png" } }) as never)).not.toContain("marks");
+    // A line begun three times: the transcript keeps one copy and stretches its end over the take that plays, which
+    // left the first half of the line without its mark. The scan heard every word of that take.
+    const heard = "labs have engaged with the government to disclose recent finds".split(" ").map((text, i) => ({ text, start: 8 + i * .4, end: 8.35 + i * .4 }));
+    mock.state.timeline.tracks[0]!.clips = [makeMediaClip("m1", 8, 20, 0, { id: "c1" })];
+    mock.state.transcripts.m1!.segments[0]!.words = [..."labs have engaged with".split(" ").map((text, i) => ({ text, start: 4 + i * .4, end: 4.35 + i * .4 })),
+      ..."the government to disclose recent finds".split(" ").map((text, i) => ({ text, start: 8 + i * .7, end: 8.65 + i * .7 }))];
+    const page = mock.state.extra!;
+    mock.state.extra = (req, res) => req.path === "/projects/prj_test/dialogue-verbatim" ? reply(res, { words: heard, covered: [{ start: 0, end: 60 }] }) : page(req, res);
+    const again = JSON.parse(textOf(await ok(c, "screen_reading", { picture: "page.png", from: 0, to: 12 })));
+    expect(again.marks).toEqual([
+      { mark: [0.1, 0.2, 0.52, 0.25, 0, 1.55], words: "Labs have engaged with" },
+      { mark: [0.1, 0.26, 0.6, 0.31, 1.6, 3.15], words: "the government to disclose" },
+      { mark: [0.1, 0.32, 0.4, 0.37, 3.2, 3.95], words: "recent finds." }]);
   } finally {
     await c.close();
     rmSync(workDir, { recursive: true, force: true });
