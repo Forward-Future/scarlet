@@ -18,7 +18,6 @@ import { Linked } from "../ui/Linked";
 import { Icon } from "../ui/primitives";
 import { WorkingText } from "../ui/WorkingText";
 import { ReportLink } from "../shell/ReportLink";
-import { SlowProgressReport } from "../shell/SlowProgressReport";
 import { RequestMetrics, Tokens } from "./RequestMetrics";
 
 export { RequestMetrics };
@@ -225,7 +224,6 @@ export function useWorkingProgress({ task, events: all, attempts, changes, callT
   // While the run waits on its recordings' transcripts, the line says how far along they are: the one figure there.
   const tasks = useProjectStore(s => s.current?.tasks);
   const media = useProjectStore(s => s.current?.media);
-  const mediaPaused = useProjectStore(s => s.current?.project?.mediaPaused);
   const transcriptProgress = useMemo(() => {
     if (doing !== TRANSCRIPT_WAIT && doing !== "Thinking") return;
     // The figure is of every recording the run has waited for, saved or not. Counted over the ones still pending, it
@@ -259,17 +257,12 @@ export function useWorkingProgress({ task, events: all, attempts, changes, callT
     : pickingUp ? PICKING_UP
     : preferHandOff ? handOffWords
     : doing ?? (voice ? voicePhase[voice.phase] : task.state === "claimed" ? STARTING : WORKING);
-  // A retry, a handoff event or even a fraction too small to change the displayed percent is progress.
-  const held = blockedBy || (doing === TRANSCRIPT_WAIT && (mediaPaused || transcriptProgress?.stage === "queued"));
-  const activity = held ? undefined : [task.id, task.startedAt, task.state, events.at(-1)?.at, events.length, words,
-    transcriptProgress?.stage, transcriptProgress?.fraction,
-    ...handOffs.flatMap(h => [h.task.id, h.task.state, h.events.at(-1)?.at, h.events.length])].join("|");
-  return { aim, words, events, earlier, handOffs, resolveCallTime, activity };
+  return { aim, words, events, earlier, handOffs, resolveCallTime };
 }
 
 function WorkingRun(props: RunBundleProps) {
   const { say, result, onStop, actions, under, changes, showStages } = props;
-  const { aim, words, events, earlier, handOffs, resolveCallTime, activity } = useWorkingProgress(props);
+  const { aim, words, events, earlier, handOffs, resolveCallTime } = useWorkingProgress(props);
   const rerun = !!props.task.repeatAudit?.returns;
   const progress = useMemo(() => showStages && !rerun
     ? requestProgress({ events, earlier, changes, handOffs, working: true, callTime: resolveCallTime })
@@ -288,7 +281,6 @@ function WorkingRun(props: RunBundleProps) {
         {controls}
       </div>
     </>}
-    {!props.paused && activity !== undefined && <SlowProgressReport progress={activity} />}
     {say}
     {result?.(undefined)}
   </div>;

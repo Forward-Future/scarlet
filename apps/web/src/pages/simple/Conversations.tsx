@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { isAddRequest, isProjectEditTask, isRejectRequest, requestTargetKey, requestText, taskSpotRange, type Task, type Thread } from "@scarlet/shared";
-import { useProgressDelay } from "../../components/shell/SlowProgressReport";
 import { useWorkingProgress } from "../../components/review/RunBundle";
 import { draftStorageKey } from "../../stores/draftParts";
 import { useProjectStore } from "../../stores/project";
@@ -348,8 +347,8 @@ export interface ConversationList {
   callTime?(changeId: string, cutIndex: number): number | undefined;
 }
 
-export function WorkingStep({ task, thread, callTime, onDelay }: {
-  task: Task; thread: Thread; callTime: ConversationList["callTime"]; onDelay?: () => () => void;
+export function WorkingStep({ task, thread, callTime }: {
+  task: Task; thread: Thread; callTime: ConversationList["callTime"];
 }) {
   const events = useProjectStore(s => s.current?.taskEvents[task.id]);
   // Concurrent edits share a conversation, but only retries of this request share its hand-offs.
@@ -358,8 +357,7 @@ export function WorkingStep({ task, thread, callTime, onDelay }: {
     const root = rootOf(task);
     return thread.tasks.filter(t => rootOf(t) === root);
   }, [task, thread.tasks]);
-  const { words, activity } = useWorkingProgress({ task, events: events ?? [], attempts, changes: thread.changes, callTime });
-  useProgressDelay(activity, onDelay);
+  const { words } = useWorkingProgress({ task, events: events ?? [], attempts, changes: thread.changes, callTime });
   return <>{words}</>;
 }
 
