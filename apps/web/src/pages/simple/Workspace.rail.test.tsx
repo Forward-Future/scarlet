@@ -3033,6 +3033,37 @@ describe("the workspace and its column of edits", () => {
     }
   });
 
+  it("keeps the connection status in the toolbar and offers Reconnect in its details for an offline linked project", async () => {
+    setupReview();
+    vi.spyOn(client, "activeDevice", "get").mockReturnValue("studio");
+    useUiStore.setState({ wsStatus: "connecting" });
+    vi.useFakeTimers();
+    try {
+      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+      const trigger = () => container.querySelector<HTMLButtonElement>(".simple-tools .simple-connection > button");
+      expect(trigger()).toBeNull();
+      await act(async () => { vi.advanceTimersByTime(2500); });
+      const button = trigger()!;
+      expect(button.title).toContain("Reconnecting to Scarlet…");
+      expect(button.textContent).toBe("");
+      expect(container.querySelector(".simple-connection [role=status]")?.textContent).toContain("Reconnecting to Scarlet…");
+      await act(async () => button.click());
+      const panel = container.querySelector<HTMLElement>(".simple-connection [role=dialog]")!;
+      expect(document.activeElement).toBe(panel);
+      expect(panel.textContent).toContain("Your work is saved");
+      expect(panel.querySelector(".reconnect")).toBeNull();
+      await act(async () => useUiStore.getState().setWsStatus("closed"));
+      expect(panel.querySelector("button")?.textContent).toBe("Reconnect");
+      await act(async () => { panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+      expect(document.activeElement).toBe(button);
+      expect(button.title).toContain("Offline");
+      await act(async () => useUiStore.getState().setWsStatus("open"));
+      expect(container.querySelector(".simple-connection")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.runIf(process.platform === "darwin")("keeps all three edit scrollbars clear of the sidebar resize handle", async () => {
     setupReview();
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
