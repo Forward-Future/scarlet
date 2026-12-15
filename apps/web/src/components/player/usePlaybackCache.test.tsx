@@ -5,7 +5,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { fullRenderContext, ScarletApiError, type Render } from "@scarlet/shared";
 import { api } from "../../lib/client";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
-import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
 import { usePlaybackCache } from "./usePlaybackCache";
 
@@ -17,11 +16,13 @@ const initialStore = useProjectStore.getState();
 let root: Root;
 let container: HTMLDivElement;
 let start: () => void;
+let play: () => void;
 
 type Options = Parameters<typeof usePlaybackCache>[1];
 function Cache({ options, paused = false }: { options: Options; paused?: boolean }) {
   const { cache, startCache } = usePlaybackCache(paused ? { ...project, mediaPaused: true } : project, options);
   start = startCache;
+  play = () => cache?.onFirstPlay?.();
   return <output>{cache ? [cache.state, cache.url, cache.progress].filter(v => v !== undefined).join(" ") : "unknown"}</output>;
 }
 
@@ -36,7 +37,6 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   useProjectStore.setState(initialStore, true);
-  usePlayerStore.setState({ playing: false });
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -56,7 +56,7 @@ it.each(["on-demand", "off"] as const)("does no full HDR work on open with %s ba
   await show({ version, automatic: true, hdrPreview: true });
   await after(10_000);
   expect(request).not.toHaveBeenCalled();
-  await act(async () => usePlayerStore.setState({ playing: true }));
+  await act(async () => { play(); play(); });
   await after(1000);
   expect(request).toHaveBeenCalledTimes(backgroundRender === "on-demand" ? 1 : 0);
   if (backgroundRender === "off") await act(async () => start());

@@ -576,6 +576,14 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   // The next edit can carry the same request number, so a stretch left behind would play as its passage.
   useLayoutEffect(() => { if (!selectedEdit) setReach(undefined); }, [selectedEdit]);
   const playingBefore = before && !framing;
+  // The working cut stays mounted behind Notes, suggestions and comparisons.
+  // Only the timeline actually playing in this monitor should request its preview.
+  const prepareOnPlay = playing && active && !covered && playable && !source && !comparisonPreview && !playingBefore && !framing
+    ? cache?.onFirstPlay : undefined;
+  useEffect(() => {
+    // Detaching the outgoing clip can clear Play after this render.
+    if (prepareOnPlay && usePlayerStore.getState().playing) prepareOnPlay();
+  }, [prepareOnPlay]);
   const [expanded, setExpanded] = useState(false);
   const [reviewHost, setReviewHost] = useState<HTMLDivElement | null>(null);
   const [wideMonitor, setWideMonitor] = useState(false);

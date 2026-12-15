@@ -5581,6 +5581,60 @@ it("keeps editing and preview progress out of the timeline while the request and
   expect(menuItems()).not.toContain("Pause media processing");
 });
 
+it("waits for the edit itself to play before preparing a full preview after Notes", async ({ onTestFinished }) => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
+  const file = data.media.find(m => m.kind === "video")!;
+  const preview = data.renders.find(r => r.kind === "full")!;
+  const fullRenderKeys = { ...data.fullRenderKeys!, backgroundRender: "on-demand" as const };
+  vi.mocked(api.renders).mockResolvedValue({ renders: [], fullRenderKeys });
+  vi.spyOn(api, "sourceCache").mockResolvedValue({ state: "ready", fileKey: "clip" });
+  const request = vi.spyOn(api, "requestRender").mockResolvedValue({ render: { ...preview, state: "done" } });
+  useProjectStore.setState({ current: { ...data, renders: [], fullRenderKeys } });
+  const wait = () => act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  const play = () => act(async () => { player.element()!.dispatchEvent(new Event("play")); });
+
+  await show();
+  await wait();
+  expect(request).not.toHaveBeenCalled();
+  await openMedia();
+  await click(container.querySelector(`button[aria-label="Take notes on ${file.name}"]`)!);
+  expect(container.querySelector(".notes-mode-head")).not.toBeNull();
+  await play();
+  expect(usePlayerStore.getState().playing).toBe(true);
+  await wait();
+  expect(request).not.toHaveBeenCalled();
+  await click(container.querySelector(".notes-mode-back")!);
+  expect(container.querySelector(".notes-mode-head")).toBeNull();
+  await wait();
+  expect(request).not.toHaveBeenCalled();
+  await play();
+  await wait();
+  expect(request).toHaveBeenCalledOnce();
+  expect(request).toHaveBeenCalledWith(PRJ, expect.objectContaining({ kind: "full", quality: "preview", version: data.project.head }));
+  await act(async () => { player.element()!.dispatchEvent(new Event("pause")); });
+  await play();
+  await wait();
+  expect(request).toHaveBeenCalledOnce();
+});
+
+it("does not prepare the hidden working edit when a suggestion plays", async ({ onTestFinished }) => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
+  const fullRenderKeys = { ...data.fullRenderKeys!, backgroundRender: "on-demand" as const };
+  vi.mocked(api.renders).mockResolvedValue({ renders: [], fullRenderKeys });
+  vi.spyOn(api, "timeline").mockImplementation(async (_, version = "head") => ({ timeline: { ...data.timeline!, version } }));
+  const request = vi.spyOn(api, "requestRender");
+  useProjectStore.setState({ current: { ...data, renders: [], fullRenderKeys } });
+  await show();
+  await click(suggestion("chg_ready"));
+  expect(suggestion("chg_ready").getAttribute("aria-pressed")).toBe("true");
+  await act(async () => { player.element()!.dispatchEvent(new Event("play")); });
+  expect(usePlayerStore.getState().playing).toBe(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(request).not.toHaveBeenCalledWith(PRJ, expect.objectContaining({ kind: "full", version: data.project.head }));
+});
+
 it("keeps background preview progress hidden when entering and leaving Notes mode", async ({ onTestFinished }) => {
   vi.useFakeTimers();
   onTestFinished(() => { vi.useRealTimers(); });
