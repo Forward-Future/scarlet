@@ -16,7 +16,8 @@ import { createTask, saveTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
 
 // Drawing a frame needs ffmpeg and Chrome, and finding a face the vision helper: both are stood in for.
-vi.mock("@scarlet/render", async importOriginal => ({ ...await importOriginal<typeof import("@scarlet/render")>(), renderTimelineFrame: vi.fn(async () => Buffer.from("PICTURE")) }));
+vi.mock("@scarlet/render", async importOriginal => ({ ...await importOriginal<typeof import("@scarlet/render")>(), renderTimelineFrame: vi.fn(async () => Buffer.from("PICTURE")),
+  graphicCoverage: vi.fn(async (file: string) => { const at = readFileSync(file, "utf8").split(" ").map(Number); return [{ time: 1, box: { left: at[0], top: at[1], right: at[2], bottom: at[3] }, opaqueShare: 0.2 }]; }) }));
 vi.mock("./faces.js", async importOriginal => ({ ...await importOriginal<typeof import("./faces.js")>(),
   faces: vi.fn(async (_ctx, media: { id: string }, range: { from: number; to: number }) => ({ mediaId: media.id, from: range.from, to: range.to, tracks: [], done: true, readSeconds: 1,
     spans: media.id === "cam" ? [{ track: 1, start: range.from, end: range.to, box: [0.45, 0.1, 0.58, 0.42] }] : [] })) }));
@@ -84,6 +85,15 @@ it("keeps a shot the editor asked for, with its own copy of the card's design an
   updateStyleGuide(ctx(), editor, ctx().repos.styleGuides.get(style.id)!, { shots: [] });
   expect(picture()).toBeUndefined();
   await vi.waitFor(() => expect(existsSync(file)).toBe(false));
+});
+
+it("keeps where a card's edges were, read from its file when Scarlet hadn't", async () => {
+  const old = ctx().repos.projects.listMedia(project.id).find(m => m.id === "card")!, { box: _, ...graphic } = old.graphic!;
+  ctx().repos.projects.putMedia(project.id, { ...old, graphic } as never, "ready");
+  mkdirSync(ctx().paths.media(project.id), { recursive: true });
+  writeFileSync(join(ctx().paths.media(project.id), "card.mov"), "0.5 0.1 0.95 0.6");
+  await saveShot(ctx(), editor, head(), beside);
+  expect(shots()[0]!.layers[1]!.landed).toEqual([0.5, 0.1, 0.95, 0.6]);
 });
 
 it("draws the picture the editor is asked by on a computer low on memory", async () => {

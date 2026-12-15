@@ -5,7 +5,7 @@
  */
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
-import { graphicCoverage, renderTimelineFrame } from "@scarlet/render";
+import { graphicCoverage, renderTimelineFrame, resolveMediaFileAsync } from "@scarlet/render";
 import { escapeGraphicHtml, extractGraphicSlots, instantiateGraphicTemplate, isHandOff, restoreGraphicTemplate, STYLE_GUIDE_LIMITS, StyleGuideShot,
   type OfferedShotResult, type SaveShotPicture, type SaveShotRequest, type SavedShotResult, type ShotOffer, type StyleGuideGraphic, type StyleGuideRecord, type Task, type User } from "@scarlet/shared";
 import { clipEnd, describeShot, faceStretches, lookOf, newId, placeShot, readShot, renewShot, sameLook, SHOT_LIMITS, ShotLook, showsLook, usualFace,
@@ -167,7 +167,11 @@ async function measureCards(ctx: Ctx, project: Project, timeline: Timeline, medi
   await Promise.all(media.map(async (m, i) => {
     if (!over.has(m.id) || !m.graphic || m.graphic.fullFrame || m.graphic.box) return;
     const length = m.duration || m.graphic.duration || 0;
-    const box = settledBox(await graphicCoverage(join(ctx.paths.media(project.id), m.path), [length / 2, length * 0.7], project.settings, { signal }).catch(() => []));
+    // One the video hasn't used for a while is stored packed: finding its file unpacks it.
+    const box = await resolveMediaFileAsync(ctx.paths.media(project.id), m, signal).then(file => {
+      if (!file) throw new Error("its file is missing");
+      return graphicCoverage(file, [length / 2, length * 0.7], project.settings, { signal });
+    }).then(settledBox).catch((error: unknown) => { ctx.log(`[shots] ${m.id}: its edges couldn't be read: ${clip(errorMessage(error))}`); return undefined; });
     signal?.throwIfAborted();
     if (box) media[i] = { ...m, graphic: { ...m.graphic, box } };
   }));
