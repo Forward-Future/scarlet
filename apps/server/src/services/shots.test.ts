@@ -1,0 +1,137 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createProject, makeTrack, type EditOp, type MediaClip, type Project, type Timeline } from "@scarlet/timeline";
+import type { StyleGuideRecord, Task, User } from "@scarlet/shared";
+import { createApp, type ScarletApp } from "../app.js";
+import { actorFor } from "./activity.js";
+import { proposeChange } from "./changes.js";
+import { answerShotOffer, offerShot, saveShot, shotOfferPicture } from "./shots.js";
+import { createStyleGuide, styleGuideAssetPaths, updateStyleGuide } from "./styleGuides.js";
+import { createTask, saveTask } from "./tasks.js";
+import { resolveTimeline } from "./timeline.js";
+
+// Drawing a frame needs ffmpeg and Chrome, and finding a face the vision helper: both are stood in for.
+vi.mock("@scarlet/render", async importOriginal => ({ ...await importOriginal<typeof import("@scarlet/render")>(), renderTimelineFrame: vi.fn(async () => Buffer.from("PICTURE")) }));
+vi.mock("./faces.js", async importOriginal => ({ ...await importOriginal<typeof import("./faces.js")>(),
+  faces: vi.fn(async (_ctx, media: { id: string }, range: { from: number; to: number }) => ({ mediaId: media.id, from: range.from, to: range.to, tracks: [], done: true, readSeconds: 1,
+    spans: media.id === "cam" ? [{ track: 1, start: range.from, end: range.to, box: [0.45, 0.1, 0.58, 0.42] }] : [] })) }));
+
+const editor = { id: "usr_1", name: "Editor" } as User;
+const CARD = `<!doctype html><html><head><title>Post card</title></head><body><main class="card"><h1 class="card-title">{{title}}</h1><p class="card-source">{{source}}</p><i class="side-{{side}}"></i></main><script>const DURATION = 8;</script></body></html>`;
+const page = (title: string, source: string, duration: number) => CARD.replace("Post card", `Card ${title}`).replace("{{title}}", title).replace("{{source}}", source).replace("{{side}}", "right").replace("DURATION = 8", `DURATION = ${duration}`);
+
+let directory: string, workspace: ScarletApp, project: Project, style: StyleGuideRecord;
+const ctx = () => workspace.ctx;
+const head = () => ctx().repos.projects.get(project.id)!;
+const here = (): Timeline => resolveTimeline(ctx(), head());
+const clip = (id: string) => here().tracks.flatMap(t => t.clips).find(c => c.id === id) as MediaClip;
+
+beforeEach(async () => {
+  directory = await mkdtemp(join(tmpdir(), "scarlet-shots-"));
+  workspace = createApp({ dataDir: join(directory, "data"), skillsSeedDir: join(directory, "empty-seed"), log: () => {} });
+  project = ctx().repos.projects.insert(createProject("Shots", { width: 1920, height: 1080, fps: 30, aspect: "16:9" }));
+  style = createStyleGuide(ctx(), editor, { name: "house", isDefault: true, graphics: [{ id: "gfx_card", name: "Post card", kind: "graphic", html: CARD, editableText: true, usageRule: "" }] });
+  ctx().repos.projects.putMedia(project.id, { id: "cam", name: "cam.mp4", path: "cam.mp4", kind: "video", duration: 60, width: 3840, height: 2160, hasAudio: true }, "ready");
+  for (const [id, title, from] of [["card", "First post", 8], ["other", "Another post", 6]] as const) {
+    const folder = join(ctx().paths.project(project.id), "graphics", id);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "index.html"), page(title, `example.com/${id}`, from));
+    ctx().repos.projects.putMedia(project.id, { id, name: `${title}.mov`, path: `${id}.mov`, kind: "video", duration: from, width: 1920, height: 1080, hasAlpha: true,
+      graphic: { source: `graphics/${id}/index.html`, styleGuideId: style.id, graphicId: "gfx_card", box: [0.53, 0.05, 0.97, 0.49] } } as never, "ready");
+  }
+  const add = (trackId: string, id: string, mediaId: string, timelineIn: number, length: number, transform?: ReturnType<typeof tf>): EditOp =>
+    ({ op: "addClip", trackId, clip: { id, kind: "media", mediaId, timelineIn, sourceIn: mediaId === "cam" ? timelineIn : 0, sourceOut: (mediaId === "cam" ? timelineIn : 0) + length, ...(transform && { transform }) } }) as EditOp;
+  save([{ op: "addTrack", track: makeTrack("video", "Camera", "cam_track") }, { op: "addTrack", track: makeTrack("video", "Cards", "cards") },
+    add("cam_track", "c1", "cam", 0, 10), add("cam_track", "side", "cam", 10, 8, tf(-0.18)), add("cam_track", "c2", "cam", 18, 22), add("cards", "beside", "card", 10, 8, tf(0, 0))]);
+});
+afterEach(async () => { await ctx().close(); await rm(directory, { recursive: true, force: true }); });
+
+function tf(x: number, y = 0.09) { return { x, y, scale: y ? 1.18 : 1, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 }; }
+function save(ops: EditOp[]) {
+  const { change } = proposeChange(ctx(), editor, project.id, { description: "Edit", autoApprove: true, ops });
+  expect(change.state).toBe("approved");
+}
+const moveTo = (x: number) => save([{ op: "updateClip", clipId: "side", patch: { transform: tf(x) } }]);
+function request(): Task {
+  const task = createTask(ctx(), { projectId: project.id, kind: "edit", agent: "claude", instruction: "Move me over", createdBy: actorFor(editor) });
+  return saveTask(ctx(), { ...task, state: "running", startedAt: new Date().toISOString() });
+}
+const finish = (task: Task) => saveTask(ctx(), { ...ctx().repos.tasks.get(task.id)!, state: "done", finishedAt: new Date().toISOString() } as Task);
+const offers = (task: Task) => ctx().repos.tasks.get(task.id)!.shotOffers ?? [];
+const shots = () => ctx().repos.styleGuides.get(style.id)!.shots;
+const beside = { name: "Me beside a card", when: "a post beside me", from: 10, to: 18 };
+
+it("keeps a shot the editor asked for, with its own copy of the card's design and a picture", async () => {
+  const saved = await saveShot(ctx(), editor, head(), beside);
+  expect(saved).toMatchObject({ shot: { name: "Me beside a card" }, styleGuide: { name: "house" } });
+  const [shot] = shots();
+  expect(shot!.layers.map(l => [l.plays, l.transform.x])).toEqual([["camera", -0.18], ["picture", 0]]);
+  expect(shot!.layers[1]).toMatchObject({ name: "Post card", fields: { side: "right" } });
+  // The words are this moment's: the design takes new ones.
+  expect(shot!.designs![0]!.html).toContain("{{title}}");
+  const picture = () => styleGuideAssetPaths(ctx(), ctx().repos.styleGuides.get(style.id)!).find(a => a.id === shot!.pictureAssetId)?.path;
+  expect(readFileSync(picture()!, "utf8")).toBe("PICTURE");
+  // The style's own card can go without taking the shot's with it.
+  updateStyleGuide(ctx(), editor, ctx().repos.styleGuides.get(style.id)!, { graphics: [] });
+  expect(shots()[0]!.designs![0]!.html).toContain("card-title");
+  // A shot taken out takes its picture with it.
+  const file = picture()!;
+  updateStyleGuide(ctx(), editor, ctx().repos.styleGuides.get(style.id)!, { shots: [] });
+  expect(picture()).toBeUndefined();
+  await vi.waitFor(() => expect(existsSync(file)).toBe(false));
+});
+
+it("asks about a look once: not one already saved, nor one the editor turned down", async () => {
+  await saveShot(ctx(), editor, head(), beside);
+  const id = shots()[0]!.id, first = request();
+  // Another post in the same place is the same look.
+  save([{ op: "removeClip", clipId: "beside" }, { op: "addClip", trackId: "cards", clip: { id: "beside2", kind: "media", mediaId: "other", timelineIn: 10, sourceIn: 0, sourceOut: 6, transform: tf(0, 0) } }] as EditOp[]);
+  await expect(offerShot(ctx(), head(), first, beside)).rejects.toMatchObject({ code: "shot_saved" });
+  moveTo(-0.24);
+  const { offer } = await offerShot(ctx(), head(), first, beside);
+  expect(offer.replaces).toEqual({ id, name: "Me beside a card" });
+  expect(readFileSync(shotOfferPicture(ctx(), project.id, offer.id), "utf8")).toBe("PICTURE");
+  finish(first);
+  await answerShotOffer(ctx(), editor, head(), first.id, offer.id, false);
+  expect(offers(first)[0]!.state).toBe("declined");
+  expect(shots()[0]!.layers[0]!.transform.x).toBe(-0.18);
+  const second = request();
+  await expect(offerShot(ctx(), head(), second, beside)).rejects.toMatchObject({ code: "shot_declined" });
+  // A yes gives the saved shot its new look, under the same id.
+  moveTo(-0.2);
+  const { offer: next } = await offerShot(ctx(), head(), second, beside);
+  finish(second);
+  await answerShotOffer(ctx(), editor, head(), second.id, next.id, true);
+  expect(offers(second)[0]).toMatchObject({ state: "saved", saved: { styleGuideId: style.id, shotId: id } });
+  expect(shots()).toHaveLength(1);
+  expect(shots()[0]!.layers[0]!.transform.x).toBe(-0.2);
+  await expect(answerShotOffer(ctx(), editor, head(), second.id, next.id, true)).rejects.toMatchObject({ code: "already_answered" });
+});
+
+it("takes the question back once the finished request's look is gone from the video", async () => {
+  const task = request();
+  const { offer } = await offerShot(ctx(), head(), task, beside);
+  // While the request is still at work, its own changes don't.
+  moveTo(0);
+  await new Promise(resolve => setTimeout(resolve, 700));
+  expect(offers(task)).toHaveLength(1);
+  moveTo(-0.18);
+  finish(task);
+  await new Promise(resolve => setTimeout(resolve, 700));
+  expect(offers(task)).toHaveLength(1);
+  moveTo(0);
+  await vi.waitFor(() => expect(offers(task)).toHaveLength(0), { timeout: 3000 });
+  expect(existsSync(shotOfferPicture(ctx(), project.id, offer.id))).toBe(false);
+});
+
+it("asks about the last look of a moment, not every step to it", async () => {
+  const task = request(), first = await offerShot(ctx(), head(), task, beside);
+  moveTo(-0.22);
+  const last = await offerShot(ctx(), head(), task, beside);
+  expect(offers(task).map(o => o.id)).toEqual([last.offer.id]);
+  expect(existsSync(shotOfferPicture(ctx(), project.id, first.offer.id))).toBe(false);
+  expect(clip("side").transform!.x).toBe(-0.22);
+});
