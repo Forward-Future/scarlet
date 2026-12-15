@@ -234,7 +234,8 @@ export function reviewRepairRanges(repair: NonNullable<Task["context"]["reviewRe
   return repair.findings.flatMap(f => {
     // Match the finding on the reviewer's millisecond clock. Keep its handles inside
     // that exact placement, even if another use of the selected source is nearby.
-    const mark = repair.pictureScope?.find(r => +r.start.toFixed(3) <= f.start && f.start < +r.end.toFixed(3));
+    const mark = repair.pictureScope?.find(r => +r.start.toFixed(3) <= f.start && f.start < +r.end.toFixed(3))
+      ?? repair.pictureScope?.find(r => r.start <= f.start && f.start < r.end);
     if (repair.pictureScope && !mark) return [];
     const start = Math.max(mark?.start ?? 0, f.start - REVIEW_HANDLE);
     const end = Math.min(mark?.end ?? duration, (f.end ?? f.start) + REVIEW_HANDLE);

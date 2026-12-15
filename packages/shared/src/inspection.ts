@@ -399,6 +399,8 @@ export interface PictureReview {
   movesTruncated?: true;
   rows: Array<ReviewPassage & {
     kind: "graphic" | "image" | "video" | "camera";
+    /** Approximate spoken cues in edit seconds, bounded per visual row. */
+    wordTimes?: Array<[start: number, end: number, text: string]>;
     before?: ReviewPassage;
     after?: ReviewPassage;
     framing: ReviewPose[];

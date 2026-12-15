@@ -678,7 +678,7 @@ it.each(["none", "first-cut"] as const)("reads the original picture rows, words 
       { from: { at: 40, scale: 1.2 }, to: { at: 42, scale: 1 } },
     ],
     rows: [
-      { kind: "graphic", start: 10, end: 20, before: { transcript: "at 6" }, transcript: "at 12" },
+      { kind: "graphic", start: 10, end: 20, before: { transcript: "at 6" }, transcript: "at 12", wordTimes: [[12, 13, "at 12"]] },
       { kind: "camera", start: 30, end: 60, before: { transcript: "at 21" }, transcript: "at 38 at 55" },
     ],
   });
@@ -1654,7 +1654,8 @@ it("queues one repair for missed dialogue and leaves only the unanswered choice 
   });
   expect(picture.change).toMatchObject({ state: "approved", autoApplied: true, threadId: task.id });
   done(active, "Repaired the dialogue and chart.");
-  expect(checks()).toHaveLength(1);
+  expect(checks()).toHaveLength(2);
+  expect(checks()[1]!.context.checksTaskId).toBe(active.id);
   expect(reviewRepairs()).toHaveLength(1);
   expect(reviewNotes()).toEqual([choice.check]);
 });
@@ -1748,4 +1749,50 @@ it("keeps a repair retryable without blocking later requests when the editing mo
   expect(retry.context.reviewRepair).toEqual(failed.context.reviewRepair);
   expect(app.ctx.repos.tasks.get(task.id)).toMatchObject({ state: "done" });
   expect(head().version).toBe(watchedVersion);
+});
+
+it.each(["revise", "remove"])("independently verifies a picture repair against the original brief once (%s)", action => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  done(task, "Finished.");
+  const first = checks()[0]!;
+  expect(taskPrompt(ctx, first).systemPrompt).toContain("exact spoken cue");
+  const picture = "The card names a different source after the speaker changes subject.";
+  done(first, JSON.stringify([{ start: 10, end: 20, check: "The old card lingers.", picture }]));
+  const repair = saveTask(ctx, { ...reviewRepairs()[0]!, state: "running" });
+  expect(taskPrompt(ctx, repair).instruction).toContain(picture);
+  const change = proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: repair.id, intent: "requested", fromVersion: head().version, skipRender: true,
+    description: "My proposed solution", ops: action === "remove" ? [{ op: "removeClip", clipId: "g1" }]
+      : [{ op: "updateClip", clipId: "g1", patch: { sourceOut: 7 } }],
+    timelineEdits: [{ label: "My proposed solution", range: { start: 10, end: 20 } }],
+  }).change;
+  expect(change.state).toBe("approved");
+  done(repair, "My own verdict.");
+  const verification = checks()[1]!;
+  expect(verification.context.version).toBe(head().version);
+  const input = watchReviewCheckContext(ctx, verification);
+  expect(input.asked).toBe(task.instruction);
+  expect(input.final?.verifyPictures).toBe(true);
+  expect(input.final?.scope).toEqual([{ start: 7, end: 23 }]);
+  const prompt = taskPrompt(ctx, verification);
+  expect(prompt.systemPrompt).toContain("original request");
+  expect(prompt.instruction).not.toContain(picture);
+  expect(prompt.instruction).not.toMatch(/My proposed solution|My own verdict/);
+  done(verification, JSON.stringify([
+    { start: 15, end: 16, check: "The quote is still unreadable." },
+    { start: 48, end: 50, check: "Unrelated observation." },
+  ]));
+  expect(reviewRepairs()).toHaveLength(1);
+  expect(checks()).toHaveLength(2);
+  expect(JSON.stringify(ctx.repos.changes.select("project_id = ?", [projectId]))).toContain("The quote is still unreadable.");
+  expect(JSON.stringify(ctx.repos.changes.select("project_id = ?", [projectId]))).not.toContain("Unrelated observation.");
+});
+
+it("does not verify a picture suggestion that saved nothing", () => {
+  const { task } = setupEditWithWatch("none");
+  done(task, "Done");
+  done(checks()[0]!, JSON.stringify([{ start: 10, end: 20, check: "Check the hold.", picture: "Possible timing issue" }]));
+  done(reviewRepairs()[0]!, "The hold is intentional.");
+  expect(checks()).toHaveLength(1);
 });
