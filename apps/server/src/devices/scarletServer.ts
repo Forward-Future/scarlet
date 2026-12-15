@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { statfs, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { mkdtemp, rm, statfs, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod/v3";
@@ -17,13 +18,28 @@ const InstallResult = z.object({
   authURL: z.string().regex(/^https:\/\/login\.tailscale\.com\/a\/[a-zA-Z0-9_-]+$/).optional(),
 });
 
-export async function installServer(host: string) {
+export async function installServer(host: string, keys: string[] = []) {
   const ssh = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "OpenSSH", "ssh.exe") : "/usr/bin/ssh";
   const target = InstallHost.parse({ host }).host;
+  let directory: string | undefined;
   try {
+    const trust: string[] = [];
+    // Tailscale SSH publishes the selected machine's keys through the signed-in client.
+    // With ordinary OpenSSH, keep using the existing known_hosts and SSH configuration.
+    if (keys.length) {
+      const ip = target.split("@")[1];
+      const lines = keys.map(key => {
+        if (!/^[a-zA-Z0-9@.-]+ [a-zA-Z0-9+/]+=*$/.test(key)) throw new Error("Invalid host key");
+        return ip + " " + key;
+      });
+      directory = await mkdtemp(join(tmpdir(), "scarlet-ssh-"));
+      const file = join(directory, "known_hosts");
+      await writeFile(file, lines.join("\n") + "\n", { mode: 0o600 });
+      trust.push('-oUserKnownHostsFile="' + file.replaceAll("\\", "/") + '"', "-oGlobalKnownHostsFile=none", "-oUpdateHostKeys=no");
+    }
     // The target is one argument. No remote shell text comes from the window.
     const { stdout } = await promisify(execFile)(ssh, [
-      "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=12",
+      "-T", ...trust, "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=12",
       "-oClearAllForwardings=yes", "-oForwardAgent=no", "-oForwardX11=no", "--", target, serverInstallCommand(SCARLET_VERSION) + " --json",
     ], { windowsHide: true, timeout: 30 * 60_000, maxBuffer: 256 * 1024, encoding: "utf8" });
     const line = stdout.trim().split("\n").at(-1);
@@ -34,6 +50,8 @@ export async function installServer(host: string) {
     throw conflict("setup_failed", code === 255 || code === "ENOENT"
       ? "Couldn’t connect. Check that SSH works without a password in your terminal, or use the install command."
       : hint?.[1] ?? "Couldn’t finish setup. Run the install command on that computer to see what it needs.");
+  } finally {
+    if (directory) await rm(directory, { recursive: true, force: true });
   }
 }
 

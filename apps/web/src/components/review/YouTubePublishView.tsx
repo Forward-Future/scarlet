@@ -339,7 +339,7 @@ export function YouTubePublishView({
             <SlowProgressReport progress={`${upload.id}:${upload.phase}:${upload.progress}:${upload.bytesUploaded}`} />
           )}
           {upload.reusedRender && upload.phase === "uploading" && (
-            <p className="mt-1 text-[11px] text-dim">Reused your last export.</p>
+            <p className="mt-1 text-detail text-dim">Reused your last export.</p>
           )}
         </div>
         <p className="text-xs text-muted">Your upload continues in the background while you edit.</p>
@@ -349,7 +349,7 @@ export function YouTubePublishView({
   );
 
   return (
-    <div className="space-y-3" data-testid="youtube-publish-view">
+    <div className="space-y-4" data-testid="youtube-publish-view">
       {/* Account status bar */}
       <div className="flex items-center justify-between gap-3 rounded-lg border border-line bg-bg/60 px-3 py-2 text-[12px]">
         {!status ? ctrl.statusFailed ? (
@@ -368,7 +368,7 @@ export function YouTubePublishView({
               <span className="text-fg font-medium truncate">{status.channel.title}</span>
               {status.channel.handle && <span className="text-dim truncate">{status.channel.handle}</span>}
             </div>
-            {!submitBusy && <SettingsLinkButton className="btn-quiet text-[11.5px] py-0.5 px-2 shrink-0" onBeforeNavigate={onClose}>
+            {!submitBusy && <SettingsLinkButton className="btn-quiet text-detail py-0.5 px-2 shrink-0" onBeforeNavigate={onClose}>
               Switch account
             </SettingsLinkButton>}
           </>
@@ -381,7 +381,7 @@ export function YouTubePublishView({
           <>
             <div className="flex items-center gap-2 min-w-0 flex-1 text-muted">
               <span className={`size-2 rounded-full shrink-0 ${status?.needsReconnect ? "bg-warn" : "bg-dim"}`} aria-hidden />
-              <span>
+              <span className="text-balance">
                 {status?.needsReconnect
                   ? "Your YouTube sign-in expired. Reconnect to upload."
                   : "Connect your YouTube channel to upload straight from Scarlet."}
@@ -412,7 +412,7 @@ export function YouTubePublishView({
             <div className="min-w-0 flex-1">
               <div className="text-[13.5px] font-medium text-fg">Uploaded to YouTube</div>
               <p className="mt-0.5 text-[12px] text-muted truncate">{upload.title}</p>
-              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11.5px] text-dim">
+              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-detail text-dim">
                 <span className="chip bg-raised text-fg capitalize">{upload.visibility}</span>
                 {upload.reusedRender && <span>Reused your last export.</span>}
               </div>
@@ -420,12 +420,12 @@ export function YouTubePublishView({
           </div>
         </div>
       ) : (
-        <fieldset disabled={submitBusy} className="min-w-0 space-y-3">
+        <fieldset disabled={submitBusy} className="min-w-0 space-y-4">
           {/* Title */}
           <div>
-            <div className="flex items-center justify-between gap-2 mb-1">
+            <div className="flex items-center justify-between gap-2 mb-1.5">
               <label className="label mb-0 whitespace-nowrap" htmlFor="yt-title">Title</label>
-              <span className="shrink-0 whitespace-nowrap text-[11px] text-dim tnum">{title.length} / 100</span>
+              <span className="shrink-0 whitespace-nowrap text-detail text-dim tnum">{title.length} / 100</span>
             </div>
             <input
               id="yt-title"
@@ -439,15 +439,15 @@ export function YouTubePublishView({
 
           {/* Description with the video's chapters */}
           <div>
-            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 mb-1">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 mb-1.5">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
                 <label className="label mb-0 whitespace-nowrap" htmlFor="yt-description">Description</label>
                 {loadingChapters ? (
-                  <span role="status" className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] text-dim">
+                  <span role="status" className="inline-flex items-center gap-1 whitespace-nowrap text-detail text-dim">
                     <Spinner className="size-3" /> Loading chapters…
                   </span>
                 ) : chapters.length > 0 ? (
-                  <span className="whitespace-nowrap text-[11px] text-dim">
+                  <span className="whitespace-nowrap text-detail text-dim">
                     {chapters.length} {chapters.length === 1 ? "chapter" : "chapters"} from the video
                   </span>
                 ) : null}
@@ -456,19 +456,19 @@ export function YouTubePublishView({
                 {chapters.length > 0 && (
                   <button
                     type="button"
-                    className="btn-quiet text-[11px] py-0.5 px-1.5"
+                    className="btn-quiet text-detail py-0.5 px-1.5"
                     onClick={() => void ctrl.copyChapters()}
                   >
                     {copiedChapters ? "Copied" : "Copy chapters"}
                   </button>
                 )}
-                <span className="shrink-0 whitespace-nowrap text-[11px] text-dim tnum">{description.length} / 5,000</span>
+                <span className="shrink-0 whitespace-nowrap text-detail text-dim tnum">{description.length} / 5,000</span>
               </div>
             </div>
             <textarea
               id="yt-description"
               rows={6}
-              className="field min-h-[124px] py-2 text-[12.5px] resize-y font-sans leading-relaxed"
+              className="field block min-h-[124px] py-2 text-[13px] resize-y font-sans leading-relaxed"
               maxLength={5000}
               value={description}
               onChange={e => setDescription(e.target.value)}
@@ -487,7 +487,7 @@ export function YouTubePublishView({
               disabled={submitBusy}
               options={VISIBILITY_OPTIONS}
             />
-            <p className="mt-1.5 text-[11.5px] text-muted">
+            <p className="mt-1.5 text-description text-muted text-balance">
               {visibility === "private"
                 ? "Uploads as a Private draft in YouTube Studio so you can finish details before going live."
                 : visibility === "unlisted"

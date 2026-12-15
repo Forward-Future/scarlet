@@ -48,7 +48,7 @@ export function AboutSettings() {
             <p>Cloud transcription is separate from usage reports. If you choose OpenAI or ElevenLabs, Scarlet sends audio to that service even when usage reports are off. With ElevenLabs live dictation, microphone audio goes to ElevenLabs as you speak.</p>
             <p>You can also turn reporting off by setting <code>SCARLET_TELEMETRY_ENABLED=false</code> before starting Scarlet.</p>
             <details>
-              <summary className="cursor-pointer">All tracked feature names</summary>
+              <summary className="fold"><Icon name="chevron" size={12} />All tracked feature names</summary>
               <ul className="mt-2 list-disc pl-5">{FEATURE_NAMES.map(name => <li key={name}><code>{name}</code></li>)}</ul>
             </details>
           </div>
@@ -98,7 +98,7 @@ function ModelCredit() {
   const [error, setError] = useState("");
   const url = "https://desertant.com";
   return <details className="about-credits">
-    <summary>Credits<Icon name="chevron" size={11} /></summary>
+    <summary><Icon name="chevron" size={11} />Credits</summary>
     <p>
       Filler-word detection uses <a className="underline" href={url} onClick={e => {
         e.preventDefault();

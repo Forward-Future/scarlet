@@ -136,10 +136,12 @@ export function ReportProblemCard() {
   const show = useProblemReport((s) => s.show);
   if (!isDesktop()) return null;
   return (
-    <section className="card about-telemetry" aria-labelledby="report-problem-heading">
-      <h2 id="report-problem-heading">Report a problem</h2>
-      <p>Tell the Scarlet team what went wrong. You can include diagnostic logs to help us investigate.</p>
-      <div className="mt-3"><button className="btn-primary" onClick={() => show()}>Report a problem…</button></div>
+    <section className="card about-telemetry flex flex-wrap items-center justify-between gap-x-5 gap-y-3" aria-labelledby="report-problem-heading">
+      <div className="min-w-0 flex-1 basis-72">
+        <h2 id="report-problem-heading">Report a problem</h2>
+        <p>Tell the Scarlet team what went wrong. You can include diagnostic logs to help us investigate.</p>
+      </div>
+      <button className="btn-ghost shrink-0" onClick={() => show()}>Report a problem…</button>
     </section>
   );
 }

@@ -229,14 +229,14 @@ function TaskModelRow({ type, choices, agents, missing, focus, onFocused, onChan
           value={description} maxLength={300}
           onChange={e => setDescription(e.target.value)} onBlur={saveDescription} onKeyDown={onFieldKeyDown} />
       </div>
+      <button type="button" className="btn-icon task-model-delete" aria-label={`Delete ${shownName}`} title={`Delete ${shownName}`} onClick={onDelete}>
+        <Icon name="x" size={12} />
+      </button>
       <div className="task-model-pick">
         <TaskModelPicker id={`task-model-${type.id}`} label={`Model for ${shownName}`} value={type.model}
           effort={type.effort} serviceTier={type.serviceTier} choices={choices} agents={agents}
           missing={missing} onChange={next => onChange({ model: next.model, effort: next.effort, serviceTier: next.serviceTier })} />
       </div>
-      <button type="button" className="btn-icon task-model-delete" aria-label={`Delete ${shownName}`} title={`Delete ${shownName}`} onClick={onDelete}>
-        <Icon name="x" size={12} />
-      </button>
     </li>
   );
 }

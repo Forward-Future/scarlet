@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { expectDownloadMenu } from "../../test/updateMenu";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -843,6 +844,9 @@ it("opens the Updates page from Projects without restarting", async () => {
     expect(shortcut().textContent).toBe("Update Scarlet 60%");
     expect(shortcut().getAttribute("aria-description")).toBe("Preparing Scarlet update · 60%");
     expect(shortcut().querySelector(".update-button-ring")).not.toBeNull();
+    await act(async () => { shortcut().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
+    expectDownloadMenu(60);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
 
     status.mockResolvedValue({ ready: revision, building: null });
     await act(async () => refreshUpdateStatus());

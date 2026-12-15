@@ -91,23 +91,23 @@
 [data-workspace] .composer-aim:has(.composer-aim-words[aria-expanded="true"]) > .composer-aim-clear { margin-block: -2px; }
 
 /* Keep the reply box and choices within reach when the question is longer than the window. */
-[data-workspace] .composer-ask { display: flex; flex-direction: column; max-height: 40vh; overflow-y: auto; min-width: 0; margin-bottom: calc(-1 * var(--model-row-gap, 9px)); padding: 10px 12px 11px;
-  border: 1px solid color-mix(in srgb, var(--color-warn) 25%, var(--color-panel)); border-bottom: 0;
+[data-workspace] .composer-ask { display: flex; flex-direction: column; max-height: 40vh; overflow-y: auto; min-width: 0; margin-bottom: calc(-1 * var(--model-row-gap, 9px)); padding: 10px 13px 11px;
+  border: 1px solid var(--composer-border, #2c2c2e); border-bottom: 0; transition: border-color .14s ease;
   border-radius: 12px 12px 0 0; background: color-mix(in srgb, var(--color-warn) 3%, var(--color-panel)); }
 [data-workspace] .composer-ask + :is(.composer-aim-line, .composer-files) { border-radius: 0; }
 [data-workspace] .composer-model-notice { display: flex; align-items: center; gap: 7px; min-width: 0;
-  margin-bottom: calc(-1 * var(--model-row-gap, 9px)); padding: 7px 11px 8px;
-  border: 1px solid color-mix(in srgb, var(--color-warn) 24%, var(--color-panel)); border-bottom: 0;
+  margin-bottom: calc(-1 * var(--model-row-gap, 9px)); padding: 7px 13px 8px;
+  border: 1px solid var(--composer-border, #2c2c2e); border-bottom: 0; transition: border-color .14s ease;
   border-radius: 12px 12px 0 0; background: color-mix(in srgb, var(--color-warn) 4%, var(--color-panel));
-  font-size: 11.5px; line-height: 1.35; color: var(--color-warn); }
+  font-size: var(--text-detail); line-height: 1.35; color: var(--color-warn); }
 [data-workspace] .composer-model-notice + :is(.composer-aim-line, .composer-files) { border-radius: 0; }
 [data-workspace] .composer-model-notice-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-[data-workspace] .composer-model-notice-action { flex: none; font-size: 11.5px; color: var(--color-warn); }
+[data-workspace] .composer-model-notice-action { flex: none; font-size: var(--text-detail); color: var(--color-warn); }
 [data-workspace] .request-limit-hint { display: flex; align-items: center; gap: 7px; margin-top: 4px; padding: 6px 5px 2px 0;
   border-top: 1px solid var(--color-seam); font-size: 11.5px; line-height: 1.35; color: var(--color-muted); }
 [data-workspace] .request-limit-hint .simple-link { margin-left: auto; font-size: inherit; color: var(--color-fg); }
 .composer-blocked-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 4px; }
-[data-workspace] .composer-ask-head { flex: none; display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 11.5px; color: var(--color-warn); }
+[data-workspace] .composer-ask-head { flex: none; display: flex; align-items: center; gap: 7px; min-width: 0; font-size: var(--text-detail); color: var(--color-warn); }
 [data-workspace] .composer-ask-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--color-warn); }
 [data-workspace] .composer-ask-label { flex: 1 1 auto; display: inline-flex; align-items: center; flex-wrap: nowrap; gap: 4px; min-width: 0; overflow: hidden; white-space: nowrap; }
 [data-workspace] .composer-ask-subject { display: inline-flex; align-items: center; gap: 5px; min-width: 0; color: var(--color-fg); }
@@ -126,7 +126,7 @@
 [data-workspace] .composer-ask-subject-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 [data-workspace] .composer-ask-time { flex: none; font-size: 11px; font-family: var(--font-time); color: var(--color-dim); font-variant-numeric: tabular-nums; }
 [data-workspace] .composer-ask-count { flex: none; font-variant-numeric: tabular-nums; }
-[data-workspace] .composer-ask-open { flex: none; font-size: 11.5px; }
+[data-workspace] .composer-ask-open { flex: none; font-size: var(--text-detail); }
 [data-workspace] .composer-ask-clear { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; margin: -3px -5px -3px 0; padding: 0; border: 0;
   border-radius: 5px; background: none; color: var(--color-dim); cursor: pointer; }
 [data-workspace] .composer-ask-clear:hover:not(:disabled) { background: var(--color-line); color: var(--color-fg); }
@@ -153,29 +153,30 @@
 [data-workspace] .queue-bubble-text { font-size: 15px; line-height: 1.52; }
 [data-workspace] .simple-msg.from-scarlet p,
 [data-workspace] .req-say:not(.is-yours, .is-quiet, .is-note, .is-bad) { color: #c8c8c8; line-height: 1.6; }
+[data-workspace] .simple-msg.from-scarlet.is-failed > p.said { color: var(--color-bad); }
 [data-workspace] .simple-header h1 { letter-spacing: -.01em; }
 
 /* Anchor to the header so the report fits even at the sidebar's minimum width. */
 [data-workspace] .simple-header:has(.project-usage) { z-index: 40; }
 [data-workspace] .project-usage {
-  position: absolute; top: calc(100% - 6px); right: 12px; width: min(372px, 100% - 24px);
+  position: absolute; top: calc(100% - 4px); right: 12px; width: min(372px, 100% - 24px);
   display: flex; flex-direction: column; max-height: min(75dvh, 560px); outline: none;
-  padding: 15px 17px 14px; border-radius: 10px; border: 1px solid var(--color-line); background: var(--color-raised);
-  box-shadow: 0 12px 30px #0008, 0 2px 7px #0003; font-size: 12px; line-height: 18px; color: var(--color-muted);
+  padding: 15px 17px 14px; border-radius: 10px; border: 1px solid var(--color-line); background: var(--color-panel);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 40%); font-size: 12px; line-height: 18px; color: var(--color-muted);
   font-variant-numeric: tabular-nums; text-align: left;
 }
 [data-workspace] .project-usage-title { display: flex; align-items: center; justify-content: space-between; }
-[data-workspace] .project-usage-title h2 { font-size: 14px; line-height: 20px; font-weight: 600; color: var(--color-fg); }
+[data-workspace] .project-usage-title h2 { font-size: 13px; line-height: 20px; font-weight: 600; letter-spacing: -.01em; color: var(--color-fg); }
 [data-workspace] .project-usage dl { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; margin: 17px 0 16px; }
 [data-workspace] .project-usage dd { margin-top: 3px; color: var(--color-fg); font-size: 19px; line-height: 24px; font-weight: 550; letter-spacing: -.025em; }
 [data-workspace] .project-usage-requests { min-height: 0; overflow-y: auto; overscroll-behavior: contain; border-top: 1px solid var(--color-line); }
 [data-workspace] .project-usage table { width: 100%; text-align: right; }
-[data-workspace] .project-usage thead { position: sticky; top: 0; z-index: 1; background: var(--color-raised); }
+[data-workspace] .project-usage thead { position: sticky; top: 0; z-index: 1; background: var(--color-panel); }
 [data-workspace] .project-usage :is(th, td) { font-weight: 400; white-space: nowrap; padding: 6px 0 6px 14px; }
 [data-workspace] .project-usage th:first-child { width: 100%; max-width: 0; padding-left: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; }
-[data-workspace] .project-usage thead th { font-size: 11.5px; font-weight: 500; padding-top: 12px; }
+[data-workspace] .project-usage thead th { font-size: var(--text-detail); font-weight: 500; padding-top: 12px; }
 [data-workspace] .project-usage tbody { color: var(--color-fg); }
-[data-workspace] .project-usage-note { font-size: 11.5px; line-height: 16px; margin-top: 9px; padding-top: 11px; border-top: 1px solid var(--color-line); }
+[data-workspace] .project-usage-note { font-size: var(--text-detail); line-height: 16px; margin-top: 9px; padding-top: 11px; border-top: 1px solid var(--color-line); }
 [data-workspace] .simple-rail[data-narrow] .project-usage { padding: 13px 12px; }
 [data-workspace] .simple-rail[data-narrow] .project-usage dd { font-size: 16px; }
 
@@ -500,7 +501,7 @@
 [data-workspace] .review-work-elapsed {
   display: inline-flex; align-items: center; gap: 5px; flex: none;
   font-family: var(--font-time); font-variant-numeric: tabular-nums;
-  font-size: 12px; line-height: 18px; font-weight: 400; color: var(--color-dim);
+  font-size: inherit; line-height: inherit; font-weight: 400; color: var(--color-dim);
   white-space: nowrap;
 }
 [data-workspace] .review-work-dot { color: var(--color-dim); opacity: .65; }

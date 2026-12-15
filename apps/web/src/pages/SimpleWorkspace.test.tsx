@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { expectDownloadMenu } from "../../test/updateMenu";
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useLocation } from "react-router-dom";
@@ -5427,15 +5428,15 @@ it("keeps Caching visible beside the update ring and shows download progress on 
   expect(shortcut.querySelector(".update-button-ring")).not.toBeNull();
   expect(shortcut.getAttribute("aria-description")).toBe("Downloading Scarlet v1.5.0 · 42%");
   await act(async () => shortcut.focus());
-  expect(document.querySelector(".button-tip")?.textContent).toBe("Downloading Scarlet v1.5.0 · 42%");
-  await act(async () => shortcut.blur());
-  expect(document.querySelector(".button-tip")).toBeNull();
+  expectDownloadMenu(42);
+  await act(async () => mediaButton().focus());
+  expect(document.querySelector('[role="menu"][aria-label="Update Scarlet"]')).toBeNull();
+  await act(async () => mediaButton().blur());
   await act(async () => { shortcut.dispatchEvent(new PointerEvent("pointerover", { bubbles: true })); });
-  expect(document.querySelector(".button-tip")?.textContent).toBe("Downloading Scarlet v1.5.0 · 42%");
+  expectDownloadMenu(42);
   await click(shortcut);
   expect(document.querySelector(".button-tip")).toBeNull();
-  expect(document.querySelector('[role="menu"] [role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("42");
-  expect(document.querySelector('[role="menu"] button')).toBeNull();
+  expectDownloadMenu(42);
   await click(updateShortcut()!);
   expect(moreButton().querySelector(".needs-you")).toBeNull();
   expect(moreLine()).toBeNull();

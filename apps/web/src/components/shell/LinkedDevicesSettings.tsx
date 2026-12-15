@@ -199,7 +199,7 @@ export function LinkedDevicesSettings() {
         <Toggle checked={view.stayAwake !== false} disabled={busy} label="Stay awake for your other computers" onChange={on => void setStayAwake(on)} />
       </div>}
     </div>}
-    <ServerSetup connected={view.state === "on"} peers={view.peers} />
+    <ServerSetup account={view.account} connected={view.state === "on"} peers={view.peers} />
     {(error || view.error || readError) && <div className="px-5 pb-3.5"><InlineError>{error || view.error || readError}</InlineError></div>}
     <div className="linked-footer" role="status">
       <div className="flex items-center gap-2.5 min-w-0">

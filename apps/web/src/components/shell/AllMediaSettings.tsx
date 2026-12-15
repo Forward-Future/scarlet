@@ -171,7 +171,7 @@ export function AllMediaSettings() {
       </div>
       <div className="all-media-total">
         {everyFile.length > 0 && <span>{filesLine(everyFile)}</span>}
-        <button type="button" className="btn-quiet text-[12px] py-1 px-2" onClick={refreshAll}>Refresh</button>
+        <button type="button" className="btn-quiet text-[12px] py-1 px-2 -mr-2" onClick={refreshAll}>Refresh</button>
       </div>
     </div>
     <div className="all-media-list">

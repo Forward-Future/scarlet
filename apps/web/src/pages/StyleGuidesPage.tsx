@@ -242,7 +242,7 @@ export function StyleGuidesPage() {
 
         <div className={styleGuides.length > 0 ? "mt-6" : "mt-5"}>
           <div className="flex items-baseline justify-between gap-2 mb-3">
-            <h3 className="font-medium">Built-in styles</h3>
+            <h3 className="text-[15px] leading-tight font-semibold tracking-[-.02em]">Built-in styles</h3>
             <span className="text-[12px] text-dim">Start from a preset and customize it in chat</span>
           </div>
           <InlineError>{addError}</InlineError>

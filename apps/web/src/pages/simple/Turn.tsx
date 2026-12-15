@@ -89,14 +89,16 @@ function ChangeReply({ thread, entry, actions }: { thread: Thread; entry: Extrac
   // A dialogue pass's calls are counted on the thread's summary card and made in the card on the timeline.
   const pass = pending && isDialoguePass(change);
   const reviewing = actions.reviewingId === change.id;
-  return <div className="simple-msg from-scarlet">
+  return <div className={`simple-msg from-scarlet${change.state === "failed" ? " is-failed" : ""}`}>
     <span className="simple-who">Scarlet</span>
     {/* A suggestion still waiting has no Play link under it: its one line is the control, led by the play mark. */}
     {pending && !pass ? <button type="button" className={reviewing ? "simple-suggest is-on" : "simple-suggest"} aria-pressed={reviewing}
       title={reviewing ? "Stop showing this suggestion" : "Play this suggestion"} onClick={letGo(() => reviewing ? actions.stopShowing() : actions.review(change))}>
       <Icon name="play" size={11} /><span title={entry.text}>{entry.text}</span></button> : <Said text={entry.text} />}
     {/* An edit whose version couldn't be prepared can be reported from here, with what went wrong. */}
-    {change.state === "failed" && <ReportLink className="simple-link" about={change.error ? `${entry.text}\n${change.error}` : entry.text} />}
+    {change.state === "failed" && <div className="mt-2.5">
+      <ReportLink className="simple-link" about={change.error ? `${entry.text}\n${change.error}` : entry.text} />
+    </div>}
   </div>;
 }
 

@@ -8,7 +8,7 @@ import { useProjectStore } from "../../stores/project";
 import { useStyleGuidesStore } from "../../stores/styleGuides";
 import { useUiStore } from "../../stores/ui";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
-import { ConfirmDialog, DotList, Drawer, Field, InlineError, Spinner } from "../ui/primitives";
+import { ConfirmDialog, DotList, Drawer, Field, Icon, InlineError, Spinner } from "../ui/primitives";
 import { SyncStatus } from "../ui/SyncStatus";
 import { versionDisplayName } from "./VersionSwitcher";
 import { announceProjectTrashed } from "./TrashUndo";
@@ -122,10 +122,13 @@ function OpenProjectSettings({ project, onDeleted }: { project: Project; onDelet
           <input id="ps-name" className="field" value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
         <details className="mb-3" open={moreOpen} onToggle={e => setMoreOpen(e.currentTarget.open)}>
-          <summary className="cursor-pointer text-xs">
-            <strong>More options</strong>
-            <span className="ml-2 text-muted tnum">
-              <DotList items={[aspect === "custom" ? "Custom" : aspect, `${targetSize.width}×${targetSize.height}`, fpsLabel(fps)]} />
+          <summary className="fold text-xs">
+            <Icon name="chevron" size={12} />
+            <span className="min-w-0">
+              <strong className="font-medium">More options</strong>
+              <span className="ml-2 text-muted tnum">
+                <DotList items={[aspect === "custom" ? "Custom" : aspect, `${targetSize.width}×${targetSize.height}`, fpsLabel(fps)]} />
+              </span>
             </span>
           </summary>
           <div className="mt-4">
@@ -162,7 +165,7 @@ function OpenProjectSettings({ project, onDeleted }: { project: Project; onDelet
           </div>
         </details>
         <InlineError>{err}</InlineError>
-        <div className="flex justify-end gap-2 mt-2">
+        <div className="flex justify-end gap-2 mt-5">
           <button type="button" className="btn-ghost" disabled={busy} onClick={close}>
             Cancel
           </button>
@@ -188,21 +191,21 @@ function OpenProjectSettings({ project, onDeleted }: { project: Project; onDelet
                 )}
               </div>
               {project.styleGuide && (
-                <p className="text-fg text-[12.5px] mb-1.5 [overflow-wrap:anywhere]">
+                <p className="text-fg text-description mb-1.5 [overflow-wrap:anywhere]">
                   Project style: <span className="font-medium">{project.styleGuide.name}</span>
                 </p>
               )}
               {defaultGuide ? (
-                <p className="text-muted text-[12.5px] mb-2 [overflow-wrap:anywhere]">
+                <p className="text-muted text-description mb-3 [overflow-wrap:anywhere]">
                   Default style <span className="font-mono text-fg">@{defaultGuide.name}</span>
                   {defaultGuide.description ? ` — ${defaultGuide.description}` : ""}. Applies to captions, graphics, transitions, sounds, and color; type <span className="font-mono text-fg">@name</span> in chat to switch.
                 </p>
               ) : styleGuides.length > 0 ? (
-                <p className="text-muted text-[12.5px] mb-2">
+                <p className="text-muted text-description mb-3">
                   Type <span className="font-mono text-fg">@name</span> in chat to apply a style to captions, graphics, transitions, sounds, and color, or mark one as Default.
                 </p>
               ) : (
-                <p className="text-muted text-[12.5px] mb-2">
+                <p className="text-muted text-description mb-3">
                   Set up captions, graphics, transitions, sounds, and color once to reuse across your projects.
                 </p>
               )}
@@ -220,7 +223,7 @@ function OpenProjectSettings({ project, onDeleted }: { project: Project; onDelet
       </div>
       <div className="mt-6 pt-4 border-t border-line">
         <div className="eyebrow mb-2">Trash</div>
-        <p className="text-muted mb-2">Moving to Trash hides the project for 30 days. Restore it from the Projects page with everything in it; after 30 days it is deleted for good.</p>
+        <p className="text-muted mb-3">Moving to Trash hides the project for 30 days. Restore it from the Projects page with everything in it; after 30 days it is deleted for good.</p>
         <button className="btn-danger" onClick={() => setConfirm(true)}>
           Move to Trash
         </button>

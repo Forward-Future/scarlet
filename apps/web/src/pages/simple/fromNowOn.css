@@ -13,14 +13,14 @@
 [data-workspace] .from-now-on-words { flex: 1; min-width: 0; }
 [data-workspace] .from-now-on-ask { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--color-fg); }
 [data-workspace] .from-now-on-ask > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-[data-workspace] .from-now-on-ask > small { flex: none; font-size: 11.5px; font-weight: 400; color: var(--color-dim); font-variant-numeric: tabular-nums; }
+[data-workspace] .from-now-on-ask > small { flex: none; font-size: 12px; font-weight: 400; color: var(--color-dim); font-variant-numeric: tabular-nums; }
 [data-workspace] :is(.from-now-on-for, .from-now-on-rule) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
   margin: 1px 0 0; font-size: 13px; line-height: 18px; color: var(--color-muted); overflow-wrap: anywhere; text-wrap: pretty; }
 [data-workspace] .from-now-on-rule { -webkit-line-clamp: 4; width: 100%; padding: 0; border: 0; background: none; font-family: inherit; text-align: left; cursor: pointer; }
 [data-workspace] .from-now-on-rule:is(:hover, :focus-visible) { color: var(--color-fg); }
 [data-workspace] .from-now-on-rule:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 2px; border-radius: 3px; }
 [data-workspace] .from-now-on-answers { display: flex; gap: 6px; margin-top: 9px; }
-[data-workspace] .from-now-on-failed { margin: 7px 0 0; font-size: 12.5px; line-height: 17px; color: var(--color-warn); overflow-wrap: anywhere; }
+[data-workspace] .from-now-on-failed { margin: 7px 0 0; font-size: 13px; line-height: 18px; color: var(--color-warn); overflow-wrap: anywhere; }
 @container (width < 380px) {
   [data-workspace] .review-rail > .from-now-on { padding-left: 20px; }
   [data-workspace] .from-now-on-picture { height: 58px; max-width: 104px; }
