@@ -36,7 +36,7 @@ const todo = "Which files have the examples for the introduction?";
 const demoChoice = "Which of the two demos should play first?";
 const verified = { id: 1, status: "verified", kind: "picture", start: 6, end: 10, evidence: "Both examples play.", todo };
 
-function prepare(resume = false, duration = 30) {
+function prepare(resume = false, duration = 30, small = false) {
   const { ctx } = app;
   const user = localUser(ctx);
   const first = edit();
@@ -49,9 +49,11 @@ function prepare(resume = false, duration = 30) {
   ] });
   proposeChange(ctx, user, projectId, { taskId: first.id, intent: "requested", description: "Assemble", skipRender: true,
     ops: [{ op: "addClip", trackId: "v1", clip: { id: "raw", kind: "media", mediaId: "cam", timelineIn: 0, sourceIn: 0, sourceOut: duration } }] });
-  submitDialogueCuts(ctx, user, projectId, { taskId: first.id, fromVersion: head().version, description: "Cut asides",
+  if (small) done(first, "Assembled");
+  const task = small ? edit() : first;
+  submitDialogueCuts(ctx, user, projectId, { taskId: task.id, fromVersion: head().version, description: "Cut asides",
     cuts: [{ start: 10, end: 14, review: false, kind: "coaching", reason: "Kept the shorter introduction." }] });
-  if (!resume) return first;
+  if (!resume) return task;
   completeTask(ctx, ctx.repos.tasks.get(first.id)!, { state: "failed", interrupted: true });
   expect(checks()).toHaveLength(0);
   const next = edit(first.id);
@@ -293,4 +295,15 @@ it.each([true, false])("combines unfinished directions and playback findings whi
     cuts: [{ start: 16, end: 16.5, review: false, kind: "retake", reason: "The sentence restarts." }],
   });
   expect(saved.changes).toMatchObject([{ state: "approved", threadId: task.id }]);
+});
+
+it("tells the editor what a small request left undone, and repairs none of it", () => {
+  const task = prepare(false, 60, true);
+  done(task, "Cut the aside");
+  const { tracks } = head();
+  done(checks()[0]!, JSON.stringify([verified]));
+  expect(app.ctx.repos.tasks.select("kind = 'edit'").filter(t => t.context.reviewRepair)).toHaveLength(0);
+  expect(head().tracks).toEqual(tracks);
+  expect(head().markers).toMatchObject([{ kind: "todo", time: 10, text: todo }]);
+  expect(checks()).toHaveLength(1);
 });
