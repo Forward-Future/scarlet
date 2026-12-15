@@ -634,6 +634,23 @@ export function checkGraphicLegibility(sample: GraphicLegibilitySample, opts: { 
   }
 }
 
+/**
+ * Words their own box ends early, in dots or at its edge, on every frame they are on. A card's source line went out as
+ * "words.filippo.io · Dec 2, 20…" (2026-12-15). Words that fit on any frame were only opening or closing.
+ */
+export function shortenedText() {
+  const seen = new Map<string, { room: number; shown?: string }>();
+  return {
+    observe(sample: GraphicLegibilitySample) {
+      for (const { text, ...box } of sample.boxedText ?? []) if (box.room > (seen.get(text)?.room ?? -1)) seen.set(text, box);
+    },
+    notes(): string[] {
+      return [...seen].filter(([, { room }]) => room < 1).slice(0, 3).map(([text, { room, shown }]) =>
+        `${quote(text)} never shows whole: ${shown !== undefined ? `its box ends it at “${shown}…”` : `its box has room for ${Math.round(room * 100)}% of it and cuts the rest`}. Fewer words or a wider box would show it all.`);
+    },
+  };
+}
+
 interface ScreenshotAssetMeta {
   capture?: ScarletCaptureMeta;
   media?: ScarletMediaMeta;
@@ -1281,6 +1298,7 @@ function executePreparedGraphic(
       const assetMeta = await loadScreenshotAssetMeta(ctx, project, folder);
       const readability = createScreenshotReadabilityTracker(assetMeta, width, height);
       const parts = heldParts({ width, height });
+      const shortened = shortenedText();
 
       const noticed = new Map<string, string>();
       const notice = (key: string, message: string) => { if (!noticed.has(key)) noticed.set(key, message); };
@@ -1295,6 +1313,7 @@ function executePreparedGraphic(
         checkLegibility: (sample: GraphicLegibilitySample) => {
           checkGraphicLegibility(sample, { isCustom: !design, report: notice });
           readability.observeLegibility(sample);
+          shortened.observe(sample);
         },
         onProgress: hooks?.onProgress,
       }, () => {
@@ -1308,7 +1327,7 @@ function executePreparedGraphic(
         );
       }
       notices.push(...noticed.values());
-      const readabilityWarnings = drawn.missingFonts.length ? [] : [...readability.warnings(), ...await slicedText(ctx, project, folder, parts.held(duration), signal)];
+      const readabilityWarnings = drawn.missingFonts.length ? [] : [...readability.warnings(), ...shortened.notes(), ...await slicedText(ctx, project, folder, parts.held(duration), signal)];
       if (readabilityWarnings.length) notices.push(...readabilityWarnings);
       const identicalFrames = Boolean(design && drawn.identicalFrames);
       if (identicalFrames) notices.push(NO_MOTION);

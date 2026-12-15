@@ -1007,6 +1007,39 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     };
   };
 
+  it("measures how much of a line its own box has room for, and what shows before the dots", async () => {
+    const file = path.join(dir, "boxed-text.html");
+    const line = "position:absolute;left:10px;color:#fff;background:#111;font:400 14px/20px Menlo,monospace;overflow:hidden;";
+    await fs.writeFile(file, `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <div style="${line}top:10px;width:150px;white-space:nowrap;text-overflow:ellipsis">words.example.com · Dec 2, 2026</div>
+      <div style="${line}top:40px;width:290px;white-space:nowrap;text-overflow:ellipsis">example.com · Dec 2, 2026</div>
+      <div id="nearly" style="${line}top:95px;left:170px;white-space:nowrap;text-overflow:ellipsis">Dec 2, 2026</div>
+      <div style="${line}top:70px;width:150px;height:40px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2">Four lines of words in a box that holds only two of them</div>
+      <div style="${line}top:120px;width:150px">These words wrap as they please</div>
+      <div id="opening" style="${line}top:150px;width:40px;white-space:nowrap">Opening wide</div>
+      <script>const nearly = document.getElementById("nearly"); nearly.style.width = nearly.getBoundingClientRect().width - 0.3 + "px";
+        window.scarletSeek = t => { document.getElementById("opening").style.width = 40 + 600 * t + "px"; };</script>
+    </body></html>`);
+    const seen: GraphicLegibilitySample[] = [];
+    await renderGraphic({ htmlFile: file, width: 320, height: 180, fps: 5, duration: 0.6, output: path.join(dir, "boxed-text.mov"), autoFormat: true, pages: 1, checkLegibility: s => seen.push(s) });
+    // A third of a pixel over, and its last characters are dots: a card's date went out as "Dec 2, 20…" by 2 px (2026-12-15).
+    const shown = new Map(seen.flatMap(s => s.boxedText ?? []).map(t => [t.text, t.shown]));
+    expect(shown.get("Dec 2, 2026")).toMatch(/^Dec 2, 20?2?$/);
+    expect(shown.get("words.example.com · Dec 2, 2026")).toMatch(/^words\.example/);
+    expect(shown.get("example.com · Dec 2, 2026")).toBeUndefined();
+    const most = new Map<string, number>();
+    for (const { text, room } of seen.flatMap(s => s.boxedText ?? [])) most.set(text, Math.max(room, most.get(text) ?? 0));
+    expect(most.get("words.example.com · Dec 2, 2026")).toBeGreaterThan(0.4);
+    expect(most.get("words.example.com · Dec 2, 2026")).toBeLessThan(0.7);
+    expect(most.get("example.com · Dec 2, 2026")).toBe(1);
+    expect(most.get("Dec 2, 2026")).toBeLessThan(1);
+    expect(most.get("Four lines of words in a box that holds only two of them")).toBeLessThan(0.8);
+    expect(most.has("These words wrap as they please")).toBe(false);
+    // Its box opens as it comes in: too narrow at first, and whole after.
+    expect(most.get("Opening wide")).toBe(1);
+    expect(seen.flatMap(s => s.boxedText ?? []).some(t => t.text === "Opening wide" && t.room < 1)).toBe(true);
+  }, 60_000);
+
   it("reports bare transparent text, detached unbacked split crops, and invisible highlights while passing backed cards and visible highlights", async () => {
     const darkPng = path.join(dir, "dark-page.png");
     const lightPng = path.join(dir, "light-page.png");

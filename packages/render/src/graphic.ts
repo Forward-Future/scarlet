@@ -592,6 +592,8 @@ export interface GraphicLegibilitySample {
   flatDarkCards: Array<{ text: string; width: number; height: number }>;
   /** Floating overlay box containing only plain text (such as a typed-out quote, arrow box, or word list) with no real screenshot, photo, or drawn visual. */
   plainTextCards: Array<{ width: number; height: number; lines: number; words: number; text: string; reason: "quote-box" | "arrow-box" | "text-only-card" }>;
+  /** Text in a box that ends what doesn't fit in dots or at its edge, the share of it the box has room for (1 when it fits), and what shows before the dots. */
+  boxedText?: Array<{ text: string; room: number; shown?: string }>;
 }
 
 const LEGIBILITY_SAMPLES = String.raw`(() => {
@@ -1451,7 +1453,38 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
     }
   }
 
-  return { unbackedText, unbackedImageStrips, skinnyImageCrops, smallTextImages, invisibleHighlights, bareArrowTextCards, flatDarkCards, plainTextCards };
+  // 7. Text whose own box ends it early: dots, a line clamp, or one long line past the edge.
+  const boxedText = [];
+  for (const el of all) {
+    if (boxedText.length >= 24) break;
+    const own = el instanceof HTMLElement ? [...el.childNodes].filter(n => n.nodeType === 3 && n.data.trim()) : [];
+    if (!own.length) continue;
+    const s = getStyle(el);
+    if (s.visibility !== "visible" || !(el.clientWidth > 8) || !(el.clientHeight > 4)) continue;
+    const oneLine = s.overflowX !== "visible" && /^(?:nowrap|pre)$/.test(s.whiteSpace);
+    const clamped = s.overflowY !== "visible" && /^\d+$/.test(s.webkitLineClamp || "");
+    if ((!oneLine && !clamped) || getEffOp(el) < 0.5) continue;
+    const tidy = words => words.trim().replace(/\s+/g, " ").slice(0, 120);
+    const over = (needs, has) => needs > has + 2 ? has / needs : 1;
+    let room = Math.min(oneLine ? over(el.scrollWidth, el.clientWidth) : 1, clamped ? over(el.scrollHeight, el.clientHeight) : 1), shown;
+    // Dots replace the end of a line that is over by any part of a pixel. Its words then have a second, shorter box: what shows.
+    for (const node of oneLine && s.textOverflow !== "clip" ? own : []) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const [whole, left] = range.getClientRects();
+      if (!left || !(left.width < whole.width) || Math.abs(left.top - whole.top) > 1 || Math.abs(left.left - whole.left) > 1) continue;
+      let end = node.data.length;
+      while (end && (range.setEnd(node, end), range.getClientRects()[0]?.width > left.width + 0.5)) end--;
+      range.setStart(el, 0);
+      room = Math.min(room, left.width / whole.width, 0.99);
+      shown = tidy(range.toString());
+      break;
+    }
+    boxedText.push({ text: tidy(el.textContent), room: Math.floor(room * 100) / 100, ...(shown !== undefined && { shown }) });
+  }
+
+  return { unbackedText, unbackedImageStrips, skinnyImageCrops, smallTextImages, invisibleHighlights, bareArrowTextCards, flatDarkCards, plainTextCards,
+    ...(boxedText.length && { boxedText }) };
 })()`;
 
 /** The pictures in view on a frame, and when that frame is, in seconds. A frame that changes nothing isn't sampled again. */

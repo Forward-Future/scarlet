@@ -303,6 +303,25 @@ describe.skipIf(!hasChrome())("graphics", () => {
     } finally { vi.restoreAllMocks(); await rm(work, { recursive: true }); }
   });
 
+  // A card's source line went out as "words.filippo.io · Dec 2, 20…" and nothing said so (2026-12-15).
+  it("says which words a card cuts short with dots, and keeps quiet about words that fit or only open", async () => {
+    const work = await mkdtemp(join(dir, "cut-short-"));
+    try {
+      const card = (name: string, width: number, css = "") => writeFile(join(work, `${name}.html`), `<!doctype html><style>${css}</style><body style="margin:0;background:#101010;color:#f4f4f4;font:16px Helvetica,Arial,sans-serif">
+        <div class="source" style="position:absolute;left:20px;top:20px;width:${width}px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">words.example.com · Dec 2, 2026</div></body>`);
+      await Promise.all([card("short", 160), card("whole", 280), card("opens", 280, "@keyframes open{from{max-width:0}to{max-width:280px}}.source{animation:open 1s linear both}")]);
+      const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
+      const draw = async (name: string) => {
+        const drawn = await call("graphic_render", { path: `${name}.html`, width: 320, height: 180, duration: 2, fps: 4 });
+        expect(drawn.isError, textOf(drawn)).toBeFalsy();
+        return textOf(drawn);
+      };
+      expect(await draw("short")).toMatch(/“words\.example\.com · Dec 2, 2026” never shows whole: its box ends it at “words\.example[^”]*…”\. Fewer words or a wider box would show it all\./);
+      expect(await draw("whole")).not.toContain("never shows whole");
+      expect(await draw("opens")).not.toContain("never shows whole");
+    } finally { await rm(work, { recursive: true }); }
+  });
+
   it("instantiates a saved style-guide HTML graphic via fields without sending html, reuses identical renders, revises via basedOn + fields, and imports static HTML graphics directly", async () => {
     const STEPPED_CLIP = "clip-path: polygon(100% 0, 100% 100%, 0 100%, 0 84%, 17% 84%, 17% 68%, 34% 68%, 34% 52%, 51% 52%, 51% 36%, 68% 36%, 68% 20%, 84% 20%, 84% 0);";
     const ARTICLE_TEMPLATE = `<!doctype html><html><head><title>Article</title><style>
