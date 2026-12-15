@@ -63,7 +63,7 @@ export function useTranscriptionStatus(): { active: boolean; queued: boolean; ho
     if (held && running.every(t => t.progress?.blockedBy || t.progress?.stage === "queued" || t.state === "queued")) {
       return { active: true, queued: false, hold: transcriptionHold(held.progress) };
     }
-    if (running.every(t => t.progress?.stage === "queued")) return { active: true, queued: true };
+    if (running.every(t => t.state === "queued" || t.progress?.stage === "queued")) return { active: true, queued: true };
     if (!running.some(t => t.progress && t.progress.stage !== "queued")) return { active: true, queued: false };
     const durations = new Map((media ?? []).map(m => [m.id, m.duration || 1]));
     let total = 0;
@@ -128,6 +128,9 @@ export function useMediaSummary(importing: number, importFailed = false) {
   if (job.running) activities.push({ label: "Exporting", icon: "export", progress: job.progress,
     percent: job.progress == null ? undefined : pct(job.progress) });
   if (caching.active) activities.push({ label: "Caching", icon: "stack", percent: caching.percent, progress: caching.progress });
+  if (showTranscription && !transcribing.queued && !transcribing.hold) {
+    activities.push({ label: "Transcribing", icon: "captions", progress: transcribing.progress, percent: transcribing.percent });
+  }
   if (!transfer && adding && !caching.paused) activities.push({ label: adding, icon: "plus" });
   const details = [warning, transfer?.detail, job.running ? job.description : undefined];
   const description = [
