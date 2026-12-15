@@ -91,6 +91,9 @@ it.each([
   ["POST", "/projects/p1/renders/priority"],
   ["POST", "/projects/p1/headless-export"],
   ["POST", "/hosts/register"],
+  ["POST", "/devices/install-server"],
+  ["POST", "/devices/server/computer1"],
+  ["GET", "/devices/server/computer1"],
   ["PUT", "/devices/tailnet-peers"],
   ["POST", "/devices/receive"],
   ["PUT", "/devices/receive/computer1/transfer1"],
@@ -179,6 +182,7 @@ const NOT_FEATURES = new Set([
   "POST /sign-in", "POST /sign-out", "POST /reconnect", "PUT /stay-awake", "PUT /tailnet-peers", "DELETE /peers/:x", "POST /exports/:x", "DELETE /handoffs/:x", "POST /moves", "DELETE /moves/:x/:x",
   "POST /sends", "PUT /sends/:x", "DELETE /sends/:x",
   "POST /receive", "PUT /receive/:x/:x", "DELETE /receive/:x/:x",
+  "POST /install-server",
   // Updating your other computers: each app reporting its ready update, and asking the others to restart into theirs.
   "PUT /app-update", "POST /updates/check", "POST /updates/restart",
 ]);

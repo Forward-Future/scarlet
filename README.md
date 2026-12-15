@@ -171,6 +171,8 @@ In Settings, press **⌘F** on Mac or **Ctrl+F** on Windows and Linux to find a 
 
 ### Projects and linked computers
 
+[Scarlet Server](docs/scarlet-server.md) runs on a Mac or Ubuntu computer without a display. Open **Settings → Linked computers → Set up Scarlet Server** to install it and manage it from Scarlet.
+
 - **Project tabs and grid (alpha)** · Enable this in **Settings → Advanced** to open projects in tabs and watch up to four side by side. Click a picture to switch the conversation to that project. Scarlet remembers your tabs, drafts, and playback positions across restarts.
 - **Library** · Browse active or archived projects in a grid or list, check format and disk use, and restore deleted projects from Trash for 30 days. Scarlet compresses older motion graphics without losing quality and clears old previews as the cache grows. In **Settings → Usage**, clear caches, move the library, or switch libraries.
 - **Media storage** · In **Settings → Media**, choose automatic storage, leave originals in place, or copy them into the library. Add video folders and browse **All media** by computer and project. Scarlet rechecks missing recordings when a drive reconnects. Use **Locate file** if you moved one.

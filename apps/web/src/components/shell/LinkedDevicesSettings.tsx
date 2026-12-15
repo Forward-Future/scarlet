@@ -1,3 +1,4 @@
+import { ManageServer, ServerSetup } from "./ScarletServer";
 import { trackSave } from "../../lib/pendingSaves";
 import { useEffect, useState } from "react";
 import { formatComputerProvidersLine, summarizeComputerProviders, type AgentHost, type LinkedComputer, type TailnetPeer } from "@scarlet/shared";
@@ -168,6 +169,7 @@ export function LinkedDevicesSettings() {
             {peerState === "offline" && <ReconnectButton device={peer.id} name={peer.name} className={quiet} />}
             <button type="button" className={quiet} disabled={busy} onClick={() => setRemoving(peer)}>Remove</button>
           </div>
+          {peer.managedServer && peerState === "online" && <ManageServer peer={peer} />}
         </div>;
       })}
       {!!tailnetPeers?.length && <section aria-labelledby="tailnet-heading">
@@ -197,6 +199,7 @@ export function LinkedDevicesSettings() {
         <Toggle checked={view.stayAwake !== false} disabled={busy} label="Stay awake for your other computers" onChange={on => void setStayAwake(on)} />
       </div>}
     </div>}
+    <ServerSetup connected={view.state === "on"} peers={view.peers} />
     {(error || view.error || readError) && <div className="px-5 pb-3.5"><InlineError>{error || view.error || readError}</InlineError></div>}
     <div className="linked-footer" role="status">
       <div className="flex items-center gap-2.5 min-w-0">

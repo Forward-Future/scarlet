@@ -13,7 +13,8 @@ import { localPath } from "../services/requestedMedia.js";
 import { canBrowseVideoFolders } from "./libraryAccess.js";
 import type { MediaAccess } from "./mediaImportAccess.js";
 import { fileUpload, isLink } from "../devices/sends.js";
-import { DeviceId } from "../devices/transport.js";
+import { InstallHost, installServer, ServerAction, ServerStatus } from "../devices/scarletServer.js";
+import { DeviceId, readReply } from "../devices/transport.js";
 import { Id } from "../devices/files.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { ReceiveVideos } from "../devices/videoRequests.js";
@@ -44,6 +45,20 @@ export function deviceRoutes(ctx: Ctx, access: MediaAccess) {
   };
   // Bound the live Tailscale status wait so slow helper startup (such as Windows cold boot) still reports remembered peers immediately.
   r.get("/", async c => view(c, await devices(ctx).view({ maxWaitMs: 300 })));
+  r.post("/install-server", async c => {
+    if (!c.var.editor) throw forbidden("Only the local editor can install Scarlet Server.");
+    const { host } = await jsonBody(c, InstallHost);
+    return c.json(await installServer(host));
+  });
+  r.on(["GET", "POST"], "/server/:id", async c => {
+    if (!c.var.editor) throw forbidden("Only the local editor can manage Scarlet Server.");
+    const links = devices(ctx);
+    const id = DeviceId.parse(c.req.param("id"));
+    if (!links.sameAccount(id)) throw forbidden();
+    const init = c.req.method === "POST" ? jsonRequest((await jsonBody(c, z.object({ action: ServerAction }))).action) : {};
+    const reply = await links.request(id, "/server", { ...init, signal: AbortSignal.timeout(8000) });
+    return c.json(ServerStatus.parse(await readReply(reply, 4096)));
+  });
   r.put("/tailnet-peers", async c => {
     if (!c.var.editor) throw forbidden("Only the local editor can change computer access.");
     const { id, approved } = await jsonBody(c, z.object({ id: z.string().min(1).max(256), approved: z.boolean() }));

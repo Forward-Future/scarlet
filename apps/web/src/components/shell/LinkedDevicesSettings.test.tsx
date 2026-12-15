@@ -23,6 +23,8 @@ vi.mock("../../lib/linkedDevices", () => ({
   deviceCall: vi.fn(async (path: string, method = "GET", body?: unknown) => {
     state.calls.push(method + " " + path);
     if (body !== undefined) state.bodies.push(body);
+    if (path === "/install-server") return { id: studio.id, name: "Office", authURL: "https://login.tailscale.com/a/setup" };
+    if (path.startsWith("/server/")) return { automatic: true, phase: "ready", version: "1.2.3", free: 30e9, tasks: 0, renders: 2, transcription: true };
     return path === "/sign-in" ? { ...state.view, state: "signingIn", authURL: "https://login.tailscale.com/a/abc" } : state.view;
   }),
   reconnectDevice: vi.fn(async (id?: string) => { state.calls.push("POST /reconnect " + id); return state.reconnected ?? state.view; }),
@@ -322,4 +324,27 @@ it("keeps a cold computer list visible and offers a retry on failure", async () 
   expect(text()).toContain(state.readError);
   await act(async () => button("Retry")!.click());
   expect(state.refresh).toHaveBeenCalledOnce();
+});
+
+it("installs with the chosen SSH host, opens sign-in and manages only online servers", async () => {
+  await show({ state: "on", device, peers: [{ ...studio, online: true }] });
+  expect(button("Manage Scarlet Server")).toBeUndefined();
+  expect(button("Install on server")?.disabled).toBe(true);
+  const host = el.querySelector<HTMLInputElement>("input[placeholder*='SSH']")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(host, "user@office");
+    host.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => button("Install on server")!.click());
+  expect(state.bodies).toContainEqual({ host: "user@office" });
+  expect(state.opened).toEqual(["https://login.tailscale.com/a/setup"]);
+  await show({ state: "on", device, peers: [{ ...studio, id: "other", name: "Office", online: true, managedServer: true }] });
+  expect(button("Finish Tailscale sign-in")).toBeDefined();
+  await show({ state: "on", device, peers: [{ ...studio, name: "Office", online: true, managedServer: true }] });
+  expect(text()).toContain("Office is connected");
+  await act(async () => button("Manage Scarlet Server")!.click());
+  expect(text()).toContain("30.0 GB free");
+  expect(text()).toContain("2 renders");
+  await act(async () => button("Restart server")!.click());
+  expect(state.bodies).not.toContainEqual({ action: "restart" });
 });
