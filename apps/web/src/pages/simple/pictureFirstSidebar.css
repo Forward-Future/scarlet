@@ -1,17 +1,14 @@
 /* Use the space left after the native window buttons and interface zoom. */
 [data-workspace] .simple-rail > .simple-header {
-  /* The native controls end at 78pt. Keep the back button just clear as the interface zooms. */
-  --window-buttons-inset: calc(80px / var(--interface-zoom, 1));
   container: workspace-header / inline-size;
   flex: none;
-  min-height: 48px;
   border-bottom: 0;
 }
 [data-workspace] .simple-rail > .simple-header:has([aria-expanded="true"]) { z-index: 40; }
 [data-workspace] .simple-header .simple-tools {
   flex: 1 1 0;
   justify-content: flex-end;
-  min-height: 48px;
+  min-height: var(--top-row);
 }
 /* Problems sit at the leading edge of the right-aligned tools. Opening the details never moves the list. */
 [data-workspace] .header-notice { display: flex; flex: none; }
@@ -20,7 +17,7 @@
 [data-workspace] .header-notice:not(.is-critical) > button[aria-expanded="true"] { background: var(--color-raised); }
 [data-workspace] .header-notice-panel {
   position: absolute;
-  top: 46px;
+  top: calc(var(--top-row) - 2px);
   right: 12px;
   width: min(300px, 100% - 24px);
   padding: 12px 14px;
@@ -64,7 +61,7 @@
   [data-workspace] .simple-tools:has(.header-notice) > .simple-media.is-busy { min-width: var(--tool-width); }
 }
 @container media-activities (width < 43px) {
-  .media-activity > svg { display: none; }
+  .media-activity > svg, .media-activity:not(:only-child) > svg { display: none; }
 }
 @container media-activities (width < 30px) {
   .media-activity-percent { display: none; }

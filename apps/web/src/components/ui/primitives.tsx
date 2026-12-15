@@ -281,8 +281,8 @@ export function ConfirmDialog({ open, onClose, onConfirm, title, body, confirmLa
 export function Drawer({ open, onClose, title, headerAction, children, width = 380, wrapContents, modal = true, dismissOutsideIgnore }: { open: boolean; onClose: () => void; title: string; headerAction?: ReactNode; children: ReactNode; width?: number; wrapContents?: (contents: ReactNode) => ReactNode; modal?: boolean; dismissOutsideIgnore?: string }) {
   if (!open) return null;
   const contents = <>
-    {/* Headed as the workspace's columns are: 54px tall over the faint seam, its title in their 13px semibold (studio.css). */}
-    <div className="drawer-head flex items-center justify-between gap-2 px-5 py-2.5 min-h-[54px]" data-tauri-drag-region="deep">
+    {/* Headed as the workspace's columns are: as tall as their top row over the faint seam, its title in their 13px semibold (studio.css). */}
+    <div className="drawer-head flex items-center justify-between gap-2 px-5" data-tauri-drag-region="deep">
       <h2>{title}</h2>
       <div className="flex items-center gap-2">
         {headerAction}
