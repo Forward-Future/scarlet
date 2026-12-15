@@ -13,7 +13,9 @@ Use a regular user account on Ubuntu 24.04 with systemd or a Mac with a signed-i
 ## Connect once
 
 1. In **Settings → Linked computers**, sign in to Tailscale and open **Set up Scarlet Server**.
-2. Enter an SSH alias or `user@computer` you already use without a password, then choose **Install on server**. Use a trusted host you control. Scarlet checks its existing host key. If you prefer, expand **Install from a terminal instead** and paste the command into that computer’s terminal.
+2. For automatic discovery, connect the Tailscale app on both computers with the same account. On Linux, enable [Tailscale SSH](https://tailscale.com/docs/features/tailscale-ssh) with access for your user or set up passwordless SSH to the Tailscale IP with a trusted host key. Check the Linux username beside the computer and choose **Install Scarlet**.
+
+   Alternatively, enter an SSH alias or `user@computer` you already use without a password, then choose **Install on server**. Use a trusted host you control. Scarlet checks its existing host key. If you prefer, expand **Install from a terminal instead** and paste the command into that computer’s terminal.
 3. On your desktop, open the sign-in link and approve the server with the same Tailscale account. The server uses Scarlet’s own Tailscale connection. Leave its local port 43873 private.
 4. In **New project**, choose the server in **Work from**. For an existing project use its move menu. Keep the original media available until the transfer finishes.
 

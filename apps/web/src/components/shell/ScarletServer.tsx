@@ -9,7 +9,33 @@ import { ConfirmDialog, Toggle } from "../ui/primitives";
 const quiet = "btn-quiet text-[12px] py-1 px-2";
 
 
-export function ServerSetup({ connected, peers }: { connected: boolean; peers: LinkedComputer[] }) {
+type Candidate = { id: string; name: string; ip: string; online: boolean };
+
+export function ServerSetup({ connected, peers, account }: { connected: boolean; peers: LinkedComputer[]; account?: string }) {
+  const [open, setOpen] = useState(false);
+  const [list, setList] = useState<Candidate[]>();
+  const [notice, setNotice] = useState("");
+  const [users, setUsers] = useState<Record<string, string>>({});
+  const [installing, setInstalling] = useState("");
+  const userFor = (id: string) => users[id] ?? account?.split("@")[0] ?? "";
+  useEffect(() => {
+    setList(undefined);
+    setNotice("");
+    if (!open || !connected) return;
+    let active = true;
+    let timer: number;
+    async function read() {
+      try {
+        const found = await deviceCall<Candidate[]>("/server-candidates");
+        if (active) { setList(found); setNotice(""); }
+      } catch (e) {
+        if (active) { setList([]); setNotice(errorMessage(e)); }
+      }
+      if (active) timer = window.setTimeout(read, 15000);
+    }
+    void read();
+    return () => { active = false; clearTimeout(timer); };
+  }, [open, connected, account]);
   const installCommand = serverInstallCommand(__SCARLET_VERSION__);
   const [host, setHost] = useState("");
   const [busy, setBusy] = useState(false);
@@ -18,12 +44,14 @@ export function ServerSetup({ connected, peers }: { connected: boolean; peers: L
   const [copied, setCopied] = useState(false);
   const linked = peers.find(p => p.managedServer && p.online && p.id === result?.id);
 
-  async function install() {
+  async function install(candidate?: Candidate) {
+    setInstalling(candidate?.id ?? "");
     setBusy(true);
     setError("");
     setResult(undefined);
     try {
-      const reply = await deviceCall<{ id: string; name: string; authURL?: string }>("/install-server", "POST", { host: host.trim() });
+      const reply = await deviceCall<{ id: string; name: string; authURL?: string }>("/install-server", "POST", candidate
+        ? { id: candidate.id, ip: candidate.ip, user: userFor(candidate.id).trim() } : { host: host.trim() });
       setResult(reply);
       if (reply.authURL) await desktop.openUrl(reply.authURL);
       window.dispatchEvent(new Event("scarlet:device-change"));
@@ -31,11 +59,30 @@ export function ServerSetup({ connected, peers }: { connected: boolean; peers: L
     finally { setBusy(false); }
   }
 
-  return <details className="border-t border-seam px-5 py-3 text-[13px]">
+  return <details onToggle={e => setOpen(e.currentTarget.open)} className="border-t border-seam px-5 py-3 text-[13px]">
     <summary className="cursor-pointer font-medium">Set up Scarlet Server</summary>
     <div className="mt-3 grid gap-3">
       <p className="text-muted">Keep projects on a Mac or Ubuntu computer and let it render while you work here. It can run without a display.</p>
       {!connected && <p>Sign in to Tailscale above first.</p>}
+      {connected && <div className="grid gap-2">
+        <span className="font-medium">Linux computers on Tailscale</span>
+        {!list?.length && <p className="text-muted">{notice || (list
+          ? "Sign in to Tailscale on your Linux computer with the same account to see it here."
+          : "Looking for computers…")}</p>}
+        {list?.map(item => <div key={item.id} className="flex flex-wrap items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <strong className="block truncate"><bdi>{item.name}</bdi></strong>
+            <span className="text-muted text-[12px]">{item.ip}{!item.online && " · Offline"}</span>
+          </div>
+          <input className="input w-36 border border-seam rounded-lg px-2 py-1.5" aria-label={"Linux username on " + item.name} placeholder="Linux username"
+            autoCapitalize="none" spellCheck={false} maxLength={64} disabled={busy || !item.online}
+            value={userFor(item.id)} onChange={e => setUsers({ ...users, [item.id]: e.target.value })} />
+          <button type="button" className="btn-primary" aria-label={"Install Scarlet on " + item.name}
+            disabled={busy || !item.online || !/^[a-zA-Z0-9_][\w.-]{0,63}$/.test(userFor(item.id).trim())}
+            onClick={() => void install(item)}>{busy && installing === item.id ? "Installing…" : "Install Scarlet"}</button>
+        </div>)}
+        {!!list?.length && <p className="text-muted">Check the Linux username. Use Tailscale SSH or an existing passwordless SSH connection.</p>}
+      </div>}
       <div className="grid gap-1.5">
         <label htmlFor="server-ssh">SSH destination</label>
         <span className="flex flex-wrap items-center gap-2">
@@ -43,7 +90,7 @@ export function ServerSetup({ connected, peers }: { connected: boolean; peers: L
             autoCapitalize="none" spellCheck={false} value={host} maxLength={254} disabled={busy}
             onChange={e => { setHost(e.target.value); setError(""); setResult(undefined); }} />
           <button type="button" className="btn-primary" disabled={busy || !connected || !host.trim()}
-            onClick={() => void install()}>{busy ? "Installing…" : "Install on server"}</button>
+            onClick={() => void install()}>{busy && !installing ? "Installing…" : "Install on server"}</button>
         </span>
       </div>
       <p className="text-muted">Use an existing SSH connection that works without a password. Scarlet starts automatically and updates when idle.</p>
