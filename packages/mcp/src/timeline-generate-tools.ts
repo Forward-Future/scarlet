@@ -11,6 +11,7 @@ import {
   type ProposeChangeRequest,
   type ScarletClient,
   type Task,
+  type ActiveStyleGuide,
 } from "@scarlet/shared";
 import {
   applyOps,
@@ -425,6 +426,29 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
     },
   );
 
+  /** The style whose saved caption look goes on: the one asked for, or the first of the request's styles that has one. */
+  const captionGuide = async (asked: string | undefined, style: object | undefined) => {
+    const active = (await client.activeStyleGuides?.({ projectId, taskId }).catch(withoutOnce("failed to read the active style guides for captions", { styleGuides: [] })))?.styleGuides ?? [];
+    const styled = active.filter(g => g.captionStyle && Object.keys(g.captionStyle).length > 0);
+    let guide: Pick<ActiveStyleGuide, "id" | "name" | "captionStyle"> | undefined = styled[0];
+    if (asked) {
+      const slug = asked.replace(/^@+/, "").toLowerCase(), is = (g: { id: string; name: string }) => g.id === asked || g.name.toLowerCase() === slug;
+      const library = active.some(is) ? active : (await client.styleGuides()).styleGuides;
+      guide = library.find(is);
+      if (!guide) throw new Error(`There is no style called ${asked}. The library has ${library.map(g => `@${g.name}`).join(", ") || "none"}.`);
+    }
+    const look = guide?.captionStyle && Object.keys(guide.captionStyle).length ? guide.captionStyle : undefined;
+    const others = asked ? [] : styled.slice(1).map(g => `@${g.name}`);
+    const bare = guide ?? active[0];
+    return {
+      look,
+      /** Chosen for this work, so it takes the place of the look a track already has. */
+      chosen: !!asked || styled[0]?.reason === "mentioned",
+      note: look ? `Applied caption style from @${guide!.name}${style ? " (with explicit style overrides)" : ""}.${others.length ? ` ${others.join(", ")} ${others.length > 1 ? "have caption looks" : "has a caption look"} too: styleGuideId picks one.` : ""}`
+        : !style && bare ? `Active style guide @${bare.name} has no structured captionStyle yet; pass explicit \`style\` fields if its instructions define a caption look.` : undefined,
+    };
+  };
+
   tool(
     "captions_import_srt",
     "Import plain SubRip text timed against the current edit into a new caption track. Paste the complete SRT contents. Existing tracks are preserved. When an active style guide (named with @style or the library Default) has a saved captionStyle, Scarlet applies it automatically and merges any explicit `style` fields on top.",
@@ -432,17 +456,16 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       srt: z.string().min(1).max(2_000_000),
       trackName: z.string().trim().min(1).default("Imported captions"),
       style: CaptionStyle.partial().optional(),
+      styleGuideId: z.string().optional().describe("Take the saved caption look from this style, by id or name, instead of the request's first one"),
       intent: intentInput,
       reviewGroup: reviewGroupInput,
       reason: editReasonInput,
     },
-    async ({ srt, trackName, style, intent, reviewGroup, reason }) => {
+    async ({ srt, trackName, style, styleGuideId, intent, reviewGroup, reason }) => {
       const cues = parseSubRip(srt);
       const head = (await client.workspace(projectId)).timeline;
       if (!head) throw new Error("Assemble an edit before importing timed captions.");
-      const activeGuides = (await client.activeStyleGuides?.({ projectId, taskId }).catch(withoutOnce("failed to read the active style guides for captions", { styleGuides: [] })))?.styleGuides ?? [];
-      const styledGuide = activeGuides.find(g => g.captionStyle && Object.keys(g.captionStyle).length > 0);
-      const guideStyle = styledGuide?.captionStyle;
+      const { look: guideStyle, chosen, note: guideNote } = await captionGuide(styleGuideId, style);
       const captionStyle = guideStyle || style ? { ...guideStyle, ...style } : undefined;
       const visibleCaptions = head.tracks.filter(t => t.kind === "caption" && !t.hidden);
       const editDuration = timelineDuration(head);
@@ -454,9 +477,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       };
       const result = await propose({ intent, reviewGroup, reason, description: `Import ${cues.length} timed captions`, ops: [{ op: "addTrack", track }] }, head);
       const notes: string[] = [];
-      if (styledGuide) {
-        notes.push(`Applied caption style from @${styledGuide.name}${style ? " (with explicit style overrides)" : ""}.`);
-      }
+      if (guideStyle) notes.push(guideNote!);
       if (visibleCaptions.length) {
         notes.push(`Existing visible caption track(s): ${visibleCaptions.map(t => `"${t.name}" (${t.id})`).join(", ")}. Hide one or adjust vertical position (y) if they shouldn't overlap on screen.`);
       }
@@ -480,13 +501,14 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       readingRate: z.number().finite().min(5).max(40).default(16).describe("Characters a second a viewer reads: each caption stays up until it can be read at this rate, past its last word if need be, and never into the next caption (16 when omitted). Your skill says which."),
       sentences: z.boolean().default(true).describe("End each caption with its sentence, so none carries the end of one into the start of the next (on when omitted). Your skill says which."),
       style: CaptionStyle.partial().optional(),
+      styleGuideId: z.string().optional().describe("Take the saved caption look from this style, by id or name, instead of the request's first one"),
       maxGap: z.number().finite().nonnegative().optional().describe("Longest inter-word gap within a cue, in seconds (default 0.8)."),
       destination: z.union([z.literal("new"), z.object({ replaceTrackId: z.string().min(1) })]).optional().describe("Create a new caption track or replace the cues of one named caption track."),
       trackName: z.string().optional(),
       description: z.string().min(1).default("Generate captions from the transcript"),
       reason: editReasonInput,
     },
-    async ({ intent, reviewGroup, mediaId, maxWords, maxChars, maxGap, readingRate, sentences, style, destination, trackName, description, reason }) => {
+    async ({ intent, reviewGroup, mediaId, maxWords, maxChars, maxGap, readingRate, sentences, style, styleGuideId, destination, trackName, description, reason }) => {
       const detail = await client.workspace(projectId);
       const head = detail.timeline;
       if (!head) throw new Error("The project has no timeline yet; assemble an edit before generating captions.");
@@ -496,9 +518,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
         next: "Choose destination new or supply replaceTrackId. No tracks were changed." });
       const target = typeof destination === "object" ? tracks.find(t => t.id === destination.replaceTrackId) : undefined;
       if (typeof destination === "object" && !target) throw new Error("Choose a caption track on the current version.");
-      const activeGuides = (await client.activeStyleGuides?.({ projectId, taskId }).catch(withoutOnce("failed to read the active style guides for captions", { styleGuides: [] })))?.styleGuides ?? [];
-      const styledGuide = activeGuides.find(g => g.captionStyle && Object.keys(g.captionStyle).length > 0);
-      const guideStyle = styledGuide?.captionStyle;
+      const { look: guideStyle, chosen, note: guideNote } = await captionGuide(styleGuideId, style);
       const sources = new Set(detail.project.media.filter(carriesAudio).map(m => m.id));
       const clips = captionSourceClips(head, id => sources.has(id), mediaId);
       const mediaIds = new Set(clips.map(c => c.mediaId));
@@ -544,7 +564,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       const mergedCaptionStyle = (() => {
         if (!guideStyle && !target?.captionStyle && !style) return undefined;
         // Replacing an existing track keeps its prior look unless the request explicitly named a @style or passed `style`.
-        const base = target && styledGuide?.reason !== "mentioned"
+        const base = target && !chosen
           ? { ...guideStyle, ...target.captionStyle }
           : { ...target?.captionStyle, ...guideStyle };
         return { ...base, ...style };
@@ -567,11 +587,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       const median = sortedRates.length ? sortedRates[Math.floor(sortedRates.length / 2)]! : 0;
       const fastest = [...rates].sort((a, b) => b.cps - a.cps).slice(0, 5)
         .map(r => `${r.at.toFixed(2)} s ${r.cps.toFixed(1)}/s "${r.text.replace(/\s+/g, " ").trim()}"`);
-      const styleNote = styledGuide
-        ? `\nApplied caption style from @${styledGuide.name}${style ? " (with explicit style overrides)" : ""}.`
-        : !style && activeGuides.length
-          ? `\nActive style guide @${activeGuides[0]!.name} has no structured captionStyle yet; pass explicit \`style\` fields if its instructions define a caption look.`
-          : "";
+      const styleNote = guideNote ? `\n${guideNote}` : "";
       return {
         ...result,
         content: [

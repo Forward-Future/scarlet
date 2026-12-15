@@ -21,7 +21,7 @@ import { wantsPromptSuggestion } from "./promptSuggestion.js";
 import { taskSkillContext } from "./skills.js";
 import { listTransitionPacks } from "./transitions.js";
 import { listLuts } from "./luts.js";
-import { resolvePromptStyleGuides, styleGuideAssetPaths, styleGuideEdits, styleGuidePreviewBackdropPath } from "./styleGuides.js";
+import { listStyleGuides, resolvePromptStyleGuides, styleGuideAssetPaths, styleGuideEdits, styleGuidePreviewBackdropPath } from "./styleGuides.js";
 import { pairQuestionsAndAnswers, requestAnswers, runAttempts, runRoot } from "./runAttempts.js";
 import { handOffTypes, requestOf, unavailableHandOffTypes } from "./taskModels.js";
 import { answerHandoffInstruction, recoveryInstruction, savedChanges, sinceStoppedInstruction } from "./taskRecap.js";
@@ -431,11 +431,11 @@ function graphicsContext(ctx: Ctx, project: Project, task: Task, activeSkills: r
   const attachments = (task.context.attachments ?? []).map(a => ({ ...a, mime: a.mime ?? mimeFor(a.name), path: join(ctx.paths.attachments(project.id), a.id, a.name) }));
   const guide = project.styleGuide;
   const guidePath = styleGuidePath(ctx, project.id, guide);
-  const libraryStyleGuides = resolvePromptStyleGuides(ctx, task, activeSkills);
+  const libraryStyleGuides = resolvePromptStyleGuides(ctx, task, activeSkills), fallback = listStyleGuides(ctx).find(g => g.isDefault);
   return {
     ...(attachments.length && { attachments }),
     ...(guide && { styleGuide: { name: guide.name, text: guide.text, ...(guidePath && { path: guidePath, mime: mimeFor(guidePath) }) } }),
-    ...(libraryStyleGuides.length && { libraryStyleGuides }),
+    ...(libraryStyleGuides.length && { libraryStyleGuides, ...(fallback && !libraryStyleGuides.some(g => g.id === fallback.id) && { defaultStyleGuide: { name: fallback.name } }) }),
   };
 }
 

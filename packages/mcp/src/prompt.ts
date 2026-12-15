@@ -309,6 +309,8 @@ export interface PromptContext {
   /** The project's style guide: pasted text in full, or the file it is in. */
   styleGuide?: { name: string; text?: string; path?: string; mime?: string };
   /** Library-wide style guides active for this request (via @name mention or the library Default). */
+  /** Their default, when the editor's words name other styles in its place. */
+  defaultStyleGuide?: { name: string };
   libraryStyleGuides?: Array<{
     id: string;
     name: string;
@@ -379,12 +381,13 @@ function styleGuideSection(guide: NonNullable<PromptContext["styleGuide"]>): str
 }
 
 /** Library styles named by the editor, named by an active skill, or applied by default. */
-function libraryStyleGuidesSection(guides: NonNullable<PromptContext["libraryStyleGuides"]>): string {
+function libraryStyleGuidesSection(guides: NonNullable<PromptContext["libraryStyleGuides"]>, fallback: PromptContext["defaultStyleGuide"]): string {
+  const bySkill = guides.some(g => g.reason === "skill");
   const blocks = guides.map(g => {
     const why = g.reason === "mentioned"
-      ? `Explicitly chosen for this request (@${g.name}).`
-      : g.reason === "skill" ? `A skill used for this edit names @${g.name}.`
-      : `The editor's default style (@${g.name}), which applies automatically unless another @style is named.`;
+      ? `The editor names @${g.name} in this request.${fallback ? ` Their default is @${fallback.name}: style_guide_get opens it if their words call for that one.` : ""}`
+      : g.reason === "skill" ? `A skill used for this edit names @${g.name}. Go by what that skill says about when to use it.`
+      : `The editor's default style (@${g.name}), which applies ${bySkill ? "wherever a skill's words don't give this video another style above" : "automatically unless another @style is named"}.`;
     const lines = [`## @${g.name}`, `${why} Its styleGuideId is "${g.id}".`];
     if (g.description.trim()) lines.push(`Summary: ${g.description.trim()}`);
     if (g.instructions.trim()) lines.push("", g.instructions.trim());
@@ -1179,7 +1182,7 @@ export function buildPromptParts(ctx: PromptContext): PromptParts {
   if (ctx.promptSuggestions && !ctx.handOff) systemParts.push(
     `Only when a natural next request is clear from the conversation, append a separate final line after your usual closing reply. Start it with \`${PROMPT_SUGGESTION_PREFIX} \` followed by one self-contained request about the video in the editor’s language and voice. Use plain text, at most ${PROMPT_SUGGESTION_MAX} characters. Omit it when unsure. This is an unsent draft. Never act on it or treat it as approval.`,
   );
-  if (ctx.libraryStyleGuides?.length) systemParts.push(libraryStyleGuidesSection(ctx.libraryStyleGuides));
+  if (ctx.libraryStyleGuides?.length) systemParts.push(libraryStyleGuidesSection(ctx.libraryStyleGuides, ctx.defaultStyleGuide));
 
   // Skills (typically 10k-30k tokens; placing them in the static prefix lets follow-ups and revisions reuse them cached).
   if (ctx.skills.length) {

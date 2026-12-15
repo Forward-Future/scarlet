@@ -1036,10 +1036,13 @@ export interface ResolvedPromptStyleGuide {
 }
 
 /**
- * Which library style guide(s) apply to a project editing request or hand-off:
- * 1. Any style guide explicitly named via `@slug` in the editor's message (or `context.styleGuideIds`) overrides the default.
- * 2. Otherwise, any style guide referenced via `@slug` in an active skill.
- * 3. Otherwise, the library's Default style guide (if one is set).
+ * The styles a project editing request or hand-off works from:
+ * 1. Those the editor named: picked in the message box (`context.styleGuideIds`) or typed as `@slug` in their own words.
+ * 2. Otherwise the library's Default, after any an active skill names as `@slug`. A skill can name one for some videos
+ *    only ("reviews use @matt-review"), which code can't tell, so the model gets both and goes by the skill's words.
+ *    Naming one once hid the Default, and a news video was given the look for reviews (2026-12-13).
+ * A hand-off gets what its request has. Its brief is another model's words and picks nothing: "NOT @matt-review" in one
+ * gave the helper that very style (2026-12-13).
  */
 export function resolvePromptStyleGuides(ctx: Ctx, task: Task, activeSkills: readonly Skill[]): ResolvedPromptStyleGuide[] {
   const all = listStyleGuides(ctx);
@@ -1048,12 +1051,9 @@ export function resolvePromptStyleGuides(ctx: Ctx, task: Task, activeSkills: rea
   const byId = new Map(all.map(g => [g.id, g]));
   const byName = new Map(all.map(g => [g.name.toLowerCase(), g]));
 
-  // A hand-off inherits the parent request's text/mentions too in case the parent wasn't updated before dispatch.
   const parent = isHandOff(task) && task.context.checksTaskId ? ctx.repos.tasks.get(task.context.checksTaskId) : null;
-  const messageText = [
-    task.context.reviewRepair?.asked ?? task.context.message ?? task.instruction,
-    parent ? (parent.context.reviewRepair?.asked ?? parent.context.message ?? parent.instruction) : "",
-  ].filter(Boolean).join("\n");
+  const said = (t: Task) => t.context.reviewRepair?.asked ?? t.context.message ?? (isHandOff(t) ? "" : t.instruction);
+  const messageText = `${said(task)}\n${parent ? said(parent) : ""}`;
 
   const explicitIds = [...(task.context.styleGuideIds ?? []), ...(parent?.context.styleGuideIds ?? [])];
   const fromMessage: StyleGuideRecord[] = [];
@@ -1107,10 +1107,8 @@ export function resolvePromptStyleGuides(ctx: Ctx, task: Task, activeSkills: rea
       }
     }
   }
-  if (fromSkills.length) return format(fromSkills, "skill");
-
-  const fallback = all.find(g => g.isDefault);
-  return fallback ? format([fallback], "default") : [];
+  const fallback = all.find(g => g.isDefault && !seenSkills.has(g.id));
+  return [...format(fromSkills, "skill"), ...(fallback ? format([fallback], "default") : [])];
 }
 
 /**

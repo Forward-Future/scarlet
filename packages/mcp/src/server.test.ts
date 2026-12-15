@@ -2325,6 +2325,36 @@ describe("timeline_at and captions_generate", () => {
       mock.state.extra = undefined;
     }
   });
+
+  it("takes the caption look of the style asked for when a request has more than one", async () => {
+    const before = mock.state.timeline, tl = emptyTimeline(mock.state.project.id);
+    tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 6, 0)];
+    mock.state.timeline = tl;
+    const style = (name: string, color: string) => ({ id: `sg_${name}`, name, description: "", instructions: "", captionStyle: { color }, assets: [], createdAt: "2026-12-14T10:00:00.000Z", updatedAt: "2026-12-14T10:00:00.000Z" });
+    mock.state.extra = (req, res) => {
+      if (req.path === "/style-guides/active") res.end(JSON.stringify({ styleGuides: [{ ...style("reviews", "#FF0000"), reason: "skill" }, { ...style("matt", "#FFFFFF"), reason: "default" }] }));
+      else if (req.path === "/style-guides") res.end(JSON.stringify({ styleGuides: [style("reviews", "#FF0000"), style("matt", "#FFFFFF"), style("other", "#0000FF")] }));
+      else return false;
+      return true;
+    };
+    const generate = (styleGuideId?: string) => client.callTool({ name: "captions_generate", arguments: { intent: "requested", reason: "Add captions.", destination: "new", ...(styleGuideId && { styleGuideId }) } }) as Promise<CallToolResult>;
+    const color = () => (mock.requests.filter(r => r.method === "POST" && r.path.endsWith("/changes")).at(-1)!.body as { ops: Array<{ track: { captionStyle: { color: string } } }> }).ops[0]!.track.captionStyle.color;
+    try {
+      // The first is the default, said with the others that could have been meant.
+      expect(textOf(await generate())).toContain("Applied caption style from @reviews. @matt has a caption look too: styleGuideId picks one.");
+      expect(color()).toBe("#FF0000");
+      expect(textOf(await generate("@matt"))).toContain("Applied caption style from @matt.");
+      expect(color()).toBe("#FFFFFF");
+      await generate("sg_other");
+      expect(color()).toBe("#0000FF");
+      const missing = await generate("@gone");
+      expect(missing.isError).toBe(true);
+      expect(textOf(missing)).toContain("There is no style called @gone. The library has @reviews, @matt, @other.");
+    } finally {
+      mock.state.timeline = before;
+      mock.state.extra = undefined;
+    }
+  });
 });
 
 describe("media_frame", () => {
