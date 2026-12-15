@@ -2,7 +2,7 @@
 
 Part of Scarlet's interface design record, which [AGENTS.md](../../AGENTS.md) lists. The editor chose what is written here: get their approval before changing a layout, a label or a shortcut it records, and when a design changes, change this file with it.
 
-Small text uses the system face with a little more contrast (2026-12-12). Use 12px for clip durations, search counts and other compact details, 13px for explanatory text, 14px for transcripts and gallery names, and 15px for chat and notes. Code, paths and keyboard keys keep their own treatment. The editor, player and transcript controls line up on a 48px row that can grow to fit a second line.
+Small text uses the system face with a little more contrast (2026-12-12). Use 12px for clip durations, search counts and other compact details, 13px for explanatory text, 14px for transcripts and gallery names, and 15px for chat and notes. Code, paths and keyboard keys keep their own treatment. The editor, player and transcript controls and the side panels’ headings line up on a 48px row that can grow to fit a second line. On a Mac outside full screen the top row keeps that height when the interface zooms, because the window buttons keep their size and place (2026-12-14).
 
 Click the video to play or pause. Hold it for 300 ms to play at the speed chosen for the faster playback shortcut, keeping any faster speed already in use. Release to return to the previous speed or pause if the video was paused. In Grid, a hold previews just that tile without switching projects (2026-12-13).
 

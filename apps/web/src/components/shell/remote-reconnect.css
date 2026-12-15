@@ -48,7 +48,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 54px;
+  min-height: var(--top-row);
   padding: 0 10px 0 18px;
   border-bottom: 1px solid var(--color-seam);
   color: var(--color-muted);
@@ -380,9 +380,11 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  min-height: 54px;
-  padding: 16px clamp(16px, 2vw, 28px) 4px;
+  min-height: var(--top-row);
+  padding: 0 clamp(16px, 2vw, 28px);
 }
+
+.rr-stage-topbar :is(.rr-mark-tools, .rr-project-pill, .rr-version-pill) { max-height: calc(var(--top-row) - 4px); }
 
 .rr-topbar-start {
   flex: 1 1 0;

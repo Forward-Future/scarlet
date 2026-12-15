@@ -9,7 +9,7 @@
   border-right: 1px solid var(--color-seam);
   background: var(--color-panel);
 }
-.simple-header { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 48px; padding: 0 10px 0 18px; border-bottom: 1px solid var(--color-seam); }
+.simple-header { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; min-height: var(--top-row); padding: 0 10px 0 18px; border-bottom: 1px solid var(--color-seam); }
 .simple-header h1 { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .simple-tools { display: flex; align-self: stretch; align-items: center; gap: 2px; margin-left: auto; min-width: 0; }
 .simple-tools > div { min-width: 0; }
@@ -397,7 +397,11 @@
 :is(.simple-media, .simple-more) .progress-line { left: 4px; right: 4px; bottom: 2px; }
 /* Keep simultaneous jobs on one line. Use the actual room beside the window controls. */
 .simple-header:has(.media-activities, .update-trigger) { container: workspace-header / inline-size; }
-.simple-tools > .simple-media.is-busy { flex: 0 1 auto; min-width: 78px; width: auto;
+/* Media keeps room for its percentage unless the back arrow and the other tools need it. */
+.simple-tools:has(> :nth-child(5)) { --beside-media: 164px; }
+.simple-tools:has(> :nth-child(6)) { --beside-media: 198px; }
+.simple-tools:has(> :nth-child(7)) { --beside-media: 232px; }
+.simple-tools > .simple-media.is-busy { flex: 0 1 auto; min-width: clamp(40px, 100cqi - var(--beside-media, 130px), 78px); width: auto;
   gap: 7px; padding: 3px 8px; }
 .simple-media.is-busy > svg { flex: none; }
 .media-activities { display: flex; container: media-activities / inline-size; width: 96px; min-width: 0; gap: 17px; font-size: 12px; line-height: 16px; font-weight: 500; }
@@ -430,7 +434,7 @@
 .simple-tools:has(.media-activities) > div:has(> .simple-model) { min-width: 28px; }
 .simple-rail[data-narrow] .simple-header:has(.media-activities) { gap: 2px; }
 .simple-rail[data-narrow] .simple-tools:has(.media-activities) .simple-model { padding-inline: 4px; }
-.simple-rail[data-narrow] .simple-media.is-busy { min-width: 70px; }
+.simple-rail[data-narrow] .simple-media.is-busy { min-width: clamp(40px, 100cqi - var(--beside-media, 130px), 70px); }
 /* Leave the model and usage controls accessible even beside an update and an active transfer. */
 @container workspace-header (width < 245px) {
   .simple-tools:has(.media-activities):has(.update-trigger) { gap: 0; }
@@ -473,7 +477,7 @@
 /* Learnings: the rules that wait for the editor, in a wider floating card under the header. One rule to a block:
    the rule (clicked directly to reword), then one quiet footer row with the skill picker, a folded details toggle
    (holding the source quote or decisions and any replaced skill lines), Approve, and a small × that declines. */
-.learn-panel { position: absolute; z-index: 40; top: 58px; left: 12px; width: 580px; max-width: calc(100vw - 24px); max-height: calc(100% - 74px); overflow-y: auto; padding: 14px 18px 8px;
+.learn-panel { position: absolute; z-index: 40; top: calc(var(--top-row) + 10px); left: 12px; width: 580px; max-width: calc(100vw - 24px); max-height: calc(100% - var(--top-row) - 26px); overflow-y: auto; padding: 14px 18px 8px;
   border: 1px solid var(--color-line); border-radius: 12px; background: var(--color-panel); box-shadow: 0 18px 40px rgb(0 0 0 / 45%); outline: none; }
 /* Transitions popover: same floating card under the chat header, keeping the chat rail's width. */
 .tx-panel { width: auto; max-width: none; right: 12px; display: flex; flex-direction: column; gap: 9px; padding: 11px 12px 10px; overflow: hidden; }
