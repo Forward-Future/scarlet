@@ -51,7 +51,7 @@ function runHandOffs(ctx: Ctx, task: Task): Task[] {
 }
 
 /** The ids of every attempt of the request's run and of the hand-offs it made. */
-function runTaskIds(ctx: Ctx, task: Task): string[] {
+export function runTaskIds(ctx: Ctx, task: Task): string[] {
   return [...ctx.repos.tasks.select(runAttempts(task.projectId, runRoot(task)).where, runAttempts(task.projectId, runRoot(task)).params).map(t => t.id),
     ...runHandOffs(ctx, task).map(h => h.id)];
 }
@@ -300,7 +300,7 @@ function closingEvidence(ctx: Ctx, task: Task, project: Project, head: Timeline,
     // a close watch can clear the same occurrence. Reserve room for these and for direct sound evidence.
     const audit = fromAudit.filter(l => scope.some(r => l.start <= r.end && l.end >= r.start));
     const flashes = briefPictureLeftovers(ctx, task, project, head, scope, []);
-    const direct = [...audit.filter(l => l.kind === "join" || l.kind === "readBack"), ...flashes.direct].sort(byTime);
+    const direct = [...audit.filter(l => l.kind === "join" || l.kind === "readBack" || l.kind === "slip"), ...flashes.direct].sort(byTime);
     if (purpose === "fallback") return direct.slice(0, CLOSING_LEFTOVERS_MOST);
     // The reviewer still sees the other observations. Only the problems it reports go to the editor.
     const prioritized = new Map(direct.map(l => [l.id, l]));

@@ -2440,10 +2440,12 @@ describe("task events", () => {
     const text = "Checking the switch to the second camera.";
     await client.callTool({ name: "task_log", arguments: { ...progress, text } });
     expect(mock.state.events.at(-1)).toMatchObject({ type: "log", text, data: { kind: "editor_progress", ...progress } });
-    for (const invalid of [{ stage: "All the things I will do next" }, { stage: "Titles", stageResult: "x".repeat(121) }]) {
-      const result = await client.callTool({ name: "task_log", arguments: { ...invalid, text } });
-      expect(result.isError).toBe(true);
-    }
+    expect((await client.callTool({ name: "task_log", arguments: { stage: "All the things I will do next", text } })).isError).toBe(true);
+    // A result that runs long is shortened, not sent back to be written again.
+    await client.callTool({ name: "task_log", arguments: { stage: "Titles", stageResult: `Set ${"every title the video uses ".repeat(6)}`, text } });
+    const { stageResult } = (mock.state.events.at(-1) as { data: { stageResult: string } }).data;
+    expect(stageResult).toMatch(/^Set every title the video uses/);
+    expect(stageResult.length).toBeLessThanOrEqual(120);
   });
   it("posts plain progress text with explicit per-edit references", async () => {
     const edits = [{ phrase: "leveled the dialogue", changeId: "chg_sound", spot: 1 }];

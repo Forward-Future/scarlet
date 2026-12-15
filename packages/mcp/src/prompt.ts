@@ -314,7 +314,7 @@ export interface PromptContext {
   /** What an area_check task looks at. Such a task edits no video, so its prompt is about one frame. */
   areaCheck?: { mediaId: string; at: number };
   /** What a listen_check task hears for a request whose model can't. Such a task edits no video, so its prompt is about one passage. */
-  listenCheck?: { mediaId?: string; version?: string; learnSessionId?: string; learnVideoId?: string; from: number; to: number; voice?: "me" | "other voices"; question: string };
+  listenCheck?: { mediaId?: string; version?: string; learnSessionId?: string; learnVideoId?: string; from: number; to: number; voice?: "me" | "other voices"; question: string; verbatim?: true };
   /** What a listen_check task watches instead, for a request whose model can't watch video. Its prompt is about one stretch. */
   watchCheck?: { mediaId?: string; version?: string; learnSessionId?: string; learnVideoId?: string; from: number; to: number; slow?: number; question: string };
   /** What an image_generate helper generates for a request. Such a task edits no video. */
@@ -862,6 +862,17 @@ function buildListenCheckParts(check: NonNullable<PromptContext["listenCheck"]>,
   const hear = caps.audio
     ? `${call}: each part comes back as audio in its result.`
     : `${call}: Scarlet writes the passage as a WAV file to your folder and says where. Open that file with your own file viewer to hear it.`;
+  // The closing check has the finished edit written down by ear. Asked for anything more than the words, a listener tidies
+  // them: told what to look out for, it hears that; given the transcript, it hears the transcript.
+  if (check.verbatim) return {
+    systemPrompt: [
+      "# You are writing down what is said in one passage of a video, for Scarlet, a video editor",
+      `${check.question.trim()} Write what plays, not what was meant, and put nothing right.`,
+      "Put sounds that aren't speech in [square brackets]. Add nothing else: no times, headings, summary or comments.",
+      "Only after hearing the passage, put HEARD alone on the first line and what is said on the following lines. If the file wouldn't open or you heard nobody speak, make the first line of your reply NOT HEARD and say what happened. Your reply is all that Scarlet gets.",
+    ].join("\n\n"),
+    contextMessage: `The passage is ${where}, from ${check.from} s to ${check.to} s. ${hear} Use only that tool, and edit nothing.`,
+  };
   const systemPrompt = [
     `# You are listening to one passage of ${isLearn ? "a reference video" : check.mediaId ? "a recording" : "the edit"} for Scarlet, a video editor`,
     isLearn
@@ -1354,9 +1365,9 @@ export function buildPromptParts(ctx: PromptContext): PromptParts {
       if (broader.length) {
         const chosen = broader.map(name => `/${name}`).join(", ");
         ctxLines.push(`- This request uses ${chosen}, which includes a dialogue first cut alongside other work. Complete the full scope of the editor's request and chosen ${broader.length === 1 ? "skill" : "skills"} — do not stop after the dialogue pass when they ask for more.`);
-        ctxLines.push("- When this request runs a dialogue first cut, that dialogue pass is done when dialogue_check_repeats on the current playback, within the requested scope, lists nothing you haven't settled: each repeat, silence, short piece, quiet phrase, divided sentence, join read back and picture it lists is cut or changed, kept with your reason, or staged for the editor when you doubt it.");
+        ctxLines.push("- When this request runs a dialogue first cut, that dialogue pass is done when dialogue_check_repeats on the current playback, within the requested scope, lists nothing you haven't settled: each repeat, silence, short piece, quiet phrase, divided sentence, join read back, slip and picture it lists is cut or changed, kept with your reason, or staged for the editor when you doubt it.");
       } else {
-        ctxLines.push("- The editor chose a dialogue first cut. The dialogue pass is done when dialogue_check_repeats on the current playback, within the requested scope, lists nothing you haven't settled: each repeat, silence, short piece, quiet phrase, divided sentence, join read back and picture it lists is cut or changed, kept with your reason, or staged for the editor when you doubt it. If the editor also asked for other edits in the same request, carry those out as well.");
+        ctxLines.push("- The editor chose a dialogue first cut. The dialogue pass is done when dialogue_check_repeats on the current playback, within the requested scope, lists nothing you haven't settled: each repeat, silence, short piece, quiet phrase, divided sentence, join read back, slip and picture it lists is cut or changed, kept with your reason, or staged for the editor when you doubt it. If the editor also asked for other edits in the same request, carry those out as well.");
       }
       ctxLines.push(`- Before the ${broader.length ? "dialogue " : ""}pass is done, read back what the video plays where your cuts took words out, and fix what reads wrong. Then flag, each with what could be wrong, the kinds of cut the editor asked to check, and no others: ${CHECK_IN_REASONS[ctx.checkIn ?? "balanced"]}. They asked for kinds of cut, not a number of them: when none is one of those, flag none. A doubt about how a cut sounds (a word cut off, a breath cut into, a repeat still playing) is yours to settle first: hear the edit there and fix the cut, and flag it only if it still plays wrong or you couldn't hear it. If you applied a cut whose audio join Scarlet warned it couldn't place cleanly (via unsureJoins "cut"), listen to that join or flag it if you couldn't verify it plays cleanly. A cut you already flagged or staged for them needs no second flag.`);
       const back = caps.videoFiles && caps.files ? "watch back the finished opening"

@@ -947,6 +947,18 @@ describe("buildPromptParts static-first caching split", () => {
     expect(b.contextMessage).toContain("# Work the editor gives to other models");
   });
 
+  it("asks the listener of a finished edit for the words alone, and never says what to listen for or what the transcript has", () => {
+    const caps: AgentCapabilities = { images: true, audio: false, audioFiles: true, videoFiles: true, files: true, plan: false };
+    const question = "Write down word for word everything said.";
+    const { systemPrompt, contextMessage } = buildPromptParts({ project: "", skills: [], capabilities: caps, listenCheck: { version: "v3", from: 57, to: 117, question, verbatim: true } });
+    expect(systemPrompt).toContain(question);
+    expect(systemPrompt).toContain("Add nothing else");
+    expect(systemPrompt).toContain("put HEARD alone on the first line");
+    expect(systemPrompt).not.toMatch(/transcript|editing this video|clipped|leftover/);
+    expect(contextMessage).toContain("`source_audio` with `version` v3, `from` 57 and `to` 117");
+    expect(contextMessage).not.toContain(question);
+  });
+
   it("keeps side-check systemPrompts byte-identical across different frames, passages, and timestamps", () => {
     const caps: AgentCapabilities = { images: true, audio: false, audioFiles: true, videoFiles: true, files: true, plan: false };
     const area1 = buildPromptParts({ project: "", skills: [], capabilities: caps, areaCheck: { mediaId: "m1", at: 12.5 } });

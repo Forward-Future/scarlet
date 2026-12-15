@@ -4264,6 +4264,43 @@ it("lists muttered dialogue left on the edit until it is cut out or kept with a 
   expect(afterCut.remaining).toBe(0);
 });
 
+it("lists a word a listener heard break off in the finished edit until it is cut out or kept with a reason", async () => {
+  const { ctx } = workspace;
+  const { host } = await (await api("POST", "/hosts/register", { name: "Host", platform: "test", agents: [{ id: "codex", installed: true }, { id: "gemini", installed: true }] })).json();
+  const pass = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/first-cut-dialogue", createdBy: { type: "human", name: "Editor" } });
+  await api("POST", `/hosts/${host.id}/claim`, { taskId: pass.id });
+  await micSpeech();
+  const said = "And then the big bomb dropped. All the major labs put out a statement about it today.";
+  const words = said.split(" ").map((text, i) => ({ text, start: +(1 + i * .5).toFixed(2), end: +(1.4 + i * .5).toFixed(2) }));
+  const transcript = ctx.repos.transcripts.put({ id: "mic-slip", projectId: project.id, mediaId: "mic", language: "en", provider: "whispercpp",
+    segments: [{ id: "seg", start: 1, end: words.at(-1)!.end, text: said, words }], createdAt: new Date().toISOString() });
+  ctx.repos.projects.putMedia(project.id, { id: "mic", name: "Mic", path: "mic.wav", kind: "audio", hasAudio: true, duration: 20, transcriptId: transcript.id }, "ready");
+  const version = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: pass.id, description: "Lay in the take", ops: [
+    { op: "addClip", trackId: "a1", clip: { id: "take", kind: "media", mediaId: "mic", sourceIn: .5, sourceOut: 9.5, timelineIn: 0 } }] }).change.toVersion;
+  const check = async (body: Record<string, unknown>) => (await api("POST", projectsPath() + `/tasks/${pass.id}/repeat-audit`, { version, ...body })).json();
+  // The model asks for the check: the edit is listened to beside it, and what isn't back yet is said.
+  const first = await check({ hearSeconds: 0 });
+  expect(first.slips).toBeUndefined();
+  expect(first.slipsUnheard).toEqual({ passages: 1, reason: expect.any(String) });
+  const [listen] = ctx.repos.tasks.select("kind = 'listen_check'");
+  await api("POST", `/hosts/${host.id}/claim`, { taskId: listen!.id });
+  const { from, to } = listen!.context.listenCheck!;
+  appendTaskEvent(ctx, ctx.repos.tasks.get(listen!.id)!, { type: "log", text: "", data: { kind: "helper_delivery", version, from, to, audio: true } });
+  await api("POST", `/tasks/${listen!.id}/complete`, { state: "done", summary: `HEARD\n${said.replace("All the", "All— the")}` });
+  // Every later check has it, the one after a save included.
+  const found = await check({});
+  expect(found.slipsUnheard).toBeUndefined();
+  expect(found.slips).toEqual([{ id: expect.any(String), at: 3.5, heard: "And then the big bomb dropped. All— the major labs put out a", mediaId: "mic", source: { start: 4, end: 4.4 }, word: 6 }]);
+  expect(found.remaining).toBe(first.remaining + 1);
+  // Left as it is, the final review is told of it.
+  expect(ctx.repos.tasks.get(pass.id)!.repeatAudit).toMatchObject({ remaining: found.remaining, noFindings: false,
+    left: expect.arrayContaining([{ id: found.slips[0].id, kind: "slip", start: 3.5, end: 3.9, what: "A word breaks off: “And then the big bomb dropped. All— the major labs put out a”" }]) });
+  expect((await api("POST", projectsPath() + `/tasks/${pass.id}/repeat-audit`, { version, keep: [{ id: "slip-unknown", reason: "Meant." }] })).status).toBe(400);
+  const kept = await check({ keep: [{ id: found.slips[0].id, reason: "He says it for effect." }] });
+  expect(kept.slips).toBeUndefined();
+  expect(kept.remaining).toBe(first.remaining);
+});
+
 it("lists each join that divides a sentence until it is repaired or kept with its reason, and finishes a pass that says done over one", async () => {
   const { ctx } = workspace;
   const { host } = await (await api("POST", "/hosts/register", { name: "Host", platform: "test", agents: [{ id: "codex", installed: true }] })).json();

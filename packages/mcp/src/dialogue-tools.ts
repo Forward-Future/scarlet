@@ -17,6 +17,7 @@ import {
   type ScarletToolName,
   type Task,
   type TaskEvent,
+  toolWait,
 } from "@scarlet/shared";
 import {
   CutAssessment,
@@ -133,7 +134,7 @@ export function registerDialogueTools(deps: DialogueToolsDeps) {
 
   const joinChecks = new JoinChecks(caps.resultChars);
   const scanReader = createDialogueScanReader(deps);
-  const { checkRepeats, checkedRepeats, checkedVersion, silencesAsked, piecesAsked } = createDialogueRepeatCheck(deps);
+  const { checkRepeats, checkedRepeats, checkedVersion, silencesAsked, piecesAsked } = createDialogueRepeatCheck({ ...deps, hearSeconds: toolWait(caps, 20) });
   const { passedSilences, listed, fresh, candidate, passedLeftovers, timelineAt, placeSilences, keptQuietPhrases } =
     createDialoguePartLeftovers({ ...deps, silencesAsked });
 
@@ -162,7 +163,7 @@ export function registerDialogueTools(deps: DialogueToolsDeps) {
     args => scanReader.scan(args));
 
   tool("dialogue_check_repeats",
-    `Check what the audible dialogue plays across the current timeline, kept takes and joins included. Give its version. A check that keeps nothing reads the edit as it is now; when that isn't your version, \`readInsteadOf\` names yours: use the returned \`version\` for removeRepeat. A check that keeps repeats needs the version they were heard on. Repeats, \`silences\`, \`shortPieces\`, \`quietPhrases\`, \`fragments\`, \`readBack\` and \`pictures\` count in \`remaining\`; keep any of them by its id with a short reason (it plays on, and the editor isn't shown it), and kept decisions belong to this pass. offset pages through the outstanding pairs, \`fragments\`, \`readBack\` and \`pictures\`, 25 at a time or fewer when 25 wouldn't fit in one result, with nextOffset set while any has more.
+    `Check what the audible dialogue plays across the current timeline, kept takes and joins included. Give its version. A check that keeps nothing reads the edit as it is now; when that isn't your version, \`readInsteadOf\` names yours: use the returned \`version\` for removeRepeat. A check that keeps repeats needs the version they were heard on. Repeats, \`silences\`, \`shortPieces\`, \`quietPhrases\`, \`fragments\`, \`readBack\`, \`slips\` and \`pictures\` count in \`remaining\`; keep any of them by its id with a short reason (it plays on, and the editor isn't shown it), and kept decisions belong to this pass. offset pages through the outstanding pairs, \`fragments\`, \`readBack\` and \`pictures\`, 25 at a time or fewer when 25 wouldn't fit in one result, with nextOffset set while any has more.
 
 Repeats: an independent speech reading lists repeated phrases, both occurrences in timeline seconds, with the words around them. Remove either occurrence listed under removable with dialogue_apply_cuts removeRepeat (the save checks playback again), or leave it to the editor by staging it with removeRepeat and decision review, which settles it here. A pair marked \`restart\` is a phrase played again after other words, within ${RESTART_WITHIN_SECONDS} s: \`first\` is the whole first attempt, the phrase and what followed it (\`between\`) up to where it starts again, so removing \`first\` takes out the abandoned attempt. A restart, a retake left beside its replacement and a deliberate parallel all read this way: which it is depends on the sentence, and is your call.
 
@@ -175,6 +176,8 @@ Repeats: an independent speech reading lists repeated phrases, both occurrences 
 \`fragments\`: each join that took words out of a sentence that dialogue_apply_cuts didn't place (timeline_propose or timeline_first_cut made it), and each join between pieces that don't follow on in one recording (\`moved\`: footage moved ahead or brought back, or another recording) that leaves a sentence divided, read from the dialogue scan's words where it read the recording and the transcript's elsewhere: \`before\` and \`after\`, the words played either side at \`at\` (timeline seconds); \`removedStart\` and \`removedEnd\`, the first and last \`removed\` words, between \`out\` and \`in\` in the recording (\`inMediaId\` names the recording after a moved join when it is another); \`split\`, the side whose sentence was divided (out = the words before began one, in = the words after finish one); on a moved join, \`sentenceStart\` is how the sentence after it began and \`sentenceEnd\` how the one before it goes on, in their recordings. Keep one with the sentence as it now reads, or repair it: remove the leftover words (mediaId with fromWord/toWord, counted from \`lastWord\` or \`firstWord\` when present — omitted where the transcript lacks or mis-timed that word, in which case use timeline seconds or \`out\`/\`in\`), or put back what the sentence needs with timeline_propose (\`restoreCut\` or \`adjustCut\` at \`at\`).
 
 \`readBack\`: each played join is also heard as the finished edit plays it, a few seconds either side transcribed afresh, and listed when that doesn't say what the readings above say it plays: \`heard\` and \`expected\` with ‖ at the join, \`missing\` the words beside the join the read-back didn't hear, \`extra\` those it heard there that the reading doesn't have. The transcript's word times can be wrong where the read-back's words are right: check the join, then repair it (put back what the sentence needs with timeline_propose \`restoreCut\`/\`adjustCut\` at \`at\`, or take out stray words) or keep it with what it plays. \`readBackUnread\` says why joins weren't read back.
+
+\`slips\`: words a listener heard break off as the finished edit plays, each with what plays around it. The first check of a full edit has the edit listened to while it reads; \`slipsUnheard\` counts the passages still to come, and why.
 
 \`joins\`: the same reading hears each played join letter by letter from the sound: an edge that cuts through a kept word (issue clipped: heard is what plays, expected the transcript's word) or plays a sound outside the kept words (issue fragment: a leftover take, a sigh, a breath, with keptWord, which plays whole, and keptWordAt where it starts or ends), with the side (out = before the join, in = after) and where it starts in the recording. To take a clipped word in whole, move its edge out with timeline_propose \`adjustCut\` at \`at\` (\`sourceOut\`/\`sourceIn\` or \`deltaStart\`/\`deltaEnd\`). To take a fragment out, move the edge past it toward keptWordAt; or keep it with why. \`unheardJoins\` counts, per recording, joins with a side in a language this reading can't hear, between from and to (timeline seconds): measure them with timeline_join_audit.
 
@@ -192,7 +195,7 @@ Repeats: an independent speech reading lists repeated phrases, both occurrences 
       returnFramingUnder: z.number().finite().min(0).max(10).optional().describe("Seconds at the start of the video or after a full-screen overlay ends within which a framing or zoom change is listed as returnFraming, from what your skill asks for (0 disables)"),
       holdsUnder: z.number().finite().min(0.1).max(10).optional().describe(`Shortest hold your skill allows, in seconds: a picture between two others that stays less is listed as brief (${BRIEF_PICTURE_SECONDS} when omitted), and a framing between two changes of it as cameraMotion shortHold (not listed when omitted)`) },
     async ({ version, keep, offset, silencesFrom, piecesUnder, smallTextUnder, returnFramingUnder, holdsUnder }) =>
-      json(fitRepeatPage(await checkRepeats(version, keep, offset, silencesFrom, piecesUnder, smallTextUnder, returnFramingUnder, holdsUnder), offset ?? 0, caps.resultChars ?? DEFAULT_RESULT_CHARS)));
+      json(fitRepeatPage(await checkRepeats(version, keep, offset, silencesFrom, piecesUnder, smallTextUnder, returnFramingUnder, holdsUnder, true), offset ?? 0, caps.resultChars ?? DEFAULT_RESULT_CHARS)));
 
   tool("dialogue_check_join",
     `Check dialogue removals on a timeline version before saving them; this changes nothing. Give one range, or up to 100 as \`cuts\`, each given the same way. ${cutCoordinates} Where two words run together with no pause, an edge goes at the lowest level between them when that is at room tone (${DIP_DBFS} dBFS or lower) or a trough well under the sound either side, and the removal's other edge has a pause; an edge in sound with no quiet nearby moves to the nearest such trough. A word reference keeps its exact performance; alternativeWordRanges lists other indices that leave the same transcript text, with their edge problems and dips: submit the indices of the delivery you choose. A slow check returns status "measuring", the readings done and the zero-based pendingCuts: repeat the same arguments on the returned version after retryAfterSeconds.
@@ -548,6 +551,7 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
           ...(audioRecheck.quietPhrases?.length && { quietPhrasesCount: audioRecheck.quietPhrases.length }),
           ...(audioRecheck.fragments?.length && { fragmentsCount: audioRecheck.fragments.length }),
           ...(audioRecheck.readBack?.length && { readBackCount: audioRecheck.readBack.length }),
+          ...(audioRecheck.slips?.length && { slipsCount: audioRecheck.slips.length }),
           ...(audioRecheck.joins?.length && { joinsCount: audioRecheck.joins.length }),
           ...(picturesCount && { picturesCount }),
           ...(audioRecheck.sync && { syncSummary: audioRecheck.sync.summary }),

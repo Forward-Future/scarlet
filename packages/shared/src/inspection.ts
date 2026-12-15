@@ -119,6 +119,24 @@ export interface UnheardJoins { mediaId: string; reason: string; joins: number; 
  */
 export interface ReadBackJoin { id: string; at: number; mediaId: string; out: number; in: number; inMediaId?: string; heard: string; expected: string;
   missing: string[]; extra: string[] }
+/**
+ * A word a listener heard break off as the finished edit plays. The listener is a run of its own that hasn't read the
+ * transcript and only writes down what it hears: a transcript joins a false start to the line said after it, and a
+ * model that has read it hears it that way too (the start of “All— the major AI labs” passed the editing model, its
+ * closing check and the final review in three edits of one recording, 2026-12-15).
+ */
+export interface HeardSlip {
+  id: string;
+  /** Where it plays, in timeline seconds. */
+  at: number;
+  /** What was written down around it. The word it breaks off on ends in a dash. */
+  heard: string;
+  mediaId: string;
+  /** Where it is in its recording: the word, or the space between the words either side when the transcript lacks it. */
+  source: TimeRange;
+  /** The word's index in the recording's transcript, when the transcript has it. */
+  word?: number;
+}
 export interface RepeatAuditResult {
   version: string;
   /** The version the check named, when the edit had moved on from it and the check read the current one instead. */
@@ -132,6 +150,10 @@ export interface RepeatAuditResult {
   shortPieces?: ShortPiece[];
   /** Spoken phrases still playing that are much quieter than the speech beside them (muttered dialogue or aside), that the pass has neither cut nor kept. They count in `remaining`. */
   quietPhrases?: QuietDialogue[];
+  /** Words a listener heard break off as the edit plays, that the pass has neither cut nor kept. They count in `remaining`. */
+  slips?: HeardSlip[];
+  /** How many passages of the edit no listener has written down yet, and why. */
+  slipsUnheard?: { passages: number; reason: string };
   /**
    * Joins that divide a sentence and that the pass has neither repaired nor kept, 25 from `offset`: a stray word, a
    * sentence cut off, or a join that reads whole. They count in `remaining`.
@@ -215,6 +237,11 @@ export const RepeatAuditRequest = z.object({
    * when it can't hear. The check then lists the joins it hasn't heard the edit play (`notHeard`).
    */
   listenSeconds: z.number().finite().positive().max(600).optional(),
+  /**
+   * How long this call may wait, in seconds, for a listener to write down the finished edit (`slips`). Omitted, it lists
+   * what was already heard and starts nothing: the check Scarlet runs after a save.
+   */
+  hearSeconds: z.number().finite().nonnegative().max(240).optional(),
   /** What the picture does on `version`, read beside the dialogue: the check counts what isn't kept. */
   pictures: z.object({ version: z.string().min(1), findings: z.array(PictureCheckFinding).max(500) }).optional(),
 });

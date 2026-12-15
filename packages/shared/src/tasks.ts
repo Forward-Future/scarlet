@@ -109,7 +109,7 @@ export const CLOSING_LEFTOVERS_MOST = 80;
  */
 export const ClosingLeftover = z.object({
   id: z.string().min(1),
-  kind: z.enum(["repeat", "join", "readBack", "fragment", "shortPiece", "quietPhrase", "silence", "picture"]),
+  kind: z.enum(["repeat", "join", "readBack", "fragment", "shortPiece", "quietPhrase", "silence", "slip", "picture"]),
   start: z.number().finite().nonnegative(),
   end: z.number().finite().nonnegative(),
   what: z.string().min(1).max(400),
@@ -239,8 +239,9 @@ export const Task = z.object({
       /**
        * The passage a listen_check task hears, and what the request that asked wants to know of it: a recording in its own
        * seconds (`mediaId`), the edit as the viewer hears it in timeline seconds (`version`), or a Learn reference video.
+       * `verbatim` when it only writes down what is said, for the closing check (`HeardSlip`).
        */
-      listenCheck: z.object({ mediaId: Id.optional(), version: Id.optional(), learnSessionId: Id.optional(), learnVideoId: Id.optional(), from: Seconds, to: Seconds, voice: z.enum(["me", "other voices"]).optional(), question: z.string().min(1).max(2000) }).optional(),
+      listenCheck: z.object({ mediaId: Id.optional(), version: Id.optional(), learnSessionId: Id.optional(), learnVideoId: Id.optional(), from: Seconds, to: Seconds, voice: z.enum(["me", "other voices"]).optional(), question: z.string().min(1).max(2000), verbatim: z.literal(true).optional() }).optional(),
       /** What a listen_check watches instead, for a request whose model can't watch video: a recording's stretch, the edit's (`version`), or a Learn reference video. */
       watchCheck: z.object({ mediaId: Id.optional(), version: Id.optional(), learnSessionId: Id.optional(), learnVideoId: Id.optional(), from: Seconds, to: Seconds, slow: z.number().int().min(1).max(WATCH_SLOWEST).optional(), question: z.string().min(1).max(2000) }).optional(),
       /** What an image_generate helper produces for the request in `checksTaskId`. */

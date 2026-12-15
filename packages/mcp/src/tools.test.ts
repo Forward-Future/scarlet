@@ -2120,6 +2120,26 @@ describe("hearing and seeing the edit itself", () => {
     } finally { await deaf.close(); }
   });
 
+  it("has the finished edit listened to on the check it asks for, and explains the slips once", async () => {
+    const slip = { id: "slip-1", at: 12.3, heard: "the big bomb dropped. All— the major labs", mediaId: "cam", source: { start: 90, end: 90.2 }, word: 41 };
+    mock.state.extra = (req, res) => req.path.endsWith("/repeat-audit")
+      ? reply(res, { version: (req.body as { version: string }).version, heard: 0, staged: 0, remaining: 1, repeats: [], slips: [slip], slipsUnheard: { passages: 2, reason: "Check again." } }) : false;
+    mock.state.project.head = "v7";
+    const audits = () => sent("/projects/prj_test/tasks/edit-task/repeat-audit").map(r => r.body as { hearSeconds?: number });
+    const c = await connect({ agent: "gemini", taskId: "edit-task" });
+    try {
+      const read = async () => JSON.parse((await ok(c, "dialogue_check_repeats", { version: "v7" })).content[0]!.text as string);
+      expect(await read()).toMatchObject({ slips: [slip], slipsUnheard: { passages: 2 }, slipsNext: expect.stringContaining("hasn't read the transcript") });
+      // The wait stays inside the harness's own limit on one call: two minutes for Gemini.
+      expect(audits().at(-1)!.hearSeconds).toBeGreaterThan(80);
+      expect(audits().at(-1)!.hearSeconds).toBeLessThanOrEqual(100);
+      expect(await read()).not.toHaveProperty("slipsNext");
+      // A later page of the same check starts no listening of its own.
+      await ok(c, "dialogue_check_repeats", { version: "v7", offset: 25 });
+      expect(audits().at(-1)).not.toHaveProperty("hearSeconds");
+    } finally { await c.close(); mock.state.project.head = pristine.head; }
+  });
+
   it("reads the video as a save sent beside the closing check left it", async () => {
     const audits = () => sent("/projects/prj_test/tasks/edit-task/repeat-audit"), before = audits().length;
     mock.state.project.head = "v7";

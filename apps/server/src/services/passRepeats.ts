@@ -1,5 +1,5 @@
 import { CLOSING_LEFTOVERS_MOST, isHandOff, taskDialogueOperation, RepeatAuditRequest, type ClosingLeftover, type JoinFragment, type JoinHearing, type PictureCheckFinding,
-  type QuietDialogue, type ReadBackJoin, type RepeatEvidence, type ShortPiece, type SilenceLeft, type Task } from "@scarlet/shared";
+  type HeardSlip, type QuietDialogue, type ReadBackJoin, type RepeatEvidence, type ShortPiece, type SilenceLeft, type Task } from "@scarlet/shared";
 import { makeTimeMap, mergeRanges, timelineDuration, TimeRange, type Change } from "@scarlet/timeline";
 import type { z } from "zod/v3";
 import { now } from "../db.js";
@@ -7,6 +7,7 @@ import type { Ctx } from "../context.js";
 import { badRequest, conflict } from "../errors.js";
 import { unreadPlaybackReason } from "./editReadBack.js";
 import { auditDialogueAudio } from "./dialogueRepeatAudit.js";
+import { heardSlips } from "./heardSlips.js";
 import { openFlagsOf, prepareCutReview } from "./changes.js";
 import { appendTaskEvent, editsDialogue, saveTask } from "./tasks.js";
 import { resolveBranchHeader, resolveBranchProject } from "./branches.js";
@@ -69,6 +70,7 @@ export function leftovers(found: {
   quietPhrases: Array<Pick<QuietDialogue, "id" | "start" | "end" | "text">>;
   fragments: Array<Pick<JoinFragment, "id" | "at" | "before" | "after">>;
   readBack: Array<Pick<ReadBackJoin, "id" | "at" | "heard" | "expected">>;
+  slips: Array<Pick<HeardSlip, "id" | "at" | "heard" | "source">>;
   pictures: PictureCheckFinding[];
   joins: Array<Pick<JoinHearing, "at" | "side" | "issue" | "heard" | "expected" | "keptWord">>;
 }): ClosingLeftover[] {
@@ -78,6 +80,7 @@ export function leftovers(found: {
       what: j.issue === "clipped" ? `A word sounds cut off at the cut: ${quoted(j.heard)}${j.expected ? ` where ${quoted(j.expected)} is said` : ""}`
         : `A leftover sound plays at the cut: ${quoted(j.heard)}${j.keptWord ? ` beside ${quoted(j.keptWord)}` : ""}` })),
     ...found.readBack.map(r => ({ id: r.id, kind: "readBack" as const, start: at3(r.at - 1), end: at3(r.at + 1), what: `Heard ${quoted(r.heard)} at the cut, where ${quoted(r.expected)} was meant to play` })),
+    ...found.slips.map(s => ({ id: s.id, kind: "slip" as const, start: at3(s.at), end: at3(s.at + Math.max(0.3, s.source.end - s.source.start)), what: `A word breaks off: ${quoted(s.heard)}` })),
     ...found.fragments.map(f => ({ id: f.id, kind: "fragment" as const, start: at3(f.at - 1), end: at3(f.at + 1), what: `A sentence is divided at the cut: ${quoted(`${f.before} ‖ ${f.after}`)}` })),
     ...found.shortPieces.map(p => ({ id: p.id, kind: "shortPiece" as const, start: at3(p.from), end: at3(p.to), what: `A ${p.seconds.toFixed(1)} s piece between two cuts: ${quoted(p.plays)}` })),
     ...found.quietPhrases.map(q => ({ id: q.id, kind: "quietPhrase" as const, start: at3(q.start), end: at3(q.end), what: `Said much quieter than the rest: ${quoted(q.text)}` })),
@@ -114,8 +117,12 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
   // findings this playback doesn't have.
   if (request.pictures && request.pictures.version !== tl.version) throw conflict("cut_changed", "Read the current edit and check its audio again.");
   const pictureFindings = request.pictures?.findings ?? [];
-  const check = await ctx.track(auditDialogueAudio(ctx, project, tl, task, AbortSignal.any([signal, ctx.projectSignal(projectId)]), request.silencesFrom,
-    request.piecesUnder), projectId);
+  const stopped = AbortSignal.any([signal, ctx.projectSignal(projectId)]);
+  // The listening goes on beside the check's own readings: together they take as long as the slower.
+  const [check, written] = await ctx.track(Promise.all([
+    auditDialogueAudio(ctx, project, tl, task, stopped, request.silencesFrom, request.piecesUnder),
+    heardSlips(ctx, task, project, tl, request.hearSeconds, stopped),
+  ]), projectId);
   return ctx.db.transaction(() => {
     const owner = current();
     const root = runRoot(owner);
@@ -188,8 +195,8 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
       }
     }
     if (request.keep.some(k => !check.repeats.some(r => r.id === k.id) && !check.silences.some(s => s.id === k.id) && !check.fragments.some(f => f.id === k.id) &&
-        !check.shortPieces.some(p => p.id === k.id) && !check.quietPhrases.some(q => q.id === k.id) && !check.readBack.some(r => r.id === k.id) && !pictureFindings.some(p => p.id === k.id)))
-      throw badRequest("unknown_repeat", "A kept id must match a repeat, a silence, a short piece, a quiet phrase, a divided sentence, a join read back or a picture found on this version.");
+        !check.shortPieces.some(p => p.id === k.id) && !check.quietPhrases.some(q => q.id === k.id) && !check.readBack.some(r => r.id === k.id) && !written.slips.some(s => s.id === k.id) && !pictureFindings.some(p => p.id === k.id)))
+      throw badRequest("unknown_repeat", "A kept id must match a repeat, a silence, a short piece, a quiet phrase, a divided sentence, a join read back, a slip or a picture found on this version.");
     if (request.keep.length) {
       const fresh = request.keep.filter(k => !kept.has(k.id));
       if (fresh.length) appendTaskEvent(ctx, owner, { type: "log", text: "", data: { kind: "repeat_kept", version: tl.version,
@@ -229,6 +236,11 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     // A join read back from the finished edit is settled the same way: kept with its reason, or changed.
     const plays = (at: number) => !stagedRanges.some(s => s.start - frame <= at && at <= s.end + frame);
     const readBack = check.readBack.filter(r => !kept.has(r.id) && plays(r.at));
+    // A word heard breaking off is settled once the pass cuts it, stages it, or keeps it with its reason.
+    const slips = written.slips.filter(s => {
+      const span = { start: s.at, end: s.at + (s.source.end - s.source.start) };
+      return !kept.has(s.id) && !within(span, protectedRanges) && !stagedRanges.some(r => r.start < span.end + frame && r.end > span.start - frame);
+    });
     const readBackUnread = unreadPlaybackReason(check.unreadPlayback.filter(join => plays(join.at)));
     const unavailable = check.unavailable.map(u => `Couldn’t check ${u.mediaId}: ${u.reason}`);
     if (readBackUnread) unavailable.push(`Scarlet couldn’t check playback at every join. ${readBackUnread}`);
@@ -236,7 +248,7 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     const openFlags = openFlagsOf(ctx, projectId, owner);
     // A picture finding is settled once the pass keeps it with its reason, or changes the picture there.
     const pictures = pictureFindings.filter(p => !kept.has(p.id));
-    const remaining = repeats.length + silences.length + shortPieces.length + quietPhrases.length + fragments.length + readBack.length + pictures.length;
+    const remaining = repeats.length + silences.length + shortPieces.length + quietPhrases.length + fragments.length + readBack.length + slips.length + pictures.length;
     // A join inside a range staged for review isn't played yet; the review reads it.
     const joins = check.joins.filter(j => !stagedRanges.some(r => r.start - frame <= j.at && j.at <= r.end + frame));
     // Every join this pass plays that the run hasn't heard the edit play: a transcript misses what an ear hears at a
@@ -247,8 +259,8 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     const notHeard = heardKeys && notHeardAt.length
       ? { joins: notHeardAt.length, heard: check.played.length - notHeardAt.length, listen: listenWindows(notHeardAt, request.listenSeconds!, timelineDuration(tl)).slice(0, 12) }
       : undefined;
-    const left = leftovers({ repeats, silences, shortPieces, quietPhrases, fragments, readBack, pictures, joins });
-    const noFindings = !check.repeats.length && !check.silences.length && !check.shortPieces.length && !check.quietPhrases.length && !check.fragments.length && !check.readBack.length && !joins.length && !unheardJoins.length && !unavailable.length &&
+    const left = leftovers({ repeats, silences, shortPieces, quietPhrases, fragments, readBack, slips, pictures, joins });
+    const noFindings = !check.repeats.length && !check.silences.length && !check.shortPieces.length && !check.quietPhrases.length && !check.fragments.length && !check.readBack.length && !written.slips.length && !joins.length && !unheardJoins.length && !unavailable.length &&
       !pictureFindings.length;
     // The receipt: what this reading left on the version it read, recorded with the request for the editor's window and
     // the evals. It holds nothing open: a pass that says it is done is done (2026-11-21). What an earlier engine noted of
@@ -266,6 +278,7 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
       ...(fragments.length && { fragments: fragments.slice(request.offset, request.offset + 25) }),
       ...(readBack.length && request.offset < readBack.length && { readBack: readBack.slice(request.offset, request.offset + 25) }),
       ...(readBackUnread && { readBackUnread }),
+      ...(slips.length && { slips: slips.slice(0, 25) }), ...(written.unheard && { slipsUnheard: written.unheard }),
       ...(pictures.length && request.offset < pictures.length && { pictures: pictures.slice(request.offset, request.offset + 25) }),
       ...(check.unavailable.length && { unavailable: check.unavailable }),
       ...(check.joins.length && { joins }), ...(unheardJoins.length && { unheardJoins }), ...(notHeard && { notHeard }),

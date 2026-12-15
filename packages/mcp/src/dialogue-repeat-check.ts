@@ -25,7 +25,12 @@ export interface DialogueRepeatCheckDeps {
   getPerception(): PerceptionApi;
   /** The longest passage of the edit this run hears at once, when it hears at all: the check then lists the joins not heard. */
   listenSeconds?: number;
+  /** Seconds one call may wait for the finished edit to be written down by a listener (`slips`). */
+  hearSeconds?: number;
 }
+
+/** Said with the first slips, and now and then after (`createExplained`). */
+const SLIPS_NEXT = "slips: a listener that hasn't read the transcript wrote down the finished edit word for word, and heard each of these words break off: a false start left in, a word cut short, or someone breaking off as people do when they talk. `at` is in timeline seconds; `source` is the word in its recording, or the space between the words either side when the transcript lacks it, and `word` its index there. Hear each one as the edit plays it, then cut it, or keep it by its id with why.";
 
 export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
   const { client, projectId, taskId, task, session, errors, proposePipeline, getPerception } = deps;
@@ -103,7 +108,7 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
     return job.catch(without("what the picture does", undefined));
   }
 
-  async function checkRepeats(version: string | undefined, keep?: Array<{ id: string; reason: string }>, offset?: number, asked?: number, piecesUnderAsked?: number, smallTextUnderAsked?: number, returnFramingUnderAsked?: number, holdsUnderAsked?: number) {
+  async function checkRepeats(version: string | undefined, keep?: Array<{ id: string; reason: string }>, offset?: number, asked?: number, piecesUnderAsked?: number, smallTextUnderAsked?: number, returnFramingUnderAsked?: number, holdsUnderAsked?: number, hear = false) {
     if (asked !== undefined) silencesAsked = asked;
     if (piecesUnderAsked !== undefined) piecesAsked = piecesUnderAsked;
     if (smallTextUnderAsked !== undefined) smallTextAsked = smallTextUnderAsked;
@@ -112,6 +117,8 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
     const silencesFrom = silencesAsked, piecesUnder = piecesAsked, smallTextUnder = smallTextAsked, returnFramingUnder = returnFramingAsked, holdsUnder = holdsAsked;
     if (!taskId) throw new Error("Check repeated dialogue from an editing task.");
     if (keep?.length && !version) throw new Error("Give the version these were heard on: what you keep is what plays there.");
+    // Only a check the model asks for has the edit listened to, on its first page. The call as a whole keeps to its wait.
+    const hearUntil = hear && !offset && deps.hearSeconds !== undefined ? Date.now() + deps.hearSeconds * 1000 : undefined;
     // The check reads the edit as it is now unless it keeps something heard on the version named: the picture too.
     const read = async (again = false): Promise<{ found: Awaited<ReturnType<typeof client.checkDialogueRepeats>>; pictures: Awaited<ReturnType<typeof checkPictures>> }> => {
       const pictures = await checkPictures(keep?.length ? version! : "head", smallTextUnder, returnFramingUnder, holdsUnder);
@@ -119,7 +126,8 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
       if (!now) throw new Error("The timeline has no footage yet.");
       try {
         return { pictures, found: await client.checkDialogueRepeats(projectId, taskId!, { version: now,
-          keep, offset, silencesFrom, piecesUnder, startedAt: task?.startedAt, ...(deps.listenSeconds && { listenSeconds: deps.listenSeconds }), ...(pictures && { pictures: { version: pictures.version, findings: pictures.findings } }) }) };
+          keep, offset, silencesFrom, piecesUnder, startedAt: task?.startedAt, ...(deps.listenSeconds && { listenSeconds: deps.listenSeconds }),
+          ...(hearUntil && { hearSeconds: Math.max(0, (hearUntil - Date.now()) / 1000) }), ...(pictures && { pictures: { version: pictures.version, findings: pictures.findings } }) }) };
       } catch (err) {
         // A save sent beside the check moved the video on while it read: it reads the video as that save left it (26 checks
         // in 16 runs came back empty-handed for this, to 2026-12-14).
@@ -130,7 +138,8 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
     const { found, pictures } = await read();
     const sync = offset ? undefined : await checkSync(found.version);
     const result = { ...found, ...(sync && { sync }), ...(pictures?.unread?.length && { pictureUnread: pictures.unread }),
-      ...(found.pictures?.some(p => p.kind === "offPicture") && { offPictureNext: OFF_PICTURE_NEXT }) };
+      ...(found.pictures?.some(p => p.kind === "offPicture") && { offPictureNext: OFF_PICTURE_NEXT }),
+      ...(found.slips?.length && proposePipeline.explained({ slipsNext: SLIPS_NEXT })) };
     if (checkedVersion !== result.version) checkedRepeats.clear();
     checkedVersion = result.version;
     for (const k of keep ?? []) checkedRepeats.delete(k.id);
