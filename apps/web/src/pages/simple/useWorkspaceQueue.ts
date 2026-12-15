@@ -18,6 +18,8 @@ export const STARTING_MS = 15_000;
 /** Why a request waits for the one it starts after, said after its name ("Starts after 2:44, which …"). */
 function holdReason(hold: QueueHold, wholeAhead: boolean): string {
   switch (hold.why) {
+    case "review-overlap": return ", because final review needs to fix this part of the video";
+    case "review-unknown": return ", because the final review fixes may overlap this edit";
     case "same-edit": return ", which is about the same edit";
     case "same-thread": return ", which it follows on from";
     case "nearby": return hold.running ? ", which is working close by" : ", which is close by";
@@ -71,12 +73,14 @@ interface Status { word: string; short: string; line: string }
 function afterRequest(hold: QueueHold, next: boolean, at: number | undefined, cutName: QueueOptions["cutName"]): Status {
   const { task } = hold;
   const time = at !== undefined ? clock(at) : undefined;
-  const name = time ?? cutName(task.context) ?? shortName(pendingSpotLabel(task));
+  const name = task.context.reviewRepair ? "final review" : time ?? cutName(task.context) ?? shortName(pendingSpotLabel(task));
   const wholeAhead = !locatedSpot(task) && task.context.editIndex === undefined && task.context.cutIndex === undefined;
   return {
     word: time && hold.why !== "same-thread" ? `After ${time}` : next ? "Up next" : "Queued",
     short: time ? `After ${time}` : hold.running ? "After the current edit" : "After an earlier edit",
-    line: `Starts after ${name}${holdReason(hold, wholeAhead)}`,
+    line: task.context.reviewRepair && hold.why === "review-overlap"
+      ? "Waiting for final review to finish fixing this part of the video."
+      : `Starts after ${name}${holdReason(hold, wholeAhead)}`,
   };
 }
 
@@ -142,5 +146,10 @@ export function useWorkspaceQueue({ projectId, tasks, changes, rootOf, mapSpot, 
   const queueStatusKey = queued.map(t => `${t.id}:${byId.get(t.id)?.status?.line ?? ""}`).join("|");
   const transfer = !files.length ? undefined
     : queued.some(task => byId.get(task.id)?.waitingForFiles) ? "queued" as const : "pending" as const;
-  return { queued, byId, transfer, nextQueuedId, queuedWord: (id: string) => words.get(id), queueStatusKey };
+  const queueHint = (id: string) => {
+    const entry = byId.get(id);
+    if (!entry) return undefined;
+    return entry.status?.line ?? entry.wait?.hint ?? "Waiting for you to finish editing this request.";
+  };
+  return { queued, byId, transfer, queueHint, nextQueuedId, queuedWord: (id: string) => words.get(id), queueStatusKey };
 }

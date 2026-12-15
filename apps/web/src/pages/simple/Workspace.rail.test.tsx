@@ -4643,6 +4643,28 @@ describe("the workspace and its column of edits", () => {
     }
   });
 
+  it("explains a wait for final review on the status and clears the hint when work starts", async () => {
+    const { data } = setupReview();
+    const version = data.project.head!;
+    const repair = Task.parse({ id: "repair", projectId: PRJ, kind: "edit", agent: "claude", state: "running",
+      instruction: "Fix problems found in final review", createdBy: { type: "scarlet", name: "Scarlet" },
+      context: { layers: ["footage"], reviewRepair: { reviewId: "check", version, asked: "Check the video", answers: [],
+        findings: [{ start: 10, end: 12, check: "Check the montage" }] } } });
+    const spot = Task.parse({ id: "spot", projectId: PRJ, kind: "note", agent: "claude", state: "queued",
+      instruction: "Extend the montage", createdBy: { type: "human", name: "Editor" }, context: { time: 11, version } });
+    const current = { ...data, tasks: [repair, spot], changes: [], notes: [] };
+    useProjectStore.setState({ current });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const status = () => container.querySelector<HTMLElement>('[data-run="spot"] .review-work-step')!;
+    expect(status().textContent).toBe("Up next");
+    await act(async () => { status().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
+    expect(document.querySelector(".button-tip")?.textContent).toContain("final review to finish fixing this part");
+    await act(async () => useProjectStore.setState({ current: { ...current, tasks: [{ ...spot, state: "running" }] } }));
+    await act(async () => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+    expect(status().title).toBe("");
+    expect(document.querySelector(".button-tip")).toBeNull();
+  });
+
   it("says what a queued request starts after and why, in the chat and in Working, instead of a bare Up next", async () => {
     // 2026-12-03: a fix at 3:04 read "Up next" in the chat and in Working beside two running edits, with nothing saying why.
     const db = buildDb();
@@ -4691,6 +4713,16 @@ describe("the workspace and its column of edits", () => {
       expect(word("Make that bigger")).toBe("After 0:07");
       expect(word("Add captions")).toBe("Queued");
       expect(word("The graphic says")).toBe("Starting…");
+
+      const status = (text: string) => rows.find(li => li.textContent?.includes(text))!.querySelector<HTMLElement>(".review-work-step")!;
+      const queued = status("Add captions");
+      const hint = "Starts after “Remove the wipe transitions…”, which is working on the whole video";
+      expect(status("Make that bigger").title).toBe("Starts after 0:07, which is working close by");
+      expect(queued.title).toBe(hint);
+      await act(async () => { queued.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
+      expect(document.querySelector(".button-tip")?.textContent).toBe(hint);
+      await act(async () => { queued.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: document.body })); });
+      expect(document.querySelector(".button-tip")).toBeNull();
 
       // Opening a queued request's conversation shows its bubble with the same start-after label and tooltip.
       const openQueued = async (text: string) => {

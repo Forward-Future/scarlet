@@ -116,9 +116,10 @@ function WorkingRowPoster({ task, activeTaskId, chat, outcome, working, resolve 
   return <ReviewPoster src={resolve(task, inspectedMediaId)} chat={chat} outcome={outcome} working={working} />;
 }
 
-export function ReviewRail({ conversations, projectId, store, sample, firstResult, open, onOpen, selected, spotlightRows, quietWorking = false, onStopWorking, onHover, hidden = false }: {
+export function ReviewRail({ conversations, projectId, queueHint, store, sample, firstResult, open, onOpen, selected, spotlightRows, quietWorking = false, onStopWorking, onHover, hidden = false }: {
   projectId: string;
   conversations: ConversationList;
+  queueHint?: (taskId: string) => string | undefined;
   store: RailStore;
   /** The original cut of the bundled sample, while it is still the video on screen. */
   sample?: { changeId: string; before: number; after: number };
@@ -165,7 +166,7 @@ export function ReviewRail({ conversations, projectId, store, sample, firstResul
         <WorkingElapsed taskIds={active ? [active.id] : undefined} tasks={r.thread.tasks}
           change={active ? undefined : r.thread.latest} since={active ? undefined : (r.thread.updatedAt || r.thread.createdAt)}
           active={open.working && !hidden} trailingDot />
-        <WorkingText active={busy} className="review-work-step">{active && busy
+        <WorkingText active={busy} className="review-work-step" title={!busy && active ? queueHint?.(active.id) : undefined}>{active && busy
           ? <WorkingStep task={active} thread={r.thread} callTime={conversations.callTime} />
           : busy ? "Working…" : paused ? "Paused" : "Queued"}</WorkingText>
       </> : undefined;
@@ -282,6 +283,8 @@ export function ReviewRail({ conversations, projectId, store, sample, firstResul
         const lead = <span className={needTime ? "edit-row-time simple-pass-time is-need" : "edit-row-time simple-pass-time"}>{rowTime}</span>;
         const moment = row.moment;
         const statusWord = key === "working" ? (row.workingStatus ?? row.word) : row.word;
+        const waitHint = key === "working" && !row.busy && !row.sendingRevision && queueHint
+          ? row.workingTaskIds?.map(queueHint).find(Boolean) : undefined;
         const ariaLabel = row.ariaLabel ?? (moment
           ? `${rowTime} ${row.label}, ${moment.more.replace("+ ", "and ")}`
           : row.rejected ? `${rowTime} ${row.label}, rejected`
@@ -352,7 +355,7 @@ export function ReviewRail({ conversations, projectId, store, sample, firstResul
                   </>}
                   {!row.sendingRevision && <WorkingElapsed taskIds={row.workingTaskIds} runId={row.workingRunId} tasks={thread?.tasks}
                     change={!row.workingTaskIds?.length ? thread?.latest : undefined} active={expanded && !hidden} trailingDot />}
-                  <WorkingText active={row.busy && !row.asks} className="review-work-step">{activeTask && thread
+                  <WorkingText active={row.busy && !row.asks} className="review-work-step" title={waitHint}>{activeTask && thread
                     ? <WorkingStep task={activeTask} thread={thread} callTime={conversations.callTime} />
                     : row.decision ?? statusWord ?? (row.busy ? "Working…" : paused ? "Paused" : "Queued")}</WorkingText>
                 </small> : <small className="review-poster-meta">

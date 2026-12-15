@@ -66,6 +66,8 @@ export {
   openDialogueReview,
   PENDING_STATES,
   projectQueue,
+  REVIEW_HANDLE,
+  reviewRepairRanges,
   queueAdmission,
   queueBlocker,
   queueOrder,
