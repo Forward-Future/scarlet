@@ -10305,7 +10305,8 @@ it("clears a marked stretch via its timeline × pill, ruler double-click, right-
   await markOnRuler(11, 16);
   expect(marked()).toBeDefined();
   expect(container.querySelector(".timeline-range-pill")).not.toBeNull();
-  expect(container.querySelector(".timeline-message-time")).not.toBeNull();
+  expect(container.querySelectorAll(".timeline-range-handle")).toHaveLength(2);
+  expect(container.querySelector(".timeline-message-time")).toBeNull();
   await act(async () => { container.querySelector<HTMLButtonElement>(".timeline-range-clear")!.click(); });
   expect(marked()).toBeUndefined();
   expect(container.querySelector(".timeline-message-time")).toBeNull();
