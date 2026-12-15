@@ -16,6 +16,7 @@ import {
   describeDiff,
   diffTimelines,
   frameAligned,
+  gapsOnCuts,
   onFrame,
   pictureSyncOnly,
   snapRangeToCutJoins,
@@ -115,7 +116,9 @@ const CUTS_WAIT_SECONDS = 45;
 const EYE_LOOKS = 12, EYE_LOOK_WIDTH = 320;
 
 /** A ripple removal that went onto whole frames: asked as given, removed where it went, and how much later it moved first. */
-export type FrameAdjustment = { asked: [number, number]; removed: [number, number]; movedBy?: number };
+export type FrameAdjustment = { asked: [number, number]; removed: [number, number]; movedBy?: number } |
+  /** A gap asked for a few frames or less from a cut, opened on it with what the save laid in it. */
+  { gapAskedAt: number; openedOnCut: number };
 
 export type PerceptionApi = ReturnType<typeof registerPerception>;
 
@@ -150,8 +153,12 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
    * which `movedBy` reports.
    */
   async function ripplesOnFrames(ops: TimelineOp[], before: Timeline | null, onWholeFrames: FrameAdjustment[]): Promise<TimelineOp[]> {
-    if (!ops.some(op => op.op === "rippleDelete")) return ops;
+    const removes = ops.some(op => op.op === "rippleDelete");
+    if (!removes && !ops.some(op => op.op === "rippleInsertGap")) return ops;
     const fps = (await getHeader()).project.settings.fps;
+    const onCuts = (placed: TimelineOp[]) => before
+      ? gapsOnCuts(placed, before, fps, (asked, at) => onWholeFrames.push({ gapAskedAt: round3(asked), openedOnCut: round3(at) })) : placed;
+    if (!removes) return onCuts(ops);
     const base = before ? timelineDuration(before) : Infinity;
     // Each removal across every track brings the end of the edit earlier for the ones after it. Once any other op has
     // run, where the edit ends is not known here, and the base's end stands. It stands for a task's edit throughout:
@@ -162,7 +169,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     const sliver = cutSliverLimit(fps);
     let cur: Timeline | undefined = pureGlobalRipples ? before : undefined;
     const drift = rippleDrift();
-    return ops.map(op => {
+    return onCuts(ops.map(op => {
       if (op.op !== "rippleDelete" || typeof op.start !== "number" || typeof op.end !== "number") {
         known = false;
         ends = base;
@@ -200,7 +207,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       if (!op.trackIds) drift.removed(op, aligned);
       if (known && !op.trackIds && aligned.start < ends) ends = Math.max(aligned.start, ends - (aligned.end - aligned.start));
       return nextOp;
-    });
+    }));
   }
 
   /** A recording's areas viewers may see and where each holds. A first ask reads the recording's edges, within one tool call where it can. */

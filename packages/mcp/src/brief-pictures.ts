@@ -27,6 +27,8 @@ export interface BriefPicture {
    * even when the outgoing graphic disappears before its replacement is visible.
    */
   throughFade?: true;
+  /** The graphic whose edge made it: one with the picture beneath showing around it, up a few frames past a cut there or up a few frames late. */
+  card?: string;
 }
 
 /** A cut in a recording's picture, as the engine reads it (`/picture-cuts`): source seconds and the cells it changed. */
@@ -312,7 +314,18 @@ function pictureChanges(timeline: Timeline, media: readonly MediaAsset[], canvas
       .filter(j => j.end > j.start).map(j => [j.clipId, j.outgoingClipId]));
     return transitions.get(into.id) === out.id;
   };
-  return { assets, changes, picture, filling, blended, start, end, graphics, canvas, playsTransition };
+  /** The clip edges within `by` seconds of `t`. */
+  const edgesNear = (t: number, by: number) => edges.map(([first]) => first).filter(at => Math.abs(at - t) < by);
+  /** Whether the picture under track `order` cuts at `t`: to another picture or framing, or to another moment of the recording. */
+  const cutsBeneath = (t: number, order: number) => {
+    const tBefore = t - 1e-6, tAfter = t + 1e-3, before = picture(tBefore, order), after = picture(tAfter, order);
+    if (!before.length || !after.length) return false;
+    if (before.some(({ clip }) => clip.kind === "media" && clip.videoFadeOut > 0 && near(clipEnd(clip), t, 0.002)) ||
+      after.some(({ clip }) => clip.kind === "media" && (clip.transitionIn || clip.videoFadeIn > 0) && near(clip.timelineIn, t, 0.002))) return false;
+    return !same(before, after, tBefore, tAfter) ||
+      after.some(({ clip, order: on }) => clip.kind === "media" && near(clip.timelineIn, t, 0.001) && sourceJumpsAt(clip, on, "start"));
+  };
+  return { assets, changes, picture, filling, blended, start, end, graphics, canvas, playsTransition, edgesNear, cutsBeneath };
 }
 
 type PictureChanges = ReturnType<typeof pictureChanges>;
@@ -355,6 +368,34 @@ function graphicFadeDips({ graphics, picture, filling, canvas, playsTransition }
       from: round3(from), to: round3(to), seconds: round3(Math.max(0, gap)), throughFade: true,
       before: [a.clip.id], after: [b.clip.id], shows: beneath.map(s => s.clip.id),
     });
+  }
+  return found;
+}
+
+/**
+ * Catch a card that comes or goes a few frames off a cut beneath it: it hangs over the next shot, or the next shot plays
+ * bare before it. The picture shows around a card, so its edges aren't among the changes of picture above. A run ended a
+ * card at 72.04, 1.4 ms past the cut it was made for, and the next take's first frame played under it (2026-12-15).
+ * One that fades in or out by itself has nothing to see at that edge.
+ */
+function cardsOffCuts({ graphics, picture, filling, edgesNear, cutsBeneath, canvas }: PictureChanges, min: number): BriefPicture[] {
+  const fps = canvas.fps ?? 30, limit = Math.min(min, cutSliverLimit(fps));
+  // The first frame at or after a time. Two times on the same frame look the same.
+  const frame = (t: number) => Math.ceil(t * fps - 0.01);
+  const found: BriefPicture[] = [];
+  for (const { clip, asset, order, end } of graphics) {
+    if ((asset.graphic?.opaqueShare ?? 1) < 0.125 || end - clip.timelineIn <= 2 * limit || isOpaqueAsset(asset)) continue;
+    const shown = (t: number) => [...(clip.timelineIn <= t && t < end ? [clip.id] : []), ...picture(t, order).map(s => s.clip.id)];
+    for (const [edge, fades] of [[clip.timelineIn, clipFadesIn(clip, asset)], [end, clipFadesOut(clip, asset)]] as const) {
+      if (fades) continue;
+      const cuts = edgesNear(edge, limit).filter(at => cutsBeneath(at, order)).sort((a, b) => Math.abs(a - edge) - Math.abs(b - edge));
+      const cut = cuts[0];
+      if (cut === undefined || cuts.some(at => frame(at) === frame(edge))) continue;
+      const from = Math.min(cut, edge), to = Math.max(cut, edge), cover = filling(picture((from + to) / 2));
+      if (cover && cover.order > order) continue;
+      found.push({ from: round3(from), to: round3(to), seconds: round3(to - from) || 0.001,
+        shows: shown((from + to) / 2), before: shown(from - 1e-6), after: shown(to + 1e-6), card: clip.id });
+    }
   }
   return found;
 }
@@ -466,6 +507,9 @@ function briefPicturesIn(scene: PictureChanges, min: number): BriefPicture[] {
   // Keep the richer list of shots from the full-frame check when both saw the same join.
   for (const dip of graphicFadeDips(scene, maxFadeLimit)) {
     if (!found.some(f => f.before.includes(dip.before[0]!) && f.after.includes(dip.after[0]!))) found.push(dip);
+  }
+  for (const off of cardsOffCuts(scene, min)) {
+    if (!found.some(f => near(f.from, off.from, 0.002) && near(f.to, off.to, 0.002))) found.push(off);
   }
   return found.sort((a, b) => a.from - b.from);
 }
@@ -719,7 +763,15 @@ export function flashesOntoCuts(
     // Ordered list of safe edge-move or sliver-removal attempts to close this 1–3 frame flash.
     type Attempt = { kind: "move"; moving: ReturnType<typeof edgesAt>; to: number } | { kind: "remove"; clips: PictureClip[] };
     const attempts: Attempt[] = [];
-    if (atTo.some(e => e.order === bottom) && atFrom.length && atFrom.every(e => e.order !== bottom)) {
+    // A card's edge goes onto the cut beneath it, with whatever else changes above on the card's own frame. The two can be
+    // a millisecond apart, so each is told by its clip and not by its time.
+    const own = flash.card ? [...atFrom, ...atTo].find(e => e.clip.id === flash.card) : undefined;
+    const beneath = own && [...atFrom, ...atTo].filter(e => e.order < own.order && !near(e.at, own.at, 1e-4)).sort((a, b) => b.order - a.order)[0];
+    if (own && beneath) {
+      attempts.push({ kind: "move", moving: [...new Map([...atFrom, ...atTo].filter(e => e.order > beneath.order && near(e.at, own.at, 1e-4))
+        .map(e => [`${e.clip.id}|${e.side}`, e])).values()], to: beneath.at });
+      attempts.push({ kind: "move", moving: [own], to: beneath.at });
+    } else if (atTo.some(e => e.order === bottom) && atFrom.length && atFrom.every(e => e.order !== bottom)) {
       const to = atTo.find(e => e.order === bottom)?.at;
       if (to !== undefined) attempts.push({ kind: "move", moving: atFrom, to });
     } else if (atFrom.some(e => e.order === bottom) && atTo.length && atTo.every(e => e.order !== bottom)) {

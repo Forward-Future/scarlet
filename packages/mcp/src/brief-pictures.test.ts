@@ -611,6 +611,79 @@ describe("briefPictures across full-screen graphics and fades over A-roll", () =
   });
 });
 
+describe("a card a few frames off the camera's cut", () => {
+  const FPS = 30_000 / 1001, hd = { width: 1920, height: 1080, fps: FPS }, all = () => true;
+  const cut = 2159 / FPS;
+  const assets = [
+    { id: "camera", kind: "video", width: 1920, height: 1080, hasAudio: true },
+    { id: "maths", kind: "graphic", duration: 7.5, width: 1920, height: 1080, hasAlpha: true, graphic: { source: "maths.html", opaqueShare: 0.3 } },
+    { id: "fades", kind: "graphic", duration: 7.5, width: 1920, height: 1080, hasAlpha: true, graphic: { source: "fades.html", opaqueShare: 0.3, fadesIn: true, fadesOut: true } },
+    { id: "badge", kind: "graphic", duration: 7.5, width: 1920, height: 1080, hasAlpha: true, graphic: { source: "badge.html", opaqueShare: 0.04 } },
+  ] as MediaAsset[];
+  /** 1:12 of an edit (2026-12-15): him pushed in beside a card, then the next take at full frame. */
+  const camera = applyOps(emptyTimeline("p"), [
+    { op: "addTrack", track: { id: "cards", kind: "video", name: "Cards", clips: [] } },
+    { op: "addClip", trackId: "v1", clip: { id: "beside", kind: "media", mediaId: "camera", volume: 0, sourceIn: 228.586, sourceOut: 228.586 + cut - 65, timelineIn: 65, transform: tight } },
+    { op: "addClip", trackId: "v1", clip: { id: "next", kind: "media", mediaId: "camera", volume: 0, sourceIn: 238.763, sourceOut: 248.763, timelineIn: cut } },
+  ] as never);
+  const card = (from: number, to: number, mediaId = "maths", extra: object[] = [], sourceIn = 0) => applyOps(camera, [
+    { op: "addClip", trackId: "cards", clip: { id: "card", kind: "media", mediaId, volume: 0, sourceIn, sourceOut: sourceIn + to - from, timelineIn: from } }, ...extra] as never);
+
+  it("takes a card given in hundredths of a second off the first frame of the next take", () => {
+    const after = card(66, 72.04);
+    expect(briefPictures(after, assets, hd)).toEqual([{ from: 72.039, to: 72.04, seconds: 0.001,
+      shows: ["card", "next"], before: ["card", "beside"], after: ["next"], card: "card" }]);
+    const { ops, met } = flashesOntoCuts(camera, after, assets, hd, all);
+    expect(met).toEqual([{ from: 72.039, to: 72.04, seconds: 0.001, clips: ["card"] }]);
+    const saved = applyOps(after, ops);
+    expect(clipEnd(saved.tracks.find(t => t.id === "cards")!.clips[0]!)).toBeCloseTo(cut, 6);
+    expect(briefPictures(saved, assets, hd)).toEqual([]);
+  });
+
+  it("does the same for one that comes or goes up to three frames either side, and with the card that takes over from it", () => {
+    for (const [from, to] of [[cut + 2 / FPS, 78], [cut - 2 / FPS, 78], [66, cut - 2 / FPS], [66, cut + 3 / FPS]] as const) {
+      const after = card(from, to), { ops, met } = flashesOntoCuts(camera, after, assets, hd, all);
+      expect(met, `${from} to ${to}`).toHaveLength(1);
+      expect(briefPictures(applyOps(after, ops), assets, hd), `${from} to ${to}`).toEqual([]);
+    }
+    const handover = card(66, 72.04, "maths", [{ op: "addClip", trackId: "cards", clip: { id: "second", kind: "media", mediaId: "maths", volume: 0, sourceIn: 0.2, sourceOut: 5, timelineIn: 72.04 } }]);
+    const { ops, met } = flashesOntoCuts(camera, handover, assets, hd, all);
+    expect(met).toEqual([{ from: 72.039, to: 72.04, seconds: 0.001, clips: ["card", "second"] }]);
+    const [first, second] = applyOps(handover, ops).tracks.find(t => t.id === "cards")!.clips;
+    expect([clipEnd(first!), second!.timelineIn].map(t => Math.round(t * 1e6))).toEqual([cut, cut].map(t => Math.round(t * 1e6)));
+  });
+
+  it("leaves one that fades by itself, a small badge, one a beat off, one on the cut's own frame and one no frame falls past", () => {
+    // Laid to its last frame, a card that fades out has gone by its edge.
+    for (const after of [card(66, 72.04, "fades", [], 7.5 - 6.04), card(66, 72.04, "badge"), card(66, cut + 0.2), card(66, cut), card(66, cut + 0.0002), card(cut - 0.004, 78)]) {
+      expect(flashesOntoCuts(camera, after, assets, hd, all).ops).toEqual([]);
+      expect(newBriefPictures(camera, after, assets, hd)).toEqual([]);
+    }
+  });
+
+  it("leaves one where the recording only plays on across a split, one hidden under a full picture, and one that was there before", () => {
+    const split = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "cards", kind: "video", name: "Cards", clips: [] } },
+      { op: "addTrack", track: { id: "top", kind: "video", name: "Top", clips: [] } },
+      { op: "addClip", trackId: "v1", clip: { id: "one", kind: "media", mediaId: "camera", volume: 0, sourceIn: 0, sourceOut: cut, timelineIn: 0 } },
+      { op: "addClip", trackId: "v1", clip: { id: "two", kind: "media", mediaId: "camera", volume: 0, sourceIn: cut, sourceOut: cut + 10, timelineIn: cut } },
+    ] as never);
+    const over = applyOps(split, [{ op: "addClip", trackId: "cards", clip: { id: "card", kind: "media", mediaId: "maths", volume: 0, sourceIn: 0, sourceOut: 6.04, timelineIn: 66 } }] as never);
+    expect(newBriefPictures(split, over, assets, hd)).toEqual([]);
+    const covered = applyOps(card(66, 72.04), [
+      { op: "addTrack", track: { id: "top", kind: "video", name: "Top", clips: [] } },
+      { op: "addClip", trackId: "top", clip: { id: "full", kind: "media", mediaId: "camera", volume: 0, sourceIn: 0, sourceOut: 8, timelineIn: 70 } }] as never);
+    expect(briefPictures(covered, assets, hd)).toEqual([]);
+    expect(flashesOntoCuts(card(66, 72.04), card(66, 72.04), assets, hd, all).ops).toEqual([]);
+  });
+
+  it("leaves one it can't name to the run", () => {
+    const after = card(66, 72.04);
+    expect(flashesOntoCuts(camera, after, assets, hd, id => id !== "card").ops).toEqual([]);
+    expect(newPictureWarnings(camera, after, assets, hd).brief).toHaveLength(1);
+  });
+});
+
 describe("graphicEndsBeforeCut", () => {
   const hd = { width: 1920, height: 1080 };
   const gfxMedia = [

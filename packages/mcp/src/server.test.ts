@@ -1341,6 +1341,15 @@ describe("timeline_propose", () => {
     expect(mixed.result.onWholeFrames).toEqual([{ asked: [4, 5.52], removed: [4, 5.5] }]);
   });
 
+  it("opens a gap asked for 3 ms past a cut on the cut, with what the save lays in it, and says so", async () => {
+    const mediaId = mock.state.project.media[0]!.id;
+    const { sent, result } = await offFrameEdit("task_gap", [{ op: "rippleDelete", start: 1, end: 1.5 }, { op: "rippleInsertGap", at: 1.003, duration: 1 },
+      { op: "addClip", trackId: "v1", clip: { id: "moved", kind: "media", mediaId, sourceIn: 7, sourceOut: 8, timelineIn: 1.003 } }]);
+    expect(sent[1]).toEqual({ op: "rippleInsertGap", at: 1, duration: 1 });
+    expect((sent[2] as unknown as { clip: { timelineIn: number } }).clip.timelineIn).toBeCloseTo(1, 9);
+    expect(result.onWholeFrames).toEqual([{ gapAskedAt: 1.003, openedOnCut: 1 }]);
+  });
+
   it("moves a marker or a split after a removal by what the removal's rounding left in, as a later removal moves", async () => {
     const { sent } = await offFrameEdit(undefined, [{ op: "rippleDelete", start: 2.013, end: 3.02 },
       { op: "addMarker", marker: { id: "spot", time: 4, text: "here" } }, { op: "addMarker", marker: { id: "early", time: 1, text: "before" } }]);
