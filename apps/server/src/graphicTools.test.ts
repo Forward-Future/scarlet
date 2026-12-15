@@ -1,14 +1,15 @@
 import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { agentCapabilities, ScarletClient, type AgentCapabilities, type Task } from "@scarlet/shared";
 import { createScarletMcpServer } from "@scarlet/mcp";
 import { embedCaptureMeta, embedMediaMeta, findChrome, hasChrome, renderGraphicStill, resolveFfmpeg, runCapture } from "@scarlet/render";
-import { screenTextIdentity } from "./services/screenText.js";
+import * as screenText from "./services/screenText.js";
+import * as stillText from "./services/stillText.js";
 import { accessToken } from "./auth.js";
 import { createApp, type ScarletApp } from "./app.js";
 
@@ -272,6 +273,34 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(await crop("near", 236)).not.toContain("source pixels in view");
     expect(await crop("soft", 180)).toContain("soft.png has 180×90 source pixels in view for 240×120 video pixels, so it looks a little soft there.");
     await rm(work, { recursive: true });
+  });
+
+  it("says which line of text a card's crop goes through and where its edge would clear it, and draws the card all the same", async () => {
+    const work = await mkdtemp(join(dir, "sliced-line-"));
+    vi.spyOn(screenText, "screenTextReady").mockResolvedValue(true);
+    vi.spyOn(stillText, "framesText").mockResolvedValue([]);
+    // The page's lines are 40 px tall and 60 apart: 40–80, 100–140, and so on. It is read from 64 px above a crop to 64 below: 56–274, and 26–274.
+    const read = vi.spyOn(stillText, "stillText").mockImplementation(async (_ctx, picture) => {
+      const height = Buffer.from(picture).readUInt32BE(20), from = 274 - height;
+      return { width: 800, height, lines: Array.from({ length: 6 }, (_, i) => ({ text: `Line ${i + 1} of the paragraph`, box: [0.1, (40 + i * 60 - from) / height, 0.9, (80 + i * 60 - from) / height], at: [] })) };
+    });
+    try {
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=800x400", "-frames:v", "1", join(work, "page.png")]);
+      const card = (name: string, top: number, height: number) => writeFile(join(work, `${name}.html`), `<!doctype html><body style="margin:0;background:transparent">
+        <div style="position:absolute;left:100px;top:20px;width:200px;height:${height}px;overflow:hidden"><img src="page.png" style="position:absolute;left:0;top:${-top}px;width:200px;height:100px"></div></body>`);
+      // Drawn at a quarter: from 120 px (through line 2) to 210 px (between lines 3 and 4), then from 90 px.
+      await Promise.all([card("sliced", 30, 22.5), card("clear", 22.5, 30)]);
+      const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
+      const sliced = await call("graphic_render", { path: "sliced.html", width: 320, height: 180, duration: 2, fps: 2 });
+      expect(sliced.isError, textOf(sliced)).toBeFalsy();
+      expect(textOf(sliced)).toContain("The crop of page.png slices text: its top edge goes through the line “Line 2 of the paragraph” (at 0.225 the line shows whole, at 0.375 it is left out).");
+      expect(textOf(sliced)).not.toContain("bottom edge");
+      const added = workspace.ctx.repos.projects.listMedia(projectId).find(m => m.graphic?.readabilityWarnings?.some(w => w.includes("Line 2 of the paragraph")));
+      expect(added?.status).toBe("ready");
+      const clear = await call("graphic_render", { path: "clear.html", width: 320, height: 180, duration: 2, fps: 2 });
+      expect(textOf(clear)).not.toContain("slices text");
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally { vi.restoreAllMocks(); await rm(work, { recursive: true }); }
   });
 
   it("instantiates a saved style-guide HTML graphic via fields without sending html, reuses identical renders, revises via basedOn + fields, and imports static HTML graphics directly", async () => {
@@ -766,7 +795,7 @@ describe.skipIf(!hasChrome())("graphics", () => {
       id: "med_rec_ocr", name: "Screen.mp4", path: "screen.mp4", kind: "video", duration: 100, fps: 30, width: 3840, height: 2160, hasAudio: false,
     }, "ready");
     await writeFile(join(workspace.ctx.paths.waveforms(projectId), `${recMedia.id}.screen-text.json`), JSON.stringify({
-      identity: screenTextIdentity(recMedia),
+      identity: screenText.screenTextIdentity(recMedia),
       chunks: {
         "0": [
           { start: 10, end: 20, text: "NSA Advises Immediate Transition to Post-Quantum Cryptography", confidence: 0.99, box: [0.22, 0.30, 0.78, 0.33] },

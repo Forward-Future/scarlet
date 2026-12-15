@@ -269,6 +269,22 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(progress.at(-1)).toBe(1);
   });
 
+  it("says where each picture sits, which part of it shows and when, and whether a mask fades it", async () => {
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=100x400", "-frames:v", "1", path.join(dir, "tall-page.png")]);
+    const htmlFile = path.join(dir, "cropped-page.html");
+    await fs.writeFile(htmlFile, `<!doctype html><style>body{margin:0}div{position:absolute;left:40px;top:10px;width:100px;height:40px;overflow:hidden}img{position:absolute;left:0;top:-100px}</style>
+      <div><img src="tall-page.png"></div><div style="top:60px;height:20px;-webkit-mask-image:linear-gradient(#000,transparent)"><img src="tall-page.png"></div>
+      <script>window.scarletSeek = t => { document.querySelector("img").style.top = t < 0.2 ? "-100px" : "-200px"; };</script>`);
+    const seen: Array<{ at: number; parts: Array<Record<string, unknown>> }> = [];
+    await renderGraphic({ htmlFile, width: 160, height: 80, fps: 10, duration: 0.5, pages: 1, output: path.join(dir, "cropped-page.mov"),
+      checkImages: (images, at) => seen.push({ at, parts: images.map(({ x, y, width, height, sourceTop, sourceBottom, faded }) => ({ x, y, width, height, sourceTop, sourceBottom, ...(faded && { faded }) })) }) });
+    const faded = { x: 40, y: 60, width: 100, height: 20, sourceTop: 0.25, sourceBottom: 0.3, faded: true };
+    // The frames between are the same, so they aren't looked at again.
+    expect(seen).toEqual([
+      { at: 0, parts: [{ x: 40, y: 10, width: 100, height: 40, sourceTop: 0.25, sourceBottom: 0.35 }, faded] },
+      { at: 0.2, parts: [{ x: 40, y: 10, width: 100, height: 40, sourceTop: 0.5, sourceBottom: 0.6 }, faded] }]);
+  });
+
   it("goes straight to the pictures asked for once a slow page has taken its time over a missing font", async () => {
     const htmlFile = path.join(dir, "font-slow.html");
     // Opaque, so every changed frame would be drawn to be sure of it.

@@ -59,6 +59,7 @@ import { safeFileName } from "./fileName.js";
 import { pictureLane } from "./pictureWork.js";
 import { previewPictures } from "./previewPictures.js";
 import { cachedScreenTextAt, screenTextReady, type ScreenTextSpan } from "./screenText.js";
+import { cutLineNotes, heldParts } from "./cutLines.js";
 import { framesText, textTall } from "./stillText.js";
 import { relieveDiskSpaceIfLow } from "./storage.js";
 import { prepareGraphicMovie } from "./graphicStorage.js";
@@ -983,6 +984,17 @@ async function textHeights(ctx: Ctx, project: Project, artifact: string | readon
   }
 }
 
+/** The lines of text a graphic's crops go through, read where the reader already is, as the heights are. */
+async function slicedText(ctx: Ctx, project: Project, folder: string, parts: ReturnType<ReturnType<typeof heldParts>["held"]>, signal: AbortSignal): Promise<string[]> {
+  if (!parts.length) return [];
+  try {
+    return await screenTextReady(ctx) ? await cutLineNotes(ctx, folder, parts, AbortSignal.any([signal, AbortSignal.timeout(TEXT_WAIT_MS)])) : [];
+  } catch (error) {
+    if (!signal.aborted) ctx.log(`[graphics] crop-text-failed project=${logId(project.id)} ${errorMessage(error).slice(0, 200)}`);
+    return [];
+  }
+}
+
 /** Measure the finished graphic or a still for each planned time, over the same edit in either case. */
 async function collectGraphicChecks(
   ctx: Ctx,
@@ -1268,15 +1280,17 @@ function executePreparedGraphic(
         : { mode: "custom", paths: sourcePictures, pageWidth: width, pageHeight: height };
       const assetMeta = await loadScreenshotAssetMeta(ctx, project, folder);
       const readability = createScreenshotReadabilityTracker(assetMeta, width, height);
+      const parts = heldParts({ width, height });
 
       const noticed = new Map<string, string>();
       const notice = (key: string, message: string) => { if (!noticed.has(key)) noticed.set(key, message); };
       let fontChecks: ReturnType<typeof planGraphicChecks> | undefined;
       const drawn = await renderGraphic({
         htmlFile: page, width, height, scale, fps, duration, ...(hold && { hold }), output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal,
-        checkImages: (samples: GraphicImageSample[]) => {
+        checkImages: (samples: GraphicImageSample[], at: number) => {
           if (pictureCheck) checkSourcePictures(pictureCheck, outputScale, samples, notice);
           readability.observeImages(samples);
+          parts.observe(samples, at);
         },
         checkLegibility: (sample: GraphicLegibilitySample) => {
           checkGraphicLegibility(sample, { isCustom: !design, report: notice });
@@ -1294,7 +1308,7 @@ function executePreparedGraphic(
         );
       }
       notices.push(...noticed.values());
-      const readabilityWarnings = drawn.missingFonts.length ? [] : readability.warnings();
+      const readabilityWarnings = drawn.missingFonts.length ? [] : [...readability.warnings(), ...await slicedText(ctx, project, folder, parts.held(duration), signal)];
       if (readabilityWarnings.length) notices.push(...readabilityWarnings);
       const identicalFrames = Boolean(design && drawn.identicalFrames);
       if (identicalFrames) notices.push(NO_MOTION);

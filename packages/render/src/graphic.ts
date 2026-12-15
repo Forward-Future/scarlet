@@ -486,6 +486,11 @@ export interface GraphicImageSample {
   sourceRight?: number;
   sourceBottom?: number;
   opacity?: number;
+  /** Where the visible piece starts on the page, in page pixels. */
+  x?: number;
+  y?: number;
+  /** A mask fades it, so it has no hard edge. */
+  faded?: boolean;
 }
 
 // Read the image after the page has positioned it. In particular, an overflow-hidden tile can
@@ -499,6 +504,8 @@ const IMAGE_SAMPLES = String.raw`(() => {
     if (style.visibility !== "visible" || style.imageRendering === "pixelated" || !img.naturalWidth || !img.naturalHeight) continue;
     let opacity = parseFloat(style.opacity);
     if (!(opacity > 0)) continue;
+    const masked = s => (s.maskImage || s.webkitMaskImage || "none") !== "none";
+    let faded = masked(style);
     const box = img.getBoundingClientRect();
     let left = Math.max(0, box.left), top = Math.max(0, box.top);
     let right = Math.min(innerWidth, box.right), bottom = Math.min(innerHeight, box.bottom);
@@ -507,6 +514,7 @@ const IMAGE_SAMPLES = String.raw`(() => {
       const pop = parseFloat(s.opacity);
       if (Number.isFinite(pop)) opacity *= pop;
       if (!(opacity > 0)) { right = left; break; }
+      if (masked(s)) faded = true;
       if (s.overflowX === "visible" && s.overflowY === "visible") continue;
       const clip = p.getBoundingClientRect();
       if (s.overflowX !== "visible") { left = Math.max(left, clip.left); right = Math.min(right, clip.right); }
@@ -542,6 +550,9 @@ const IMAGE_SAMPLES = String.raw`(() => {
       sourceRight,
       sourceBottom,
       opacity,
+      x: visL,
+      y: visT,
+      ...(faded && { faded }),
     });
   }
   return samples;
@@ -1443,7 +1454,8 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
   return { unbackedText, unbackedImageStrips, skinnyImageCrops, smallTextImages, invisibleHighlights, bareArrowTextCards, flatDarkCards, plainTextCards };
 })()`;
 
-type CheckImages = (samples: GraphicImageSample[]) => void;
+/** The pictures in view on a frame, and when that frame is, in seconds. A frame that changes nothing isn't sampled again. */
+type CheckImages = (samples: GraphicImageSample[], at: number) => void;
 type CheckLegibility = (sample: GraphicLegibilitySample) => void;
 interface FrameChecks {
   images?: CheckImages;
@@ -1473,7 +1485,7 @@ async function seekFrame(browser: Browser, page: CdpPage, ms: number, detectChan
     `${seek}.then(changed => (changed || !${detectChange}) ? { ${fields} } : { changed })`,
     atSecond(ms),
   );
-  if (res.samples) checks.images?.(res.samples);
+  if (res.samples) checks.images?.(res.samples, ms / 1000);
   if (res.legibility) checks.legibility?.(res.legibility);
   return res.changed;
 }
@@ -1714,7 +1726,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
             ...(frameChecks.legibility ? [`legibility: ${LEGIBILITY_SAMPLES}`] : []),
           ].join(", ");
           const inspected = await evaluate<{ samples?: GraphicImageSample[]; legibility?: GraphicLegibilitySample }>(firstBrowser, slots[0]!.page, `({ ${fields} })`);
-          if (inspected.samples) frameChecks.images?.(inspected.samples);
+          if (inspected.samples) frameChecks.images?.(inspected.samples, 0);
           if (inspected.legibility) frameChecks.legibility?.(inspected.legibility);
         }
         prefetched.set(0, await captureFrame(firstBrowser, slots[0]!.page));
