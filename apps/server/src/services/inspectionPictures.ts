@@ -171,7 +171,7 @@ export function inspectionPictures(ctx: Ctx) {
       const frames = raw ? indices.map(i => tiles.get(i)!)
         : await Promise.all(indices.map(i => stills.get(JSON.stringify([identity, i]), demand => ctx.track(read(demand, (options, active) =>
           renderTimelineFrame(project, timeline, { start: i / fps, end: (i + 1) / fps }, mediaRoot, active, 320,
-            { ...options, decoder: timelinePreviewDecoder(accel, options.decoder) })), project.id), { signal })));
+            { ...options, nativeFrames: accel !== "none" && "check", decoder: timelinePreviewDecoder(accel, options.decoder) })), project.id), { signal })));
       const sheet = await lane.run(signal => packSheet(frames, indices.map(i => i / fps), raw, signal), { signal });
       return { ...sheet, changedFrames: activity ? changes.size : undefined };
     })(), project.id), { signal: subscriber });

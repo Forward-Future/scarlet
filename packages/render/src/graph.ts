@@ -47,7 +47,7 @@ import { checkedGraphicFile } from "./graphicKey.js";
 import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, hasSdrGrade, logConversionFilters, staticOnStill } from "./effects.js";
 import { convertTransfer, transferTag } from "./hdrConversion.js";
 import { canZscale, toneMapChain, type HdrTransfer, type SdrLook } from "./hdr.js";
-import { clipSoundContext, masterSoundEffects, samplePlacement, sectionMixSpan, sourceSampleOverride, usesRampAudio } from "./masterSound.js";
+import { clipSoundContext, heardFades, masterSoundEffects, samplePlacement, sectionMixSpan, sourceSampleOverride, usesRampAudio, type SectionClock } from "./masterSound.js";
 import { clipLogConversion, logConversionOf, yuvInputFilters } from "./logConversion.js";
 import type { FontOptions } from "./fonts.js";
 import { hasVisibleCaptions } from "./captionCues.js";
@@ -142,6 +142,8 @@ export interface GraphOptions extends FontOptions {
   audioOnly?: boolean | "range";
   /** Exact sample count for a lossless delivery mix segment. */
   audioSamples?: number;
+  /** A playback section's sound is placed on its own sample clock (`sectionClock`). */
+  sectionClock?: SectionClock;
   /** Filters on the finished sound, after the master effects and the exact length: a pre-roll dropped, a measurement. */
   audioFilter?: string;
   pictureOnly?: boolean;
@@ -895,10 +897,11 @@ async function writeFilterGraph(
     postChain.push(...effectFilters(clipEffects, "audio", effectCtx));
     if (late) postChain.push(`atrim=start=${fnum(late)}`, "asetpts=PTS-STARTPTS");
     postChain.push(...levelFilters(clip, p.local0));
-    if (clip.audioFadeIn > 0 || clip.audioFadeOut > 0) {
+    const fades = heardFades(clip, p);
+    if (fades.in || fades.out) {
       if (p.local0 > 0) postChain.push(`asetpts=PTS+${fnum(p.local0)}/TB`);
-      if (clip.audioFadeIn > 0) postChain.push(`afade=t=in:st=0:d=${fnum(clip.audioFadeIn)}`);
-      if (clip.audioFadeOut > 0) {
+      if (fades.in) postChain.push(`afade=t=in:st=0:d=${fnum(clip.audioFadeIn)}`);
+      if (fades.out) {
         postChain.push(`afade=t=out:st=${fnum(Math.max(0, p.clipDur - clip.audioFadeOut))}:d=${fnum(clip.audioFadeOut)}`);
       }
       postChain.push("asetpts=PTS-STARTPTS");
@@ -994,7 +997,7 @@ async function writeFilterGraph(
       if (clip.enabled === false) continue;
       // Half a sample places a clip, so the sound of a sliver at the range's edge stays. Its picture needs a frame to be on.
       const picture = clipPlacement(clip, range, 0.5 / SR);
-      const heard = !opts.pictureOnly && clip.kind === "media" ? samplePlacement(clip, mixRange, SR) : undefined;
+      const heard = !opts.pictureOnly && clip.kind === "media" ? samplePlacement(clip, mixRange, SR, opts.sectionClock) : undefined;
       const p = picture ?? heard;
       if (!p) continue;
       const showVideo = !!picture && !opts.audioOnly && track.kind === "video" && !track.hidden && holdsFrame(p, fps) && !covered(trackIndex, p, clip);
@@ -1215,7 +1218,7 @@ async function writeFilterGraph(
         const audioRampSlices = ramped ? speedRampSlices(clip, audio.local0, audio.vis) : undefined;
         const endSpeed = ramped ? speedAt(clip, audio.local0 + audio.vis) : speed;
         const lateSrc = late * endSpeed;
-        const sample = sourceSampleOverride(clip, audio, SR);
+        const sample = sourceSampleOverride(clip, audio, SR, !!opts.sectionClock);
         // Use the same microsecond value for the input seek and the relative trim after any preroll.
         const audioSeek = reversed ? Math.max(0, sound.start - lateSrc) : sample === undefined ? Number(fnum(sound.start)) : sample / SR;
         const audioTrack = resolveAudioTrack(selectedTrack, streamCount);

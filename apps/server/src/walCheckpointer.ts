@@ -49,7 +49,13 @@ export function startWalCheckpointer(db: Db, file: string, log: (message: string
     const type = typeof msg === "string" ? msg : (msg as { type?: string } | null)?.type;
     if (type === "ready" && !ready) {
       ready = true;
-      if (!stopping) db.pragma("wal_autocheckpoint = 0");
+      if (!stopping) {
+        db.pragma("wal_autocheckpoint = 0");
+        // A checkpointed file keeps its length, so the worker would find every lone write worth a checkpoint. The next
+        // write then starts the file over, and waits for the drive twice. Cut back as it starts over, the file's
+        // length says how much is new.
+        db.pragma("journal_size_limit = 0");
+      }
     } else if (type === "error") {
       const message = (msg as { message?: string }).message ?? "checkpoint failed";
       log(`[db] Background checkpoint paused after error: ${message}`);

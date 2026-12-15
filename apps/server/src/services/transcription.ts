@@ -29,7 +29,7 @@ import { audioLane, whisperLane, type AudioLane, type AudioWork } from "./audioW
 import { scanAheadOfPasses } from "./dialoguePrefetch.js";
 import { runLocalRecognition } from "./localRecognition.js";
 import { quietProgress } from "./progressSave.js";
-import { emissionStore } from "./recordingAudio.js";
+import { emissionStore, keepDecode } from "./recordingAudio.js";
 import { matchesSpeakerStream } from "./recordingSpeakers.js";
 import { createTask, hasTranscript, saveTask } from "./tasks.js";
 import { claimTranscriptionWork, ELEVENLABS_UPLOAD_INTERRUPTED, openTranscriptionWork, transcriptionIdentity, transcriptionInterruption, type TranscriptionResume } from "./transcriptionWork.js";
@@ -557,6 +557,7 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     if (wav && (saved.aligned || (provider.name === "elevenlabs" && saved.recognition.through > 0))) {
       await extractWav(src, wav, { signal, audio: heardAudio(asset) });
     }
+    if (wav && stamp) await keepDecode(ctx, projectId, asset.id, src, heardAudio(asset), wav, stamp);
     // While a pass is reading this recording, its alignment lets the speakers a pass waits for finish first
     // (RecordingSpeakers.awaitedByPass). Nothing a pass reads needs word times before its first page.
     // A pass reading any recording of the project counts: it turns to this one next, and its first page here waits

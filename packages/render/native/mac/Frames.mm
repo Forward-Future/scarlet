@@ -241,7 +241,7 @@ static CVPixelBufferRef newSurface(size_t width, size_t height) {
 static NSString *shader = @R"METAL(
 #include <metal_stdlib>
 using namespace metal;
-struct Params { float4 dest, crop, canvas, style, border, shadow, tint; };
+struct Params { float4 dest, crop, canvas, style, border, shadow, tint, check; };
 struct Vertex { float4 position [[position]]; };
 vertex Vertex vertexMain(uint id [[vertex_id]], constant Params &p [[buffer(0)]]) {
     float2 corner = float2(id & 1, id >> 1);
@@ -293,7 +293,23 @@ fragment float4 picture(Vertex in [[stage_in]], constant Params &p [[buffer(0)]]
     bool zoom = step.x * primary.get_width() < .999;
     bool reduce = step.x * primary.get_width() > 1.6;
     float2 dx = float2(step.x,0)*.25, dy = float2(0,step.y)*.25;
-    if (reduce) {
+    // A check is a small picture of a large one, and four samples skip whole lines of it past a reduction of four.
+    // It averages every source pixel instead, each with its own alpha: a thin line on a clear ground stays as bright.
+    bool every = reduce && p.check.x > 0;
+    float2 averaged = 0;
+    if (every) {
+        int2 count = int2(clamp(ceil(step * float2(primary.get_width(), primary.get_height())), 1., p.check.x));
+        color = 0;
+        for (int y = 0; y < count.y; y++) for (int x = 0; x < count.x; x++) {
+            float2 at = clamp(uv + ((float2(x,y) + .5) / float2(count) - .5) * step, lo, hi);
+            float4 pixel = primary.sample(linearSampler, at);
+            if (p.canvas.z > 0) averaged += chroma.sample(linearSampler, at).rg;
+            else if (p.canvas.w == 0) pixel.rgb *= pixel.a;
+            color += pixel;
+        }
+        color /= count.x * count.y;
+        averaged /= count.x * count.y;
+    } else if (reduce) {
         color = (primary.sample(linearSampler, clamp(uv - dx - dy,lo,hi)) + primary.sample(linearSampler, clamp(uv + dx - dy,lo,hi))
                + primary.sample(linearSampler, clamp(uv - dx + dy,lo,hi)) + primary.sample(linearSampler, clamp(uv + dx + dy,lo,hi))) * .25;
     } else color = zoom ? cubic(primary, uv, p.crop) : primary.sample(linearSampler, uv);
@@ -307,7 +323,7 @@ fragment float4 picture(Vertex in [[stage_in]], constant Params &p [[buffer(0)]]
             float2 center = floor(in.position.xy * .5) * 2. + 1.;
             cuv = (center - p.dest.xy) * step + p.crop.xy;
         }
-        float2 encoded = zoom ? cubic(chroma, cuv, p.crop).rg : chroma.sample(linearSampler, cuv).rg;
+        float2 encoded = every ? averaged : zoom ? cubic(chroma, cuv, p.crop).rg : chroma.sample(linearSampler, cuv).rg;
         if (planar) color = float4(color.r, encoded, 1.);
         else {
             float y = (color.r * 255. - 16.) / 219.;
@@ -316,7 +332,7 @@ fragment float4 picture(Vertex in [[stage_in]], constant Params &p [[buffer(0)]]
             color = float4(saturate(rgb), 1.);
         }
     } else {
-        if (p.canvas.w == 0) color.rgb *= color.a;
+        if (p.canvas.w == 0 && !every) color.rgb *= color.a;
         if (planar) color.rgb = videoCode(color.rgb, color.a);
     }
     float distance = rounded(q, p.dest.zw, p.style.y);
@@ -332,6 +348,13 @@ fragment float4 picture(Vertex in [[stage_in]], constant Params &p [[buffer(0)]]
         // Normal CDF approximation for the soft edge of a rounded rectangle.
         float opacity = (1. - color.a) * p.shadow.w * p.style.x / (1. + exp(1.702 * sd));
         color += float4(planar ? videoCode(p.tint.rgb,1.) : p.tint.rgb, 1) * opacity;
+    }
+    if (p.check.y > 0) {
+        // FFmpeg's check pictures hold 709 samples in a JPEG, which is read as 601: orange 255/107/26 shows as 241/98/32.
+        // A model compares them with these, so these come out the same.
+        float y = dot(color.rgb,float3(.2126,.7152,.0722));
+        float2 rb = color.rb - y;
+        color.rgb = y + float3(.8903*rb.x, -.4535*rb.x - .1855*rb.y, .9549*rb.y);
     }
     return color;
 }
@@ -397,7 +420,7 @@ kernel void packVideo(texture2d<float, access::read> input [[texture(0)]],
 }
 )METAL";
 
-struct Params { simd_float4 dest, crop, canvas, style, border, shadow, tint; };
+struct Params { simd_float4 dest, crop, canvas, style, border, shadow, tint, check; };
 
 // The input and output surfaces remain leased through GPU completion. A few
 // in-flight frames let the decoder, GPU and encoder run concurrently in order.
@@ -573,6 +596,8 @@ static void writeNV12(CVPixelBufferRef pixels, size_t width, size_t height) {
             [frames isKindOfClass:NSArray.class] && frames.count && frames.count <= 4096 &&
             (compressed || [request[@"format"] isEqual:@"bgra"]), @"Invalid frame request");
     if (nv12) require(!compressed && !(w % 2) && !(h % 2), @"Invalid NV12 request");
+    // The most samples a side for one pixel of a check picture. Playback keeps the pictures its cached sections hold.
+    const float check = compressed && request[@"check"] == (__bridge id)kCFBooleanTrue ? 64 : 0;
     HardwareEncoder writer;
     uint32_t direct = nv12 && request[@"avc"] != nil;
     if (direct) writer.start(w,h,request[@"avc"],frames.count);
@@ -635,6 +660,10 @@ static void writeNV12(CVPixelBufferRef pixels, size_t width, size_t height) {
             }
             if (insertion != HardwareEncoder::Insertion::AdjacentIDR || !candidate.advanceToNextSync()) candidate = {};
         }
+        // Nothing but stills goes into FFmpeg's JPEG straight from RGB, and shows its own colors.
+        const float shifted = check && [layers indexOfObjectPassingTest:^BOOL(NSDictionary *layer, NSUInteger, BOOL *) {
+            return [layer isKindOfClass:NSDictionary.class] && !isImage(layer[@"path"]);
+        }] != NSNotFound;
         NSMutableArray *held = [NSMutableArray new];
         NSArray *first = nil;
         if (!i && direct && layers.count == 2 && !copy && !planar &&
@@ -736,7 +765,8 @@ static void writeNV12(CVPixelBufferRef pixels, size_t width, size_t height) {
                     {[layer[@"opacity"] floatValue], [layer[@"radius"] floatValue], [layer[@"shadow"] boolValue] ? 1.f : 0.f, [layer[@"border"] floatValue]},
                     {[border[0] floatValue], [border[1] floatValue], [border[2] floatValue], [border[3] floatValue]},
                     {[shadow[0] floatValue], [shadow[1] floatValue], [shadow[2] floatValue], [shadow[3] floatValue]},
-                    {[shadow[4] floatValue], [shadow[5] floatValue], [shadow[6] floatValue], (float)planar}
+                    {[shadow[4] floatValue], [shadow[5] floatValue], [shadow[6] floatValue], (float)planar},
+                    {check, shifted, 0, 0}
                 };
                 [encoder setVertexBytes:&params length:sizeof(params) atIndex:0];
                 [encoder setFragmentBytes:&params length:sizeof(params) atIndex:0];

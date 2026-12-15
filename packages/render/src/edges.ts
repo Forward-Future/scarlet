@@ -8,6 +8,7 @@
 import type { Project, Timeline, TimeRange } from "@scarlet/timeline";
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
 import { FFMPEG_BASE_ARGS, even, resolveFfmpeg, runCapture, withStreamInfoFallback } from "./exec.js";
+import { nativeFrameBinary, renderNativeFrames } from "./nativeFrames.js";
 
 export type EdgeSide = "top" | "bottom" | "left" | "right";
 
@@ -41,12 +42,17 @@ function lineOf(length: number, at: (i: number) => number): Line {
  * picture just inside them. A frame whose edge is as dark as what's inside it, as a dark scene or page is, has none.
  */
 export function edgeStrips(gray: Uint8Array, width: number, height: number): EdgeStrips {
+  return stripsOf(at => gray[at]!, width, height);
+}
+
+/** `edgeStrips`, reading each pixel's shade as it is asked for: only the lines along the edges are. */
+function stripsOf(shade: (at: number) => number, width: number, height: number): EdgeStrips {
   const found: EdgeStrips = {};
   const sides: Array<[EdgeSide, number, number, (line: number, i: number) => number]> = [
-    ["top", height, width, (line, i) => gray[line * width + i]!],
-    ["bottom", height, width, (line, i) => gray[(height - 1 - line) * width + i]!],
-    ["left", width, height, (line, i) => gray[i * width + line]!],
-    ["right", width, height, (line, i) => gray[i * width + width - 1 - line]!],
+    ["top", height, width, (line, i) => shade(line * width + i)],
+    ["bottom", height, width, (line, i) => shade((height - 1 - line) * width + i)],
+    ["left", width, height, (line, i) => shade(i * width + line)],
+    ["right", width, height, (line, i) => shade(i * width + width - 1 - line)],
   ];
   for (const [side, depth, length, pixel] of sides) {
     const deepest = Math.max(4, Math.ceil(depth * DEEPEST));
@@ -68,9 +74,29 @@ export function edgeStrips(gray: Uint8Array, width: number, height: number): Edg
   return found;
 }
 
+type FrameInputs = Pick<GraphOptions, "pictureSource" | "decoder" | "fontDirs" | "lutRoots" | "transitionPacks" | "chromePath" | "captionRenderer">;
+
+/** The strips along the edges of a frame of the edit, read at the video's own size. `nativeFrames` as in `renderTimelineFrame`. */
+export async function timelineEdgeStrips(project: Project, timeline: Timeline, range: TimeRange, mediaRoot: string, signal?: AbortSignal,
+  inputs?: FrameInputs & { nativeFrames?: boolean }): Promise<EdgeStrips> {
+  if (inputs?.nativeFrames && nativeFrameBinary()) {
+    const width = even(project.settings.width), height = even(project.settings.height);
+    try {
+      for await (const bgra of renderNativeFrames(project, timeline, {
+        mediaRoot, start: range.start, count: 1, width, height, format: "bgra", pictureSource: inputs.pictureSource, signal, check: true,
+      })) return stripsOf(at => Math.round(0.0722 * bgra[at * 4]! + 0.7152 * bgra[at * 4 + 1]! + 0.2126 * bgra[at * 4 + 2]!), width, height);
+    } catch {
+      // What the helper can't draw, or failed to, the reference path below does.
+      signal?.throwIfAborted();
+    }
+  }
+  const { gray, width, height } = await renderTimelineGray(project, timeline, range, mediaRoot, signal, inputs);
+  return edgeStrips(gray, width, height);
+}
+
 /** A frame of the edit at full size as 8-bit grey, drawn as `renderTimelineFrame` draws it. */
 export async function renderTimelineGray(project: Project, timeline: Timeline, range: TimeRange, mediaRoot: string, signal?: AbortSignal,
-  inputs?: Pick<GraphOptions, "pictureSource" | "decoder" | "fontDirs" | "lutRoots" | "transitionPacks" | "chromePath" | "captionRenderer">) {
+  inputs?: FrameInputs) {
   const graph = await buildFilterGraph(project, timeline, range, {
     ...inputs, mediaRoot, signal, singleFrame: true, indexedInputs: true, rowThreads: true,
   });

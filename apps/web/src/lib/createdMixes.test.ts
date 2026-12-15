@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { archivedMixName, CREATED_MIX_OFFER, Task, type BranchSummary, type TaskEvent } from "@scarlet/shared";
 import { ProjectSettings } from "@scarlet/timeline";
-import { createdMixesForRun, createdMixSummary } from "./createdMixes";
+import { createdMixesForRun, createdMixKey, createdMixSummary } from "./createdMixes";
 
 const baseSettings = ProjectSettings.parse({ width: 1920, height: 1080, fps: 30, sampleRate: 48000, aspect: "16:9" });
 const verticalSettings = ProjectSettings.parse({ ...baseSettings, width: 1080, height: 1920, aspect: "9:16" });
@@ -28,6 +28,18 @@ const createdMixEvent = (
   type: "log",
   text: `Created mix “${branch}”`,
   data: { kind: "editor_progress", offer: CREATED_MIX_OFFER, branch, ...extra },
+});
+
+describe("createdMixKey", () => {
+  const progress = (id: string): TaskEvent => ({ id, taskId: "tsk_busy", type: "log", text: "Checking the ending", data: { kind: "editor_progress" } });
+
+  it("changes when a run makes a mix, and not when one reports progress", () => {
+    const made = createdMixEvent("tsk_parent", "Short");
+    const before = createdMixKey({ tsk_parent: [made], tsk_busy: [progress("ev_1")] });
+    expect(createdMixKey({ tsk_parent: [made], tsk_busy: [progress("ev_1"), progress("ev_2")] })).toBe(before);
+    expect(createdMixKey({ tsk_parent: [made], tsk_busy: [progress("ev_1"), createdMixEvent("tsk_busy", "Square")] })).not.toBe(before);
+    expect(createdMixKey()).toBe(createdMixKey({ tsk_busy: [progress("ev_1")] }));
+  });
 });
 
 describe("createdMixesForRun", () => {

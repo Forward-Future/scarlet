@@ -1,4 +1,5 @@
-import { lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { realpathSync } from "node:fs";
+import { lstat, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Ctx } from "../context.js";
 import { INCOMING_SEND_STALE_MS } from "../devices/incomingSends.js";
@@ -24,77 +25,69 @@ function temporaryMedia(name: string) {
  * Working files are removed by the job that made them. An engine that is killed never gets to, so the next start
  * removes what it left: temporary audio, half-written downloads and encodes, and an imported copy whose import never
  * finished. Only files untouched for a day go, so nothing a job is still writing, here or in another engine on the
- * same library, is taken from under it.
+ * same library, is taken from under it. An editing day leaves thousands of previews and sections in a folder, so each is
+ * read once, off the engine's thread.
  */
-export function sweepLeftovers(ctx: Ctx, now = Date.now()): number {
+export async function sweepLeftovers(ctx: Ctx, now = Date.now()): Promise<number> {
   let removed = 0;
-  /** `copied`: an imported original, which keeps its source's modified time and so can look old the moment it lands. */
-  const sweep = (dir: string, leftover: (name: string) => boolean, copied?: (name: string) => boolean) => {
-    let names: string[];
+  /** What a folder holds. One that is missing, or that is a link to somewhere else, holds nothing to remove. */
+  const list = async (dir: string) => {
     try {
-      if (!lstatSync(dir).isDirectory()) return;
-      names = readdirSync(dir);
+      return (await lstat(dir)).isDirectory() ? await readdir(dir, { withFileTypes: true }) : [];
     } catch {
-      return;
+      return [];
     }
-    for (const name of names) {
-      if (!leftover(name)) continue;
-      const file = join(dir, name);
+  };
+  /**
+   * `folder`: a private directory left behind. `copied`: an imported original, which keeps its source's modified time
+   * and so can look old the moment it lands. Returns what the folder held, for a caller that looks further.
+   */
+  const sweep = async (dir: string, leftover: (name: string) => boolean,
+    { folder, copied }: { folder?: (name: string) => boolean; copied?: (name: string) => boolean } = {}) => {
+    const entries = await list(dir);
+    for (const entry of entries) {
+      const directory = entry.isDirectory();
+      const unused = () => directory ? !!folder?.(entry.name) : leftover(entry.name);
+      if (!unused()) continue;
+      const path = join(dir, entry.name);
       try {
-        const info = lstatSync(file);
+        const info = await lstat(path);
         // A copy's age is from when it landed: its change time is set when it is written or given times, and nothing
         // sets it back.
-        const touched = copied?.(name) ? Math.max(info.mtimeMs, info.ctimeMs) : info.mtimeMs;
-        if (!info.isFile() || now - touched < DAY) continue;
-        rmSync(file, { force: true });
+        const touched = !directory && copied?.(entry.name) ? Math.max(info.mtimeMs, info.ctimeMs) : info.mtimeMs;
+        // Ask again: a record that names it may have been saved while its age was read.
+        if (!(directory ? info.isDirectory() : info.isFile()) || now - touched < DAY || !unused()) continue;
+        await rm(path, { recursive: directory, force: true });
         removed++;
       } catch { /* Another engine removed it, or it can't be read. Leave it. */ }
     }
+    return entries;
   };
-  const sweepDirs = (dir: string, leftover: (name: string) => boolean) => {
-    let names: string[];
-    try {
-      if (!lstatSync(dir).isDirectory()) return;
-      names = readdirSync(dir);
-    } catch {
-      return;
-    }
-    for (const name of names) {
-      if (!leftover(name)) continue;
-      const entry = join(dir, name);
-      try {
-        const info = lstatSync(entry);
-        if (!info.isDirectory() || info.isSymbolicLink() || now - info.mtimeMs < DAY) continue;
-        rmSync(entry, { recursive: true, force: true });
-        removed++;
-      } catch { /* Another engine removed it, or it can't be read. Leave it. */ }
-    }
-  };
-  sweep(ctx.paths.tmp, temporaryMedia);
   // A crash can interrupt a graphic draw, watch-edit clip, or preview remux before its private directory is removed.
-  sweepDirs(ctx.paths.tmp, name => /^(?:graphic|preview-stream|watch-edit|folder-video)-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(name));
+  await sweep(ctx.paths.tmp, temporaryMedia, { folder: name => /^(?:graphic|preview-stream|watch-edit|folder-video)-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(name) });
   // A model or downloaded tool whose download was cut off starts again under a new name.
-  sweep(join(ctx.paths.root, "models"), name => name.endsWith(".part"));
-  sweep(join(ctx.paths.root, "tools"), name => name.endsWith(".part"));
+  await sweep(join(ctx.paths.root, "models"), name => name.endsWith(".part"));
+  await sweep(join(ctx.paths.root, "tools"), name => name.endsWith(".part"));
   // Staged resumable transfers from linked computers stay up to a week; untracked orphans go after a day.
   const deviceSendsDir = join(ctx.paths.root, "device-sends");
-  if (lstatSync(deviceSendsDir, { throwIfNoEntry: false })?.isDirectory()) {
+  const sends = await list(deviceSendsDir);
+  if (sends.length) {
     let trackedSend: ((id: string) => unknown) | undefined;
     try {
       const stmt = ctx.db.prepare("SELECT 1 FROM linked_incoming_sends WHERE id = ?");
       trackedSend = (id: string) => stmt.get(id);
     } catch { /* Table not created yet (e.g. engine without linked devices initialized). */ }
-    for (const name of readdirSync(deviceSendsDir)) {
+    for (const { name } of sends) {
       const match = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.part$/i.exec(name);
       if (!match) continue;
       const file = join(deviceSendsDir, name);
       try {
-        const info = lstatSync(file);
+        const info = await lstat(file);
         if (!info.isFile()) continue;
         const tracked = !!trackedSend?.(match[1]!);
         const maxAge = tracked ? INCOMING_SEND_STALE_MS : DAY;
         if (now - info.mtimeMs < maxAge) continue;
-        rmSync(file, { force: true });
+        await rm(file, { force: true });
         if (tracked) {
           try { ctx.db.prepare("DELETE FROM linked_incoming_sends WHERE id = ?").run(match[1]!); } catch { /* Non-fatal. */ }
         }
@@ -102,20 +95,21 @@ export function sweepLeftovers(ctx: Ctx, now = Date.now()): number {
       } catch { /* Another engine removed it, or it can't be read. Leave it. */ }
     }
   }
-  const projects = join(ctx.paths.root, "projects");
-  if (!lstatSync(projects, { throwIfNoEntry: false })?.isDirectory()) return removed;
+  const projects = await list(join(ctx.paths.root, "projects"));
+  if (!projects.length) return removed;
   const pendingPurge = ctx.db.prepare("SELECT 1 FROM storage_purges WHERE project_id = ?");
   const known = ctx.db.prepare("SELECT 1 FROM media WHERE id = ?");
   const namedMedia = ctx.db.prepare("SELECT 1 FROM media WHERE project_id = ? AND json_extract(json, '$.path') = ?");
   const linked = ctx.db.prepare("SELECT 1 FROM media WHERE json_extract(json, '$.storage') = 'linked' AND json_extract(json, '$.path') = ?");
   const namedRecording = ctx.db.prepare("SELECT 1 FROM notes WHERE project_id = ? AND json_extract(json, '$.audioPath') = ?");
-  for (const project of readdirSync(projects, { withFileTypes: true })) {
+  for (const project of projects) {
+    if (ctx.shutdown.aborted) break;
     if (!project.isDirectory()) continue;
     const id = project.name;
     // An older engine may already have deleted the rows for a source still needed by a move or a link.
     // Leave the whole folder to finishPurges, which checks those dependencies before removing anything.
     if (pendingPurge.get(id)) continue;
-    sweep(ctx.paths.media(id), name => {
+    await sweep(ctx.paths.media(id), name => {
       const drive = /^\.drive-([a-f0-9-]{36})\.part$/i.exec(name);
       if (drive && ctx.db.prepare("SELECT 1 FROM connector_imports WHERE project_id = ? AND id = ?").get(id, drive[1])) return false;
       const url = /^\.url-([a-f0-9-]{36})\.part$/i.exec(name);
@@ -128,26 +122,22 @@ export function sweepLeftovers(ctx: Ctx, now = Date.now()): number {
       if (!media || known.get(media) || namedMedia.get(id, name)) return false;
       try { return !linked.get(realpathSync.native(join(ctx.paths.media(id), name))); }
       catch { return false; }
-    }, name => /^med_/.test(name));
+    }, { copied: name => /^med_/.test(name) });
     // Older versions saved recordings before writing their notes. Keep every recording a saved note still names.
-    sweep(ctx.paths.notes(id), name => /^note_[A-Za-z0-9]+\.[A-Za-z0-9]+$/.test(name) && !namedRecording.get(id, name));
-    sweep(ctx.paths.proxies(id), name => name.endsWith(".part.mp4") || name.endsWith(".part.mov") || /^color-[a-f0-9]{64}\.json\.[a-f0-9-]{36}\.part$/.test(name));
-    sweepDirs(ctx.paths.proxies(id), name => name.startsWith(".clearing-"));
+    await sweep(ctx.paths.notes(id), name => /^note_[A-Za-z0-9]+\.[A-Za-z0-9]+$/.test(name) && !namedRecording.get(id, name));
+    const clearing = { folder: (name: string) => name.startsWith(".clearing-") };
     // A full source cache keeps its parts in a folder of its own.
-    try {
-      for (const cache of readdirSync(ctx.paths.proxies(id), { withFileTypes: true })) {
-        if (!cache.isDirectory()) continue;
-        if (cache.name.startsWith("source-")) sweep(join(ctx.paths.proxies(id), cache.name), name => name.endsWith(".part.mp4"));
-        else if (cache.name.startsWith("parts-v1-")) sweep(join(ctx.paths.proxies(id), cache.name), name => /\.(?:part\.mp4|sound\.m4a|ffconcat)$/.test(name));
-      }
-    } catch { /* The project has no caches. */ }
+    for (const cache of await sweep(ctx.paths.proxies(id), name => name.endsWith(".part.mp4") || name.endsWith(".part.mov")
+      || /^color-[a-f0-9]{64}\.json\.[a-f0-9-]{36}\.part$/.test(name), clearing)) {
+      if (!cache.isDirectory()) continue;
+      if (cache.name.startsWith("source-")) await sweep(join(ctx.paths.proxies(id), cache.name), name => name.endsWith(".part.mp4"));
+      else if (cache.name.startsWith("parts-v1-")) await sweep(join(ctx.paths.proxies(id), cache.name), name => /\.(?:part\.mp4|sound\.m4a|ffconcat)$/.test(name));
+    }
     // An export or a full preview cut off while its parts were joined: a whole video under a name nothing uses again.
-    sweep(ctx.paths.renders(id), name => name.endsWith(".assembly.mp4"));
-    sweepDirs(ctx.paths.renders(id), name => name.startsWith(".clearing-"));
+    await sweep(ctx.paths.renders(id), name => name.endsWith(".assembly.mp4"), clearing);
     // A section, a mix, or a loudness measurement (`.part.json`) cut off while it was written.
-    sweep(ctx.paths.segments(id), name => /\.part\.(mp4|m4a|json)$/.test(name));
-    sweepDirs(ctx.paths.segments(id), name => name.startsWith(".clearing-"));
-    sweep(ctx.paths.waveforms(id), name =>
+    await sweep(ctx.paths.segments(id), name => /\.part\.(mp4|m4a|json)$/.test(name), clearing);
+    await sweep(ctx.paths.waveforms(id), name =>
       name.endsWith(".part")
       || /^(?:speakers|loudness|sound-levels)-.*\.tmp$/.test(name)
       || /\.(?:screen-text|faces|picture-cuts|screen-motion)\.json\.[0-9a-f-]{36}\.tmp$/.test(name));

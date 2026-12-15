@@ -22,6 +22,8 @@ type OutputPlan = NativeRequest & {
   packing?: "nv12";
   /** Only an interactive preview may start two independent movie readers together. */
   parallelFirstFrame?: boolean;
+  /** A still for a check, not for a seek the editor waits on: it has its own workers, which average every source pixel. */
+  check?: boolean;
   avc?: { scale: number; ticks: number; quality: number; interval: number; boundaries?: number[]; copy?: boolean; planar?: boolean };
 };
 
@@ -132,28 +134,34 @@ class FrameWorker {
 const workers = new Set<FrameWorker>();
 // Match the desktop's normal upper bound for simultaneous 4K jobs. The
 // scheduler may choose fewer. Seeks always have independent workers.
-const movieLimit = Math.max(2, Math.min(8, Math.floor(availableParallelism() / 4), Math.floor(totalmem() / (4 * 1024 ** 3))));
+const limits = {
+  movie: Math.max(2, Math.min(8, Math.floor(availableParallelism() / 4), Math.floor(totalmem() / (4 * 1024 ** 3)))),
+  still: 2,
+  // As many as the engine's picture lane draws at once.
+  check: Math.max(2, Math.min(4, Math.floor(availableParallelism() / 6))),
+};
 
-export async function* renderNativeFrames(project: Project, timeline: Timeline, opts: NativePlanOptions) {
+export async function* renderNativeFrames(project: Project, timeline: Timeline, opts: NativePlanOptions & Pick<OutputPlan, "check">) {
   const binary = nativeFrameBinary();
   if (!binary) throw new UnsupportedPicture();
   opts.signal?.throwIfAborted();
   const plan = await nativePlan(project, timeline, opts);
   if (!plan) throw new UnsupportedPicture();
-  yield* renderFramePlan(binary, plan, opts.signal);
+  yield* renderFramePlan(binary, { ...plan, ...(opts.check && { check: true }) }, opts.signal);
 }
 
 export async function* renderFramePlan(binary: string, plan: OutputPlan, signal?: AbortSignal, onCopied?: (count: number) => void) {
   signal?.throwIfAborted();
-  const lane = !plan.packing && plan.frames.length === 1 ? "still" : "movie";
+  const lane = plan.packing || plan.frames.length > 1 ? "movie" : plan.check ? "check" : "still";
   const pool = [...workers].filter(w => w.binary === binary && w.lane === lane);
   let worker = pool.find(w => !w.busy);
   if (!worker) {
     // Keep interactive seeks independent of a long background render.
-    if (pool.length >= (lane === "still" ? 2 : movieLimit)) throw new UnsupportedPicture();
+    if (pool.length >= limits[lane]) throw new UnsupportedPicture();
     // After a seek, the first playback request can reuse the open movie and
-    // compiled shaders. A busy movie can never take either reserved seek slot.
-    worker = [...workers].find(w => w.binary === binary && !w.busy);
+    // compiled shaders. A busy movie can never take either reserved seek slot, and a
+    // check never takes a seek's idle worker: the next seek would open its movie again.
+    worker = [...workers].find(w => w.binary === binary && !w.busy && !(lane === "check" && w.lane === "still"));
     if (worker) worker.lane = lane;
     else {
       worker = new FrameWorker(binary, lane);

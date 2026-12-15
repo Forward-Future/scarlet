@@ -1,7 +1,10 @@
 import { expect, it, vi } from "vitest";
-import { tmpdir } from "node:os";
+import { execFileSync, spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { tmpdir, totalmem } from "node:os";
+import { PassThrough } from "node:stream";
 import { ServerSettings } from "@scarlet/shared";
-import { autoRenderConcurrency, availableMemory, cpuBusy, effectiveRenderLimits, graphicsChips, graphicsLoad, loadText, logMachine, machineLine, mediaToolsLine, parseHwaccels, parseVmStat, parseVmStatSnapshot, renderConcurrency, settingsLine, watchMachine } from "./machine.js";
+import { autoRenderConcurrency, availableMemory, cpuBusy, effectiveRenderLimits, graphicsChips, graphicsLoad, lastingVmStat, loadText, logMachine, machineLine, mediaToolsLine, parseHwaccels, parseVmStat, parseVmStatSnapshot, renderConcurrency, settingsLine, watchMachine } from "./machine.js";
 
 it("says what computer the engine runs on in fields the log export lets through", () => {
   expect(machineLine()).toMatch(/^os=[a-z0-9]+ os_release=[A-Za-z0-9._+-]+ arch=[a-z0-9_]+ cpu_model="[A-Za-z0-9 ()@.,+\/_#:-]+" cores=\d+ memory_gb=\d+\.\d$/);
@@ -217,6 +220,84 @@ it("does not let a Mac reading from a stopped engine wake its queue or change th
   } finally {
     current.abort();
   }
+});
+
+it("asks one lasting vm_stat over and over, and never answers with what it printed before the question", async () => {
+  const heading = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n" +
+    "    free   active   specul inactive throttle    wired  prgable   faults file-backed anonymous cmprssed cmprssor swapouts\n";
+  const report = (free: number) => `  ${free}   963415    38734   921207        0  2074824       12   12753M      711410    98304K  7757490  2236898   148 \n`;
+  const vmStat = () => Object.assign(new EventEmitter(), { stdout: Object.assign(new PassThrough(), { unref: vi.fn() }), unref: vi.fn(), kill: vi.fn() });
+  const started: ReturnType<typeof vmStat>[] = [];
+  const ask = lastingVmStat((() => started[started.push(vmStat()) - 1]) as unknown as Parameters<typeof lastingVmStat>[0]);
+  const available = async (reading: Promise<string>) => parseVmStatSnapshot(await reading)?.available;
+
+  const first = ask("/usr/bin/vm_stat", []);
+  started[0]!.stdout.write(heading + report(100).slice(0, 40));
+  started[0]!.stdout.write(report(100).slice(40));
+  expect(await first).toBe("Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 100.\nPages speculative: 38734.\nPages purgeable: 12.\n" +
+    "Pages wired down: 2074824.\nFile-backed pages: 711410.\nAnonymous pages: 98304000.\nPages occupied by compressor: 2236898.");
+  // The engine was held while three reports came. It asks first and only then reads what was waiting.
+  const second = ask("/usr/bin/vm_stat", []);
+  started[0]!.stdout.write(report(200) + report(300) + report(400));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  started[0]!.stdout.write(heading + report(500));
+  expect(await available(second)).toBe((500 + 711410 + 12) * 16384);
+  // It was held again, past the time for an answer. The report that came meanwhile is read before giving up on it.
+  const held = ask("/usr/bin/vm_stat", [], undefined, 20);
+  setTimeout(() => started[0]!.stdout.write(report(550)), 20);
+  expect(await available(held)).toBe((550 + 711410 + 12) * 16384);
+  expect(started).toHaveLength(1);
+
+  // One that stops, or says nothing in time, is replaced at the next question.
+  const third = ask("/usr/bin/vm_stat", []);
+  started[0]!.emit("exit", 1);
+  await expect(third).rejects.toThrow("vm_stat stopped");
+  await expect(ask("/usr/bin/vm_stat", [], undefined, 20)).rejects.toThrow("no reading");
+  expect(started[1]!.kill).toHaveBeenCalled();
+  const fifth = ask("/usr/bin/vm_stat", []);
+  started[1]!.stdout.write(heading + report(600));
+  started[2]!.stdout.write(heading + report(700));
+  expect(await available(fifth)).toBe((700 + 711410 + 12) * 16384);
+});
+
+it("keeps the lasting vm_stat when the engine is held in the very turn it asks", async () => {
+  const heading = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n" +
+    "    free   active   specul inactive throttle    wired  prgable   faults file-backed anonymous cmprssed cmprssor swapouts\n";
+  const report = (free: number) => `  ${free}   963415    38734   921207        0  2074824       12   12753M      711410    98304K  7757490  2236898   148 \n`;
+  const vmStat = () => Object.assign(new EventEmitter(), { stdout: Object.assign(new PassThrough(), { unref: vi.fn() }), unref: vi.fn(), kill: vi.fn() });
+  const started: ReturnType<typeof vmStat>[] = [];
+  const ask = lastingVmStat((() => started[started.push(vmStat()) - 1]) as unknown as Parameters<typeof lastingVmStat>[0]);
+  const first = ask("/usr/bin/vm_stat", []);
+  started[0]!.stdout.write(heading + report(100));
+  await first;
+  const held = ask("/usr/bin/vm_stat", [], undefined, 50);
+  // Other work due in the same turn takes longer than the time for an answer.
+  for (const until = Date.now() + 120; Date.now() < until;);
+  setTimeout(() => started[0]!.stdout.write(report(200)), 10);
+  expect(parseVmStatSnapshot(await held)?.available).toBe((200 + 711410 + 12) * 16384);
+  expect(started).toHaveLength(1);
+});
+
+it("says so when the lasting vm_stat can't start for want of memory", async () => {
+  const ask = lastingVmStat(() => { throw Object.assign(new Error("spawn ENOMEM"), { code: "ENOMEM" }); });
+  await expect(ask("/usr/bin/vm_stat", [])).rejects.toMatchObject({ code: "ENOMEM" });
+});
+
+it.runIf(process.platform === "darwin")("reads the same memory from the lasting vm_stat as from a single one, and stops it with the engine", async () => {
+  const shutdown = new AbortController();
+  let stopped: Promise<unknown> | undefined;
+  const ask = lastingVmStat((file, signal) => {
+    const child = spawn(file, ["1"], { signal, stdio: ["ignore", "pipe", "ignore"] });
+    stopped = new Promise(resolve => child.once("exit", resolve));
+    return child;
+  });
+  const total = totalmem();
+  const lasting = parseVmStatSnapshot(await ask("/usr/bin/vm_stat", [], shutdown.signal), total)!;
+  const single = parseVmStatSnapshot(execFileSync("/usr/bin/vm_stat", { encoding: "utf8" }), total)!;
+  expect(Math.abs(lasting.available - single.available)).toBeLessThan(total / 8);
+  expect(Math.abs(lasting.compressorBytes! - single.compressorBytes!)).toBeLessThan(total / 8);
+  shutdown.abort();
+  await stopped;
 });
 
 it("reads how busy the cores were between two readings", () => {

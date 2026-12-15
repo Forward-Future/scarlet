@@ -225,14 +225,17 @@ export async function extractFilmstrip(file: string, frames: number[], fps: numb
 
 /** Sample the edited picture, using the same composition as playback. */
 export async function renderTimelineFrame(project: Project, timeline: Timeline, range: TimeRange, mediaRoot: string, signal?: AbortSignal, maxDimension = 160,
-  inputs?: Pick<GraphOptions, "pictureSource" | "decoder" | "fontDirs" | "lutRoots" | "transitionPacks" | "chromePath" | "captionRenderer"> & Pick<FrameOptions, "onFallback"> & { nativeFrames?: boolean }) {
+  inputs?: Pick<GraphOptions, "pictureSource" | "decoder" | "fontDirs" | "lutRoots" | "transitionPacks" | "chromePath" | "captionRenderer"> & Pick<FrameOptions, "onFallback"> & {
+    /** Draw on the GPU helper where it can: for the editor's seek, or for a `check`, which leaves the seek's workers alone. */
+    nativeFrames?: boolean | "check";
+  }) {
   if (inputs?.nativeFrames && nativeFrameBinary()) {
     const { width, height } = project.settings;
     const scale = Math.min(1, maxDimension / Math.max(width, height));
     try {
       for await (const frame of renderNativeFrames(project, timeline, {
         mediaRoot, start: range.start, count: 1, width: even(width * scale), height: even(height * scale),
-        format: "jpeg", pictureSource: inputs.pictureSource, signal,
+        format: "jpeg", pictureSource: inputs.pictureSource, signal, check: inputs.nativeFrames === "check",
       })) return frame;
     } catch (error) {
       signal?.throwIfAborted();

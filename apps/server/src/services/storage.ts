@@ -6,6 +6,7 @@ import { packedGraphicPath, resolveMediaFileAsync, seekableGraphicsSupported } f
 import type { StorageCacheScope, StorageDisk, StorageProject, StorageSelection, UnusedGraphicFile } from "@scarlet/shared";
 import type { MediaAsset } from "@scarlet/timeline";
 import { engineIsAlive, type Ctx } from "../context.js";
+import { OWED_RENDER } from "../dbMigrations.js";
 import { conflict } from "../errors.js";
 import { editorFirst } from "./editorFirst.js";
 import { sweepLeftovers } from "./leftovers.js";
@@ -19,6 +20,7 @@ const DAY = 24 * HOUR;
 // Keep room for a new editing session between scheduled passes.
 const PLAYBACK_BUDGET = 20 * GB;
 const CACHE_BATCH = 64;
+const PREVIEW_PAGE = 2_000;
 
 /** Free disk space below which Settings warns the editor that the library drive is running low. */
 export const LOW_DISK_BYTES = 10 * GB;
@@ -140,8 +142,9 @@ const segmentName = /^(?:[a-f0-9]{64}\.mp4(?:\.flac-[0-9]+(?:-[0-9]+)?(?:\.secti
 // Engine-written completed render outputs inside `renders/`: unique render IDs (`rnd_*.mp4`) or content-keyed `.mp4`s.
 const renderFileName = /^(?:rnd_[A-Za-z0-9]+|[a-f0-9]{64}(?:-(?:mix\d+|pts\d+))*)\.mp4$/;
 
-// Engine-written playback proxies, source pictures and chunk/checkpoint folders inside `proxies/`. Never matches `*.part.mp4` / `*.part.mov`.
-const proxyFileName = /^(?:med_[A-Za-z0-9]+\.mp4|cached-[a-f0-9]{64}(?:-\d+)?\.(?:mp4|mov)|audio-[a-f0-9]{64}\.mp4|color-[a-f0-9]{64}\.json)$/;
+// Engine-written playback proxies, source pictures, recordings' decoded sound and chunk/checkpoint folders inside `proxies/`.
+// Never matches `*.part.mp4` / `*.part.mov`.
+const proxyFileName = /^(?:med_[A-Za-z0-9]+\.mp4|cached-[a-f0-9]{64}(?:-\d+)?\.(?:mp4|mov)|audio-[a-f0-9]{64}\.mp4|color-[a-f0-9]{64}\.json|decoded-[a-f0-9]{32}-[a-f0-9]{8}-[a-f0-9]{32}\.wav)$/;
 const proxyDirName = /^(?:source-[a-f0-9]{64}|parts-v1-[a-f0-9]{64}(?:-\d+)?)$/;
 
 // Agent-drawn graphic files inside `media/` and their source folders inside `graphics/`.
@@ -151,11 +154,12 @@ const graphicSourcePath = /^graphics\/(gfx_[A-Za-z0-9]+)\/index\.html$/;
 /** Render output filenames still needed to finish a render, a save, or an upload. */
 function protectedRenderNames(ctx: Ctx, id: string, keepExports = false): Set<string> {
   const uploading = activeProjectUpload(ctx, id)?.renderId ?? null;
-  const rows = ctx.db.prepare(`SELECT id, key, json_extract(json, '$.path') AS path
-    FROM renders
-    WHERE project_id = ? AND (state IN ('queued', 'running') OR json_extract(json, '$.export.owner') IS NOT NULL OR json_extract(json, '$.youtubeUploadId') IS NOT NULL OR id = ?
-      OR (? AND (kind = 'export' OR json_extract(json, '$.quality') = 'delivery')))`).all(id, uploading, keepExports) as
-    Array<{ id: string; key: string; path: string | null }>;
+  const rows = ctx.db.indexed(`SELECT id, key, json_extract(json, '$.path') AS path
+    FROM renders INDEXED BY renders_owed
+    WHERE project_id = ? AND ${OWED_RENDER}
+      AND (? OR state IN ('queued', 'running') OR json_extract(json, '$.export.owner') IS NOT NULL OR json_extract(json, '$.youtubeUploadId') IS NOT NULL)
+    UNION ALL SELECT id, key, json_extract(json, '$.path') FROM renders WHERE id = ? AND project_id = ?`,
+    stmt => stmt.all(id, keepExports, uploading, id)) as Array<{ id: string; key: string; path: string | null }>;
   const keep = new Set<string>();
   for (const row of rows) {
     keep.add(`${row.id}.mp4`);
@@ -724,10 +728,18 @@ async function playbackFiles(ctx: Ctx, id: string, folder: PlaybackFolder, nowMs
   if (folder === "renders") {
     // A finished export can share an earlier preview's bytes. Exclude it even after the save has finished.
     const keep = protectedRenderNames(ctx, id, true);
-    const rows = ctx.db.prepare(`SELECT DISTINCT json_extract(json, '$.path') AS path FROM renders
-      WHERE project_id = ? AND state = 'done' AND kind IN ('full', 'segment', 'playback')
-        AND json_extract(json, '$.quality') = 'preview'`).all(id) as { path: string | null }[];
-    previews = new Set(rows.flatMap(row => row.path && !keep.has(row.path) ? [row.path] : []));
+    previews = new Set();
+    // A project can have tens of thousands of finished previews. A few thousand at a time never hold the engine.
+    let rows: { path: string }[], after = "";
+    do {
+      rows = ctx.db.indexed(`SELECT json_extract(json, '$.path') AS path FROM renders INDEXED BY renders_files
+        WHERE project_id = ? AND state = 'done' AND kind IN ('full', 'segment', 'playback')
+          AND json_extract(json, '$.quality') = 'preview' AND json_extract(json, '$.path') > ?
+        ORDER BY json_extract(json, '$.path') LIMIT ${PREVIEW_PAGE}`, stmt => stmt.all(id, after)) as { path: string }[];
+      for (const { path } of rows) if (!keep.has(path)) previews.add(path);
+      after = rows.at(-1)?.path ?? after;
+      await yieldToEditor();
+    } while (rows.length === PREVIEW_PAGE);
   }
   const cutoff = nowMs - (folder === "proxies" ? DAY : HOUR);
   const cold: PlaybackFile[] = [];
@@ -839,7 +851,7 @@ export async function pruneCaches(ctx: Ctx, opts: PruneOptions = {}): Promise<Pr
     let reclaimedBytes = 0;
 
     try {
-      removed += sweepLeftovers(ctx, nowMs);
+      removed += await sweepLeftovers(ctx, nowMs);
     } catch { /* Non-fatal. */ }
 
     const projects = ctx.db.prepare("SELECT id FROM projects WHERE deleted_at IS NULL ORDER BY updated_at ASC").all() as { id: string }[];

@@ -3,6 +3,7 @@ import "./cutSummaries.testkit.js";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -17,6 +18,12 @@ import { ALWAYS_LOADED_TOOLS, createScarletMcpServer, transcriptionNote, validat
 import { describeError, formatZodError } from "./tool-result.js";
 import { makeState, startMockServer, type MockServer, type RecordedRequest } from "./mock-server.js";
 import { reachableTools } from "./reachable-tools.testkit.js";
+
+// The pauses the tools take, counted.
+vi.mock("node:timers/promises", async original => {
+  const timers = await original<typeof import("node:timers/promises")>();
+  return { ...timers, setTimeout: vi.fn(timers.setTimeout) };
+});
 
 const transcript: Transcript = { id: "t1", mediaId: "m1", segments: [{ id: "s1", start: 0, end: 6, text: "Hello everyone welcome back.", words: [
   { text: "Hello", start: 0.2, end: 0.5 }, { text: "everyone", start: 0.6, end: 1.0 }, { text: "welcome", start: 1.1, end: 1.4 }, { text: "back.", start: 1.5, end: 1.8 }] }] };
@@ -1958,6 +1965,30 @@ describe("hearing and seeing the edit itself", () => {
       expect(sent("/projects/prj_test/source-audio")).toHaveLength(0);
       expect(textOf(await call(c, "source_audio", { mediaId: "m2", version: "v7", from: 10, to: 14 }))).toBe("Give a recording (mediaId) or a version of the edit, not both.");
     } finally { await c.close(); mock.state.project.head = pristine.head; }
+  });
+
+  it("waits for the edit's sound inside the engine, for as long as the call has, and looks again itself only with an older engine", async () => {
+    let looks: Array<Record<string, unknown>> = [];
+    mock.state.extra = (req, res) => req.path === "/projects/prj_test/edit-audio"
+      ? reply(res, looks.length ? { state: "preparing", renderIds: ["rnd_edit"], version: "v7" } : { state: "ready", wav: "UklGRg==", version: "v7", from: 10, to: 14 })
+      : req.path === "/projects/prj_test/renders/rnd_edit" ? reply(res, looks.shift()) : false;
+    const waits = () => sent("/projects/prj_test/renders/rnd_edit", "GET").map(r => Number(r.query.get("wait")));
+    const c = await hearing();
+    try {
+      vi.mocked(pause).mockClear();
+      looks = [{ render: { id: "rnd_edit", state: "running" }, waited: true }, { render: { id: "rnd_edit", state: "done" }, waited: true }];
+      expect((await ok(c, "source_audio", { version: "v7", from: 10, to: 14 })).content).toHaveLength(2);
+      // The engine held the first answer for as long as it was asked to, so there is nothing to sleep through here.
+      expect(pause).not.toHaveBeenCalled();
+      expect(sent("/projects/prj_test/edit-audio").map(r => r.query.get("wait"))).toEqual(["20", "20"]);
+      expect(waits()).toHaveLength(2);
+      expect(waits()[0]).toBeGreaterThan(20);
+      expect(waits()[1]).toBeLessThanOrEqual(waits()[0]!);
+      looks = [{ render: { id: "rnd_edit", state: "running" } }, { render: { id: "rnd_edit", state: "done" } }];
+      expect((await ok(c, "source_audio", { version: "v7", from: 10, to: 14 })).content).toHaveLength(2);
+      expect(waits()).toHaveLength(4);
+      expect(pause).toHaveBeenCalledTimes(1);
+    } finally { await c.close(); }
   });
 
   it("never counts a failed write or an unopened WAV as hearing the edit", async () => {

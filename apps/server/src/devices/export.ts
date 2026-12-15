@@ -159,8 +159,10 @@ export function wireHostExportCompletion(ctx: Ctx): void {
     peer TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     render_id TEXT NOT NULL, name TEXT NOT NULL, stamp TEXT NOT NULL, PRIMARY KEY(peer, owner)
   ) WITHOUT ROWID`);
+  // Every export names its owner. Saying so finds them by index, without reading each finished preview as Scarlet starts.
   for (const render of ctx.repos.renders.select(
-    "state = 'done' AND json_extract(json, '$.export.onHost') = 1 AND json_extract(json, '$.export.savedPath') IS NULL",
+    `state = 'done' AND json_extract(json, '$.export.owner') IS NOT NULL
+      AND json_extract(json, '$.export.onHost') = 1 AND json_extract(json, '$.export.savedPath') IS NULL`,
   )) {
     autoSaveHostRender(ctx, render);
   }

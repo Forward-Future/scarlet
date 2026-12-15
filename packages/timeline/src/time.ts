@@ -4,6 +4,7 @@ import type { Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
 import type { Project } from "./projectSchema.js";
 import { firstIndexBy } from "./intervals.js";
 import { mediaClipDuration, mediaSourceAt, mediaSourceToTimeline } from "./speedRamp.js";
+import { reading } from "./settled.js";
 
 export function clipDuration(clip: Clip): number {
   if (clip.kind === "media") {
@@ -27,9 +28,11 @@ export function trackDuration(track: Track): number {
 }
 
 export function timelineDuration(timeline: Timeline): number {
-  let end = 0;
-  for (const t of timeline.tracks) end = Math.max(end, trackDuration(t));
-  return end;
+  return reading(timeline, "duration", () => {
+    let end = 0;
+    for (const t of timeline.tracks) end = Math.max(end, trackDuration(t));
+    return end;
+  });
 }
 
 /** A day of edited program and at most 50,000 source anchors or render sections per plan. */

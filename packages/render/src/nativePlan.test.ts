@@ -378,6 +378,18 @@ describe("native picture composition", () => {
     expect(await plan()).toBeUndefined();
   });
 
+  // Only Metal decodes ProRes 4444. Some cameras' frames contradict the file's own colour (`repairYuvTags`), which the reference path repairs.
+  it.runIf(process.platform === "darwin")("leaves a ProRes file with contradictory frame tags to the reference path", async () => {
+    const { project, plan } = fixture(makeMediaClip("camera", 0, 1, 0));
+    const read = async (name: string, ...tags: string[]) => {
+      await ff("-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1", "-pix_fmt", "yuv444p12le", "-c:v", "prores_ks", "-profile:v", "4444", ...tags, join(mediaRoot, name));
+      project.media[0]!.path = name;
+      return plan();
+    };
+    expect(await read("camera.mov")).toBeDefined();
+    expect(await read("contradictory.mov", "-bsf:v", "prores_metadata=color_primaries=0:color_trc=0:colorspace=0")).toBeUndefined();
+  });
+
   it("does not expose clipped pixels when a push moves an animated canvas", async () => {
     const first = makeMediaClip("camera", 0, 1, 0);
     const second = makeMediaClip("camera", 2, 3, 1, { transitionIn: { type: "push", duration: .4, direction: "left" } });

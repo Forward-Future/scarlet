@@ -1,3 +1,4 @@
+import { settle } from "@scarlet/timeline";
 import { ZodError, type ZodType, type ZodTypeDef } from "zod/v3";
 import type { Db } from "../db.js";
 
@@ -88,15 +89,18 @@ export class JsonStore<T extends { id: string }> {
   }
 }
 
+/** One bit for records that need no further work on a history read, and the document `shared` last gave out. */
+type Validated<T extends object> = { settled: boolean; shared?: WeakRef<T> };
+
 /**
  * The library, chat and edit list read the same project history, even when just one request changed.
  * Remember only exact documents that came through validation unchanged. Older rows needing defaults
  * or field cleanup still go through their schema. The database supplies fresh text on every read, so
- * another engine's writes and transaction rollbacks are visible, and callers always get their own copy.
+ * another engine's writes and transaction rollbacks are visible, and callers always get their own copy
+ * unless they ask for `shared` ones.
  */
 export class ReviewStore<T extends { id: string }> extends JsonStore<T> {
-  // Keep one bit alongside the validated text for records that also need no further work on a history read.
-  private readonly validated = new Map<string, boolean>();
+  private readonly validated = new Map<string, Validated<T>>();
   private characters = 0;
 
   protected settled(_doc: T): boolean { return false; }
@@ -109,35 +113,53 @@ export class ReviewStore<T extends { id: string }> extends JsonStore<T> {
     return this.mapRows(rows, doc => doc);
   }
 
-  protected mapRows<R>(rows: { json: string }[], read: (doc: T) => R, reuse?: (json: string) => R): R[] {
+  /**
+   * As `select`, for readers that change none of the documents. A record written as it was for the last such reader is
+   * the same object while that one still holds it, and what was worked out about it (`reading`) stays with it.
+   */
+  shared(where: string, params: unknown[], orderBy = "created_at ASC"): T[] {
+    return this.shareRows(this.rows(where, params, orderBy));
+  }
+
+  protected shareRows(rows: { json: string }[]): T[] {
+    const docs = this.mapRows<T>(rows, settle, (_json, known) => known.shared?.deref());
+    docs.forEach((doc, i) => {
+      const known = this.validated.get(rows[i]!.json);
+      if (known && known.shared?.deref() !== doc) known.shared = new WeakRef(doc);
+    });
+    return docs;
+  }
+
+  /** `reuse` may answer for a record already validated without a new copy of it. */
+  protected mapRows<R>(rows: { json: string }[], read: (doc: T) => R, reuse?: (json: string, known: Validated<T>) => R | undefined): R[] {
     // A save can hold hundreds of edits. Give changes most of the 12 MiB text budget
     // (two bytes per character). Finish a long scan without evicting its beginning.
     const budget = (this.table === "changes" ? 4 : 1) * 1024 * 1024;
     const limit = 2048;
     let remaining = budget;
-    const next = new Map<string, boolean>();
+    const next = new Map<string, Validated<T>>();
     const docs = rows.map(({ json }) => {
-      const settled = this.validated.get(json);
+      const known = this.validated.get(json);
       const fits = next.size < limit && json.length <= Math.min(remaining, 512 * 1024);
-      if (settled !== undefined) {
+      if (known) {
         if (fits) {
-          next.set(json, settled);
+          next.set(json, known);
           remaining -= json.length;
         }
-        return settled && reuse ? reuse(json) : read(JSON.parse(json) as T);
+        return reuse?.(json, known) ?? read(JSON.parse(json) as T);
       }
       const doc = super.parse(json);
       if (fits && JSON.stringify(doc) === json) {
-        next.set(json, this.settled(doc));
+        next.set(json, { settled: this.settled(doc) });
         remaining -= json.length;
       }
       return read(doc);
     });
     // A smaller follow-up query (such as hand-offs after the conversation) should
     // not discard the main list. Evict the oldest entries only after reading the batch.
-    for (const [json, settled] of next) {
+    for (const [json, known] of next) {
       if (!this.validated.delete(json)) this.characters += json.length;
-      this.validated.set(json, settled);
+      this.validated.set(json, known);
     }
     for (const json of this.validated.keys()) {
       if (this.validated.size <= limit && this.characters <= budget) break;

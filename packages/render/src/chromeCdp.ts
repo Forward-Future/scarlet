@@ -110,6 +110,8 @@ export interface CdpPage {
   targetId: string;
   sessionId: string;
   problems: string[];
+  /** Something it asked for was still loading when it was taken as it stood (`loadGraceMs`). */
+  stillLoading?: true;
   dispose?: () => void;
 }
 
@@ -263,7 +265,12 @@ export async function openPage(
   url: string,
   size: { width: number; height: number; scale: number },
   signal?: AbortSignal,
-  opts?: { beforeNavigateScript?: string; allowRequest?: (url: string) => boolean | Promise<boolean>; newWindow?: boolean; pauseAnimations?: boolean; colorScheme?: "light" | "dark" },
+  opts?: { beforeNavigateScript?: string; allowRequest?: (url: string) => boolean | Promise<boolean>; newWindow?: boolean; pauseAnimations?: boolean; colorScheme?: "light" | "dark";
+    /**
+     * Take the page as it stands this long after its document is read, when something it asked for never finishes. For a
+     * page from the web: a graphic drawn before its own files have loaded would be wrong, so without this it fails.
+     */
+    loadGraceMs?: number },
 ): Promise<CdpPage> {
   const { targetId } = await browser.send("Target.createTarget", {
     url: "about:blank",
@@ -273,10 +280,10 @@ export async function openPage(
   const problems: string[] = [];
   const note = (line: string) => { if (problems.length < 10 && !problems.includes(line)) problems.push(line.slice(0, 300)); };
   // The load of the navigation started below, by its loader: the first page, about:blank, may still report its own.
-  const loads = new Set<string>();
+  const loads = new Set<string>(), reads = new Set<string>();
   let loaderId: string | undefined;
-  let loaded: () => void = () => undefined;
-  const load = new Promise<void>(resolve => { loaded = resolve; });
+  let loaded: () => void = () => undefined, read: () => void = () => undefined;
+  const load = new Promise<void>(resolve => { loaded = resolve; }), document = new Promise<void>(resolve => { read = resolve; });
   const unlisten = browser.on(m => {
     if (m.sessionId !== sessionId) return;
     if (m.method === "Fetch.requestPaused" && opts?.allowRequest) {
@@ -294,9 +301,10 @@ export async function openPage(
       }
       return;
     }
-    if (m.method === "Page.lifecycleEvent" && m.params?.name === "load" && typeof m.params.loaderId === "string") {
-      loads.add(m.params.loaderId);
-      if (m.params.loaderId === loaderId) loaded();
+    if (m.method === "Page.lifecycleEvent" && (m.params?.name === "load" || m.params?.name === "DOMContentLoaded") && typeof m.params.loaderId === "string") {
+      const [seen, reached] = m.params.name === "load" ? [loads, loaded] : [reads, read];
+      seen.add(m.params.loaderId);
+      if (m.params.loaderId === loaderId) reached();
     }
     else if (m.method === "Runtime.exceptionThrown") {
       const details = m.params?.exceptionDetails as { text?: string; exception?: { description?: string } } | undefined;
@@ -326,9 +334,14 @@ export async function openPage(
     if (navigated.errorText) throw new Error(`Chrome couldn't open the graphic's page: ${navigated.errorText}`);
     loaderId = navigated.loaderId;
     if (!loaderId || loads.has(loaderId)) loaded();
+    if (loaderId && reads.has(loaderId)) read();
+    let grace: ReturnType<typeof setTimeout> | undefined, stillLoading = false as boolean;
+    const enough = opts?.loadGraceMs === undefined ? []
+      : [document.then(() => new Promise<void>(resolve => { grace = setTimeout(() => { stillLoading = true; resolve(); }, opts.loadGraceMs); }))];
     // Chrome exiting or a stop ends the wait at once, with its own reason.
-    await within(Promise.race([load, browser.gone]), PAGE_LOAD_MS, "The graphic's page didn't finish loading within 30 s.", signal);
-    return { targetId, sessionId, problems, dispose: () => { unlisten(); } };
+    try { await within(Promise.race([load, browser.gone, ...enough]), PAGE_LOAD_MS, "The graphic's page didn't finish loading within 30 s.", signal); }
+    finally { clearTimeout(grace); }
+    return { targetId, sessionId, problems, ...(stillLoading && { stillLoading }), dispose: () => { unlisten(); } };
   } catch (error) {
     unlisten();
     throw error;
@@ -489,29 +502,39 @@ async function startGraphicAssetServer(rootDir: string): Promise<{ origin: strin
 /**
  * Serves the graphic's folder over one ephemeral loopback asset server and lets the caller open one or more
  * isolated single-tab headless Chrome instances against it, closing every browser and the server on exit or abort.
+ * `browsers` start together, for the caller to open as it needs them.
  */
 export async function withGraphicBrowsers<T>(
-  opts: GraphicPageOptions & { extraArgs?: readonly string[] },
+  opts: GraphicPageOptions & { extraArgs?: readonly string[]; browsers?: number },
   run: (browser: Browser, url: string, openBrowser: () => Promise<Browser>) => Promise<T>,
 ): Promise<T> {
   if (!existsSync(opts.htmlFile)) throw new Error(`No graphic page at ${opts.htmlFile}`);
   const server = await startGraphicAssetServer(dirname(opts.htmlFile));
   const chrome = findChrome(opts.chromePath);
   const extraArgs = [`--proxy-server=${server.origin}`, "--proxy-bypass-list=<-loopback>", ...(opts.extraArgs ?? [])];
-  const browsers = new Set<Browser>();
-  const abort = () => { for (const b of browsers) void b.close(); };
+  const browsers: Array<Promise<Browser>> = [];
+  // One can still be starting when the others have drawn everything, or failed.
+  const over = new AbortController();
+  const signal = opts.signal ? AbortSignal.any([opts.signal, over.signal]) : over.signal;
+  const close = () => Promise.all(browsers.map(b => b.then(b => b.close(), () => undefined)));
+  const abort = () => void close();
   opts.signal?.addEventListener("abort", abort, { once: true });
+  const start = () => {
+    signal.throwIfAborted();
+    const browser = Browser.launch(chrome, signal, CHROME_START_MS, extraArgs);
+    // Whoever opens it hears why it didn't start.
+    browser.catch(() => undefined);
+    browsers.push(browser);
+  };
+  let opened = 0;
   const openBrowser = async (): Promise<Browser> => {
-    opts.signal?.throwIfAborted();
-    const b = await Browser.launch(chrome, opts.signal, CHROME_START_MS, extraArgs);
-    if (opts.signal?.aborted) {
-      await b.close();
-      throw new AbortError();
-    }
-    browsers.add(b);
-    return b;
+    if (opened === browsers.length) start();
+    const browser = await browsers[opened++]!;
+    signal.throwIfAborted();
+    return browser;
   };
   try {
+    for (let i = 0; i < (opts.browsers ?? 1); i++) start();
     const first = await openBrowser();
     const result = await run(first, server.urlFor(basename(opts.htmlFile)), openBrowser);
     opts.signal?.throwIfAborted();
@@ -521,7 +544,8 @@ export async function withGraphicBrowsers<T>(
     throw error;
   } finally {
     opts.signal?.removeEventListener("abort", abort);
-    await Promise.all([...browsers].map(b => b.close()));
+    over.abort();
+    await close();
     await server.close();
   }
 }

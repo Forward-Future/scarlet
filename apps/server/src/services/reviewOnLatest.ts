@@ -1,6 +1,6 @@
 import { effectKind, isAudibleClip } from "@scarlet/render";
 import { contentHash, cutsLineUp, putBackPassages, reviewCopy, stableStringify, stillLeftOut, type Effect, type Timeline, type Track } from "@scarlet/timeline";
-import { matchesEdit, type EditRef, type ThreadEdit } from "@scarlet/shared";
+import { finishReview, matchesEdit, type EditRef, type ThreadEdit } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { errorMessage } from "../util.js";
 import { storeVersion } from "./timeline.js";
@@ -17,15 +17,25 @@ const LAID = "Footage left out, for review, on the latest version";
  * can't be rebuilt from `head` (for example a later passage moved or was retimed), `base` keeps its clips and clock
  * while taking `head`'s latest master and track sound effects so switching between Before and After doesn't jump in volume.
  */
-export function reviewOnLatest(ctx: Ctx, projectId: string, head: Timeline, fps: number, edits: ThreadEdit[],
-  read: (version: string) => Timeline | undefined): ThreadEdit[] {
+export function reviewOnLatest(...args: Parameters<typeof reviewOnLatestSteps>): ThreadEdit[] {
+  return finishReview(reviewOnLatestSteps(...args));
+}
+
+/** Each earlier version is laid on the latest one, and read there again, in a step of its own. */
+export function* reviewOnLatestSteps(ctx: Ctx, projectId: string, head: Timeline, fps: number, edits: ThreadEdit[],
+  read: (version: string) => Timeline | undefined): Generator<void, ThreadEdit[]> {
   if (!head.version || !edits.some(e => e.beforeCut)) return edits;
-  const onLatest = edits.map(edit => {
-    if (!edit.beforeCut || edit.beforeCut.version === head.version) return edit;
+  const onLatest: ThreadEdit[] = [];
+  for (const edit of edits) {
+    if (!edit.beforeCut || edit.beforeCut.version === head.version) {
+      onLatest.push(edit);
+      continue;
+    }
+    yield;
     const version = latestCopy(ctx, projectId, head, fps, edit.beforeCut.version, read);
-    return version && version !== edit.beforeCut.version ? { ...edit, beforeCut: { ...edit.beforeCut, version } } : edit;
-  });
-  const shown = putBackStrays(ctx, projectId, head, fps, edits, onLatest, read);
+    onLatest.push(version && version !== edit.beforeCut.version ? { ...edit, beforeCut: { ...edit.beforeCut, version } } : edit);
+  }
+  const shown = yield* putBackStrays(ctx, projectId, head, fps, edits, onLatest, read);
   return shown.map((edit, i) => {
     const saved = edits[i]!.beforeCut, view = edit.beforeCut;
     // A reconstructed passage can sit at a different time and contain newer overlays. A partial
@@ -38,9 +48,9 @@ export function reviewOnLatest(ctx: Ctx, projectId: string, head: Timeline, fps:
 
 /** Listing the chat needs only saved cut clocks. Reconstruct the comparison when it opens, together
  * with the surrounding cuts the zoomed timeline can show, including those sharing a Before version. */
-export function reviewForList(ctx: Ctx, projectId: string, head: Timeline, fps: number, edits: ThreadEdit[],
-  read: (version: string) => Timeline | undefined, before: "list" | EditRef | undefined) {
-  if (!before) return reviewOnLatest(ctx, projectId, head, fps, edits, read);
+export function* reviewForList(ctx: Ctx, projectId: string, head: Timeline, fps: number, edits: ThreadEdit[],
+  read: (version: string) => Timeline | undefined, before: "list" | EditRef | undefined): Generator<void, ThreadEdit[]> {
+  if (!before) return yield* reviewOnLatestSteps(ctx, projectId, head, fps, edits, read);
   const focus = before !== "list" && (edits.find(e => !e.rejected && matchesEdit(e, before)) ?? edits.find(e => matchesEdit(e, before)));
   const near = new Set<string>();
   if (focus && focus.beforeCut) {
@@ -49,7 +59,7 @@ export function reviewForList(ctx: Ctx, projectId: string, head: Timeline, fps: 
     for (const e of edits) if (e.beforeCut && Math.abs((e.at ?? e.range.start) - at) <= reach) near.add(e.beforeCut.version);
   }
   const selected = edits.filter(e => e.beforeCut && near.has(e.beforeCut.version));
-  const ready = reviewOnLatest(ctx, projectId, head, fps, selected, read);
+  const ready = yield* reviewOnLatestSteps(ctx, projectId, head, fps, selected, read);
   let next = 0;
   return edits.map(e => !e.beforeCut ? e : near.has(e.beforeCut.version) ? ready[next++]! :
     e.beforeCut.version === head.version ? e : { ...e, comparisonPending: true });
@@ -70,8 +80,8 @@ const STRAYS_KEEP = 500;
  * footage put back there, and that of the cuts round it. A shot beside it made 0.2 s longer left the player nothing to
  * line the two up by, and the cut showed as a line with none of its footage (2026-12-03).
  */
-function putBackStrays(ctx: Ctx, projectId: string, head: Timeline, fps: number, saved: ThreadEdit[], edits: ThreadEdit[],
-  read: (version: string) => Timeline | undefined): ThreadEdit[] {
+function* putBackStrays(ctx: Ctx, projectId: string, head: Timeline, fps: number, saved: ThreadEdit[], edits: ThreadEdit[],
+  read: (version: string) => Timeline | undefined): Generator<void, ThreadEdit[]> {
   const at: number[] = [], cuts: PlacedCut[] = [];
   edits.forEach((edit, i) => {
     if (!edit.beforeCut || edit.at === undefined || edit.rejected || edit.beforeCut.version === head.version) return;
@@ -83,7 +93,7 @@ function putBackStrays(ctx: Ctx, projectId: string, head: Timeline, fps: number,
   let found = strays.get(key);
   if (!found) {
     try {
-      found = placeStrays(ctx, projectId, head, fps, cuts, read);
+      found = yield* placeStrays(ctx, projectId, head, fps, cuts, read);
     } catch (err) {
       ctx.log(`[edit] couldn’t put cuts’ footage back on the latest version ${head.version}: ${errorMessage(err)}`);
       found = [];
@@ -97,8 +107,8 @@ function putBackStrays(ctx: Ctx, projectId: string, head: Timeline, fps: number,
   return result;
 }
 
-function placeStrays(ctx: Ctx, projectId: string, head: Timeline, fps: number, cuts: PlacedCut[],
-  read: (version: string) => Timeline | undefined): (BeforeCut | undefined)[] {
+function* placeStrays(ctx: Ctx, projectId: string, head: Timeline, fps: number, cuts: PlacedCut[],
+  read: (version: string) => Timeline | undefined): Generator<void, (BeforeCut | undefined)[]> {
   const perVersion = <T>(make: (base: Timeline, head: Timeline, fps: number) => T) => {
     const made = new Map<string, T | undefined>();
     return (version: string) => {
@@ -110,7 +120,11 @@ function placeStrays(ctx: Ctx, projectId: string, head: Timeline, fps: number, c
     };
   };
   const linesUp = perVersion(cutsLineUp), leftOut = perVersion(stillLeftOut);
-  const lost = new Set(cuts.filter(c => linesUp(c.shown.version)?.(c.shown.removed, c.at) === false));
+  const lost = new Set<PlacedCut>();
+  for (const cut of cuts) {
+    yield;
+    if (linesUp(cut.shown.version)?.(cut.shown.removed, cut.at) === false) lost.add(cut);
+  }
   const result: (BeforeCut | undefined)[] = cuts.map(() => undefined);
   let left = cuts.flatMap((cut, n) => {
     if (![...lost].some(s => Math.abs(s.at - cut.at) <= ROUND)) return [];

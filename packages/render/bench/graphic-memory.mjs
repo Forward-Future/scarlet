@@ -83,8 +83,9 @@ if (process.argv[2] === "--draw") {
           console.log(JSON.stringify({ format, pair: i + 1, build, ...stats }));
         }
         if (format === "mov") {
-          const hash = async file => (await run(resolveFfmpeg(), ["-v", "error", "-i", file, "-c:v", "copy", "-f", "hash", "-"])).stdout;
-          assert.equal(await hash(files.baseline), await hash(files.current), "ProRes packets changed");
+          // Of the pictures, not the packets: the same ones can be packed in more than one way.
+          const hash = async file => (await run(resolveFfmpeg(), ["-v", "error", "-i", file, "-f", "hash", "-"])).stdout;
+          assert.equal(await hash(files.baseline), await hash(files.current), "ProRes pictures changed");
         } else {
           const { stderr } = await run(resolveFfmpeg(), ["-hide_banner", "-i", files.baseline, "-i", files.current,
             "-filter_complex", "[0:v][1:v]psnr", "-f", "null", "-"]);

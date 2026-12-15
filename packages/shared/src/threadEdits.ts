@@ -2,8 +2,8 @@
  * The edits a thread's applied changes made, each in the clock of the version that saved it. `threadTimeline` places
  * them on the working cut.
  */
-import { commonEditKind, appliedReviewChange, bulkSweepFromOps, bulkSweepOnly, cutKindRow, type BulkSweep, intervalCandidates, removedJoins, replacedStretches, reviewCutSummaries, timelineDuration, reviewKindRows, reviewReasons, type Change, type Clip, type CutAssessment, type Timeline, type TimeRange } from "@scarlet/timeline";
-import type { VisualFile } from "./visualKind.js";
+import { commonEditKind, appliedReviewChange, bulkSweepFromOps, bulkSweepOnly, cutKindRow, type BulkSweep, intervalCandidates, isSettled, reading, removedJoins, replacedStretches, reviewCutSummaries, timelineDuration, reviewKindRows, reviewReasons, type Change, type Clip, type CutAssessment, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { visualKind, type VisualFile } from "./visualKind.js";
 import type { Thread } from "./threads.js";
 import { classifyEdits, clipMutations, editMarkerIds, editPlacedClips, sourceSplits, touchedMarkerIds, type ClipMutations, type EditKind, type FramingChange, type PlacedClip } from "./editKind.js";
 import { playsSame } from "./playsSame.js";
@@ -568,6 +568,33 @@ export function editFlagGroup(change: Change, spot: number, belongs: (taskId: st
   return { flags: flags.slice(previous + 1), kept: !!latest && kept.has(latest.at), includesNamed: previous < 0 && !kept.has(undefined) };
 }
 
+type Entries = Pick<NonNullable<Change["timelineEdits"]>[number], "kind" | "range">[];
+type Clocks = NonNullable<Parameters<typeof classifyEdits>[2]>;
+type KnownJoins = Parameters<typeof classifyEdits>[3];
+
+/**
+ * What a change's steps did at each of its edits: their kinds, the markers they left and the clips they placed. It is
+ * all in the change and the versions either side of it. A settled change keeps its last reading, so a list read after
+ * the next save works out what that save did and no other.
+ */
+function readSteps(change: Change, entries: Entries, clocks: Clocks, joins: KnownJoins, named: boolean, placed: boolean, files?: string) {
+  const ranges = entries.map(e => e.range);
+  const work = () => {
+    const classified = classifyEdits(change, ranges, clocks, joins, entries as Change["timelineEdits"]);
+    return {
+      classified,
+      markerIds: named && classified.markers.some(Boolean) ? editMarkerIds(change, ranges, clocks, joins) : undefined,
+      placedClips: placed ? editPlacedClips(change, ranges, clocks, joins) : undefined,
+    };
+  };
+  const { before, after, fps, excerpt } = clocks;
+  if (!isSettled(change) || (before && !isSettled(before)) || (after && !isSettled(after))) return work();
+  const asked = JSON.stringify([entries.map(e => [e.range, e.kind]), joins?.map(j => [j.range, j.facet]), before?.version, after?.version, fps, excerpt, named, placed]);
+  const last = reading(change, "steps", (): { asked?: string; files?: string; read?: ReturnType<typeof work> } => ({}));
+  if (!last.read || last.asked !== asked || last.files !== files) Object.assign(last, { asked, files, read: work() });
+  return last.read!;
+}
+
 /** Synchronous callers use the same steps as readers that pause between large edits. */
 export function finishReview<T>(steps: Generator<void, T>): T {
   let step = steps.next();
@@ -596,6 +623,8 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
     edit.check = latest.check;
     edit.recheck = latest.at;
   };
+  // What a file is, as far as an edit that laid it over the picture goes (`laidFiles`).
+  const files = media && JSON.stringify(media.map(file => [file.id, file.kind, visualKind(file)]));
   let projectById: Map<string, Change> | undefined;
   const getById = () => {
     if (!projectChanges) return undefined;
@@ -722,9 +751,8 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
       : { media, fps, ...(excerpt && { excerpt: true }) };
     const joinsForClassify = rippleJoins ?? (taken && returned && [...taken,
       ...returned.map(range => ({ range, facet: "restore" as const }))]);
-    const classified = classifyEdits(change, ranges, clocks, joinsForClassify, entries);
-    const markerIdsBySpot = named && classified.markers.some(Boolean) ? editMarkerIds(change, ranges, clocks, joinsForClassify) : undefined;
-    const placedClipsBySpot = !rippleJoins && change.ops?.length ? editPlacedClips(change, ranges, clocks, joinsForClassify) : undefined;
+    const { classified, markerIds: markerIdsBySpot, placedClips: placedClipsBySpot } =
+      readSteps(change, entries, clocks, joinsForClassify, !!named, !rippleJoins && !!change.ops?.length, files);
     const fromSteps = classified.kinds;
     // A join where footage was left out is a cut. A relocated passage can also have a trim at its edge.
     // An edit named over a swapped take is that swap: it took nothing out to join, and Before plays the take it replaced.

@@ -14,6 +14,24 @@ import { pictureLane } from "./pictureWork.js";
 import * as machine from "./machine.js";
 import { fullProxyVariants, previewIdentity } from "./previewPictures.js";
 
+// The signal each decode was given, and the saves begun: a test can hold the next one back.
+const seen = vi.hoisted(() => ({ decodes: [] as AbortSignal[], saves: [] as Array<Promise<void>>, hold: undefined as Promise<void> | undefined }));
+vi.mock("@scarlet/render", async original => {
+  const render = await original<typeof import("@scarlet/render")>();
+  const screenFrames: typeof render.screenFrames = (file, range, options, onFrame) => { seen.decodes.push(options.signal!); return render.screenFrames(file, range, options, onFrame); };
+  return { ...render, screenFrames };
+});
+vi.mock("../util.js", async original => {
+  const util = await original<typeof import("../util.js")>();
+  const atomicWriteFile: typeof util.atomicWriteFile = (...args) => {
+    const save = Promise.resolve(seen.hold).then(() => util.atomicWriteFile(...args));
+    seen.hold = undefined;
+    seen.saves.push(save);
+    return save;
+  };
+  return { ...util, atomicWriteFile };
+});
+
 let root: string;
 let live: AbortController, media: AbortController;
 beforeEach(() => {
@@ -132,6 +150,99 @@ describe("reading a video's picture a window at a time", () => {
     await expect.poll(() => seen).toEqual([[1, false], [0, true], [2, true]]);
   });
 
+  /** Each step waits for a file to reach the drive, which can take a while when the computer is busy. */
+  const soon = (check: () => void) => vi.waitFor(check, { timeout: 20_000 });
+
+  /** A reading whose windows finish when the test says, with how many of each kind were read at once. */
+  function gated(windows: number, fail?: number) {
+    const open = new Map<number, () => void>(), started: number[] = [], most = { asked: 0, unasked: 0 };
+    const running = { asked: new Set<number>(), unasked: new Set<number>() };
+    const reader = pictureReader<string>({ name: "test-gated", window: 60, identity: m => String(m.hash),
+      async read(_ctx, _media, _file, { index, unasked }, signal) {
+        const kind = unasked ? "unasked" : "asked";
+        started.push(index);
+        running[kind].add(index);
+        most[kind] = Math.max(most[kind], running[kind].size);
+        await new Promise<void>((resolve, reject) => { open.set(index, resolve); signal.addEventListener("abort", () => reject(signal.reason)); });
+        running[kind].delete(index);
+        if (index === fail) throw new Error("the decoder stopped");
+        return `window ${index}`;
+      } });
+    const finish = async (index: number) => { await soon(() => expect(open.has(index)).toBe(true)); open.get(index)!(); };
+    return { reader, started, most, finish, clip: video({ duration: windows * 60 }) };
+  }
+  const keptWindows = () => Object.keys(JSON.parse(readFileSync(join(root, "waveforms", "med_1.test-gated.json"), "utf8")).chunks).map(Number);
+
+  it("reads windows asked for several at once, as many as the picture lane has slots, and the rest one at a time", async () => {
+    const { reader, started, most, finish, clip } = gated(9);
+    const slots = pictureLane(ctx()).slots;
+    const asked = reader.read(ctx(), clip, { from: 60, to: 420 });
+    await soon(() => expect(started).toEqual([1, 2, 3, 4, 5, 6].slice(0, slots)));
+    for (const index of [2, 1, 4, 3]) await finish(index);
+    await soon(() => expect(keptWindows()).toEqual([1, 2, 3, 4]));
+    // Whichever is done first, each is kept. The save of window 6 is slow: one of window 5 begun beside it would land first, and be lost under it.
+    let land!: () => void;
+    seen.hold = new Promise(resolve => { land = resolve; });
+    await finish(6);
+    await vi.waitFor(() => expect(seen.hold).toBeUndefined());
+    const begun = seen.saves.length;
+    await finish(5);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    await Promise.all(seen.saves.slice(begun));
+    land();
+    expect((await asked).ready.map(w => w.value)).toEqual([1, 2, 3, 4, 5, 6].map(i => `window ${i}`));
+    await soon(() => expect(keptWindows()).toEqual([1, 2, 3, 4, 5, 6]));
+    for (const index of [0, 7, 8]) await finish(index);
+    await soon(() => expect(keptWindows()).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]));
+    expect(started).toEqual([1, 2, 3, 4, 5, 6, 0, 7, 8]);
+    expect(most).toEqual({ asked: slots, unasked: 1 });
+  });
+
+  it("starts what is asked for next without waiting for the window being read unasked", async () => {
+    const { reader, started, finish, clip } = gated(4);
+    const first = reader.read(ctx(), clip, { from: 0, to: 60 });
+    await finish(0);
+    await first;
+    await soon(() => expect(started).toEqual([0, 1]));
+    const next = reader.read(ctx(), clip, { from: 180, to: 240 });
+    await finish(3);
+    expect((await next).ready.map(w => w.value)).toEqual(["window 3"]);
+    expect(started).toEqual([0, 1, 3]);
+    for (const index of [1, 2]) await finish(index);
+    await soon(() => expect(keptWindows()).toEqual([0, 1, 2, 3]));
+  });
+
+  it.each([
+    ["goes on with what was asked for", 2],
+    ["reads that window again first when it has been asked for since", 1],
+  ])("when a pause stops the window being read unasked, %s", async (_, from) => {
+    const slots = pictureLane(ctx()).slots, windows = slots + 3, { reader, started, finish, clip } = gated(windows);
+    const first = reader.read(ctx(), clip, { to: 60 });
+    await finish(0);
+    await first;
+    await soon(() => expect(started).toEqual([0, 1]));
+    // More than there are slots for, beside window 1.
+    const asked = reader.read(ctx(), clip, { from: from * 60 });
+    await soon(() => expect(started).toHaveLength(slots + 1));
+    media.abort();
+    // None of those being read has finished.
+    await soon(() => expect(started.slice(slots + 1)).toEqual([from === 1 ? 1 : slots + 1]));
+    for (let index = from; index < windows; index++) await finish(index);
+    expect((await asked).done).toBe(true);
+  });
+
+  it("keeps what was read beside a window that failed, reads nothing more, and says why", async () => {
+    const { reader, started, finish, clip } = gated(9, 1);
+    const asked = reader.read(ctx(), clip, {});
+    await finish(1);
+    await finish(0);
+    const slots = pictureLane(ctx()).slots;
+    for (let index = 2; index < slots; index++) await finish(index);
+    expect(await asked).toMatchObject({ done: false, error: "the decoder stopped" });
+    expect(started).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8].slice(0, slots));
+    expect(keptWindows()).toEqual(started.filter(i => i !== 1));
+  });
+
   it("refuses what has no picture to read, or no file", async () => {
     const { reader } = counting();
     await expect(reader.read(ctx(), video({ kind: "audio" } as Partial<VideoMedia>), {})).rejects.toThrow("Only a video has a picture to read.");
@@ -235,6 +346,48 @@ describe("decoding frames for a reading", () => {
     expect(handed.map(h => h.bytes)).toEqual([4, 4, 1].map(n => n * 160 * 90 * 3));
     expect(results).toEqual([4, 4, 1]);
     expect(existsSync(join(root, "tmp")) ? readdirSync(join(root, "tmp")) : []).toEqual([]);
+  });
+});
+
+describe("decoding several windows of a reading at once", () => {
+  /** Frames numbered by their grey, four a second. */
+  async function numbered(seconds: number, filter = "null") {
+    const clip = join(root, "media", "numbered.mp4");
+    await ffmpeg(["-f", "lavfi", "-i", `color=black:s=64x36:r=4:d=${seconds}`, "-vf", `geq=lum='16+N*4':cb=128:cr=128,${filter}`, "-fps_mode", "vfr", "-c:v", "libx264", "-g", "8", "-y", clip]);
+    return clip;
+  }
+  const size = { fps: 4, width: 64, height: 36 };
+
+  it("hands a window's frames on only once the windows before it have been read", async () => {
+    const clip = await numbered(3), handed: string[] = [];
+    let done!: () => void;
+    const earlier = new Promise<void>(resolve => { done = resolve; });
+    let decoded = false;
+    const later = withFrames(ctx(), video(), clip, "test-later", { start: 1, end: 3, ...size, signal: live.signal, batch: 4,
+      turn: { behind: () => false, decoded: () => { decoded = true; }, earlier } }, () => true, async (_, times) => { handed.push(`later ${times[0]}`); return times; });
+    await vi.waitFor(() => expect(decoded).toBe(true), 10_000);
+    expect(handed).toEqual([]);
+    handed.push("the first is read");
+    done();
+    expect(await later).toEqual([[1, 1.25, 1.5, 1.75], [2, 2.25, 2.5, 2.75]]);
+    expect(handed).toEqual(["the first is read", "later 1", "later 2"]);
+  });
+
+  it("stops decoding after the last frame wanted, with the same frames as a whole decode, across a gap in the picture too", async () => {
+    // No picture from 5 s to 9 s: the frame before the gap stands for each moment in it.
+    for (const filter of ["null", "select='lt(t,5)+gte(t,9)'"]) {
+      const clip = await numbered(40, filter);
+      const read = async (until?: number) => {
+        const frames: Array<[number, number]> = [];
+        await withFrames(ctx(), video(), clip, "test-until", { start: 0, end: 40, ...size, signal: live.signal, until }, (at, rgb) => { frames.push([at, rgb[0]!]); return false; }, async () => {});
+        return { frames, stopped: seen.decodes.at(-1)!.aborted };
+      };
+      const whole = await read();
+      expect(whole.frames).toHaveLength(160);
+      expect(whole.stopped).toBe(false);
+      expect(await read(7)).toEqual({ frames: whole.frames.filter(([at]) => at < 7), stopped: true });
+      expect(await read(40)).toEqual(whole);
+    }
   });
 });
 

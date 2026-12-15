@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createProject, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
-import { adoptLinkedFiles, attachmentName, GraphicLane, saveStyleGuide, swapInFolder } from "./graphics.js";
+import { adoptLinkedFiles, attachmentName, GraphicLane, graphicRoom, saveStyleGuide, swapInFolder } from "./graphics.js";
 
 let directory: string;
 let workspace: ScarletApp;
@@ -41,6 +41,17 @@ it("gives the next graphic its turn when a queued draw is cancelled as its turn 
   await expect(second).rejects.toMatchObject({ name: "AbortError" });
   expect(ran).toEqual(["next"]);
   await third;
+});
+
+it("gives a graphic the memory that is spare and the cores the editor isn't using, up to a render limit they chose", () => {
+  const GB = 1024 ** 3, host = { cores: 28, memory: 96 * GB, available: 40 * GB, editorActive: false };
+  expect(graphicRoom(workspace.ctx, host)).toEqual({ cores: 28, memory: 10 * GB });
+  expect(graphicRoom(workspace.ctx, { ...host, editorActive: true }).cores).toBe(14);
+  // Short of memory for everything else, a graphic counts on none.
+  expect(graphicRoom(workspace.ctx, { ...host, available: 7 * GB }).memory).toBe(0);
+  workspace.ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
+  expect(graphicRoom(workspace.ctx, host).cores).toBe(12);
+  expect(graphicRoom(workspace.ctx, { ...host, cores: 8 }).cores).toBe(8);
 });
 
 it("brings in a linked file whose name has a space, a percent sign or a %-escape, and links its copy", async () => {

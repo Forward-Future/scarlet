@@ -1586,7 +1586,7 @@ it("counts only edit threads ready for a decision in both project summaries", as
     expect((await (await api("GET", projectsPath())).json()).summary.pendingChanges).toBe(expected);
   };
 
-  const reads = vi.spyOn(ctx.repos.changes, "select");
+  const reads = vi.spyOn(ctx.repos.changes, "shared");
   await count(0); // The editing task is still working.
   expect(reads).toHaveBeenCalledTimes(1);
   ctx.db.prepare("UPDATE tasks SET worker_seen_at = ? WHERE id = ?").run(new Date().toISOString(), camera.id);
@@ -6663,6 +6663,7 @@ it("removes day-old working files a killed engine left behind, and nothing newer
   for (const [name, file] of Object.entries(files)) if (name !== "freshTmp") utimesSync(file, old, old);
   await ctx.close();
   workspace = openWorkspace();
+  while (workspace.ctx.pending.size) await Promise.allSettled([...workspace.ctx.pending]);
   // The orphan copy landed just now, though it carries old times as an imported copy does: its import may still be
   // under way in another engine, so it stays until a day after it landed.
   expect(Object.fromEntries(Object.entries(files).map(([name, file]) => [name, existsSync(file)]))).toEqual({

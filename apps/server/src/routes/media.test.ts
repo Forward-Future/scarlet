@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { encodeWaveformCache, readMediaMeta, resolveFfmpeg, runCapture } from "@scarlet/render";
-import { createProject, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
+import { createProject, sha256, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
 import { ATTEMPT_HEADER, ScarletClient, TASK_HEADER } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
@@ -1366,7 +1366,7 @@ it("copies a project-owned source on Locate and path import, even through a fold
   const removed = await api("DELETE", `/projects/${owner.id}/library-videos/owner`, { name: "Clip", storage: "library" });
   expect(removed.status).toBe(200);
   expect(existsSync(original)).toBe(false);
-  sweepLeftovers(ctx, Date.now() + 2 * 86_400_000);
+  await sweepLeftovers(ctx, Date.now() + 2 * 86_400_000);
   const copies = ctx.repos.projects.listMedia(project.id);
   expect(copies).toHaveLength(2);
   expect(new Set(copies.map(m => m.path)).size).toBe(2);
@@ -1391,6 +1391,9 @@ it.each(["library", "linked"] as const)("removes only the failed entry when two 
   for (const file of shared) writeFileSync(file, "audio");
   const waveform = join(ctx.paths.waveforms(project.id), "med_broken.json");
   writeFileSync(waveform, "private");
+  // Each entry's own decode of the sound, on any track.
+  const sound = (id: string) => join(ctx.paths.proxies(project.id), `decoded-${sha256(id).slice(0, 32)}-${"0".repeat(8)}-${"0".repeat(32)}.wav`);
+  for (const id of ["med_working", "med_broken"]) writeFileSync(sound(id), "sound");
 
   if (storage === "library") {
     const deletion = await api("DELETE", `/projects/${project.id}/library-videos/med_working`, { name: asset.name, storage });
@@ -1402,6 +1405,13 @@ it.each(["library", "linked"] as const)("removes only the failed entry when two 
   expect(readFileSync(original, "utf8")).toBe("footage");
   for (const file of shared) expect(readFileSync(file, "utf8")).toBe("audio");
   expect(existsSync(waveform)).toBe(false);
+  expect([existsSync(sound("med_broken")), existsSync(sound("med_working"))]).toEqual([false, true]);
+
+  // A linked recording leaves its own file where it is, and none of its sound in the project.
+  if (storage === "linked") {
+    expect((await api("DELETE", `/projects/${project.id}/library-videos/med_working`, { name: asset.name, storage })).status).toBe(200);
+    expect([existsSync(sound("med_working")), readFileSync(original, "utf8")]).toEqual([false, "footage"]);
+  }
 });
 
 it("protects a library original while a legacy link still needs it, including from a trashed project", async () => {

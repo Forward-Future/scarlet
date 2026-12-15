@@ -1,4 +1,4 @@
-import { Author, Timeline, timelineDuration } from "@scarlet/timeline";
+import { Author, settle, shareUnchanged, Timeline, timelineDuration } from "@scarlet/timeline";
 import type { VersionSummary } from "@scarlet/shared";
 import type { Db } from "../db.js";
 
@@ -140,6 +140,13 @@ export class VersionsRepo {
       .get(projectId, version);
   }
 
+  /** Every version of the project still in the library. */
+  ids(projectId: string): ReadonlySet<string> {
+    const rows = this.db.indexed("SELECT version FROM timeline_versions INDEXED BY timeline_versions_meta WHERE project_id = ?",
+      s => s.all(projectId)) as { version: string }[];
+    return new Set(rows.map(r => r.version));
+  }
+
   /** Whether any version of the project names this file: the working video, one in its history, or one still proposed. */
   usesMedia(projectId: string, mediaId: string): boolean {
     return !!this.db
@@ -211,4 +218,65 @@ export class VersionsRepo {
       description: r.description ?? undefined, createdAt: r.created_at, isHead: r.version === head,
     }));
   }
+}
+
+// After every save the edits list, the library's count, a prompt and each check read a project's history again. Its
+// versions stay decoded between them on one budget, so what one reader worked out about a version (`reading`) serves
+// the others. Only a committed version is kept, so a rollback never leaves one behind, and each reader looks up which
+// are still in the library, so a purge or another engine's restore takes one away. The readers walk a history in the
+// same order each time, so one that doesn't fit whole is decoded whole again by each of them. A 23-minute edit's 162
+// versions took 15 MiB, and grew by a third with 60 more cuts.
+const SHARED_BYTES = 64 * 1024 * 1024;
+/** A version whose text is longer than this is decoded for each reader. */
+const LARGEST_SHARED = 8 * 1024 * 1024;
+const SHARED_VERSIONS = 1024;
+/** What a version holds for each of its clips besides the clip: its place in the lists, and in what was read of it. */
+const SLOT = 64;
+type Shared = { bytes: number; entries: Map<string, { timeline: Timeline; bytes: number }>; latest: Map<string, string> };
+const pools = new WeakMap<object, Shared>();
+
+/** Reads a project's versions, each the one every such reader shares: never change one. `get` gives a copy to change. */
+export function sharedVersions(versions: Pick<VersionsRepo, "get" | "cachedSize" | "ids" | "exists">, projectId: string): (version: string) => Timeline | undefined {
+  let pool = pools.get(versions);
+  if (!pool) pools.set(versions, pool = { bytes: 0, entries: new Map(), latest: new Map() });
+  const { entries, latest } = pool;
+  let present: ReadonlySet<string> | undefined;
+  const keyOf = (version: string) => JSON.stringify([projectId, version]);
+  const drop = (key: string) => {
+    pool.bytes -= entries.get(key)?.bytes ?? 0;
+    entries.delete(key);
+  };
+  return version => {
+    const key = keyOf(version);
+    const hit = entries.get(key);
+    if (hit) {
+      present ??= versions.ids(projectId);
+      // One saved since this reader began isn't in that list yet.
+      if (present.has(version) || versions.exists(projectId, version)) {
+        entries.delete(key);
+        entries.set(key, hit);
+        return hit.timeline;
+      }
+      drop(key);
+    }
+    const row = versions.get(projectId, version);
+    if (!row) return undefined;
+    // VersionsRepo accounts for UTF-16 JSON and its key. Skip oversized and uncommitted
+    // versions. Bound tiny entries too, since each has object overhead outside the JSON.
+    const size = versions.cachedSize(projectId, version);
+    if (!size || size > LARGEST_SHARED) return row.timeline;
+    // Most clips are written as in the version before, or in the last one read, which is counted with them.
+    const prior = (row.parent ? entries.get(keyOf(row.parent)) : undefined) ?? entries.get(latest.get(projectId) ?? "");
+    const { timeline, own } = shareUnchanged(prior?.timeline, row.timeline);
+    const clips = timeline.tracks.reduce((n, track) => n + track.clips.length, 0);
+    const bytes = SLOT * (clips + 64) + (clips ? size * own / clips : size);
+    entries.set(key, { timeline: settle(timeline), bytes });
+    latest.set(projectId, key);
+    pool.bytes += bytes;
+    for (const oldest of entries.keys()) {
+      if (pool.bytes <= SHARED_BYTES && entries.size <= SHARED_VERSIONS) break;
+      drop(oldest);
+    }
+    return timeline;
+  };
 }

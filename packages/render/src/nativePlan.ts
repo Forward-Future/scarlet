@@ -194,7 +194,7 @@ async function picture(asset: MediaAsset, clip: MediaClip, opts: NativePlanOptio
     const stream = (source.raw as FfprobeOutput).streams?.find(s => s.codec_type === "video");
     if (!stream || (stream.field_order && !["progressive", "unknown"].includes(stream.field_order)) ||
         (stream.color_space && stream.color_space !== "bt709") || (stream.color_range && stream.color_range !== "tv") ||
-        source.color?.primaries || source.color?.transfer || source.color?.gamut || (asset.hasAlpha && !source.hasAlpha)) return;
+        source.color?.primaries || source.color?.transfer || source.color?.gamut || source.repairYuvTags || (asset.hasAlpha && !source.hasAlpha)) return;
     if (!proRes) {
       if (source.hasAlpha || source.pixFmt !== "yuv420p") return;
       if (source.videoCodec === "hevc") {

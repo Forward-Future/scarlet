@@ -1,11 +1,15 @@
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { seekableGraphicsSupported } from "@scarlet/render";
 import { createProject } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
+import * as ffmpeg from "../render/ffmpeg.js";
+import { pcmWavHeader } from "../transcribe/wordAlign.js";
+import * as diskSpace from "./diskSpace.js";
 import { editorFirst } from "./editorFirst.js";
+import { recordingWav } from "./recordingAudio.js";
 import { claimProjectCache, clearClaimedCache, missingSource, projectBusy, pruneCaches, segmentFiles, storageProjects } from "./storage.js";
 
 let workspace: ScarletApp;
@@ -326,6 +330,39 @@ it("includes completed playback renders but leaves the current preview, exports,
   for (const file of keep) expect(existsSync(file)).toBe(true);
 });
 
+it("lists and clears a recording's decoded sound with its playback copies, by the same budget", async () => {
+  const { ctx } = workspace;
+  const source = join(ctx.paths.media(id), "camera.mov");
+  writeFileSync(source, "footage");
+  truncateSync(source, 1_000_000);
+  ctx.repos.projects.putMedia(id, { id: "med_camera", name: "Camera", kind: "video", path: "camera.mov", duration: 1 }, "ready");
+  const space = vi.spyOn(diskSpace, "freeDiskBytes").mockResolvedValue(undefined);
+  const decode = vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, target) => writeFileSync(target, Buffer.concat([pcmWavHeader(32_000), Buffer.alloc(32_000)])));
+  const listen = async () => {
+    const sound = await recordingWav(ctx, id, "med_camera", source, ctx.shutdown);
+    sound.release();
+    return sound.wav;
+  };
+  try {
+    const sound = await listen();
+    expect((await storageProjects(ctx)).find(p => p.id === id)?.proxies).toEqual([basename(sound)]);
+    const claimed = ctx.db.transaction(() => claimProjectCache(ctx, id, ["proxies"]), "immediate")();
+    expect(await clearClaimedCache(ctx, id, claimed)).toEqual({ removed: 1, bytes: 32_044 });
+    // It comes back with the next listen, and goes again once it is the oldest thing over the budget.
+    expect(await listen()).toBe(sound);
+    const opts = { playbackBudgetBytes: 1, freeBytes: 100 * 1024 ** 3 };
+    expect(await pruneCaches(ctx, opts)).toEqual({ removed: 0, reclaimedBytes: 0 });
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    utimesSync(sound, old, old);
+    // Listening to it is a use of it.
+    expect(await listen()).toBe(sound);
+    expect(await pruneCaches(ctx, opts)).toEqual({ removed: 0, reclaimedBytes: 0 });
+    utimesSync(sound, old, old);
+    expect(await pruneCaches(ctx, opts)).toEqual({ removed: 1, reclaimedBytes: 32_044 });
+    expect(decode).toHaveBeenCalledTimes(2);
+  } finally { space.mockRestore(); decode.mockRestore(); }
+});
+
 it("keeps the only playable preview of an older recording out of the playback budget", async () => {
   const { ctx } = workspace;
   const dir = ctx.paths.proxies(id);
@@ -416,6 +453,36 @@ it("checks only pending renders for busy projects and still works without the in
     ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)")
       .run("rnd_active", id, "key", "v1", "full", "queued", "{}", new Date().toISOString());
     expect(projectBusy(ctx, id)).toBe(true);
+  } finally { queries.mockRestore(); }
+});
+
+it("cleans up after thousands of finished previews without reading their records, and still works without the indexes", async () => {
+  const { ctx } = workspace;
+  const add = (name: string, kind: string, json: object) => {
+    ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)")
+      .run(name, id, "key_" + name, "v1", kind, "done", JSON.stringify({ path: name + ".mp4", ...json }), new Date().toISOString());
+    return agedFile(ctx.paths.renders(id), name + ".mp4", 3);
+  };
+  const upload = "00000000-0000-4000-8000-000000000001";
+  const kept = [add("rnd_owned", "full", { quality: "preview", export: { owner: upload } }), add("rnd_upload", "full", { quality: "preview", youtubeUploadId: "ytu_1" }),
+    add("rnd_export", "export", {}), add("rnd_full", "full", { quality: "delivery" })];
+  const previews = ["rnd_a", "rnd_z"].map(name => add(name, "playback", { quality: "preview" }));
+  // More than are listed at a time, all between the two whose files are here.
+  ctx.db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4500)
+    INSERT INTO renders SELECT 'rnd_m' || i, ?, 'key_m' || i, 'v1', 'playback', 'done',
+      json_object('path', 'rnd_m' || i || '.mp4', 'quality', 'preview'), ? FROM n`).run(id, new Date().toISOString());
+  const queries = vi.spyOn(ctx.db, "indexed");
+  const prune = () => pruneCaches(ctx, { playbackBudgetBytes: 0, freeBytes: 100 * 1024 ** 3 });
+  try {
+    expect(await prune()).toEqual({ removed: 2, reclaimedBytes: 20 });
+    expect([...kept, ...previews].map(file => existsSync(file))).toEqual([true, true, true, true, false, false]);
+    const reads = [...new Set(queries.mock.calls.map(([sql]) => sql))].filter(sql => sql.includes("$.path"));
+    const plans = reads.map(sql => (ctx.db.prepare("EXPLAIN QUERY PLAN " + sql).all() as { detail: string }[]).map(row => row.detail).join("; "));
+    expect(plans.sort()).toEqual([expect.stringContaining("USING INDEX renders_owed (project_id=?)"), expect.stringContaining("USING INDEX renders_files (project_id=? AND <expr>>?)")]);
+    ctx.db.exec("DROP INDEX renders_owed; DROP INDEX renders_files");
+    for (const name of ["rnd_a", "rnd_z"]) agedFile(ctx.paths.renders(id), name + ".mp4", 3);
+    expect(await prune()).toEqual({ removed: 2, reclaimedBytes: 20 });
+    expect(kept.every(file => existsSync(file))).toBe(true);
   } finally { queries.mockRestore(); }
 });
 

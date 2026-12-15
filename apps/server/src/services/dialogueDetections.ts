@@ -14,7 +14,7 @@ import { elevenLabsTranscriptionIssue, getTranscriptionProvider } from "../trans
 import { readAcousticWindow } from "../transcribe/acousticWords.js";
 import { alignmentVersion, readsEnglishSpeech, alignWords } from "../transcribe/wordAlign.js";
 import { BUNDLED_WHISPER_CPP, bundledWhisperModel } from "../transcribe/localModel.js";
-import { resolveLocalRuntime, resolvedBinary, type LocalRuntime } from "../transcribe/localRuntime.js";
+import { releaseAdapterHash, resolveLocalRuntime, resolvedBinary, type LocalRuntime } from "../transcribe/localRuntime.js";
 import { transcriptLanguage } from "./transcriptReader.js";
 import { sourceEnergyReader } from "./sourceEnergy.js";
 import { otherInputReader } from "./otherInput.js";
@@ -47,7 +47,7 @@ async function fileStamp(path: string) {
 
 type ScanEdit = { taskId: string; startedAt?: string };
 
-async function localModelIdentity(runtime: LocalRuntime) {
+async function localModelIdentity(ctx: Ctx, runtime: LocalRuntime) {
   if (!runtime.binary) throw conflict("transcription_unavailable", runtime.reason ?? "The local transcription runtime is unavailable.");
   const binary = await resolvedBinary(runtime.binary);
   if (!binary) throw conflict("transcription_unavailable", "The local transcription executable could not be found.");
@@ -56,8 +56,10 @@ async function localModelIdentity(runtime: LocalRuntime) {
   // The bundled executable is identified by the source it is built from: an update installs it again with new file
   // times, and keyed on those, every page saved before the update stopped matching.
   const executable = runtime.bundled ? `bundled:whisper.cpp@${BUNDLED_WHISPER_CPP}` : fileStamp(binary);
+  // The preset's adapter comes with the app the same way. By its file times, the 50 pages of a 48-minute recording were
+  // read again after every update, five minutes that a pass begun meanwhile waited out (2026-12-14).
   return Promise.all([executable, model,
-    ...(runtime.script ? [fileStamp(runtime.script)] : [])]);
+    ...(runtime.script ? [await releaseAdapterHash(ctx, runtime.script) ?? fileStamp(runtime.script)] : [])]);
 }
 
 /** A recognizer can loop over one phrase and hide the words actually spoken. Compare only
@@ -175,7 +177,7 @@ export function dialogueDetector(ctx: Ctx) {
     const runtime = settings.provider === "whispercpp" ? resolveLocalRuntime(ctx, settings) : undefined;
     const model = settings.provider === "elevenlabs"
       ? [settings.provider, selectedElevenLabsModel(ctx, settings)?.id, settings.elevenLabs?.secondaryLanguages, settings.elevenLabs?.keyterms]
-      : runtime ? await localModelIdentity(runtime) : ["openai", settings.openaiModel];
+      : runtime ? await localModelIdentity(ctx, runtime) : ["openai", settings.openaiModel];
     const identity = [await fileStamp(file), ...model];
     const heard = heardAudioKey(heardAudio(media));
     // The file's path, size and times identify it. Its content hash is finished in the background after import, so a
@@ -307,7 +309,7 @@ export function dialogueDetector(ctx: Ctx) {
       const wav = join(ctx.paths.tmp, randomUUID() + ".wav"), heard = join(ctx.paths.tmp, randomUUID() + ".wav");
       // The page's minute, its speech detection and any emissions its alignment lacks all come from one decode of
       // the recording, shared with the pages before and after it.
-      const recording = await recordingWav(ctx, file, signal, pageAudio(media, stream));
+      const recording = await recordingWav(ctx, projectId, media.id, file, signal, pageAudio(media, stream));
       const hasWindowSamples = (samples: number, start: number, end: number) =>
         samples === 0 || (Math.round(start * SAMPLE_RATE) < samples && Math.round(end * SAMPLE_RATE) > Math.round(start * SAMPLE_RATE));
       try {
@@ -385,7 +387,7 @@ export function dialogueDetector(ctx: Ctx) {
             if (turns.length) {
               // The other voice's minute comes from one decode of its track, shared with the pages before and after it,
               // as the page's own does: cut from the source, each page of a long recording took ffmpeg most of a second.
-              const other = await recordingWav(ctx, file, signal, { audioTrack: roles.other - 1 });
+              const other = await recordingWav(ctx, projectId, media.id, file, signal, { audioTrack: roles.other - 1 });
               const otherHasAudio = hasWindowSamples(other.samples, from, to);
               try { if (otherHasAudio) await other.writeWindow(wav, from, to); } finally { other.release(); }
               const words = otherHasAudio ? (await inWhisperLane(() => transcribeWindow(wav))).segments.flatMap(s => s.words) : [];

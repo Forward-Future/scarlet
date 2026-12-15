@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { Change, createProject } from "@scarlet/timeline";
+import { Change, createProject, isSettled } from "@scarlet/timeline";
 import { openDb, type Db } from "../db.js";
 import { createRepos, type Repos } from "./index.js";
 
@@ -130,4 +130,34 @@ it("bounds reusable edit text and never exposes a mutable cached record", () => 
   if (!large || typeof large === "string") throw Error("Oversized edit was retained");
   large.timelineEdits![0]!.label = "Private";
   expect(repos.changes.get("large")!.timelineEdits![0]!.label).toBe("Caption");
+});
+
+it("gives readers that change nothing the same edits while one still holds them, and every write at once", () => {
+  const saved = saveChange();
+  const shared = () => repos.changes.shared("project_id = ?", [saved.projectId])[0]!;
+  shared();
+  const validate = vi.spyOn(Change, "parse");
+  const held = shared();
+  expect(held).toEqual(saved);
+  expect(isSettled(held)).toBe(true);
+  expect([shared(), repos.changes.shared("project_id = ?", [saved.projectId], "created_at DESC")[0]].every(doc => doc === held)).toBe(true);
+  expect(validate).not.toHaveBeenCalled();
+  // Any other reader still gets a copy of its own.
+  repos.changes.select()[0]!.timelineEdits![0]!.label = "Private copy";
+  expect(held).toEqual(saved);
+
+  const patch = db.prepare("UPDATE changes SET json = json_set(json, '$.description', ?) WHERE id = ?");
+  expect(() => db.transaction(() => {
+    patch.run("Rolled back", saved.id);
+    expect(shared().description).toBe("Rolled back");
+    throw Error("cancel");
+  })()).toThrow("cancel");
+  expect(shared()).toBe(held);
+  patch.run("From another engine", saved.id);
+  expect(shared().description).toBe("From another engine");
+  expect(held.description).toBe(saved.description);
+  // One that needs its defaults filled in is read afresh each time.
+  db.prepare("UPDATE changes SET json = json_remove(json, '$.ranges') WHERE id = ?").run(saved.id);
+  expect(shared()).toEqual({ ...saved, description: "From another engine" });
+  expect(shared()).not.toBe(shared());
 });

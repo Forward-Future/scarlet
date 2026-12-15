@@ -13,7 +13,7 @@ import { WebSocket } from "ws";
 import { afterEach, expect, it, onTestFailed, vi } from "vitest";
 import { createApp } from "../app.js";
 import type { Ctx } from "../context.js";
-import { ensureGraphics } from "../db.js";
+import { ensureGraphics, openDb } from "../db.js";
 import { accessToken, editorToken, publishDesktopSession } from "../auth.js";
 import { attachWebSocket } from "../ws.js";
 import { AppUpdates } from "./appUpdates.js";
@@ -1342,6 +1342,28 @@ it("combines edits made to one skill on two computers, keeping both histories",a
   const revisions=()=>studio.ctx.db.prepare("SELECT kind,id,time FROM linked_assets ORDER BY id").all();
   const before=revisions(); await settle();
   expect(revisions()).toEqual(before);
+});
+
+it("reads every skill and style again only after one changes, also when another engine on the library changed it",async()=>{
+  const {studio,laptop,settle,id}=await sharing("Cut tight.\n");
+  await settle();
+  const reads=[vi.spyOn(studio.ctx.repos.skills,"select"),vi.spyOn(studio.ctx.repos.styleGuides,"select")];
+  await settle(); studio.links.library.status();
+  expect(reads.map(read=>read.mock.calls.length)).toEqual([0,0]);
+  const other=openDb(join(studio.root,"scarlet.db"));
+  other.prepare("UPDATE skills SET json=json_set(json,'$.content',?) WHERE id=?").run("Cut loose.\n",id);
+  other.close();
+  await settle();
+  expect(laptop.ctx.repos.skills.get(id)?.content).toBe("Cut loose.\n");
+  // An edit that is undone after it was read, and the edit made next.
+  const skill=studio.ctx.repos.skills.get(id)!;
+  expect(()=>studio.ctx.db.transaction(()=>{
+    studio.ctx.repos.skills.put({...skill,content:"Never cut.\n"}); studio.links.library.status();
+    throw new Error("undone");
+  })()).toThrow("undone");
+  studio.ctx.repos.skills.put({...skill,content:"Cut twice.\n"});
+  await settle();
+  expect(laptop.ctx.repos.skills.get(id)?.content).toBe("Cut twice.\n");
 });
 
 it("keeps the newer wording when both computers changed the same line, and asks on both until it is settled on one",async()=>{

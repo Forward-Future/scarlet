@@ -620,3 +620,68 @@ The agent's burst is slower only while the editor keeps asking: each VideoToolbo
 SCARLET_BIN_DIR="/Applications/Scarlet.app/Contents/MacOS" node apps/server/scripts/bench-frame-burst.mjs <long recording.mp4> 3
 SCARLET_BIN_DIR="/Applications/Scarlet.app/Contents/MacOS" node apps/server/scripts/bench-frame-background.mjs <long recording.mp4> 20
 ```
+
+## Fifth pass: what Scarlet and its models wait for
+
+The fourth pass was about the editor's own pictures. This one started from five days of the installed app's log, 2026-12-10 to 12-14, on a 21-minute 4K edit with 162 versions, and added up how long the model or the editor had waited on each kind of request. Each change below answers one of them.
+
+| What waited, in the log | Cause | After |
+| --- | --- | --- |
+| 290 motion graphics: 3 h 23 min, 30 s at the median | Two browsers however free the computer was, one encoder process for each picture that was held, and a search through every quantiser that always ended at the finest | Up to twelve browsers, by the cores and memory that are free, with encoders shared between them and the finest quantiser from the start |
+| The pictures a model checks its edit with | FFmpeg started on the whole composition for each | Drawn by the Mac's frame helper, in workers of their own |
+| A finished preview or sound noticed up to half a second late, on about 1,000 sounds alone | The tool slept between looks | The engine answers when it is done |
+| After a cut, the sound of up to 608 later sections mixed again | A section began on the program's sample grid, which a cut of whole frames moves by part of a sample, and a clip's fades counted where they can't be heard | A section begins where it falls in the recording: 5 to 19 for the same six cuts |
+| 3,098 short windows whose sections were all ready: 11.6 of their 11.9 min went into joining them | An FFmpeg start for each | Joined in the engine |
+| 61 whole decodes of ten recordings' sound: 11 min | Thrown away two minutes after its last reader, and by every restart | Kept beside the playback copies, 115 MB an hour, and cleared with them |
+| 1,046 of 1,556 dialogue pages read again: about 82 min | Every app update gave a page a new name | The same name until the reader itself changes |
+| 85 reads of a list of edits at 1 s or more: 91 s | Each version's timeline was parsed whole | Versions share the clips they have in common |
+| Eight moments with 42–198 slow requests at once | A window that woke asked again for the timeline of every edit | One read of the list, and the timelines on screen |
+| 8 of 88 page captures failed after 30–34 s | They waited for a file that never came | The page is captured 8 s after its document was read, and the answer says what was still loading |
+| 264–602 KB/s written to the drive by two linked computers doing nothing | A sort through a temporary file every few seconds, and a "last online" note that waited for the drive | Sorted in memory, and the note saved without the wait |
+
+Measured on the same Mac (M3 Ultra, 28 cores, 96 GB) at a load of 10–25, taking turns, main `690cd5e1` against this branch, on December 15, 2026:
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| 15 of the edit's motion graphics at 4K, 150–792 frames, one after another | 356.3 s | 86.0 s |
+| The one that gained least, and the one that gained most | 7.4 s; 37.4 s | 2.9 s; 4.8 s |
+| Scarlet's own six Newsroom designs at 4K, two rounds | 97.6 s | 43.2 s |
+| A check picture of the edit, 640 px wide (12 moments, median) | 242 ms | 88 ms |
+| Six of them in one request (3) | 1,004 ms | 513 ms |
+| The reading of a frame's edges (12) | 252 ms | 23 ms |
+| A still of a saved version (12) | 240 ms | 10 ms |
+| A model's `timeline_frame` calls from the log, up to six pictures each (14) | 1,950 ms | 1,041 ms |
+| A model's `source_audio` calls from the log (14) | 577 ms | 410 ms |
+| Every request's list of edits after a save, processor time: 165 versions | 320 ms | 37 ms |
+| The same with 225 and 285 versions | 593 ms; 2,330 ms | 76 ms; 120 ms |
+| A waveform with speech marks after a restart, two 48-minute recordings | 2.2–2.5 s | 7–51 ms |
+| The file a cut opens with, when its sections are ready (36) | 625 ms | 578 ms |
+| Two linked engines at rest for 72 s, written to the drive | 50.8 MB | 0.1 MB |
+
+A crowded Mac gains more, because starting FFmpeg and processor time are what wait there: at a load of 100–300 a check picture took about 8 s before and 1 s after (six of each), and the file of a cut 4.3 s and 1.5.
+
+A graphic drawn by nine browsers takes 3.3–4.4 GB while it is drawn, where it took 1.2–2.0, so their number follows the free memory and falls when the editor gets busy. With room for two it is drawn as fast as before. The browsers share a graphic by handing over at a frame both have drawn. In all 89 of the edit's graphics those frames were the same to the byte. Scarlet's own designs move layers of their own (`will-change`), and there they differ by up to 20 of 255 levels in eight of 8.3 million pixels. A join allows that little, and anything more is drawn again on one page.
+
+The check pictures scored at least 0.97 SSIM against FFmpeg's, 0.984 at the median, at 72 moments of six versions, and every edge reading was the same. Lists of edits matched for 1,536 edits over eight versions. Of 115 tool calls from the log, 113 got the same answer from both builds, apart from the pictures the helper draws. For the other two the earlier build was still measuring loudness after 20 s, and this one had finished. The scheduled cleanup removed the same 169 files from two copies of the library.
+
+In the app's own window ([the private one](../apps/desktop/scripts/native-playback/MACOS.md), the same edit with nothing prepared, main `265d6b79` against this branch, three runs each in turn), all 24 cuts of every run were crossed without a dropped frame:
+
+| In the window | Before | After |
+| --- | ---: | ---: |
+| Play to the first frame, median of 26 starts | 130–131 ms | 128–132 ms |
+| Starts that took over 250 ms, of 78 | 7, up to 1,061 ms | 0, up to 209 ms |
+| A scrub's still, median of 64 | 155–182 ms | 164–166 ms |
+| A scrub's moving video, mean of 64 | 496–649 ms | 590–628 ms |
+
+The scrubs are no faster and no slower: two runs of one build differ by more than the builds do. All 47 actions of the [interface test](../apps/desktop/scripts/native-playback/SURFACES.md) stayed under 50 ms at p95 on this branch, the slowest at 38 ms.
+
+The first start after the update adds a table and two indexes to the library. Each playback section's sound, each page of dialogue CrisperWhisper read and each recording's decode are then made once more.
+
+Tried and left out: reading on-screen text on the graphics chip took a quarter of the processor time but was no sooner on a screen with little text, held up to 2.7 GB, and macOS can drop part of its work without ONNX Runtime noticing. Several graphics at once gain little now that each is done sooner. A recording added to a second project could bring the words it was read with, but then the words of a removed recording have to be kept.
+
+Seen and left: the sound of a cut's file is mixed again although its sections have theirs, which is most of what opening one takes now (0.3–0.6 s). At most two check pictures of a 4K edit are drawn at once, a limit made for FFmpeg's memory. The JPEGs FFmpeg makes hold BT.709 samples and are read as BT.601, so an orange of 255/107/26 is shown as 241/98/32. The helper's check pictures match them on purpose, so that a model sees the colors it saw before.
+
+```sh
+node packages/render/bench/graphic-memory.mjs <the earlier build's packages/render/dist> 2
+SCARLET_BIN_DIR="/Applications/Scarlet.app/Contents/MacOS" node packages/render/bench/native-frames.mjs
+```

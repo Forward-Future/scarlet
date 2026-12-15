@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -8,9 +8,12 @@ import { createProject, LEFT_OUT_READING } from "@scarlet/timeline";
 import { createRepos } from "./repo/index.js";
 import { createApp } from "./app.js";
 import { Db, ensureGraphics, migrate, openDb } from "./db.js";
+import { wireHostExportCompletion } from "./devices/export.js";
 import { startWalCheckpointer } from "./walCheckpointer.js";
 import { foldStrandedPasses, recordLeftOutFootage, retireLeftoverPasses } from "./services/changes.js";
+import { migrateGlobalSkills } from "./services/skills.js";
 import { migrateDialogueOperations } from "./services/tasks.js";
+import { scheduleTrashPurge } from "./services/trash.js";
 
 let directory: string;
 let db: Db;
@@ -61,6 +64,30 @@ it("checkpoints a busy library off the writer thread and preserves committed edi
   } finally { reopened.close(); }
 });
 
+it("lets lone writes gather before the next checkpoint, instead of starting the file over for each", async () => {
+  const file = join(directory, "library.db"), wal = file + "-wal";
+  const library = openDb(file);
+  const worker = startWalCheckpointer(library, file, () => {}, 20);
+  try {
+    await expect.poll(() => library.pragma("wal_autocheckpoint", { simple: true })).toBe(0);
+    library.exec("CREATE TABLE edits (body TEXT)");
+    const save = library.prepare("INSERT INTO edits VALUES (?)");
+    library.transaction(() => { for (let i = 0; i < 300; i++) save.run("x".repeat(4000)); })();
+    // The header counts how often the file was started over.
+    const startedOver = () => readFileSync(wal).readUInt32BE(12);
+    await expect.poll(() => { save.run("lone"); return statSync(wal).size; }, { timeout: 5000, interval: 50 }).toBeLessThan(64 * 1024);
+    const before = startedOver();
+    for (let i = 0; i < 5; i++) {
+      save.run("lone");
+      await new Promise(resolve => setTimeout(resolve, 60));
+    }
+    expect(startedOver()).toBe(before);
+  } finally {
+    await worker?.stop();
+    library.close();
+  }
+});
+
 it("keeps automatic checkpoints when the background connection cannot open", async () => {
   const log = vi.fn();
   db.pragma("wal_autocheckpoint = 517");
@@ -69,6 +96,22 @@ it("keeps automatic checkpoints when the background connection cannot open", asy
     await expect.poll(() => log.mock.calls.length).toBe(1);
   } finally { await worker?.stop(); }
   expect(db.pragma("wal_autocheckpoint", { simple: true })).toBe(517);
+});
+
+it("saves a passing note without waiting for the drive, and goes back to waiting", () => {
+  const file = join(directory, "unsynced.db");
+  const [here, other] = [openDb(file), openDb(file)];
+  try {
+    here.exec("CREATE TABLE seen(at)");
+    const level = () => here.pragma("synchronous", { simple: true }), write = here.prepare("INSERT INTO seen VALUES (?)");
+    expect(level()).toBe(2);
+    expect(here.unsynced(() => { write.run(1); return level(); })).toBe(1);
+    expect(level()).toBe(2);
+    expect(() => here.unsynced(() => { throw new Error("stopped"); })).toThrow("stopped");
+    expect(level()).toBe(2);
+    here.transaction(() => { here.unsynced(() => write.run(2)); expect(level()).toBe(2); })();
+    expect(other.prepare("SELECT at FROM seen").all()).toEqual([{ at: 1 }, { at: 2 }]);
+  } finally { here.close(); other.close(); }
 });
 
 it("stores a missing value as NULL and a boolean as 0 or 1", () => {
@@ -188,6 +231,8 @@ it("brings a new library up to date once, and leaves an up-to-date one alone", (
   expect(library.prepare("SELECT count(*) AS runs FROM task_usage").get()).toEqual({ runs: 0 });
   expect(library.pragma("journal_mode", { simple: true })).toBe("wal");
   expect(library.pragma("foreign_keys", { simple: true })).toBe(1);
+  // 2 is MEMORY: a large sort never writes a temporary file on the engine's thread.
+  expect(library.pragma("temp_store", { simple: true })).toBe(2);
   library.prepare("INSERT INTO settings (id, json) VALUES (1, '{}')").run();
   library.close();
   const again = openDb(file);
@@ -442,6 +487,7 @@ it("finds what the start-up repairs and the export list look for without reading
     recordLeftOutFootage(ctx);
     migrateDialogueOperations(ctx);
     ctx.renders.exports();
+    wireHostExportCompletion(ctx);
     const queries = [...new Set(prepare.mock.calls.map(([sql]) => sql))].filter(sql => /^SELECT json\b.*FROM (changes|tasks|renders)\b/s.test(sql));
     prepare.mockRestore();
     // Each begins with an index that holds only the rows of projects with a proposal waiting, or the rows it looks for.
@@ -453,6 +499,23 @@ it("finds what the start-up repairs and the export list look for without reading
       "SCAN changes USING INDEX changes_first_cut_unread",
       "SCAN tasks USING INDEX tasks_dialogue_unset",
       "SCAN renders USING INDEX renders_export",
+      "SCAN renders USING INDEX renders_export",
+    ]);
+  } finally { await ctx.close(); }
+});
+
+it("starts without reading every saved skill version or everything a request said", async () => {
+  const { ctx } = createApp({ dataDir: join(directory, "engine"), skillsSeedDir: join(directory, "empty-seed"), env: {}, log: () => {} });
+  try {
+    const run = [vi.spyOn(ctx.db, "prepare"), vi.spyOn(ctx.db, "exec")];
+    migrateGlobalSkills(ctx);
+    scheduleTrashPurge(ctx)();
+    const queries = run.flatMap(spy => spy.mock.calls.map(([sql]) => sql)).filter(sql => /JOIN skill_versions|FROM task_events/.test(sql));
+    run.forEach(spy => spy.mockRestore());
+    const plans = queries.map(sql => (ctx.db.prepare("EXPLAIN QUERY PLAN " + sql).all() as { detail: string }[]).map(row => row.detail).join("; "));
+    expect(plans).toEqual([
+      expect.stringMatching(/^SCAN skills; SEARCH v USING INDEX \S+ \(skill_id=\? AND version=\?\)$/),
+      expect.stringMatching(/^SEARCH task_events USING INTEGER PRIMARY KEY \(rowid=\?\); .*SCAN event USING COVERING INDEX task_events_task; /),
     ]);
   } finally { await ctx.close(); }
 });

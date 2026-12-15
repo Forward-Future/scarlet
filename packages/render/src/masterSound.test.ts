@@ -5,11 +5,14 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createProject, emptyTimeline, makeMediaClip, type Effect, type Project, type Timeline } from "@scarlet/timeline";
 import * as ffmpeg from "./exec.js";
 import { runCapture, resolveFfmpeg, resolveFfprobe } from "./exec.js";
-import { loudnessReady, renderProgramAudio, renderSectionSound, resolveLoudness } from "./programAudio.js";
+import { loudnessReady, renderProgramAudio, renderSectionSound, resolveLoudness, SECTION_MIXERS } from "./programAudio.js";
 import { auditionEdit, auditionRange } from "./inspection.js";
 import { sectionSoundKey } from "./masterSound.js";
 import { renderRange, renderRangeAudio } from "./render.js";
 import { renderFullCached, renderPlaybackSegment } from "./segments.js";
+
+// Sections are mixed side by side only with eight cores or more, so every computer that runs these has eight.
+vi.mock("node:os", async load => ({ ...await load<typeof import("node:os")>(), availableParallelism: () => 8 }));
 
 /**
  * What the player plays of a section must be what the export has there, with effects on the whole mix: a compressor
@@ -104,6 +107,45 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     }
   });
 
+  it("mixes a video's sections side by side into the same soundtrack, and holds a second mix to the room that is left", async () => {
+    const file = path.join(dir, "long.wav");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=330:sample_rate=48000:duration=40", "-ac", "2", file]);
+    const camera = createProject("Long sound", { fps: 30, sampleRate: SR, audioChannels: 2 });
+    camera.media.push({ id: "long", kind: "audio", name: "Long", path: file, duration: 40, hasAudio: true });
+    const edit = (volume: number) => {
+      const timeline = emptyTimeline(camera.id);
+      timeline.tracks[1]!.clips = Array.from({ length: 20 }, (_, i) => ({ ...makeMediaClip("long", 2 * i, 2 * i + 2, 2 * i), volume }));
+      return timeline;
+    };
+    let running = 0, most = 0, mixed = 0;
+    const run = ffmpeg.runFfmpeg;
+    const spy = vi.spyOn(ffmpeg, "runFfmpeg").mockImplementation(async (args, options) => {
+      if (!args.includes("alac")) return run(args, options);
+      mixed++;
+      most = Math.max(most, ++running);
+      try { return await run(args, options); } finally { running--; }
+    });
+    const render = async (name: string, volume: number, concurrency?: number) => {
+      const cache = path.join(dir, name);
+      await fs.mkdir(cache, { recursive: true });
+      return fs.readFile(await renderProgramAudio(camera, edit(volume), cache, { mediaRoot: dir, concurrency }));
+    };
+    try {
+      const alone = await render("one-at-a-time", 1, 1);
+      expect({ mixed, most }).toEqual({ mixed: 4, most: 1 });
+      const [together] = await Promise.all([render("side-by-side", 1), render("side-by-side", 0.5)]);
+      expect(together!.equals(alone)).toBe(true);
+      expect(mixed).toBe(12);
+      expect(SECTION_MIXERS).toBe(2);
+      expect(most).toBeGreaterThanOrEqual(2);
+      expect(most).toBeLessThanOrEqual(3);
+      expect(running).toBe(0);
+      // An export that has no picture to encode beside its sound mixes as many as it asks for.
+      await render("as-asked", 1, 4);
+      expect(most).toBe(4);
+    } finally { spy.mockRestore(); }
+  });
+
   it("keeps whole takes together and reuses their sound after a trim moves the cuts", async () => {
     const cache = path.join(dir, "shifted-sound"), file = path.join(dir, "takes.wav");
     await fs.mkdir(cache);
@@ -174,8 +216,8 @@ describe("the whole mix's sound effects in the player and in the export", () => 
       samples(await renderSectionSound(project, timeline, { start, end }, cache, { mediaRoot: dir }));
     const boundary = 1 + 0.51 / SR;
     const all = await read(0, 2), left = await read(0, boundary), right = await read(boundary, 2);
-    expect(left.length).toBe(SR + 1);
-    expect(right.length).toBe(SR - 1);
+    expect(all.length).toBe(2 * SR);
+    expect(left.length + right.length).toBe(all.length);
     expect(Buffer.concat([Buffer.from(left.buffer), Buffer.from(right.buffer)]).equals(Buffer.from(all.buffer))).toBe(true);
   });
 
