@@ -43,18 +43,47 @@ it("bounds inserted and replacement footage by the surrounding recording, even w
 
 it("rejects repeated source occurrences in either version even when one copy kept its clip ID", () => {
   const from = original();
-  const head = applyOps(from, [{ op: "addClip", trackId: "v1", clip: makeMediaClip("camera", 5, 10, 22) }]);
+  const head = applyOps(from, [{ op: "addClip", trackId: "v1", clip: makeMediaClip("camera", 5, 10, 22) },
+    { op: "addClip", trackId: "a1", clip: makeMediaClip("mic", 5, 10, 22) }]);
   expect(mapStagedCut(from, head, range, 30)).toMatchObject({ kind: "conflict" });
   expect(mapStagedCut(head, from, range, 30)).toMatchObject({ kind: "conflict" });
+  // The picture alone shown again elsewhere is an inset or a callback: what is said there plays once, where it was.
+  const again = applyOps(from, [{ op: "addClip", trackId: "v1", clip: makeMediaClip("camera", 5, 10, 22) }]);
+  expect(mapStagedCut(from, again, range, 30)).toEqual({ kind: "exact", range });
 });
 
-it("detects a changed sound or a disabled clip on otherwise identical footage", () => {
+it("detects a changed sound on otherwise identical footage", () => {
   const from = original();
   const mic = from.tracks[1]!.clips[0]!;
-  const mixed = applyOps(from, [{ op: "updateClip", clipId: mic.id, patch: { volume: 0.5 } }]);
-  expect(mapStagedCut(from, mixed, range, 30)).toMatchObject({ kind: "conflict", range });
-  const disabled = applyOps(from, [{ op: "updateClip", clipId: from.tracks[0]!.clips[0]!.id, patch: { enabled: false } }]);
-  expect(mapStagedCut(from, disabled, range, 30)).toMatchObject({ kind: "conflict", range });
+  for (const patch of [{ volume: 0 }, { enabled: false }, { mediaId: "other-mic" }])
+    expect(mapStagedCut(from, applyOps(from, [{ op: "updateClip", clipId: mic.id, patch }]), range, 30)).toMatchObject({ kind: "conflict", range });
+  // Slid against the picture, the words are found where they now play.
+  const slid = applyOps(from, [{ op: "updateClip", clipId: mic.id, patch: { sourceIn: 1, sourceOut: 21 } }]);
+  expect(mapStagedCut(from, slid, range, 30)).toEqual({ kind: "exact", range: { start: 4, end: 9 } });
+  // Its picture gone with nothing in its place isn't framing either.
+  const dark = applyOps(from, [{ op: "updateClip", clipId: from.tracks[0]!.clips[0]!.id, patch: { enabled: false } }]);
+  expect(mapStagedCut(from, dark, range, 30)).toMatchObject({ kind: "conflict", range });
+});
+
+it("keeps a cut where its words still play, whatever a save does to the picture over them or the level under them", () => {
+  // "Framed the benchmarks PDF beside Matt in split-screen" was refused up to six times a run for taking away a waiting
+  // cut of a fifth of a second: the split masks the clip under it, and a mask wasn't on the list of what framing is.
+  const from = applyOps(original(), [remove(1, 2)]), camera = from.tracks[0]!.clips.at(-1)!, mic = from.tracks[1]!.clips.at(-1)!;
+  const pdf = { op: "addTrack" as const, track: { id: "v_pdf", kind: "video" as const, name: "Page", clips: [makeMediaClip("pdf", 0, 19, 0)] } };
+  const split = [{ op: "updateClip" as const, clipId: camera.id, patch: { mask: { shape: "rect" as const, x: 0.83, y: 0.5, width: 0.34, height: 1, feather: 0, invert: false } } }, pdf];
+  const angle = [{ op: "updateClip" as const, clipId: camera.id, patch: { mediaId: "wide" } }];
+  const hidden = [{ op: "updateTrack" as const, trackId: "v1", patch: { hidden: true } }, pdf];
+  const level = [{ op: "updateClip" as const, clipId: mic.id, patch: { volume: 0.7 } },
+    { op: "addTrack" as const, track: { id: "a_music", kind: "audio" as const, name: "Music", clips: [makeMediaClip("song", 0, 19, 0)] } }];
+  // The picture cut into pieces and its sound moved to a track of its own still says the same words in the same place.
+  const apart = [{ op: "splitClip" as const, clipId: camera.id, at: 7 }, { op: "splitClip" as const, clipId: mic.id, at: 7 }];
+  for (const ops of [split, angle, hidden, level, apart])
+    expect(mapStagedCut(from, applyOps(from, ops), range, 30), JSON.stringify(ops[0])).toEqual({ kind: "exact", range });
+  const moved = { ...from, tracks: from.tracks.map(t => t.id === "a1" ? { ...t, id: "a_voice" } : t) };
+  expect(mapStagedCut(from, moved, range, 30)).toEqual({ kind: "exact", range });
+  // Part of the words taken out, or some of them played elsewhere, is not the same footage.
+  expect(mapStagedCut(from, applyOps(from, [...split, remove(6, 7)]), range, 30)).not.toMatchObject({ kind: "exact" });
+  expect(mapStagedCut(from, applyOps(from, [...split, { op: "rippleInsertGap", at: 6, duration: 1 }]), range, 30)).not.toMatchObject({ kind: "exact" });
 });
 
 it("finds the same footage under a picture laid over it, on a new track or one that already had pictures elsewhere", () => {
@@ -92,10 +121,11 @@ it("refuses a full-track cut when the picture disappeared and the same sound sur
   expect(mapStagedCut(from, head, range, 30)).toMatchObject({ kind: "conflict" });
 });
 
-it("uses sound to locate a changed passage when its picture was replaced", () => {
-  const from = original();
+it("uses the picture to locate a passage nothing is heard in, and says when it was replaced", () => {
+  const sound = original(), from = { ...sound, tracks: sound.tracks.filter(t => t.kind === "video") };
   const head = applyOps(from, [{ op: "updateClip", clipId: from.tracks[0]!.clips[0]!.id, patch: { mediaId: "other-camera" } }]);
-  expect(mapStagedCut(from, head, range, 30)).toMatchObject({ kind: "conflict", range });
+  expect(mapStagedCut(from, from, range, 30)).toEqual({ kind: "exact", range });
+  expect(mapStagedCut(from, head, range, 30)).toMatchObject({ kind: "conflict" });
 });
 
 it("keeps a unique passage on a recording whose other frames were reused", () => {
@@ -122,8 +152,9 @@ it("keeps a staged cut in place when the recording's picture is put in time with
   const cut = applyOps(head, [remove(6, 9)]);
   expect(mapStagedCut(from, cut, range, 30)).toEqual({ kind: "shortened", range: { start: 5, end: 7 } });
   expect(mapStagedCut(from, cut, { start: 6.5, end: 8 }, 30)).toEqual({ kind: "gone", at: 6 });
-  // Other footage in its place is a conflict, as before.
-  const replaced = applyOps(head, [{ op: "updateClip", clipId: "a", patch: { sourceIn: 40, sourceOut: 52 } }]);
+  // Other sound in its place is a conflict, as before.
+  const voice = head.tracks.find(t => t.kind === "audio" && t.clips.some(c => c.timelineIn < 5))!.clips[0]!;
+  const replaced = applyOps(head, [{ op: "updateClip", clipId: voice.id, patch: { sourceIn: 40, sourceOut: 52 } }]);
   expect(mapStagedCut(from, replaced, range, 30).kind).toBe("conflict");
 });
 
@@ -175,9 +206,9 @@ it("maps staged dialogue cuts cleanly across a lip-sync picture shift, including
   const freshSynced = applyOps(fresh, pictureSyncOps(fresh, media, "cam", 0.2).ops);
   expect(mapStagedCut(fresh, freshSynced, range, fps)).toEqual({ kind: "exact", range });
 
-  // Guardrails: muting without detaching sound, or replacing the picture with a distant shot from the same recording, still conflict.
+  // Guardrail: muting without detaching sound still conflicts. A cutaway to a distant shot of the recording says the same words.
   const mutedOnly = applyOps(fresh, [{ op: "updateClip", clipId: fresh.tracks[0]!.clips[0]!.id, patch: { volume: 0 } }]);
   expect(mapStagedCut(fresh, mutedOnly, range, fps)).toMatchObject({ kind: "conflict" });
   const cutaway = applyOps(staged, [{ op: "updateClip", clipId: "v_c", patch: { sourceIn: 45, sourceOut: 55 } }]);
-  expect(mapStagedCut(staged, cutaway, { start: 14, end: 16 }, fps)).toMatchObject({ kind: "conflict" });
+  expect(mapStagedCut(staged, cutaway, { start: 14, end: 16 }, fps)).toEqual({ kind: "exact", range: { start: 14, end: 16 } });
 });

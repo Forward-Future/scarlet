@@ -6,6 +6,7 @@ import { shiftClip, trimHead, trimTail } from "./ops.js";
 import { stableStringify } from "./ids.js";
 import { sameContent } from "./rebase.js";
 import { bySound } from "./pictureSync.js";
+import { plays } from "./audible.js";
 
 export type StagedCutMapping =
   | { kind: "exact"; range: TimeRange }
@@ -79,6 +80,55 @@ function passageReader(timeline: Timeline) {
   };
 }
 
+/** Stretches where some picture shows, whatever it is. */
+const shown = (timeline: Timeline) => mergeRanges(timeline.tracks.flatMap(t => t.kind !== "video" || t.hidden ? []
+  : t.clips.filter(c => c.kind !== "media" || c.enabled).map(c => ({ start: c.timelineIn, end: clipEnd(c) }))), EPS);
+const within = (ranges: TimeRange[], range: TimeRange) => ranges.some(r => r.start <= range.start + EPS && r.end >= range.end - EPS);
+
+/** Each recording's sound as clips on a track of its own, whichever tracks play it. */
+function soundsByRecording(timeline: Timeline): Map<string, MediaClip[]> {
+  const sounds = new Map<string, MediaClip[]>();
+  for (const track of timeline.tracks) for (const clip of mediaClips(track)) {
+    if (!plays(track, clip)) continue;
+    const key = `${clip.mediaId}${clip.reverse ? " reversed" : ""}`;
+    sounds.set(key, [...(sounds.get(key) ?? []), clip]);
+  }
+  for (const clips of sounds.values()) clips.sort((a, b) => a.timelineIn - b.timelineIn);
+  return sounds;
+}
+
+/**
+ * Where a passage now plays, when everything heard in it still does: every second, once, at its own speed and in one
+ * piece, with a picture over it if it had one. A cut that waits for the editor is about what is said there, and takes out
+ * whatever shows over it. So splitting the screen, masking the presenter, hiding the raw screen, another camera angle,
+ * a level and music under it all leave the cut standing. Listing the changes that count as framing, one at a time,
+ * still refused 37 layouts in 12 runs over waiting cuts of a fifth of a second they had left in place (2026-12-12).
+ */
+function heardPlacer(from: Timeline, head: Timeline): (range: TimeRange) => TimeRange | undefined {
+  const before = soundsByRecording(from), after = soundsByRecording(head);
+  const pictures = shown(from), picturesNow = shown(head);
+  const fragments = new Map<string, Fragment[]>();
+  return range => {
+    const inside = (at: TimeRange) => at.start < range.end - EPS && at.end > range.start + EPS;
+    const here = (at: TimeRange) => ({ start: Math.max(range.start, at.start), end: Math.min(range.end, at.end) });
+    const heard: TimeRange[] = [];
+    let shift: number | undefined;
+    for (const [key, clips] of before) {
+      const spans = clips.map(c => ({ start: c.timelineIn, end: clipEnd(c) })).filter(inside).map(here);
+      if (!spans.length) continue;
+      heard.push(...spans);
+      if (!fragments.has(key)) fragments.set(key, survivingFragments(clips, after.get(key) ?? []));
+      const now = fragments.get(key)!.filter(inside);
+      if (now.some(p => p.ambiguous || Math.abs(p.shift - (shift ??= p.shift)) > EPS)) return;
+      const left = mergeRanges(now.map(here), EPS);
+      if (!mergeRanges(spans, EPS).every(span => within(left, span))) return;
+    }
+    if (shift === undefined || !within(mergeRanges(heard, EPS), range)) return;
+    const place = { start: Math.max(0, range.start + shift), end: range.end + shift };
+    return within(pictures, range) && !within(picturesNow, place) ? undefined : place;
+  };
+}
+
 /**
  * Which reading of a passage stands: as the versions were saved, or as they are heard (`bySound`). Heard, a passage is
  * in place when its sound is and its picture is the recording's own within a picture sync's reach, so that reading
@@ -97,9 +147,12 @@ export function preferStagedCutMapping(saved: StagedCutMapping, heard: StagedCut
 export function makeStagedCutMapper(from: Timeline, head: Timeline, fps: number): (range: TimeRange) => StagedCutMapping {
   const saved = savedCutMapper(from, head, fps);
   let heard: ReturnType<typeof savedCutMapper> | undefined;
+  let place: ReturnType<typeof heardPlacer> | undefined;
   return range => {
     const found = saved(range);
-    if (found.kind === "exact") return found;
+    if (found.kind === "exact" || !(range.end > range.start) || from.projectId !== head.projectId) return found;
+    const whole = (place ??= heardPlacer(from, head))(range);
+    if (whole) return { kind: "exact", range: whole };
     heard ??= savedCutMapper(bySound(from), bySound(head), fps);
     return preferStagedCutMapping(found, heard(range));
   };
