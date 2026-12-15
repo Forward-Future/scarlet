@@ -509,6 +509,21 @@ function htmlCaptureSlots(html: string): string[] {
 }
 
 /**
+ * The size a hand-written page sets out for itself: pixel width and height on its `html` or `body`, in the video's shape.
+ * A page written at 1920×1080 for a 4K video, sent without `width` and `height`, was laid out on 3840×2160 and drew in
+ * the top left quarter; the run saw it in the pictures and drew both of its pages again (2026-12-15).
+ */
+export function pageOwnSize(html: string, video: { width: number; height: number }): { width: number; height: number } | undefined {
+  const px = (css: string, side: "width" | "height") => Number(new RegExp(`(?<![-\\w])${side}\\s*:\\s*(\\d+(?:\\.\\d+)?)px`, "i").exec(css)?.[1]);
+  const rules = [...html.matchAll(/([^{}]*)\{([^{}]*)\}/g)].filter(([, selectors]) => selectors!.split(",").some(s => /^(?:html|body|:root)$/i.test(s.replace(/[\s\S]*(?:>|\*\/)/, "").trim())));
+  const inline = [...html.matchAll(/<(?:html|body)\b[^>]*\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)];
+  for (const css of [...rules.map(r => r[2]!), ...inline.map(m => m[1] ?? m[2]!)]) {
+    const width = px(css, "width"), height = px(css, "height");
+    if (width >= 640 && height > 0 && Math.abs(width / height / (video.width / video.height) - 1) < 0.01) return { width: Math.round(width), height: Math.round(height) };
+  }
+}
+
+/**
  * A picture's path as one spelling, whether a page names it ("./Screenshot 1.png", a linked copy's
  * "Caf%C3%A9.png") or Chrome reports the address it loaded ("/…/Screenshot%201.png"): each part decoded, without "." parts.
  */
@@ -1056,8 +1071,10 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
   const templatePage = fromStyle?.graphic.width && fromStyle?.graphic.height
     ? { width: fromStyle.graphic.width, height: fromStyle.graphic.height }
     : undefined;
-  const width = o.width ?? templatePage?.width ?? basedPage?.width ?? project.settings.width;
-  const height = o.height ?? templatePage?.height ?? basedPage?.height ?? project.settings.height;
+  const own = input.html !== undefined && !o.width && !o.height ? pageOwnSize(input.html, project.settings) : undefined;
+  const width = o.width ?? own?.width ?? templatePage?.width ?? basedPage?.width ?? project.settings.width;
+  const height = o.height ?? own?.height ?? templatePage?.height ?? basedPage?.height ?? project.settings.height;
+  if (own && own.width !== project.settings.width) notices.push(`Drew the page at the ${own.width}×${own.height} it sets out for itself, filling the video.`);
   // The page is drawn at the video's resolution, however many pixels it is laid out in: a page laid out at 1920×1080
   // in a 4K project is drawn at 3840×2160, as a browser draws it on a sharper screen, rather than enlarged after.
   const outputScale = Math.min(project.settings.width / width, project.settings.height / height);

@@ -8,7 +8,7 @@ import { accessToken } from "../auth.js";
 import { storeVersion } from "./timeline.js";
 import { cancelTask, createTask } from "./tasks.js";
 import {
-  adoptLinkedFiles, assetPath, checkAttachments, findAttachment, graphicMedia, graphicSource, MAX_ATTACHMENT_BYTES, readDocument, readFileDocument,
+  adoptLinkedFiles, assetPath, checkAttachments, findAttachment, graphicMedia, graphicSource, MAX_ATTACHMENT_BYTES, pageOwnSize, readDocument, readFileDocument,
   renderProjectGraphic, saveAttachment, saveStyleGuide, startGraphicRenderJob, styleGuidePath, swapInFolder, waitGraphicRenderJob,
 } from "./graphics.js";
 
@@ -519,10 +519,28 @@ describe("drawing a graphic", () => {
       mkdirSync(join(ctx.paths.graphics(project.id), "gfx_old"), { recursive: true });
       await draw({ options: { basedOn: "old" } }, fourK);
       expect(drawing.renderGraphic.mock.calls[3]![0]).toMatchObject({ width: 1280, height: 720, scale: 3 });
+
+      // A page that sets out its own size is drawn at it when no size comes with it, and says so. A size asked for wins.
+      const html = "<style>\n  * { margin: 0 }\n  html, body { width: 1920px; height: 1080px; overflow: hidden }\n  .hl { width: 300px; height: 20px }\n</style><div class=hl></div>";
+      const own = await draw({ html, options: { duration: 3 } }, fourK);
+      expect(drawing.renderGraphic.mock.calls[4]![0]).toMatchObject({ width: 1920, height: 1080, scale: 2 });
+      expect(own.problems).toContain("Drew the page at the 1920×1080 it sets out for itself, filling the video.");
+      await draw({ html, options: { duration: 3, width: 3840, height: 2160 } }, fourK);
+      expect(drawing.renderGraphic.mock.calls[5]![0]).toMatchObject({ width: 3840, height: 2160, scale: 1 });
     } finally {
       ctx.render.hashFile = origHash;
       ctx.render.probeMedia = origProbe;
     }
+  });
+
+  it("reads the size a page sets out on its html or body, in the video's shape only", () => {
+    const video = { width: 3840, height: 2160 }, page = (css: string) => pageOwnSize(`<!DOCTYPE html><html><head><style>${css}</style></head><body></body></html>`, video);
+    expect(page("body { margin: 0; width: 1920px; height: 1080px }")).toEqual({ width: 1920, height: 1080 });
+    expect(page("/* the frame */ :root { height: 720px; width: 1280px; }")).toEqual({ width: 1280, height: 720 });
+    expect(pageOwnSize(`<body style="width:1920px; height:1080px"><p>Hi</p></body>`, video)).toEqual({ width: 1920, height: 1080 });
+    // Another shape, a card inside the page, a page in the frame's units and a widest-width rule set out nothing.
+    for (const css of ["body { width: 1080px; height: 1080px }", ".card { width: 1920px; height: 1080px }", "html, body { width: 100vw; height: 100vh }", "body { max-width: 1920px; max-height: 1080px }", ".body { width: 1920px; height: 1080px }"])
+      expect(page(css), css).toBeUndefined();
   });
 
   it("measures the opaque area and both animated edges of full-screen graphics and overlays", async () => {
