@@ -154,6 +154,8 @@ export interface RepeatAuditResult {
   slips?: HeardSlip[];
   /** How many passages of the edit no listener has written down yet, and why. */
   slipsUnheard?: { passages: number; reason: string };
+  /** Slips this call kept though the run, which can hear, never heard the edit play them. They stay kept, and go to the final review. */
+  keptUnheard?: Array<Pick<HeardSlip, "id" | "at" | "heard">>;
   /**
    * Joins that divide a sentence and that the pass has neither repaired nor kept, 25 from `offset`: a stray word, a
    * sentence cut off, or a join that reads whole. They count in `remaining`.
@@ -197,10 +199,22 @@ export interface RepeatAuditResult {
 }
 
 /**
- * Text whose usual line height is below this percent of the video's height (about 27 px at 1080p) is listed by the
+ * Text whose usual line height is below this percent of a 16:9 video's height (about 27 px at 1080p) is listed by the
  * closing check as `smallText` when it isn't given another bar. Matches what the shipped screen-framing skill says.
  */
 export const SMALL_TEXT_PERCENT = 2.5;
+
+/**
+ * A height in percent of a 16:9 video's, as the percent of this video's that is as tall in the hand. A phone shows a video
+ * as wide as itself, so a line on a 9:16 one is about three times as tall there (found in review, 2026-12-15).
+ */
+export const textPercentFor = (percent: number, { width, height }: { width: number; height: number }) => percent * (width / height) / (16 / 9);
+
+/** How tall text has to be on this video to be read on a phone: from 19 settled frames of three 16:9 edits (2026-12-15). */
+export function readOnAPhone(canvas: { width: number; height: number }): string {
+  const [could, couldNot] = [2.7, 2.1].map(percent => Math.round(textPercentFor(percent, canvas) * 10) / 10);
+  return `On a phone, lines of ${could} or more could be read and lines of ${couldNot} or less could not.`;
+}
 
 /**
  * Seconds at the start of the video or after a full-screen overlay or B-roll ends within which a framing or zoom

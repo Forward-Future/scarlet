@@ -8,7 +8,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ScarletClient, StyleGuideRecord, type AgentCapabilities, type Task } from "@scarlet/shared";
 import { applyOps, emptyTimeline, makeMediaClip, TimelineOp } from "@scarlet/timeline";
-import { relativeLinks } from "./page-files.js";
+import { namedFiles, relativeLinks } from "./page-files.js";
 import { clearanceOption, type CameraCheck } from "./graphic-clearance.js";
 import { createScarletMcpServer, type ScarletMcpContext } from "./server.js";
 
@@ -106,6 +106,17 @@ describe("relativeLinks", () => {
   });
 });
 
+describe("namedFiles", () => {
+  it("reads a page with a picture written into it without going over the picture letter by letter", () => {
+    writeFileSync(join(workDir, "shot.png"), "shot");
+    const inlined = "iVBORw0KGgo/AAAA+x9".repeat(25_000), started = performance.now();
+    expect(namedFiles(`<img src="data:image/png;base64,${inlined}"><script>const FOLDER = "./"; a.src = FOLDER + "shot.png"; b.src = 'data:image/png;base64,${inlined}';</script>`, workDir))
+      .toEqual([{ name: "shot.png", path: "shot.png" }]);
+    // It took minutes for one a fifth of this long.
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+});
+
 describe("graphic_render", () => {
   // The tool says to link pictures by absolute path or file address. Seven of the seven pages that did so with a picture
   // from the task's own folder were drawn without it, and six of them never finished (2026-12-15).
@@ -140,6 +151,14 @@ describe("graphic_render", () => {
     const revised = await sentPage({ basedOn: "med_old", replacements: [{ find: "old.png", replace: `${address}/later.png` }] });
     expect(revised.options.replacements).toEqual([{ find: "old.png", replace: "task-files/later.png" }]);
     expect(revised.files).toEqual({ "task-files/later.png": "later.png" });
+    // The page it revises was saved with its addresses rewritten, so an address it names to be replaced is too.
+    expect((await sentPage({ basedOn: "med_old", replacements: [{ find: `${address}/banner.png`, replace: `${workDir}/later.png` }] })).options.replacements)
+      .toEqual([{ find: "task-files/banner.png", replace: "task-files/later.png" }]);
+    // A page sent as a file finds the pictures beside it, whether its path is relative or whole.
+    writeFileSync(join(workDir, "readings", "card.html"), `<img src="post.png"><img src="../banner.png">`);
+    for (const path of ["readings/card.html", join(workDir, "readings", "card.html"), join(realpathSync(workDir), "readings", "card.html")]) {
+      expect((await sentPage({ path })).files, path).toEqual({ "post.png": "readings/post.png", "../banner.png": "banner.png" });
+    }
     const filled = await sentPage({ styleGuideId: "sg_1", graphicId: "gfx_1", fields: { image: `${workDir}/banner.png`, caption: "later.png" } });
     expect(filled.options.fields).toEqual({ image: "task-files/banner.png", caption: "later.png" });
     expect(filled.files).toEqual({ "task-files/banner.png": "banner.png" });
@@ -150,7 +169,10 @@ describe("graphic_render", () => {
     const c = await connect();
     const page = firstJson(await call(c, "graphic_render", { html: "<p>Post</p>", duration: 3 }));
     expect(page.checks).toEqual([{ time: 1, box: null, textTall: 2.1 }, { time: 2, box: null }]);
-    expect(page.textTallNext).toContain("2.1 or less could not");
+    expect(page.textTallNext).toContain("lines of 2.7 or more could be read and lines of 2.1 or less could not");
+    // The same words on a vertical video are three times as tall on the phone that shows it.
+    routes["GET /projects/prj_1"] = () => ({ project: { id: "prj_1", settings: { width: 1080, height: 1920, fps: 30 }, media: [] } });
+    expect(firstJson(await call(await connect(), "graphic_render", { html: "<p>Post</p>", duration: 3 })).textTallNext).toContain("lines of 0.9 or more could be read and lines of 0.7 or less could not");
     routes["POST /projects/prj_1/graphics"] = () => renderResult();
     expect(firstJson(await call(c, "graphic_render", { html: "<p>Mark</p>", duration: 3 }))).not.toHaveProperty("textTallNext");
   });

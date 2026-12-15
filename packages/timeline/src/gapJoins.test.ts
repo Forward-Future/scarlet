@@ -53,6 +53,34 @@ describe("gapsOnCuts", () => {
     expect((ops[1] as { at: number }).at).toBeCloseTo(cut - 5, 6);
   });
 
+  it("moves what goes in each gap when a save opens them all, or takes the old place out, before it lays anything", () => {
+    const next = cut + 40, base = applyOps(edit(), [{ op: "addClip", trackId: "v1", clip: media("last", next, 1200, 30) }, { op: "addClip", trackId: "a1", clip: media("last_a", next, 1200, 30, { volume: 1 }) }] as never);
+    const line = (id: string, at: number, from: number, length: number) => [
+      { op: "addClip", trackId: "v1", clip: media(id, at, from, length) }, { op: "addClip", trackId: "a1", clip: media(`${id}_a`, at, from, length, { volume: 1 }) }];
+    const open = (at: number, duration: number) => ({ op: "rippleInsertGap", at, duration });
+    const first = cut + .05, second = next + 8 + .05;
+    const saves: Record<string, [unknown[], string[]]> = {
+      "two gaps, then their lines": [[open(first, 8), open(second, 5), ...line("one", first, 10, 8), ...line("two", second, 50, 5)], ["before", "one", "after", "two", "last"]],
+      "the later gap first": [[open(second - 8, 5), open(first, 8), ...line("one", first, 10, 8), ...line("two", second, 50, 5)], ["before", "one", "after", "two", "last"]],
+      "one gap at the end of another": [[open(first, 8), open(first + 8, 5), ...line("one", first, 10, 8), ...line("two", first + 8, 50, 5)], ["before", "one", "two", "after", "last"]],
+      "a gap, the old place out, then the line": [[open(first, 8), { op: "rippleDelete", start: next + 8 + 10, end: next + 8 + 18 }, ...line("one", first, 1210, 8)], ["before", "one", "after", "last", "last"]],
+      "a gap, an earlier place out, then the line": [[open(first, 8), { op: "rippleDelete", start: 295, end: 303 }, ...line("one", first - 8, 889.139, 8)], ["before", "before", "one", "after", "last"]],
+    };
+    for (const [what, [ops, order]] of Object.entries(saves)) {
+      const heard: number[][] = [], saved = applyOps(base, gapsOnCuts(ops as TimelineOp[], base, FPS, (asked, at) => heard.push([asked, at])));
+      for (const track of saved.tracks) {
+        const clips = track.clips;
+        expect(clips.map(c => c.id.replace(/_a$/, "").replace(/^(before|last)_.*$/, "$1")), what).toHaveLength(order.length);
+        for (let i = 1; i < clips.length; i++) expect(clips[i]!.timelineIn, `${what}: ${clips[i]!.id} on ${track.id}`).toBeCloseTo(clipEnd(clips[i - 1]!), 6);
+        expect(clips.every(c => clipEnd(c) - c.timelineIn > .5), what).toBe(true);
+      }
+      expect(heard.length, what).toBeGreaterThan(0);
+    }
+    // A ripple of the sound alone leaves the gap at two places: the save goes as it was asked.
+    const partly = [open(first, 8), { op: "rippleDelete", start: 295, end: 296, trackIds: ["a1"] }, ...line("one", first, 10, 8)] as TimelineOp[];
+    expect(gapsOnCuts(partly, base, FPS)).toBe(partly);
+  });
+
   it("leaves a gap on a cut, one further off, one on some tracks only, and one a few frames from a split the take plays on across", () => {
     for (const ops of [segue(cut), segue(cut + 0.0004), segue(cut + 0.2), [{ ...segue(314.25)[0], trackIds: ["a1"] }] as TimelineOp[]]) {
       expect(gapsOnCuts(ops, edit(), FPS)).toBe(ops);

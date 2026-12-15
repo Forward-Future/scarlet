@@ -52,6 +52,23 @@ describe("readAloud", () => {
     expect(read([], page)).toEqual([]);
   });
 
+  it("leaves out the few words an aside shares with the lines around a reading", () => {
+    const post = column("Introducing our most capable model yet. It is available", "today in the app and in the API for all paid users.",
+      "It beats every other model on coding, math and reasoning", "and it costs a third of the price of the last one.");
+    const third = said("it beats every other model on coding math and reasoning", 10, .3), whole = [[post[2]!.text, 10, 13]];
+    // Said right after the line, after a breath, and before it.
+    expect(read([...third, ...said("and I think it is a real thing", 13, .3)], post)).toEqual([[post[2]!.text, 10, 13], ["and", 13, 13.3]]);
+    expect(read([...third, ...said("and I think it is a real thing", 13.4, .3)], post)).toEqual(whole);
+    expect(read([...said("so for all of you users", 8, .3), ...third], post)).toEqual(whole);
+    expect(read([...said("so what about the paid users", 7.6, .3), ...third], post)).toEqual(whole);
+    // On the line itself: what follows a breath goes on with other words than the page's.
+    expect(read([...said("it is available today in the app", 10, .3), ...said("so in the next few weeks we will see", 12.6, .3)], post)).toEqual([["it is available", 10, 10.9], ["today in the app", 10.9, 12.1]]);
+    // A sentence that ends a word or two into the next line is read to its end, and one with a word misread in its last words too.
+    expect(read(said("it is available today in the app", 10, .3), post)).toEqual([["it is available", 10, 10.9], ["today in the app", 10.9, 12.1]]);
+    expect(read(said("introducing our most capable model yet it is available today", 10, .3), post)).toEqual([[post[0]!.text, 10, 12.7], ["today", 12.7, 13]]);
+    expect(read(said("it beats every other model on coding maths and reasoning", 10, .3), post)).toEqual(whole);
+  });
+
   it("keeps a passage read on after a comment as two readings", () => {
     const words = [...said("frontier labs have engaged with the", 0), ...said("which by the way is quite a big deal", 3), ...said("government to disclose recent finds", 8)];
     expect(read(words, page)).toEqual([[page[0]!.text, 0, 3], [page[1]!.text, 8, 10.5]]);

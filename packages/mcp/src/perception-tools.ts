@@ -4,7 +4,7 @@
  */
 import { basename } from "node:path";
 import { z } from "zod/v3";
-import { DEFAULT_RESULT_CHARS, ScarletApiError, type ProjectDetail, type ScarletClient, type SoundLevels, type WaveformResponse } from "@scarlet/shared";
+import { DEFAULT_RESULT_CHARS, readOnAPhone, ScarletApiError, type ProjectDetail, type ScarletClient, type SoundLevels, type WaveformResponse } from "@scarlet/shared";
 import { sourceAt, timelineDuration, type MediaClip, type Project, type Timeline, type TimeRange, type TranscriptWord } from "@scarlet/timeline";
 import { auditJoin, formatTimelineTranscript, heardOnlyVerbatim, joinTook, newJoins, timelineJoins, timelineWords, type HeardOnly, type JoinAudit, type TimelineJoin, type TimelineWord } from "./timeline-perception.js";
 import { pictureEntranceReader } from "./picture-entrance.js";
@@ -498,7 +498,7 @@ export function registerPerception(deps: PerceptionDeps) {
   tool("screen_reading",
     "Where the speaker reads aloud from the screen, on a version of the edit (default head), or with `picture` when each line of a page you will show is read, for a highlight that follows the voice. " +
       "`picture` is a file in this task's folder: a page capture, or a frame or crop of a recording. Its own text is found and lined up with the words heard between `from` and `to`, and `marks` holds one entry for each line each time it is read, in the order it is said, so a sentence begun again is there twice: `mark` as [left, top, right, bottom, start, end], the box in fractions of that picture and the seconds after `from`, which are the graphic's own seconds when `from` is where it starts, and `words`, what is read of that line. " +
-      "With `finished`, it checks the video as it will play: each passage read aloud off a recording's screen, whether that recording is on picture or not, with `shown`, the percent of it during which the words being said can be read somewhere on the picture (the recording, a still or a drawn page alike), `missing`, the seconds in which they can't, and `tall`, the height of the lines being read in percent of the video's: on a phone, lines of 2.7 or more could be read and lines of 2.1 or less could not. A speaker reads their own script and notes off a screen too: those are theirs, not the viewer's. " +
+      "With `finished`, it checks the video as it will play: each passage read aloud off a recording's screen, whether that recording is on picture or not, with `shown`, the percent of it during which the words being said can be read somewhere on the picture (the recording, a still or a drawn page alike), `missing`, the seconds in which they can't, and `tall`, the height of the lines being read in percent of the video's, with what could be read on a phone. A speaker reads their own script and notes off a screen too: those are theirs, not the viewer's. " +
       "Without either, each reading is a run of the words heard that is found, in the same order, in the text on screen of a recording whose picture plays as they are said. `from`-`to` are TIMELINE seconds of the words, `source` the recording's seconds, `said` the words heard, `matched` how many of them were found on screen, `lines` the lines they were found on, and `box` the area those lines cover as [left, top, right, bottom] in percent of the SOURCE picture: the units of screen_text, and of timeline_framing's `show`. A stretch with no reading is one where the speaker says nothing that is on screen: a demo, a comment, or text read too loosely to match. The text on screen is read by a text recognizer, so a misread word can split a reading in two, and a number read aloud as words doesn't match its digits. `mediaId` chooses the recording whose text to match; by default every recording whose picture plays and whose sound isn't the one heard. A recording's text is read once and kept: while it is still being read, the answer says how far it has got; call again for the rest. Readings are listed in time order, 100 at a time; `offset` pages on.",
     { version: z.string().optional(), from: z.number().min(0).optional().describe("Timeline seconds"), to: z.number().min(0).optional().describe("Timeline seconds"),
       mediaId: z.string().optional().describe("The recording whose text on screen to match"),
@@ -528,6 +528,7 @@ export function registerPerception(deps: PerceptionDeps) {
         const page = seen.passages.slice(offset, offset + 100), left = seen.passages.length - offset - page.length;
         return json({ version: tl.version, range: [range.start, range.end], recordings: seen.ids, passages: seen.passages.length,
           ...(seen.unread.length && { reading: seen.unread }),
+          ...(page.some(p => p.tall !== undefined) && { tallNext: readOnAPhone(project.settings) }),
           list: page.map(p => ({ ...p, said: p.said.length > 120 ? `${p.said.slice(0, 117)}…` : p.said })),
           ...(left > 0 && { next: `offset ${offset + page.length} for the next ${Math.min(100, left)}` }) });
       }

@@ -517,16 +517,31 @@ function htmlCaptureSlots(html: string): string[] {
   return out;
 }
 
+/** A style sheet's innermost rules, in one pass over it. */
+function cssRules(css: string): Array<{ selectors: string; body: string }> {
+  const rules: Array<{ selectors: string; body: string }> = [];
+  let from = 0, open = -1;
+  for (const { 0: brace, index } of css.matchAll(/[{}]/g)) {
+    if (brace === "{") { if (open >= 0) from = open + 1; open = index; continue; }
+    if (open >= 0) rules.push({ selectors: css.slice(from, open), body: css.slice(open + 1, index) });
+    open = -1;
+    from = index + 1;
+  }
+  return rules;
+}
+
 /**
  * The size a hand-written page sets out for itself: pixel width and height on its `html` or `body`, in the video's shape.
  * A page written at 1920×1080 for a 4K video, sent without `width` and `height`, was laid out on 3840×2160 and drew in
- * the top left quarter; the run saw it in the pictures and drew both of its pages again (2026-12-15).
+ * the top left quarter; the run saw it in the pictures and drew both of its pages again (2026-12-15). Only its style
+ * sheets are read: a page can hold its pictures inside it, as hundreds of thousands of letters without a brace.
  */
 export function pageOwnSize(html: string, video: { width: number; height: number }): { width: number; height: number } | undefined {
   const px = (css: string, side: "width" | "height") => Number(new RegExp(`(?<![-\\w])${side}\\s*:\\s*(\\d+(?:\\.\\d+)?)px`, "i").exec(css)?.[1]);
-  const rules = [...html.matchAll(/([^{}]*)\{([^{}]*)\}/g)].filter(([, selectors]) => selectors!.split(",").some(s => /^(?:html|body|:root)$/i.test(s.replace(/[\s\S]*(?:>|\*\/)/, "").trim())));
+  const rules = [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style/gi)].flatMap(sheet => cssRules(sheet[1]!.replace(/\/\*[\s\S]*?\*\//g, " ")))
+    .filter(rule => rule.selectors.split(",").some(s => /^(?:html|body|:root)$/i.test(s.slice(s.lastIndexOf(">") + 1).trim())));
   const inline = [...html.matchAll(/<(?:html|body)\b[^>]*\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)];
-  for (const css of [...rules.map(r => r[2]!), ...inline.map(m => m[1] ?? m[2]!)]) {
+  for (const css of [...rules.map(r => r.body), ...inline.map(m => m[1] ?? m[2]!)]) {
     const width = px(css, "width"), height = px(css, "height");
     if (width >= 640 && height > 0 && Math.abs(width / height / (video.width / video.height) - 1) < 0.01) return { width: Math.round(width), height: Math.round(height) };
   }

@@ -66,6 +66,10 @@ it("refuses newly time-stretched or speed-ramped rendered graphics while allowin
     // Speed-ramped graphic: refused.
     { id: "g_ramp", kind: "media", mediaId: "gfx2", timelineIn: 30, sourceIn: 0, sourceOut: 5, speed: 1, speedKeyframes: [{ time: 0, speed: 1 }, { time: 5, speed: 1.5 }], volume: 1, opacity: 1, enabled: true, effects: [] },
   ]);
+  // The same clip given a graphic drawn again keeps the speed it had: allowed. Made slower still, it isn't.
+  const redrawn = (speed: number) => makeTl([{ ...base.tracks[0]!.clips[0]!, mediaId: "gfx2", speed } as never]);
+  expect(introducedStretchedGraphics(base, redrawn(0.75), media)).toEqual([]);
+  expect(introducedStretchedGraphics(base, redrawn(0.6), media)).toMatchObject([{ clipId: "old_stretched", speed: 0.6 }]);
   const found = introducedStretchedGraphics(base, next, media);
   expect(found).toEqual([
     { clipId: "g_slow", mediaId: "gfx1", name: "Card.mov", speed: 0.65 },

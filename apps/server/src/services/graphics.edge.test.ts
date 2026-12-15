@@ -538,6 +538,13 @@ describe("drawing a graphic", () => {
     expect(page("body { margin: 0; width: 1920px; height: 1080px }")).toEqual({ width: 1920, height: 1080 });
     expect(page("/* the frame */ :root { height: 720px; width: 1280px; }")).toEqual({ width: 1280, height: 720 });
     expect(pageOwnSize(`<body style="width:1920px; height:1080px"><p>Hi</p></body>`, video)).toEqual({ width: 1920, height: 1080 });
+    // The rule can sit among others, in a block of its own or beside another selector.
+    expect(page(".card { top: 0 } @media screen { .a, body { width: 1920px; height: 1080px } } p { margin: 0 }")).toEqual({ width: 1920, height: 1080 });
+    // A picture written into the page is one stretch of letters without a brace. Read letter by letter, half a megabyte held the engine for minutes.
+    const picture = "iVBORw0KGgo/AAAA+x9".repeat(26_000), started = performance.now();
+    expect(pageOwnSize(`<style>body { width: 1920px; height: 1080px; background: url(data:image/png;base64,${picture}) }</style><body><img src="data:image/png;base64,${picture}">`, video)).toEqual({ width: 1920, height: 1080 });
+    expect(pageOwnSize(`<style>/* ${picture} */ .card { width: 10px }</style><img src="data:image/png;base64,${picture}">`, video)).toBeUndefined();
+    expect(performance.now() - started).toBeLessThan(2000);
     // Another shape, a card inside the page, a page in the frame's units and a widest-width rule set out nothing.
     for (const css of ["body { width: 1080px; height: 1080px }", ".card { width: 1920px; height: 1080px }", "html, body { width: 100vw; height: 100vh }", "body { max-width: 1920px; max-height: 1080px }", ".body { width: 1920px; height: 1080px }"])
       expect(page(css), css).toBeUndefined();

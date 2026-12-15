@@ -25,6 +25,8 @@ const MIN_WORDS = 3, MIN_LETTERS = 12;
  * again is more of those than this: it is read twice. */
 const MOST_PASSED = 6, MOST_SAID = 3;
 const LONGEST_PAUSE = 2.5;
+/** Seconds of quiet that part a reading from a word or two of the line before or after it. */
+const A_BREATH = 0.3;
 const SAME = 2, NEAR = 1.2, OTHER = -1.5, SKIP = -0.6;
 
 const height = ({ box }: PictureLine) => box[3] - box[1];
@@ -78,7 +80,8 @@ function alike(a: string, b: string) {
   return long >= 5 && Math.abs(a.length - b.length) <= 2 && distance(a, b) <= Math.floor(long / 4) ? NEAR : OTHER;
 }
 
-interface Pair { heard: number; page: number }
+/** A heard word and the word of the page it is, with how many were passed over since the pair before: said, and printed. */
+interface Pair { heard: number; page: number; passed: [said: number, printed: number] }
 
 /** The best run of heard words found in order on the page, with a few skipped or misread on either side. */
 function bestRun(said: ReadonlyArray<{ token: string; word: number }>, page: readonly Token[], heard: readonly Heard[], likeness: (token: string) => Float32Array, from: number, to: number): Pair[] {
@@ -114,9 +117,48 @@ function bestRun(said: ReadonlyArray<{ token: string; word: number }>, page: rea
   const pairs: Pair[] = [];
   for (let at = end; at >= 0; at = back[at]!) {
     const i = Math.floor(at / wide), p = at % wide;
-    if (step[at] === MATCH && likeness(said[from + i]!.token)[p]! > 0) pairs.push({ heard: from + i, page: p });
+    if (step[at] === MATCH && likeness(said[from + i]!.token)[p]! > 0) { pairs.push({ heard: from + i, page: p, passed: [0, 0] }); continue; }
+    const { passed } = pairs.at(-1)!;
+    if (step[at] !== PAGE) passed[0]++;
+    if (step[at] !== HEARD) passed[1]++;
   }
   return pairs.reverse();
+}
+
+/** Enough of the page to be a reading. */
+const isReading = (pairs: readonly Pair[], said: ReadonlyArray<{ token: string }>) =>
+  pairs.length >= MIN_WORDS && pairs.reduce((n, x) => n + said[x.heard]!.token.length, 0) >= MIN_LETTERS;
+
+/**
+ * A run without the odd words at its ends. An aside shares a few common words with whatever is printed next: “and I think
+ * it is a real thing”, said after a line, matched “and it … a” in the line below, and a highlight swept that line while
+ * the speaker commented (found in review, 2026-12-15). So each end holds as much of the page as a reading does, up to
+ * where words were passed over on one side, and a part of another line at an end does too unless it runs straight on.
+ */
+function withoutStrays(pairs: Pair[], said: ReadonlyArray<{ token: string; word: number }>, page: readonly Token[], words: readonly Heard[]): Pair[] {
+  /** Whether the speaker stops for a breath anywhere between two of a run's words. */
+  const breath = (from: Pair, to: Pair) => {
+    for (let w = said[from.heard]!.word; w < said[to.heard]!.word; w++) if (words[w + 1]!.start - words[w]!.end > A_BREATH) return true;
+    return false;
+  };
+  const pieces: Pair[][] = [];
+  for (const pair of pairs) {
+    const [heard, printed] = pair.passed, prior = pieces.at(-1)?.at(-1);
+    // One word misread for another, or misheard as two, is no break where the voice runs on.
+    if (!prior || Math.abs(heard - printed) > 1 || Math.max(heard, printed) > 2 || (heard + printed > 0 && breath(prior, pair))) pieces.push([pair]);
+    else pieces.at(-1)!.push(pair);
+  }
+  while (pieces.length && !isReading(pieces[0]!, said)) pieces.shift();
+  while (pieces.length && !isReading(pieces.at(-1)!, said)) pieces.pop();
+  const kept = pieces.flat(), line = (pair: Pair) => page[pair.page]!.line;
+  const turns = kept.flatMap((pair, i) => i && line(pair) !== line(kept[i - 1]!) ? [i] : []);
+  const stray = (part: readonly Pair[], turn: number) => {
+    if (isReading(part, said) || part.length === page.filter(t => t.line === line(part[0]!)).length) return false;
+    return breath(kept[turn - 1]!, kept[turn]!) || [...part.slice(1), kept[turn]!].some(({ passed: [heard, printed] }) => heard !== printed || heard > 1);
+  };
+  const first = turns[0], last = turns.at(-1);
+  const to = last !== undefined && stray(kept.slice(last), last) ? last : kept.length;
+  return kept.slice(first !== undefined && first < to && stray(kept.slice(0, first), first) ? first : 0, to);
 }
 
 /** Every line of a picture each time it is read aloud, in the order it is said. `aspect` is the picture's width over its height. */
@@ -148,8 +190,8 @@ export function readAloud(words: readonly Heard[], lines: readonly PictureLine[]
   const runs: Pair[][] = [];
   const search = (from: number, to: number) => {
     if (to - from < MIN_WORDS || !sorted.length) return;
-    const pairs = bestRun(said, sorted, words, likeness, from, to);
-    if (pairs.length < MIN_WORDS || pairs.reduce((n, x) => n + said[x.heard]!.token.length, 0) < MIN_LETTERS) return;
+    const pairs = withoutStrays(bestRun(said, sorted, words, likeness, from, to), said, sorted, words);
+    if (!isReading(pairs, said)) return;
     search(from, pairs[0]!.heard);
     runs.push(pairs);
     search(pairs.at(-1)!.heard + 1, to);

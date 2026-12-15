@@ -5,7 +5,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { z } from "zod/v3";
 import {
   BUILT_IN_STYLE_SOUNDS,
@@ -33,6 +33,7 @@ import {
   type TaskEvent,
   styleGuideShot,
   StyleGuideShotEdits,
+  readOnAPhone,
 } from "@scarlet/shared";
 import { applyOps, describeShot, makeMediaClip, makeTrack, type Author } from "@scarlet/timeline";
 import type { MediaSession } from "./media-session.js";
@@ -61,8 +62,8 @@ const TemplateField = z.union([
   }),
 ]);
 
-const TEXT_TALL = "`textTall` is how tall most of the text is at that check, in percent of the video's height, with the graphic at its own size. On a phone, lines of 2.7 or more could be read and lines of 2.1 or less could not. " +
-  "A page's words grow as it shows less: a closer crop, or a capture at a narrower width.";
+const textTallNext = (canvas: { width: number; height: number }) => "`textTall` is how tall most of the text is at that check, in percent of the video's height, with the graphic at its own size. " +
+  `${readOnAPhone(canvas)} A page's words grow as it shows less: a closer crop, or a capture at a narrower width.`;
 
 interface GraphicsDeps {
   session: MediaSession;
@@ -196,15 +197,19 @@ export function registerGraphics(deps: GraphicsDeps) {
 
   type SentFile = { name: string; data: Buffer<ArrayBuffer> };
 
-  /** What the model wrote for a page, with the task files it names: by a path relative to the page, or by their whole address. */
+  /** What the model wrote for a page, with the task files it names: by a path relative to the page, or by their whole address. `pagePath` is where the page itself is, when it was sent as a file. */
   async function withItsFiles<T extends { html?: string; replacements?: GraphicReplacement[]; fields?: Record<string, z.infer<typeof TemplateField>> }>(
-    written: T, folder?: string, extraAssets: readonly string[] = [],
+    written: T, pagePath?: string, extraAssets: readonly string[] = [],
   ): Promise<T & { assets: SentFile[] }> {
     const dir = await deps.artifactDir();
     const dirs = [...new Set([dir, await realpath(dir).catch(() => dir)])];
     const own = (text: string) => fromTaskFolder(text, dirs);
+    // Inside the task's folder, however the path was written: the prompt gives that folder by its whole address.
+    const inside = pagePath && dirs.map(d => relative(d, resolve(dir, pagePath))).find(p => p && !p.startsWith("..") && !isAbsolute(p));
+    const folder = inside ? dirname(inside) : undefined;
     const html = written.html === undefined ? undefined : own(written.html);
-    const replacements = written.replacements?.map(change => ({ ...change, replace: own(change.replace) }));
+    // The page it changes was saved with the addresses rewritten, so what is looked for in it is rewritten too.
+    const replacements = written.replacements?.map(change => ({ ...change, find: own(change.find), replace: own(change.replace) }));
     const fields = written.fields && Object.fromEntries(Object.entries(written.fields).map(([slot, value]) => [slot, typeof value === "string" ? own(value) : value]));
     const assets: SentFile[] = [];
     const bring = async (name: string, path: string) => {
@@ -370,7 +375,7 @@ export function registerGraphics(deps: GraphicsDeps) {
         if (styleGuideId && (html !== undefined || path !== undefined || basedOn !== undefined)) {
           return errorText("Pass styleGuideId + graphicId without html, path, or basedOn.");
         }
-        const page = await withItsFiles({ html: path ? (await deps.readArtifact(path)).toString("utf8") : html, replacements, fields }, path && dirname(path), extraAssets);
+        const page = await withItsFiles({ html: path ? (await deps.readArtifact(path)).toString("utf8") : html, replacements, fields }, path, extraAssets);
         const pictures = page.fields && await picturesInFields(page.fields);
         let checkOps = shotOps;
         let checkVersion = shotCheck?.version;
@@ -490,7 +495,8 @@ export function registerGraphics(deps: GraphicsDeps) {
         ...(!shotCheck && !result.media?.graphic?.fullFrame && result.checks.some(c => c.backgroundJpeg || c.coveredPercent) && {
           clearanceNext: "For a graphic meant to sit beside the speaker, compare the pictures with and without it. Check the whole speaker, including shoulders, hands and mic. opaqueBox bounds solid pixels in frame fractions. coveredPercent measures actual overlap with each keepClear area in order. If anything is covered unintentionally, adjust framing or layout and check again through the move and hold.",
         }),
-        ...(checks.some(c => c.textTall) && { textTallNext: TEXT_TALL }),
+        // The graphic is drawn and kept: a project that can't be read now doesn't lose its answer.
+        ...(checks.some(c => c.textTall) && { textTallNext: textTallNext(await deps.session.getProject().then(p => p.project.settings, () => ({ width: 16, height: 9 }))) }),
         checks, ...(result.checkAt !== undefined && { checkAt: result.checkAt }), renderSeconds: round3(result.renderMs / 1000),
       };
       return { content: [{ type: "text", text: JSON.stringify(deps.explained ? deps.explained(summary) : summary) }, ...checkPictures(result.checks), ...extra] };

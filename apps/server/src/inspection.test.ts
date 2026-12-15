@@ -8,7 +8,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { createScarletMcpServer } from "@scarlet/mcp";
 import { contactSheet, extractFrame, makeProxy, probeMedia, PREVIEW_COPY_ACTIVITY_THRESHOLD, renderTimelineFrame, resolveFfmpeg, runCapture, spawnStats, UNLABELLED_SHEET } from "@scarlet/render";
 import { ScarletClient, type InspectionResult } from "@scarlet/shared";
-import { createProject, emptyTimeline, makeMediaClip, timelineFromKeepRanges } from "@scarlet/timeline";
+import { applyOps, createProject, emptyTimeline, makeMediaClip, timelineFromKeepRanges } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "./app.js";
 import { accessToken, localUser } from "./auth.js";
 import { proposeChange } from "./services/changes.js";
@@ -1076,6 +1076,12 @@ it("reads the text on finished frames, and after a save only on the frames it ch
     expect((await client.timelineText(id, { version: first, times: [0.5, 1.5, 0.5] })).pictures).toEqual([0.5, 1.5, 0.5].map(time => ({ time, lines: [{ text: "true", box: [0, 0, 1, 1] }] })));
     expect(read.mock.calls.map(([, frames]) => frames.length)).toEqual([2]);
     await client.timelineText(id, { version: version({ scale: 1.5 }), times: [0.5, 1.5] });
+    expect(read.mock.calls.map(([, frames]) => frames.length)).toEqual([2, 1]);
+    // Captions over the same pictures spell out what is said, so they are left off what is read.
+    const captioned = storeVersion(ctx, id, applyOps(ctx.repos.versions.get(id, first)!.timeline, [{ op: "addTrack", track: { id: "words", kind: "caption", name: "Captions", clips: [
+      { id: "line", kind: "caption", text: "Read aloud", timelineIn: 0, timelineOut: 2 }] } }] as never), { parent: null }).version;
+    expect(captioned).not.toBe(first);
+    await client.timelineText(id, { version: captioned, times: [0.5, 1.5] });
     expect(read.mock.calls.map(([, frames]) => frames.length)).toEqual([2, 1]);
     expect(await client.timelineText(id, { version: "gone", times: [0.5] }).catch(error => error)).toMatchObject({ status: 404 });
   } finally { read.mockRestore(); }

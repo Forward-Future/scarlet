@@ -316,15 +316,17 @@ export function inspectionRoutes(ctx: Ctx) {
     const id = c.req.param("id");
     const project = resolveBranchProject(ctx, id, branchForAttempt(ctx, id, requestAttempt(c.req.raw)));
     const timeline = resolveTimeline(ctx, project, body.version);
+    // The video's captions spell out every word said, so with them on, a page nobody can see would read as shown.
+    const uncaptioned = { ...timeline, tracks: timeline.tracks.filter(t => t.kind !== "caption") };
     const signal = AbortSignal.any([c.req.raw.signal, ctx.projectSignal(project.id)]);
     const asked = body.times.map(time => {
       const range = frameAt(timeline, project.settings.fps, time);
-      return { time, range, key: `${project.id} ${segmentKey(project, timeline, range, { quality: "preview", pictureOnly: true })}` };
+      return { time, range, key: `${project.id} ${segmentKey(project, uncaptioned, range, { quality: "preview", pictureOnly: true })}` };
     });
     const found = new Map(asked.flatMap(({ key }) => { const lines = frameText.get(key); return lines ? [[key, lines] as const] : []; }));
     const unread = [...new Map(asked.filter(a => !found.has(a.key)).map(a => [a.key, a.range])).entries()];
     if (unread.length) {
-      const frames = await Promise.all(unread.map(([, range]) => editFrame(project, timeline, range, 1920, signal)));
+      const frames = await Promise.all(unread.map(([, range]) => editFrame(project, uncaptioned, range, 1920, signal)));
       const read = await ctx.track(framesText(ctx, frames, screenFrameSize(project.settings.width, project.settings.height), signal), project.id);
       unread.forEach(([key], i) => { found.set(key, read[i]!); frameText.set(key, read[i]!); });
       while (frameText.size > MOST_FRAMES_READ) frameText.delete(frameText.keys().next().value!);

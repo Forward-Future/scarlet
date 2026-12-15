@@ -71,7 +71,10 @@ export function namedFiles(html: string, artifactDir: string, folder = "."): Arr
     if (spelled && (spelled.endsWith("/") || spelled.startsWith(TASK_FILES)) && !new RegExp(`\\.(?:${FILE_TYPES})$`, "i").test(spelled)) folders.add(spelled);
   }
   if (folders.size) {
-    const names = new Set([...html.matchAll(new RegExp(`[^"'\`\\s<>(){}$=,;:?#]+\\.(?:${FILE_TYPES})\\b`, "gi"))].map(match => match[0].replace(/^[/\\]+/, "")));
+    // From the start of each run of a name's letters, and no longer than a name is: a picture written into the page is one
+    // run of hundreds of thousands, and looked at from each letter in turn it held every tool up for minutes.
+    const letter = "[^\"'`\\s<>(){}$=,;:?#]";
+    const names = new Set([...html.matchAll(new RegExp(`(?<!${letter})${letter}{1,400}\\.(?:${FILE_TYPES})\\b`, "gi"))].map(match => match[0].replace(/^[/\\]+/, "")));
     for (const name of [...names, ...scriptAssetLinks(html)]) for (const each of folders) add(posix.join(each, name));
   }
   return [...named].map(([name, path]) => ({ name, path }));

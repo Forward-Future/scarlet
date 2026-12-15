@@ -191,6 +191,9 @@ describe("pictureFindings", () => {
     // With smallTextUnder lowered to 1.5%, 2.0% text is no longer flagged.
     const relaxed = pictureFindings(tl, [], framingReport(null, tl, media, canvas, [], [], evidence, 1.5), []);
     expect(relaxed.filter(f => f.kind === "smallText")).toEqual([]);
+    // A vertical video is as wide on a phone and three times as tall, so 2.0% of its height reads there.
+    const vertical = pictureFindings(tl, [], framingReport(null, tl, media.map(m => ({ ...m, width: 1080, height: 1920 })), { width: 1080, height: 1920 }, [], [], evidence), []);
+    expect(vertical.filter(f => f.kind === "smallText")).toEqual([]);
   });
 
   it("treats ease:hold straight cuts as cuts, catches playerControls, and checks unframed v1 screen clips unless covered full-screen", () => {

@@ -58,14 +58,16 @@ function graphicSpeedSignature(clip: MediaClip): string | null {
   const speedOff = clip.speed !== undefined && Math.abs(clip.speed - 1) > 1e-3;
   const hasKeyframes = (clip.speedKeyframes?.length ?? 0) > 0;
   if (!speedOff && !hasKeyframes) return null;
-  return JSON.stringify([clip.mediaId, speedOff ? clip.speed : 1, hasKeyframes ? clip.speedKeyframes : null]);
+  return JSON.stringify([speedOff ? clip.speed : 1, hasKeyframes ? clip.speedKeyframes : null]);
 }
 
 /**
  * Rendered motion graphics whose playback speed was newly altered (`speed !== 1` or `speedKeyframes`) compared to
  * `before`. Time-stretching a rendered graphic skips or repeats its frames and makes its animation stutter; re-render
  * at the target duration or trim `sourceIn`/`sourceOut` instead. Reversing at 1× speed plays every frame cleanly and
- * is allowed, and splitting or trimming an already-stretched graphic from `before` does not trigger a refusal.
+ * is allowed, and splitting or trimming an already-stretched graphic from `before` does not trigger a refusal, nor does
+ * giving a clip that keeps its speed another graphic: a saved shot's card can be slowed by a frame to fill its place, and
+ * the card drawn again for it was refused (found in review, 2026-12-15).
  */
 export function introducedStretchedGraphics(
   before: Timeline | null,
@@ -74,13 +76,14 @@ export function introducedStretchedGraphics(
 ): StretchedGraphic[] {
   const graphics = new Map(media.filter(m => m.kind === "graphic").map(m => [m.id, m] as const));
   if (!graphics.size) return [];
-  const priorByMedia = new Map<string, Array<{ start: number; end: number; sig: string }>>();
+  const priorByMedia = new Map<string, Array<{ start: number; end: number; sig: string }>>(), priorByClip = new Map<string, string>();
   if (before) {
     for (const track of before.tracks) {
       for (const clip of track.clips) {
         if (clip.kind !== "media" || !graphics.has(clip.mediaId)) continue;
         const sig = graphicSpeedSignature(clip);
         if (!sig) continue;
+        priorByClip.set(clip.id, sig);
         let spans = priorByMedia.get(clip.mediaId);
         if (!spans) priorByMedia.set(clip.mediaId, spans = []);
         spans.push({ start: clip.sourceIn, end: clip.sourceOut, sig });
@@ -94,7 +97,7 @@ export function introducedStretchedGraphics(
       const asset = graphics.get(clip.mediaId);
       if (!asset) continue;
       const sig = graphicSpeedSignature(clip);
-      if (!sig) continue;
+      if (!sig || priorByClip.get(clip.id) === sig) continue;
       const priorSpans = priorByMedia.get(clip.mediaId);
       if (priorSpans?.some(p => p.sig === sig && clip.sourceIn >= p.start - 1e-3 && clip.sourceOut <= p.end + 1e-3)) continue;
       const speedOff = clip.speed !== undefined && Math.abs(clip.speed - 1) > 1e-3;
