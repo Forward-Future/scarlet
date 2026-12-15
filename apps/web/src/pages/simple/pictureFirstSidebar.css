@@ -31,6 +31,7 @@
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
+[data-workspace] .computer-problems .header-notice-panel p { white-space: pre-line; }
 [data-workspace] .header-notice-panel strong { display: block; margin-bottom: 3px; font-weight: 500; color: var(--color-warn); }
 [data-workspace] .simple-connection.is-offline :is(button.btn-icon, strong) { color: var(--color-bad); }
 [data-workspace] .simple-connection .reconnect { margin-top: 8px; flex-wrap: wrap; }
