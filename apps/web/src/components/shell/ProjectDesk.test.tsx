@@ -460,7 +460,7 @@ it.each(["button", "double-click"])("returns to the same grid after expanding a 
 });
 
 it("keeps only one preview playing across clicks, Space and late stops from the previous video", async () => {
-  const [, second] = await open(2);
+  const [first, second] = await open(2);
   await click(byText("Grid"));
   await space();
   expect(playback()).toEqual(["true", "false"]);
@@ -477,6 +477,7 @@ it("keeps only one preview playing across clicks, Space and late stops from the 
   await space();
   expect(playback()).toEqual(["false", "false"]);
   await click(byText("Back to editor"));
+  await waitForProject(first!.id);
   await click(byText("Back to grid"));
   expect(playback()).toEqual(["false", "false"]);
 });
