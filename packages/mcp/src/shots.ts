@@ -33,7 +33,7 @@ export const OfferShotInput = SaveShotRequest.pick({ name: true, when: true, rep
   replaces: SaveShotRequest.shape.replaces.describe("The saved shot this is the better version of, when the editor corrected one of theirs"),
   save: z.boolean().optional().describe("true when the editor's own words ask to keep or reuse this look: it is saved now, without asking them again"),
   camera: SaveShotRequest.shape.camera.describe("Only when Scarlet asks, as are screen and pictures"),
-  pictures: z.array(SaveShotPicture).max(8).optional(),
+  pictures: z.array(SaveShotPicture.extend({ changes: z.record(z.string()).optional().describe("A name for each thing on it that changes from one use to the next, with its exact text or file on the page") })).max(8).optional(),
 });
 export type OfferShotInput = z.infer<typeof OfferShotInput>;
 
@@ -127,7 +127,7 @@ export function createShots(deps: ShotsDeps) {
       const shot = styleGuideShot(guide, ref);
       if (shot) return { guide, shot };
     }
-    const known = styleGuides.flatMap(g => g.shots.map(s => `“${s.name}”`));
+    const known = styleGuides.flatMap(g => (g.shots ?? []).map(s => `“${s.name}”`));
     throw new Error(`There is no saved shot called “${ref}”. ${known.length ? `Saved: ${known.join(", ")}.` : "None are saved yet."}`);
   };
 

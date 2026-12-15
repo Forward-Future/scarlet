@@ -4,7 +4,7 @@
  * provides context (timestamps, clip ids, notes, the change being revised)
  * and includes the applicable skills verbatim.
  */
-import { BUILT_IN_COMMANDS, BUILT_IN_STYLE_SOUNDS, CLEAR_HEARD_MOST, FLAG_CHECK_MOST, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, builtInCommand, canHear, taskDialogueOperation, taskCapabilities, changeEdits, extractGraphicSlots, namedTimelineEdits, skillCommands, skillExtends, skillLeftToRead, skillRuns, type ActiveStyleGuide, type AgentCapabilities, type CheckIn, type LearnSession, type Listener, type PictureMark, type ReviewPose, type Skill, type StyleGuideAsset, type StyleGuideColorLook, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
+import { BUILT_IN_COMMANDS, BUILT_IN_STYLE_SOUNDS, CLEAR_HEARD_MOST, FLAG_CHECK_MOST, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, builtInCommand, canHear, taskDialogueOperation, taskCapabilities, changeEdits, extractGraphicSlots, namedTimelineEdits, skillCommands, skillExtends, skillLeftToRead, skillRuns, type ActiveStyleGuide, type AgentCapabilities, type CheckIn, type LearnSession, type Listener, type PictureMark, type ReviewPose, type Skill, type StyleGuideAsset, type StyleGuideColorLook, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideShot, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
 import { canImportRequestedMedia, PROMPT_SUGGESTION_MAX, PROMPT_SUGGESTION_PREFIX } from "@scarlet/shared";
 import type { CaptionStyle, Change, Note, Project, Timeline, TimelineDiff } from "@scarlet/timeline";
 import { clipById, describeDiff, formatTimecode } from "@scarlet/timeline";
@@ -319,6 +319,7 @@ export interface PromptContext {
     assets: Array<StyleGuideAsset & { path: string }>;
     transitions?: StyleGuideTransition[];
     graphics?: Array<StyleGuideGraphic & { volumeLinear?: number }>;
+    shots?: StyleGuideShot[];
     sounds?: Array<StyleGuideSound & { volumeLinear: number }>;
     colorLook?: StyleGuideColorLook & { lutFile?: string; lutPath?: string };
   }>;
@@ -476,11 +477,12 @@ function libraryStyleGuidesSection(guides: NonNullable<PromptContext["librarySty
       lines.push(`- Adjustments: ${formatColorAdjustments(cl.adjustments)}`);
       if (cl.lutFile) lines.push(`- LUT file: ${cl.lutFile}${cl.lutName ? ` ("${cl.lutName}")` : ""}`);
     }
-    if (g.assets.length) {
+    const files = styleFiles(g, g.assets);
+    if (files.length) {
       lines.push(
         "",
         "### Style files",
-        ...g.assets.map(a => `- "${a.name}" (${fileKind(a.mime, a.name)}, ${fileSize(a.size)}), styleGuideId="${g.id}", assetId="${a.id}", at ${a.path}`),
+        ...files.map(a => `- "${a.name}" (${fileKind(a.mime, a.name)}, ${fileSize(a.size)}), styleGuideId="${g.id}", assetId="${a.id}", at ${a.path}`),
       );
     }
     return lines.join("\n");
@@ -488,12 +490,17 @@ function libraryStyleGuidesSection(guides: NonNullable<PromptContext["librarySty
   return `# Styles\n\nThe editor's styles for this request, as they saved them.\n\n${blocks.join("\n\n---\n\n")}`;
 }
 
+/** A style's files the model can use. The pictures of its saved shots are Scarlet's own: style_guide_get shows them. */
+function styleFiles<A extends { id: string }>(guide: { shots?: ReadonlyArray<{ pictureAssetId?: string }> }, assets: readonly A[]): A[] {
+  return assets.filter(a => !guide.shots?.some(s => s.pictureAssetId === a.id));
+}
+
 /** Prompt for designing or updating a library style in chat (with attached files and live stage). */
 function buildStyleGuideEditParts(ctx: PromptContext, edit: NonNullable<PromptContext["editStyleGuide"]>): PromptParts {
   const { guide, assets, attachedIds, hasPreview, previewBackdropPosterPath, earlier } = edit;
   const attachedSet = new Set(attachedIds ?? []);
   const newFiles = assets.filter(a => attachedSet.has(a.id));
-  const existingFiles = assets.filter(a => !attachedSet.has(a.id));
+  const existingFiles = styleFiles(guide, assets).filter(a => !attachedSet.has(a.id));
   const formatAsset = (a: (typeof assets)[number]) => {
     const meta = [
       fileKind(a.mime, a.name),
@@ -549,6 +556,7 @@ The editor is building a unified style shown beside this chat as the Graphics pr
 2. **Transitions** — the editor's preferred transitions: built-in kinds or a sting from Graphics, how long, which way, when each is used, and any sound paired with it.
 3. **Sounds** — built-in starter sound effects or the editor's own audio files, each with its level and when it is used.
 4. **Color look** — a camera color look: color adjustments, an attached .cube or .3dl LUT file, or both.
+5. **Shots** — whole layouts the editor kept from a finished video, which later videos start from exactly. Here they can be renamed, said anew for when each is for, or taken out. How one looks is kept from a video.
 
 ## What to do
 
@@ -570,6 +578,7 @@ End with one or two short, plain sentences telling the editor what you created o
       `Current reusable graphics:\n${currentGraphics}`,
       `Current sounds:\n${currentSounds}`,
       `Current color look:\n${currentColorLook}`,
+      ...(guide.shots?.length ? [`Current shots:\n${guide.shots.map(s => `- id="${s.id}" "${s.name}"${s.when ? ` — ${s.when}` : ""}`).join("\n")}`] : []),
       ...(guide.previewBackdrop
         ? [
             `Design preview background: "${guide.previewBackdrop.name}" (${guide.previewBackdrop.kind}, ${guide.previewBackdrop.width}×${guide.previewBackdrop.height}${guide.previewBackdrop.sourceProjectName ? `, from project "${guide.previewBackdrop.sourceProjectName}"` : ""}${guide.previewBackdrop.sourceTime !== undefined ? ` at ${guide.previewBackdrop.sourceTime}s` : ""}${previewBackdropPosterPath ? `, poster at ${previewBackdropPosterPath}` : ""})`,

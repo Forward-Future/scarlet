@@ -43,6 +43,7 @@ import type {
   StyleGuidePreviewRenderResponse,
   StyleGuidePreviewSourceProject,
   StyleGuideRecord,
+  StyleGuideShotEdits,
   TaskStyleGuideDraft,
   UpdateStyleGuideRequest,
 } from "./styleGuides.js";
@@ -959,7 +960,7 @@ export class ScarletClient extends ClientTransport {
   editStyleGuide(styleGuideId: string, body: EditStyleGuideRequest) {
     return this.post<{ task: Task }>(`/style-guides/${apiPathId(styleGuideId)}/edit`, body);
   }
-  saveTaskStyleGuideEdit(projectId: string, taskId: string, body: TaskStyleGuideDraft & { styleGuideId: string; hostId: string }) {
+  saveTaskStyleGuideEdit(projectId: string, taskId: string, body: TaskStyleGuideDraft & StyleGuideShotEdits & { styleGuideId: string; hostId: string }) {
     return this.post<{ styleGuide: StyleGuideRecord }>(`/projects/${apiPathId(projectId)}/tasks/${apiPathId(taskId)}/style-guide-edit`, body);
   }
   /** Supply bytes, a desktop path, project media or attachment by ID, or a project/library LUT. */

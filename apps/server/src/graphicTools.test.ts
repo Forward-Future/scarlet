@@ -96,8 +96,10 @@ describe.skipIf(!hasChrome())("graphics", () => {
 
     const source = JSON.parse(textOf(await call("graphic_get", { mediaId: result.mediaId })));
     expect(source.html).toContain("Daniel");
-    const listed = JSON.parse(textOf(await call("project_get", {})));
-    expect(listed.media.find((m: { id: string }) => m.id === result.mediaId)).toMatchObject({ kind: "graphic", graphic: { source: expect.stringMatching(/^graphics\//) } });
+    // The project's listing counts what Scarlet drew and lists a drawing no clip plays only when asked.
+    expect(JSON.parse(textOf(await call("project_get", {}))).media.some((m: { id: string }) => m.id === result.mediaId)).toBe(false);
+    const listed = JSON.parse(textOf(await call("project_get", { drafts: true })));
+    expect(JSON.stringify(listed)).toContain(result.mediaId);
 
     const placed = await call("timeline_propose", { intent: "requested", description: "Lower third for Daniel",
       reason: "Identify Daniel when he first appears on screen.", ops: [

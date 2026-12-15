@@ -32,6 +32,7 @@ import {
   type Task,
   type TaskEvent,
   styleGuideShot,
+  StyleGuideShotEdits,
 } from "@scarlet/shared";
 import { applyOps, describeShot, makeMediaClip, makeTrack, type Author } from "@scarlet/timeline";
 import type { MediaSession } from "./media-session.js";
@@ -946,7 +947,7 @@ export function registerGraphics(deps: GraphicsDeps) {
           isDefault: g.isDefault,
           instructions: g.instructions,
           ...(g.captionStyle && Object.keys(g.captionStyle).length && { captionStyle: g.captionStyle }),
-          ...(g.shots.length && { shots: g.shots.map(s => ({ id: s.id, name: s.name, when: s.when, layers: describeShot(s) })) }),
+          ...(g.shots?.length && { shots: g.shots.map(s => ({ id: s.id, name: s.name, when: s.when, layers: describeShot(s) })) }),
           transitions: g.transitions,
           graphics: g.graphics.map(gr => formatGraphicSummary(gr, Boolean(includeHtml))),
           sounds: g.sounds.map(s => ({ ...s, volume: dbToLinearGain(s.volumeDb) })),
@@ -975,7 +976,7 @@ export function registerGraphics(deps: GraphicsDeps) {
         const named = styleGuideId || name ? await resolveGuide() : undefined;
         const guides = named ? [named] : styleGuideId || name ? [] : (await client.styleGuides()).styleGuides;
         const guide = guides.find(g => styleGuideShot(g, shot)), saved = guide && styleGuideShot(guide, shot);
-        if (!saved) return errorText(`No saved shot “${shot}”. ${guides.some(g => g.shots.length) ? `There are: ${guides.flatMap(g => g.shots.map(s => `“${s.name}” in @${g.name}`)).join(", ")}.` : "None are saved there yet."}`);
+        if (!saved) return errorText(`No saved shot “${shot}”. ${guides.some(g => g.shots?.length) ? `There are: ${guides.flatMap(g => (g.shots ?? []).map(s => `“${s.name}” in @${g.name}`)).join(", ")}.` : "None are saved there yet."}`);
         const { designs: _designs, pictureAssetId, ...exact } = saved;
         const picture = pictureAssetId && deps.caps.images ? await client.readStyleGuideAsset(guide.id, pictureAssetId).then(a => a.image, () => undefined) : undefined;
         const { content } = json({ styleGuideId: guide.id, styleGuideName: guide.name, shot: exact });
@@ -1017,7 +1018,7 @@ export function registerGraphics(deps: GraphicsDeps) {
           hasCaptionStyle: Boolean(g.captionStyle && Object.keys(g.captionStyle).length),
           transitionsCount: g.transitions.length,
           graphicsCount: g.graphics.length,
-          ...(g.shots.length && { shots: g.shots.map(s => s.name) }),
+          ...(g.shots?.length && { shots: g.shots.map(s => s.name) }),
           soundsCount: g.sounds.length,
           hasColorLook: Boolean(g.colorLook),
         })),
@@ -1133,10 +1134,10 @@ export function registerGraphics(deps: GraphicsDeps) {
       "style_guide_update",
       "Save updates to this style guide: its one-line description, visual graphics rules (instructions), optional structured captionStyle, preferred transitions (built-in types or type \"sting\" linked to a graphicId, with optional paired soundId), reusable graphics (uploaded stings, overlays/corner bugs, intros, outros via assetId, or HTML motion graphics via html and editableText), sound effects (built-in starters or attached audio assets with volumeDb and usageRule), and/or saved camera colorLook (adjustments and/or attached .cube/.3dl lutAssetId). Omitted sections stay as they are; pass colorLook: null to clear the saved color look. " +
         "transitions, graphics and sounds each replace the whole list: include the items to keep beside your changes, each with a short stable id (such as tr_push, gfx_sting or sfx_whoosh). For existing graphics you are keeping unchanged, you may omit html and Scarlet preserves their saved HTML. A graphic is a file attached to this guide (assetId, with kind \"graphic\" | \"overlay\" | \"sting\" | \"intro\" | \"outro\", optional placement and volumeDb) or complete HTML/CSS (html, with editableText true when words change per video — mark editable text elements with data-slot=\"name\" and multi-line containers with data-slot-lines=\"name\" so Scarlet can fill them server-side without redrawing). A sound is a built-in starter (source \"builtin\", builtInId) or an audio file attached to this guide (source \"asset\", assetId); a transition pairs a sound by soundId (\"builtin:<slug>\" or a saved sound's id) or plays a sting by setting type \"sting\" and graphicId. A look file attached to this guide goes in colorLook as lutAssetId, with lutName. captionStyle is what captions_generate applies for this guide, so a guide that sets the look of captions fills it in.",
-      TaskStyleGuideDraft.shape,
-      async ({ description, instructions, captionStyle, transitions, graphics, sounds, colorLook }) => {
-        if (description === undefined && instructions === undefined && captionStyle === undefined && transitions === undefined && graphics === undefined && sounds === undefined && colorLook === undefined) {
-          return errorText("Provide at least one field to update (description, instructions, captionStyle, transitions, graphics, sounds, or colorLook).");
+      { ...TaskStyleGuideDraft.shape, ...StyleGuideShotEdits.shape },
+      async ({ description, instructions, captionStyle, transitions, graphics, sounds, colorLook, shots, removeShotIds }) => {
+        if ([description, instructions, captionStyle, transitions, graphics, sounds, colorLook, shots, removeShotIds].every(field => field === undefined)) {
+          return errorText("Provide at least one field to update (description, instructions, captionStyle, transitions, graphics, sounds, colorLook, shots, or removeShotIds).");
         }
         const { styleGuide } = await client.saveTaskStyleGuideEdit(deps.projectId, taskId, {
           styleGuideId: editingGuide.styleGuideId,
@@ -1148,6 +1149,8 @@ export function registerGraphics(deps: GraphicsDeps) {
           ...(graphics !== undefined && { graphics }),
           ...(sounds !== undefined && { sounds }),
           ...(colorLook !== undefined && { colorLook }),
+          ...(shots && { shots }),
+          ...(removeShotIds && { removeShotIds }),
         });
         return json({
           styleGuideId: styleGuide.id,
@@ -1158,6 +1161,7 @@ export function registerGraphics(deps: GraphicsDeps) {
           graphicsCount: styleGuide.graphics.length,
           soundsCount: styleGuide.sounds.length,
           hasColorLook: Boolean(styleGuide.colorLook),
+          ...(styleGuide.shots?.length && { shots: styleGuide.shots.map(s => s.name) }),
         });
       },
     );

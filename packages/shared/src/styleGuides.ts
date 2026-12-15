@@ -161,6 +161,33 @@ export function styleGuideShot(guide: { shots?: readonly StyleGuideShot[] }, ref
   return guide.shots?.find(s => s.id === ref.trim()) ?? guide.shots?.find(s => s.name.toLowerCase() === name);
 }
 
+/** Shots as they leave this computer in a style file or a kit. The still of each, and the video it was kept from, are the maker's own. */
+export const portableShots = (shots: readonly StyleGuideShot[] = []): StyleGuideShot[] =>
+  shots.map(({ pictureAssetId: _picture, from: _from, ...shot }) => shot);
+
+/** What the editor can ask for about shots they kept, each named by id or name. How one looks is kept from a video. */
+export const StyleGuideShotEdits = z.object({
+  shots: z.array(z.object({
+    id: z.string().min(1).describe("Its id or name"),
+    name: z.string().trim().min(1).max(SHOT_LIMITS.name).optional(),
+    when: z.string().trim().min(1).max(SHOT_LIMITS.when).optional(),
+  })).max(SHOT_LIMITS.perStyle).optional().describe("Saved shots to rename, or to say anew when each is for. How one looks is kept from a video: timeline_propose offerShot"),
+  removeShotIds: z.array(z.string().min(1)).max(SHOT_LIMITS.perStyle).optional().describe("Saved shots to take out, by id or name"),
+});
+export type StyleGuideShotEdits = z.infer<typeof StyleGuideShotEdits>;
+
+/** A style's saved shots with those edits made, or why they can't be. Undefined when none were asked for. */
+export function editShots(guide: { name: string; shots?: readonly StyleGuideShot[] }, { shots: words = [], removeShotIds: out = [] }: StyleGuideShotEdits): { shots: StyleGuideShot[]; error?: undefined } | { error: string; shots?: undefined } | undefined {
+  if (!words.length && !out.length) return undefined;
+  const said = (names: readonly string[]) => names.map(name => `“${name}”`).join(", ");
+  const lost = [...out, ...words.map(s => s.id)].filter(ref => !styleGuideShot(guide, ref));
+  if (lost.length) return { error: `@${guide.name} has no saved shot ${said(lost)}. ${guide.shots?.length ? `It has ${said(guide.shots.map(s => s.name))}.` : "It has none."}` };
+  const gone = new Set(out.map(ref => styleGuideShot(guide, ref)!.id)), changed = new Map(words.map(({ id, ...said }) => [styleGuideShot(guide, id)!.id, said]));
+  const shots = guide.shots!.filter(s => !gone.has(s.id)).map(s => ({ ...s, ...changed.get(s.id) }));
+  const twice = shots.filter((s, i) => shots.findIndex(o => o.name.toLowerCase() === s.name.toLowerCase()) !== i);
+  return twice.length ? { error: `@${guide.name} would have two saved shots called ${said(twice.map(s => s.name))}. Give each its own name.` } : { shots };
+}
+
 export const StyleGuideTransitionType = z.enum([...TransitionType.options, "sting"]);
 export type StyleGuideTransitionType = z.infer<typeof StyleGuideTransitionType>;
 
@@ -253,8 +280,8 @@ export const StyleGuideRecord = z.object({
   graphics: z.array(StyleGuideGraphic).default([]),
   /** Saved sound effects (built-in starters or custom audio assets) with mix levels and usage rules. */
   sounds: z.array(StyleGuideSound).default([]),
-  /** Saved shots: whole layouts the editor approved in a video, laid again with new content. */
-  shots: z.array(StyleGuideShot).default([]),
+  /** Saved shots: whole layouts the editor approved in a video, laid again with new content. A linked computer that hasn't updated sends none. */
+  shots: z.array(StyleGuideShot).optional(),
   /** Saved reusable camera color look (adjustments and/or `.cube`/`.3dl` LUT). */
   colorLook: StyleGuideColorLook.optional(),
   /** How this style was created (e.g. "graphic" when saved from an edit card). */
@@ -658,8 +685,7 @@ export function parseStyleGuideDefinitionJson(
   if (data.shots !== undefined) {
     // A shot whose shade isn't in the file can't be laid as it was, so it is left out rather than laid without it.
     const drawnBy = new Set(normalizedGraphics?.map(g => g.id));
-    out.shots = data.shots.filter(shot => shot.layers.every(l => !l.fixed || drawnBy.has(l.graphicId ?? "") || shot.designs?.some(d => d.id === l.graphicId)))
-      .map(({ pictureAssetId, ...shot }) => ({ ...shot, ...(pictureAssetId && availableAssets.has(pictureAssetId) && { pictureAssetId }) }));
+    out.shots = portableShots(data.shots.filter(shot => shot.layers.every(l => !l.fixed || drawnBy.has(l.graphicId ?? "") || shot.designs?.some(d => d.id === l.graphicId))));
   }
 
   if (data.transitions !== undefined) {
@@ -776,7 +802,7 @@ export function serializeStyleGuideDefinition(guide: StyleGuideRecord): Record<s
           })),
         }
       : {}),
-    ...(guide.shots.length ? { shots: guide.shots } : {}),
+    ...(guide.shots?.length ? { shots: portableShots(guide.shots) } : {}),
     sounds: guide.sounds.map(s => ({
       id: s.id,
       name: s.name,

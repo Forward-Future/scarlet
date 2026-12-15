@@ -181,7 +181,7 @@ export function updateStyleGuide(
       : existing.previewBackdrop;
   // A shot's picture goes with it: one taken out, or read again with a new picture.
   const pictured = new Set(body.shots?.map(s => s.pictureAssetId));
-  const dropped = new Set(body.shots ? existing.shots.flatMap(s => s.pictureAssetId && !pictured.has(s.pictureAssetId) ? [s.pictureAssetId] : []) : []);
+  const dropped = new Set(body.shots ? (existing.shots ?? []).flatMap(s => s.pictureAssetId && !pictured.has(s.pictureAssetId) ? [s.pictureAssetId] : []) : []);
   const nextAssets = (body.assets ?? existing.assets).filter(a => !dropped.has(a.id));
   const nextGraphics = body.graphics !== undefined
     ? backfillGraphicsFromAssets(body.graphics, nextAssets)
@@ -362,7 +362,7 @@ export function deleteStyleGuideAsset(
     graphics: nextGraphics,
     sounds: nextSounds,
     transitions: nextTransitions,
-    ...(existing.shots.some(s => s.pictureAssetId === assetId) && { shots: existing.shots.map(s => s.pictureAssetId === assetId ? { ...s, pictureAssetId: undefined } : s) }),
+    ...(existing.shots?.some(s => s.pictureAssetId === assetId) && { shots: existing.shots.map(s => s.pictureAssetId === assetId ? { ...s, pictureAssetId: undefined } : s) }),
     colorLook: nextColorLook,
   });
   const folder = join(ctx.paths.styleGuideAssets(guideId), assetId);
@@ -1081,7 +1081,7 @@ export function resolvePromptStyleGuides(ctx: Ctx, task: Task, activeSkills: rea
         transitions: g.transitions,
         graphics: g.graphics.map(gr => ({ ...gr, ...(gr.volumeDb !== undefined && { volumeLinear: dbToLinearGain(gr.volumeDb) }) })),
         sounds: g.sounds.map(s => ({ ...s, volumeLinear: dbToLinearGain(s.volumeDb) })),
-        ...(g.shots.length && { shots: g.shots }),
+        ...(g.shots?.length && { shots: g.shots }),
         ...(g.colorLook && {
           colorLook: {
             ...g.colorLook,
@@ -1141,7 +1141,7 @@ export function resolveActiveStyleGuides(ctx: Ctx, opts: { projectId?: string; t
     transitions: fallback.transitions,
     graphics: fallback.graphics.map(gr => ({ ...gr, ...(gr.volumeDb !== undefined && { volumeLinear: dbToLinearGain(gr.volumeDb) }) })),
     sounds: fallback.sounds.map(s => ({ ...s, volumeLinear: dbToLinearGain(s.volumeDb) })),
-    ...(fallback.shots.length && { shots: fallback.shots }),
+    ...(fallback.shots?.length && { shots: fallback.shots }),
     ...(fallback.colorLook && {
       colorLook: {
         ...fallback.colorLook,
@@ -1255,10 +1255,10 @@ export async function exportStyleGuideDefinition(ctx: Ctx, guideId: string): Pro
     for (const s of guide.sounds) {
       if (s.source === "asset" && s.assetId) referencedIds.add(s.assetId);
     }
-    for (const s of guide.shots) if (s.pictureAssetId) referencedIds.add(s.pictureAssetId);
+    const files = guide.assets.filter(a => !guide.shots?.some(s => s.pictureAssetId === a.id));
     const orderedAssets = [
-      ...guide.assets.filter(a => referencedIds.has(a.id)),
-      ...guide.assets.filter(a => !referencedIds.has(a.id)),
+      ...files.filter(a => referencedIds.has(a.id)),
+      ...files.filter(a => !referencedIds.has(a.id)),
     ];
     const bundledAssets: Array<{ id: string; name: string; mime?: string; dataBase64: string }> = [];
     const bundledIds = new Set<string>();
@@ -1406,11 +1406,6 @@ export async function importStyleGuideDefinition(
     }
   }
 
-  const shots = parsed.shots?.map(({ pictureAssetId, ...shot }) => {
-    const picture = pictureAssetId && (assetIdMap.get(pictureAssetId) ?? (existingAssetIds.has(pictureAssetId) ? pictureAssetId : undefined));
-    return { ...shot, ...(picture && { pictureAssetId: picture }) };
-  });
-
   let colorLook = parsed.colorLook;
   if (colorLook && colorLook.lutAssetId) {
     const mapped = assetIdMap.get(colorLook.lutAssetId);
@@ -1524,7 +1519,7 @@ export async function importStyleGuideDefinition(
           ...(transitions !== undefined && { transitions }),
           ...(graphics !== undefined && { graphics }),
           ...(sounds !== undefined && { sounds }),
-          ...(shots !== undefined && { shots }),
+          ...(parsed.shots && { shots: parsed.shots }),
           ...(colorLook !== undefined && { colorLook }),
           ...(addedAssets.length > 0 && { assets: [...current.assets, ...addedAssets] }),
           ...(previewMeta && { preview: previewMeta }),
@@ -1561,7 +1556,7 @@ export async function importStyleGuideDefinition(
         ...(decodedAssets.length === 0 && transitions !== undefined ? { transitions } : {}),
         ...(decodedAssets.length === 0 && graphics !== undefined ? { graphics } : {}),
         ...(decodedAssets.length === 0 && sounds !== undefined ? { sounds } : {}),
-        ...(decodedAssets.length === 0 && shots !== undefined ? { shots } : {}),
+        ...(decodedAssets.length === 0 && parsed.shots ? { shots: parsed.shots } : {}),
         ...(decodedAssets.length === 0 && colorLook ? { colorLook } : {}),
       },
       { source: "import" },
@@ -1582,7 +1577,7 @@ export async function importStyleGuideDefinition(
             ...(decodedAssets.length > 0 && transitions !== undefined && { transitions }),
             ...(decodedAssets.length > 0 && graphics !== undefined && { graphics }),
             ...(decodedAssets.length > 0 && sounds !== undefined && { sounds }),
-            ...(decodedAssets.length > 0 && shots !== undefined && { shots }),
+            ...(decodedAssets.length > 0 && parsed.shots && { shots: parsed.shots }),
             ...(decodedAssets.length > 0 && colorLook !== undefined && { colorLook }),
             ...(previewMeta && { preview: previewMeta }),
           });

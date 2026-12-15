@@ -143,7 +143,7 @@ export interface ChatActions {
   cutName?(about: { changeId?: string; cutIndex?: number; editIndex?: number }): string | undefined;
   /** Where a call of the waiting pass is in the video, for a line that names it ("Listening to the cut at 2:47"). */
   callTime?(changeId: string, cutIndex: number): number | undefined;
-  /** Open Learnings with this rule in view, from the line under the request it came from. */
+  /** Open Learnings with this rule in view, from the question about keeping it. */
   reviewLearning?(learningId: string): void;
   /** Open Export, from the Open Export pill under a reply that pointed the editor there instead of rendering. */
   openExport?(range?: TimeRange): void;

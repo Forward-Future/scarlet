@@ -98,7 +98,7 @@ async function designOf(ctx: Ctx, project: Project, media: MediaAsset, label: st
   const files = await filesOf(dirname(file), page);
   const pictures = files.filter(f => /^(?:image|video)\//.test(mimeFor(f.name) ?? ""));
   const { styleGuideId, graphicId } = media.graphic;
-  const designs = (g: StyleGuideRecord) => [...g.graphics, ...g.shots.flatMap(s => s.designs ?? [])].filter(d => d.html?.trim());
+  const designs = (g: StyleGuideRecord) => [...g.graphics, ...(g.shots ?? []).flatMap(s => s.designs ?? [])].filter(d => d.html?.trim());
   const known = guides.flatMap(designs), own = guides.find(g => g.id === styleGuideId);
   const from = graphicId ? (own ? designs(own) : known).find(d => d.id === graphicId) : undefined;
   let html = page, name = asked?.name ?? from?.name, fields: Record<string, string> | undefined, fixed = asked?.same, note: string | undefined;
@@ -220,7 +220,7 @@ function styleFor(ctx: Ctx, body: Pick<SaveShotRequest, "styleGuideId" | "replac
     return guide;
   }
   const active = resolveActiveStyleGuides(ctx, { projectId, taskId }).flatMap(a => all.find(g => g.id === a.id) ?? []);
-  const holds = (g: StyleGuideRecord, ref: string) => g.shots.some(s => s.id === ref || s.name.toLowerCase() === ref.trim().toLowerCase());
+  const holds = (g: StyleGuideRecord, ref: string) => !!g.shots?.some(s => s.id === ref || s.name.toLowerCase() === ref.trim().toLowerCase());
   if (body.replaces) {
     const guide = [...active, ...all].find(g => holds(g, body.replaces!));
     if (!guide) throw notFound(`a saved shot called “${body.replaces}”`);
@@ -231,7 +231,7 @@ function styleFor(ctx: Ctx, body: Pick<SaveShotRequest, "styleGuideId" | "replac
 
 /** The shot in a style that a save by this name takes the place of. */
 const taken = (guide: StyleGuideRecord | undefined, body: Pick<SaveShotRequest, "name" | "replaces">) =>
-  guide?.shots.find(s => s.id === body.replaces) ?? guide?.shots.find(s => s.name.toLowerCase() === (body.replaces ?? body.name).trim().toLowerCase());
+  guide?.shots?.find(s => s.id === body.replaces) ?? guide?.shots?.find(s => s.name.toLowerCase() === (body.replaces ?? body.name).trim().toLowerCase());
 
 /** Put a shot in a style, in the place of the one it is a new look of. */
 async function putShot(ctx: Ctx, user: User | null, guide: StyleGuideRecord | undefined, draft: Pick<ReadDraft, "shot" | "picture">, replaces: string | undefined, author?: Author): Promise<{ guide: StyleGuideRecord; shot: StyleGuideShot; replaced: boolean }> {
@@ -240,7 +240,7 @@ async function putShot(ctx: Ctx, user: User | null, guide: StyleGuideRecord | un
     for (let n = 2; listStyleGuides(ctx).some(g => g.name === name); n++) name = `my-style-${n}`;
     guide = createStyleGuide(ctx, user, { name, description: "The shots you saved.", isDefault: !listStyleGuides(ctx).some(g => g.isDefault) });
   }
-  if (!taken(guide, { name: draft.shot.name, replaces }) && guide.shots.length >= SHOT_LIMITS.perStyle) throw conflict("too_many_shots", `@${guide.name} has ${SHOT_LIMITS.perStyle} saved shots, the most a style keeps. Remove one first.`);
+  if (!taken(guide, { name: draft.shot.name, replaces }) && (guide.shots?.length ?? 0) >= SHOT_LIMITS.perStyle) throw conflict("too_many_shots", `@${guide.name} has ${SHOT_LIMITS.perStyle} saved shots, the most a style keeps. Remove one first.`);
   const picture = draft.picture && await saveStyleGuideAsset(ctx, guide.id, `${draft.shot.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "shot"}.jpg`, (async function* () { yield draft.picture!; })(), "image/jpeg");
   const id = guide.id;
   return ctx.db.transaction(() => {
@@ -248,7 +248,7 @@ async function putShot(ctx: Ctx, user: User | null, guide: StyleGuideRecord | un
     if (!current) throw notFound(`style ${id}`);
     const old = taken(current, { name: draft.shot.name, replaces }), at = now();
     const shot: StyleGuideShot = { ...draft.shot, id: old?.id ?? newId("shot"), ...(picture && { pictureAssetId: picture.asset.id }), createdAt: old?.createdAt ?? at, updatedAt: at };
-    const saved = updateStyleGuide(ctx, user, current, { shots: old ? current.shots.map(s => s.id === old.id ? shot : s) : [...current.shots, shot] }, { author });
+    const saved = updateStyleGuide(ctx, user, current, { shots: old ? (current.shots ?? []).map(s => s.id === old.id ? shot : s) : [...current.shots ?? [], shot] }, { author });
     return { guide: saved, shot, replaced: !!old };
   }, "immediate")();
 }
@@ -289,7 +289,7 @@ export async function offerShot(ctx: Ctx, project: Project, task: Task, body: Sa
   const guide = styleFor(ctx, body, project.id, task.id), old = taken(guide, body);
   const draft = await readProjectShot(ctx, project, body, listStyleGuides(ctx), old, opts.signal);
   // Asked once: not about a look they have, or one they turned down.
-  const kept = listStyleGuides(ctx).flatMap(g => g.shots).find(s => looksLike(s, draft.shot));
+  const kept = listStyleGuides(ctx).flatMap(g => g.shots ?? []).find(s => looksLike(s, draft.shot));
   if (kept) throw conflict("shot_saved", `This is “${kept.name}” as it is already saved, so there is nothing to ask the editor.`);
   for (const other of offersIn(ctx, project.id)) for (const o of other.shotOffers!) {
     if (o.state !== "declined") continue;
@@ -390,7 +390,7 @@ export async function answerShotOffer(ctx: Ctx, user: User, project: Project, ta
   if (!shot) throw notFound("what was read of that shot");
   const picture = await readFile(join(folder, "picture.jpg")).catch(() => undefined);
   // The style may have changed since: a shot it was a new look for may be gone, and then it is a new one.
-  const guide = styleFor(ctx, offer.replaces && listStyleGuides(ctx).some(g => g.shots.some(s => s.id === offer.replaces!.id)) ? { name: offer.name, replaces: offer.replaces.id } : { name: offer.name }, project.id, taskId);
+  const guide = styleFor(ctx, offer.replaces && listStyleGuides(ctx).some(g => g.shots?.some(s => s.id === offer.replaces!.id)) ? { name: offer.name, replaces: offer.replaces.id } : { name: offer.name }, project.id, taskId);
   waiting();
   const put = await putShot(ctx, user, guide, { shot, picture }, offer.replaces?.id);
   ctx.log(`[shots] ${offerId} kept as ${put.shot.id} in ${put.guide.id}`);

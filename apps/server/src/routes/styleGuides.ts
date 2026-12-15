@@ -12,6 +12,8 @@ import {
   SetStyleGuidePreviewBackdropRequest,
   StyleGuideGraphic,
   StyleGuidePreviewRenderRequest,
+  editShots,
+  StyleGuideShotEdits,
   TaskStyleGuideDraft,
   UpdateStyleGuideRequest,
   styleGuideEditTarget,
@@ -252,7 +254,7 @@ export function styleGuideRoutes(ctx: Ctx) {
 
   // Save updated style guide sections from an authorized style_guide_edit task.
   r.post("/projects/:id/tasks/:taskId/style-guide-edit", async (c) => {
-    const body = await jsonBody(c, TaskStyleGuideDraft.extend({ styleGuideId: z.string(), hostId: z.string() }).strict());
+    const body = await jsonBody(c, TaskStyleGuideDraft.merge(StyleGuideShotEdits).extend({ styleGuideId: z.string(), hostId: z.string() }).strict());
     if (
       body.description === undefined &&
       body.instructions === undefined &&
@@ -260,7 +262,9 @@ export function styleGuideRoutes(ctx: Ctx) {
       body.transitions === undefined &&
       body.graphics === undefined &&
       body.sounds === undefined &&
-      body.colorLook === undefined
+      body.colorLook === undefined &&
+      body.shots === undefined &&
+      body.removeShotIds === undefined
     ) {
       throw badRequest("empty_update", "Provide at least one style guide field to update.");
     }
@@ -285,11 +289,14 @@ export function styleGuideRoutes(ctx: Ctx) {
         }
         return parsed.data;
       });
+      const kept = editShots(guide, body);
+      if (kept?.error) throw badRequest("invalid_shot", kept.error);
       const saved = updateStyleGuide(
         ctx,
         c.var.user,
         guide,
         {
+          ...(kept?.shots && { shots: kept.shots }),
           ...(body.description !== undefined && { description: body.description }),
           ...(body.instructions !== undefined && { instructions: body.instructions }),
           ...(body.captionStyle !== undefined && { captionStyle: body.captionStyle }),

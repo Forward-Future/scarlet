@@ -556,6 +556,8 @@ describe("drawing a graphic", () => {
       expect((overlay.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
         opaqueShare: 0.1,
+        // Where it sits once settled, for a shot saved with it to be described and laid out by.
+        box: [0.05, 0.75, 0.55, 0.92],
       });
 
       // A partly visible entrance is still a fade, even when the requested checks skip both ends.
@@ -566,6 +568,7 @@ describe("drawing a graphic", () => {
       expect((entering.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
         opaqueShare: 0.47,
+        box: [0, 0, 0.5, 1],
         fadesIn: true,
       });
 
@@ -578,6 +581,7 @@ describe("drawing a graphic", () => {
       expect((fadingOverlay.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
         opaqueShare: 0.1,
+        box: [0.05, 0.75, 0.55, 0.92],
         fadesOut: true,
       });
 
@@ -590,6 +594,7 @@ describe("drawing a graphic", () => {
       expect((multiBeat.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
         opaqueShare: 0.35,
+        box: [0.1, 0.2, 0.9, 0.8],
       });
 
       // Only the translucent backdrop fades in and out. The solid screenshot stays opaque.
@@ -601,6 +606,7 @@ describe("drawing a graphic", () => {
       expect((backdropOnlyFade.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
         opaqueShare: 0.15,
+        box: [0.5, 0, 1, 1],
       });
 
       // The entire overlay is translucent, with clear frames at both ends.
@@ -612,6 +618,7 @@ describe("drawing a graphic", () => {
       expect((translucent.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
         opaqueShare: 0,
+        box: [0, 0, 0.5, 1],
         fadesIn: true,
         fadesOut: true,
       });

@@ -5,7 +5,7 @@
  * and app/workspace status.
  */
 import { basename, join } from "node:path";
-import { historyLineage, SHOT_LIMITS } from "@scarlet/timeline";
+import { historyLineage } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import {
   BUILT_IN_STYLE_SOUNDS,
@@ -34,8 +34,8 @@ import {
   type StyleGuideRecord,
   type Task,
   type TaskEvent,
-  SaveShotRequest,
-  styleGuideShot,
+  editShots,
+  StyleGuideShotEdits,
 } from "@scarlet/shared";
 import type { AudioTrackSelection, ProjectSettings } from "@scarlet/timeline";
 import type { MediaSession } from "./media-session.js";
@@ -1015,7 +1015,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
       ...(t.graphicId && { graphicId: t.graphicId }), ...(t.packId && { packId: t.packId }), ...(t.soundId && { soundId: t.soundId }), ...(t.isDefault && { isDefault: true }) })),
     graphics: (g.graphics ?? []).map(gr => ({ id: gr.id, name: gr.name, kind: gr.kind, ...(gr.assetId && { assetId: gr.assetId }) })),
     sounds: g.sounds.map(s => ({ id: s.id, name: s.name, source: s.source, volumeDb: s.volumeDb })),
-    ...(g.shots.length && { shots: g.shots.map(s => ({ id: s.id, name: s.name, when: s.when })) }),
+    ...(g.shots?.length && { shots: g.shots.map(s => ({ id: s.id, name: s.name, when: s.when })) }),
     hasCaptionStyle: Boolean(g.captionStyle), hasColorLook: Boolean(g.colorLook), assets: g.assets.length,
   });
   /** Items of a list kept, replaced or added by id, in place, with the ones named to go taken out. */
@@ -1098,9 +1098,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
       removeGraphicIds: z.array(z.string().min(1)).max(64).optional(),
       sounds: z.array(StyleGuideSound).max(64).optional().describe("Sound effects to add, or to replace by id, each with a short stable id such as sfx_whoosh"),
       removeSoundIds: z.array(z.string().min(1)).max(64).optional(),
-      shots: z.array(z.object({ id: z.string().min(1).describe("Its id or name"), name: SaveShotRequest.shape.name.optional(), when: SaveShotRequest.shape.when.optional() })).max(SHOT_LIMITS.perStyle).optional()
-        .describe("Saved shots to rename, or to say anew when each is for. How one looks is kept from the video: timeline_propose offerShot"),
-      removeShotIds: z.array(z.string().min(1)).max(SHOT_LIMITS.perStyle).optional().describe("Saved shots to take out, by id or name"),
+      ...StyleGuideShotEdits.shape,
       isDefault: z.boolean().optional().describe("Whether this guide applies to every project unless another is named"),
       mediaId: z.string().min(1).optional().describe("For attach_file: a video, sound or image in this project's media"),
       lutFile: z.string().min(1).max(4096).optional().describe("For attach_file: a .cube or .3dl LUT file from this project or the LUT library (e.g. from a clip's lut effect)"),
@@ -1160,11 +1158,8 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           const transitions = args.transitions || args.removeTransitionIds ? merged(guide.transitions, args.transitions, args.removeTransitionIds) : undefined;
           const graphics = args.graphics || args.removeGraphicIds ? merged(guide.graphics ?? [], args.graphics, args.removeGraphicIds) : undefined;
           const sounds = args.sounds || args.removeSoundIds ? merged(guide.sounds, args.sounds, args.removeSoundIds) : undefined;
-          const lostShots = [...args.removeShotIds ?? [], ...(args.shots ?? []).map(s => s.id)].filter(ref => !styleGuideShot(guide, ref));
-          if (lostShots.length) return errorText(`@${guide.name} has no saved shot ${lostShots.map(ref => `“${ref}”`).join(", ")}. ${guide.shots.length ? `It has ${guide.shots.map(s => `“${s.name}”`).join(", ")}.` : "It has none."}`);
-          const goneShots = new Set((args.removeShotIds ?? []).map(ref => styleGuideShot(guide, ref)!.id));
-          const reworded = new Map((args.shots ?? []).map(({ id, ...words }) => [styleGuideShot(guide, id)!.id, words]));
-          const shots = args.shots || args.removeShotIds ? guide.shots.filter(s => !goneShots.has(s.id)).map(s => ({ ...s, ...reworded.get(s.id) })) : undefined;
+          const kept = editShots(guide, args), shots = kept?.shots;
+          if (kept?.error) return errorText(kept.error);
           const missing = [...transitions?.missing ?? [], ...graphics?.missing ?? [], ...sounds?.missing ?? []];
           if (missing.length) return errorText(`@${guide.name} has no item ${missing.map(id => `"${id}"`).join(", ")} to take out. style_guide_get shows its transitions, graphics and sounds by id.`);
           // One default transition: the one just made default takes it from the others.
