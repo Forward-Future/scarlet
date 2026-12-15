@@ -18,6 +18,8 @@ const SAME: readonly (readonly string[])[] = [
   ["sourceTime", "sourceTimes", "source", "sourceSeconds"],
   ["mediaId", "mediaIds"],
 ];
+/** The same for a field inside an argument: what the schema calls it, and what a run called it. */
+const INSIDE: Readonly<Record<string, string>> = { spot: "index" };
 /** The two ends of a stretch, and the parameters that take both as one. */
 const ENDS: readonly (readonly [string, string])[] = [["start", "end"], ["from", "to"]];
 const STRETCHES = ["range", "sourceRange"];
@@ -86,7 +88,9 @@ function reading(type: z.ZodTypeAny, value: unknown, found: Found, path = ""): u
       if (!isRecord(value)) return value;
       const shape = (type as z.ZodObject<z.ZodRawShape>).shape;
       const drops = def.unknownKeys === "strip" && (def.catchall?._def as Def | undefined)?.typeName === "ZodNever";
-      return Object.fromEntries(Object.entries(value).map(([key, held]) => {
+      const meant = (key: string) => shape[key] ? undefined : Object.keys(INSIDE).find(name => INSIDE[name] === key && shape[name] && value[name] === undefined);
+      return Object.fromEntries(Object.entries(value).map(([given, held]) => {
+        const key = path && meant(given) || given;
         const at = path ? `${path}.${key}` : key;
         if (shape[key]) return [key, reading(shape[key]!, held, found, at)];
         // A switch it doesn't have, turned off, is what the model gets.

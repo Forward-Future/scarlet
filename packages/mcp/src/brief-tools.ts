@@ -38,10 +38,17 @@ const CALL_LEAD = "Calls one of Scarlet's tools listed below by its name, with i
 const NAMED = ["name", "Name", "tool", "Tool", "toolName", "ToolName", "tool_name"];
 const GIVEN = ["arguments", "Arguments", "args", "Args", "params", "Params", "parameters", "Parameters", "input"];
 
+/** A call's arguments as given, or written out as text, as agy writes its own. */
+function asObject(value: unknown): Record<string, unknown> | undefined {
+  if (isSchema(value)) return value;
+  if (typeof value !== "string" || !value.trim().startsWith("{")) return undefined;
+  try { const read: unknown = JSON.parse(value); return isSchema(read) ? read : undefined; } catch { return undefined; }
+}
+
 /** The tool a call through `tool_call` names and what it gives it: under those names, or its arguments with none round them. */
 export function callAsMeant(given: Record<string, unknown>): { name?: string; args: Record<string, unknown> } {
   const name = NAMED.map(key => given[key]).find((value): value is string => typeof value === "string" && !!value.trim());
-  const named = GIVEN.map(key => given[key]).find((value): value is Record<string, unknown> => isSchema(value));
+  const named = GIVEN.map(key => asObject(given[key])).find(value => value !== undefined);
   if (named) return { ...(name && { name }), args: named };
   const wrapper = new Set([...NAMED, ...GIVEN, "ServerName"]);
   return { ...(name && { name }), args: Object.fromEntries(Object.entries(given).filter(([key]) => !wrapper.has(key))) };

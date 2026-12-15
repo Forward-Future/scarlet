@@ -63,6 +63,13 @@ describe("arguments named another way", () => {
       .toBe("timeline_propose has no framing[].end and timelineEdits[].start, so those were left out.");
   });
 
+  it("reads which edit of a save another takes the place of, given by its index", () => {
+    const save = z.object({ timelineEdits: z.array(z.object({ label: z.string(), replaces: z.object({ changeId: z.string(), spot: z.number().int() }).optional() })) });
+    const read = (replaces: Record<string, unknown>) => readArguments("timeline_propose", save, { timelineEdits: [{ label: "a", replaces }] });
+    expect(read({ changeId: "chg_1", index: 0 })).toEqual({ args: { timelineEdits: [{ label: "a", replaces: { changeId: "chg_1", spot: 0 } }] } });
+    expect(read({ changeId: "chg_1", spot: 1, index: 0 }).args).toEqual({ timelineEdits: [{ label: "a", replaces: { changeId: "chg_1", spot: 1, index: 0 } }] });
+  });
+
   it("says nothing of a switch a tool doesn't have when it is turned off", () => {
     expect(readArguments("timeline_transcript", transcript, { from: 1, includeAudio: false })).not.toHaveProperty("note");
   });
@@ -107,6 +114,7 @@ describe("a call through tool_call", () => {
     ["Name and Params", { Name: "timeline_frame", Params: { times: [1] } }],
     ["nothing round them", { name: "timeline_frame", times: [1] }],
     ["an empty wrapper", { name: "timeline_frame", arguments: null, times: [1] }],
+    ["arguments, written out as text", { name: "timeline_frame", arguments: '{"times":[1]}' }],
   ])("is read with its arguments under %s", (_name, given) => {
     expect(callAsMeant(given)).toEqual({ name: "timeline_frame", args: { times: [1] } });
   });
