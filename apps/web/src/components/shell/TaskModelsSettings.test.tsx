@@ -94,6 +94,32 @@ it("lists Hearing, Vision and Motion graphics in one card, and saves a model pic
   }
 });
 
+it.each([
+  { id: "task-model-motion-graphics", otherVisible: true },
+  { id: "automatic-review-model", otherVisible: false },
+])("keeps Claude accessible in $id when its models are hidden", async ({ id, otherVisible }) => {
+  const { container, update, cleanup } = await setup([{ ...DEFAULT_TASK_MODELS[0]!, model: "gemini:gemini-3-pro" }]);
+  try {
+    const prefs = () => useModelPreferences.getState();
+    const otherHidden = otherVisible ? [] : ["gemini:gemini-3-pro"];
+    await act(async () => prefs().setVisible(["claude:opus", ...otherHidden], false));
+    await act(async () => container.querySelector<HTMLButtonElement>(`#${id}`)!.click());
+    const tab = () => container.querySelector<HTMLButtonElement>('[aria-label="Providers"] [aria-label="Claude Code"]');
+    expect(tab()).not.toBeNull();
+    await act(async () => tab()!.click());
+    expect(container.querySelector('[aria-label="Claude Code · Opus 5.5"]')).toBeNull();
+    const show = [...container.querySelectorAll("button")].find(b => b.textContent === "Show all Claude models");
+    await act(async () => show!.click());
+    expect(container.querySelector('[aria-label="Claude Code · Opus 5.5"]')).not.toBeNull();
+    expect(prefs().hidden).toEqual(otherHidden);
+    expect(update).not.toHaveBeenCalled();
+    await act(async () => useHostsStore.setState({ hosts: [] }));
+    expect(tab()).toBeNull();
+  } finally {
+    await cleanup();
+  }
+});
+
 it("adds a task named New task, renames it, describes it, and deletes one", async () => {
   const { container, update, cleanup, saved } = await setup();
   try {

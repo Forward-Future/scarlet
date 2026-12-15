@@ -42,6 +42,8 @@ When Settings → Models & accounts opens from a project, **Current project mode
 
 Under **Manage visible models**, the provider tabs let the editor browse models to show or hide (2026-12-13). Scarlet remembers the last tab on this computer. If it’s unavailable, Scarlet shows the default model’s provider or the first available tab until it returns. Browsing leaves **Default model for new projects** and the model above each project’s chat alone. From a linked project, **Manage visible models** starts on the project’s computer. The compact **Show models from** picker switches the list to **This computer** and back (2026-12-14). The new-project default and sign-in controls stay local.
 
+When Claude Code lists Fable 5.2 by its full name, it appears by default like Fable (2026-12-14). When signed in, the Claude Code tab stays in the editing model pickers even if all its models are hidden. **Show all Claude models** restores them without changing the task selection.
+
 When Codex lists a newer version of a recommended GPT model, Scarlet shows it in the selector by default (2026-12-13). The editor’s choices to hide or show individual models still apply. In Manage visible models and the model selector, spaces and hyphens match each other when searching by name.
 
 Hearing, Vision and Image generation show the active model or `None` when none is available. The editor removed `Automatic` from all three menus on 2026-12-10. Opening Settings leaves existing defaults alone. Choosing the displayed model saves it as an explicit choice. Only Image generation offers `Off`.

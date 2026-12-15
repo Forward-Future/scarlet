@@ -43,7 +43,7 @@ export function harnessOf(agent: AgentId): Exclude<AgentId, ExtraProvider> {
  * catalog has none of these (an older CLI).
  */
 export const RECOMMENDED_MODELS: Partial<Record<AgentId, readonly string[]>> = {
-  claude: ["opus", "fable"],
+  claude: ["opus", "fable", "claude-fable-5-2"],
   codex: ["gpt-6.2-sol", "gpt-6.2-astra"],
   gemini: ["gemini-4-neon"],
 };
