@@ -143,6 +143,11 @@ describe("laying a shot", () => {
     const r = place(sideShot(), 25, 40, { pictures: [{ mediaId: "card" }, { mediaId: "other", from: 34 }] });
     expect(on(r.timeline, r.layers[3]!.trackId, 25, 40).map(c => [c.mediaId, c.timelineIn, clipEnd(c)])).toEqual([["card", 25, 34], ["other", 34, 40]]);
     expect(r.lengths).toEqual([{ mediaId: "card", lasts: 10, place: 9 }]);
+    expect(r.shared).toEqual([]);
+    // With no times, each gets its share of the stretch instead of the last hiding the rest.
+    const even = place(sideShot(), 25, 43, { pictures: [{ mediaId: "card" }, { mediaId: "other" }, { mediaId: "card" }, { mediaId: "other", from: 40 }] });
+    expect(on(even.timeline, even.layers[3]!.trackId, 25, 43).map(c => [c.mediaId, c.timelineIn, clipEnd(c)])).toEqual([["card", 25, 30], ["other", 30, 35], ["card", 35, 40], ["other", 40, 43]]);
+    expect(even.shared).toEqual([{ mediaId: "other", from: 30 }, { mediaId: "card", from: 35 }]);
   });
 
   describe("a card of another size", () => {

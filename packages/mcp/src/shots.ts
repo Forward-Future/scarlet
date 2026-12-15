@@ -325,6 +325,7 @@ export function shotReport(laid: LaidShot) {
     ...(cut.length && { pageCut: cut.some(p => !p.asked) ? "The page's place is another shape than what showed there, and `hidden` is the percent of it that no longer shows. Give `show`, the part viewers must see." : "`hidden` is the percent of `show` that doesn't show: past the place's edge or under the camera." }),
     ...(laid.cuts.length && { cuts: laid.cuts.map(c => `${c}: the video shows another layout there, so the move was left out`) }),
     ...(laid.fitted && { fitted: `the presenter sits elsewhere in this recording: ${laid.fitted.cropped ? "the camera's crop was moved" : `x ${laid.fitted.here.x}, y ${laid.fitted.here.y}, scale ${laid.fitted.here.scale} instead of ${laid.fitted.saved.x}, ${laid.fitted.saved.y}, ${laid.fitted.saved.scale}`} so they land where the shot had them` }),
+    ...(laid.shared.length && { sharedTime: laid.shared.map(s => `${s.mediaId} starts at ${s.from} s: give each picture its own \`from\` to set it`) }),
     ...(laid.lengths.length && { lengths: laid.lengths.map(l => `${l.mediaId} lasts ${l.lasts} s and its place ${l.place} s`) }),
     ...(laid.landed.some(l => l.past.length) && { past: laid.landed.filter(l => l.past.length).map(({ mediaId, past }) => `${mediaId} runs past the ${past.join(" and the ")} of the video`) }),
     ...(laid.alsoOver.length && { alsoOver: laid.alsoOver }),

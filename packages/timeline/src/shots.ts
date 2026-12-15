@@ -513,6 +513,8 @@ export interface PlacedShot {
   alsoOver: Array<{ clipId: string; mediaId?: string; from: number; to: number }>;
   /** A picture that ends before its place does, or runs past it, so its own way out is cut off. */
   lengths: Array<{ mediaId: string; lasts: number; place: number }>;
+  /** Pictures given one after another with no time of their own, each with where Scarlet starts it. */
+  shared: Array<{ mediaId: string; from: number }>;
   /** Where each of this moment's pictures lands, and the sides of the video it runs past, as a taller page than the shot's does. */
   landed: Array<{ mediaId: string; box: ShotBox; past: Array<"left" | "top" | "right" | "bottom"> }>;
 }
@@ -783,7 +785,7 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
     return found;
   };
 
-  const lengths: PlacedShot["lengths"] = [], landed: PlacedShot["landed"] = [];
+  const lengths: PlacedShot["lengths"] = [], landed: PlacedShot["landed"] = [], shared: PlacedShot["shared"] = [];
   const content = shot.layers.map((l, i) => ({ l, i })).filter(({ l }) => l.plays === "picture" && !l.fixed);
   const taken = new Set<string>();
   const isPart = (p: ShotPicture, l: ShotLayer) => p.part?.trim().toLowerCase() === (l.name ?? "Picture").toLowerCase();
@@ -884,8 +886,18 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
     if (opts.withoutPictures && !pictures.length) return;
     const ids: string[] = [];
     let trackId = "";
+    // Pictures in turn with no time given share what is between the ones that have one, where the last would hide the rest.
+    const begins = pictures.map((p, n) => p.from ?? (n ? pictures[n - 1]!.to : start));
+    begins.forEach((known, n) => {
+      if (known !== undefined) return;
+      let next = n;
+      while (next < begins.length && begins[next] === undefined) next++;
+      const since = begins[n - 1]!, until = begins[next] ?? end;
+      begins[n] = Math.round((since + (until - since) / (next - n + 1)) * fps) / fps;
+      shared.push({ mediaId: pictures[n]!.mediaId, from: r4(begins[n]!) });
+    });
     if (pictures.length) pictures.forEach((p, n) => {
-      const a = Math.max(start, p.from ?? (n && pictures[n - 1]!.to !== undefined ? pictures[n - 1]!.to! : start)), b = Math.min(end, p.to ?? pictures[n + 1]?.from ?? end);
+      const a = Math.max(start, begins[n]!), b = Math.min(end, p.to ?? begins[n + 1] ?? end);
       if (b - a < frame) throw new Error(`${name(p.mediaId)} has no time in “${shot.name}”, which runs ${from.toFixed(2)}–${to.toFixed(2)} s. Give several pictures \`from\` and \`to\` inside it, in turn.`);
       const laid = lay(p.mediaId, a, b, { beside: trackId || undefined });
       trackId ||= laid.trackId;
@@ -910,7 +922,7 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
 
   const alsoOver = layersOf(made).filter(l => l.track > lowest && !own.has(l.clip.id) && during(l.clip, from, to) && !partTracks.has(made.tracks[l.track]!.id))
     .map(l => ({ clipId: l.clip.id, ...(l.clip.kind === "media" && { mediaId: l.clip.mediaId }), from: r4(Math.max(from, l.clip.timelineIn)), to: r4(Math.min(to, clipEnd(l.clip))) }));
-  return { ops, timeline: made, from: r4(from), to: r4(to), layers: placed.filter(Boolean), cuts, replaced, ...(fitted && { fitted }), alsoOver, lengths, landed };
+  return { ops, timeline: made, from: r4(from), to: r4(to), layers: placed.filter(Boolean), cuts, replaced, ...(fitted && { fitted }), alsoOver, lengths, landed, shared };
 }
 
 /** What tells whether a video still has a look: its recordings where they settled, and how its pictures sat beside them. A page is only there or not: which part of it shows isn't the look. */
