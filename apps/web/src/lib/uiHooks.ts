@@ -2,6 +2,7 @@ import { PageCovered } from "./pageVisibility";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { appLog } from "./appLog";
 import { dropTargets, isFileDragActive, subscribeFileDrag } from "./dropTargets";
+import { roomAbove } from "./titleBar";
 import { isComposing, isInEditableElement, isTextEntry, releaseTextField } from "./hotkeys";
 import { useUiStore } from "../stores/ui";
 
@@ -89,9 +90,10 @@ export function useFloatingPosition(
       const box = anchor.getBoundingClientRect();
       const { offsetHeight: height, offsetWidth: width } = panel;
       const above = box.top - 6 - height;
-      const rawTop = above >= 8 ? above : Math.min(box.bottom + 6, window.innerHeight - height - 8);
+      const left = Math.max(8, Math.min(box.right + rightOffset - width, window.innerWidth - width - 8));
+      const rawTop = roomAbove(above, left) ? above : Math.min(box.bottom + 6, window.innerHeight - height - 8);
       panel.style.top = `${clampTop ? Math.max(8, rawTop) : rawTop}px`;
-      panel.style.left = `${Math.max(8, Math.min(box.right + rightOffset - width, window.innerWidth - width - 8))}px`;
+      panel.style.left = `${left}px`;
       frame = requestAnimationFrame(place);
     };
     place();

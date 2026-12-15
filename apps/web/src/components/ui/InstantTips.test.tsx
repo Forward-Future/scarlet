@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { useInterfaceZoom } from "../../stores/interfaceZoom";
 import { InstantTips } from "./InstantTips";
 
 let root: Root | undefined;
@@ -154,4 +155,43 @@ it("takes the note with a control whose press opened a dialog over the page, and
   expect([tip(), el(".back").title]).toEqual([null, "All projects"]);
   over(el(".close"));
   expect([tip(), el(".close").title]).toEqual([null, "Close (Esc)"]);
+});
+
+it("opens under a control whose note would land on macOS's window buttons, and over it everywhere else", () => {
+  const root = document.documentElement;
+  const size = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(28);
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(126);
+  /** Where the note sits for a 65×31 button at `left`, `top`. */
+  const noteTop = (left: number, top: number) => {
+    const back = el(".back");
+    back.getBoundingClientRect = () => new DOMRect(left, top, 65, 31);
+    over(back);
+    const at = document.querySelector<HTMLElement>(".button-tip")!.style.top;
+    out(back, document.body);
+    return at;
+  };
+  try {
+    show(<Page />);
+    // Windows and Linux have a title bar of their own.
+    expect(noteTop(10, 59)).toBe("25px");
+    root.dataset.titleBar = "overlay";
+    expect(noteTop(10, 59)).toBe("96px");
+    // Right of the buttons, or below them, there is room.
+    expect(noteTop(300, 59)).toBe("25px");
+    expect(noteTop(10, 90)).toBe("56px");
+    // The window buttons keep their size as the interface zooms, so they take less of a larger page.
+    useInterfaceZoom.setState({ percent: 140 });
+    expect(noteTop(10, 60)).toBe("26px");
+    expect(noteTop(10, 59)).toBe("96px");
+    useInterfaceZoom.setState({ percent: 100 });
+    // macOS hides them in full screen.
+    root.toggleAttribute("data-fullscreen", true);
+    expect(noteTop(10, 59)).toBe("25px");
+  } finally {
+    useInterfaceZoom.setState({ percent: 100 });
+    root.removeAttribute("data-fullscreen");
+    delete root.dataset.titleBar;
+    size.mockRestore();
+    width.mockRestore();
+  }
 });
