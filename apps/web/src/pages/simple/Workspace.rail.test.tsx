@@ -352,6 +352,39 @@ describe("the workspace and its column of edits", () => {
     await act(async () => finish());
   });
 
+  it("keeps final review fixes in Working when the original request’s saved edits load", async () => {
+    const { data } = setupReview();
+    const change = data.changes.find(c => c.id === "chg_approved_2")!;
+    const original = Task.parse({
+      id: "original", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Edit the interview",
+      state: "done", createdBy: { type: "human", name: "Editor" }, changeIds: [change.id],
+      createdAt: "2026-11-24T10:00:00.000Z", finishedAt: "2026-11-24T10:01:00.000Z",
+    });
+    const repair = Task.parse({
+      id: "repair", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Fix problems found in final review",
+      state: "running", createdBy: { type: "scarlet", name: "Scarlet" }, createdAt: "2026-11-24T10:02:00.000Z",
+      context: { threadId: original.id, reviewRepair: { reviewId: "check", version: "v1", asked: original.instruction,
+        answers: [], findings: [{ start: 1, check: "A repeated word." }] } },
+    });
+    const current = { ...data, changes: [{ ...change, taskId: original.id }], tasks: [original, repair], notes: [] };
+    useProjectStore.setState({ current });
+    let finish!: () => void;
+    vi.mocked(api.threadEdits).mockImplementation(() => new Promise(resolve => {
+      finish = () => resolve({ version: data.project.head!, edits: [{
+        changeId: change.id, spot: 0, label: "Shortened pause", range: { start: 1, end: 2 }, previous: [],
+      }] });
+    }));
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const working = container.querySelector('.review-sec-body[aria-label="Working"]')!;
+    expect(working.textContent).toContain(original.instruction);
+    await act(async () => finish());
+    expect(working.previousElementSibling?.textContent).toBe("Working1");
+    expect(working.querySelector('[data-run="repair"][data-working="busy"]')?.textContent).toContain(original.instruction);
+    expect(working.querySelector(".simple-stop")?.getAttribute("aria-label")).toBe("Stop " + repair.instruction);
+    await act(async () => useProjectStore.setState({ current: { ...current, tasks: [original, { ...repair, state: "done" }] } }));
+    expect(working.previousElementSibling?.textContent).toBe("Working0");
+  });
+
   it("keeps questions available without counting conversations as completed edits while the first lists load", async () => {
     const { data } = setupReview();
     const change = data.changes.find(c => c.id === "chg_approved_2")!;
