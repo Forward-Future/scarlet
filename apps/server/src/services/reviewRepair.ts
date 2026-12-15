@@ -71,7 +71,8 @@ export function queueRepairs(ctx: Ctx, task: Task, check: Task, findings: Repair
       dialogueOperation: local ? "local-pauses" : "none", dialogueRange: c.dialogueRange,
       ...(selectedRange(c) || local ? { time: c.time, end: c.end, mediaId: c.mediaId, version: c.version } : {}),
       markedRange: c.markedRange, layers: ["footage"],
-      reviewRepair: { reviewId: check.id, version, pictureScope, asked: root.context.asked ?? requestText(root), answers: requestAnswers(ctx, task), findings },
+      reviewRepair: { reviewId: check.id, reviewedTaskId: task.id, reviewWorkedMs: check.workedMs,
+        version, pictureScope, asked: root.context.asked ?? requestText(root), answers: requestAnswers(ctx, task), findings },
     },
   });
   // A signed-out editor must not block the queue. Keep the findings on a retryable request.

@@ -358,12 +358,14 @@ describe("the workspace and its column of edits", () => {
     const original = Task.parse({
       id: "original", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Edit the interview",
       state: "done", createdBy: { type: "human", name: "Editor" }, changeIds: [change.id],
-      createdAt: "2026-11-24T10:00:00.000Z", finishedAt: "2026-11-24T10:01:00.000Z",
+      createdAt: "2026-11-24T10:00:00.000Z", finishedAt: "2026-11-24T10:01:00.000Z", workedMs: 50_000,
     });
     const repair = Task.parse({
       id: "repair", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Fix problems found in final review",
       state: "running", createdBy: { type: "scarlet", name: "Scarlet" }, createdAt: "2026-11-24T10:02:00.000Z",
-      context: { threadId: original.id, reviewRepair: { reviewId: "check", version: "v1", asked: original.instruction,
+      workedMs: 5_000,
+      context: { threadId: original.id, reviewRepair: { reviewId: "check", reviewedTaskId: original.id, reviewWorkedMs: 20_000,
+        version: "v1", asked: original.instruction,
         answers: [], findings: [{ start: 1, check: "A repeated word." }] } },
     });
     const current = { ...data, changes: [{ ...change, taskId: original.id }], tasks: [original, repair], notes: [] };
@@ -380,6 +382,7 @@ describe("the workspace and its column of edits", () => {
     await act(async () => finish());
     expect(working.previousElementSibling?.textContent).toBe("Working1");
     expect(working.querySelector('[data-run="repair"][data-working="busy"]')?.textContent).toContain(original.instruction);
+    expect(working.querySelector(".review-work-elapsed-time")?.textContent).toBe("1m 15s");
     expect(working.querySelector(".simple-stop")?.getAttribute("aria-label")).toBe("Stop " + repair.instruction);
     await act(async () => useProjectStore.setState({ current: { ...current, tasks: [original, { ...repair, state: "done" }] } }));
     expect(working.previousElementSibling?.textContent).toBe("Working0");
