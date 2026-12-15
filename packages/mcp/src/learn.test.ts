@@ -100,11 +100,15 @@ describe("Learn mode MCP tools and prompt", () => {
         name: "learn_save_draft",
         arguments: {
           name: "studio-look",
+          style: { colorLook: { references: [{ assetId: "lf_1", label: "Studio daylight" }], grade: { mix: 0.5 } } },
           skill: { description: "Tight studio cuts", instructions: "Cut dead air over 0.45s." },
         },
       });
       expect(saveRes.isError).toBeFalsy();
       expect(savedBodies).toEqual([expect.objectContaining({ learnSessionId: "lrn_1", hostId: "hst_1", name: "studio-look" })]);
+      expect(savedBodies[0]).toMatchObject({
+        style: { colorLook: { references: [{ assetId: "lf_1", label: "Studio daylight" }], grade: { mix: 0.5 } } },
+      });
       expect(JSON.stringify(saveRes.content)).not.toContain("nameKept");
 
       // A study that already has a name keeps it, and the result says so.

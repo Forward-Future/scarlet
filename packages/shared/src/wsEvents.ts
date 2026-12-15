@@ -25,6 +25,12 @@ export const ResourcePressure = z.object({
     criticalBytes: z.number().int().positive(),
   }).optional(),
   memory: z.enum(["low", "critical"]).optional(),
+  /** Estimated across this desktop and its helpers on the project computer. */
+  memoryUsage: z.object({
+    scarletBytes: z.number().int().positive(),
+    totalBytes: z.number().int().positive(),
+  }).optional(),
+  releasedIdleHelpers: z.literal(true).optional(),
 });
 export type ResourcePressure = z.infer<typeof ResourcePressure>;
 

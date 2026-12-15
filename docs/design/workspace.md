@@ -14,7 +14,7 @@ Grid shows the working cuts of one to four open projects without a tab row. Back
 
 ## Working in a project
 
-Brief dips in memory stay quiet (2026-12-13). After eight seconds of low memory, the [Computer problems icon](header-and-export.md) appears in the header without moving the edit list or conversation. It clears after fifteen seconds of normal readings. Critical memory and low library disk space show up immediately. The details name the computer running the project and explain what to do. A disk warning gives the free space and, when work has to wait, how much more to free. Both problems can appear together.
+Brief dips in memory stay quiet (2026-12-13). After eight seconds of low memory, the [Computer problems icon](header-and-export.md) appears in the header without moving the edit list or conversation. It clears after fifteen seconds of normal readings. Critical memory and low library disk space show up immediately. The details name the computer running the project and explain what to do. A disk warning gives the free space and, when work has to wait, how much more to free. Both problems can appear together. When memory runs low, the details show how much of that computer’s memory Scarlet and its helpers use, when measurable. Scarlet limits background work and closes idle helpers automatically. The warning says when it has closed helpers and when memory is back to normal (2026-12-14).
 
 A thin gray line separates Done from the darker message area, with 12px of space above the message box whether Done is folded or open (2026-12-13).
 

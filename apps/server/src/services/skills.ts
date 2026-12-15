@@ -349,11 +349,15 @@ export function taskSkillContext(ctx: Ctx, task: Task) {
   const skills = assistantSkills(all, selected, true, ran, expandFull);
   // Standing instructions still reach the model in full. Only a guide actually used for this edit can select a style.
   const styleSkills = selected?.length ? skills : skills.filter(s => ran.has(s.id) || expandFull?.has(s.id));
+  // Match the existing look layer against the full headers, before an on-demand guide loses its header.
+  // Pass only the guides this task actually offers, preserving whether each is already in its prompt.
+  const lookIds = new Set(all.filter(s => task.kind === "edit" && s.enabled && skillGuides(s).includes("look")).map(s => s.id));
+  const lookGuides = skills.filter(s => lookIds.has(s.id));
   // Resolve the style from the original text, even when a specialist needs only a workflow's description.
   if (selected?.length && handOffSkills.length && task.context.handOff) {
-    return { skills: specialistSkills(skills, selected, handOffSkills, task.context.handOff.brief), styleSkills };
+    return { skills: specialistSkills(skills, selected, handOffSkills, task.context.handOff.brief), styleSkills, lookGuides };
   }
-  return { skills, styleSkills };
+  return { skills, styleSkills, lookGuides };
 }
 
 export function taskSkills(ctx: Ctx, task: Task): Skill[] {

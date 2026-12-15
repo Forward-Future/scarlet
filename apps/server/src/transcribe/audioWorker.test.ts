@@ -59,6 +59,31 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); });
 
 describe("the audio helper's queue", () => {
+  it("drops only idle models under pressure, even during an edit, and reloads on demand", async () => {
+    machine.cores = 16;
+    machine.gib = 32;
+    const worker = await load();
+    worker.wanted = () => true;
+    const speech = worker.request(fillers("one"));
+    const reading = worker.request(screen("two"));
+    const [first, busy] = spawned.helpers;
+    expect(worker.releaseIdle()).toBe(false);
+    first!.reply({ id: 0, result: 1 });
+    await speech;
+    expect(worker.releaseIdle()).toBe(true);
+    expect(first!.killed).toHaveLength(1);
+    expect(busy!.killed).toHaveLength(0);
+    expect(worker.releaseIdle()).toBe(false);
+    const next = worker.request(fillers("three"));
+    first!.emit("exit", null, "SIGTERM");
+    busy!.reply({ id: 1, result: 2 });
+    spawned.helpers[2]!.reply({ id: 2, result: 3 });
+    expect(await Promise.all([reading, next])).toEqual([2, 3]);
+    expect(worker.releaseIdle()).toBe(true);
+    expect(busy!.killed).toHaveLength(1);
+    expect(spawned.helpers[2]!.killed).toHaveLength(1);
+  });
+
   it("uses at most one extra helper for screen text and can stop it without interrupting speech", async () => {
     machine.cores = 16;
     machine.gib = 32;

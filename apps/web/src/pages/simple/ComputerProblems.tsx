@@ -13,11 +13,16 @@ export function ComputerProblems() {
   return <ComputerPressure key={`${activeDevice ?? "local"}/${id}`} />;
 }
 
+function memorySize(bytes: number) {
+  const gb = bytes / 1024 ** 3;
+  return gb < 1 ? `${Math.max(1, Math.round(gb * 1024))} MB` : `${Number(gb.toFixed(1))} GB`;
+}
+
 function ComputerPressure() {
   const resources = useProjectStore(s => s.current?.resources);
   const waiting = useProjectStore(s => !!s.current?.resources && !s.current.project.mediaPaused && s.current.tasks.some(task =>
     isRunningTranscriptionTask(task) && !!task.progress?.blockedBy));
-  const { disk, memory } = resources ?? {};
+  const { disk, memory, memoryUsage, releasedIdleHelpers } = resources ?? {};
   // Smooth only the indicator. Admission, progress and thumbnail retries use every reading.
   const [low, setLow] = useState(false);
   useEffect(() => {
@@ -31,7 +36,8 @@ function ComputerPressure() {
   }, [memory, low]);
   const showMemory = low || memory === "critical";
   if (!showMemory && !disk) return null;
-  const label = disk ? showMemory ? "Low disk space and memory" : "Low disk space" : "Low memory";
+  const label = disk ? showMemory && memory ? "Low disk space and memory" : "Low disk space"
+    : memory ? "Low memory" : "Memory";
   const computer = activeDevice ? cachedComputer(activeDevice).name : "this computer";
   const heading = `${label} on ${computer}${disk ? ` · ${fmtBytes(disk.freeBytes)} free` : ""}`;
   const critical = disk?.level === "critical" || memory === "critical";
@@ -42,8 +48,17 @@ function ComputerPressure() {
     const needed = Math.ceil((disk.criticalBytes - disk.freeBytes) / step) * step;
     steps.push(needed > 0 ? `Free up at least ${fmtBytes(needed)} on the library drive.` : "Free up space on the library drive to avoid delays.");
   }
-  if (showMemory) steps.push("Close unused apps to free up memory.");
+  if (showMemory && !memory) steps.push("Memory is back to normal.");
+  if (showMemory && memory) {
+    if (memoryUsage) {
+      const { scarletBytes, totalBytes } = memoryUsage;
+      const percent = Math.round(100 * scarletBytes / totalBytes);
+      steps.push(`Scarlet uses about ${memorySize(scarletBytes)} of ${memorySize(totalBytes)} (${percent || "<1"}%).`);
+    }
+    steps.push(releasedIdleHelpers ? "Scarlet closed idle helpers to free memory." : "Scarlet is limiting background work.");
+    steps.push("Close unused apps if memory stays low.");
+  }
   if (critical) steps.push(waiting ? "Transcription will resume automatically." : "Waiting jobs resume automatically.");
   return <HeaderNotice className={`computer-problems${critical ? " is-critical" : ""}`} label="Computer problems"
-    heading={heading} advice={steps.join(" ")} critical={critical} icon={<Icon name="warning" size={16} />} />;
+    heading={heading} advice={steps.join("\n")} critical={critical} icon={<Icon name="warning" size={16} />} />;
 }

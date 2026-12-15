@@ -1,38 +1,35 @@
 ---
 name: color-match
-description: Match exposure, white balance and contrast across cameras, or apply the active style's saved color look consistently across the edit.
+description: Grade footage, improve the look, fix casts or exposure, match shots and references, or work with Log.
 category: Picture and graphics
+runs: look
 ---
 
-# Color matching and camera looks
+# Color and light
 
-Good grading disappears: cuts between cameras feel like one room and one lens, skin tones stay natural, and the look serves the footage instead of drawing attention to itself.
+What draws the eye, and what should the light feel like? Turn ordinary requests like “I look tired” into visible improvements. Prefer a natural finish when the editor hasn't asked for a particular look. Describe what changed in the picture in plain language.
 
-## Start from what is on screen
+## See the setup
 
-- Inspect clean, representative frames from each camera source before changing anything. Pick moments where the speaker's face and neutral surfaces (white paper, gray walls, desk) are well lit and not mid-motion.
-- When an active style includes a saved color look or `.cube`/`.3dl` look file, start from that look and adjust per camera only as much as each angle needs to sit seamlessly inside it.
-- When matching multiple cameras without a saved look, pick the best-exposed main camera (usually the primary talking-head angle) as the reference and bring the other angles to meet it rather than grading every camera independently.
+Judge each lighting setup as a whole. A recording cut into many clips may need one correction. A single recording can also change lighting. Look across the cut, including later returns, wide shots and insets. Leave titles, screen captures and other layers alone unless they belong to the request.
 
-## Log footage
+Start with any supplied pictures, readings and active Style. When they establish a consistent setup, make your first picture call the comparison. The comparison renders the actual edit. Fill gaps in the evidence where needed.
 
-- Footage shot in Log is graded only once it is back in normal colour. Footage that looks flat and grey with no Log curve named was shot by a camera that didn't say so: which camera and picture profile it was is the editor's to say, unless the request or a skill already does.
+## Keep the light believable
 
-## A look the editor describes
+- Protect detail in dark hair, jackets, shelves and the shaded side of a face. Compare near-black coverage and texture with the original. A trace of blue or red can hide lost detail from an exact black count. If the dark end fills in, compare a gentler toe or stronger `shadowRolloff` while keeping the midtone contrast. Respect an intentional silhouette or a different brief.
+- Judge skin against the same person in comparable light. A cheek clear of beard, makeup, glare and shadow can tell you more than a whole face. Watch people separately under mixed lighting. Keep intentional warm lights and cool shadows. A clipped window has no texture to recover.
+- Check camera information. A recognized Log curve is already converted. Use a known profile or conversion LUT for a missing or wrong conversion. A creative LUT follows that conversion. Flatness alone is weak evidence for a camera profile.
+- Use an approved Style example or a reference the editor supplied. `color_match` can fit corresponding areas. Compare the actual render outside the fitted samples too. Separate a camera correction from a reusable look.
 
-- A look the editor names in their own words ("warmer and softer", "teal and orange", "faded film", "moody", "black and white") does what they asked and no more: keep the moves small, leave out what they didn't ask for, and judge it on a representative frame until it reads as asked (`lut_create` makes one).
-- A look is for the whole edit or a scene. Matching cameras, or fixing the exposure or white balance of one shot, is the grading below.
+## Choose a finish
 
-## Order of adjustments
+For a consistent setup, design one considered correction and compare a gentle and a fuller strength together. Use `color_analyze` with `detail:"summary"` and one variant with `mixes`. That gives you the original, both strengths and the extremes in one look. When both ends are full already, start with a gentle midtone curve anchored near black and white. Strong shadow protection (often 0.8–1) can preserve dark texture. Stacking contrast, exposure and a curve can easily overshoot. Judge the actual face and highlights.
 
-- **Exposure and contrast first.** Match overall brightness and shadow/highlight rolloff before touching color, since luminance shifts change how saturation and warmth read.
-- **White balance next.** Compare neutral surfaces and skin tones side by side across a cut. Use warmth for amber/blue bias and tint for green/magenta cast (common under mixed studio LEDs or daylight windows).
-- **Shadows, highlights, and saturation last.** Recover hot windows or foreheads with highlights, open crushed darks gently with shadows, and nudge saturation only enough to match color richness across angles.
-- Keep moves small and cumulative. If a camera needs a heavy push, check that skin tones never turn orange, magenta, or muddy green and that darks stay clean.
+Choose representative moments across the edit, including changes of light or framing. Put a clear view of the subject first. Use the close-up and named patches for skin, texture and bright detail. Compare distinct grades together when there is a real choice of direction. Judge the sheet and measurements together.
 
-## Consistency and verification
+Choose the most convincing improvement and save it immediately by its `previewId` with `timeline_propose`. That applies the exact correction you saw. A consistent recording can take one reversible edit across all its cuts. Preserve existing effects and sound. If one option already works, avoid a second round for differences the viewer would barely see. Recheck a specific unresolved issue, such as a small face, clipped detail or a mask edge. Leave the picture alone if every option is worse.
 
-- Apply the same grade to every clip from the same camera source across the edit so a shot never shifts color mid-scene, unless the lighting itself changed in that room.
-- After proposing the grade, inspect frames on either side of a camera cut (or before and after the look) to confirm skin tones, contrast, and brightness match.
+Color ranges and soft masks isolate different casts. To check an existing look on more frames, give a variant its `previewId`. To compare local corrections on top of it, pair that same ID with each new `grade` in one comparison. `color_track` can follow a moving subject within a shot. Check the selection at turns and occlusions, between samples and for spill. Disable matte view in the final picture.
 
-`media_frame`, `frame_contact_sheet`, and `timeline_propose` (`updateClip` with `color`, `whiteBalance`, `shadowsHighlights`, `exposure`, `colorBalance`, `fromLog`, or `lut` effects) and `lut_create` cover what this needs.
+Watch for flicker, jumps at cuts and spills, especially where a scene changes or a mask moves. When Scarlet runs a separate playback review, leave that full watch to the reviewer. Ask only for creative direction that would materially change the result. A reusable look belongs in a Style and a preference about grading belongs in a skill.

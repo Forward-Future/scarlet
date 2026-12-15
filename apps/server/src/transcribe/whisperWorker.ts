@@ -89,7 +89,7 @@ function stop(helper: Helper, why: string, signal: NodeJS.Signals = "SIGTERM") {
   helper.gone = true;
   helpers.delete(helper);
   helper.why ??= why;
-  helper.child.kill(signal);
+  return helper.child.kill(signal);
 }
 
 function armIdle(helper: Helper) {
@@ -251,6 +251,13 @@ export const whisperWorker = {
     let busy = 0;
     for (const helper of helpers) if (helper.job) busy++;
     return { running: helpers.size, busy };
+  },
+  releaseIdle() {
+    let released = false;
+    for (const helper of helpers) {
+      if (!helper.job && stop(helper, "stopped while idle to free memory")) released = true;
+    }
+    return released;
   },
   /** Stop every helper now, between requests or in the middle of one. */
   stop() {

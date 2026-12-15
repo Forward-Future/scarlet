@@ -15,6 +15,7 @@ import { cudaDecodes, cudaFailedOn } from "./cudaDecode.js";
 import { platformDecodeArgs, platformDecoder, platformDecoderFailed, type PlatformDecoder } from "./platformDecode.js";
 import { probeMedia, storedAsShown, type ProbeResult } from "./probe.js";
 import { toneMapFilters } from "./hdr.js";
+import { yuvInputFilters } from "./logConversion.js";
 import { PROXY_AUDIO_BITRATE, resolveEncoding, softwareEncoder, type HwAccel, type VideoEncoder } from "./encoder.js";
 
 const encodeWithSeek = (args: string[], opts: RunFfmpegOptions) =>
@@ -94,7 +95,7 @@ function videoArgs(probe: ProbeResult, height: number, encoding: VideoEncoder, o
   const encoder = encoding.name;
   const scale = `w=-2:h='2*trunc(min(${height},ih)/2)'`;
   // An HDR picture is made small first and then tone-mapped to SDR, so the tone-mapping works on the preview's pixels.
-  const picture = [`scale=${scale}`, ...toneMap].join(",");
+  const picture = [...yuvInputFilters(probe), `scale=${scale}`, ...toneMap].join(",");
   // Every half second is a keyframe so a seek decodes at most 15 pictures.
   const keyframes = ["-force_key_frames", "expr:gte(t,n_forced*0.5)"];
   // Older FFmpeg MP4 defaults duplicate the first picture to fill an audio lead.
@@ -164,7 +165,7 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
     ? {
         input: probe.videoCodec === "prores" ? [...PRORES_INPUT] : [],
         output: [
-          "-vf", `scale=w=-2:h='2*trunc(min(${height},ih)/2)':flags=bicubic,format=yuva444p10le,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709`,
+          "-vf", [...yuvInputFilters(probe), `scale=w=-2:h='2*trunc(min(${height},ih)/2)':flags=bicubic,format=yuva444p10le,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709`].join(","),
           "-c:v", "prores_ks", "-thread_type:v", "slice", "-profile:v", "4444", "-qscale:v", "13", "-pix_fmt", "yuva444p10le", "-alpha_bits", "8", "-vendor", "apl0",
           "-fps_mode:v", "passthrough",
           ...(probe.videoTimeBase ? ["-enc_time_base:v", probe.videoTimeBase] : []),

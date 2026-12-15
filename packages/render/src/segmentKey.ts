@@ -110,6 +110,8 @@ function mediaFingerprint(asset: MediaAsset | undefined, format: SegmentKeyOptio
     // An HDR source depends on the colour conversion revision. Absent for every other source, so their keys stay as they were.
     sdr: asset.color?.hdr ? toneMapRevision(asset.color.hdr) : undefined,
     sdrLook: asset.color?.hdr ? asset.color.sdrLook : undefined,
+    // Recheck 12-bit ProRes frame tags even when a conversion LUT or a bypass handles the camera signal.
+    ...(asset.color?.bitDepth === 12 && { yuv444Tags: 1 }),
   };
 }
 

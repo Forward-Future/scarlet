@@ -287,7 +287,8 @@ export async function runCodexServer(opts: RunAgentOptions, env: NodeJS.ProcessE
         opts.onEvent({ type: "log", text: `Codex session started (${threadId})`, data: { kind: "init", threadId, sessionId: threadId } });
         turnRequested = true;
         pending = 3;
-        send({ id: 3, method: "turn/start", params: { threadId, input: [{ type: "text", text: opts.instruction, text_elements: [] }], ...(withoutMxc && { environments: [] }) } });
+        send({ id: 3, method: "turn/start", params: { threadId, input: [{ type: "text", text: opts.instruction, text_elements: [] },
+          ...(opts.promptJpeg ? [{ type: "image", url: `data:image/jpeg;base64,${opts.promptJpeg}` }] : [])], ...(withoutMxc && { environments: [] }) } });
       } else if (id === 3) {
         turnId = string(asRecord(result?.turn)?.id);
         if (!turnId) {

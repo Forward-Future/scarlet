@@ -202,3 +202,16 @@ it("keeps the surviving part of a handle after a trim through its edge", () => {
   expect(() => check([card(30.7, 1)], true)).toThrow(/reported passages/);
   expect(() => check([card(35.5, 1)], true)).not.toThrow();
 });
+
+it("keeps a fractional placement separate from its neighbor on either review clock", () => {
+  const tl = footage();
+  const start = 10.00078;
+  const previous = makeMediaClip("opening", 0, start - 0.00008, 0);
+  const next = makeMediaClip("second", 0, 2, start);
+  tl.tracks.push({ ...tl.tracks[0]!, id: "titles", clips: [previous, next] });
+  for (const cue of [start, +start.toFixed(3)]) {
+    const check = proposal(tl, tl, cue, [{ start, end: start + 2 }]);
+    expect(() => check([{ op: "updateClip", clipId: next.id, patch: { opacity: 0.8 } }])).not.toThrow();
+    expect(() => check([{ op: "updateClip", clipId: previous.id, patch: { opacity: 0.8 } }])).toThrow(/reported passages/);
+  }
+});

@@ -496,9 +496,9 @@ export async function renderFullCached(
   const exporting = quality === "delivery" || opts.exportHeight !== undefined;
   let last = opts;
   const start = async (options: CachedRenderOptions, recovering = false): Promise<CachedRenderResult> => {
-    const render = (selected: CachedRenderOptions & { videoEncoder: VideoEncoder }) => {
+    const render = (selected: CachedRenderOptions & { videoEncoder: VideoEncoder }, sectionReady?: () => void) => {
       last = selected;
-      return renderSections(project, timeline, cacheDir, output, selected, recovering);
+      return renderSections(project, timeline, cacheDir, output, selected, recovering, sectionReady);
     };
     if (options.videoEncoder) return render({ ...options, videoEncoder: options.videoEncoder });
     const size = outputSize(project.settings, quality, options.height, options.exportHeight);
@@ -546,7 +546,7 @@ export async function renderFullCached(
 }
 
 async function renderSections(project: Project, timeline: Timeline, cacheDir: string, output: string,
-  opts: CachedRenderOptions & { videoEncoder: VideoEncoder }, recovering: boolean): Promise<CachedRenderResult> {
+  opts: CachedRenderOptions & { videoEncoder: VideoEncoder }, recovering: boolean, sectionReady?: () => void): Promise<CachedRenderResult> {
   const quality = opts.quality ?? "preview";
   const size = outputSize(project.settings, quality, opts.height, opts.exportHeight);
   const exporting = quality === "delivery" || opts.exportHeight !== undefined;
@@ -586,7 +586,10 @@ async function renderSections(project: Project, timeline: Timeline, cacheDir: st
     opts.onProgress(Math.min(0.97, completed / total * 0.97));
   };
   opts.onRemainingSeconds?.(undefined);
-  if (completed > 0) opts.onReused?.({ seconds: completed, progress: completed / total * 0.97 });
+  if (completed > 0) {
+    sectionReady?.();
+    opts.onReused?.({ seconds: completed, progress: completed / total * 0.97 });
+  }
   opts.onProgress?.(completed / total * 0.97);
 
   const todo = segments.map((s, i) => [s, i] as const).filter(([s]) => !s.cached);
@@ -632,6 +635,9 @@ async function renderSections(project: Project, timeline: Timeline, cacheDir: st
   const runs = batchDelivery ? deliveryRuns(todo, project.settings.fps, concurrency)
     : planRuns(todo, parts, maxRunParts, opts.shortPreviewRuns ? concurrency : 0);
   const complete = (seg: SegmentInfo, i: number, messages: string[]) => {
+    // Only published sections at this encoder's normal cache key can be reused on a retry.
+    // FFmpeg can report 100% before closing the file, and a caption fallback has a separate key.
+    if (seg.key !== seg.drawtext?.key) sectionReady?.();
     if (opts.onCachedRanges) {
       published = mergeRanges([...published, seg.range]);
       opts.onCachedRanges(published);

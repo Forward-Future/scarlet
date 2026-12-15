@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createProject, Transform } from "@scarlet/timeline";
+import { createProject, emptyTimeline, makeMediaClip, Transform } from "@scarlet/timeline";
 import { CreateTaskRequest, CLOSING_LEFTOVERS_MOST, REVIEW_TASK_ID, type ClosingLeftover, type Task } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
@@ -12,7 +12,8 @@ import * as pictureCuts from "./pictureCuts.js";
 import { hostTaskPrompt, taskPrompt } from "./taskPrompts.js";
 import { retryTask } from "./taskRecovery.js";
 import { appendTaskEvent, completeTask, createTask, saveTask } from "./tasks.js";
-import { resolveTimeline } from "./timeline.js";
+import { claimTask } from "./taskQueue.js";
+import { resolveTimeline, storeVersion } from "./timeline.js";
 import { markedPictureScope, pictureOverview, visualReviewContext } from "./betweenVisuals.js";
 import { currentProjection } from "./reviewProjection.js";
 import { checkWatchReviews, fitCheck, prepareWatchCompletion, reviewAppliedPass, warmWatchReviewChecks, watchReviewCheckContext } from "./watchReviewCheck.js";
@@ -102,6 +103,50 @@ it("gives a finished request that changed the video its final review, with no wa
   // Only once: reading the finished request again doesn't queue another.
   checkWatchReviews(app.ctx, app.ctx.repos.tasks.get(task.id)!);
   expect(checks()).toHaveLength(1);
+});
+
+it("releases a graded recording for editing before the separate review watches every cut", async () => {
+  const { ctx } = app;
+  ctx.repos.projects.putMedia(projectId, { id: "cam", name: "Cam", path: "cam.mp4", kind: "video", duration: 90, hasAudio: true }, "ready");
+  const tl = emptyTimeline(projectId);
+  const cuts = [0, 25, 50, 75].map((at, i) => makeMediaClip("cam", at, at + 15, i * 15, { id: "camera" + i }));
+  tl.tracks[0]!.clips = cuts;
+  ctx.repos.projects.initializeHead(projectId, null, storeVersion(ctx, projectId, tl, { parent: null }).version);
+  const task = createTask(ctx, { projectId, kind: "edit", agent: "codex", instruction: "Make the footage look great.",
+    createdBy: { type: "human", name: "Editor" }, state: "running", wordsRead: true });
+  const effects = [{ type: "grade", params: { exposure: .3, shadowRolloff: .7 }, enabled: true }];
+  const { change } = proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: task.id, intent: "requested", description: "Brightened the camera", skipRender: true,
+    ops: cuts.map(c => ({ op: "updateClip" as const, clipId: c.id, patch: { effects } })),
+    timelineEdits: [{ label: "Camera grade", range: { start: 0, end: 60 } }],
+  });
+  const version = head().version;
+  expect(head().tracks[0]!.clips.map(c => c.effects)).toEqual(cuts.map(() => effects));
+  expect(checks()).toHaveLength(0);
+  const history = vi.spyOn(ctx.repos.projects, "threads");
+  const media = vi.spyOn(ctx.repos.projects, "withMedia");
+  done(task, "Brightened the shot.");
+  expect(media).not.toHaveBeenCalled();
+  expect(history).not.toHaveBeenCalled();
+  const check = checks()[0]!;
+  expect(check).toMatchObject({ state: "queued", context: { checksTaskId: task.id, version, finalReview: true } });
+  expect(check.context.pictureReview).toBeUndefined();
+  expect(ctx.repos.tasks.get(task.id)?.state).toBe("done");
+  expect(ctx.repos.tasks.get(task.id)?.reviewPlayback).toBeUndefined();
+  // With no secondary video to scan, neither prewarming nor the host's warm-up needs to project the edit history.
+  await new Promise(resolve => setImmediate(resolve));
+  await warmWatchReviewChecks(ctx, check);
+  expect(history).not.toHaveBeenCalled();
+  const host = { id: "host", name: "Test", userId: "user", platform: "test", online: true, agents: [{ id: "codex" as const, installed: true }] };
+  const next = createTask(ctx, { projectId, kind: "edit", agent: "codex", instruction: "Add a title", createdBy: task.createdBy, wordsRead: true });
+  expect(claimTask(ctx, host, undefined, ["codex"], undefined, [])?.id).toBe(next.id);
+  expect(claimTask(ctx, host, undefined, [], undefined, ["codex"])?.id).toBe(check.id);
+  expect(watchReviewCheckContext(ctx, check).final).toMatchObject({ scope: [{ start: 0, end: 60 }], madeByRequest: [change.id] });
+  appendTaskEvent(ctx, ctx.repos.tasks.get(check.id)!, { type: "log", text: "",
+    data: { kind: "edit_heard", version, confirmed: true, watched: true, from: 0, to: 60 } });
+  done(check, "[]");
+  expect(ctx.repos.tasks.get(task.id)?.reviewPlayback).toEqual({ version, status: "complete", unheard: [], unwatched: [] });
+  expect(head().version).toBe(version);
 });
 
 it.each(["edit", "review"] as const)("serves playback between history reads for a %s prompt without changing its contents", async kind => {
@@ -335,7 +380,7 @@ it.each([false, true])("keeps findings outside a chart changed during final revi
 
   expect(repairFindings()).toEqual([reading]);
   expect(reviewRepairs()[0]!.context.reviewRepair).toMatchObject({
-    reviewId: review.id, reviewedTaskId: task.id, reviewWorkedMs: 15_000, version: watchedVersion,
+    reviewId: review.id, reviewedTaskId: task.id, reviewWorkedMs: 15_000, version: watchedVersion, completedWork: "Done",
   });
   expect(reviewNotes()).toEqual([ending.check]);
   expect(checks()).toHaveLength(retry ? 2 : 1);
@@ -678,7 +723,7 @@ it.each(["none", "first-cut"] as const)("reads the original picture rows, words 
       { from: { at: 40, scale: 1.2 }, to: { at: 42, scale: 1 } },
     ],
     rows: [
-      { kind: "graphic", start: 10, end: 20, before: { transcript: "at 6" }, transcript: "at 12" },
+      { kind: "graphic", start: 10, end: 20, before: { transcript: "at 6" }, transcript: "at 12", wordTimes: [[12, 13, "at 12"]] },
       { kind: "camera", start: 30, end: 60, before: { transcript: "at 21" }, transcript: "at 38 at 55" },
     ],
   });
@@ -862,8 +907,9 @@ it("keeps timing revisions inside the original mark even when the card moved out
   expect(head().markers).toHaveLength(0);
 });
 
-it("lists video B-roll overlays in scope for frame-level boundary review while skipping primary camera", () => {
+it("warms and lists video B-roll overlays in scope for frame-level boundary review while skipping primary camera", async () => {
   const { ctx } = app;
+  const warm = vi.spyOn(pictureCuts, "warmTimelinePictureCuts").mockResolvedValue();
   const { task } = setupEditWithWatch("none");
   const user = localUser(ctx);
   ctx.repos.projects.putMedia(projectId, { id: "broll1", name: "demo_clip.mp4", path: "demo_clip.mp4", kind: "video", duration: 14, fps: 24000 / 1001, hasAudio: true }, "ready");
@@ -878,8 +924,11 @@ it("lists video B-roll overlays in scope for frame-level boundary review while s
     ],
   });
   done(task, "Done");
+  expect(warm).not.toHaveBeenCalled();
   const final = watchReviewCheckContext(ctx, checks()[0]!).final!;
   expect(final.broll).toEqual([{ start: 12, end: 22, name: "demo_clip" }]);
+  await vi.waitFor(() => expect(warm).toHaveBeenCalledOnce());
+  expect(warm.mock.calls[0]![3]).toEqual({ waitMs: 0, scope: final.scope });
   // The B-roll overlaps the first card. Neither a transparent insert nor the same camera fills the gap.
   expect(final.betweenVisuals).toEqual({ total: 1, passages: [{ start: 22, end: 28 }] });
 });
@@ -1624,7 +1673,7 @@ it("queues one repair for missed dialogue and leaves only the unanswered choice 
     { start: 12, end: 14, changeId: graphicChange.id, spot: 0, check: "The chart title is cropped." },
   ];
   const choice = { start: 25, end: 26, check: "Which sponsor should go here?", needsInput: true };
-  done(task, "Done");
+  done(task, "Edited the interview and placed the chart.");
   const check = checks()[0]!;
   done(check, JSON.stringify([...findings, choice, choice]));
   expect(reviewRepairs()).toHaveLength(1);
@@ -1641,6 +1690,7 @@ it("queues one repair for missed dialogue and leaves only the unanswered choice 
   const active = saveTask(ctx, { ...repair, state: "running" });
   const prompt = taskPrompt(ctx, active);
   expect(prompt.instruction).toContain(findings[0]!.check);
+  expect(prompt.instruction).toContain("Edited the interview and placed the chart.");
   // The model identifies the false start inside the observation, leaving the rest of the phrase alone.
   const result = submitDialogueCuts(ctx, localUser(ctx), projectId, {
     fromVersion: head().version, taskId: active.id, description: "Removed a false start",
@@ -1654,7 +1704,8 @@ it("queues one repair for missed dialogue and leaves only the unanswered choice 
   });
   expect(picture.change).toMatchObject({ state: "approved", autoApplied: true, threadId: task.id });
   done(active, "Repaired the dialogue and chart.");
-  expect(checks()).toHaveLength(1);
+  expect(checks()).toHaveLength(2);
+  expect(checks()[1]!.context.checksTaskId).toBe(active.id);
   expect(reviewRepairs()).toHaveLength(1);
   expect(reviewNotes()).toEqual([choice.check]);
 });
@@ -1748,4 +1799,50 @@ it("keeps a repair retryable without blocking later requests when the editing mo
   expect(retry.context.reviewRepair).toEqual(failed.context.reviewRepair);
   expect(app.ctx.repos.tasks.get(task.id)).toMatchObject({ state: "done" });
   expect(head().version).toBe(watchedVersion);
+});
+
+it.each(["revise", "remove"])("independently verifies a picture repair against the original brief once (%s)", action => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  done(task, "Finished.");
+  const first = checks()[0]!;
+  expect(taskPrompt(ctx, first).systemPrompt).toContain("exact spoken cue");
+  const picture = "The card names a different source after the speaker changes subject.";
+  done(first, JSON.stringify([{ start: 10, end: 20, check: "The old card lingers.", picture }]));
+  const repair = saveTask(ctx, { ...reviewRepairs()[0]!, state: "running" });
+  expect(taskPrompt(ctx, repair).instruction).toContain(picture);
+  const change = proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: repair.id, intent: "requested", fromVersion: head().version, skipRender: true,
+    description: "My proposed solution", ops: action === "remove" ? [{ op: "removeClip", clipId: "g1" }]
+      : [{ op: "updateClip", clipId: "g1", patch: { sourceOut: 7 } }],
+    timelineEdits: [{ label: "My proposed solution", range: { start: 10, end: 20 } }],
+  }).change;
+  expect(change.state).toBe("approved");
+  done(repair, "My own verdict.");
+  const verification = checks()[1]!;
+  expect(verification.context.version).toBe(head().version);
+  const input = watchReviewCheckContext(ctx, verification);
+  expect(input.asked).toBe(task.instruction);
+  expect(input.final?.verifyPictures).toBe(true);
+  expect(input.final?.scope).toEqual([{ start: 7, end: 23 }]);
+  const prompt = taskPrompt(ctx, verification);
+  expect(prompt.systemPrompt).toContain("original request");
+  expect(prompt.instruction).not.toContain(picture);
+  expect(prompt.instruction).not.toMatch(/My proposed solution|My own verdict/);
+  done(verification, JSON.stringify([
+    { start: 15, end: 16, check: "The quote is still unreadable." },
+    { start: 48, end: 50, check: "Unrelated observation." },
+  ]));
+  expect(reviewRepairs()).toHaveLength(1);
+  expect(checks()).toHaveLength(2);
+  expect(JSON.stringify(ctx.repos.changes.select("project_id = ?", [projectId]))).toContain("The quote is still unreadable.");
+  expect(JSON.stringify(ctx.repos.changes.select("project_id = ?", [projectId]))).not.toContain("Unrelated observation.");
+});
+
+it("does not verify a picture suggestion that saved nothing", () => {
+  const { task } = setupEditWithWatch("none");
+  done(task, "Done");
+  done(checks()[0]!, JSON.stringify([{ start: 10, end: 20, check: "Check the hold.", picture: "Possible timing issue" }]));
+  done(reviewRepairs()[0]!, "The hold is intentional.");
+  expect(checks()).toHaveLength(1);
 });
