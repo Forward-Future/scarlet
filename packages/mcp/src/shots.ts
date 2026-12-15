@@ -112,6 +112,8 @@ export interface ShotCard {
   seconds: number;
   /** The shot's framing over this stretch, laid without its pictures. */
   ops: PlacedShot["ops"];
+  /** How large the shot plays the picture: 1 fills the frame with its page. */
+  scale: number;
   /** The ends where the camera cuts to or from the shot here instead of moving, in timeline seconds. */
   cuts: Partial<Record<"in" | "out", number>>;
 }
@@ -288,7 +290,7 @@ export function createShots(deps: ShotsDeps) {
     // The pictures of the whole shot need these parts: draw them beside its card, not after it.
     for (const p of drawnParts(found.guide, shot, placed, project.settings.fps)) if (!p.missing) void begin(found.guide, p.layer, p.seconds);
     return { found, part: layer.name ?? "Picture", ...(layer.graphicId && { graphicId: layer.graphicId }), ...(layer.fields && { fields: layer.fields }),
-      start: round3(start), seconds: wholeFrames(placed.to - (layer.ends ?? 0) - start, project.settings.fps), ops: placed.ops,
+      start: round3(start), seconds: wholeFrames(placed.to - (layer.ends ?? 0) - start, project.settings.fps), ops: placed.ops, scale: layer.transform?.scale ?? 1,
       cuts: { ...(placed.cuts.includes("in") && !layer.begins && { in: round3(placed.from) }), ...(placed.cuts.includes("out") && !layer.ends && { out: round3(placed.to) }) } };
   };
 

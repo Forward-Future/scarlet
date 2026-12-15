@@ -61,6 +61,9 @@ const TemplateField = z.union([
   }),
 ]);
 
+const TEXT_TALL = "`textTall` is how tall most of the text is at that check, in percent of the video's height, with the graphic at its own size. On a phone, lines of 2.7 or more could be read and lines of 2.1 or less could not. " +
+  "A page's words grow as it shows less: a closer crop, or a capture at a narrower width.";
+
 interface GraphicsDeps {
   session: MediaSession;
   tool: ToolRegistrar;
@@ -427,7 +430,8 @@ export function registerGraphics(deps: GraphicsDeps) {
       if (jobId) { queuedChecks.delete(jobId); queuedShots.delete(jobId); }
       const result = outcome;
       // In a shot the picture has its own place and move, so its box on its own page says nothing of where it lands.
-      const checks = result.checks.map(({ jpeg: _jpeg, backgroundJpeg: _background, ...c }) => shotCheck ? { time: c.time } as typeof c : c);
+      const checks = result.checks.map(({ jpeg: _jpeg, backgroundJpeg: _background, ...c }) => shotCheck
+        ? { time: c.time, ...(c.textTall && { textTall: Math.round(c.textTall * shotCheck.card.scale * 10) / 10 }) } as typeof c : c);
       const overlap = checks.flatMap(c => (c.coveredPercent ?? []).flatMap((percent, i) => percent > 0
         ? [`At +${c.time} s, solid graphic pixels cover ${percent}% of keepClear area ${i + 1}.`] : []));
       const problems = [...result.problems, ...overlap];
@@ -486,6 +490,7 @@ export function registerGraphics(deps: GraphicsDeps) {
         ...(!shotCheck && !result.media?.graphic?.fullFrame && result.checks.some(c => c.backgroundJpeg || c.coveredPercent) && {
           clearanceNext: "For a graphic meant to sit beside the speaker, compare the pictures with and without it. Check the whole speaker, including shoulders, hands and mic. opaqueBox bounds solid pixels in frame fractions. coveredPercent measures actual overlap with each keepClear area in order. If anything is covered unintentionally, adjust framing or layout and check again through the move and hold.",
         }),
+        ...(checks.some(c => c.textTall) && { textTallNext: TEXT_TALL }),
         checks, ...(result.checkAt !== undefined && { checkAt: result.checkAt }), renderSeconds: round3(result.renderMs / 1000),
       };
       return { content: [{ type: "text", text: JSON.stringify(deps.explained ? deps.explained(summary) : summary) }, ...checkPictures(result.checks), ...extra] };

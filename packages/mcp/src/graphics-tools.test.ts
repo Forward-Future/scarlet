@@ -145,6 +145,16 @@ describe("graphic_render", () => {
     expect(filled.files).toEqual({ "task-files/banner.png": "banner.png" });
   });
 
+  it("says how tall a page's words are when it was read, and what that means on a phone", async () => {
+    routes["POST /projects/prj_1/graphics"] = () => renderResult({ checks: [{ time: 1, box: null, textTall: 2.1 }, { time: 2, box: null }] });
+    const c = await connect();
+    const page = firstJson(await call(c, "graphic_render", { html: "<p>Post</p>", duration: 3 }));
+    expect(page.checks).toEqual([{ time: 1, box: null, textTall: 2.1 }, { time: 2, box: null }]);
+    expect(page.textTallNext).toContain("2.1 or less could not");
+    routes["POST /projects/prj_1/graphics"] = () => renderResult();
+    expect(firstJson(await call(c, "graphic_render", { html: "<p>Mark</p>", duration: 3 }))).not.toHaveProperty("textTallNext");
+  });
+
   it("compares the planned shot with the card and measures the areas that must stay visible", async () => {
     const keepClear = [[23, 14, 48, 85], [48, 50, 64, 67]];
     const opaqueBox = { left: 0.58, top: 0.08, right: 0.98, bottom: 0.92 };

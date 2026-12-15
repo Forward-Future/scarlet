@@ -20,6 +20,7 @@ import {
   renderGraphic,
   renderPdfDocument,
   renderTimelineFrame,
+  screenFrameSize,
   type GraphicCoverage,
   type GraphicHold,
   type GraphicImageSample,
@@ -57,7 +58,8 @@ import { ingestMedia } from "./ingest.js";
 import { safeFileName } from "./fileName.js";
 import { pictureLane } from "./pictureWork.js";
 import { previewPictures } from "./previewPictures.js";
-import { cachedScreenTextAt, type ScreenTextSpan } from "./screenText.js";
+import { cachedScreenTextAt, screenTextReady, type ScreenTextSpan } from "./screenText.js";
+import { framesText, textTall } from "./stillText.js";
 import { relieveDiskSpaceIfLow } from "./storage.js";
 import { prepareGraphicMovie } from "./graphicStorage.js";
 import { resolveTimeline } from "./timeline.js";
@@ -945,6 +947,27 @@ function planGraphicChecks(ctx: Ctx, project: Project, o: GraphicRenderRequest, 
   return { timeline, checkAt, checkVersion, timingNotices, checkTimes };
 }
 
+/** The longest a drawn graphic waits for the size of its text. */
+const TEXT_WAIT_MS = 20_000;
+
+/**
+ * How tall most of the text is at each check, read off the drawn frames as the video shows them. A page looks fine to a
+ * model at any size, and all three test edits laid pages with text too small for a phone (2026-12-15). A graphic waits
+ * for no download, so it is read only where the reader already is.
+ */
+async function textHeights(ctx: Ctx, project: Project, artifact: string | readonly string[], times: readonly number[], signal: AbortSignal): Promise<Array<number | undefined>> {
+  const stop = AbortSignal.any([signal, AbortSignal.timeout(TEXT_WAIT_MS)]);
+  try {
+    if (!await screenTextReady(ctx)) return [];
+    const size = screenFrameSize(project.settings.width, project.settings.height);
+    const frames = await Promise.all(times.map((t, i) => graphicOver(typeof artifact === "string" ? artifact : artifact[i]!, t, null, size, { signal: stop })));
+    return (await framesText(ctx, frames, size, stop)).map(textTall);
+  } catch (error) {
+    if (!signal.aborted) ctx.log(`[graphics] text-height-failed project=${logId(project.id)} ${errorMessage(error).slice(0, 200)}`);
+    return [];
+  }
+}
+
 /** Measure the finished graphic or a still for each planned time, over the same edit in either case. */
 async function collectGraphicChecks(
   ctx: Ctx,
@@ -961,6 +984,7 @@ async function collectGraphicChecks(
   const measure = (file: string, times: number[]) => graphicCoverage(file, times, { width, height }, { signal, keepClear: o.keepClear });
   const coverage = typeof artifact === "string" ? await measure(artifact, checkTimes)
     : await Promise.all(checkTimes.map(async (t, i) => (await measure(artifact[i]!, [t]))[0]!));
+  const tall = textHeights(ctx, project, artifact, checkTimes, signal);
   let pictures: Array<{ jpeg?: string; backgroundJpeg?: string } | undefined> = [];
   if (o.pictures) {
     // Match renderTimelineFrame's longest side so the same camera area is visible in both pictures.
@@ -1006,8 +1030,9 @@ async function collectGraphicChecks(
       return picture;
     }, { signal, composite: timeline ? project.settings : undefined })));
   }
+  const heights = await tall;
   const checks = coverage.map(({ time, box, opaqueBox, coveredPercent }, i) => ({
-    time, box, ...(opaqueBox && { opaqueBox }), ...(coveredPercent && { coveredPercent }), ...pictures[i],
+    time, box, ...(opaqueBox && { opaqueBox }), ...(coveredPercent && { coveredPercent }), ...(heights[i] && { textTall: heights[i] }), ...pictures[i],
   }));
   return { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices };
 }

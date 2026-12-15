@@ -32,6 +32,7 @@ describe("arguments named another way", () => {
     ["what the save does, put in its intent", propose, { description: "Cut it", intent: "frame" }, { description: "Cut it", intent: "requested" }, "Its intent was read as requested."],
     ["a stretch for ripple cuts", propose, { description: "x", intent: "requested", ops: [{ op: "rippleDelete" }], start: 2, end: 9 },
       { description: "x", intent: "requested", ops: [{ op: "rippleDelete" }], range: { start: 2, end: 9 } }, "Read start and end as range."],
+    ["a progress note's words", z.object({ text: z.string().min(1), stage: z.string().optional() }), { message: "Placed the posts", stage: "Visuals" }, { text: "Placed the posts", stage: "Visuals" }, "Read message as text."],
     ["the one recording of a list", z.object({ mediaIds: z.array(z.string()).optional() }), { mediaId: "med_1" }, { mediaIds: ["med_1"] }, "Read mediaId as mediaIds."],
   ])("reads %s", (_name, schema, given, args, note) => {
     expect(readArguments("tool", schema, given)).toEqual({ args, note });

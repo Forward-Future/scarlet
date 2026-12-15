@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ScreenLine } from "../transcribe/screenTextModel.js";
-import { joinPieces, stillPieces } from "./stillText.js";
+import { joinPieces, stillPieces, textTall } from "./stillText.js";
 
 describe("stillPieces", () => {
   it("reads a screen's picture whole, no wider than a recording's is read", () => {
@@ -30,5 +30,18 @@ describe("joinPieces", () => {
   });
   it("leaves out icons and what the reader isn't sure of", () => {
     expect(joinPieces([{ top: 0, lines: [line("•••", [0, 0, 40, 20]), line("Q", [0, 40, 20, 60], 0.4)] }], 100, 100)).toEqual([]);
+  });
+});
+
+describe("textTall", () => {
+  const line = (text: string, tall: number) => ({ text, box: [0.1, 0.2, 0.9, 0.2 + tall] as [number, number, number, number] });
+
+  it("is the height of the lines most of the letters are in, whatever a headline or a page's small print measures", () => {
+    const page = [line("Immediate transition", 0.05), line("The advisory asks every vendor to move its systems now", 0.0214), line("and to list what it has not moved, by the end of the year", 0.0214), line("Home · About · Press", 0.012)];
+    expect(textTall(page)).toBe(2.1);
+  });
+  it("says nothing of a name or a bare label", () => {
+    expect(textTall([line("— 2026 —", 0.02), line("CEO", 0.03)])).toBeUndefined();
+    expect(textTall([])).toBeUndefined();
   });
 });

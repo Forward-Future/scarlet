@@ -17,6 +17,7 @@ const SAME: readonly (readonly string[])[] = [
   ["time", "times", "t", "at", "timestamp", "timestamps", "seconds"],
   ["sourceTime", "sourceTimes", "source", "sourceSeconds"],
   ["mediaId", "mediaIds"],
+  ["text", "message"],
 ];
 /** The same for a field inside an argument: what the schema calls it, and what a run called it. */
 const INSIDE: Readonly<Record<string, string>> = { spot: "index" };

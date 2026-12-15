@@ -135,6 +135,9 @@ function modelsFor(ctx: Ctx) {
 /** The reader's files, fetched when this computer hasn't got them yet: the line finder, the letter reader and its letters. */
 export const screenTextModels = (ctx: Ctx, signal: AbortSignal) => Promise.all(modelsFor(ctx).map(m => m.get(signal))) as Promise<[string, string, string]>;
 
+/** Whether the reader's files are all here, so that reading waits for no download. */
+export const screenTextReady = async (ctx: Ctx) => (await Promise.all(modelsFor(ctx).map(m => m.status()))).every(s => s.state === "ready");
+
 export function screenTextIdentity(media: MediaAsset) {
   return readingIdentity(SCREEN_TEXT_VERSION, media, Object.values(SCREEN_TEXT_MODELS).map(m => m.sha256), SCREEN_TEXT_FPS, SCREEN_TEXT_CHUNK);
 }

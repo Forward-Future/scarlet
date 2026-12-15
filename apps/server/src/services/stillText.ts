@@ -53,6 +53,19 @@ export function joinPieces(pieces: ReadonlyArray<{ top: number; lines: readonly 
   return lines.sort((a, b) => a.box[1] - b.box[1] || a.box[0] - b.box[0]).map(({ confidence: _, ...line }) => line);
 }
 
+/** Fewer letters than this are a name or a label, not text to read. */
+const LEAST_LETTERS = 12;
+
+/** How tall most of the text in a picture is, in percent of the picture's height: half its letters are in lines no taller. */
+export function textTall(lines: ReadonlyArray<Pick<StillLine, "text" | "box">>): number | undefined {
+  const sized = lines.map(({ text, box }) => ({ tall: box[3] - box[1], letters: text.match(/[\p{L}\p{N}]/gu)?.length ?? 0 })).sort((a, b) => a.tall - b.tall);
+  const all = sized.reduce((sum, line) => sum + line.letters, 0);
+  if (all < LEAST_LETTERS) return undefined;
+  let read = 0;
+  const middle = sized.find(line => (read += line.letters) >= all / 2)!;
+  return Math.round(middle.tall * 1000) / 10;
+}
+
 const kept = new Map<string, StillText>();
 
 const notAPicture = () => badRequest("not_a_picture", "This file isn't a picture Scarlet can read.");

@@ -133,6 +133,8 @@ const GraphicCheck = z.object({
   opaqueBox: GraphicBox.optional(),
   /** Percent obscured by solid pixels in each requested rectangle, in order. */
   coveredPercent: z.array(z.number()).optional(),
+  /** How tall most of the text on the graphic is then, in percent of the video's height, with the graphic at its own size. */
+  textTall: z.number().optional(),
   /** Same moment and camera framing without the new overlay, for comparison. */
   backgroundJpeg: z.string().optional(),
   /** The graphic over the picture at that moment, base64 JPEG, when pictures were asked for. */
