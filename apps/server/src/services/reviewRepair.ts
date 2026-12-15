@@ -1,4 +1,4 @@
-import { mapSpotAcrossTimelines, requestText, selectedRange, type Task } from "@scarlet/shared";
+import { cutText, mapSpotAcrossTimelines, requestText, reviewRepairRanges, selectedRange, type Task } from "@scarlet/shared";
 import {
   applyOps, changedSpots, clipEnd, makeTimeMap, mergeRanges, sameJson, subtractRanges, timelineDuration, unplayedRanges,
   type Timeline, type TimelineOp, type TimeRange,
@@ -11,8 +11,7 @@ import { createTask, saveTask } from "./tasks.js";
 import { now } from "../db.js";
 import { removalOutsideSelection, rippleOutsideSelection } from "./selectedRemoval.js";
 
-/** Seconds either side of a changed moment that final review can inspect and repair. */
-export const REVIEW_HANDLE = 3;
+export { REVIEW_HANDLE } from "@scarlet/shared";
 
 export type Repairs = NonNullable<Task["context"]["reviewRepair"]>["findings"];
 
@@ -47,6 +46,8 @@ export function queueRepairs(ctx: Ctx, task: Task, check: Task, findings: Repair
   }
   const c = task.context;
   const root = ctx.repos.tasks.get(runRoot(task)) ?? task;
+  // Earlier requests omit this same thread. Give a fresh repair the original pass's result as context.
+  const completed = task.summary?.trim() || task.reply?.trim();
   const local = c.dialogueOperation === "local-pauses";
   let unavailable: string | undefined;
   try {
@@ -71,7 +72,9 @@ export function queueRepairs(ctx: Ctx, task: Task, check: Task, findings: Repair
       dialogueOperation: local ? "local-pauses" : "none", dialogueRange: c.dialogueRange,
       ...(selectedRange(c) || local ? { time: c.time, end: c.end, mediaId: c.mediaId, version: c.version } : {}),
       markedRange: c.markedRange, layers: ["footage"],
-      reviewRepair: { reviewId: check.id, version, pictureScope, asked: root.context.asked ?? requestText(root), answers: requestAnswers(ctx, task), findings },
+      reviewRepair: { reviewId: check.id, reviewedTaskId: task.id, reviewWorkedMs: check.workedMs,
+        version, pictureScope, completedWork: completed ? cutText(completed, 800) : undefined,
+        asked: root.context.asked ?? requestText(root), answers: requestAnswers(ctx, task), findings },
     },
   });
   // A signed-out editor must not block the queue. Keep the findings on a retryable request.
@@ -107,15 +110,7 @@ export function guardReviewRepair(ctx: Ctx, task: Task, head: string, before: Ti
   if (!reviewed) throw conflict("stale_review", "The reviewed edit is no longer available.");
   const duration = timelineDuration(reviewed);
   const fps = ctx.repos.projects.header(task.projectId)?.settings.fps;
-  const handles = repair.findings.flatMap(f => {
-    // Match the finding on the reviewer's millisecond clock. Keep its handles inside
-    // that exact placement, even if another use of the selected source is nearby.
-    const mark = repair.pictureScope?.find(r => +r.start.toFixed(3) <= f.start && f.start < +r.end.toFixed(3));
-    if (repair.pictureScope && !mark) return [];
-    const start = Math.max(mark?.start ?? 0, f.start - REVIEW_HANDLE);
-    const end = Math.min(mark?.end ?? duration, (f.end ?? f.start) + REVIEW_HANDLE);
-    return [{ start, end }];
-  });
+  const handles = reviewRepairRanges(repair, duration);
   // Protect footage added by other edits before this repair. A later save in this same
   // repair may refine its own work, even when it replaced a graphic without changing its ID.
   const base = repair.pictureScope ? repairBase(ctx, task, before) : before;

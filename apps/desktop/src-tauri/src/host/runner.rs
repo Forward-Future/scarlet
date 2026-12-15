@@ -10,7 +10,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::spawn::{resolve_cli, SpawnLinesOptions, SpawnOutcome};
-use super::types::{tail_summary, McpSpec, RunResult, RunnerEvent};
+use super::types::{tail_summary, McpSpec, RunResult, RunnerEvent, TaskPrompt};
 
 pub type EventSink = Arc<dyn Fn(RunnerEvent) + Send + Sync>;
 /// Takes the run's token count so far each time it changes, for a live count while the agent works.
@@ -19,7 +19,7 @@ pub type UsageSink = Arc<dyn Fn(super::usage::AgentUsage) + Send + Sync>;
 pub type QuotaSink = Arc<dyn Fn(super::types::SubscriptionQuota) + Send + Sync>;
 /// Fetches the engine's system prompt and first message for this run without its harness's shell, or None when the
 /// engine can't say.
-pub type PromptWithoutShell = Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<(String, String)>> + Send>> + Send + Sync>;
+pub type PromptWithoutShell = Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<TaskPrompt>> + Send>> + Send + Sync>;
 
 pub struct RunOptions {
     pub agent: String,
@@ -28,6 +28,7 @@ pub struct RunOptions {
     pub service_tier: Option<String>,
     pub system_prompt: String,
     pub instruction: String,
+    pub prompt_jpeg: Option<String>,
     /// Continue this CLI session (it asked the question `instruction` answers).
     pub resume_session: Option<String>,
     /// Request extended (1-hour) prompt-cache TTL on harnesses that support it (Claude `ENABLE_PROMPT_CACHING_1H=1`).
@@ -64,6 +65,15 @@ pub struct RunOptions {
 }
 
 impl RunOptions {
+    /// Refresh the message as a unit. A newer cut may have a different opening picture, or none at all.
+    pub async fn refresh_prompt_without_shell(&mut self) {
+        let Some(fetch) = &self.prompt_without_shell else { return };
+        let Some(prompt) = fetch().await else { return };
+        self.system_prompt = prompt.system_prompt;
+        self.instruction = prompt.instruction;
+        self.prompt_jpeg = prompt.prompt_jpeg;
+    }
+
     /// Resolve the trusted CLI before adding any media launchers. The CLI's interpreters and
     /// subprocesses must also never search the writable task for a program.
     pub fn prepare_cli(&mut self, default_cli: &str) -> Result<String> {
@@ -282,6 +292,7 @@ pub(crate) mod testing {
             service_tier: None,
             system_prompt: "SYSTEM".into(),
             instruction: "Cut the pauses".into(),
+            prompt_jpeg: None,
             resume_session: None,
             extended_cache_ttl: false,
             cwd: cwd.to_path_buf(),

@@ -49,6 +49,22 @@ const answer = (asked: Task, summary: string) => {
 };
 const layersOf = (asked: Task) => ctx.repos.tasks.get(asked.id)!.context.layers;
 
+it("claims a distant request while final review fixes a different part and an earlier edit waits", () => {
+  const version = "reviewed";
+  const repair = createTask(ctx, {
+    projectId, kind: "edit", agent: "claude", model: "opus", createdBy: { type: "scarlet", name: "Scarlet" },
+    instruction: "Fix problems found in final review",
+    context: { layers: ["footage"], reviewRepair: { reviewId: "review", version, asked: "Review the edit",
+      answers: [], findings: [{ start: 81, end: 91, check: "Check the montage" }] } },
+  });
+  expect(next()?.id).toBe(repair.id);
+  ask("Extend the montage", { version, time: 82 });
+  const far = ask("Adjust the title", { version, time: 151 });
+  expect(next()?.id).toBe(far.id);
+  expect(next()).toBeNull();
+  expect(checks()).toEqual([]);
+});
+
 it("starts a request beside another once each is read and they change different parts", () => {
   const captions = ask("Add captions");
   expect(next()?.id).toBe(captions.id);

@@ -3,13 +3,13 @@
  * pacing/loudness/pause measurements and multi-slice key frames, render live 16:9 Style previews,
  * store agent-authored Style + Skill drafts, and publish them atomically as a linked @style and /skill.
  */
-import { createWriteStream, rmSync } from "node:fs";
-import { cp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createWriteStream, mkdirSync, renameSync, rmSync } from "node:fs";
+import { copyFile, cp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
 import { createHash, randomUUID } from "node:crypto";
-import { ChromeNotFound, findChrome, LOCAL_MEDIA_INPUT, renderGraphicStill, resolveFfmpeg } from "@scarlet/render";
+import { ChromeNotFound, findChrome, LOCAL_MEDIA_INPUT, logConversionOf, type PictureColor, renderGraphicStill, resolveFfmpeg } from "@scarlet/render";
 import {
   LearnSession,
   mergeText,
@@ -24,6 +24,8 @@ import {
   type LearnVideoMeasurements,
   type SaveLearnToLibraryRequest,
   type Skill,
+  type StyleGuideAsset,
+  type StyleGuideColorLook,
   type StyleGuideRecord,
   type Task,
   type TaskLearnDraft,
@@ -137,6 +139,20 @@ export function createLearnSession(ctx: Ctx, user: User | null, body: CreateLear
   return saved;
 }
 
+/** Draft references use the study's own frame ids. Publishing copies only the chosen stills. */
+function learnReferenceFrames(session: LearnSession, look?: StyleGuideColorLook, videoIds?: string[]) {
+  const frames = new Map<string, string>();
+  for (const { assetId } of look?.references ?? []) {
+    const video = session.videos.find(v => v.keyFrames.some(frame => frame.id === assetId));
+    const kept = session.styleDraft.colorLook?.references?.some(ref => ref.assetId === assetId);
+    if (!video || (!kept && videoIds?.length && !videoIds.includes(video.id))) {
+      throw badRequest("invalid_color_reference", "Choose a key frame from the videos in this study.");
+    }
+    frames.set(assetId, video.id);
+  }
+  return frames;
+}
+
 export function updateLearnSession(
   ctx: Ctx,
   user: User | null,
@@ -157,7 +173,10 @@ export function updateLearnSession(
       else delete nextStyle.captionStyle;
     }
     if (s.colorLook === null) delete nextStyle.colorLook;
-    else if (s.colorLook !== undefined) nextStyle.colorLook = s.colorLook;
+    else if (s.colorLook !== undefined) {
+      learnReferenceFrames(session, s.colorLook);
+      nextStyle.colorLook = s.colorLook;
+    }
   }
   const nextSkill = {
     ...session.skillDraft,
@@ -471,9 +490,13 @@ function updateVideoInSession(
   }, "immediate")();
 }
 
+function frameColor(color?: PictureColor) {
+  return { log: logConversionOf(color), hdr: color?.hdr, sdrLook: color?.sdrLook };
+}
+
 /** Read two frames at a time, leaving the shared queue's reserved slot for the editor.
  * Keep target order even when a later frame finishes first or a decode fails. */
-async function extractLearnKeyFrames(ctx: Ctx, filePath: string, frameDir: string, targets: ReturnType<typeof chooseKeyFrameTargets>) {
+async function extractLearnKeyFrames(ctx: Ctx, filePath: string, frameDir: string, targets: ReturnType<typeof chooseKeyFrameTargets>, color?: PictureColor) {
   const signal = ctx.shutdown;
   const lane = pictureLane(ctx);
   const pending = targets.entries();
@@ -482,7 +505,7 @@ async function extractLearnKeyFrames(ctx: Ctx, filePath: string, frameDir: strin
     for (const [index, target] of pending) {
       if (signal.aborted) return;
       try {
-        const buf = await lane.run(signal => ctx.render.extractFrame(filePath, target.time, { width: 1280, signal }),
+        const buf = await lane.run(signal => ctx.render.extractFrame(filePath, target.time, { width: 1280, signal, ...frameColor(color) }),
           { priority: "background", signal });
         if (signal.aborted) return;
         const id = newId("lf");
@@ -517,7 +540,7 @@ async function prepareLearnVideo(ctx: Ctx, learnId: string, videoId: string, fil
       posterUpdatedAt = existingPoster.mtime.toISOString();
     } else {
       try {
-        const posterBuf = await lane.run(signal => ctx.render.extractFrame(filePath, posterTime, { width: 640, signal }),
+        const posterBuf = await lane.run(signal => ctx.render.extractFrame(filePath, posterTime, { width: 640, signal, ...frameColor(probed.color) }),
           { priority: "background", signal });
         await writeFile(posterPath, posterBuf, { mode: 0o600 });
         posterUpdatedAt = now();
@@ -538,7 +561,7 @@ async function prepareLearnVideo(ctx: Ctx, learnId: string, videoId: string, fil
     // 3. Smart key frames (for agent & Compare view)
     const frameDir = join(ctx.paths.learnFrames(learnId), videoId);
     await mkdir(frameDir, { recursive: true, mode: 0o700 });
-    const keyFrames = await extractLearnKeyFrames(ctx, filePath, frameDir, chooseKeyFrameTargets(duration, sceneTimes));
+    const keyFrames = await extractLearnKeyFrames(ctx, filePath, frameDir, chooseKeyFrameTargets(duration, sceneTimes), probed.color);
     if (signal.aborted) return;
 
     updateVideoInSession(ctx, learnId, videoId, v => ({
@@ -807,10 +830,16 @@ export function deleteLearnVideo(ctx: Ctx, learnId: string, videoId: string): Le
   const updated = ctx.db.transaction(() => {
     const current = ctx.repos.learnSessions.get(learnId);
     if (!current) throw notFound(`learn session ${learnId}`);
-    if (!current.videos.some(v => v.id === videoId)) throw notFound(`video ${videoId}`);
+    const video = current.videos.find(v => v.id === videoId);
+    if (!video) throw notFound(`video ${videoId}`);
+    const look = current.styleDraft.colorLook;
+    const removed = new Set(video.keyFrames.map(frame => frame.id));
     const next = ctx.repos.learnSessions.put({
       ...current,
       videos: current.videos.filter(v => v.id !== videoId),
+      ...(look?.references && { styleDraft: { ...current.styleDraft,
+        colorLook: { ...look, references: look.references.filter(ref => !removed.has(ref.assetId)) },
+      } }),
       updatedAt: now(),
     });
     ctx.db.afterCommit(() => {
@@ -837,8 +866,10 @@ export async function extractLearnVideoFrame(
 ): Promise<Buffer> {
   const file = await resolveLearnVideoSource(ctx, learnId, videoId);
   const clampedWidth = Math.max(160, Math.min(1920, Math.round(width)));
-  return pictureLane(ctx).run(signal => ctx.render.extractFrame(file, Math.max(0, time), { width: clampedWidth, signal }),
-    { signal, thumbnail: true });
+  return pictureLane(ctx).run(async signal => {
+    const { color } = await ctx.render.probeMedia(file, signal);
+    return ctx.render.extractFrame(file, Math.max(0, time), { width: clampedWidth, signal, ...frameColor(color) });
+  }, { signal, thumbnail: true });
 }
 
 export async function extractLearnVideoClip(
@@ -1046,7 +1077,7 @@ export async function learnGraphicThumbnail(
 // Agent draft saving & atomic Publish to Library (@style + /skill)
 // ---------------------------------------------------------------------------
 
-export function applyLearnTaskDraft(ctx: Ctx, learnId: string, draft: TaskLearnDraft): LearnSession {
+export function applyLearnTaskDraft(ctx: Ctx, learnId: string, draft: TaskLearnDraft, videoIds?: string[]): LearnSession {
   const current = ctx.repos.learnSessions.get(learnId);
   if (!current) throw notFound(`learn session ${learnId}`);
 
@@ -1072,7 +1103,10 @@ export function applyLearnTaskDraft(ctx: Ctx, learnId: string, draft: TaskLearnD
       else delete nextStyle.captionStyle;
     }
     if (s.colorLook === null) delete nextStyle.colorLook;
-    else if (s.colorLook !== undefined) nextStyle.colorLook = s.colorLook;
+    else if (s.colorLook !== undefined) {
+      learnReferenceFrames(current, s.colorLook, videoIds);
+      nextStyle.colorLook = s.colorLook;
+    }
   }
 
   const nextSkill = {
@@ -1157,6 +1191,39 @@ function lastSaveOf(ctx: Ctx, session: LearnSession, style: StyleGuideRecord | u
   };
 }
 
+type PreparedStill = { asset: StyleGuideAsset; folder: string; installed?: string };
+
+/** Copy outside SQLite. Only atomic directory moves happen inside the save transaction. */
+async function withLearnStills<T>(ctx: Ctx, session: LearnSession, publish: (stills: Map<string, PreparedStill>) => T): Promise<T> {
+  const frames = learnReferenceFrames(session, session.styleDraft.colorLook);
+  const prepared = new Map<string, PreparedStill>();
+  if (session.styleGuideId && frames.size) {
+    const existing = ctx.repos.styleGuides.get(session.styleGuideId);
+    for (const asset of existing?.assets ?? []) frames.delete(asset.id);
+  }
+  if (!frames.size) return publish(prepared);
+  const staging = join(ctx.paths.styleGuidesLibrary, `.learn-${randomUUID()}`);
+  try {
+    for (const [id, videoId] of frames) {
+      const source = learnVideoKeyFramePath(ctx, session.id, videoId, id);
+      const folder = join(staging, id);
+      const name = `color-${id}.jpg`;
+      await mkdir(folder, { recursive: true, mode: 0o700 });
+      await copyFile(source, join(folder, name));
+      const { size } = await stat(join(folder, name));
+      prepared.set(id, { folder, asset: { id, name, size, mime: "image/jpeg", createdAt: now() } });
+    }
+    return publish(prepared);
+  } catch (error) {
+    for (const { installed } of prepared.values()) {
+      if (installed) rmSync(installed, { recursive: true, force: true });
+    }
+    throw error;
+  } finally {
+    await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 export async function saveLearnSessionToLibrary(
   ctx: Ctx,
   user: User,
@@ -1173,7 +1240,7 @@ export async function saveLearnSessionToLibrary(
   }
   const slug = parsedSlug.data;
 
-  const { learnSession, styleGuide, skill, copyPreview } = ctx.db.transaction(() => {
+  const publish = ctx.db.transaction((stills: Map<string, PreparedStill>) => {
     const current = ctx.repos.learnSessions.get(learnId);
     if (!current) throw notFound(`learn session ${learnId}`);
 
@@ -1207,8 +1274,18 @@ export async function saveLearnSessionToLibrary(
     // Saved before: what Learn changed since comes over, and what the editor changed there since stays.
     const before = lastSaveOf(ctx, current, existingStyle, existingSkill, learnStyle);
     const style = existingStyle ? mergeLearnStyle(before.style, existingStyle, learnStyle) : learnStyle;
+    const assets = [...(existingStyle?.assets ?? [])];
+    const additions: PreparedStill[] = [];
+    for (const { assetId } of style.colorLook?.references ?? []) {
+      if (assets.some(a => a.id === assetId)) continue;
+      const still = stills.get(assetId);
+      if (!still) throw conflict("learn_draft_changed", "The color references changed while saving. Save the study again.");
+      assets.push(still.asset);
+      additions.push(still);
+    }
     const savedStyle = existingStyle
       ? updateStyleGuide(ctx, user, existingStyle, {
+          assets,
           name: slug,
           description: style.description,
           instructions: style.instructions,
@@ -1218,7 +1295,7 @@ export async function saveLearnSessionToLibrary(
           captionStyle: style.captionStyle ?? null,
           colorLook: style.colorLook ?? null,
         })
-      : createStyleGuide(ctx, user, { name: slug, ...style }, { source: `learn:${current.id}` });
+      : createStyleGuide(ctx, user, { name: slug, ...style }, { source: `learn:${current.id}`, assets });
 
     let savedSkill: Skill;
     if (existingSkill) {
@@ -1251,9 +1328,17 @@ export async function saveLearnSessionToLibrary(
       lastSave: { style: { ...learnStyle, preview: copyPreview ? before.style.preview : s.preview }, skill: learnSkill },
       updatedAt: savedAt,
     });
+    for (const still of additions) {
+      const directory = ctx.paths.styleGuideAssets(savedStyle.id);
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      const target = join(directory, still.asset.id);
+      renameSync(still.folder, target);
+      still.installed = target;
+    }
     ctx.bus.publish({ type: "learn_session.updated", learnSession: updatedSession });
     return { learnSession: updatedSession, styleGuide: savedStyle, skill: savedSkill, copyPreview };
-  }, "immediate")();
+  }, "immediate");
+  const { learnSession, styleGuide, skill, copyPreview } = await withLearnStills(ctx, initial, publish);
 
   // Copy rendered 16:9 preview from the Learn session to the saved Style guide so it appears immediately on the Style card.
   const learnPreviewDir = ctx.paths.learnPreview(learnId);

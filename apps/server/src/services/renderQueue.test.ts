@@ -13,6 +13,7 @@ import { scarletRenderAdapter } from "../render/scarletRender.js";
 import { OpenAIProvider } from "../transcribe/openai.js";
 import { editorFirst } from "./editorFirst.js";
 import * as machine from "./machine.js";
+import * as memory from "./scarletMemory.js";
 import { requestCutPlaybackFile } from "./playback.js";
 import { previewIdentity, previewPictures } from "./previewPictures.js";
 import { computeRenderContentKey } from "./renderKeys.js";
@@ -2143,6 +2144,48 @@ it("waits for the interrupted export to close before spending the one low-disk c
   expect(ctx.repos.renders.get(job.id)?.state).toBe("done");
 });
 
+it("cleans up only on sustained or critical readings, and ignores late measurements after recovery", async () => {
+  const { ctx } = workspace;
+  await settle();
+  const gb = 1024 ** 3;
+  const usage = { scarletBytes: 2 * gb, totalBytes: 16 * gb };
+  const release = vi.spyOn(memory, "releaseIdleHelpers").mockReturnValue(true);
+  const measure = vi.spyOn(memory, "scarletMemory").mockResolvedValue(usage);
+  const available = vi.spyOn(machine, "availableMemory").mockReturnValue(gb);
+  const limits = vi.mocked(machine.effectiveRenderLimits).mockReturnValue({ concurrency: 2, burst: 0, lowMemory: true });
+  const report = vi.fn();
+  ctx.bus.on("resources.changed", report);
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const tick = async () => { ctx.renders.onMemoryChange(); await settle(); };
+  await tick();
+  expect(release).not.toHaveBeenCalled();
+  clock.mockReturnValue(now + 8_000);
+  await tick();
+  expect(release).toHaveBeenCalledOnce();
+  expect(report).toHaveBeenLastCalledWith({ memory: "low", memoryUsage: usage, releasedIdleHelpers: true });
+  vi.mocked(libraryDisk).mockResolvedValue({ freeBytes: 8 * gb, totalBytes: 32 * gb, low: true });
+  await tick();
+  expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ memoryUsage: usage, releasedIdleHelpers: true, disk: expect.anything() }));
+  expect(measure).toHaveBeenCalledOnce();
+  available.mockReturnValue(undefined);
+  limits.mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
+  await tick();
+  expect(release).toHaveBeenCalledOnce();
+  available.mockReturnValue(gb / 2);
+  let finish!: (result: typeof usage) => void;
+  measure.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await tick();
+  expect(release).toHaveBeenCalledTimes(2);
+  limits.mockReturnValue({ concurrency: 4, burst: 1, lowMemory: false });
+  vi.mocked(libraryDisk).mockResolvedValue({ freeBytes: 12 * gb, totalBytes: 32 * gb, low: false });
+  await tick();
+  finish({ ...usage, scarletBytes: gb });
+  await settle();
+  expect(ctx.renders.resourceSnapshot()).toEqual({});
+  ctx.bus.off("resources.changed", report);
+});
+
 it("reports measured memory and disk pressure independently without pruning an idle library", async () => {
   const { ctx } = workspace;
   await settle();
@@ -2156,6 +2199,7 @@ it("reports measured memory and disk pressure independently without pruning an i
   await tick();
   const disk = { level: "low", freeBytes: 8 * gb, criticalBytes: 4 * gb };
   expect(report.mock.calls).toEqual([[{ disk }]]);
+  vi.spyOn(memory, "scarletMemory").mockResolvedValue(undefined);
   // The Mac's first sample can be pending. Only a measured shortage should warn the editor.
   available.mockReturnValue(gb / 2);
   await tick();

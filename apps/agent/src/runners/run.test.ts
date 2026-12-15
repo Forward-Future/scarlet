@@ -32,6 +32,9 @@ printf '%s' "$MCP_TOOL_TIMEOUT" > "$FAKE_DIR/tool-timeout"
 printf '%s' "$ENABLE_PROMPT_CACHING_1H" > "$FAKE_DIR/cache-1h"
 prev=""
 for a in "$@"; do
+  if [ -n "$FAKE_NO_SANDBOX" ]; then
+    case "$a" in *Bash*) echo "sandbox unavailable" >&2; exit 1 ;; esac
+  fi
   if [ "$prev" = "--output-last-message" ] && [ -n "$FAKE_LAST" ]; then printf '%s' "$FAKE_LAST" > "$a"; fi
   prev="$a"
 done
@@ -105,7 +108,7 @@ rl.on("line", line => {
     return resume();
   }
   // agy 1.5 says it takes the session's own system prompt (systemPrompt.append).
-  if (method === "initialize") return send({ id, result: { protocolVersion: 1, agentCapabilities: process.env.FAKE_ACP_NO_PROMPT_META ? {} : { _meta: { antigravity: { systemPrompt: { append: true } } } } } });
+  if (method === "initialize") return send({ id, result: { protocolVersion: 1, agentCapabilities: process.env.FAKE_ACP_NO_PROMPT_META ? {} : { promptCapabilities: { image: true }, _meta: { antigravity: { systemPrompt: { append: true } } } } } });
   if (method === "authenticate") return send({ id, result: {} });
   if (method === "session/new" || method === "session/resume") {
     const failTimes = Number(process.env.FAKE_ACP_FAIL_AUTH_TIMES || "0");
@@ -330,6 +333,24 @@ const claudeQuestion = [
 ];
 
 describe("runClaude", { timeout: 20_000 }, () => {
+  it.each([undefined, "bmV3"])("uses the no-shell prompt's picture on retry (%s)", async promptJpeg => {
+    const promptWithoutShell = vi.fn(async () => ({ systemPrompt: "Changed", instruction: "Current cut", ...(promptJpeg && { promptJpeg }) }));
+    const { result, args, stdin } = await run(runClaude, { lines: [claudeInit, claudeText("m1", "Done")] }, {
+      workspace: { readDirs: [] }, promptJpeg: "b2xk", promptWithoutShell, env: { FAKE_NO_SANDBOX: "1" },
+    });
+    expect(result.ok).toBe(true);
+    expect(promptWithoutShell).toHaveBeenCalledOnce();
+    if (promptJpeg) {
+      expect(JSON.parse(await stdin()).message.content).toEqual([
+        { type: "text", text: "Current cut" },
+        { type: "image", source: { type: "base64", media_type: "image/jpeg", data: promptJpeg } },
+      ]);
+    } else {
+      expect(await args()).not.toContain("--input-format");
+      expect(await stdin()).toBe("Current cut");
+    }
+  });
+
   it("writes its private control files, sends the request on stdin and reports the result with its session and tokens", async () => {
     const { result, events, cwd, args, stdin } = await run(runClaude, {
       lines: [
@@ -588,7 +609,7 @@ describe.skipIf(process.platform === "win32")("runCodex App Server", { timeout: 
         notification("item/completed", { item: { type: "agentMessage", id: "msg2", phase: "commentary", text: "Saving." } }),
         notification("turn/completed", { turn: { id: "turn1", status: "completed" } }),
       ],
-    }, { model: "gpt-5", serviceTier: "fast", plan: true, onUsage(usage) { snapshots.push(usage); observed.push(usage.inputTokens); },
+    }, { model: "gpt-5", serviceTier: "fast", plan: true, promptJpeg: "b3BlbmluZw==", onUsage(usage) { snapshots.push(usage); observed.push(usage.inputTokens); },
       onEvent(event) { observed.push(event.type); } });
     expect(observed).toEqual(["log", 4, "tool", "plan", 14, "log", "log", "result", "log"]);
     expect(snapshots).toEqual([4, 14].map(inputTokens => ({ model: "gpt-5", inputTokens, cacheReadTokens: 4, cacheWriteTokens: 2,
@@ -601,7 +622,9 @@ describe.skipIf(process.platform === "win32")("runCodex App Server", { timeout: 
     expect(requests[0].params.capabilities).toEqual({ experimentalApi: true, requestAttestation: false });
     expect(requests[2].params).toEqual({ ephemeral: false, model: "gpt-5", serviceTier: "fast", developerInstructions: "SYS" });
     expect(result.sessionId).toBe("t1");
-    expect(requests[3].params).toEqual({ threadId: "t1", input: [{ type: "text", text: "Make the first cut", text_elements: [] }] });
+    expect(requests[3].params).toEqual({ threadId: "t1", input: [
+      { type: "text", text: "Make the first cut", text_elements: [] }, { type: "image", url: "data:image/jpeg;base64,b3BlbmluZw==" },
+    ] });
     expect(await server()).toBe("http://localhost:4000");
     expect(await args()).toEqual(expect.arrayContaining(["app-server", "project_root_markers=[]", "project_doc_max_bytes=0", "tools.update_plan.enabled=true", 'default_permissions="scarlet"']));
     expect((await args()).join("\n")).not.toContain("agent-token");
@@ -682,7 +705,7 @@ describe.skipIf(process.platform === "win32")("runCodex App Server", { timeout: 
 
   it("keeps shell tools disabled through the fallback thread and a further exec fallback", async () => {
     const prompt = { systemPrompt: "SYS without a shell", instruction: "Cut without a shell" };
-    const opts = { promptWithoutShell: vi.fn(async () => prompt), env: { FAKE_MXC: "unavailable" } };
+    const opts = { promptJpeg: "b2xk", promptWithoutShell: vi.fn(async () => prompt), env: { FAKE_MXC: "unavailable" } };
     const server = await run(runCodex, { appServer: true, lines: [
       notification("turn/completed", { turn: { id: "turn1", status: "completed" } }),
     ] }, opts);
@@ -692,6 +715,7 @@ describe.skipIf(process.platform === "win32")("runCodex App Server", { timeout: 
       { ephemeral: false, developerInstructions: "SYS" }, { ephemeral: false, environments: [], developerInstructions: prompt.systemPrompt },
     ]);
     expect(requests.at(-1)).toMatchObject({ method: "turn/start", params: { environments: [], input: [{ text: prompt.instruction }] } });
+    expect(requests.at(-1).params.input).toHaveLength(1);
 
     const exec = await run(runCodex, { appServer: true, lines: [message("Recovered"), completed] },
       { ...opts, env: { FAKE_MXC: "reject-fallback" } });
@@ -876,7 +900,7 @@ describe("runGemini", { timeout: 20_000 }, () => {
         upd({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "captions." } }),
         upd({ sessionUpdate: "usage_update", usage: { inputTokens: 100, cachedReadTokens: 40, outputTokens: 9 } }),
       ],
-    }, { agent: "gemini", model: "gemini-2.5-flash", effort: "high", refusedTool: "{tool} was refused. Carry on." });
+    }, { agent: "gemini", model: "gemini-2.5-flash", effort: "high", promptJpeg: "b3BlbmluZw==", refusedTool: "{tool} was refused. Carry on." });
 
     expect(result).toEqual({
       ok: true,
@@ -909,6 +933,9 @@ describe("runGemini", { timeout: 20_000 }, () => {
       "session/prompt",
     ]);
     expect(sent.find((m) => m.method === "session/new")?.params).toMatchObject({ _meta: { antigravity: { systemPrompt: { append: "SYS" } } } });
+    const opening = sent.filter((m) => m.method === "session/prompt");
+    expect(opening[0]?.params.prompt[1]).toEqual({ type: "image", data: "b3BlbmluZw==", mimeType: "image/jpeg" });
+    expect(opening[1]?.params.prompt).toHaveLength(1);
     expect(JSON.stringify(sent.filter((m) => m.method === "session/prompt").at(-1))).toContain("bash was refused. Carry on.");
     // Allowed Scarlet MCP tool, denied built-in bash tool.
     expect(sent.find((m) => m.id === 99)).toMatchObject({ result: { outcome: { outcome: "selected", optionId: "allow1" } } });

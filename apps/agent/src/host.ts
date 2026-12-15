@@ -24,7 +24,7 @@ import { codexHomeDir } from "./runners/codex.js";
 import { geminiDir } from "./runners/geminiAcp.js";
 import { addUsage } from "./runners/usage.js";
 import { errMsg, mcpEnv, nodeExecutable, resolveMcpCliPath } from "./runners/spawn.js";
-import { DEFAULT_STALL_MS, isAuthError, plainAuthError, type McpSpec, type RunAgentFn, type RunAgentResult, type RunnerEvent, type Workspace } from "./runners/types.js";
+import { DEFAULT_STALL_MS, isAuthError, plainAuthError, type McpSpec, type RunAgentFn, type RunAgentResult, type RunPrompt, type RunnerEvent, type Workspace } from "./runners/types.js";
 import { promptTimeLimit, stalledReason, timedOutReason } from "./runLimits.js";
 import { claudeConfigDir, pruneTaskDirs, removeClaudeSessions, removeControlFiles, removeTokenFiles } from "./taskDirs.js";
 import { TaskCompletions, type Completion } from "./taskCompletions.js";
@@ -83,9 +83,7 @@ interface RunningTask {
   cwd?: string;
 }
 
-interface Prepared {
-  systemPrompt: string;
-  instruction: string;
+interface Prepared extends RunPrompt {
   /** CLI session to continue with the instruction (the editor's answer or warm follow-up). */
   resumeSession?: string;
   /** Request extended (1-hour) prompt-cache TTL on harnesses that support it. */
@@ -99,7 +97,7 @@ interface Prepared {
   /** The harness's own shell, file and web tools, for a request (`workspace` on the engine's prompt). */
   workspace: boolean;
   /** The same prompt for the run relaunched without its harness's shell. */
-  promptWithoutShell: () => Promise<{ systemPrompt: string; instruction: string }>;
+  promptWithoutShell: () => Promise<RunPrompt>;
   cwd: string;
   mcp: McpSpec;
 }
@@ -774,6 +772,7 @@ export class AgentHost {
       serviceTier: task.serviceTier,
       systemPrompt: p.systemPrompt,
       instruction: p.instruction,
+      promptJpeg: p.promptJpeg,
       resumeSession: p.resumeSession,
       extendedCacheTtl: p.extendedCacheTtl,
       plan: p.plan,
@@ -958,8 +957,7 @@ export class AgentHost {
     const runningEntry = this.running.get(task.id);
     if (runningEntry && (!signal || runningEntry.controller.signal === signal)) runningEntry.cwd = cwd;
     this.cancelWarmCleanup(cwd);
-    const promptWithoutShell = () => this.client.taskPrompt(task.id, { ...promptOptions, workDir: artifacts, shell: false })
-      .then(({ systemPrompt, instruction }) => ({ systemPrompt, instruction }));
+    const promptWithoutShell = () => this.client.taskPrompt(task.id, { ...promptOptions, workDir: artifacts, shell: false });
     const { systemPrompt, instruction, resumeSession, plan } = prompt;
     const extendedCacheTtl = (prompt as { extendedCacheTtl?: unknown }).extendedCacheTtl === true ? true : undefined;
     // Read with care: an engine from before it had the words leaves them out.
@@ -985,7 +983,7 @@ export class AgentHost {
         SCARLET_WORKDIR: artifacts,
       }),
     };
-    return { systemPrompt, instruction, resumeSession, extendedCacheTtl, plan, helperTools, refusedTool, workspace, promptWithoutShell, cwd, mcp };
+    return { systemPrompt, instruction, promptJpeg: prompt.promptJpeg, resumeSession, extendedCacheTtl, plan, helperTools, refusedTool, workspace, promptWithoutShell, cwd, mcp };
   }
 }
 

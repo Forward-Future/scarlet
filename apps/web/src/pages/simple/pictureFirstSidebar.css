@@ -2,26 +2,22 @@
 [data-workspace] .simple-rail > .simple-header {
   container: workspace-header / inline-size;
   flex: none;
-  flex-wrap: wrap;
-  align-content: center;
-  row-gap: 0;
-  min-height: 48px;
   border-bottom: 0;
 }
 [data-workspace] .simple-rail > .simple-header:has([aria-expanded="true"]) { z-index: 40; }
 [data-workspace] .simple-header .simple-tools {
   flex: 1 1 0;
   justify-content: flex-end;
-  min-height: 48px;
+  min-height: var(--top-row);
 }
 /* Problems sit at the leading edge of the right-aligned tools. Opening the details never moves the list. */
-[data-workspace] .computer-problems { display: flex; flex: none; }
-[data-workspace] .computer-problems > button { color: var(--color-warn); }
+[data-workspace] .header-notice { display: flex; flex: none; }
+[data-workspace] .header-notice > button { color: var(--color-warn); }
 [data-workspace] .computer-problems.is-critical > button { color: var(--color-bg); background: var(--color-warn); }
-[data-workspace] .computer-problems:not(.is-critical) > button[aria-expanded="true"] { background: var(--color-raised); }
-[data-workspace] .computer-problems-panel {
+[data-workspace] .header-notice:not(.is-critical) > button[aria-expanded="true"] { background: var(--color-raised); }
+[data-workspace] .header-notice-panel {
   position: absolute;
-  top: 46px;
+  top: calc(var(--top-row) - 2px);
   right: 12px;
   width: min(300px, 100% - 24px);
   padding: 12px 14px;
@@ -35,40 +31,43 @@
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
-[data-workspace] .computer-problems-panel strong { display: block; margin-bottom: 3px; font-weight: 500; color: var(--color-warn); }
-/* Keep all six header tools reachable even beside the Mac window buttons at 70% zoom. */
+[data-workspace] .computer-problems .header-notice-panel p { white-space: pre-line; }
+[data-workspace] .header-notice-panel strong { display: block; margin-bottom: 3px; font-weight: 500; color: var(--color-warn); }
+[data-workspace] .simple-connection.is-offline :is(button.btn-icon, strong) { color: var(--color-bad); }
+[data-workspace] .simple-connection .reconnect { margin-top: 8px; flex-wrap: wrap; }
+[data-workspace] .simple-connection .reconnect-note { white-space: normal; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: no-preference) {
+  [data-workspace] .simple-connection:is(.is-connecting, :has(.reconnect button:disabled)) > button svg {
+    animation: scarlet-sync-spin 1.2s linear infinite;
+  }
+}
+/* Allow for both warnings, a pending update and the Mac window buttons at 70% zoom. */
 @container workspace-header (width < 285px) {
-  [data-workspace] .simple-tools:has(.computer-problems) {
-    --tool-width: clamp(22px, (100cqi - 36px) / 6, 32px);
+  [data-workspace] .simple-tools:has(.header-notice) {
+    --tool-width: min(32px, (100cqi - 40px) / 5);
+  }
+  [data-workspace] .simple-tools:has(.header-notice):has(> :nth-child(6)) {
+    --tool-width: min(32px, (100cqi - 32px) / 6);
     gap: 0;
   }
-  [data-workspace] .simple-tools:has(.computer-problems) :is(.simple-more, .update-trigger, .simple-model, .simple-media:not(.is-busy)),
-  [data-workspace] .simple-tools:has(.computer-problems) > div > .btn-icon {
+  [data-workspace] .simple-tools:has(.header-notice):has(> :nth-child(7)) { --tool-width: min(32px, (100cqi - 32px) / 7); }
+  [data-workspace] .simple-tools:has(.header-notice) :is(.simple-more, .update-trigger, .simple-model, .simple-media:not(.is-busy)),
+  [data-workspace] .simple-tools:has(.header-notice) > div > .btn-icon {
     width: var(--tool-width);
     min-width: var(--tool-width);
     padding-inline: 0;
     justify-content: center;
   }
-  [data-workspace] .simple-tools:has(.computer-problems) > div:has(> .simple-model),
-  [data-workspace] .simple-tools:has(.computer-problems) > .simple-media.is-busy { min-width: var(--tool-width); }
+  [data-workspace] .simple-tools:has(.header-notice) > div:has(> .simple-model),
+  [data-workspace] .simple-tools:has(.header-notice) > .simple-media.is-busy { min-width: var(--tool-width); }
 }
 @container media-activities (width < 43px) {
-  .media-activity > svg { display: none; }
+  .media-activity > svg, .media-activity:not(:only-child) > svg { display: none; }
 }
 @container media-activities (width < 30px) {
   .media-activity-percent { display: none; }
   .simple-media .media-activity .progress-line { inset: auto 0 -10px -17px; }
 }
-[data-workspace] .simple-connection {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  order: 2;
-  flex: 1 0 100%;
-  min-width: 0;
-  padding-bottom: 8px;
-}
-[data-workspace] .simple-connection:empty { display: none; }
 
 /* All rows retain their second line, including live work, while the active edit alone gets an amber edge. */
 [data-workspace] .simple-rail .review-rail-list { padding: 0 6px 12px 11px; }

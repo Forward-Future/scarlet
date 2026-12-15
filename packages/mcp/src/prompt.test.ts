@@ -201,6 +201,28 @@ describe("an editing prompt", () => {
   const base = { project: { project, timeline: emptyTimeline(project.id) }, skills: [] };
   const task = (context: Record<string, unknown>) => ({ kind: "edit" as const, instruction: "  Tighten this.  ", agent: "claude", context });
 
+  it("keeps full playback separate from permission to edit unrelated dialogue after a picture request", () => {
+    const asked = "Make the footage look great.";
+    const completedWork = "Brightened the studio footage while preserving shadow detail.";
+    const version = "studio-cut";
+    const review = buildSystemPrompt({ ...base, capabilities: { images: true, audio: false, files: true, videoFiles: true, audioFiles: true },
+      watchReviewCheck: { asked, version, duration: 60, watches: [], appliedEdits: [], todos: [], final: {
+        scope: [{ start: 0, end: 60 }], joins: [15], madeByRequest: ["grade"], closingCheckLeft: [], editorNotes: [],
+        skills: [], styles: [], graphics: [], recordings: [],
+      } } });
+    expect(review).toContain("Hear every join");
+    expect(review).toContain("Watch it end to end");
+    expect(review).toContain("When dialogue is in scope");
+    expect(review).not.toContain("A missed stumble, false start or repeated word goes to repair.");
+    const { contextMessage } = buildPromptParts({ ...base, task: task({ reviewRepair: {
+      reviewId: "check", asked, version, answers: [], completedWork, findings: [{ start: 15, check: "A phrase repeats." }],
+    } }) });
+    expect(contextMessage).toContain(asked);
+    expect(contextMessage).toContain(completedWork);
+    expect(contextMessage).toContain("leave existing speech and cuts intact");
+    expect(contextMessage).toContain("problems introduced by the edit");
+  });
+
   it("gives the repair only the reported work and the editor’s decisions, even after a first cut", () => {
     const reviewRepair = {
       reviewId: "review-1", version: "reviewed-version", asked: "Tighten the interview.",

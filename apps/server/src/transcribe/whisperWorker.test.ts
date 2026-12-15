@@ -193,3 +193,14 @@ it("pre-warms an editor helper for the first dictation, refreshes its idle timer
   expect(second.pid).toBe(first.pid);
   expect(second.served).toBe(2);
 });
+
+it("frees an idle model without stopping a reading, then reloads it on demand", async () => {
+  const reading = read("late.wav");
+  expect(whisperWorker.releaseIdle()).toBe(false);
+  const first = await reading;
+  expect(whisperWorker.releaseIdle()).toBe(true);
+  expect(whisperWorker.releaseIdle()).toBe(false);
+  const second = await read("next.wav");
+  expect(second.pid).not.toBe(first.pid);
+  expect(await exited(first.pid)).toBe(true);
+});

@@ -20,7 +20,7 @@ function Dot({ tone, pulse = false }: { tone: Tone; pulse?: boolean }) {
  * Live connection to Scarlet (it pushes previews, progress and notes). Invisible while healthy; says what is wrong, in words, when it is not.
  * A short grace period hides the normal connect-on-startup blip.
  */
-export function ConnectionStatus() {
+export function useConnectionNotice() {
   const ws = useUiStore((s) => s.wsStatus);
   const [visible, setVisible] = useState(false);
 
@@ -40,14 +40,25 @@ export function ConnectionStatus() {
   // A project open from another computer stays on screen when that computer goes offline, with Reconnect beside this.
   const reconnect = activeDevice && !reconnecting
     ? <ReconnectButton device={activeDevice} name={deviceName(activeDevice)} onReconnected={reconnectRealtime} /> : null;
+  return {
+    reconnecting, reconnect,
+    message: reconnecting ? "Reconnecting to Scarlet…" : "Offline: live updates paused",
+    detail: "Live updates are paused. Your work is saved either way.",
+  };
+}
+
+export function ConnectionStatus() {
+  const notice = useConnectionNotice();
+  if (!notice) return null;
+  const { reconnecting, message, detail, reconnect } = notice;
   return (<>
     <span
       role="status"
       className={`inline-flex min-w-0 max-w-full items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 text-[12px] ${reconnecting ? "bg-warn/10 text-warn" : "bg-bad/10 text-bad"}`}
-      title="Live updates are paused. Your work is saved either way."
+      title={detail}
     >
       <Dot tone={reconnecting ? "warn" : "bad"} pulse={reconnecting} />
-      <span className="truncate">{reconnecting ? "Reconnecting to Scarlet…" : "Offline: live updates paused"}</span>
+      <span className="truncate">{message}</span>
     </span>
     {reconnect}
   </>);

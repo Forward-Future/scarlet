@@ -10,6 +10,8 @@
 #include <deque>
 #include <fcntl.h>
 #include <iostream>
+#include <libproc.h>
+#include <sys/resource.h>
 #include <string>
 #include <sys/clonefile.h>
 #include <sys/stat.h>
@@ -819,7 +821,26 @@ static int cloneVideo(const char *source, const char *destination) {
     return cloned ? 0 : 1;
 }
 
+// Resident size misses compressed model weights precisely when memory runs short.
+// Read only the processes selected by the engine, without starting a renderer.
+static int memoryFootprint(int count, char **pids) {
+    uint64_t bytes = 0;
+    for (int i = 0; i < count; ++i) {
+        char *end = nullptr;
+        const long pid = strtol(pids[i], &end, 10);
+        if (*end || pid <= 0 || pid > INT_MAX) return 1;
+        rusage_info_v0 usage = {};
+        if (proc_pid_rusage((int)pid, RUSAGE_INFO_V0, (rusage_info_t *)&usage) == 0)
+            bytes += usage.ri_phys_footprint;
+        else if (i == 0) return 1; // The engine must be readable. A helper may already have exited.
+    }
+    std::cout << bytes << std::endl;
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc > 2 && std::strcmp(argv[1], "--memory-footprint") == 0)
+        return memoryFootprint(argc - 2, argv + 2);
     if (argc > 1 && std::strcmp(argv[1], "--clone-video") == 0)
         return argc == 4 ? cloneVideo(argv[2], argv[3]) : 1;
     signal(SIGPIPE, SIG_IGN);

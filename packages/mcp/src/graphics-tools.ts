@@ -847,7 +847,7 @@ export function registerGraphics(deps: GraphicsDeps) {
 
   tool(
     "style_guide_get",
-    "List library styles and starter sounds, or pass styleGuideId or name for the rules, graphics, captions, transitions and sounds. Add graphicId to inspect one template’s settings and editable slots. Render directly with graphic_render using styleGuideId, graphicId and fields. HTML is omitted unless requested.",
+    "Read styles and starter sounds. Pass styleGuideId or name for the rules, graphics, captions, transitions, sounds and colorLook. Saved reference pictures use styleGuideId and the assetId in colorLook.references for attachment_read or color_match. Add graphicId to inspect one template’s settings and editable slots. Render directly with graphic_render using styleGuideId, graphicId and fields. HTML is omitted unless requested.",
     {
       styleGuideId: z.string().optional().describe("Style guide id to read"),
       name: z.string().optional().describe("Style guide slug (with or without leading @) to read"),
@@ -873,6 +873,7 @@ export function registerGraphics(deps: GraphicsDeps) {
       };
       const formatGuide = (g: StyleGuideRecord) => {
         const lutAsset = g.colorLook?.lutAssetId ? g.assets.find(a => a.id === g.colorLook!.lutAssetId) : undefined;
+        const lutFile = lutAsset && `${g.id}/assets/${lutAsset.id}/${lutAsset.name}`;
         return {
           id: g.id,
           name: g.name,
@@ -886,7 +887,10 @@ export function registerGraphics(deps: GraphicsDeps) {
           ...(g.colorLook && {
             colorLook: {
               ...g.colorLook,
-              ...(lutAsset && { lutFile: `${g.id}/assets/${lutAsset.id}/${lutAsset.name}` }),
+              ...(lutFile && { lutFile }),
+              ...(lutFile && g.colorLook.lutPurpose && {
+                lutEffect: { type: "lut", enabled: true, params: { file: lutFile, look: g.colorLook.lutPurpose === "look" } },
+              }),
             },
           }),
           assets: g.assets,
@@ -1054,7 +1058,7 @@ export function registerGraphics(deps: GraphicsDeps) {
     tool(
       "style_guide_update",
       "Save updates to this style guide: its one-line description, visual graphics rules (instructions), optional structured captionStyle, preferred transitions (built-in types or type \"sting\" linked to a graphicId, with optional paired soundId), reusable graphics (uploaded stings, overlays/corner bugs, intros, outros via assetId, or HTML motion graphics via html and editableText), sound effects (built-in starters or attached audio assets with volumeDb and usageRule), and/or saved camera colorLook (adjustments and/or attached .cube/.3dl lutAssetId). Omitted sections stay as they are; pass colorLook: null to clear the saved color look. " +
-        "transitions, graphics and sounds each replace the whole list: include the items to keep beside your changes, each with a short stable id (such as tr_push, gfx_sting or sfx_whoosh). For existing graphics you are keeping unchanged, you may omit html and Scarlet preserves their saved HTML. A graphic is a file attached to this guide (assetId, with kind \"graphic\" | \"overlay\" | \"sting\" | \"intro\" | \"outro\", optional placement and volumeDb) or complete HTML/CSS (html, with editableText true when words change per video — mark editable text elements with data-slot=\"name\" and multi-line containers with data-slot-lines=\"name\" so Scarlet can fill them server-side without redrawing). A sound is a built-in starter (source \"builtin\", builtInId) or an audio file attached to this guide (source \"asset\", assetId); a transition pairs a sound by soundId (\"builtin:<slug>\" or a saved sound's id) or plays a sting by setting type \"sting\" and graphicId. A look file attached to this guide goes in colorLook as lutAssetId, with lutName. captionStyle is what captions_generate applies for this guide, so a guide that sets the look of captions fills it in.",
+        "transitions, graphics and sounds each replace the whole list: include the items to keep beside your changes, each with a short stable id (such as tr_push, gfx_sting or sfx_whoosh). For existing graphics you are keeping unchanged, you may omit html and Scarlet preserves their saved HTML. A graphic is a file attached to this guide (assetId, with kind \"graphic\" | \"overlay\" | \"sting\" | \"intro\" | \"outro\", optional placement and volumeDb) or complete HTML/CSS (html, with editableText true when words change per video — mark editable text elements with data-slot=\"name\" and multi-line containers with data-slot-lines=\"name\" so Scarlet can fill them server-side without redrawing). A sound is a built-in starter (source \"builtin\", builtInId) or an audio file attached to this guide (source \"asset\", assetId); a transition pairs a sound by soundId (\"builtin:<slug>\" or a saved sound's id) or plays a sting by setting type \"sting\" and graphicId. A look file attached to this guide goes in colorLook as lutAssetId, with lutName and lutPurpose (look after camera conversion, conversion if the file itself converts Log). colorLook replaces the whole section. Keep its wanted fields, including grade and references (up to 8 attached JPEG or PNG assetIds with optional labels). captionStyle is what captions_generate applies for this guide, so a guide that sets the look of captions fills it in.",
       TaskStyleGuideDraft.shape,
       async ({ description, instructions, captionStyle, transitions, graphics, sounds, colorLook }) => {
         if (description === undefined && instructions === undefined && captionStyle === undefined && transitions === undefined && graphics === undefined && sounds === undefined && colorLook === undefined) {

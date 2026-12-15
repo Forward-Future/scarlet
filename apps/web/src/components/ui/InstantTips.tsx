@@ -2,6 +2,7 @@ import { PageCovered } from "../../lib/pageVisibility";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { keyboardFocused } from "../../lib/focusRing";
+import { roomAbove } from "../../lib/titleBar";
 
 /** `el` carries the name (its `title`); `host` is the control the pointer or the keyboard is on, which the note hangs from. */
 interface Shown { el: HTMLElement; host: HTMLElement; tip: string }
@@ -29,7 +30,7 @@ export function InstantTips({ within, except }: { within: string; except?: strin
   const covered = useContext(PageCovered);
   useEffect(() => {
     if (covered) return;
-    const named = `${within} :is(${CONTROL}, .edit-version, .queue-next, .monitor-source)[title], ${within} :is(button, [role="button"]):not([title]) > [title]:only-child`;
+    const named = `${within} :is(${CONTROL}, .edit-version, .queue-next, .review-work-step, .monitor-source)[title], ${within} :is(button, [role="button"]):not([title]) > [title]:only-child`;
     const left = (el: Element) => (except ? el.matches(except) : false) || el.closest("dialog") !== null;
     let current: Shown | undefined;
     let byKeyboard = false;
@@ -94,7 +95,9 @@ export function InstantTips({ within, except }: { within: string; except?: strin
       if (!(e.target instanceof HTMLElement) || !keyboardFocused(e.target)) return;
       if (current?.host === e.target) { byKeyboard = true; return; }
       const face = e.target.childElementCount === 1 ? e.target.firstElementChild : null;
-      const el = e.target.matches(named) ? e.target : face instanceof HTMLElement && face.matches(named) ? face : null;
+      const status = e.target.matches(CONTROL) ? e.target.querySelector<HTMLElement>(".review-work-step[title]") : null;
+      const el = e.target.matches(named) ? e.target : face instanceof HTMLElement && face.matches(named) ? face
+        : status?.matches(named) ? status : null;
       if (!el || left(el)) return;
       show(el);
       byKeyboard = true;
@@ -122,13 +125,14 @@ export function InstantTips({ within, except }: { within: string; except?: strin
       // A control that leaves (the card moves on to the next edit) or turns off takes its note with it. So does one
       // whose press opened a dialog, which is drawn over the page and the note.
       const dialog = document.querySelector("dialog[open]:not(.is-non-modal)");
-      if (!shown.host.isConnected || (shown.host as HTMLButtonElement).disabled || (dialog && !dialog.contains(shown.host))) { hideRef.current(); return; }
+      if (!shown.el.isConnected || !shown.host.isConnected || (shown.host as HTMLButtonElement).disabled || (dialog && !dialog.contains(shown.host))) { hideRef.current(); return; }
       if (panel) {
         const box = shown.host.getBoundingClientRect();
         const { offsetHeight: height, offsetWidth: width } = panel;
         const above = box.top - 6 - height;
-        panel.style.top = `${above >= 8 ? above : Math.min(box.bottom + 6, window.innerHeight - height - 8)}px`;
-        panel.style.left = `${Math.max(8, Math.min(box.left + box.width / 2 - width / 2, window.innerWidth - width - 8))}px`;
+        const left = Math.max(8, Math.min(box.left + box.width / 2 - width / 2, window.innerWidth - width - 8));
+        panel.style.top = `${roomAbove(above, left) ? above : Math.min(box.bottom + 6, window.innerHeight - height - 8)}px`;
+        panel.style.left = `${left}px`;
       }
       frame = requestAnimationFrame(place);
     };

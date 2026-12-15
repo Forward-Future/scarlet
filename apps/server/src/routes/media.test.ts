@@ -1156,6 +1156,7 @@ it("detects missing linked media dynamically and relinks moved files safely", as
     expect((await api("GET", `/media/${media.id}/frame?t=0.2&w=160`)).status).toBe(200);
     expect((await storageProjects(ctx)).find(p => p.id === project.id)?.missingSource).toBe(false);
   } finally {
+    await settle(); // Relinking can still be reading sample frames from the external file.
     rmSync(external, { recursive: true, force: true });
   }
 });
@@ -1212,6 +1213,7 @@ it("refuses to locate a missing file with a different recording, and says how th
     const located = await locate(take, savedAgain);
     expect(located).toMatchObject({ status: 200, media: { path: realpathSync.native(savedAgain) } });
   } finally {
+    await settle(); // Relinking can still be reading sample frames from the external file.
     rmSync(external, { recursive: true, force: true });
   }
 });

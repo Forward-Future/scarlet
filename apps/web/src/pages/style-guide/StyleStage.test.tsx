@@ -353,6 +353,19 @@ it("asks before it removes a transition or deletes an uploaded sound's file, and
   expect([dialog(), onSave.mock.calls.length]).toEqual([null, 1]);
 });
 
+it("keeps a still when the graphic using the color reference is removed", async () => {
+  const del = vi.spyOn(api, "deleteStyleGuideAsset");
+  await show({ guide: {
+    ...base,
+    assets: [{ id: "ast_photo", name: "photo.jpg", size: 40 }],
+    graphics: [{ id: "gfx_photo", name: "Photo", kind: "graphic", assetId: "ast_photo", editableText: false, usageRule: "" }],
+    colorLook: { ...colorLook, references: [{ assetId: "ast_photo" }] },
+  } });
+  await remove("Photo");
+  expect(del).not.toHaveBeenCalled();
+  expect(onSave).toHaveBeenCalledExactlyOnceWith({ graphics: [] });
+});
+
 it("shows the Graphics group with thumbnails, sting transition chips, stage previews, search, and remove confirmation naming affected transitions", async () => {
   const sting: StyleGuideGraphic = {
     id: "gfx_sting", name: "Logo sting", kind: "sting", assetId: "ast_sting", editableText: false,

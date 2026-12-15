@@ -1,4 +1,4 @@
-import { canHear, heldForFiles, isAsideTask, mapSpotAcrossTimelines, modelInputModalities, PROJECT_EDIT_TASK_KINDS, queueBlocker, SIDE_CHECK_KINDS, taskCapabilities, type AgentHost, type QueueChange, type Task, type TaskKind } from "@scarlet/shared";
+import { canHear, heldForFiles, isAsideTask, mapSpotAcrossTimelines, modelInputModalities, PROJECT_EDIT_TASK_KINDS, queueBlocker, SIDE_CHECK_KINDS, supportedOptions, taskCapabilities, type AgentHost, type QueueChange, type Task, type TaskKind } from "@scarlet/shared";
 import { filesOnTheWay } from "./filesOnTheWay.js";
 import type { Change, Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -7,26 +7,62 @@ import { conflict } from "../errors.js";
 import { logId, since, throttledLog } from "../logText.js";
 import { startLayerChecks } from "./layerCheck.js";
 import { effectiveRenderLimits } from "./machine.js";
-import { editsDialogue, FINISHED_TASK, pausedWork, saveTask } from "./tasks.js";
+import { hostsWithOnline } from "./modelValidation.js";
+import { appendTaskEvent, editsDialogue, FINISHED_TASK, pausedWork, saveTask } from "./tasks.js";
 
 const queueLogs = new WeakMap<Ctx, ReturnType<typeof throttledLog>>();
 const SIDE_CHECKS = `(${SIDE_CHECK_KINDS.map(kind => `'${kind}'`).join(",")})`;
 /** What a pause of the project's editing holds back: its requests, and the reads of their words, which run on Resume. */
 const HELD_WHILE_PAUSED = `(${[...PROJECT_EDIT_TASK_KINDS, "learning_check", "instruction_check", "watch_review_check", "layer_check"].map(kind => `'${kind}'`).join(",")})`;
 
-export function claimInputs(host: AgentHost, task: Task): Pick<Task, "hostDefaultModel" | "inputModalities"> | undefined {
+function usableAgent(host: AgentHost, task: Task) {
   const agent = host.agents.find(a => a.id === task.agent && a.installed && a.loggedIn !== false);
-  if (!agent) return undefined;
-  if (task.model && agent.models && !agent.models.includes(task.model) && agent.model !== task.model) return undefined;
-  const options = agent.modelOptions?.[task.model ?? agent.model ?? ""];
-  if (task.effort && !options?.efforts.some(o => o.id === task.effort)) return undefined;
-  if (task.serviceTier && !options?.speeds.some(o => o.id === task.serviceTier)) return undefined;
+  if (!agent || (task.model && agent.models && !agent.models.includes(task.model) && agent.model !== task.model)) return undefined;
+  return { agent, options: agent.modelOptions?.[task.model ?? agent.model ?? ""] };
+}
+
+type Tuning = Pick<Task, "effort" | "serviceTier" | "fast">;
+
+/**
+ * The effort and speed this host runs the request at. A request waits for the host that offers what it asks for. When
+ * no online host does, it runs on what the model does offer: a model's list can change while a request is in line
+ * (2026-12-14: an update took Fast off the model of an edit it had interrupted, and the edit waited forever).
+ */
+function claimTuning(ctx: Ctx, host: AgentHost, task: Task): Tuning | undefined {
+  const { effort, serviceTier } = task;
+  const offers = (h: AgentHost) => {
+    const options = usableAgent(h, task)?.options;
+    return (!effort || !!options?.efforts.some(o => o.id === effort)) && (!serviceTier || !!options?.speeds.some(o => o.id === serviceTier));
+  };
+  if (offers(host)) return {};
+  const options = usableAgent(host, task)?.options;
+  if (!options || hostsWithOnline(ctx).some(h => h.online && h.id !== host.id && offers(h))) return undefined;
+  const tuning = supportedOptions([options], effort, serviceTier);
+  return { ...tuning, ...(serviceTier && !tuning.serviceTier && { fast: undefined }) };
+}
+
+export function claimInputs(ctx: Ctx, host: AgentHost, task: Task): Pick<Task, "hostDefaultModel" | "inputModalities"> & Tuning | undefined {
+  const agent = usableAgent(host, task)?.agent;
+  const tuning = agent && claimTuning(ctx, host, task);
+  if (!agent || !tuning) return undefined;
   const inputs = { hostDefaultModel: task.model ? undefined : agent.model, inputModalities: modelInputModalities([agent], task.agent, task.model) };
   if (task.kind === "listen_check") {
     const caps = taskCapabilities({ agent: task.agent, model: task.model, ...inputs });
     if (task.context.watchCheck ? !caps.videoFiles && !caps.sampledVision : !canHear(caps)) return undefined;
   }
-  return inputs;
+  return { ...inputs, ...tuning };
+}
+
+/** Say in the request's conversation that it runs without the effort or speed it was sent with. */
+function reportTuning(ctx: Ctx, asked: Task, tuning: Tuning): void {
+  const lost = [asked.serviceTier && "serviceTier" in tuning && !tuning.serviceTier && "speed", asked.effort && "effort" in tuning && !tuning.effort && "effort"].filter(Boolean).join(" and ");
+  if (!lost) return;
+  ctx.log(`[task] ${asked.id} runs at the model's default ${lost}: no online host offers effort=${asked.effort ?? "default"} speed=${asked.serviceTier ?? "default"} for it now`);
+  if (!editsDialogue(asked.kind)) return;
+  appendTaskEvent(ctx, asked, {
+    type: "log", text: `The ${lost} you chose isn’t available for this model now, so Scarlet is using the default.`,
+    data: { kind: "editor_progress", warning: "model_unavailable", role: "main" },
+  });
 }
 
 /** Lazy version-to-version spot mapper for a project's queue snapshot. Reads timelines only when versions differ. */
@@ -89,7 +125,7 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     const target = ctx.repos.tasks.get(taskId);
     if (!target) return null;
     if (target.state !== "queued") throw conflict("not_queued", `task is ${target.state}`);
-    if (!claimInputs(host, target)) throw conflict("agent_unavailable", `host has no usable "${target.agent}" agent`);
+    if (!claimInputs(ctx, host, target)) throw conflict("agent_unavailable", `host has no usable "${target.agent}" agent`);
   }
   const usable = (free?: string[]) => host.agents.filter(a => a.installed && a.loggedIn !== false && (!free || free.includes(a.id))).map(a => a.id);
   const agents = usable(freeAgents);
@@ -155,7 +191,7 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     }
     // A host that can't run the request never reads the project's queue for it.
     const task = ctx.repos.tasks.parse(row.json);
-    const inputs = claimInputs(host, task);
+    const inputs = claimInputs(ctx, host, task);
     if (!inputs) {
       logBlocked(row, "capability");
       continue;
@@ -188,6 +224,7 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     ctx.db.prepare("UPDATE tasks SET worker_pid = ?, worker_seen_at = ? WHERE id = ?").run(desktopPid, seenAt, task.id);
     const waited = since(createdAt, Date.parse(seenAt));
     ctx.log(`[task] ${task.id} claimed by ${logId(host.id)}${waited ? ` after ${waited} in the queue` : ""}`);
+    reportTuning(ctx, task, inputs);
     // Under way, it no longer waits to reconnect: an answer that puts it in line again later starts it as any answer does.
     return saveTask(ctx, { ...task, ...inputs, createdAt, state: "claimed", hostId: host.id, startedAt, workedMs: pausedWork(ctx, task) ?? 0, sessionRevokedFor: undefined, retryAfter: undefined });
   }

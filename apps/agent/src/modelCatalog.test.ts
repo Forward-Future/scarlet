@@ -114,6 +114,55 @@ it("reads Claude picker aliases and lets the CLI finish saving its login", async
   expect(killed).not.toHaveBeenCalled();
 });
 
+it("uses Claude's account catalog with telemetry off and only marks models the current login offers", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-catalog-"));
+  const env = { CLAUDE_CONFIG_DIR: dir };
+  const cache = join(dir, "cache", "model-catalog");
+  try {
+    await mkdir(cache, { recursive: true });
+    const file = join(cache, "masked-ids.json");
+    await writeFile(file, JSON.stringify({ ids: ["example", "gone", "resolved"] }));
+    peer(r => ({ type: "control_response", response: { request_id: r.request_id, response: { models: [
+      { value: "ordinary", displayName: "Ordinary", overflow: true },
+      { value: "example", displayName: "Example", supportedEffortLevels: ["high"] },
+      { value: "alias", displayName: "Alias", resolvedModel: "resolved" },
+    ] } } }));
+    const catalog = await discoverModels("claude", "claude", env);
+    expect(vi.mocked(spawnLines).mock.calls[0]![2].env.CLAUDE_CODE_GB_DISK_CACHE_WHEN_TELEMETRY_OFF).toBe("1");
+    expect(catalog?.models).toEqual(["ordinary", "example", "alias"]);
+    expect(catalog?.modelOptions?.ordinary).not.toHaveProperty("earlyAccess");
+    expect(catalog?.modelOptions?.example).toMatchObject({ earlyAccess: true, efforts: [{ id: "high" }] });
+    expect(catalog?.modelOptions?.alias?.earlyAccess).toBe(true);
+    await writeFile(file, "{");
+    const refreshed = await discoverModels("claude", "claude", env);
+    expect(refreshed?.models).toEqual(catalog?.models);
+    expect(refreshed?.modelOptions?.example).not.toHaveProperty("earlyAccess");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("keeps explicit early access flags across provider formats without promoting every hidden model", async () => {
+  peer(({ id, method }) => {
+    if (method === "initialized") return;
+    return { id, result: method === "initialize" ? {} : { data: [
+      { model: "first", displayName: "First", earlyAccess: true },
+      { model: "other", displayName: "Other", hidden: true },
+    ] } };
+  });
+  const codex = await discoverModels("codex", "codex", {});
+  expect(codex?.modelOptions?.first?.earlyAccess).toBe(true);
+  expect(codex?.modelOptions?.other?.earlyAccess).toBeUndefined();
+
+  peer(({ id, method }) => ({ id, result: method === "initialize" ? {} : {
+    configOptions: [{ id: "model", options: [{ value: "first" }, { value: "second", earlyAccess: true }] }],
+    models: { availableModels: [{ modelId: "first", name: "First", early_access: true }] },
+  } }));
+  const gemini = await discoverModels("gemini", "agy", {});
+  expect(gemini?.modelOptions?.first?.earlyAccess).toBe(true);
+  expect(gemini?.modelOptions?.second?.earlyAccess).toBe(true);
+});
+
 it("reads Gemini ACP session choices, configOptions efforts, and API-key authenticate fallback", async () => {
   const requests = peer(({ id, method }) => ({ id, result: method === "initialize" ? {} : { models: { availableModels: [{ modelId: "flash", name: "Flash" }] } } }));
   expect(await discoverModels("gemini", "agy", {})).toEqual({ models: ["flash"], modelLabels: { flash: "Flash" }, modelOptions: { flash: { efforts: [], speeds: [] } } });

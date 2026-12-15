@@ -27,6 +27,7 @@ import { hasDependentMediaLinks, isProjectFile, syncLinkedMediaAllowlist } from 
 import { quietProgress } from "./progressSave.js";
 import { emissionStorePaths } from "./recordingAudio.js";
 import { savedSpeakerTurns } from "./recordingSpeakers.js";
+import { prepareSourceColor, sourceColorPath } from "./sourceColor.js";
 import { prepareSourceProxies, sourcePreviews } from "./sourcePreviews.js";
 import { cloneOrSteadyCopy, tryCloneFile } from "./steadyCopy.js";
 import { cancelTask } from "./tasks.js";
@@ -967,7 +968,7 @@ export async function relinkMedia(
     void ctx.track(backgroundIngest(ctx, projectId, updatedAsset, false).catch(error => {
       if (!ctx.shutdown.aborted) ctx.log(`[ingest] ${updatedAsset.id} stopped part-way after relink: ${errorMessage(error)}`);
     }), projectId);
-  }
+  } else if (stored.kind === "video") void ctx.track(prepareSourceColor(ctx, projectId, stored), projectId);
   ctx.log(`[media] ${mediaId} relinked in ${projectId}`);
   return stored;
 }
@@ -1016,6 +1017,7 @@ async function ingestInBackground(ctx: Ctx, projectId: string, asset: MediaAsset
   }
   try {
     signal.throwIfAborted();
+    if (asset.kind === "video") void ctx.track(prepareSourceColor(ctx, projectId, asset), projectId);
     if (preparation?.stage === "fingerprint" && !asset.hash) {
       // A pause ends the wait for its turn at once, and the next file still waits for the one ahead.
       const previous = hashQueue.get(ctx);
@@ -1172,7 +1174,7 @@ export async function removeProjectMedia(ctx: Ctx, projectId: string, id: string
   if (isLinkedMedia(media)) syncLinkedMediaAllowlist(ctx);
   ctx.log(`[media] ${id} removed from ${projectId}: "${media.name.slice(0, 80)}"`);
   // Waveforms and private previews belong to the removed id. The audio analysis belongs to the file.
-  const files = [...waveforms, ...previews.flat(), ...(keepOriginal ? [] : [claimed ?? libraryOriginal, ...audio.flat()])];
+  const files = [sourceColorPath(ctx, projectId, id), ...waveforms, ...previews.flat(), ...(keepOriginal ? [] : [claimed ?? libraryOriginal, ...audio.flat()])];
   await Promise.all([...new Set(files)]
     .map(path => path && rm(path, { recursive: true, force: true }).catch(error => ctx.log(`[media] ${id} left ${path} behind: ${errorMessage(error)}`))));
 }

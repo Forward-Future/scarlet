@@ -41,6 +41,7 @@ import {
   type RenderVersion,
   type SourceStats,
 } from "./renderKeys.js";
+import { releaseIdleHelpers, scarletMemory } from "./scarletMemory.js";
 import { prepareSourceProxies, sourcePreviewMemoryChanged, wantSourceProxy } from "./sourcePreviews.js";
 import { previewPictures } from "./previewPictures.js";
 import { CRITICAL_DISK_BYTES, isLibraryDiskCritical, libraryDisk, relieveDiskSpaceIfLow } from "./storage.js";
@@ -143,6 +144,7 @@ export class RenderQueue {
   private cacheDisk?: "checking" | "waiting";
   private samplingDisk = false;
   private resources: ResourcePressure = {};
+  private shortage?: { since: number; nextCheck: number; critical: boolean };
   private memoryReport?: { at: number; level: number };
   private pressure = new AbortController();
   private preparation = new AbortController();
@@ -988,20 +990,52 @@ export class RenderQueue {
     if (limits.criticalMemory && availableMemory() === undefined) return;
     const memory = limits.criticalMemory ? "critical" : limits.lowMemory ? "low" : undefined;
     if (this.resources.memory === memory) return;
-    const { disk } = this.resources;
-    this.resources = { ...(disk && { disk }), ...(memory && { memory }) };
+    if (memory) {
+      this.shortage ??= { since: Date.now(), nextCheck: 0, critical: false };
+      this.resources = { ...this.resources, memory };
+    } else {
+      this.shortage = undefined;
+      this.resources = this.resources.disk ? { disk: this.resources.disk } : {};
+    }
     this.ctx.bus.emit("resources.changed", this.resources);
+  }
+
+  /** Only measured pressure warrants cleanup. Let brief dips pass, and leave time for a
+   * series of reads to reuse its helper. A new critical reading bypasses both delays. */
+  private relieveMemory() {
+    const episode = this.shortage;
+    if (!episode || availableMemory() === undefined) return;
+    const now = Date.now();
+    const critical = this.resources.memory === "critical";
+    const urgent = critical && !episode.critical;
+    episode.critical = critical;
+    if (!urgent && (now < episode.nextCheck || (!critical && now - episode.since < 6_000))) return;
+    episode.nextCheck = now + 10_000;
+    if (releaseIdleHelpers() && !this.resources.releasedIdleHelpers) {
+      this.resources = { ...this.resources, releasedIdleHelpers: true };
+      this.ctx.bus.emit("resources.changed", this.resources);
+    }
+    if (!this.ctx.bus.listenerCount("resources.changed")) return;
+    const check = episode.nextCheck;
+    const { shutdown, options } = this.ctx;
+    void scarletMemory(shutdown, options.desktopPid).catch(() => undefined).then(usage => {
+      if (shutdown.aborted || this.shortage !== episode || check !== episode.nextCheck) return;
+      const { memoryUsage, ...rest } = this.resources;
+      if (memoryUsage?.scarletBytes === usage?.scarletBytes && memoryUsage?.totalBytes === usage?.totalBytes) return;
+      this.resources = usage ? { ...rest, memoryUsage: usage } : rest;
+      this.ctx.bus.emit("resources.changed", this.resources);
+    });
   }
 
   private reportDisk(sample: StorageDisk | undefined) {
     if (!sample || this.ctx.shutdown.aborted) return;
     const { freeBytes } = sample;
     const level = freeBytes < CRITICAL_DISK_BYTES ? "critical" : sample.low ? "low" : undefined;
-    const { disk, memory } = this.resources;
+    const { disk, ...rest } = this.resources;
     // Report exact counts once per 64 MiB band, including every change in the rounded space to free.
     const band = 64 * 1024 ** 2;
     if (disk?.level === level && (!disk || Math.floor(disk.freeBytes / band) === Math.floor(freeBytes / band))) return;
-    this.resources = { ...(memory && { memory }), ...(level && { disk: { level, freeBytes, criticalBytes: CRITICAL_DISK_BYTES } }) };
+    this.resources = { ...rest, ...(level && { disk: { level, freeBytes, criticalBytes: CRITICAL_DISK_BYTES } }) };
     this.ctx.bus.emit("resources.changed", this.resources);
   }
 
@@ -1058,6 +1092,7 @@ export class RenderQueue {
     }
     this.updateWorkers();
     this.pump();
+    this.relieveMemory();
   }
 
   private updateWorkers() {

@@ -104,6 +104,16 @@ function backfillGraphicsFromAssets(graphics: readonly StyleGuideGraphic[], asse
   });
 }
 
+function validateColorReferences(look: StyleGuideColorLook | null | undefined, assets: readonly StyleGuideAsset[]) {
+  for (const { assetId } of look?.references ?? []) {
+    const asset = assets.find(a => a.id === assetId);
+    if (!asset || !/\.(?:png|jpe?g)$/i.test(asset.name)
+      || (asset.mime && !["image/png", "image/jpeg", "application/octet-stream"].includes(asset.mime))) {
+      throw badRequest("invalid_color_reference", "Choose a JPEG or PNG attached to this style as its color reference.");
+    }
+  }
+}
+
 export function createStyleGuide(
   ctx: Ctx,
   user: User | null,
@@ -114,8 +124,9 @@ export function createStyleGuide(
   if (dup) throw conflict("style_guide_exists", `A style named "@${body.name}" already exists.`, { styleGuideId: dup.id });
   const ts = now();
   const isDefault = Boolean(body.isDefault);
-  if (isDefault) clearOtherDefaults(ctx);
   const assets = extra.assets ?? [];
+  validateColorReferences(body.colorLook, assets);
+  if (isDefault) clearOtherDefaults(ctx);
   const guide = StyleGuideRecord.parse({
     id: newId("sg"),
     name: body.name,
@@ -161,7 +172,6 @@ export function updateStyleGuide(
   const dup = findDuplicateStyleGuide(ctx, nextName, existing.id);
   if (dup) throw conflict("style_guide_exists", `A style named "@${nextName}" already exists.`, { styleGuideId: dup.id });
   const nextDefault = body.isDefault ?? existing.isDefault;
-  if (nextDefault && !existing.isDefault) clearOtherDefaults(ctx, existing.id);
   const nextColorLook = body.colorLook === null
     ? undefined
     : body.colorLook !== undefined
@@ -178,6 +188,8 @@ export function updateStyleGuide(
       ? body.previewBackdrop
       : existing.previewBackdrop;
   const nextAssets = body.assets !== undefined ? body.assets : existing.assets;
+  validateColorReferences(nextColorLook, nextAssets);
+  if (nextDefault && !existing.isDefault) clearOtherDefaults(ctx, existing.id);
   const nextGraphics = body.graphics !== undefined
     ? backfillGraphicsFromAssets(body.graphics, nextAssets)
     : existing.graphics;
@@ -347,9 +359,12 @@ export function deleteStyleGuideAsset(
   if (lostDefault && nextTransitions.length > 0 && !nextTransitions.some(t => t.isDefault)) {
     nextTransitions = nextTransitions.map((t, i) => (i === 0 ? { ...t, isDefault: true } : t));
   }
-  const nextColorLook = existing.colorLook?.lutAssetId === assetId
-    ? { ...existing.colorLook, lutAssetId: undefined, lutName: undefined }
+  let nextColorLook = existing.colorLook?.lutAssetId === assetId
+    ? { ...existing.colorLook, lutAssetId: undefined, lutName: undefined, lutPurpose: undefined }
     : existing.colorLook;
+  if (nextColorLook?.references) {
+    nextColorLook = { ...nextColorLook, references: nextColorLook.references.filter(r => r.assetId !== assetId) };
+  }
   const saved = updateStyleGuide(ctx, user, existing, {
     assets: nextAssets,
     graphics: nextGraphics,
@@ -1234,10 +1249,14 @@ export async function exportStyleGuideDefinition(ctx: Ctx, guideId: string): Pro
     };
   }
 
-  // 2. Bundle attached assets (prioritizing LUTs, graphics, and custom audio SFX referenced by settings) within budget.
+  // 2. Bundle attached assets, prioritizing the files referenced by settings.
   if (guide.assets.length > 0 && remaining > 256) {
     const referencedIds = new Set<string>();
     if (guide.colorLook?.lutAssetId) referencedIds.add(guide.colorLook.lutAssetId);
+    for (const ref of guide.colorLook?.references ?? []) {
+      referencedIds.add(ref.assetId);
+      remaining -= Buffer.byteLength(JSON.stringify(ref, null, 2), "utf8") + 64;
+    }
     for (const g of guide.graphics) {
       if (g.assetId) referencedIds.add(g.assetId);
     }
@@ -1268,6 +1287,10 @@ export async function exportStyleGuideDefinition(ctx: Ctx, guideId: string): Pro
     }
     if (bundledAssets.length) {
       def.assets = bundledAssets;
+      const references = guide.colorLook?.references?.filter(ref => bundledIds.has(ref.assetId));
+      if (references?.length && def.colorLook && typeof def.colorLook === "object") {
+        (def.colorLook as Record<string, unknown>).references = references;
+      }
       if (
         guide.colorLook?.lutAssetId &&
         bundledIds.has(guide.colorLook.lutAssetId) &&
@@ -1400,8 +1423,15 @@ export async function importStyleGuideDefinition(
     if (mapped) {
       colorLook = { ...colorLook, lutAssetId: mapped };
     } else if (!existingAssetIds.has(colorLook.lutAssetId)) {
-      colorLook = { ...colorLook, lutAssetId: undefined, lutName: undefined };
+      colorLook = { ...colorLook, lutAssetId: undefined, lutName: undefined, lutPurpose: undefined };
     }
+  }
+
+  if (colorLook?.references) {
+    colorLook = { ...colorLook, references: colorLook.references.flatMap(ref => {
+      const assetId = assetIdMap.get(ref.assetId) ?? (existingAssetIds.has(ref.assetId) ? ref.assetId : undefined);
+      return assetId ? [{ ...ref, assetId }] : [];
+    }) };
   }
 
   // Validate any bundled preview PNG + HTML + linked files.

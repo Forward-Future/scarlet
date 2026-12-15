@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { changelogProblems, codenameFingerprint, mentionsPrivateModel, pullRequestProblems, toolCredits } from "./pr-rules.mjs";
+import { changelogProblems, codenameFingerprint, looksEarlyAccess, mentionsPrivateModel, pullRequestProblems, toolCredits } from "./pr-rules.mjs";
 
 const fingerprints = new Set([codenameFingerprint("fictional")]);
 
@@ -11,6 +11,19 @@ test("protects known private names across case and version variations, without m
   for (const text of ["nonfictional", "fictionally", "Maker Family 5.2", "zeta-9"]) {
     assert.equal(mentionsPrivateModel(text, fingerprints), false, text);
   }
+});
+
+test("finds ids shaped like early-access models without a private list", () => {
+  // Joined here, so this file passes the check it tests.
+  const id = ["fictional", "alpha"].join("-"), eap = ["maker-fictional", "eap"].join("-");
+  for (const text of [`model: "${id}"`, `['${eap}[1m]']`, `\`${id}\``]) assert.equal(looksEarlyAccess(text, { code: true }), true, text);
+  for (const text of ['className="is-alpha"', '"anthropic-beta"', "// premultiplied-alpha", '"sample-model"', "early-access"]) {
+    assert.equal(looksEarlyAccess(text, { code: true }), false, text);
+  }
+  assert.equal(looksEarlyAccess(`Measured with ${id} at high`), true);
+  assert.equal(looksEarlyAccess("Fix the early-access update channel"), false);
+  assert.deepEqual(pullRequestProblems({ title: `Try ${id}`, addedLines: `+const model = "${id}";` }),
+    ["The diff mentions an early-access model.", "The title mentions an early-access model."]);
 });
 
 test("finds a line that credits a tool, and leaves a person's co-author line", () => {

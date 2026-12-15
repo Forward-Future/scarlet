@@ -8,7 +8,7 @@ import { createApp } from "../app.js";
 import { createTask } from "./tasks.js";
 import { claimTask } from "./taskQueue.js";
 
-it("claims tuned tasks only on hosts that advertise that model and both options", async () => {
+it("leaves a tuned task for the online host that offers both its options", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "scarlet-routing-"));
   const { ctx } = createApp({ dataDir, env: {}, log: () => {} });
   try {
@@ -22,6 +22,8 @@ it("claims tuned tasks only on hosts that advertise that model and both options"
     const input = (name: string) => ({ projectId: ctx.repos.projects.insert(createProject(name)).id, kind: "edit", agent: "codex", model: "sample",
       instruction: "Edit", createdBy: { type: "scarlet", name: "Scarlet" } }) as const;
     const tuned = createTask(ctx, { ...input("Tuned"), effort: "ultra", serviceTier: "priority" });
+    ctx.repos.hosts.put({ ...host, id: "faster", name: "Faster", lastSeenAt: new Date().toISOString(),
+      agents: [{ ...host.agents[0]!, modelOptions: { sample: { efforts: [{ id: "ultra" }], speeds: [{ id: "priority" }] } } }] });
     const untuned = createTask(ctx, input("Untuned"));
     expect(() => claimTask(ctx, host, tuned.id)).toThrow();
     expect(claimTask(ctx, host)?.id).toBe(untuned.id);

@@ -71,6 +71,14 @@ async function twoPieces() {
   return media;
 }
 
+// Finish import's background picture reads before measuring the watch request's lane use.
+async function settledTwoPieces() {
+  const media = await twoPieces();
+  const { pending } = workspace.ctx;
+  while (pending.size) await Promise.allSettled([...pending]);
+  return media;
+}
+
 it("returns the requested edited sound right to both edges, without rendering a picture", async () => {
   await twoPieces();
   const { ctx } = workspace;
@@ -207,7 +215,7 @@ it("refreshes source and edited watch clips, including reusable pieces, after ch
 }, 60_000);
 
 it("defers new source and edited watches on a full drive, then lets the same requests run", async () => {
-  const { id: mediaId } = await twoPieces();
+  const { id: mediaId } = await settledTwoPieces();
   const { ctx } = workspace;
   const disk = vi.spyOn(ctx.renders, "canStartCache").mockReturnValue(false);
   const lane = vi.spyOn(pictureLane(ctx), "run");
@@ -226,7 +234,7 @@ it("defers new source and edited watches on a full drive, then lets the same req
 });
 
 it("ends repeated watch polling when memory stays low and allows the same clips after recovery", async () => {
-  const { id: mediaId } = await twoPieces();
+  const { id: mediaId } = await settledTwoPieces();
   const memory = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true });
   const lane = vi.spyOn(pictureLane(workspace.ctx), "run");
   const clips = [{ mediaId, from: 0, to: 1 }, { from: 0, to: 1 }];
@@ -241,7 +249,7 @@ it("ends repeated watch polling when memory stays low and allows the same clips 
 });
 
 it("rechecks available memory when a queued watch reaches its turn and permits a retry", async () => {
-  const { id: mediaId } = await twoPieces();
+  const { id: mediaId } = await settledTwoPieces();
   const lane = pictureLane(workspace.ctx);
   let release!: () => void;
   const busy = new Promise<void>(done => { release = done; });

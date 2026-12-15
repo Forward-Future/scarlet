@@ -10,7 +10,7 @@ import { CUDA_FRAMES_INPUT, VIDEOTOOLBOX_INPUT, rangeInput } from "./mediaInput.
 import { withDecoderFallback } from "./probe.js";
 import { toneMapFilters, type HdrTransfer, type SdrLook } from "./hdr.js";
 import { logConversionFilters } from "./effects.js";
-import type { LogConversion } from "./logConversion.js";
+import { logInputFilters, type LogConversion } from "./logConversion.js";
 import { waveformFromPcm } from "./waveform.js";
 import { audioMapArgs, audioMixStreamsFilter, resolveAudioTrack, type HeardAudio } from "./audioTrack.js";
 
@@ -25,8 +25,11 @@ function input(file: string, range: TimeRange, decoder?: SheetOptions["decoder"]
  * whole 4K frames back and scaling them on the CPU was slower than not using the GPU at all: on a 10 s window of a
  * 4K recording, CPU decoding took 2.5 s and 17 s of CPU, and GPU decoding and scaling 1.4 s and 1.5 s of CPU.
  */
-function shrinkFirst(decoder: SheetOptions["decoder"], size: string, filter: string) {
-  return decoder === "cuda" ? `scale_cuda=${size}:interp_algo=bicubic:format=yuv420p,hwdownload,format=yuv420p,${filter}` : filter;
+async function inputScaler(file: string, opts: { log?: LogConversion; signal?: AbortSignal }) {
+  const tags = await logInputFilters(file, opts);
+  return (decoder: SheetOptions["decoder"], size: string, filter: string) => decoder === "cuda"
+    ? `scale_cuda=${size}:interp_algo=bicubic:format=yuv420p,hwdownload,format=yuv420p,${filter}`
+    : [...tags, filter].join(",");
 }
 
 function frameTimes(log: string) {
@@ -77,23 +80,27 @@ export const UNLABELLED_SHEET = "The pictures have no time labels because this c
   + "left to right and top to bottom. Installing FFmpeg with Scarlet’s setup instructions and restarting Scarlet brings the labels back.";
 
 /** Each picture with its time under it; without `labels`, the same layout with the strip left blank. */
-function tileSheet(count: number, labels: boolean, toneMap: string[] = [], overview = false) {
+function tileSheet(count: number, labels: boolean, toneMap: string[] = [], mode?: "overview" | "mixed-jpeg") {
+  const overview = mode === "overview";
+  const dynamic = mode === "mixed-jpeg" ? ":eval=frame" : "";
   const columns = overview ? count : Math.min(3, count);
   const rows = Math.ceil(count / columns);
   const labelFont = drawtextFontArg();
-  return [...overview ? ["pad=384:240:0:0"] : [sheetScale, ...toneMap, "pad=320:204:(ow-iw)/2:(180-ih)/2"], "setsar=1",
+  return [...overview ? ["pad=384:240:0:0"] : [sheetScale + dynamic, ...toneMap, "pad=320:204:(ow-iw)/2:(180-ih)/2" + dynamic], "setsar=1",
     ...labels ? [`drawtext=${labelFont}:text='%{pts\\:flt} s':fontsize=16:fontcolor=white:x=6:y=${overview ? 219 : 183}`] : [],
     `tile=${columns}x${rows}:nb_frames=${count}:padding=2:color=black`].join(",");
 }
 
-export async function packSheet(frames: Buffer[], timestamps: number[], raw: boolean | "overview", signal?: AbortSignal) {
+export async function packSheet(frames: Buffer[], timestamps: number[], raw: boolean | "overview" | "mixed-jpeg", signal?: AbortSignal) {
   const overview = raw === "overview";
-  const input = raw ? ["-f", "rawvideo", "-pixel_format", overview ? "rgb24" : "yuv420p", "-video_size", overview ? "384x216" : "320x180"]
-    : ["-f", "image2pipe", "-c:v", "mjpeg"];
+  // Changing JPEG dimensions normally resets the tile filter and drops earlier pictures. Keep its state
+  // while recomputing the scale and padding for each picture in a mixed-camera sheet.
+  const input = raw === true || overview ? ["-f", "rawvideo", "-pixel_format", overview ? "rgb24" : "yuv420p", "-video_size", overview ? "384x216" : "320x180"]
+    : [...raw === "mixed-jpeg" ? ["-reinit_filter", "0"] : [], "-f", "image2pipe", "-c:v", "mjpeg"];
   const pts = timestamps.map((t, i) => `eq(N,${i})*${Math.round(t * 1e6)}`).join("+");
   const labels = await hasDrawtext();
   const { stdout } = await runCapture(resolveFfmpeg(), ["-nostdin", "-v", "error", ...input, "-i", "pipe:0",
-    "-vf", `settb=AVTB,setpts='${pts}',${tileSheet(frames.length, labels, [], overview)}`, "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1"],
+    "-vf", `settb=AVTB,setpts='${pts}',${tileSheet(frames.length, labels, [], typeof raw === "string" ? raw : undefined)}`, "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1"],
     { stdin: Buffer.concat(frames), signal, maxStdout: 2 * 1024 * 1024 });
   if (!stdout.length) throw new Error("No contact sheet produced.");
   return { timestamps, columns: overview ? frames.length : Math.min(3, frames.length), jpeg: stdout.toString("base64"), ...!labels && { note: UNLABELLED_SHEET } };
@@ -152,6 +159,7 @@ async function sheetFrom(file: string, range: TimeRange, opts: SheetOptions) {
 }
 
 async function readSheet(file: string, range: TimeRange, opts: SheetOptions, retainPictures: boolean) {
+  const shrinkFirst = await inputScaler(file, opts);
   const args = input(file, range, opts.decoder);
   // An HDR picture is tone-mapped once it is sheet-sized, so the model sees what a normal screen shows.
   const toneMap = await toneMapFilters(opts.hdr, undefined, opts.sdrLook);
@@ -198,6 +206,7 @@ async function readSheet(file: string, range: TimeRange, opts: SheetOptions, ret
  * target, with its actual PTS, as `selectedSheet` picks them from a read-through.
  */
 async function seekSheet(file: string, range: TimeRange, opts: SheetOptions) {
+  const shrinkFirst = await inputScaler(file, opts);
   const duration = range.end - range.start, start = opts.origin + range.start;
   const picture = [sheetScale, ...await toneMapFilters(opts.hdr, undefined, opts.sdrLook), ...logConversionFilters(opts.log), "showinfo=checksum=0"].join(",");
   const times = sampleTimes(duration, opts.fps, opts.count, [], opts.focus === undefined ? undefined : opts.focus - start);
@@ -251,6 +260,7 @@ export interface PictureActivity {
 }
 
 interface ActivityOptions {
+  log?: LogConversion;
   origin: number; fps: number; signal?: AbortSignal;
   maxFrames?: number;
   /** For reading a preview copy instead of the original. */
@@ -262,10 +272,11 @@ interface ActivityOptions {
 
 /** Measure a window's frame-to-frame changes without drawing a sheet. It reads the same 192x108 grey frames an activity sheet does. */
 export async function pictureActivity(file: string, range: TimeRange, opts: ActivityOptions): Promise<PictureActivity> {
-  return withDecoderFallback(file, opts, "window", decoder => activityFrom(file, range, { ...opts, decoder }));
+  return withDecoderFallback(file, onCpuForHdr(opts), "window", decoder => activityFrom(file, range, { ...opts, decoder }));
 }
 
 async function activityFrom(file: string, range: TimeRange, opts: ActivityOptions): Promise<PictureActivity> {
+  const shrinkFirst = await inputScaler(file, opts);
   // Ignore metadata carried in by the recording. The marker emits one record per measured frame, even when
   // no box was found, so a static high-frame-rate window consumes the same frame budget as moving footage.
   const filter = shrinkFirst(opts.decoder, "192:108", "metadata=mode=delete," + activityFilterAt(opts.threshold ?? ACTIVITY_THRESHOLD) +
@@ -470,7 +481,7 @@ export async function watchClip(file: string, range: TimeRange, opts: WatchClipO
     ? [`drawtext=${drawtextFontArg()}:text='${opts.clock} %{pts\\:hms\\:${opts.origin.toFixed(3)}}':fontsize=h/24:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4:x=8:y=8`]
     : [];
   // At speed, five frames a second. Slowed, two of the clip's frames for each picture the model takes of it (capped at 60 fps).
-  const picture = ["scale=-2:'min(360,ih)'", ...toneMap, ...logConversionFilters(opts.log), `fps=${slow > 1 ? Math.min(60, 2 * slow) : 5}`, "format=yuv420p", ...corner, ...(slow > 1 ? [`setpts=${slow}*PTS`] : [])].join(",");
+  const picture = [...await logInputFilters(opts.picture?.file ?? file, opts), "scale=-2:'min(360,ih)'", ...toneMap, ...logConversionFilters(opts.log), `fps=${slow > 1 ? Math.min(60, 2 * slow) : 5}`, "format=yuv420p", ...corner, ...(slow > 1 ? [`setpts=${slow}*PTS`] : [])].join(",");
   const silent = opts.audio === false || slow > 1;
   // The picture is the first input. With a copy for it, the file is the second, read for its sound alone.
   const copy = opts.picture;
@@ -507,6 +518,8 @@ export function screenFrameSize(width: number, height: number, maxSide = 1920) {
 }
 
 export interface ScreenFrameOptions {
+  /** Restore transport tags before resizing a camera original. Screen analysis retains the original levels. */
+  log?: LogConversion;
   /** Frames a second to read. */
   fps: number;
   /** The size `screenFrameSize` gave for this recording. */
@@ -543,6 +556,7 @@ const FRAME_SLICE_MS = 8;
 async function framesFrom(file: string, range: TimeRange, opts: ScreenFrameOptions, onFrame: (index: number, rgb: Buffer) => void | Promise<void>) {
   const { width, height } = opts;
   const toneMap = (await toneMapFilters(opts.hdr, undefined, opts.sdrLook)).map(f => f + ",").join("");
+  const shrinkFirst = await inputScaler(file, opts);
   const filter = shrinkFirst(opts.decoder, `${width}:${height}`, `fps=${opts.fps}:round=down,scale=${width}:${height}:flags=area,${toneMap}format=rgb24`);
   return captureRgbFrames([...input(file, range, opts.decoder), "-loglevel", "error", "-map", "0:v:0", "-an", "-vf", filter], opts, onFrame);
 }

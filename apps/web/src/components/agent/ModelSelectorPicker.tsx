@@ -3,7 +3,7 @@ import { usePopupState } from "../../lib/pageVisibility";
 import type { AgentEffort, AgentId, AgentOptionId } from "@scarlet/shared";
 import { isComposing } from "../../lib/hotkeys";
 import { AGENT_LABEL, useHostsStore, type OnlineAgent } from "../../stores/hosts";
-import { useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
+import { modelChoices, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
 import { Icon } from "../ui/primitives";
 import { BoltIcon, EffortDial, TuneDrawer, TuneSummaryButton } from "./ModelControls";
 import { describeModelOptions, normalizeSpeedTier, optionLabel, supportedOptions } from "./modelOptions";
@@ -293,7 +293,12 @@ export function ModelSelectorPanel({
   const options = describeModelOptions(chosen, resolved);
   const canTune = Boolean(chosen && options.hasOptions);
 
-  const providers = agents.filter((a) => choices.some((m) => m.agent === a.id)).map((a) => a.id);
+  // Keep the signed-in Claude tab even when visibility settings hide its last model.
+  // Capability-specific pickers already restrict agents to eligible providers.
+  const hiddenClaude = choices.some(m => m.agent === "claude")
+    ? [] : modelChoices(agents.filter(a => a.id === "claude"));
+  const providers = agents.filter(a => (a.id === "claude" && hiddenClaude.length > 0)
+    || choices.some(m => m.agent === a.id)).map(a => a.id);
   const active: PickerScope = scope === "all"
     ? scope
     : providers.find((p) => p === scope) ?? providers[0] ?? "all";
@@ -386,7 +391,8 @@ export function ModelSelectorPanel({
   );
 
   const hasLeading = !query && Boolean(leading);
-  const emptyText = scoped.length ? undefined
+  const offerClaude = !query && hiddenClaude.length > 0 && (active === "claude" || !choices.length);
+  const emptyText = scoped.length || offerClaude ? undefined
     : query ? "No matching models."
     : !choices.length && !hasLeading ? emptyMessage : undefined;
 
@@ -418,7 +424,7 @@ export function ModelSelectorPanel({
       className="fixed z-50 flex !max-w-[calc(100vw-16px)] flex-col overflow-y-auto card shadow-2xl outline-none"
     >
       {header}
-      {choices.length > 0 && (
+      {providers.length > 0 && (
         <div className="flex h-[41px] shrink-0 items-center gap-1 border-b border-line/60 px-2">
           {searchOpen
             ? <ModelSearch inputRef={searchField} value={search} onChange={setSearch} onClose={() => { setSearch(""); setSearchOpen(false); panel.current?.focus(); }} />
@@ -434,15 +440,24 @@ export function ModelSelectorPanel({
               </ModelScopeBar>}
         </div>
       )}
-      {(choices.length > 0 || hasLeading || emptyText) && (
+      {(choices.length > 0 || hasLeading || emptyText || offerClaude) && (
         <div role="radiogroup" aria-label="Models" className="min-h-0 flex-1 max-h-[min(40vh,17rem)] overflow-y-auto p-1.5">
           {hasLeading && <>
             {leading}
-            {scoped.length > 0 && <div className="mx-2 my-1 border-t border-line/50" aria-hidden />}
+            {(scoped.length > 0 || offerClaude) && <div className="mx-2 my-1 border-t border-line/50" aria-hidden />}
           </>}
           {favRows.map(row)}
           {favRows.length > 0 && otherRows.length > 0 && <div className="mx-2 my-1 border-t border-line/50" aria-hidden />}
           {otherRows.map(row)}
+          {offerClaude && (
+            <div className="px-2.5 py-2 text-[13px] text-muted">
+              <p>All Claude models are hidden.</p>
+              <button type="button" className="mt-1 font-medium text-fg hover:underline"
+                onClick={() => useModelPreferences.getState().setVisible(hiddenClaude.map(m => m.key), true)}>
+                Show all Claude models
+              </button>
+            </div>
+          )}
           {emptyText && <p className="px-2.5 py-3 text-[13px] text-muted">{emptyText}</p>}
         </div>
       )}

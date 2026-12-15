@@ -92,28 +92,20 @@ it("skips the entry fades of a restored tab without stopping live activity or la
   store.dispose();
 });
 
-it("shares one report link below Working until all delayed requests advance", async () => {
+it("keeps long-running edits in Working without a delay warning", async () => {
   vi.stubGlobal("__TAURI_INTERNALS__", {});
   const tasks = ["one", "two"].map((id): Task => ({ ...buildDb().tasks[0]!, id, state: "running", changeIds: [], instruction: id }));
   const threads = buildThreads({ changes: [], tasks, notes: [] });
   const conversations = emptyConversations({ rows: threads.map(thread => ({ thread, section: "working" })) });
   const store = new RailStore();
-  const tick = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
-  const advance = (id: string) => act(() => useProjectStore.setState(s => ({ current: { ...s.current!,
-    taskEvents: { ...s.current!.taskEvents, [id]: [{ type: "log", text: "Checking timing." }] },
-  } })));
-  const links = () => container.querySelectorAll('.review-sec-body[aria-label="Working"] [data-log-control="report-problem"]');
   await act(async () => root.render(<ReviewRail projectId={PRJ} store={store} conversations={conversations}
     open={{ working: true, done: false }} onOpen={vi.fn()} />));
-  tick(59_999);
-  expect(links()).toHaveLength(0);
-  tick(1);
-  expect(links()).toHaveLength(1);
-  expect(links()[0]!.closest(".conversation-row")).toBeNull();
-  advance("one");
-  expect(links()).toHaveLength(1);
-  advance("two");
-  expect(links()).toHaveLength(0);
+  act(() => { vi.advanceTimersByTime(8 * 60_000); });
+  const working = container.querySelector('.review-sec-body[aria-label="Working"]')!;
+  expect(working.querySelectorAll(".review-work-step")).toHaveLength(2);
+  expect(working.textContent).not.toContain("Taking longer than expected?");
+  expect(working.querySelector('[data-log-control="report-problem"]')).toBeNull();
+  store.dispose();
 });
 
 it("lists every safe edit as a row of its own in Done, each at its own time, and the heading counts the rows", async () => {
@@ -879,6 +871,44 @@ it("starts a conversation timer on the first claim and never counts time in the 
     await display({ ...queued, state: "running", startedAt: new Date().toISOString(), workedMs: 3000 });
     tick(2000);
     expect(elapsed()).toBe("5s");
+  } finally {
+    store.dispose();
+  }
+});
+
+it("counts the reviewed request and check once through repair retries, excluding other requests in the thread", async () => {
+  const store = new RailStore();
+  const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
+  const original = Task.parse({
+    id: "first", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Edit the interview",
+    createdBy: { type: "human", name: "Editor" }, state: "failed", context: { threadId: "first" },
+    createdAt: ago(200), workedMs: 20_000, retryTaskId: "resumed",
+  });
+  const resumed: Task = { ...original, id: "resumed", state: "done", createdAt: ago(150), workedMs: 40_000,
+    retryTaskId: undefined, resumeRootId: original.id };
+  const unrelated: Task = { ...resumed, id: "other", resumeRootId: undefined, workedMs: 90_000, createdAt: ago(100) };
+  const repair: Task = {
+    ...original, id: "repair", createdBy: { type: "scarlet", name: "Scarlet" }, createdAt: ago(60),
+    context: { threadId: original.id, reviewRepair: { reviewedTaskId: resumed.id, reviewId: "review",
+      reviewWorkedMs: 15_000, version: "v1", asked: original.instruction, answers: [], findings: [{ start: 1, check: "Check title" }] } },
+    workedMs: 10_000, retryTaskId: "again",
+  };
+  const again: Task = { ...repair, id: "again", state: "queued", retryTaskId: undefined, resumeRootId: repair.id,
+    createdAt: ago(30), workedMs: 0 };
+  const display = async (task: Task) => {
+    const thread = buildThreads({ changes: [], tasks: [original, resumed, unrelated, repair, task], notes: [] })[0]!;
+    const conversations = emptyConversations({ rows: [{ thread, section: "working" }] });
+    await act(async () => root.render(<ReviewRail projectId={PRJ} store={store} conversations={conversations}
+      open={{ working: true, done: false }} onOpen={vi.fn()} />));
+  };
+  const elapsed = () => container.querySelector(".review-work-elapsed-time")?.textContent;
+  try {
+    await display(again);
+    act(() => { vi.advanceTimersByTime(5000); });
+    expect(elapsed()).toBe("1m 25s");
+    await display({ ...again, state: "running", startedAt: ago(0) });
+    act(() => { vi.advanceTimersByTime(3000); });
+    expect(elapsed()).toBe("1m 28s");
   } finally {
     store.dispose();
   }

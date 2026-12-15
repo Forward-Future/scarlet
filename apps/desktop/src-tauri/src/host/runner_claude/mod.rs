@@ -1,4 +1,4 @@
-//! Claude receives task text only on stdin. A side check can call only Scarlet MCP tools; a request has its shell,
+//! Claude receives the opening message on stdin. A side check can call only Scarlet MCP tools; a request has its shell,
 //! file and web tools too.
 
 pub(super) mod command;
@@ -106,20 +106,23 @@ pub async fn run_claude(mut opts: RunOptions) -> RunResult {
         Err(e) => return RunResult::failed(format!("{e:#}")),
     };
     // Keep the launchers alive while they are on PATH, including when a retry disables shell access.
-    let mut shell = opts.workspace.as_ref();
+    let mut shell = opts.workspace.is_some();
     // Claude Code has no native OS sandbox on Windows; never expose an unsandboxed shell under `dontAsk`.
-    if cfg!(windows) && shell.is_some() {
-        shell = None;
-        if let Some(fetch) = opts.prompt_without_shell.clone() {
-            if let Some((system_prompt, instruction)) = fetch().await {
-                opts.system_prompt = system_prompt;
-                opts.instruction = instruction;
-            }
-        }
+    if cfg!(windows) && shell {
+        shell = false;
+        opts.refresh_prompt_without_shell().await;
     }
     let tmp_dir = opts.cwd.join(CONTROL_DIR);
     let build_cmd = |o: &RunOptions, workspace: Option<&super::types::Workspace>| {
         let mut cmd = build_claude_command(o.model.as_deref(), o.effort.as_deref(), o.service_tier.as_deref(), &o.system_prompt, &o.instruction, o.resume_session.as_deref(), can_run_bare(&o.env), o.plan, workspace, &o.mcp, &bin, &tmp_dir);
+        if let Some(jpeg) = &o.prompt_jpeg {
+            cmd.args.extend(["--input-format".into(), "stream-json".into()]);
+            let message = serde_json::json!({ "type": "user", "message": { "role": "user", "content": [
+                { "type": "text", "text": o.instruction },
+                { "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": jpeg } }
+            ] } });
+            cmd.stdin = Some(format!("{message}\n"));
+        }
         // A run on Ollama, LM Studio or OpenRouter keeps to it whatever the editor's own Claude Code settings say.
         if let Some(env) = super::providers::settings_env(&o.agent, &o.env) {
             command::add_settings_env(&mut cmd, &env);
@@ -130,7 +133,7 @@ pub async fn run_claude(mut opts: RunOptions) -> RunResult {
         }
         cmd
     };
-    let mut cmd = build_cmd(&opts, shell);
+    let mut cmd = build_cmd(&opts, opts.workspace.as_ref().filter(|_| shell));
     if let Err(e) = write_files(&cmd.files).await {
         return RunResult::failed(format!("{e:#}"));
     }
@@ -191,16 +194,11 @@ pub async fn run_claude(mut opts: RunOptions) -> RunResult {
         }
         let mcp_failed = s.mcp_status.as_deref() == Some("failed");
         let ok = !mcp_failed && !s.stray_helper_ran && !s.result_is_error && (outcome.code == Some(0) || s.result.is_some());
-        if !ok && !s.started && !mcp_failed && shell.is_some() && sandbox_unavailable_failure(&outcome.stderr, s.result.as_deref()) {
+        if !ok && !s.started && !mcp_failed && shell && sandbox_unavailable_failure(&outcome.stderr, s.result.as_deref()) {
             log::warn!("claude sandbox unavailable; retrying without shell tools");
-            shell = None;
-            if let Some(fetch) = opts.prompt_without_shell.clone() {
-                if let Some((system_prompt, instruction)) = fetch().await {
-                    opts.system_prompt = system_prompt;
-                    opts.instruction = instruction;
-                }
-            }
-            cmd = build_cmd(&opts, shell);
+            shell = false;
+            opts.refresh_prompt_without_shell().await;
+            cmd = build_cmd(&opts, None);
             if let Some(known) = unsupported_flags_cache().lock().unwrap().get(&stamp).cloned() {
                 for flag in known {
                     strip_compat_flag(&mut cmd.args, flag);

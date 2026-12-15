@@ -8,7 +8,7 @@ import { useContext, type Dispatch, type SetStateAction } from "react";
 import { Link } from "react-router-dom";
 import { UpdateShortcut, useUpdateMenu } from "../../components/shell/UpdateButton";
 import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
-import { ConnectionStatus } from "../../components/shell/StatusIndicators";
+import { useConnectionNotice } from "../../components/shell/StatusIndicators";
 import { Dropdown, MenuItem } from "../../components/shell/WorkspaceNavigation";
 import { InterfaceZoomMenu } from "../../components/shell/InterfaceZoomSettings";
 import { AgentChip } from "../../components/agent/AgentChip";
@@ -20,6 +20,7 @@ import { player } from "../../lib/player";
 import { plural } from "../../lib/format";
 import { useSkillConflict } from "../../stores/skills";
 import { useUiStore } from "../../stores/ui";
+import { HeaderNotice } from "./HeaderNotice";
 import { ComputerProblems } from "./ComputerProblems";
 import { ProjectUsageButton } from "./ProjectUsageButton";
 import type { Panel } from "./types";
@@ -49,10 +50,10 @@ export function SimpleHeader(props: SimpleHeaderProps) {
   // The window moves by its headings: on macOS there is no title bar of its own (lib/titleBar.ts).
   return <header className="simple-header" data-tauri-drag-region="deep">
     <Link to="/" className="btn-icon simple-back" onClick={() => { desk?.leavingForLibrary(); player.pause(); }} title="Projects" aria-label="Projects">
-      <span className="rotate-180 inline-flex"><Icon name="arrow" size={13} /></span></Link>
-    <div className="simple-connection"><ConnectionStatus /></div>
+      <span className="rotate-180 inline-flex"><Icon name="arrow" size={16} /></span></Link>
     {/* Model and Media mark their own buttons; Export and Learnings bubble onto ⋯ while the menu is closed. */}
     <div className="simple-tools">
+      <ConnectionTool />
       <ComputerProblems />
       <ProjectUsageButton />
       <AgentChip modelScope="project" variant="header" direction="down" threadInput={props.threadInput} />
@@ -60,6 +61,16 @@ export function SimpleHeader(props: SimpleHeaderProps) {
       <MoreMenu {...props} />
     </div>
   </header>;
+}
+
+function ConnectionTool() {
+  const notice = useConnectionNotice();
+  if (!notice) return null;
+  const { reconnecting, message, detail, reconnect } = notice;
+  return <HeaderNotice className={`simple-connection ${reconnecting ? "is-connecting" : "is-offline"}`}
+    label={message} heading={message} advice={reconnecting ? detail : "Your work is saved."} icon={<Icon name="sync" size={17} />}>
+    {reconnect}
+  </HeaderNotice>;
 }
 
 function MenuShortcut({ label }: { label: string }) {

@@ -2685,7 +2685,7 @@ describe("tool annotations", () => {
     try {
       const tools = await reachableTools(client);
       expect(tools.map(t => t.name).sort()).toEqual([
-        "attachment_read", "faces", "frame_contact_sheet", "frame_contact_sheet_batch", "media_frame", "media_profile",
+        "attachment_read", "color_analyze", "color_match", "color_track", "faces", "frame_contact_sheet", "frame_contact_sheet_batch", "media_frame", "media_profile",
         "notes_list", "project_get", "screen_motion", "screen_reading", "screen_text", "skills_list", "sound_picture",
         "style_guide_get", "timeline_at", "timeline_frame", "timeline_get", "timeline_join_audit", "timeline_transcript",
         "transcript_get", "transcript_search", "waveform_get", "web_capture",
@@ -2693,11 +2693,50 @@ describe("tool annotations", () => {
       for (const t of tools) expect(toolAnnotations(t.name).readOnlyHint, t.name).toBe(true);
       expect(tools.find(t => t.name === "media_frame")!.inputSchema.properties).toHaveProperty("path");
       expect(tools.find(t => t.name === "timeline_frame")!.inputSchema.properties).not.toHaveProperty("ops");
+      const color = tools.find(t => t.name === "color_analyze")!.inputSchema.properties;
+      expect(color).not.toHaveProperty("ops");
+      expect(color).not.toHaveProperty("variants");
       for (const name of ["timeline_propose", "note_manage", "task_question", "hand_off", "asset_add"]) {
         const refused = briefTools ? await call(client, "tool_call", { name, arguments: {} }) : await call(client, name);
         expect(refused.isError, name).toBe(true);
       }
     } finally { await client.close(); }
+  });
+
+  it("offers the same grading controls to the main model, a pinned guide and a handed-off task", async () => {
+    const base = { state: "running", projectId: "prj_test", agent: "claude", hostId: "host_a", instruction: "Match the camera",
+      createdBy: { type: "human", name: "Editor" } };
+    const tasks = [
+      Task.parse({ ...base, id: "plain", kind: "edit", context: {} }),
+      Task.parse({ ...base, id: "pinned", kind: "edit", context: { skillIds: ["custom"] } }),
+      Task.parse({ ...base, id: "helper", kind: "hand_off", context: {
+        checksTaskId: "plain", handOff: { typeId: "custom-photos", name: "Finishing", brief: "Match the camera" },
+      } }),
+    ];
+    const controls = await Promise.all(tasks.map(async task => {
+      const c = await connect({ taskId: task.id, task });
+      try {
+        const tools = await reachableTools(c);
+        const color = tools.filter(t => t.name.startsWith("color_"));
+        expect(color.map(t => t.name).sort()).toEqual(["color_analyze", "color_match", "color_track"]);
+        expect(color.find(t => t.name === "color_analyze")!.inputSchema.properties).toHaveProperty("variants");
+        expect(tools.some(t => t.name === "timeline_propose")).toBe(true);
+        return color.map(t => t.inputSchema);
+      } finally { await c.close(); }
+    }));
+    expect(controls[0]).toEqual(controls[1]);
+    expect(controls[0]).toEqual(controls[2]);
+  });
+
+  it("keeps color measurements available without image delivery or a pinned skill", async () => {
+    const c = await connect({ capabilities: { images: false, audio: false, files: false } });
+    try {
+      const tools = await reachableTools(c);
+      const analyze = tools.find(t => t.name === "color_analyze")!;
+      expect(analyze.inputSchema.properties).toHaveProperty("variants");
+      expect(analyze.inputSchema.properties).not.toHaveProperty("pictures");
+      expect(tools.map(t => t.name)).toEqual(expect.arrayContaining(["color_match", "color_track"]));
+    } finally { await c.close(); }
   });
 
   it("gives spoken instruction checks read tools only and records the returned frames", async () => {
@@ -2718,7 +2757,7 @@ describe("tool annotations", () => {
   });
 
   it("gives the final review read tools only, and ears and eyes to a model that has them", async () => {
-    const reads = ["frame_contact_sheet", "frame_contact_sheet_batch", "media_frame", "screen_reading", "screen_text", "skills_list", "style_guide_get", "timeline_at", "timeline_frame",
+    const reads = ["color_analyze", "frame_contact_sheet", "frame_contact_sheet_batch", "media_frame", "screen_reading", "screen_text", "skills_list", "style_guide_get", "timeline_at", "timeline_frame",
       "timeline_get", "timeline_join_audit", "timeline_transcript", "transcript_search"];
     for (const [agent, more] of [["claude", []], ["gemini", ["source_audio", "watch_video", "playback_confirm"]]] as const) {
       const check = Task.parse({ state: "running", projectId: "prj_test", agent, hostId: "host_a", createdBy: { type: "scarlet", name: "Scarlet" },

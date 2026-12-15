@@ -75,13 +75,18 @@ function lastBaseMove(clips: MediaClip[], start: number, end: number, until: num
 const placementFields = new Set(["mediaId", "timelineIn", "sourceIn", "sourceOut", "speed", "freezeFrame",
   "transform", "keyframes", "opacity", "mask", "enabled", "pictureLayer"]);
 
-function supportingPictures(project: Project, head: Timeline, changes: Change[], baseIds: Set<string>) {
-  // Existing graphics in a dialogue or sound edit shouldn't change its review.
+function supportingPictures(project: Project, head: Timeline, task: Task, changes: Change[], baseIds: Set<string>) {
+  const dialogue = taskDialogueOperation(task);
+  if (dialogue === "local-pauses") return;
+  // A first cut can add pictures, but syncing cameras or trimming dialogue can also
+  // move every existing overlay. Only count new placements for that kind of request.
   const added = new Set<string>();
   for (const change of changes) {
     if (change.state !== "approved") continue;
     for (const raw of change.ops ?? []) {
-      if (raw.op !== "addClip" && raw.op !== "addTrack" && raw.op !== "updateClip" && raw.op !== "moveClip") continue;
+      const adding = raw.op === "addClip" || raw.op === "addTrack";
+      const revising = dialogue === "none" && (raw.op === "updateClip" || raw.op === "moveClip");
+      if (!adding && !revising) continue;
       const op = TimelineOp.safeParse(raw).data;
       if (op?.op === "addClip") added.add(op.clip.id);
       if (op?.op === "moveClip" || (op?.op === "updateClip" && Object.keys(op.patch).some(k => placementFields.has(k)))) added.add(op.clipId);
@@ -108,17 +113,17 @@ export function baseCameraIds(project: Project, head: Timeline) {
 }
 
 export function hasPictureReview(project: Project, head: Timeline, task: Task, changes: Change[]) {
-  return taskDialogueOperation(task) === "none" && !!supportingPictures(project, head, changes, baseCameraIds(project, head));
+  return !!supportingPictures(project, head, task, changes, baseCameraIds(project, head));
 }
 
 /** A marked pass can leave a whole passage on camera. The three-second handles around
  * individual inserts miss this part of the request, both at review and when routing repairs. */
 export function markedPictureScope(project: Project, head: Timeline, task: Task, changes: Change[],
   read: (version: string) => Timeline | undefined, duration: number) {
-  if (taskDialogueOperation(task) !== "none" || !(task.context.markedRange ?? selectedRange(task.context))) return;
+  if (!(task.context.markedRange ?? selectedRange(task.context))) return;
   const ids = baseCameraIds(project, head);
-  const info = supportingPictures(project, head, changes, ids);
-  if (!info) return;
+  const info = supportingPictures(project, head, task, changes, ids);
+  if (!info && !task.context.reviewRepair) return;
   // Even a misplaced insert or a selection that no longer maps cannot grant a repair outside the mark.
   return requested(head, task, read, [{ start: 0, end: duration }]);
 }
@@ -140,9 +145,8 @@ function reviewWords(ctx: Ctx, project: Project, head: Timeline, range: TimeRang
 export function pictureOverview(ctx: Ctx, project: Project, head: Timeline, task: Task, changes: Change[],
   reviewed: TimeRange[], read: (version: string) => Timeline | undefined): PictureReview {
   const result: PictureReview = { version: head.version, moves: [], rows: [] };
-  if (taskDialogueOperation(task) !== "none") return result;
   const base = baseCameraIds(project, head);
-  const support = supportingPictures(project, head, changes, base);
+  const support = supportingPictures(project, head, task, changes, base);
   if (!support) return result;
   const scope = requested(head, task, read, reviewed);
   if (!scope.length) return result;
@@ -202,7 +206,14 @@ export function pictureOverview(ctx: Ctx, project: Project, head: Timeline, task
           return clip ? [pose(clip, t)] : [];
         });
         const startTime = at === first ? span.start : at / fps, endTime = stop === end ? span.end : stop / fps;
+        const cues = within(startTime, endTime);
+        // Long rows can be read in full with timeline_transcript. Preserve both boundaries.
+        const wordTimes = (cues.length > 96 ? [...cues.slice(0, 48), ...cues.slice(-48)] : cues).map(i => {
+          const w = words[i]!;
+          return [seconds(w.start), seconds(w.end), cutText(w.text, 80)] as [number, number, string];
+        });
         result.rows.push({ kind: span.kind, ...passage(startTime, endTime), framing,
+          ...(wordTimes.length && { wordTimes }),
           ...(at === first && frame(cursor) < first && { before: passage(cursor, span.start) }) });
       }
       cursor = Math.max(cursor, span.end);
@@ -219,8 +230,8 @@ export function pictureOverview(ctx: Ctx, project: Project, head: Timeline, task
 export function visualReviewContext(ctx: Ctx, project: Project, head: Timeline, task: Task, changes: Change[],
   reviewed: TimeRange[], read: (version: string) => Timeline | undefined, baseIds: Set<string>):
   Pick<NonNullable<WatchReviewCheckContext["final"]>, "betweenVisuals" | "graphicEndings" | "recordingSplices"> | undefined {
-  if (taskDialogueOperation(task) !== "none" || !reviewed.length) return;
-  const support = supportingPictures(project, head, changes, baseIds);
+  if (!reviewed.length) return;
+  const support = supportingPictures(project, head, task, changes, baseIds);
   if (!support) return;
   const { tracks, kinds, pictures, placedByRequest } = support;
   const scope = requested(head, task, read, reviewed);

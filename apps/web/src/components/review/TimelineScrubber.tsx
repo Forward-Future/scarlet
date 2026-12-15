@@ -744,7 +744,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
       {markLayout.length > 0 && <div ref={markLayer} aria-hidden="true" className="simple-timeline-hover"
         onPointerMove={hoverMark} onPointerLeave={() => setHotMark()} onPointerDown={pressMark} />}
       {markNodes}
-      {typedTimes?.filter(time => time >= from && time <= to).map(time =>
+      {!range && !marking.marking && typedTimes?.filter(time => time >= from && time <= to).map(time =>
         <span key={time} className="timeline-message-time" aria-hidden="true" data-time={time} style={{ left: `${percent(time)}%` }} />)}
       {cutTrim.layer}
       {marking.layer}

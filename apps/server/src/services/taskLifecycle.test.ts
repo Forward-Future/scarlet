@@ -722,6 +722,57 @@ it("resumes a limited request once on the chosen provider and carries its saved 
   expect(get(task.id).retryTaskId).toBe(resumed.id);
 });
 
+/** The test host's Claude, with one model that offers these efforts and speeds. */
+const offer = (efforts: string[], speeds: string[]) => api("POST", `/hosts/${hostId}/heartbeat`, { agents: [{ id: "claude", installed: true, models: ["sample"],
+  modelOptions: { sample: { efforts: efforts.map(id => ({ id })), speeds: speeds.map(id => ({ id })) } } }] });
+
+it("carries an interrupted edit on after an update takes the speed or effort it was sent with off its model", async () => {
+  for (const [efforts, speeds, kept, said] of [
+    [["high"], [], { effort: "high", serviceTier: undefined }, "speed"],
+    [["low"], ["fast"], { effort: undefined, serviceTier: "fast" }, "effort"],
+    [[], [], { effort: undefined, serviceTier: undefined }, "speed and effort"],
+  ] as const) {
+    await offer(["high"], ["standard", "fast"]);
+    const sent = createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "claude", model: "sample", effort: "high", serviceTier: "fast",
+      instruction: "Tighten the intro", createdBy: editor, wordsRead: true });
+    const first = (await claim(sent.id))!;
+    expect(first).toMatchObject({ effort: "high", serviceTier: "fast" });
+    saveTask(app.ctx, { ...get(first.id), session: { agent: "claude", id: "session-1" } });
+    await quit(first);
+    const next = get(get(first.id).retryTaskId!);
+    expect(next).toMatchObject({ state: "queued", serviceTier: "fast" });
+    await offer([...efforts], [...speeds]);
+    const resumed = (await api<{ task: Task | null }>("POST", `/hosts/${hostId}/claim`, {})).body.task;
+    expect(resumed).toMatchObject({ id: next.id, state: "claimed", model: "sample", session: { id: "session-1" } });
+    expect({ effort: resumed!.effort, serviceTier: resumed!.serviceTier }).toEqual(kept);
+    expect(app.ctx.repos.taskEvents.list(next.id, "conversation").map(e => e.text)).toEqual(
+      [`The ${said} you chose isn’t available for this model now, so Scarlet is using the default.`]);
+    await api("POST", `/tasks/${next.id}/complete`, { state: "done", ifStartedAt: resumed!.startedAt });
+  }
+});
+
+it("removes a resumed or answered edit that waits in line, and never one at work", async () => {
+  const remove = (id: string) => api("POST", `/tasks/${id}/cancel?queuedOnly=1`);
+  const first = await request();
+  await quit(first);
+  const next = get(get(first.id).retryTaskId!);
+  expect(next).toMatchObject({ state: "queued", resumeRootId: first.id });
+  expect((await remove(next.id)).status).toBe(200);
+  expect(get(next.id).state).toBe("cancelled");
+
+  const asking = await request();
+  await api("POST", `/tasks/${asking.id}/question`, { startedAt: asking.startedAt, text: "Which take?" });
+  await api("POST", `/tasks/${asking.id}/answer`, { text: "The first." });
+  expect(get(asking.id).state).toBe("queued");
+  expect((await claim(asking.id))?.state).toBe("claimed");
+  expect((await remove(asking.id)).status).toBe(409);
+  expect(get(asking.id).state).toBe("claimed");
+  await api("POST", `/tasks/${asking.id}/question`, { startedAt: get(asking.id).startedAt, text: "How tight?" });
+  await api("POST", `/tasks/${asking.id}/answer`, { text: "Tight." });
+  expect((await remove(asking.id)).status).toBe(200);
+  expect(get(asking.id).state).toBe("cancelled");
+});
+
 it("tries a request again by itself when its connection drops, then leaves it to the editor's Retry", async () => {
   const notice = "There was a network issue connecting to the server, please try again.";
   let task = await request("Show the price dropping", "gemini");

@@ -9,7 +9,7 @@ export * from "./lookLut.js";
 export { cameraColor, cameraXmlColor } from "./cameraMeta.js";
 export * from "./waveform.js";
 export * from "./frame.js";
-export { nativeFrameBinary, renderNativeFrames, closeNativeFrames, UnsupportedPicture } from "./nativeFrames.js";
+export { nativeFrameBinary, renderNativeFrames, closeNativeFrames, releaseIdleFrames, UnsupportedPicture } from "./nativeFrames.js";
 export { nativePictureKey } from "./nativeMovie.js";
 export * from "./edges.js";
 export * from "./proxy.js";

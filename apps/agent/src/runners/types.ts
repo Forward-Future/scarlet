@@ -1,4 +1,4 @@
-import { cutText, planText, type AgentEffort, type AgentId, type AgentUsage, type PlanStep, type SubscriptionQuota } from "@scarlet/shared";
+import { cutText, planText, type AgentEffort, type AgentId, type AgentUsage, type PlanStep, type SubscriptionQuota, type TaskPrompt } from "@scarlet/shared";
 import type { ProvidersConfig } from "../config.js";
 
 export type RunnerEventType = "log" | "tool" | "question" | "plan" | "result" | "error";
@@ -44,15 +44,15 @@ export function workspaceEnv(env: NodeJS.ProcessEnv, workspace: Workspace | unde
   return out;
 }
 
-export interface RunAgentOptions {
+export type RunPrompt = Pick<TaskPrompt, "systemPrompt" | "instruction" | "promptJpeg">;
+
+export interface RunAgentOptions extends RunPrompt {
   agent: AgentId;
   model?: string;
   effort?: AgentEffort;
   /** Fast mode (Claude fast mode / Codex fast service tier). */
   fast?: boolean;
   serviceTier?: string;
-  systemPrompt: string;
-  instruction: string;
   /** Continue this CLI session (it asked the question `instruction` answers). */
   resumeSession?: string;
   /** Request extended (1-hour) prompt-cache TTL on harnesses that support it (Claude `ENABLE_PROMPT_CACHING_1H=1`). */
@@ -74,7 +74,7 @@ export interface RunAgentOptions {
    * The engine's prompt for this run without its harness's shell, for a runner that has to relaunch it so (Codex where
    * Windows has no MXC sandbox): the prompt it was given says the run has one.
    */
-  promptWithoutShell?: () => Promise<{ systemPrompt: string; instruction: string }>;
+  promptWithoutShell?: () => Promise<RunPrompt>;
   mcp: McpSpec;
   onEvent: (ev: RunnerEvent) => void;
   onCodexFallback?: (reason: CodexFallbackReason) => void;
@@ -106,6 +106,14 @@ export interface RunAgentOptions {
   log?: (msg: string) => void;
   /** The task the run is for, which names its lines in the host's log. */
   task?: string;
+}
+
+/** A retry may see a different edit. Replace the picture with its instructions, including when the new prompt has none. */
+export async function refreshPromptWithoutShell(opts: RunAgentOptions, onError?: (error: unknown) => void): Promise<RunAgentOptions> {
+  const prompt = await opts.promptWithoutShell?.().catch(error => { onError?.(error); });
+  if (!prompt) return opts;
+  const { systemPrompt, instruction, promptJpeg } = prompt;
+  return { ...opts, systemPrompt, instruction, promptJpeg };
 }
 
 export interface RunAgentResult {

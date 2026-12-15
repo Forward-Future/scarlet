@@ -1525,6 +1525,56 @@ describe("style_guide_manage & settings_update", () => {
     }
   });
 
+  it("marks new LUT imports as looks unless the LUT already converts the recording", async () => {
+    mock.state.extra = (req, res) => {
+      if (req.method === "POST" && req.path === "/projects/prj_test/luts") {
+        return reply(res, { file: "Look.cube", effect: { type: "lut" } }, 201);
+      }
+      return false;
+    };
+    const c = await connect({ taskId: "tsk_self", task: makeTask() });
+    try {
+      await ok(c, "asset_add", { kind: "lut", attachmentId: "att_look" });
+      await ok(c, "asset_add", { kind: "lut", attachmentId: "att_log", lutPurpose: "conversion" });
+      expect(mock.requests.filter(r => r.path.endsWith("/luts")).map(r => r.body)).toEqual([
+        { attachmentId: "att_look", lutPurpose: "look" }, { attachmentId: "att_log", lutPurpose: "conversion" },
+      ]);
+      expect((await call(c, "asset_add", { kind: "image", attachmentId: "att_img", lutPurpose: "look" })).isError).toBe(true);
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("saves an approved frame of this edit as a lossless style asset", async () => {
+    const guide = brand();
+    mock.state.extra = (req, res) => {
+      if (req.method === "GET" && req.path === "/style-guides") return reply(res, { styleGuides: [guide] });
+      if (req.path === "/projects/prj_test/timeline-pictures") {
+        return reply(res, { pictures: [{ time: 3.25, png: Buffer.from("pixels").toString("base64") }] });
+      }
+      if (req.path === "/style-guides/sg_ff/assets") {
+        return reply(res, { styleGuide: guide, asset: { id: "as_still", name: "color-3250ms.png" } }, 201);
+      }
+      return false;
+    };
+    const c = await connect({ taskId: "tsk_self", task: makeTask() });
+    try {
+      const args = { action: "attach_file", styleGuideId: "ff-style", timelineFrame: { version: "v2", t: 3.25 } };
+      expect((await call(c, "style_guide_manage", { ...args, attachmentId: "att" })).isError).toBe(true);
+      const saved = await ok(c, "style_guide_manage", args);
+      expect(jsonOf(saved)).toMatchObject({ assetId: "as_still" });
+      expect(mock.requests.find(r => r.path === "/projects/prj_test/timeline-pictures")?.body).toEqual({
+        version: "v2", times: [3.25], colorSamples: true, width: 768,
+      });
+      const form = mock.requests.find(r => r.path === "/style-guides/sg_ff/assets")!.body as { raw: string };
+      expect(form.raw).toContain("color-3250ms.png");
+      expect(form.raw).toContain("image/png");
+      expect(form.raw).toContain("pixels");
+    } finally {
+      await c.close();
+    }
+  });
+
   it("creates a style, attaches a project sound or LUT to it and hands a redesign to Scarlet", async () => {
     const guide = brand();
     mock.state.project.media = [{ id: "m_whoosh", name: "whoosh.wav", kind: "audio", path: "whoosh.wav", duration: 0.8, status: "ready" } as never];

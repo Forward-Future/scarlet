@@ -2,7 +2,8 @@
  * Checks a pull request against the rules of AGENTS.md that a tool can decide, so they don't rest on whoever opens
  * or lands it remembering to look:
  *
- * - Keep private early-access codenames out of the diff and pull request. Public model names are fine.
+ * - Keep private early-access codenames out of the diff and pull request. Public model names are fine. The private list
+ *   stays on the maintainer's computers. Everywhere else an id shaped like an early-access one is caught.
  * - No tool credits in the branch name, commit messages, pull request title or description.
  * - CHANGELOG.md isn't edited in a pull request: a change adds its own file in changelog/, named
  *   `YYYY-MM-DD-short-slug.md`, with a line an editor can read. A file already there keeps its words.
@@ -44,6 +45,18 @@ export function mentionsPrivateModel(text, fingerprints) {
   return false;
 }
 
+const EARLY_ACCESS_ID = String.raw`(?!is-)[a-z][a-z0-9.]*(?:-[a-z0-9.]+)*-(?:alpha|eap)(?:\[1m\])?`;
+const QUOTED_EARLY_ACCESS_ID = new RegExp(`(["'\`])${EARLY_ACCESS_ID}\\1`, "i");
+const BARE_EARLY_ACCESS_ID = new RegExp(`(?<![\\w.-])${EARLY_ACCESS_ID}(?![\\w-])`, "i");
+
+/**
+ * Whether text holds a model id shaped like an early-access one: a name ending in alpha or eap. It needs no private
+ * list, so it also covers a computer that has none. In code only a whole quoted string counts, never prose or a color.
+ */
+export function looksEarlyAccess(text, { code = false } = {}) {
+  return (code ? QUOTED_EARLY_ACCESS_ID : BARE_EARLY_ACCESS_ID).test(text);
+}
+
 /** Lines that credit a tool for the work: a "Generated with" line, or a co-author who is nobody's own address. */
 export function toolCredits(text) {
   return text.split(/\r?\n/).map(line => line.trim()).filter(line =>
@@ -80,7 +93,7 @@ export function pullRequestProblems({ title = "", body = "", branch = "", commit
   const safePaths = changes.filter(change => change.status === "D" || !mentionsPrivateModel(change.path, fingerprints));
   if (safePaths.length !== changes.length) problems.push("A file name mentions an early-access model.");
   problems.push(...changelogProblems(safePaths));
-  if (mentionsPrivateModel(addedLines, fingerprints)) problems.push("The diff mentions an early-access model.");
+  if (mentionsPrivateModel(addedLines, fingerprints) || looksEarlyAccess(addedLines, { code: true })) problems.push("The diff mentions an early-access model.");
   const places = [
     ["The branch name", branch],
     ["The title", title],
@@ -88,7 +101,7 @@ export function pullRequestProblems({ title = "", body = "", branch = "", commit
     ...commits.map(({ sha, message }) => [`Commit ${sha.slice(0, 9)}`, message]),
   ];
   for (const [place, text] of places) {
-    if (mentionsPrivateModel(text, fingerprints)) problems.push(`${place} mentions an early-access model.`);
+    if (mentionsPrivateModel(text, fingerprints) || looksEarlyAccess(text)) problems.push(`${place} mentions an early-access model.`);
     if (toolCredits(text).length) problems.push(`${place} credits a tool. Remove the credit.`);
   }
   return problems;
@@ -112,13 +125,13 @@ function main() {
       return { sha, message };
     });
   const fingerprints = localFingerprints(git);
-  const addedLines = fingerprints.size ? git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U0", `${base}...${head}`)
-    .split("\n").filter(line => line.startsWith("+") && !line.startsWith("+++ ")).join("\n") : "";
+  const addedLines = git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U0", `${base}...${head}`)
+    .split("\n").filter(line => line.startsWith("+") && !line.startsWith("+++ ")).join("\n");
   const problems = pullRequestProblems({
     title: process.env.PR_TITLE, body: process.env.PR_BODY, branch: branch === "HEAD" ? "" : branch, commits, changes, addedLines, fingerprints,
   });
 
-  if (!fingerprints.size) console.log("No private list configured. Review early-access details by hand.");
+  if (!fingerprints.size) console.log("No private list configured: only names shaped like early-access models were checked. Review the rest by hand.");
   if (!problems.length) {
     console.log(`Pull request rules: nothing to fix (${commits.length} commit(s), ${changes.length} changed file(s)).`);
     return;

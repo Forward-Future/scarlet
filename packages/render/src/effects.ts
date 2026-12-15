@@ -9,6 +9,7 @@ export { escapeFilterPath } from "./filterPath.js";
 import { fileInDirectory } from "./assetPath.js";
 import type { Effect } from "@scarlet/timeline";
 import { fnum } from "./exec.js";
+import { gradeFilter, type GradeClock } from "./grade.js";
 import { voiceModelFile } from "./voiceModel.js";
 import { logConversionFromParams, logLutFile, type LogConversion } from "./logConversion.js";
 
@@ -17,6 +18,12 @@ export type EffectKind = "video" | "audio";
 export interface EffectContext {
   /** Absolute directory relative media/LUT paths resolve against. */
   mediaRoot: string;
+  /** Private scratch space owned and removed by this graph. */
+  tempDir?: string;
+  /** Playback clock for masks placed on the original recording. */
+  gradeClock?: GradeClock;
+  /** Preserve the camera's original YUV samples outside a local grade, including superwhites. */
+  sourceYuv?: boolean;
   /** Optional extra trusted directories (such as library-wide style guides) where `.cube`/`.3dl` LUTs may live. */
   lutRoots?: readonly string[];
   /** Optional allocator for unique FFmpeg pad prefixes when an effect builds an internal split/overlay branch. */
@@ -103,7 +110,7 @@ export function hasPixelSizedEffect(effects: readonly Effect[] | undefined): boo
  * for, and seen on, BT.709 SDR pictures, which is what every preview and standard export gives them. A blur, grain,
  * sharpening, a vignette or a flip works the same on an HDR picture.
  */
-const SDR_GRADES = new Set(["brightness", "contrast", "saturation", "exposure", "whiteBalance", "shadowsHighlights", "colorBalance", "color", "lut"]);
+const SDR_GRADES = new Set(["brightness", "contrast", "saturation", "exposure", "whiteBalance", "shadowsHighlights", "colorBalance", "color", "grade", "lut"]);
 
 /** Whether any enabled effect is a grade or a look made for SDR pictures (`SDR_GRADES`). */
 export function hasSdrGrade(effects: readonly Effect[] | undefined): boolean {
@@ -200,7 +207,9 @@ export function effectFilters(effects: Effect[] | undefined, kind: EffectKind, c
       continue;
     }
     if (reg.kind !== kind) continue;
-    const f = reg.build(e.params ?? {}, scopedCtx);
+    // Only the first video filter can assume the original source format. A previous effect
+    // may already have switched to RGB, even when the recording itself is YUV.
+    const f = reg.build(e.params ?? {}, out.length && scopedCtx.sourceYuv ? { ...scopedCtx, sourceYuv: false } : scopedCtx);
     if (!f) continue;
     out.push(...(Array.isArray(f) ? f : [f]));
   }
@@ -448,6 +457,8 @@ function rgbTriple(v: unknown): [number, number, number] | undefined {
   if (!Array.isArray(v) || v.length < 3) return undefined;
   return [clamp(num(v[0], 0), -1, 1), clamp(num(v[1], 0), -1, 1), clamp(num(v[2], 0), -1, 1)];
 }
+
+registerStaticVideo("grade", gradeFilter);
 
 /** exposure { exposure | value | amount (-3..3 stops), black (-1..1) } */
 registerStaticVideo("exposure", (p) => exposureFilter(pick(p, ["exposure", "value", "amount"], 0), pick(p, ["black"], 0)));

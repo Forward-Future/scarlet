@@ -238,16 +238,17 @@ async function runGeminiAttempt(
     }
   };
 
-  const sendTurn = (text: string) => {
+  let acceptsImage = false;
+  const sendTurn = (text: string, jpeg?: string) => {
     step = "prompt";
     refused = [];
     st.turnError = undefined;
     sendRequest("session/prompt", {
       sessionId: st.sessionId!,
-      prompt: [{ type: "text", text }],
+      prompt: [{ type: "text", text }, ...(jpeg && acceptsImage ? [{ type: "image", mimeType: "image/jpeg", data: jpeg }] : [])],
     });
   };
-  const sendPrompt = () => sendTurn(opts.instruction);
+  const sendPrompt = () => sendTurn(opts.instruction, opts.promptJpeg);
 
   // agy ends Gemini's turn as soon as Scarlet refuses one of its tools, before the model hears why, and reports the
   // turn ended as if it were finished. Tell the model what was refused and let it carry on.
@@ -443,6 +444,7 @@ async function runGeminiAttempt(
     const result = asRecord(msg.result) ?? {};
     switch (step) {
       case "initialize": {
+        acceptsImage = asRecord(asRecord(result.agentCapabilities)?.promptCapabilities)?.image === true;
         if (!takesSystemPrompt(result)) {
           const version = asString(asRecord(result.agentInfo)?.version);
           failSession(`This agy${version ? ` ${version}` : ""} doesn't take Scarlet's instructions (its initialize result lists no systemPrompt.append), so Gemini would edit without them. Update agy.`);

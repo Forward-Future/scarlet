@@ -433,12 +433,12 @@ function mediaWords(m: MediaAsset, requestedAt: string | undefined, taskId?: str
 export function colorEvidence(color: MediaAsset["color"]): string | undefined {
   if (!color) return undefined;
   const parts: string[] = [];
-  if (color.hdr) parts.push(`HDR ${color.hdr === "hlg" ? "HLG" : "PQ"}, shown and read in SDR BT.709, preserved in Original quality exports`);
+  if (color.hdr) parts.push(`HDR ${color.hdr === "hlg" ? "HLG" : "PQ"}, shown and read in SDR BT.709. Original quality preserves ungraded HDR. A graded clip uses its SDR look in HDR exports`);
   if (color.log) {
     const shot = `camera Log (${[color.log, color.gamut].filter(Boolean).join(", ")})`;
     parts.push(CONVERTED_LOG_CURVES.includes(color.log)
       ? `${shot}, converted to normal Rec.709 colour wherever Scarlet shows, reads or exports it, so grade it as normal footage; `
-        + "a clip's own fromLog effect switched off keeps it flat, and a clip with its own lut effect is left to that LUT"
+        + "a fromLog effect overrides conversion, a fromLog effect switched off keeps it flat. A creative LUT (look:true or looks/) follows conversion, while a camera LUT handles its own conversion"
       : `${shot}, flat and low in contrast as shot: Scarlet has no conversion for this curve, so a lut effect converts it`);
   }
   if (!parts.length && (color.primaries || color.transfer)) {

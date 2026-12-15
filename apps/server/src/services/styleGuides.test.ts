@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createProject, type Project } from "@scarlet/timeline";
-import { StyleGuideRecord, type Skill, type Task, type User } from "@scarlet/shared";
+import { StyleGuideColorLook, StyleGuideRecord, type Skill, type Task, type User } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { actorFor } from "./activity.js";
 import type { ProbeResult, RenderAdapter } from "../render/adapter.js";
@@ -550,6 +550,19 @@ describe("importing a style definition file", () => {
     expect(updated!.colorLook).toMatchObject({ lutAssetId: lut.id, lutName: "Look.cube" });
   });
 
+  it("keeps color references scoped to attached stills and unlinks them with the asset", async () => {
+    const original = guide("camera-look");
+    const { asset: image } = await addAsset(original.id, "reference.png", PNG);
+    const { asset: sound, styleGuide: current } = await addAsset(original.id, "sound.wav", "");
+    const link = (assetId: string) => updateStyleGuide(ctx(), editor, current, {
+      colorLook: StyleGuideColorLook.parse({ references: [{ assetId, label: "Bright room" }] }),
+    });
+    expect(() => link("sga_foreign")).toThrow(/JPEG or PNG/);
+    expect(() => link(sound.id)).toThrow(/JPEG or PNG/);
+    expect(link(image.id).colorLook?.references).toHaveLength(1);
+    expect(deleteStyleGuideAsset(ctx(), editor, current.id, image.id).colorLook?.references).toEqual([]);
+  });
+
   it("exports and re-imports a style guide with its rendered preview, linked preview files, and attached assets", async () => {
     const original = guide("ff-style", {
       description: "Bold orange and charcoal.",
@@ -561,7 +574,8 @@ describe("importing a style definition file", () => {
     updateStyleGuide(ctx(), editor, ctx().repos.styleGuides.get(original.id)!, {
       sounds: [{ id: "sfx_custom", name: "Whoosh", source: "asset", assetId: audio.id, volumeDb: -12, usageRule: "Openers" }],
       transitions: [{ id: "tr_1", name: "Push", type: "push", duration: 0.4, direction: "left", soundId: "sfx_custom", usageRule: "Chapters", isDefault: true }],
-      colorLook: { name: "Warm", notes: "Film warmth", lutAssetId: lut.id, lutName: "Warm.cube", adjustments: { exposure: 0, contrast: 1, saturation: 1, warmth: 0.2, tint: 0, shadows: 0, highlights: 0, blacks: 0, whites: 0, gamma: 1 } },
+      colorLook: { name: "Warm", notes: "Film warmth", lutAssetId: lut.id, lutName: "Warm.cube", lutPurpose: "look",
+        references: [{ assetId: logo.id, label: "Studio" }], grade: { gain: [1.05, 1, 0.95] }, adjustments: { exposure: 0, contrast: 1, saturation: 1, warmth: 0.2, tint: 0, shadows: 0, highlights: 0, blacks: 0, whites: 0, gamma: 1 } },
     });
     const logoPath = (await findStyleGuideAsset(ctx(), original.id, logo.id))!.path;
     still.fn.mockResolvedValueOnce(drawn());
@@ -589,6 +603,10 @@ describe("importing a style definition file", () => {
     expect(copy!.assets.some(a => a.id === audio.id || a.id === lut.id || a.id === logo.id)).toBe(false);
     expect(copy!.sounds[0]!.assetId).toBe(copy!.assets.find(a => a.name === "whoosh.wav")!.id);
     expect(copy!.colorLook?.lutAssetId).toBe(copy!.assets.find(a => a.name === "Warm.cube")!.id);
+    expect(copy!.colorLook).toMatchObject({
+      references: [{ assetId: copy!.assets.find(a => a.name === "logo.png")!.id, label: "Studio" }],
+      grade: { gain: [1.05, 1, 0.95] }, lutPurpose: "look",
+    });
     expect(copy!.transitions[0]!.soundId).toBe("sfx_custom");
 
     // Re-importing the exported file back into the original guide in place keeps its existing assets without duplicating them.

@@ -273,8 +273,8 @@ describe("with an engine that answers out of order", () => {
       const saved = mock.requests.findIndex(q => q.method === "POST" && q.path === "/projects/prj_test/changes");
       expect(saved).toBeGreaterThan(-1);
       expect(mock.requests.slice(saved).filter(isProjectRead)).toEqual([]);
-      // The whole call reads it four times where it read it ten.
-      expect(mock.requests.filter(isProjectRead)).toHaveLength(4);
+      // A framing-only save also skips the project read for all-track ripple checks.
+      expect(mock.requests.filter(isProjectRead)).toHaveLength(3);
     } finally { await c.close(); }
   });
 });

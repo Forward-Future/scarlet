@@ -4,9 +4,9 @@
   padding-inline: var(--stage-pad-x);
 }
 .simple-stage:not(:has(> .notes-mode-head)) .cut-preview:not([data-expanded]) > .stage-topbar {
-  min-height: 48px;
+  min-height: var(--top-row);
   margin: 0 calc(-1 * var(--stage-pad-x));
-  padding: 6px var(--stage-pad-x);
+  padding: max(2px, (var(--top-row) - 36px) / 2) var(--stage-pad-x);
 }
 .watch-viewport:has(> .review-bar[data-basic]) {
   --monitor-controls-gap: calc(var(--monitor-review-height) + 2px);
@@ -51,6 +51,9 @@
   border-radius: 6px;
   backdrop-filter: none;
 }
+/* On a Mac the row keeps its height as the interface grows, so its controls stay inside it. */
+.stage-topbar :is(.version-pill, .project-info-trigger) { max-height: calc(var(--top-row) - 4px); }
+.stage-topbar .picture-mark-tools { padding-block: clamp(0px, (var(--top-row) - 34px) / 2, 3px); }
 .stage-topbar .version-pill:is(:hover, [aria-expanded="true"]),
 .stage-topbar .project-info-trigger:is(:hover, [aria-expanded="true"]) { background: var(--color-raised); }
 /* Wait for a completed pointer click before expanding a right-aligned toolbar. */

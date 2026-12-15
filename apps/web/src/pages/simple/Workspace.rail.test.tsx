@@ -352,6 +352,42 @@ describe("the workspace and its column of edits", () => {
     await act(async () => finish());
   });
 
+  it("keeps final review fixes in Working when the original request’s saved edits load", async () => {
+    const { data } = setupReview();
+    const change = data.changes.find(c => c.id === "chg_approved_2")!;
+    const original = Task.parse({
+      id: "original", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Edit the interview",
+      state: "done", createdBy: { type: "human", name: "Editor" }, changeIds: [change.id],
+      createdAt: "2026-11-24T10:00:00.000Z", finishedAt: "2026-11-24T10:01:00.000Z", workedMs: 50_000,
+    });
+    const repair = Task.parse({
+      id: "repair", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Fix problems found in final review",
+      state: "running", createdBy: { type: "scarlet", name: "Scarlet" }, createdAt: "2026-11-24T10:02:00.000Z",
+      workedMs: 5_000,
+      context: { threadId: original.id, reviewRepair: { reviewId: "check", reviewedTaskId: original.id, reviewWorkedMs: 20_000,
+        version: "v1", asked: original.instruction,
+        answers: [], findings: [{ start: 1, check: "A repeated word." }] } },
+    });
+    const current = { ...data, changes: [{ ...change, taskId: original.id }], tasks: [original, repair], notes: [] };
+    useProjectStore.setState({ current });
+    let finish!: () => void;
+    vi.mocked(api.threadEdits).mockImplementation(() => new Promise(resolve => {
+      finish = () => resolve({ version: data.project.head!, edits: [{
+        changeId: change.id, spot: 0, label: "Shortened pause", range: { start: 1, end: 2 }, previous: [],
+      }] });
+    }));
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const working = container.querySelector('.review-sec-body[aria-label="Working"]')!;
+    expect(working.textContent).toContain(original.instruction);
+    await act(async () => finish());
+    expect(working.previousElementSibling?.textContent).toBe("Working1");
+    expect(working.querySelector('[data-run="repair"][data-working="busy"]')?.textContent).toContain(original.instruction);
+    expect(working.querySelector(".review-work-elapsed-time")?.textContent).toBe("1m 15s");
+    expect(working.querySelector(".simple-stop")?.getAttribute("aria-label")).toBe("Stop " + repair.instruction);
+    await act(async () => useProjectStore.setState({ current: { ...current, tasks: [original, { ...repair, state: "done" }] } }));
+    expect(working.previousElementSibling?.textContent).toBe("Working0");
+  });
+
   it("keeps questions available without counting conversations as completed edits while the first lists load", async () => {
     const { data } = setupReview();
     const change = data.changes.find(c => c.id === "chg_approved_2")!;
@@ -3033,6 +3069,37 @@ describe("the workspace and its column of edits", () => {
     }
   });
 
+  it("keeps the connection status in the toolbar and offers Reconnect in its details for an offline linked project", async () => {
+    setupReview();
+    vi.spyOn(client, "activeDevice", "get").mockReturnValue("studio");
+    useUiStore.setState({ wsStatus: "connecting" });
+    vi.useFakeTimers();
+    try {
+      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+      const trigger = () => container.querySelector<HTMLButtonElement>(".simple-tools .simple-connection > button");
+      expect(trigger()).toBeNull();
+      await act(async () => { vi.advanceTimersByTime(2500); });
+      const button = trigger()!;
+      expect(button.title).toContain("Reconnecting to Scarlet…");
+      expect(button.textContent).toBe("");
+      expect(container.querySelector(".simple-connection [role=status]")?.textContent).toContain("Reconnecting to Scarlet…");
+      await act(async () => button.click());
+      const panel = container.querySelector<HTMLElement>(".simple-connection [role=dialog]")!;
+      expect(document.activeElement).toBe(panel);
+      expect(panel.textContent).toContain("Your work is saved");
+      expect(panel.querySelector(".reconnect")).toBeNull();
+      await act(async () => useUiStore.getState().setWsStatus("closed"));
+      expect(panel.querySelector("button")?.textContent).toBe("Reconnect");
+      await act(async () => { panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+      expect(document.activeElement).toBe(button);
+      expect(button.title).toContain("Offline");
+      await act(async () => useUiStore.getState().setWsStatus("open"));
+      expect(container.querySelector(".simple-connection")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.runIf(process.platform === "darwin")("keeps all three edit scrollbars clear of the sidebar resize handle", async () => {
     setupReview();
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
@@ -4576,6 +4643,28 @@ describe("the workspace and its column of edits", () => {
     }
   });
 
+  it("explains a wait for final review on the status and clears the hint when work starts", async () => {
+    const { data } = setupReview();
+    const version = data.project.head!;
+    const repair = Task.parse({ id: "repair", projectId: PRJ, kind: "edit", agent: "claude", state: "running",
+      instruction: "Fix problems found in final review", createdBy: { type: "scarlet", name: "Scarlet" },
+      context: { layers: ["footage"], reviewRepair: { reviewId: "check", version, asked: "Check the video", answers: [],
+        findings: [{ start: 10, end: 12, check: "Check the montage" }] } } });
+    const spot = Task.parse({ id: "spot", projectId: PRJ, kind: "note", agent: "claude", state: "queued",
+      instruction: "Extend the montage", createdBy: { type: "human", name: "Editor" }, context: { time: 11, version } });
+    const current = { ...data, tasks: [repair, spot], changes: [], notes: [] };
+    useProjectStore.setState({ current });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const status = () => container.querySelector<HTMLElement>('[data-run="spot"] .review-work-step')!;
+    expect(status().textContent).toBe("Up next");
+    await act(async () => { status().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
+    expect(document.querySelector(".button-tip")?.textContent).toContain("final review to finish fixing this part");
+    await act(async () => useProjectStore.setState({ current: { ...current, tasks: [{ ...spot, state: "running" }] } }));
+    await act(async () => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+    expect(status().title).toBe("");
+    expect(document.querySelector(".button-tip")).toBeNull();
+  });
+
   it("says what a queued request starts after and why, in the chat and in Working, instead of a bare Up next", async () => {
     // 2026-12-03: a fix at 3:04 read "Up next" in the chat and in Working beside two running edits, with nothing saying why.
     const db = buildDb();
@@ -4624,6 +4713,16 @@ describe("the workspace and its column of edits", () => {
       expect(word("Make that bigger")).toBe("After 0:07");
       expect(word("Add captions")).toBe("Queued");
       expect(word("The graphic says")).toBe("Starting…");
+
+      const status = (text: string) => rows.find(li => li.textContent?.includes(text))!.querySelector<HTMLElement>(".review-work-step")!;
+      const queued = status("Add captions");
+      const hint = "Starts after “Remove the wipe transitions…”, which is working on the whole video";
+      expect(status("Make that bigger").title).toBe("Starts after 0:07, which is working close by");
+      expect(queued.title).toBe(hint);
+      await act(async () => { queued.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
+      expect(document.querySelector(".button-tip")?.textContent).toBe(hint);
+      await act(async () => { queued.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: document.body })); });
+      expect(document.querySelector(".button-tip")).toBeNull();
 
       // Opening a queued request's conversation shows its bubble with the same start-after label and tooltip.
       const openQueued = async (text: string) => {

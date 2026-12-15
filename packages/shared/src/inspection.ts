@@ -250,6 +250,16 @@ export const TimelinePicturesRequest = z.object({
   /** Only this part of the picture, drawn from the video at its own size: [left, top, right, bottom] as fractions of it. */
   area: z.array(z.number().min(0).max(1)).length(4).refine(([l, t, r, b]) => r! > l! && b! > t!, "Give an area that ends right of and below where it starts").optional(),
 });
+/** A bounded, lossless sample for measurements. Crops are measured on these pixels without drawing another frame. */
+export const PictureInspectionRequest = TimelinePicturesRequest.extend({
+  colorSamples: z.boolean().optional(),
+  /** Independent effects-only alternatives on the same version, in display order. */
+  colorVariants: z.array(TimelinePicturesRequest.shape.ops.unwrap().min(1)).min(1).max(3).optional(),
+})
+  .refine(r => !r.colorVariants || (r.colorSamples && !r.ops?.length && r.width <= 640),
+    "Compare grades on the saved edit using color samples at most 640 px wide")
+  .refine(r => !r.colorSamples || (!r.area && r.width <= 768 && r.times.length <= 6),
+    "Color samples use whole frames up to 768 px and six times per call");
 /** Moments of a saved version whose frames are drawn at the video's size and read for flat strips along their edges. */
 export const TimelineEdgesRequest = z.object({
   version: z.string().min(1),
@@ -399,6 +409,8 @@ export interface PictureReview {
   movesTruncated?: true;
   rows: Array<ReviewPassage & {
     kind: "graphic" | "image" | "video" | "camera";
+    /** Approximate spoken cues in edit seconds, bounded per visual row. */
+    wordTimes?: Array<[start: number, end: number, text: string]>;
     before?: ReviewPassage;
     after?: ReviewPassage;
     framing: ReviewPose[];

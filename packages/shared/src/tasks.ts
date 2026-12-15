@@ -206,14 +206,21 @@ export const Task = z.object({
       /** One editing pass for a completed final review. Observations are on the reviewed version, never cut edges. */
       reviewRepair: z.object({
         reviewId: Id,
+        /** The review itself stays outside the workspace. Its fixes continue the reviewed request's clock. */
+        reviewedTaskId: Id.optional(),
+        reviewWorkedMs: z.number().int().nonnegative().optional(),
         version: Id,
         /** The exact marked picture ranges on the reviewed version, before rounding for playback. */
         pictureScope: z.array(TimeRange).optional(),
+        /** The earlier pass's description of its work, separate from the editor's permission. */
+        completedWork: z.string().max(800).optional(),
         asked: z.string(),
         answers: z.array(z.object({ question: z.string(), answer: z.string() })),
         findings: z.array(z.object({
           start: Seconds, end: Seconds.optional(), check: z.string().min(1).max(600),
           changeId: z.string().optional(), spot: z.number().int().nonnegative().optional(),
+          /** Viewer evidence and original success criterion, separate from the short card. */
+          picture: z.string().max(1800).optional(),
           unverified: z.literal(true).optional(),
         })).min(1),
       }).optional(),
@@ -823,6 +830,8 @@ export type CompleteTaskRequest = z.infer<typeof CompleteTaskRequest>;
 
 /** The one prompt every host gives its CLI, built by the engine. */
 export const TaskPrompt = z.object({
+  /** Optional contact sheet from the same edit as the first message. Bare base64, separate from the reusable instructions. */
+  promptJpeg: z.string().min(1).max(2_800_000).optional(),
   systemPrompt: z.string(),
   instruction: z.string(),
   /** Continue this CLI session with `instruction` (the editor's answer or warm follow-up). Absent: start a fresh run. */

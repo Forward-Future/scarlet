@@ -7,12 +7,23 @@ import {
   ImportStyleGuideSoundRequest,
   parseStyleGuideDefinitionJson,
   serializeStyleGuideDefinition,
+  StyleGuideColorLook,
   StyleGuideGraphic,
   StyleGuideRecord,
   styleGuideMentions,
   synthesizeBuiltInSfxWav,
   TaskStyleGuideDraft,
 } from "./index.js";
+
+it("keeps portable grade controls while excluding a shot’s masks and temporary matte", () => {
+  const grade = { curves: { rgb: [[0, 0], [0.5, 0.6], [1, 1]] }, mix: 0.5 };
+  expect(StyleGuideColorLook.parse({ grade }).grade).toEqual(grade);
+  for (const extra of [{ matte: true }, { mask: { box: [0, 0, 1, 1] } }, { mix: 1.1 }]) {
+    expect(StyleGuideColorLook.safeParse({ grade: { ...grade, ...extra } }).success).toBe(false);
+  }
+  const references = Array.from({ length: 9 }, (_, i) => ({ assetId: `asset_${i}` }));
+  expect(StyleGuideColorLook.safeParse({ references }).success).toBe(false);
+});
 
 describe("built-in style guide sound effects", () => {
   it("synthesizes deterministic valid 48 kHz 16-bit PCM WAV buffers for every starter sound", () => {

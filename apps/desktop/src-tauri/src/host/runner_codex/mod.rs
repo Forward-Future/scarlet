@@ -166,7 +166,11 @@ async fn try_app_server_once(opts: &RunOptions, bin: &str, home: &Path, mxc_fall
     // Deliver the static system prompt via `developerInstructions` on `thread/start` (not `AGENTS.md`, which Codex
     // wraps with the unique per-task cwd) and omit it on `thread/resume` so the resumed thread keeps its cached prefix.
     let mut thread = json!({ "model": opts.model, "serviceTier": opts.service_tier });
-    let mut turn = json!({ "input": [{ "type": "text", "text": opts.instruction, "text_elements": [] }] });
+    let mut input = vec![json!({ "type": "text", "text": opts.instruction, "text_elements": [] })];
+    if let Some(jpeg) = &opts.prompt_jpeg {
+        input.push(json!({ "type": "image", "url": format!("data:image/jpeg;base64,{jpeg}") }));
+    }
+    let mut turn = json!({ "input": input });
     if opts.resume_session.is_none() {
         thread["developerInstructions"] = json!(opts.system_prompt);
     }
@@ -227,15 +231,6 @@ async fn try_app_server_once(opts: &RunOptions, bin: &str, home: &Path, mxc_fall
     Ok(Some(codex_result(state, opts.model.as_deref(), &outcome, last, false)))
 }
 
-/// Relaunched without its shell, the run is told what it has: the prompt it was given says it has a shell. An engine
-/// that can't say leaves the prompt as it was.
-async fn tell_without_shell(opts: &mut RunOptions) {
-    let Some(fetch) = opts.prompt_without_shell.clone() else { return };
-    let Some((system_prompt, instruction)) = fetch().await else { return };
-    opts.system_prompt = system_prompt;
-    opts.instruction = instruction;
-}
-
 /// Whether Codex rejected Scarlet's Windows MXC sandbox because this machine or CLI does not support MXC
 /// (for example Windows 10 or Windows 11 22H2/23H2 prior to Build 26100, or an older Codex CLI).
 pub(super) fn is_mxc_unavailable(message: &str) -> bool {
@@ -287,7 +282,7 @@ pub async fn run_codex(mut opts: RunOptions) -> RunResult {
                     without_mxc = true;
                     let task = opts.task.as_deref().unwrap_or("none");
                     log::warn!("[host] codex-mxc-unavailable task={task} fallback=no_shell_unelevated");
-                    tell_without_shell(&mut opts).await;
+                    opts.refresh_prompt_without_shell().await;
                     match try_app_server_once(&opts, &bin, &home, true).await {
                         Ok(Some(result)) => return result,
                         Ok(None) => {}
@@ -308,7 +303,7 @@ pub async fn run_codex(mut opts: RunOptions) -> RunResult {
     if !without_mxc && !started && !result.ok && !opts.cancel.is_cancelled() && result.error.as_deref().is_some_and(is_mxc_unavailable) {
         let task = opts.task.as_deref().unwrap_or("none");
         log::warn!("[host] codex-mxc-unavailable task={task} fallback=exec_no_shell_unelevated");
-        tell_without_shell(&mut opts).await;
+        opts.refresh_prompt_without_shell().await;
         return run_codex_exec(&opts, &bin, &tmp_dir, true).await.0;
     }
     result

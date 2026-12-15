@@ -46,10 +46,11 @@ export function WorkingElapsed({
     return extra.length ? [...storeTasks, ...extra] : storeTasks;
   }, [storeTasks, threadTasks]);
 
-  const attempts = useMemo(() => {
-    if (!pool.length) return [];
+  const { attempts, reviewMs } = useMemo(() => {
+    const empty = { attempts: [], reviewMs: 0 };
+    if (!pool.length) return empty;
     const lookupIds = taskIds?.length ? taskIds : change?.taskId ? [change.taskId] : undefined;
-    if (!lookupIds?.length && !runId) return [];
+    if (!lookupIds?.length && !runId) return empty;
     const rootOf = requestRoots(pool);
     const idSet = lookupIds?.length ? new Set(lookupIds) : undefined;
     const roots = new Set<string>();
@@ -59,8 +60,24 @@ export function WorkingElapsed({
       }
     }
     if (!roots.size && runId) roots.add(runId);
-    if (!roots.size) return [];
-    return pool.filter(task => roots.has(rootOf(task)));
+    if (!roots.size) return empty;
+    const attempts = pool.filter(task => roots.has(rootOf(task)));
+
+    // A repair has its own run for Stop and progress. Only its clock follows the reviewed request.
+    // Each retry carries the same review, so count that time once.
+    const reviews = new Map<string, number>();
+    for (const task of attempts) {
+      const repair = task.context.reviewRepair;
+      if (!repair?.reviewedTaskId || reviews.has(repair.reviewId)) continue;
+      reviews.set(repair.reviewId, repair.reviewWorkedMs ?? 0);
+      const reviewed = pool.find(t => t.id === repair.reviewedTaskId);
+      if (reviewed) roots.add(rootOf(reviewed));
+    }
+    if (!reviews.size) return { attempts, reviewMs: 0 };
+    return {
+      attempts: pool.filter(task => roots.has(rootOf(task))),
+      reviewMs: [...reviews.values()].reduce((sum, ms) => sum + ms, 0),
+    };
   }, [pool, taskIds, runId, change?.taskId]);
 
   const hasWorkingTask = attempts.some(task => isWorkingTask(task.state));
@@ -78,7 +95,7 @@ export function WorkingElapsed({
 
   // Submission can precede a claim by minutes. Only recorded work counts, even while the start time is in flight.
   const durations = attempts.flatMap(task => workTime(task, taskEvents?.[task.id] ?? [], now) ?? []);
-  const workedMs = durations.reduce((sum, ms) => sum + ms, 0);
+  const workedMs = durations.reduce((sum, ms) => sum + ms, reviewMs);
   let totalMs: number | undefined;
   let live = false;
   if (hasWorkingTask && durations.length) {

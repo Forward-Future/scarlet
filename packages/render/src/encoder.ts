@@ -126,13 +126,17 @@ export async function resolveVideoEncoder(hwaccel?: HwAccel, ffmpegPath?: string
   return (await resolveEncoding(hwaccel, ffmpegPath, { ...size, fps: 30 }, quality, warn)).name;
 }
 
+// Windows access violations, heap corruption and fast-fail exits can leave no diagnostic.
+// Node can report the same exception as a signed or unsigned 32-bit exit code.
+function driverCrash(error: FfmpegError) {
+  return error.code !== null && [0xc0000005, 0xc0000374, 0xc0000409].includes(error.code >>> 0);
+}
+
 /** An encoder's own diagnostic, scoped to an invocation actually encoding video. */
 export function hardwareEncoderFailure(error: unknown, encoder: string): boolean {
   if (!(error instanceof FfmpegError) || !error.started || encoder === "libx264") return false;
   if (!error.args.some((arg, i) => arg === "-c:v" && error.args[i + 1] === encoder)) return false;
-  // Windows access violations, heap corruption and fast-fail exits can leave no diagnostic.
-  // Node can report the same exception as a signed or unsigned 32-bit exit code.
-  if (error.code !== null && [0xc0000005, 0xc0000374, 0xc0000409].includes(error.code >>> 0)) return true;
+  if (driverCrash(error)) return true;
   return error.stderr.includes("[" + encoder + " @") ||
     error.stderr.split("\n").some(line => line.includes("/" + encoder + " @") &&
       /error while opening encoder|could not open encoder|error submitting (?:a|video) frame to the encoder|error encoding a frame/i.test(line)) ||
@@ -147,6 +151,7 @@ interface RenderEncoderOptions {
   best?: boolean;
   signal?: AbortSignal;
   concurrency?: number;
+  stopBeforeBatch?: AbortSignal;
   onProgress?: (fraction: number) => void;
 }
 
@@ -156,7 +161,7 @@ interface RenderEncoderOptions {
  * which also reads the footage with the software decoder.
  */
 export async function withRenderEncoder<O extends RenderEncoderOptions, R extends { warnings: string[] }>(
-  format: VideoFormat, opts: O, render: (attempt: O & { videoEncoder: VideoEncoder }) => Promise<R>,
+  format: VideoFormat, opts: O, render: (attempt: O & { videoEncoder: VideoEncoder }, sectionReady: () => void) => Promise<R>,
 ): Promise<R> {
   const quality = opts.quality ?? "preview";
   const exporting = quality === "delivery" || opts.exportHeight !== undefined;
@@ -174,15 +179,32 @@ export async function withRenderEncoder<O extends RenderEncoderOptions, R extend
   });
   for (;;) {
     opts.signal?.throwIfAborted();
+    opts.stopBeforeBatch?.throwIfAborted();
+    let reusable = false;
     try {
-      const result = await render({ ...opts, videoEncoder: encoding, concurrency, onProgress });
+      const result = await render({ ...opts, videoEncoder: encoding, concurrency, onProgress }, () => { reusable = true; });
       result.warnings = [...warnings, ...result.warnings];
       return result;
     } catch (error) {
-      if (opts.signal?.aborted || !hardwareEncoderFailure(error, encoding.name)) throw error;
-      if ((concurrency ?? 1) > 1 && busyEncoder(error)) {
+      if (opts.signal?.aborted || opts.stopBeforeBatch?.aborted ||
+          !(error instanceof FfmpegError) || !hardwareEncoderFailure(error, encoding.name)) throw error;
+      // A late failure can discard most of a delivery if we immediately switch encoder keys.
+      // Both this and a busy session get the same single serial attempt. Crashed drivers still
+      // go to the next encoder, leaving Windows recovery to renderFullCached.
+      // A decoder failure can still benefit from the existing fallback to software decoding.
+      // Retrying the same encoder with the same decoder won't help in that case.
+      const decodeFailed = /error while decoding stream|error submitting packet to decoder/i.test(error.stderr);
+      const resume = reusable && quality === "delivery" && !encoding.hdr && !decodeFailed;
+      const crashed = driverCrash(error);
+      // An encoder warning can precede the actual error opening a recording.
+      if (resume && !crashed && /error opening input|invalid data found when processing input/i.test(error.stderr))
+        throw error;
+      const busy = busyEncoder(error);
+      if ((concurrency ?? 1) > 1 && !crashed && (busy || resume)) {
         concurrency = 1;
-        warn(`${encoding.name} could not open parallel sessions (${failureReason(error)}); retried the ${exporting ? "export" : "preview"} one section at a time.`);
+        const reason = busy ? "could not open parallel sessions" : "stopped during export";
+        logRender(() => `[render] retrying ${encoding.name} one section at a time: ${logReason(error)}`);
+        warn(`${encoding.name} ${reason} (${failureReason(error)}) and retried the ${exporting ? "export" : "preview"} one section at a time.`);
       } else {
         const previous = encoding.name;
         failed.add(previous);

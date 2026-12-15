@@ -1,16 +1,18 @@
 /**
  * Single-frame extraction for thumbnails, scrubbing and agent frame inspection.
  */
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { FILMSTRIP_SEEK_BATCH, sparseFilmstrip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { nativeFrameBinary, renderNativeFrames, UnsupportedPicture } from "./nativeFrames.js";
-import { buildFilterGraph, type GraphOptions } from "./graph.js";
+import { buildFilterGraph, type FilterGraph, type GraphOptions } from "./graph.js";
 import { FFMPEG_BASE_ARGS, FfmpegError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, even, failureReason, ffSeconds, hardwarePictureTimeout, requireDrawtext, resolveFfmpeg, runCapture, withStreamInfoFallback } from "./exec.js";
 import { seekInput } from "./matroskaSeek.js";
 import { CUDA_FRAMES_INPUT, VIDEOTOOLBOX_INPUT } from "./mediaInput.js";
 import { isImagePath, withDecoderFallback } from "./probe.js";
 import { toneMapFilters, type HdrTransfer, type SdrLook } from "./hdr.js";
 import { escapeFilterPath, logConversionFilters } from "./effects.js";
-import type { LogConversion } from "./logConversion.js";
+import { LOG_C3_TRANSPORT, logInputFilters, type LogConversion } from "./logConversion.js";
 import { drawtextFontArg } from "./fonts.js";
 
 export interface FrameOptions {
@@ -119,7 +121,7 @@ async function frameFrom(file: string, tSeconds: number, opts: FrameOptions): Pr
     ...opts.lut ? [`lut3d=file=${escapeFilterPath(opts.lut)}`] : []];
   const area = opts.area ?? [0, 0, 1, 1];
   const height = opts.grid ? Math.max(2, Math.round(width * (area[3] - area[1]) * opts.grid.height / ((area[2] - area[0]) * opts.grid.width) / 2) * 2) : -2;
-  const pictureFilters: string[] = [];
+  const pictureFilters = await logInputFilters(file, opts, native);
   if (gpu) {
     pictureFilters.push(`scale_cuda=${width}:-2:interp_algo=bicubic:format=yuv420p,hwdownload,format=yuv420p`);
   } else {
@@ -155,11 +157,18 @@ async function frameFrom(file: string, tSeconds: number, opts: FrameOptions): Pr
     const codecArgs = format === "png"
       ? ["-f", "image2", "-update", "1", "-c:v", "png", "-compression_level", "3", "pipe:1"]
       : ["-f", "image2", "-update", "1", "-c:v", "mjpeg", "-q:v", String(opts.quality ?? 4), "pipe:1"];
-    const { stdout } = await withStreamInfoFallback(source, opts.signal, args => runCapture(resolveFfmpeg(opts.ffmpegPath), [
+    const read = (vf: string) => withStreamInfoFallback(source, opts.signal, args => runCapture(resolveFfmpeg(opts.ffmpegPath), [
       ...inputArgs, ...seek, ...args,
-      "-map", "0:v:0", "-frames:v", "1", ...(filter ? ["-vf", filter] : []),
+      "-map", "0:v:0", "-frames:v", "1", ...(vf ? ["-vf", vf] : []),
       ...codecArgs,
     ], { signal: opts.signal, hardwareTimeoutMs: hardwarePictureTimeout() }), error => opts.onFallback?.(indexFallback(error)));
+    const { stdout } = await read(filter).catch(error => {
+      // An unconverted source still has no Log options. Retry only the invalid YUV/RGB combination,
+      // keeping the original Log values intact, including when conversion is explicitly bypassed.
+      if (!(error instanceof FfmpegError) || opts.signal?.aborted || pictureFilters.includes(LOG_C3_TRANSPORT)
+        || !/fmt:yuva?444p12\w* csp:gbr prim:reserved trc:reserved/.test(error.stderr)) throw error;
+      return read([LOG_C3_TRANSPORT, ...(native ? ["scale=iw:ih"] : []), filter].filter(Boolean).join(","));
+    });
     const valid = format === "png"
       ? stdout.length >= 8 && stdout[0] === 0x89 && stdout[1] === 0x50 && stdout[2] === 0x4e && stdout[3] === 0x47
       : stdout.length >= 4 && stdout[0] === 0xff && stdout[1] === 0xd8;
@@ -249,24 +258,74 @@ export async function cropPicture(jpeg: Buffer, area: readonly [number, number, 
   return stdout;
 }
 
-/** The reference path is also used for matched comparisons on the same edit. */
-export async function renderTimelineFrameFFmpeg(project: Project, timeline: Timeline, range: TimeRange, mediaRoot: string, signal?: AbortSignal, maxDimension = 160,
-  inputs?: Pick<GraphOptions, "pictureSource" | "decoder" | "fontDirs" | "lutRoots" | "transitionPacks" | "chromePath" | "captionRenderer"> & Pick<FrameOptions, "onFallback">) {
+type TimelineFrameInputs = Pick<GraphOptions, "pictureSource" | "decoder" | "fontDirs" | "lutRoots" | "transitionPacks" | "chromePath" | "captionRenderer">
+  & Pick<FrameOptions, "onFallback" | "format">;
+const pngOptions = ["-c:v", "png", "-pix_fmt", "rgb24", "-compression_level", "2"];
+
+function frameOptions(project: Project, mediaRoot: string, signal: AbortSignal | undefined, maxDimension: number, inputs?: TimelineFrameInputs): GraphOptions {
   const { width, height } = project.settings;
   const scale = Math.min(1, maxDimension / Math.max(width, height));
-  const graph = await buildFilterGraph(project, timeline, range, {
-    pictureSource: inputs?.pictureSource, decoder: inputs?.decoder, fontDirs: inputs?.fontDirs, lutRoots: inputs?.lutRoots, transitionPacks: inputs?.transitionPacks, chromePath: inputs?.chromePath, captionRenderer: inputs?.captionRenderer, mediaRoot, signal, width: width * scale, height: height * scale, singleFrame: true, indexedInputs: true, rowThreads: true,
-  });
+  return {
+    pictureSource: inputs?.pictureSource, decoder: inputs?.decoder, fontDirs: inputs?.fontDirs, lutRoots: inputs?.lutRoots,
+    transitionPacks: inputs?.transitionPacks, chromePath: inputs?.chromePath, captionRenderer: inputs?.captionRenderer,
+    mediaRoot, signal, width: width * scale, height: height * scale, singleFrame: true, indexedInputs: true, rowThreads: true,
+  };
+}
+
+/** The reference path is also used for matched comparisons on the same edit. */
+export async function renderTimelineFrameFFmpeg(project: Project, timeline: Timeline, range: TimeRange, mediaRoot: string, signal?: AbortSignal, maxDimension = 160,
+  inputs?: TimelineFrameInputs) {
+  const graph = await buildFilterGraph(project, timeline, range, frameOptions(project, mediaRoot, signal, maxDimension, inputs));
   try {
     return await withStreamInfoFallback(graph.args, signal, async inputArgs => {
       const { stdout } = await runCapture(resolveFfmpeg(), [
-        ...FFMPEG_BASE_ARGS, ...inputArgs,
-        "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1",
+        ...FFMPEG_BASE_ARGS, ...inputArgs, "-frames:v", "1",
+        ...(inputs?.format === "png" ? pngOptions : ["-c:v", "mjpeg", "-q:v", "4"]),
+        "-f", "image2pipe", "pipe:1",
       ], { signal, hardwareTimeoutMs: hardwarePictureTimeout() });
       if (!stdout.length) throw new Error(`No timeline frame at ${range.start}s`);
       return stdout;
     }, error => inputs?.onFallback?.(indexFallback(error)));
   } finally {
     await graph.cleanup();
+  }
+}
+
+/**
+ * Decode a moment once and feed each look its own full graph. A grade operates before scaling, so applying it to a
+ * rendered thumbnail would lose source detail. Each graph keeps its own conversion, effects, composite and PNG.
+ * If the requested reads differ or the batch fails, the caller can render each picture independently.
+ */
+export async function renderTimelineFramesFFmpeg(project: Project, timelines: Timeline[], range: TimeRange, mediaRoot: string,
+  signal?: AbortSignal, maxDimension = 160, inputs?: TimelineFrameInputs): Promise<Buffer[] | undefined> {
+  signal?.throwIfAborted();
+  if (timelines.length < 2 || timelines.length > 4 || maxDimension > 640 || inputs?.format === "jpeg") return;
+  const options = frameOptions(project, mediaRoot, signal, maxDimension, inputs);
+  const graphs: FilterGraph[] = [];
+  try {
+    for (const timeline of timelines) {
+      const graph = await buildFilterGraph(project, timeline, range, { ...options, singleFrameIndex: graphs.length });
+      graphs.push(graph);
+      signal?.throwIfAborted();
+      const common = graphs[0]!.inputArgs;
+      if (!common.length || graph.inputArgs.length !== common.length || graph.inputArgs.some((arg, i) => arg !== common[i])) return;
+    }
+    const args = [...graphs[0]!.inputArgs, ...graphs.flatMap(g => g.filterArgs)];
+    let attempt = 0;
+    return await withStreamInfoFallback(args, signal, async inputArgs => {
+      // Use a fresh output on a retry so a partial first attempt can never become a successful reading.
+      const name = `picture-${attempt++}.png`;
+      const paths = graphs.map(g => join(dirname(g.scriptPath), name));
+      const outputs = graphs.flatMap((g, i) => ["-map", g.videoLabel, "-frames:v", "1", ...pngOptions, "-f", "image2", "-update", "1", paths[i]!]);
+      await runCapture(resolveFfmpeg(), [...FFMPEG_BASE_ARGS, ...inputArgs, ...outputs], { signal, hardwareTimeoutMs: hardwarePictureTimeout() });
+      const pictures = await Promise.all(paths.map(path => readFile(path, { signal })));
+      if (pictures.some(p => !p.length)) throw new Error("Incomplete comparison pictures");
+      return pictures;
+    }, error => inputs?.onFallback?.(indexFallback(error)));
+  } catch {
+    signal?.throwIfAborted();
+    return;
+  } finally {
+    await Promise.all(graphs.map(g => g.cleanup()));
   }
 }

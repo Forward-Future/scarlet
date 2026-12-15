@@ -368,7 +368,8 @@ export function StyleStage({
     && !item.html?.trim()
     && !graphicItems.some(g => g.id !== item.id && g.assetId === item.assetId)
     && !sounds.some(s => s.source === "asset" && s.assetId === item.assetId)
-    && look?.lutAssetId !== item.assetId,
+    && look?.lutAssetId !== item.assetId
+    && !look?.references?.some(ref => ref.assetId === item.assetId),
   );
 
   const removeGraphic = (item: StyleGuideGraphic) => save(async () => {

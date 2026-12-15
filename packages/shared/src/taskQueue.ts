@@ -11,7 +11,7 @@ export const SPOT_CONFLICT_MARGIN_S = 5;
 export type QueueTask = Pick<Task, "id" | "projectId" | "kind" | "state" | "createdAt" | "resumeRootId" | "queueSequence" | "heldAfterFailures" | "startsBeforeCalls" | "resumesAfterProjectStop"> & {
   instruction?: string;
   changeIds?: readonly string[];
-  context: Pick<Task["context"], "branch" | "changeId" | "threadId" | "cutIndex" | "editIndex" | "time" | "end" | "version" | "mediaId" | "markedRange" | "dialogueOperation" | "dialogueRange" | "message" | "layers">;
+  context: Pick<Task["context"], "branch" | "changeId" | "threadId" | "cutIndex" | "editIndex" | "time" | "end" | "version" | "mediaId" | "markedRange" | "dialogueOperation" | "dialogueRange" | "message" | "layers" | "reviewRepair">;
 };
 
 type EditLineage = Pick<Change, "id" | "timelineEdits"> & {
@@ -38,7 +38,7 @@ export type QueueWait =
  * Why two requests take turns: they're about the same cut or edit, one follows on from the other in the same
  * conversation, they're about spots close together on the timeline, or one of them is about the whole video.
  */
-export type TurnReason = "same-edit" | "same-thread" | "nearby" | "whole-video";
+export type TurnReason = "same-edit" | "same-thread" | "nearby" | "whole-video" | "review-overlap" | "review-unknown";
 
 /**
  * The request a queued one is held behind, and why: the run Scarlet is on that it takes turns with (`running`), else
@@ -207,13 +207,13 @@ function overlap(a: TimeRange, b: TimeRange, margin: number): boolean {
   return a.start <= b.end + margin && b.start <= a.end + margin;
 }
 
-function rangesConflict(a: TimedSpot, b: TimedSpot, margin = SPOT_CONFLICT_MARGIN_S, mapSpot?: SpotRangeMapper): boolean {
+function rangesConflict(a: TimedSpot, b: TimedSpot, margin = SPOT_CONFLICT_MARGIN_S, mapSpot?: SpotRangeMapper): boolean | "unknown" {
   // Seconds from different saved cuts must map cleanly in both directions to prove two pieces of footage are disjoint.
   if (a.version && b.version && a.version !== b.version) {
-    if (!mapSpot) return true;
+    if (!mapSpot) return "unknown";
     const aOnB = mapSpot(a, a.version, b.version);
     const bOnA = mapSpot(b, b.version, a.version);
-    if (!aOnB || !bOnA) return true;
+    if (!aOnB || !bOnA) return "unknown";
     return overlap(aOnB, b, margin) || overlap(a, bOnA, margin);
   }
   return overlap(a, b, margin);
@@ -226,7 +226,24 @@ function changeOverlapsRange(change: EditLineage | undefined, range: TimedSpot, 
   return false;
 }
 
-function wholeVideoConflictsWithSpot<T extends QueueTask, C extends QueueChange>(
+/** Seconds either side of a changed moment that final review can inspect and repair. */
+export const REVIEW_HANDLE = 3;
+
+/** Keep queue admission and the engine's removal guard on the same reviewed passages. */
+export function reviewRepairRanges(repair: NonNullable<Task["context"]["reviewRepair"]>, duration = Infinity): TimeRange[] {
+  return repair.findings.flatMap(f => {
+    // Match the finding on the reviewer's millisecond clock. Keep its handles inside
+    // that exact placement, even if another use of the selected source is nearby.
+    const mark = repair.pictureScope?.find(r => +r.start.toFixed(3) <= f.start && f.start < +r.end.toFixed(3))
+      ?? repair.pictureScope?.find(r => r.start <= f.start && f.start < r.end);
+    if (repair.pictureScope && !mark) return [];
+    const start = Math.max(mark?.start ?? 0, f.start - REVIEW_HANDLE);
+    const end = Math.min(mark?.end ?? duration, (f.end ?? f.start) + REVIEW_HANDLE);
+    return [{ start, end }];
+  });
+}
+
+function savedChangeConflictsWithSpot<T extends QueueTask, C extends QueueChange>(
   whole: T,
   spot: TimedSpot,
   tasksById: ReadonlyMap<string, T>,
@@ -234,15 +251,6 @@ function wholeVideoConflictsWithSpot<T extends QueueTask, C extends QueueChange>
   changeById: (id: string) => EditLineage | undefined,
   mapSpot?: SpotRangeMapper,
 ): boolean {
-  const { dialogueOperation, dialogueRange, message, layers } = whole.context;
-  if (layers?.includes("footage")) return true;
-  if (dialogueRange) {
-    if (rangesConflict(dialogueRange, spot, SPOT_CONFLICT_MARGIN_S, mapSpot)) return true;
-  } else if (dialogueOperation === "first-cut" || dialogueOperation === "local-pauses") {
-    return true;
-  }
-  const text = message ?? whole.instruction;
-  if (text && BROAD_DIALOGUE_CUT_RE.test(text)) return true;
   if (changes.some(c => {
     if (!c.taskId) return false;
     const maker = tasksById.get(c.taskId);
@@ -258,6 +266,18 @@ function wholeVideoConflictsWithSpot<T extends QueueTask, C extends QueueChange>
     }
   }
   return false;
+}
+
+function wholeScopeConflictsWithSpot(whole: QueueTask, spot: TimedSpot, mapSpot?: SpotRangeMapper): boolean {
+  const { dialogueOperation, dialogueRange, message, layers } = whole.context;
+  if (layers?.includes("footage")) return true;
+  if (dialogueRange) {
+    if (rangesConflict(dialogueRange, spot, SPOT_CONFLICT_MARGIN_S, mapSpot)) return true;
+  } else if (dialogueOperation === "first-cut" || dialogueOperation === "local-pauses") {
+    return true;
+  }
+  const text = message ?? whole.instruction;
+  return !!text && BROAD_DIALOGUE_CUT_RE.test(text);
 }
 
 /** True when a request is known to cut dialogue, whatever else it does. */
@@ -319,8 +339,26 @@ function takeTurns<T extends QueueTask, C extends QueueChange>(
   // During a question, a spot alone isn't proof of independence from a whole-video request.
   // Keep checking the pair after an answer invalidates its earlier layer result.
   const asking = spotTask.state === "waiting_for_user" || whole.state === "waiting_for_user";
-  if ((asking || (spotTask.context.layers && whole.context.layers)) && !differentLayers(spotTask, whole)) return "whole-video";
-  return wholeVideoConflictsWithSpot(whole, spotRange, tasksById, changes, changeById, mapSpot) ? "whole-video" : undefined;
+  // A repair can remove footage only around its findings. Check each passage separately so
+  // an edit between findings can run. Keep the usual protection for previous saves and questions.
+  const repair = whole.context.reviewRepair;
+  if (asking && !differentLayers(spotTask, whole)) return "whole-video";
+  if (repair) {
+    const passages = reviewRepairRanges(repair);
+    if (!spotRange.version || !passages.length) return "review-unknown";
+    for (const range of passages) {
+      if (range.end < range.start) return "review-unknown";
+      const conflict = rangesConflict({ ...range, version: repair.version }, spotRange, SPOT_CONFLICT_MARGIN_S, mapSpot);
+      if (conflict) return conflict === "unknown" ? "review-unknown" : "review-overlap";
+    }
+  } else {
+    if (spotTask.context.layers && whole.context.layers && !differentLayers(spotTask, whole)) return "whole-video";
+    if (wholeScopeConflictsWithSpot(whole, spotRange, mapSpot)) return "whole-video";
+  }
+  if (savedChangeConflictsWithSpot(whole, spotRange, tasksById, changes, changeById, mapSpot)) {
+    return repair ? "review-unknown" : "whole-video";
+  }
+  return undefined;
 }
 
 /** Check whole-video pairs, plus a spot paired with a whole-video request across a pending question.

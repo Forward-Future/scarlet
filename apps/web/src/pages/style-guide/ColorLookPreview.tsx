@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { gradePixel } from "@scarlet/timeline";
 import { StyleGuideColorAdjustments, type StyleGuideColorLook } from "@scarlet/shared";
 
 const DEFAULT_ADJ: StyleGuideColorAdjustments = StyleGuideColorAdjustments.parse({});
@@ -89,7 +90,7 @@ function drawReferenceScene(ctx: CanvasRenderingContext2D, w: number, h: number)
 }
 
 /** Apply saved color look parameters directly to RGBA pixels for the Before/After preview. */
-function applyAdjustmentsToImageData(src: ImageData, adj: StyleGuideColorAdjustments): ImageData {
+function applyAdjustmentsToImageData(src: ImageData, adj: StyleGuideColorAdjustments, grade: StyleGuideColorLook["grade"]): ImageData {
   const out = new ImageData(new Uint8ClampedArray(src.data), src.width, src.height);
   const d = out.data;
   const expGain = Math.pow(2, adj.exposure);
@@ -148,6 +149,8 @@ function applyAdjustmentsToImageData(src: ImageData, adj: StyleGuideColorAdjustm
       b = clamp(nb + delta * 0.7, 0, 1);
     }
 
+    // The transferable grade uses the same signal-space math as timeline rendering and reference fitting.
+    if (grade) [r, g, b] = gradePixel(grade, [r, g, b]);
     d[i] = Math.round(r * 255);
     d[i + 1] = Math.round(g * 255);
     d[i + 2] = Math.round(b * 255);
@@ -276,8 +279,8 @@ export function ColorLookPreview({ look, backdropUrl }: { look: StyleGuideColorL
       drawReferenceScene(bCtx, before.width, before.height);
       base = bCtx.getImageData(0, 0, before.width, before.height);
     }
-    aCtx.putImageData(applyAdjustmentsToImageData(base, adj), 0, 0);
-  }, [adj, backdropImage]);
+    aCtx.putImageData(applyAdjustmentsToImageData(base, adj, look.grade), 0, 0);
+  }, [adj, look.grade, backdropImage]);
 
   const updateSplitFromClientX = (clientX: number) => {
     const rect = stageRef.current?.getBoundingClientRect();

@@ -155,6 +155,7 @@ struct AcpSession {
     effort_override: Option<String>,
     resume_session: Option<String>,
     instruction: String,
+    prompt_jpeg: Option<String>,
     system_prompt: String,
     /// The engine's words for the turn after a refusal, `{tool}` standing for what was refused.
     refused_tool: Option<String>,
@@ -278,11 +279,15 @@ impl AcpSession {
         };
         self.step = Step::Prompt;
         self.refused.clear();
+        let mut prompt = vec![json!({ "type": "text", "text": text })];
+        if let Some(jpeg) = self.prompt_jpeg.take() {
+            prompt.push(json!({ "type": "image", "mimeType": "image/jpeg", "data": jpeg }));
+        }
         self.send_request(
             "session/prompt",
             json!({
                 "sessionId": session_id,
-                "prompt": [{ "type": "text", "text": text }],
+                "prompt": prompt,
             }),
         );
     }
@@ -454,6 +459,9 @@ impl AcpSession {
             Step::Initialize => {
                 // Scarlet's prompt reaches Gemini only as an addition to agy's system prompt. An agy that doesn't offer
                 // that would drop it without a word, and Gemini would edit with no instructions.
+                if result.pointer("/agentCapabilities/promptCapabilities/image") != Some(&Value::Bool(true)) {
+                    self.prompt_jpeg = None;
+                }
                 if result.pointer("/agentCapabilities/_meta/antigravity/systemPrompt/append") != Some(&Value::Bool(true)) {
                     let version = non_empty_str(result.pointer("/agentInfo/version")).map(|v| format!(" {v}")).unwrap_or_default();
                     self.fail_session(format!(
@@ -758,6 +766,7 @@ async fn run_gemini_attempt(opts: &RunOptions, bin: &str, gemini_dir: Option<&Pa
         effort_override: opts.effort.clone(),
         resume_session: opts.resume_session.clone(),
         instruction: opts.instruction.clone(),
+        prompt_jpeg: opts.prompt_jpeg.clone(),
         system_prompt: opts.system_prompt.clone(),
         refused_tool: opts.refused_tool.clone(),
         refused: Vec::new(),

@@ -163,10 +163,10 @@ function boundaries(tl: Timeline): number[] {
   return out;
 }
 
-function uniqueSorted(values: number[]): number[] {
+function uniqueSorted(values: number[], tolerance: number): number[] {
   const s = values.filter((v) => Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
   const out: number[] = [];
-  for (const v of s) if (!out.length || v - out[out.length - 1]! > 1e-4) out.push(v);
+  for (const v of s) if (!out.length || v - out[out.length - 1]! > tolerance) out.push(v);
   return out;
 }
 
@@ -200,14 +200,16 @@ export function changedSpots(before: Timeline, after: Timeline, opts: { gap?: nu
   const mapped = boundaries(before)
     .map((b) => toAfter(b))
     .filter((x): x is number => x !== null);
-  const points = uniqueSorted([...boundaries(after), ...mapped]).filter((p) => p <= durA + 1e-4);
+  // A fixed-clock scope check must not merge adjacent edges across a selection boundary.
+  const tolerance = opts.fixedClock ? 1e-6 : 1e-4;
+  const points = uniqueSorted([...boundaries(after), ...mapped], tolerance).filter((p) => p <= durA + 1e-4);
   const spots: ChangedSpot[] = [];
 
   // Segments whose content differs.
   for (let i = 0; i < points.length - 1; i++) {
     const p = points[i]!;
     const q = points[i + 1]!;
-    if (q - p < 1e-4) continue;
+    if (q - p < tolerance) continue;
     const mid = (p + q) / 2;
     const mb = toBefore(mid);
     if (mb !== null && sameCanvas) {

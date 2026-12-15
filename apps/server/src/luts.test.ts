@@ -1,8 +1,10 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createProject, makeTrack, type Project } from "@scarlet/timeline";
+import { StyleGuideColorLook } from "@scarlet/shared";
+import { createStyleGuide, saveStyleGuideAsset, updateStyleGuide } from "./services/styleGuides.js";
 import { createApp, type ScarletApp } from "./app.js";
 import { accessToken } from "./auth.js";
 
@@ -37,6 +39,50 @@ it("keeps a checked LUT in the project's media folder, outside the media list, f
 
   // The same LUT again is the same file.
   expect((await (await post({ name: "S-Log3 to 709 (mine).cube", text: cube })).json() as { file: string }).file).toBe(file);
+});
+
+it("preserves the import's purpose in both the file and the returned effect", async () => {
+  for (const lutPurpose of ["look", "conversion"] as const) {
+    const response = await post({ name: "MyLut.cube", text: cube, lutPurpose });
+    expect(response.status).toBe(201);
+    const { file, effect } = await response.json() as { file: string; effect: unknown };
+    expect(file.startsWith(lutPurpose === "look" ? "looks/" : "luts/")).toBe(true);
+    expect(effect).toEqual({ type: "lut", params: { file, look: lutPurpose === "look" }, enabled: true });
+  }
+  expect((await post({ name: "Conflicting", look: {}, lutPurpose: "conversion" })).status).toBe(400);
+});
+
+it("previews a creative LUT after the camera transform, and a conversion LUT without a second transform", async () => {
+  const { ctx } = workspace;
+  ctx.paths.ensureProject(project.id);
+  writeFileSync(join(ctx.paths.media(project.id), "camera.mov"), "clip");
+  ctx.repos.projects.putMedia(project.id, {
+    id: "med_log", kind: "video", path: "camera.mov", name: "Log", duration: 2, color: { log: "S-Log3", gamut: "S-Gamut3.Cine" },
+  }, "ready");
+  const calls: unknown[] = [];
+  ctx.render = { ...ctx.render, extractFrame: async (_file, _time, opts) => {
+    calls.push(opts.log);
+    return Buffer.from("frame");
+  } };
+  const preview = async (file: string) => {
+    const res = await workspace.app.request(`/api/projects/${project.id}/media/med_log/frame?lut=${encodeURIComponent(file)}`, {
+      headers: { Authorization: `Bearer ${accessToken(ctx)}` },
+    });
+    expect(res.status).toBe(200);
+    await res.arrayBuffer();
+  };
+  for (const lutPurpose of ["look", "conversion"]) {
+    const { file } = await (await post({ name: "MyLut.cube", text: cube, lutPurpose })).json() as { file: string };
+    await preview(file);
+  }
+  const guide = createStyleGuide(ctx, null, { name: "studio" });
+  const { styleGuide, asset } = await saveStyleGuideAsset(ctx, guide.id, "Warm.cube", (async function* () { yield Buffer.from(cube); })());
+  for (const lutPurpose of ["look", "conversion"]) {
+    updateStyleGuide(ctx, null, styleGuide, { colorLook: StyleGuideColorLook.parse({ lutAssetId: asset.id, lutPurpose }) });
+    await preview(`${guide.id}/assets/${asset.id}/${asset.name}`);
+  }
+  const conversion = { curve: "slog3", gamut: "sgamut3cine" };
+  expect(calls).toEqual([conversion, undefined, conversion, undefined]);
 });
 
 it("says what is wrong with a file FFmpeg couldn't apply, and keeps nothing", async () => {

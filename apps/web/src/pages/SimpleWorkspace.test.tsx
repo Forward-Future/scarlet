@@ -5636,7 +5636,7 @@ it("filters short memory dips and keeps a separate problems button steady throug
   await report("low");
   await wait(8_000);
   const button = problemsButton()!;
-  expect(button.title).toBe("Low memory on this computer\nClose unused apps to free up memory.");
+  expect(button.title).toBe("Low memory on this computer\nScarlet is limiting background work.\nClose unused apps if memory stays low.");
   expect(mediaButton().classList.contains("needs-you")).toBe(false);
   expect(mediaButton().title).toBe("Media");
   expect(container.querySelector(".simple-rail > .simple-banner")).toBeNull();
@@ -5645,6 +5645,8 @@ it("filters short memory dips and keeps a separate problems button steady throug
   expect(document.activeElement).toBe(panel);
   expect(panel.textContent).toContain("Close unused apps");
   await report();
+  expect(panel.textContent).toContain("Memory is back to normal.");
+  expect(panel.textContent).not.toContain("Close unused apps");
   await wait(10_000);
   await report("low");
   await wait(6_000);
@@ -5654,6 +5656,26 @@ it("filters short memory dips and keeps a separate problems button steady throug
   await wait(15_000);
   expect(problemsButton()).toBeNull();
   expect(problemsPanel()).toBeNull();
+});
+
+it("shows the project's memory share and reports only cleanup the engine performed", async () => {
+  await show();
+  const gb = 1024 ** 3;
+  const report = (scarletBytes: number, releasedIdleHelpers?: true) => act(async () =>
+    useProjectStore.getState().applyEvent({ type: "project.resources", projectId: PRJ,
+      resources: { memory: "critical", memoryUsage: { scarletBytes, totalBytes: 32 * gb }, releasedIdleHelpers } }));
+  await report(12 * gb);
+  expect(problemsButton()?.title).toContain("Scarlet uses about 12 GB of 32 GB (38%).");
+  await click(problemsButton()!);
+  const panel = problemsPanel()!;
+  expect(panel.textContent).not.toContain("closed idle helpers");
+  await report(gb / 2, true);
+  expect(problemsPanel()).toBe(panel);
+  expect(panel.textContent).toContain("Scarlet uses about 512 MB of 32 GB (2%).");
+  expect(panel.textContent).toContain("Scarlet closed idle helpers to free memory.");
+  await report(gb / 8);
+  expect(panel.textContent).toContain("(<1%)");
+  expect(panel.textContent).not.toContain("closed idle helpers");
 });
 
 it("reports critical memory immediately, updates the open panel and clears it when switching projects", async () => {
@@ -5675,13 +5697,14 @@ it("names the linked computer and explains held transcription alongside disk pre
   const task: Task = { ...data.tasks[0]!, kind: "transcribe", state: "running", context: { mediaId: data.media[0]!.id },
     progress: { stage: "queued", fraction: 0, blockedBy: "memory" } };
   const disk = { level: "low" as const, freeBytes: 8 * 1024 ** 3, criticalBytes: 4 * 1024 ** 3 };
-  useProjectStore.setState({ current: { ...data, tasks: [task], resources: { memory: "critical", disk } } });
+  useProjectStore.setState({ current: { ...data, tasks: [task], resources: { memory: "critical", disk, memoryUsage: { scarletBytes: 2 * 1024 ** 3, totalBytes: 16 * 1024 ** 3 } } } });
   await show();
   expect(problemsButton()?.title).toContain("Low disk space and memory on MacBook Pro");
   await click(problemsButton()!);
   expect(problemsPanel()?.textContent).toContain("Free up space on the library drive to avoid delays.");
   expect(problemsPanel()?.textContent).toContain("Close unused apps");
   expect(problemsPanel()?.textContent).toContain("Transcription will resume automatically.");
+  expect(problemsPanel()?.textContent).toContain("Scarlet uses about 2 GB of 16 GB (13%).");
 });
 
 it("shows disk advice on the problems icon and leaves Media clear", async () => {
@@ -10305,7 +10328,8 @@ it("clears a marked stretch via its timeline × pill, ruler double-click, right-
   await markOnRuler(11, 16);
   expect(marked()).toBeDefined();
   expect(container.querySelector(".timeline-range-pill")).not.toBeNull();
-  expect(container.querySelector(".timeline-message-time")).not.toBeNull();
+  expect(container.querySelectorAll(".timeline-range-handle")).toHaveLength(2);
+  expect(container.querySelector(".timeline-message-time")).toBeNull();
   await act(async () => { container.querySelector<HTMLButtonElement>(".timeline-range-clear")!.click(); });
   expect(marked()).toBeUndefined();
   expect(container.querySelector(".timeline-message-time")).toBeNull();

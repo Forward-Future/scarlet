@@ -73,6 +73,8 @@ export interface ProbeResult {
   audioStart?: number;
   audioDuration?: number;
   pixFmt?: string;
+  /** A ProRes 4444 frame declared RGB and reserved transfer/primaries despite containing YUV. */
+  repairYuvTags?: true;
   /** HDR or camera Log the video stream declares (`pictureColorOf`); absent for an ordinary BT.709 or untagged picture. */
   color?: PictureColor;
   sampleRate?: number;
@@ -241,7 +243,7 @@ export async function withDecoderFallback<D extends "cuda" | "videotoolbox", T>(
 
 // Import, proxy chunks and render inspection often probe the same MP4. Keep
 // bounded JSON strings so every caller still gets independent mutable metadata.
-const probeCache = new Map<string, { stamp: string; json: string; measured?: number; plainStill?: boolean }>();
+const probeCache = new Map<string, { stamp: string; json: string; measured?: number; plainStill?: boolean; repairYuvTags?: boolean }>();
 const pendingProbes = new Map<string, { stamp: string; result: Promise<ProbeResult>; stop: AbortController; readers: number }>();
 
 /**
@@ -317,6 +319,29 @@ export async function plainStill(file: string, signal?: AbortSignal): Promise<bo
     /display.?matrix|icc profile|exif/i.test(d.side_data_type ?? ""));
   if (stamp && entry?.stamp === stamp) entry.plainStill = plain;
   return plain;
+}
+
+/**
+ * Some older ALEXA files have ordinary stream metadata but contradictory tags on the decoded frame.
+ * Inspect just one intraframe, only for candidate ProRes 4444 inputs. Cache with the same file stamp.
+ */
+async function malformedProResTags(file: string, bin: string, key: string, stamp?: string, signal?: AbortSignal) {
+  const entry = probeCache.get(key);
+  if (stamp && entry?.stamp === stamp && entry.repairYuvTags !== undefined) return entry.repairYuvTags;
+  try {
+    const { stdout } = await runCapture(bin, ["-v", "error", "-of", "json", "-select_streams", "V:0",
+      "-read_intervals", "%+#1", "-show_frames", "-show_entries", "frame=pix_fmt,color_space,color_transfer,color_primaries",
+      ...LOCAL_MEDIA_INPUT, file], { signal });
+    const frame = JSON.parse(stdout.toString()).frames?.[0] as FfprobeStream | undefined;
+    const repair = !!frame && /^yuva?444p12(le|be)$/.test(frame.pix_fmt ?? "") && frame.color_space === "gbr" &&
+      frame.color_primaries === "reserved" && frame.color_transfer === "reserved";
+    if (stamp && entry?.stamp === stamp) entry.repairYuvTags = repair;
+    return repair;
+  } catch {
+    signal?.throwIfAborted();
+    // A missing decoder should not block reading the rest of a file's headers or justify changing valid tags.
+    return false;
+  }
 }
 
 /** A recording without a duration header was already timed on import. Only reuse that
@@ -485,6 +510,8 @@ async function readProbe(file: string, bin: string, key: string, stamp?: string,
     audioStart: Number.isFinite(audioStart) ? audioStart : undefined,
     audioDuration: Number(audio?.duration) || undefined,
     pixFmt: video?.pix_fmt,
+    ...(video?.codec_name === "prores" && /^yuva?444p12(le|be)$/.test(video.pix_fmt ?? "") &&
+      await malformedProResTags(file, bin, key, stamp, signal) && { repairYuvTags: true as const }),
     color,
     sampleRate: audio?.sample_rate ? Number(audio.sample_rate) : undefined,
     channels: audio?.channels,

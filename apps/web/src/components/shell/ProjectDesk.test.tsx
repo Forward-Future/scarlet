@@ -29,11 +29,13 @@ vi.mock("../../lib/client", async original => {
 
 vi.mock("../player/GridPreview", () => ({
   GridPreview: (props: ComponentProps<typeof GridPreview>) => {
-    useLayoutEffect(() => {
-      if (props.playback) props.onPlaying(props.playback.playing);
-    }, [props.playback]);
-    return <div className="grid-preview-test" data-playing={props.playback?.playing} data-aspect={props.previewAspect}>
-      <button onClick={() => props.onSelect(true)}>Pick {props.name}</button>
+    return <div className="grid-preview-test" data-playing={props.playing} data-aspect={props.previewAspect}>
+      <button onDoubleClick={props.onExpand} onClick={() => {
+        if (props.onSwitchDevice) return props.onSwitchDevice(!props.playing);
+        props.onSelect();
+        props.onPlaying(!props.playing);
+      }}>Pick {props.name}</button>
+      <button onClick={() => props.onPlaying(false)}>End {props.name}</button>
       <button onClick={() => props.onTime(18)}>Scrub {props.name}</button>
     </div>;
   },
@@ -239,7 +241,7 @@ it("keeps at most four previews mounted as the rail changes and returns to the s
   expect(container.querySelector("output")?.textContent).toContain("?t=18");
   await click(byText("Back to grid"));
   expectNoTabRow();
-  expect(container.querySelector("[data-playing]")).toBeNull();
+  expect(container.querySelector('[data-playing="true"]')).toBeNull();
   await click(byText("Review"));
   expect(monitors()).toHaveLength(0);
   await click(container.querySelectorAll(".project-tab-close")[1]);
@@ -296,18 +298,17 @@ it("keeps the grid usable when expanding a just-selected picture and changing yo
   vi.spyOn(api, "workspace").mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   await click(byText("Pick Second"));
   const tile = monitors()[1]!;
-  await space();
-  expect(playback()).toEqual([undefined, "true"]);
+  expect(playback()).toEqual(["false", "true"]);
   await click(tile.querySelector('[aria-label="Expand Second"]'));
   expect(monitors()[1]).toBe(tile);
-  expect(playback()).toEqual([undefined, "true"]);
+  expect(playback()).toEqual(["false", "true"]);
   await click(tile.querySelector(".project-monitor-name"));
   await act(async () => finish(detail));
   await waitForProject(second!.id);
   expect(monitors()[1]).toBe(tile);
-  expect(playback()).toEqual([undefined, "true"]);
+  expect(playback()).toEqual(["false", "true"]);
   await space();
-  expect(playback()).toEqual([undefined, "false"]);
+  expect(playback()).toEqual(["false", "false"]);
 });
 
 it("closes a deleted project when switching to its stale tab without showing an error", async () => {
@@ -444,11 +445,12 @@ it("ignores a slow tab after switching back and still surfaces a failed switch",
   await waitForProject(second!.id);
 });
 
-it("offers a direct way back to the same grid after expanding a video", async () => {
+it.each(["button", "double-click"])("returns to the same grid after expanding a video by %s", async via => {
   const [, second] = await open(2);
   await click(byText("Grid"));
   await click(byText("Scrub Second"));
-  await click(monitors()[1]?.querySelector('[aria-label="Expand Second"]'));
+  if (via === "button") await click(monitors()[1]?.querySelector('[aria-label="Expand Second"]'));
+  else await act(async () => { byText("Pick Second")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
   await waitForProject(second!.id);
   expect(monitors()).toHaveLength(0);
   expect(container.querySelector("output")?.textContent).toContain("?t=18");
@@ -457,21 +459,27 @@ it("offers a direct way back to the same grid after expanding a video", async ()
   expect(monitors()[1]?.getAttribute("data-selected")).toBe("true");
 });
 
-it("uses Space to play and pause only the selected preview without showing group controls", async () => {
-  const [, second] = await open(2);
+it("keeps only one preview playing across clicks, Space and late stops from the previous video", async () => {
+  const [first, second] = await open(2);
   await click(byText("Grid"));
   await space();
-  expect(playback()).toEqual(["true", undefined]);
+  expect(playback()).toEqual(["true", "false"]);
   expect(byText("Pause all")).toBeUndefined();
   await click(monitors()[1]?.querySelector(".project-monitor-name"));
   await waitForProject(second!.id);
-  await space();
-  expect(playback()).toEqual(["true", "true"]);
-  await space();
   expect(playback()).toEqual(["true", "false"]);
+  await space();
+  expect(playback()).toEqual(["false", "true"]);
+  await click(byText("End First"));
+  expect(playback()).toEqual(["false", "true"]);
+  await click(byText("Pick First"));
+  expect(playback()).toEqual(["true", "false"]);
+  await space();
+  expect(playback()).toEqual(["false", "false"]);
   await click(byText("Back to editor"));
+  await waitForProject(first!.id);
   await click(byText("Back to grid"));
-  expect(playback()).toEqual([undefined, undefined]);
+  expect(playback()).toEqual(["false", "false"]);
 });
 
 it("closes the active project in grid without exiting or dropping the surviving monitor", async () => {
@@ -577,9 +585,9 @@ it("starts a clicked video just once when switching back from another computer",
   };
   await reopen();
   expect(monitors()[0]?.querySelector('[data-playing="true"]')).toBeTruthy();
-  expect(monitors()[1]?.querySelector("[data-playing]")).toBeNull();
+  expect(playback()[1]).toBe("false");
   await reopen();
-  expect(container.querySelector("[data-playing]")).toBeNull();
+  expect(container.querySelector('[data-playing="true"]')).toBeNull();
 });
 
 it("leaves the normal editor and saved session alone when the alpha is off", async () => {
@@ -631,7 +639,7 @@ it("restores all grid clocks on a native quit without replaying any monitor", as
   const [first, second] = await open(5);
   await click(byText("Grid"));
   await space();
-  expect(playback()).toEqual(["true", undefined, undefined, undefined]);
+  expect(playback()).toEqual(["true", "false", "false", "false"]);
   await click(byText("Scrub Second"));
   expect(flushSaves(true)).toBe("ready");
   await act(async () => root.render(null));
@@ -641,7 +649,7 @@ it("restores all grid clocks on a native quit without replaying any monitor", as
   expect(loadTabs().tabs).toHaveLength(5);
   expectNoTabRow();
   expect(monitors()).toHaveLength(4);
-  expect(playback()).toEqual([undefined, undefined, undefined, undefined]);
+  expect(playback()).toEqual(["false", "false", "false", "false"]);
 });
 
 it("shows a previously opened tab immediately while checking for changes", async () => {

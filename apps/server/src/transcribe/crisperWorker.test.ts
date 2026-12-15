@@ -174,3 +174,14 @@ it("logs the worker's start and its exit, with its code and why it went", async 
     "[transcribe] the CrisperWhisper worker (pid <pid>) exited with code 1 after <time>, after the adapter reported a failure",
   ]);
 });
+
+it("frees an idle model without stopping a reading, then reloads it on demand", async () => {
+  const reading = read("late.wav");
+  expect(crisperWorker.releaseIdle()).toBe(false);
+  const first = await reading;
+  expect(crisperWorker.releaseIdle()).toBe(true);
+  expect(crisperWorker.releaseIdle()).toBe(false);
+  const second = await read("next.wav");
+  expect(second.pid).not.toBe(first.pid);
+  expect(await exited(first.pid)).toBe(true);
+});

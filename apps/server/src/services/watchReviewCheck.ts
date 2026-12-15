@@ -1,3 +1,4 @@
+import { setImmediate as yieldToEditor } from "node:timers/promises";
 import { BRIEF_PICTURE_SECONDS, briefPictures, type BriefPicture, type RecordingCut } from "@scarlet/mcp/brief-pictures";
 import { stripFrontmatter, type WatchReviewCheckContext } from "@scarlet/mcp/prompt";
 import { CLEAR_HEARD_MOST, CLOSING_LEFTOVERS_MOST, editFlagGroup, FLAG_CHECK_MOST, FlagEditRequest, finishReview, inspectSelectedModels, isProjectEditTask, mapSpotAcrossTimelines, namedTimelineEdits, requestText, threadTimelineSteps, type AgentId, type ClosingLeftover, type Task } from "@scarlet/shared";
@@ -14,7 +15,7 @@ import { persistProposal } from "./changes/propose.js";
 import { helperAnswer, reviewerFor, watcherFor } from "./listening.js";
 import { computerNameForModelStatus, hostsWithOnline } from "./modelValidation.js";
 import { HEARD_AROUND, versionJoins } from "./joinsHeard.js";
-import { cachedPictureCuts, warmTimelinePictureCuts } from "./pictureCuts.js";
+import { cachedPictureCuts, timelineCutCandidates, warmTimelinePictureCuts } from "./pictureCuts.js";
 import { taskSkillContext } from "./skills.js";
 import { reviewModel } from "./taskModels.js";
 import { resolvePromptStyleGuides } from "./styleGuides.js";
@@ -321,10 +322,17 @@ function roundedRange(range: { start: number; end: number }) {
   return { start: seconds(range.start), end: seconds(range.end) };
 }
 
-function reviewScope(ranges: Array<{ start: number; end: number }>, duration: number) {
+function reviewScope(ranges: TimeRange[], duration: number, local = false) {
   const touched = mergeRanges(ranges.map(r => ({ start: Math.max(0, r.start - REVIEW_HANDLE), end: Math.min(duration, r.end + REVIEW_HANDLE) })));
   const covered = touched.reduce((sum, r) => sum + r.end - r.start, 0);
-  return covered > duration * WHOLE_WHEN ? [{ start: 0, end: seconds(duration) }] : touched.map(roundedRange);
+  return !local && covered > duration * WHOLE_WHEN ? [{ start: 0, end: seconds(duration) }] : touched.map(roundedRange);
+}
+
+// A repair is a new run on the saved version. Look only at its projected edits and their
+// handoffs, even when the original request covered the whole video or a much larger mark.
+function verificationScope(ranges: TimeRange[], duration: number, mark?: TimeRange[]) {
+  const touched = reviewScope(ranges, duration, true);
+  return mark ? inPictureScope(touched, mark) : touched;
 }
 
 /** Compute the timeline stretches on `head` that `task`'s final review covers. */
@@ -336,6 +344,10 @@ function reviewScopeOn(ctx: Ctx, task: Task, project: Project, head: Timeline, p
   const ranges = [...projection.rows.values()].flatMap(edits => edits.filter(e => made.has(e.changeId)).map(e => e.range));
   const root = ctx.repos.tasks.get(runRoot(task)) ?? task;
   const marked = ranges.length && markedPictureScope(project, head, root, changes, reviewTimelines(ctx, task.projectId, head), duration);
+  if (task.context.reviewRepair) {
+    const scope = verificationScope(ranges, duration, marked || undefined);
+    return { projection, scope, playbackScope: () => scope.map(roundedRange), pictureScope: scope };
+  }
   if (marked) return { projection, scope: marked, playbackScope: () => marked.map(roundedRange), pictureScope: marked };
   // Picture checks use the exact times. Playback is verified against the millisecond times the reviewer received.
   return { projection, scope: reviewScope(ranges, duration), playbackScope: () => reviewScope(ranges.map(roundedRange), duration) };
@@ -365,6 +377,8 @@ export async function warmWatchReviewChecks(ctx: Ctx, check: Task, waitMs = 4000
     const task = request(ctx, check);
     const project = resolveBranchProject(ctx, task.projectId, check.context.branch ?? task.context.branch);
     const head = resolveTimeline(ctx, project, check.context.version);
+    // A primary recording with graphics has no secondary video to scan. Playback still covers the whole edit.
+    if (!timelineCutCandidates(project, head).length) return;
     const prepared = await readReview(projectReview(ctx, project, head, new Set(runChanges(ctx, task).map(c => c.id))));
     if (ctx.shutdown.aborted) return;
     const { scope } = reviewScopeOn(ctx, task, project, head, prepared);
@@ -395,13 +409,27 @@ function reviewWarning(ctx: Ctx, task: Task, role: "task" | "vision", text: stri
  * check left. A pass with calls still waiting on the editor isn't finished: its review starts once it goes in.
  */
 function start(ctx: Ctx, task: Task, watchCheckIds: string[], again = false) {
-  if (task.agent === "api" || task.createdBy.type !== "human" || task.needsTranscripts?.length) return;
+  const repair = task.context.reviewRepair;
+  if (task.agent === "api" || (!repair && task.createdBy.type !== "human") || task.needsTranscripts?.length) return;
+  if (repair) {
+    const source = ctx.repos.tasks.get(repair.reviewId);
+    if (!source?.context.pictureReview || source.projectId !== task.projectId ||
+        source.kind !== "watch_review_check" || !source.context.finalReview) return;
+  }
   if (!again && finalReviews(ctx, task).length) return;
   const changes = runChanges(ctx, task);
   if (changes.some(c => c.state === "ready")) return;
   if (!watchCheckIds.length && !changes.some(c => c.state === "approved")) return;
   const project = resolveBranchHeader(ctx, task.projectId, task.context.branch, task.context.branchId);
   if (!project.head) return;
+  const root = ctx.repos.tasks.get(runRoot(task)) ?? task;
+  // An effects-only change cannot place a supporting picture. Skip loading the full cut in the
+  // completion lock in this case. The independent review still watches the finished footage.
+  const effectsOnly = !repair && changes.every(c => c.state !== "approved" || (c.ops ?? []).every(op =>
+    op.op === "updateClip" && op.patch && typeof op.patch === "object" && Object.keys(op.patch).every(k => k === "effects")));
+  const pictures = !effectsOnly && hasPictureReview(ctx.repos.projects.withMedia(project), resolveTimeline(ctx, project), root, changes);
+  // A removal can leave no graphic to sample. It still has an editorial cue to verify.
+  if (repair && !pictures && !repair.findings.some(f => f.picture)) return;
   const selected = reviewModel(ctx);
   const by = reviewerFor(ctx, task, selected);
   if (selected.unavailable) reviewWarning(ctx, task, "task", selected.unavailable);
@@ -418,8 +446,6 @@ function start(ctx: Ctx, task: Task, watchCheckIds: string[], again = false) {
     const visionIssue = report.activeHelperIssues.find((i) => i.role === "vision");
     if (visionIssue) reviewWarning(ctx, task, "vision", visionIssue.message);
   }
-  const root = ctx.repos.tasks.get(runRoot(task)) ?? task;
-  const pictures = hasPictureReview(ctx.repos.projects.withMedia(project), resolveTimeline(ctx, project), root, changes);
   const check = createTask(ctx, {
     projectId: task.projectId,
     kind: "watch_review_check",
@@ -441,10 +467,13 @@ function start(ctx: Ctx, task: Task, watchCheckIds: string[], again = false) {
     },
     createdBy: { type: "scarlet", name: "Scarlet" },
   });
-  // The edit can finish and release the next request before warming its review.
+  // Commit the review with the edit, but let the host receive completion before reading media or history.
   ctx.db.afterCommit(() => {
-    if (!ctx.shutdown.aborted) void ctx.track(warmWatchReviewChecks(ctx, check, 0), task.projectId);
+    if (!ctx.shutdown.aborted) void ctx.track(yieldToEditor().then(() => {
+      if (!ctx.shutdown.aborted) return warmWatchReviewChecks(ctx, check, 0);
+    }), task.projectId);
   });
+  return check;
 }
 
 /** A pass that waited on the editor's calls went in: its request's final review starts now. */
@@ -585,7 +614,8 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
   const made = new Set(changes.map(c => c.id));
   const ranges = appliedEdits.filter(e => made.has(e.changeId)).map(e => e.range);
   const marked = ranges.length && markedPictureScope(project, head, root, changes, read, duration);
-  const reviewed = marked || reviewScope(ranges, duration);
+  const repair = task.context.reviewRepair;
+  const reviewed = repair ? verificationScope(ranges, duration, marked || undefined) : marked || reviewScope(ranges, duration);
   const inScope = (t: number) => reviewed.some(r => r.start <= t && t <= r.end);
   const { skills, styleSkills } = final ? taskSkillContext(ctx, task) : { skills: [], styleSkills: [] };
   const usedMedia = new Set(head.tracks.flatMap(t => t.clips.flatMap(c => c.kind === "media" ? [c.mediaId] : [])));
@@ -620,19 +650,21 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
   })).sort((a, b) => a.start - b.start) : [];
   const offStyle = final ? askedOffStyle(ctx, task, new Set(styles.flatMap(g => g.graphics.map(gr => gr.id)))) : [];
   return {
-    asked: root.context.asked ?? requestText(root),
-    ...(final && { answers: requestAnswers(ctx, task) }),
+    asked: repair?.asked ?? root.context.asked ?? requestText(root),
+    ...(final && { answers: [...(repair?.answers ?? []), ...requestAnswers(ctx, task)] }),
     version: head.version,
     duration: seconds(duration),
     watches,
-    appliedEdits,
+    appliedEdits: repair ? appliedEdits.filter(e => reviewed.some(r => r.start < e.range.end && e.range.start < r.end))
+      .map(e => ({ ...e, label: "" })) : appliedEdits,
     todos: head.markers.filter(m => m.kind === "todo").map(({ id, time, text, resolved }) => ({ id, time: seconds(time), text, resolved })),
     ...(final && {
       final: {
-        scope: marked ? marked.map(roundedRange) : reviewed,
+        scope: reviewed.map(roundedRange),
+        ...(repair && { verifyPictures: true }),
         joins: [...new Set(versionJoins(head).filter(j => inScope(j.at)).map(j => seconds(j.at)))].sort((a, b) => a - b),
         madeByRequest: [...new Set(appliedEdits.filter(e => made.has(e.changeId)).map(e => e.changeId))],
-        closingCheckLeft: combinedClosingLeft(ctx, task, project, head, reviewed, "review", marked || undefined),
+        closingCheckLeft: repair ? [] : combinedClosingLeft(ctx, task, project, head, reviewed, "review", marked || undefined),
         skills: skills.map(skill => ({ name: skill.name, text: stripFrontmatter(skill.content).trim() })),
         styles: styles.map(g => ({
           name: g.name,
@@ -665,6 +697,7 @@ const Finding = z.object({
   changeId: z.string().trim().min(1).optional(),
   spot: z.number().int().nonnegative().optional(),
   check: z.string().trim().min(1).max(600),
+  picture: z.string().trim().max(1800).optional().catch(undefined),
   left: z.string().trim().min(1).optional(),
   needsInput: z.boolean().optional(),
 });
@@ -850,6 +883,7 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
     markedPicture = pictureScope;
     prepared = projection;
     scopeReviewed = playbackScope();
+    if (task.context.reviewRepair) return [];
     const left = combinedClosingLeft(ctx, task, full, tl, scope, "fallback", pictureScope);
     if (playback) reportPlayback(ctx, task, tl.version, scopeReviewed, playback);
     return left;
@@ -875,6 +909,10 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
   }
   if (read === null) {
     ctx.log(`[watch-review] unreadable check output for ${task.id}`);
+    if (check.context.recheckingWatchReview && task.context.reviewRepair) {
+      reviewWarning(ctx, task, "task", "The independent picture check returned no readable verdict.");
+      return;
+    }
     if (check.context.recheckingWatchReview && final) {
       flagLeftovers(ctx, task, branch, leftOn(version, []));
     }
@@ -903,14 +941,17 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
     if (!at) continue;
     if (item.left) accounted.add(item.left);
     if (hasReviewTodo(added, item.check, at.start)) continue;
-    if (!final || item.needsInput) questions.push({ ...item, ...at });
+    if (task.context.reviewRepair) {
+      // Match by the current passage, never by an untrusted id outside the verification scope.
+      questions.push({ start: at.start, end: at.end, check: item.check, needsInput: item.needsInput });
+    } else if (!final || item.needsInput) questions.push({ ...item, ...at });
     else repairs.push(item);
   }
   const { flagged, todos } = bringToEditor(ctx, task, check, branch, questions,
     final ? "Flagged what the final review found" : "Flagged unfixed watch-through findings", retry,
     added.length ? new Set(added.map(m => m.changeId)) : undefined, prepared);
   if (flagged || todos) ctx.log(`[watch-review] ${task.id}: flagged ${flagged} edits, added ${todos} To dos`);
-  if (!final) return;
+  if (!final || task.context.reviewRepair) return;
   const unsaid = left.filter(l => !accounted.has(l.id) && (!locate || locate(l)));
   for (const l of unsaid) repairs.push({ start: l.start, end: l.end, check: l.what, unverified: true });
   // An imprecise report spanning the edge of a local review cannot expand the original scope.
@@ -931,7 +972,12 @@ export function checkWatchReviews(ctx: Ctx, task: Task, prepared?: ReviewProject
       const req = request(ctx, task);
       const reason = taskFailureReason(task);
       if ((task.interrupted || reason === "network" || reason === "provider_error") && !task.context.recheckingWatchReview) {
-        return start(ctx, req, task.context.watchCheckIds ?? [], true);
+        start(ctx, req, task.context.watchCheckIds ?? [], true);
+        return;
+      }
+      if (req.context.reviewRepair) {
+        reviewWarning(ctx, req, "task", "The independent picture check couldn’t finish.");
+        return;
       }
       if (task.context.finalReview) {
         const project = resolveBranchProject(ctx, req.projectId, task.context.branch ?? req.context.branch);
@@ -949,11 +995,8 @@ export function checkWatchReviews(ctx: Ctx, task: Task, prepared?: ReviewProject
     }
     if (task.state !== "done") return;
     if (isProjectEditTask(task)) {
-      // The repair verifies its own saves. Never start another review or recycle its measurements as new work.
-      if (task.context.reviewRepair) return;
-      const before = ctx.repos.tasks.select(`project_id = ? AND kind = 'watch_review_check' AND json_extract(json, '$.context.checksTaskId') = ?`, [task.projectId, task.id]).length;
-      start(ctx, task, editWatchIdsFor(ctx, task));
-      const started = ctx.repos.tasks.select(`project_id = ? AND kind = 'watch_review_check' AND json_extract(json, '$.context.checksTaskId') = ?`, [task.projectId, task.id]).length > before;
+      if (task.context.reviewRepair) { start(ctx, task, []); return; }
+      const started = start(ctx, task, editWatchIdsFor(ctx, task));
       // A pass still waiting on the editor's calls is reviewed once it goes in; one no review will read is flagged now.
       if (!started && !finalReviews(ctx, task).length && !runChanges(ctx, task).some(c => c.state === "ready")) {
         const project = resolveBranchProject(ctx, task.projectId, task.context.branch);

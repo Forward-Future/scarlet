@@ -157,7 +157,7 @@ function stop(why = "stopped") {
   const stopping = worker;
   worker = undefined;
   if (stopping) stopping.why ??= why;
-  stopping?.child.kill();
+  return stopping?.child.kill() ?? false;
 }
 
 function finish(job: Job, settle: () => void) {
@@ -229,6 +229,11 @@ export const crisperWorker = {
       queue.push(job);
       pump();
     });
+  },
+  releaseIdle() {
+    if (!worker || current || queue.length) return false;
+    clearTimeout(idle);
+    return stop("stopped while idle to free memory");
   },
   /** Stop the worker now, between requests or in the middle of one. */
   stop() {

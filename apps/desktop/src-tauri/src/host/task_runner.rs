@@ -32,6 +32,7 @@ async fn send_event(api: &Api, task_id: &str, started_at: Option<&str>, ev: &Tas
 pub(super) struct Prepared {
     pub(super) system_prompt: String,
     pub(super) instruction: String,
+    pub(super) prompt_jpeg: Option<String>,
     pub(super) resume_session: Option<String>,
     pub(super) extended_cache_ttl: bool,
     pub(super) plan: bool,
@@ -399,6 +400,7 @@ impl HostRuntime {
             service_tier: task.service_tier.clone().or_else(|| task.fast.filter(|f| *f).map(|_| "fast".into())),
             system_prompt: p.system_prompt,
             instruction: p.instruction,
+            prompt_jpeg: p.prompt_jpeg,
             resume_session: p.resume_session,
             extended_cache_ttl: p.extended_cache_ttl,
             plan: p.plan,
@@ -543,7 +545,7 @@ impl HostRuntime {
             let (api, task_id, work_dir) = (api.clone(), task_id.clone(), work_dir.clone());
             Box::pin(async move {
                 match api.task_prompt_without_shell(&task_id, &work_dir, fresh, timeout).await {
-                    Ok(prompt) => Some((prompt.system_prompt, prompt.instruction)),
+                    Ok(prompt) => Some(prompt),
                     Err(e) => {
                         let code = crate::logs::safe_error_code(&e.to_string()).unwrap_or_else(|| "unknown".into());
                         log::warn!("[host] prompt-without-shell task={task_id} outcome=unavailable code={code}");
@@ -552,7 +554,7 @@ impl HostRuntime {
                 }
             })
         });
-        Ok(Prepared { system_prompt: prompt.system_prompt, instruction: prompt.instruction, resume_session: prompt.resume_session, extended_cache_ttl: prompt.extended_cache_ttl, plan: prompt.plan, helper_tools: prompt.helper_tools, refused_tool: prompt.refused_tool, workspace, prompt_without_shell, cwd, mcp })
+        Ok(Prepared { system_prompt: prompt.system_prompt, instruction: prompt.instruction, prompt_jpeg: prompt.prompt_jpeg, resume_session: prompt.resume_session, extended_cache_ttl: prompt.extended_cache_ttl, plan: prompt.plan, helper_tools: prompt.helper_tools, refused_tool: prompt.refused_tool, workspace, prompt_without_shell, cwd, mcp })
     }
 
     /// A failed task may have used an old login. Check the subscription in a new Claude process before

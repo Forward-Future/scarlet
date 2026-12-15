@@ -411,7 +411,7 @@
 .studio-drawer.is-non-modal { z-index: 45; box-shadow: -14px 0 40px rgb(0 0 0 / 58%); }
 .studio-dialog h2, .studio-drawer h2 { font-size: 17px; letter-spacing: -.018em; }
 /* A drawer (Media, Project settings) is headed as the columns and the Transcript are. */
-.studio-drawer .drawer-head { border-bottom: 1px solid var(--color-seam); }
+.studio-drawer .drawer-head { min-height: var(--top-row); padding-block: max(1px, (var(--top-row) - 33px) / 2); border-bottom: 1px solid var(--color-seam); }
 .studio-drawer .drawer-head h2 { font-size: 13px; font-weight: 600; letter-spacing: -.01em; }
 .studio-dialog > div { padding-left: 20px; padding-right: 20px; }
 .studio-dialog > div:first-child { min-height: 57px; }

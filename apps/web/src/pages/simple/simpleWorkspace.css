@@ -575,7 +575,7 @@
 
 /* Notes mode's heading over the player once a raw file is opened from Media (the editor's design of 2026-11-29). Black,
    white and gray, as everywhere. */
-[data-workspace] .notes-mode-head { flex: none; display: flex; align-items: center; gap: 12px; min-height: 48px; margin: 0 0 10px; padding: 0 14px 0 18px;
+[data-workspace] .notes-mode-head { flex: none; display: flex; align-items: center; gap: 12px; min-height: var(--top-row); margin: 0 0 10px; padding: 0 14px 0 18px;
   border-bottom: 1px solid var(--color-seam); background: #161616; }
 [data-workspace] .notes-mode-file { display: inline-flex; align-items: baseline; min-width: 0; font-size: 13px; font-weight: 500; color: var(--color-fg); }
 [data-workspace] .notes-mode-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

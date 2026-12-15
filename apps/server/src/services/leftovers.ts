@@ -131,7 +131,7 @@ export function sweepLeftovers(ctx: Ctx, now = Date.now()): number {
     }, name => /^med_/.test(name));
     // Older versions saved recordings before writing their notes. Keep every recording a saved note still names.
     sweep(ctx.paths.notes(id), name => /^note_[A-Za-z0-9]+\.[A-Za-z0-9]+$/.test(name) && !namedRecording.get(id, name));
-    sweep(ctx.paths.proxies(id), name => name.endsWith(".part.mp4") || name.endsWith(".part.mov"));
+    sweep(ctx.paths.proxies(id), name => name.endsWith(".part.mp4") || name.endsWith(".part.mov") || /^color-[a-f0-9]{64}\.json\.[a-f0-9-]{36}\.part$/.test(name));
     sweepDirs(ctx.paths.proxies(id), name => name.startsWith(".clearing-"));
     // A full source cache keeps its parts in a folder of its own.
     try {

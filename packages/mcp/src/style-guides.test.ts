@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
+import jpeg from "jpeg-js";
+import { PNG } from "pngjs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createProject } from "@scarlet/timeline";
 import { ScarletClient, StyleGuideRecord, type Task } from "@scarlet/shared";
+import { readStyleColorReference } from "./style-color-reference.js";
 import { buildSystemPrompt } from "./prompt.js";
 import { createScarletMcpServer } from "./server.js";
 
@@ -20,6 +23,55 @@ function makeClient(routes: Record<string, (init?: RequestInit) => unknown>) {
 }
 
 describe("style guide MCP tools and prompts", () => {
+  it("matches the saved style’s PNG and JPEG stills without reading an unrelated asset", async () => {
+    const pixels = new PNG({ width: 64, height: 64 });
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      pixels.data.set([i % 256, 60 + i % 160, 60 + i % 128, 255], i);
+    }
+    const png = PNG.sync.write(pixels).toString("base64");
+    const jpg = jpeg.encode(pixels, 90).data.toString("base64");
+    const guide = StyleGuideRecord.parse({
+      id: "sg_studio", name: "studio",
+      assets: ["a.png", "b.jpg", "other.png"].map(name => ({ id: name.split(".")[0], name, size: 100 })),
+      colorLook: { references: [{ assetId: "a", label: "Bright" }, { assetId: "b" }] },
+    });
+    let reads = 0;
+    const client = makeClient({
+      "GET /style-guides/sg_studio": () => ({ styleGuide: guide, edits: [] }),
+      "POST /style-guides/sg_studio/assets/a/read": () => ({ image: { mime: "image/png", data: png } }),
+      "POST /style-guides/sg_studio/assets/b/read": () => ({ image: { mime: "image/jpeg", data: jpg } }),
+      "POST /style-guides/sg_studio/assets/other/read": () => { reads++; return {}; },
+      "POST /projects/prj_1/timeline-pictures": () => ({ pictures: [{ time: 1, png }] }),
+    });
+    const server = createScarletMcpServer(client, { projectId: "prj_1", agent: "claude" });
+    const [cTr, sTr] = InMemoryTransport.createLinkedPair();
+    await server.connect(sTr);
+    const mcp = new Client({ name: "style-match", version: "1" });
+    await mcp.connect(cTr);
+    try {
+      for (const { assetId } of guide.colorLook!.references!) {
+        const reference = { styleGuideId: guide.id, assetId };
+        const source = { version: "ver_a", times: [1] };
+        const result = await mcp.callTool({ name: "color_match", arguments: { source, reference } });
+        const text = (result.content as Array<{ text: string }>)[0]!.text;
+        expect(result.isError, text).toBeFalsy();
+        expect(JSON.parse(text)).toMatchObject({ reference, source: { version: "ver_a" } });
+      }
+      await expect(readStyleColorReference(client, guide.id, "other")).rejects.toThrow(/saved color reference/);
+      expect(reads).toBe(0);
+      const invalid = Buffer.from(png, "base64");
+      invalid.writeUInt32BE(9999999, 16);
+      const huge = makeClient({
+        "GET /style-guides/sg_studio": () => ({ styleGuide: guide }),
+        "POST /style-guides/sg_studio/assets/a/read": () => ({ image: { mime: "image/png", data: invalid.toString("base64") } }),
+      });
+      await expect(readStyleColorReference(huge, guide.id, "a")).rejects.toThrow(/megapixels/);
+    } finally {
+      await mcp.close();
+      await server.close();
+    }
+  });
+
   it("reads style guides via style_guide_get and imports SFX via style_guide_sound_import", async () => {
     const guide = StyleGuideRecord.parse({
       id: "sg_studio",
@@ -31,7 +83,7 @@ describe("style guide MCP tools and prompts", () => {
       assets: [{ id: "sga_lut", name: "StudioWarm.cube", size: 2048, mime: "text/plain" }],
       transitions: [{ id: "tr_1", name: "Section push", type: "push", duration: 0.4, direction: "left", soundId: "sfx_1", usageRule: "Default between sections", isDefault: true }],
       sounds: [{ id: "sfx_1", name: "Soft whoosh", source: "builtin", builtInId: "soft-whoosh", volumeDb: -14, duration: 0.45, usageRule: "Paired with push" }],
-      colorLook: { name: "Studio Warm", notes: "Warm highlights", lutAssetId: "sga_lut", lutName: "StudioWarm.cube", adjustments: { warmth: 0.2, highlights: -0.15 } },
+      colorLook: { name: "Studio Warm", notes: "Warm highlights", lutAssetId: "sga_lut", lutName: "StudioWarm.cube", lutPurpose: "look", adjustments: { warmth: 0.2, highlights: -0.15 } },
     });
 
     const receivedImportBodies: unknown[] = [];
@@ -69,6 +121,7 @@ describe("style guide MCP tools and prompts", () => {
     const oneData = JSON.parse((oneRes.content as Array<{ text: string }>)[0]!.text);
     expect(oneData.styleGuide.captionStyle).toEqual({ fontFamily: "Inter", fontWeight: "bold", color: "#FFFFFF" });
     expect(oneData.styleGuide.colorLook.lutFile).toBe("sg_studio/assets/sga_lut/StudioWarm.cube");
+    expect(oneData.styleGuide.colorLook.lutEffect.params).toEqual({ file: "sg_studio/assets/sga_lut/StudioWarm.cube", look: true });
     expect(oneData.styleGuide.sounds[0].volume).toBeCloseTo(0.1995, 3);
 
     const impRes = await mcp.callTool({ name: "style_guide_sound_import", arguments: { styleGuideId: "sg_studio", soundId: "sfx_1" } });
@@ -173,7 +226,7 @@ describe("style guide MCP tools and prompts", () => {
           { id: "tr_ink", name: "Ink", type: "pack", duration: 1, direction: "left", packId: "pk_ink", packName: "Ink bleed", packMode: "luma", usageRule: "", isDefault: false },
         ],
         sounds: [{ id: "sfx_1", name: "Soft whoosh", source: "builtin", builtInId: "soft-whoosh", volumeDb: -14, volumeLinear: 0.1995, duration: 0.45, usageRule: "On push" }],
-        colorLook: { name: "Warm Studio", notes: "Subtle warmth", lutAssetId: "sga_lut", lutName: "Warm.cube", lutFile: "sg_1/assets/sga_lut/Warm.cube", adjustments: { exposure: 0.15, contrast: 1.05, saturation: 1, warmth: 0.2, tint: 0, shadows: 0.1, highlights: -0.15, blacks: 0, whites: 0, gamma: 1 } },
+        colorLook: { name: "Warm Studio", notes: "Subtle warmth", references: [{ assetId: "sga_frame", label: "Indoor daylight" }], grade: { mix: 0.75 }, lutPurpose: "look", lutAssetId: "sga_lut", lutName: "Warm.cube", lutFile: "sg_1/assets/sga_lut/Warm.cube", adjustments: { exposure: 0.15, contrast: 1.05, saturation: 1, warmth: 0.2, tint: 0, shadows: 0.1, highlights: -0.15, blacks: 0, whites: 0, gamma: 1 } },
       }],
     });
     expect(editPrompt).toContain("### Preferred transitions");
@@ -187,6 +240,9 @@ describe("style guide MCP tools and prompts", () => {
     expect(editPrompt).not.toContain("style_guide_sound_import");
     expect(editPrompt).toContain("### Camera color look");
     expect(editPrompt).toContain("sg_1/assets/sga_lut/Warm.cube");
+    expect(editPrompt).toContain('Color reference (Indoor daylight): {"styleGuideId":"sg_1","assetId":"sga_frame"}');
+    expect(editPrompt).toContain('Reusable grade settings: {"mix":0.75}');
+    expect(editPrompt).toContain("look: true, after camera conversion");
 
     const guide = StyleGuideRecord.parse({
       id: "sg_1",

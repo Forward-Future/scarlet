@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Effect } from "@scarlet/timeline";
 import { logName, type PictureColor } from "./hdr.js";
+import { probeMedia, type ProbeResult } from "./probe.js";
 
 /** Bumped when a conversion's maths changes, so pictures cached from Log footage are made again. */
 export const LOG_CONVERSION_REVISION = 1;
@@ -154,6 +155,25 @@ export function logConversionOf(color: PictureColor | undefined): LogConversion 
   if (!color?.log || color.hdr) return undefined;
   const curve = logCurveId(color.log);
   return curve && { curve, gamut: gamutId(color.gamut) ?? LOG_CURVES[curve].gamut };
+}
+
+/**
+ * Older ALEXA LogC3 ProRes can mark decoded YUV frames as RGB with reserved transfer and primaries
+ * even when the MOV correctly declares BT.709. Restore the YUV transport tags before the first scale
+ * or RGB conversion. This does not change samples or apply a look. The LogC3/AWG3 LUT still does that.
+ */
+export const LOG_C3_TRANSPORT = "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709";
+export function yuvInputFilters(probe: ProbeResult | undefined, nativeSize = false): string[] {
+  // Without an explicit scaler FFmpeg can insert the YUV-to-RGB conversion *before* setparams,
+  // even before the input trim on a seek. Let the caller's resize do it where one already exists.
+  return probe?.repairYuvTags ? [LOG_C3_TRANSPORT, ...(nativeSize ? ["scale=iw:ih"] : [])] : [];
+}
+
+/** An inspection can be reading a proxy or a camera original. Only the decoded file can need a tag repair. */
+export async function logInputFilters(file: string, opts: { log?: LogConversion; signal?: AbortSignal }, nativeSize = false) {
+  if (opts.log?.curve !== "logc3") return [];
+  const probe = await probeMedia(file, { signal: opts.signal }).catch(() => { opts.signal?.throwIfAborted(); return undefined; });
+  return yuvInputFilters(probe, nativeSize);
 }
 
 /** A `fromLog` effect's conversion: its own curve and gamut, or the file's where it leaves them out. */

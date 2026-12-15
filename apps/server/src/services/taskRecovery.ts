@@ -425,7 +425,7 @@ export function recoverTasks(ctx: Ctx, starting = false, inherited = false): voi
             const child = latestAttempt(ctx, id);
             if (child?.kind !== "hand_off" || child.projectId !== task.projectId || child.context.checksTaskId !== task.id ||
                 child.state !== "queued" || (child.retryAfter && child.retryAfter > now())) continue;
-            if (!hosts.some(h => h.agents.some(a => a.id === child.agent)) || hosts.some(h => claimInputs(h, child))) continue;
+            if (!hosts.some(h => h.agents.some(a => a.id === child.agent)) || hosts.some(h => claimInputs(ctx, h, child))) continue;
             // Cancellation settles the parent once all its other specialists are finished, preserving their saves.
             cancelTask(ctx, child);
           }

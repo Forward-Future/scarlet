@@ -1,5 +1,5 @@
 import { ConversationButton, editConversation, finishListEntrances, WorkingStep, useConversationListRef, type ConversationList } from "./Conversations";
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Task, Thread } from "@scarlet/shared";
 import { showRequestInChat } from "../../lib/showRequestInChat";
 import { recordRevisionReceipt, useRevisionReceipt } from "../../lib/revisionNotices";
@@ -11,7 +11,6 @@ import { useNearView } from "../../lib/useNearView";
 import { EditVersion } from "../../components/review/ThreadEdits";
 import { Icon } from "../../components/ui/primitives";
 import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
-import { ProgressReportPrompt } from "../../components/shell/SlowProgressReport";
 import { WorkingText } from "../../components/ui/WorkingText";
 import { clock as clockLabel } from "../../lib/format";
 import { isWorkingTask } from "../../lib/taskRun";
@@ -117,9 +116,10 @@ function WorkingRowPoster({ task, activeTaskId, chat, outcome, working, resolve 
   return <ReviewPoster src={resolve(task, inspectedMediaId)} chat={chat} outcome={outcome} working={working} />;
 }
 
-export function ReviewRail({ conversations, projectId, store, sample, firstResult, open, onOpen, selected, spotlightRows, quietWorking = false, onStopWorking, onHover, hidden = false }: {
+export function ReviewRail({ conversations, projectId, queueHint, store, sample, firstResult, open, onOpen, selected, spotlightRows, quietWorking = false, onStopWorking, onHover, hidden = false }: {
   projectId: string;
   conversations: ConversationList;
+  queueHint?: (taskId: string) => string | undefined;
   store: RailStore;
   /** The original cut of the bundled sample, while it is still the video on screen. */
   sample?: { changeId: string; before: number; after: number };
@@ -146,12 +146,6 @@ export function ReviewRail({ conversations, projectId, store, sample, firstResul
   useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   const doneOpen = open.done;
   const paused = useProjectStore(s => s.current?.id === projectId ? !!s.current.project.editingPaused : false);
-  // Rows are buttons. Keep a single report link outside them, even if several requests stall.
-  const [delayed, setDelayed] = useState(0);
-  const onDelay = useCallback(() => {
-    setDelayed(n => n + 1);
-    return () => setDelayed(n => n - 1);
-  }, []);
   const { host, remember } = useConversationListRef(conversations.selected, conversations.rows);
   const openConversation = (id: string, button: HTMLButtonElement, row?: UnifiedRailRow) => {
     remember(button);
@@ -172,8 +166,8 @@ export function ReviewRail({ conversations, projectId, store, sample, firstResul
         <WorkingElapsed taskIds={active ? [active.id] : undefined} tasks={r.thread.tasks}
           change={active ? undefined : r.thread.latest} since={active ? undefined : (r.thread.updatedAt || r.thread.createdAt)}
           active={open.working && !hidden} trailingDot />
-        <WorkingText active={busy} className="review-work-step">{active && busy
-          ? <WorkingStep onDelay={paused ? undefined : onDelay} task={active} thread={r.thread} callTime={conversations.callTime} />
+        <WorkingText active={busy} className="review-work-step" title={!busy && active ? queueHint?.(active.id) : undefined}>{active && busy
+          ? <WorkingStep task={active} thread={r.thread} callTime={conversations.callTime} />
           : busy ? "Working…" : paused ? "Paused" : "Queued"}</WorkingText>
       </> : undefined;
       return <ConversationButton key={r.thread.id} thread={r.thread} status={r.status} subtitle={r.subtitle} answer={section === "you" ? r.answer : undefined} answerTime={r.answerTime}
@@ -289,6 +283,8 @@ export function ReviewRail({ conversations, projectId, store, sample, firstResul
         const lead = <span className={needTime ? "edit-row-time simple-pass-time is-need" : "edit-row-time simple-pass-time"}>{rowTime}</span>;
         const moment = row.moment;
         const statusWord = key === "working" ? (row.workingStatus ?? row.word) : row.word;
+        const waitHint = key === "working" && !row.busy && !row.sendingRevision && queueHint
+          ? row.workingTaskIds?.map(queueHint).find(Boolean) : undefined;
         const ariaLabel = row.ariaLabel ?? (moment
           ? `${rowTime} ${row.label}, ${moment.more.replace("+ ", "and ")}`
           : row.rejected ? `${rowTime} ${row.label}, rejected`
@@ -359,8 +355,8 @@ export function ReviewRail({ conversations, projectId, store, sample, firstResul
                   </>}
                   {!row.sendingRevision && <WorkingElapsed taskIds={row.workingTaskIds} runId={row.workingRunId} tasks={thread?.tasks}
                     change={!row.workingTaskIds?.length ? thread?.latest : undefined} active={expanded && !hidden} trailingDot />}
-                  <WorkingText active={row.busy && !row.asks} className="review-work-step">{activeTask && thread
-                    ? <WorkingStep onDelay={paused ? undefined : onDelay} task={activeTask} thread={thread} callTime={conversations.callTime} />
+                  <WorkingText active={row.busy && !row.asks} className="review-work-step" title={waitHint}>{activeTask && thread
+                    ? <WorkingStep task={activeTask} thread={thread} callTime={conversations.callTime} />
                     : row.decision ?? statusWord ?? (row.busy ? "Working…" : paused ? "Paused" : "Queued")}</WorkingText>
                 </small> : <small className="review-poster-meta">
                   <span className={needTime ? "review-poster-time is-need" : "review-poster-time"}>{rowTime}</span>
@@ -448,7 +444,6 @@ export function ReviewRail({ conversations, projectId, store, sample, firstResul
       <div className="review-sec-body" role="group" aria-label={name} hidden={!shown}>
         {key === "done" ? doneQuestions : workingConversations}
         {renderSectionList(key)}
-        {key === "working" && delayed > 0 && <ProgressReportPrompt />}
       </div>
     </>;
   };

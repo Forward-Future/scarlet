@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { openingPictures } from "./openingPictures.js";
 import { readReview } from "./reviewProjection.js";
 import { buildPromptParts, type EarlierRequest } from "@scarlet/mcp/prompt";
 import { HELPER_TOOLS, taskCapabilities, cutText, finishReview, harnessResumes, wellFormed, isAsideTask, isHandOff, isImageGenerate, isLearnFromVideo, isLayerCheck, isLearningCheck, isListenCheck, isProjectEditTask, isRejectRequest, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, usesTaskWorkspace, workspaceCapabilities, type Skill, type Task, type TaskPrompt } from "@scarlet/shared";
@@ -52,14 +53,28 @@ const REFUSED_TOOL = "Scarlet refused {tool}: only Scarlet's own tools (the scar
 const REFUSED_OUTSIDE = "Scarlet refused {tool}: it reaches outside your task folder. Keep your files in the task folder, " +
   "and read the project's footage and the video through Scarlet's tools. Carry on.";
 
-export function taskPrompt(...args: Parameters<typeof promptSteps>) {
+type PromptOptions = { workDir?: string; fresh?: boolean; timeLimitMinutes?: number; shell?: false };
+export function taskPrompt(...args: [Ctx, Task, PromptOptions?]) {
   return finishReview(promptSteps(...args));
 }
 
 /** The host may ask for hundreds of past edits while the editor is playing a review.
  * Use the library's 12 ms budget between turns. No transaction spans a pause. */
-export async function hostTaskPrompt(...args: Parameters<typeof promptSteps>) {
-  return readReview(promptSteps(...args));
+export async function hostTaskPrompt(ctx: Ctx, task: Task, opts: PromptOptions = {}) {
+  let opening: ReturnType<typeof openingPictures> | undefined;
+  const prompt = await readReview(promptSteps(ctx, task, opts, load => { opening = load(); }));
+  if (!opening) return prompt;
+  // A missing cache or slow external drive must never hold up editing.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const pictures = await Promise.race([opening, new Promise<undefined>(resolve => {
+      timer = setTimeout(() => resolve(undefined), 650);
+    })]);
+    if (pictures) return { ...prompt, instruction: wellFormed(pictures.context + "\n\n" + prompt.instruction),
+      ...(pictures.promptJpeg && { promptJpeg: pictures.promptJpeg }) };
+  } catch { /* The ordinary inspection tools remain available. */ }
+  finally { clearTimeout(timer); }
+  return prompt;
 }
 
 /**
@@ -71,7 +86,8 @@ export async function hostTaskPrompt(...args: Parameters<typeof promptSteps>) {
  * `shell: false`: the host relaunched the run without its harness's shell (Codex where Windows has no MXC sandbox), so
  * the prompt says what the run has, not that it has a shell.
  */
-function* promptSteps(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: boolean; timeLimitMinutes?: number; shell?: false } = {}): Generator<void, TaskPrompt> {
+function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
+  onOpening?: (load: () => ReturnType<typeof openingPictures>) => void): Generator<void, TaskPrompt> {
   const project = resolveBranchProject(ctx, task.projectId, task.context.branch);
   const c = task.context;
   const editSkill = isSkillEdit(task) ? ctx.repos.skills.get(c.skillId ?? "") : undefined;
@@ -182,7 +198,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: bo
   const plans = task.kind !== "skill_from_change" && !isAsideTask(task) && capabilities.plan;
   const workspaceTools = usesTaskWorkspace(task) && !capabilities.mcpOnly;
   const told = { ...task, instruction };
-  const { skills, styleSkills } = aside ? { skills: [], styleSkills: [] } : taskSkillContext(ctx, task);
+  const { skills, styleSkills, lookGuides } = aside ? { skills: [], styleSkills: [], lookGuides: [] } : taskSkillContext(ctx, task);
   let workspace;
   if (!aside && !c.evidenceOnly && (isProjectEditTask(task) || handOff)) {
     try {
@@ -331,6 +347,10 @@ function* promptSteps(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: bo
   if ((opts.fresh || inheritedChat) && task.sessionWorkspaceId) {
     setTaskSessionWorkspace(ctx, task.id, undefined);
   }
+  // MCP-only hosts can deliver image tool results but carry only text in the opening message.
+  if (timeline) onOpening?.(() => openingPictures(ctx, project, timeline, task, lookGuides,
+    Boolean(promptInput.styleGuide || promptInput.libraryStyleGuides?.length),
+    capabilities.mcpOnly ? { ...capabilities, images: false } : capabilities));
   savePromptSnapshot(ctx, rootId, cleanSystemPrompt);
   const rawFirst = includesInstruction
     ? (contextMessage.trim() || instruction.trim())

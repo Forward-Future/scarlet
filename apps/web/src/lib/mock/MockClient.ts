@@ -851,7 +851,7 @@ export class MockClient implements ScarletApi {
     this.requireAuth();
     const task = this.store.taskById(taskId);
     if (isFinished(task.state)) return { task };
-    if (queuedOnly && (task.state !== "queued" || task.startedAt || (task.resumeRootId && !task.resumesAfterProjectStop))) {
+    if (queuedOnly && task.state !== "queued") {
       throw new ScarletApiError(409, "already_started", "Scarlet has already started on this request.");
     }
     stopTask(this.store, task);

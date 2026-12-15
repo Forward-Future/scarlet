@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod/v3";
@@ -10,6 +10,7 @@ import { DEFAULT_GEMINI_EFFORT, findAcpEffortOption, findAcpModelOption, isAcpAu
 import { agyLogShowsNetworkError, captureLogSnapshot, isNetworkError } from "./runners/geminiOffline.js";
 import { stderrTail } from "./logText.js";
 import { openCodeEnv } from "./runners/openCodeEnv.js";
+import { claudeConfigDir } from "./taskDirs.js";
 import { errMsg, spawnLines } from "./runners/spawn.js";
 
 export type CliAgent = "claude" | "codex" | "gemini" | "opencode";
@@ -18,6 +19,24 @@ export const MODEL_ID = /^[a-z0-9][a-z0-9._:/@+\[\]-]*$/i;
 type Catalog = Pick<AgentAvailability, "models" | "model" | "modelLabels" | "modelOptions" | "plan">;
 
 const inputs = z.unknown().transform(inputModalities);
+const accessFields = { earlyAccess: z.unknown(), early_access: z.unknown() };
+function earlyAccess(entry: { earlyAccess?: unknown; early_access?: unknown }) {
+  return entry.earlyAccess === true || entry.early_access === true;
+}
+
+// Claude Code records confidential IDs separately from its picker response. This index can outlive
+// a login, so use it only to mark entries in the current response. Never add models from it.
+async function maskedClaudeIds(env: NodeJS.ProcessEnv): Promise<Set<string>> {
+  const dir = claudeConfigDir(env, env.HOME || env.USERPROFILE || homedir());
+  if (!dir) return new Set();
+  try {
+    const raw = await readFile(join(dir, "cache", "model-catalog", "masked-ids.json"), "utf8");
+    return new Set(z.object({ ids: z.array(z.string()) }).parse(JSON.parse(raw)).ids);
+  } catch {
+    return new Set(); // Optional on older versions and before the first catalog fetch.
+  }
+}
+
 const claudeEnvelope = z.object({
   type: z.literal("control_response"),
   response: z.object({
@@ -27,13 +46,13 @@ const claudeEnvelope = z.object({
   }),
 });
 const claudeCatalog = z.object({ models: z.array(z.object({
-  value: z.string(), displayName: z.string(), inputModalities: inputs,
+  ...accessFields, resolvedModel: z.unknown(), value: z.string(), displayName: z.string(), inputModalities: inputs,
   supportsEffort: z.boolean().optional(), supportedEffortLevels: z.array(z.string()).optional(),
   supportsFastMode: z.boolean().optional(),
 })) });
 const codexPage = z.object({
   data: z.array(z.object({
-    model: z.string(), displayName: z.string(), isDefault: z.boolean().optional(), inputModalities: inputs,
+    ...accessFields, model: z.string(), displayName: z.string(), isDefault: z.boolean().optional(), inputModalities: inputs,
     supportedReasoningEfforts: z.array(z.object({ reasoningEffort: z.string(), description: z.string().optional() })).optional(),
     defaultReasoningEffort: z.string().nullish(),
     serviceTiers: z.array(z.object({ id: z.string(), name: z.string(), description: z.string().optional() })).optional(),
@@ -42,6 +61,7 @@ const codexPage = z.object({
   nextCursor: z.string().nullish(),
 });
 const acpOptionValue = z.object({
+  ...accessFields,
   value: z.string(),
   inputModalities: inputs,
   name: z.string().optional(),
@@ -61,7 +81,7 @@ const acpSession = z.object({
   configOptions: z.array(acpConfigOption).optional(),
   models: z.object({
     currentModelId: z.string().optional(),
-    availableModels: z.array(z.object({ modelId: z.string(), name: z.string(), inputModalities: inputs })),
+    availableModels: z.array(z.object({ ...accessFields, modelId: z.string(), name: z.string(), inputModalities: inputs })),
   }).optional(),
   _meta: z.object({
     antigravity: z.object({
@@ -108,6 +128,9 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
         throw new ModelCatalogError("process_failed", detail);
       }
     }
+    // Let Claude Code use its account catalog even with DISABLE_TELEMETRY set by spawnLines.
+    if (agent === "claude") env = { ...env, CLAUDE_CODE_GB_DISK_CACHE_WHEN_TELEMETRY_OFF: "1" };
+    const resolvedIds = new Map<string, string>();
     const names = new Map<string, string>();
     const modelOptions = new Map<string, ModelOptions>();
     let defaultModel: string | undefined;
@@ -119,6 +142,7 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
       const speeds = options.speeds.filter(o => AgentOptionId.safeParse(o.id).success);
       modelOptions.set(id, {
         efforts, speeds,
+        ...(options.earlyAccess ? { earlyAccess: true } : {}),
         ...(options.inputModalities ? { inputModalities: options.inputModalities } : {}),
         defaultEffort: efforts.find(o => o.id === options.defaultEffort)?.id,
         defaultSpeed: speeds.find(o => o.id === options.defaultSpeed)?.id,
@@ -156,9 +180,10 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
         if (!catalog.success) return fail("invalid_response");
         for (const m of catalog.data.models) {
           if (!m.value) continue;
+          if (typeof m.resolvedModel === "string") resolvedIds.set(m.value, m.resolvedModel);
           // Claude's default alias means omitting --model, and has its own capabilities.
           add(m.value === "default" ? "" : m.value, m.displayName, {
-            inputModalities: m.inputModalities,
+            earlyAccess: earlyAccess(m), inputModalities: m.inputModalities,
             efforts: (m.supportsEffort === false ? [] : m.supportedEffortLevels ?? []).map(id => ({ id })),
             speeds: m.supportsFastMode ? [{ id: "standard", label: "Standard" }, { id: "fast", label: "Fast" }] : [],
           });
@@ -224,14 +249,15 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
           if (tierName?.trim()) plan = tierName.trim();
           const configModels = flattenAcpOptions(modelConfig?.options);
           if (configModels.length > 0) {
-            const available = new Map(session.data.models?.availableModels.map(m => [m.modelId, m.inputModalities]));
+            const available = new Map(session.data.models?.availableModels.map(m => [m.modelId, m]));
             for (const m of configModels) if (m.value) add(m.value, m.name ?? m.value, {
-              ...sharedOptions, inputModalities: m.inputModalities ?? available.get(m.value),
+              ...sharedOptions, earlyAccess: earlyAccess(m) || earlyAccess(available.get(m.value) ?? {}),
+              inputModalities: m.inputModalities ?? available.get(m.value)?.inputModalities,
             });
             defaultModel = modelConfig?.currentValue;
           } else if (agent === "gemini" && session.data.models) {
             for (const m of session.data.models.availableModels) if (m.modelId) add(m.modelId, m.name, {
-              ...sharedOptions, inputModalities: m.inputModalities,
+              ...sharedOptions, earlyAccess: earlyAccess(m), inputModalities: m.inputModalities,
             });
             defaultModel = session.data.models.currentModelId;
           } else {
@@ -243,7 +269,7 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
           for (const m of page.data.data) {
             if (!m.model) continue;
             add(m.model, m.displayName, {
-              inputModalities: m.inputModalities,
+              earlyAccess: earlyAccess(m), inputModalities: m.inputModalities,
               efforts: (m.supportedReasoningEfforts ?? []).map(e => ({ id: e.reasoningEffort, description: e.description })),
               speeds: m.serviceTiers?.map(t => ({ id: t.id, label: t.name, description: t.description }))
                 ?? (m.additionalSpeedTiers ?? []).map(id => ({ id })),
@@ -292,6 +318,12 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
       }
       const tail = agent === "opencode" ? "" : stderrTail(outcome?.stderr ?? "", 200);
       throw new ModelCatalogError(reason, reason === "process_failed" ? `exit code ${outcome?.code}${outcome?.signal ? ` (signal ${outcome.signal})` : ""}${tail ? `; stderr: ${tail}` : ""}` : undefined);
+    }
+    if (agent === "claude") {
+      const masked = await maskedClaudeIds(env);
+      for (const [id, options] of modelOptions) {
+        if (id && (masked.has(id) || masked.has(resolvedIds.get(id) ?? id))) options.earlyAccess = true;
+      }
     }
     return {
       models: [...names.keys()].filter(Boolean), modelLabels: Object.fromEntries(names), modelOptions: Object.fromEntries(modelOptions),

@@ -1,0 +1,139 @@
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Grade, gradeMaskBox, gradePixel, type GradeMask, type SpeedRampSlice } from "@scarlet/timeline";
+import { fnum } from "./exec.js";
+import { fineHueFilter, qualifierPlane } from "./gradeSelection.js";
+import { escapeFilterPath } from "./filterPath.js";
+import type { EffectContext } from "./effects.js";
+
+/** The filter sees clip-local timestamps. Tracking is in the original camera's seconds. */
+export interface GradeClock {
+  localStart: number;
+  sourceStart: number;
+  speed: number;
+  ramp?: readonly SpeedRampSlice[];
+}
+
+// Each graph owns its files. Cache only a bounded number of compiled tables for repeated cuts/previews.
+const tables = new Map<string, string>();
+let standalone: string | undefined;
+function standaloneDirectory() {
+  if (!standalone) {
+    const dir = mkdtempSync(join(tmpdir(), "scarlet-grade-"));
+    process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
+    standalone = dir;
+  }
+  return standalone;
+}
+
+function compileLut(grade: Grade): string {
+  const size = 33;
+  const lines = [`LUT_3D_SIZE ${size}`];
+  for (let b = 0; b < size; b++) for (let g = 0; g < size; g++) for (let r = 0; r < size; r++) {
+    const rgb = gradePixel(grade, [r / (size - 1), g / (size - 1), b / (size - 1)]);
+    lines.push(rgb.map(x => x.toFixed(6)).join(" "));
+  }
+  return lines.join("\n") + "\n";
+}
+
+function lutPath(grade: Grade, directory: string) {
+  const key = createHash("sha256").update(JSON.stringify(grade)).digest("hex");
+  const file = join(directory, `grade-${key}.cube`);
+  if (existsSync(file)) return file;
+  let text = tables.get(key);
+  if (text === undefined) {
+    text = compileLut(grade);
+    if (tables.size >= 8) tables.delete(tables.keys().next().value!);
+    tables.set(key, text);
+  }
+  writeFileSync(file, text);
+  return file;
+}
+
+// Keep expression depth logarithmic for long tracks. The four edges and playback clock are evaluated
+// once per row, independent of the picture width. Values are validated numbers, never filter fragments.
+function segments(count: number, end: (i: number) => number, value: (i: number) => string, time: string) {
+  const tree = (lo: number, hi: number): string => {
+    if (lo === hi) return value(lo);
+    const mid = (lo + hi) >> 1;
+    return `if(lt(${time},${fnum(end(mid), 9)}),${tree(lo, mid)},${tree(mid + 1, hi)})`;
+  };
+  return tree(0, count - 1);
+}
+
+function sourceTime(clock: GradeClock | undefined) {
+  if (!clock) return "T";
+  const { sourceStart, localStart, speed, ramp } = clock;
+  const dt = `(T-${fnum(localStart, 9)})`;
+  if (!ramp?.length) return `(${fnum(sourceStart, 9)}+${fnum(speed, 9)}*${dt})`;
+  const delta = segments(ramp.length, i => ramp[i]!.outEnd, i => {
+    const s = ramp[i]!;
+    return `(${fnum(s.srcStart, 9)}+(${dt}-${fnum(s.outStart, 9)})*${fnum(s.speed, 9)})`;
+  }, dt);
+  return `(${fnum(sourceStart, 9)}${speed < 0 ? "-" : "+"}${delta})`;
+}
+
+function spatialMask(mask: GradeMask, clock: GradeClock | undefined, yuv: boolean, qualified: boolean) {
+  const keys = mask.keyframes;
+  const moving = !!keys && clock?.speed !== 0 && keys.some(key => key.box.some((v, i) => v !== keys[0]!.box[i]));
+  const edge = (k: number) => {
+    if (!moving) return fnum(gradeMaskBox(mask, clock?.sourceStart ?? 0)[k]!, 9);
+    return segments(keys.length - 1, i => keys[i + 1]!.time, i => {
+      const a = keys[i]!, b = keys[i + 1]!;
+      const x = a.box[k]!, dx = b.box[k]! - x;
+      return dx === 0 ? fnum(x, 9) :
+        `(${fnum(x, 9)}+${fnum(dx, 9)}*clip((ld(0)-${fnum(a.time, 9)})/${fnum(b.time-a.time, 9)},0,1))`;
+    }, "ld(0)");
+  };
+  const setup = [`st(0,${sourceTime(clock)})`, ...[0,1,2,3].map(i => `st(${i + 1},${edge(i)})`)].join(";");
+  const x = "((2*(X+0.5)/W-ld(1)-ld(3))/(ld(3)-ld(1)))";
+  const y = "((2*(Y+0.5)/H-ld(2)-ld(4))/(ld(4)-ld(2)))";
+  const radius = mask.shape === "rect" ? `max(abs(${x}),abs(${y}))` : `hypot(${x},${y})`;
+  const feather = mask.feather ?? 0.2;
+  const weight = feather ? `st(5,clip((1-${radius})/${fnum(feather, 12)},0,1));ld(5)*ld(5)*(3-2*ld(5))` : `lte(${radius},1)`;
+  // Fill each YUV plane to its full numeric range, then evaluate at that plane's sample centers.
+  // p(0,0) gives 255, 1023, etc. for its negotiated depth. Legal white is too low for full coverage.
+  const trim = moving || qualified ? "" : "trim=end_frame=1,";
+  const level = qualified ? "p(X,Y)" : yuv ? "ld(6)" : "65535";
+  const expr = `if(eq(X,0),${setup}${yuv && !qualified ? ";st(6,p(0,0))" : ""});${level}*${mask.invert ? `(1-(${weight}))` : `(${weight})`}`;
+  if (qualified) return `geq=lum='${expr}':i=nearest`;
+  return yuv ? `${trim}lutyuv=y=65535:u=65535:v=65535,geq=lum='${expr}':i=nearest`
+    : `${trim}extractplanes=g,geq=lum='${expr}':i=nearest,format=gbrap16le`;
+}
+
+function coverage(mask: Grade["mask"], qualifier: Grade["qualifier"], clock: GradeClock | undefined, yuv: boolean, mix: number) {
+  if (!qualifier) return spatialMask(mask!, clock, yuv, false);
+  return [
+    qualifierPlane(qualifier, mix),
+    ...(mask ? [spatialMask(mask, clock, yuv, true)] : []),
+    // Replicate the weight into all planes, including chroma. RGB-to-YUV conversion here
+    // would instead give the chroma planes a constant half-strength mask.
+    yuv ? "mergeplanes=map0p=0:map1p=0:map2p=0:format=yuv444p16le,scale=iw:ih:flags=bilinear" : "format=gbrap16le",
+  ].join(",");
+}
+
+/** Blend at the source's precision, leaving alpha intact. White over black previews the combined selection. */
+export function gradeFilter(params: Record<string, unknown>, ctx: EffectContext): string | undefined {
+  const { mask, qualifier, ...grade } = Grade.parse(params);
+  if (!grade.matte && (grade.mix === 0 || !Object.keys(grade).length)) return;
+  const fine = fineHueFilter(grade);
+  const mix = fine ? grade.mix ?? 1 : 1;
+  const key = qualifier ?? (mix < 1 ? { luma: [0, 1] } : undefined);
+  const primary = fine ? { ...grade, hues: undefined, saturation: undefined, mix: undefined } : grade;
+  const lut = `lut3d=file=${escapeFilterPath(lutPath(primary, ctx.tempDir ?? standaloneDirectory()))}:interp=tetrahedral`;
+  const correction = fine ? `${lut},${fine}` : lut;
+  if (!mask && !key) return `format=gbrap16le,${correction}`;
+  const tag = ctx.nextLabel!("grade");
+  // A round trip through RGB clips over-range YUV highlights even where the mask is black.
+  // Split before conversion, then let maskedmerge negotiate the source format on all three inputs.
+  const yuv = !!ctx.sourceYuv && !grade.matte;
+  return [
+    `${yuv ? "" : "scale=iw:ih,format=gbrap16le,"}split=3[${tag}a][${tag}b][${tag}c]`,
+    `[${tag}b]${yuv ? `scale=iw:ih,format=gbrp16le,${correction},scale=iw:ih` : correction}[${tag}graded]`,
+    `[${tag}c]${coverage(mask, key, ctx.gradeClock, yuv, mix)}[${tag}weight]`,
+    ...(grade.matte ? [`[${tag}a]lutrgb=r=0:g=0:b=0[${tag}black]`] : []),
+    `[${tag}${grade.matte ? "black" : "a"}][${tag}graded][${tag}weight]maskedmerge=planes=7`,
+  ].join(";");
+}

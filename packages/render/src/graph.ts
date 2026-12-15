@@ -48,7 +48,7 @@ import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, has
 import { convertTransfer, transferTag } from "./hdrConversion.js";
 import { canZscale, toneMapChain, type HdrTransfer, type SdrLook } from "./hdr.js";
 import { clipSoundContext, masterSoundEffects, samplePlacement, sectionMixSpan, sourceSampleOverride, usesRampAudio } from "./masterSound.js";
-import { clipLogConversion } from "./logConversion.js";
+import { clipLogConversion, logConversionOf, yuvInputFilters } from "./logConversion.js";
 import type { FontOptions } from "./fonts.js";
 import { hasVisibleCaptions } from "./captionCues.js";
 import { renderChromeCaptions, resolveCaptionRenderer, type CaptionRendererMode } from "./chromeCaptions.js";
@@ -157,6 +157,8 @@ export interface GraphOptions extends FontOptions {
   fps?: number;
   /** Sample a single picture at range.start, without decoding audio. */
   singleFrame?: boolean;
+  /** Distinct output labels for alternative pictures sharing one FFmpeg input. */
+  singleFrameIndex?: number;
   /** Where the filter script and caption text files are written (default os.tmpdir()). */
   tempDir?: string;
   /** Probe cache keyed by media id, consulted when an asset lacks `hasAudio`. */
@@ -177,6 +179,9 @@ export interface FilterGraph {
   directPicture?: { file: string; start: number; frames: number };
   /** ffmpeg argv after the binary: inputs, the filter script option and output maps. */
   args: string[];
+  /** Keep the decoder and seek arguments separate when several graphs read the same frame. */
+  inputArgs: string[];
+  filterArgs: string[];
   /** Input files in `-i` order (one per media clip). */
   inputs: string[];
   warnings: string[];
@@ -217,6 +222,7 @@ interface MediaPicture {
   trimByEnd?: boolean;
   /** Read from a file whose clock ticks once a frame (`FRAME_CLOCKED`). */
   countsFrames: boolean;
+  sourceYuv?: boolean;
   toneMap: string[];
   sourceHdr?: HdrTransfer;
   /** Fully opaque until its corners are rounded (a picture without alpha and no effect that could give it some), over several frames. */
@@ -294,7 +300,7 @@ async function writeFilterGraph(
   const label = (p: string) => `[${p}${labelN++}]`;
   const media = new Map(project.media.map((m) => [m.id, m]));
   const probes = opts.probes ?? new Map<string, ProbeResult>();
-  const effectCtx = { mediaRoot: opts.mediaRoot, lutRoots: opts.lutRoots, nextLabel: (p: string) => `${p}${labelN++}`, sampleRate: SR, warn };
+  const effectCtx = { tempDir: tmp, mediaRoot: opts.mediaRoot, lutRoots: opts.lutRoots, nextLabel: (p: string) => `${p}${labelN++}`, sampleRate: SR, warn };
   // Transitions add picture-only layers around their joins and move the clips either side.
   const transitions = opts.transitions
     ? { timeline, motions: opts.transitions.motions, layers: opts.transitions.layers }
@@ -495,7 +501,14 @@ async function writeFilterGraph(
     stack = out;
   };
 
-  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { copyOpaque, still, cudaScale, sharedStart, clock, held, heldStatic, filled, trimByEnd, countsFrames, toneMap, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
+  // A reversed window ends just after its first displayed frame. Its grade and its preview
+  // seek must start on that same source frame regardless of playback speed.
+  const reverseFrameStart = (clip: MediaClip, end: number) => {
+    const rate = media.get(clip.mediaId)?.fps;
+    return Math.max(clip.sourceIn, end - (rate ? 1 / rate : 0));
+  };
+
+  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { copyOpaque, still, cudaScale, sharedStart, clock, held, heldStatic, filled, trimByEnd, countsFrames, sourceYuv, toneMap, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
     const speed = clip.speed ?? 1;
     const tenBit = !!hdrOutput && !!sourceHdr;
     const freeze = Boolean(clip.freezeFrame) || Boolean(heldStatic);
@@ -507,7 +520,11 @@ async function writeFilterGraph(
     const div = speed !== 1 && !still ? `/${fnum(speed)}` : "";
     const localStart = videoClockStart(clip, p.local0, clipEffects);
     const pictureFilters = effectFilters(clipEffects, "video", {
-      ...effectCtx, constantAlpha: opaque && !still && !freeze && staticOnStill(clipEffects),
+      ...effectCtx, sourceYuv, constantAlpha: opaque && !still && !freeze && staticOnStill(clipEffects),
+      gradeClock: {
+        localStart, sourceStart: reversed ? reverseFrameStart(clip, sourceWindow?.end ?? clip.sourceOut) : (sourceWindow?.start ?? clip.sourceIn),
+        speed: freeze || still || opts.singleFrame ? 0 : reversed ? -speed : speed, ramp: rampSlices,
+      },
     });
     // A still's clock ticks once a frame and setpts drops the fraction, so 0.033333 s would land a frame early.
     // A take's clock can tick once a frame too: its file's own does (`countsFrames`), or it has been put on the
@@ -1013,7 +1030,7 @@ async function writeFilterGraph(
       // A timeline frame can land between source frames, including just past the
       // last source frame's timestamp. Seek to the frame displayed at that time.
       const singleTarget = opts.singleFrame && reversed
-        ? Math.max(clip.sourceIn, win.end - (asset.fps ? 1 / asset.fps : 0))
+        ? reverseFrameStart(clip, win.end)
         : srcStart;
       const seek = opts.singleFrame && asset.fps && singleTarget >= firstPicture
         ? firstPicture + Math.floor((singleTarget - firstPicture) * asset.fps + 1e-7) / asset.fps : singleTarget;
@@ -1162,7 +1179,13 @@ async function writeFilterGraph(
           countsFrames: !proxy && FRAME_CLOCKED.test(file),
           // A preview copy of an HDR file is SDR already. One of a Log file is as shot, as the file is.
           sourceHdr: sdrGraded ? undefined : hdr,
-          toneMap: [...(proxy || (hdrOutput && !sdrGraded) ? [] : await toneMapFor(hdr, color?.sdrLook)), ...logConversionFilters(logConversion)],
+          sourceYuv: !hdr && !logConversion && pictureEffects.some(e => e.enabled !== false && e.type === "grade" && (e.params.mask || e.params.qualifier)) &&
+            (proxy ? !asset.hasAlpha : !!(await verifiedProbe(asset))?.pixFmt?.startsWith("yuv")),
+          toneMap: [
+            ...yuvInputFilters(!proxy && (color?.bitDepth === 12 || (logConversionOf(color) ?? logConversion)?.curve === "logc3")
+              ? await verifiedProbe(asset) : undefined, true),
+            ...(proxy || (hdrOutput && !sdrGraded) ? [] : await toneMapFor(hdr, color?.sdrLook)), ...logConversionFilters(logConversion),
+          ],
           tf,
           smooth,
           source: { width: asset.width, height: asset.height, hasAlpha: asset.hasAlpha, sar: smooth && !still ? sampleAspectRatio(await verifiedProbe(asset)) : 1 },
@@ -1353,11 +1376,12 @@ async function writeFilterGraph(
     }
   }
 
+  const videoLabel = opts.singleFrame && Number.isSafeInteger(opts.singleFrameIndex) ? `[vout${opts.singleFrameIndex}]` : "[vout]";
   if (!opts.audioOnly) {
     // The canvas supplies the final stream's tags. Restore the transfer and primaries lost when overlaying on black.
     const output = hdrOutput ? "format=yuv420p10le," + hdrTags : hasHdrSource
       ? "format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709" : "format=yuv420p";
-    lines.push(`${stack}trim=duration=${fnum(D)},setpts=PTS-STARTPTS,${output}${opts.pictureFilter ? "," + opts.pictureFilter : ""}[vout]`);
+    lines.push(`${stack}trim=duration=${fnum(D)},setpts=PTS-STARTPTS,${output}${opts.pictureFilter ? "," + opts.pictureFilter : ""}${videoLabel}`);
   }
 
   // Audio mix, padded/trimmed to the exact duration, with optional master bus effects.
@@ -1382,6 +1406,7 @@ async function writeFilterGraph(
 
   const major = await ffmpegMajor(opts.ffmpegPath).catch(() => undefined);
   const flag = (major ?? 7) >= 7 ? "-/filter_complex" : "-filter_complex_script";
+  const decoderArgs = inputArgs.flat(), filterArgs = [flag, scriptPath];
 
   return {
     copiedOpaque: opaqueStack !== "[base]",
@@ -1390,12 +1415,13 @@ async function writeFilterGraph(
       for (const check of coverChecks.values()) if (!await check.complete()) return false;
       return true;
     } : undefined,
-    args: [...inputArgs.flat(), flag, scriptPath, ...(opts.audioOnly ? [] : ["-map", "[vout]"]), ...(includeAudio ? ["-map", "[aout]"] : [])],
+    args: [...decoderArgs, ...filterArgs, ...(opts.audioOnly ? [] : ["-map", videoLabel]), ...(includeAudio ? ["-map", "[aout]"] : [])],
+    inputArgs: decoderArgs, filterArgs,
     inputs,
     warnings,
     graph,
     scriptPath,
-    videoLabel: "[vout]",
+    videoLabel,
     audioLabel: "[aout]",
     hasAudio: audioLabels.length > 0,
     width: W,

@@ -174,7 +174,7 @@ export function bulkSweepOnly(before: Timeline, after: Timeline): BulkSweep | un
   // clip: the same properties, each set to one value or moved by one amount. Separate fixes that happen to touch the
   // same kind of property (a level here, a fade there) are separate edits.
   if (removed.length === 0 && updated.length >= MIN_SWEEP_CLIPS) {
-    if (!uniformUpdates(updated)) return undefined;
+    if (!uniformUpdates(updated) && (changedTrackKeys.size || !uniformGradeEdit(updated))) return undefined;
     // Switching the main footage off or on takes it out of or puts it back in the video: never a sweep.
     const primary = (u: { track: Track }) => u.track.id === primaryVideoTrackId || u.track.id === primaryOnlyAudioTrackId;
     if (updated.some(u => primary(u) && u.keys.includes("enabled")) || (primaryTrackChanged && changedTrackKeys.has("enabled"))) return undefined;
@@ -194,6 +194,30 @@ export function bulkSweepOnly(before: Timeline, after: Timeline): BulkSweep | un
   }
 
   return undefined;
+}
+
+/** Compare the grade layers a preview added, including a possible replacement at a shared index.
+ * Each shot keeps the rest of its own effect stack, including its sound. */
+function uniformGradeEdit(updated: ReadonlyArray<{ track: Track; before: Clip; after: Clip; keys: string[] }>): boolean {
+  let common: string | undefined;
+  return updated.every(({ track, before, after, keys }) => {
+    if (track.kind !== "video" || before.kind !== "media" || after.kind !== "media" ||
+        keys.length !== 1 || keys[0] !== "effects") return false;
+    const from = before.effects, to = after.effects;
+    if (to.length < from.length) return false;
+    let replaced = -1;
+    for (const [i, effect] of from.entries()) {
+      if (stableStringify(effect) === stableStringify(to[i])) continue;
+      if (replaced >= 0 || effect.type !== "grade") return false;
+      replaced = i;
+    }
+    const layers = to.slice(from.length);
+    if (replaced >= 0) layers.unshift(to[replaced]!);
+    if (!layers.length || layers.some(e => e.type !== "grade" || !e.enabled)) return false;
+    const edit = stableStringify([replaced, layers]);
+    common ??= edit;
+    return common === edit;
+  });
 }
 
 const SAME = 1e-6;

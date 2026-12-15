@@ -8,7 +8,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdir, open as openFile, readFile, rm, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
-import { probeMedia, resolveMediaFileAsync, screenFrameSize, screenFrames, toneMapRevision } from "@scarlet/render";
+import { logConversionOf, probeMedia, resolveMediaFileAsync, screenFrameSize, screenFrames, toneMapRevision } from "@scarlet/render";
 import type { MediaAsset } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { atomicWriteFile, errorMessage, rememberLast, round3 } from "../util.js";
@@ -358,7 +358,7 @@ export async function withFrames<T>(ctx: Ctx, media: VideoMedia, file: string, n
           onFallback(`its preview copy could not be read (${error instanceof Error ? error.message : String(error)}); read the original.`);
         }
       }
-      return screenFrames(file, { start, end }, { fps, width, height, decoder, hdr: media.color?.hdr, sdrLook: media.color?.sdrLook, signal, onFallback }, onFrame);
+      return screenFrames(file, { start, end }, { fps, width, height, decoder, hdr: media.color?.hdr, sdrLook: media.color?.sdrLook, log: logConversionOf(media.color), signal, onFallback }, onFrame);
     }, { signal, priority });
     await close();
     return await Promise.all(handed);

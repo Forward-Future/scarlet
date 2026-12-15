@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { gradePixel } from "@scarlet/timeline";
 import { StyleGuideColorAdjustments, type StyleGuideColorLook } from "@scarlet/shared";
 import { ColorLookPreview, colorLookReadouts } from "./ColorLookPreview";
 
@@ -89,6 +90,19 @@ it("draws the reference frame and grades it, again when the look changes", async
   expect(graded()[SKIN]).toEqual([158, 158, 158]);
   // Alpha is untouched.
   expect(drawn.graded.at(-1)![15]).toBe(255);
+});
+
+it("shows a reusable grade with the renderer’s tone curve, channel gains and mix", async () => {
+  const grade: StyleGuideColorLook["grade"] = {
+    curves: { rgb: [[0, 0], [0.5, 0.61], [1, 1]] }, gain: [1.05, 0.98, 0.91], mix: 0.8,
+  };
+  const saved = look({}, { grade });
+  await show(saved);
+  const skin = gradePixel(grade, SOURCE.slice(12, 15).map(v => v / 255)).map(v => Math.round(v * 255));
+  expect(graded()[SKIN]).toEqual(skin);
+  expect(graded()[SKIN]).not.toEqual(SOURCE.slice(12, 15));
+  await show({ ...saved, grade: { ...grade, mix: 0 } });
+  expect(drawn.graded.at(-1)).toEqual(SOURCE);
 });
 
 it("grades contrast and gamma around the middle", async () => {

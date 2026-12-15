@@ -153,7 +153,16 @@ function helperQueue() {
     }
   }
 
-  return function request<T>(message: AudioRequest, options: RequestOptions = {}): Promise<T> {
+  function releaseIdle() {
+    if (!child || current || queue.length) return false;
+    clearTimeout(idle);
+    stopping.set(child, "stopped while idle to free memory");
+    const stopped = child.kill();
+    child = undefined;
+    return stopped;
+  }
+
+  function request<T>(message: AudioRequest, options: RequestOptions = {}): Promise<T> {
     const { signal, onProgress } = options;
     if (signal?.aborted) return Promise.reject(signal.reason);
     return new Promise<T>((resolve, reject) => {
@@ -170,7 +179,8 @@ function helperQueue() {
       queue.push(job);
       pump();
     });
-  };
+  }
+  return { request, releaseIdle };
 }
 
 // A minute of screen text can occupy the helper for tens of seconds while a dialogue scan
@@ -185,9 +195,13 @@ export const audioWorker = {
   log: undefined as ((message: string) => void) | undefined,
   /** Whether more requests are likely soon, which keeps an idle helper and its loaded models. */
   wanted: undefined as (() => boolean) | undefined,
+  releaseIdle() {
+    const released = speech.releaseIdle();
+    return (screen !== speech && screen.releaseIdle()) || released;
+  },
   /** Run one request in the helper. Aborting stops it, and the helper with it. */
   request<T>(message: AudioRequest, options?: RequestOptions): Promise<T> {
-    return (message.kind === "screenText" ? screen : speech)<T>(message, options);
+    return (message.kind === "screenText" ? screen : speech).request<T>(message, options);
   },
 };
 

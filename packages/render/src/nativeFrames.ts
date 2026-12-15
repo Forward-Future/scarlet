@@ -163,6 +163,16 @@ export async function* renderFramePlan(binary: string, plan: OutputPlan, signal?
   yield* worker.frames(plan, signal, onCopied);
 }
 
+export function releaseIdleFrames() {
+  let released = false;
+  for (const worker of workers) {
+    if (worker.busy) continue;
+    worker.stop();
+    released = true;
+  }
+  return released;
+}
+
 export function closeNativeFrames() {
   for (const worker of workers) worker.stop();
 }

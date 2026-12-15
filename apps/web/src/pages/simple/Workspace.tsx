@@ -301,17 +301,20 @@ export function Workspace() {
   // Newly submitted localized spot/range request highlighted in Working and on the timeline without shifting the view.
   const [selectedPendingSpot, setSelectedPendingSpot] = useState<{ taskId: string; keepView: boolean; openCount: number }>();
   const closedForPendingSpot = useRef(false);
+  // Final review fixes continue the editor’s request. Give them their own Working row even
+  // after the saved edits load and take the place of the thread’s conversation row.
+  const workingRequests = useMemo(() => requestTasks.filter(t => isProjectEditTask(t)
+    && (t.createdBy.type === "human" || t.context.reviewRepair)
+    && (t.state === "queued" || isWorking(t.state))), [requestTasks]);
   const locatedRequests = useMemo(() => {
     const out: { task: Task; range: TimeRange & { version?: string } }[] = [];
-    for (const t of requestTasks) {
-      if (!isProjectEditTask(t) || t.createdBy.type !== "human") continue;
-      if (t.state !== "queued" && t.state !== "claimed" && t.state !== "running") continue;
+    for (const t of workingRequests) {
       if (t.changeIds.length > 0 && !isWorking(t.state)) continue;
       const range = locatedSpot(t);
       if (range) out.push({ task: t, range });
     }
     return out;
-  }, [requestTasks]);
+  }, [workingRequests]);
   // Selection belongs to the pending request only. Its working bracket can outlive the first save.
   const pendingRequests = useMemo(() => locatedRequests.filter(({ task }) => !task.changeIds.length), [locatedRequests]);
   useEffect(() => {
@@ -477,6 +480,8 @@ export function Workspace() {
     if (pendingRequests.length) {
       const activeRuns = new Set(tasks.filter(t => t.state === "claimed" || t.state === "running" || t.state === "waiting_for_user").map(t => t.resumeRootId ?? t.id));
       for (const task of tasks) {
+        const reviewed = task.context.reviewRepair?.version;
+        if (reviewed && reviewed !== timeline?.version && (task.state === "queued" || activeRuns.has(task.resumeRootId ?? task.id))) versions.add(reviewed);
         if (!activeRuns.has(task.resumeRootId ?? task.id)) continue;
         for (const id of task.changeIds ?? []) {
           const v = changes.find(c => c.id === id)?.toVersion;
@@ -3073,7 +3078,7 @@ export function Workspace() {
   // have no row left whose press would take it away.
   const taskStates = tasks.map(t => `${t.id}:${t.state}`).join();
   useEffect(() => setMenuError(""), [taskStates]);
-  const { queued, byId: queue, transfer, nextQueuedId, queuedWord, queueStatusKey } = useWorkspaceQueue({
+  const { queued, byId: queue, transfer, queueHint, nextQueuedId, queuedWord, queueStatusKey } = useWorkspaceQueue({
     projectId: current.id, tasks, changes, rootOf, mapSpot: queueMapSpot, paused: editingPaused,
     drafting: written && (!notesMode || !!noteAsEdit) && !aimed?.changeId && !(conversation ? conversationQuestion || conversationTarget : activeAskedTask),
     pass: actions.pass, spots: pendingSpotTasks, cutName,
@@ -3164,11 +3169,10 @@ export function Workspace() {
     const listed = new Set(pendingSpotTasks.map(({ task }) => task.id));
     const turn = new Map(queued.map((task, i) => [task.id, i]));
     const place = (task: Task) => task.state === "queued" ? turn.get(task.id) ?? queued.length : -1;
-    return requestTasks.filter(task => isProjectEditTask(task) && task.createdBy.type === "human" && !listed.has(task.id)
-      && (task.state === "queued" || task.state === "claimed" || task.state === "running")
+    return workingRequests.filter(task => !listed.has(task.id)
       && task.context.editIndex === undefined && task.context.cutIndex === undefined)
       .sort((a, b) => place(a) - place(b));
-  }, [requestTasks, pendingSpotTasks, queued]);
+  }, [workingRequests, pendingSpotTasks, queued]);
   useLayoutEffect(() => {
     if (!pendingSpotTasks.length && !otherWork.length) {
       rail.report("__pending_spots__");
@@ -4000,7 +4004,7 @@ export function Workspace() {
       : null)}
     {!queueByComposer && !notesMode && queueRows}
   </div>;
-  const reviewList = <ReviewRail projectId={current.id} store={rail} hidden={notesMode || !!conversation}
+  const reviewList = <ReviewRail projectId={current.id} queueHint={queueHint} store={rail} hidden={notesMode || !!conversation}
     firstResult={firstResult}
     sample={sampleChange && sampleDuration && cutDuration
       ? { changeId: sampleChange.id, before: sampleDuration, after: cutDuration } : undefined}

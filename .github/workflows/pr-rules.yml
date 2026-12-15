@@ -1,6 +1,7 @@
 name: Pull request rules
 
-# Check tool credits and the changelog. Private early-access checks run on the maintainer’s computer.
+# Check tool credits, the changelog and ids shaped like early-access models. The private list of names stays on the
+# maintainer’s computers, where a push check reads it.
 # It is a workflow of its own so that editing the title or description runs it again without restarting the builds.
 
 on:
