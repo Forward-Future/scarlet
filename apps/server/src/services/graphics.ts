@@ -516,16 +516,21 @@ function picturePath(path: string): string {
     .map(part => { try { return decodeURIComponent(part); } catch { return part; } }).join("/").normalize("NFC");
 }
 
-type SourcePictureCheck =
-  | { mode: "paths"; paths: string[] }
-  | { mode: "custom"; paths: string[]; pageWidth: number; pageHeight: number };
+interface SourcePictureCheck { mode: "paths" | "custom"; paths: string[]; pageWidth: number; pageHeight: number }
 
-/** Check the capture at its placed size. A high-DPI render can draw the design larger still, but a
- * crop must supply at least one pixel per layout pixel (or output pixel for a smaller project). */
-function checkSourcePictures(check: SourcePictureCheck, outputScale: number, samples: GraphicImageSample[]) {
-  const minimum = Math.min(1, outputScale);
+/** Times its own size a picture is drawn before it looks soft beside the rest of the frame, and before nobody would choose it. */
+const SOFT = 1.1, BLURRED = 1.5;
+
+/**
+ * Check each capture at its placed size: a crop supplies one pixel per pixel of a 1080p video (or of a smaller project),
+ * however large the page is laid out or drawn. One enlarged past `BLURRED` is refused; one a little short is drawn and
+ * reported, since the skill may want a page's words that large. Until 2026-12-15 a single missing pixel refused it, 14 of
+ * 35 times by under 7%, and the way out it named was smaller words.
+ */
+function checkSourcePictures(check: SourcePictureCheck, outputScale: number, samples: GraphicImageSample[], report: (key: string, message: string) => void) {
+  const minimum = Math.min(1, outputScale, 1080 / Math.min(check.pageWidth, check.pageHeight));
   const wanted = check.paths.map(picturePath);
-  const short = samples.map(s => ({ ...s, path: picturePath(s.path) })).filter(s => {
+  const short = samples.map(s => ({ ...s, path: picturePath(s.path), enlarged: Math.max(s.width / s.sourceWidth, s.height / s.sourceHeight) * minimum })).filter(s => {
     const matched = wanted.some(path => s.path.endsWith("/" + path));
     if (check.mode === "paths") {
       if (!matched) return false;
@@ -534,13 +539,14 @@ function checkSourcePictures(check: SourcePictureCheck, outputScale: number, sam
       if ((s.opacity ?? 1) < 0.2) return false;
       if (s.width < check.pageWidth * 0.1 && s.height < check.pageHeight * 0.1) return false;
     }
-    return Math.round(s.width * minimum) > Math.round(s.sourceWidth)
-      || Math.round(s.height * minimum) > Math.round(s.sourceHeight);
+    return s.enlarged > SOFT;
   });
-  if (!short.length) return;
-  const sizes = short.slice(0, 6).map(s =>
-    `${basename(s.path)} has ${Math.round(s.sourceWidth)}×${Math.round(s.sourceHeight)} source pixels in view for ${Math.round(s.width * outputScale)}×${Math.round(s.height * outputScale)} video pixels`);
-  throw badRequest("graphic_capture_too_small", `${sizes.join(". ")}. Use the original image, save a full-resolution frame with media_frame (with path) or { mediaId, t, area }, or recapture the page at high resolution with web_capture. Otherwise show a wider crop or use a smaller layout. Enlarging the file won't restore detail.`);
+  const sizes = (list: typeof short) => list.slice(0, 6).map(s =>
+    `${basename(s.path)} has ${Math.round(s.sourceWidth)}×${Math.round(s.sourceHeight)} source pixels in view for ${Math.round(s.width * outputScale)}×${Math.round(s.height * outputScale)} video pixels`).join(". ");
+  const sharper = "Use the original image, save a full-resolution frame with media_frame (with path) or { mediaId, t, area }, or recapture the page at high resolution with web_capture. Otherwise show a wider crop or use a smaller layout. Enlarging the file won't restore detail.";
+  const blurred = short.filter(s => s.enlarged >= BLURRED);
+  if (blurred.length) throw badRequest("graphic_capture_too_small", `${sizes(blurred)}. ${sharper}`);
+  for (const s of short) report(`soft-picture:${s.path}`, `${sizes([s])}, so it looks a little soft there. Where a sharper one can be had: ${sharper[0]!.toLowerCase()}${sharper.slice(1)}`);
 }
 
 /**
@@ -1179,21 +1185,22 @@ function executePreparedGraphic(
       await writeFile(page, html);
 
       const pictureCheck: SourcePictureCheck | undefined = design
-        ? (sourcePictures.length ? { mode: "paths", paths: sourcePictures } : undefined)
+        ? (sourcePictures.length ? { mode: "paths", paths: sourcePictures, pageWidth: width, pageHeight: height } : undefined)
         : { mode: "custom", paths: sourcePictures, pageWidth: width, pageHeight: height };
       const assetMeta = await loadScreenshotAssetMeta(ctx, project, folder);
       const readability = createScreenshotReadabilityTracker(assetMeta, width, height);
 
       const noticed = new Map<string, string>();
+      const notice = (key: string, message: string) => { if (!noticed.has(key)) noticed.set(key, message); };
       let fontChecks: ReturnType<typeof planGraphicChecks> | undefined;
       const drawn = await renderGraphic({
         htmlFile: page, width, height, scale, fps, duration, ...(hold && { hold }), output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal,
         checkImages: (samples: GraphicImageSample[]) => {
-          if (pictureCheck) checkSourcePictures(pictureCheck, outputScale, samples);
+          if (pictureCheck) checkSourcePictures(pictureCheck, outputScale, samples, notice);
           readability.observeImages(samples);
         },
         checkLegibility: (sample: GraphicLegibilitySample) => {
-          checkGraphicLegibility(sample, { isCustom: !design, report: (key, message) => { if (!noticed.has(key)) noticed.set(key, message); } });
+          checkGraphicLegibility(sample, { isCustom: !design, report: notice });
           readability.observeLegibility(sample);
         },
         onProgress: hooks?.onProgress,

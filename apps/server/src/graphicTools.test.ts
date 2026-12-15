@@ -258,6 +258,19 @@ describe.skipIf(!hasChrome())("graphics", () => {
 
     const good = await call("graphic_render", { path: "good.html", width: 320, height: 180, duration: 0.4, fps: 2 });
     expect(good.isError, textOf(good)).toBeFalsy();
+    expect(textOf(good)).not.toContain("source pixels in view");
+
+    // A crop a pixel short is as sharp as any, one a quarter short is drawn and said to be soft: both were refused, and
+    // the way out was smaller words (35 refusals to 2026-12-14, 14 of them under 7% short).
+    const crop = async (name: string, width: number) => {
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", `testsrc2=s=${width}x${width / 2}`, "-frames:v", "1", join(work, `${name}.png`)]);
+      await writeFile(join(work, `${name}.html`), `<!doctype html><body style="margin:0"><img src="${name}.png" style="width:240px;height:120px"></body>`);
+      const drawn = await call("graphic_render", { path: `${name}.html`, width: 320, height: 180, duration: 0.4, fps: 2 });
+      expect(drawn.isError, textOf(drawn)).toBeFalsy();
+      return textOf(drawn);
+    };
+    expect(await crop("near", 236)).not.toContain("source pixels in view");
+    expect(await crop("soft", 180)).toContain("soft.png has 180×90 source pixels in view for 240×120 video pixels, so it looks a little soft there.");
     await rm(work, { recursive: true });
   });
 
