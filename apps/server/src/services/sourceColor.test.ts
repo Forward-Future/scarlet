@@ -8,7 +8,9 @@ import { packSheet, resolveFfmpeg, runCapture } from "@scarlet/render";
 import { createProject, type MediaAsset } from "@scarlet/timeline";
 import { createApp } from "../app.js";
 import type { Ctx } from "../context.js";
+import * as machine from "./machine.js";
 import { ingestMedia } from "./ingest.js";
+import { pictureLane } from "./pictureWork.js";
 import { packSourcePictures, prepareSourceColor, readSourceColor, sourceColorPath, type SourceColor } from "./sourceColor.js";
 import { claimProjectCache, clearClaimedCache, storageProjects } from "./storage.js";
 
@@ -16,6 +18,8 @@ let ctx: Ctx, root: string, id: string;
 const original: MediaAsset = { id: "studio", name: "Camera", path: "camera.mp4", kind: "video", duration: 1,
   width: 96, height: 54, fps: 24, color: { read: 2 } };
 beforeEach(async () => {
+  // These fixtures expect background decoding to be admitted, regardless of host memory pressure.
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 1, burst: 0, lowMemory: false });
   root = await mkdtemp(join(tmpdir(), "scarlet-import-color-"));
   ({ ctx } = createApp({ dataDir: root, env: {}, skillsSeedDir: join(root, "empty"), log() {} }));
   id = ctx.repos.projects.insert(createProject("Import")).id;
@@ -122,6 +126,25 @@ it("never publishes pictures from a source replaced mid-read", async () => {
   }).mockResolvedValue(bytes);
   expect(await prepareSourceColor(ctx, id, media)).toBeUndefined();
   expect(existsSync(sourceColorPath(ctx, id, media.id))).toBe(false);
+});
+
+it("holds background color sampling under memory pressure and resumes when memory recovers", async () => {
+  const media = await recording();
+  const decode = vi.spyOn(ctx.render, "extractFrame").mockResolvedValue(await red());
+  const lane = pictureLane(ctx);
+  const capacity = { concurrency: 1, burst: 0, lowMemory: false };
+  const limits = vi.mocked(machine.effectiveRenderLimits);
+  limits.mockReturnValue({ ...capacity, lowMemory: true });
+  const samples = prepareSourceColor(ctx, id, media);
+  try {
+    await vi.waitFor(() => expect(lane.queued).toBe(1), { timeout: 10_000 });
+    expect(decode).not.toHaveBeenCalled();
+  } finally {
+    limits.mockReturnValue(capacity);
+    lane.memoryChanged(capacity);
+  }
+  expect((await samples)?.frames).toHaveLength(3);
+  expect(lane.queued).toBe(0);
 });
 
 it("stops with the project and permits a clean retry", async () => {

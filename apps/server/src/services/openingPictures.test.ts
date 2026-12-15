@@ -7,9 +7,10 @@ import { taskCapabilities, TaskPrompt } from "@scarlet/shared";
 import { ClipMask, createProject, emptyTimeline, makeMediaClip, makeTrack, Transform, type Timeline } from "@scarlet/timeline";
 import { createApp } from "../app.js";
 import type { Ctx } from "../context.js";
+import * as machine from "./machine.js";
 import { openingPictures } from "./openingPictures.js";
 import { createSkill, taskSkillContext, updateSkill } from "./skills.js";
-import { prepareSourceColor } from "./sourceColor.js";
+import * as sourceColor from "./sourceColor.js";
 import { hostTaskPrompt } from "./taskPrompts.js";
 import { createTask } from "./tasks.js";
 import { storeVersion } from "./timeline.js";
@@ -20,6 +21,8 @@ const request = () => createTask(ctx, { projectId: id, kind: "edit", agent: "gem
   context: {}, createdBy: { type: "human", name: "Editor" } });
 
 beforeEach(async () => {
+  // These fixtures expect background decoding to be admitted, regardless of host memory pressure.
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 1, burst: 0, lowMemory: false });
   dir = await mkdtemp(join(tmpdir(), "scarlet-opening-"));
   ({ ctx } = createApp({ dataDir: dir, env: {}, log() {} }));
   id = ctx.repos.projects.insert(createProject("Opening")).id;
@@ -28,16 +31,19 @@ beforeEach(async () => {
   ctx.repos.projects.putMedia(id, media, "ready");
   const jpeg = colorFrameJpeg({ width: 96, height: 54, rgb: new Uint8Array(96 * 54 * 3).fill(100) });
   vi.spyOn(ctx.render, "extractFrame").mockResolvedValue(Buffer.from(jpeg, "base64"));
-  await prepareSourceColor(ctx, id, media);
+  await sourceColor.prepareSourceColor(ctx, id, media);
   cut = emptyTimeline(id);
   // Samples at source seconds 2, 6 and 10. Only 6 survives, at 1.5 in the cut.
   cut.tracks[0]!.clips = [makeMediaClip(media.id, 3, 9, 0, { speed: 2 })];
   const { version } = storeVersion(ctx, id, cut, { parent: null });
   ctx.repos.projects.initializeHead(id, null, version);
+  // Exercise real disk and sheet reads without racing the optional first-message deadline.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 });
 afterEach(async () => {
-  await ctx.close();
   vi.restoreAllMocks();
+  vi.useRealTimers();
+  await ctx.close();
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -57,6 +63,19 @@ it("sends only the surviving source moment and measurements with the first turn,
   expect(text.promptJpeg).toBeUndefined();
   expect(text.instruction).toContain('[1.5,"cam",6,');
   expect(text.instruction).not.toContain("Picture tool arguments");
+});
+
+it("continues with the ordinary prompt when the opening pictures miss their deadline", async () => {
+  const task = request();
+  vi.spyOn(sourceColor, "readSourceColor").mockReturnValue(new Promise(() => {}));
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  const pending = hostTaskPrompt(ctx, task);
+  await vi.waitFor(() => expect(timers).toHaveBeenCalledWith(expect.any(Function), 650));
+  await vi.advanceTimersByTimeAsync(650);
+  const prompt = await pending;
+  expect(prompt.promptJpeg).toBeUndefined();
+  expect(prompt.instruction).toContain(task.instruction);
+  expect(prompt.instruction).not.toContain("Opening picture sheet");
 });
 
 it("leaves narrow tasks, reviews, disabled guides and masked, cropped, hidden or covered footage alone", async () => {
@@ -92,7 +111,7 @@ it("leaves narrow tasks, reviews, disabled guides and masked, cropped, hidden or
 it.each(["clip", "track"])("skips converted source pictures when the %s bypasses Log conversion", async level => {
   const camera = { ...media, color: { log: "S-Log3", gamut: "S-Gamut3.Cine" } };
   ctx.repos.projects.putMedia(id, camera, "ready");
-  await prepareSourceColor(ctx, id, camera);
+  await sourceColor.prepareSourceColor(ctx, id, camera);
   const project = ctx.repos.projects.get(id)!;
   const task = request();
   const { lookGuides } = taskSkillContext(ctx, task);
