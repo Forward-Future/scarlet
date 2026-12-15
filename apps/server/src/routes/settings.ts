@@ -111,6 +111,9 @@ export function settingsRoutes(ctx: Ctx) {
     }
     const { expectedTaskModelRevision, ...patch } = body;
     if ("dialogue" in patch) throw badRequest("dialogue_settings_moved", "Dialogue preferences are in your skills now: edit the one that guides the dialogue pass.");
+    if ("videoBrowsing" in patch || ("remoteVideoFolders" in patch && ctx.settings().videoBrowsing === "folders")) {
+      if (!c.var.editor) throw forbidden("Choose browsing access in Scarlet on this computer.");
+    }
     if ("remoteVideoFolders" in patch) {
       refuseHeadlessPath(ctx);
       if (patch.remoteVideoFolders === null) {

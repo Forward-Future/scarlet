@@ -25,3 +25,5 @@ In a local project, dropping a folder into Media keeps its hierarchy for video, 
 **Watch folder** lets the editor pick one or more folders on this computer. Review the paths and destination before choosing **Start watching**. Only new media is added, after copying finishes. **Include subfolders** is off by default. Scarlet catches up when it reopens. This permission is separate from external tools’ import access. **Watched folders** shows recent successes and failures, with folder access problems visible even when a row is folded. Open a row for its path, filenames and failure details. **Stop watching** keeps existing project media. Linked projects show none of these controls.
 
 Returning to Notes mode after a restart opens the same raw file paused at its own time. Back to your edit keeps the separate time on the working video. If the raw file is gone, the video opens instead. An unsent note and the choice to send it as an edit stay with that file.
+
+From another computer offers Folders alongside Library when browsing is enabled there. Open a folder, preview a video or select videos across folders before adding them. (2026-12-15)

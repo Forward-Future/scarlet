@@ -1,3 +1,4 @@
+import { browsedClip } from "./videoBrowser.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { link, lstat, mkdir, open, realpath, rename, rm, stat } from "node:fs/promises";
@@ -603,7 +604,8 @@ export async function listFolderVideos(
  * Resolve an opaque folder video id (`fv_...`) back to a verified local video file inside a currently allowed folder.
  * Re-validates the allowed-folder boundary on every call so disabling a folder immediately revokes access.
  */
-export async function selectedFolderVideo(ctx: Ctx, id: string, signal?: AbortSignal): Promise<FolderVideoRecord | undefined> {
+export async function selectedFolderVideo(ctx: Ctx, id: string, signal?: AbortSignal, resumePath?: string): Promise<FolderVideoRecord | undefined> {
+  if (id.startsWith("bv_")) return browsedClip(ctx, id, defaultVideoFolder(ctx), signal, resumePath);
   if (!/^fv_[0-9a-f]{24}$/.test(id)) return undefined;
   let rec = registryFor(ctx).get(id);
   if (!rec) {
@@ -621,8 +623,9 @@ export async function withFolderVideo<T>(
   ctx: Ctx, id: string, signal: AbortSignal | undefined,
   use: (original: FolderVideoRecord, readPath: string) => Promise<T>,
   missing = () => notFound("video"),
+  resumePath?: string,
 ): Promise<T> {
-  const shared = await selectedFolderVideo(ctx, id, signal);
+  const shared = await selectedFolderVideo(ctx, id, signal, resumePath);
   if (!shared) throw missing();
   const { path, isDefaultFolder } = shared;
   const readable = () => boundedVideoAccess(ctx, "open:" + path, async () => {

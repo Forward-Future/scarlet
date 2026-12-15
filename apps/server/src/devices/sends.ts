@@ -533,7 +533,7 @@ export class FileSends {
           if (readPath !== current.path && (!item.folderHash || item.folderHash !== current.hash ||
               item.size !== current.size)) throw fileChanged();
           return this.sendFrom(job, item, attempt, signal, readPath);
-        }, () => badRequest("video_unavailable", "This video is no longer shared."));
+        }, () => badRequest("video_unavailable", "This video is no longer shared."), item.source);
       } else {
         const current = await requestedProjectVideo(this.links.ctx, item.video.id).catch(() => undefined);
         signal.throwIfAborted();
