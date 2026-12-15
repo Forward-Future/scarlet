@@ -870,10 +870,13 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
       const lasts = asset.kind === "image" ? Infinity : (asset.duration || asset.graphic?.duration || Infinity) - skip;
       const place = b - a, length = Math.min(place, lasts);
       if (!layer.fixed && Math.abs(lasts - place) > frame * 2 && Number.isFinite(lasts)) lengths.push({ mediaId, lasts: r4(lasts), place: r4(place) });
+      // A picture is drawn in whole frames, so it can end a hair before its place does, and the shot played bare for a
+      // frame between two cards that were given the same time (2026-12-15). Slowed by that hair, it fills its place.
+      const fills = place - length <= frame * 2, until = fills ? b : a + length;
       // Pictures that follow one another share a track.
       const next = beside === undefined ? -1 : made.tracks.findIndex(t => t.id === beside);
-      const trackId = next >= 0 && free(next, a, a + length) ? beside! : trackFor(i, a, a + length, label);
-      const clip = makeMediaClip(mediaId, skip, skip + length, a, { volume: asset.hasAudio ? 1 : 0, opacity: layer.opacity ?? 1, videoFadeIn: layer.fadeIn ?? 0, videoFadeOut: layer.fadeOut ?? 0,
+      const trackId = next >= 0 && free(next, a, until) ? beside! : trackFor(i, a, until, label);
+      const clip = makeMediaClip(mediaId, skip, skip + length, a, { ...(fills && length < place && { speed: length / place }), volume: asset.hasAudio ? 1 : 0, opacity: layer.opacity ?? 1, videoFadeIn: layer.fadeIn ?? 0, videoFadeOut: layer.fadeOut ?? 0,
         effects: [...layer.effects ?? []], label: layer.fixed ? label : asset.name.replace(/\.[a-z0-9]{2,4}$/i, ""), shot: { id: shot.id, layer: i, ...(layer.fixed && { fixed: true }) }, ...(layer.blendMode && { blendMode: layer.blendMode }) });
       const { mask, keyframes, transform } = patchFor(layer, clip, path, rests);
       run({ op: "addClip", trackId, clip: { ...clip, transform: transform as Transform, ...((keyframes as unknown[]).length ? { keyframes: keyframes as MediaClip["keyframes"] } : {}), ...(mask ? { mask: mask as ClipMask } : {}) } });

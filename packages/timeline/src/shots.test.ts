@@ -165,6 +165,19 @@ describe("laying a shot", () => {
     expect(even.shared).toEqual([{ mediaId: "other", from: 30 }, { mediaId: "card", from: 35 }]);
   });
 
+  it("slows a picture drawn a hair short of its place to fill it, so the shot never plays bare before the next one", () => {
+    // Drawn in whole frames, a 10 s card ended 7 ms before the next began, and one frame showed neither (2026-12-15).
+    const r = place(sideShot(), 25, 41.007, { pictures: [{ mediaId: "card" }, { mediaId: "other", from: 35.007 }] });
+    const [card, other] = on(r.timeline, r.layers[3]!.trackId, 25, 41);
+    expect([card!.sourceOut, clipEnd(card!), other!.timelineIn]).toEqual([10, expect.closeTo(35.007, 9), 35.007]);
+    expect(card!.speed).toBeCloseTo(10 / 10.007, 9);
+    expect(r.lengths).toEqual([]);
+    // One that runs out sooner plays at its own speed and is reported.
+    const short = place(sideShot(), 25, 41.2, { pictures: [{ mediaId: "card" }, { mediaId: "other", from: 35.2 }] });
+    expect(on(short.timeline, short.layers[3]!.trackId, 25, 40)[0]).toMatchObject({ speed: 1, sourceOut: 10 });
+    expect(short.lengths).toEqual([{ mediaId: "card", lasts: 10, place: 10.2 }]);
+  });
+
   it("takes the picture it had, else the one this save put there, and asks when there are several", () => {
     const tl = sideShot(), over = (id: string, mediaId: string, from: number, to: number) => ({ ...makeTrack("video", id, `t_${id}`), clips: [clip(id, mediaId, from, to, { sourceIn: 0, sourceOut: to - from, volume: 0 })] });
     tl.tracks.push(over("third", "page", 32, 36), over("new", "other", 30, 36));
