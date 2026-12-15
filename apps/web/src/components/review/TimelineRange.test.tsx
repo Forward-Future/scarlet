@@ -60,6 +60,24 @@ it("finds the edge a dragged end lands on, and keeps a range's ends in order and
   expect(frame.end - frame.start).toBeCloseTo(1 / 30);
 });
 
+it("hides draft timestamps while dragging or holding a range and restores them when cleared", async () => {
+  const render = (range?: MarkedRange) => act(async () => root.render(
+    <TimelineScrubber duration={100} playhead={0} frameAt={() => undefined} onSeek={() => {}}
+      typedTimes={[11, 16]} range={range} onRange={marked} />));
+  const lines = () => container.querySelectorAll(".timeline-message-time");
+  await render();
+  expect(lines()).toHaveLength(2);
+  await press(".timeline-range-zone", 117);
+  await move(167);
+  expect(lines()).toHaveLength(0);
+  await release(167);
+  await render(marked.mock.calls[0]![0]);
+  expect(container.querySelectorAll(".timeline-range-handle")).toHaveLength(2);
+  expect(lines()).toHaveLength(0);
+  await render();
+  expect(lines()).toHaveLength(2);
+});
+
 it("marks a stretch with a drag along the ruler, and lands its end on a cut it comes near", async () => {
   await show();
   await press(".timeline-range-zone", 100);
