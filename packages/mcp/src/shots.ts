@@ -1,8 +1,11 @@
 /** Laying the editor's saved shots: which recording is which, where the presenter sits, and the parts Scarlet draws itself. */
-import { clipEnd, describeShot, faceStretches, placeShot, showsLook, usualFace, type MediaAsset, type PlacedShot, type Project, type ShotBox, type ShotLayer, type ShotLook, type ShotPicture, type Timeline } from "@scarlet/timeline";
-import { extractGraphicSlots, isGraphicRenderPending, SaveShotPicture, SaveShotRequest, styleGuideDesign, styleGuideShot, type ActiveStyleGuide, type GraphicRenderPending, type GraphicRenderResponse, type ScarletClient, type StyleGuideShot } from "@scarlet/shared";
+import { clipEnd, describeShot, faceStretches, placeShot, showsLook, usualFace, type MediaAsset, type PageAsk, type PlacedShot, type Project, type ShotBox, type ShotLayer, type ShotLook, type ShotPicture, type Timeline } from "@scarlet/timeline";
+import { areaAt, extractGraphicSlots, isGraphicRenderPending, SaveShotPicture, SaveShotRequest, styleGuideDesign, styleGuideShot, type ActiveStyleGuide, type GraphicRenderPending, type GraphicRenderResponse, type ScarletClient, type StyleGuideShot } from "@scarlet/shared";
 import { z } from "zod/v3";
-import { round3 } from "./analysis.js";
+import { pct1, round3 } from "./analysis.js";
+import { boxArea, boxMeet, placeFrame, type Box } from "./framing.js";
+import { percentBox } from "./mcp-schema.js";
+import type { RecordingAreas } from "./show-area.js";
 import type { FaceReading } from "./sync-layout.js";
 
 /** Where a saved shot goes. Only `shot`, `from` and `to` are needed: Scarlet measures the rest. */
@@ -12,6 +15,7 @@ const ShotPlace = z.object({
   to: z.number().finite().positive(),
   camera: z.string().optional().describe("The recording the presenter is in, only when Scarlet asks"),
   screen: z.string().optional().describe("The screen recording, only when Scarlet asks"),
+  show: percentBox.optional().describe("In a shot with the screen recording in it: the part of its picture viewers must see, [left, top, right, bottom] in percent, as in timeline_framing. It fills the page's place, clear of a camera over it. Left out: what the recording shows there now. For several parts in turn, add `framing` to the same call, each with the page's place as its `region`"),
   moveIn: z.boolean().optional().describe("Whether it plays its move in, or cuts straight to where it settles. Left out: it moves from the framing the move was made for and cuts from another layout"),
   moveOut: z.boolean().optional(),
   fit: z.boolean().optional().describe("false keeps the saved numbers when the presenter sits elsewhere in this recording. Left out: the camera is fitted so they land where the shot had them"),
@@ -75,11 +79,17 @@ export interface ShotsDeps {
   author?: { name?: string; model?: string };
   /** Seconds left for this call, less a margin. */
   waitLeft?(margin: number, most?: number): number;
+  /** The areas of a recording viewers may see. */
+  recordingAreas?(mediaId: string, waitSeconds?: number): Promise<RecordingAreas | undefined>;
   unavailableOnce?(what: string, error?: unknown): void;
 }
 
+/** What fills a page's place over a stretch, and how much of what it was to show doesn't fit there. */
+type LaidPage = Pick<PageAsk, "from" | "to" | "place"> & { frame: Box; hidden: number; asked: boolean };
+
 export interface LaidShot extends PlacedShot {
   name: string;
+  pages: LaidPage[];
   /** Parts Scarlet draws whose design the style no longer has. */
   missing: string[];
 }
@@ -223,6 +233,26 @@ export function createShots(deps: ShotsDeps) {
     return [{ index, layer, missing: false, seconds: wholeFrames(seconds + from + after, fps), from }];
   });
 
+  /**
+   * Which part of the screen recording fills a page's place: the part asked for, clear of the camera over it, or what
+   * already shows there. A page is another one every day, so a shot keeps its place and never its crop.
+   */
+  const pages = async (shot: StyleGuideShot, screen: string | undefined, use: ShotUse): Promise<{ laid: LaidPage[]; page?: (ask: PageAsk) => ShotBox }> => {
+    const laid: LaidPage[] = [];
+    if (!screen || !shot.layers.some(l => l.plays === "screen" && l.fills)) return { laid };
+    const areas = await deps.recordingAreas?.(screen, left(20, 5)).catch(error => { deps.unavailableOnce?.(`the areas viewers may see in ${screen}`, error); return undefined; });
+    return { laid, page: ask => {
+      const within = areas?.done ? areaAt(areas.areas, ask.source)?.area as Box | undefined : undefined;
+      const inside = within && boxMeet(ask.shows, within), asked = use.show?.map(n => n / 100) as Box | undefined;
+      const placed = placeFrame(asked ?? (inside && boxArea(inside) > 0 ? inside : within) ?? ask.shows, within, asked ? ask.covers : [], 1 / ask.across);
+      // Nobody asked for more than viewers may see: a place of another shape shows less of it instead.
+      const { frame, hidden } = !asked && placed.insideWithin || placed, last = laid.at(-1);
+      if (last && last.to >= ask.from - 0.05 && last.frame.every((n, i) => Math.abs(n - frame[i]!) < 1e-3)) last.to = ask.to;
+      else laid.push({ from: ask.from, to: ask.to, place: ask.place, frame, hidden, asked: !!asked });
+      return frame;
+    } };
+  };
+
   const canvasOf = ({ settings: { fps, width, height } }: Project) => ({ width, height, fps });
   const wholeFrames = (seconds: number, fps: number) => Math.round(seconds * fps) / fps;
 
@@ -248,7 +278,8 @@ export function createShots(deps: ShotsDeps) {
     const { camera, screen } = await roles(timeline, project, shot, use);
     const recording = camera ? project.media.find(m => m.id === camera) : undefined;
     const sits = use.fit !== false && recording && shot.layers.some(l => l.plays === "camera" && l.source?.face) ? await face(recording) : undefined;
-    const base = { from: use.from, to: use.to, canvas: canvasOf(project), camera, screen, ...(sits && { face: sits }), moveIn: use.moveIn, moveOut: use.moveOut };
+    const { laid, page } = await pages(shot, screen, use);
+    const base = { from: use.from, to: use.to, canvas: canvasOf(project), camera, screen, ...(sits && { face: sits }), moveIn: use.moveIn, moveOut: use.moveOut, ...(page && { page }) };
     // The stretch is settled on the cuts and frames there first: what Scarlet draws lasts exactly that long.
     const plan = placeShot(timeline, project.media, shot, { ...base, withoutPictures: true });
     const drawn: Record<number, { mediaId: string; from?: number }> = {}, missing: string[] = [];
@@ -260,8 +291,9 @@ export function createShots(deps: ShotsDeps) {
     // What was just drawn isn't in the project as this call read it.
     const known = new Set(project.media.map(m => m.id));
     const media = [...Object.values(drawn), ...pictures].map(p => p.mediaId).every(id => known.has(id)) ? project.media : (await client.project(projectId)).project.media;
+    laid.length = 0;
     const placed = placeShot(timeline, media, shot, { ...base, drawn, ...(pictures.length && { pictures }), ...(opts.withoutPictures && { withoutPictures: true }) });
-    return { ...placed, name: shot.name, missing };
+    return { ...placed, name: shot.name, missing, pages: laid };
   };
 
   return { guides, find, face, card, lay };
@@ -270,10 +302,12 @@ export type Shots = ReturnType<typeof createShots>;
 
 /** What laying a shot came to, for the save's result: the clips to revise it by, and anything that isn't as it was saved. */
 export function shotReport(laid: LaidShot) {
-  const content = laid.layers.filter(l => l.plays === "picture");
+  const content = laid.layers.filter(l => l.plays === "picture"), percent = (box: readonly number[]) => box.map(pct1), cut = laid.pages.filter(p => p.hidden >= 0.01);
   return {
     shot: laid.name, from: round3(laid.from), to: round3(laid.to),
     ...(content.length && { pictures: content.map(l => ({ trackId: l.trackId, clips: l.clipIds })) }),
+    ...(laid.pages.length && { page: { region: percent(laid.pages[0]!.place), shows: laid.pages.map(p => ({ from: round3(p.from), to: round3(p.to), frame: percent(p.frame), ...(p.hidden >= 0.01 && { hidden: Math.round(p.hidden * 100) }) })) } }),
+    ...(cut.length && { pageCut: cut.some(p => !p.asked) ? "The page's place is another shape than what showed there, and `hidden` is the percent of it that no longer shows. Give `show`, the part viewers must see." : "`hidden` is the percent of `show` that doesn't show: past the place's edge or under the camera." }),
     ...(laid.cuts.length && { cuts: laid.cuts.map(c => `${c}: the video shows another layout there, so the move was left out`) }),
     ...(laid.fitted && { fitted: `the presenter sits elsewhere in this recording: ${laid.fitted.cropped ? "the camera's crop was moved" : `x ${laid.fitted.here.x}, y ${laid.fitted.here.y}, scale ${laid.fitted.here.scale} instead of ${laid.fitted.saved.x}, ${laid.fitted.saved.y}, ${laid.fitted.saved.scale}`} so they land where the shot had them` }),
     ...(laid.lengths.length && { lengths: laid.lengths.map(l => `${l.mediaId} lasts ${l.lasts} s and its place ${l.place} s`) }),

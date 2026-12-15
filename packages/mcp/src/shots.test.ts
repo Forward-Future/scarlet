@@ -1,0 +1,61 @@
+import { emptyTimeline, makeMediaClip, makeTrack, Transform, type ClipMask, type MediaClip, type Project, type Timeline } from "@scarlet/timeline";
+import type { ScarletClient } from "@scarlet/shared";
+import { expect, it } from "vitest";
+import type { RecordingAreas } from "./show-area.js";
+import { createShots, shotReport, type LaidShot, type ShotUse } from "./shots.js";
+
+const mask = (x: number, width: number): ClipMask => ({ shape: "rect", x, y: 0.5, width, height: 1, feather: 0, invert: false });
+const face = [0.45, 0.2, 0.61, 0.5] as [number, number, number, number], canvas = { width: 1920, height: 1080 };
+const recording = (id: string, name: string) => ({ id, name, kind: "video", file: name, duration: 600, width: 3840, height: 2160, hasAudio: true });
+const project = { id: "prj", settings: { ...canvas, fps: 30 }, media: [recording("cam", "camera.mp4"), recording("scr", "screen.mp4")] } as unknown as Project;
+const screen = { plays: "screen", name: "Screen", fills: true, source: { width: 3840, height: 2160 } };
+const shot = (name: string, layers: unknown[]) => ({ id: `shot_${name.length}`, name, when: "", duration: 20, canvas, layers });
+const beside = shot("Page beside me", [
+  { plays: "camera", name: "Camera", source: { width: 3840, height: 2160, face }, transform: Transform.parse({ x: 0.3335, scale: 1.003, cropLeft: 0.3635, cropRight: 0.3035 }), mask: mask(0.833464, 0.333073) },
+  { ...screen, landed: [0, 0, 0.6669, 1], transform: Transform.parse({ x: -0.1665, scale: 1.003 }), mask: mask(0.333464, 0.666927) },
+]);
+const corner = shot("Page with me in the corner", [
+  { ...screen, landed: [0, 0, 1, 1], transform: Transform.parse({ scale: 1.003 }) },
+  { plays: "camera", name: "Camera", source: { width: 3840, height: 2160, face }, transform: Transform.parse({ x: 0.332, y: 0.293, scale: 0.345, cropLeft: 0.235, cropRight: 0.235, cropBottom: 0.36, cornerRadius: 0.06 }) },
+]);
+const video = (): Timeline => ({ ...emptyTimeline("prj"), tracks: [
+  { ...makeTrack("video", "Screen", "t_scr"), clips: [makeMediaClip("scr", 0, 45, 0, { id: "s1" }), makeMediaClip("scr", 45, 80, 45, { id: "s2" })] },
+  { ...makeTrack("video", "Camera", "t_cam"), clips: [makeMediaClip("cam", 0, 80, 0, { id: "c1" })] },
+] });
+function shots(areas?: RecordingAreas["areas"]) {
+  const client = {
+    activeStyleGuides: async () => ({ styleGuides: [{ id: "sg", name: "house", graphics: [], shots: [beside, corner] }] }),
+    get: async (path: string) => ({ done: true, spans: path.includes("/cam/") ? [{ track: 1, start: 0, end: 600, box: face, eyes: [0.5, 0.3], confidence: 1 }] : [] }),
+  } as unknown as ScarletClient;
+  return createShots({ client, projectId: "prj", recordingAreas: async () => ({ done: true, areas: areas ?? [], unset: [] }) });
+}
+const lay = (use: Partial<ShotUse> & { shot: string }, areas?: RecordingAreas["areas"], on = video()) => shots(areas).lay(on, project, { from: 40, to: 50, ...use });
+const pages = (laid: LaidShot) => laid.timeline.tracks.flatMap(t => t.clips).filter((c): c is MediaClip => c.kind === "media" && c.mediaId === "scr" && c.timelineIn >= 40 && c.timelineIn < 50);
+const area = ({ transform: t }: MediaClip) => [t!.cropLeft, t!.cropTop, 1 - t!.cropRight, 1 - t!.cropBottom].map(n => Math.round(n * 1000) / 10);
+
+it("fills the page's place with the part asked for, over a cut in the footage, and says where it sits", async () => {
+  const laid = await lay({ shot: "Page beside me", show: [20, 30, 60, 70] });
+  expect(pages(laid).map(area)).toEqual([[20, 20, 60, 80], [20, 20, 60, 80]]);
+  expect(shotReport(laid)).toMatchObject({ shot: "Page beside me", from: 40, to: 50, page: { region: [0, 0, 66.7, 100], shows: [{ from: 40, to: 50, frame: [20, 20, 60, 80] }] } });
+  expect(shotReport(laid)).not.toHaveProperty("pageCut");
+});
+
+it("keeps the part asked for clear of the camera in the corner", async () => {
+  const laid = await lay({ shot: "Page with me in the corner", show: [40, 40, 80, 70] }), [l, t, r, b] = area(pages(laid)[0]!) as [number, number, number, number];
+  expect([l <= 40, t <= 40, r >= 80, b >= 70]).toEqual([true, true, true, true]);
+  // The corner starts 69% across and 62% down: the page's part ends short of one of them.
+  expect((80 - l) / (r - l) <= 0.695 || (70 - t) / (b - t) <= 0.625).toBe(true);
+  expect(shotReport(laid)).not.toHaveProperty("pageCut");
+});
+
+it("shows what was there, inside what viewers may see, and says what no longer fits", async () => {
+  const areas = [{ at: 0, area: [0, 0.08, 1, 1], holds: [[0, 600]] }] as unknown as RecordingAreas["areas"];
+  const split = await lay({ shot: "Page beside me" }, areas);
+  expect(pages(split).map(area)[0]).toEqual([19.3, 8, 80.7, 100]);
+  expect(shotReport(split)).toMatchObject({ page: { shows: [{ hidden: 39 }] }, pageCut: expect.stringContaining("Give `show`") });
+  // Over the whole video, the area's own shape is the only thing in the way.
+  expect(area(pages(await lay({ shot: "Page with me in the corner" }, areas))[0]!)).toEqual([4, 8, 96, 100]);
+  // Laid again it stays put: a camera over the page doesn't push it out a second time.
+  const once = await lay({ shot: "Page with me in the corner", show: [40, 40, 80, 70] });
+  expect(area(pages(await lay({ shot: "Page with me in the corner" }, undefined, once.timeline))[0]!)).toEqual(area(pages(once)[0]!));
+});

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { emptyTimeline, makeMediaClip, makeTrack } from "./builders.js";
 import type { MediaAsset } from "./mediaSchema.js";
-import { describeShot, faceOff, faceStretches, lookOf, placeShot, readShot, renewShot, sameLook, SavedShot, showsLook, usualFace, type PlaceShotOptions, type ShotBox } from "./shots.js";
+import { describeShot, faceOff, faceStretches, lookOf, placeShot, readShot, renewShot, sameLook, SavedShot, showsLook, usualFace, type PageAsk, type PlaceShotOptions, type ShotBox } from "./shots.js";
 import { clipEnd } from "./time.js";
 import type { MediaClip, Timeline } from "./timelineSchema.js";
 
@@ -247,6 +247,126 @@ describe("fitting a shot to where the presenter sits", () => {
     expect(usualFace([look(1, 0, 0.42)], 48)).toBeUndefined();
     expect(faceStretches(800)).toHaveLength(8);
     expect(faceStretches(30)).toEqual([{ from: 0, to: 30 }]);
+  });
+});
+
+describe("a page in a shot", () => {
+  const corner = tf({ x: 0.332, y: 0.293, scale: 0.345, cropLeft: 0.235, cropRight: 0.235, cropBottom: 0.36, cornerRadius: 0.06, shadow: true });
+  const right = { shape: "rect" as const, x: 0.833464, y: 0.5, width: 0.333073, height: 1, feather: 0, invert: false }, left = { ...right, x: 0.333464, width: 0.666927 }, open = { ...right, x: 0.5, width: 1 };
+  /** The same column of the camera, made with a crop or with a mask over all of it. */
+  const cropped = tf({ x: 0.3335, scale: 1.003, cropLeft: 0.3635, cropRight: 0.3035 }), covered = tf({ x: 0.3034, scale: 1.003 });
+  const part = (l: number, t: number, r: number, b: number) => ({ cropLeft: l, cropTop: t, cropRight: 1 - r, cropBottom: 1 - b });
+  const stack = (...tracks: Array<[string, MediaClip[]]>): Timeline => ({ ...emptyTimeline("p"), tracks: tracks.map(([id, clips]) => ({ ...makeTrack("video", id, id), clips })) });
+  const read = (tl: Timeline, from: number, to: number) => readShot(tl, media, { from, to, canvas, camera: "cam", screen: "scr" });
+  const saved = (tl: Timeline, from: number, to: number) => ({ id: "shot_page", name: "Page", layers: read(tl, from, to).layers });
+  const lay = (tl: Timeline, which: ReturnType<typeof saved>, from: number, to: number, extra: Partial<PlaceShotOptions> = {}) => placeShot(tl, media, which, { from, to, canvas, camera: "cam", screen: "scr", ...extra });
+  const area = (c: MediaClip, t = c.timelineIn) => { const x = at(c, t); return [x.cropLeft, x.cropTop, 1 - x.cropRight, 1 - x.cropBottom].map(n => Number(n.toFixed(3))); };
+  const cornerVideo = () => stack(["t_scr", [clip("s1", "scr", 0, 20, { transform: tf({ scale: 1.003, ...part(0.12, 0.074, 0.932, 0.886) }) }), clip("s2", "scr", 20, 80)]], ["t_cam", [clip("c1", "cam", 0, 20, { transform: corner }), clip("c2", "cam", 20, 80)]]);
+  const splitVideo = () => stack(
+    ["t_cam", [clip("c1", "cam", 0, 8, { transform: cropped, mask: right }), clip("c2", "cam", 8, 30, { transform: covered, mask: right, keyframes: [{ time: -8, transform: { x: 0.3034, y: 0, scale: 1.003 }, mask: right, ease: "hold" }, { time: 12, transform: { x: 0, y: 0, scale: 1.003 }, mask: open, ease: "hold" }] }), clip("c3", "cam", 30, 80)]],
+    ["t_scr", [clip("s1", "scr", 0, 20, { transform: tf({ x: -0.1665, scale: 1.003, ...part(0.31, 0.1, 0.83, 0.88) }), mask: left }), clip("s3", "scr", 30, 80)]]);
+
+  it("keeps the place the page filled and not the part of that day's page in it", () => {
+    const { layers } = read(cornerVideo(), 0, 20);
+    expect(layers[0]).toMatchObject({ plays: "screen", fills: true, landed: [0, 0, 1, 1], transform: { x: 0, y: 0, scale: 1.003, cropLeft: 0, cropTop: 0 } });
+    expect(layers[1]!.transform).toEqual(corner);
+    // A zoom into the page is that page's too.
+    const zoomed = cornerVideo();
+    (zoomed.tracks[0]!.clips[0] as MediaClip).keyframes = [{ time: 4, transform: { x: 0, y: 0, scale: 1.003 }, ease }, { time: 5, transform: { x: -0.2, y: 0.1, scale: 1.8 }, ease: "linear" }];
+    expect(read(zoomed, 0, 20).layers).toEqual(layers);
+  });
+
+  it("reads one split screen from a crop, a mask and a framing held in from before the cut", () => {
+    const { layers } = read(splitVideo(), 0, 20);
+    expect(layers.map(l => [l.name, l.keys, l.mask])).toEqual([["Camera", undefined, right], ["Screen", undefined, left]]);
+    expect(layers[1]).toMatchObject({ fills: true, landed: [0, 0, 0.6669, 1], transform: { x: -0.1665, scale: 1.003, cropLeft: 0 } });
+    const later = read(splitVideo(), 8, 20).layers;
+    for (const k of ["x", "scale", "cropLeft", "cropRight"] as const) expect(later[0]!.transform[k]).toBeCloseTo(layers[0]!.transform[k], 3);
+    expect(sameLook({ layers }, { layers: later })).toBe(true);
+    expect(describeShot({ layers, duration: 20, canvas })).toEqual(["Camera, at 67%–100% across, 0%–100% down", "Screen, at 0%–67% across, 0%–100% down"]);
+  });
+
+  it("fills the place with the part asked for, else with what shows there, in the place's shape", () => {
+    const which = saved(splitVideo(), 0, 20), tl = splitVideo();
+    const asks: PageAsk[] = [];
+    const r = lay(tl, which, 40, 50, { page: ask => { asks.push(ask); return [0.2, 0.3, 0.6, 0.7]; } });
+    expect(asks).toEqual([expect.objectContaining({ mediaId: "scr", from: 40, to: 50, source: 45, place: [0, 0, 0.6669, 1], covers: [], shows: [0, 0, 1, 1] })]);
+    const page = on(r.timeline, "t_scr", 40, 50)[0]!;
+    // Two thirds of the video across: 0.4 of the page wide is 0.6 of it tall, about the middle of what was asked for.
+    expect(area(page)).toEqual([0.2, 0.2, 0.6, 0.8]);
+    expect(page).toMatchObject({ mask: left, transform: { x: -0.1665, scale: 1.003 } });
+    expect(area(on(lay(tl, which, 40, 50).timeline, "t_scr", 40, 50)[0]!)).toEqual([0.167, 0, 0.834, 1]);
+    // Laid again over what it laid, it stays as it was.
+    expect(area(on(lay(r.timeline, which, 40, 50).timeline, "t_scr", 40, 50)[0]!)).toEqual([0.2, 0.2, 0.6, 0.8]);
+  });
+
+  it("keeps where a page moves to by itself, each part fitted to the place", () => {
+    const tl = splitVideo(), page = tl.tracks[1]!.clips[1] as MediaClip;
+    page.transform = tf({ scale: 1.003 });
+    // From the whole page to its top left quarter.
+    page.keyframes = [{ time: 12, transform: { x: 0, y: 0, scale: 1 }, ease }, { time: 13, transform: { x: 0.5, y: 0.5, scale: 2 }, ease: "linear" }];
+    const laid = on(lay(tl, saved(splitVideo(), 0, 20), 40, 50).timeline, "t_scr", 40, 50)[0]!;
+    expect(area(laid, 41)).toEqual([0.167, 0, 0.834, 1]);
+    expect(area(laid, 49)).toEqual([0, 0, 0.501, 0.751]);
+    expect(at(laid, 49)).toMatchObject({ x: -0.1665, scale: 1.003 });
+    expect(laid.keyframes!.map(k => k.ease)).toEqual([ease, "linear"]);
+  });
+
+  it("names the camera over the page, in the page's place", () => {
+    let covers: ShotBox[] = [];
+    lay(cornerVideo(), saved(cornerVideo(), 0, 20), 40, 50, { page: ask => { covers = ask.covers; return ask.shows; } });
+    expect(covers[0]!.map(n => Number(n.toFixed(2)))).toEqual([0.69, 0.62, 0.97, 0.97]);
+  });
+
+  it("lays the camera again over the page, silent, where the video has it underneath", () => {
+    const which = saved(cornerVideo(), 0, 20), tl = stack(["t_cam", [clip("c1", "cam", 0, 80)]], ["t_scr", [clip("s1", "scr", 0, 80)]]);
+    const r = lay(tl, which, 40, 50);
+    expect(r.timeline.tracks.map(t => t.clips.length)).toEqual([1, 3, 1]);
+    const inset = r.timeline.tracks[2]!.clips[0] as MediaClip;
+    expect(inset).toMatchObject({ mediaId: "cam", timelineIn: 40, sourceIn: 40, sourceOut: 50, volume: 0, transform: corner, shot: { id: "shot_page", layer: 1 } });
+    expect(r.timeline.tracks[0]!.clips).toEqual(tl.tracks[0]!.clips);
+    expect(r.layers.map(l => [l.name, l.clipIds.length])).toEqual([["Screen", 1], ["Camera", 1]]);
+    // Laid again, it takes the first one's place.
+    expect(lay(r.timeline, which, 40, 50).timeline.tracks.map(t => t.clips.length)).toEqual([1, 3, 1]);
+    // An inset already there is the camera to frame.
+    const own = stack(["t_cam", [clip("c1", "cam", 0, 80)]], ["t_scr", [clip("s1", "scr", 0, 80)]], ["t_inset", [clip("i1", "cam", 40, 50, { volume: 0 })]]);
+    expect(lay(own, which, 40, 50).layers[1]).toMatchObject({ trackId: "t_inset", clipIds: ["i1"] });
+  });
+
+  it("lays a split screen whichever recording is on top", () => {
+    const which = saved(splitVideo(), 0, 20), tl = stack(["t_scr", [clip("s1", "scr", 0, 80)]], ["t_cam", [clip("c1", "cam", 0, 80)]]);
+    const r = lay(tl, which, 40, 50);
+    expect(r.layers.map(l => l.trackId)).toEqual(["t_cam", "t_scr"]);
+    expect(on(r.timeline, "t_cam", 40, 50)[0]!.mask).toEqual(right);
+  });
+
+  it("keeps a column filled when the presenter sits elsewhere", () => {
+    const which = saved(splitVideo(), 0, 20), was: ShotBox = [0.45, 0.2, 0.61, 0.5];
+    which.layers = which.layers.map(l => l.plays === "camera" ? { ...l, source: { width: 1920, height: 1080, face: was } } : l);
+    const camera = on(lay(splitVideo(), which, 40, 50, { face: [0.2, 0.2, 0.36, 0.5] }).timeline, "t_cam", 40, 50)[0]!;
+    expect(area(camera)).toEqual([0.113, 0, 0.447, 1]);
+    expect(camera.transform).toMatchObject({ x: 0.3335, scale: 1.003 });
+  });
+
+  it("fills a cropped picture's place with the next one, whatever its shape", () => {
+    const files = [...media, asset("photo", { kind: "image", hasAudio: false }), asset("tall", { kind: "image", hasAudio: false, width: 1000, height: 1500 })];
+    const tl = splitVideo();
+    tl.tracks[1]!.clips = [clip("p1", "photo", 0, 20, { transform: tf({ x: -0.1665, scale: 1.003, ...part(0.3, 0, 0.9667, 1) }), mask: left })];
+    const layers = readShot(tl, files, { from: 0, to: 20, canvas, camera: "cam", screen: "scr" }).layers;
+    expect(layers[1]).toMatchObject({ plays: "picture", fills: true, landed: [0, 0, 0.6669, 1] });
+    const r = placeShot(splitVideo(), files, { id: "shot_photo", name: "Photo", layers }, { from: 40, to: 50, canvas, camera: "cam", screen: "scr", pictures: [{ mediaId: "tall" }] });
+    // All of its width, and as much of its height as the place takes.
+    expect(area(on(r.timeline, r.layers[1]!.trackId, 40, 50)[0]!)).toEqual([0, 0.219, 1, 0.781]);
+  });
+
+  it("is the same look with another part of the page in it", () => {
+    const tl = cornerVideo(), r = read(tl, 0, 20), look = lookOf(r);
+    expect(look).toEqual([{ mediaId: "scr", pose: {} }, { mediaId: "cam", pose: expect.objectContaining({ x: 0.332, scale: 0.345 }) }]);
+    (tl.tracks[0]!.clips[0] as MediaClip).transform = tf({ x: 0.2, scale: 2 });
+    expect(showsLook(tl, look)).toBe(true);
+    expect(sameLook(r, read(tl, 0, 20))).toBe(true);
+    (tl.tracks[1]!.clips[0] as MediaClip).transform = tf({ ...corner, x: -0.332 });
+    expect(showsLook(tl, look)).toBe(false);
   });
 });
 

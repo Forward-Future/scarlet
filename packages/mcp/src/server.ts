@@ -537,7 +537,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     });
 
     // One reading of the presenter's place and of the saved shots, for every use in this run.
-    const shots = createShots({ client, projectId, taskId: ctx.taskId, author: ctx.author, waitLeft, unavailableOnce: errors.unavailableOnce });
+    const shots = createShots({ client, projectId, taskId: ctx.taskId, author: ctx.author, waitLeft, recordingAreas: proposePipeline.recordingAreas, unavailableOnce: errors.unavailableOnce });
 
     registerMediaReadTools({
       tool, client, projectId, caps, task: ctx.task, session, errors,
