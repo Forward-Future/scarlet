@@ -766,13 +766,14 @@ async fn run_gemini_attempt(opts: &RunOptions, bin: &str, gemini_dir: Option<&Pa
     let has_api_key = has_api_key("gemini", &opts.env);
 
     let mut mcp = opts.mcp.clone();
-    let ready_file = gemini_dir.filter(|_| mcp.says_ready).map(|dir| dir.join("scarlet-tools-ready"));
+    // Each start's own: the tools of one that was stopped can come up late, and take up the file as they go.
+    let ready_file = gemini_dir
+        .filter(|_| mcp.says_ready)
+        .map(|dir| dir.join(format!("scarlet-tools-ready-{}", uuid::Uuid::new_v4())));
     if let Some(dir) = gemini_dir {
         mcp.env.insert("SCARLET_GEMINI_DIR".into(), dir.to_string_lossy().into_owned());
     }
     if let Some(ref file) = ready_file {
-        // One left by an earlier start would speak for this one.
-        let _ = std::fs::remove_file(file);
         mcp.env.insert("SCARLET_READY_FILE".into(), file.to_string_lossy().into_owned());
     }
     let read_roots = opts.workspace.as_ref().map(|ws| {

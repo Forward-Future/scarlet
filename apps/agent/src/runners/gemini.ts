@@ -150,10 +150,10 @@ async function runGeminiAttempt(
     return run;
   };
 
-  const readyFile = ownDir && opts.mcp.saysReady ? join(ownDir, "scarlet-tools-ready") : undefined;
+  // Each start's own: the tools of one that was stopped can come up late, and take up the file as they go.
+  const readyFile = ownDir && opts.mcp.saysReady ? join(ownDir, `scarlet-tools-ready-${randomUUID()}`) : undefined;
   let logsBefore: LogSnapshot;
   try {
-    if (readyFile) await rm(readyFile, { force: true });
     if (ownDir) {
       copiedSignIn = await copySignIn(env, ownDir).catch((err: unknown) => {
         runLog(`the saved Google sign-in couldn't be copied to the run's folder: ${clip(errMsg(err))}`);

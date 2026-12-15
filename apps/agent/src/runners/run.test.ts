@@ -1798,9 +1798,12 @@ while IFS= read -r line; do
       echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}}}'
       ;;
     *'"method":"session/new"'*)
-      if [ -e "$gemini_dir/scarlet-tools-ready" ]; then echo stale >> '${did}'; fi
-      case "$line" in *"$gemini_dir/scarlet-tools-ready"*) ;; *) echo unnamed >> '${did}';; esac
-      if [ "$starts" -ge ${upOn} ]; then : > "$gemini_dir/scarlet-tools-ready"; fi
+      # Each start is given a file of its own: a stopped one's tools can still take theirs up.
+      ready=$(printf '%s' "$line" | grep -o 'scarlet-tools-ready-[0-9a-f-]*' | head -1)
+      if [ -z "$ready" ]; then echo unnamed >> '${did}'; ready=none
+      elif grep -q "$ready" '${did}.files' 2>/dev/null; then echo reused >> '${did}'; fi
+      echo "$ready" >> '${did}.files'
+      if [ "$starts" -ge ${upOn} ]; then : > "$gemini_dir/$ready"; fi
       echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-tools","configOptions":[]}}'
       ;;
     *'"method":"session/prompt"'*)
