@@ -448,7 +448,7 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
             ? "Read the timeline again before your next save: these edits changed it. Apply the editor's check-in preference to `said`. Use `edit_flag` for an unresolved issue that still needs the editor and isn't already flagged."
             : undefined });
         if (result.state === "working") return text(`${by} is still working on it (handoffId ${result.handoffId}). Carry on with the rest of the request, then call hand_off again with this handoffId for what it saved.`);
-        return text(`${by} couldn't finish it (handoffId ${result.handoffId}): ${result.error} Do that part yourself.`);
+        return text(`${by} couldn't finish it (handoffId ${result.handoffId}): ${result.error} Do the rest of that part yourself, as fully as you asked for it: what it saved is in the video, and the graphics it drew are in the project's media.`);
       },
     );
   }

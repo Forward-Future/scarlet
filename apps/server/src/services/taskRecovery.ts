@@ -97,7 +97,8 @@ const AUTO_RETRY_DROP_KINDS: ReadonlySet<Task["kind"]> = new Set([
 const CONNECTION_RETRY_MS = [10_000, 60_000, 180_000];
 /**
  * The failures a run is tried again for: its model couldn't be reached, or answered that it was too busy. A request
- * the provider refused as sent (`request_rejected`) would be refused again, and a limit or a sign-in waits on the editor.
+ * the provider refused as sent (`request_rejected`) would be refused again (but see `refusedPartway`), and a limit or a
+ * sign-in waits on the editor.
  */
 const DROPPED_REASONS: ReadonlySet<FailureReason> = new Set(["network", "provider_error"]);
 /** agy's (Gemini's) own words when its model couldn't be reached. */
@@ -114,6 +115,19 @@ function agyDropped(task: Task, body: CompleteTaskRequest): string | undefined {
   if (task.agent !== "gemini") return;
   if (body.state === "done") return AGY_DROPPED.exec(body.summary ?? "")?.[1];
   if (body.state === "failed" && AGY_FAILED.test(body.error ?? "")) return body.error!.trim();
+}
+
+/**
+ * Whether a model's provider refused to go on with a conversation it had been working in: what is refused is something
+ * the conversation came to hold, not the request. A visual pass was refused after 54 minutes, with a bare “invalid
+ * argument”, and its request made do with a short version of the pictures (2026-12-15). Tried again once: a new
+ * conversation refused too has the same thing in it.
+ */
+function refusedPartway(ctx: Ctx, task: Task, error?: string): boolean {
+  const refused = (error?: string) => taskFailureReason({ kind: task.kind, error }) === "request_rejected";
+  if (!refused(error) || !ctx.db.prepare("SELECT 1 FROM task_events WHERE task_id = ? AND json_extract(json, '$.type') = 'tool' LIMIT 1").get(task.id)) return false;
+  const [before] = ctx.repos.tasks.select("project_id = ? AND json_extract(json, '$.retryTaskId') = ?", [task.projectId, task.id]);
+  return !before || !refused(before.error);
 }
 
 function completedTranscriptAfter(ctx: Ctx, projectId: string, mediaId: string, since: string) {
@@ -183,7 +197,7 @@ function reconcileTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, 
 /**
  * Called with the write lock held, with how a host says a run ended. A request whose connection to its model dropped
  * carries on by itself in its CLI session after a wait, so the editor isn't left to notice and ask again. One whose
- * conversation can hold no more sound and video carries on in a new one.
+ * conversation can hold no more sound and video, or was refused partway, carries on in a new one.
  */
 export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest, prepared?: ReviewProjection): Task {
   if (task.pendingHandOffs) return task;
@@ -194,9 +208,10 @@ export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest, prepa
   if (notice && body.state === "done") body = { ...body, state: "failed", error: notice, summary: undefined };
   const stalled = body.state === "failed" && !!body.interrupted && /^stalled\b/i.test(body.error ?? "");
   const full = body.state === "failed" && CONVERSATION_FULL.test(body.error ?? "");
+  const afresh = full || (body.state === "failed" && !body.interrupted && refusedPartway(ctx, task, body.error));
   const dropped = (body.state === "failed" && !body.interrupted
     && (!!notice || DROPPED_REASONS.has(taskFailureReason({ kind: task.kind, error: body.error }))))
-    || stalled || full;
+    || stalled || afresh;
   const autoRetryable = AUTO_RETRY_DROP_KINDS.has(task.kind) || handOffParentActive(ctx, task);
   if (!dropped || !autoRetryable || FINISHED_TASK.has(task.state)) return completeTask(ctx, task, body, undefined, prepared);
   // The tries made by itself since the editor last started the run: their own Retry or Resume gets the waits afresh.
@@ -212,12 +227,12 @@ export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest, prepa
           return settled;
         }
         dropWaitingLooks(ctx, settled);
-        // A full conversation would be refused again: the next attempt starts its own, from what this one saved.
-        const next = resumeTask(ctx, saveTask(ctx, { ...settled, ...(full ? { session: undefined } : !stalled && { connectionLost: true }), error: body.error }), {});
+        // The same conversation would be refused again: the next attempt starts its own, from what this one saved.
+        const next = resumeTask(ctx, saveTask(ctx, { ...settled, ...(afresh ? { session: undefined } : !stalled && { connectionLost: true }), error: body.error }), {});
         const retryAfter = new Date(Date.now() + wait).toISOString();
         saveTask(ctx, { ...next, retryAfter, reconnects: drops + 1 });
         ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, next.id, next.projectId, retryAfter));
-        ctx.log(`[task] ${task.id} ${full ? "filled its conversation with sound and video" : stalled ? "stalled" : "lost its connection"}; trying again as ${next.id} in ${wait / 1000} s (${drops + 1} of ${CONNECTION_RETRY_MS.length})`);
+        ctx.log(`[task] ${task.id} ${full ? "filled its conversation with sound and video" : afresh ? "was refused partway by its model's provider" : stalled ? "stalled" : "lost its connection"}; trying again as ${next.id} in ${wait / 1000} s (${drops + 1} of ${CONNECTION_RETRY_MS.length})`);
         // As saved with the next attempt: the host keeps the CLI session it carries on in.
         return ctx.repos.tasks.get(task.id)!;
       });
@@ -226,7 +241,7 @@ export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest, prepa
     }
   }
   const ended = completeTask(ctx, task, body);
-  return stalled || full ? ended : saveTask(ctx, { ...ended, connectionLost: true });
+  return stalled || afresh ? ended : saveTask(ctx, { ...ended, connectionLost: true });
 }
 
 function restartDecisionCheck(ctx: Ctx, check: Task, asked: Task): Task | undefined {

@@ -849,6 +849,27 @@ it("carries a request on in a new conversation when the one it had can hold no m
   expect((await prompt((await claim(next.id))!.id)).instruction).toMatch(/Cut the pauses[^]*This one starts empty/);
 });
 
+it("starts a run refused partway once more in a new conversation, from what it had made", async () => {
+  const error = "INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+  const parent = await request("Edit the interview", "claude");
+  const handOff = createTask(app.ctx, { projectId: project.id, kind: "hand_off", agent: "gemini", instruction: "Add the graphics", context: { checksTaskId: parent.id }, createdBy: scarlet });
+  const worked = (await claim(handOff.id))!;
+  saveTask(app.ctx, { ...get(worked.id), session: { agent: "gemini", id: "session-1" } });
+  appendTaskEvent(app.ctx, get(worked.id), { type: "tool", text: "graphic_render", data: { tool: "graphic_render" } });
+  const refused = (await end(worked, { state: "failed", error })).body.task;
+  expect(refused).toMatchObject({ state: "failed", error });
+  expect(refused.connectionLost ?? refused.sessionCarriesOn).toBeUndefined();
+  const next = get(refused.retryTaskId!);
+  expect(next).toMatchObject({ state: "queued", kind: "hand_off", resumeRootId: worked.id });
+  expect(next.session).toBeUndefined();
+  saveTask(app.ctx, { ...next, retryAfter: new Date(Date.now() - 1000).toISOString() });
+  const again = (await claim(next.id))!;
+  expect((await prompt(again.id)).instruction).toMatch(/Add the graphics[^]*refused to go on[^]*still in your work folder/);
+  // Refused again in a conversation of its own, it isn't tried a third time.
+  appendTaskEvent(app.ctx, get(again.id), { type: "tool", text: "graphic_render", data: { tool: "graphic_render" } });
+  expect((await end(again, { state: "failed", error })).body.task.retryTaskId).toBeUndefined();
+});
+
 it("tries a Gemini request again by itself when agy says its model couldn't be reached and the host reports the run failed", async () => {
   for (const error of ["Our servers are experiencing high traffic right now, please try again in a minute.", "Agent execution terminated due to error."]) {
     const ended = (await end(await request("Show the price dropping", "gemini"), { state: "failed", error })).body.task;
