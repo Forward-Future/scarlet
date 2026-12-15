@@ -4073,5 +4073,7 @@ it("keeps server management private even after allowing another owner to edit pr
   expect((await change(true)).ok).toBe(true);
   await linked(local.links, other.links);
   expect((await fromOther("/server", "restart")).status).toBe(403);
+  expect((await fromOther("/app-update/restart", { ready: "1.2.3" })).status).toBe(403);
+  expect((await fromOther("/app-update/check", {})).status).toBe(403);
   expect((await fromOther("/api/devices/install-server", { host: "server" })).status).toBe(403);
 });

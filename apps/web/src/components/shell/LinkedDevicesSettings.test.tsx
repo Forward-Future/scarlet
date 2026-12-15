@@ -23,7 +23,7 @@ vi.mock("../../lib/linkedDevices", () => ({
   deviceCall: vi.fn(async (path: string, method = "GET", body?: unknown) => {
     state.calls.push(method + " " + path);
     if (body !== undefined) state.bodies.push(body);
-    if (path === "/install-server") return { name: "Office", authURL: "https://login.tailscale.com/a/setup" };
+    if (path === "/install-server") return { id: studio.id, name: "Office", authURL: "https://login.tailscale.com/a/setup" };
     if (path.startsWith("/server/")) return { automatic: true, phase: "ready", version: "1.2.3", free: 30e9, tasks: 0, renders: 2, transcription: true };
     return path === "/sign-in" ? { ...state.view, state: "signingIn", authURL: "https://login.tailscale.com/a/abc" } : state.view;
   }),
@@ -338,6 +338,8 @@ it("installs with the chosen SSH host, opens sign-in and manages only online ser
   await act(async () => button("Install on server")!.click());
   expect(state.bodies).toContainEqual({ host: "user@office" });
   expect(state.opened).toEqual(["https://login.tailscale.com/a/setup"]);
+  await show({ state: "on", device, peers: [{ ...studio, id: "other", name: "Office", online: true, managedServer: true }] });
+  expect(button("Finish Tailscale sign-in")).toBeDefined();
   await show({ state: "on", device, peers: [{ ...studio, name: "Office", online: true, managedServer: true }] });
   expect(text()).toContain("Office is connected");
   await act(async () => button("Manage Scarlet Server")!.click());

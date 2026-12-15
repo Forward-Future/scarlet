@@ -13,7 +13,7 @@ export const InstallHost = z.object({
 }).strict();
 
 const InstallResult = z.object({
-  name: z.string().max(100),
+  id: z.string().uuid(), name: z.string().max(100),
   authURL: z.string().regex(/^https:\/\/login\.tailscale\.com\/a\/[a-zA-Z0-9_-]+$/).optional(),
 });
 
@@ -24,7 +24,7 @@ export async function installServer(host: string) {
     // The target is one argument. No remote shell text comes from the window.
     const { stdout } = await promisify(execFile)(ssh, [
       "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=12",
-      "-oClearAllForwardings=yes", "-oForwardAgent=no", "-oForwardX11=no", "--", target, serverInstallCommand(SCARLET_VERSION),
+      "-oClearAllForwardings=yes", "-oForwardAgent=no", "-oForwardX11=no", "--", target, serverInstallCommand(SCARLET_VERSION) + " --json",
     ], { windowsHide: true, timeout: 30 * 60_000, maxBuffer: 256 * 1024, encoding: "utf8" });
     const line = stdout.trim().split("\n").at(-1);
     return InstallResult.parse(JSON.parse(line ?? ""));

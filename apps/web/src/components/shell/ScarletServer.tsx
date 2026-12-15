@@ -1,27 +1,29 @@
 import { useEffect, useState } from "react";
 import { serverInstallCommand, type LinkedComputer } from "@scarlet/shared";
+import { trackSave } from "../../lib/pendingSaves";
 import { desktop } from "../../lib/desktop";
 import { errorMessage } from "../../lib/client";
 import { deviceCall } from "../../lib/linkedDevices";
 import { ConfirmDialog, Toggle } from "../ui/primitives";
 
 const quiet = "btn-quiet text-[12px] py-1 px-2";
-const installCommand = serverInstallCommand(__SCARLET_VERSION__);
+
 
 export function ServerSetup({ connected, peers }: { connected: boolean; peers: LinkedComputer[] }) {
+  const installCommand = serverInstallCommand(__SCARLET_VERSION__);
   const [host, setHost] = useState("");
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ name: string; authURL?: string }>();
+  const [result, setResult] = useState<{ id: string; name: string; authURL?: string }>();
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
-  const linked = peers.find(p => p.managedServer && p.online && p.name === result?.name);
+  const linked = peers.find(p => p.managedServer && p.online && p.id === result?.id);
 
   async function install() {
     setBusy(true);
     setError("");
     setResult(undefined);
     try {
-      const reply = await deviceCall<{ name: string; authURL?: string }>("/install-server", "POST", { host: host.trim() });
+      const reply = await deviceCall<{ id: string; name: string; authURL?: string }>("/install-server", "POST", { host: host.trim() });
       setResult(reply);
       if (reply.authURL) await desktop.openUrl(reply.authURL);
       window.dispatchEvent(new Event("scarlet:device-change"));
@@ -34,17 +36,22 @@ export function ServerSetup({ connected, peers }: { connected: boolean; peers: L
     <div className="mt-3 grid gap-3">
       <p className="text-muted">Keep projects on a Mac or Ubuntu computer and let it render while you work here. It can run without a display.</p>
       {!connected && <p>Sign in to Tailscale above first.</p>}
-      <label className="grid gap-1.5">
-        <span>SSH destination</span>
+      <div className="grid gap-1.5">
+        <label htmlFor="server-ssh">SSH destination</label>
         <span className="flex flex-wrap items-center gap-2">
-          <input className="input min-w-0 flex-1" type="text" placeholder="user@computer or SSH alias"
+          <input id="server-ssh" className="input min-w-0 flex-1" type="text" placeholder="user@computer or SSH alias"
             autoCapitalize="none" spellCheck={false} value={host} maxLength={254} disabled={busy}
             onChange={e => { setHost(e.target.value); setError(""); setResult(undefined); }} />
           <button type="button" className="btn-primary" disabled={busy || !connected || !host.trim()}
             onClick={() => void install()}>{busy ? "Installing…" : "Install on server"}</button>
         </span>
-      </label>
-      <p className="text-muted">Use an existing SSH connection that works without a password. Scarlet installs for that user, starts automatically and updates when idle. Allow 5 GB for setup.</p>
+      </div>
+      <p className="text-muted">Use an existing SSH connection that works without a password. Scarlet starts automatically and updates when idle.</p>
+      <details><summary className="cursor-pointer">What does the server need?</summary>
+        <p className="mt-2 text-muted">Allow 5 GB for setup. Use a signed-in Mac with the Xcode command line tools or Ubuntu 24.04. Install Python 3.9 or newer, Git, curl, CMake, a C++ compiler and FFmpeg.</p>
+        <p className="mt-1">Ubuntu</p><code className="text-[12px] select-text [overflow-wrap:anywhere]">sudo apt install python3 git curl cmake build-essential ffmpeg</code>
+        <p className="mt-1">Mac with Homebrew</p><code className="text-[12px] select-text">brew install python cmake ffmpeg</code>
+      </details>
       <details>
         <summary className="cursor-pointer">Install from a terminal instead</summary>
         <p className="text-muted my-2">Run this on the server. Open the link it prints and sign in with the same Tailscale account.</p>
@@ -90,7 +97,7 @@ export function ManageServer({ peer }: { peer: LinkedComputer }) {
     async function read() {
       try {
         const data = await deviceCall<Status>(path);
-        if (active) { setStatus(data); setError(""); }
+        if (active) { setStatus(data); setError(""); setNotice(n => n === "Request sent." ? "" : n); }
       } catch { if (active) setError("Waiting for the server to respond…"); }
       if (active) timer = window.setTimeout(read, 4000);
     }
@@ -100,8 +107,11 @@ export function ManageServer({ peer }: { peer: LinkedComputer }) {
   async function send(action: string) {
     setSaving(true); setNotice("");
     try {
-      await deviceCall(path, "POST", { action });
+      await trackSave(deviceCall(path, "POST", { action }));
       setNotice(action === "restart" ? "Restart requested. Active work will finish first." : "Request sent.");
+      if (action === "manual" || action === "automatic") {
+        setStatus(before => before && { ...before, automatic: action === "automatic" });
+      }
     } catch (e) { setNotice(errorMessage(e)); }
     finally { setSaving(false); }
   }
@@ -118,7 +128,7 @@ export function ManageServer({ peer }: { peer: LinkedComputer }) {
             onChange={on => void send(on ? "automatic" : "manual")} />
         </div>
         <div className="flex flex-wrap gap-2">
-          {status.available && <button type="button" disabled={saving || status.phase === "building"} className="btn-ghost" onClick={() => void send("update")}>Install v{status.available}</button>}
+          {status.available && <button type="button" disabled={saving || status.phase === "building"} className="btn-ghost" onClick={() => void send("update")}>Update Scarlet to v{status.available}</button>}
           <button type="button" disabled={saving} className="btn-ghost" onClick={() => setConfirm(true)}>Restart server</button>
         </div>
         <small>Choose {peer.name} in Work from for new projects. Sign in to model providers separately on the server.</small>

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Scarlet Server. Run as the owner of the library, never as root."""
 import contextlib
+from datetime import datetime
 import fcntl
 import hashlib
 import json
@@ -73,7 +74,7 @@ def published():
 
 
 def target():
-    arch = {"aarch64": "arm64", "arm64": "arm64", "x86_64": "x64"}[platform.machine()]
+    arch = {"aarch64": "arm64", "arm64": "arm64", "x86_64": "x64"}.get(platform.machine(), "unsupported")
     return f"{sys.platform}-{arch}"
 
 
@@ -112,6 +113,7 @@ def build(version, sha):
             raise ValueError("Release tag verification failed")
         if not (tree / SCRIPT).is_file():
             raise RuntimeError("This release does not include Scarlet Server.")
+        cmd(sys.executable, "-m", "py_compile", SCRIPT)
         cmd("node", "apps/desktop/scripts/release-version.mjs", "set", version, "--tag", "v"+version)
         pm = json.loads((tree / "package.json").read_text())["packageManager"]
         if not re.fullmatch(r"pnpm@[0-9]+\.[0-9]+\.[0-9]+", pm):
@@ -163,6 +165,14 @@ def wait_ready():
 
 
 def busy():
+    try:
+        return active_work()
+    except sqlite3.Error:
+        # If a writer has the library locked, keep running and check again later.
+        return True
+
+
+def active_work():
     checks = {
         "tasks": "state IN ('queued','claimed','running')",
         "renders": "state IN ('queued','running')",
@@ -201,7 +211,30 @@ def stop(child):
             child.wait()
 
 
+def healthy(since, linked):
+    def fresh(host):
+        stamp = host.get("lastSeenAt")
+        return (host.get("online") and stamp and
+                datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() >= since)
+    return (any(fresh(host) for host in api("hosts")["hosts"]) and
+            (not linked or api("devices")["state"] == "on"))
+
+
 def supervise():
+    pending = ROOT / "pending"
+    try:
+        serve(pending)
+    except Exception:
+        if pending.exists():
+            candidate = json.loads(pending.read_text())["version"]
+            if CURRENT.resolve().name == candidate:
+                point("current", (ROOT / "previous").resolve(strict=True))
+                (ROOT / ("failed-" + candidate)).touch()
+            pending.unlink()
+        raise
+
+
+def serve(pending):
     runtime()
     tree = CURRENT.resolve(strict=True)
     version = tree.name
@@ -215,7 +248,6 @@ def supervise():
     status = DATA / "server-status.json"
     action = DATA / "server-action"
     manual = ROOT / "manual"
-    pending = ROOT / "pending"
     state = {"automatic": not manual.exists(), "phase": "ready"}
     write(status, state)
     engine = host = builder = None
@@ -229,13 +261,18 @@ def supervise():
             raise RuntimeError("Engine exited")
         run(*agent, "connect", "--server", f"http://127.0.0.1:{PORT}",
             "--token-file", DATA / "access-token", env=env)
+        linked = pending.exists() and json.loads(pending.read_text())["linked"]
+        since = time.time()
         host = sp.Popen(agent + ["start"], env=env)
         for _ in range(30):
             time.sleep(1)
             if engine.poll() is not None or host.poll() is not None:
                 raise RuntimeError("Startup failed")
-            if any(h.get("online") for h in api("hosts")["hosts"]):
-                break
+            try:
+                if healthy(since, linked):
+                    break
+            except (OSError, ValueError):
+                continue
         else:
             raise RuntimeError("Task host is offline")
         pending.unlink(missing_ok=True)
@@ -271,7 +308,11 @@ def supervise():
                 report["ready"] = staged.name
             if state["phase"] == "failed":
                 report["error"] = "Server update failed. Check the server log and try again."
-            reply = api("devices/app-update", report, "PUT")
+            try:
+                reply = api("devices/app-update", report, "PUT")
+            except (OSError, ValueError):
+                time.sleep(3)
+                continue
             check = None
             if reply.get("restart") and staged and reply["restart"] == staged.name:
                 install = True
@@ -287,7 +328,9 @@ def supervise():
                         check = {"id": ask, "result": "available" if available else "current"}
                     if not builder and available and (not staged or staged.name != latest):
                         blocked = (ROOT / ("failed-" + latest)).exists()
-                        if install or (automatic and not blocked):
+                        if blocked:
+                            state["phase"] = "failed"
+                        if install or ((automatic or ask) and not blocked):
                             state["phase"] = "building"
                             builder = sp.Popen([sys.executable, str(tree / SCRIPT), "build", latest, sha])
                             building = ROOT / latest
@@ -315,25 +358,21 @@ def supervise():
                     time.sleep(3)
                     if busy():
                         continue
+                    try:
+                        was_linked = api("devices")["state"] == "on"
+                    except (OSError, ValueError):
+                        continue
                     stop(host)
                     stop(engine)
                     if staged and (automatic or install) and not busy():
                         backup()
                         point("previous", tree)
-                        write(pending, staged.name)
+                        write(pending, {"version": staged.name, "linked": was_linked})
                         point("current", staged)
                     return
             write(status, state)
             time.sleep(3)
         raise RuntimeError("Scarlet process stopped")
-    except Exception:
-        if pending.exists() and json.loads(pending.read_text()) == version:
-            stop(host)
-            stop(engine)
-            point("current", (ROOT / "previous").resolve(strict=True))
-            (ROOT / ("failed-" + version)).touch()
-            pending.unlink()
-        raise
     finally:
         for child in (builder, host, engine):
             stop(child)
@@ -365,13 +404,13 @@ UMask=0077
 WantedBy=default.target
 """)
         run("systemctl", "--user", "daemon-reload")
-        run("systemctl", "--user", "enable", "--now", "scarlet-server.service")
         # A per-user service needs lingering to stay up after the last SSH logout.
         if sp.run(["loginctl", "--no-ask-password", "enable-linger"], stdin=sp.DEVNULL).returncode:
             raise RuntimeError("Run loginctl enable-linger on the server, then try again.")
+        run("systemctl", "--user", "enable", "--now", "scarlet-server.service")
 
 
-def install():
+def install(as_json):
     if os.getuid() == 0:
         raise RuntimeError("Use your regular account instead of root.")
     if sys.version_info < (3, 9) or target() not in DIGESTS:
@@ -402,15 +441,17 @@ def install():
     if not running:
         register()
     view = wait_ready()
+    if not view.get("device", {}).get("managedServer"):
+        raise RuntimeError("Another application is using the server port.")
     if view["state"] != "on":
         view = api("devices/sign-in", {})
-    result = {"name": view["device"]["name"]}
+    result = {"id": view["device"]["id"], "name": view["device"]["name"]}
     if view.get("authURL"):
         result["authURL"] = view["authURL"]
         print("Open this link on your desktop and sign in to the same Tailscale account:", file=sys.stderr)
     elif view["state"] != "on":
         raise RuntimeError("Sign-in is not ready. Run the installer again to reconnect.")
-    print(json.dumps(result))
+    print(json.dumps(result) if as_json else result.get("authURL", "Connected: " + result["name"]))
 
 
 def main(args):
@@ -419,19 +460,17 @@ def main(args):
                                   "/usr/local/bin", "/usr/bin", "/bin", os.environ["PATH"]])
     DATA.mkdir(parents=True, exist_ok=True)
     os.chdir(ROOT)
-    if args[0] == "build":
+    if len(args) == 3 and args[0] == "build":
         build(args[1], args[2])
         return
-    if args not in (["run"], ["install"]):
+    if args not in (["run"], ["install"], ["install", "--json"]):
         raise ValueError("Usage: scarlet-server.py install")
     with open(ROOT / (args[0] + ".lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args == ["run"]:
             supervise()
-        elif args == ["install"]:
-            install()
         else:
-            raise ValueError("Usage: scarlet-server.py install")
+            install("--json" in args)
 
 
 if __name__ == "__main__":

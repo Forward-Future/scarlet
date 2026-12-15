@@ -1260,8 +1260,10 @@ export class DeviceLinks {
     if (url.pathname === "/api/exports" && req.method === "GET") return Response.json({ renders: this.ctx.renders.exports().filter(r => r.export?.deviceId === peerId) });
     if (url.pathname.startsWith("/library/")) return this.library.receive(url.pathname, req, !row.requires_approval);
     // Updating this computer from another of the editor's: how its update stands, and restarting into it.
+    const managingServer = url.pathname === "/server" ||
+      (this.ctx.options.managedServer && url.pathname.startsWith("/app-update"));
+    if (managingServer && (row.requires_approval || this.last.peers.find(p => p.id === node)?.requiresApproval)) throw forbidden();
     if (url.pathname === "/server" && (req.method === "GET" || req.method === "POST")) {
-      if (row.requires_approval || this.last.peers.find(p => p.id === node)?.requiresApproval) throw forbidden();
       const action = req.method === "POST" ? ServerAction.parse(await smallJson(req)) : undefined;
       return Response.json(await serverControl(this.ctx, action));
     }
