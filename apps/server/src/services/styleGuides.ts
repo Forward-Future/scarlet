@@ -40,7 +40,7 @@ import {
   type UpdateStyleGuideRequest,
   type User,
 } from "@scarlet/shared";
-import { newId, type Author, type CaptionStyle, type MediaAsset, type MediaKind } from "@scarlet/timeline";
+import { clipEnd, mergeRanges, newId, type Author, type CaptionStyle, type MediaAsset, type MediaKind, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
@@ -66,6 +66,19 @@ const PREVIEW_HEIGHT = 1080;
 const PREVIEW_OUTPUT_WIDTH = 1280;
 
 const chrome = (ctx: Ctx) => findChrome(undefined, ctx.options.env ?? process.env);
+
+/** The stretches of a version laid from the editor's saved shots and still framed as they were saved, by the shot's name. */
+export function savedShotStretches(ctx: Ctx, timeline: Timeline): Array<{ start: number; end: number; name: string }> {
+  const laid = new Map<string, TimeRange[]>();
+  for (const track of timeline.tracks) for (const c of track.kind === "video" && !track.hidden ? track.clips : []) {
+    if (c.enabled !== false && c.shot?.recording) laid.set(c.shot.id, [...laid.get(c.shot.id) ?? [], { start: c.timelineIn, end: clipEnd(c) }]);
+  }
+  if (!laid.size) return [];
+  // One the editor has since taken out of their styles isn't their choice any more.
+  const names = new Map(listStyleGuides(ctx).flatMap(g => (g.shots ?? []).map(s => [s.id, s.name] as const)));
+  return [...laid].flatMap(([id, ranges]) => names.has(id) ? mergeRanges(ranges, 0.05).map(({ start, end }) => ({ start, end, name: names.get(id)! })) : [])
+    .sort((a, b) => a.start - b.start || a.end - b.end);
+}
 
 export function listStyleGuides(ctx: Ctx): StyleGuideRecord[] {
   return ctx.repos.styleGuides.select("1=1", [], "is_default DESC, name COLLATE NOCASE ASC");
@@ -1067,7 +1080,8 @@ export function resolvePromptStyleGuides(ctx: Ctx, task: Task, activeSkills: rea
   const byName = new Map(all.map(g => [g.name.toLowerCase(), g]));
 
   const parent = isHandOff(task) && task.context.checksTaskId ? ctx.repos.tasks.get(task.context.checksTaskId) : null;
-  const said = (t: Task) => t.context.reviewRepair?.asked ?? t.context.message ?? (isHandOff(t) ? "" : t.instruction);
+  // Picked up again, a hand-off carries its brief as its message too.
+  const said = (t: Task) => t.context.reviewRepair?.asked ?? (isHandOff(t) ? "" : t.context.message ?? t.instruction);
   const messageText = `${said(task)}\n${parent ? said(parent) : ""}`;
 
   const explicitIds = [...(task.context.styleGuideIds ?? []), ...(parent?.context.styleGuideIds ?? [])];
@@ -1547,7 +1561,8 @@ export async function importStyleGuideDefinition(
           ...(transitions !== undefined && { transitions }),
           ...(graphics !== undefined && { graphics }),
           ...(sounds !== undefined && { sounds }),
-          ...(parsed.shots && { shots: parsed.shots }),
+          // A style file carries no picture of a shot. One already here keeps its own.
+          ...(parsed.shots && { shots: parsed.shots.map(s => ({ ...s, pictureAssetId: s.pictureAssetId ?? current.shots?.find(c => c.id === s.id)?.pictureAssetId })) }),
           ...(colorLook !== undefined && { colorLook }),
           ...(addedAssets.length > 0 && { assets: [...current.assets, ...addedAssets] }),
           ...(previewMeta && { preview: previewMeta }),

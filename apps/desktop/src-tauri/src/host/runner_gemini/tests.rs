@@ -662,6 +662,26 @@ done
     assert_eq!((resumed_seen[1].input_tokens, resumed_seen[1].cache_read_tokens, resumed_seen[1].output_tokens, resumed_seen[1].reasoning_tokens), (300, 5000, 40, 25));
 }
 
+/// agy opens its sandboxed shell only to its temporary folder.
+#[cfg(unix)]
+#[tokio::test]
+async fn gives_agys_shell_the_folder_the_tasks_files_go_in() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = task_dir(&dir);
+    let script = dir.path().join("agy");
+    std::fs::write(&script, format!("#!/bin/sh\nprintf '%s' \"$TMPDIR\" > '{}'\nexit 1\n", dir.path().join("tmpdir").display())).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for (shell, expected) in [(true, cwd.join("artifacts")), (false, std::path::PathBuf::from("/tmp"))] {
+        let (mut opts, _) = crate::host::runner::testing::options("gemini", &cwd, Some(script.to_string_lossy().into_owned()));
+        opts.env.insert("HOME".into(), dir.path().to_string_lossy().into_owned());
+        opts.env.insert("TMPDIR".into(), "/tmp".into());
+        opts.workspace = shell.then(Default::default);
+        run_gemini(opts).await;
+        assert_eq!(std::path::PathBuf::from(std::fs::read_to_string(dir.path().join("tmpdir")).unwrap()), expected);
+    }
+}
+
 #[test]
 fn lets_a_request_use_agys_own_tools_inside_its_folders_only() {
     let roots = vec!["/w".to_string(), "/Applications/Google Chrome.app".to_string()];

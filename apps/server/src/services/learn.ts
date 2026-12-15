@@ -9,7 +9,7 @@ import { basename, dirname, extname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
 import { createHash, randomUUID } from "node:crypto";
-import { ChromeNotFound, findChrome, LOCAL_MEDIA_INPUT, logConversionOf, type PictureColor, renderGraphicStill, resolveFfmpeg } from "@scarlet/render";
+import { ChromeNotFound, findChrome, LOCAL_MEDIA_INPUT, logConversionOf, type PictureColor, renderGraphicStill, resolveFfmpeg, watchClip } from "@scarlet/render";
 import {
   LearnSession,
   mergeText,
@@ -37,7 +37,7 @@ import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
 import { clip, humanDuration } from "../logText.js";
-import { extractWav, ffmpeg, ffmpegPosition, run } from "../render/ffmpeg.js";
+import { extractWav, ffmpeg, run } from "../render/ffmpeg.js";
 import { errorMessage } from "../util.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { assertDiskSpace } from "./diskSpace.js";
@@ -878,45 +878,24 @@ export async function extractLearnVideoClip(
   videoId: string,
   from: number,
   to: number,
-  opts: { slow?: number; height?: number } = {},
+  opts: { slow?: number } = {},
   signal?: AbortSignal,
 ): Promise<Buffer> {
   const file = await resolveLearnVideoSource(ctx, learnId, videoId);
   const start = Math.max(0, from);
   const len = Math.min(MAX_CLIP_SECONDS, Math.max(0.25, to - start));
   const slow = Math.max(1, Math.min(4, Math.round(opts.slow ?? 1)));
-  const height = Math.max(180, Math.min(720, Math.round(opts.height ?? 360)));
   const dir = join(ctx.paths.tmp, `learn-clip-${randomUUID()}`);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  const out = join(dir, "clip.mp4");
   try {
-    const vf = slow > 1 ? `scale=-2:${height},setpts=${slow}*PTS` : `scale=-2:${height}`;
-    const args = [
-      "-ss",
-      ffmpegPosition(start),
-      "-t",
-      String(len),
-      ...LOCAL_MEDIA_INPUT,
-      "-i",
-      file,
-      "-vf",
-      vf,
-      "-c:v",
-      "libx264",
-      "-preset",
-      "veryfast",
-      "-crf",
-      "28",
-      "-pix_fmt",
-      "yuv420p",
-      ...(slow > 1 ? ["-an"] : ["-c:a", "aac", "-b:a", "96k", "-ac", "2"]),
-      "-movflags",
-      "+faststart",
-      "-y",
-      out,
-    ];
-    await pictureLane(ctx).run(signal => ffmpeg(args, { signal }), { signal });
-    return await readFile(out);
+    // As a recording's clip is made: at the video's own frame rate, with full sound, two minutes took about a third of
+    // all the sound and video one Google conversation opens.
+    return await pictureLane(ctx).run(async signal => {
+      const { color, hasAudio } = await ctx.render.probeMedia(file, signal);
+      const { mp4 } = await watchClip(file, { start, end: start + len }, { origin: start, clock: "source", slow, tempDir: dir, signal,
+        ...(!hasAudio && { audio: false }), ...frameColor(color) });
+      return mp4;
+    }, { signal });
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }

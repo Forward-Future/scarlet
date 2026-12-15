@@ -41,6 +41,7 @@ import type { AudioTrackSelection, ProjectSettings } from "@scarlet/timeline";
 import type { MediaSession } from "./media-session.js";
 import { errorText, json, text, type ToolRegistrar } from "./tool-result.js";
 import { readArtifact, sanitize, writeArtifact } from "./workspace-files.js";
+import { styleFiles } from "./shots.js";
 
 export interface WorkspaceToolsDeps {
   standalone?: boolean;
@@ -1016,7 +1017,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
     graphics: (g.graphics ?? []).map(gr => ({ id: gr.id, name: gr.name, kind: gr.kind, ...(gr.assetId && { assetId: gr.assetId }) })),
     sounds: g.sounds.map(s => ({ id: s.id, name: s.name, source: s.source, volumeDb: s.volumeDb })),
     ...(g.shots?.length && { shots: g.shots.map(s => ({ id: s.id, name: s.name, when: s.when })) }),
-    hasCaptionStyle: Boolean(g.captionStyle), hasColorLook: Boolean(g.colorLook), assets: g.assets.length,
+    hasCaptionStyle: Boolean(g.captionStyle), hasColorLook: Boolean(g.colorLook), assets: styleFiles(g, g.assets).length,
   });
   /** Items of a list kept, replaced or added by id, in place, with the ones named to go taken out. */
   function merged<T extends { id: string }>(current: readonly T[], upserts: readonly T[] | undefined, removeIds: readonly string[] | undefined): { list: T[]; missing: string[] } {

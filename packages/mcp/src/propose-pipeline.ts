@@ -292,11 +292,13 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
   const cutsUnread = new Set<string>();
   /**
    * The pictures an edit leaves on screen briefly, with those that a cut in the recording itself brings about. A
-   * recording's cuts are read once and kept, so only the first save that shows a recording waits for them.
+   * recording's cuts are read once and kept. A run waits for them once: over 40 minutes of 4K they took longer than one
+   * wait, and each save in a new project then waited twice, 90 s in all (2026-12-15). Until they are read, the next save
+   * says so, and the first one after that reports what they bring about.
    */
   async function cutsRead(made: Timeline, readProject: ProjectRead = getProject) {
     const { project } = await readProject();
-    const read = await getPerception().cutsOn(made, project, { wait: waitLeft(10, CUTS_WAIT_SECONDS) })
+    const read = await getPerception().cutsOn(made, project, { wait: cutsUnread.size ? 0 : waitLeft(10, CUTS_WAIT_SECONDS) })
       .catch(error => { noteUnmeasured("where the recordings cut", error); return undefined; });
     const fresh = new Set([...cutsUnread].filter(id => read?.cuts.has(id) && !read.unreadIds.includes(id)));
     for (const id of fresh) cutsUnread.delete(id);

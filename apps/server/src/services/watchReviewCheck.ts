@@ -1,7 +1,7 @@
 import { setImmediate as yieldToEditor } from "node:timers/promises";
 import { BRIEF_PICTURE_SECONDS, briefPictures, type BriefPicture, type RecordingCut } from "@scarlet/mcp/brief-pictures";
 import { stripFrontmatter, type WatchReviewCheckContext } from "@scarlet/mcp/prompt";
-import { CLEAR_HEARD_MOST, CLOSING_LEFTOVERS_MOST, editFlagGroup, FLAG_CHECK_MOST, FlagEditRequest, finishReview, inspectSelectedModels, isProjectEditTask, mapSpotAcrossTimelines, namedTimelineEdits, requestText, threadTimelineSteps, type AgentId, type ClosingLeftover, type Task } from "@scarlet/shared";
+import { CLEAR_HEARD_MOST, CLOSING_LEFTOVERS_MOST, editFlagGroup, FLAG_CHECK_MOST, FlagEditRequest, finishReview, inspectSelectedModels, isProjectEditTask, mapSpotAcrossTimelines, namedTimelineEdits, requestText, threadTimelineSteps, type AgentId, type ClosingLeftover, type Task, type FailureReason } from "@scarlet/shared";
 import { changedSpots, clipEnd, historyLineage, makeTimeMap, mergeRanges, newId, sameJson, sourceAt, subtractRanges, timelineDuration, type Marker, type MediaClip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
@@ -18,7 +18,7 @@ import { HEARD_AROUND, versionJoins } from "./joinsHeard.js";
 import { cachedPictureCuts, timelineCutCandidates, warmTimelinePictureCuts } from "./pictureCuts.js";
 import { taskSkillContext } from "./skills.js";
 import { reviewModel } from "./taskModels.js";
-import { resolvePromptStyleGuides } from "./styleGuides.js";
+import { resolvePromptStyleGuides, savedShotStretches } from "./styleGuides.js";
 import { requestAnswers, runAttemptIds, runAttempts, runRoot } from "./runAttempts.js";
 import { logActivity } from "./activity.js";
 import { createTask, saveTask } from "./tasks.js";
@@ -648,6 +648,8 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
     if (!reviewed.some(r => r.start < end && start < r.end)) return [];
     return [{ start: seconds(start), end: seconds(end), name: media.name.replace(/\.(mov|mp4|webm|mkv)$/i, "") }];
   })).sort((a, b) => a.start - b.start) : [];
+  const savedShots = final ? savedShotStretches(ctx, head).filter(s => reviewed.some(r => r.start < s.end && s.start < r.end))
+    .map(s => ({ ...s, start: seconds(s.start), end: seconds(s.end) })) : [];
   const offStyle = final ? askedOffStyle(ctx, task, new Set(styles.flatMap(g => [...g.graphics, ...(g.shots ?? []).flatMap(shot => shot.designs ?? [])].map(gr => gr.id)))) : [];
   return {
     asked: repair?.asked ?? root.context.asked ?? requestText(root),
@@ -675,6 +677,7 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
         editorNotes: ctx.repos.notes.select("project_id = ? AND state = 'open' AND json_extract(json, '$.mediaId') IS NOT NULL", [task.projectId])
           .map(n => ({ mediaId: n.mediaId!, time: seconds(n.time), text: n.text })),
         graphics,
+        ...(savedShots.length && { savedShots }),
         ...(broll.length && { broll }),
         ...pictureContext,
         ...(pictureContext && check.context.pictureReview && { pictureReview: true }),
@@ -962,16 +965,22 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
   })));
 }
 
+/** Failures a second try can't get past until the editor or their computer changes something. */
+const WAITS_ON_EDITOR: ReadonlySet<FailureReason> = new Set(["agent_not_installed", "agent_not_signed_in", "agent_incompatible",
+  "rate_limited", "model_unavailable", "tools_unavailable", "out_of_disk"]);
+
 /**
  * Runs after a finished edit request: its final review, which also reads any edit watch-throughs. A failure never rolls
- * back the editor's work. The same check-in preference applies whether or not the review runs.
+ * back the editor's work, is tried once more, and is said in the conversation if it stands: a review that failed on a
+ * 12-minute edit left a request that looked checked (2026-12-15). The same check-in preference applies whether or not
+ * the review runs.
  */
 export function checkWatchReviews(ctx: Ctx, task: Task, prepared?: ReviewProjection) {
   try {
     if (task.kind === "watch_review_check" && task.state === "failed") {
       const req = request(ctx, task);
       const reason = taskFailureReason(task);
-      if ((task.interrupted || reason === "network" || reason === "provider_error") && !task.context.recheckingWatchReview) {
+      if (!WAITS_ON_EDITOR.has(reason) && !task.context.recheckingWatchReview) {
         start(ctx, req, task.context.watchCheckIds ?? [], true);
         return;
       }
@@ -980,6 +989,7 @@ export function checkWatchReviews(ctx: Ctx, task: Task, prepared?: ReviewProject
         return;
       }
       if (task.context.finalReview) {
+        reviewWarning(ctx, req, "task", "The final review couldn’t finish. Your edit is saved, but it wasn’t checked.");
         const project = resolveBranchProject(ctx, req.projectId, task.context.branch ?? req.context.branch);
         if (project.head) {
           const checked = task.context.version;

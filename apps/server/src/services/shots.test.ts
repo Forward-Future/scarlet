@@ -7,11 +7,13 @@ import { createProject, makeTrack, type EditOp, type MediaClip, type Project, ty
 import type { StyleGuideRecord, Task, User } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { actorFor } from "./activity.js";
+import { branchHead, createVersionBranch } from "./branches.js";
 import { proposeChange } from "./changes.js";
 import { faces } from "./faces.js";
 import * as machine from "./machine.js";
 import { answerShotOffer, offerShot, saveShot, shotOfferPicture } from "./shots.js";
-import { createStyleGuide, styleGuideAssetPaths, updateStyleGuide } from "./styleGuides.js";
+import { createSkill } from "./skills.js";
+import { createStyleGuide, exportStyleGuideDefinition, importStyleGuideDefinition, styleGuideAssetPaths, updateStyleGuide } from "./styleGuides.js";
 import { createTask, saveTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
 
@@ -66,6 +68,7 @@ const finish = (task: Task) => saveTask(ctx(), { ...ctx().repos.tasks.get(task.i
 const offers = (task: Task) => ctx().repos.tasks.get(task.id)!.shotOffers ?? [];
 const shots = () => ctx().repos.styleGuides.get(style.id)!.shots;
 const beside = { name: "Me beside a card", when: "a post beside me", from: 10, to: 18 };
+const openMix = (name: string) => ctx().db.prepare("UPDATE projects SET branch = ?, head = ? WHERE id = ?").run(name, branchHead(ctx(), project.id, name), project.id);
 
 it("keeps a shot the editor asked for, with its own copy of the card's design and a picture", async () => {
   const saved = await saveShot(ctx(), editor, head(), beside);
@@ -85,6 +88,17 @@ it("keeps a shot the editor asked for, with its own copy of the card's design an
   updateStyleGuide(ctx(), editor, ctx().repos.styleGuides.get(style.id)!, { shots: [] });
   expect(picture()).toBeUndefined();
   await vi.waitFor(() => expect(existsSync(file)).toBe(false));
+});
+
+it("keeps a shot's picture when the style's own file, which carries none, is brought in over it", async () => {
+  await saveShot(ctx(), editor, head(), beside);
+  const file = JSON.stringify(await exportStyleGuideDefinition(ctx(), style.id)), id = shots()![0]!.pictureAssetId!;
+  expect(file).not.toContain(id);
+  await importStyleGuideDefinition(ctx(), editor, file, "house.style.json", { styleGuideId: style.id });
+  expect(shots()).toMatchObject([{ name: "Me beside a card", pictureAssetId: id }]);
+  const { path } = styleGuideAssetPaths(ctx(), ctx().repos.styleGuides.get(style.id)!).find(a => a.id === id)!;
+  await new Promise(r => setTimeout(r, 50));
+  expect(readFileSync(path, "utf8")).toBe("PICTURE");
 });
 
 it("keeps where a card's edges were, read from its file when Scarlet hadn't", async () => {
@@ -150,6 +164,44 @@ it("asks about a look once: not one already saved, nor one the editor turned dow
   expect(shots()).toHaveLength(1);
   expect(shots()[0]!.layers[0]!.transform.x).toBe(-0.2);
   await expect(answerShotOffer(ctx(), editor, head(), second.id, next.id, true)).rejects.toMatchObject({ code: "already_answered" });
+});
+
+it("keeps each yes as its own shot, though two videos called theirs the same", async () => {
+  const first = request(), { offer } = await offerShot(ctx(), head(), first, beside);
+  finish(first);
+  // Another video's shot by that name was kept while this one waited, and neither question said it was an update.
+  updateStyleGuide(ctx(), editor, ctx().repos.styleGuides.get(style.id)!, { shots: [{ ...JSON.parse(readFileSync(join(ctx().paths.project(project.id), "shot-offers", offer.id, "shot.json"), "utf8")), id: "shot_there" }] });
+  expect(offer.replaces).toBeUndefined();
+  await answerShotOffer(ctx(), editor, head(), first.id, offer.id, true);
+  expect(shots()!.map(s => [s.id === "shot_there", s.name])).toEqual([[true, "Me beside a card"], [false, "Me beside a card 2"]]);
+});
+
+it("keeps a shot in the editor's Default, not a style a skill names for other videos", async () => {
+  const reviews = createStyleGuide(ctx(), editor, { name: "reviews" }), { id } = createSkill(ctx(), editor, { name: "hands-on", content: "Hands-on reviews use @reviews." });
+  const task = saveTask(ctx(), { ...request(), context: { skillIds: [id] } });
+  const { offer } = await offerShot(ctx(), head(), task, beside);
+  expect(offer.styleGuide).toEqual({ id: style.id, name: "house" });
+  finish(task);
+  await answerShotOffer(ctx(), editor, head(), task.id, offer.id, true);
+  expect([shots()!.length, ctx().repos.styleGuides.get(reviews.id)!.shots?.length ?? 0]).toEqual([1, 0]);
+  // The editor's own words come first.
+  const asked = saveTask(ctx(), { ...request(), instruction: "Move me over, in @reviews" });
+  moveTo(-0.25);
+  expect((await offerShot(ctx(), head(), asked, { ...beside, name: "Further over" })).offer.styleGuide!.name).toBe("reviews");
+});
+
+it("looks for an offered look in the mix its request worked on, whichever is open", async () => {
+  const main = head(), task = saveTask(ctx(), { ...request(), context: { branch: main.branch, branchId: main.branchId } });
+  await offerShot(ctx(), head(), task, beside);
+  finish(task);
+  createVersionBranch(ctx(), editor, project.id, { name: "Short" });
+  openMix("Short");
+  moveTo(0);
+  await new Promise(resolve => setTimeout(resolve, 700));
+  expect(offers(task)).toHaveLength(1);
+  openMix(main.branch!);
+  await new Promise(resolve => setTimeout(resolve, 700));
+  expect(offers(task)).toHaveLength(1);
 });
 
 it("takes the question back once the finished request's look is gone from the video", async () => {

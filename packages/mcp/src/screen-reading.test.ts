@@ -187,6 +187,18 @@ describe("framingReport", () => {
     expect(framingReport(before, after, media, canvas, [], [], evidence([small]))[0]!.shownAfter).toMatchObject({ from: 15, to: 40 });
   });
 
+  it("leaves out how a saved shot frames the presenter beside a card, and only that", () => {
+    const camera = (id: string, from: number, to: number) => ({ op: "addClip" as const, trackId: "cam", clip: { id, kind: "media" as const, mediaId: "camera", sourceIn: from, sourceOut: to, timelineIn: from, transform: { scale: 1, x: 0, y: 0 } } });
+    const before = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "cam", kind: "video", name: "Camera", clips: [] } }, camera("a", 0, 10), camera("b", 10, 20), camera("c", 20, 30)]);
+    const aside = (shot: boolean) => applyOps(before, [{ op: "updateClip", clipId: "b", patch: { transform: { scale: 0.8, x: -0.3, y: 0 }, ...(shot && { shot: { id: "shot_1", layer: 0, recording: true } }) } }]);
+    expect(framingReport(before, aside(false), media, canvas)).toMatchObject([{ from: 0, to: 30 }]);
+    expect(framingReport(before, aside(true), media, canvas)).toEqual([]);
+    // Another clip the same save framed beside it is still read.
+    const both = applyOps(aside(true), [{ op: "updateClip", clipId: "c", patch: { transform: { scale: 1.5, x: 0, y: 0 } } }]);
+    expect(framingReport(before, both, media, canvas)).toMatchObject([{ from: 0, to: 30 }]);
+  });
+
   it("doesn't take a silent main picture, beside a separate recorder's sound, for one shown in its place", () => {
     const before = applyOps(emptyTimeline("p"), [
       { op: "addTrack", track: { id: "cam", kind: "video", name: "Camera", clips: [] } },

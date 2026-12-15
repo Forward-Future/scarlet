@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { emptyTimeline, makeMediaClip, makeTrack } from "./builders.js";
 import type { MediaAsset } from "./mediaSchema.js";
+import { applyOps } from "./ops.js";
 import { describeShot, faceOff, faceStretches, lookOf, placeShot, readShot, renewShot, sameLook, SavedShot, showsLook, usualFace, type PageAsk, type PlaceShotOptions, type ShotBox } from "./shots.js";
 import { clipEnd } from "./time.js";
 import type { MediaClip, Timeline } from "./timelineSchema.js";
@@ -112,6 +113,20 @@ describe("laying a shot", () => {
     expect(camera.reduce((n, c) => n + clipEnd(c) - c.timelineIn, 0)).toBeCloseTo(80, 6);
   });
 
+  it("marks the footage it frames as the shot's, until something frames it another way", () => {
+    const { timeline } = place(sideShot(), 40, 52), marks = (tl: Timeline) => on(tl, "t_cam", 0, 80).map(c => c.shot), mark = { id: "shot_side", layer: 1, recording: true };
+    expect(marks(timeline)).toEqual([undefined, undefined, undefined, mark, mark, undefined]);
+    // Laid again there, it is still the video's own footage: nothing of it goes.
+    expect(marks(place(timeline, 40, 52).timeline)).toEqual(marks(timeline));
+    const first = on(timeline, "t_cam", 40, 45)[0]!, after = (patch: object) => marks(applyOps(timeline, [{ op: "updateClip", clipId: first.id, patch } as never]))[3];
+    expect(after({ volume: 0.5 })).toEqual(mark);
+    expect(after({ keyframes: first.keyframes!.map(k => ({ ...k, time: k.time + 0.1 })) })).toEqual(mark);
+    expect(after({ transform: { ...first.transform, scale: 1.1 } })).toBeUndefined();
+    expect(after({ keyframes: null })).toBeUndefined();
+    // What puts a change back clears it by name.
+    expect(after({ shot: null })).toBeUndefined();
+  });
+
   it("takes the place of the same shot laid there before, and keeps its picture when no other is given", () => {
     const once = place(sideShot(), 30, 40).timeline;
     const count = (tl: Timeline) => tl.tracks.reduce((n, t) => n + t.clips.length, 0);
@@ -150,6 +165,39 @@ describe("laying a shot", () => {
     expect(even.shared).toEqual([{ mediaId: "other", from: 30 }, { mediaId: "card", from: 35 }]);
   });
 
+  it("takes the picture it had, else the one this save put there, and asks when there are several", () => {
+    const tl = sideShot(), over = (id: string, mediaId: string, from: number, to: number) => ({ ...makeTrack("video", id, `t_${id}`), clips: [clip(id, mediaId, from, to, { sourceIn: 0, sourceOut: to - from, volume: 0 })] });
+    tl.tracks.push(over("third", "page", 32, 36), over("new", "other", 30, 36));
+    expect(() => place(tl, 30, 40, { pictures: undefined })).toThrow(/shows one picture and there are 2 over 30\.00–40\.00 s: page \(page\.mov\) at 32\.00–36\.00 s, other .*Give its mediaId in `pictures`/);
+    const r = place(tl, 30, 40, { pictures: undefined, added: new Set(["new"]) });
+    expect(r.layers[3]!.clipIds).toEqual(["new"]);
+    expect(r.alsoOver.map(o => o.clipId)).toEqual(["third"]);
+    // Laid again over more of the video it keeps its picture, and says how much of the place that fills.
+    const longer = place(r.timeline, 30, 50, { pictures: undefined });
+    expect(longer.layers[3]!.clipIds).toEqual(["new"]);
+    expect(longer.lengths).toEqual([{ mediaId: "other", lasts: 6, place: 20 }]);
+    // Over less, the picture is cut there, and what is past it stays as it was.
+    const shorter = place(r.timeline, 30, 33, { pictures: undefined });
+    expect(on(shorter.timeline, "t_new", 30, 40).map(c => [c.timelineIn, clipEnd(c)])).toEqual([[30, 33], [33, 36]]);
+    expect(shorter.lengths).toEqual([{ mediaId: "other", lasts: 6, place: 3 }]);
+  });
+
+  it("gives each picture a place, by name or in turn, and says which had none", () => {
+    const own = shot().layers, two = shot([...own, { ...own[3]!, name: "chart", transform: tf({ x: 0.3 }) }]);
+    const shown = (pictures: PlaceShotOptions["pictures"]) => { const r = place(sideShot(), 25, 31, { pictures }, two); return [r.layers.slice(3).map(l => r.timeline.tracks.flatMap(t => t.clips).find(c => c.id === l.clipIds[0]) as MediaClip).map(c => c.mediaId), r.noPlace]; };
+    expect(shown([{ mediaId: "other" }, { mediaId: "page" }, { mediaId: "card" }])).toEqual([["other", "page"], ["card"]]);
+    expect(shown([{ mediaId: "other", part: "card" }, { mediaId: "page" }])).toEqual([["other", "page"], []]);
+    expect(shown([{ mediaId: "page" }, { mediaId: "other", part: "chart" }])).toEqual([["page", "other"], []]);
+    expect(place(sideShot(), 25, 31, {}, shot(own.slice(0, 3))).noPlace).toEqual(["other"]);
+  });
+
+  it("leaves out a shade the stretch is too short for, and says so", () => {
+    const own = shot().layers, late = shot([...own.slice(0, 3), { ...own[2]!, plays: "color", fixed: undefined, name: "Dim", color: "#000000", begins: 0.75, ends: 0.75 }, own[3]!]);
+    const r = place(sideShot(), 30, 31.2, {}, late);
+    expect([r.layers.map(l => l.name), r.noTime]).toEqual([["Mirrored edge", "Camera", "shade", "card"], ["Dim"]]);
+    expect(place(sideShot(), 30, 34, {}, late).noTime).toEqual([]);
+  });
+
   describe("a card of another size", () => {
     // The card kept: 850 px wide on the right, moved up from the middle until it sat 5% from the top.
     const box: ShotBox = [0.528, 0.276, 0.971, 0.67];
@@ -162,12 +210,12 @@ describe("laying a shot", () => {
       expect(saved.layers[3]!.landed).toEqual([0.528, 0.05, 0.971, 0.444]);
       const r = lay("same");
       expect(on(r.timeline, r.layers[3]!.trackId, 25, 35)[0]!.transform).toMatchObject({ x: 0, y: -0.226 });
-      expect(r.landed).toEqual([{ mediaId: "same", box: [0.528, 0.05, 0.971, 0.444], past: [] }]);
+      expect(r.landed).toEqual([{ mediaId: "same", box: [0.528, 0.05, 0.971, 0.444], saved: [0.528, 0.05, 0.971, 0.444], past: [] }]);
     });
 
     it("keeps a taller one at the same distance from the edge the first sat by", () => {
       const r = lay("tall");
-      expect(r.landed).toEqual([{ mediaId: "tall", box: [0.528, 0.05, 0.971, 0.796], past: [] }]);
+      expect(r.landed).toEqual([{ mediaId: "tall", box: [0.528, 0.05, 0.971, 0.796], saved: [0.528, 0.05, 0.971, 0.444], past: [] }]);
       expect(on(r.timeline, r.layers[3]!.trackId, 25, 35)[0]!.transform).toMatchObject({ x: 0, y: -0.05 });
     });
 
@@ -418,5 +466,15 @@ describe("telling looks apart", () => {
     const undone = sideShot(), cam = undone.tracks.find(t => t.id === "t_cam")!.clips[1] as MediaClip;
     delete cam.keyframes;
     expect(showsLook(undone, look)).toBe(false);
+  });
+
+  it("sees a look read partway through a slow push", () => {
+    const pushing = (over: object = {}) => { const tl = sideShot(), cam = tl.tracks.find(t => t.id === "t_cam")!.clips[1] as MediaClip;
+      cam.keyframes = [{ time: 0, transform: { x: -0.18, y: 0.09, scale: 1.1 }, ease }, { time: 10, transform: { x: -0.2, y: 0.09, scale: 1.3, ...over }, ease }]; return tl; };
+    const look = [{ mediaId: "cam", pose: { x: -0.187, y: 0.09, scale: 1.17 } }];
+    expect(showsLook(pushing(), look)).toBe(true);
+    // Another push isn't it: it goes through that size somewhere else.
+    expect(showsLook(pushing({ x: 0.1 }), look)).toBe(false);
+    expect(showsLook(pushing({ scale: 1.15 }), look)).toBe(false);
   });
 });

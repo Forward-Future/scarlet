@@ -413,6 +413,8 @@ describe("which style guides a request uses", () => {
     const handOff = { ...parent, id: "tsk_hand", kind: "hand_off", instruction: "Make four cards in @matt, NOT @reviews.", context: { checksTaskId: parent.id } } as Task;
     expect(resolvePromptStyleGuides(ctx(), handOff, []).map(g => [g.name, g.reason])).toEqual([["matt", "default"]]);
     expect(resolvePromptStyleGuides(ctx(), { ...handOff, context: { checksTaskId: "tsk_missing" } } as Task, []).map(g => g.name)).toEqual(["matt"]);
+    // Picked up again after a stop, it carries that brief as its message.
+    expect(resolvePromptStyleGuides(ctx(), { ...handOff, context: { ...handOff.context, message: handOff.instruction } } as Task, []).map(g => [g.name, g.reason])).toEqual([["matt", "default"]]);
   });
 
   it("keeps the default beside a style a skill names, for the model to go by the skill's words", () => {

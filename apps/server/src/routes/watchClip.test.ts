@@ -125,7 +125,7 @@ it("watches a finished source checkpoint with the original sound and falls back 
     const clip = await clipOf({ mediaId: media.id, from, to: from + 1 });
     const out = join(directory, `watch-${from}.mp4`);
     writeFileSync(out, Buffer.from(clip.mp4, "base64"));
-    expect(await probeMedia(out)).toMatchObject({ hasAudio: true, videoFrameCount: 5 });
+    expect(await probeMedia(out)).toMatchObject({ hasAudio: true, videoFrameCount: 2 });
     const pixel = await ffmpeg(["-i", out, "-frames:v", "1", "-vf", "crop=16:16,scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo", "-"]);
     return pixel[0]!;
   };

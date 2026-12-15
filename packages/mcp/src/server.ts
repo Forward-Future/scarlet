@@ -70,6 +70,7 @@ import {
   type ToolRegistrar,
   type ToolResult,
 } from "./tool-result.js";
+import { mediaRoom } from "./media-room.js";
 import { readArtifact, removeSessionFiles, writeArtifact } from "./workspace-files.js";
 import { registerLearnTools } from "./learn-tools.js";
 import { registerWorkspaceTools } from "./workspace-tools.js";
@@ -298,7 +299,12 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
   const artifactDir = () => ctx.workDir ?? (tempDir ??= mkdtemp(join(tmpdir(), "scarlet-mcp-")));
   /** Files `export_otio` wrote in the session's own temporary folder. The editor was given their paths, so they outlast the session. */
   const keptExports = new Set<string>();
-  const writeFile = async (path: string, data: Uint8Array) => writeArtifact(await artifactDir(), path, data);
+  // Every file written through here is sound or video for the model to open.
+  const room = caps.mediaBytes ? mediaRoom(caps.mediaBytes, artifactDir) : undefined;
+  const writeFile = async (path: string, data: Uint8Array) => {
+    await room?.add(data.byteLength);
+    return writeArtifact(await artifactDir(), path, data);
+  };
 
   /**
    * Seconds a wait inside the tool call under way may take: what is left of the call's time, less `margin` for the work
@@ -496,6 +502,8 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
           if (outcome === "ok" && misses) outcome = "degraded";
           const line = unmeasuredLine(missed);
           if (line) result = { ...result, content: [...result.content, { type: "text", text: line }] };
+          const full = await room?.note();
+          if (full) result = { ...result, content: [...result.content, { type: "text", text: full }] };
           const kept = await keeps;
           if (kept) result = { ...result, content: [...result.content, { type: "text", text: kept }] };
           await reportResult(name, outcome, began, misses, result);
@@ -525,7 +533,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     const inspection = registerInspectionTools({
       tool, client, projectId, taskId: ctx.taskId, task: ctx.task, caps, listener: ctx.listener, watcher: ctx.watcher,
       fetchImpl, session, errors, scanScopes, waitLeft, readPassage: revision.readPassage, postEvent,
-      writeArtifact: writeFile,
+      writeArtifact: writeFile, clipRoom: room?.clip,
     });
 
     registerColorTools({ tool, client, projectId, caps, task: ctx.task, session, sourceFrameBytes: inspection.sourceFrameBytes });

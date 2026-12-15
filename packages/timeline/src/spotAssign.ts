@@ -164,7 +164,7 @@ export type ApplyPlan =
 // text and its word timings). Timing, source and unknown fields stay structural.
 const propertyGroups = new Map<string, string>([
   ["text", "caption"], ["words", "caption"], ["style", "style"],
-  ["transform", "transform"], ["keyframes", "transform"], ["color", "color"],
+  ["transform", "transform"], ["keyframes", "transform"], ["shot", "transform"], ["color", "color"],
   ["volume", "volume"], ["volumeKeyframes", "volume"], ["audioFadeIn", "audioFadeIn"], ["audioFadeOut", "audioFadeOut"],
   ["opacity", "opacity"], ["videoFadeIn", "videoFadeIn"], ["videoFadeOut", "videoFadeOut"], ["transitionIn", "transitionIn"],
 ]);

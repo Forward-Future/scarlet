@@ -12,10 +12,11 @@ import { clipEnd, describeShot, faceStretches, lookOf, newId, placeShot, readSho
   type Author, type MediaAsset, type Project, type ShotBox, type ShotLayer, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
-import { badRequest, conflict, notFound } from "../errors.js";
+import { badRequest, conflict, HttpError, notFound } from "../errors.js";
 import { clip } from "../logText.js";
 import { errorMessage } from "../util.js";
 import { actorFor, logActivity, quote } from "./activity.js";
+import { resolveBranchHeader } from "./branches.js";
 import { faces } from "./faces.js";
 import { graphicMedia, mimeFor, settledBox } from "./graphics.js";
 import { pictureLane } from "./pictureWork.js";
@@ -245,7 +246,10 @@ function styleFor(ctx: Ctx, body: Pick<SaveShotRequest, "styleGuideId" | "replac
     if (!guide) throw notFound(`a style called “${body.styleGuideId}”`);
     return guide;
   }
-  const active = resolveActiveStyleGuides(ctx, { projectId, taskId }).flatMap(a => all.find(g => g.id === a.id) ?? []);
+  // The style of the editor's own words, or their Default, comes before one a skill names for some of their videos.
+  const rank = (a: { reason?: string; isDefault?: boolean }) => a.reason === "mentioned" ? 0 : a.isDefault ? 1 : 2;
+  const active = resolveActiveStyleGuides(ctx, { projectId, taskId }).flatMap(a => { const guide = all.find(g => g.id === a.id); return guide ? [{ guide, rank: rank({ reason: a.reason, isDefault: guide.isDefault }) }] : []; })
+    .sort((a, b) => a.rank - b.rank).map(a => a.guide);
   const holds = (g: StyleGuideRecord, ref: string) => !!g.shots?.some(s => s.id === ref || s.name.toLowerCase() === ref.trim().toLowerCase());
   if (body.replaces) {
     const guide = [...active, ...all].find(g => holds(g, body.replaces!));
@@ -258,6 +262,12 @@ function styleFor(ctx: Ctx, body: Pick<SaveShotRequest, "styleGuideId" | "replac
 /** The shot in a style that a save by this name takes the place of. */
 const taken = (guide: StyleGuideRecord | undefined, body: Pick<SaveShotRequest, "name" | "replaces">) =>
   guide?.shots?.find(s => s.id === body.replaces) ?? guide?.shots?.find(s => s.name.toLowerCase() === (body.replaces ?? body.name).trim().toLowerCase());
+
+/** This name, or the first after it no shot in the style has: “Me beside a card 2”. */
+function freeName(guide: StyleGuideRecord | undefined, name: string): string {
+  const used = new Set(guide?.shots?.map(s => s.name.toLowerCase()));
+  for (let n = 1, free = name; ; free = `${name.slice(0, SHOT_LIMITS.name - 4).trimEnd()} ${++n}`) if (!used.has(free.toLowerCase())) return free;
+}
 
 /** Put a shot in a style, in the place of the one it is a new look of. */
 async function putShot(ctx: Ctx, user: User | null, guide: StyleGuideRecord | undefined, draft: Pick<ReadDraft, "shot" | "picture">, replaces: string | undefined, author?: Author): Promise<{ guide: StyleGuideRecord; shot: StyleGuideShot; replaced: boolean }> {
@@ -327,7 +337,7 @@ export async function offerShot(ctx: Ctx, project: Project, task: Task, body: Sa
   await writeFile(join(folder, "shot.json"), JSON.stringify(draft.shot), { mode: 0o600 });
   await writeFile(join(folder, "look.json"), JSON.stringify(draft.look), { mode: 0o600 });
   if (draft.picture) await writeFile(join(folder, "picture.jpg"), draft.picture, { mode: 0o600 });
-  const offer: ShotOffer = { id, name: draft.shot.name, when: draft.shot.when, ...(old && { replaces: { id: old.id, name: old.name } }),
+  const offer: ShotOffer = { id, name: draft.shot.name, when: draft.shot.when, ...(old && { replaces: { id: old.id, name: old.name } }), ...(guide && { styleGuide: { id: guide.id, name: guide.name } }),
     version: draft.version, from: draft.from, to: draft.to, at: draft.at, state: "offered", createdAt: now() };
   const replaced: string[] = [];
   try {
@@ -361,12 +371,16 @@ const readOffer = (ctx: Ctx, projectId: string, offerId: string): Promise<ShotDr
  * request that made it is still at work it stays, for that request to offer the look it ends on.
  */
 export async function dropChangedOffers(ctx: Ctx, projectId: string): Promise<void> {
-  const waiting = waitingOffers(ctx, projectId).filter(t => FINISHED_TASK.has(t.state)), project = waiting.length ? ctx.repos.projects.header(projectId) : null;
-  if (!project) return;
-  const timeline = resolveTimeline(ctx, project), gone = new Set<string>();
-  for (const { shotOffers } of waiting) for (const o of shotOffers!) if (o.state === "offered") {
-    const look = await readFile(join(offerFolder(ctx, projectId, o.id), "look.json"), "utf8").then(text => ShotLook.parse(JSON.parse(text))).catch(() => undefined);
-    if (!look || !showsLook(timeline, look)) gone.add(o.id);
+  const gone = new Set<string>();
+  for (const { shotOffers, context } of waitingOffers(ctx, projectId).filter(t => FINISHED_TASK.has(t.state))) {
+    // Each is looked for in the mix its request works on: another one open now says nothing about it.
+    let timeline: Timeline | undefined;
+    try { timeline = resolveTimeline(ctx, resolveBranchHeader(ctx, projectId, context.branch, context.branchId)); }
+    catch (error) { if (!(error instanceof HttpError)) throw error; }
+    for (const o of shotOffers!) if (o.state === "offered") {
+      const look = await readFile(join(offerFolder(ctx, projectId, o.id), "look.json"), "utf8").then(text => ShotLook.parse(JSON.parse(text))).catch(() => undefined);
+      if (!look || !timeline || !showsLook(timeline, look)) gone.add(o.id);
+    }
   }
   if (!gone.size) return;
   ctx.db.transaction(() => {
@@ -415,10 +429,13 @@ export async function answerShotOffer(ctx: Ctx, user: User, project: Project, ta
   const shot = await readOffer(ctx, project.id, offerId);
   if (!shot) throw notFound("what was read of that shot");
   const picture = await readFile(join(folder, "picture.jpg")).catch(() => undefined);
-  // The style may have changed since: a shot it was a new look for may be gone, and then it is a new one.
-  const guide = styleFor(ctx, offer.replaces && listStyleGuides(ctx).some(g => g.shots?.some(s => s.id === offer.replaces!.id)) ? { name: offer.name, replaces: offer.replaces.id } : { name: offer.name }, project.id, taskId);
+  // The style may have changed since: a shot it was a new look for may be gone, and then it is a new one, and so may the
+  // style. One of its name kept since, such as another video's, is another shot: a yes to this one never writes over it.
+  const all = listStyleGuides(ctx), replaces = all.some(g => g.shots?.some(s => s.id === offer.replaces?.id)) ? offer.replaces!.id : undefined;
+  const guide = styleFor(ctx, { name: offer.name, replaces, ...(!replaces && all.some(g => g.id === offer.styleGuide?.id) && { styleGuideId: offer.styleGuide!.id }) }, project.id, taskId);
+  if (!replaces) shot.name = freeName(guide, shot.name);
   waiting();
-  const put = await putShot(ctx, user, guide, { shot, picture }, offer.replaces?.id);
+  const put = await putShot(ctx, user, guide, { shot, picture }, replaces);
   ctx.log(`[shots] ${offerId} kept as ${put.shot.id} in ${put.guide.id}`);
   const task = settle({ state: "saved", saved: { styleGuideId: put.guide.id, styleGuideName: put.guide.name, shotId: put.shot.id } });
   await dropFolders(ctx, project.id, [offerId]);

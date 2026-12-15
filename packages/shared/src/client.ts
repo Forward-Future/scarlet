@@ -1135,10 +1135,10 @@ export class ScarletClient extends ClientTransport {
       { t: String(t), ...(width !== undefined && { w: String(width) }) },
     );
   }
-  learnVideoClipUrl(learnId: string, videoId: string, from: number, to: number, opts?: { slow?: number; height?: number }) {
+  learnVideoClipUrl(learnId: string, videoId: string, from: number, to: number, opts?: { slow?: number }) {
     return this.fileUrl(
       `/learn/${apiPathId(learnId)}/videos/${apiPathId(videoId)}/clip`,
-      { from: String(from), to: String(to), ...(opts?.slow && { slow: String(opts.slow) }), ...(opts?.height && { h: String(opts.height) }) },
+      { from: String(from), to: String(to), ...(opts?.slow && { slow: String(opts.slow) }) },
     );
   }
   learnVideoAudioUrl(learnId: string, videoId: string, from: number, to: number) {

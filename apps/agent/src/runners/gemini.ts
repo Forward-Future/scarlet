@@ -675,6 +675,10 @@ export async function runGemini(opts: RunAgentOptions): Promise<RunAgentResult> 
 export async function runGeminiWithRetry(opts: RunAgentOptions, policy: StartupRetryPolicy): Promise<RunAgentResult> {
   // Scarlet's own variables stay out of agy, so its terminal never holds the token.
   const env = workspaceEnv(opts.env ?? process.env, opts.workspace);
+  // agy lets its sandboxed shell write to the temporary folder and nowhere else, whichever folder the session is on or
+  // adds: a model that cropped a picture for a card was refused in every edit (agy 1.5.31, macOS, 2026-12-15). So the
+  // temporary folder is the one the task's files go in.
+  if (opts.workspace && process.platform !== "win32") env.TMPDIR = join(opts.cwd, "artifacts");
   const bin = await resolveCli("agy", opts.bin, opts.env ?? process.env);
   const ownDir = geminiDir(opts.cwd);
   const runLog = runnerLog(opts, "agy");

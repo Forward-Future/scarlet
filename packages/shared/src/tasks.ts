@@ -223,6 +223,8 @@ export const Task = z.object({
           /** Viewer evidence and original success criterion, separate from the short card. */
           picture: z.string().max(1800).optional(),
           unverified: z.literal(true).optional(),
+          /** The editor's saved shot this stretch is laid from: its layout is their choice, so the fix is in what it shows. */
+          savedShot: z.string().optional(),
         })).min(1),
       }).optional(),
       /**

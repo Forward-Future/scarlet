@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject, emptyTimeline, makeMediaClip, Transform } from "@scarlet/timeline";
-import { CreateTaskRequest, CLOSING_LEFTOVERS_MOST, REVIEW_TASK_ID, type ClosingLeftover, type Task } from "@scarlet/shared";
+import { CreateTaskRequest, CLOSING_LEFTOVERS_MOST, REVIEW_TASK_ID, StyleGuideRecord, type ClosingLeftover, type Task } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
@@ -685,6 +685,25 @@ it("hands the review each graphic it plays and where a hand-off asked for one th
   expect(final.recordings).toEqual(expect.arrayContaining([expect.objectContaining({ mediaId: "screen", plays: false }), expect.objectContaining({ mediaId: "cam", plays: true })]));
 });
 
+it("tells the review which stretches are the editor's own saved shots, and the repair which findings fall in one", () => {
+  const { ctx } = app, at = new Date().toISOString();
+  const { task } = setupEditWithWatch("none");
+  ctx.repos.styleGuides.put(StyleGuideRecord.parse({ id: "sg_house", name: "house", description: "", instructions: "", assets: [], createdAt: at, updatedAt: at, createdBy: { type: "human", name: "Editor" },
+    shots: [{ id: "shot_side", name: "Me beside a card", when: "", duration: 10, canvas: { width: 1920, height: 1080 }, createdAt: at, updatedAt: at,
+      layers: [{ plays: "camera", transform: { x: -0.18, scale: 1.18 } }] }] }));
+  const frame = (clipId: string, id: string) => ({ op: "updateClip" as const, clipId, patch: { transform: Transform.parse({ x: -0.18, scale: 1.18 }), shot: { id, layer: 0, recording: true } } });
+  proposeChange(ctx, localUser(ctx), projectId, { taskId: task.id, intent: "requested", description: "Set the card shot", skipRender: true, ops: [
+    { op: "splitClip", clipId: "raw", at: 10, newClipId: "side" }, { op: "splitClip", clipId: "side", at: 16, newClipId: "side2" }, { op: "splitClip", clipId: "side2", at: 20, newClipId: "after" },
+    // One laid through a cut is one stretch. One since taken out of the styles is no choice of theirs.
+    frame("side", "shot_side"), frame("side2", "shot_side"), frame("after", "shot_gone")] });
+  done(task, "Done");
+  const check = checks()[0]!, told = watchReviewCheckContext(ctx, check).final!;
+  expect(told.savedShots).toEqual([{ start: 10, end: 20, name: "Me beside a card" }]);
+  done(check, JSON.stringify([{ start: 12, end: 18, check: "The card is too tall and meets your mic." }, { start: 40, end: 41, check: "A word is cut off." }]));
+  expect(repairFindings()).toEqual([{ start: 12, end: 18, check: "The card is too tall and meets your mic.", savedShot: "Me beside a card" }, { start: 40, end: 41, check: "A word is cut off." }]);
+  expect(JSON.stringify(taskPrompt(ctx, reviewRepairs()[0]!))).toContain("fix what it shows");
+});
+
 it.each(["none", "first-cut"] as const)("reads the original picture rows, words and moves after a later save (dialogue: %s)", async dialogueOperation => {
   const { ctx } = app;
   const { task } = setupEditWithWatch("none", dialogueOperation);
@@ -1229,6 +1248,22 @@ it("bounds both passage count and transcript size, retaining both ends of the ed
   expect(JSON.stringify(compact).length).toBeLessThan(9000);
   tl.tracks.find(t => t.id === "v1")!.muted = true;
   expect(measure().passages.every(p => !p.transcript)).toBe(true);
+});
+
+it.each([
+  ["request inline media budget exceeded: request media exceeds limit 25165824", 2],
+  ["Not signed in to Gemini.", 1],
+])("tries a failed final review once more where that can help, and says so if it stands (%s)", (error, tries) => {
+  const { task } = setupEditWithWatch("none");
+  const said = () => app.ctx.repos.taskEvents.list(task.id, "conversation").filter(e => e.data?.warning).map(e => e.text);
+  done(task, "Done");
+  for (let n = 1; n <= tries; n++) {
+    expect(checks()).toHaveLength(n);
+    expect(said()).toEqual([]);
+    app.ctx.db.transaction(() => completeTask(app.ctx, checks()[n - 1]!, { state: "failed", error }), "immediate")();
+  }
+  expect(checks()).toHaveLength(tries);
+  expect(said()).toEqual(["The final review couldn’t finish. Your edit is saved, but it wasn’t checked."]);
 });
 
 it("leaves an unmatched measurement in the audit when the final review fails", () => {

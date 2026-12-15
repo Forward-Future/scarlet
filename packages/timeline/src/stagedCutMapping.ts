@@ -1,7 +1,7 @@
 import type { TimeRange } from "./schemaBase.js";
 import type { MediaClip, Timeline, Track } from "./timelineSchema.js";
 import { indexBySource, intervalCandidates } from "./intervals.js";
-import { clipEnd, mergeRanges, sourceToTimeline, timelineDuration, timelineToSource } from "./time.js";
+import { clipEnd, mergeRanges, sourceAt, sourceToTimeline, timelineDuration, timelineToSource } from "./time.js";
 import { shiftClip, trimHead, trimTail } from "./ops.js";
 import { stableStringify } from "./ids.js";
 import { sameContent } from "./rebase.js";
@@ -21,8 +21,8 @@ const meet = (a: number, b: number) => Math.abs(a - b) <= EPS;
 const bySource = (clips: MediaClip[]) => indexBySource(clips, c => c);
 
 interface Fragment extends TimeRange {
-  /** Offset from the original timeline to the current one. */
-  shift: number;
+  /** Offset from the original timeline to the current one, at a moment of the fragment: a speed that ramps in either version moves each second by its own amount. */
+  shiftAt(at: number): number;
   ambiguous: boolean;
 }
 
@@ -37,16 +37,17 @@ function survivingFragments(before: MediaClip[], after: MediaClip[]): Fragment[]
       if (e <= s + EPS) continue;
       const from = (source: number) => sourceToTimeline(old, source);
       const shift = sourceToTimeline(clip, s) - from(s);
+      const shiftAt = old.speedKeyframes?.length || clip.speedKeyframes?.length ? (at: number) => sourceToTimeline(clip, timelineToSource(old, at)) - at : () => shift;
       // A repeated source elsewhere matters only for the frames that actually repeat.
       const repeated = mergeRanges(sources.get(old.mediaId)!(s, e).filter(c => c !== old && c.sourceIn < e - EPS && c.sourceOut > s + EPS)
         .map(c => ({ start: Math.max(s, c.sourceIn), end: Math.min(e, c.sourceOut) })), EPS);
       let edge = s;
       for (const duplicate of repeated) {
-        if (duplicate.start > edge + EPS) fragments.push({ start: from(edge), end: from(duplicate.start), shift, ambiguous: old.speed !== clip.speed });
-        fragments.push({ start: from(duplicate.start), end: from(duplicate.end), shift, ambiguous: true });
+        if (duplicate.start > edge + EPS) fragments.push({ start: from(edge), end: from(duplicate.start), shiftAt, ambiguous: old.speed !== clip.speed });
+        fragments.push({ start: from(duplicate.start), end: from(duplicate.end), shiftAt, ambiguous: true });
         edge = duplicate.end;
       }
-      if (e > edge + EPS) fragments.push({ start: from(edge), end: from(e), shift, ambiguous: old.speed !== clip.speed });
+      if (e > edge + EPS) fragments.push({ start: from(edge), end: from(e), shiftAt, ambiguous: old.speed !== clip.speed });
     }
   }
   return fragments.sort((a, b) => a.start - b.start || a.end - b.end);
@@ -60,10 +61,10 @@ function passageReader(timeline: Timeline) {
     const tracks = layers.flatMap(({ track, clipsIn }) => {
       if (over.has(track.id)) return [];
       const clips = clipsIn(start, end).filter(c => c.timelineIn < end - EPS && clipEnd(c) > start + EPS).map(c => {
-        const { id, label, ...shifted } = shiftClip(trimTail(trimHead(c, start), end), -start);
+        const { id, label, shot: _shot, ...shifted } = shiftClip(trimTail(trimHead(c, start), end), -start);
         // How a clip is framed, still or moving, isn't what it plays: a pass that punched in on footage a staged cut waits on left the
         // cut's footage where it was, and applying the editor's approval refused it as changed (2026-11-15).
-        const part = shifted.kind === "media" ? (({ transform: _t, keyframes: _k, opacity: _o, effects: _e, ...rest }) => rest)(shifted) : shifted;
+        const part = shifted.kind === "media" ? (({ transform: _t, keyframes: _k, mask: _m, opacity: _o, effects: _e, ...rest }) => rest)(shifted) : shifted;
         if (part.kind !== "media" || c.kind !== "media") return part;
         // A split elsewhere can reset a distant fade. Only its active part belongs to the passage.
         for (const key of ["audioFadeIn", "videoFadeIn"] as const) if (start >= c.timelineIn + c[key] - EPS) part[key] = 0;
@@ -79,6 +80,9 @@ function passageReader(timeline: Timeline) {
       (_, value) => typeof value === "number" ? Math.round(value * 1e6) / 1e6 : value);
   };
 }
+
+/** Whether anything is said in a stretch of a recording, in its own seconds. */
+export type SaidIn = (mediaId: string, source: TimeRange) => boolean;
 
 /** Stretches where some picture shows, whatever it is. */
 const shown = (timeline: Timeline) => mergeRanges(timeline.tracks.flatMap(t => t.kind !== "video" || t.hidden ? []
@@ -102,9 +106,11 @@ function soundsByRecording(timeline: Timeline): Map<string, MediaClip[]> {
  * piece, with a picture over it if it had one. A cut that waits for the editor is about what is said there, and takes out
  * whatever shows over it. So splitting the screen, masking the presenter, hiding the raw screen, another camera angle,
  * a level and music under it all leave the cut standing. Listing the changes that count as framing, one at a time,
- * still refused 37 layouts in 12 runs over waiting cuts of a fifth of a second they had left in place (2026-12-12).
+ * still refused 35 layouts in 11 runs over waiting cuts of a fifth of a second they had left in place (2026-12-12).
+ * Something new said over it, such as a voice-over laid there since, isn't what the cut was weighed on: it would lose
+ * its middle. `said` tells that from music.
  */
-function heardPlacer(from: Timeline, head: Timeline): (range: TimeRange) => TimeRange | undefined {
+function heardPlacer(from: Timeline, head: Timeline, said?: SaidIn): (range: TimeRange) => TimeRange | undefined {
   const before = soundsByRecording(from), after = soundsByRecording(head);
   const pictures = shown(from), picturesNow = shown(head);
   const fragments = new Map<string, Fragment[]>();
@@ -119,13 +125,22 @@ function heardPlacer(from: Timeline, head: Timeline): (range: TimeRange) => Time
       heard.push(...spans);
       if (!fragments.has(key)) fragments.set(key, survivingFragments(clips, after.get(key) ?? []));
       const now = fragments.get(key)!.filter(inside);
-      if (now.some(p => p.ambiguous || Math.abs(p.shift - (shift ??= p.shift)) > EPS)) return;
+      // Measured at both ends of each piece: under a speed ramp, a passage moved as a whole at its start isn't at its end.
+      if (now.some(p => p.ambiguous || [Math.max(range.start, p.start), Math.min(range.end, p.end)].some(at => Math.abs(p.shiftAt(at) - (shift ??= p.shiftAt(at))) > EPS))) return;
       const left = mergeRanges(now.map(here), EPS);
       if (!mergeRanges(spans, EPS).every(span => within(left, span))) return;
     }
     if (shift === undefined || !within(mergeRanges(heard, EPS), range)) return;
-    const place = { start: Math.max(0, range.start + shift), end: range.end + shift };
-    return within(pictures, range) && !within(picturesNow, place) ? undefined : place;
+    const place = { start: Math.max(0, range.start + shift), end: range.end + shift }, moved = shift;
+    if (within(pictures, range) && !within(picturesNow, place)) return;
+    const spokenOver = !!said && [...after].some(([key, clips]) => clips.some(clip => {
+      const start = Math.max(place.start, clip.timelineIn), end = Math.min(place.end, clipEnd(clip));
+      if (end <= start + EPS) return false;
+      const middle = (start + end) / 2, was = before.get(key)?.some(c => c.timelineIn <= middle - moved + EPS && clipEnd(c) >= middle - moved - EPS && Math.abs(sourceAt(c, middle - moved) - sourceAt(clip, middle)) < 1e-3);
+      const [a, b] = [sourceAt(clip, start), sourceAt(clip, end)];
+      return !was && said(clip.mediaId, { start: Math.min(a, b), end: Math.max(a, b) });
+    }));
+    return spokenOver ? undefined : place;
   };
 }
 
@@ -144,14 +159,14 @@ export function preferStagedCutMapping(saved: StagedCutMapping, heard: StagedCut
  * every picture clip's source and hands sound to a dialogue track, and a pass that did it while nine cuts waited on the
  * editor was refused for taking their footage, left a to-do and shipped with the lips out of time (2026-11-28).
  */
-export function makeStagedCutMapper(from: Timeline, head: Timeline, fps: number): (range: TimeRange) => StagedCutMapping {
+export function makeStagedCutMapper(from: Timeline, head: Timeline, fps: number, said?: SaidIn): (range: TimeRange) => StagedCutMapping {
   const saved = savedCutMapper(from, head, fps);
   let heard: ReturnType<typeof savedCutMapper> | undefined;
   let place: ReturnType<typeof heardPlacer> | undefined;
   return range => {
     const found = saved(range);
     if (found.kind === "exact" || !(range.end > range.start) || from.projectId !== head.projectId) return found;
-    const whole = (place ??= heardPlacer(from, head))(range);
+    const whole = (place ??= heardPlacer(from, head, said))(range);
     if (whole) return { kind: "exact", range: whole };
     heard ??= savedCutMapper(bySound(from), bySound(head), fps);
     return preferStagedCutMapping(found, heard(range));
@@ -213,13 +228,13 @@ function savedCutMapper(from: Timeline, head: Timeline, fps: number): (range: Ti
         const gap = Math.abs(edge - at);
         if (gap < distance - EPS) {
           distance = gap;
-          position = part.ambiguous ? undefined : edge + part.shift;
+          position = part.ambiguous ? undefined : edge + part.shiftAt(edge);
         } else if (meet(gap, distance)) position = undefined;
       }
       return distance === Infinity ? (left ? 0 : duration) : position;
     }
-    const start = first && meet(first.start, range.start) ? first.start + first.shift : outside(range.start, true);
-    const end = last && meet(last.end, range.end) ? last.end + last.shift : outside(range.end, false);
+    const start = first && meet(first.start, range.start) ? first.start + first.shiftAt(first.start) : outside(range.start, true);
+    const end = last && meet(last.end, range.end) ? last.end + last.shiftAt(last.end) : outside(range.end, false);
     if (start === undefined || end === undefined || end < start - EPS || !fragments.length && duration > EPS)
       return conflict("The passage has no unambiguous position on the current timeline.");
 
@@ -228,7 +243,7 @@ function savedCutMapper(from: Timeline, head: Timeline, fps: number): (range: Ti
     let oldEdge = range.start, currentEdge = bounds.start;
     for (const part of inside) {
       if (part.start > oldEdge + EPS) missing.push({ start: oldEdge, end: part.start });
-      const here = part.start + part.shift, there = part.end + part.shift;
+      const here = part.start + part.shiftAt(part.start), there = part.end + part.shiftAt(part.end);
       if (!meet(currentEdge, here) || originalPassage(part.start, part.end, over) !== currentPassage(here, there, over))
         return conflict("Footage was inserted, replaced or changed inside the passage.", bounds);
       currentEdge = there;

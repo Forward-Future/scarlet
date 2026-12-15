@@ -7,6 +7,7 @@ import type { Ctx } from "../context.js";
 import { badRequest, conflict, HttpError } from "../errors.js";
 import { assertSelectedModelsAvailable } from "./modelValidation.js";
 import { requestAnswers, runRoot } from "./runAttempts.js";
+import { savedShotStretches } from "./styleGuides.js";
 import { createTask, saveTask } from "./tasks.js";
 import { now } from "../db.js";
 import { removalOutsideSelection, rippleOutsideSelection } from "./selectedRemoval.js";
@@ -36,6 +37,11 @@ export function queueRepairs(ctx: Ctx, task: Task, check: Task, findings: Repair
     return true;
   });
   if (!findings.length) return;
+  const reviewed = ctx.repos.versions.get(task.projectId, version)?.timeline, shots = reviewed ? savedShotStretches(ctx, reviewed) : [];
+  findings = findings.map(f => {
+    const shot = shots.find(s => s.start < (f.end ?? f.start) + 0.05 && f.start - 0.05 < s.end);
+    return shot ? { ...f, savedShot: shot.name } : f;
+  });
   // A spoken direction and a marked visual review can have different permission to remove footage.
   const waiting = existing.find(t => t.state === "queued" && !t.startedAt && !t.resumeRootId &&
     sameJson(t.context.reviewRepair?.pictureScope, pictureScope));

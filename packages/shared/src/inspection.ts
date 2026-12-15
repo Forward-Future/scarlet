@@ -352,6 +352,9 @@ export type EditAudioResult =
 export const WATCH_SECONDS = 1800;
 /** The most times slower a clip plays for a closer look: up to 30 pictures of each second (every frame of a 30 fps cut) for a model that reads one a second. */
 export const WATCH_SLOWEST = 30;
+/** About the most bytes a second of an ordinary clip weighs (a 12-minute edit full of pages: 11,300, 2026-12-15), and the least one can be watched at. */
+export const WATCH_BYTES_A_SECOND = 12_000;
+export const WATCH_LEAST_BYTES_A_SECOND = 5_000;
 /** About how many tokens a second of a watched clip costs the model that opens it (measured: 30 minutes, 201,000). */
 export const WATCH_TOKENS_A_SECOND = 110;
 /** A stretch of a recording (`mediaId`, source seconds) or of the edit (`version`, timeline seconds; default head) to watch. */
@@ -364,7 +367,9 @@ export const WatchOptions = {
 };
 /** How long a stretch plays for as a clip: its length, times how much slower it plays. */
 export const watchPlays = (v: { from: number; to: number; slow?: number }) => (v.to - v.from) * (v.slow ?? 1);
-export const WatchClipRequest = z.object(WatchOptions)
+export const WatchClipRequest = z.object({ ...WatchOptions,
+  /** The most the clip may weigh, for a harness that holds only so much sound and video (`mediaBytes`): fewer pictures and plainer sound. */
+  mostBytes: z.number().int().positive().optional() })
   .refine(v => !v.mediaId || !v.version, "Choose a recording (mediaId) or a version of the edit, not both")
   .refine(v => v.to > v.from && watchPlays(v) <= WATCH_SECONDS + WINDOW_SLACK, `Choose a stretch that plays for up to ${WATCH_SECONDS / 60} minutes`);
 /** A small MP4 to watch, or the clip (and the preview of the edit it is drawn from) still being made. */

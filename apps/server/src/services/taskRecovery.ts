@@ -7,7 +7,7 @@ import { fromLinkedComputer } from "../devices/origin.js";
 import { badRequest, conflict, notFound } from "../errors.js";
 import { logId } from "../logText.js";
 import { recordTaskFinished } from "../telemetry/events.js";
-import { taskFailureReason } from "../telemetry/failureReason.js";
+import { CONVERSATION_FULL, taskFailureReason } from "../telemetry/failureReason.js";
 import { getTranscriptionProvider, presetLabel } from "../transcribe/index.js";
 import { errorMessage } from "../util.js";
 import { latestTranscription, startTranscription, transcribeForDialogue } from "./transcription.js";
@@ -182,7 +182,8 @@ function reconcileTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, 
 
 /**
  * Called with the write lock held, with how a host says a run ended. A request whose connection to its model dropped
- * carries on by itself in its CLI session after a wait, so the editor isn't left to notice and ask again.
+ * carries on by itself in its CLI session after a wait, so the editor isn't left to notice and ask again. One whose
+ * conversation can hold no more sound and video carries on in a new one.
  */
 export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest, prepared?: ReviewProjection): Task {
   if (task.pendingHandOffs) return task;
@@ -192,9 +193,10 @@ export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest, prepa
   const notice = agyDropped(task, body);
   if (notice && body.state === "done") body = { ...body, state: "failed", error: notice, summary: undefined };
   const stalled = body.state === "failed" && !!body.interrupted && /^stalled\b/i.test(body.error ?? "");
+  const full = body.state === "failed" && CONVERSATION_FULL.test(body.error ?? "");
   const dropped = (body.state === "failed" && !body.interrupted
     && (!!notice || DROPPED_REASONS.has(taskFailureReason({ kind: task.kind, error: body.error }))))
-    || stalled;
+    || stalled || full;
   const autoRetryable = AUTO_RETRY_DROP_KINDS.has(task.kind) || handOffParentActive(ctx, task);
   if (!dropped || !autoRetryable || FINISHED_TASK.has(task.state)) return completeTask(ctx, task, body, undefined, prepared);
   // The tries made by itself since the editor last started the run: their own Retry or Resume gets the waits afresh.
@@ -210,11 +212,12 @@ export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest, prepa
           return settled;
         }
         dropWaitingLooks(ctx, settled);
-        const next = resumeTask(ctx, saveTask(ctx, { ...settled, ...(!stalled && { connectionLost: true }), error: body.error }), {});
+        // A full conversation would be refused again: the next attempt starts its own, from what this one saved.
+        const next = resumeTask(ctx, saveTask(ctx, { ...settled, ...(full ? { session: undefined } : !stalled && { connectionLost: true }), error: body.error }), {});
         const retryAfter = new Date(Date.now() + wait).toISOString();
         saveTask(ctx, { ...next, retryAfter, reconnects: drops + 1 });
         ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, next.id, next.projectId, retryAfter));
-        ctx.log(`[task] ${task.id} ${stalled ? "stalled" : "lost its connection"}; trying again as ${next.id} in ${wait / 1000} s (${drops + 1} of ${CONNECTION_RETRY_MS.length})`);
+        ctx.log(`[task] ${task.id} ${full ? "filled its conversation with sound and video" : stalled ? "stalled" : "lost its connection"}; trying again as ${next.id} in ${wait / 1000} s (${drops + 1} of ${CONNECTION_RETRY_MS.length})`);
         // As saved with the next attempt: the host keeps the CLI session it carries on in.
         return ctx.repos.tasks.get(task.id)!;
       });
@@ -223,7 +226,7 @@ export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest, prepa
     }
   }
   const ended = completeTask(ctx, task, body);
-  return stalled ? ended : saveTask(ctx, { ...ended, connectionLost: true });
+  return stalled || full ? ended : saveTask(ctx, { ...ended, connectionLost: true });
 }
 
 function restartDecisionCheck(ctx: Ctx, check: Task, asked: Task): Task | undefined {

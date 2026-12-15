@@ -34,6 +34,14 @@ describe("unframedBeside", () => {
       { op: "addClip", trackId: "cam", clip: { id: "still", kind: "media", mediaId: "photo", sourceIn: 0, sourceOut: 5, timelineIn: 10 } },
     ]);
     expect(unframedBeside(before, other)).toEqual([]);
+    // Either side of a saved shot, whose framing is its own, the footage goes back to how it played.
+    const shot = applyOps(before, [
+      { op: "updateClip", clipId: "a", patch: { shot: { id: "shot_1", layer: 0, recording: true } } },
+      { op: "updateClip", clipId: "b", patch: { shot: { id: "shot_1", layer: 0, recording: true } } },
+      { op: "rippleInsertGap", at: 10, duration: 5 },
+      { op: "addClip", trackId: "cam", clip: { id: "back", kind: "media", mediaId: "camera", sourceIn: 10, sourceOut: 15, timelineIn: 10 } },
+    ]);
+    expect(unframedBeside(before, shot)).toEqual([]);
     // A split keeps the framing on both halves, so nothing it makes is new and unframed.
     expect(unframedBeside(before, applyOps(before, [{ op: "splitClip", clipId: "a", at: 5, newClipId: "a2" }]))).toEqual([]);
   });

@@ -86,6 +86,7 @@ const { dirname, join } = require("node:path");
 const { createInterface } = require("node:readline");
 const dir = process.env.FAKE_DIR;
 writeFileSync(dir + "/args", process.argv.slice(2).join("\\n") + "\\n");
+writeFileSync(dir + "/tmpdir", process.env.TMPDIR ?? "");
 if (process.env.FAKE_ERR) process.stderr.write(process.env.FAKE_ERR + "\\n");
 if (process.env.FAKE_CODE) process.exit(Number(process.env.FAKE_CODE));
 const send = message => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }));
@@ -950,6 +951,13 @@ describe("runGemini", { timeout: 20_000 }, () => {
     expect(result).toMatchObject({ ok: true });
     const prompts = (await stdin()).trim().split("\n").map((l) => JSON.parse(l)).filter((m) => m.method === "session/prompt");
     expect(prompts.at(-1).params.prompt).toEqual([{ type: "text", text: "run_command isn't one of Scarlet's tools (run_command refused). Carry on." }]);
+  });
+
+  it.skipIf(process.platform === "win32")("gives agy's shell the folder the task's files go in, which it opens only as its temporary folder", async () => {
+    const shell = await run(runGemini, { acp: true }, { agent: "gemini", workspace: { readDirs: [] } });
+    expect(await shell.read("tmpdir")).toBe(join(shell.cwd, "artifacts"));
+    const none = await run(runGemini, { acp: true }, { agent: "gemini", env: { TMPDIR: "/tmp" } });
+    expect(await none.read("tmpdir")).toBe("/tmp");
   });
 
   it("ends a finished run promptly when agy stays up after its input closes", async () => {

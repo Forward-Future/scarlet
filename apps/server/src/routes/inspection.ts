@@ -480,13 +480,13 @@ export function inspectionRoutes(ctx: Ctx) {
     const encode = async (file: string, range: TimeRange, options: WatchClipOptions): Promise<WatchedClip> => {
       checkRoom();
       await mkdir(tempDir, { recursive: true });
-      try { return await watchClip(file, range, { ...options, maxBytes: WATCH_CLIP_MOST_BYTES }); }
+      try { return await watchClip(file, range, { ...options, mostBytes: body.mostBytes, maxBytes: WATCH_CLIP_MOST_BYTES }); }
       catch (error) { if (error instanceof WatchClipTooLargeError) return null; throw error; }
     };
     // `inLane`: a clip read from one recording takes its turn with the engine's other picture reads. The edit's is drawn
     // by the renderer, which keeps its own pace, so it doesn't hold them up for minutes.
     const answer = async (key: string, range: TimeRange, shown: Pick<Extract<WatchClipResult, { state: "ready" }>, "clock" | "id" | "sound">, make: (signal: AbortSignal) => Promise<WatchedClip>, inLane = true) => {
-      const made = await watchClips.get(`${project.id}:${key}:${range.start}:${range.end}:${slow}`, () =>
+      const made = await watchClips.get(`${project.id}:${key}:${range.start}:${range.end}:${slow}:${body.mostBytes ?? ""}`, () =>
         ctx.track(inLane ? pictureLane(ctx).run(make, { signal, defer: watchDeferred }) : make(signal), project.id).catch(interrupted), waitMs)
         .catch(error => { if (error !== watchDeferred) throw error; });
       if (made === null) throw badRequest("clip_too_large", "This stretch makes a clip too large to open. Choose a shorter one.");

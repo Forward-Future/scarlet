@@ -1273,6 +1273,38 @@ it("syncs a custom skill, a style with its files, saved LUTs and transitions, in
   expect(laptop.ctx.repos.skills.get(skill.id)).toBeNull();
 });
 
+it("keeps a style's saved shots when a computer whose Scarlet is older than them edits it, and takes one's removal from a newer one",async()=>{
+  const {studio,laptop}=await paired();
+  const settle=async()=>{ for (let i=0;i<3;i++) { await laptop.links.library.sync(); await studio.links.library.sync(); } };
+  const {styleGuide:{id}}=await laptop.client.createStyleGuide({name:"evening",instructions:"Use blue."});
+  const {asset}=await laptop.client.uploadStyleGuideAsset(id,new Blob(["the still"]),"shot.jpg");
+  const layer={plays:"camera" as const,transform:{x:-0.18,y:0.09,scale:1.18,rotation:0,cropLeft:0,cropRight:0,cropTop:0,cropBottom:0}};
+  const put=(m:{ctx:Ctx},patch:object)=>m.ctx.repos.styleGuides.put({...m.ctx.repos.styleGuides.get(id)!,...patch,updatedAt:new Date().toISOString()});
+  put(laptop,{shots:[{id:"shot_1",name:"Me beside a card",when:"a post beside me",pictureAssetId:asset.id,duration:8,canvas:{width:1920,height:1080},createdAt:new Date().toISOString(),layers:[layer]}]});
+  await settle();
+  expect(studio.ctx.repos.styleGuides.get(id)?.shots).toHaveLength(1);
+  // An older Scarlet drops the shots and their stills as it saves the style, and never says there are none.
+  const request=laptop.links.request.bind(laptop.links);
+  const older=vi.spyOn(laptop.links,"request").mockImplementation(async(...args)=>{
+    const response=await request(...args);
+    if (args[1]!=="/library/style/"+id) return response;
+    const {item:{shots:_,...item},...rest}=await response.json() as {item:Record<string,unknown>};
+    return Response.json({...rest,item});
+  });
+  await new Promise(r=>setTimeout(r,5));
+  put(studio,{shots:undefined,assets:[],instructions:"Use green."});
+  await laptop.links.library.sync();
+  expect(laptop.ctx.repos.styleGuides.get(id)).toMatchObject({instructions:"Use green.",shots:[{name:"Me beside a card",pictureAssetId:asset.id}],assets:[{id:asset.id}]});
+  expect(await readFile(join(laptop.ctx.paths.styleGuideAssets(id),asset.id,"shot.jpg"),"utf8")).toBe("the still");
+  older.mockRestore();
+  await settle();
+  await new Promise(r=>setTimeout(r,5));
+  put(studio,{shots:undefined,instructions:"Use red."});
+  await settle();
+  expect(laptop.ctx.repos.styleGuides.get(id)?.instructions).toBe("Use red.");
+  expect(laptop.ctx.repos.styleGuides.get(id)?.shots??[]).toEqual([]);
+});
+
 /** Two computers that already share one skill, and the rounds of sync that settle an edit made on each. */
 async function sharing(content:string) {
   const {studio,laptop}=await paired();

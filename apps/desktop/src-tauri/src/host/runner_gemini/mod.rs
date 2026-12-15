@@ -906,6 +906,13 @@ async fn run_gemini_with(mut opts: RunOptions, policy: StartupRetryPolicy) -> Ru
         Ok(b) => b,
         Err(e) => return RunResult::failed(format!("{e:#}")),
     };
+    // agy lets its sandboxed shell write to the temporary folder and nowhere else, whichever folder the session is on or
+    // adds: a model that cropped a picture for a card was refused in every edit (agy 1.5.31, macOS, 2026-12-15). So the
+    // temporary folder is the one the task's files go in.
+    #[cfg(not(windows))]
+    if opts.workspace.is_some() {
+        opts.env.insert("TMPDIR".into(), opts.cwd.join("artifacts").to_string_lossy().into_owned());
+    }
     let gemini_dir = gemini_dir(&opts.cwd);
     let gemini_dir = match crate::config::private_directory(&gemini_dir) {
         Ok(()) => Some(gemini_dir),

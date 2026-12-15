@@ -834,6 +834,21 @@ it("doesn't try again by itself a request its model's provider refused as sent, 
   expect(get(busy.retryTaskId!).retryAfter).toBeDefined();
 });
 
+it("carries a request on in a new conversation when the one it had can hold no more sound and video", async () => {
+  const error = "agent executor error: generating and executing: resolving message[76] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824";
+  const task = await request("Cut the pauses", "gemini");
+  saveTask(app.ctx, { ...get(task.id), session: { agent: "gemini", id: "session-1" } });
+  const ended = (await end(task, { state: "failed", error })).body.task;
+  expect(ended).toMatchObject({ state: "failed", error });
+  // The conversation is what is full, not the connection that is lost: neither it nor the notice about one carries on.
+  expect(ended.connectionLost ?? ended.sessionCarriesOn).toBeUndefined();
+  const next = get(ended.retryTaskId!);
+  expect(next).toMatchObject({ state: "queued", resumeRootId: task.id });
+  expect(next.session).toBeUndefined();
+  saveTask(app.ctx, { ...next, retryAfter: new Date(Date.now() - 1000).toISOString() });
+  expect((await prompt((await claim(next.id))!.id)).instruction).toMatch(/Cut the pauses[^]*This one starts empty/);
+});
+
 it("tries a Gemini request again by itself when agy says its model couldn't be reached and the host reports the run failed", async () => {
   for (const error of ["Our servers are experiencing high traffic right now, please try again in a minute.", "Agent execution terminated due to error."]) {
     const ended = (await end(await request("Show the price dropping", "gemini"), { state: "failed", error })).body.task;

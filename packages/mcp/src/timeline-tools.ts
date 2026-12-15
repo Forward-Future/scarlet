@@ -298,10 +298,11 @@ ${OPS_DOC}`,
       const laidShots: LaidShot[] = [];
       const layShots = async (cur: Timeline): Promise<{ timeline: Timeline; ops: TimelineOp[] }> => {
         const { project } = await getProject();
-        const generated: TimelineOp[] = [];
+        const generated: TimelineOp[] = [], clipIds = (tl: Timeline | null) => tl?.tracks.flatMap(t => t.clips.map(c => c.id)) ?? [], had = new Set(clipIds(before));
+        const added = new Set(clipIds(cur).filter(id => !had.has(id)));
         let next = cur;
         for (const use of [...shots ?? []].sort((a, b) => a.from - b.from)) {
-          const laid = await saved.lay(next, project, use);
+          const laid = await saved.lay(next, project, use, { added });
           laidShots.push(laid);
           generated.push(...laid.ops);
           next = laid.timeline;

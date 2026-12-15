@@ -184,7 +184,6 @@ export function learnRoutes(ctx: Ctx) {
     const from = Number(c.req.query("from") ?? 0);
     const to = Number(c.req.query("to") ?? from + 15);
     const slow = c.req.query("slow") ? Number(c.req.query("slow")) : 1;
-    const height = c.req.query("h") ? Number(c.req.query("h")) : 360;
     if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) {
       throw badRequest("bad_range", "Provide valid from and to seconds.");
     }
@@ -194,7 +193,7 @@ export function learnRoutes(ctx: Ctx) {
       c.req.param("videoId"),
       from,
       to,
-      { slow: Number.isFinite(slow) ? slow : 1, height: Number.isFinite(height) ? height : 360 },
+      { slow: Number.isFinite(slow) ? slow : 1 },
       c.req.raw.signal,
     );
     return new Response(new Uint8Array(buf), {

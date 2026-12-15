@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createReadStream, existsSync, renameSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { Readable } from "node:stream";
 import { lutProblem } from "@scarlet/render";
@@ -540,7 +540,8 @@ export class SharedLibrary {
     const item = current.get(key), rev = saved.get(key);
     if (!item || !rev) throw notFound("Shared asset");
     const files = await this.assets(kind,item);
-    if (part === undefined) return Response.json({ revision:rev,item,versions:kind === "skill" ? this.ctx.repos.skillVersions.list(id) : [],
+    // A Scarlet that knows saved shots always says which a style has: none said is one that lost them, not a style without.
+    if (part === undefined) return Response.json({ revision:rev,item:kind === "style" ? {shots:[],...item} : item,versions:kind === "skill" ? this.ctx.repos.skillVersions.list(id) : [],
       files:files.map(({name,size})=>({name,size})) });
     if (!/^\d+$/.test(part) || !files[Number(part)]) throw notFound("Asset file");
     const f = files[Number(part)]!;
@@ -657,6 +658,15 @@ export class SharedLibrary {
           const {saved} = this.scan(), defaults = listStyleGuides(this.ctx).filter(g => g.isDefault && g.id !== id);
           // The default changed last stays the default, so every computer settles on the same one.
           if (defaults.some(g => newer(saved.get(itemKey(kind,g.id))!,revision))) guide.isDefault = false;
+          const here = this.ctx.repos.styleGuides.get(id);
+          if (here?.shots?.length && !Object.hasOwn(descriptor.item as object,"shots")) {
+            // Edited on a computer whose Scarlet is older than saved shots: they stay as they were here, pictures included.
+            guide.shots = here.shots;
+            const pictured = new Set(here.shots.map(s => s.pictureAssetId)), folder = join(this.ctx.paths.styleGuideDir(id),"assets");
+            for (const a of here.assets) if (pictured.has(a.id) && !guide.assets.some(b => b.id === a.id)) {
+              await cp(join(folder,a.id),join(tmp,"assets",a.id),{recursive:true}).then(() => guide.assets.push(a),() => undefined);
+            }
+          }
           for (const a of guide.assets) { Id.parse(a.id); relativeFile(a.name); if(basename(a.name)!==a.name) throw new Error("Invalid style asset."); }
           const target = this.ctx.paths.styleGuideDir(id), backup = tmp + "-old-" + randomUUID();
           if (existsSync(target)) renameSync(target,backup);

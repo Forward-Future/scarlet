@@ -45,7 +45,7 @@ import { graphicChecks, visualWords } from "./visual-cues.js";
 import { round3 } from "./analysis.js";
 import { percentBox } from "./mcp-schema.js";
 import type { Explained } from "./explained.js";
-import { ShotCheckInput, type ShotCard, type Shots, type ShotUse } from "./shots.js";
+import { biggerThanSaved, ShotCheckInput, styleFiles, type ShotCard, type Shots, type ShotUse } from "./shots.js";
 import { errorText, json, notePreparing, type ToolRegistrar, type ToolResult } from "./tool-result.js";
 
 const TemplateField = z.union([
@@ -275,6 +275,10 @@ export function registerGraphics(deps: GraphicsDeps) {
     try {
       const [base, { project }] = await Promise.all([deps.session.peekTimeline(check.version), deps.session.getProject()]);
       const laid = await deps.shots.lay(base, project, { ...check.use, pictures: [{ mediaId, part: check.card.part, ...check.alone }] }, { found: check.card.found, withoutPictures: true });
+      for (const landed of laid.landed) {
+        const further = biggerThanSaved(landed);
+        if (further) problems.push(`In the shot it ${further}. Look at what it meets there: the framing leaves room for the saved one, and showing less keeps that size.`);
+      }
       for (const { past, box } of laid.landed) if (past.length) problems.push(`In the shot it runs past the ${past.join(" and the ")} of the video, from ${Math.round(box[1] * 100)}% to ${Math.round(box[3] * 100)}% down and ${Math.round(box[0] * 100)}% to ${Math.round(box[2] * 100)}% across: show less of the page, or make it smaller.`);
       if (!deps.caps.images) return [];
       const end = check.alone?.to ?? check.card.start + check.card.seconds, start = check.alone?.from ?? check.card.start;
@@ -964,7 +968,7 @@ export function registerGraphics(deps: GraphicsDeps) {
               }),
             },
           }),
-          assets: g.assets,
+          assets: styleFiles(g, g.assets),
         };
       };
       const resolveGuide = async (): Promise<StyleGuideRecord | undefined> => {
@@ -986,7 +990,12 @@ export function registerGraphics(deps: GraphicsDeps) {
         if (!saved) return errorText(`No saved shot “${shot}”. ${guides.some(g => g.shots?.length) ? `There are: ${guides.flatMap(g => (g.shots ?? []).map(s => `“${s.name}” in @${g.name}`)).join(", ")}.` : "None are saved there yet."}`);
         const { designs: _designs, pictureAssetId, ...exact } = saved;
         const picture = pictureAssetId && deps.caps.images ? await client.readStyleGuideAsset(guide.id, pictureAssetId).then(a => a.image, () => undefined) : undefined;
-        const { content } = json({ styleGuideId: guide.id, styleGuideName: guide.name, shot: exact });
+        // Its designs are the shot's own copies, drawn by naming the shot: an id here would open nothing. A field left empty says nothing.
+        const layers = exact.layers.map(({ graphicId: _own, fields, ...layer }) => {
+          const filled = Object.entries(fields ?? {}).filter(([, value]) => value !== "");
+          return { ...layer, ...(filled.length && { fields: Object.fromEntries(filled) }) };
+        });
+        const { content } = json({ styleGuideId: guide.id, styleGuideName: guide.name, shot: { ...exact, layers } });
         return { content: [...content, ...(picture ? [{ type: "image" as const, mimeType: picture.mime, data: picture.data }] : [])] };
       }
       if (graphicId && !styleGuideId && !name) {

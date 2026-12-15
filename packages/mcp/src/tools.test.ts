@@ -1378,6 +1378,8 @@ describe("timeline_framing", () => {
       expect(saved.noAreaUnanswered).toEqual([expect.objectContaining({ mediaId: "scr" })]);
       expect(saved.noAreaUnansweredNext).toContain("what the framing shows there is unchecked");
       expect(waited.map(([what]) => what)).toEqual(expect.arrayContaining(["scr/picture-cuts", "scr/show-area"]));
+      // The recording's cuts are waited for once, however many times the save looks for them.
+      expect(waited.filter(([what]) => what === "scr/picture-cuts").map(([, wait]) => wait)).toEqual([45, 0]);
       // Claude Code's calls wait 240 s at most: each wait has what the ones before it left.
       expect(waited.reduce((sum, [, wait]) => sum + wait, 0)).toBeLessThanOrEqual(240);
     } finally {
@@ -2286,6 +2288,11 @@ describe("watch_video and watch", () => {
       expect(slowed).toMatchObject({ slow: 4, plays: 16, seconds: 4, sound: "A slowed clip has no sound." });
       expect(slowed.watch).toBe(join(workDir, "watch", "source-m2-20.00-24.00-slow4.mp4"));
       expect(sent("/projects/prj_test/watch-clip").at(-1)!.body).toEqual({ mediaId: "m2", from: 20, to: 24, slow: 4 });
+      // A clip is asked for smaller only where its ordinary size would take more than its share of what the harness holds.
+      mock.state.timeline = { ...emptyTimeline("prj_test"), version: "long" };
+      mock.state.timeline.tracks = [{ id: "v", kind: "video", name: "Video", muted: false, hidden: false, clips: [makeMediaClip("m2", 0, 2100, 0)] }];
+      await ok(c, "watch_video", { version: "long", from: 0, to: 120 });
+      expect(sent("/projects/prj_test/watch-clip").at(-1)!.body).toEqual({ version: "long", from: 0, to: 120, mostBytes: 720_000 });
       // Half an hour a clip, as it plays.
       expect(textOf(await call(c, "watch_video", { mediaId: "m2", from: 0, to: 1900 }))).toBe("Choose a stretch that plays for up to 30 minutes: 0–1900 plays for 31.7.");
       expect(textOf(await call(c, "watch_video", { mediaId: "m2", from: 0, to: 600, slow: 4 }))).toBe("Choose a stretch that plays for up to 30 minutes: 0–600 slowed 4 times plays for 40.0.");

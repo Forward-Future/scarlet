@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { applyOps, emptyTimeline, makeMediaClip, makeStagedCutMapper, mapStagedCut, pictureSyncOps, timelineFromKeepRanges, type MediaAsset, type Timeline } from "./index.js";
+import { applyOps, emptyTimeline, makeMediaClip, makeStagedCutMapper, makeTrack, mapStagedCut, pictureSyncOps, timelineFromKeepRanges, timelineToSource, type MediaAsset, type MediaClip, type Timeline } from "./index.js";
 
 const range = { start: 5, end: 10 };
 const original = () => timelineFromKeepRanges("project", "camera", [{ start: 0, end: 20 }], { audioMediaId: "mic" });
@@ -84,6 +84,29 @@ it("keeps a cut where its words still play, whatever a save does to the picture 
   // Part of the words taken out, or some of them played elsewhere, is not the same footage.
   expect(mapStagedCut(from, applyOps(from, [...split, remove(6, 7)]), range, 30)).not.toMatchObject({ kind: "exact" });
   expect(mapStagedCut(from, applyOps(from, [...split, { op: "rippleInsertGap", at: 6, duration: 1 }]), range, 30)).not.toMatchObject({ kind: "exact" });
+});
+
+it("asks again about a cut something new is said over, and not one with music under it", () => {
+  const from = original(), laid = (mediaId: string, sourceIn = 0) => applyOps(from, [{ op: "addTrack", track: makeTrack("audio", "New", "a9") }, { op: "addClip", trackId: "a9", clip: makeMediaClip(mediaId, sourceIn, sourceIn + 7, 4) }]);
+  const words = new Map([["voice", [{ start: 2, end: 2.4 }]], ["mic", [{ start: 6, end: 6.3 }, { start: 13, end: 13.4 }]]]);
+  const said = (mediaId: string, source: { start: number; end: number }) => !!words.get(mediaId)?.some(w => w.start < source.end && w.end > source.start);
+  const map = (head: Timeline) => makeStagedCutMapper(from, head, 30, said)(range).kind;
+  expect([map(laid("music")), map(laid("voice")), map(laid("mic", 10))]).toEqual(["exact", "conflict", "conflict"]);
+  // The words of a voice-over that fall outside the cut are not over it.
+  words.set("voice", [{ start: 0.1, end: 0.6 }]);
+  expect(map(laid("voice"))).toBe("exact");
+});
+
+it("follows a cut that waits past a wait sped up on a ramp, and never into one", () => {
+  const from = original(), sped = applyOps(from, from.tracks.flatMap(t => t.clips.map(c => ({ op: "updateClip" as const, clipId: c.id,
+    patch: { speedKeyframes: [{ time: 0, speed: 1 }, { time: 4, speed: 1 }, { time: 5, speed: 3 }, { time: 7, speed: 3 }, { time: 8, speed: 1 }] } }))));
+  const mic = sped.tracks[1]!.clips[0] as MediaClip, source = (r: { start: number; end: number }) => [r.start, r.end].map(t => Number(timelineToSource(mic, t).toFixed(3)));
+  // The same words, wherever the ramp before them moved them to: read at the start of the clip, the cut took five seconds nobody had approved (2026-12-15).
+  const after = mapStagedCut(from, sped, { start: 15, end: 18 }, 30);
+  expect(after.kind === "exact" && source(after.range)).toEqual([15, 18]);
+  expect(mapStagedCut(from, sped, { start: 1, end: 3 }, 30)).toEqual({ kind: "exact", range: { start: 1, end: 3 } });
+  expect(mapStagedCut(from, sped, { start: 6, end: 9 }, 30).kind).toBe("conflict");
+  expect(mapStagedCut(from, sped, { start: 3, end: 15 }, 30).kind).toBe("conflict");
 });
 
 it("finds the same footage under a picture laid over it, on a new track or one that already had pictures elsewhere", () => {

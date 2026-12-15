@@ -2,7 +2,9 @@ import { emptyTimeline, makeMediaClip, makeTrack, Transform, type ClipMask, type
 import { ScarletApiError, type ScarletClient } from "@scarlet/shared";
 import { expect, it } from "vitest";
 import type { RecordingAreas } from "./show-area.js";
-import { createShotOffers, createShots, shotReport, type LaidShot, type ShotUse } from "./shots.js";
+import { unframedBeside } from "./clip-framing.js";
+import { framingReport } from "./framing-report.js";
+import { biggerThanSaved, createShotOffers, createShots, shotReport, type LaidShot, type ShotUse } from "./shots.js";
 
 const mask = (x: number, width: number): ClipMask => ({ shape: "rect", x, y: 0.5, width, height: 1, feather: 0, invert: false });
 const face = [0.45, 0.2, 0.61, 0.5] as [number, number, number, number], canvas = { width: 1920, height: 1080 };
@@ -59,9 +61,38 @@ it("shows what was there, inside what viewers may see, and says what no longer f
   expect(shotReport(split)).toMatchObject({ page: { shows: [{ hidden: 39 }] }, pageCut: expect.stringContaining("Give `show`") });
   // Over the whole video, the area's own shape is the only thing in the way.
   expect(area(pages(await lay({ shot: "Page with me in the corner" }, areas))[0]!)).toEqual([4, 8, 96, 100]);
+  // Asked for a part so near the area's own size that keeping it clear of the camera would show more than viewers may
+  // see, which no save takes (2026-12-15): it stays inside, and what the camera covers of the part is said.
+  const tight = [{ at: 0, area: [0.07, 0.16, 0.93, 0.99], holds: [[0, 600]] }] as unknown as RecordingAreas["areas"];
+  const under = await lay({ shot: "Page with me in the corner", show: [16, 27.5, 84, 95.5] }, tight), [l, t, r, b] = area(pages(under)[0]!) as [number, number, number, number];
+  expect([l >= 7, t >= 16, r <= 93, b <= 99]).toEqual([true, true, true, true]);
+  expect(shotReport(under)).toMatchObject({ page: { shows: [{ hidden: expect.any(Number) }] }, pageCut: expect.stringContaining("under the camera") });
   // Laid again it stays put: a camera over the page doesn't push it out a second time.
   const once = await lay({ shot: "Page with me in the corner", show: [40, 40, 80, 70] });
   expect(area(pages(await lay({ shot: "Page with me in the corner" }, undefined, once.timeline))[0]!)).toEqual(area(pages(once)[0]!));
+});
+
+it("is the look the editor kept, so its framing is no news and the footage beside it isn't left unframed", async () => {
+  const card = shot("Me beside a card", [{ plays: "camera", name: "Camera", source: { width: 3840, height: 2160 }, transform: Transform.parse({ x: -0.18, y: 0.09, scale: 1.18 }) }]);
+  // The footage either side is either as recorded, or framed whole.
+  const told = async (transform?: MediaClip["transform"]) => {
+    const before = video();
+    if (transform) (before.tracks[1]!.clips[0] as MediaClip).transform = transform;
+    const { timeline } = await shots(undefined, { done: false, error: "No detector" }).lay(before, project, { shot: card.name, from: 40, to: 50, camera: "cam" }, { found: { guide: { id: "sg", name: "house" }, shot: card } as never });
+    const byHand = structuredClone(timeline);
+    for (const c of byHand.tracks.flatMap(t => t.clips)) delete c.shot;
+    return [timeline, byHand].map(tl => transform ? framingReport(before, tl, project.media, canvas).length : unframedBeside(before, tl).length);
+  };
+  // The same framing set by hand is told of.
+  expect(await told()).toEqual([0, 1]);
+  expect(await told(Transform.parse({ scale: 1.003 }))).toEqual([0, 1]);
+});
+
+it("says how a picture came out bigger than the saved one, and nothing of one its size or smaller", () => {
+  const saved = [0.528, 0.05, 0.971, 0.487] as [number, number, number, number], came = (...box: [number, number, number, number]) => biggerThanSaved({ mediaId: "m", box, saved, past: [] });
+  expect(came(0.528, 0.05, 0.971, 0.63)).toBe("reaches 63% down, where the saved one reached 49%");
+  expect(came(0.45, 0.05, 0.99, 0.5)).toBe("starts 45% across, where the saved one started 53%");
+  expect([came(0.53, 0.05, 0.97, 0.3), came(...saved)]).toEqual([undefined, undefined]);
 });
 
 it("lays nothing on half a look for the presenter, and lays the saved numbers when it can't look", async () => {

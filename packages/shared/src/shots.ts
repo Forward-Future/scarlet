@@ -47,6 +47,8 @@ export const ShotOffer = z.object({
   when: SaveShotRequest.shape.when,
   /** The saved shot a yes gives this new look. */
   replaces: z.object({ id: Id, name: z.string() }).optional(),
+  /** The style a yes puts it in, as it was offered. A new one when the editor has none. */
+  styleGuide: z.object({ id: Id, name: z.string() }).optional(),
   /** Where it is in the video, on the version it was read from. */
   version: Id, from: Seconds, to: Seconds, at: Seconds,
   state: z.enum(["offered", "saved", "declined"]),

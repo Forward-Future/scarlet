@@ -1,14 +1,19 @@
 import { applyReviewRemovals, makeStagedCutMapper, timelineDuration, type Change, type CutReview, type Project,
-  type StagedCutMapping, type Timeline, type TimeRange } from "@scarlet/timeline";
+  type SaidIn, type StagedCutMapping, type Timeline, type TimeRange, type Transcript } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import type { StagedCutRevision, Task } from "@scarlet/shared";
 import { resolveTimeline } from "./timeline.js";
+import { linkedTranscript } from "./transcriptReader.js";
 
 /** The pass keeps its original slots. An individually reinspected slot can refer to a newer recording or take. */
 export function currentCutRanges(ctx: Ctx, project: Omit<Project, "media">, change: Change, review: CutReview, head: Timeline) {
-  const mappers = new Map<string, ReturnType<typeof makeStagedCutMapper>>();
+  const mappers = new Map<string, ReturnType<typeof makeStagedCutMapper>>(), transcripts = new Map<string, Transcript | undefined>();
   const overrides = new Map(change.cutEdits?.map(e => [e.index, e]));
+  const said: SaidIn = (mediaId, { start, end }) => {
+    if (!transcripts.has(mediaId)) transcripts.set(mediaId, linkedTranscript(ctx, project.id, mediaId, ctx.repos.projects.getMedia(mediaId)?.transcriptId));
+    return !!transcripts.get(mediaId)?.segments.some(s => s.words.some(w => w.start < end && w.end > start));
+  };
   return (index: number, replacement?: { version: string; range: TimeRange }): StagedCutMapping => {
     const edit = replacement ?? overrides.get(index);
     const range = edit?.range ?? review.cuts[index]!.removed;
@@ -18,7 +23,7 @@ export function currentCutRanges(ctx: Ctx, project: Omit<Project, "media">, chan
     let map = mappers.get(version);
     if (!map) {
       const from = version === change.fromVersion ? review.original : resolveTimeline(ctx, project, version);
-      map = makeStagedCutMapper(from, head, project.settings.fps);
+      map = makeStagedCutMapper(from, head, project.settings.fps, said);
       mappers.set(version, map);
     }
     return map(range);

@@ -145,7 +145,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   const heard = clip.kind === "media" && !freeze && !format.pictureOnly && !track.muted && clip.volume > 0 && !!source && !still &&
     (source.kind === "audio" || source.hasAudio !== false) && !!audioWin && holdsSample(audioWin.duration, settings.sampleRate);
   if (track.kind !== "audio" && !holdsFrame(p, settings.fps, still || freeze) && !heard) return undefined;
-  const { id: _id, label: _label, timelineIn, ...rest } = clip;
+  const { id: _id, label: _label, shot: _shot, timelineIn, ...rest } = clip;
   const placement = { start: fnum(p.pos), end: fnum(p.pos + p.vis), duration: fnum(p.vis) };
   if (rest.kind !== "media") {
     const { timelineOut: _out, ...visual } = rest;

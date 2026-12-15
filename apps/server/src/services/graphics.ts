@@ -32,6 +32,7 @@ import {
   graphicEdgeMoves,
   instantiateGraphicTemplate,
   readsItsLength,
+  restoreGraphicTemplate,
   styleGuideDesign,
   type GraphicRenderPending,
   type GraphicRenderRequest,
@@ -1064,21 +1065,32 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
   const duration = o.duration ?? fromStyle?.graphic.duration ?? based?.media.duration ?? based?.media.graphic?.duration;
   if (!duration) throw badRequest("missing_duration", "Say how many seconds the graphic lasts.");
 
+  // The design a revision was drawn from, as long as the style still has it.
+  const guide = design && !fromStyle ? ctx.repos.styleGuides.get(design.styleGuideId) : undefined;
+  const saved = fromStyle?.graphic ?? (guide && styleGuideDesign(guide, design!.graphicId));
   let resolvedHtml: string;
   let captures: string[] = [];
   if (input.html !== undefined) {
     resolvedHtml = input.html;
     captures = htmlCaptureSlots(resolvedHtml);
   } else if (fromStyle || (based && (o.fields || o.replacements))) {
-    const template = fromStyle ? fromStyle.graphic.html! : await readFile(based!.page, "utf8").catch(() => { throw notFound("graphic page"); });
+    const page = fromStyle ? fromStyle.graphic.html! : await readFile(based!.page, "utf8").catch(() => { throw notFound("graphic page"); });
     const name = fromStyle ? fromStyle.graphic.name : based!.media.name;
-    const instantiated = instantiateGraphicTemplate(template, {
-      fields: o.fields,
+    const fill = (html: string, values: typeof o.fields) => instantiateGraphicTemplate(html, {
+      fields: values,
       replacements: o.replacements,
       textOnlyReplacements: !!design,
       duration,
       title: o.name,
     });
+    let fields = o.fields, instantiated = fill(page, fields);
+    // A picture drawn from a saved design has its `{{blanks}}` filled in. Each is put back with what it holds, so the
+    // fields named here change and the rest of the picture stays as it was drawn.
+    if (instantiated.unknownFields.length && !fromStyle && saved?.html?.includes("{{")) {
+      const { html, values } = restoreGraphicTemplate(saved.html, page);
+      fields = { ...values, ...o.fields };
+      instantiated = fill(html, fields);
+    }
     if (instantiated.unknownFields.length) {
       const valid = instantiated.slots.map(s => s.name).join(", ");
       throw badRequest(
@@ -1093,14 +1105,12 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
         (design ? " A saved design's layout and motion are protected. Remove those replacements and fill its fields or replace visible text only." : ""),
       );
     }
-    if (design && o.fields) captures = captureFields(o.fields, instantiated.appliedFields, notices);
+    if (design && fields) captures = captureFields(fields, instantiated.appliedFields, notices);
     resolvedHtml = instantiated.html;
   } else {
     throw badRequest("missing_page", "Send the graphic's page as html, or pass styleGuideId and graphicId to instantiate a saved style graphic.");
   }
-  // A revision keeps the timing of the design it was drawn from, as long as the style still has it.
-  const guide = design && !fromStyle ? ctx.repos.styleGuides.get(design.styleGuideId) : undefined;
-  const saved = fromStyle?.graphic ?? (guide && styleGuideDesign(guide, design!.graphicId));
+  // A revision keeps the timing of the design it was drawn from.
   const hold = saved?.hold && saved.duration && saved.html && !readsItsLength(saved.html) && Math.abs(saved.duration - duration) > 1 / fps
     ? { ...saved.hold, made: saved.duration } : undefined;
   return { input, based, fromStyle, previous, design, fps, notices, width, height, outputScale, scale, duration, ...(hold && { hold }), resolvedHtml, captures };

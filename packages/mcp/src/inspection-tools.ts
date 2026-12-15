@@ -69,6 +69,8 @@ export interface InspectionToolsDeps {
   postEvent(ev: Omit<TaskEvent, "taskId">): Promise<{ posted: boolean; error?: string }>;
   /** Writes a file into the task folder and returns its path, for a model that hears a file it opens there. */
   writeArtifact?(path: string, data: Uint8Array): Promise<string>;
+  /** The most a clip that plays for so long may weigh, where the harness holds only so much (`mediaRoom`). */
+  clipRoom?(plays: number, whole?: number): Promise<number | undefined>;
   /** The model that listens for this request when its own model can't hear (`listen`). */
   listener?: Listener;
   /** The model that watches video for this request when its own model can't (`watch`). */
@@ -108,7 +110,7 @@ export async function deliverWav(
 }
 
 export function registerInspectionTools(deps: InspectionToolsDeps) {
-  const { tool, client, projectId, taskId, task, caps, fetchImpl, session, errors, scanScopes, waitLeft, readPassage, postEvent, writeArtifact, listener, watcher } = deps;
+  const { tool, client, projectId, taskId, task, caps, fetchImpl, session, errors, scanScopes, waitLeft, readPassage, postEvent, writeArtifact, clipRoom, listener, watcher } = deps;
   const { getProject, getHeader, nextBaseAsk, moveBase, baseTimeline, transcriptWords } = session;
   const { withoutOnce } = errors;
   const listen = listening(caps, !!writeArtifact);
@@ -634,11 +636,14 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
           return res.wav;
         }, helperDelivery);
       }
+      const whole = clipRoom && ask.version ? await session.peekTimeline(ask.version).then(timelineDuration).catch(() => undefined) : undefined;
+      const mostBytes = await clipRoom?.(watchPlays({ from, to, slow }), whole);
+      const request = { ...ask, ...(mostBytes && { mostBytes }) };
       // A long clip takes minutes to make, and the edit's is drawn from its preview render: wait while this call has time.
       const waits = () => Math.max(0, Math.min(20, waitLeft(15)));
-      let clip = await client.watchClip(projectId, ask, waits());
+      let clip = await client.watchClip(projectId, request, waits());
       while (clip.state === "preparing" && waitLeft(15) > 0) {
-        if (await rendersDone(clip.renderIds)) clip = await client.watchClip(projectId, ask, waits());
+        if (await rendersDone(clip.renderIds)) clip = await client.watchClip(projectId, request, waits());
         else await delay(500);
       }
       if (clip.state === "preparing") {

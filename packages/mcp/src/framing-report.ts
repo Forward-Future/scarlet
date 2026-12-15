@@ -143,6 +143,9 @@ const ACTION_HIDDEN = 0.1;
 const BESIDE_STEP = 0.5;
 export const BESIDE_MAX = 60;
 
+/** A stretch shown whole, to the hair's breadth a recording is enlarged by to keep its edge out, or not filling the video, wherever it holds, with nothing more found in it. */
+const onlyWhole = (s: FramedStretch) => !s.readsHidden && !s.actionHidden && !s.shownAfter && !s.shownBefore &&
+  s.holds.every(({ from, to, sourcePixels, frame, ...found }) => (!frame.length || frame.every((n, i) => Math.abs(n - [0, 0, 100, 100][i]!) <= 0.5)) && !Object.keys(found).length);
 const pct = (b: readonly number[]) => b.map(pct1);
 const r2 = round2;
 const framing = clipFramingKey;
@@ -258,6 +261,9 @@ export function framingReport(before: Timeline | null, after: Timeline, media: r
     const old = was.get(c.id);
     return old?.kind !== "media" || old.enabled === false || framing(old) !== framing(c);
   };
+  // Framed as its footage was before, by the clip that played it then: what a split cut off is a new clip of the same.
+  const asBefore = (c: MediaClip) => !changed(c) || [...was.values()].some(o => o.kind === "media" && o.mediaId === c.mediaId && framing(o) === framing(c)
+    && o.sourceIn <= c.sourceIn + 0.05 && o.sourceOut >= c.sourceOut - 0.05);
   // A stretch whose edge the edit moved: trimmed there, or the recording turned off right beside it.
   const edgeMoved = (run: readonly MediaClip[], side: "start" | "end", track: Timeline["tracks"][number]) => {
     const clip = side === "start" ? run[0]! : run.at(-1)!, at = side === "start" ? clip.timelineIn : clipEnd(clip), old = was.get(clip.id);
@@ -284,6 +290,8 @@ export function framingReport(before: Timeline | null, after: Timeline, media: r
       // reported every framing in it, on every save (2026-12-14, 6,000 characters for eight seconds).
       for (const part of before ? touched(run, track) : run.length ? [run] : []) {
         const made = stretch(part, track.id, index);
+        // A saved shot's presenter beside a card doesn't fill the video, and either side of it they do: nothing to read off either.
+        if (before && part.some(c => !!c.shot && changed(c)) && part.every(c => !!c.shot || asBefore(c)) && onlyWhole(made)) continue;
         // A picture that doesn't fill the video, such as a camera inset, has no frame to report, unless it is shown in place of the main picture.
         if ([...made.holds.map(h => h.frame), ...made.moves.map(m => m.toFrame)].some(f => f.length) || part.some(c => standsIn(c, index))) out.push(made);
       }

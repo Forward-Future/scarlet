@@ -9,7 +9,8 @@ const at = z.object({ time: z.number().optional(), times: z.array(z.number()).op
   sourceTimes: z.array(z.number()).optional(), sourceRange: z.object({ start: z.number(), end: z.number() }).optional() });
 const propose = z.object({ ops: z.array(z.record(z.unknown())).optional(), description: z.string().min(1), fromVersion: z.string().optional(), intent: z.enum(["requested", "suggestion", "alternative"]),
   framing: z.union([z.object({ at: z.number() }), z.array(z.object({ at: z.number() }))]).optional(),
-  timelineEdits: z.array(z.object({ kind: z.enum(["cut", "reframe", "other"]), label: z.string() })).optional() });
+  timelineEdits: z.array(z.object({ kind: z.enum(["cut", "reframe", "other"]), label: z.string() })).optional(),
+  range: z.object({ start: z.number(), end: z.number() }).optional() });
 
 describe("arguments named another way", () => {
   // Each as a run sent it (test edits to 2026-12-14), where Scarlet dropped the argument or sent the call back.
@@ -25,9 +26,22 @@ describe("arguments named another way", () => {
     ["a save's description put in its intent", propose, { intent: "Moved the sponsor to the midpoint", ops: [] }, { description: "Moved the sponsor to the midpoint", intent: "requested", ops: [] },
       "Read intent as description. Its intent was read as requested."],
     ["a save with no intent", propose, { description: "Cut it" }, { description: "Cut it", intent: "requested" }, "Its intent was read as requested."],
+    ["an idea said another way, which waits for the editor", propose, { description: "Cut it", intent: "suggested" }, { description: "Cut it", intent: "suggestion" }, "Its intent was read as suggestion."],
+    ["an idea with its reason", propose, { intent: "Suggestion: tighten the intro" }, { description: "Suggestion: tighten the intro", intent: "suggestion" }, "Read intent as description. Its intent was read as suggestion."],
+    ["one of several options", propose, { description: "B", intent: "option B" }, { description: "B", intent: "alternative" }, "Its intent was read as alternative."],
+    ["what the save does, put in its intent", propose, { description: "Cut it", intent: "frame" }, { description: "Cut it", intent: "requested" }, "Its intent was read as requested."],
+    ["a stretch for ripple cuts", propose, { description: "x", intent: "requested", ops: [{ op: "rippleDelete" }], start: 2, end: 9 },
+      { description: "x", intent: "requested", ops: [{ op: "rippleDelete" }], range: { start: 2, end: 9 } }, "Read start and end as range."],
+    ["the one recording of a list", z.object({ mediaIds: z.array(z.string()).optional() }), { mediaId: "med_1" }, { mediaIds: ["med_1"] }, "Read mediaId as mediaIds."],
   ])("reads %s", (_name, schema, given, args, note) => {
     expect(readArguments("tool", schema, given)).toEqual({ args, note });
     expect(schema.safeParse(args).success).toBe(true);
+  });
+
+  it("takes a stretch beside a save as its range only when every op is a ripple cut, which is all a range is for", () => {
+    const { args, note } = readArguments("timeline_propose", propose, { description: "x", intent: "requested", ops: [{ op: "updateClip" }], start: 2, end: 9 });
+    expect(args).not.toHaveProperty("range");
+    expect(note).toMatch(/^timeline_propose has no start and end, so those were left out\./);
   });
 
   it("reads the id a tool needs", () => {
@@ -76,6 +90,13 @@ describe("arguments named another way", () => {
     expect(readArguments("timeline_transcript", transcript, given, true)).toEqual({ args: { from: 1 },
       note: "Left out detail: Invalid enum value. Expected 'lines' | 'words', received 'segments'." });
     expect(readArguments("timeline_propose", transcript, given)).toEqual({ args: given });
+  });
+
+  it("never reads another place, or a list cut short, than the one asked for", () => {
+    const loudness = z.object({ from: z.number().min(0).optional(), to: z.number().optional(), variants: z.array(z.string().max(3)).optional() }).passthrough();
+    for (const given of [{ from: -1 }, { from: 2, to: "the end" }, { variants: ["a", "too long"] }]) {
+      expect(readArguments("mix_loudness", loudness, given, true)).toEqual({ args: given });
+    }
   });
 });
 

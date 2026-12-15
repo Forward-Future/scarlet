@@ -95,7 +95,7 @@ export const timelineEditsInput = z.array(z.object({
 export function makeIntentInput(hasTaskId: boolean) {
   const intent = z.enum(["requested", "suggestion", "alternative"]);
   return (hasTaskId ? intent : intent.optional()).describe(
-    "requested only for edits the editor asked you to make; suggestion for extra ideas or previews; alternative for each option offered. Omitted, the edit waits in review.",
+    `requested only for edits the editor asked you to make; suggestion for extra ideas or previews; alternative for each option offered.${hasTaskId ? "" : " Omitted, the edit waits in review."}`,
   );
 }
 

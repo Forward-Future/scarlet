@@ -294,6 +294,20 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(revised.body.media!.id).not.toBe(first.body.media!.id);
   });
 
+  // A model gave a card it had drawn from a saved design a new crop, twice, and was told the card had no fields (2026-12-15).
+  it("draws a card from a saved design again with new words in one of its blanks, the others as they were", async () => {
+    const { styleGuide } = await (await api("POST", "/style-guides", { name: "blanks" })).json() as { styleGuide: { id: string } };
+    expect((await api("PUT", `/style-guides/${styleGuide.id}`, { graphics: [{ id: "gfx_l", name: "Lower third", kind: "graphic", html: LOWER_THIRD, usageRule: "", duration: 0.5 }] })).status).toBe(200);
+    const first = await render({ styleGuideId: styleGuide.id, graphicId: "gfx_l", duration: 0.5, fields: { Name: "Daniel & co", Title: "Host" } });
+    expect(first.status).toBe(201);
+    const again = await render({ basedOn: first.body.media!.id, fields: { Title: "Editor" } });
+    expect(again.status).toBe(201);
+    expect(readFileSync(again.body.source!, "utf8")).toContain("Daniel &amp; co<br><small>Editor</small>");
+    const wrong = await render({ basedOn: first.body.media!.id, fields: { Side: "left" } });
+    expect(wrong.status).toBe(400);
+    expect(JSON.stringify(wrong.body)).toContain("Available slots: Name, Title.");
+  });
+
   it("shows missing-font checks over the saved edit at the requested moments without adding media", async () => {
     const { ctx } = workspace;
     const timeline = emptyTimeline(project.id);

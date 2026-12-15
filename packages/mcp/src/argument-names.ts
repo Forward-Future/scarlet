@@ -5,8 +5,8 @@ import type { ToolResult } from "./tool-result.js";
 /**
  * What a call's arguments mean when some are named another way. The SDK drops an argument a tool has no parameter for
  * without a word, so a run that asked timeline_transcript for `start` to `end` read the whole edit, and one that gave
- * timeline_frame `t` was told `times` was missing: 468 arguments dropped and about 90 calls refused in 21,382 of the test
- * edits to 2026-12-14. An argument that plainly names a parameter the tool has is read as it, and whatever is left over
+ * timeline_frame `t` was told `times` was missing: over 300 arguments dropped and about 90 calls refused in the 21,420
+ * calls of the test edits to 2026-12-14. An argument that plainly names a parameter the tool has is read as it, and whatever is left over
  * is said, so the model never thinks a setting took hold that didn't.
  */
 const SAME: readonly (readonly string[])[] = [
@@ -16,10 +16,15 @@ const SAME: readonly (readonly string[])[] = [
   ["to", "end"],
   ["time", "times", "t", "at", "timestamp", "timestamps", "seconds"],
   ["sourceTime", "sourceTimes", "source", "sourceSeconds"],
+  ["mediaId", "mediaIds"],
 ];
 /** The two ends of a stretch, and the parameters that take both as one. */
 const ENDS: readonly (readonly [string, string])[] = [["start", "end"], ["from", "to"]];
 const STRETCHES = ["range", "sourceRange"];
+/** A save's `range` is only for ripple cuts across every track, so a stretch given beside anything else isn't one. */
+const cutsOnly = (args: Record<string, unknown>) => Array.isArray(args.ops) && args.ops.length > 0 && args.ops.every(op => isRecord(op) && op.op === "rippleDelete");
+/** What a save is, in words `intent` doesn't take. Anything else said there is what was asked for. */
+const INTENTS: readonly (readonly [string, RegExp])[] = [["suggestion", /^(?:suggest|propos|preview|idea|recommend|optional\b)/i], ["alternative", /^(?:alternat|option\b|options\b|variant|variation)/i]];
 /** A value said another way, where the parameter takes only certain words. */
 const SAID: Readonly<Record<string, string>> = { silence: "pause", note: "coaching", framing: "reframe", retake: "cut" };
 /** Words the editor reads on a card. One a little too long for it sent a whole save back (44 times to 2026-12-14). */
@@ -93,6 +98,9 @@ function reading(type: z.ZodTypeAny, value: unknown, found: Found, path = ""): u
   }
 }
 
+/** Settings that say where to look. */
+const PLACE = /^(?:from|to|start|end|at|around|times?|range)$/;
+
 /** Read `given` as `tool`'s parameters. `reads` marks a tool that changes nothing: it goes ahead without an optional setting it can't take. */
 export function readArguments(tool: string, parameters: z.ZodTypeAny, given: Record<string, unknown>, reads = false): ReadArguments {
   const { shape } = parameters as z.ZodObject<z.ZodRawShape>;
@@ -114,7 +122,7 @@ export function readArguments(tool: string, parameters: z.ZodTypeAny, given: Rec
   for (const [first, last] of ENDS) {
     if (shape[first] || shape[last] || args[first] === undefined || args[last] === undefined) continue;
     const stretch = { start: args[first], end: args[last] };
-    const name = STRETCHES.find(name => open(name) && shape[name]!.safeParse(stretch).success);
+    const name = STRETCHES.find(name => open(name) && shape[name]!.safeParse(stretch).success && !(name === "range" && shape.ops && !cutsOnly(args)));
     if (name) take([first, last], name, stretch);
   }
   if (args.id !== undefined && !shape.id) {
@@ -124,9 +132,10 @@ export function readArguments(tool: string, parameters: z.ZodTypeAny, given: Rec
   // Every save in a request says whether it was asked for, and most were: leaving it out, or putting the description
   // there, sent a whole save back to be written again (22 times in the same edits).
   if (shape.intent && !shape.intent.safeParse(args.intent).success && (args.intent === undefined || typeof args.intent === "string")) {
-    if (typeof args.intent === "string" && args.intent.includes(" ") && open("description")) take(["intent"], "description", args.intent);
-    args.intent = "requested";
-    notes.push("Its intent was read as requested.");
+    const said = typeof args.intent === "string" ? args.intent.trim() : "", means = INTENTS.find(([, word]) => word.test(said))?.[0] ?? "requested";
+    if (said.includes(" ") && open("description")) take(["intent"], "description", said);
+    args.intent = means;
+    notes.push(`Its intent was read as ${means}.`);
   }
   if (took.length) notes.unshift(`Read ${list(took)}.`);
 
@@ -137,8 +146,10 @@ export function readArguments(tool: string, parameters: z.ZodTypeAny, given: Rec
   if (reads) {
     const checked = parameters.safeParse(read);
     for (const { path: [name], message } of checked.success ? [] : checked.error.issues) {
-      // What it reads is never swapped for something else: a recording or version it can't take is still refused.
-      if (typeof name !== "string" || !(name in read) || !shape[name]?.isOptional() || /(ids?|version)$/i.test(name)) continue;
+      // What it reads is never swapped for something else: a recording, a version, a stretch or a list it can't take is
+      // still refused. Only a single value that says how to answer is left out.
+      if (typeof name !== "string" || !(name in read) || !shape[name]?.isOptional() || /(ids?|version)$/i.test(name) ||
+        PLACE.test(name) || typeof read[name] === "object") continue;
       delete read[name];
       notes.push(`Left out ${name}: ${message}.`);
     }

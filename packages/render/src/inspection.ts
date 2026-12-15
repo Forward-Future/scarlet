@@ -459,6 +459,8 @@ export interface WatchClipOptions {
   log?: LogConversion;
   /** Reject oversized output on disk before allocating a buffer for it. */
   maxBytes?: number;
+  /** About the most the clip may weigh, where its ordinary size is too much: half the pictures, plainer sound and a ceiling on the picture's rate. */
+  mostBytes?: number;
   /** A folder for the clip while it is encoded. */
   tempDir: string;
   signal?: AbortSignal;
@@ -467,8 +469,9 @@ export interface WatchClipOptions {
 /**
  * A small MP4 of a window of a file for a model to watch: 360 pictures high, with its sound in mono, and the clock it
  * is about in its top-left corner, so each frame says its own time ("source 00:00:20.400"). A model reads a video a
- * picture a second (Gemini through agy: the frame showing at .467 s of each), so the clip holds five frames a second
- * and no more: half an hour of a recording is a few tens of megabytes, well under the 100 MB agy's viewer opens.
+ * picture a second (Gemini through agy: the frame showing at .467 s of each) and hears 16 kHz sound, so the clip holds
+ * two frames for each picture and no more: a 12-minute edit is 8 MB, half what it was at five frames a second and full
+ * sound, with the same pictures and words read from it (2026-12-15). `mostBytes` makes it smaller still.
  * Played `slow` times slower it shows that many pictures of each second of the footage, the corner still on the
  * footage's own clock, and has no sound. An FFmpeg without drawtext leaves the corner out, and `labelled` says so.
  */
@@ -476,13 +479,17 @@ export async function watchClip(file: string, range: TimeRange, opts: WatchClipO
   const slow = Math.max(1, Math.round(opts.slow ?? 1));
   const seconds = range.end - range.start;
   const toneMap = await toneMapFilters(opts.hdr, undefined, opts.sdrLook);
-  // Drawn before the clip is slowed, so the corner counts the footage's seconds however slowly they play.
+  const silent = opts.audio === false || slow > 1, soundRate = opts.mostBytes ? 24_000 : 32_000;
+  const pictureRate = opts.mostBytes && Math.max(16_000, Math.round(opts.mostBytes * 8 / (seconds * slow) * 0.97 - (silent ? 0 : soundRate)));
+  // Two of the clip's frames for each picture the model takes, one where the clip has to be small (capped at 60 fps).
+  const rate = Math.min(60, (pictureRate ? 1 : 2) * slow);
+  // Drawn before the clip is slowed, so the corner counts the footage's seconds however slowly they play. `fps` shows
+  // each frame the footage reached half a frame later, so that is the time drawn. Drawn on the footage's own frames, a
+  // screen recording that saved nothing while its picture held still would show an old time for as long as it held.
   const corner = await hasDrawtext()
-    ? [`drawtext=${drawtextFontArg()}:text='${opts.clock} %{pts\\:hms\\:${opts.origin.toFixed(3)}}':fontsize=h/24:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4:x=8:y=8`]
+    ? [`drawtext=${drawtextFontArg()}:text='${opts.clock} %{pts\\:hms\\:${(opts.origin + 0.5 / rate).toFixed(3)}}':fontsize=h/24:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4:x=8:y=8`]
     : [];
-  // At speed, five frames a second. Slowed, two of the clip's frames for each picture the model takes of it (capped at 60 fps).
-  const picture = [...await logInputFilters(opts.picture?.file ?? file, opts), "scale=-2:'min(360,ih)'", ...toneMap, ...logConversionFilters(opts.log), `fps=${slow > 1 ? Math.min(60, 2 * slow) : 5}`, "format=yuv420p", ...corner, ...(slow > 1 ? [`setpts=${slow}*PTS`] : [])].join(",");
-  const silent = opts.audio === false || slow > 1;
+  const picture = [...await logInputFilters(opts.picture?.file ?? file, opts), "scale=-2:'min(360,ih)'", ...toneMap, ...logConversionFilters(opts.log), `fps=${rate}`, "format=yuv420p", ...corner, ...(slow > 1 ? [`setpts=${slow}*PTS`] : [])].join(",");
   // The picture is the first input. With a copy for it, the file is the second, read for its sound alone.
   const copy = opts.picture;
   const inputs = copy
@@ -492,8 +499,10 @@ export async function watchClip(file: string, range: TimeRange, opts: WatchClipO
   const out = join(opts.tempDir, `watch-${randomUUID()}.mp4`);
   try {
     await runCapture(resolveFfmpeg(), [...inputs, "-map", "0:v:0", "-vf", picture, ...sound,
-      "-t", String(seconds * slow), "-fps_mode", "vfr", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-g", "10",
-      ...(silent ? [] : ["-c:a", "aac", "-b:a", "48k", "-ac", "1"]), "-movflags", "+faststart", "-y", out], { signal: opts.signal });
+      "-t", String(seconds * slow), "-fps_mode", "vfr", "-c:v", "libx264", "-preset", "medium", "-crf", pictureRate ? "34" : "30", "-g", "250",
+      // A new page takes far more than a held one, so the ceiling is over twenty seconds.
+      ...(pictureRate ? ["-maxrate", String(pictureRate), "-bufsize", String(pictureRate * 20)] : []),
+      ...(silent ? [] : ["-c:a", "aac", "-b:a", String(soundRate), "-ar", "16000", "-ac", "1"]), "-movflags", "+faststart", "-y", out], { signal: opts.signal });
     if (opts.maxBytes !== undefined && (await stat(out)).size > opts.maxBytes) throw new WatchClipTooLargeError("This clip is too large to open.");
     return { mp4: await readFile(out, { signal: opts.signal }), labelled: corner.length > 0 };
   } finally {

@@ -114,7 +114,7 @@ function ShotQuestion({ projectId, taskId, offer, count, ...answering }: { proje
   return <Row picture={<ShotPicture projectId={projectId} offer={offer} />} count={count}
     ask={was ? `Update “${was}” to look like this?` : "Use this shot from now on?"}
     answers={<>
-      <button type="button" className="composer-ask-choice" disabled={busy} onClick={() => answer(() => send(true), was ? `Updated “${was}”` : `Saved as “${offer.name}”`)}>Yes</button>
+      <button type="button" className="composer-ask-choice" disabled={busy} title={offer.styleGuide && `Saves it in @${offer.styleGuide.name}`} onClick={() => answer(() => send(true), was ? `Updated “${was}”` : `Saved as “${offer.name}”`)}>Yes</button>
       <button type="button" className="composer-ask-choice" disabled={busy} onClick={() => answer(() => send(false))}>No</button>
     </>}
     failed={failed && `Couldn’t save that. ${failed}`}>

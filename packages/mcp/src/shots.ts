@@ -28,6 +28,11 @@ export const ShotUseInput = ShotPlace.extend({
 });
 export type ShotUse = z.infer<typeof ShotUseInput>;
 
+/** A style's files the model can use. The pictures of its saved shots are Scarlet's own: style_guide_get shows them. */
+export function styleFiles<A extends { id: string }>(guide: { shots?: ReadonlyArray<{ pictureAssetId?: string }> }, assets: readonly A[]): A[] {
+  return assets.filter(a => !guide.shots?.some(s => s.pictureAssetId === a.id));
+}
+
 /** A finished look put to the editor, with the save that settles it. */
 export const OfferShotInput = SaveShotRequest.pick({ name: true, when: true, replaces: true, camera: true, screen: true }).extend({
   name: SaveShotRequest.shape.name.describe("What the editor would call it: “Me beside a card”"),
@@ -260,8 +265,8 @@ export function createShots(deps: ShotsDeps) {
       const within = areas?.done ? areaAt(areas.areas, ask.source)?.area as Box | undefined : undefined;
       const inside = within && boxMeet(ask.shows, within), asked = use.show?.map(n => n / 100) as Box | undefined;
       const placed = placeFrame(asked ?? (inside && boxArea(inside) > 0 ? inside : within) ?? ask.shows, within, asked ? ask.covers : [], 1 / ask.across);
-      // Nobody asked for more than viewers may see: a place of another shape shows less of it instead.
-      const { frame, hidden } = !asked && placed.insideWithin || placed, last = laid.at(-1);
+      // Never more than viewers may see, which no save takes: what it leaves out of the part asked for is said instead.
+      const { frame, hidden } = placed.insideWithin ?? placed, last = laid.at(-1);
       if (last && last.to >= ask.from - 0.05 && last.frame.every((n, i) => Math.abs(n - frame[i]!) < 1e-3)) last.to = ask.to;
       else laid.push({ from: ask.from, to: ask.to, place: ask.place, frame, hidden, asked: !!asked });
       return frame;
@@ -288,7 +293,7 @@ export function createShots(deps: ShotsDeps) {
   };
 
   /** Lay one shot over a timeline, its measured and drawn parts included. */
-  const lay = async (timeline: Timeline, project: Project, use: ShotUse, opts: { found?: FoundShot; withoutPictures?: boolean } = {}): Promise<LaidShot> => {
+  const lay = async (timeline: Timeline, project: Project, use: ShotUse, opts: { found?: FoundShot; withoutPictures?: boolean; added?: ReadonlySet<string> } = {}): Promise<LaidShot> => {
     const { guide, shot } = opts.found ?? await find(use.shot), { fps } = project.settings;
     const { camera, screen } = await roles(timeline, project, shot, use);
     const recording = camera ? project.media.find(m => m.id === camera) : undefined;
@@ -307,13 +312,21 @@ export function createShots(deps: ShotsDeps) {
     const known = new Set(project.media.map(m => m.id));
     const media = [...Object.values(drawn), ...pictures].map(p => p.mediaId).every(id => known.has(id)) ? project.media : (await client.project(projectId)).project.media;
     laid.length = 0;
-    const placed = placeShot(timeline, media, shot, { ...base, drawn, ...(pictures.length && { pictures }), ...(opts.withoutPictures && { withoutPictures: true }) });
+    const placed = placeShot(timeline, media, shot, { ...base, drawn, ...(pictures.length && { pictures }), ...(opts.withoutPictures && { withoutPictures: true }), ...(opts.added && { added: opts.added }) });
     return { ...placed, name: shot.name, missing, pages: laid };
   };
 
   return { guides, find, face, card, lay };
 }
 export type Shots = ReturnType<typeof createShots>;
+
+const EDGES = [["starts", "started", "across"], ["starts", "started", "down"], ["ends", "ended", "across"], ["reaches", "reached", "down"]] as const;
+/** How a picture came out bigger than the saved one, by the edges it has on the video: the shot's framing leaves room for the saved one. */
+export function biggerThanSaved({ box, saved }: PlacedShot["landed"][number]): string | undefined {
+  const past = saved && EDGES.flatMap(([is, was, way], i) => (i < 2 ? saved[i]! - box[i]! : box[i]! - saved[i]!) < 0.03 ? []
+    : [`${is} ${Math.round(box[i]! * 100)}% ${way}, where the saved one ${was} ${Math.round(saved[i]! * 100)}%`]);
+  return past?.length ? past.join(", and ") : undefined;
+}
 
 /** What laying a shot came to, for the save's result: the clips to revise it by, and anything that isn't as it was saved. */
 export function shotReport(laid: LaidShot) {
@@ -322,11 +335,13 @@ export function shotReport(laid: LaidShot) {
     shot: laid.name, from: round3(laid.from), to: round3(laid.to),
     ...(content.length && { pictures: content.map(l => ({ trackId: l.trackId, clips: l.clipIds })) }),
     ...(laid.pages.length && { page: { region: percent(laid.pages[0]!.place), shows: laid.pages.map(p => ({ from: round3(p.from), to: round3(p.to), frame: percent(p.frame), ...(p.hidden >= 0.01 && { hidden: Math.round(p.hidden * 100) }) })) } }),
-    ...(cut.length && { pageCut: cut.some(p => !p.asked) ? "The page's place is another shape than what showed there, and `hidden` is the percent of it that no longer shows. Give `show`, the part viewers must see." : "`hidden` is the percent of `show` that doesn't show: past the place's edge or under the camera." }),
+    ...(cut.length && { pageCut: cut.some(p => !p.asked) ? "The page's place is another shape than what showed there, and `hidden` is the percent of it that no longer shows. Give `show`, the part viewers must see." : "`hidden` is the percent of `show` that doesn't show: past the place's edge, under the camera or outside what viewers may see." }),
     ...(laid.cuts.length && { cuts: laid.cuts.map(c => `${c}: the video shows another layout there, so the move was left out`) }),
     ...(laid.fitted && { fitted: `the presenter sits elsewhere in this recording: ${laid.fitted.cropped ? "the camera's crop was moved" : `x ${laid.fitted.here.x}, y ${laid.fitted.here.y}, scale ${laid.fitted.here.scale} instead of ${laid.fitted.saved.x}, ${laid.fitted.saved.y}, ${laid.fitted.saved.scale}`} so they land where the shot had them` }),
     ...(laid.shared.length && { sharedTime: laid.shared.map(s => `${s.mediaId} starts at ${s.from} s: give each picture its own \`from\` to set it`) }),
     ...(laid.lengths.length && { lengths: laid.lengths.map(l => `${l.mediaId} lasts ${l.lasts} s and its place ${l.place} s`) }),
+    ...((laid.noPlace.length || laid.noTime.length) && { leftOut: [...laid.noPlace.map(id => `${id}: the shot has no more places for a picture`), ...laid.noTime.map(part => `“${part}”: this stretch is too short to show it`)] }),
+    ...(laid.landed.some(biggerThanSaved) && { bigger: laid.landed.flatMap(l => biggerThanSaved(l) ? [`${l.mediaId} ${biggerThanSaved(l)}`] : []) }),
     ...(laid.landed.some(l => l.past.length) && { past: laid.landed.filter(l => l.past.length).map(({ mediaId, past }) => `${mediaId} runs past the ${past.join(" and the ")} of the video`) }),
     ...(laid.alsoOver.length && { alsoOver: laid.alsoOver }),
     ...(laid.missing.length && { missing: `the style no longer has the design of ${laid.missing.map(m => `“${m}”`).join(", ")}, so it was left out` }),
