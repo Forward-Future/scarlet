@@ -53,8 +53,13 @@ export function scanAheadOfPasses(ctx: Ctx, projectId: string): void {
   }
   if (!recordings.length) return;
   const detector = sharedDialogueDetector(ctx);
+  // A 43-minute screen recording was read to its end beside the edit that had silenced it in its second save (2026-12-15).
+  const played = (media: MediaAsset) => {
+    const now = passRecordings(ctx, projectId);
+    return !now.length || now.some(m => m.id === media.id);
+  };
   void ctx.track((async () => {
-    for (const media of recordings) await detector.scanAhead(projectId, media);
+    for (const media of recordings) await detector.scanAhead(projectId, media, () => played(media));
   })().catch(err => {
     if (!ctx.mediaSignal(projectId).aborted) ctx.log(`[dialogue-scan] ${projectId}: reading ahead of any pass stopped: ${(err as Error).message}`);
   }), projectId);

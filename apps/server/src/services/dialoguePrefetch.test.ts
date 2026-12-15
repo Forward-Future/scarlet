@@ -187,6 +187,19 @@ it("reads a recording's pages before any pass asks, saves them for the pass, and
     scanAheadOfPasses(ctx, project.id);
     await Promise.all([...ctx.pending]);
     expect(whisper).toHaveBeenCalledTimes(4);
+
+    // An edit laid while its pages are read, that plays another recording's sound and leaves this one silent, ends it too.
+    ctx.repos.projects.update(project.id, { mediaPaused: false });
+    ctx.repos.projects.putMedia(project.id, { id: "camera", name: "camera", kind: "video", path: "camera.mov", duration: 180, hasAudio: true }, "ready");
+    whisper.mockImplementationOnce(async () => {
+      const laid = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 180 }]);
+      laid.tracks.push({ ...makeTrack("audio", "Mic"), clips: [makeMediaClip("mic", 0, 180, 0, { volume: 0 })] });
+      ctx.repos.projects.update(project.id, { head: storeVersion(ctx, project.id, laid, { parent: null }).version });
+      return { language: "en", segments: [] };
+    });
+    scanAheadOfPasses(ctx, project.id);
+    await Promise.all([...ctx.pending]);
+    expect(pages()).toEqual([{ start: 0, end: 60 }]);
   } finally {
     await app.ctx.close();
     vi.restoreAllMocks();
