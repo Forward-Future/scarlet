@@ -12,6 +12,7 @@ import { basename, dirname, extname, join, parse, posix } from "node:path";
 import type { Duplex, Readable, Writable } from "node:stream";
 import { fileInDirectoryAsync } from "./assetPath.js";
 import { AbortError, logElapsed, logReason, logRender } from "./exec.js";
+import { pictureStrips } from "./pictureStrips.js";
 
 /** The browser's program name for the log, without its folder: "Google Chrome", "msedge". */
 function chromeName(chrome: string): string {
@@ -401,8 +402,20 @@ const ASSET_MIME: Record<string, string> = {
  * the local filesystem and every other loopback/network service. Every address starts with a name only this render
  * knows, so another account on this computer can't read the files while they are served.
  */
-async function startGraphicAssetServer(rootDir: string): Promise<{ origin: string; urlFor: (fileName: string) => string; close: () => Promise<void> }> {
+async function startGraphicAssetServer(rootDir: string, ffmpegPath?: string): Promise<{ origin: string; urlFor: (fileName: string) => string; close: () => Promise<void> }> {
   const sockets = new Set<Duplex>();
+  const stopStrips = new AbortController();
+  /** Large pictures in strips (pictureStrips.ts), each made once for every browser drawing the page. */
+  const strips = new Map<string, Promise<Buffer | undefined>>();
+  const inStrips = (file: string) => {
+    const made = strips.get(file) ?? pictureStrips(file, { ffmpegPath, signal: stopStrips.signal }).catch(error => {
+      // The picture itself still draws, only slower.
+      if (!stopStrips.signal.aborted) logRender(() => `[graphics] a large picture was not cut into strips: ${logReason(error)}`);
+      return undefined;
+    });
+    strips.set(file, made);
+    return made;
+  };
   const folder = `/${randomBytes(16).toString("hex")}/`;
   let ownOrigin = "";
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -449,6 +462,13 @@ async function startGraphicAssetServer(rootDir: string): Promise<{ origin: strin
         return;
       }
       const contentType = ASSET_MIME[extname(file).toLowerCase()] ?? "application/octet-stream";
+      // Only where the page shows it as a picture: a script that fetches the file reads the file.
+      const striped = contentType === "image/png" && req.headers["sec-fetch-dest"] === "image" ? await inStrips(file) : undefined;
+      if (striped) {
+        res.writeHead(200, { "content-type": "image/svg+xml", "content-length": String(striped.length), "cache-control": "no-store" });
+        res.end(req.method === "HEAD" ? undefined : striped);
+        return;
+      }
       res.writeHead(200, { "content-type": contentType, "content-length": String(info.size), "cache-control": "no-store" });
       if (req.method === "HEAD") { res.end(); return; }
       const stream = createReadStream(file);
@@ -480,7 +500,9 @@ async function startGraphicAssetServer(rootDir: string): Promise<{ origin: strin
     origin: ownOrigin,
     urlFor: (fileName: string) => ownOrigin + folder + encodeURIComponent(fileName),
     close: async () => {
+      stopStrips.abort();
       for (const s of sockets) s.destroy();
+      await Promise.all(strips.values());
       await new Promise<void>(resolve => server.close(() => resolve()));
     },
   };
@@ -491,11 +513,11 @@ async function startGraphicAssetServer(rootDir: string): Promise<{ origin: strin
  * isolated single-tab headless Chrome instances against it, closing every browser and the server on exit or abort.
  */
 export async function withGraphicBrowsers<T>(
-  opts: GraphicPageOptions & { extraArgs?: readonly string[] },
+  opts: GraphicPageOptions & { extraArgs?: readonly string[]; ffmpegPath?: string },
   run: (browser: Browser, url: string, openBrowser: () => Promise<Browser>) => Promise<T>,
 ): Promise<T> {
   if (!existsSync(opts.htmlFile)) throw new Error(`No graphic page at ${opts.htmlFile}`);
-  const server = await startGraphicAssetServer(dirname(opts.htmlFile));
+  const server = await startGraphicAssetServer(dirname(opts.htmlFile), opts.ffmpegPath);
   const chrome = findChrome(opts.chromePath);
   const extraArgs = [`--proxy-server=${server.origin}`, "--proxy-bypass-list=<-loopback>", ...(opts.extraArgs ?? [])];
   const browsers = new Set<Browser>();

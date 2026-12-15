@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { capturePage, graphicCoverage, graphicOver, hasChrome, isPublicIp, readCaptureMeta, renderGraphic, renderGraphicStill, runCapture, startPublicWebProxy } from "./index.js";
 import { resolveFfmpeg, spawnObserver, spawnStats } from "./exec.js";
+import { pictureStrips } from "./pictureStrips.js";
 
 let dir: string;
 
@@ -392,6 +393,41 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     const failure = capturePage({ url: `http://127.0.0.1:${port}/`, width: 200, height: 100 });
     await expect(failure).rejects.toThrow(/Chrome couldn't open the page: net::ERR_CONNECTION_REFUSED/);
     await expect(failure).rejects.not.toThrow(/graphic/);
+  });
+
+  it("draws a long page's picture the same from strips, and lets the page measure and read it", async () => {
+    const plain = path.join(dir, "long-plain.png"), clear = path.join(dir, "long-clear.png");
+    for (const [file, format] of [[plain, "rgb24"], [clear, "rgba"]] as const)
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=2000x6000:d=1", "-frames:v", "1", "-pix_fmt", format, file]);
+    // A picture with room for see-through parts is served as it is: the same picture both ways.
+    expect(await pictureStrips(clear)).toBeUndefined();
+    expect((await pictureStrips(plain))!.toString("latin1").match(/<image /g)).toHaveLength(6);
+    const draw = async (name: string) => {
+      const html = path.join(dir, `${name}.html`), out = path.join(dir, `${name}-drawn.png`);
+      await fs.writeFile(html, `<!doctype html><style>body{margin:0;background:#fff}div{position:absolute;overflow:hidden}img{position:absolute;width:660px;left:-20px;top:-611px}</style>
+        <div style="left:0;top:0;width:600px;height:340px"><img src="${name}.png"></div><div style="left:610px;top:0;width:20px;height:340px"><img src="${name}.png" style="width:20px;left:0;top:0"></div>
+        <div id="read" style="left:610px;top:80px;width:30px;height:30px"></div><script>
+        const im = document.querySelector("img"); im.decode().then(() => {
+          const c = document.createElement("canvas"), g = c.getContext("2d"); c.width = c.height = 1; g.drawImage(im, 1000, 5000, 1, 1, 0, 0, 1, 1);
+          document.getElementById("read").style.background = im.naturalWidth === 2000 && im.naturalHeight === 6000 ? "rgb(" + [...g.getImageData(0, 0, 1, 1).data].slice(0, 3) + ")" : "red";
+        });</script>`);
+      const previous = spawnObserver.spawned;
+      let cuts = 0;
+      spawnObserver.spawned = child => { if (child.spawnargs.some(arg => arg.includes("split="))) cuts++; };
+      const { png, problems } = await renderGraphicStill({ htmlFile: html, width: 640, height: 340, time: 0 }).finally(() => { spawnObserver.spawned = previous; });
+      expect(problems).toEqual([]);
+      // Cut once for the two places the page shows it.
+      expect(cuts).toBe(name === "long-plain" ? 1 : 0);
+      await fs.writeFile(out, png);
+      return (await runCapture(resolveFfmpeg(), ["-v", "error", "-i", out, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])).stdout;
+    };
+    const striped = await draw("long-plain"), whole = await draw("long-clear");
+    const off = (x: number, y: number) => Math.max(...[0, 1, 2].map(c => Math.abs(striped[(y * 640 + x) * 3 + c]! - whole[(y * 640 + x) * 3 + c]!)));
+    // The seams of the strips: none shows a line across the picture.
+    const rows = Array.from({ length: 340 }, (_, y) => Array.from({ length: 600 }, (_, x) => off(x, y)).reduce((a, b) => a + b) / 600);
+    expect(Math.max(...rows)).toBeLessThan(6);
+    expect(off(625, 95)).toBeLessThanOrEqual(2);
+    expect([...whole.subarray((95 * 640 + 625) * 3, (95 * 640 + 625) * 3 + 3)]).not.toEqual([255, 255, 255]);
   });
 
   it("draws one moment at the page's own size when no width is asked", async () => {
