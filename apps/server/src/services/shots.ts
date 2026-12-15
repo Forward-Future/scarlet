@@ -34,8 +34,9 @@ const FACE_WAIT_SECONDS = 60;
 /** Where the presenter usually sits in a recording, or why Scarlet can't say yet: it is still looking, or it couldn't look. */
 interface Presenter { face?: ShotBox; unknown?: "looking" | "failed" }
 
-async function presenter(ctx: Ctx, media: MediaAsset & { projectId: string }, waitMs: number, signal?: AbortSignal): Promise<Presenter> {
-  const stretches = faceStretches(media.duration ?? 0);
+/** `quick` looks at the middle minute alone, enough to tell a camera from a screen. */
+async function presenter(ctx: Ctx, media: MediaAsset & { projectId: string }, quick: boolean, waitMs: number, signal?: AbortSignal): Promise<Presenter> {
+  const minutes = faceStretches(media.duration ?? 0), stretches = quick ? [minutes[minutes.length >> 1]!] : minutes;
   const read = await Promise.all(stretches.map(async s => {
     const found = await faces(ctx, media, s, { waitMs, signal });
     return { done: found.done, error: found.error, spans: found.spans.map(p => ({ ...p, start: Math.max(p.start, s.from), end: Math.min(p.end, s.to) })).filter(p => p.end > p.start) };
@@ -56,11 +57,12 @@ async function recordings(ctx: Ctx, timeline: Timeline, media: readonly (MediaAs
     .sort((a, b) => (played.get(b.id) ?? 0) - (played.get(a.id) ?? 0));
   const looked = new Map<string, Presenter>(), until = Date.now() + (body.wait ?? FACE_WAIT_SECONDS) * 1000;
   // Which recording is the camera is read from this, so what isn't known yet is never taken for nobody there.
-  const look = async (m: MediaAsset & { projectId: string }): Promise<Presenter> => {
-    let found = looked.get(m.id);
+  const look = async (m: MediaAsset & { projectId: string }, quick = false): Promise<Presenter> => {
+    const key = `${m.id} ${quick}`;
+    let found = looked.get(key);
     if (!found) {
-      found = await presenter(ctx, m, Math.max(0, until - Date.now()), signal).catch((error: unknown): Presenter => { signal?.throwIfAborted(); ctx.log(`[shots] ${m.id}: no face read: ${clip(errorMessage(error))}`); return { unknown: "failed" }; });
-      looked.set(m.id, found);
+      found = await presenter(ctx, m, quick, Math.max(0, until - Date.now()), signal).catch((error: unknown): Presenter => { signal?.throwIfAborted(); ctx.log(`[shots] ${m.id}: no face read: ${clip(errorMessage(error))}`); return { unknown: "failed" }; });
+      looked.set(key, found);
     }
     if (found.unknown === "looking") throw conflict("still_looking", `Scarlet is still finding where the presenter sits in “${m.name}”, so nothing was kept. It carries on looking: ask again in a minute.`);
     return found;
@@ -70,13 +72,14 @@ async function recordings(ctx: Ctx, timeline: Timeline, media: readonly (MediaAs
     return id;
   };
   let camera = named(body.camera, "camera");
-  const screen = named(body.screen, "screen"), unread: string[] = [];
-  if (!camera) for (const m of here.filter(m => m.id !== screen)) {
-    const found = await look(m);
+  const screen = named(body.screen, "screen"), unread = new Set<string>();
+  // Nobody in shot at the first look at any of them: look at more.
+  for (const quick of [true, false]) if (!camera) for (const m of here.filter(m => m.id !== screen)) {
+    const found = await look(m, quick);
     if (found.face) { camera = m.id; break; }
-    if (found.unknown) unread.push(`“${m.name}” (${m.id})`);
+    if (found.unknown) unread.add(`“${m.name}” (${m.id})`);
   }
-  if (!camera && unread.length) throw badRequest("name_the_camera", `Scarlet couldn't look for the presenter in ${unread.join(" and ")}. Say which recording they are in with \`camera\`, and which is of the screen with \`screen\`.`);
+  if (!camera && unread.size) throw badRequest("name_the_camera", `Scarlet couldn't look for the presenter in ${[...unread].join(" and ")}. Say which recording they are in with \`camera\`, and which is of the screen with \`screen\`.`);
   const length = media.find(m => m.id === camera)?.duration ?? 0, sits = camera ? await look(media.find(m => m.id === camera)!) : undefined;
   return { camera, screen: screen ?? here.find(m => m.id !== camera && (!camera || (m.duration ?? 0) >= length / 2))?.id, face: sits?.face, unread: !!sits?.unknown };
 }

@@ -22,10 +22,12 @@ const video = (): Timeline => ({ ...emptyTimeline("prj"), tracks: [
   { ...makeTrack("video", "Screen", "t_scr"), clips: [makeMediaClip("scr", 0, 45, 0, { id: "s1" }), makeMediaClip("scr", 45, 80, 45, { id: "s2" })] },
   { ...makeTrack("video", "Camera", "t_cam"), clips: [makeMediaClip("cam", 0, 80, 0, { id: "c1" })] },
 ] });
+const read: string[] = [];
 function shots(areas?: RecordingAreas["areas"], reading: object = { done: true }) {
+  read.length = 0;
   const client = {
     activeStyleGuides: async () => ({ styleGuides: [{ id: "sg", name: "house", graphics: [], shots: [beside, corner] }] }),
-    get: async (path: string) => ({ ...reading, spans: path.includes("/cam/") ? [{ track: 1, start: 0, end: 600, box: face, eyes: [0.5, 0.3], confidence: 1 }] : [] }),
+    get: async (path: string) => (read.push(path.match(/media\/(\w+)\/faces/)![1]!), { ...reading, spans: path.includes("/cam/") ? [{ track: 1, start: 0, end: 600, box: face, eyes: [0.5, 0.3], confidence: 1 }] : [] }),
   } as unknown as ScarletClient;
   return createShots({ client, projectId: "prj", recordingAreas: async () => ({ done: true, areas: areas ?? [], unset: [] }) });
 }
@@ -38,6 +40,8 @@ it("fills the page's place with the part asked for, over a cut in the footage, a
   expect(pages(laid).map(area)).toEqual([[20, 20, 60, 80], [20, 20, 60, 80]]);
   expect(shotReport(laid)).toMatchObject({ shot: "Page beside me", from: 40, to: 50, page: { region: [0, 0, 66.7, 100], shows: [{ from: 40, to: 50, frame: [20, 20, 60, 80] }] } });
   expect(shotReport(laid)).not.toHaveProperty("pageCut");
+  // One minute of each tells the camera from the screen. Only the camera is looked at further.
+  expect([read.filter(m => m === "scr").length, read.filter(m => m === "cam").length]).toEqual([1, 6]);
 });
 
 it("keeps the part asked for clear of the camera in the corner", async () => {

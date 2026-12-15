@@ -13,7 +13,7 @@ const ShotPlace = z.object({
   shot: z.string().trim().min(1).describe("A saved shot's name or id"),
   from: z.number().finite().nonnegative().describe("TIMELINE seconds. An edge near a cut lands on it"),
   to: z.number().finite().positive(),
-  camera: z.string().optional().describe("The recording the presenter is in, only when Scarlet asks"),
+  camera: z.string().optional().describe("The recording the presenter is in. Left out, Scarlet looks for them in each recording playing there"),
   screen: z.string().optional().describe("The screen recording, only when Scarlet asks"),
   show: percentBox.optional().describe("In a shot with the screen recording in it: the part of its picture viewers must see, [left, top, right, bottom] in percent, as in timeline_framing. It fills the page's place, clear of a camera over it. Left out: what the recording shows there now. For several parts in turn, add `framing` to the same call, each with the page's place as its `region`"),
   moveIn: z.boolean().optional().describe("Whether it plays its move in, or cuts straight to where it settles. Left out: it moves from the framing the move was made for and cuts from another layout"),
@@ -143,11 +143,15 @@ export function createShots(deps: ShotsDeps) {
     throw new Error(`There is no saved shot called “${ref}”. ${known.length ? `Saved: ${known.join(", ")}.` : "None are saved yet."}`);
   };
 
-  /** Where the presenter usually sits in a recording, from the same few minutes of it every time. Undefined with no one face in it, or when it couldn't be read. */
-  const face = (media: MediaAsset): Promise<ShotBox | undefined> => {
-    let known = faces.get(media.id);
+  /**
+   * Where the presenter usually sits in a recording, from the same few minutes of it every time. Undefined with no one face
+   * in it, or when it couldn't be read. `quick` looks at the middle one alone, enough to tell a camera from a screen.
+   */
+  const face = (media: MediaAsset, quick = false): Promise<ShotBox | undefined> => {
+    const minutes = faceStretches(media.duration ?? 0), stretches = quick ? [minutes[minutes.length >> 1]!] : minutes, key = `${media.id} ${stretches.length}`;
+    let known = faces.get(key);
     if (!known) {
-      const stretches = faceStretches(media.duration ?? 0), wait = left(30, 90);
+      const wait = left(30, 90);
       known = Promise.all(stretches.map(s => client.get<FaceReading>(
         `/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(media.id)}/faces?from=${s.from.toFixed(3)}&to=${s.to.toFixed(3)}&wait=${wait}`)
         .then(r => ({ ...r, spans: r.spans.map(p => ({ ...p, start: Math.max(p.start, s.from), end: Math.min(p.end, s.to) })).filter(p => p.end > p.start) }))))
@@ -159,12 +163,12 @@ export function createShots(deps: ShotsDeps) {
           return usualFace(read.flatMap(r => r.spans), stretches.reduce((n, s) => n + s.to - s.from, 0));
         })
         .catch(error => {
-          faces.delete(media.id);
+          faces.delete(key);
           if (error instanceof StillWorking) throw error;
           deps.unavailableOnce?.(`the presenter's place in ${media.id}`, error);
           return undefined;
         });
-      faces.set(media.id, known);
+      faces.set(key, known);
     }
     return known;
   };
@@ -180,8 +184,11 @@ export function createShots(deps: ShotsDeps) {
     if (needs("camera") && !camera) {
       if (open.length === 1) camera = open[0];
       else if (open.length > 1) {
-        const with_ = (await Promise.all(open.map(async id => await face(media.get(id)!) ? id : undefined))).filter((id): id is string => !!id);
-        if (with_.length === 1) camera = with_[0];
+        const showing = async (quick: boolean) => (await Promise.all(open.map(async id => await face(media.get(id)!, quick) ? id : undefined))).filter((id): id is string => !!id);
+        let found = await showing(true);
+        // Nobody in shot at that minute of any of them: look at more.
+        if (!found.length) found = await showing(false);
+        if (found.length === 1) camera = found[0];
       }
     }
     if (needs("screen") && !screen) {
