@@ -37,6 +37,7 @@ export * from "./fcpxml.js";
 export * from "./premiere.js";
 export * from "./splitJoin.js";
 export * from "./multicam.js";
+export * from "./shots.js";
 export * from "./ass.js";
 
 export { isProjectReference } from "./projectReference.js";

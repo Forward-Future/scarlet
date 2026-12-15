@@ -175,6 +175,8 @@ const ClipBase = z.object({
   pictureLayer: z.number().int().optional(),
   /** Free-form label shown in the UI. */
   label: z.string().optional(),
+  /** The saved shot that laid this clip and which of its layers it is, so laying one there again takes its place. */
+  shot: z.object({ id: Id, layer: z.number().int().nonnegative() }).optional(),
   /** Soft-disable without removing. */
   enabled: z.boolean().default(true),
 });

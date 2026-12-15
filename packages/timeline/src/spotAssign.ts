@@ -189,7 +189,7 @@ function clipEditContext(tl: Timeline, layers: ReturnType<typeof propertyEditLay
       if (right <= left && clip.id !== target.id) return [];
       const properties: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(clip)) {
-        if (["id", "label", "timelineIn", "timelineOut", "sourceIn", "sourceOut"].includes(key)) continue;
+        if (["id", "label", "shot", "timelineIn", "timelineOut", "sourceIn", "sourceOut"].includes(key)) continue;
         const group = propertyGroups.get(key);
         if (group && (clip.id !== target.id || !groups.has(group))) continue;
         properties[key] = key === "words" && clip.kind === "caption"

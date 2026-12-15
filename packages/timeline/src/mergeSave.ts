@@ -100,7 +100,7 @@ function laidOver(base: Timeline, next: Timeline) {
   const captions: TimeRange[] = [], picture: TimeRange[] = [], sounds: TimeRange[] = [];
   const before = clipsById(base), after = clipsById(next);
   const recordings = new Set([...before.values()].flatMap(({ clip }) => clip.kind === "media" ? [clip.mediaId] : []));
-  const seen = (clip: Clip) => Object.fromEntries(Object.entries(clip).filter(([key]) => !["id", "label", "effects", ...SOUND].includes(key)));
+  const seen = (clip: Clip) => Object.fromEntries(Object.entries(clip).filter(([key]) => !["id", "label", "shot", "effects", ...SOUND].includes(key)));
   const whole = { start: 0, end: timelineDuration(next) };
   for (const id of new Set([...before.keys(), ...after.keys()])) {
     const was = before.get(id), now = after.get(id);
