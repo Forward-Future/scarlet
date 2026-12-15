@@ -159,8 +159,8 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
 
   tool(
     "project_get",
-    "Get the project: settings, its files (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, where it came from, status when it isn't ready, and HDR/Log/colour tags — Scarlet already tone-maps HDR to SDR and converts known camera Log), the graphics Scarlet drew that the video plays (graphic_get reads one) and how many it doesn't, the head version, duration, tracks, workspace counts, and otherVersions when the project has several mixes (editing: true while an edit run is active — never treat an editing mix as finished). editContext holds the task's selection, change/cut index, and note IDs. Use timeline_get for clips, and edits_list, mix_list, tasks_list or scarlet_status for full detail.",
-    { drafts: z.boolean().optional().describe("Also list the drawn graphics no clip plays: earlier takes, and any not placed yet") },
+    "Get the project: settings, its files (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, where it came from, status when it isn't ready, and HDR/Log/colour tags — Scarlet already tone-maps HDR to SDR and converts known camera Log), the drawn graphics it plays (graphic_get reads one), the head version, duration, tracks, workspace counts, and otherVersions when the project has several mixes (editing: true while an edit run is active — never treat an editing mix as finished). editContext holds the task's selection, change/cut index, and note IDs. Use timeline_get for clips, and edits_list, mix_list, tasks_list or scarlet_status for full detail.",
+    { drafts: z.boolean().optional().describe("Also list drawn graphics no clip plays") },
     async ({ drafts }) => {
       const asked = nextBaseAsk();
       const [detail, branchList, ws] = await Promise.all([
