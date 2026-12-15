@@ -24,6 +24,11 @@ const BUNDLE_DIR_EXTS = new Set([
   ".xcworkspace",
 ]);
 
+export function visibleVideoDirectory(name: string) {
+  const lower = name.toLowerCase();
+  return !name.startsWith(".") && !IGNORED_DIRS.has(lower) && !BUNDLE_DIR_EXTS.has(extname(lower));
+}
+
 const MAX_DEPTH = 6;
 const MAX_ENTRIES_PER_FOLDER = 5_000;
 
@@ -86,8 +91,7 @@ export function scanVideoFolder(root: string, library: string, signal?: AbortSig
       // Ordinary directories need no stat. Resolve links before deciding whether to descend.
       const info = linked || entry.isFile() ? await stat(target).catch(skipped) : null;
       if (entry.isDirectory() || (linked && info?.isDirectory())) {
-        const lower = entry.name.toLowerCase();
-        if (!IGNORED_DIRS.has(lower) && !BUNDLE_DIR_EXTS.has(extname(lower))) subdirs.push(target);
+        if (visibleVideoDirectory(entry.name)) subdirs.push(target);
       } else if (info?.isFile()) {
         yield { name: entry.name, realPath: target, info };
       }

@@ -596,6 +596,49 @@ function deviceRequest(local: { baseUrl: string; token: string }, path: string, 
   });
 }
 
+it("browses one shared level at a time and copies only the chosen video over the link", async () => {
+  const { laptop, studio } = await paired();
+  const { ffmpeg } = await import("../render/ffmpeg.js");
+  const { project } = await laptop.client.createProject({ name: "Selected takes" });
+  const remote = laptop.remote(studio.links);
+  const folder = await realpath(await mkdtemp(join(tmpdir(), "takes-")));
+  clean.push(() => rm(folder, { recursive: true, force: true }));
+  await mkdir(join(folder, "Interview"));
+  await writeFile(join(folder, "Notes.txt"), "private");
+  await mkdir(join(folder, ".hidden"));
+  if (process.platform !== "win32") await symlink(studio.root, join(folder, "Link"));
+  const original = join(folder, "Interview", "Selected.mp4");
+  await ffmpeg(["-f", "lavfi", "-i", "color=size=160x90:d=1", "-c:v", "libx264", "-y", original]);
+  const bytes = await readFile(original);
+  await writeFile(join(folder, "Interview", "Other.mp4"), bytes);
+  await expect(remote.libraryMedia("root")).rejects.toThrow();
+  const editor = new ScarletClient({ baseUrl: studio.baseUrl, token: editorToken(studio.ctx) });
+  await expect(studio.client.updateSettings({ videoBrowsing: "computer" })).rejects.toThrow();
+  await editor.updateSettings({ videoBrowsing: "folders", remoteVideoFolders: [folder] });
+  const roots = await remote.libraryMedia("root");
+  expect(JSON.stringify(roots)).not.toContain(folder);
+  const shared = roots.directories!.find(d => d.name.startsWith("takes-"))!;
+  const listing = await remote.libraryMedia(shared.id);
+  expect(listing.directories?.map(d => d.name)).toEqual(["Interview"]);
+  expect(listing.folderVideos).toEqual([]);
+  const videos = await remote.libraryMedia(listing.directories![0]!.id);
+  const selected = videos.folderVideos!.find(v => v.name === "Selected.mp4")!;
+  expect((await fetch(remote.folderVideoFrameUrl(selected.id, 320, 0))).status).toBe(200);
+  const result = await deviceRequest(laptop, "/receive", "POST", { source: studio.links.id, projectId: project.id,
+    videos: [{ source: "folder", id: selected.id, importId: crypto.randomUUID() }] });
+  expect(result.status).toBe(202);
+  await vi.waitFor(() => expect(laptop.ctx.repos.projects.listMedia(project.id).map(m => m.name)).toEqual(["Selected.mp4"]), { timeout: 10000 });
+  expect(await readFile(original)).toEqual(bytes);
+  await editor.updateSettings({ remoteVideoFolders: [] });
+  await expect(remote.libraryMedia(shared.id)).rejects.toThrow();
+  await expect(remote.checkFolderVideo(selected.id)).rejects.toThrow();
+  await editor.updateSettings({ videoBrowsing: "computer" });
+  expect((await remote.libraryMedia("root")).directories?.some(d => d.name === "Home")).toBe(true);
+  await editor.updateSettings({ videoBrowsing: "off" });
+  await expect(remote.libraryMedia("root")).rejects.toThrow();
+  await expect(remote.checkFolderVideo(selected.id)).rejects.toThrow();
+}, 20000);
+
 it.each([false, true])("keeps sending the other videos when a queued folder recording disappears (partial refresh %s)", async refresh => {
   const { laptop, studio } = await paired();
   const { ffmpeg } = await import("../render/ffmpeg.js");
