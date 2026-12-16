@@ -67,8 +67,27 @@ interface Found {
   left: Set<string>;
   /** Words shortened to fit their card. */
   short: Set<string>;
+  /** What a row left out, and what it was read from. */
+  filled: Set<string>;
 }
-const empty = (): Found => ({ left: new Set(), short: new Set() });
+const empty = (): Found => ({ left: new Set(), short: new Set(), filled: new Set() });
+
+/**
+ * A list's item with what it needs from what it says: its stretch from two ends beside the rest, and its title from the
+ * sentence about it. A save went back whole for a row of `{kind, from, to, summary}` (2026-12-16). What kind of edit it
+ * is stays the model's to say.
+ */
+function rowOf(shape: z.ZodRawShape, value: Record<string, unknown>, found: Found, path: string): Record<string, unknown> {
+  const row = { ...value }, needs = (name: string) => row[name] === undefined && !!shape[name] && !shape[name]!.isOptional();
+  const ends = needs("range") ? ENDS.find(pair => pair.every(end => !shape[end] && row[end] !== undefined)) : undefined, range = ends && { start: row[ends[0]], end: row[ends[1]] };
+  if (range && shape.range!.safeParse(range).success) {
+    row.range = range;
+    for (const end of ends!) delete row[end];
+    found.filled.add(`${path}.range from its ${list(ends!)}`);
+  }
+  if (needs("label") && shape.summary && typeof row.summary === "string") { row.label = row.summary; found.filled.add(`${path}.label from its summary`); }
+  return row;
+}
 
 /** The value with its words as its schema takes them, and in `found` what of it the schema has no room for. */
 function reading(type: z.ZodTypeAny, value: unknown, found: Found, path = ""): unknown {
@@ -100,9 +119,10 @@ function reading(type: z.ZodTypeAny, value: unknown, found: Found, path = ""): u
         return type.safeParse(stretch).success ? stretch : value;
       }
       if (!isRecord(value)) return value;
+      const row = path.endsWith("[]") ? rowOf(shape, value, found, path) : value;
       const drops = def.unknownKeys === "strip" && (def.catchall?._def as Def | undefined)?.typeName === "ZodNever";
-      const meant = (key: string) => shape[key] ? undefined : Object.keys(INSIDE).find(name => INSIDE[name] === key && shape[name] && value[name] === undefined);
-      return Object.fromEntries(Object.entries(value).map(([given, held]) => {
+      const meant = (key: string) => shape[key] ? undefined : Object.keys(INSIDE).find(name => INSIDE[name] === key && shape[name] && row[name] === undefined);
+      return Object.fromEntries(Object.entries(row).map(([given, held]) => {
         const key = path && meant(given) || given;
         const at = path ? `${path}.${key}` : key;
         if (shape[key]) return [key, reading(shape[key]!, held, found, at)];
@@ -140,7 +160,9 @@ export function readArguments(tool: string, parameters: z.ZodTypeAny, given: Rec
   }
   for (const key of Object.keys(args)) {
     if (shape[key] || args[key] === undefined || args[key] === null) continue;
-    for (const name of SAME.find(row => row.includes(key)) ?? []) {
+    // agy writes its own arguments with a capital, and copied it here: `{"Name": "timeline_propose"}`.
+    const small = key.charAt(0).toLowerCase() + key.slice(1);
+    for (const name of small !== key && shape[small] ? [small] : SAME.find(row => row.includes(small)) ?? []) {
       const fit = open(name) && fitting(shape[name]!, args[key]);
       if (fit) { take([key], name, fit.value); break; }
     }
@@ -165,7 +187,8 @@ export function readArguments(tool: string, parameters: z.ZodTypeAny, given: Rec
   }
   if (took.length) notes.unshift(`Read ${list(took)}.`);
 
-  const found = empty(), read = reading(parameters, args, found) as Record<string, unknown>, { left, short } = found;
+  const found = empty(), read = reading(parameters, args, found) as Record<string, unknown>, { left, short, filled } = found;
+  if (filled.size) notes.push(`Took ${list([...filled])}.`);
   if (short.size) notes.push(`Shortened ${list([...short])}: that is what there is room for.`);
   if (left.size) notes.push(`${tool} has no ${list([...left])}, so ${left.size > 1 ? "those were" : "that was"} left out.` +
     ([...left].some(name => shape[name] === undefined && !/[.[]/.test(name)) ? ` It takes ${list(Object.keys(shape))}.` : ""));

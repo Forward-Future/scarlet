@@ -38,6 +38,12 @@ const CALL_LEAD = "Calls one of Scarlet's tools listed below by its name, with i
 const NAMED = ["name", "Name", "tool", "Tool", "toolName", "ToolName", "tool_name"];
 const GIVEN = ["arguments", "Arguments", "args", "Args", "params", "Params", "parameters", "Parameters", "input"];
 
+/** What a call to `tool_help` asks for, under whatever name it gives them: `{"Name": …}` was sent back for a second try (2026-12-16). */
+function helpAsMeant(given: Record<string, unknown>): Record<string, unknown> {
+  const names = [...NAMED, "names", "Names", "tools", "Tools"].flatMap(key => given[key]).filter((name): name is string => typeof name === "string" && !!name.trim());
+  return names.length > 1 ? { names } : names.length ? { name: names[0] } : given;
+}
+
 /** A call's arguments as given, or written out as text, as agy writes its own. */
 function asObject(value: unknown): Record<string, unknown> | undefined {
   if (isSchema(value)) return value;
@@ -217,6 +223,7 @@ export function listToolsBriefly(server: McpServer, maxChars = DEFAULT_RESULT_CH
 
   const called = handlers.get("tools/call") as CallTool;
   handlers.set("tools/call", (async (request: Parameters<CallTool>[0], extra: unknown) => {
+    if (request.params.name === TOOL_HELP) return called({ ...request, params: { ...request.params, arguments: helpAsMeant(request.params.arguments ?? {}) } }, extra);
     if (request.params.name !== TOOL_CALL) return called(request, extra);
     const { name, args } = callAsMeant(request.params.arguments ?? {});
     const through = (name: string) => called({ ...request, params: { ...request.params, arguments: { name, arguments: args } } }, extra);

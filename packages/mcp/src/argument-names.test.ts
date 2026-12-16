@@ -33,6 +33,8 @@ describe("arguments named another way", () => {
     ["a stretch for ripple cuts", propose, { description: "x", intent: "requested", ops: [{ op: "rippleDelete" }], start: 2, end: 9 },
       { description: "x", intent: "requested", ops: [{ op: "rippleDelete" }], range: { start: 2, end: 9 } }, "Read start and end as range."],
     ["a progress note's words", z.object({ text: z.string().min(1), stage: z.string().optional() }), { message: "Placed the posts", stage: "Visuals" }, { text: "Placed the posts", stage: "Visuals" }, "Read message as text."],
+    ["a name written with a capital", z.object({ name: z.string().optional(), names: z.array(z.string()).optional() }), { Name: "timeline_propose" }, { name: "timeline_propose" }, "Read Name as name."],
+    ["another name written with a capital", transcript, { Start: 1710, End: 1755 }, { from: 1710, to: 1755 }, "Read Start as from and End as to."],
     ["the one recording of a list", z.object({ mediaIds: z.array(z.string()).optional() }), { mediaId: "med_1" }, { mediaIds: ["med_1"] }, "Read mediaId as mediaIds."],
   ])("reads %s", (_name, schema, given, args, note) => {
     expect(readArguments("tool", schema, given)).toEqual({ args, note });
@@ -99,6 +101,20 @@ describe("arguments named another way", () => {
     expect(readArguments("timeline_first_cut", keep, { keep: [[12, 48]] }).args).toEqual({ keep: [[12, 48]] });
     const cuts = z.object({ cuts: z.array(z.object({ index: z.number(), start: z.number(), end: z.number(), reason: z.string() })) });
     expect(readArguments("dialogue_revise_cut", cuts, { cuts: [[12, 48]] }).args).toEqual({ cuts: [[12, 48]] });
+  });
+
+  it("reads a row of a save by what it says, and tells what it took from where", () => {
+    const save = z.object({ timelineEdits: z.array(z.object({ kind: z.enum(["move", "graphic", "other"]), label: z.string().max(180), range: z.object({ start: z.number(), end: z.number() }),
+      summary: z.string().max(400).optional(), reason: z.string().optional(), check: z.string().optional() })).optional() });
+    const read = (row: Record<string, unknown>) => { const { args, note } = readArguments("timeline_propose", save, { timelineEdits: [row] }); return [(args.timelineEdits as unknown[])[0], note, save.safeParse(args).success]; };
+    // As a finished edit had one sent back (2026-12-16).
+    expect(read({ kind: "graphic", from: 355.29, to: 391.12, summary: "Showed the posts", check: "Verify both" })).toEqual([
+      { kind: "graphic", range: { start: 355.29, end: 391.12 }, label: "Showed the posts", summary: "Showed the posts", check: "Verify both" },
+      "Took timelineEdits[].range from its from and to and timelineEdits[].label from its summary.", true]);
+    // What kind of edit it is, or what it did, is never guessed, and a row that has all it needs is as given.
+    expect(read({ start: 313.3, end: 321.6, summary: "Placed the sponsor segue" })[2]).toBe(false);
+    expect(read({ kind: "move", from: 1, to: 2 })[2]).toBe(false);
+    expect(read({ kind: "move", label: "Segue", range: { start: 1, end: 2 }, summary: "Moved it" })).toEqual([{ kind: "move", label: "Segue", range: { start: 1, end: 2 }, summary: "Moved it" }, undefined, true]);
   });
 
   it("shortens words too long for their card at a sentence or a word, and says so", () => {

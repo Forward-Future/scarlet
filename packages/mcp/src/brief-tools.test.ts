@@ -181,10 +181,14 @@ describe("brief tools", () => {
       const unknownFirst = await help({ names: [...Array.from({ length: 8 }, (_, i) => `nothing_${i}`), "timeline_at"] });
       expect(unknownFirst.isError).toBeFalsy();
       expect(textOf(unknownFirst)).toMatch(/Not read in this call, to ask for next: timeline_at\.$/);
-      for (const args of [{}, { name: "timeline_at", names: ["timeline_at"] }]) {
-        const wrong = await help(args);
-        expect(wrong.isError).toBe(true);
-        expect(textOf(wrong)).toBe("Give either name, for one tool, or names, for several.");
+      const wrong = await help({});
+      expect(wrong.isError).toBe(true);
+      expect(textOf(wrong)).toBe("Give either name, for one tool, or names, for several.");
+      // Asked for under another name, or under both, it is still plain which tools are wanted (2026-12-16).
+      for (const args of [{ Name: "timeline_at" }, { toolName: "scarlet/timeline_at" }, { Names: ["timeline_at"] }, { name: "timeline_at", names: ["timeline_at"] }]) {
+        const read = await help(args);
+        expect(read.isError, JSON.stringify(args)).toBeFalsy();
+        expect(textOf(read)).toBe(at);
       }
     } finally {
       await gemini.close();
