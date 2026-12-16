@@ -130,6 +130,13 @@ it("says when each line of a picture the model will show is read, from where its
       { mark: [0.1, 0.26, 0.6, 0.31, 2.5, 4.4], words: "the government to disclose" },
       { mark: [0.1, 0.32, 0.4, 0.37, 4.5, 5.4], words: "recent finds." }] });
     expect(sentFile).toContain("a page");
+    // Words nobody reads are placed too, alone or beside what is read.
+    const placed = JSON.parse(textOf(await ok(c, "screen_reading", { picture: "page.png", locate: ["Engaged with the", "nowhere"] })));
+    expect(placed).toEqual({ picture: { path: "page.png", width: 1600, height: 900, lines: 3 }, quotes: [
+      { text: "Engaged with the", matches: [[[0.291, 0.2, 0.52, 0.25], [0.1, 0.26, 0.158, 0.31]]] }, { text: "nowhere", matches: [] }] });
+    const both = JSON.parse(textOf(await ok(c, "screen_reading", { picture: "page.png", from: 5, to: 12, locate: ["recent finds"] })));
+    expect([both.quotes, both.marks]).toEqual([[{ text: "recent finds", matches: [[[0.1, 0.32, 0.377, 0.37]]] }], read.marks]);
+    expect(textOf(await c.callTool({ name: "screen_reading", arguments: { locate: ["recent finds"] } }) as never)).toContain("screen_text");
     const elsewhere = JSON.parse(textOf(await ok(c, "screen_reading", { picture: "page.png", from: 0, to: 5.4 })));
     expect(elsewhere).toMatchObject({ marks: [], text: lines.map(l => ({ text: l.text, box: l.box })) });
     expect(textOf(await c.callTool({ name: "screen_reading", arguments: { picture: "../page.png" } }) as never)).not.toContain("marks");

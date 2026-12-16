@@ -4,9 +4,9 @@
  * Passes measured this by hand, from the words' times and boxes guessed off a frame: a mark ran five to eight seconds
  * ahead where the speaker starts a sentence again, and sat half a line low (2026-12-15). The words heard are lined up
  * with the picture's own text here, a repeated line comes back once for each time it is said, and a line's ends are
- * where its letters are.
+ * where its letters are. Words the speaker never says are placed the same way, for a mark on them.
  */
-import { round2, round3 } from "./analysis.js";
+import { round2 } from "./analysis.js";
 import { tokens } from "./screen-reading.js";
 import type { TimelineWord } from "./timeline-perception.js";
 
@@ -52,7 +52,7 @@ function linesBefore(lines: readonly PictureLine[], aspect: number) {
 }
 
 /** A line's words with where each starts and ends across the picture. Letters with no measured place are spread evenly. */
-function placed(line: PictureLine): Array<{ token: string; from: number; to: number }> {
+export function wordPlaces(line: PictureLine): Array<{ token: string; from: number; to: number }> {
   const { text, box, at } = line, n = Math.max(1, text.length), known = at?.length === text.length ? at : undefined;
   const middleOf = (i: number) => known ? known[i]! : (i + 0.5) / n;
   // A letter's place is its middle, so a word's edge is halfway to the letter beside it.
@@ -161,13 +161,19 @@ function withoutStrays(pairs: Pair[], said: ReadonlyArray<{ token: string; word:
   return kept.slice(first !== undefined && first < to && stray(kept.slice(0, first), first) ? first : 0, to);
 }
 
-/** Every line of a picture each time it is read aloud, in the order it is said. `aspect` is the picture's width over its height. */
-export function readAloud(words: readonly Heard[], lines: readonly PictureLine[], aspect: number): LineRead[] {
+/** A box as told: in steps of a small part of its line's height, which on a page many screens tall is a few hundred thousandths of it. */
+function told(box: Box): Box {
+  const steps = 10 ** Math.min(5, Math.max(3, Math.ceil(-Math.log10(Math.max(1e-6, box[3] - box[1]) * 0.04))));
+  return box.map(n => Math.round(n * steps) / steps) as Box;
+}
+
+/** A picture's words in reading order, each with those that can come before it. */
+function pageWords(lines: readonly PictureLine[], aspect: number): Token[] {
   const before = linesBefore(lines, aspect);
   const page: Token[] = [], first: number[] = [], last: number[] = [];
   lines.forEach((line, i) => {
     first.push(page.length);
-    for (const word of placed(line)) page.push({ ...word, line: i, before: page.length > first[i]! ? [page.length - 1] : [] });
+    for (const word of wordPlaces(line)) page.push({ ...word, line: i, before: page.length > first[i]! ? [page.length - 1] : [] });
     last.push(page.length - 1);
   });
   // A line's first word follows the last one of each line that can run on to it, and of the one before that when a line holds no words.
@@ -179,7 +185,59 @@ export function readAloud(words: readonly Heard[], lines: readonly PictureLine[]
   const place = new Map<number, number>(), sorted: Token[] = [];
   for (const i of order) for (let p = first[i]!; p <= last[i]!; p++) { place.set(p, sorted.length); sorted.push(page[p]!); }
   for (const token of sorted) token.before = token.before.map(q => place.get(q)!);
+  return sorted;
+}
 
+/** The most places of one phrase told: past these it is a word all over the page. */
+const MOST_PLACES = 3;
+
+/**
+ * Where words stand in a picture, said aloud or not: each place a box for each line it runs over, in fractions of the
+ * picture. A pass put marks on words the speaker doesn't read by eye, and on four cards they began and ended inside a
+ * word (2026-12-15). A word the reader got a letter wrong in counts only where the phrase stands nowhere as written.
+ */
+export function placesOf(phrase: string, lines: readonly PictureLine[], aspect: number): Box[][] {
+  const page = pageWords(lines, aspect), want = tokens(phrase);
+  const after = page.map(() => [] as number[]);
+  page.forEach((word, p) => { for (const q of word.before) after[q]!.push(p); });
+  interface Path { words: number[]; misread: number }
+  const known = new Map<number, Path | undefined>();
+  /** The page's words from `p` on that hold the phrase from its word `k` to its end. */
+  const follow = (k: number, p: number): Path | undefined => {
+    const key = k * page.length + p;
+    if (known.has(key)) return known.get(key);
+    let best: Path | undefined;
+    const take = (used: number, words: number[], misread: number) => {
+      if (k + used === want.length) { if (!best || misread < best.misread) best = { words, misread }; return; }
+      for (const q of after[words.at(-1)!]!) {
+        const rest = follow(k + used, q);
+        if (rest && (!best || misread + rest.misread < best.misread)) best = { words: [...words, ...rest.words], misread: misread + rest.misread };
+      }
+    };
+    // The reader can run words together, "1024-BitRSA", or part one, "10 24".
+    for (let n = 1; n <= 3 && k + n <= want.length; n++) {
+      const same = alike(want.slice(k, k + n).join(""), page[p]!.token);
+      if (same > 0) take(n, [p], same === SAME ? 0 : 1);
+    }
+    for (const q of after[p]!) if (page[q]!.line === page[p]!.line && page[p]!.token + page[q]!.token === want[k]) take(1, [p, q], 0);
+    known.set(key, best);
+    return best;
+  };
+  const found = want.length ? page.flatMap((_, p) => follow(0, p) ?? []) : [], least = Math.min(...found.map(f => f.misread));
+  return found.filter(f => f.misread === least && least <= Math.max(1, want.length / 4)).slice(0, MOST_PLACES).map(({ words }) => {
+    const boxes: Array<{ line: number; box: Box }> = [];
+    for (const word of words.map(p => page[p]!)) {
+      const open = boxes.at(-1);
+      if (open?.line === word.line) open.box[2] = word.to;
+      else boxes.push({ line: word.line, box: [word.from, lines[word.line]!.box[1], word.to, lines[word.line]!.box[3]] });
+    }
+    return boxes.map(({ box }) => told(box));
+  });
+}
+
+/** Every line of a picture each time it is read aloud, in the order it is said. `aspect` is the picture's width over its height. */
+export function readAloud(words: readonly Heard[], lines: readonly PictureLine[], aspect: number): LineRead[] {
+  const sorted = pageWords(lines, aspect);
   const said = words.flatMap((w, word) => tokens(w.text).map(token => ({ token, word })));
   const known = new Map<string, Float32Array>();
   const likeness = (token: string) => {
@@ -224,6 +282,6 @@ function lineReads(pairs: Pair[], said: ReadonlyArray<{ token: string; word: num
   return reads.map(({ line, first, last, from, to }) => {
     const { box, text } = lines[line]!, whole = page[first - 1]?.line !== line && page[last + 1]?.line !== line;
     return { line, text: whole ? text : page.slice(first, last + 1).map(t => t.token).join(" "),
-      box: (whole ? [...box] : [page[first]!.from, box[1], page[last]!.to, box[3]]).map(round3) as Box, from: round2(from), to: round2(to) };
+      box: told(whole ? [...box] : [page[first]!.from, box[1], page[last]!.to, box[3]]), from: round2(from), to: round2(to) };
   });
 }
