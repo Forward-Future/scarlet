@@ -306,7 +306,7 @@ export function resumeImportsInBackground(ctx: Ctx, projectId?: string): void {
 
 export type IngestSource =
   | { type: "upload"; path: string; hash: string; importId?: string }
-  | { type: "path"; path: string; importId?: string; hash?: string; signal?: AbortSignal; verify?: (linkedPath?: string) => Promise<void> }
+  | { type: "path"; path: string; linkVideoOnly?: boolean; importId?: string; hash?: string; signal?: AbortSignal; verify?: (linkedPath?: string) => Promise<void> }
   | { type: "url"; url: string; signal?: AbortSignal; importId?: string; revision?: DownloadRevision }
   | { type: "google-drive"; file: ResolvedGoogleDriveFile; importId: string; signal: AbortSignal; onProgress: (received: number) => void };
 
@@ -618,7 +618,12 @@ export async function ingestMedia(
     // A copy owned by another Scarlet project is cloned or copied into this project rather than linked,
     // so deleting or moving that project never breaks this one.
     const resolved = await realpath(source.path);
-    const storageMode = opts.forceLibraryCopy || isProjectFile(ctx, resolved) ? "copy" : ctx.settings().mediaStorage;
+    const mustCopy = opts.forceLibraryCopy || isProjectFile(ctx, resolved);
+    // A verified, mounted original must never silently become a library copy.
+    if (source.linkVideoOnly && (mustCopy || opts.saveTransferredVideo)) {
+      throw conflict("cannot_link", "Choose an original outside the project library.");
+    }
+    const storageMode = source.linkVideoOnly ? "link" : mustCopy ? "copy" : ctx.settings().mediaStorage;
     const sizeLabel = `${(info.size / 1024 / 1024).toFixed(info.size < GiB ? 0 : 1)} MB`;
     const tag = `media=${logId(mediaId)} project=${logId(project.id)}`;
     if (storageMode === "link") {
@@ -667,6 +672,9 @@ export async function ingestMedia(
     const probe = await ctx.render.probeMedia(dest, signal);
     // What the file is, as a decoder sees it: a camera's 4:2:2 10-bit recording decodes far slower than a phone's.
     if (probe.formatFields) ctx.log(`[media] format media=${logId(mediaId)} project=${logId(project.id)} ${probe.formatFields}`);
+    if (source.type === "path" && source.linkVideoOnly && (probe.kind !== "video" || !probe.duration)) {
+      throw badRequest("invalid_video", "The original is not a playable video.");
+    }
     const kind = opts.kind ?? probe.kind;
     // Native playable media starts quickly; its identifier isolates it from other assets until the background fingerprint is known.
     const deferHash = !hash && (kind === "video" || kind === "audio") && probe.duration > 0;
@@ -734,9 +742,9 @@ export async function ingestMedia(
     // An import stopped, by its project going to the trash, says so rather than blaming the file.
     signal.throwIfAborted();
     if (e instanceof HttpError) throw e;
-    // FFprobe names the file and itself by full path. The log keeps them; the editor reads the file's own name.
+    // FFprobe names the file and itself by full path. Keep private source paths out of diagnostics.
     const reason = errorMessage(e);
-    ctx.log(`[ingest] probe_failed media=${logId(mediaId)} project=${logId(project.id)}: ${reason}`);
+    ctx.log(`[ingest] probe_failed media=${logId(mediaId)} project=${logId(project.id)}: ${opts.hideSourcePath ? "unreadable media" : reason}`);
     const bin = (e as { bin?: unknown }).bin;
     let shown = reason.replaceAll(dest, name).replaceAll(mediaDir, "");
     if (source.type === "path" && source.path !== dest) shown = shown.replaceAll(source.path, name);

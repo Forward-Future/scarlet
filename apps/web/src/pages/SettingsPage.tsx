@@ -1,6 +1,7 @@
 import { SyncStatus } from "../components/ui/SyncStatus";
 import { SettingsSearch } from "./SettingsSearch";
 import { NarrationConnection } from "../components/connectors/NarrationConnection";
+import { ImmichConnectionCard } from "../components/connectors/ImmichPicker";
 import { DriveConnection } from "../components/connectors/DriveConnection";
 import elevenLabsWordmark from "../assets/providers/elevenlabs-wordmark.svg";
 import { ImportExportSettings } from "./ImportExportSettings";
@@ -732,6 +733,7 @@ export function SettingsPage() {
             {tab === "connectors" && (
               <>
                 <DriveConnection />
+                <ImmichConnectionCard returnTo={returnTo} />
                 <NarrationConnection />
                 <YouTubeSettings />
               </>

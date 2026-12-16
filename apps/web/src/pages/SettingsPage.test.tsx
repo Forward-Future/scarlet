@@ -1029,6 +1029,7 @@ it.each([false, true])("opens Google Drive and YouTube from the top-level Connec
   expect(link.getAttribute("aria-current")).toBe("page");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("Connectors");
   expect(el.querySelector('section[aria-label="Google Drive"] h2')?.textContent).toBe("Google Drive");
+  expect(el.querySelector('section[aria-label="Google Drive"] + section[aria-label="Immich"] h2')?.textContent).toBe("Immich");
   expect(el.querySelector("#youtube-settings")).not.toBeNull();
   expect(el.querySelector("#linked-settings")).toBeNull();
   await press("Media");

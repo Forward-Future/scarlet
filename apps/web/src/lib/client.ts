@@ -108,6 +108,11 @@ export async function localRequest<T>(method: string, path: string, body?: unkno
   if (!localClient) throw new Error(ENGINE_UNREACHABLE);
   return localClient.request<T>(method, path, body, init);
 }
+/** Binary previews, like connector credentials, must stay on the local engine. */
+export async function localPreview(path: string, body: unknown, signal: AbortSignal): Promise<ArrayBuffer> {
+  if (!localClient) throw new Error(ENGINE_UNREACHABLE);
+  return localClient.request("POST", path, body, { signal, cache: "no-store" }, data => data);
+}
 export const localApi = () => localClient ?? api;
 export let activeDevice = "";
 const peerClients = new Map<string, ScarletApi>();
