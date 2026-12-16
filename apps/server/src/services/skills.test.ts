@@ -247,7 +247,7 @@ describe("the skills Scarlet comes with", () => {
     app.ctx.repos.skills.put({ ...style(), enabled: true });
     expect(seedSkillList(app.ctx, [{ folder: "someones-style", content: example(2) }])).toBe(1);
     expect(style()).toMatchObject({ enabled: true, content: example(2) });
-    expect(BUNDLED_SKILLS.filter(s => exampleSkill(s.content)).map(s => s.folder)).toEqual(["matt-talking-head"]);
+    expect(BUNDLED_SKILLS.filter(s => exampleSkill(s.content)).map(s => s.folder)).toEqual(["brian-edit-style", "matt-talking-head"]);
   });
 
   it("chains all end-to-end guides the example talking-head style calls into its prompt, in full and in pass order, ahead of its own words", () => {
@@ -278,6 +278,19 @@ describe("the skills Scarlet comes with", () => {
     for (const name of expectedOrder) {
       expect(prompt.find(skill => skill.name === name)!.content).not.toContain("Read this workflow");
     }
+  });
+
+  it("brings the second example style the dialogue and sound guides it calls, and none of the guides it differs from", () => {
+    seedSkillList(app.ctx, BUNDLED_SKILLS);
+    const installed = app.ctx.repos.skills.select();
+    const style = installed.find(skill => skill.name === "brian-edit-style")!;
+    expect(style).toMatchObject({ enabled: false, source: "bundled" });
+    // One switch is enough: everything else it calls is on as installed.
+    const library = installed.map(skill => skill.id === style.id ? { ...skill, enabled: true } : skill);
+    expect(assistantSkills(library, [style.id], true).map(skill => skill.name))
+      .toEqual(["dialogue-pass", "sponsor-segue", "clean-up-audio", "even-levels", "music-under-speech", "brian-edit-style"]);
+    // Switched off, it reaches no other request.
+    expect(assistantSkills(installed, undefined, true).map(skill => skill.name)).not.toContain(style.name);
   });
 
   it("gives the editor and graphics handoffs a real screenshot or clean camera instead of fallback text cards", () => {
@@ -843,7 +856,7 @@ describe("skills that the workflows replaced", () => {
   ].join("\n");
 
   it("ships the stock skills in skills/, and removes unedited copies of the rest on upgrade", async () => {
-    expect(app.ctx.repos.skills.select().map(skill => skill.name).sort()).toEqual(["add-captions", "b-roll", "clean-up-audio", "clips", "color-match", "commentary", "dialogue-pass", "even-levels", "find-sources", "fit-length", "frame-screen", "highlight-reel", "hook", "matt-talking-head", "motion-graphics", "multi-cam", "music-under-speech", "podcast", "product-demo", "punch-in", "short", "speed-through-waits", "split-edits", "sponsor-segue", "talking-head", "transitions", "tutorial", "video-essay", "vlog"]);
+    expect(app.ctx.repos.skills.select().map(skill => skill.name).sort()).toEqual(["add-captions", "b-roll", "brian-edit-style", "clean-up-audio", "clips", "color-match", "commentary", "dialogue-pass", "even-levels", "find-sources", "fit-length", "frame-screen", "highlight-reel", "hook", "matt-talking-head", "motion-graphics", "multi-cam", "music-under-speech", "podcast", "product-demo", "punch-in", "short", "speed-through-waits", "split-edits", "sponsor-segue", "talking-head", "transitions", "tutorial", "video-essay", "vlog"]);
     const stock = createSkill(app.ctx, null, { name: "smooth-audio-cuts", scope: "team", content: smoothing }, { source: "bundled" });
     const run = uses([stock.id]);
     app.ctx.repos.tasks.put({ ...run, state: "done" });
