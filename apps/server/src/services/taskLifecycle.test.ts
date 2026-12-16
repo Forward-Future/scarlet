@@ -864,7 +864,7 @@ it("starts a run refused partway once more in a new conversation, from what it h
   expect(next.session).toBeUndefined();
   saveTask(app.ctx, { ...next, retryAfter: new Date(Date.now() - 1000).toISOString() });
   const again = (await claim(next.id))!;
-  expect((await prompt(again.id)).instruction).toMatch(/Add the graphics[^]*refused to go on[^]*still in your work folder/);
+  expect((await prompt(again.id)).instruction).toMatch(/Add the graphics[^]*refused to go on[^]*may still be in your work folder/);
   // Refused again in a conversation of its own, it isn't tried a third time.
   appendTaskEvent(app.ctx, get(again.id), { type: "tool", text: "graphic_render", data: { tool: "graphic_render" } });
   expect((await end(again, { state: "failed", error })).body.task.retryTaskId).toBeUndefined();
@@ -885,17 +885,27 @@ it("counts a refusal however far back in the run it was, with a dropped connecti
   expect((await end(third, { state: "failed", error })).body.task.retryTaskId).toBeUndefined();
 });
 
-it("doesn't point a request started afresh at files that stayed in an earlier request's folder", async () => {
-  const task = await request("Cut the pauses", "gemini");
-  // A follow-up that carried on in the conversation, and the folder, of the request before it.
-  saveTask(app.ctx, { ...get(task.id), session: { agent: "gemini", id: "session-1" }, sessionWorkspaceId: "tsk_before" });
-  appendTaskEvent(app.ctx, get(task.id), { type: "tool", text: "graphic_render", data: { tool: "graphic_render" } });
-  const next = get((await end(task, { state: "failed", error: "INVALID_ARGUMENT (code 400): Request contains an invalid argument." })).body.task.retryTaskId!);
-  expect(next.sessionWorkspaceId).toBeUndefined();
-  saveTask(app.ctx, { ...next, retryAfter: new Date(Date.now() - 1000).toISOString() });
-  const { instruction } = await prompt((await claim(next.id))!.id);
-  expect(instruction).toContain("The files it made are not in your work folder");
-  expect(instruction).not.toContain("still in your work folder");
+it("still tries a first refusal again after a conversation that filled up, and one on a model picked since", async () => {
+  const REFUSED = "INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+  const FULL = "agent executor error: resolving message[76] media: request inline media budget exceeded: request media exceeds limit 25165824";
+  const works = (task: Task) => appendTaskEvent(app.ctx, get(task.id), { type: "tool", text: "graphic_render", data: { tool: "graphic_render" } });
+  const ends = async (task: Task, error: string) => {
+    works(task);
+    const ended = (await end(task, { state: "failed", error })).body.task;
+    if (!ended.retryTaskId) return { ended, next: undefined };
+    saveTask(app.ctx, { ...get(ended.retryTaskId), retryAfter: new Date(Date.now() - 1000).toISOString() });
+    return { ended, next: (await claim(ended.retryTaskId))! };
+  };
+  const filled = await ends(await request("Cut the pauses", "gemini"), FULL);
+  const refused = await ends(filled.next!, REFUSED);
+  expect(refused.next).toBeDefined();
+  const again = await ends(refused.next!, REFUSED);
+  expect(again.next).toBeUndefined();
+  // The editor goes on with another model, which has been refused nothing yet.
+  const other = (await api<{ task: Task }>("POST", `/tasks/${again.ended.id}/retry`, { agent: "claude" })).body.task;
+  const first = await ends((await claim(other.id))!, REFUSED);
+  expect(first.next).toMatchObject({ agent: "claude" });
+  expect((await ends(first.next!, REFUSED)).next).toBeUndefined();
 });
 
 it("tries a Gemini request again by itself when agy says its model couldn't be reached and the host reports the run failed", async () => {

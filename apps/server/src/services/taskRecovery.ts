@@ -120,9 +120,9 @@ function agyDropped(task: Task, body: CompleteTaskRequest): string | undefined {
 /**
  * Whether a model's provider refused to go on with a conversation it had been working in: what is refused is something
  * the conversation came to hold, not the request. A visual pass was refused after 54 minutes, with a bare “invalid
- * argument”, and its request made do with a short version of the pictures (2026-12-15). Tried again once in the whole
- * run, however many drops or quits come between: a new conversation refused too has the same thing in it, and each one
- * is a full run to pay for.
+ * argument”, and its request made do with a short version of the pictures (2026-12-15). Tried again once in a model's
+ * whole run, however many drops or quits come between: a new conversation refused too has the same thing in it, and each
+ * one is a full run to pay for. One that filled up with sound and video wasn't refused anything it would meet again.
  */
 function refusedPartway(ctx: Ctx, task: Task, error?: string): boolean {
   const refused = (error?: string) => taskFailureReason({ kind: task.kind, error }) === "request_rejected";
@@ -130,7 +130,8 @@ function refusedPartway(ctx: Ctx, task: Task, error?: string): boolean {
   const before = (id: string) => ctx.repos.tasks.select("project_id = ? AND json_extract(json, '$.retryTaskId') = ?", [task.projectId, id])[0];
   const seen = new Set([task.id]);
   for (let earlier = before(task.id); earlier && !seen.has(earlier.id); earlier = before(earlier.id)) {
-    if (refused(earlier.error)) return false;
+    if (earlier.agent !== task.agent || (earlier.model ?? "") !== (task.model ?? "")) break;
+    if (refused(earlier.error) && !CONVERSATION_FULL.test(earlier.error ?? "")) return false;
     seen.add(earlier.id);
   }
   return true;
