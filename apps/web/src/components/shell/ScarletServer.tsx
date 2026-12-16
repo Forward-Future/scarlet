@@ -3,16 +3,19 @@ import { serverInstallCommand, type LinkedComputer } from "@scarlet/shared";
 import { trackSave } from "../../lib/pendingSaves";
 import { desktop } from "../../lib/desktop";
 import { errorMessage } from "../../lib/client";
+import { plural } from "../../lib/format";
 import { deviceCall } from "../../lib/linkedDevices";
-import { ConfirmDialog, Toggle } from "../ui/primitives";
-
-const quiet = "btn-quiet text-[12px] py-1 px-2";
-
+import { ConfirmDialog, Icon, InlineError, Modal, Spinner, Toggle } from "../ui/primitives";
 
 type Candidate = { id: string; name: string; ip: string; online: boolean };
 
-export function ServerSetup({ connected, peers, account }: { connected: boolean; peers: LinkedComputer[]; account?: string }) {
-  const [open, setOpen] = useState(false);
+export function ServerSetupModal({ open, onClose, connected, peers, account }: {
+  open: boolean;
+  onClose: () => void;
+  connected: boolean;
+  peers: LinkedComputer[];
+  account?: string;
+}) {
   const [list, setList] = useState<Candidate[]>();
   const [notice, setNotice] = useState("");
   const [users, setUsers] = useState<Record<string, string>>({});
@@ -36,12 +39,20 @@ export function ServerSetup({ connected, peers, account }: { connected: boolean;
     void read();
     return () => { active = false; clearTimeout(timer); };
   }, [open, connected, account]);
+
   const installCommand = serverInstallCommand(__SCARLET_VERSION__);
   const [host, setHost] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ id: string; name: string; authURL?: string }>();
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!open) {
+      setCopied(false);
+      setError("");
+    }
+  }, [open]);
+
   const linked = peers.find(p => p.managedServer && p.online && p.id === result?.id);
 
   async function install(candidate?: Candidate) {
@@ -59,86 +70,162 @@ export function ServerSetup({ connected, peers, account }: { connected: boolean;
     finally { setBusy(false); }
   }
 
-  return <details onToggle={e => setOpen(e.currentTarget.open)} className="border-t border-seam px-5 py-3 text-[13px]">
-    <summary className="cursor-pointer font-medium">Set up Scarlet Server</summary>
-    <div className="mt-3 grid gap-3">
-      <p className="text-muted">Keep projects on a Mac or Ubuntu computer and let it render while you work here. It can run without a display.</p>
-      {!connected && <p>Sign in to Tailscale above first.</p>}
-      {connected && <div className="grid gap-2">
-        <span className="font-medium">Linux computers on Tailscale</span>
-        {!list?.length && <p className="text-muted">{notice || (list
-          ? "Sign in to Tailscale on your Linux computer with the same account to see it here."
-          : "Looking for computers…")}</p>}
-        {list?.map(item => <div key={item.id} className="flex flex-wrap items-center gap-2">
-          <div className="min-w-0 flex-1">
-            <strong className="block truncate"><bdi>{item.name}</bdi></strong>
-            <span className="text-muted text-[12px]">{item.ip}{!item.online && " · Offline"}</span>
+  return (
+    <Modal open={open} onClose={() => { if (!busy) onClose(); }} title="Set up Scarlet Server" width={520} focusSelf>
+      <div className="linked-server-modal-body">
+        <p className="text-[12.5px] text-muted">
+          Keep projects on a Mac or Ubuntu computer and let it render without a display.
+        </p>
+
+        {!connected ? (
+          <p className="rounded-lg border border-line/70 bg-bg/45 px-3 py-2 text-[12.5px] text-muted">
+            Sign in to Tailscale first.
+          </p>
+        ) : (
+          <div className="grid gap-2">
+            <span className="eyebrow">Linux computers on Tailscale</span>
+            {!list?.length ? (
+              <p className="text-[12.5px] text-muted">{notice || (list
+                ? "Sign in to Tailscale on your Linux computer with the same account to see it here."
+                : "Looking for computers…")}</p>
+            ) : (
+              <>
+                <div className="linked-server-candidates">
+                  {list.map(item => (
+                    <div key={item.id} className={`linked-server-candidate${item.online ? "" : " is-offline"}`}>
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <span className={`size-2 rounded-full shrink-0 ${item.online ? "bg-ok" : "bg-dim"}`} aria-hidden />
+                        <div className="min-w-0">
+                          <span className="block truncate text-[13px] font-medium text-fg"><bdi>{item.name}</bdi></span>
+                          <span className="block text-[11.5px] text-muted tnum">{item.ip}{!item.online && " · Offline"}</span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          className="field !w-30 !py-1.5 text-[12px] font-mono"
+                          aria-label={"Linux username on " + item.name}
+                          placeholder="Linux username"
+                          autoCapitalize="none"
+                          spellCheck={false}
+                          maxLength={64}
+                          disabled={busy || !item.online}
+                          value={userFor(item.id)}
+                          onChange={e => setUsers({ ...users, [item.id]: e.target.value })}
+                        />
+                        <button
+                          type="button"
+                          className="btn-primary text-[12.5px]"
+                          aria-label={"Install Scarlet on " + item.name}
+                          disabled={busy || !item.online || !/^[a-zA-Z0-9_][\w.-]{0,63}$/.test(userFor(item.id).trim())}
+                          onClick={() => void install(item)}
+                        >
+                          {busy && installing === item.id ? "Installing…" : "Install"}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-[11.5px] text-dim">Uses Tailscale SSH or an existing passwordless SSH connection.</p>
+              </>
+            )}
           </div>
-          <input className="input w-36 border border-seam rounded-lg px-2 py-1.5" aria-label={"Linux username on " + item.name} placeholder="Linux username"
-            autoCapitalize="none" spellCheck={false} maxLength={64} disabled={busy || !item.online}
-            value={userFor(item.id)} onChange={e => setUsers({ ...users, [item.id]: e.target.value })} />
-          <button type="button" className="btn-primary" aria-label={"Install Scarlet on " + item.name}
-            disabled={busy || !item.online || !/^[a-zA-Z0-9_][\w.-]{0,63}$/.test(userFor(item.id).trim())}
-            onClick={() => void install(item)}>{busy && installing === item.id ? "Installing…" : "Install Scarlet"}</button>
-        </div>)}
-        {!!list?.length && <p className="text-muted">Check the Linux username. Use Tailscale SSH or an existing passwordless SSH connection.</p>}
-      </div>}
-      <div className="grid gap-1.5">
-        <label htmlFor="server-ssh">SSH destination</label>
-        <span className="flex flex-wrap items-center gap-2">
-          <input id="server-ssh" className="input min-w-0 flex-1" type="text" placeholder="user@computer or SSH alias"
-            autoCapitalize="none" spellCheck={false} value={host} maxLength={254} disabled={busy}
-            onChange={e => { setHost(e.target.value); setError(""); setResult(undefined); }} />
-          <button type="button" className="btn-primary" disabled={busy || !connected || !host.trim()}
-            onClick={() => void install()}>{busy && !installing ? "Installing…" : "Install on server"}</button>
-        </span>
+        )}
+
+        <div role="status" className="text-[12.5px] text-muted empty:hidden">
+          {busy && "Building Scarlet Server on the other computer. This can take several minutes."}
+          {linked ? <p>{linked.name} is connected. Choose it in Work from when starting a project.</p>
+            : result && <p>{result.name} is installed. {result.authURL
+              ? <button className="btn-quiet text-[12px] py-1 px-2" type="button" onClick={() => void desktop.openUrl(result.authURL!)}>Finish Tailscale sign-in</button>
+              : "Waiting for it to connect…"}</p>}
+        </div>
+        {error && <InlineError>{error}</InlineError>}
+
+        <details className="border-t border-seam pt-3">
+          <summary className="fold text-[12.5px] font-medium text-muted hover:text-fg">
+            <Icon name="chevron" size={12} />Manual setup (SSH or terminal)
+          </summary>
+          <div className="mt-3 grid gap-3">
+            <div className="grid gap-1.5">
+              <label htmlFor="server-ssh" className="label !mb-0">SSH destination</label>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  id="server-ssh"
+                  className="field min-w-0 flex-1 !py-1.5 text-[12px] font-mono"
+                  type="text"
+                  placeholder="user@computer or SSH alias"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  value={host}
+                  maxLength={254}
+                  disabled={busy}
+                  onChange={e => { setHost(e.target.value); setError(""); setResult(undefined); }}
+                />
+                <button
+                  type="button"
+                  className="btn-primary shrink-0 text-[12.5px]"
+                  aria-label="Install on server"
+                  disabled={busy || !connected || !host.trim()}
+                  onClick={() => void install()}
+                >
+                  {busy && !installing ? "Installing…" : "Install"}
+                </button>
+              </div>
+              <p className="text-[11.5px] text-dim">Use an existing SSH connection that works without a password.</p>
+            </div>
+
+            <div className="grid gap-1.5">
+              <span className="eyebrow">Or run in a terminal on the server</span>
+              <div className="linked-server-code-row">
+                <code className="linked-server-code">{installCommand}</code>
+                <button
+                  type="button"
+                  className="btn-ghost shrink-0 text-[12px] min-h-7 py-1 px-2.5"
+                  onClick={async () => {
+                    try { await navigator.clipboard.writeText(installCommand); setCopied(true); }
+                    catch { setError("Select the command above to copy it."); }
+                  }}
+                >
+                  {copied ? "Copied" : "Copy"}
+                </button>
+              </div>
+              <p className="text-[11.5px] text-dim leading-relaxed">
+                Allow 5 GB free on Ubuntu 24.04 (<code className="font-mono text-muted">sudo apt install python3 git curl cmake build-essential ffmpeg</code>) or Mac with Homebrew (<code className="font-mono text-muted">brew install python cmake ffmpeg</code>).
+              </p>
+            </div>
+          </div>
+        </details>
       </div>
-      <p className="text-muted">Use an existing SSH connection that works without a password. Scarlet starts automatically and updates when idle.</p>
-      <details><summary className="cursor-pointer">What does the server need?</summary>
-        <p className="mt-2 text-muted">Allow 5 GB for setup. Use a signed-in Mac with the Xcode command line tools or Ubuntu 24.04. Install Python 3.9 or newer, Git, curl, CMake, a C++ compiler and FFmpeg.</p>
-        <p className="mt-1">Ubuntu</p><code className="text-[12px] select-text [overflow-wrap:anywhere]">sudo apt install python3 git curl cmake build-essential ffmpeg</code>
-        <p className="mt-1">Mac with Homebrew</p><code className="text-[12px] select-text">brew install python cmake ffmpeg</code>
-      </details>
-      <details>
-        <summary className="cursor-pointer">Install from a terminal instead</summary>
-        <p className="text-muted my-2">Run this on the server. Open the link it prints and sign in with the same Tailscale account.</p>
-        <code className="block select-text text-[12px] [overflow-wrap:anywhere]">{installCommand}</code>
-        <button type="button" className={quiet + " mt-1 -ml-2"} onClick={async () => {
-          try { await navigator.clipboard.writeText(installCommand); setCopied(true); }
-          catch { setError("Select the command above to copy it."); }
-        }}>{copied ? "Copied" : "Copy command"}</button>
-      </details>
-      <div role="status" className="empty:hidden">
-        {busy && "Building Scarlet Server on the other computer. This can take several minutes."}
-        {linked ? <p>{linked.name} is connected. Choose it in Work from when starting a project.</p>
-          : result && <p>{result.name} is installed. {result.authURL
-            ? <button className={quiet} type="button" onClick={() => void desktop.openUrl(result.authURL!)}>Finish Tailscale sign-in</button>
-            : "Waiting for it to connect…"}</p>}
-      </div>
-      {error && <p role="alert" className="text-warn">{error}</p>}
-    </div>
-  </details>;
+    </Modal>
+  );
 }
 
 const phases = {
   ready: "Running", checking: "Checking for updates", building: "Preparing update",
-  waiting: "Waiting for work to finish", restarting: "Restarting", failed: "Update failed. Check the server log.",
+  waiting: "Waiting for work to finish", restarting: "Restarting", failed: "Update failed",
 };
 type Status = {
   version: string; automatic: boolean; free: number; phase: keyof typeof phases; available?: string;
   tasks: number; renders: number; transcription: boolean;
 };
 
-export function ManageServer({ peer }: { peer: LinkedComputer }) {
-  const [open, setOpen] = useState(false);
+export function ManageServerModal({ peer, onClose }: { peer: LinkedComputer | null; onClose: () => void }) {
   const [status, setStatus] = useState<Status>();
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [saving, setSaving] = useState(false);
-  const path = "/server/" + peer.id;
+  const peerId = peer?.id ?? "";
+  const path = peerId ? "/server/" + peerId : "";
+
   useEffect(() => {
-    if (!open || saving) return;
+    setStatus(undefined);
+    setError("");
+    setNotice("");
+    setConfirm(false);
+  }, [peerId]);
+
+  useEffect(() => {
+    if (!path || saving) return;
     let active = true;
     let timer: number;
     async function read() {
@@ -150,7 +237,10 @@ export function ManageServer({ peer }: { peer: LinkedComputer }) {
     }
     void read();
     return () => { active = false; clearTimeout(timer); };
-  }, [open, path, saving]);
+  }, [path, saving]);
+
+  if (!peer) return null;
+
   async function send(action: string) {
     setSaving(true); setNotice("");
     try {
@@ -162,27 +252,91 @@ export function ManageServer({ peer }: { peer: LinkedComputer }) {
     } catch (e) { setNotice(errorMessage(e)); }
     finally { setSaving(false); }
   }
-  return <div className="w-full">
-    <button type="button" aria-expanded={open} className={quiet + " -ml-2"} onClick={() => setOpen(!open)}>
-      {open ? "Hide server details" : "Manage Scarlet Server"}
-    </button>
-    {open && <div className="grid gap-2 py-2">
-      {error ? <p className="text-warn">{error}</p> : !status ? "Connecting…" : <>
-        <strong>Scarlet Server v{status.version} · {phases[status.phase]}</strong>
-        <small>{(status.free / 1e9).toFixed(1)} GB free · {status.tasks} active requests · {status.renders} renders · {status.transcription ? "Transcription on" : "Transcription unavailable"}</small>
-        <div className="flex items-center gap-3"><span>Update automatically when idle</span>
-          <Toggle label="Update automatically when idle" checked={status.automatic} disabled={saving}
-            onChange={on => void send(on ? "automatic" : "manual")} />
+
+  const chipTone = status?.phase === "ready" ? " is-ok" : status?.phase === "failed" ? " is-warn" : "";
+  const dotTone = status?.phase === "ready" ? "bg-ok" : status?.phase === "failed" ? "bg-warn" : "bg-dim";
+  const headerAction = status ? (
+    <span className={`linked-server-chip${chipTone}`}>
+      <span className={`size-1.5 rounded-full ${dotTone}`} aria-hidden />
+      {phases[status.phase]}
+    </span>
+  ) : undefined;
+
+  const footer = status ? (
+    <>
+      <button type="button" disabled={saving} className="btn-ghost mr-auto" onClick={() => setConfirm(true)}>
+        Restart server
+      </button>
+      {status.available && (
+        <button
+          type="button"
+          disabled={saving || status.phase === "building"}
+          className="btn-primary"
+          onClick={() => void send("update")}
+        >
+          Update to v{status.available}
+        </button>
+      )}
+    </>
+  ) : undefined;
+
+  return (
+    <>
+      <Modal open onClose={onClose} title={peer.name} width={460} headerAction={headerAction} footer={footer} focusSelf>
+        <div className="linked-server-modal-body">
+          {error ? (
+            <p className="text-[12.5px] text-warn">{error}</p>
+          ) : !status ? (
+            <div className="flex items-center gap-2 py-2 text-[12.5px] text-muted">
+              <Spinner className="size-3.5" />
+              <span>Connecting…</span>
+            </div>
+          ) : (
+            <>
+              <div className="linked-server-stats">
+                <div className="linked-server-stat">
+                  <div className="linked-server-stat-label">Version</div>
+                  <div className="linked-server-stat-value">v{status.version}</div>
+                </div>
+                <div className="linked-server-stat">
+                  <div className="linked-server-stat-label">Free space</div>
+                  <div className="linked-server-stat-value">{(status.free / 1e9).toFixed(1)} GB</div>
+                </div>
+                <div className="linked-server-stat">
+                  <div className="linked-server-stat-label">Activity</div>
+                  <div className="linked-server-stat-value">{plural(status.renders, "render")}</div>
+                </div>
+              </div>
+              <p className="text-[12px] text-muted tnum">
+                {plural(status.tasks, "active request")} · {status.transcription ? "Transcription on" : "Transcription unavailable"}
+              </p>
+              {status.phase === "failed" && (
+                <p className="text-[12px] text-warn">Update failed. Check the server log.</p>
+              )}
+              <div className="flex items-center justify-between gap-4 border-t border-seam pt-3">
+                <span className="text-[12.5px] text-fg">Update automatically when idle</span>
+                <Toggle
+                  label="Update automatically when idle"
+                  checked={status.automatic}
+                  disabled={saving}
+                  onChange={on => void send(on ? "automatic" : "manual")}
+                />
+              </div>
+            </>
+          )}
+          <span role="status" className="text-[12px] text-muted empty:hidden">{notice}</span>
         </div>
-        <div className="flex flex-wrap gap-2">
-          {status.available && <button type="button" disabled={saving || status.phase === "building"} className="btn-ghost" onClick={() => void send("update")}>Update Scarlet to v{status.available}</button>}
-          <button type="button" disabled={saving} className="btn-ghost" onClick={() => setConfirm(true)}>Restart server</button>
-        </div>
-        <small>Choose {peer.name} in Work from for new projects. Sign in to model providers separately on the server.</small>
-      </>}
-      <span role="status" className="text-muted empty:hidden">{notice}</span>
-    </div>}
-    {confirm && <ConfirmDialog open title="Restart Scarlet Server?" body={`Scarlet will restart on ${peer.name} after its work finishes. Connected editors will briefly lose the connection.`}
-      confirmLabel="Restart" onClose={() => setConfirm(false)} onConfirm={async () => { setConfirm(false); await send("restart"); }} />}
-  </div>;
+      </Modal>
+      {confirm && (
+        <ConfirmDialog
+          open
+          title="Restart Scarlet Server?"
+          body={`Scarlet will restart on ${peer.name} after its work finishes. Connected editors will briefly lose the connection.`}
+          confirmLabel="Restart"
+          onClose={() => setConfirm(false)}
+          onConfirm={async () => { setConfirm(false); await send("restart"); }}
+        />
+      )}
+    </>
+  );
 }

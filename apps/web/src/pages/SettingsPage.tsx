@@ -693,6 +693,7 @@ export function SettingsPage() {
             <header className="page-heading" data-tauri-drag-region="deep">
               <div className="section-title-with-sync flex-wrap">
                 <h2 className="settings-section-title">{current.label}</h2>
+                {tab === "connections" && <SyncStatus query={{ devices, syncedLabel: "Library up to date" }} />}
                 {tab === "tools" && <SyncStatus query={{ devices, kinds: ["skill"], subject: "Custom and edited skills" }} />}
                 {tab === "style-guides" && <SyncStatus query={{ devices, kinds: ["style"] }} />}
               </div>
