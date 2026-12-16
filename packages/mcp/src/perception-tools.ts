@@ -6,7 +6,7 @@ import { basename } from "node:path";
 import { z } from "zod/v3";
 import { DEFAULT_RESULT_CHARS, readOnAPhone, ScarletApiError, type ProjectDetail, type ScarletClient, type SoundLevels, type WaveformResponse } from "@scarlet/shared";
 import { clipEnd, sourceAt, timelineDuration, type MediaClip, type Project, type Timeline, type TimeRange, type TranscriptWord } from "@scarlet/timeline";
-import { auditJoin, formatTimelineTranscript, heardOnlyVerbatim, joinTook, newJoins, timelineJoins, timelineWords, type HeardOnly, type JoinAudit, type TimelineJoin, type TimelineWord } from "./timeline-perception.js";
+import { auditJoin, formatTimelineTranscript, heardOnlyVerbatim, joinTook, misplacedVerbatim, newJoins, timelineJoins, timelineWords, type HeardOnly, type JoinAudit, type TimelineJoin, type TimelineWord } from "./timeline-perception.js";
 import { pictureEntranceReader } from "./picture-entrance.js";
 import { measuredDenoise, noiseReductionOptions } from "./noise-reduction.js";
 import { levelProfile, pauseStats, retakeGroups } from "./media-profile.js";
@@ -293,7 +293,7 @@ export function registerPerception(deps: PerceptionDeps) {
    * What the scan's saved verbatim words play in these words' stretch that the transcript doesn't have. A recording
    * with no saved pages there, or a read that fails, adds nothing: the scan reads no more for this.
    */
-  async function heardOnly(tl: Timeline, transcripts: Map<string, TranscriptWord[]>, shown: TimelineWord[]) {
+  async function heardOnly(tl: Timeline, transcripts: Map<string, TranscriptWord[]>, shown: TimelineWord[], misplaced = false) {
     if (!shown.length) return [];
     const range = { start: shown[0]!.start, end: shown.at(-1)!.end };
     const verbatim = new Map<string, TranscriptWord[]>();
@@ -305,7 +305,12 @@ export function registerPerception(deps: PerceptionDeps) {
     }));
     if (!verbatim.size) return [];
     const heard = timelineWords(tl, verbatim, range);
-    return heardOnlyVerbatim(shown, heard, w => verbatim.get(w.mediaId)![w.index]!);
+    const source = (w: TimelineWord) => verbatim.get(w.mediaId)![w.index]!;
+    const found = heardOnlyVerbatim(shown, heard, source);
+    if (!misplaced) return found;
+    // A run found both ways is told once, with where the words after it are said.
+    const moved = misplacedVerbatim(shown, heard, source);
+    return [...found.filter(f => !moved.some(m => m.mediaId === f.mediaId && m.start < f.end && m.end > f.start)), ...moved].sort((a, b) => a.start - b.start);
   }
 
   async function readTranscript({ version, from, to, detail }: { version?: string; from?: number; to?: number; detail: "lines" | "words" }) {
@@ -332,7 +337,7 @@ export function registerPerception(deps: PerceptionDeps) {
       shown = shown.map(w => marked.get(w.mediaId)?.has(w.index) ? { ...w, text: `${OTHER_INPUT} ${w.text}` } : w);
     }
     const budget = deps.resultChars ?? DEFAULT_RESULT_CHARS;
-    const allHeard = await heardOnly(tl, transcripts, shown);
+    const allHeard = await heardOnly(tl, transcripts, shown, true);
     const render = (slice: TimelineWord[]) => {
       const sliceJoins = joins.filter(j => !slice.length || j.at <= slice.at(-1)!.end + 1e-3 || slice.length === words.length);
       const sliceHeard = slice.length === words.length ? allHeard : allHeard.filter(h => h.start <= slice.at(-1)!.end + 1e-3);
@@ -363,7 +368,7 @@ export function registerPerception(deps: PerceptionDeps) {
   }
 
   tool("timeline_transcript",
-    "What the audience hears on a timeline version (default head): transcript words in playback order with TIMELINE seconds, and a ‖ line at every join between kept source ranges showing the source jump, the words either side and the words the join took out of the recording (took). Each mediaId line identifies the source of the #indices that follow. Use this mediaId and those transcript_get indices in dialogue_check_join or dialogue_apply_cuts. lines groups words between pauses and joins (`time #firstIndex text`); words lists `start-end #index word` for exact edges. Read it after an edit to check that sentences still read naturally across each join. A word heard only on the input a recording's dialogue isn't on (a producer on a call, playback) reads " + OTHER_INPUT + ": it is not the speaker. The transcript tidies a restart or a stutter away, and a `+ heard` line is where the dialogue scan's saved verbatim reading hears words it left out: their TIMELINE seconds, mediaId and source seconds, and the words around them as heard. They play like any other: cut them by those timeline seconds, or by removeRepeat when dialogue_check_repeats lists them.",
+    "What the audience hears on a timeline version (default head): transcript words in playback order with TIMELINE seconds, and a ‖ line at every join between kept source ranges showing the source jump, the words either side and the words the join took out of the recording (took). Each mediaId line identifies the source of the #indices that follow. Use this mediaId and those transcript_get indices in dialogue_check_join or dialogue_apply_cuts. lines groups words between pauses and joins (`time #firstIndex text`); words lists `start-end #index word` for exact edges. Read it after an edit to check that sentences still read naturally across each join. A word heard only on the input a recording's dialogue isn't on (a producer on a call, playback) reads " + OTHER_INPUT + ": it is not the speaker. The transcript tidies a restart or a stutter away, and a `+ heard` line is where the dialogue scan's saved verbatim reading hears words it left out: their TIMELINE seconds, mediaId and source seconds, and the words around them as heard. Where the transcript puts its next words over them, the line says when those are said. They play like any other: cut them by those timeline seconds, or by removeRepeat when dialogue_check_repeats lists them.",
     { version: z.string().optional(), from: z.number().min(0).optional().describe("Timeline seconds"), to: z.number().min(0).optional().describe("Timeline seconds"),
       detail: z.enum(["lines", "words"]).default("lines") }, readTranscript);
 
