@@ -94,6 +94,11 @@ describe("arguments named another way", () => {
     expect(readArguments("timeline_propose", save, { timelineEdits: [{ label: "a", range: [262.2, 291.6] }] }).args.timelineEdits).toEqual([{ label: "a", range: { start: 262.2, end: 291.6 } }]);
     const other = { timelineEdits: [{ label: "a", range: [262.2] }, { label: "b", range: ["1", "2"] }] };
     expect(readArguments("timeline_propose", save, other).args).toEqual(other);
+    // Where seconds are one of two ways to say it, or the entry needs more, a pair isn't guessed at: here it can mean words.
+    const keep = z.object({ keep: z.array(z.object({ fromWord: z.number().optional(), toWord: z.number().optional(), start: z.number().optional(), end: z.number().optional() })) });
+    expect(readArguments("timeline_first_cut", keep, { keep: [[12, 48]] }).args).toEqual({ keep: [[12, 48]] });
+    const cuts = z.object({ cuts: z.array(z.object({ index: z.number(), start: z.number(), end: z.number(), reason: z.string() })) });
+    expect(readArguments("dialogue_revise_cut", cuts, { cuts: [[12, 48]] }).args).toEqual({ cuts: [[12, 48]] });
   });
 
   it("shortens words too long for their card at a sentence or a word, and says so", () => {

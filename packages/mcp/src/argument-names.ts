@@ -93,8 +93,12 @@ function reading(type: z.ZodTypeAny, value: unknown, found: Found, path = ""): u
     }
     case "ZodObject": {
       const shape = (type as z.ZodObject<z.ZodRawShape>).shape;
-      // A stretch given as its two ends, where the schema takes them by name.
-      if (Array.isArray(value) && value.length === 2 && value.every(end => typeof end === "number") && shape.start && shape.end) return { start: value[0], end: value[1] };
+      // A stretch given as its two ends, where they are all it takes. Where they are one of two ways to say it, the pair
+      // can be the other: `keep: [[12, 48]]` meant words, and was read as seconds (2026-12-15).
+      if (Array.isArray(value) && value.length === 2 && value.every(end => typeof end === "number") && shape.start && shape.end && !shape.start.isOptional() && !shape.end.isOptional()) {
+        const stretch = { start: value[0], end: value[1] };
+        return type.safeParse(stretch).success ? stretch : value;
+      }
       if (!isRecord(value)) return value;
       const drops = def.unknownKeys === "strip" && (def.catchall?._def as Def | undefined)?.typeName === "ZodNever";
       const meant = (key: string) => shape[key] ? undefined : Object.keys(INSIDE).find(name => INSIDE[name] === key && shape[name] && value[name] === undefined);
