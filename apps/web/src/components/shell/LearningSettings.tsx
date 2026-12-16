@@ -16,17 +16,15 @@ export function LearningSettings() {
           <span className="transcription-glyph"><Icon name="bulb" size={22} /></span>
           <div>
             <h2 id="learnings-heading">Learnings</h2>
-            <p>Rules Scarlet offers for your skills, from what you ask and decide.</p>
+            <p>{value
+              ? "Scarlet uses a short model run to suggest skill rules based on your decisions. You approve each change."
+              : "Scarlet offers no new rules for your skills. Any already waiting stay in Learnings."}</p>
           </div>
         </div>
-        <div className="flex min-w-0 items-center justify-end gap-3">
-          <span className="text-[13px] text-muted">Offer rules</span>
-          <Toggle checked={value} disabled={busy} label="Offer rules" onChange={next => void choose(next)} />
+        <div className="flex min-w-0 items-center justify-end">
+          <Toggle checked={value} disabled={busy} label="Learnings" onChange={next => void choose(next)} />
         </div>
       </div>
-      <p className="transcription-status text-muted">{value
-        ? "Scarlet reads each request, and your decisions once a request’s edits are done, for a rule to keep from now on. Each read is a short model run. Nothing in a skill changes unless you approve it."
-        : "Scarlet doesn’t read your requests or decisions for rules, and offers none. Rules already waiting stay in Learnings."}</p>
       {error && <InlineError>{error}</InlineError>}
     </section>
   );

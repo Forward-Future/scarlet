@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { expectDownloadMenu } from "../../test/updateMenu";
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useLocation } from "react-router-dom";
@@ -5427,15 +5428,15 @@ it("keeps Caching visible beside the update ring and shows download progress on 
   expect(shortcut.querySelector(".update-button-ring")).not.toBeNull();
   expect(shortcut.getAttribute("aria-description")).toBe("Downloading Scarlet v1.5.0 · 42%");
   await act(async () => shortcut.focus());
-  expect(document.querySelector(".button-tip")?.textContent).toBe("Downloading Scarlet v1.5.0 · 42%");
-  await act(async () => shortcut.blur());
-  expect(document.querySelector(".button-tip")).toBeNull();
+  expectDownloadMenu(42);
+  await act(async () => mediaButton().focus());
+  expect(document.querySelector('[role="menu"][aria-label="Update Scarlet"]')).toBeNull();
+  await act(async () => mediaButton().blur());
   await act(async () => { shortcut.dispatchEvent(new PointerEvent("pointerover", { bubbles: true })); });
-  expect(document.querySelector(".button-tip")?.textContent).toBe("Downloading Scarlet v1.5.0 · 42%");
+  expectDownloadMenu(42);
   await click(shortcut);
   expect(document.querySelector(".button-tip")).toBeNull();
-  expect(document.querySelector('[role="menu"] [role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("42");
-  expect(document.querySelector('[role="menu"] button')).toBeNull();
+  expectDownloadMenu(42);
   await click(updateShortcut()!);
   expect(moreButton().querySelector(".needs-you")).toBeNull();
   expect(moreLine()).toBeNull();
@@ -6270,7 +6271,7 @@ it("marks the menu while a rule waits in Learnings, and lists each with its skil
   // Each is said once in the chat, under the request it came from.
   const from = container.querySelector<HTMLElement>(`.unit[data-run="${data.tasks[0]!.id}"]`)!;
   expect([...from.querySelectorAll(".simple-learned")].map(l => l.textContent))
-    .toEqual(["Learned for dialogue-pass “Leave the breath before a punchline.” Review Decline", "Learned for frame-screen “Keep a laugh in.” Review Decline"]);
+    .toEqual(["Learned for Dialogue pass “Leave the breath before a punchline.” Review Decline", "Learned for Frame screen “Keep a laugh in.” Review Decline"]);
   expect(container.querySelectorAll(".simple-learned")).toHaveLength(2);
   await openMenu();
   expect(menuRow("Learnings").querySelector(".menu-dot")?.getAttribute("aria-label")).toBe("2 rules to review");
@@ -6278,8 +6279,8 @@ it("marks the menu while a rule waits in Learnings, and lists each with its skil
   const panel = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Learnings"]')!;
   const rows = [...panel.querySelectorAll<HTMLElement>(".learn-item")];
   expect(rows.map(r => [r.querySelector(".learn-rule")!.textContent, r.querySelector('[role="combobox"]')!.textContent, r.querySelector("button.learn-from")!.textContent]))
-    .toEqual([["Leave the breath before a punchline.", "dialogue-pass", "Replaces 2 lines"],
-      ["Keep a laugh in.", "frame-screen", "Details"]]);
+    .toEqual([["Leave the breath before a punchline.", "Dialogue pass", "Replaces 2 lines"],
+      ["Keep a laugh in.", "Frame screen", "Details"]]);
   // Source words and replaced passages stay folded behind the quiet details toggle until opened.
   expect(rows[0]!.querySelector(".learn-details")).toBeNull();
   expect(rows[1]!.querySelector(".learn-details")).toBeNull();
@@ -6302,16 +6303,16 @@ it("marks the menu while a rule waits in Learnings, and lists each with its skil
   expect(declineLearning).toHaveBeenCalledWith("lrn_b");
   // The editor can send a rule to another skill.
   await click(rows[1]!.querySelector('[role="combobox"]')!);
-  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "dialogue-pass")!);
+  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "Dialogue pass")!);
   await click(buttonIn(rows[1]!, "Approve")!);
   expect(approveLearning).toHaveBeenLastCalledWith("lrn_b", { skillId: "skl_dialogue", agent: "claude", model: "opus" });
   // Those passages are in the skill the rule was offered for. Sent to another, it replaces none of them.
   await click(rows[0]!.querySelector('[role="combobox"]')!);
-  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "frame-screen")!);
+  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "Frame screen")!);
   expect(rows[0]!.querySelector(".learn-replaces")).toBeNull();
   expect(rows[0]!.querySelector("button.learn-from")!.textContent).toBe("Details");
   await click(rows[0]!.querySelector('[role="combobox"]')!);
-  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "dialogue-pass")!);
+  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "Dialogue pass")!);
   expect(rows[0]!.querySelector(".learn-replaces")).not.toBeNull();
   expect(rows[0]!.querySelector("button.learn-from")!.textContent).toBe("Replaces 2 lines");
   // Esc closes the list and leaves the rest as it was.
@@ -6341,8 +6342,8 @@ it("shows a rule learned from the editor's decisions as one line that unfolds in
   // skill with Review and Decline at its right), so a long rule is cut short there and never pushes the links away.
   expect([...container.querySelector(".simple-learned")!.children].map(part => part.getAttribute("class") ?? part.tagName))
     .toEqual(["svg", "simple-learned-lead", "simple-learned-rule", "simple-learned-review", "simple-learned-decline"]);
-  expect(lines).toEqual(["Learned for dialogue-pass “Leave a pause between sentences under about a second.” Review Decline",
-    "Learned for dialogue-pass “Keep a laugh in.” Review Decline"]);
+  expect(lines).toEqual(["Learned for Dialogue pass “Leave a pause between sentences under about a second.” Review Decline",
+    "Learned for Dialogue pass “Keep a laugh in.” Review Decline"]);
   await openMenu();
   await click(menuRow("Learnings"));
   const panel = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Learnings"]')!;
@@ -6438,7 +6439,7 @@ it("opens Learnings wider than the chat column, with a borderless skill picker a
     const actions = panel.querySelector<HTMLElement>(".learn-actions")!;
     const picker = actions.querySelector<HTMLElement>('[role="combobox"]')!;
     // The full skill name stays available on hover.
-    expect([picker.textContent, picker.title]).toEqual(["dialogue-pass", "dialogue-pass"]);
+    expect([picker.textContent, picker.title]).toEqual(["Dialogue pass", "Dialogue pass"]);
     // One quiet footer: skill picker and folded details on the left, Approve and × together on the right.
     expect([...actions.children].map(part => part.className)).toEqual(["learn-meta", "learn-decide"]);
     expect([...actions.querySelector(".learn-decide")!.children].map(button => button.textContent || button.getAttribute("aria-label"))).toEqual(["Approve", "Decline"]);
@@ -6615,12 +6616,12 @@ it("discards an answer when the skill changes and lets the editor write a differ
     await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === name)!);
   };
   await click(buttonIn(row, replaceException.label)!);
-  await choose("frame-screen");
+  await choose("Frame screen");
   expect(row.querySelector(".learn-question")).toBeNull();
   expect(row.querySelector(".learn-rule")?.textContent).toBe(pending.rule);
   await click(buttonIn(row, "Approve")!);
   expect(approveLearning).toHaveBeenLastCalledWith(pending.id, { skillId: "skl_frame", agent: "claude", model: "opus" });
-  await choose("dialogue-pass");
+  await choose("Dialogue pass");
   expect(buttonIn(row, "Approve")!.disabled).toBe(true);
   await click(buttonIn(row, keepException.label)!);
   await click(row.querySelector(".learn-rule")!);
@@ -6687,7 +6688,7 @@ it("asks for the skills again when Learnings opens after a read of them failed, 
     // Opened again once the engine is back, it asks again: the picker names the skill Scarlet picked, and the rule can be approved.
     await press("Escape");
     await openPanel();
-    expect(saveTo()).toEqual(["dialogue-pass", false, false]);
+    expect(saveTo()).toEqual(["Dialogue pass", false, false]);
     expect(read).toHaveBeenCalledTimes(2);
   } finally { await act(async () => useSkillsStore.setState(library, true)); }
 });
@@ -6713,7 +6714,7 @@ it("says why a rule has no skill to be saved to while the skills can't be read, 
     expect(read).toHaveBeenCalledTimes(2);
     const row = panel().querySelector<HTMLElement>(".learn-item")!;
     expect([row.querySelector('[role="combobox"]')!.textContent, buttonIn(row, "Approve")!.disabled, said()])
-      .toEqual(["dialogue-pass", false, undefined]);
+      .toEqual(["Dialogue pass", false, undefined]);
   } finally { await act(async () => useSkillsStore.setState(library, true)); }
 });
 

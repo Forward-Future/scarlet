@@ -35,8 +35,22 @@ export interface PictureReading<W> {
     previousIdentity(media: MediaAsset): string;
     slice(value: W, start: number, end: number): W;
   };
-  /** Read one window (or group), `start`–`end` source seconds. `unasked` when no request asked for it: it is read behind those that were. */
-  read(ctx: Ctx, media: VideoMedia, file: string, window: { index: number; start: number; end: number; unasked?: boolean; select?: (at: number) => boolean }, signal: AbortSignal): Promise<W>;
+  /**
+   * Read one window (or group), `start`–`end` source seconds. `unasked` when no request asked for it: it is read behind
+   * those that were. `select` says which of a group's frames are wanted, none of them from `until` on. `turn` is its
+   * place among the windows being read at once, for `withFrames`.
+   */
+  read(ctx: Ctx, media: VideoMedia, file: string, window: { index: number; start: number; end: number; unasked?: boolean; select?: (at: number) => boolean; until?: number; turn?: ReadingTurn }, signal: AbortSignal): Promise<W>;
+}
+
+/** A window's place among those of its recording being read at once. */
+export interface ReadingTurn {
+  /** Whether one asked for before it still waits for its frames: this one is then only read where a slot stays free. */
+  behind(): boolean;
+  /** Its frames have all been decoded. */
+  decoded(): void;
+  /** Settled when the windows started before it have been read: their frames are handed on first. */
+  earlier: Promise<unknown>;
 }
 
 /** A kept reading's identity: its version, the recording, and every setting the reading depends on, in order. */
@@ -68,8 +82,14 @@ interface Kept<W> { identity: string; chunks: Record<string, W> }
 
 interface Recording<W> {
   kept?: Promise<Kept<W>>;
-  /** Windows waiting to be read, in order, and the one being read. */
+  /** Windows waiting to be read, in order. */
   queue: number[];
+  /** Windows being read. */
+  busy: Set<number>;
+  /** The save under way, the next waiting for it. */
+  saving?: Promise<void>;
+  /** Tells the reading under way that windows were queued. */
+  queued?: () => void;
   /** Windows a request asked for. The rest are read unasked, and a pause of the project's media work holds them. */
   asked: Set<number>;
   reading?: Promise<void>;
@@ -143,60 +163,89 @@ export function pictureReader<W>(spec: PictureReading<W>) {
     return { identity: id, chunks: {} };
   }
 
-  async function save(ctx: Ctx, media: VideoMedia, kept: Kept<W>) {
+  /** Saves go one after another, each with all that is kept by then: an earlier one that landed last would leave the file without what was read after it. */
+  function save(ctx: Ctx, media: VideoMedia, state: Recording<W>, kept: Kept<W>) {
     const path = keptPath(ctx, media);
-    await atomicWriteFile(path, JSON.stringify(kept), `${path}.${randomUUID()}.tmp`);
+    return state.saving = (state.saving ?? Promise.resolve()).catch(() => {})
+      .then(() => atomicWriteFile(path, JSON.stringify(kept), `${path}.${randomUUID()}.tmp`));
   }
 
   function recordingFor(ctx: Ctx, media: VideoMedia) {
     const key = `${ctx.paths.root}\0${media.id}\0${spec.identity(media)}`;
     // What was read is kept on disk, so a recording let go is read back from there when it is asked for again. One
     // being read, or waited for, stays.
-    const state = rememberLast<string, Recording<W>>(recordings, key, recordings.get(key) ?? { queue: [], asked: new Set(), waiters: new Set() }, MAX_RECORDINGS,
+    const state = rememberLast<string, Recording<W>>(recordings, key, recordings.get(key) ?? { queue: [], busy: new Set(), asked: new Set(), waiters: new Set() }, MAX_RECORDINGS,
       other => !!other.reading || other.waiters.size > 0);
     state.kept ??= loadKept(ctx, media);
     return state;
   }
 
-  /** Read the windows queued for a recording, one after another, saving each as it is read. */
+  /**
+   * Read the windows queued for a recording, in order, saving each as it is read. Windows a request asked for are read
+   * several at once, up to as many as the picture lane has slots: an agent asking for the text of a 48-minute 4K
+   * recording waited 13 minutes for it, a 60 s window at a time (2026-12-14). The first holds a slot like any other
+   * request, the others only what leaves one free (`ReadingTurn.behind`). What nobody asked for is read one window at
+   * a time.
+   */
   function readQueued(ctx: Ctx, media: VideoMedia, file: string, state: Recording<W>) {
     if (state.reading) return;
     state.reading = ctx.track((async () => {
       const kept = await state.kept!;
-      while (state.queue.length) {
-        const index = state.queue[0]!;
-        const signal = state.asked.has(index) ? ctx.projectSignal(media.projectId) : ctx.mediaSignal(media.projectId);
-        if (signal.aborted) {
-          // Paused or gone: what nobody asked for waits for the next request.
-          if (!state.asked.has(index)) { state.queue = state.queue.filter(i => state.asked.has(i)); continue; }
-          break;
-        }
-        if (!kept.chunks[index]) {
+      const lane = pictureLane(ctx);
+      const running = new Set<{ asked: boolean; decoding: boolean; done: Promise<void> }>();
+      const start = (group: number[], indices: number[], asked: boolean, signal: AbortSignal) => {
+        const ahead = [...running], own = { asked, decoding: true, done: Promise.resolve() };
+        const turn: ReadingTurn = {
+          behind: () => ahead.some(r => r.asked && r.decoding),
+          decoded() { own.decoding = false; lane.recheck(); },
+          earlier: Promise.all(ahead.map(r => r.done)),
+        };
+        for (const i of indices) state.busy.add(i);
+        running.add(own);
+        own.done = (async () => {
           try {
             // Keep the original decode boundaries even for a short request. Seeking into a
             // gap in a recording can move every later sample. Only analyze the batches needed
             // now. Any gaps left for the background share a single pass through this group.
-            const asked = state.asked.has(index);
-            const group = groupOf(media, index);
-            const indices = group.filter(i => !kept.chunks[i] && state.asked.has(i) === asked);
-            const select = indices.length === group.length ? undefined : (at: number) => indices.includes(Math.floor(at / spec.window));
+            const select = indices.length === group.length ? undefined
+              : { select: (at: number) => indices.includes(Math.floor(at / spec.window)), until: bounds(media, indices.at(-1)!).end };
             const value = await spec.read(ctx, media, file, {
-              ...bounds(media, group[0]!), end: bounds(media, group.at(-1)!).end, unasked: !asked, ...(select && { select }),
+              ...bounds(media, group[0]!), end: bounds(media, group.at(-1)!).end, unasked: !asked, turn, ...select,
             }, signal);
             store(kept, media, indices, value);
-            state.error = undefined;
-            await save(ctx, media, kept);
+            await save(ctx, media, state, kept);
           } catch (error) {
-            // A pause stopped a window read unasked, which a request may since have asked for: look again.
-            if (signal.aborted) continue;
+            // A pause stopped a window read unasked. It goes behind the rest, unless a request has asked for it since.
+            if (signal.aborted) { state.queue = [...new Set([...indices.filter(i => state.asked.has(i)), ...state.queue, ...indices])]; return; }
             state.error = error instanceof Error ? error.message : String(error);
-            ctx.log(`[${spec.name}] ${media.id} at ${index * spec.window} s: ${state.error}`);
+            ctx.log(`[${spec.name}] ${media.id} at ${indices[0]! * spec.window} s: ${state.error}`);
             state.queue = [];
+          } finally {
+            for (const i of indices) state.busy.delete(i);
+            running.delete(own);
+            turn.decoded();
+            for (const wake of state.waiters) wake();
           }
+        })();
+      };
+      while (state.queue.length || running.size) {
+        const index = state.queue[0], asked = index !== undefined && state.asked.has(index);
+        if (index === undefined || running.size >= (asked ? lane.slots : 1)) {
+          await Promise.race([...[...running].map(r => r.done), new Promise<void>(resolve => { state.queued = resolve; })]);
+          continue;
+        }
+        const signal = asked ? ctx.projectSignal(media.projectId) : ctx.mediaSignal(media.projectId);
+        if (signal.aborted) {
+          // Paused or gone: what nobody asked for waits for the next request.
+          if (!asked) { state.queue = state.queue.filter(i => state.asked.has(i)); continue; }
+          break;
         }
         state.queue.shift();
-        for (const wake of state.waiters) wake();
+        if (kept.chunks[index] || state.busy.has(index)) continue;
+        const group = groupOf(media, index);
+        start(group, group.filter(i => !kept.chunks[i] && !state.busy.has(i) && state.asked.has(i) === asked), asked, signal);
       }
+      await Promise.all([...running].map(r => r.done));
     })(), media.projectId).finally(() => {
       state.reading = undefined;
       for (const wake of state.waiters) wake();
@@ -231,9 +280,9 @@ export function pictureReader<W>(spec: PictureReading<W>) {
     if (every.length && (missing().length || !state.reading)) {
       const first = missing();
       for (const i of first) state.asked.add(i);
-      const current = state.reading && state.queue.length ? [state.queue[0]!] : [];
-      state.queue = [...new Set([...current, ...first, ...state.queue, ...every])];
+      state.queue = [...new Set([...first, ...state.queue, ...every])].filter(i => !state.busy.has(i));
       state.error = undefined;
+      state.queued?.();
       readQueued(ctx, media, file, state);
     }
     if (missing().length) {
@@ -288,16 +337,18 @@ export function pictureReader<W>(spec: PictureReading<W>) {
  * a reading of small frames sees in it what it would in the original, and decodes it far sooner. On a machine with
  * five times as much work as cores, a minute of a 4K recording read for its edges took 93 s from the original and 5 s
  * from its 720p copy, and the whole 28-minute recording took 22 minutes inside a pass (2026-11-22). `background` reads
- * behind everything that was asked for.
+ * behind everything that was asked for. No frame from `until` on is wanted, and `turn` is the window's place among those
+ * being read at once: its files wait for those of the windows before it, so what `use` sees comes in the same order as
+ * one window at a time.
  */
 export async function withFrames<T>(ctx: Ctx, media: VideoMedia, file: string, name: string,
-  frames: { start: number; end: number; fps: number; width: number; height: number; signal: AbortSignal; batch?: number; fromCopy?: boolean; background?: boolean },
+  frames: { start: number; end: number; fps: number; width: number; height: number; signal: AbortSignal; batch?: number; fromCopy?: boolean; background?: boolean; until?: number; turn?: ReadingTurn },
   keep: (at: number, rgb: Buffer) => boolean, use: (path: string, times: number[]) => Promise<T>): Promise<T[]> {
-  const { start, end, fps, width, height, signal, batch = Infinity } = frames;
+  const { start, end, fps, width, height, signal, batch = Infinity, until = Infinity, turn } = frames;
   const lane = pictureLane(ctx);
-  const priority = frames.background ? "background" : false;
+  const place = { priority: frames.background ? "background" as const : false, spare: turn?.behind };
   const copy = frames.fromCopy ? await lane.run(active => previewCopyByTime(ctx.paths.media(media.projectId), media, height, active),
-    { signal, priority }).catch((error: unknown) => {
+    { signal, ...place }).catch((error: unknown) => {
     // Asked for with each reading of the recording, so a copy that can't be looked up is logged once a minute.
     if (!signal.aborted) copyFailures(ctx)(`${name}\0${media.id}`, `[${name}] ${media.id}: its preview copy couldn’t be looked up, the original is read: ${clip(errorMessage(error))}`);
     return undefined;
@@ -318,18 +369,21 @@ export async function withFrames<T>(ctx: Ctx, media: VideoMedia, file: string, n
     const { path, handle, times } = open;
     open = undefined;
     await handle.close();
-    const used = (times.length ? use(path, times) : Promise.resolve(undefined as T)).finally(() => rm(path, { force: true }));
+    const used = (times.length ? turn ? turn.earlier.then(() => use(path, times)) : use(path, times) : Promise.resolve(undefined as T)).finally(() => rm(path, { force: true }));
     // Settled below; a failure while frames are still decoding is not left unhandled meanwhile.
     used.catch(() => {});
     handed.push(used);
   };
   let delivered = 0;
+  const enough = new AbortController();
   const onFrame = async (i: number, rgb: Buffer) => {
     // A pressure interruption restarts at the same decode boundary. Don't feed a detector or an open
     // batch the same frames twice. Seeking directly to the next time can shift samples after a gap.
     if (i < delivered) return;
     delivered = i + 1;
     const at = start + i / fps;
+    // The decode is stopped once it has passed the last frame wanted. A shorter range could end in a gap in the picture.
+    if (at >= until) return enough.abort();
     if (!keep(at, rgb)) return;
     if (!open) {
       const path = join(ctx.paths.tmp, `${name}-${randomUUID()}.rgb`);
@@ -347,7 +401,8 @@ export async function withFrames<T>(ctx: Ctx, media: VideoMedia, file: string, n
   // enough for the CPU, and an HDR original's is already tone-mapped.
   let useCopy = !!copy;
   try {
-    await lane.run(async signal => {
+    await lane.run(async turned => {
+      const signal = AbortSignal.any([turned, enough.signal]);
       if (copy && useCopy) {
         try { return await screenFrames(copy.file, { start: start - copy.start, end: end - copy.start }, { fps, width, height, signal, onFallback }, onFrame); }
         catch (error) {
@@ -359,7 +414,8 @@ export async function withFrames<T>(ctx: Ctx, media: VideoMedia, file: string, n
         }
       }
       return screenFrames(file, { start, end }, { fps, width, height, decoder, hdr: media.color?.hdr, sdrLook: media.color?.sdrLook, log: logConversionOf(media.color), signal, onFallback }, onFrame);
-    }, { signal, priority });
+    }, { signal, ...place }).catch((error: unknown) => { if (!enough.signal.aborted || signal.aborted) throw error; });
+    turn?.decoded();
     await close();
     return await Promise.all(handed);
   } finally {

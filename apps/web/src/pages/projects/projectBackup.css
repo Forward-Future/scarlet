@@ -7,7 +7,6 @@
 .project-copy-files > * { padding-block: 13px; }
 .project-copy-files > * + * { border-top: 1px solid var(--color-seam); }
 .project-copy-files label { cursor: pointer; }
-.project-copy-files input { width: 16px; height: 16px; accent-color: var(--color-fg); }
 .project-copy small { font-size: 12px; margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .project-copy-destination > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .project-copy-destination > :is(svg,button) { flex-shrink: 0; }

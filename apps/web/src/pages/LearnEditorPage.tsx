@@ -24,7 +24,7 @@ import { readSettings } from "../lib/settingsSaves";
 import { trackSave } from "../lib/pendingSaves";
 import { computerApi } from "../lib/computerApi";
 import { desktop } from "../lib/desktop";
-import { clock } from "../lib/format";
+import { clock, nameFieldWidth } from "../lib/format";
 import { isComposing } from "../lib/hotkeys";
 import { taskActivityLabel } from "../lib/taskActivity";
 import { isActiveTask } from "../lib/taskRun";
@@ -419,7 +419,7 @@ function LearnEditorView() {
     const hasVideos = Boolean((session?.videos.length ?? 0) > 0 || urls.length > 0);
     if (!remainingText && !hasVideos) return;
     if (!effective) {
-      setAskErr(unavailableReason ?? "Connect a model in Settings → Models & accounts to study videos.");
+      setAskErr(unavailableReason ?? "Connect a model in Settings → Accounts to study videos.");
       return;
     }
 
@@ -555,7 +555,7 @@ function LearnEditorView() {
           disabled={working || savingToLibrary}
           placeholder="Untitled"
           spellCheck={false}
-          style={{ width: `calc(${Math.max(name.length, 8) + 1}ch + 16px)` }}
+          style={{ width: `calc(${nameFieldWidth(name, 8)}ch + 16px)` }}
           onChange={e => { setNameErr(null); setSaveNotice(null); setName(e.target.value); }}
           data-save-on-blur="" onBlur={() => void commitName()}
           onKeyDown={e => {

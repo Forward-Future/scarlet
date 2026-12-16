@@ -6,7 +6,7 @@ export function ReportLogs({ checked, onChange, disabled, compact }: {
     <label className={`inline-flex items-center cursor-pointer whitespace-nowrap ${compact ? "gap-1 text-[12px] text-muted" : "gap-2 text-[13px] text-fg"}`}
       title={compact ? "Include diagnostic logs, recent errors and system details" : undefined}
       onClick={e => e.stopPropagation()}>
-      <input type="checkbox" className="accent-hi cursor-pointer" checked={checked} disabled={disabled}
+      <input type="checkbox" checked={checked} disabled={disabled}
         onChange={e => onChange(e.currentTarget.checked)} />
       {compact ? "Include logs" : "Include diagnostic logs"}
     </label>

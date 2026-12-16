@@ -28,13 +28,16 @@ export function useMediaWarning(importFailed = false): string | undefined {
     [tasks, media, paused, importFailed]);
 }
 
-/** Media shows only the initial playback copies of newly added videos, weighted by duration. */
+/** Media shows the current batch of playback copies, weighted by duration. */
 export function useVideoCaching() {
   const media = useProjectStore(s => s.current?.media) ?? [];
   const paused = useProjectStore(s => !!s.current?.project.mediaPaused);
   const { caches } = useSourceCaches();
-  const listed = media.filter(m => m.kind === "video" && caches.get(m.id)?.initial)
-    .map(m => ({ seconds: m.duration ?? 0, cache: caches.get(m.id)! }));
+  const listed = media.flatMap(m => {
+    const cache = caches.get(m.id);
+    return m.kind === "video" && cache && (cache.state === "caching" || cache.queued || cache.finishedInBatch)
+      ? [{ seconds: m.duration ?? 0, cache }] : [];
+  });
   const active = !paused && listed.some(v => v.cache.state === "caching");
   const measured = listed.some(({ cache }) => cache.state === "ready" || (cache.state === "caching" && cache.progress != null));
   const progress = active && measured ? cachedShare(listed) : undefined;
@@ -63,7 +66,7 @@ export function useTranscriptionStatus(): { active: boolean; queued: boolean; ho
     if (held && running.every(t => t.progress?.blockedBy || t.progress?.stage === "queued" || t.state === "queued")) {
       return { active: true, queued: false, hold: transcriptionHold(held.progress) };
     }
-    if (running.every(t => t.progress?.stage === "queued")) return { active: true, queued: true };
+    if (running.every(t => t.state === "queued" || t.progress?.stage === "queued")) return { active: true, queued: true };
     if (!running.some(t => t.progress && t.progress.stage !== "queued")) return { active: true, queued: false };
     const durations = new Map((media ?? []).map(m => [m.id, m.duration || 1]));
     let total = 0;
@@ -128,6 +131,9 @@ export function useMediaSummary(importing: number, importFailed = false) {
   if (job.running) activities.push({ label: "Exporting", icon: "export", progress: job.progress,
     percent: job.progress == null ? undefined : pct(job.progress) });
   if (caching.active) activities.push({ label: "Caching", icon: "stack", percent: caching.percent, progress: caching.progress });
+  if (showTranscription && !transcribing.queued && !transcribing.hold) {
+    activities.push({ label: "Transcribing", icon: "captions", progress: transcribing.progress, percent: transcribing.percent });
+  }
   if (!transfer && adding && !caching.paused) activities.push({ label: adding, icon: "plus" });
   const details = [warning, transfer?.detail, job.running ? job.description : undefined];
   const description = [

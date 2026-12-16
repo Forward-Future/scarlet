@@ -1,3 +1,4 @@
+import { SkillSyncContext } from "../lib/librarySync";
 import { SyncStatus } from "../components/ui/SyncStatus";
 import { SettingsSearch } from "./SettingsSearch";
 import { NarrationConnection } from "../components/connectors/NarrationConnection";
@@ -38,7 +39,7 @@ import { desktop } from "../lib/desktop";
 import { isMacPlatform } from "../lib/shortcutLabels";
 import { useBeforeUnloadGuard, useEscapeToLeave } from "../lib/uiHooks";
 import { Link, Navigate, Outlet, useBlocker, useLocation, useMatch, useNavigate, useOutletContext } from "react-router-dom";
-import { ModelSettings } from "../components/shell/ModelSettings";
+import { DefaultModelSettings } from "../components/shell/ModelSettings";
 import { ProviderSettings } from "../components/shell/ProviderSettings";
 import { ShortcutsSettings } from "../components/shell/ShortcutsSettings";
 import { TaskModelsSettings } from "../components/shell/TaskModelsSettings";
@@ -113,7 +114,7 @@ function ElevenLabsTranscriptionOptions({ options, setup, primaryLanguage, busy,
   );
   if (!connection || connection === "disconnected") {
     return (
-      <div className="mx-5 mb-[18px] space-y-2">
+      <div className="transcription-sign-in space-y-2">
         {signIn}
         {connecting && <p role="status" className="text-xs text-muted">Finish sign-in and choose your workspace in your browser.</p>}
         {setup?.canSignIn === false && <p className="text-xs text-muted">Open Settings on this computer to sign in.</p>}
@@ -384,8 +385,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
               </div>
             </div>
             <div className="min-w-0">
-              <label className="label" htmlFor="tr-provider">Preferred model</label>
-              <PreferenceSelect id="tr-provider" value={modelChoice} valueLabel={tr.provider === "none" ? "Transcription unavailable" : undefined} disabled={busy} options={providerOptions}
+              <PreferenceSelect id="tr-provider" label="Speech transcription" value={modelChoice} valueLabel={tr.provider === "none" ? "Transcription unavailable" : undefined} disabled={busy} options={providerOptions}
                 onChange={value => void choose({ transcription: value === "openai" || value === "elevenlabs" || value === "none"
                   ? { ...tr, provider: value } : { ...tr, provider: "whispercpp", localModel: value } })} />
             </div>
@@ -415,7 +415,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
           <div id="transcription-language" className="flex flex-col gap-3 pb-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
             <div className="min-w-0">
               <label className="block text-[13px] font-medium text-fg" htmlFor="tr-lang">Transcription language</label>
-              <p className="mt-0.5 text-[12px] text-muted">Auto-detect works for most videos. Pick a language if transcription guesses wrong.</p>
+              <p className="mt-0.5 text-[12px] text-muted">Choose a language if Auto-detect gets it wrong.</p>
             </div>
             <div className="sm:w-48 shrink-0">
               <PreferenceSelect
@@ -431,7 +431,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
           <div id="hardware-acceleration" className="flex items-center justify-between gap-4 pt-3.5 not-last:pb-3.5">
             <div className="min-w-0">
               <div className="text-[13px] font-medium text-fg">Hardware acceleration</div>
-              <p className="mt-0.5 text-[12px] text-muted">Use graphics hardware for faster previews and exports. Turn off if video looks glitchy.</p>
+              <p className="mt-0.5 text-[12px] text-muted">Speed up previews and exports. Turn off if you see glitches.</p>
             </div>
             <Toggle
               checked={rd.hwaccel !== "none"}
@@ -475,7 +475,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
                     placeholder={placeholder}
                     onChange={e => setCustomDraft(current => ({ ...current, [field]: e.target.value }))}
                   />
-                  <button type="button" className="btn-quiet" aria-label={`Choose ${label.toLowerCase()}`} onClick={async () => {
+                  <button type="button" className="btn-ghost" aria-label={`Choose ${label.toLowerCase()}`} onClick={async () => {
                     try {
                       const file = await desktop.pickFile(`Choose ${label.toLowerCase()}`);
                       if (file) setCustomDraft(current => ({ ...current, [field]: file }));
@@ -517,7 +517,8 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
 const tabGroups = [
   [
     { id: "general", label: "General", to: "/settings" },
-    { id: "models", label: "Models & accounts", to: "/settings#models" },
+    { id: "models", label: "Models", to: "/settings#models" },
+    { id: "accounts", label: "Accounts", to: "/settings#accounts" },
     { id: "connections", label: "Linked computers", to: "/settings#connections" },
     { id: "connectors", label: "Connectors", to: "/settings#connectors" },
     { id: "media", label: "Media", to: "/settings#media" },
@@ -538,9 +539,9 @@ const tabGroups = [
 const tabs = tabGroups.flat();
 export type SettingsTab = (typeof tabs)[number];
 // Old links to tabs that were folded into another one.
-const movedTabs: Record<string, string> = { "#tools": "/settings/skills", "#storage": "/settings#usage", "#actions": "/settings/skills", "#accounts": "/settings#models" };
+const movedTabs: Record<string, string> = { "#tools": "/settings/skills", "#storage": "/settings#usage", "#actions": "/settings/skills" };
 // Links to one card keep their hash, so the card can scroll itself into view, and open the section it's in.
-const cardTabs: Record<string, string> = { "#parallel": "advanced", "#hosts": "models", "#youtube": "connectors", "#linked-settings": "connections" };
+const cardTabs: Record<string, string> = { "#parallel": "advanced", "#hosts": "accounts", "#youtube": "connectors", "#linked-settings": "connections" };
 
 // Normally the shell already read preferences. Reserve room for the server-backed
 // cards on a cold entry. Local controls stay usable even if that read fails.
@@ -693,10 +694,12 @@ export function SettingsPage() {
             <header className="page-heading" data-tauri-drag-region="deep">
               <div className="section-title-with-sync flex-wrap">
                 <h2 className="settings-section-title">{current.label}</h2>
-                {tab === "tools" && <SyncStatus query={{ devices, kinds: ["skill"], subject: "Custom and edited skills" }} />}
+                {tab === "connections" && <SyncStatus query={{ devices, syncedLabel: "Library up to date" }} />}
+                {tab === "tools" && devices?.librarySync?.kinds.skill !== "out_of_sync" &&
+                  <SyncStatus query={{ devices, kinds: ["skill"], subject: "Custom and edited skills" }} />}
                 {tab === "style-guides" && <SyncStatus query={{ devices, kinds: ["style"] }} />}
               </div>
-              {(tab === "tools" || tab === "style-guides" || tab === "learn") && (
+              {(tab === "accounts" || tab === "tools" || tab === "style-guides" || tab === "learn") && (
                 <div ref={setSectionActions} className="ml-auto flex flex-wrap items-center gap-2 empty:hidden" />
               )}
               <WindowActions inSettings updates={tab === "updates" ? null : <UpdateShortcut updates={updates} />} />
@@ -719,15 +722,15 @@ export function SettingsPage() {
             {tab === "connections" && <LinkedDevicesSettings />}
             {tab === "models" && (
               <>
-                <ModelSettings projectOpen={!!liveProject} />
+                <DefaultModelSettings />
                 <SettingsCards height={480}>
                   <SettingsRevision.Provider value={revision}>
                     <TaskModelsSettings sync={devices?.librarySync?.taskModelSync} syncFailed={!!deviceError} />
                   </SettingsRevision.Provider>
                 </SettingsCards>
-                <ProviderSettings />
               </>
             )}
+            {tab === "accounts" && <ProviderSettings projectOpen={!!liveProject} actions={sectionActions} />}
             {tab === "connectors" && (
               <>
                 <DriveConnection />
@@ -749,7 +752,9 @@ export function SettingsPage() {
             )}
             {tab === "tools" && (
               <>
-                <Outlet context={sectionActions} />
+                <SkillSyncContext.Provider value={devices}>
+                  <Outlet context={sectionActions} />
+                </SkillSyncContext.Provider>
                 <EditingToolsSettings />
               </>
             )}

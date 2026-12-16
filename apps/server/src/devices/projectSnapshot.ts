@@ -41,7 +41,7 @@ export function projectRows(ctx: Ctx, id: string) {
   // in the move's final transaction, including jobs waiting for a restart.
   if (ctx.db.prepare("SELECT 1 FROM url_imports WHERE project_id=?").get(id))
     throw conflict("project_busy", "Finish or cancel the downloads in Media before moving this project.");
-  if (projectBusy(ctx, id) || ctx.db.prepare("SELECT 1 FROM renders WHERE project_id=? AND json_extract(json,'$.export') IS NOT NULL").get(id))
+  if (projectBusy(ctx, id) || ctx.db.prepare("SELECT 1 FROM renders WHERE project_id=? AND json_extract(json, '$.export.owner') IS NOT NULL").get(id))
     throw conflict("project_busy", "Wait for the current edit, import or export to finish.");
   const rows: Record<string, Row[]> = {};
   for (const [table, where] of Object.entries(filters))

@@ -1,5 +1,5 @@
 import { EDITING_TOOL_GROUPS } from "@scarlet/shared";
-import { SectionTitle } from "../ui/primitives";
+import { Icon, SectionTitle } from "../ui/primitives";
 
 export function EditingToolsSettings() {
   return (
@@ -9,13 +9,13 @@ export function EditingToolsSettings() {
       <ul className="skill-list card divide-y divide-line/60">
         {EDITING_TOOL_GROUPS.map(group => (
           <li key={group.title} className="tool-setting-row">
-            <div className="font-medium">{group.title}</div>
-            <p className="text-muted text-[12px]">{group.description}</p>
+            <div className="skill-row-name">{group.title}</div>
+            <p className="text-muted text-description leading-[1.45] max-w-[620px]">{group.description}</p>
           </li>
         ))}
       </ul>
       <details className="tool-inventory">
-        <summary>View all tool names</summary>
+        <summary className="fold"><Icon name="chevron" size={12} />View all tool names</summary>
         <dl>
           {EDITING_TOOL_GROUPS.map(group => <div key={group.title}>
             <dt>{group.title}</dt>

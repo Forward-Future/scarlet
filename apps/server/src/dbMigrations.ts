@@ -616,6 +616,14 @@ export function ensureReadIndexes(db: Db): void {
 }
 
 /**
+ * A render someone still waits for, or a video that may have been saved: under way, an export, or in full quality. The
+ * rest are finished previews, which a day of editing leaves by the thousands. A read that repeats these words, or one of
+ * its alternatives, finds its few rows through `renders_owed`.
+ */
+export const OWED_RENDER = `(state IN ('queued','running') OR kind = 'export' OR json_extract(json, '$.quality') = 'delivery'
+  OR json_extract(json, '$.export.owner') IS NOT NULL OR json_extract(json, '$.youtubeUploadId') IS NOT NULL)`;
+
+/**
  * Lookups the engine makes as it starts and while it runs that would otherwise read every row of a growing table.
  * Installed by name, as the read indexes are. A partial index holds only the rows its query looks for: the repairs
  * that run as Scarlet starts find nothing to do without reading the edits and requests that were done with long ago.
@@ -626,6 +634,9 @@ const LOOKUP_INDEXES: Record<string, string> = {
   tasks_by_resume_root: "ON tasks(json_extract(json, '$.resumeRootId')) WHERE json_extract(json, '$.resumeRootId') IS NOT NULL",
   changes_state: "ON changes(state)",
   renders_export: "ON renders(created_at) WHERE json_extract(json, '$.export.owner') IS NOT NULL",
+  renders_owed: `ON renders(project_id) WHERE ${OWED_RENDER}`,
+  // The files finished renders were saved to. Cleanup matches a whole folder of them, so it needs no record's text.
+  renders_files: "ON renders(project_id, json_extract(json, '$.path'), kind, json_extract(json, '$.quality')) WHERE state = 'done'",
   // A scrub checks which finished preview covers this frame. Keep the bounds in the
   // index so each seek only reads the full records of matching sections.
   renders_covering_preview: `ON renders(project_id, version, json_extract(json, '$.height'), kind,

@@ -32,12 +32,13 @@ type Saved = Revision & { fingerprint:string };
 /** The same skill, whatever it is called here and there. */
 const sameSkill = (a:Skill,b:Skill) => JSON.stringify(Skill.parse({...a,name:b.name})) === JSON.stringify(Skill.parse(b));
 type Item = Skill | StyleGuideRecord | SavedLut | TransitionPack;
-type Local = {kind:Kind; item:Item};
+type Local = {kind:Kind; id:string; fingerprint:string};
 interface LocalRead {
   items: Local[];
-  stockSkills: Set<string>;
+  stockSkills: Map<string, () => string[]>;
   errors: Partial<Record<Kind, string>>;
 }
+const fingerprintOf = (item:Item) => digest(JSON.stringify(item));
 const MAX_FUTURE_SKEW_MS = 5 * 60_000;
 const MAX_REVISIONS = 5000;
 /** Grace window before a local edit not yet reflected on an online peer switches from "syncing" to "out_of_sync". */
@@ -53,7 +54,11 @@ const Descriptor = z.object({revision:Revision, item:z.unknown(), versions:z.arr
 const itemKey = (kind:Kind,id:string) => kind + "/" + id;
 const newer = (a:Revision,b:Revision|undefined) => !b || a.time > b.time || a.time === b.time && a.origin > b.origin;
 
-function revisionsMatch(a: Revision | undefined, b: Revision | undefined): boolean {
+// A bundled copy can acknowledge the last shared revision without offering it for download.
+type StatusRevision = Revision & { bundled?: boolean };
+function revisionsMatch(a: StatusRevision | undefined, b: StatusRevision | undefined): boolean {
+  if (a?.bundled && (!b || b.bundled)) return true;
+  if (b?.bundled && !a) return true;
   if (!a && !b) return true;
   if (a?.deleted && !b) return true;
   if (!a && b?.deleted) return true;
@@ -70,7 +75,7 @@ function emptyPending(): Record<SharedLibraryKind, string[]> {
 }
 
 interface PeerTrack {
-  revisions: Map<string, Revision>;
+  revisions: Map<string, StatusRevision>;
   verifiedAt: number;
   errors: Partial<Record<Kind, string>>;
   fetchError?: string;
@@ -101,13 +106,22 @@ export class SharedLibrary {
   private readonly models: TaskModelSync;
   private modelEdit = 0;
   private lastStatusSig = "";
+  /** Skills and styles as last read. A style can hold megabytes of graphics and this is checked every few seconds. */
+  private lastRead?: Pick<LocalRead,"items" | "stockSkills"> & { revision:string };
   private readonly onBusEvent = (event: WsEvent) => {
     if (this.applying || !LOCAL_LIBRARY_EVENTS.has(event.type)) return;
     this.notifyLocalChange();
   };
   constructor(private links:DeviceLinks) {
     this.ctx.db.exec(`CREATE TABLE IF NOT EXISTS linked_assets (kind TEXT NOT NULL,id TEXT NOT NULL,time INTEGER NOT NULL,
-      origin TEXT NOT NULL,deleted INTEGER NOT NULL,fingerprint TEXT NOT NULL,PRIMARY KEY(kind,id))`);
+      origin TEXT NOT NULL,deleted INTEGER NOT NULL,fingerprint TEXT NOT NULL,PRIMARY KEY(kind,id));
+      CREATE TABLE IF NOT EXISTS linked_library (singleton INTEGER PRIMARY KEY CHECK(singleton=1),revision TEXT NOT NULL);
+      INSERT OR IGNORE INTO linked_library VALUES(1,hex(randomblob(16)));`);
+    // Any engine's write to a skill or a style is seen here. Random, so a write that is undone never leaves its number
+    // to the next one.
+    for (const table of ["skills","style_guides"]) for (const action of ["INSERT","UPDATE","DELETE"])
+      this.ctx.db.exec(`CREATE TRIGGER IF NOT EXISTS linked_library_${table}_${action} AFTER ${action} ON ${table}
+        BEGIN UPDATE linked_library SET revision=hex(randomblob(16)); END`);
     this.models = new TaskModelSync(links, () => {
       // Picking a previous value still needs a fresh confirmation, even if a cached check matched it.
       this.modelEdit++;
@@ -211,9 +225,9 @@ export class SharedLibrary {
     if (!peers.length) {
       return { state: "synced", kinds: emptyKinds("synced"), syncing: false, peers: [], taskModelSync };
     }
-    const { saved, current, localErrors } = this.scan();
-    const localMap = new Map<string, Revision>();
-    for (const [k, r] of saved) if (r.deleted || current.has(k) || localErrors[r.kind]) localMap.set(k, r);
+    const scan = this.scan();
+    const { localErrors } = scan;
+    const localMap = this.statusRevisions(scan);
 
     const peerViews: PeerLibrarySync[] = peers.map(peer => {
       const track = this.peerState.get(peer.id);
@@ -355,9 +369,13 @@ export class SharedLibrary {
     };
   }
   private readLocals(): LocalRead {
-    const items: Local[] = [];
-    const stockSkills = new Set<string>();
+    // Read before the tables, so a write in between is found by the next check.
+    const {revision} = this.ctx.db.prepare("SELECT revision FROM linked_library").get() as {revision:string};
+    const known = this.lastRead?.revision === revision ? this.lastRead : undefined;
+    const items: Local[] = known ? [...known.items] : [];
+    const stockSkills = known?.stockSkills ?? new Map<string, () => string[]>();
     const errors: Partial<Record<Kind, string>> = {};
+    const add = (kind: Kind, item: Item) => items.push({ kind, id: item.id, fingerprint: fingerprintOf(item) });
     const collect = (kind: Kind, load: () => void) => {
       try {
         load();
@@ -370,20 +388,32 @@ export class SharedLibrary {
         }
       }
     };
-    collect("skill", () => {
-      for (const item of this.ctx.repos.skills.select("1=1")) {
-        if (outOfBoxSkill(item)) stockSkills.add(itemKey("skill", item.id));
-        else items.push({ kind: "skill", item });
-      }
-    });
-    collect("style", () => {
-      for (const item of listStyleGuides(this.ctx)) items.push({ kind: "style", item });
-    });
+    if (!known) {
+      collect("skill", () => {
+        for (const item of this.ctx.repos.skills.select("1=1")) {
+          if (!outOfBoxSkill(item)) {
+            add("skill", item);
+            continue;
+          }
+          // Only hash previously shared skills, once per library change.
+          let hashes: string[] | undefined;
+          stockSkills.set(itemKey("skill", item.id), () => hashes ??= [
+            fingerprintOf({...item,source:undefined}),
+            fingerprintOf({...item,source:undefined,bundledName:undefined}),
+          ]);
+        }
+      });
+      collect("style", () => {
+        for (const item of listStyleGuides(this.ctx)) add("style", item);
+      });
+      // One that couldn’t be read is tried again at the next check.
+      this.lastRead = errors.skill || errors.style ? undefined : { items: [...items], stockSkills, revision };
+    }
     collect("lut", () => {
-      for (const item of listLuts(this.ctx)) items.push({ kind: "lut", item });
+      for (const item of listLuts(this.ctx)) add("lut", item);
     });
     collect("transition", () => {
-      for (const item of listTransitionPacks(this.ctx)) items.push({ kind: "transition", item });
+      for (const item of listTransitionPacks(this.ctx)) add("transition", item);
     });
     for (const kind of sharedLibraryKinds) {
       if (!errors[kind]) delete this.loggedLocalErrors[kind];
@@ -391,8 +421,10 @@ export class SharedLibrary {
     return { items, stockSkills, errors };
   }
   private record(r:Revision, item?:Item) {
-    this.ctx.db.prepare("INSERT OR REPLACE INTO linked_assets VALUES(?,?,?,?,?,?)").run(r.kind,r.id,r.time,r.origin,Number(r.deleted),
-      item ? digest(JSON.stringify(item)) : String(r.over ?? ""));
+    this.save({...r,fingerprint:item ? fingerprintOf(item) : String(r.over ?? "")});
+  }
+  private save(r:Saved) {
+    this.ctx.db.prepare("INSERT OR REPLACE INTO linked_assets VALUES(?,?,?,?,?,?)").run(r.kind,r.id,r.time,r.origin,Number(r.deleted),r.fingerprint);
   }
   private scan() {
     const saved = new Map<string,Saved>((this.ctx.db.prepare("SELECT * FROM linked_assets").all() as Saved[])
@@ -401,13 +433,13 @@ export class SharedLibrary {
     let time = Date.now();
     const maxAllowed = time + MAX_FUTURE_SKEW_MS;
     for (const r of saved.values()) if (r.time <= maxAllowed) time = Math.max(time,r.time);
-    const current = new Map<string,Item>();
-    for (const {kind,item} of locals) {
-      const k = itemKey(kind,item.id); current.set(k,item);
-      const hash = digest(JSON.stringify(item)), old = saved.get(k);
-      if (old?.fingerprint === hash && !old.deleted) continue;
-      const r = {kind,id:item.id,time:++time,origin:this.links.id,deleted:false,fingerprint:hash};
-      this.record(r,item); saved.set(k,r);
+    const current = new Set<string>();
+    for (const {kind,id,fingerprint} of locals) {
+      const k = itemKey(kind,id), old = saved.get(k);
+      current.add(k);
+      if (old?.fingerprint === fingerprint && !old.deleted) continue;
+      const r = {kind,id,time:++time,origin:this.links.id,deleted:false,fingerprint};
+      this.save(r); saved.set(k,r);
       if (this.initializedScan && !this.applying) this.localEditsSinceStart.add(k);
     }
     // A shared skill set back to the text Scarlet ships is a stock skill here again. That isn't a delete elsewhere.
@@ -418,7 +450,23 @@ export class SharedLibrary {
       if (this.initializedScan && !this.applying) this.localEditsSinceStart.add(k);
     }
     this.initializedScan = true;
-    return {saved,current,localErrors};
+    // Seeding an identical custom copy changes only its provenance. A later release
+    // may change its contents, so never acknowledge a revision on the ID alone.
+    const acknowledged = new Set<string>();
+    for (const [key,hashes] of stock) {
+      const previous = saved.get(key);
+      if (!previous || previous.deleted || localErrors.skill) continue;
+      if (hashes().includes(previous.fingerprint)) acknowledged.add(key);
+    }
+    return {saved,current,acknowledged,localErrors};
+  }
+  private statusRevisions({saved,current,acknowledged,localErrors}: ReturnType<SharedLibrary["scan"]>) {
+    const map = new Map<string, StatusRevision>();
+    for (const [key,r] of saved) {
+      if (r.deleted || current.has(key) || localErrors[r.kind]) map.set(key,r);
+      else if (acknowledged.has(key)) map.set(key,{...r,bundled:true});
+    }
+    return map;
   }
   sync(): Promise<void> {
     // A request made after the current index was taken must wait for a fresh one.
@@ -450,7 +498,7 @@ export class SharedLibrary {
         signal: AbortSignal.timeout(7000), headers: sameAccount ? { accept: MODEL_INDEX } : undefined,
       }));
       if (this.ctx.shutdown.aborted || !this.links.enabled()) return;
-      const index = Array.isArray(reply) ? { revisions: reply } : z.object({ revisions: z.unknown(), models: z.unknown() }).parse(reply);
+      const index = Array.isArray(reply) ? { revisions: reply } : z.object({ revisions: z.unknown(), models: z.unknown(), bundledSkills: z.array(Revision).max(MAX_REVISIONS).optional() }).parse(reply);
       revisions = z.array(Revision).max(MAX_REVISIONS).parse(index.revisions);
       if (sameAccount && this.links.sameAccount(peerId)) {
         // A newer or malformed preference must never block an unrelated skill or style.
@@ -466,6 +514,11 @@ export class SharedLibrary {
       track.fetchError = undefined;
       track.verifiedAt = Date.now();
       track.revisions = new Map(revisions.map(r => [itemKey(r.kind, r.id), r]));
+      // Only for comparison. Never pull, delete or replace anything from these acknowledgments.
+      if ("bundledSkills" in index) for (const r of index.bundledSkills ?? []) {
+        const key = itemKey(r.kind,r.id);
+        if (r.kind === "skill" && !r.deleted && !track.revisions.has(key)) track.revisions.set(key,{...r,bundled:true});
+      }
     } catch (e) {
       track.fetchError = e instanceof Error ? e.message : "Couldn’t check shared library.";
       this.publishIfChanged();
@@ -498,8 +551,7 @@ export class SharedLibrary {
       if (!localErrors[kind] && !failedKinds.has(kind)) delete track.errors[kind];
     }
     const after = this.scan();
-    const localMap = new Map<string, Revision>();
-    for (const [k, r] of after.saved) if (r.deleted || after.current.has(k) || after.localErrors[r.kind]) localMap.set(k, r);
+    const localMap = this.statusRevisions(after);
     const now = Date.now();
     for (const key of new Set([...localMap.keys(), ...track.revisions.keys()])) {
       if (revisionsMatch(localMap.get(key), track.revisions.get(key))) {
@@ -508,6 +560,11 @@ export class SharedLibrary {
         track.aheadSince.set(key, now);
       }
     }
+  }
+  private item(kind:Kind,id:string):Item | null | undefined {
+    if (kind === "skill") return this.ctx.repos.skills.get(id);
+    if (kind === "style") return this.ctx.repos.styleGuides.get(id);
+    return (kind === "lut" ? listLuts(this.ctx) : listTransitionPacks(this.ctx)).find(asset => asset.id === id);
   }
   private async assets(kind:Kind,item:Item) {
     if (kind === "style") return listFiles(this.ctx.paths.styleGuideDir(item.id));
@@ -527,17 +584,19 @@ export class SharedLibrary {
       return new Response(null, { status: 204 });
     }
     if (req.method !== "GET") throw notFound("Shared asset");
-    const {saved,current,localErrors} = this.scan();
+    const {saved,current,acknowledged,localErrors} = this.scan();
     if (path === "/library/index") {
       const revisions = [...saved].filter(([k,r]) => !localErrors[r.kind] && (r.deleted || current.has(k)))
         .map(([, { fingerprint, ...r }]) => r);
       if (!sameAccount || req.headers.get("accept") !== MODEL_INDEX) return Response.json(revisions);
-      return Response.json({ revisions, models: this.models.snapshot() });
+      const bundledSkills = [...saved].filter(([key]) => acknowledged.has(key))
+        .map(([, { fingerprint, ...r }]) => r);
+      return Response.json({ revisions, bundledSkills, models: this.models.snapshot() });
     }
     const [, , rawKind, rawId, part] = path.split("/");
     const kind = Kind.parse(rawKind), id = Id.parse(rawId), key = itemKey(kind,id);
     if (localErrors[kind]) throw conflict("library_unreadable", localErrors[kind]!);
-    const item = current.get(key), rev = saved.get(key);
+    const item = current.has(key) ? this.item(kind,id) : undefined, rev = saved.get(key);
     if (!item || !rev) throw notFound("Shared asset");
     const files = await this.assets(kind,item);
     if (part === undefined) return Response.json({ revision:rev,item,versions:kind === "skill" ? this.ctx.repos.skillVersions.list(id) : [],

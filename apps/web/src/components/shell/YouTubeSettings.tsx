@@ -177,7 +177,7 @@ export function YouTubeSettings() {
           <span className="transcription-glyph"><YouTubeMark size={20} /></span>
           <div>
             <h2 id="youtube-heading">YouTube</h2>
-            <p>Connect your channel to upload finished videos with their chapters straight to YouTube Studio.</p>
+            <p>Upload finished videos with chapters to YouTube Studio.</p>
           </div>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
@@ -229,7 +229,7 @@ export function YouTubeSettings() {
       </div>
 
       {/* Status bar */}
-      <div className="transcription-status flex flex-wrap items-center justify-between gap-2 text-muted">
+      <div className={`transcription-status flex flex-wrap items-center justify-between gap-2 text-muted${needsReconnect ? " is-alert" : ""}`}>
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
           {connecting ? (
             <>
@@ -274,7 +274,7 @@ export function YouTubeSettings() {
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              className="btn-quiet text-[12px] py-1 px-2"
+              className="btn-quiet text-[12px] py-1 px-2 -mr-2"
               aria-expanded={configOpen}
               onClick={() => { setConfigOpen(o => !o); setActionError(""); }}
             >
@@ -287,7 +287,7 @@ export function YouTubeSettings() {
       {/* The editor's own Google app: all there is while the build has none of its own, and an option when it has. */}
       {configOpen && (
         <div
-          className="mt-3 rounded-lg border border-line bg-bg/60 p-3.5 space-y-3"
+          className="mx-5 mb-5 rounded-lg border border-line bg-bg/60 p-3.5 space-y-3"
           role="group"
           aria-label="Your own Google app"
           onKeyDown={e => {

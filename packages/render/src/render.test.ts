@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { applyOps, createProject, makeMediaClip, planPlaybackSegments, planSegments, spanningSections, timelineFromKeepRanges } from "@scarlet/timeline";
 import type { MediaClip, Project, Timeline } from "@scarlet/timeline";
 import * as ffmpeg from "./exec.js";
+import * as joiner from "./joinMovies.js";
 import * as programAudio from "./programAudio.js";
 import { pictureTimeline } from "./segmentKey.js";
 import { nativePictureKey } from "./nativeMovie.js";
@@ -1173,8 +1174,8 @@ describe("render", () => {
     const run = await renderFullCached(project, timeline, cacheDir, path.join(dir, "run.mp4"), { mediaRoot: dir, height: 180, segmentSeconds: 1 });
     expect(run.segments.length).toBeGreaterThan(2);
     expect(run.rendered).toBe(run.segments.length);
-    // One encode for every section, the continuous program audio, and the concat.
-    expect(spawnStats.ffmpeg - before).toBe(3);
+    // One encode for every section and the continuous program audio. The sections are joined here.
+    expect(spawnStats.ffmpeg - before).toBe(2);
     const frames = async (file: string) => Number((await runCapture(resolveFfprobe(), ["-v", "error", "-count_frames", "-select_streams", "v:0",
       "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", file])).stdout.toString().trim());
     const samples = async (file: string) =>
@@ -1965,16 +1966,20 @@ describe("render", () => {
         if (scenario === "cancelled") controller.abort();
         throw new ffmpeg.FfmpegError("failure " + assemblies.length, "ffmpeg", args, code, "");
       });
+      // A preview starts FFmpeg only for sections it can't join here.
+      const join = vi.spyOn(joiner, "joinMovies").mockRejectedValue(new Error("can't join these"));
       try {
         await expect(renderFullCached(project, timeline, cache, output, {
           quality: scenario === "preview" ? "preview" : "delivery", hwaccel: "none", mediaRoot: dir,
           omitCaptions: true, exportRange: { start: 0, end: 1 }, signal: controller.signal,
         })).rejects.toThrow("failure " + expected);
         expect(assemblies).toHaveLength(expected);
+        expect(join).toHaveBeenCalledTimes(scenario === "preview" ? 1 : 0);
         expect(assemblies.every(file => !syncFs.existsSync(file))).toBe(true);
         expect(await fs.readFile(output, "utf8")).toBe("previous export");
       } finally {
         encode.mockRestore();
+        join.mockRestore();
       }
     });
 
@@ -2884,8 +2889,8 @@ describe("render", () => {
     const second = await renderFullCached(project, timeline, cacheDir, out2, { mediaRoot: dir, height: 180, segmentSeconds: 2 });
     expect(second.rendered).toBe(0);
     expect(second.reused).toBe(2);
-    // Only the concat ran.
-    expect(spawnStats.ffmpeg - before).toBe(1);
+    // The kept sections are joined without starting FFmpeg.
+    expect(spawnStats.ffmpeg - before).toBe(0);
 
     const p = await probeOut(out2);
     expect(Math.abs(p.duration - 5)).toBeLessThan(0.1);

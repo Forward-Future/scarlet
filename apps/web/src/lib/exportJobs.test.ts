@@ -457,6 +457,21 @@ it("records that a failure was shown, once, and leaves any other state alone", a
   expect(job()).toEqual({ phase: "done", path: DESTINATION.path, context: "c" });
 });
 
+it.each([408, 429, 500, 502, 503, 504])("resumes a temporary %s transfer failure without rendering again", async status => {
+  render = { ...render, state: "done", progress: 1 };
+  asked.save.mockRejectedValueOnce(`The engine could not deliver the file (${status} Temporary)`).mockResolvedValue(DESTINATION.path);
+  vi.useFakeTimers();
+  try {
+    const saving = exportFile(project, video);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(asked.save).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(600);
+    await saving;
+    expect(asked.save).toHaveBeenCalledTimes(2);
+    expect(job()).toMatchObject({ phase: "done", path: DESTINATION.path });
+  } finally { vi.useRealTimers(); }
+});
+
 it("saves the file again when the engine went away under the save, and shows a failure that isn't the engine's", async () => {
   render = { ...render, state: "done", progress: 1 };
   // The engine restarted while the file was read: it is gone for one ask, then back with the render under its id.
@@ -821,4 +836,22 @@ it("reconciles repeated lost host-save responses without rendering or choosing a
   const copy = vi.spyOn(desktop, "getVideoExport").mockResolvedValue(DESTINATION.path);
   await download!.getState().getFile();
   expect(copy.mock.calls[0]![1]).toBe(peer.fileUrl(`/exports/${pending.request.owner}/file`));
+});
+
+it("saves a timeline file again from the computer the export began on after a tab moved the window to another", async () => {
+  const studio = "12345678-1234-4123-8123-123456789abc";
+  const client = await import("./client");
+  client.connectDesktopEngine("http://127.0.0.1:5999", "token");
+  vi.spyOn(api, "recordCheckpoint").mockResolvedValue();
+  vi.spyOn(api, "me").mockResolvedValue({} as Awaited<ReturnType<typeof api.me>>);
+  const address = api.otioUrl(PRJ, project.project.head!);
+  const there = vi.spyOn(clientForDevice(studio), "otioUrl");
+  asked.save.mockImplementationOnce(async () => {
+    client.setActiveDevice(studio);
+    throw "The export stopped arriving from the engine.";
+  });
+  try { await exportFile(project, { ...video, name: "cut.otio", format: "otio" }); }
+  finally { client.setActiveDevice(""); }
+  expect(asked.save.mock.calls).toEqual([[DESTINATION.ticket, address], [DESTINATION.ticket, address]]);
+  expect(there).not.toHaveBeenCalled();
 });

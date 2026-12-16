@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { DeviceIdentity, FolderVideoItem, LibraryMediaProject, LibraryMediaResponse } from "@scarlet/shared";
+import type { DeviceIdentity, FolderVideoItem, LibraryMediaProject, LibraryMediaResponse, VideoDirectory } from "@scarlet/shared";
 import { ScarletApiError } from "@scarlet/shared/clientTransport";
 import type { MediaAsset, Project } from "@scarlet/timeline";
 import type { ScarletApi } from "../../lib/api";
@@ -223,10 +223,11 @@ function previewReason(problem: PreviewProblem, count = 1) {
   }
 }
 
-function RemoteVideoThumb({ client, video, canCheck, onFailure }: {
+function RemoteVideoThumb({ client, video, canCheck, eager, onFailure }: {
   client: ScarletApi;
   video: RemoteVideoItem;
   canCheck?: boolean;
+  eager?: boolean;
   onFailure: (problem: PreviewProblem) => void;
 }) {
   const [loaded, setLoaded] = useState(false);
@@ -263,7 +264,8 @@ function RemoteVideoThumb({ client, video, canCheck, onFailure }: {
   return (
     <span className="remote-video-thumb" aria-hidden="true">
       {!loaded && <Spinner className="absolute size-3" />}
-      <img src={src} alt="" draggable={false} loading="lazy" className={loaded ? undefined : "opacity-0"}
+      <img ref={img => { if (img?.complete && img.naturalWidth > 0 && !loaded) setLoaded(true); }}
+        src={src} alt="" draggable={false} loading={eager ? "eager" : "lazy"} className={loaded ? undefined : "opacity-0"}
         onLoad={() => setLoaded(true)} onError={() => void diagnose()} />
     </span>
   );
@@ -272,7 +274,11 @@ function RemoteVideoThumb({ client, video, canCheck, onFailure }: {
 /**
  * Videos in a linked computer’s shared folders and projects, for New project and Media.
  */
-export function RemoteLibraryVideos({
+export function RemoteLibraryVideos(props: Parameters<typeof VideoPicker>[0]) {
+  return <VideoPicker key={props.device.id} {...props} />;
+}
+
+function VideoPicker({
   device,
   client,
   selected,
@@ -301,6 +307,19 @@ export function RemoteLibraryVideos({
   issue?: RemoteVideoError;
   variant?: "inline" | "modal";
 }) {
+  const [trail, setTrail] = useState<VideoDirectory[]>([]);
+  const [offset, setOffset] = useState(0);
+  const [preview, setPreview] = useState<string>();
+  const directory = trail.at(-1)?.id;
+  function navigate(next: VideoDirectory[], start = 0) {
+    setData(null);
+    setError(null);
+    setReload(n => n + 1);
+    setTrail(next);
+    setOffset(start);
+    setPreview(undefined);
+    setQuery("");
+  }
   const [data, setData] = useState<LibraryMediaResponse | null>(null);
   const [failedPreviews, setFailedPreviews] = useState<ReadonlyMap<string, PreviewProblem>>(new Map());
   const problems = new Set(failedPreviews.values());
@@ -312,15 +331,11 @@ export function RemoteLibraryVideos({
   const loading = data === null && error === null;
 
   useEffect(() => {
-    setQuery("");
-  }, [device.id]);
-
-  useEffect(() => {
     let live = true;
     setData(null);
     setFailedPreviews(new Map());
     setError(null);
-    client.libraryMedia()
+    client.libraryMedia(directory, offset)
       .then(res => {
         if (!live) return;
         if (copyToThisDevice && !res.canSendVideos) {
@@ -329,9 +344,10 @@ export function RemoteLibraryVideos({
         }
         setData(res);
       })
-      .catch(err => { if (live) setError(remoteLibraryError(err, device.name)); });
+      .catch(err => { if (live) setError(directory && err instanceof ScarletApiError && err.code === "not_found"
+        ? "This folder is no longer available. Go back to Folders and refresh." : remoteLibraryError(err, device.name)); });
     return () => { live = false; };
-  }, [client, device.id, device.name, reload, copyToThisDevice]);
+  }, [client, device.id, device.name, reload, copyToThisDevice, directory, offset]);
 
   const videos = useMemo(
     () => (data ? collectRemoteVideos(data.projects, { folderVideos: data.folderVideos, excludeProjectId, existingHashes }) : []),
@@ -343,6 +359,11 @@ export function RemoteLibraryVideos({
     return videos.filter(v => v.name.toLowerCase().includes(q) || v.projectName.toLowerCase().includes(q));
   }, [videos, query]);
 
+  const folders = (data?.directories ?? []).filter(folder => folder.name.toLowerCase().includes(query.trim().toLowerCase()));
+  const navigation = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (navigation.current) navigation.current.scrollLeft = navigation.current.scrollWidth;
+  }, [directory]);
   const issueRow = useRef<HTMLLIElement>(null);
   const showInRow = issue && filtered.some(video => video.id === issue.video.id);
   useEffect(() => {
@@ -394,15 +415,27 @@ export function RemoteLibraryVideos({
         </div>
       </div>
 
-      {unlisted.length > 0 && <ul className="max-h-28 overflow-y-auto px-3 py-1 text-xs" aria-label="Selected videos no longer listed">
+      {(directory || data?.canBrowseFolders) && (
+        <nav ref={navigation} className="remote-folders" aria-label="Video location">
+          <button type="button" disabled={disabled} aria-current={!directory} onClick={() => navigate([])}>Library</button>
+          <button type="button" disabled={disabled} aria-current={directory === "root"}
+            onClick={() => navigate([{ id: "root", name: "Folders" }])}>Folders</button>
+          {trail.slice(1).map((folder, i) => (
+            <button type="button" key={folder.id} disabled={disabled} title={folder.name}
+              aria-current={folder.id === directory} onClick={() => navigate(trail.slice(0, i + 2))}>› {folder.name}</button>
+          ))}
+        </nav>
+      )}
+      {data?.folderWarning && <p className="remote-library-state">{data.folderWarning}</p>}
+      {unlisted.length > 0 && <ul className="max-h-28 overflow-y-auto px-3 py-1 text-xs" aria-label={directory ? "Other selected videos" : "Selected videos no longer listed"}>
         {unlisted.map(video => <li key={video.importId} className="flex items-center gap-2 py-1">
           <span className="min-w-0 flex-1 truncate" title={video.name}>{video.name}</span>
-          <span className="text-muted">No longer listed</span>
+          <span className="text-muted">{directory || video.id.startsWith("bv_") ? "Selected" : "No longer listed"}</span>
           <button type="button" className="btn-icon" title="Remove" aria-label={`Remove ${video.name} from selection`}
             disabled={disabled} onClick={() => onRemove(video.importId)}><Icon name="x" size={11} /></button>
         </li>)}
       </ul>}
-      {(videos.length > 5 || query) && (
+      {((data?.directories?.length ?? 0) + videos.length > 5 || query) && (
         <div className="remote-library-search">
           <Icon name="search" size={12} />
           <input
@@ -411,7 +444,7 @@ export function RemoteLibraryVideos({
             disabled={disabled}
             onChange={e => setQuery(e.target.value)}
             onKeyDown={e => { if (e.key === "Enter") e.preventDefault(); }}
-            placeholder="Filter videos…"
+            placeholder={directory ? "Filter this page…" : "Filter videos…"}
             aria-label={`Filter videos on ${device.name}`}
           />
           {query && (
@@ -434,17 +467,26 @@ export function RemoteLibraryVideos({
             Try again
           </button>
         </div>
-      ) : videos.length === 0 ? (
+      ) : !directory && videos.length === 0 ? (
         <p className="remote-library-state">
-          {excludeProjectId
+          {data?.canBrowseFolders
+            ? "No videos in the library. Open Folders to browse this computer."
+            : excludeProjectId
             ? `No videos from other projects or folders on ${device.name} yet.`
             : `No videos in Scarlet on ${device.name} yet. Include more folders in Settings › Media on ${device.name}.`}
         </p>
-      ) : filtered.length === 0 ? (
-        <p className="remote-library-state">No matching videos.</p>
+      ) : filtered.length + folders.length === 0 ? (
+        <p className="remote-library-state">{directory ? (query ? "No matches on this page." : "No folders or videos here.") : "No matching videos."}</p>
       ) : (
-        <ul className="remote-video-list" aria-label={`Videos on ${device.name}`}>
-          {filtered.map(video => {
+        <ul key={directory + ":" + offset} className="remote-video-list" aria-label={`Videos on ${device.name}`}>
+          {folders.map(folder => (
+            <li key={folder.id} className="remote-video-row">
+              <button type="button" className="remote-folder" disabled={disabled} onClick={() => navigate([...trail, folder])}>
+                <Icon name="folder" size={16} /><span className="truncate">{folder.name}</span><span className="ml-auto">›</span>
+              </button>
+            </li>
+          ))}
+          {filtered.map((video, index) => {
             const checked = selectedIds.has(video.id);
             const failure = issue?.video.id === video.id ? issue : undefined;
             const problem = failedPreviews.get(video.id);
@@ -466,7 +508,7 @@ export function RemoteLibraryVideos({
                   />
                   {reason
                     ? <span className="remote-video-thumb" title={reason.detail || reason.label}><Icon name="film" size={14} /></span>
-                    : <RemoteVideoThumb key={reload} client={client} video={video} canCheck={data?.canCheckFolderVideos}
+                    : <RemoteVideoThumb key={reload} client={client} video={video} canCheck={data?.canCheckFolderVideos} eager={index < 6}
                         onFailure={why => setFailedPreviews(prev => new Map(prev).set(video.id, why))} />}
                   <span className="remote-video-info">
                     <span className="remote-video-name" title={video.name}>{video.name}</span>
@@ -487,10 +529,22 @@ export function RemoteLibraryVideos({
                     <span className="remote-video-meta">{meta}</span>
                   ) : null}
                 </label>
+                {directory && <button type="button" className="btn-quiet remote-open" aria-expanded={preview === video.id}
+                  disabled={disabled} aria-label={`Preview ${video.name}`} onClick={() => setPreview(preview === video.id ? undefined : video.id)}>
+                  {preview === video.id ? "Close" : "Preview"}
+                </button>}
+                {directory && preview === video.id && <FramePreview client={client} video={video} />}
               </li>
             );
           })}
         </ul>
+      )}
+      {(offset > 0 || data?.nextOffset !== undefined) && (
+        <div className="remote-library-head">
+          <button type="button" className="btn-quiet" disabled={!offset || disabled || loading} onClick={() => navigate(trail, Math.max(0, offset - 100))}>Previous</button>
+          <span>Page {1 + offset / 100}</span>
+          <button type="button" className="btn-quiet" disabled={disabled || data?.nextOffset === undefined} onClick={() => navigate(trail, data?.nextOffset)}>Next</button>
+        </div>
       )}
       {issue && !showInRow && (
         <div className="remote-video-issue px-3 py-2" role="alert">
@@ -605,5 +659,24 @@ export function RemoteLibraryModal({
         ? err.hint && <p className="mt-2 text-xs text-muted">{err.hint}</p>
         : <InlineError>{err}</InlineError>}
     </Modal>
+  );
+}
+
+function FramePreview({ client, video }: { client: ScarletApi; video: RemoteVideoItem }) {
+  const frame = useRef<HTMLDivElement>(null);
+  useEffect(() => { frame.current?.scrollIntoView?.({ block: "nearest" }); }, []);
+  const [seconds, setSeconds] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const seek = (time: number) => { setFailed(false); setSeconds(time); };
+  return (
+    <div ref={frame} className="remote-frame">
+      {failed ? <span className="text-xs">Frame unavailable</span> :
+        <img key={seconds} src={client.folderVideoFrameUrl(video.id, 640, seconds)} alt={video.name} onError={() => setFailed(true)} />}
+      <div className="flex items-center justify-center gap-3 text-xs">
+        <button type="button" className="btn-quiet" disabled={!seconds} onClick={() => seek(seconds - 1)}>−1 s</button>
+        <span>{clock(seconds)}</span>
+        <button type="button" className="btn-quiet" disabled={failed} onClick={() => seek(seconds + 1)}>+1 s</button>
+      </div>
+    </div>
   );
 }

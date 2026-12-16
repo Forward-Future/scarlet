@@ -1,7 +1,7 @@
 import { setImmediate as yieldToEditor } from "node:timers/promises";
 import { BRIEF_PICTURE_SECONDS, briefPictures, type BriefPicture, type RecordingCut } from "@scarlet/mcp/brief-pictures";
 import { stripFrontmatter, type WatchReviewCheckContext } from "@scarlet/mcp/prompt";
-import { CLEAR_HEARD_MOST, CLOSING_LEFTOVERS_MOST, editFlagGroup, FLAG_CHECK_MOST, FlagEditRequest, finishReview, inspectSelectedModels, isProjectEditTask, mapSpotAcrossTimelines, namedTimelineEdits, requestText, threadTimelineSteps, type AgentId, type ClosingLeftover, type Task } from "@scarlet/shared";
+import { CLEAR_HEARD_MOST, CLOSING_LEFTOVERS_MOST, editFlagGroup, FLAG_CHECK_MOST, FlagEditRequest, finishReview, inspectSelectedModels, isProjectEditTask, mapSpotAcrossTimelines, namedTimelineEdits, requestTargetKey, requestText, selectedRange, taskDialogueOperation, threadTimelineSteps, type AgentId, type ClosingLeftover, type Task } from "@scarlet/shared";
 import { changedSpots, clipEnd, historyLineage, makeTimeMap, mergeRanges, newId, sameJson, sourceAt, subtractRanges, timelineDuration, type Marker, type MediaClip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
@@ -9,7 +9,7 @@ import { now } from "../db.js";
 import { HttpError } from "../errors.js";
 import { resolveBranchHeader, resolveBranchProject } from "./branches.js";
 import { projectReview, projectedRows, readReview, type ReviewProjection } from "./reviewProjection.js";
-import { queueRepairs, REVIEW_HANDLE, type Repairs } from "./reviewRepair.js";
+import { queueRepairs, REVIEW_HANDLE, settledByEditor, type Repairs } from "./reviewRepair.js";
 import { flagsForReview } from "./changes/editReviews.js";
 import { persistProposal } from "./changes/propose.js";
 import { helperAnswer, reviewerFor, watcherFor } from "./listening.js";
@@ -22,7 +22,7 @@ import { resolvePromptStyleGuides } from "./styleGuides.js";
 import { requestAnswers, runAttemptIds, runAttempts, runRoot } from "./runAttempts.js";
 import { logActivity } from "./activity.js";
 import { createTask, saveTask } from "./tasks.js";
-import { resolveTimeline, reviewTimelines, reviewTodosSince } from "./timeline.js";
+import { resolveTimeline, reviewTimelines, reviewTodosSince, sharedTimeline } from "./timeline.js";
 import { baseCameraIds, hasPictureReview, markedPictureScope, pictureOverview, visualReviewContext } from "./betweenVisuals.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
 
@@ -335,6 +335,29 @@ function verificationScope(ranges: TimeRange[], duration: number, mark?: TimeRan
   return mark ? inPictureScope(touched, mark) : touched;
 }
 
+/**
+ * Whether the request was a full edit, whose review finishes the job before the editor looks: a first cut, or several
+ * edits over most of the video. After anything smaller the result is what they just asked for, so its review reports
+ * and changes nothing: asked to move the speaker farther left beside a bigger graphic, Scarlet did, and a repair then
+ * moved them part of the way back (2026-12-14).
+ */
+function isFullEdit(root: Task, made: () => { edits: number; scope: readonly TimeRange[]; duration: number }): boolean {
+  if (requestTargetKey(root)) return false;
+  const passage = root.context.markedRange ?? selectedRange(root.context);
+  if (!passage && taskDialogueOperation(root) === "first-cut") return true;
+  if (!passage && root.context.time !== undefined) return false;
+  const { edits, scope, duration } = made();
+  return edits > 1 && scope.reduce((sum, r) => sum + r.end - r.start, 0) > duration * WHOLE_WHEN;
+}
+
+/** Whether what a check of this request finds on `version` is repaired, or only reported to the editor. */
+export function repairsFindings(ctx: Ctx, task: Task, version: string, branch?: string): boolean {
+  return isFullEdit(ctx.repos.tasks.get(runRoot(task)) ?? task, () => {
+    const project = resolveBranchProject(ctx, task.projectId, branch ?? task.context.branch);
+    return reviewScopeOn(ctx, task, project, resolveTimeline(ctx, project, version));
+  });
+}
+
 /** Compute the timeline stretches on `head` that `task`'s final review covers. */
 function reviewScopeOn(ctx: Ctx, task: Task, project: Project, head: Timeline, prepared?: ReviewProjection) {
   const changes = runChanges(ctx, task);
@@ -346,11 +369,12 @@ function reviewScopeOn(ctx: Ctx, task: Task, project: Project, head: Timeline, p
   const marked = ranges.length && markedPictureScope(project, head, root, changes, reviewTimelines(ctx, task.projectId, head), duration);
   if (task.context.reviewRepair) {
     const scope = verificationScope(ranges, duration, marked || undefined);
-    return { projection, scope, playbackScope: () => scope.map(roundedRange), pictureScope: scope };
+    return { projection, edits: ranges.length, duration, full: false, scope, playbackScope: () => scope.map(roundedRange), pictureScope: scope };
   }
-  if (marked) return { projection, scope: marked, playbackScope: () => marked.map(roundedRange), pictureScope: marked };
+  const found = { projection, edits: ranges.length, duration, scope: marked || reviewScope(ranges, duration) };
   // Picture checks use the exact times. Playback is verified against the millisecond times the reviewer received.
-  return { projection, scope: reviewScope(ranges, duration), playbackScope: () => reviewScope(ranges.map(roundedRange), duration) };
+  return { ...found, full: isFullEdit(root, () => found), pictureScope: marked || undefined,
+    playbackScope: () => marked ? marked.map(roundedRange) : reviewScope(ranges.map(roundedRange), duration) };
 }
 
 /** Do the expensive, read-only part before taking the host completion lock. A change to this snapshot
@@ -518,7 +542,7 @@ export function watchReviewCheckContext(ctx: Ctx, check: Task): WatchReviewCheck
 export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, WatchReviewCheckContext> {
   const task = request(ctx, check);
   const project = resolveBranchProject(ctx, task.projectId, check.context.branch ?? task.context.branch);
-  const head = resolveTimeline(ctx, project, check.context.version);
+  const head = sharedTimeline(ctx, resolveTimeline(ctx, project, check.context.version));
   const read = reviewTimelines(ctx, task.projectId, head);
   const branch = project.branch ?? "main";
   const allThreads = ctx.repos.projects.threads(task.projectId);
@@ -664,6 +688,7 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
         ...(repair && { verifyPictures: true }),
         joins: [...new Set(versionJoins(head).filter(j => inScope(j.at)).map(j => seconds(j.at)))].sort((a, b) => a - b),
         madeByRequest: [...new Set(appliedEdits.filter(e => made.has(e.changeId)).map(e => e.changeId))],
+        ...(!repair && !isFullEdit(root, () => ({ edits: ranges.length, scope: reviewed, duration })) && { reportOnly: true }),
         closingCheckLeft: repair ? [] : combinedClosingLeft(ctx, task, project, head, reviewed, "review", marked || undefined),
         skills: skills.map(skill => ({ name: skill.name, text: stripFrontmatter(skill.content).trim() })),
         styles: styles.map(g => ({
@@ -751,8 +776,8 @@ export function reviewLeftTodo(ctx: Ctx, task: Task, version: string, added: rea
 }
 
 /**
- * Attach questions to the responsible edit when possible. Only an explicit request for the editor's input can
- * become a To do. If the reviewer failed, an unmatched measurement stays in the audit.
+ * Attach questions to the responsible edit when possible. Only what a reviewer left to the editor can become a
+ * To do. An unmatched measurement nobody checked stays in the audit.
  */
 function bringToEditor(ctx: Ctx, task: Task, by: Pick<Task, "agent" | "model">, branch: { branch?: string; branchId?: string }, items: readonly Flaggable[],
   description: string, retry: () => void, excludeFromRange?: ReadonlySet<string>, prepared?: ReviewProjection): { flagged: number; todos: number } {
@@ -875,12 +900,14 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
   };
   let scopeReviewed: ReturnType<typeof reviewScope> = [];
   let markedPicture: typeof scopeReviewed | undefined;
+  let fullEdit = false;
   const leftOn = (version: string, playback?: ReturnType<typeof confirmedPlayback>) => {
     if (!final) return [];
     const full = resolveBranchProject(ctx, task.projectId, project.branch);
     const tl = resolveTimeline(ctx, full, version);
-    const { scope, playbackScope, projection, pictureScope } = reviewScopeOn(ctx, task, full, tl, prepared);
+    const { scope, playbackScope, projection, pictureScope, full: wholeJob } = reviewScopeOn(ctx, task, full, tl, prepared);
     markedPicture = pictureScope;
+    fullEdit = wholeJob;
     prepared = projection;
     scopeReviewed = playbackScope();
     if (task.context.reviewRepair) return [];
@@ -936,6 +963,8 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
   // times, which also bound what the repair can change if the video moves again.
   const questions: Flaggable[] = [];
   const repairs: Repairs = [];
+  const settled = settledByEditor(ctx, task.projectId, read.findings);
+  const inScope = ({ start, end = start }: { start: number; end?: number }) => scopeReviewed.some(r => start <= r.end && r.start <= end);
   for (const item of markedPicture ? inPictureScope(read.findings, scopeReviewed) : read.findings) {
     const at = locate ? locate(item) : item;
     if (!at) continue;
@@ -945,15 +974,21 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
       // Match by the current passage, never by an untrusted id outside the verification scope.
       questions.push({ start: at.start, end: at.end, check: item.check, needsInput: item.needsInput });
     } else if (!final || item.needsInput) questions.push({ ...item, ...at });
-    else repairs.push(item);
+    else if (fullEdit && !settled(item)) repairs.push(item);
+    // What the editor just asked for in a small request, or decided by hand in any, changes only on their say.
+    else if (inScope(item)) questions.push({ ...item, ...at, needsInput: true });
+  }
+  for (const l of left) {
+    const at = locate ? locate(l) : l;
+    if (accounted.has(l.id) || !at) continue;
+    if (fullEdit) repairs.push({ start: l.start, end: l.end, check: l.what, unverified: true });
+    else if (inScope(l)) questions.push({ start: at.start, end: at.end, check: l.what });
   }
   const { flagged, todos } = bringToEditor(ctx, task, check, branch, questions,
     final ? "Flagged what the final review found" : "Flagged unfixed watch-through findings", retry,
     added.length ? new Set(added.map(m => m.changeId)) : undefined, prepared);
   if (flagged || todos) ctx.log(`[watch-review] ${task.id}: flagged ${flagged} edits, added ${todos} To dos`);
-  if (!final || task.context.reviewRepair) return;
-  const unsaid = left.filter(l => !accounted.has(l.id) && (!locate || locate(l)));
-  for (const l of unsaid) repairs.push({ start: l.start, end: l.end, check: l.what, unverified: true });
+  if (!repairs.length) return;
   // An imprecise report spanning the edge of a local review cannot expand the original scope.
   if (markedPicture) return queueRepairs(ctx, task, check, repairs, markedPicture);
   queueRepairs(ctx, task, check, repairs.flatMap(item => scopeReviewed.flatMap(range => {

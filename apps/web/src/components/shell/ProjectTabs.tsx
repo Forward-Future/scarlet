@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEven
 import { clientForDevice } from "../../lib/client";
 import { deviceName } from "../../lib/deviceScope";
 import { blurOnPointerClick } from "../../lib/hotkeys";
-import type { ProjectTab } from "../../stores/projectTabs";
+import { hasActiveEdit, type ProjectTab } from "../../stores/projectTabs";
 import { ProjectPoster } from "../review/QueuedImg";
 import { interactiveFrameUrl } from "../review/thumbs";
 import { Icon } from "../ui/primitives";
@@ -20,7 +20,7 @@ interface ProjectTabsProps {
   onClose: (tab: ProjectTab) => void;
   onReorder: (from: string, to: string) => void;
   onGrid: () => void;
-  onProjects: () => void;
+  onProjects: (action: "new" | "open") => void;
 }
 
 function Poster({ tab }: { tab: ProjectTab }) {
@@ -42,20 +42,22 @@ function tabStatus(tab: ProjectTab) {
 function Status({ tab }: { tab: ProjectTab }) {
   if (tab.offline) return <span className="project-tab-offline">Offline</span>;
   return <>
-    {tab.activity?.some(item => !item.paused) && <span className="project-activity-mark" data-state="working" aria-hidden="true" />}
+    {hasActiveEdit(tab) && <span className="project-activity-mark" data-state="working" aria-hidden="true" />}
     {!!tab.pendingChanges && <span className="project-tab-review" aria-hidden="true">{tab.pendingChanges}</span>}
   </>;
 }
 
 function OpenProjectMenu({ tabs, grid, fromGrid, available, onSelect, onProjects, onGrid, onClose }: ProjectTabsProps) {
   const open = new Set(tabs.map(tab => tab.key));
-  const choices = available.filter(tab => !open.has(tab.key));
+  const choices = available.filter(tab => !open.has(tab.key))
+    .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
   const single = !grid && tabs.length === 1 ? tabs[0] : undefined;
   const label = grid ? "Add project to grid" : "Open project in a tab";
   return <Dropdown label={label} align="right" floating width={290}
     button={<span className="btn-icon project-add" title={label}><Icon name="plus" size={16} /></span>}>
     {close => <>
-      <MenuItem onClick={() => { close(); onProjects(); }}><Icon name="folder" size={16} />All projects</MenuItem>
+      <MenuItem onClick={() => { close(); onProjects("new"); }}><Icon name="plus" size={16} />New project</MenuItem>
+      <MenuItem onClick={() => { close(); onProjects("open"); }}><Icon name="folder" size={16} />Open existing project…</MenuItem>
       {choices.length > 0 && <div className="my-1 border-t border-line" />}
       {choices.map(tab => <MenuItem key={tab.key} disabled={tab.offline} description={tabStatus(tab)}
         onClick={() => { close(); onSelect(tab); }}>

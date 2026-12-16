@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
 import os, { tmpdir } from "node:os";
@@ -17,6 +17,7 @@ import { accessToken, localUser } from "./auth.js";
 import { Db } from "./db.js";
 import { PEER_HEADER } from "./devices/origin.js";
 import { foldStrandedPasses, proposeChange, recordLeftOutFootage } from "./services/changes.js";
+import * as diskSpace from "./services/diskSpace.js";
 import { emissionStore } from "./services/recordingAudio.js";
 import { RecordingSpeakers } from "./services/recordingSpeakers.js";
 import { CLASSES, SAMPLE_RATE, SEPARATOR, CTC_LETTERS } from "./transcribe/ctcAlign.js";
@@ -734,6 +735,20 @@ it.each([1, "all"] as const)("shares Whisper's selected track (%s) across postpr
     expect(calls.map(([, , opts]) => heardAudioKey(opts?.audio))).toEqual([audioTrack, 2]);
     for (const [, wav] of calls) expect(existsSync(wav)).toBe(false);
   } finally { t.restore(); }
+});
+
+it.each([["to its end", 1], ["only part of the way", 0]] as const)("keeps a transcription's decode for the next read when the recording could be read %s", async (read, count) => {
+  await api("PATCH", "/settings", { transcription: { provider: "whispercpp", whisperModelPath: "fixture" } });
+  const t = twoTurnTranscription(), room = vi.spyOn(diskSpace, "freeDiskBytes").mockResolvedValue(undefined);
+  try {
+    const { ctx, media } = t, decode = vi.mocked(ffmpeg.extractWav), write = decode.getMockImplementation()!;
+    // Footage takes many times the room its decode does.
+    truncateSync(join(ctx.paths.media(project.id), media.path), 1_000_000);
+    decode.mockImplementation(async (file, wav, opts) => { await write(file, wav, opts); if (!count) opts?.onCutShort?.(); });
+    expect(await transcribeMedia(ctx, project.id, media)).toBeTruthy();
+    while (ctx.pending.size) await Promise.all([...ctx.pending]);
+    expect(readdirSync(ctx.paths.proxies(project.id)).filter(name => name.startsWith("decoded-"))).toHaveLength(count);
+  } finally { room.mockRestore(); t.restore(); }
 });
 
 it.each(["failed", "cancelled"] as const)("cleans the selected-track WAV when recognition is %s", async state => {
@@ -1586,7 +1601,7 @@ it("counts only edit threads ready for a decision in both project summaries", as
     expect((await (await api("GET", projectsPath())).json()).summary.pendingChanges).toBe(expected);
   };
 
-  const reads = vi.spyOn(ctx.repos.changes, "select");
+  const reads = vi.spyOn(ctx.repos.changes, "shared");
   await count(0); // The editing task is still working.
   expect(reads).toHaveBeenCalledTimes(1);
   ctx.db.prepare("UPDATE tasks SET worker_seen_at = ? WHERE id = ?").run(new Date().toISOString(), camera.id);
@@ -6663,6 +6678,7 @@ it("removes day-old working files a killed engine left behind, and nothing newer
   for (const [name, file] of Object.entries(files)) if (name !== "freshTmp") utimesSync(file, old, old);
   await ctx.close();
   workspace = openWorkspace();
+  while (workspace.ctx.pending.size) await Promise.allSettled([...workspace.ctx.pending]);
   // The orphan copy landed just now, though it carries old times as an imported copy does: its import may still be
   // under way in another engine, so it stays until a day after it landed.
   expect(Object.fromEntries(Object.entries(files).map(([name, file]) => [name, existsSync(file)]))).toEqual({

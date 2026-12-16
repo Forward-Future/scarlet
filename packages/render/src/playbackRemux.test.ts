@@ -168,7 +168,7 @@ it("shares the picture between a full preview and playback, even after a level c
   expect((await level(quieter.output)) / (await level(full.output))).toBeCloseTo(0.25, 2);
 }, 60_000);
 
-it("assembles a cached preview in one pass without encoding the picture or sound again", async () => {
+it("assembles a cached preview without starting FFmpeg or encoding the picture or sound again", async () => {
   const cache = path.join(dir, "cached-preview");
   const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 8 }]);
   const first = await renderFullCached(project, timeline, cache, path.join(dir, "initial.mp4"), opts());
@@ -176,10 +176,7 @@ it("assembles a cached preview in one pass without encoding the picture or sound
   try {
     const next = await renderFullCached(project, timeline, cache, path.join(dir, "repeat.mp4"), opts());
     expect(next.reused).toBe(first.segments.length);
-    expect(spy).toHaveBeenCalledOnce();
-    const args = spy.mock.calls[0]![0];
-    expect(args).toContain("-moov_size");
-    expect(args).not.toContain("+faststart");
+    expect(spy).not.toHaveBeenCalled();
     const bytes = await fs.readFile(next.output);
     expect(bytes.indexOf("moov")).toBeGreaterThan(0);
     expect(bytes.indexOf("moov")).toBeLessThan(bytes.indexOf("mdat"));

@@ -1,13 +1,11 @@
 import { selectedElevenLabsModel } from "../transcribe/elevenlabsSetup.js";
-import { createHash } from "node:crypto";
 import { statSync, type Stats } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { heardAudio, heardAudioKey } from "@scarlet/render";
 import type { MediaAsset } from "@scarlet/timeline";
 import type { Task } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { bundledWhisperModel } from "../transcribe/localModel.js";
-import { resolveLocalRuntime, resolvedBinary } from "../transcribe/localRuntime.js";
+import { releaseAdapterHash, resolveLocalRuntime, resolvedBinary } from "../transcribe/localRuntime.js";
 import type { TranscribeInput, TranscribeResult, TranscriptionProvider } from "../transcribe/index.js";
 import type { SaidPage } from "../transcribe/saidWords.js";
 import { alignmentVersion, type AlignmentCheckpoint } from "../transcribe/wordAlign.js";
@@ -38,9 +36,7 @@ export async function transcriptionIdentity(ctx: Ctx, asset: MediaAsset, source:
   const adapter = runtime?.active === "custom" && runtime.binary ? await resolvedBinary(runtime.binary) ?? runtime.binary : undefined;
   // The desktop replaces this small script with the app. Its contents identify the recognizer
   // across a reinstall, even when the installation path or filesystem timestamps change.
-  const script = runtime?.script && runtime.script === ctx.crisperAdapter
-    ? createHash("sha256").update(await readFile(runtime.script)).digest("hex")
-    : file(runtime?.script);
+  const script = await releaseAdapterHash(ctx, runtime?.script) ?? file(runtime?.script);
   // Another audio track's words are another transcript's. The first track's keep the identity they had.
   const heard = heardAudioKey(heardAudio(asset));
   // Live dictation has no effect on a recording's words or its checkpoint.

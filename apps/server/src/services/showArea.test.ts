@@ -43,6 +43,8 @@ async function saveAnswer(media: VideoMedia, task: Task, area: number[]) {
   const { ctx } = workspace;
   const startedAt = task.startedAt ?? new Date().toISOString();
   const running = ctx.repos.tasks.put({ ...task, state: "running", startedAt });
+  // As its worker would say. Every 30 s the engine takes back a run that no worker has spoken for.
+  ctx.db.prepare("UPDATE tasks SET worker_seen_at = ? WHERE id = ?").run(new Date().toISOString(), task.id);
   const response = await workspace.app.request(`/api/projects/${projectId}/media/${media.id}/show-area?wait=0`, {
     method: "POST",
     headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json", [TASK_HEADER]: task.id, [ATTEMPT_HEADER]: startedAt },

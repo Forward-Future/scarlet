@@ -652,6 +652,40 @@ it("doesn't read a cancelled reading again with a run of its own", async () => {
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+it("keeps using Vulkan after it recovers a failed CUDA read", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-vulkan-"));
+  try {
+    const order: string[] = [];
+    vi.spyOn(ffmpeg, "run").mockImplementation(async (binary, args) => {
+      order.push(binary);
+      if (binary === "cuda-primary") throw new Error("CUDA unavailable");
+      await writeFile(args[args.indexOf("-of") + 1] + ".json", silence);
+      return Buffer.alloc(0);
+    });
+    const whisper = new WhisperCppProvider({ binary: "baseline", gpuBinary: "cuda-primary", gpuFallback: "vulkan", model: "model.bin" });
+    await whisper.transcribeWav("a.wav", dir);
+    await whisper.transcribeWav("b.wav", dir);
+    expect(order).toEqual(["cuda-primary", "vulkan", "vulkan"]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("retries a CUDA crash on the optimized CPU before the portable CPU", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-cuda-"));
+  try {
+    const order: string[] = [];
+    vi.spyOn(ffmpeg, "run").mockImplementation(async (binary, args) => {
+      order.push(binary);
+      if (binary === "cuda") throw new FfmpegError("whisper-cli exited with signal SIGABRT", [], "");
+      await writeFile(args[args.indexOf("-of") + 1] + ".json", silence);
+      return Buffer.alloc(0);
+    });
+    const whisper = new WhisperCppProvider({ binary: "optimized", portableBinary: "portable", gpuBinary: "cuda", model: "model.bin" });
+    await whisper.transcribeWav("a.wav", dir);
+    await whisper.transcribeWav("b.wav", dir);
+    expect(order).toEqual(["cuda", "optimized", "optimized"]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 it("gives up the GPU build's helper only as a run would: once the CPU build has finished what the GPU build couldn't", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-whisper-helper-"));
   try {
@@ -669,6 +703,34 @@ it("gives up the GPU build's helper only as a run would: once the CPU build has 
     expect(await whisper.transcribeWav("a.wav", dir)).toEqual({ language: "en", segments: [] });
     await whisper.transcribeWav("b.wav", dir);
     expect(order).toEqual(["helper gpu5/whisper-cli.exe", "run gpu5/whisper-cli.exe", "helper cpu5/whisper-cli.exe", "helper cpu5/whisper-cli.exe"]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("recovers a Windows CPU crash with one thread and the same word timings", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-whisper-cpu-"));
+  try {
+    const binary = "bundled-recovery/whisper-cli.exe";
+    vi.spyOn(whisperWorker, "transcribe").mockRejectedValue(new FfmpegError("access violation", [], ""));
+    const calls: string[][] = [];
+    vi.spyOn(ffmpeg, "run").mockImplementation(async (_, args) => {
+      calls.push(args);
+      const output = args[args.indexOf("-of") + 1] + ".json";
+      if (calls.length === 1) {
+        await writeFile(output, "{");
+        throw new FfmpegError("whisper-cli.exe exited with code 3221225477", [], "");
+      }
+      await expect(readFile(output)).rejects.toMatchObject({ code: "ENOENT" });
+      const word = { text: " Hello", offsets: { from: 120, to: 640 } };
+      await writeFile(output, JSON.stringify({ transcription: [{ ...word, tokens: [word] }] }));
+      return Buffer.alloc(0);
+    });
+    const provider = new WhisperCppProvider({ binary, model: "model.bin", serve: true });
+    const result = await provider.transcribeWav("test.wav", dir, undefined, "en", "Hello");
+    expect(result.segments[0]?.words).toMatchObject([{ text: "Hello", start: 0.12, end: 0.64 }]);
+    expect(calls).toHaveLength(2);
+    const expected = [...calls[0]!];
+    expected[expected.indexOf("-t") + 1] = "1";
+    expect(calls[1]).toEqual(expected);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

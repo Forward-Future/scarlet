@@ -53,7 +53,13 @@ export interface FolderVideoItem {
   hash?: string;
 }
 
+export interface VideoDirectory { id: string; name: string }
+
 export interface LibraryMediaResponse {
+  canBrowseFolders?: boolean;
+  directories?: VideoDirectory[];
+  nextOffset?: number;
+  folderWarning?: string;
   /** Earlier versions can list their videos but cannot copy them into a project on the requesting computer. */
   canSendVideos?: boolean;
   /** This computer can verify a shared video before the editor creates a project. */

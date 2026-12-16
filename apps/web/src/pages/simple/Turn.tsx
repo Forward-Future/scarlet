@@ -3,6 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import type { Change, Note } from "@scarlet/timeline";
 import { closingCheckFailed, continuousBrollSections, editRevisionCount, editVersion, exportOfferRange, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, offersExport, requestTargetKey, requestText, threadEditList, type Learning, type RunChoice, type Task, type ThreadEdit } from "@scarlet/shared";
 import { currentRunChoice, PROJECT_MODEL_UNAVAILABLE } from "../../components/agent/AgentChip";
+import { skillDisplayLabel } from "../../components/agent/skillSuggestions";
 import { ModelRecovery, retryModelKey, ReviewModelProblem } from "../../components/agent/ModelRecovery";
 import { modelRequestError } from "../../components/agent/modelWarnings";
 import { MessageAttachments } from "../../components/agent/ComposerAttachments";
@@ -74,7 +75,10 @@ function learnedLead(skill: string | undefined): string {
  * rule, Review, Decline); the stylesheet places them. It goes once the editor decides, here or in Learnings.
  */
 function LearnedLine({ learning, onReview }: { learning: Learning; onReview?(id: string): void }) {
-  const skill = useSkillsStore(s => s.skills.find(k => k.id === learning.skillId)?.name);
+  const skill = useSkillsStore(s => {
+    const found = s.skills.find(k => k.id === learning.skillId);
+    return found && skillDisplayLabel(found);
+  });
   // The line names the skill, so the library is read once if nothing has read it yet. A read that failed isn't asked
   // again from here: the line says "Learned:" without the name, and Learnings tries again as it opens.
   const loadSkills = useSkillsStore(s => s.load);
@@ -127,14 +131,16 @@ function ChangeReply({ thread, entry, actions }: { thread: Thread; entry: Extrac
   // A dialogue pass's calls are counted on the thread's summary card and made in the card on the timeline.
   const pass = pending && isDialoguePass(change);
   const reviewing = actions.reviewingId === change.id;
-  return <div className="simple-msg from-scarlet">
+  return <div className={`simple-msg from-scarlet${change.state === "failed" ? " is-failed" : ""}`}>
     <span className="simple-who">Scarlet</span>
     {/* A suggestion still waiting has no Play link under it: its one line is the control, led by the play mark. */}
     {pending && !pass ? <button type="button" className={reviewing ? "simple-suggest is-on" : "simple-suggest"} aria-pressed={reviewing}
       title={reviewing ? "Stop showing this suggestion" : "Play this suggestion"} onClick={letGo(() => reviewing ? actions.stopShowing() : actions.review(change))}>
       <Icon name="play" size={11} /><span title={entry.text}>{entry.text}</span></button> : <Said text={entry.text} />}
     {/* An edit whose version couldn't be prepared can be reported from here, with what went wrong. */}
-    {change.state === "failed" && <ReportLink className="simple-link" about={change.error ? `${entry.text}\n${change.error}` : entry.text} />}
+    {change.state === "failed" && <div className="mt-2.5">
+      <ReportLink className="simple-link" about={change.error ? `${entry.text}\n${change.error}` : entry.text} />
+    </div>}
   </div>;
 }
 
@@ -734,7 +740,9 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     const ended = runEnded(task);
     const editsProject = isProjectEditTask(task);
     const paused = editingPaused && editsProject && task.state === "queued";
-    const stands = runIsActive(task) ? task.state === "waiting_for_user" ? <span className="unit-dot" aria-hidden />
+    // A question on top of the message box needs no mark here too. The dot stands beside Answer, while the box is aimed
+    // elsewhere.
+    const stands = runIsActive(task) ? task.state === "waiting_for_user" ? actions.answering === task.id ? null : <span className="unit-dot" aria-hidden />
         : paused ? <span className="unit-word" title={PAUSED_HINT}>Paused</span>
         : task.state === "queued" && task.heldAfterFailures ? <span className="unit-word" title="Resume queued edits after repeated failures">On hold</span> : null
       : ended ? <span className="unit-word">{ended}</span> : proposing ? <span className="unit-word">Suggestion</span> : null;

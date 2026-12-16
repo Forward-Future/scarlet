@@ -2,6 +2,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 /** Set on what another of the editor's computers asks for (links.ts). It only takes permissions away, so it needs no proof. */
 export const PEER_HEADER = "x-scarlet-peer";
+/** Set on requests from an approved peer with a different Tailscale owner. Only takes permissions away, so it needs no proof. */
+export const EXTERNAL_PEER_HEADER = "x-scarlet-external-peer";
 
 const asking = new AsyncLocalStorage<{ linked: boolean }>();
 

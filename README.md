@@ -135,7 +135,7 @@ The new placement covers the event logo, so Scarlet flags it for review. Switch 
 <summary>Visual sources, motion graphics, styles, color, transitions, and alternate mixes</summary>
 
 - **Find real visuals** · Scarlet can pull full-resolution stills from recordings, capture web pages at 8K, search Wikipedia and Wikimedia Commons for images, and find clips in public videos. Check sources and license details in **Needs review**. With **Checking with you** set to **Less**, Scarlet skips routine checks for verified visuals and still flags unclear sources or rights. Use **Show source** on web B-roll to inspect the captured page or clip.
-- **Generate artwork** · With Gemini signed in, use Nano Banana to create illustrations and transparent overlays or edit a reference frame. Choose a generator or turn it off under **Settings → Models & accounts → Image generation**.
+- **Generate artwork** · With Gemini signed in, use Nano Banana to create illustrations and transparent overlays or edit a reference frame. Choose a generator or turn it off under **Settings → Models → Image generation**.
 - **Motion graphics** · Combine split screens, floating cards, captions, and animated overlays with camera moves. Scarlet reads on-screen text, tracks faces, and checks that graphics leave room for the speaker's hands and microphone. Animate zooms, pans, crops, rotation, and masks with keyframes and easing.
 - **Reusable styles** · Preview captions, HTML motion graphics, intros, outros, stings, transitions, sound effects, and color looks in **Settings → Styles**. Customize a preset in chat, save a graphic from an edit, or import a `.json`, `.md`, `.yaml`, `.pdf`, or `.cube` file. Set a default, mention `@name` in chat or a skill, or export a `.style.json` file.
 - **Color** · Scarlet converts footage tagged with Sony S-Log, Apple Log, Panasonic V-Log, Canon Log, Nikon N-Log, Fujifilm F-Log, ARRI LogC, or DJI D-Log. It maps HLG phone footage for standard displays. HDR previews and **Original quality** exports preserve HDR looks. Ask for a look like “warmer and softer” or import a `.cube` or `.3dl` LUT and reuse it from `/`.
@@ -154,12 +154,12 @@ The new placement covers the event logo, so Scarlet flags it for review. Switch 
 
 ### Models & accounts
 
-Sign in to **Claude Code**, **Codex**, or **Gemini** with an existing plan. **Settings → Models & accounts** also supports **Ollama**, **LM Studio**, **OpenRouter**, and custom Anthropic-compatible endpoints through Claude Code. Choose a model that supports tools.
+Sign in to **Claude Code**, **Codex**, or **Gemini** with an existing plan. **Settings → Accounts** also supports **Ollama**, **LM Studio**, **OpenRouter**, and custom Anthropic-compatible endpoints through Claude Code. Choose a model that supports tools.
 
 <details>
 <summary>Providers, task models, account recovery, and usage</summary>
 
-- **OpenCode** · Install the [OpenCode CLI](https://opencode.ai/docs/), run `opencode auth login` in a terminal if your provider requires it, then enable **OpenCode** under **Settings → Models & accounts → Providers** and refresh the model list. Pick an OpenCode model that supports tools. It runs directly without Claude Code.
+- **OpenCode** · Install the [OpenCode CLI](https://opencode.ai/docs/), run `opencode auth login` in a terminal if your provider requires it, then turn on **OpenCode** under **Settings → Accounts** and refresh the model list. Pick an OpenCode model that supports tools. It runs directly without Claude Code.
 - **Project defaults** · Search and favorite models, check available plan limits, and set a default for new projects. Each project remembers its own model, thinking effort, and speed where supported.
 - **Task models** · Assign a different model to **Motion graphics** or a task you define. Choose **Hearing**, **Vision**, and **Image generation** separately. If your main model can't hear or watch a cut, a helper can check it. Vision can also review time-stamped frames with matching sound.
 - **Account recovery** · If you hit a limit or need to sign in again, retry or resume just that request with another available model. Under **Providers**, switch accounts or use **Update all** when multiple updates are available.
@@ -170,6 +170,8 @@ In Settings, press **⌘F** on Mac or **Ctrl+F** on Windows and Linux to find a 
 </details>
 
 ### Projects and linked computers
+
+[Scarlet Server](docs/scarlet-server.md) runs on a Mac or Ubuntu computer without a display. Open **Settings → Linked computers → Set up Scarlet Server** to install it and manage it from Scarlet.
 
 - **Project tabs and grid (alpha)** · Enable this in **Settings → Advanced** to open projects in tabs and watch up to four side by side. Click a picture to switch the conversation to that project. Scarlet remembers your tabs, drafts, and playback positions across restarts.
 - **Library** · Browse active or archived projects in a grid or list, check format and disk use, and restore deleted projects from Trash for 30 days. Scarlet compresses older motion graphics without losing quality and clears old previews as the cache grows. In **Settings → Usage**, clear caches, move the library, or switch libraries.

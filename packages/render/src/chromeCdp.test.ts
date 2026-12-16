@@ -1,10 +1,13 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChildProcess } from "node:child_process";
 import type { Readable } from "node:stream";
 import { afterEach, expect, it } from "vitest";
-import { Browser } from "./chromeCdp.js";
+import { Browser, closePage, evaluate, findChrome, openPage, within } from "./chromeCdp.js";
+import { hasChrome } from "./graphic.js";
 
 let dir: string | undefined;
 afterEach(async () => { if (dir) await rm(dir, { recursive: true, force: true }); dir = undefined; });
@@ -38,4 +41,53 @@ asked.on("data", chunk => {
     pipe.emit("error", Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
     await expect(browser.gone).rejects.toThrow(/^Chrome exited \(SIGKILL\) while drawing the graphic: GPU process crashed/);
   } finally { await browser.close(); }
+});
+
+it.skipIf(!hasChrome())("takes a web page whose picture or stylesheet never arrives, and still waits for a picture that is late or slow", async () => {
+  const picture = `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>`;
+  const server = http.createServer((req, res) => {
+    if (req.url === "/never.svg" || req.url === "/never.css") return;
+    if (req.url === "/late.svg") {
+      setTimeout(() => { res.writeHead(200, { "content-type": "image/svg+xml" }); res.end(picture); }, 700);
+      return;
+    }
+    if (req.url === "/slow.svg") {
+      res.writeHead(200, { "content-type": "image/svg+xml" });
+      let sent = 0;
+      const more = setInterval(() => { res.write(picture[sent++]!); if (sent === picture.length) { clearInterval(more); res.end(); } }, 75);
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html" });
+    // Nothing of a page is drawn while a stylesheet in its head is on its way.
+    if (req.url === "/unstyled") res.end(`<!doctype html><html><head><link rel="stylesheet" href="/never.css"></head><body><p>Read me</p><img src="/late.svg"></body></html>`);
+    else res.end(`<!doctype html><p>Read me</p><img src="${req.url}.svg"><script>
+      setInterval(() => fetch("/news"), 100);
+      setTimeout(() => alert("Subscribe!"), 100);
+      fetch("/never.svg").catch(() => { document.querySelector("p").textContent = "Connection lost"; });
+    </script>`);
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const browser = await Browser.launch(findChrome()!, undefined, 30_000);
+  try {
+    const look = async (path: string, loadGraceMs: number) => {
+      const page = await openPage(browser, base + path, { width: 200, height: 100, scale: 1 }, undefined, { loadGraceMs });
+      const [text, width] = await evaluate<[string, number]>(browser, page, "[document.body.innerText.trim(), document.images[0].naturalWidth]");
+      const { data } = await within(browser.send("Page.captureScreenshot", { format: "png" }, page.sessionId), 20_000, "Nothing was drawn.") as { data: string };
+      await closePage(browser, page);
+      return [page.stillLoading, text, width, data.length > 100];
+    };
+    // Its script goes on asking for news, which doesn't make the page any more complete, and hears nothing of the wait.
+    const asked = performance.now();
+    expect(await look("/never", 500)).toEqual([true, "Read me", 0, true]);
+    expect(performance.now() - asked).toBeLessThan(20_000);
+    // This one takes five seconds in all, and is never quiet for long.
+    expect(await look("/slow", 3000)).toEqual([undefined, "Read me", 10, true]);
+    expect(await look("/late", 20_000)).toEqual([undefined, "Read me", 10, true]);
+    expect(await look("/unstyled", 3000)).toEqual([true, "Read me", 10, true]);
+  } finally {
+    await browser.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
 });

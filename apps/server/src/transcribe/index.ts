@@ -31,6 +31,8 @@ export interface TranscribeInput {
   tmpDir: string;
   /** Optional caller-owned destination for the full 16 kHz mono decode produced by local Whisper. */
   keepWavAt?: string;
+  /** The recording couldn't be read to its end, so the decode at `keepWavAt` stops before it. */
+  onCutShort?: () => void;
   /** How much of the recording the provider has transcribed so far, 0..1. */
   onProgress?: (fraction: number) => void;
   /** Durable prefix of a full recording. Save only the new segments, on the recording's clock,
@@ -188,7 +190,7 @@ export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot =
           // The audio lane or decoding may have taken minutes since this run captured its model identity.
           if (!hasCrisperWhisper(ctx.paths.root)) throw new Error("The CrisperWhisper installation changed while this recording waited. Retry transcription after setup finishes.");
         } : undefined,
-        gpuBinary: runtime.gpuBinary, serve: runtime.bundled, language: s.language, log: message => ctx.log(message),
+        gpuBinary: runtime.gpuBinary, gpuFallback: runtime.gpuFallback, serve: runtime.bundled, language: s.language, log: message => ctx.log(message),
       });
       break;
     }

@@ -143,7 +143,7 @@ it("hears the chosen track in everything that listens, and makes its previews an
     const source = await (await api("POST", `/projects/${project.id}/source-audio`, { mediaId: media.id, from: 1, to: 2 })).json() as { wav: string };
     const loudness = await (await api("GET", `/projects/${project.id}/media/${media.id}/loudness`)).json() as { integratedLufs: number | null };
     const beats = await (await api("GET", `/projects/${project.id}/media/${media.id}/music-beats`)).json() as { levels: { db: number[] } };
-    const recording = await recordingWav(ctx, file, AbortSignal.timeout(30_000), heardAudio(current));
+    const recording = await recordingWav(ctx, project.id, current.id, file, AbortSignal.timeout(30_000), heardAudio(current));
     try {
       const pcm = await recording.pcm(1, 2);
       return {

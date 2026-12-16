@@ -482,7 +482,7 @@ it("continues capped ranges after recovering a keyed download, even when more re
   const revision = { etag: '"recording"', total: bytes.length };
   persistUrlImport(ctx, { projectId: project.id, importId, url: "https://media.example/recovered.png", revision });
   releaseUrlImport(ctx, importId);
-  sweepLeftovers(ctx, Date.now() + 2 * 86_400_000);
+  await sweepLeftovers(ctx, Date.now() + 2 * 86_400_000);
   const offsets = [];
   for (let from = 2; from < bytes.length; from += 3) {
     offsets.push(from);

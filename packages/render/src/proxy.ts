@@ -7,13 +7,13 @@ import { mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { previewPixelHeight, type AudioTrackSelection } from "@scarlet/timeline";
 import { audioMapArgs } from "./audioTrack.js";
-import { FfmpegError, LOCAL_MEDIA_INPUT, even, failureReason, logRender, runFfmpeg, threadedAvcPreview, withStreamInfoFallback, type RunFfmpegOptions } from "./exec.js";
+import { FfmpegError, LOCAL_MEDIA_INPUT, even, failureReason, logRender, resolveFfprobe, runCapture, runFfmpeg, threadedAvcPreview, withStreamInfoFallback, type RunFfmpegOptions } from "./exec.js";
 import { renderBatch } from "./segmentUtils.js";
 import { seekInput } from "./matroskaSeek.js";
 import { CUDA_FRAMES_INPUT, PRORES_INPUT, VIDEOTOOLBOX_INPUT } from "./mediaInput.js";
 import { cudaDecodes, cudaFailedOn } from "./cudaDecode.js";
 import { platformDecodeArgs, platformDecoder, platformDecoderFailed, type PlatformDecoder } from "./platformDecode.js";
-import { probeMedia, storedAsShown, type ProbeResult } from "./probe.js";
+import { probeMedia, storedAsShown, type FfprobeOutput, type ProbeResult } from "./probe.js";
 import { toneMapFilters } from "./hdr.js";
 import { yuvInputFilters } from "./logConversion.js";
 import { PROXY_AUDIO_BITRATE, resolveEncoding, softwareEncoder, type HwAccel, type VideoEncoder } from "./encoder.js";
@@ -133,6 +133,35 @@ function videoArgs(probe: ProbeResult, height: number, encoding: VideoEncoder, o
   };
 }
 
+/**
+ * A drawn graphic's movie keeps a held picture once and points its repeats at the same bytes (`compactGraphicMovie`).
+ * Decode and scale each kept picture once, and give it back at its repeats' own times: the file is the same, byte for
+ * byte, as when every repeat is decoded. Undefined for a movie that shares nothing, or whose clock isn't near a steady one.
+ */
+async function heldPictures(input: string, probe: ProbeResult, opts: ProxyOptions): Promise<{ input: string[]; filter: string } | undefined> {
+  // Only packets that share bytes make the picture larger than the file that holds it.
+  const { streams, format } = (probe.raw ?? {}) as FfprobeOutput;
+  const ticks = /^1\/(\d+)$/.exec(probe.videoTimeBase ?? "")?.[1];
+  if (!ticks || streams?.length !== 1 || !(Number(streams[0]!.bit_rate) > Number(format?.bit_rate))) return;
+  const { stdout } = await runCapture(resolveFfprobe(opts.ffprobePath), ["-v", "error", "-select_streams", "v:0",
+    "-show_entries", "packet=pts,pos", "-of", "csv=p=0", ...LOCAL_MEDIA_INPUT, input], { signal: opts.signal });
+  const times = stdout.toString("utf8").trim().split(/\r?\n/).map(line => Number(line.split(",")[0]));
+  const last = times.length - 1, step = Math.round(times[last]! / last);
+  if (times[0] !== 0 || !(step > 0)) return;
+  // The packets' own times, as the even step and the few places that leave it by a tick.
+  let clock = `N*${step}`, drift = 0;
+  for (const [i, time] of times.entries()) {
+    const change = time - i * step - drift;
+    if (!change) continue;
+    drift += change;
+    if (!(Math.abs(drift) < step / 2) || clock.length > 16_000) return;
+    clock += `${change > 0 ? "+" : "-"}${Math.abs(change)}*gte(N,${i})`;
+  }
+  // Keep the last packet even when it repeats: the pictures end with it.
+  return { input: ["-bsf:v", `noise=drop='lt(n,${last})*eq(pos,ld(0))+0*st(0,pos)'`],
+    filter: `fps=${ticks}/${step},settb=1/${ticks},setpts='${clock}'` };
+}
+
 export async function makeProxy(input: string, output: string, opts: ProxyOptions = {}): Promise<ProxyResult> {
   const { onProgress } = opts;
   if (!onProgress) return encodeProxy(input, output, opts, true);
@@ -176,7 +205,16 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
       ? videoArgs(probe, height, encoding!, opts, hardwareDecode, await toneMapFilters(probe.color?.hdr, opts.ffmpegPath, probe.color?.sdrLook), chip)
       : undefined;
 
+  // A transparent copy is always decoded on the CPU, so there `hardwareDecode` is false only once this has failed.
+  const held = alphaProxy && hardwareDecode && !opts.range && probe.videoCodec === "prores" ? await heldPictures(input, probe, opts) : undefined;
+  if (held && video) {
+    video.input.push(...held.input);
+    video.output[1] += "," + held.filter;
+  }
+
   async function retry(error: unknown): Promise<ProxyResult> {
+    // FFmpeg before 7.0 can't filter an input's packets. Decoding every repeat makes the same file.
+    if (held && error instanceof FfmpegError && !opts.signal?.aborted) return encodeProxy(input, output, opts, false);
     if (alphaProxy || encoder === "libx264" || !(error instanceof FfmpegError) || opts.signal?.aborted) throw error;
     // The decoder or scale filter can reject this stream even though the encoder works. Completed
     // checkpoints have the same codec and clock, so this retry picks up at the failed part.

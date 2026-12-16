@@ -1,3 +1,4 @@
+import { PreferenceSelect } from "../ui/PreferenceSelect";
 import { readSettings, saveSettings } from "../../lib/settingsSaves";
 import { useCallback, useEffect, useState } from "react";
 import type { VideoFoldersResponse } from "@scarlet/shared";
@@ -76,6 +77,7 @@ function sameFolder(a: string, b: string): boolean {
  * from another computer.
  */
 export function VideoFoldersSettings() {
+  const [mode, setMode] = useState<"off" | "folders" | "computer">("computer");
   const [info, setInfo] = useState<VideoFoldersResponse | null>(null);
   const [configured, setConfigured] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
@@ -87,6 +89,7 @@ export function VideoFoldersSettings() {
     if (typeof api.videoFolders !== "function") return;
     try {
       const [folders, settingsRes] = await Promise.all([api.videoFolders(), readSettings()]);
+      setMode(settingsRes.settings.videoBrowsing ?? "computer");
       setInfo(folders);
       setConfigured(settingsRes.settings.remoteVideoFolders ?? []);
       setError("");
@@ -102,6 +105,7 @@ export function VideoFoldersSettings() {
     void Promise.all([api.videoFolders(), readSettings()])
       .then(([folders, settingsRes]) => {
         if (!live) return;
+        setMode(settingsRes.settings.videoBrowsing ?? "computer");
         setInfo(folders);
         setConfigured(settingsRes.settings.remoteVideoFolders ?? []);
       })
@@ -164,7 +168,7 @@ export function VideoFoldersSettings() {
           <span className="transcription-glyph"><Icon name="folder" size={20} /></span>
           <div>
             <h2 id="video-folders-heading">Video folders</h2>
-            <p>Folders on this computer whose videos appear when selecting footage from your other computers.</p>
+            <p>Choose which folders share videos with your linked computers.</p>
           </div>
         </div>
         {isDesktop() && (
@@ -176,6 +180,21 @@ export function VideoFoldersSettings() {
         )}
       </div>
 
+      <div className="video-folder-row">
+        <div className="video-folder-info">
+          <div className="video-folder-name-row"><strong>Browse from linked computers</strong></div>
+          <p className="text-xs text-muted mt-1">Linked computers can see folder names, preview videos and copy selected videos. Whole computer includes connected drives.</p>
+          <p className="text-xs text-muted mt-1">Off keeps sharing videos from projects and the folders below.</p>
+        </div>
+        <PreferenceSelect compact label="Browse from linked computers" value={mode} disabled={!info || saving}
+          options={[{ value: "off", label: "Off" }, { value: "folders", label: "Folders below" }, { value: "computer", label: "Whole computer" }]}
+          onChange={next => {
+            setSaving(true);
+            setError("");
+            void saveSettings({ videoBrowsing: next }).then(res => setMode(res.settings.videoBrowsing ?? "computer"))
+              .catch(e => setError(errorMessage(e))).finally(() => setSaving(false));
+          }} />
+      </div>
       {/* The default folder and the three standard folders always precede All media.
           Give them their normal space before the filesystem check returns. */}
       {!info ? <div className="video-folders-list">

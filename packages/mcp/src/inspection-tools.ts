@@ -213,27 +213,29 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     },
   );
 
-  /** Whether the preview renders an inspection waits on are all done. One that failed or was cancelled throws. */
-  async function rendersDone(ids: string[]) {
-    const jobs = await Promise.all(ids.map(id => client.render(id)));
-    const failed = jobs.find(({ render }) => render.state === "failed" || render.state === "cancelled");
-    if (failed) throw new Error(failed.render.errorDetail || failed.render.error || "Inspection preview was cancelled.");
-    return jobs.every(({ render }) => render.state === "done");
+  /**
+   * Whether the preview renders an inspection waits on are all done within `seconds`, said the moment they are. One that
+   * failed or was cancelled throws. These were looked at every 300 or 500 ms until 2026-12-14: in five days of real edits
+   * most calls to hear a passage ended just past one of those steps, not when the sound was ready.
+   */
+  async function rendersDone(ids: string[], seconds: number, signal?: AbortSignal) {
+    const deadline = Date.now() + seconds * 1000;
+    const done = await Promise.all(ids.map(async id => {
+      for (;;) {
+        const { render, waited } = await client.waitForRender(id, Math.max(0, deadline - Date.now()) / 1000, signal);
+        if (render.state === "failed" || render.state === "cancelled") throw new Error(render.errorDetail || render.error || "Inspection preview was cancelled.");
+        if (render.state === "done") return true;
+        if (Date.now() >= deadline) return false;
+        // An older engine answers at once.
+        if (!waited) await delay(300, undefined, { signal });
+      }
+    }));
+    return done.every(Boolean);
   }
 
   async function inspect(request: () => Promise<InspectionResult>, onReady?: (windows: InspectionWindow[]) => void, batchSignal?: AbortSignal): Promise<ToolResult> {
     let result = await request();
-    if (result.state === "preparing") {
-      const deadline = Date.now() + (batchSignal ? 120_000 : 10_000);
-      const ids = result.renderIds;
-      while (Date.now() < deadline) {
-        if (await rendersDone(ids)) {
-          result = await request();
-          break;
-        }
-        await delay(300, undefined, { signal: batchSignal });
-      }
-    }
+    if (result.state === "preparing" && await rendersDone(result.renderIds, batchSignal ? 120 : 10, batchSignal)) result = await request();
     if (result.state === "preparing" && batchSignal) throw new Error("The preview is still preparing. Retry this window.");
     if (result.state === "preparing") {
       notePreparing();
@@ -456,10 +458,10 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   /** The edit's own sound over a stretch of timeline seconds, as the viewer will hear it, or why it isn't ready yet. */
   async function editSound(version: string | undefined, from: number, to: number) {
     const ask = { version: version && version !== "head" ? version : (await getHeader()).project.head ?? undefined, from, to };
-    let res = await client.editAudio(projectId, ask);
+    const mixed = () => client.editAudio(projectId, ask, Math.min(20, waitLeft(15)));
+    let res = await mixed();
     while (res.state === "preparing" && waitLeft(15) > 0) {
-      if (await rendersDone(res.renderIds)) res = await client.editAudio(projectId, ask);
-      else await delay(500);
+      if (await rendersDone(res.renderIds, waitLeft(15))) res = await mixed();
     }
     return res;
   }
@@ -631,8 +633,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       const waits = () => Math.max(0, Math.min(20, waitLeft(15)));
       let clip = await client.watchClip(projectId, ask, waits());
       while (clip.state === "preparing" && waitLeft(15) > 0) {
-        if (await rendersDone(clip.renderIds)) clip = await client.watchClip(projectId, ask, waits());
-        else await delay(500);
+        if (await rendersDone(clip.renderIds, waitLeft(15))) clip = await client.watchClip(projectId, ask, waits());
       }
       if (clip.state === "preparing") {
         notePreparing();

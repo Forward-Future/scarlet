@@ -1,6 +1,6 @@
 /* Edits and conversations workspace column styles. */
 [data-workspace] .conversation-heading {
-  display: flex; align-items: center; flex: none; min-height: 54px; padding: 0 12px 0 18px; gap: 6px;
+  display: flex; align-items: center; flex: none; min-height: 54px; padding: 0 18px; gap: 6px;
 }
 [data-workspace] .conversation-heading h2 {
   flex: 1; margin: 0; font-size: 20px; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
@@ -11,6 +11,7 @@
 }
 [data-workspace] .conversation-heading button:hover { color: var(--color-fg); background: #303030; }
 [data-workspace] .conversation-heading .conversation-back { margin-left: -8px; }
+[data-workspace] .conversation-heading h2 + button { margin-right: -8px; }
 [data-workspace] .conversation-back svg { transform: rotate(180deg); }
 [data-workspace] .conversation-row,
 [data-workspace] .review-rail .simple-pass-list.simple-edits > li > button.with-poster {
@@ -188,9 +189,6 @@
   font-family: var(--font-time); font-variant-numeric: tabular-nums;
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
-[data-workspace] .conversation-label small .composer-ask-dot {
-  display: inline-block; vertical-align: middle; margin: -2px 5px 0 0;
-}
 [data-workspace] .conversation-label small.is-need { color: var(--color-warn); }
 [data-workspace] .review-poster-time { font-family: var(--font-time); font-variant-numeric: tabular-nums; }
 /* Reserve room for the longest time in the list (m:ss, mm:ss or h:mm:ss) so labels line up without a gap. */
@@ -200,6 +198,11 @@
 [data-workspace] .has-hours .review-poster-meta .review-poster-time { min-width: 7ch; }
 [data-workspace] .is-on .review-poster-time.is-need { color: var(--color-warn); }
 [data-workspace] :is(.conversation-row, .with-poster) > svg { flex: none; color: var(--color-dim); }
+/* Every row opens, so its arrow waits for the pointer or the keyboard. Touch has neither, so it stays there. */
+@media (hover: hover) {
+  [data-workspace] .review-rail :is(.conversation-row, .with-poster) > svg { opacity: 0; transition: opacity 100ms ease-out; }
+  [data-workspace] .review-rail :is(.conversation-row, .with-poster):is(:hover, :focus-visible) > svg { opacity: 1; }
+}
 [data-workspace] .review-work-line {
   display: flex; align-items: center; gap: 5px; font-size: 12px; line-height: 18px; font-weight: 400; color: var(--color-muted);
 }
@@ -344,7 +347,11 @@
   }
 }
 
-.request-milestones-lead { margin: 4px 0 6px; padding-left: 26px; }
+/* Steps before the first named stage: each dot under the live step's ring, its words under that step's words. */
+.request-milestones-lead { margin: 4px 0 6px; padding-left: 0; }
+.request-milestones-lead .stage-milestones li { grid-template-columns: 15px minmax(0, 1fr); column-gap: 9px; }
+.request-milestones-lead .stage-milestones .milestone-mark { width: 15px; }
+.request-milestones-lead .stage-more-updates { gap: 11.5px; margin-left: -2.5px; }
 .stage-milestones { margin-top: 8px; }
 .stage-milestones.is-history { margin-top: 8px; }
 .stage-more-updates {

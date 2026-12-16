@@ -3,7 +3,7 @@ import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
-import { audition, auditionEdit, auditionRange, soundPicture, contactSheet, cropPicture, edgeStrips, renderTimelineFrame, renderTimelineFrameFFmpeg, renderTimelineFramesFFmpeg, renderTimelineGray, fileInDirectoryAsync, hasLoudnessEffects, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveLoudness, resolveMediaFileAsync, reviewWindow, segmentKey, snapRange, watchClip, WatchClipTooLargeError, type WatchClipOptions, type HeardAudio, type PictureActivity } from "@scarlet/render";
+import { audition, auditionEdit, auditionRange, soundPicture, contactSheet, cropPicture, renderTimelineFrame, renderTimelineFrameFFmpeg, renderTimelineFramesFFmpeg, timelineEdgeStrips, fileInDirectoryAsync, hasLoudnessEffects, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveLoudness, resolveMediaFileAsync, reviewWindow, segmentKey, snapRange, watchClip, WatchClipTooLargeError, type WatchClipOptions, type HeardAudio, type PictureActivity } from "@scarlet/render";
 import { AcousticWordsRequest, EditAudioRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, PictureInspectionRequest, TimelineEdgesRequest, SourceAudioRequest, WatchClipRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, SCENE_SHEET_SECONDS, type CutEvent, type EditAudioResult, type WatchClipResult, type InspectionResult, type InspectionWindow, type PictureActivityWindow, type TimelineEdgesResult } from "@scarlet/shared";
 import { applyOps, clipEnd, diffTimelines, timelineDuration, TimelineOp, type MediaAsset, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
@@ -16,6 +16,7 @@ import { sharedDialogueDetector } from "../services/dialogueDetections.js";
 import { transcribeForDialogue } from "../services/transcription.js";
 import { inspectionPictures } from "../services/inspectionPictures.js";
 import { pictureDecoder, pictureLane, WATCH_LOW_MEMORY } from "../services/pictureWork.js";
+import { waitForRender } from "../services/playback.js";
 import { previewCopyByTime, previewPictures } from "../services/previewPictures.js";
 import { AnalysisCache } from "../services/analysisCache.js";
 import { resolveTimeline } from "../services/timeline.js";
@@ -87,6 +88,8 @@ export function inspectionRoutes(ctx: Ctx) {
    * The edit's watch copy is drawn a minute of its timeline at a time, on a fixed grid, so a pass's graph holds only the
    * clips round it, three are drawn at once, and the next stretch a model watches reuses the pieces it shares with the
    * last. The pieces after a stretch are drawn ahead, up to as long again (at most four), for the stretch that follows.
+   * A stretch under half as long as the pieces it touches is drawn by itself unless they are begun: a nine-second one
+   * waited 54 s for its whole minute, drawn beside three other watches' (2026-12-10).
    */
   const WATCH_EDIT_PIECE = 60;
   const WATCH_EDIT_AHEAD = 4;
@@ -265,7 +268,7 @@ export function inspectionRoutes(ctx: Ctx) {
     const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
     const chromePath = ctx.options.env?.SCARLET_CHROME || undefined;
     const signal = AbortSignal.any([c.req.raw.signal, ctx.projectSignal(project.id)]);
-    const lane = pictureLane(ctx);
+    const lane = pictureLane(ctx), nativeFrames = ctx.settings().render.hwaccel !== "none" && "check";
     // An area is drawn from the edit at the video's own size, then cut down to it, so it is as sharp as the video.
     const area = body.area as [number, number, number, number] | undefined;
     const drawn = area ? Math.max(project.settings.width, project.settings.height) : body.width;
@@ -287,7 +290,7 @@ export function inspectionRoutes(ctx: Ctx) {
         return { time: range.start, png, ...(variants.length && { variants }) };
       }
       const picture = await ctx.track(lane.run(async signal => {
-        const whole = await renderTimelineFrame(project, timeline, range, root, signal, drawn, { pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs, chromePath })
+        const whole = await renderTimelineFrame(project, timeline, range, root, signal, drawn, { nativeFrames, pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs, chromePath })
           .catch(error => { signal.throwIfAborted(); ctx.log(`[inspection] drawing ${range.start.toFixed(2)} s from the originals: ${(error as Error).message}`);
             return renderTimelineFrame(project, timeline, range, root, signal, drawn, { lutRoots, fontDirs, chromePath }); });
         return area ? cropPicture(whole, area, body.width, signal) : whole;
@@ -309,16 +312,16 @@ export function inspectionRoutes(ctx: Ctx) {
     const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
     const chromePath = ctx.options.env?.SCARLET_CHROME || undefined;
     const signal = AbortSignal.any([c.req.raw.signal, ctx.projectSignal(project.id)]);
-    const lane = pictureLane(ctx);
+    const lane = pictureLane(ctx), nativeFrames = ctx.settings().render.hwaccel !== "none";
     const frames = await Promise.all(body.times.map(async asked => {
       const frame = Math.min(Math.max(0, Math.ceil(duration * fps - 1e-6) - 1), Math.floor(asked * fps + 1e-6));
       const range = { start: frame / fps, end: (frame + 1) / fps };
       const lutRoots = ctx.paths.lutRoots;
-      const drawn = await ctx.track(lane.run(signal =>
-        renderTimelineGray(project, timeline, range, root, signal, { pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs, chromePath })
+      const sides = await ctx.track(lane.run(signal =>
+        timelineEdgeStrips(project, timeline, range, root, signal, { nativeFrames, pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs, chromePath })
           .catch(error => { signal.throwIfAborted(); ctx.log(`[inspection] reading the edges at ${range.start.toFixed(2)} s from the originals: ${(error as Error).message}`);
-            return renderTimelineGray(project, timeline, range, root, signal, { lutRoots, fontDirs, chromePath }); }), { signal, composite: project.settings }), project.id);
-      return { time: asked, sides: edgeStrips(drawn.gray, drawn.width, drawn.height) };
+            return timelineEdgeStrips(project, timeline, range, root, signal, { lutRoots, fontDirs, chromePath }); }), { signal, composite: project.settings }), project.id);
+      return { time: asked, sides };
     }));
     return c.json({ frames } satisfies TimelineEdgesResult);
   });
@@ -421,7 +424,8 @@ export function inspectionRoutes(ctx: Ctx) {
 
   // The edit's own sound over a stretch of the timeline, as the viewer will hear it: every cut, crossfade, level, effect
   // and music bed mixed, with the same timing and encoding as its preview. A recording's own sound is `source-audio`; what a
-  // model checks a join or an audio effect by is this.
+  // model checks a join or an audio effect by is this. A few seconds of it mix in a fraction of a second: the call waits up
+  // to `wait` seconds (default none) for them.
   r.post("/projects/:id/edit-audio", async c => {
     const body = await jsonBody(c, EditAudioRequest);
     const project = requireProjectHeader(ctx, c.req.param("id"));
@@ -430,8 +434,10 @@ export function inspectionRoutes(ctx: Ctx) {
     if (body.from >= duration - 0.01) throw badRequest("outside_timeline", `The edit is ${+duration.toFixed(2)} s long: choose a stretch that starts before it ends.`);
     const asked = { start: body.from, end: Math.min(body.to, duration) };
     const range = auditionRange(asked, project.settings.fps);
-    const render = await ctx.renders.withSources(project.id, timeline.version, () =>
+    const requested = await ctx.renders.withSources(project.id, timeline.version, () =>
       ctx.renders.request({ projectId: project.id, version: timeline.version, range, kind: "segment", quality: "preview", audioOnly: true }));
+    const waitMs = Math.round(Math.max(0, Math.min(20, optionalNumberParam(c.req.query("wait"), "wait") ?? 0)) * 1000);
+    const render = waitMs > 0 ? await waitForRender(ctx, requested, AbortSignal.any([c.req.raw.signal, ctx.projectSignal(project.id), AbortSignal.timeout(waitMs)])) : requested;
     if (render.state !== "done" || !render.path) return c.json({ state: "preparing", renderIds: [render.id], version: timeline.version } satisfies EditAudioResult);
     const file = await fileInDirectoryAsync(ctx.paths.renders(project.id), render.path);
     if (!file) throw notFound("preview file");
@@ -594,9 +600,8 @@ export function inspectionRoutes(ctx: Ctx) {
       : Promise.resolve(timeline);
     // Several minute-long inspection renders can be running when the editor presses Play.
     // Let those encoders yield just like the other background previews.
-    const drawPiece = (i: number) => (out: string) => editorFirst.run(() => true, async () => {
+    const drawPiece = (piece: TimeRange) => (out: string) => editorFirst.run(() => true, async () => {
       checkRoom();
-      const piece = pieceOf(i);
       const source = await timelineForPieces();
       const windowed: Timeline = { ...source, tracks: source.tracks.map(track =>
         ({ ...track, clips: track.clips.filter(c => c.timelineIn < piece.end + 1 && clipEnd(c) > piece.start - 1) })) };
@@ -609,11 +614,22 @@ export function inspectionRoutes(ctx: Ctx) {
     const first = Math.min(count - 1, Math.floor(snapped.start / WATCH_EDIT_PIECE + 1e-6));
     const last = Math.max(first, Math.min(count - 1, Math.ceil(snapped.end / WATCH_EDIT_PIECE - 1e-6) - 1));
     const needed = Array.from({ length: last - first + 1 }, (_, k) => first + k);
+    const drawAhead = (from: number, to: number) => {
+      for (let i = from; i <= Math.min(count - 1, to); i++) void editPieces.get(group, i, drawPiece(pieceOf(i)), true).catch(() => {});
+    };
+    const asked = range.end - range.start;
+    const short = asked < Math.min(WATCH_EDIT_PIECE, (pieceOf(last).end - pieceOf(first).start) / 2);
     // The pieces stay while they are read into the clip, whatever other versions are watched meanwhile.
     return answer(editCacheKey(group), range, shown, () => editPieces.use(group, async () => {
-      const requested = needed.map(i => editPieces.get(group, i, drawPiece(i)));
+      if (short && !needed.every(i => editPieces.begun(group, i))) {
+        const alone = snapRange({ start: Math.floor(range.start * fps + 1e-6) / fps, end: Math.min(length, Math.ceil(range.end * fps - 1e-6) / fps) }, fps);
+        const file = await editPieces.get(group, `${alone.start}-${alone.end}`, drawPiece(alone));
+        drawAhead(Math.floor(range.end / WATCH_EDIT_PIECE), Math.floor((range.end + asked) / WATCH_EDIT_PIECE));
+        return await fromFile(file, alone.start)(signal);
+      }
+      const requested = needed.map(i => editPieces.get(group, i, drawPiece(pieceOf(i))));
       // Fill spare slots only after the requested pieces have taken theirs.
-      for (let i = last + 1; i <= Math.min(count - 1, last + Math.min(WATCH_EDIT_AHEAD, needed.length)); i++) void editPieces.get(group, i, drawPiece(i), true).catch(() => {});
+      drawAhead(last + 1, last + Math.min(WATCH_EDIT_AHEAD, needed.length));
       const drawn = await Promise.all(requested);
       const starts = pieceOf(first).start;
       if (drawn.length === 1) return await fromFile(drawn[0]!, starts)(signal);

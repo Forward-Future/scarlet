@@ -28,9 +28,8 @@ export function AboutSettings() {
       </div>
       <ReportProblemCard />
       <section className="card about-telemetry" aria-labelledby="telemetry-heading">
-        <h2 id="telemetry-heading">Usage telemetry</h2>
         <TelemetrySwitch />
-        <p>Scarlet releases send usage reports to PostHog in the US by default. We use them to see how often installations edit, whether editors return or export, and how they review Scarlet’s changes.</p>
+        <p>Shows us how often Scarlet is used to edit and export, and how its changes are reviewed. Sent to PostHog in the US, on by default.</p>
         <details className="about-disclosure">
           <summary>What Scarlet sends<Icon name="chevron" size={12} /></summary>
           <div className="about-telemetry-details">
@@ -48,7 +47,7 @@ export function AboutSettings() {
             <p>Cloud transcription is separate from usage reports. If you choose OpenAI or ElevenLabs, Scarlet sends audio to that service even when usage reports are off. With ElevenLabs live dictation, microphone audio goes to ElevenLabs as you speak.</p>
             <p>You can also turn reporting off by setting <code>SCARLET_TELEMETRY_ENABLED=false</code> before starting Scarlet.</p>
             <details>
-              <summary className="cursor-pointer">All tracked feature names</summary>
+              <summary className="fold"><Icon name="chevron" size={12} />All tracked feature names</summary>
               <ul className="mt-2 list-disc pl-5">{FEATURE_NAMES.map(name => <li key={name}><code>{name}</code></li>)}</ul>
             </details>
           </div>
@@ -83,10 +82,11 @@ function TelemetrySwitch() {
     }
   }
   return <>
-    {state ? <div className="about-telemetry-toggle">
-      <span className="whitespace-nowrap">Send usage reports</span>
-      <Toggle label="Send usage reports" checked={!state.unavailable && state.enabled} disabled={saving || !!state.unavailable} onChange={change} />
-    </div> : !error && <Loading label="Loading telemetry setting…" />}
+    <div className="about-telemetry-toggle">
+      <h2 id="telemetry-heading">Send usage reports</h2>
+      {state && <Toggle label="Send usage reports" checked={!state.unavailable && state.enabled} disabled={saving || !!state.unavailable} onChange={change} />}
+    </div>
+    {!state && !error && <Loading label="Loading telemetry setting…" />}
     {state?.unavailable === "environment" && <p>Usage reports are turned off on this computer.</p>}
     {state?.unavailable === "unconfigured" && <p>Usage reports are turned off for this build.</p>}
     <InlineError>{error}</InlineError>
@@ -98,7 +98,7 @@ function ModelCredit() {
   const [error, setError] = useState("");
   const url = "https://desertant.com";
   return <details className="about-credits">
-    <summary>Credits<Icon name="chevron" size={11} /></summary>
+    <summary><Icon name="chevron" size={11} />Credits</summary>
     <p>
       Filler-word detection uses <a className="underline" href={url} onClick={e => {
         e.preventDefault();

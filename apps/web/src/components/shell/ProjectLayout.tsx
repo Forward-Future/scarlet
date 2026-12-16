@@ -12,6 +12,7 @@ import { matchesShortcut, matchesShortcutRelease } from "../../stores/shortcuts"
 import { PageCovered } from "../../lib/pageVisibility";
 import { player } from "../../lib/player";
 import { leaveProject, reconnectRealtime } from "../../lib/realtime";
+import { noteOpened } from "../../lib/switchComputer";
 import { clearAttachmentPreviews } from "../../lib/attachmentKinds";
 import { onFlushSaves } from "../../lib/pendingSaves";
 import { saveVersionPlace } from "../../stores/versionPlaces";
@@ -30,11 +31,10 @@ import { useAgentAvailability } from "../agent/AgentChip";
 import { useHostsStore } from "../../stores/hosts";
 import { recordOnboarding } from "../../lib/onboarding";
 import { FirstSignInPlans, signedInForOnboarding } from "../../pages/projects/FirstSignIn";
-import { ModelSettings } from "./ModelSettings";
 import { ProviderSettings } from "./ProviderSettings";
 import { ProjectSettingsDrawer } from "./ProjectSettingsDrawer";
 import { desktop } from "../../lib/desktop";
-import { RemoteReconnectView, type RemoteReconnectStatus } from "./RemoteReconnectView";
+import { CARD_AFTER_MS, RemoteReconnectView, type RemoteReconnectStatus } from "./RemoteReconnectView";
 import { SendingProjectView } from "./SendingProjectView";
 
 const SkillCreator = lazy(async () => ({ default: (await import("../../pages/SkillEditorPage")).SkillEditorPage }));
@@ -316,7 +316,14 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
   // Only hold an editor that was actually on screen in this desk. A cold open, error or unrelated route
   // must never bring back a previous project's content.
   const shown = useRef<string>(undefined);
-  const switching = tabbed && !!currentId && currentId === shown.current && !opened && status !== "error";
+  const [slow, setSlow] = useState<string>();
+  const switching = tabbed && !!currentId && currentId === shown.current && !opened && status !== "error" && slow !== id;
+  // Another project on a linked computer that doesn't answer: the one held closes, and the reconnect view says what is up.
+  useEffect(() => {
+    if (!switching || !activeDevice) return;
+    const timer = window.setTimeout(() => setSlow(id), CARD_AFTER_MS);
+    return () => window.clearTimeout(timer);
+  }, [switching, id]);
   const editorId = switching ? currentId : id;
   useLayoutEffect(() => {
     if (!switching) shown.current = opened ? id : undefined;
@@ -407,7 +414,9 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
 
   // Restore a visited tab before the first paint of its selected tab button.
   useLayoutEffect(() => {
-    if (id && !prepared?.claim(id)) void (switching ? load(id, 0, { workspace: cache?.forProject(id).workspace }) : load(id));
+    noteOpened(id);
+    const workspace = tabbed ? cache?.peek(id)?.workspace : undefined;
+    if (id && !prepared?.claim(id)) void (switching || workspace ? load(id, 0, { workspace }) : load(id));
     return () => {
       leaveProject(id);
       clearAttachmentPreviews(id);
@@ -548,10 +557,7 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
         footer={<button className="btn-primary" onClick={closeSetup}>Back to project</button>}
       >
         {setup === "send" || setup === "subscription" ? <DraftSignIn onReady={closeSetup} /> : setup === "models" ? (
-          <div className="space-y-4">
-            <ModelSettings projectOpen onSignIn={() => useUiStore.getState().setAgentSetupOpen(true)} />
-            <ProviderSettings />
-          </div>
+          <ProviderSettings projectOpen />
         ) : (
           <DesktopAgents onConnected={closeSetup} />
         )}

@@ -440,3 +440,38 @@ it("clears a recovered batch with one storage write and leaves other projects al
     expect(JSON.parse(localStorage.getItem(SAVED)!)).toEqual([other]);
   } finally { write.mockRestore(); }
 });
+
+it("keeps the rest of a batch on this computer's list while a tab shows another computer's project", async () => {
+  const studio = "11111111-1111-4111-8111-111111111111";
+  const { enqueueImports } = await import("./UploadDropzone");
+  const { pendingImports } = await import("../../lib/pendingImports");
+  let release!: () => void;
+  importLocalFile.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve({ id: "med_a", name: "a.mov" } as unknown as MediaAsset); }));
+  const job = enqueueImports("prj", ["/clips/a.mov", "/clips/b.mov"]);
+  await vi.waitFor(() => expect(importLocalFile).toHaveBeenCalledTimes(1));
+  window.history.replaceState(null, "", `/p/prj_there?device=${studio}`);
+  try {
+    expect(pendingImports("prj")).toEqual([]);
+    expect(pendingImports("prj", "").map(i => i.source)).toEqual(["/clips/a.mov", "/clips/b.mov"]);
+    release();
+    await job;
+    expect(importLocalFile.mock.calls.map(call => call.slice(0, 2))).toEqual([["prj", "/clips/a.mov"], ["prj", "/clips/b.mov"]]);
+    expect(localStorage.getItem(SAVED)).toBeNull();
+    expect(localStorage.getItem(`${SAVED}.${studio}`)).toBeNull();
+  } finally { window.history.replaceState(null, "", "/"); }
+});
+
+it("hands a file on its way to another computer over once, though the window comes back to its project meanwhile", async () => {
+  const studio = "11111111-1111-4111-8111-111111111111";
+  const { resumeAllImports } = await relaunch(JSON.stringify([
+    { projectId: "prj", source: "/clips/a.mov", destination: studio, at: new Date().toISOString() },
+  ]));
+  const linked = await import("../../lib/linkedDevices");
+  let answer!: () => void;
+  const send = vi.spyOn(linked, "changeFileSend").mockImplementation(() => new Promise<void>(resolve => { answer = resolve; }));
+  await resumeAllImports();
+  await resumeAllImports();
+  expect(send).toHaveBeenCalledOnce();
+  answer();
+  await vi.waitFor(() => expect(localStorage.getItem(SAVED) ?? "[]").toBe("[]"));
+});

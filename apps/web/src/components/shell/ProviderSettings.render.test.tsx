@@ -82,7 +82,11 @@ afterEach(async () => {
 const show = async () => {
   await act(async () => root.render(<ProviderSettings />));
   await act(async () => {});
+  // Providers that aren't set up yet wait behind Add provider.
+  const add = button(container, "Add provider");
+  if (add) await act(async () => add.click());
 };
+const listed = () => [...container.querySelectorAll("li[data-provider]")].map(r => r.getAttribute("data-provider"));
 const row = (id: string) => container.querySelector<HTMLElement>(`[data-provider="${id}"]`)!;
 const status = (id: string) => row(id).querySelector(".text-muted")?.textContent;
 const button = (within: HTMLElement, text: string) => [...within.querySelectorAll("button")].find(b => b.textContent?.trim() === text);
@@ -97,29 +101,32 @@ async function typeInto(input: HTMLInputElement, text: string) {
 const submit = (input: HTMLInputElement) => act(async () => { input.form!.requestSubmit(); });
 const alert = () => container.querySelector('[role="alert"]')?.textContent;
 
-it("shows nothing outside the desktop app", async () => {
+it("offers no sign-in or setup outside the desktop app", async () => {
   inDesktop(false);
   await show();
-  expect(container.innerHTML).toBe("");
+  expect(listed()).toEqual([]);
+  expect(button(container, "Configure")).toBeUndefined();
   expect(desktop.providerSettings).not.toHaveBeenCalled();
 });
 
-it("lists sign-in providers alongside Ollama, LM Studio, OpenRouter and a custom endpoint with where each stands on this computer", async () => {
-  await show();
-  expect(container.querySelector("#providers-heading")?.textContent).toBe("Providers");
-  expect([...container.querySelectorAll('[data-provider-group="sign-in"] [data-provider]')].map(r => r.getAttribute("data-provider"))).toEqual(["claude"]);
-  expect([...container.querySelectorAll('[data-provider-group="other"] [data-provider]')].map(r => r.getAttribute("data-provider"))).toEqual(["ollama", "lmstudio", "openrouter", "custom"]);
+it("lists each connected provider once, and the rest behind Add provider", async () => {
+  await act(async () => root.render(<ProviderSettings />));
+  await act(async () => {});
+  // Ollama is running and LM Studio has an address, so both are listed. The two never set up are only named.
+  expect(listed()).toEqual(["claude", "ollama", "lmstudio"]);
+  expect(container.textContent).toContain("Other providersOpenRouter or your own server");
+  await act(async () => button(container, "Add provider")!.click());
+  expect(listed()).toEqual(["claude", "ollama", "lmstudio", "openrouter", "custom"]);
   expect(status("ollama")).toBe("1 model ready");
   expect(status("lmstudio")).toBe("Couldn’t reach LM Studio at http://gpu:1234.");
   expect(status("openrouter")).toBe("Add your OpenRouter key to use its models.");
   expect(status("custom")).toBe("Add the address of a server or proxy that speaks Anthropic’s API.");
-  expect(button(row("custom"), "Configure")).toBeDefined();
-  expect(button(row("ollama"), "Configure")).toBeDefined();
-  expect(button(row("lmstudio"), "Configure")).toBeDefined();
-  expect(button(row("openrouter"), "Configure")?.getAttribute("aria-expanded")).toBe("false");
+  for (const id of ["ollama", "lmstudio", "openrouter", "custom"]) expect(button(row(id), "Configure")?.getAttribute("aria-expanded")).toBe("false");
   // Running/configured providers have interactive on/off switches; unconfigured ones show off and disabled.
   expect([toggle("Ollama"), toggle("LM Studio"), toggle("OpenRouter"), toggle("Custom endpoint")].map(t => [t.getAttribute("aria-checked"), t.disabled]))
     .toEqual([["true", false], ["true", false], ["false", true], ["false", true]]);
+  await act(async () => button(container, "Done")!.click());
+  expect(listed()).toEqual(["claude", "ollama", "lmstudio"]);
 });
 
 it("lets you sign in to a disconnected provider or switch accounts right from Providers", async () => {
@@ -130,8 +137,7 @@ it("lets you sign in to a disconnected provider or switch accounts right from Pr
   ]));
   const start = vi.spyOn(desktop, "agentLoginStart").mockImplementation(async agent => ({ agent, state: "waiting", acceptsCode: agent !== "codex" }));
   await show();
-  expect([...container.querySelectorAll('[data-provider-group="sign-in"] [data-provider]')].map(r => r.getAttribute("data-provider")))
-    .toEqual(["claude", "codex", "gemini"]);
+  expect(listed().slice(0, 3)).toEqual(["claude", "codex", "gemini"]);
   expect(row("claude").textContent).toContain("Max subscription");
   expect(button(row(first), "Switch account")).toBeDefined();
   expect(row("codex").textContent).toContain("Not signed in");
@@ -322,7 +328,7 @@ it("adds an OpenRouter key, enables its row switch, then removes it", async () =
   expect(button(row("openrouter"), "Save")!.disabled).toBe(false);
   await submit(key);
   expect(save).toHaveBeenCalledWith({ provider: "openrouter", apiKey: "sk-or-123" });
-  expect(status("openrouter")).toBe("1 model. Turn on the ones you want in Model selector above.");
+  expect(status("openrouter")).toBe("1 model. Turn on the ones you want.");
   expect([toggle("OpenRouter").getAttribute("aria-checked"), toggle("OpenRouter").disabled]).toEqual(["true", false]);
   await act(async () => button(row("openrouter"), "Configure")!.click());
   expect(field("OpenRouter key").value).toBe("");
@@ -533,7 +539,7 @@ it("offers direct OpenCode setup and shows models when Claude Code is absent", a
   vi.mocked(desktop.hostStatus).mockResolvedValue(host([{ id: "opencode", installed: true, loggedIn: true, models: ["local/demo"] }]));
   await show();
   expect(status("opencode")).toContain("1 model ready");
-  expect(button(row("opencode"), "Refresh models")).toBeDefined();
+  expect(button(container, "Refresh models")).toBeDefined();
   expect(row("opencode").textContent).not.toContain("Claude");
 });
 
@@ -548,7 +554,7 @@ it("offers the OpenCode installer when the CLI is missing", async () => {
   vi.mocked(desktop.hostStatus).mockResolvedValue(host([{ id: "opencode", installed: false }]));
   await show();
   expect(button(row("opencode"), "Get OpenCode")).toBeDefined();
-  expect(button(row("opencode"), "Refresh models")).toBeDefined();
+  expect(button(container, "Refresh models")).toBeDefined();
   expect([toggle("OpenCode").getAttribute("aria-checked"), toggle("OpenCode").disabled]).toEqual(["false", true]);
 });
 
@@ -562,7 +568,6 @@ it("switches OpenCode off and on without Claude Code, even when the host skips d
   expect(status("opencode")).toBe("Off");
   expect([use.getAttribute("aria-checked"), use.disabled]).toEqual(["false", false]);
   expect(button(row("opencode"), "Get OpenCode")).toBeUndefined();
-  expect(button(row("opencode"), "Refresh models")).toBeUndefined();
 
   let finish!: () => void;
   const apply = save.getMockImplementation()!;
@@ -573,7 +578,7 @@ it("switches OpenCode off and on without Claude Code, even when the host skips d
   expect(button(row("opencode"), "Get OpenCode")).toBeUndefined();
   await act(async () => finish());
   expect(status("opencode")).toContain("1 model ready");
-  expect(button(row("opencode"), "Refresh models")).toBeDefined();
+  expect(button(container, "Refresh models")).toBeDefined();
   expect(load).toHaveBeenCalledTimes(2);
 });
 

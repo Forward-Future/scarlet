@@ -164,7 +164,7 @@ export function ModelSelectorPicker({
         >
           <span className="flex w-3 shrink-0 items-center justify-center">{selected && <Icon name="check" size={12} />}</span>
           <span className="truncate">{option.label}</span>
-          {option.description && <span className="ml-auto shrink-0 pr-1 text-[11.5px] text-dim">{option.description}</span>}
+          {option.description && <span className="ml-auto shrink-0 pr-1 text-detail text-dim">{option.description}</span>}
         </button>
       </div>
     );
@@ -421,7 +421,7 @@ export function ModelSelectorPanel({
       }}
       // Size for the selected model up front so opening the effort slider doesn't move the menu.
       style={{ width: Math.max(276, options.efforts.length * 46) }}
-      className="fixed z-50 flex !max-w-[calc(100vw-16px)] flex-col overflow-y-auto card shadow-2xl outline-none"
+      className="fixed z-50 flex !max-w-[calc(100vw-16px)] flex-col overflow-y-auto card rounded-[10px] shadow-2xl outline-none"
     >
       {header}
       {providers.length > 0 && (
@@ -475,7 +475,7 @@ export function ModelSelectorPanel({
       {choices.length > 0 && hasDock && !showingUpdates && (
         <div className="shrink-0 border-t border-line/60 bg-bg/50">
           {drawer !== "quota" && !selectedInView && chosen && (
-            <div className="flex items-center gap-2 px-3.5 pt-2 text-[11.5px] text-muted">
+            <div className="flex items-center gap-2 px-3.5 pt-2 text-detail text-muted">
               <ProviderIcon id={chosen.agent} size={11} />
               <span className="truncate">{chosen.label}</span>
             </div>

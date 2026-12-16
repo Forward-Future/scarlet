@@ -33,5 +33,4 @@
 .media-card:has(.media-file-menu), .media-image-tile:has(.media-file-menu) { overflow: visible; }
 .media-image-tile .media-file-menu { bottom: auto; top: 26px; }
 .media-removed { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--color-seam); font-size: 12px; color: var(--color-dim); }
-.media-removed summary { cursor: pointer; }
 .media-removed > div { gap: 8px; margin-top: 8px; color: var(--color-muted); }

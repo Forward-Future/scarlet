@@ -91,7 +91,7 @@ it.runIf(process.platform === "darwin")("wraps grid actions below the title and 
   }
 }, 120_000);
 
-it("aligns Format, Size, and Last edited columns in list view, avoids transfer overlap, and stacks cleanly in grid view", async () => {
+it("aligns the Size and Last edited columns in list view, avoids transfer overlap, and stacks cleanly in grid view", async () => {
   const db = buildDb();
   const base = db.summaries[PRJ]!;
   const here = { id: "11111111-1111-4111-8111-111111111111", name: "Matthew’s MacBook Pro", kind: "laptop" as const };
@@ -127,7 +127,6 @@ it("aligns Format, Size, and Last edited columns in list view, avoids transfer o
             <label className="project-selector"><input type="checkbox" readOnly /></label>
             <span aria-hidden>Project</span>
             <span aria-hidden />
-            <span className="project-col-format" aria-hidden>Format</span>
             <span className="project-col-size" aria-hidden>Size</span>
             <span aria-hidden>Last edited</span>
           </div>
@@ -181,7 +180,6 @@ it("aligns Format, Size, and Last edited columns in list view, avoids transfer o
       link: r(card.querySelector(".project-link")),
       caption: r(card.querySelector(".project-caption")),
       review: r(card.querySelector(".project-review")),
-      format: r(card.querySelector(".project-format")),
       size: r(card.querySelector(".project-size")),
       date: r(card.querySelector(".project-date")),
       actions: r(card.querySelector(".project-actions")),
@@ -190,9 +188,8 @@ it("aligns Format, Size, and Last edited columns in list view, avoids transfer o
     const gridCards = [...document.querySelectorAll("#grid-fixture .project-card")].map(card => ({
       still: r(card.querySelector(".project-still")),
       caption: r(card.querySelector(".project-caption")),
-      format: r(card.querySelector(".project-format")),
+      facts: r(card.querySelector(".project-facts")),
       size: r(card.querySelector(".project-size")),
-      cache: r(card.querySelector(".project-size-cache")),
       review: r(card.querySelector(".project-review")),
       date: r(card.querySelector(".project-date")),
     }));
@@ -204,11 +201,10 @@ it("aligns Format, Size, and Last edited columns in list view, avoids transfer o
   type Box = { left: number; right: number; top: number; bottom: number; width: number; height: number };
   const m = JSON.parse(output) as {
     cols: Array<{ text: string } & Box>;
-    listRows: Array<{ still: Box; link: Box; caption: Box; review: Box; format: Box; size: Box; date: Box; actions: Box; sends: Box | null }>;
-    gridCards: Array<{ still: Box; caption: Box; format: Box; size: Box; cache: Box | null; review: Box; date: Box }>;
+    listRows: Array<{ still: Box; link: Box; caption: Box; review: Box; size: Box; date: Box; actions: Box; sends: Box | null }>;
+    gridCards: Array<{ still: Box; caption: Box; facts: Box; size: Box; review: Box; date: Box }>;
   };
 
-  const formatCol = m.cols.find(c => c.text === "Format")!;
   const sizeCol = m.cols.find(c => c.text === "Size")!;
   const dateCol = m.cols.find(c => c.text === "Last edited")!;
 
@@ -216,32 +212,30 @@ it("aligns Format, Size, and Last edited columns in list view, avoids transfer o
     expect(row.still.width).toBe(128);
     expect(row.still.height).toBe(72);
     expect(row.link.height).toBe(90);
-    expect(Math.abs(row.format.left - formatCol.left), "format cell aligns with Format header").toBeLessThanOrEqual(0.5);
     expect(Math.abs(row.size.left - sizeCol.left), "size cell aligns with Size header").toBeLessThanOrEqual(0.5);
     expect(Math.abs(row.date.left - dateCol.left), "date cell aligns with Last edited header").toBeLessThanOrEqual(0.5);
     expect(row.caption.right).toBeLessThan(row.review.left);
-    expect(row.review.right).toBeLessThan(row.format.left);
-    expect(row.format.right).toBeLessThan(row.size.left);
+    expect(row.review.right).toBeLessThan(row.size.left);
     expect(row.size.right).toBeLessThan(row.date.left);
     expect(row.date.right).toBeLessThan(row.actions.left);
   }
 
-  // Row with active file transfer hides Format & Size so SendProgress owns the middle without overlap.
+  // Row with active file transfer hides Size so SendProgress owns the middle without overlap.
   const sending = m.listRows[2]!;
-  expect(sending.format.width).toBe(0);
   expect(sending.size.width).toBe(0);
   expect(sending.sends).not.toBeNull();
   expect(sending.caption.right).toBeLessThan(sending.sends!.left);
   expect(sending.sends!.right).toBeLessThan(sending.review.left);
   expect(sending.review.right).toBeLessThan(sending.date.left);
 
-  // Grid view puts Format + Size cleanly on row 3 above Review + Date on row 4, hiding the cache sub-line.
+  // Grid view ends the facts' line with Size, and the last line with Date, both on the card's right edge.
   for (const card of m.gridCards) {
     expect(card.still.height).toBeCloseTo(card.still.width * 9 / 16, 0);
-    expect(card.format.top).toBeGreaterThanOrEqual(card.caption.bottom - 6);
-    expect(card.format.right).toBeLessThan(card.size.left);
-    expect(card.review.top).toBeGreaterThan(card.format.bottom);
+    expect(Math.abs((card.size.top + card.size.bottom) - (card.facts.top + card.facts.bottom)) / 2, "size sits on the facts' line").toBeLessThanOrEqual(2);
+    expect(card.facts.right).toBeLessThan(card.size.left);
+    expect(Math.abs(card.size.right - card.date.right), "size and date share the right edge").toBeLessThanOrEqual(0.5);
+    expect(card.review.top).toBeGreaterThanOrEqual(card.caption.bottom);
+    expect(card.review.top).toBeGreaterThan(card.size.bottom);
     expect(card.date.top).toBeGreaterThan(card.size.bottom);
-    if (card.cache) expect(card.cache.width).toBe(0);
   }
 }, 120_000);

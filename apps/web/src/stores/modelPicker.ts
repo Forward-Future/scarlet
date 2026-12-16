@@ -77,9 +77,9 @@ interface ModelPreferences {
   /** Copied into each new project when it is created. */
   defaultProjectModel?: AgentPick;
   setDefaultProjectModel(model: AgentPick): void;
-  /** Last tab browsed in Manage visible models, independent of the model used for edits. */
+  /** The provider whose models are open in Settings › Accounts, independent of the model used for edits. */
   settingsProvider?: AgentId;
-  setSettingsProvider(provider: AgentId): void;
+  setSettingsProvider(provider: AgentId | undefined): void;
   /** Last effort and speed per model, keyed by [project ID, model key] for a project or by model key for the app. */
   tuningByModel: Record<string, ModelTuning>;
   setVisible(keys: string[], visible: boolean): void;
@@ -215,13 +215,15 @@ export const useModelPreferences = create<ModelPreferences>()(persist((set) => (
   }),
 }), { name: "scarlet.modelPicker.v1", storage: createJSONStorage(() => safeStorage), merge: restorePreferences }));
 
-/** Keep a previous pick that only the recommended list filters out. Hiding it or opting out still wins. */
+/** A saved project choice stays usable even when hidden. App defaults still respect explicit visibility. */
 export function visibleModelChoices(
   available: ModelChoice[], pick: AgentPick, prefs: Pick<ModelPreferences, "hidden" | "shown" | "favorites">,
+  scope: "app" | "project" = "app",
 ) {
   const hidden = hiddenModelChoices(prefs, available);
   return available.filter(m => !hidden.has(m) ||
-    (m.agent === pick.agent && m.model === pick.model && !prefs.hidden.includes(m.key) && !OPT_IN_PROVIDERS.includes(m.agent)));
+    (m.agent === pick.agent && m.model === pick.model &&
+      (scope === "project" || (!prefs.hidden.includes(m.key) && !OPT_IN_PROVIDERS.includes(m.agent)))));
 }
 
 export function selectVisibleModel(choices: ModelChoice[], pick: AgentPick, agents: OnlineAgent[], favorites: readonly string[] = []) {

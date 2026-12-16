@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect } from "react";
 import { listenForFileDrops } from "./lib/dropTargets";
 import type { DesktopPlatform } from "./lib/desktop";
 import { changesComputer, projectDevice } from "./lib/deviceScope";
+import { arriveOnComputer } from "./lib/switchComputer";
 import { rememberProject, rememberProjectPlace } from "./lib/updatePlace";
 import { useReleaseFieldOnOutsidePress } from "./lib/uiHooks";
 import { createBrowserRouter, createRoutesFromElements, Navigate, Route, RouterProvider, useLocation, useParams } from "react-router-dom";
@@ -55,7 +56,8 @@ const router = createBrowserRouter(createRoutesFromElements(
       <Route path="/settings/learn/:learnId" {...learnNavigation.route} lazy={loadLearnEditor} />
       <Route path="/settings/style-guides/new" element={<LegacyStyleRedirect to="/settings/styles/new" />} />
       <Route path="/settings/style-guides/:styleGuideId" element={<LegacyStyleRedirect />} />
-      <Route path="/p/:id" loader={openFromLibrary} shouldRevalidate={({ currentParams, nextParams }) => currentParams.id !== nextParams.id}
+      {/* The loader is for the library's cards. Without it the next tab takes over at once, together with its computer. */}
+      <Route path="/p/:id" loader={openFromLibrary} shouldRevalidate={() => false}
         lazy={async () => ({ Component: (await import("./components/shell/ProjectDesk")).ProjectRoute })}>
         <Route index lazy={async () => ({ Component: (await import("./pages/SimpleWorkspace")).SimpleWorkspace })} />
         <Route path="*" element={<ProjectHome />} />
@@ -67,12 +69,18 @@ const router = createBrowserRouter(createRoutesFromElements(
 
 // Keep a full restart bookmark even when Back can reveal the live workspace.
 let previousLocation = router.state.location;
-const initialDevice = projectDevice(previousLocation.pathname,previousLocation.search);
+// The address says which computer the window is on before its engine has answered.
+let device = projectDevice(previousLocation.pathname, previousLocation.search);
 router.subscribe(({ location }) => {
-  if (changesComputer(previousLocation, location, initialDevice)) {
-    if (location.pathname === "/") rememberProject(null);
-    window.location.replace(location.pathname + location.search + location.hash);
-    return;
+  if (changesComputer(previousLocation, location, device)) {
+    const next = projectDevice(location.pathname, location.search);
+    // This hears of a page before React shows it, so a tab's computer and its project change in the same paint.
+    if (!arriveOnComputer(next)) {
+      if (location.pathname === "/") rememberProject(null);
+      window.location.replace(location.pathname + location.search + location.hash);
+      return;
+    }
+    device = next;
   }
   if (location.pathname.startsWith("/settings") && !previousLocation.pathname.startsWith("/settings")) {
     useUiStore.setState({ settingsReturnTo: rememberProjectPlace(previousLocation) });

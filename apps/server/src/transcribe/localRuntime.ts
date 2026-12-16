@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { constants, existsSync, readFileSync, statSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { findOnPath } from "@scarlet/agent";
 import { selectedLocalModel, type LocalModelStatus, type LocalTranscriptionModel, type ServerSettings } from "@scarlet/shared";
@@ -56,12 +58,13 @@ export interface LocalRuntime {
   adapterOwnsModel?: boolean;
   separateWhisperLane?: boolean;
   gpuBinary?: string;
+  gpuFallback?: string;
   /** The executable is the one Scarlet ships (`ctx.whisperCli`), not one the editor chose. */
   bundled?: boolean;
   reason?: string;
 }
 
-export function resolveLocalRuntime(ctx: Pick<Ctx, "paths" | "whisperCli" | "whisperCliBundled" | "whisperGpu" | "crisperAdapter">, settings: Settings): LocalRuntime {
+export function resolveLocalRuntime(ctx: Pick<Ctx, "paths" | "whisperCli" | "whisperCliBundled" | "whisperGpu" | "whisperGpuFallback" | "crisperAdapter">, settings: Settings): LocalRuntime {
   const paths = crisperPaths(ctx.paths.root);
   // A release without presets could still use the installer-provided launcher and weights.
   const legacyPreset = !settings.localModel && settings.whisperCppPath && settings.whisperModelPath &&
@@ -91,9 +94,18 @@ export function resolveLocalRuntime(ctx: Pick<Ctx, "paths" | "whisperCli" | "whi
   const bundledBinary = !customBinary && binary === ctx.whisperCli && ctx.whisperCliBundled !== false;
   return { selected, active: selected === "custom" ? "custom" : "whispercpp", binary, model,
     adapterOwnsModel: settings.localModel === "custom" && !!customBinary && !model,
-    separateWhisperLane: bundledBinary && bundledWhisperOnGpu(process.platform, process.arch, binary), gpuBinary: bundledBinary ? ctx.whisperGpu : undefined,
+    separateWhisperLane: bundledBinary && bundledWhisperOnGpu(process.platform, process.arch, binary),
+    gpuBinary: bundledBinary ? ctx.whisperGpu : undefined, gpuFallback: bundledBinary ? ctx.whisperGpuFallback : undefined,
     ...(bundledBinary && { bundled: true }),
     reason: presetIssue ? presetIssue + "Scarlet is using bundled Whisper." : undefined };
+}
+
+/**
+ * What a preset's adapter script holds, when it is the copy a release brings: every update installs that file again, so
+ * its times, and on some systems its folder, change while what it reads doesn't. Nothing for a script known by its file.
+ */
+export async function releaseAdapterHash(ctx: Pick<Ctx, "crisperAdapter">, script: string | undefined) {
+  return script && script === ctx.crisperAdapter ? createHash("sha256").update(await readFile(script)).digest("hex") : undefined;
 }
 
 export async function resolvedBinary(binary: string) {

@@ -13,6 +13,7 @@ export interface Completion {
 }
 
 interface PendingCompletion {
+  client: Pick<ScarletClient, "completeTask" | "task">;
   taskId: string;
   body: CompleteTaskRequest;
   identity: string;
@@ -52,11 +53,11 @@ export class TaskCompletions {
 
   async deliver(
     task: Pick<Task, "id" | "startedAt">, signal: AbortSignal,
-    { state, summary, error, stopped, sessionId }: Completion, identity: string, started: number,
+    { state, summary, error, stopped, sessionId }: Completion, identity: string, started: number, client = this.client,
   ): Promise<Delivery> {
     if (signal.reason === "server-cancelled") {
       // The engine already ended this run. Keep the session for a later prune if we can't check it.
-      const carriesOn = await this.client.task(task.id, "none").then(({ task: now }) => now?.sessionCarriesOn === true, () => true);
+      const carriesOn = await client.task(task.id, "none").then(({ task: now }) => now?.sessionCarriesOn === true, () => true);
       return { landed: true, carriesOn };
     }
     const body: CompleteTaskRequest = {
@@ -64,13 +65,13 @@ export class TaskCompletions {
       interrupted: (state === "cancelled" && this.stopped()) || stopped ? true : undefined,
       ...(sessionId ? { sessionId } : {}),
     };
-    const item = { taskId: task.id, body, identity, started };
+    const item = { client, taskId: task.id, body, identity, started };
     let saved: Task | undefined;
     let lastError: unknown;
     const landed = await retryReport(3, signal, {
       // One try even while the host is shutting down.
       stopOnAbortAfterFirst: true,
-      run: async () => { saved = (await this.client.completeTask(task.id, body))?.task; },
+      run: async () => { saved = (await client.completeTask(task.id, body))?.task; },
       onError: err => {
         lastError = err;
         this.log(`complete failed for task ${task.id}: ${errMsg(err)}`);
@@ -130,7 +131,7 @@ export class TaskCompletions {
           continue;
         }
         try {
-          const saved = (await this.client.completeTask(item.taskId, item.body))?.task;
+          const saved = (await item.client.completeTask(item.taskId, item.body))?.task;
           anyOk = true;
           this.record(item, saved);
         } catch (err) {

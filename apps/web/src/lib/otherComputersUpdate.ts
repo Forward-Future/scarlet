@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { ComputerUpdate, DeviceIdentity } from "@scarlet/shared";
+import { onDeviceRefresh } from "./deviceRefresh";
 import { deviceCall, devicesAvailable, rememberLocalComputer } from "./linkedDevices";
 
 /** Read status more often during checks, preparation and restarts. */
@@ -21,6 +22,7 @@ export function waitingForUpdate(computer: ComputerUpdate) {
 let state = { requestingCheck: false, computers: [] as ComputerUpdate[], pending: [] as string[], error: "" };
 let timer: ReturnType<typeof setTimeout> | undefined;
 let round = 0;
+let unsubscribe: (() => void) | undefined;
 const listeners = new Set<() => void>();
 
 function publish(patch: Partial<typeof state>) {
@@ -64,13 +66,13 @@ function subscribe(listener: () => void) {
   listeners.add(listener);
   if (devicesAvailable && listeners.size === 1) {
     void poll();
-    window.addEventListener("scarlet:device-change", poll);
+    unsubscribe = onDeviceRefresh(poll);
   }
   return () => {
     listeners.delete(listener);
     if (!listeners.size) {
       clearTimeout(timer);
-      window.removeEventListener("scarlet:device-change", poll);
+      unsubscribe?.();
     }
   };
 }

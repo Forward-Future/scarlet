@@ -14,6 +14,7 @@ export function computerKindFromName(name: string): ComputerKind | undefined {
 }
 
 export interface DeviceIdentity {
+  managedServer?: boolean;
   id: string;
   name: string;
   /** Absent on older peers and when the hardware doesn't identify itself. */
@@ -192,8 +193,10 @@ export interface FileSendItem {
 /** A transfer between linked computers. It leaves the list once all its files have arrived. */
 export interface FileSend {
   id: string;
-  /** Set when this computer requested videos from another computer for a project here. */
+  /** Set when the destination computer requested videos from another computer instead of this computer sending them. */
   source?: string;
+  /** Set when another linked computer (destination) is receiving directly from source, not this computer. */
+  remote?: boolean;
   projectId: string;
   destination: string;
   /** Waiting: the other computer can't be reached, and it carries on by itself once it can. */
@@ -247,4 +250,10 @@ export interface ProjectMove {
   /** Total bytes saved by reusing files already present on the destination. */
   reusedBytes?: number;
   error?: string;
+}
+
+/** Both install paths run the same release's installer. The user supplies only the SSH destination. */
+export function serverInstallCommand(version: string) {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("Scarlet Server needs a stable release.");
+  return `curl -fsSL https://raw.githubusercontent.com/Forward-Future/scarlet/v${version}/scripts/scarlet-server.py | python3 - install`;
 }

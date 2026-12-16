@@ -226,7 +226,7 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
     if (!read) {
       const media = mediaOf(mediaId)!;
       const file = resolveMediaFile(ctx.paths.media(project.id), media);
-      read = file ? recordingWav(ctx, file, signal, heardAudio(media)) : Promise.reject(new Error("The source recording is unavailable."));
+      read = file ? recordingWav(ctx, project.id, mediaId, file, signal, heardAudio(media)) : Promise.reject(new Error("The source recording is unavailable."));
       recordings.set(mediaId, read);
     }
     return read;

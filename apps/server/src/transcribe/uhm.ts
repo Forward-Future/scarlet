@@ -29,7 +29,7 @@ export function loadRuntime(): typeof Ort {
 }
 
 type Session = Ort.InferenceSession;
-type Provider = "cpu" | "dml" | "webgpu";
+type Provider = "cpu" | "dml" | "webgpu" | "cuda";
 
 /**
  * Sessions kept open between requests in the audio helper (audioWorker.ts), so a model is read once. A GPU that
@@ -76,12 +76,25 @@ function sessionOptions(provider: Provider, cpuNodes?: readonly string[]): Ort.I
   // Nodes WebGPU gets wrong stay on the CPU, named one to a line (the option holds 2,048 characters).
   if (provider === "webgpu") return { executionProviders: [{ name: "webgpu", ...(cpuNodes?.length && { forceCpuNodeNames: cpuNodes.join("\n") }) } as Ort.InferenceSession.ExecutionProviderConfig],
     ...threads, logSeverityLevel: 3 };
-  return { executionProviders: ["cpu"], ...threads, logSeverityLevel: 3 };
+  return { executionProviders: [provider], ...threads, logSeverityLevel: 3 };
 }
 
 /** Whether ONNX Runtime's WebGPU path is worth trying: Apple silicon, where it is the only GPU path these models have. */
 export function webgpuAvailable(platform: string = process.platform, arch: string = process.arch) {
   return platform === "darwin" && arch === "arm64";
+}
+
+/** Builds differ even on the same OS. Only try additional providers advertised by the installed runtime. */
+export function audioGpu(ort: typeof Ort): "webgpu" | "cuda" | undefined {
+  if (webgpuAvailable()) return "webgpu";
+  if (process.platform === "win32") return; // withInference uses DirectML.
+  const providers = ort.listSupportedBackends?.() ?? [];
+  if (process.platform === "linux") {
+    const visible = process.env.CUDA_VISIBLE_DEVICES?.trim();
+    if (visible === "" || visible === "-1") return;
+    if (providers.some(p => p.name === "cuda") && (existsSync("/dev/nvidiactl") || existsSync("/dev/dxg"))) return "cuda";
+  }
+  if (providers.some(p => p.name === "webgpu" && p.bundled)) return "webgpu";
 }
 
 /**
@@ -97,7 +110,7 @@ export function webgpuAvailable(platform: string = process.platform, arch: strin
  * stays open for the next call instead of being released.
  */
 export async function withInference<T>(ort: typeof Ort, model: string, work: (session: Session, provider: Provider) => Promise<T>,
-  options: { sessions?: Sessions; gpu?: "webgpu" | false; cpuNodes?: readonly string[] } = {}): Promise<T> {
+  options: { sessions?: Sessions; gpu?: "webgpu" | "cuda" | false; cpuNodes?: readonly string[] } = {}): Promise<T> {
   const { sessions } = options;
   const gpu: Provider | undefined = options.gpu === false ? undefined : options.gpu ?? (process.platform === "win32" ? "dml" : undefined);
   const acquire = (provider: Provider) => {
@@ -165,9 +178,9 @@ async function fillerProbs(ort: typeof Ort, session: Session, input: Float32Arra
 export async function runFillerWorker(wav: string, model: string, origin: number, sessions?: Sessions): Promise<AcousticFiller[]> {
   const samples = wavSamples(await readFile(wav));
   const ort = loadRuntime();
-  // The GPU on Apple silicon, in the helper that keeps its session: preparing WebGPU for one page would cost more
+  // Reuse the GPU session in the audio helper. Preparing it for a single page would cost more
   // than it saves. Its first window there is also run on the CPU, and the GPU is used only if the two agree.
-  const gpu = sessions && webgpuAvailable() ? "webgpu" as const : undefined;
+  const gpu = sessions ? audioGpu(ort) : undefined;
   return withInference(ort, model, async (session, provider) => {
     const sum = new Float32Array(Math.ceil(samples.length / frame));
     const counts = new Uint8Array(sum.length);
@@ -182,7 +195,7 @@ export async function runFillerWorker(wav: string, model: string, origin: number
       const input = new Float32Array(maxSamples);
       for (let i = 0; i < part.length; i++) input[i] = (part[i]! - mean) / sd;
       const probs = await fillerProbs(ort, session, input);
-      if (provider === "webgpu" && sessions && !sessions.verified.has(model)) {
+      if ((provider === "webgpu" || provider === "cuda") && sessions && !sessions.verified.has(model)) {
         const expected = await withInference(ort, model, cpu => fillerProbs(ort, cpu, input), { sessions, gpu: false });
         let worst = 0;
         for (let i = 0; i < expected.length; i++) worst = Math.max(worst, Math.abs(expected[i]! - probs[i]!));

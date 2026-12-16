@@ -19,14 +19,14 @@ export class ChangesRepo extends ReviewStore<Change> {
       && !mayHaveFlaggedEdits([change]);
   }
 
+  /** `unlessSettled` is for a reader that changes none of them (`shared`). */
   override select(where = "1=1", params: unknown[] = [], orderBy = "created_at ASC", mode: "all" | "unlessSettled" = "all"): Change[] {
     const rows = this.rows(where, params, orderBy);
     if (mode === "all") return this.parseRows(rows);
     // Only inspect new or changed edits. A single open item can depend on any of the others,
     // so either the whole list is settled or we return every entry in its original order.
-    const history = this.historyRows(rows);
-    if (history.every(item => typeof item === "string" || this.settled(item))) return [];
-    return history.map(item => typeof item === "string" ? JSON.parse(item) as Change : item);
+    if (this.historyRows(rows).every(item => typeof item === "string" || this.settled(item))) return [];
+    return this.shareRows(rows);
   }
 
   /** Exact, validated JSON for settled edits if allowed. Return all others for the usual history checks. */
@@ -37,6 +37,6 @@ export class ChangesRepo extends ReviewStore<Change> {
   }
 
   private historyRows(rows: { json: string }[]) {
-    return this.mapRows<Change | string>(rows, doc => doc, json => json);
+    return this.mapRows<Change | string>(rows, doc => doc, (json, { settled }) => settled ? json : undefined);
   }
 }

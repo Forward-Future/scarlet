@@ -77,16 +77,15 @@ impl HostRuntime {
     async fn post_event(&self, task: &Task, kind: &str, text: String, data: Option<Value>) {
         let task_id = &task.id;
         let ev = TaskEvent { task_id: Some(task_id.to_string()), at: Some(now_iso()), kind: kind.to_string(), text, data };
-        send_event(&self.api, task_id, task.started_at.as_deref(), &ev).await;
+        send_event(&self.api.for_run(task.model_run.as_deref()), task_id, task.started_at.as_deref(), &ev).await;
     }
 
     /// Where a run's events go: the sink its runner writes to, and the task that sends them on in order to the engine.
     /// An event's time is taken as the CLI writes it, not when its turn to be sent comes. Behind a slow engine a
     /// backlog would otherwise carry the one instant it was sent at, later than events the engine saved meanwhile.
-    pub(super) fn forward_events(&self, task_id: &str, started_at: Option<String>) -> (runner::EventSink, tokio::task::JoinHandle<()>) {
+    pub(super) fn forward_events(&self, api: Api, task_id: &str, started_at: Option<String>) -> (runner::EventSink, tokio::task::JoinHandle<()>) {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, RunnerEvent)>();
         let consumer = {
-            let api = self.api.clone();
             let task_id = task_id.to_string();
             tokio::spawn(async move {
                 while let Some((at, ev)) = rx.recv().await {
@@ -148,7 +147,7 @@ impl HostRuntime {
         let mut ack = None;
         let mut retryable_error = false;
         for attempt in 1..=3 {
-            match self.api.complete_task(task_id, &body).await {
+            match self.api.for_run(task.model_run.as_deref()).complete_task(task_id, &body).await {
                 Ok(response) => {
                     ack = Some(response);
                     retryable_error = false;
@@ -192,7 +191,7 @@ impl HostRuntime {
         if self.newer_attempt_in_dir(task, run, dir) {
             log::info!("task {task_id}: left its folder to a newer attempt at the same run");
             if let Some(body) = handover {
-                self.undelivered.hand_over(task_id, body);
+                self.undelivered.hand_over(task_id, body, task.model_run.clone());
             }
             return;
         }
@@ -243,7 +242,7 @@ impl HostRuntime {
         }
         // Handed over once its folder is clean: the attempt that resumes the run works in the same folder.
         if let Some(body) = handover {
-            self.undelivered.hand_over(task_id, body);
+            self.undelivered.hand_over(task_id, body, task.model_run.clone());
         }
     }
 
@@ -296,13 +295,14 @@ impl HostRuntime {
     /// folder and CLI session stay for the attempt that carries on with the answer, which writes its control files
     /// again. The file holding the engine token goes now, rather than at the folder's prune two weeks on.
     pub(super) async fn ask_editor(&self, task: &Task, question: &str, session_id: Option<&str>, cancel: &CancellationToken, run: Option<&Arc<RunningTask>>) {
+        let api = self.api.for_run(task.model_run.as_deref());
         let dir = run.map(|r| r.run_dir.lock().unwrap().clone()).unwrap_or_else(|| self.run_dir(task));
         self.remove_copied_opencode_auth_if_owner(task, run, &dir).await;
         // Confirm with the engine even when a provider reported tool success.
         for attempt in 1..=3 {
             let posted = tokio::select! {
                 _ = cancel.cancelled() => return,
-                r = self.api.post_task_question(task, question, session_id) => r,
+                r = api.post_task_question(task, question, session_id) => r,
             };
             match posted {
                 Ok(waiting) => {
@@ -328,7 +328,7 @@ impl HostRuntime {
     /// Record tokens for every outcome, including a cancel or a pause for a question.
     async fn record_usage(&self, task: &Task, usage: Option<&usage::AgentUsage>) {
         if let Some(usage) = usage {
-            if let Err(e) = self.api.post_task_usage(&task.id, task.started_at.as_deref(), usage).await {
+            if let Err(e) = self.api.for_run(task.model_run.as_deref()).post_task_usage(&task.id, task.started_at.as_deref(), usage).await {
                 log::warn!("task {}: usage report failed: {e}", task.id);
             }
         }
@@ -381,18 +381,18 @@ impl HostRuntime {
         }
 
         // Events: forwarded in order by a consumer task so completion waits for them.
-        let (sink, consumer) = self.forward_events(&task.id, task.started_at.clone());
+        let (sink, consumer) = self.forward_events(self.api.for_run(task.model_run.as_deref()), &task.id, task.started_at.clone());
 
         let env = detect::runner_env(&task.agent, &self.agents.read().await, &self.agent_env());
         let model = task.model.clone().or_else(|| self.models.get(&task.agent).cloned());
         // Persist the start before the CLI can have side effects. A dead desktop's unstarted claim can be resumed.
         let start = TaskEvent { task_id: Some(task.id.clone()), at: Some(now_iso()), kind: "log".into(), text: "Starting the editing agent.".into(), data: None };
-        if let Err(e) = self.api.post_task_event(&task.id, task.started_at.as_deref(), &start).await {
+        if let Err(e) = self.api.for_run(task.model_run.as_deref()).post_task_event(&task.id, task.started_at.as_deref(), &start).await {
             self.finish_attempt_in_dir(&task, "failed", None, Some(e.to_string()), false, None, run.as_ref(), &active_dir).await;
             return false;
         }
         // Tokens so far, sent to the engine while the agent works, for the count beside Stop.
-        let live = LiveUsage::start(self.api.clone(), task.id.clone(), task.started_at.clone());
+        let live = LiveUsage::start(self.api.for_run(task.model_run.as_deref()), task.id.clone(), task.started_at.clone());
         let options = |p: Prepared| RunOptions {
             agent: task.agent.clone(),
             model: model.clone(),
@@ -510,7 +510,8 @@ impl HostRuntime {
         let mut artifacts = cwd.join("artifacts");
         crate::config::private_directory(&artifacts)?;
         let mut work_dir = artifacts.to_string_lossy().to_string();
-        let prompt = self.api.task_prompt(&task.id, &work_dir, fresh, self.timeout).await?;
+        let api = self.api.for_run(task.model_run.as_deref());
+        let prompt = api.task_prompt(&task.id, &work_dir, fresh, self.timeout).await?;
         if let (false, Some(ws_id)) = (fresh, prompt.session_workspace_id.as_deref()) {
             let warm_dir = self.task_dir(&task.project_id, ws_id);
             if warm_dir != cwd {
@@ -529,7 +530,7 @@ impl HostRuntime {
         self.cancel_warm_cleanup(&cwd);
 
         let model = task.model.clone().or_else(|| self.models.get(&task.agent).cloned());
-        let mut mcp = self.mcp.spec(&self.server, self.api.token(), &task.project_id, Some(&task.id), &task.agent, model.as_deref(), &work_dir);
+        let mut mcp = self.mcp.spec(api.base(), api.token(), &task.project_id, Some(&task.id), &task.agent, model.as_deref(), &work_dir);
         if let Some(started_at) = &task.started_at {
             mcp.env.insert("SCARLET_TASK_STARTED_AT".into(), started_at.clone());
         }
@@ -540,7 +541,7 @@ impl HostRuntime {
         } else {
             None
         };
-        let (api, task_id, timeout) = (self.api.clone(), task.id.clone(), self.timeout);
+        let (api, task_id, timeout) = (api, task.id.clone(), self.timeout);
         let prompt_without_shell: runner::PromptWithoutShell = std::sync::Arc::new(move || {
             let (api, task_id, work_dir) = (api.clone(), task_id.clone(), work_dir.clone());
             Box::pin(async move {

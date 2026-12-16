@@ -5,7 +5,7 @@ import { attachmentKind, rememberAttachmentPreview } from "../lib/attachmentKind
 import { api, errorMessage } from "../lib/client";
 import { fileBaseName } from "../lib/format";
 import { trackSave } from "../lib/pendingSaves";
-import { draftPartKey, readDraftParts, saveDraftParts } from "./draftParts";
+import { draftPartKey, draftsByComputer, readDraftParts, saveDraftParts } from "./draftParts";
 import { lutMention, useLutsStore } from "./luts";
 import { usePictureMarksStore } from "./pictureMarks";
 import { insertInDraft, useUiStore } from "./ui";
@@ -198,4 +198,11 @@ useAttachmentsStore.subscribe((state, previous) => {
   if (state.mediaByProject !== previous.mediaByProject) {
     saveDraftParts("media", Object.fromEntries(Object.entries(state.mediaByProject).filter(([, ids]) => ids.length)));
   }
+});
+draftsByComputer({
+  now: () => {
+    const { byProject, mediaByProject } = useAttachmentsStore.getState();
+    return { byProject, mediaByProject };
+  },
+  show: left => useAttachmentsStore.setState(left ?? savedAttachments()),
 });

@@ -19,6 +19,11 @@ function uncovered(range: TimeRange, covered: readonly TimeRange[]): TimeRange[]
 /** Ripples can also remove empty time or generated picture. Each track has its own selection clock
  * after a track-specific ripple. Marker, clip and track property edits leave that clock in place. */
 export function rippleOutsideSelection(before: Timeline, ops: readonly TimelineOp[], allowed: TimeRange[]): TimeRange | undefined {
+  return [...ripplesOutsideSelection(before, ops, allowed)][0];
+}
+
+/** Every one of them, each on the clock the ones before it leave. */
+export function* ripplesOutsideSelection(before: Timeline, ops: readonly TimelineOp[], allowed: TimeRange[]): Generator<TimeRange> {
   // Touching ranges, such as one recording's selection split across two clips, are one passage.
   const merged = mergeRanges([...allowed], 1e-6);
   const clocks = new Map(before.tracks.map(t => [t.id, merged]));
@@ -26,11 +31,12 @@ export function rippleOutsideSelection(before: Timeline, ops: readonly TimelineO
     if (op.op === "addTrack") clocks.set(op.track.id, merged);
     if (op.op === "removeTrack") clocks.delete(op.trackId);
     if (op.op !== "rippleDelete" && op.op !== "rippleInsertGap") continue;
+    let outside = false;
     for (const id of op.trackIds ?? clocks.keys()) {
       const ranges = clocks.get(id);
       if (!ranges) continue;
       if (op.op === "rippleDelete") {
-        if (!ranges.some(r => r.start <= op.start + epsilon && op.end <= r.end + epsilon)) return op;
+        outside ||= !ranges.some(r => r.start <= op.start + epsilon && op.end <= r.end + epsilon);
         const shift = (t: number) => t <= op.start ? t : t - (op.end - op.start);
         clocks.set(id, ranges.map(r => ({ start: shift(r.start), end: shift(r.end) })));
       } else {
@@ -40,6 +46,7 @@ export function rippleOutsideSelection(before: Timeline, ops: readonly TimelineO
         })));
       }
     }
+    if (outside && op.op === "rippleDelete") yield { start: op.start, end: op.end };
   }
 }
 

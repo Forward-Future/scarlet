@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -262,6 +262,59 @@ describe.skipIf(!hasChrome())("graphics", () => {
     const res = await api("POST", `/projects/${project.id}/graphics`, form);
     return { status: res.status, body: await res.json() as GraphicRenderResponse & { media?: { id: string; kind: string; hasAlpha: boolean; graphic?: { source: string } } } };
   }
+
+  it("samples a layout without leaving a source, media or timeline edit, then renders the real motion", async () => {
+    const page = LOWER_THIRD.replace("{{Name}}", "Daniel").replace("{{Title}}", "Host");
+    const options = { duration: 1.01, pictures: true, checkTimes: [0.8, 0, 0.8, 1.01], keepClear: [[0, 0, 100, 100]] };
+    const form = new FormData();
+    form.append("options", JSON.stringify(options));
+    form.append("html", new Blob([page], { type: "text/html" }), "index.html");
+    const { ctx } = workspace;
+    const before = ctx.repos.projects.get(project.id);
+    const job = await api("POST", `/projects/${project.id}/graphics/preview?wait=0`, form);
+    expect(job.status).toBe(202);
+    const { jobId } = await job.json() as { jobId: string };
+    const res = await api("GET", `/projects/${project.id}/graphics/jobs/${jobId}?wait=20`);
+    expect(res.status).toBe(200);
+    const preview = await res.json() as GraphicRenderResponse;
+    expect(preview).toMatchObject({ previewOnly: true, missingFonts: [], keepClear: options.keepClear });
+    expect(preview.media).toBeUndefined();
+    expect(preview.source).toBeUndefined();
+    // 1.01 seconds at 10 fps ends on frame 9, even for a check requested at the very end.
+    expect(preview.checks.map(c => c.time)).toEqual([0.8, 0, 0.8, 0.9]);
+    expect(preview.checks[0]!.jpeg).toBeTruthy();
+    expect(preview.checks[0]!.box).toMatchObject({ left: expect.closeTo(0.08, 1) });
+    expect(preview.checks[0]!.coveredPercent![0]).toBeGreaterThan(0);
+    expect(preview.checks[1]!.box).toBeNull();
+    expect(preview.checks[2]).toEqual(preview.checks[0]);
+    expect(ctx.repos.projects.get(project.id)).toEqual(before);
+    expect(existsSync(ctx.paths.graphics(project.id))).toBe(false);
+    expect(readdirSync(ctx.paths.tmp).filter(file => file.startsWith("graphic-"))).toEqual([]);
+    const final = await render(options, page);
+    expect(final.status).toBe(201);
+    expect(final.body.previewOnly).toBeUndefined();
+    expect(final.body.checks.map(c => c.time)).toEqual(preview.checks.map(c => c.time));
+    expect(final.body.checks.at(-1)?.box).toMatchObject({ left: expect.closeTo(0.08, 1) });
+    expect(final.body.media).toMatchObject({ kind: "graphic", hasAlpha: true });
+    expect(final.body.source && readFileSync(final.body.source, "utf8")).toBe(page);
+    expect(ctx.repos.projects.listMedia(project.id)).toHaveLength(1);
+  });
+
+  it("samples a template without importing the preview or walking through the whole animation", async () => {
+    const form = new FormData();
+    form.append("options", JSON.stringify({ duration: 120, checkTimes: [80, 10, 80], pictures: true }));
+    form.append("html", new Blob(['<!doctype html><html style="width:160px;height:90px"><body><script>window.scarletSeek=t=>{document.body.style.background=t>60?"red":"transparent"}</script>']), "index.html");
+    const res = await api("POST", `/projects/${project.id}/graphics/preview`, form);
+    const body = await res.json() as GraphicRenderResponse;
+    expect(res.status).toBe(200);
+    expect(body.previewOnly).toBe(true);
+    expect(body.media).toBeUndefined();
+    expect(body.layout).toMatchObject({ pixelWidth: project.settings.width, rootWidth: 160, rootHeight: 90 });
+    expect(body.problems.join(" ")).toContain("160×90 CSS pixels in a 320×180 viewport");
+    expect(body.checks.map(c => c.time)).toEqual([80, 10, 80]);
+    expect(body.checks.map(c => !!c.box)).toEqual([true, false, true]);
+    expect(workspace.ctx.repos.projects.listMedia(project.id)).toHaveLength(0);
+  });
 
   it("draws a page into a graphic with alpha, keeps its page beside it and reads it back", async () => {
     const page = LOWER_THIRD.replace("{{Name}}", "Daniel").replace("{{Title}}", "Host");

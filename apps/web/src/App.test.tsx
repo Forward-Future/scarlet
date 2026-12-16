@@ -123,7 +123,7 @@ it.each(["local", "linked"])("keeps the same %s editor and player through Settin
     await waitFor(() => expect(back()).toBeTruthy());
     expect(document.querySelector('[role="menu"]')).toBeNull();
     await act(async () => container.querySelector<HTMLAnchorElement>('.settings-nav a[href="/settings#models"]')!.click());
-    await waitFor(() => expect(container.querySelector("#current-project-model")).toBeTruthy());
+    await waitFor(() => expect(container.querySelector("#task-models-heading")).toBeTruthy());
     await key("Escape");
     await waitFor(() => expect(back()).toBeNull());
     expect(video()).toBe(picture);
@@ -173,8 +173,7 @@ it.each(["local", "linked"])("keeps the same %s editor and player through Settin
       await waitFor(() => expect(back()?.getAttribute("href")).toBe("/"));
       expect(library.closest("[inert]")).toBeTruthy();
       await act(async () => container.querySelector<HTMLAnchorElement>('.settings-nav a[href="/settings#models"]')!.click());
-      await waitFor(() => expect(container.querySelector("#model-selector")).toBeTruthy());
-      expect(container.querySelector("#current-project-model")).toBeNull();
+      await waitFor(() => expect(container.querySelector("#task-models-heading")).toBeTruthy());
       await key("Escape");
       await waitFor(() => expect(back()).toBeNull());
       expect(container.querySelector(".library-page")).toBe(library);
@@ -231,3 +230,86 @@ it.each(["local", "linked"])("keeps the same %s editor and player through Settin
     window.history.replaceState(null, "", "/");
   }
 }, 40_000);
+
+it("opens straight onto another computer's project without loading the window again while Scarlet starts", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.resetModules();
+  vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+  window.history.replaceState(null, "", "/p/prj_1?device=11111111-1111-4111-8111-111111111111");
+  const loadedAgain = vi.spyOn(window.location, "replace").mockImplementation(() => {});
+  const { desktop } = await import("./lib/desktop");
+  vi.spyOn(desktop, "onEngineStatus").mockResolvedValue(() => {});
+  vi.spyOn(desktop, "log").mockResolvedValue(undefined);
+  const { useAuthStore } = await import("./stores/auth");
+  useAuthStore.setState({ status: "loading", bootstrap: async () => {} });
+  const { App } = await import("./App");
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<App platform="macos" />));
+  // The router reports the first page once its code is in.
+  await act(async () => { await Promise.all([import("./components/shell/ProjectDesk"), import("./pages/SimpleWorkspace")]); });
+  await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+  expect(loadedAgain).not.toHaveBeenCalled();
+  await act(async () => root.unmount());
+  loadedAgain.mockRestore();
+}, 30_000);
+
+it("changes a tab's computer and its project in one step", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.resetModules();
+  vi.stubGlobal("WebSocket", class { close() {} });
+  vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+  const { buildDb } = await import("./lib/mock/fixtures");
+  const studio = "11111111-1111-4111-8111-111111111111";
+  const db = buildDb(), [there, here] = db.projects;
+  window.history.replaceState(null, "", `/p/${there!.id}?device=${studio}`);
+  const loadedAgain = vi.spyOn(window.location, "replace").mockImplementation(() => {});
+  const { desktop } = await import("./lib/desktop");
+  vi.spyOn(desktop, "onEngineStatus").mockResolvedValue(() => {});
+  vi.spyOn(desktop, "log").mockResolvedValue(undefined);
+  const client = await import("./lib/client");
+  client.connectDesktopEngine("http://127.0.0.1:5999", "token");
+  const settings = { settings: { ...db.settings, alphaFeatures: { ...db.settings.alphaFeatures!, projectTabs: true } } };
+  vi.spyOn(client.localApi(), "settings").mockResolvedValue(settings);
+  vi.spyOn(client.api, "settings").mockResolvedValue(settings);
+  const { useAuthStore } = await import("./stores/auth");
+  useAuthStore.setState({ status: "ready", bootstrap: async () => {} });
+  const { projectTab, saveTabs } = await import("./stores/projectTabs");
+  saveTabs({ tabs: [projectTab(db.summaries[there!.id]!, studio), projectTab(db.summaries[here!.id]!)], places: new Map(), grid: false, visible: [] });
+  const { useProjectStore } = await import("./stores/project");
+  // What each project was read from.
+  const reads: Array<[string, string]> = [];
+  const load = vi.fn(async (id: string) => {
+    reads.push([id, client.activeDevice]);
+    const project = db.projects.find(p => p.id === id)!;
+    useProjectStore.setState({ status: "ready", current: { id, project, timeline: null, media: [], changes: [], notes: [], renders: [], tasks: [], taskEvents: {} } });
+  });
+  useProjectStore.setState({ load });
+
+  const { App } = await import("./App");
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const tabs = () => container.querySelectorAll<HTMLButtonElement>('.project-tabs [role="tab"]');
+  const waitFor = (check: () => void) => vi.waitFor(async () => { await act(async () => {}); check(); }, 15_000);
+  try {
+    await act(async () => root.render(<App platform="macos" />));
+    await waitFor(() => { expect(tabs()).toHaveLength(2); expect(reads).toEqual([[there!.id, studio]]); });
+    for (const [tab, id, device] of [[1, here!.id, ""], [0, there!.id, studio], [1, here!.id, ""]] as const) {
+      reads.length = 0;
+      await act(async () => tabs()[tab]!.click());
+      await waitFor(() => expect(window.location.pathname).toBe("/p/" + id));
+      await waitFor(() => expect(reads.length).toBeGreaterThan(0));
+      // Never the project they are leaving, asked of the computer they are going to.
+      expect(reads.every(([read, from]) => read === id && from === device)).toBe(true);
+      expect(client.activeDevice).toBe(device);
+      expect(tabs()).toHaveLength(2);
+    }
+    expect(loadedAgain).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    localStorage.clear();
+    sessionStorage.clear();
+    loadedAgain.mockRestore();
+  }
+}, 60_000);

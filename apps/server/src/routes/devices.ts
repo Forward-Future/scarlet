@@ -13,10 +13,12 @@ import { localPath } from "../services/requestedMedia.js";
 import { canBrowseVideoFolders } from "./libraryAccess.js";
 import type { MediaAccess } from "./mediaImportAccess.js";
 import { fileUpload, isLink } from "../devices/sends.js";
-import { DeviceId } from "../devices/transport.js";
+import { serverCandidates } from "../devices/serverCandidates.js";
+import { InstallHost, installServer, ServerAction, ServerStatus } from "../devices/scarletServer.js";
+import { DeviceId, readReply } from "../devices/transport.js";
 import { Id } from "../devices/files.js";
 import { fromLinkedComputer } from "../devices/origin.js";
-import { ReceiveVideos } from "../devices/videoRequests.js";
+import { ReceiveRequest } from "../devices/videoRequests.js";
 import { badRequest, forbidden, HttpError, notFound } from "../errors.js";
 import { AnalysisCache } from "../services/analysisCache.js";
 import { HandoffRequest } from "../services/handoff.js";
@@ -44,6 +46,36 @@ export function deviceRoutes(ctx: Ctx, access: MediaAccess) {
   };
   // Bound the live Tailscale status wait so slow helper startup (such as Windows cold boot) still reports remembered peers immediately.
   r.get("/", async c => view(c, await devices(ctx).view({ maxWaitMs: 300 })));
+  async function discover(c: Context<AppEnv>) {
+    if (!c.var.editor || fromLinkedComputer()) throw forbidden();
+    const view = await devices(ctx).view();
+    if (view.state !== "on" || !view.account) throw forbidden("Sign in to Tailscale first.");
+    return serverCandidates(view.account);
+  }
+  r.get("/server-candidates", async c => {
+    const list = await discover(c);
+    return c.json(list.map(({ id, name, ip, online }) => ({ id, name, ip, online })));
+  });
+  r.post("/install-server", async c => {
+    if (!c.var.editor) throw forbidden("Only the local editor can install Scarlet Server.");
+    const request = await jsonBody(c, z.union([InstallHost, z.object({
+      id: z.string().min(1).max(128), ip: z.string().ip({ version: "v4" }),
+      user: z.string().regex(/^[a-zA-Z0-9_][\w.-]{0,63}$/),
+    }).strict()]));
+    if ("host" in request) return c.json(await installServer(request.host));
+    const target = (await discover(c)).find(p => p.id === request.id && p.ip === request.ip && p.online);
+    if (!target) throw badRequest("server_missing", "This computer is no longer available. Refresh and try again.");
+    return c.json(await installServer(request.user + "@" + target.ip, target.keys));
+  });
+  r.on(["GET", "POST"], "/server/:id", async c => {
+    if (!c.var.editor) throw forbidden("Only the local editor can manage Scarlet Server.");
+    const links = devices(ctx);
+    const id = DeviceId.parse(c.req.param("id"));
+    if (!links.sameAccount(id)) throw forbidden();
+    const init = c.req.method === "POST" ? jsonRequest((await jsonBody(c, z.object({ action: ServerAction }))).action) : {};
+    const reply = await links.request(id, "/server", { ...init, signal: AbortSignal.timeout(8000) });
+    return c.json(ServerStatus.parse(await readReply(reply, 4096)));
+  });
   r.put("/tailnet-peers", async c => {
     if (!c.var.editor) throw forbidden("Only the local editor can change computer access.");
     const { id, approved } = await jsonBody(c, z.object({ id: z.string().min(1).max(256), approved: z.boolean() }));
@@ -107,16 +139,31 @@ export function deviceRoutes(ctx: Ctx, access: MediaAccess) {
     await next();
   });
   r.post("/receive", async c => {
-    await devices(ctx).videoRequests.start(await jsonBody(c, ReceiveVideos), c.req.raw.signal);
+    const links = devices(ctx);
+    const { destination, ...body } = await jsonBody(c, ReceiveRequest);
+    if (destination && destination !== links.id) await links.videoRequests.startOn(destination, body, c.req.raw.signal);
+    else await links.videoRequests.start(body, c.req.raw.signal);
     return c.json({ ok: true }, 202);
   });
   r.put("/receive/:source/:id", async c => {
+    const links = devices(ctx);
     const { paused } = await jsonBody(c, z.object({ paused: z.boolean() }));
-    await devices(ctx).videoRequests.change(DeviceId.parse(c.req.param("source")), z.string().uuid().parse(c.req.param("id")), c.req.raw.signal, paused);
+    const source = DeviceId.parse(c.req.param("source"));
+    const id = z.string().uuid().parse(c.req.param("id"));
+    const rawDest = c.req.query("destination");
+    const destination = rawDest ? DeviceId.parse(rawDest) : undefined;
+    if (destination && destination !== links.id) await links.videoRequests.changeOn(destination, source, id, c.req.raw.signal, paused);
+    else await links.videoRequests.change(source, id, c.req.raw.signal, paused);
     return c.json({ ok: true });
   });
   r.delete("/receive/:source/:id", async c => {
-    await devices(ctx).videoRequests.change(DeviceId.parse(c.req.param("source")), z.string().uuid().parse(c.req.param("id")), c.req.raw.signal);
+    const links = devices(ctx);
+    const source = DeviceId.parse(c.req.param("source"));
+    const id = z.string().uuid().parse(c.req.param("id"));
+    const rawDest = c.req.query("destination");
+    const destination = rawDest ? DeviceId.parse(rawDest) : undefined;
+    if (destination && destination !== links.id) await links.videoRequests.changeOn(destination, source, id, c.req.raw.signal);
+    else await links.videoRequests.change(source, id, c.req.raw.signal);
     return c.json({ ok: true });
   });
   // Poll transfers in both directions. Local outbound actions don't wait on another computer to reply.
@@ -254,7 +301,10 @@ export function deviceRoutes(ctx: Ctx, access: MediaAccess) {
       const trashed = c.req.method === "DELETE" ? /^\/api\/projects\/([\w-]+)$/.exec(route)?.[1] : undefined;
       const restored = c.req.method === "POST" && /^\/api\/projects\/[\w-]+\/restore$/.test(route);
       links.invalidateCatalog(peer, { trashed, restored });
-      if (trashed) links.sends.cancelProject(peer, trashed);
+      if (trashed) {
+        links.sends.cancelProject(peer, trashed);
+        links.videoRequests.forgetRemoteProject(peer, trashed);
+      }
     }
     return response;
   });

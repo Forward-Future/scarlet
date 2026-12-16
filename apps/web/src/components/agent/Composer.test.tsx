@@ -2,7 +2,7 @@
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router-dom";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { builtInCommand, commandGuides, ELEVENLABS_SIGN_IN_REQUIRED, ScarletApiError } from "@scarlet/shared";
 
 /** The skill that guides the dialogue pass, by what its header says. */
@@ -17,6 +17,7 @@ import { flushAppLog, startAppLog, stopAppLog } from "../../lib/appLog";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { dropTargets, fileDropZone } from "../../lib/dropTargets";
 import { MAX_ATTACHMENTS, useAttachmentsStore } from "../../stores/attachments";
+import { useModelPreferences } from "../../stores/modelPicker";
 import { usePictureMarksStore } from "../../stores/pictureMarks";
 import * as markedFrame from "../../lib/markedFrame";
 import { buildThreads } from "../../lib/threads";
@@ -219,6 +220,10 @@ it("remembers each project's model across switches and uses it for new requests"
   await type("Shorten the intro");
   await submit();
   expect(useProjectStore.getState().createTask).toHaveBeenLastCalledWith(other.id, expect.objectContaining(appModel));
+  // A different computer can have this project's saved model hidden when it opens.
+  const prefs = useModelPreferences.getState();
+  onTestFinished(() => { useModelPreferences.setState(prefs, true); });
+  await act(() => prefs.setVisible([choice.agent + ":" + choice.model], false));
   await act(async () => useProjectStore.setState({ current: picked }));
   expect(currentRunChoice()).toEqual(choice);
   await type("Shorten the outro");

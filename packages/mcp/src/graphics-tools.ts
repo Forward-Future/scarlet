@@ -20,6 +20,7 @@ import {
   ImportStyleGuideMediaRequest,
   ImportStyleGuideSoundRequest,
   isGraphicRenderPending,
+  isProjectEditTask,
   modelDisplayName,
   styleGuideEditTarget,
   TaskStyleGuideDraft,
@@ -195,6 +196,19 @@ function scriptAssetLinks(html: string): string[] {
   return [...links];
 }
 
+function offersGraphicOptions(task?: Task): boolean {
+  // A follow-up repair can have "none" even when the original request was a dialogue pass.
+  // Leave older tasks without a recorded operation on their original tool listing too.
+  if (!task) return false;
+  // A whole-video edit can include both a first cut and graphics in the same request.
+  const operation = task.context.dialogueOperation;
+  if (operation !== "none" && !(operation === "first-cut" && task.kind === "edit")) return false;
+  const { reviewRepair, dialogueRange, layers, cutIndex, reviewAllCuts, handOff } = task.context;
+  if (reviewRepair || dialogueRange || layers?.includes("footage")) return false;
+  if (cutIndex !== undefined || reviewAllCuts || task.stagedCutRevision || task.cutConflict) return false;
+  return isProjectEditTask(task) || (task.kind === "hand_off" && handOff?.typeId === "motion-graphics");
+}
+
 export function registerGraphics(deps: GraphicsDeps) {
   const { tool, client } = deps;
   // Retain only the geometry across a queued render, never the pictures or timeline.
@@ -276,6 +290,10 @@ export function registerGraphics(deps: GraphicsDeps) {
     "graphic_render",
     `Draw a motion graphic and add it to the project's media as a graphic with alpha, to place over the picture with timeline_propose (addClip of the returned mediaId on a video track above the footage; its clip can be shorter than the graphic). To use a saved HTML design from the active style, pass styleGuideId, graphicId, and fields (matching its listed slots, such as screenshot, image, headline, highlight, entryDuration or exitDuration — pass "" or [] to hide optional slots, pass {path} for a file in your task folder, or pass {mediaId, t, area?} to pull a full-native-resolution lossless PNG directly from a project screen recording or camera; when offered, match entryDuration and exitDuration to the camera glides in seconds, including both in the render length. Use 0 for a hard cut with no glide) or replacements (for custom templates without named slots) and omit html: Scarlet fills the saved template on the server so its exact brand geometry, masking, and motion stay intact without redrawing from scratch, and reuses an identical already-rendered graphic automatically. Saved designs keep the project's frame rate automatically (static holds render fast without lowering fps) and keep their layout and entrance motion intact. A saved template holds what its slots hold: pass "" or [] for a slot the content doesn't fill, pass custom html when no saved template fits, and control a saved template through its named fields such as exitDuration: 0 rather than replacing script code. A real picture reaches a slot or a page from a project recording (screen_text finds it, then {mediaId, t, area} or media_frame) or from the live page (web_capture). For a custom graphic with no saved template, send the page as html: a complete HTML document laid out at the project's size (or width/height, the page's own pixels; a revision or style template keeps its page's) and drawn at the video's resolution either way, so text and shapes stay sharp. Keep the outer canvas transparent where the footage should show through, or use an opaque background for full-screen graphics — using viewport units or the frame's pixels. Scarlet refuses a page that can't be seen as drawn: a custom page whose animation (window.scarletSeek or CSS/Web Animations) renders every frame the same, a highlight with too little contrast to see, or a picture enlarged past its pixels. What it notices about how the page sits over the footage (text with nothing behind it, crops apart from one another, a page cut into a thin strip, a box of text with no picture in it, a dark box with nothing setting it apart) comes back in problems for you to weigh against the editor's skills and style. Time: CSS @keyframes animations, Web Animations and SVG animations are paused and set to each frame's time. A page that drives its own clock (canvas, Lottie, procedural DOM/SVG) defines window.scarletSeek(seconds), called before each frame, which may return a promise. Scarlet draws parts of the graphic in parallel tabs, each starting partway through, so window.scarletSeek(seconds) must be deterministic and stateless: compute every visual property (opacity, transform, active beat, counts) directly from seconds instead of relying on CSS transition, incremental previous-frame state, or requestAnimationFrame/setInterval loops. Fonts load from @font-face rules or installed fonts. Link fonts and pictures by absolute path or file URL (an attachment's path works)${deps.caps.files ? " or, with path, by a path relative to the page" : ""}; Scarlet keeps them with the graphic. To revise a rendered graphic, pass basedOn with fields or text replacements, then point the clip at the new mediaId (updateClip). Only custom pages accept revised html with basedOn. For another layout use a new page or saved design. For a different length, render it again with the new duration (or trim sourceIn/sourceOut on a steady hold): timeline_propose refuses changing speed on rendered graphics because time-stretching skips or repeats their frames and makes motion stutter. Returns the mediaId, the page's path, the box the graphic covers at a few moments (fractions of the frame, left/top/right/bottom), errors the page raised and files it couldn't load${deps.caps.images ? ", and pictures of those moments over the edit at checkAt (pass optional `framing` to preview the graphic over a planned camera side-shift or zoom privately without saving to the live timeline, then pass the same `framing` to timeline_propose when placing the graphic)" : ""}. Long or queued renders keep running on the server and return status "queued" or "rendering" with a jobId instead of timing out — pass that jobId back to graphic_render to collect the finished graphic without re-rendering. A page whose text asks for a font that isn't installed or loaded is not added: missingFonts names each, and installedFonts lists common families this machine has. When the editor named the font, in their words or the style guide, ask them with task_question whether they will add its file or which installed font to use; never substitute it yourself. A font only you chose: pick an installed one and render again.`,
     {
+      ...(offersGraphicOptions(deps.task) && {
+        previewOnly: z.boolean().optional().describe("Check a representative template before rendering a batch. Draw only checkTimes at final resolution over the planned footage, with layout, source size and legibility checks. No media added. For custom HTML set width and height to the CSS design size, even for 4K output. Omit previewOnly to render all frames."),
+        background: z.boolean().optional().describe("Start an independent render and return its jobId immediately so other work can continue. Collect with jobId before placing the graphic or finishing the task."),
+      }),
       jobId: z.string().trim().min(1).optional().describe("A queued or in-progress graphic render id returned by an earlier graphic_render call, to wait for its finished result"),
       styleGuideId: z.string().trim().min(1).max(120).optional().describe("Library style guide id (or @name) owning graphicId — instantiates the saved HTML template server-side without sending html"),
       graphicId: z.string().trim().min(1).max(120).optional().describe("Saved HTML graphic id (or name) inside styleGuideId"),
@@ -306,7 +324,7 @@ export function registerGraphics(deps: GraphicsDeps) {
       let camera = jobId ? queuedChecks.get(jobId) : undefined;
       let previewCameraMotion: CameraMotionIssue[] = [];
       if (jobId) {
-        if (html !== undefined || path !== undefined || styleGuideId !== undefined || graphicId !== undefined || basedOn !== undefined || framing !== undefined || keepClear !== undefined) {
+        if (args.previewOnly !== undefined || args.background !== undefined || html !== undefined || path !== undefined || styleGuideId !== undefined || graphicId !== undefined || basedOn !== undefined || framing !== undefined || keepClear !== undefined) {
           return errorText("Pass jobId by itself to wait for a graphic render already in progress.");
         }
         outcome = await client.waitGraphicRender(deps.projectId, jobId, waitSeconds);
@@ -355,7 +373,7 @@ export function registerGraphics(deps: GraphicsDeps) {
         // As a file, so its line breaks arrive as written.
         if (source !== undefined) fd.append("html", new Blob([source], { type: "text/html" }), "index.html");
         for (const asset of [...(page?.assets ?? []), ...(pictures?.assets ?? [])]) fd.append("asset", new Blob([asset.data]), asset.name);
-        outcome = await client.startGraphicRender(deps.projectId, fd, waitSeconds);
+        outcome = await client.startGraphicRender(deps.projectId, fd, args.background === true ? 0 : waitSeconds, args.previewOnly === true);
       }
       if (isGraphicRenderPending(outcome)) {
         if (camera && !jobId) {
@@ -414,6 +432,10 @@ export function registerGraphics(deps: GraphicsDeps) {
       const summary = {
         ...(narration && { narration }),
         ...(result.media ? { mediaId: result.media.id, name: result.media.name, source: result.source } : { added: false }),
+        ...(result.previewOnly && {
+          previewOnly: true, layout: result.layout,
+          preview: "Unsaved samples only. Motion between checks is unverified. Scripted layouts require stateless seeking. Check shared sizing before reusing this template. Omit previewOnly to render and check the complete motion before placement.",
+        }),
         ...(result.reused && { reused: true }),
         duration: result.duration, width: result.width, height: result.height, fps: result.fps,
         ...(fadesOut && {
@@ -544,7 +566,7 @@ export function registerGraphics(deps: GraphicsDeps) {
       type Box = { left: number; top: number; right: number; bottom: number };
       type Typography = { headingFontPx?: number; bodyFontPx?: number; contentWidth?: number; scrollWidth?: number };
       const shot = await deps.client.post<{ png: string; title: string; url: string; text: string; width: number; height: number; cssWidth?: number; scale?: number;
-        typography?: Typography; postLinks?: string[];
+        typography?: Typography; postLinks?: string[]; stillLoading?: true;
         headings: Array<{ text: string; box: Box }>; quotes?: Array<{ text: string; matches: Box[][] }> }>(
         `/projects/${deps.projectId}/web-captures`, { url, width, height, fullPage, locate, ...(scale !== undefined && { scale }), ...(colorScheme && { colorScheme }) });
       let host = "page";
@@ -582,6 +604,7 @@ export function registerGraphics(deps: GraphicsDeps) {
         ...(typ && { typography: typ }),
         ...(readabilityNote && { readabilityNote }),
         title: shot.title, url: shot.url,
+        ...(shot.stillLoading && { stillLoading: "Taken while something on the page was still loading. Look for a picture, a font, its styling or a section that hasn't come." }),
         ...(deps.task?.context.evidenceOnly && shot.postLinks?.length && { postLinks: shot.postLinks }),
         headings: shot.headings.map(h => ({ text: h.text, box: { left: round3(h.box.left), top: round3(h.box.top), right: round3(h.box.right), bottom: round3(h.box.bottom) } })),
         ...(shot.quotes && { quotes: shot.quotes }), text: shot.text,

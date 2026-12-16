@@ -109,13 +109,23 @@ const answered = (ctx: Ctx, task: Task) => task.state !== "done" || "answer" in 
  * If this request's most recent finished listen/watch check on `helper` already failed because the assistant itself is
  * signed out, missing, incompatible, rate-limited, or missing the chosen model, stop spawning new checks on it.
  */
-function unavailableFromPriorFailure(ctx: Ctx, asker: Task, helper: Listener, fallback: string): string | undefined {
+function unavailableFromPriorFailure(ctx: Ctx, asker: Task, helper: Listener, fallback: string, automaticListen = false): string | undefined {
   const attempts = runAttemptIds(asker.projectId, runRoot(asker));
   const recent = ctx.repos.tasks.select(
     `project_id = ? AND kind = 'listen_check' AND json_extract(json, '$.context.checksTaskId') IN (${attempts.sql}) AND agent = ? AND state IN ('done', 'failed')`,
     [asker.projectId, ...attempts.params, helper.agent],
     "created_at DESC, rowid DESC",
   );
+  // A local server can spend minutes retrying one offline request. After two
+  // failed checks, let it recover before automatically starting another on this run.
+  if (automaticListen && (helper.agent === "ollama" || helper.agent === "lmstudio")) {
+    const last = recent.filter(task => task.context.listenCheck && task.context.checksTaskId === asker.id && sameHelper(task, helper))
+      .sort((a, b) => (b.finishedAt ?? "").localeCompare(a.finishedAt ?? "")).slice(0, 2);
+    const now = Date.now();
+    if (last.length === 2 && last.every((task, i) => task.state === "failed" && task.finishedAt &&
+      now - Date.parse(task.finishedAt) < (i === 0 ? 60_000 : 10 * 60_000) &&
+      ["network", "provider_error"].includes(taskFailureReason(task)))) return fallback;
+  }
   const latest = recent[0];
   if (!latest || latest.state !== "failed") return undefined;
   const reason = taskFailureReason(latest);
@@ -169,7 +179,7 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
   // the request asks `again` because what came back doesn't hold up.
   let check = again ? earlier.find(task => !FINISHED_TASK.has(task.state)) : earlier.find(task => task.state !== "failed" && answered(ctx, task));
   if (!check) {
-    const blocked = unavailableFromPriorFailure(ctx, asker, listener, "The model that listens isn't available right now.");
+    const blocked = unavailableFromPriorFailure(ctx, asker, listener, "The model that listens isn't available right now.", !again);
     if (blocked) {
       recordHelperUnavailable(ctx, asker, "hearing", blocked);
       return { state: "unavailable", reason: blocked };

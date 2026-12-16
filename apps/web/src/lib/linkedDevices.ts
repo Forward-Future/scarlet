@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DeviceIdentity, DeviceProjects, FileSend, LinkedDevicesView, ProjectMove } from "@scarlet/shared";
 import { ScarletApiError } from "@scarlet/shared/clientTransport";
 import { errorMessage, IS_DESKTOP, IS_MOCK, localApi, loggedFetch } from "./client";
+import { onDeviceRefresh } from "./deviceRefresh";
 import { clearRememberedLocalDevice, rememberDevice, rememberedDevice, rememberedLocalDevice, rememberLocalDevice } from "./deviceScope";
 
 const CACHE_KEY = "scarlet.devices.cache.v1";
@@ -162,32 +163,6 @@ function isReconnecting(view: LinkedDevicesView | null, peers: DeviceProjects[])
 // Keep the first retry prompt, then back off until the next successful read.
 function pollDelay(interval: number, failures: number) {
   return Math.min(60_000, interval * 2 ** Math.max(0, failures - 1));
-}
-
-// The shell also sends device-change during a reconnect. Refresh just once for both notifications.
-function onDeviceRefresh(refresh: (automatic: boolean) => void) {
-  let pending: "automatic" | "manual" | undefined;
-  const wake = (event: Event) => {
-    // Heartbeats can continue even when requests keep failing. A manual refresh always takes priority.
-    const automatic = event instanceof CustomEvent && event.detail === "devices.updated";
-    if (pending) {
-      if (!automatic) pending = "manual";
-      return;
-    }
-    pending = automatic ? "automatic" : "manual";
-    queueMicrotask(() => {
-      const reason = pending;
-      pending = undefined;
-      if (reason) refresh(reason === "automatic");
-    });
-  };
-  window.addEventListener("scarlet:device-change", wake);
-  window.addEventListener("scarlet:reconnected", wake);
-  return () => {
-    pending = undefined;
-    window.removeEventListener("scarlet:device-change", wake);
-    window.removeEventListener("scarlet:reconnected", wake);
-  };
 }
 
 // A page and its open panels follow the same computers. Share the timer and request
@@ -403,9 +378,7 @@ function pollFileSends() {
     }
   };
   void read();
-  const unsubscribe = onDeviceRefresh(automatic => {
-    if (!automatic || !failures) void read();
-  });
+  const unsubscribe = onDeviceRefresh(automatic => automatic && failures ? undefined : read());
   window.addEventListener("scarlet:file-sends", onChange);
   return {
     snapshot: () => current,
@@ -445,10 +418,11 @@ export function useFileSends(on = true, arrived?: () => void) {
   return sends;
 }
 /** Start, pause, carry on with or cancel a send. Every place that shows them looks again at once. */
-export async function changeFileSend(method: "POST" | "PUT" | "DELETE", id = "", body?: unknown, source?: string) {
+export async function changeFileSend(method: "POST" | "PUT" | "DELETE", id = "", body?: unknown, source?: string, destination?: string) {
   let sends: FileSend[] | undefined;
   try {
-    const path = source ? `/receive/${encodeURIComponent(source)}/${encodeURIComponent(id)}` : "/sends" + (id && "/" + encodeURIComponent(id));
+    const dest = destination ? `?destination=${encodeURIComponent(destination)}` : "";
+    const path = source ? `/receive/${encodeURIComponent(source)}/${encodeURIComponent(id)}${dest}` : "/sends" + (id && "/" + encodeURIComponent(id));
     const reply = await deviceCall<{ sends?: FileSend[] }>(path, method, body);
     if (Array.isArray(reply?.sends)) sends = reply.sends;
   } finally {
@@ -485,13 +459,12 @@ export function useProjectMoves(sources: string[], completed:()=>void) {
         timer = window.setTimeout(read, pollDelay(active ? 600 : 5000, failures));
       };
       void read();
-      return { read, stop: () => clearTimeout(timer) };
+      const unsubscribe = onDeviceRefresh(read);
+      return () => { clearTimeout(timer); unsubscribe(); };
     });
-    const unsubscribe = onDeviceRefresh(automatic => checks.forEach(check => void check.read(automatic)));
     return () => {
       live = false;
-      checks.forEach(check => check.stop());
-      unsubscribe();
+      checks.forEach(stop => stop());
     };
   },[sourcesKey,refresh]);
   // A failed handoff can put the original back into the local project list.

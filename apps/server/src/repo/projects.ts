@@ -4,7 +4,7 @@ import { conflict } from "../errors.js";
 import { now, type Db } from "../db.js";
 import type { ChangesRepo } from "./changes.js";
 import type { JsonStore } from "./store.js";
-import type { VersionsRepo } from "./versions.js";
+import { sharedVersions, type VersionsRepo } from "./versions.js";
 
 type MediaStatus = "ingesting" | "ready" | "failed";
 
@@ -65,7 +65,7 @@ export class ProjectsRepo {
         return cached.threads;
       }
       const source = {
-        changes: this.review.changes.select("project_id = ?", [projectId]),
+        changes: this.review.changes.shared("project_id = ?", [projectId]),
         tasks: this.review.tasks.select("project_id = ? AND kind != 'transcribe'", [projectId]),
         notes: this.review.notes.select("project_id = ? AND json_extract(json, '$.changeId') IS NOT NULL", [projectId]),
       };
@@ -100,7 +100,8 @@ export class ProjectsRepo {
 
   private *reviewCount(project: Omit<Project, "media">, hasPendingTask: boolean): Generator<void, number> {
     const { id: projectId, branch = "main", head } = project;
-    const changes = this.review.changes.select("project_id = ?", [projectId], "created_at DESC", hasPendingTask ? "all" : "unlessSettled");
+    const changes = hasPendingTask ? this.review.changes.shared("project_id = ?", [projectId], "created_at DESC")
+      : this.review.changes.select("project_id = ?", [projectId], "created_at DESC", "unlessSettled");
     // A finished project with no proposal or flagged edit needs none of its old requests or notes.
     if (!hasPendingTask && !changes.some(c => c.state === "ready") && !mayHaveFlaggedEdits(changes)) {
       yield;
@@ -112,25 +113,13 @@ export class ProjectsRepo {
     const scoped = filterBranchReview({ changes, tasks, notes }, branch);
     let options: ReviewDecisionOptions | undefined;
     if (head && this.review.versions && mayHaveFlaggedEdits(scoped.changes)) {
-      const headTimeline = this.review.versions.get(projectId, head)?.timeline;
+      const readVersion = sharedVersions(this.review.versions, projectId);
+      const headTimeline = readVersion(head);
       if (headTimeline) {
-        const versions = this.review.versions;
-        // Consecutive requests often share a version. Keep the previous before/after pair while
-        // reading the next version, without holding the entire decoded history in memory.
-        const recent = new Map<string, Timeline>();
         options = {
           head: headTimeline,
-          links: versions.links(projectId),
-          readVersion: version => {
-            const known = recent.get(version);
-            if (known) return known;
-            const timeline = versions.get(projectId, version)?.timeline;
-            if (timeline) {
-              recent.set(version, timeline);
-              if (recent.size > 3) recent.delete(recent.keys().next().value!);
-            }
-            return timeline;
-          },
+          links: this.review.versions.links(projectId),
+          readVersion: version => version === head ? headTimeline : readVersion(version),
           fps: project.settings.fps,
           media: this.listMedia(projectId),
         };
@@ -315,7 +304,8 @@ export class ProjectsRepo {
     }
   }
 
-  private *summarySteps(id?: string, counts?: Map<string, ReviewCount>): Generator<void, ProjectSummary[]> {
+  /** As `summaries`, for a reader that pauses between steps. */
+  *summarySteps(id?: string, counts?: Map<string, ReviewCount>): Generator<void, ProjectSummary[]> {
     const rows = this.db.indexed(`SELECT p.*, counts.pending, poster.id AS poster_id, json_extract(poster.json, '$.duration') AS poster_duration,
         (SELECT count(*) FROM media WHERE project_id = p.id AND removed_at IS NULL) AS media_count,
         (SELECT duration FROM timeline_versions INDEXED BY timeline_versions_meta WHERE project_id = p.id AND version = p.head) AS head_duration,

@@ -1665,6 +1665,8 @@ describe("scarlet server", () => {
     expect((await api("POST", `/projects/${p.id}/restore`)).status).toBe(200);
     expect((await api("GET", `/projects/${p.id}`)).status).toBe(200);
     await api("DELETE", `/projects/${p.id}`);
+    // Trashing stops the video's background work, such as reading its colors. A project is only purged once that has settled.
+    await vi.waitFor(() => expect(scarlet.ctx.projectWorkPending(p.id)).toBe(false), { timeout: 10_000 });
     expect(purgeTrash(scarlet.ctx, Date.now() + 31 * 24 * 60 * 60 * 1000)).toBeGreaterThanOrEqual(1);
     expect((await api<{ projects: Array<{ id: string }> }>("GET", "/trash")).json.projects.map((t) => t.id)).not.toContain(p.id);
     expect((await api("POST", `/projects/${p.id}/restore`)).status).toBe(404);

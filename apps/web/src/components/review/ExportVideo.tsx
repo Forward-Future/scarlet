@@ -648,13 +648,13 @@ function HandoffSummary({ summary, audio, onAudioChange }: {
       </p>
       {summary.hasAudio && (
         <details className="export-divider">
-          <summary className="cursor-pointer text-fg">Audio options{audio && <span className="text-muted"> · WAV included</span>}</summary>
+          <summary className="fold text-fg"><Icon name="chevron" size={12} /><span>Audio options{audio && <span className="text-muted"> · WAV included</span>}</span></summary>
           <label className="mt-2 flex cursor-pointer items-center gap-2 text-fg">
             <input id="export-processed-audio" type="checkbox" checked={audio}
               onChange={event => onAudioChange(event.currentTarget.checked)} aria-describedby="export-audio-description" />
             Include processed audio
           </label>
-          <p id="export-audio-description" className="mt-1 pl-5 text-muted text-pretty">
+          <p id="export-audio-description" className="mt-1 pl-6 text-muted text-pretty">
             Save the final mix and each audible track as separate WAV files, all starting at the beginning of the timeline.
           </p>
         </details>

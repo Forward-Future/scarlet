@@ -9,7 +9,7 @@ import { HttpError } from "../errors.js";
 export const LINK_PORT = 43872;
 export const DeviceId = z.string().uuid();
 /** What two Scarlets tell each other when they first meet in the account. */
-export const Hello = z.object({ id: DeviceId, name: z.string().trim().min(1).max(100),
+export const Hello = z.object({ managedServer: z.boolean().optional(), id: DeviceId, name: z.string().trim().min(1).max(100),
   kind: z.enum(computerKinds).optional().catch(undefined) });
 export type Hello = z.infer<typeof Hello>;
 

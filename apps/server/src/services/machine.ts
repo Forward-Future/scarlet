@@ -6,8 +6,9 @@
  * its memory or its graphics chip, and not whether it was the processor or the graphics chip that had no room. So the
  * engine says what it runs on when it starts, and how busy the computer was beside each request that was slow.
  */
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { readFileSync, statfsSync } from "node:fs";
+import type { Socket } from "node:net";
 import { arch, availableParallelism, cpus, freemem, platform, release, totalmem } from "node:os";
 import { ffmpegEncoders, ffmpegVersion, resolveFfmpeg, runCapture } from "@scarlet/render";
 import { selectedLocalModel, type ServerSettings } from "@scarlet/shared";
@@ -244,7 +245,7 @@ let recent: Reading | undefined;
  * background so `availableMemory()` and compressor pressure stay current without blocking the event loop.
  */
 export function watchMachine(shutdown: AbortSignal, onMemorySample?: () => void,
-  { system = platform(), run = exec, fallback = freemem }: { system?: string; run?: Exec; fallback?: () => number } = {}) {
+  { system = platform(), run = lastingVmStat(), fallback = freemem }: { system?: string; run?: Exec; fallback?: () => number } = {}) {
   if (shutdown.aborted) return;
   const reading: Reading = { ticks: cpuTicks() };
   recent = reading;
@@ -304,6 +305,8 @@ export function watchMachine(shutdown: AbortSignal, onMemorySample?: () => void,
   return first;
 }
 
+export function recentCpuBusy(): number | undefined { return recent?.busy; }
+
 /** The computer over the last few seconds: `cpu_busy=97 free_gb=1.2`. Without the watch, just its available memory. */
 export function recentLoad(): string {
   return loadText(recent?.busy, availableMemory() ?? freemem());
@@ -313,6 +316,59 @@ type Exec = (file: string, args: string[], signal?: AbortSignal, timeout?: numbe
 
 const exec: Exec = (file, args, signal, timeout = 15_000) => new Promise((resolve, reject) =>
   execFile(file, args, { signal, timeout, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout) => error ? reject(error) : resolve(stdout)));
+
+/** What a running `vm_stat` calls the counts that a single one spells out. */
+const VM_STAT_COLUMNS = { "Pages free": "free", "Pages speculative": "specul", "Pages purgeable": "prgable", "Pages wired down": "wired",
+  "File-backed pages": "file-backed", "Anonymous pages": "anonymous", "Pages occupied by compressor": "cmprssor" };
+
+/**
+ * One `vm_stat` that reports every second, asked like a new one each time and answering in its words. Starting a new
+ * one every two seconds held the engine each time: for 6 ms on a busy Mac, and up to 400 ms on one short of memory.
+ */
+export function lastingVmStat(start = (file: string, signal?: AbortSignal) =>
+  spawn(file, ["1"], { signal, stdio: ["ignore", "pipe", "ignore"] })): Exec {
+  let stop: ((error: Error) => void) | undefined;
+  let question: { listening: boolean; resolve(reading: string): void; reject(error: Error): void } | undefined;
+  const open = (file: string, signal?: AbortSignal) => {
+    const child = start(file, signal);
+    let title = "", columns: string[] = [], rest = "";
+    const end = (error: Error) => {
+      if (stop !== end) return;
+      stop = undefined;
+      child.kill();
+      question?.reject(error);
+    };
+    stop = end;
+    child.on("error", end).on("exit", () => end(new Error("vm_stat stopped"))).unref();
+    (child.stdout as Socket).unref();
+    child.stdout.setEncoding("utf8").on("data", (text: string) => {
+      const printed = (rest + text).split("\n");
+      rest = printed.pop()!;
+      let counts: string[] | undefined;
+      for (const line of printed) {
+        if (line.includes("page size of")) title = line;
+        else if (/^\s*\d/.test(line)) counts = line.trim().split(/\s+/);
+        else columns = line.trim().split(/\s+/);
+      }
+      if (!counts || !question?.listening || stop !== end) return;
+      const count = (column: string) => counts[columns.indexOf(column)]?.replace("K", "000");
+      question.resolve([title, ...Object.entries(VM_STAT_COLUMNS).map(([name, column]) => `${name}: ${count(column)}.`)].join("\n"));
+      question = undefined;
+    });
+  };
+  return (file, _args, signal, timeout = 15_000) => {
+    let late: NodeJS.Timeout | undefined;
+    return new Promise<string>((resolve, reject) => {
+      const asked = question = { listening: !stop, resolve, reject };
+      // A stall can use up the time for an answer, with the answer waiting to be read.
+      const wait = () => { late = setTimeout(() => setImmediate(() => { if (question === asked) stop?.(new Error("vm_stat gave no reading")); }), timeout); };
+      // After a stall, reports from before this was asked are still waiting to be read. They have been once this turn ends,
+      // which is when the time for an answer starts: the rest of the turn can be a stall as well.
+      if (stop) setImmediate(() => { asked.listening = true; if (question === asked && stop) wait(); });
+      else { open(file, signal); wait(); }
+    }).finally(() => clearTimeout(late));
+  };
+}
 
 const lines = (text: string) => text.split(/\r?\n/).map(line => line.replace(/\s+/g, " ").trim()).filter(Boolean);
 

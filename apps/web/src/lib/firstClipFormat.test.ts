@@ -142,3 +142,26 @@ it("resumes the match when the engine saved an empty timeline", async () => {
   expect(update).toHaveBeenCalledExactlyOnceWith(project.id,
     { settings: { width: 720, height: 1280, aspect: "9:16" }, expectedFormat: { settings: project.settings, head: project.head } });
 });
+
+it("gives a new project its format on the computer it is on after a tab moved the window to another", async () => {
+  const project = createProject("Demo");
+  const client = await import("./client");
+  const here = vi.spyOn(client.localApi(), "updateProject").mockResolvedValue({ project });
+  const studio = "11111111-1111-4111-8111-111111111111";
+  const there = vi.spyOn(client.clientForDevice(studio), "updateProject");
+  const home = client.activeDevice;
+  addPendingImports(project.id, ["/clips/camera.mp4"], true);
+  const match = matchFirstClip(project);
+  match.add(clip({ width: 1920, height: 1080, fps: 30 }));
+  try {
+    client.setActiveDevice(studio);
+    window.history.replaceState(null, "", `/p/prj_there?device=${studio}`);
+    await match.settle();
+  } finally {
+    client.setActiveDevice(home);
+    window.history.replaceState(null, "", "/");
+  }
+  expect(here).toHaveBeenCalledOnce();
+  expect(there).not.toHaveBeenCalled();
+  expect(setsFormat(project)).toEqual([false]);
+});

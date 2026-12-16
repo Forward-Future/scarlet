@@ -101,6 +101,7 @@
  *  Graphics and the style guide
  *   POST   /projects/:id/web-captures { url, width?, height?, scale?, fullPage?, locate? } → { png, title, url, text, width, height, scale, headings, quotes?, postLinks? }
  *   POST   /projects/:id/graphics   multipart (options: GraphicRenderRequest, html?, asset*) → GraphicRenderResponse
+ *   POST   /projects/:id/graphics/preview   same multipart input, temporary check pictures only
  *   GET    /projects/:id/graphics/:mediaId               → { html, source, width, height, fps, duration }
  *   PUT    /projects/:id/style-guide SaveStyleGuideRequest → { styleGuide: StyleGuide }   (replaces the project's guide)
  *   DELETE /projects/:id/style-guide                     → {}
@@ -724,6 +725,8 @@ export const ServerSettings = z.object({
     .optional(),
   /** How local footage is stored on import: instant clone when free or leave in place (`auto`), always leave in place (`link`), or always copy (`copy`). */
   mediaStorage: MediaStorageMode.default("auto"),
+  /** Whether same-account linked computers can browse folders on this computer. Defaults to `computer` when unset. */
+  videoBrowsing: z.enum(["off", "folders", "computer"]).optional(),
   /** Additional local folders whose videos are offered when selecting footage from another computer. Scarlet's default video folder is always included. */
   remoteVideoFolders: z.array(z.string().min(1).max(4096)).max(64).default([]),
   /** Alpha feature switches saved by this computer. */

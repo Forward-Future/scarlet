@@ -4,7 +4,7 @@ import { errorMessage } from "../../lib/client";
 import { sameComputer } from "../../lib/computerApi";
 import { saveSettings } from "../../lib/settingsSaves";
 import { useUiStore } from "../../stores/ui";
-import { Chip, InlineError, SectionTitle, Toggle } from "../ui/primitives";
+import { InlineError, SectionTitle, Toggle } from "../ui/primitives";
 
 export function AlphaSettings() {
   const features = useUiStore(s => s.alphaFeatures);
@@ -35,9 +35,9 @@ export function AlphaSettings() {
 
   return (
     <section className="card p-5" aria-label="Alpha features" id="alpha">
-      <SectionTitle right={<Chip>Alpha</Chip>}>Alpha features</SectionTitle>
+      <SectionTitle>Alpha features</SectionTitle>
       <p className="text-[12.5px] text-muted mb-4">
-        Try early features before they roll out to everyone. Everything here is off by default.
+        Early features, off until you turn them on.
       </p>
       <ul className="divide-y divide-line/60">
         {ALPHA_FEATURES.map(feature => (

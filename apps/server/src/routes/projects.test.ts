@@ -630,7 +630,8 @@ it("includes project total and cache sizes on GET /projects and GET /projects/:i
   expect(detail.summary).toMatchObject({ sizeBytes: 17_000, cacheBytes: 5_000 });
 });
 
-it("lists cuts without saving Before versions and prepares only the opened cut's neighborhood", async () => {
+/** A pass of five cuts, each saved on the one before it. Returns the last. */
+function fiveCuts(patch: { check?: string } = {}) {
   const { ctx } = workspace;
   let base = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 180 }]), { parent: null });
   for (let i = 0; i < 5; i++) {
@@ -640,9 +641,15 @@ it("lists cuts without saving Before versions and prepares only the opened cut's
     ctx.repos.changes.put(Change.parse({ id, threadId: "pass", projectId: project.id, state: "approved",
       author: { type: "agent", name: "Scarlet" }, description: "Trim silence", createdAt: "2026-01-01T00:00:0" + i + "Z",
       fromVersion: base.version, toVersion: applied.version, ops: [cut],
-      timelineEdits: [{ label: "Cut " + i, range: { start: cut.start, end: cut.end } }] }));
+      timelineEdits: [{ label: "Cut " + i, range: { start: cut.start, end: cut.end }, ...patch }] }));
     base = applied;
   }
+  return base;
+}
+
+it("lists cuts without saving Before versions and prepares only the opened cut's neighborhood", async () => {
+  const { ctx } = workspace;
+  const base = fiveCuts();
   const head = storeVersion(ctx, project.id, { ...base, audioEffects: [{ type: "limiter", params: { limitDb: -1 }, enabled: true }] },
     { parent: base.version });
   ctx.repos.projects.update(project.id, { head: head.version });
@@ -659,4 +666,35 @@ it("lists cuts without saving Before versions and prepares only the opened cut's
   expect(opened.savedCut).toEqual(read.lists.pass[2].beforeCut);
   expect(ctx.repos.versions.get(project.id, opened.beforeCut.version)?.timeline.audioEffects).toEqual(head.audioEffects);
   expect((await (await api("GET", path + "/threads/pass/edits")).json()).edits[2]).toEqual(opened);
+});
+
+it("lets the playhead in between the versions of a long history, whichever way it is read", async () => {
+  const { ctx } = workspace;
+  const base = fiveCuts({ check: "Is this the right take?" });
+  const head = storeVersion(ctx, project.id, { ...base, audioEffects: [{ type: "limiter", params: { limitDb: -1 }, enabled: true }] },
+    { parent: base.version });
+  ctx.repos.projects.update(project.id, { head: head.version });
+  // Every step takes longer than a reader may hold the engine.
+  let clock = 0, turn = 0, reading = true;
+  vi.spyOn(performance, "now").mockImplementation(() => clock += 20);
+  const next = () => { turn++; if (reading) setImmediate(next); };
+  setImmediate(next);
+  const work: number[] = [];
+  const { get, insert } = ctx.repos.versions;
+  vi.spyOn(ctx.repos.versions, "get").mockImplementation((...args) => { work.push(turn); return get.apply(ctx.repos.versions, args); });
+  vi.spyOn(ctx.repos.versions, "insert").mockImplementation(row => { work.push(turn); return insert.call(ctx.repos.versions, row); });
+  const turnsOf = async (path: string) => {
+    work.length = 0;
+    expect((await api("GET", "/projects/" + project.id + path)).status).toBe(200);
+    return new Set(work).size;
+  };
+  try {
+    // The project's own count of what needs review reads each of the six versions, cold.
+    expect(await turnsOf("")).toBeGreaterThanOrEqual(5);
+    // Then five cuts are laid on the latest one, for the agent's list and for the editor's after another save.
+    expect(await turnsOf("/workspace-state")).toBeGreaterThanOrEqual(5);
+    const later = storeVersion(ctx, project.id, { ...head, audioEffects: [] }, { parent: head.version });
+    ctx.repos.projects.update(project.id, { head: later.version });
+    expect(await turnsOf("/threads/pass/edits")).toBeGreaterThanOrEqual(5);
+  } finally { reading = false; }
 });

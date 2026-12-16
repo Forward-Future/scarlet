@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { expectDownloadMenu } from "../../test/updateMenu";
 import { openOptions, selectOption } from "../../test/selectOption";
 import type { LinkedDevicesView, ServerSettings } from "@scarlet/shared";
 import { act } from "react";
@@ -255,7 +256,7 @@ it("leaves Esc to an open list, which closes without leaving Settings", async ()
   expect(el.textContent).toBe("Project library");
 });
 
-it("says who is signed in once on Models & accounts, and has no default to pick on Media that the selector would override", async () => {
+it("says who is signed in once on Accounts, and has no default to pick on Media that the selector would override", async () => {
   const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } as typeof settings }));
   vi.stubGlobal("__TAURI_INTERNALS__", {});
   vi.spyOn(desktop, "onHostStatus").mockResolvedValue(() => {});
@@ -265,15 +266,14 @@ it("says who is signed in once on Models & accounts, and has no default to pick 
   });
   vi.spyOn(desktop, "providerSettings").mockRejectedValue(new Error("Still connecting"));
   await open("/settings#accounts");
-  // Old #accounts link opens the combined Models & accounts section, with no duplicate sign-in card.
-  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Models & accounts");
+  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Accounts");
   expect(el.querySelector('[aria-haspopup="menu"]')).toBeNull();
   expect(el.querySelectorAll("#hosts")).toHaveLength(1);
   // A link to the sign-in card opens the section it's in.
   await act(async () => root.unmount());
   root = createRoot(el);
   await open("/settings#hosts");
-  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Models & accounts");
+  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Accounts");
   expect(el.querySelectorAll("#hosts")).toHaveLength(1);
   expect(el.querySelector("#youtube-settings")).toBeNull();
   // Existing links from Export go straight to the YouTube card in Connectors.
@@ -286,7 +286,8 @@ it("says who is signed in once on Models & accounts, and has no default to pick 
   await press("Media");
   // The model is picked in the selector, which a default here never changed once one was picked.
   expect(el.querySelector("form h2")?.textContent).toBe("Speech transcription");
-  expect([...el.querySelectorAll<HTMLLabelElement>("form label")].map(label => [label.htmlFor, label.textContent])).toEqual([["tr-provider", "Preferred model"]]);
+  expect(el.querySelectorAll("form label")).toHaveLength(0);
+  expect(el.querySelector("#tr-provider")?.getAttribute("aria-label")).toBe("Speech transcription");
   // The one choice left is saved as it is made, and nothing else goes with it.
   await selectOption(transcribeWith(), "Whisper large-v3-turbo (default)");
   expect(save).toHaveBeenCalledExactlyOnceWith({ transcription: expect.objectContaining({ provider: "whispercpp", localModel: "whispercpp" }) });
@@ -323,17 +324,19 @@ it("picks how much Scarlet checks with the editor on General, saved as it is cho
   await open();
   const card = el.querySelector(".check-in-preferences")!;
   expect(card.querySelector("h2")?.textContent).toBe("Checking with you");
-  expect(card.querySelector("label")?.textContent).toBe("Ask me to check");
+  // The heading names the picker: a label of its own would say the same thing twice.
   const pick = card.querySelector<HTMLElement>("#check-in")!;
+  expect(pick.getAttribute("aria-label")).toBe("Checking with you");
+  expect(card.querySelectorAll("label, .transcription-heading p")).toHaveLength(0);
   // Balanced until the editor says otherwise, and the line under it says which kinds of cut and repeat that step brings them (never a quota).
   expect(pick.textContent).toBe("Balanced");
-  expect(card.querySelector(".transcription-status")?.textContent).toBe("Scarlet asks you about a cut that still sounds wrong once it has listened, a cut that leaves out a take saying something the kept one doesn’t, or a repeated line it genuinely can’t tell was accidental rather than meant for emphasis. The cuts are already in the video and wait in Needs review until you keep them.");
+  expect(card.querySelector(".transcription-status")?.textContent).toBe("Scarlet flags cuts that still sound wrong, details lost between takes and repeats that might be intentional. Flagged cuts are already applied and stay in Needs review until you keep them.");
   expect((await openOptions(pick)).map(option => option.textContent)).toEqual(["Less", "Balanced", "More"]);
   await act(async () => pick.click());
   await selectOption(pick, "More");
   expect(save).toHaveBeenCalledExactlyOnceWith({ checkIn: "more" });
   expect(pick.textContent).toBe("More");
-  expect(card.querySelector(".transcription-status")?.textContent).toContain("a cut that picked between takes on taste, or a repeated line you might want to tighten on taste");
+  expect(card.querySelector(".transcription-status")?.textContent).toContain("close calls between takes and repeats you might want to cut");
   expect(card.querySelector(".transcription-status")?.textContent).not.toMatch(/one in (four|ten)|about half/);
 });
 
@@ -346,12 +349,12 @@ it("shows no cuts-as-it-goes switch in Checking with you, and turns off learning
   const learnings = el.querySelector(".learning-preferences")!;
   expect(el.querySelector(".check-in-preferences")!.nextElementSibling).toBe(learnings);
   expect(learnings.querySelector("h2")?.textContent).toBe("Learnings");
-  expect(learnings.querySelector(".transcription-status")?.textContent).toContain("Each read is a short model run.");
-  const offer = learnings.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Offer rules"]')!;
+  expect(learnings.querySelector("p")?.textContent).toContain("a short model run");
+  const offer = learnings.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Learnings"]')!;
   expect(offer.getAttribute("aria-checked")).toBe("true");
   await act(async () => offer.click());
   expect(save).toHaveBeenLastCalledWith({ learningChecks: false });
-  expect(learnings.querySelector(".transcription-status")?.textContent).toBe("Scarlet doesn’t read your requests or decisions for rules, and offers none. Rules already waiting stay in Learnings.");
+  expect(learnings.querySelector("p")?.textContent).toBe("Scarlet offers no new rules for your skills. Any already waiting stay in Learnings.");
 });
 
 const typeInto = (field: HTMLInputElement | HTMLTextAreaElement, value: string) => act(async () => {
@@ -875,13 +878,13 @@ it("says on Models what is true signed in or not: no models until Claude Code or
     // And with nobody signed in, where the link beside it is the way on.
     await act(async () => useHostsStore.setState({ status: "ready", error: null, hosts: [] }));
     expect(said()).toBe("Models appear when Claude Code, Codex or Gemini is online. Manage sign-in");
-    expect(el.querySelector('.settings-page section.card p a')?.getAttribute("href")).toBe("/settings#hosts");
+    expect(el.querySelector('.settings-page section.card p a')?.getAttribute("href")).toBe("/settings#accounts");
   } finally {
     await act(async () => useHostsStore.setState(hosts, true));
   }
 });
 
-it("shows disconnected provider sign-in and Switch account right inside Settings → Models on desktop", async () => {
+it("shows disconnected provider sign-in and Switch account right inside Settings → Accounts on desktop", async () => {
   const prevHosts = useHostsStore.getState();
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
   const claude = { id: "claude" as const, installed: true, loggedIn: true, auth: "subscription" as const, plan: "max", models: ["opus"], modelLabels: { opus: "Opus 5.5" } };
@@ -909,11 +912,11 @@ it("shows disconnected provider sign-in and Switch account right inside Settings
   const startLogin = vi.spyOn(desktop, "agentLoginStart").mockResolvedValue({ agent: "gemini", state: "waiting", acceptsCode: true });
   try {
     useHostsStore.setState({ status: "ready", error: null, hosts: [{ ...buildDb().hosts[0]!, online: true, agents: [claude, gemini] }] });
-    await open("/settings#models");
+    await open("/settings#accounts");
     await act(async () => {});
-    expect(el.querySelector("#providers-heading")?.textContent).toBe("Providers");
-    expect(el.querySelector('[data-provider-group="sign-in"]')?.textContent).toContain("Switch account");
-    const geminiRow = el.querySelector('[data-provider-group="sign-in"] [data-provider="gemini"]')!;
+    expect(el.querySelector(".page-heading")?.textContent).toBe("AccountsRefresh models");
+    expect(el.querySelector('[data-provider="claude"]')?.textContent).toContain("Switch account");
+    const geminiRow = el.querySelector('[data-provider="gemini"]')!;
     expect(geminiRow.textContent).toContain("Not signed in");
     const signInBtn = [...geminiRow.querySelectorAll("button")].find(b => b.textContent?.trim() === "Sign in with Google")!;
     await act(async () => signInBtn.click());
@@ -977,15 +980,15 @@ it("saves the Imported footage storage setting on Media and updates its descript
   expect(el.querySelector("#media-storage-heading")?.textContent).toBe("Imported footage");
   const select = el.querySelector<HTMLButtonElement>("#media-storage")!;
   expect(select.textContent).toContain("Automatic");
-  expect(el.textContent).toContain("zero-extra-space clone");
+  expect(el.textContent).toContain("Takes no extra space.");
 
   await selectOption(select, "Leave files in place");
   expect(save).toHaveBeenCalledWith({ mediaStorage: "link" });
-  expect(el.textContent).toContain("Leaves local files where they already live on disk");
+  expect(el.textContent).toContain("Files stay where they are.");
 
   await selectOption(select, "Copy to library");
   expect(save).toHaveBeenLastCalledWith({ mediaStorage: "copy" });
-  expect(el.textContent).toContain("Copies every local file you add into Scarlet’s project library");
+  expect(el.textContent).toContain("Every file is copied into Scarlet’s library");
 });
 
 it("keeps a fixed top window drag strip above the sections and above the scrolling Settings page", async () => {
@@ -1001,15 +1004,17 @@ it("lists the sections down the left in groups, with the open one named over its
   await open("/settings");
   const nav = el.querySelector('aside nav[aria-label="Settings sections"]')!;
   expect([...nav.querySelectorAll(".settings-nav-group")].map(group => [...group.querySelectorAll("a")].map(a => a.textContent)))
-    .toEqual([["General", "Models & accounts", "Connectors", "Media"], ["Skills", "Styles", "Shortcuts"], ["Usage", "Advanced", "Updates", "About"]]);
+    .toEqual([["General", "Models", "Accounts", "Connectors", "Media"], ["Skills", "Styles", "Shortcuts"], ["Usage", "Advanced", "Updates", "About"]]);
   expect(heading()).toBe("Settings");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("General");
   // General is how Scarlet works with the editor; models/accounts and footage have sections of their own.
   for (const card of [".check-in-preferences", ".learning-preferences", "#import-export"]) expect(el.querySelector(card)).not.toBeNull();
   for (const id of ["#hosts", "#youtube-settings", "#linked-settings", "#tr-provider", "#media-storage"]) expect(el.querySelector(id)).toBeNull();
-  await press("Models & accounts");
-  expect(el.querySelector(".settings-section-title")?.textContent).toBe("Models & accounts");
-  expect(nav.querySelector('a[aria-current="page"]')?.textContent).toBe("Models & accounts");
+  for (const section of ["Models", "Accounts"]) {
+    await press(section);
+    expect(el.querySelector(".settings-section-title")?.textContent).toBe(section);
+    expect(nav.querySelector('a[aria-current="page"]')?.textContent).toBe(section);
+  }
 });
 
 it.each([false, true])("opens Google Drive and YouTube from the top-level Connectors section with computer linking available: %s", async available => {
@@ -1049,7 +1054,7 @@ it("gives the editor's other computers a section of their own, Linked computers,
   linked.available = true;
   linked.view = { state: "off", device: { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro" }, peers: [] } as unknown as LinkedDevicesView;
   await open("/settings#models");
-  expect(sections().slice(0, 5)).toEqual(["General", "Models & accounts", "Linked computers", "Connectors", "Media"]);
+  expect(sections().slice(0, 6)).toEqual(["General", "Models", "Accounts", "Linked computers", "Connectors", "Media"]);
   expect(el.querySelector("#linked-settings")).toBeNull();
   await press("Linked computers");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("Linked computers");
@@ -1060,6 +1065,29 @@ it("gives the editor's other computers a section of their own, Linked computers,
   root = createRoot(el);
   await open("/settings#linked-settings");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("Linked computers");
+  // When signed in with a synced peer, the heading carries Library up to date like Skills and Styles.
+  await act(async () => root.unmount());
+  root = createRoot(el);
+  linked.view = {
+    state: "on",
+    account: "you@gmail.com",
+    device: { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro" },
+    peers: [{ id: "22222222-2222-4222-8222-222222222222", name: "Mac Studio", online: true, projects: 1 }],
+    librarySync: {
+      state: "synced",
+      kinds: { style: "synced", skill: "synced", transition: "synced", lut: "synced" },
+      syncing: false,
+      peers: [{
+        id: "22222222-2222-4222-8222-222222222222",
+        name: "Mac Studio",
+        state: "synced",
+        kinds: { style: "synced", skill: "synced", transition: "synced", lut: "synced" },
+        pending: { style: [], skill: [], transition: [], lut: [] },
+      }],
+    },
+  } as unknown as LinkedDevicesView;
+  await open("/settings#connections");
+  expect(el.querySelector(".page-heading .sync-status")?.textContent).toBe("Library up to date");
   // Where they can't be linked there is no empty section to open.
   await act(async () => root.unmount());
   root = createRoot(el);
@@ -1145,6 +1173,15 @@ it("shows imported preferences immediately in General and refreshes them again a
   expect(field.value).toBe("");
 });
 
+it("shows the update download in Settings", async () => {
+  const updateStatus = await import("../lib/updateStatus");
+  const building = { revision: "1.5.0", done: 0.19, step: 0, stepStarted: 0, stepSeconds: 0 };
+  vi.spyOn(updateStatus, "useUpdateStatus").mockReturnValue({ ready: null, building, source: "release" });
+  await open();
+  await act(async () => { el.querySelector<HTMLButtonElement>(".page-heading button.update-trigger")!.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
+  expectDownloadMenu(19);
+});
+
 it("marks Updates in the sidebar and hides the header shortcut on its destination", async () => {
   const updateStatus = await import("../lib/updateStatus");
   vi.spyOn(updateStatus, "useUpdateStatus").mockReturnValue({ ready: "1.5.0", building: null, source: "release" });
@@ -1179,6 +1216,23 @@ it.each([["Scarlet updates", ".settings-section-title"], ["release notes", ".abo
     expect(el.querySelector(selector)?.hasAttribute("data-settings-match")).toBe(true);
   },
 );
+
+it("lists Linked computers once and finds it by service name", async () => {
+  linked.available = true;
+  await open();
+  for (const term of ["linked computers", "tailscale"]) {
+    await typeInto(settingsSearch(), term);
+    expect(results().filter(row => row.textContent === "Linked computers")).toHaveLength(1);
+  }
+});
+
+it("opens the Review task model directly from search", async () => {
+  await open();
+  await typeInto(settingsSearch(), "models review");
+  expect(results()[0]?.textContent).toBe("ReviewModels");
+  await searchKey("Enter");
+  await vi.waitFor(() => expect(el.querySelector("[data-settings-match]")?.getAttribute("aria-labelledby")).toBe("review-heading"));
+});
 
 it("searches across sections without leaving the open page, then reveals the selected setting as it loads", async () => {
   await open();
@@ -1270,7 +1324,7 @@ it("finds the review bar under General and changes the asset color on this compu
 it("finds Image generation by the name of the built-in generator", async () => {
   await open();
   await typeInto(settingsSearch(), "nano banana");
-  expect(results().map(row => row.textContent)).toEqual(["Image generationModels & accounts"]);
+  expect(results().map(row => row.textContent)).toEqual(["Image generationModels"]);
 });
 
 it("clears unsuccessful searches with Escape or the clear button and restores the same page", async () => {
@@ -1308,7 +1362,7 @@ it("finds Google Drive in Connectors without requiring linked computers", async 
 it.each(["save configuration", "model configurations", "task model presets"])("finds Task models by %s", async query => {
   await open();
   await typeInto(settingsSearch(), query);
-  expect(results().map(row => row.textContent)).toContain("Task modelsModels & accounts");
+  expect(results().map(row => row.textContent)).toContain("Task modelsModels");
   await searchKey("Enter");
   await vi.waitFor(() => expect(el.querySelector("[data-settings-match]")?.contains(el.querySelector("#task-models-heading"))).toBe(true));
 });
@@ -1417,7 +1471,7 @@ it("shows all the cards together when revisiting settings while a refresh is sti
   expect(transcribeWith()).not.toBeNull();
   expect(el.textContent).toContain("Imported footage");
   expect(el.textContent).toContain("Video folders");
-  await press("Models & accounts");
+  await press("Models");
   expect(el.querySelector("#task-models-heading")).not.toBeNull();
   await press("Advanced");
   expect(languageSelect()).not.toBeNull();

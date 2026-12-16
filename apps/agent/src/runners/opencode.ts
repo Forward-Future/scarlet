@@ -31,6 +31,13 @@ function openCodeUpdate(update: Record<string, unknown>, pending: Map<string, st
 
 /** Both hosts use this same ACP client. The desktop starts it through the bundled engine, with the request on stdin. */
 export async function runOpenCode(opts: RunAgentOptions): Promise<RunAgentResult> {
+  // Retry a silent startup once, before the client could have sent any work. Leave
+  // custom limits alone. The second launch gets the normal stall budget.
+  const canRestart = (opts.stallMs ?? DEFAULT_STALL_MS) === DEFAULT_STALL_MS && opts.timeoutMs === undefined;
+  return openCodeAttempt(opts, canRestart);
+}
+
+async function openCodeAttempt(opts: RunAgentOptions, canRestart: boolean): Promise<RunAgentResult> {
   let home = "";
   try {
     if (opts.signal?.aborted) return { ok: false, summary: "", error: "cancelled", aborted: true };
@@ -63,7 +70,9 @@ export async function runOpenCode(opts: RunAgentOptions): Promise<RunAgentResult
       proc.child.stdin?.end();
       closeTimer = setTimeout(() => proc.kill(), 1500).unref();
     }
+    let sent = false;
     function prompt() {
+      sent = true;
       step = "prompt";
       opts.onEvent({ type: "log", text: "OpenCode started", data: { kind: "init", sessionId: st.sessionId, model: st.model } });
       request("session/prompt", { sessionId: st.sessionId, prompt: [
@@ -72,7 +81,8 @@ export async function runOpenCode(opts: RunAgentOptions): Promise<RunAgentResult
       ] });
     }
     const proc = spawnLines(file, ["acp"], {
-      cwd, env, interactive: true, signal: opts.signal, timeoutMs: opts.timeoutMs, stallMs: opts.stallMs ?? DEFAULT_STALL_MS,
+      cwd, env, interactive: true, signal: opts.signal, timeoutMs: opts.timeoutMs,
+      get stallMs() { return canRestart && !sent ? 60_000 : opts.stallMs ?? DEFAULT_STALL_MS; },
       // After 2s for ACP cancellation leave time to reap the group before the native host kills its bridge at 5s.
       interrupt: cancel, killAfterMs: 1000, drainAfterMs: 500, task: opts.task, log: opts.log,
       onLine(line) {
@@ -136,6 +146,10 @@ export async function runOpenCode(opts: RunAgentOptions): Promise<RunAgentResult
     request("initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "scarlet", version: "0.1.4" } });
     const outcome = await proc.done;
     clearTimeout(closeTimer);
+    if (canRestart && !sent && !error && outcome.stalled && !outcome.aborted && !opts.signal?.aborted) {
+      opts.log?.("OpenCode stopped responding before the request was sent. Starting it once more.");
+      return await openCodeAttempt(opts, false);
+    }
     const events: RunnerEvent[] = [];
     flushStreams(st, events);
     for (const event of events) opts.onEvent(event);

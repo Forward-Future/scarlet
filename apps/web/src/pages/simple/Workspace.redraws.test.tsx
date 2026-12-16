@@ -141,8 +141,8 @@ describe("a redraw of the workspace that has nothing to do with the requests", (
   const chat = () => container.querySelector(".simple-chat")?.innerHTML ?? "";
   const column = () => container.querySelector(".review-rail")?.innerHTML ?? "";
 
-  it("shows the latest working step without rebuilding the list on each progress event", async () => {
-    const { views } = await open();
+  it("shows the latest working step without rebuilding the list, or drawing its rows again, on each progress event", async () => {
+    const { views, reads } = await open();
     const task = Task.parse({ id: "busy", projectId: PRJ, kind: "edit", agent: "claude",
       instruction: "Tighten the interview", state: "running", createdBy: { type: "human", name: "Editor" },
       createdAt: "2026-11-24T11:00:00.000Z" });
@@ -155,11 +155,13 @@ describe("a redraw of the workspace that has nothing to do with the requests", (
     await progress("I will tighten the interview.");
     await progress("Kept the first take.", "Checking opening");
     expect(step()).toContain("Checking opening");
-    const before = views.size;
+    const before = views.size, readsBefore = reads();
     await progress("Removed the pause.", "Checking ending");
     expect(step()).toContain("Checking ending");
     expect(step()).not.toContain("Checking opening");
     expect(views.size).toBe(before);
+    // The column reads its rows each time it is drawn: a step is said where it stands, and nothing else is drawn for it.
+    expect(reads()).toBe(readsBefore);
   });
 
   it("draws no request again and builds the column once, as a transcription moves on", async () => {

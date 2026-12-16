@@ -27,7 +27,32 @@
   background: transparent;
   backdrop-filter: none;
 }
-.cut-preview:not([data-expanded]) .monitor-playback button svg { width: 19px; height: 19px; }
+.cut-preview .monitor-playback button svg { width: 19px; height: 19px; }
+/* The icons under the picture, and those over it while it fills the column, stand on its left and right edges, not the
+   room to press around them. A very narrow picture sets its two groups against each other instead (workspace.css). */
+@container (min-width: 341px) {
+  .cut-preview:not([data-expanded]) .watch-monitor .monitor-playback { left: -12px; }
+  .cut-preview:not([data-expanded]) .watch-monitor .monitor-controls { right: -12px; }
+  .cut-preview:not([data-expanded]) .monitor-controls .playback-speed-panel { right: 12px; }
+}
+.cut-preview:not([data-expanded]) > .stage-topbar .picture-mark-tools { margin-left: -12px; }
+/* The dialogs it opens stand after it and don't count. Its limit grows with it, or the row would squeeze it. */
+.cut-preview:not([data-expanded]) > .stage-topbar .version-switcher:not(:has(~ :not(dialog))) { margin-right: -12px; max-width: calc(100% + 12px); }
+.cut-preview:not([data-expanded]) > .stage-topbar .stage-topbar-end > :has(.project-add) { margin-right: calc((16px - min(36px, var(--top-row) - 4px)) / 2); }
+@container project-heading (27.5rem <= width < 35rem) {
+  .cut-preview:not([data-expanded]) > .stage-topbar .version-switcher:not(:has(~ :not(dialog))) { margin-right: -6px; max-width: calc(100% + 6px); }
+}
+/* On a line of their own, the drawing tools are centered. */
+@container project-heading (width < 27.5rem) {
+  .cut-preview:not([data-expanded]) > .stage-topbar .stage-topbar-start:has(.picture-mark-status) .picture-mark-tools { margin-left: 0; }
+}
+@container project-heading (width < 20rem) {
+  .cut-preview:not([data-expanded]) > .stage-topbar .picture-mark-tools { margin-left: 0; }
+}
+/* Full screen hides the timeline, whose clock this one stands in for, at the same size. */
+@container (min-width: 281px) {
+  .cut-preview[data-expanded="true"] .watch-monitor .monitor-clock { font-size: 14px; }
+}
 
 /* When tabs already identify the project, use their spare space for the player tools. */
 .project-tabs .project-tabs-scroll { flex: 0 1 auto; }

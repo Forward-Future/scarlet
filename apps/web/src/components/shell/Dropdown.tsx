@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { keyboardFocused } from "../../lib/focusRing";
 import { usePopupState } from "../../lib/pageVisibility";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
@@ -7,8 +8,22 @@ import { Link } from "react-router-dom";
 const ENABLED_ITEM = '[role="menuitem"]:not(:disabled)';
 
 /** `description` explains a visual mark. `floating` lets the menu escape a scrolling container. */
-export function Dropdown({ button, children, align = "left", width = 260, label, above = false, description, floating = false, triggerClass, triggerTitle, onOpenChange }: { button: ReactNode; children: (close: () => void) => ReactNode; align?: "left" | "right"; width?: number; label: string; above?: boolean; description?: string; floating?: boolean; triggerClass?: string; triggerTitle?: string; onOpenChange?: (open: boolean) => void }) {
-  const [open, setOpen] = usePopupState(false);
+export function Dropdown({ button, children, align = "left", width = 260, label, above = false, description, floating = false, triggerClass, previewOnHover, onOpenChange }: { button: ReactNode; children: (close: () => void) => ReactNode; align?: "left" | "right"; width?: number; label: string; above?: boolean; description?: string; floating?: boolean; triggerClass?: string; previewOnHover?: boolean; onOpenChange?: (open: boolean) => void }) {
+  const [mode, setMode] = usePopupState<"closed" | "preview" | "pinned">("closed");
+  const open = mode !== "closed";
+  const leaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(leaveTimer.current), []);
+  function preview() {
+    clearTimeout(leaveTimer.current);
+    setMode(current => current === "closed" ? "preview" : current);
+  }
+  function leave() {
+    // Allow the pointer to cross the gap to the floating panel.
+    clearTimeout(leaveTimer.current);
+    leaveTimer.current = setTimeout(() => {
+      setMode(current => current === "preview" ? "closed" : current);
+    }, 160);
+  }
   useEffect(() => {
     if (!open || !onOpenChange) return;
     onOpenChange(true);
@@ -23,17 +38,17 @@ export function Dropdown({ button, children, align = "left", width = 260, label,
   // Whether the row being chosen was pressed with the pointer: a click carries a count, a key doesn't.
   const pointer = useRef(false);
   useEffect(() => {
-    if (!open) return;
+    if (mode === "closed") return;
     const onDoc = (e: MouseEvent) => {
-      if (!contains(e.target as Node)) setOpen(false);
+      if (!contains(e.target as Node)) setMode("closed");
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       // A panel one of the rows opened, such as the model selector, closes on this Esc by itself and hands the focus
       // back to its row. Its listener runs after this one, so the menu has to leave the press to it.
       if (menu.current?.querySelector('[role="dialog"]')) return;
-      setOpen(false);
-      trigger.current?.focus();
+      setMode("closed");
+      if (mode === "pinned" || contains(document.activeElement)) trigger.current?.focus();
     };
     document.addEventListener("mousedown", onDoc);
     window.addEventListener("keydown", onKey);
@@ -41,7 +56,7 @@ export function Dropdown({ button, children, align = "left", width = 260, label,
       document.removeEventListener("mousedown", onDoc);
       window.removeEventListener("keydown", onKey);
     };
-  }, [open]);
+  }, [mode]);
   // Keep a menu on a request anchored to its trigger while scrolling the chat or the list of edits.
   useLayoutEffect(() => {
     if (!open || !floating) return;
@@ -73,7 +88,7 @@ export function Dropdown({ button, children, align = "left", width = 260, label,
     <div ref={menu} role="menu" aria-label={label} onClickCapture={e => { pointer.current = e.detail > 0; }}
       className={`${floating ? "fixed" : `absolute max-md:fixed max-md:inset-x-2 max-md:w-auto! ${above ? "bottom-full mb-1 max-md:bottom-10" : "top-full mt-1 max-md:top-10"} ${align === "right" ? "right-0" : "left-0"}`} z-50 rounded-[10px] bg-panel border border-line shadow-2xl p-1 max-h-[75dvh] overflow-y-auto`} style={{ width }}>
       {children(() => {
-        setOpen(false);
+        setMode("closed");
         // A row chosen with the keyboard hands focus back to the menu's button, and Tab goes on from there. Chosen
         // with the pointer, the menu lets go of the focus, so the keys are the page's: Space plays, where it would
         // have pressed the button and opened the menu again, also once whatever the row opened has closed.
@@ -83,8 +98,11 @@ export function Dropdown({ button, children, align = "left", width = 260, label,
     </div>
   );
   return (
-    <div ref={ref} className={triggerClass && floating ? "contents" : "relative"} onBlur={e => {
-      if (e.relatedTarget && !contains(e.relatedTarget as Node)) setOpen(false);
+    <div ref={ref}
+      onPointerEnter={previewOnHover ? e => { if (e.pointerType !== "touch") preview(); } : undefined}
+      onPointerLeave={previewOnHover ? leave : undefined}
+      className={triggerClass && floating ? "contents" : "relative"} onBlur={e => {
+      if (e.relatedTarget && !contains(e.relatedTarget as Node)) setMode("closed");
     }} onKeyDown={e => {
       // A key the page has already taken is the page's: ↓ steps edits while a card is open, and a menu's button that
       // kept the focus opened its menu on the same press.
@@ -96,9 +114,10 @@ export function Dropdown({ button, children, align = "left", width = 260, label,
       if (!open) {
         if (e.target !== trigger.current || e.key !== "ArrowDown") return;
         e.preventDefault();
-        setOpen(true);
+        setMode("pinned");
         focusFirstItem();
       } else if (items.length) {
+        setMode("pinned");
         e.preventDefault();
         e.stopPropagation();
         const index = items.indexOf(document.activeElement as HTMLElement);
@@ -109,10 +128,12 @@ export function Dropdown({ button, children, align = "left", width = 260, label,
         items[next]?.focus();
       }
     }}>
-      <button ref={trigger} type="button" aria-haspopup="menu" aria-expanded={open} aria-label={label} aria-description={description} title={triggerTitle} onClick={() => {
-        setOpen(!open);
-        if (!open && floating) focusFirstItem();
-      }} data-tauri-drag-region={triggerClass ? "false" : undefined} className={triggerClass ?? "inline-flex items-center rounded-md hover:bg-raised focus-visible:bg-raised"}>
+      <button ref={trigger} type="button" aria-haspopup="menu" aria-expanded={open} aria-label={label} aria-description={description}
+        onFocus={previewOnHover ? e => { if (!open && keyboardFocused(e.currentTarget)) preview(); } : undefined}
+        onClick={() => {
+          setMode(mode === "pinned" ? "closed" : "pinned");
+          if (mode !== "pinned" && floating) focusFirstItem();
+        }} data-tauri-drag-region={triggerClass ? "false" : undefined} className={triggerClass ?? "inline-flex items-center rounded-md hover:bg-raised focus-visible:bg-raised"}>
         {button}
       </button>
       {floating && panel ? createPortal(panel, document.body) : panel}
@@ -121,7 +142,7 @@ export function Dropdown({ button, children, align = "left", width = 260, label,
 }
 
 /** A row of a menu. A control that isn't a MenuItem, such as the model selector's row, takes the same shape from it. */
-export const MENU_ITEM_CLASS = "w-full min-h-8 rounded-md text-left px-2.5 py-1.5 text-[12.5px] enabled:hover:bg-raised focus-visible:bg-raised disabled:text-dim flex items-center gap-2.5 [&>svg]:shrink-0";
+export const MENU_ITEM_CLASS = "w-full min-h-8 rounded-md text-left px-2.5 py-1.5 text-[13px] enabled:hover:bg-raised focus-visible:bg-raised disabled:text-dim flex items-center gap-2.5 [&>svg]:shrink-0";
 
 export function MenuItem({ onClick, children, to, danger, disabled, title, description, className, "aria-label": ariaLabel }: { onClick?: () => void; children: ReactNode; to?: string; danger?: boolean; disabled?: boolean; title?: string; description?: string; className?: string; "aria-label"?: string }) {
   const cls = `${MENU_ITEM_CLASS} ${danger ? "text-bad" : "text-fg"}${className ? ` ${className}` : ""}`;

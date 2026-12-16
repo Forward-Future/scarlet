@@ -229,8 +229,8 @@ function changeOverlapsRange(change: EditLineage | undefined, range: TimedSpot, 
 /** Seconds either side of a changed moment that final review can inspect and repair. */
 export const REVIEW_HANDLE = 3;
 
-/** Keep queue admission and the engine's removal guard on the same reviewed passages. */
-export function reviewRepairRanges(repair: NonNullable<Task["context"]["reviewRepair"]>, duration = Infinity): TimeRange[] {
+/** Keep queue admission and the engine's guard on the same reviewed passages. */
+export function reviewRepairRanges(repair: Pick<NonNullable<Task["context"]["reviewRepair"]>, "findings" | "pictureScope">, duration = Infinity): TimeRange[] {
   return repair.findings.flatMap(f => {
     // Match the finding on the reviewer's millisecond clock. Keep its handles inside
     // that exact placement, even if another use of the selected source is nearby.
@@ -339,14 +339,14 @@ function takeTurns<T extends QueueTask, C extends QueueChange>(
   // During a question, a spot alone isn't proof of independence from a whole-video request.
   // Keep checking the pair after an answer invalidates its earlier layer result.
   const asking = spotTask.state === "waiting_for_user" || whole.state === "waiting_for_user";
-  // A repair can remove footage only around its findings. Check each passage separately so
-  // an edit between findings can run. Keep the usual protection for previous saves and questions.
+  // A repair can change only the passages around its findings and the pictures playing in them. Check each
+  // separately so an edit between them can run. Keep the usual protection for previous saves and questions.
   const repair = whole.context.reviewRepair;
   if (asking && !differentLayers(spotTask, whole)) return "whole-video";
   if (repair) {
     const passages = reviewRepairRanges(repair);
     if (!spotRange.version || !passages.length) return "review-unknown";
-    for (const range of passages) {
+    for (const range of [...passages, ...repair.pictures ?? []]) {
       if (range.end < range.start) return "review-unknown";
       const conflict = rangesConflict({ ...range, version: repair.version }, spotRange, SPOT_CONFLICT_MARGIN_S, mapSpot);
       if (conflict) return conflict === "unknown" ? "review-unknown" : "review-overlap";

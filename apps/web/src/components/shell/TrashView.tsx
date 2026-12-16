@@ -231,7 +231,7 @@ export function TrashView({
             <li key={trashKey(p)} className="library-trash-row">
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="truncate font-medium text-fg" title={p.name}>{p.name}</span>
+                  <span className="truncate text-[15px] leading-[1.38] font-[550] tracking-[-.01em] text-fg" title={p.name}>{p.name}</span>
                   {p.busy && <span className="empty-trash-busy">Active jobs</span>}
                 </div>
                 <div className="trash-row-meta">

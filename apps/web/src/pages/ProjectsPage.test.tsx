@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { expectDownloadMenu } from "../../test/updateMenu";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -22,7 +23,7 @@ import { useUiStore } from "../stores/ui";
 import { ProjectsPage } from "./ProjectsPage";
 import { UploadList, useUploader } from "../components/media/UploadDropzone";
 
-it.each(["empty", "populated"])("can start a project from the %s library and creates it only on submit", async (library) => {
+it.each(["empty", "populated", "tab"])("can start a project from the %s library and creates it only on submit", async (library) => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const previous = useProjectStore.getState();
   const previousUi = useUiStore.getState();
@@ -43,12 +44,12 @@ it.each(["empty", "populated"])("can start a project from the %s library and cre
     return <p>Project workspace{search}</p>;
   }
   try {
-    await act(async () => root.render(<MemoryRouter><Routes>
+    await act(async () => root.render(<MemoryRouter initialEntries={[{ pathname: "/", state: { newProject: library === "tab" } }]}><Routes>
       <Route path="/" element={<ProjectsPage />} /><Route path="/p/:id" element={<Workspace />} />
     </Routes></MemoryRouter>));
     expect(container.querySelector(".library-first-edit") !== null).toBe(library === "empty");
     expect(button("Quick start")).toBeUndefined();
-    await act(() => button("New project").click());
+    if (library !== "tab") await act(() => button("New project").click());
     expect(container.querySelectorAll("dialog[open]")).toHaveLength(1);
     const name = container.querySelector<HTMLInputElement>("#np-name")!;
     expect(document.activeElement).toBe(name);
@@ -669,7 +670,7 @@ it("says what waits on the editor in the chat's words, with no heading over that
     // The engine counts as the project's chat does, so the row counts what waits in Needs review.
     expect([...container.querySelectorAll(".project-review")].map(el => el.textContent)).toEqual(["5 to review", "1 to review", "Nothing to review"]);
     expect(container.querySelectorAll(".review-badge")).toHaveLength(2);
-    expect([...container.querySelectorAll(".project-columns span")].map(el => el.textContent)).toEqual(["Project", "", "Format", "Size", "Last edited"]);
+    expect([...container.querySelectorAll(".project-columns span")].map(el => el.textContent)).toEqual(["Project", "", "Size", "Last edited"]);
     expect(container.textContent).not.toMatch(/needs? you/);
   } finally {
     await act(() => root.unmount());
@@ -717,7 +718,7 @@ it("says under a project's details what Scarlet is doing in it, and nothing whil
   }
 });
 
-it("shows Format and Size columns with cache breakdown and graceful fallbacks", async () => {
+it("shows a Size column with its breakdown and the format on hover, and graceful fallbacks", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const previous = useProjectStore.getState();
   const db = buildDb();
@@ -770,14 +771,13 @@ it("shows Format and Size columns with cache breakdown and graceful fallbacks", 
   try {
     await act(async () => root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>));
     const rows = [...container.querySelectorAll(".project-card")];
-    expect(rows.map(r => r.querySelector(".project-format")?.textContent)).toEqual([
-      "4K · 29.97 fps",
-      "1080p · 60 fps",
-      "2560×1600 · 24 fps",
-      "1080p · 30 fps",
+    // The frame, frame rate and aspect are on hover, over the line of facts under the name.
+    expect(rows.map(r => r.querySelector(".project-facts")?.getAttribute("title"))).toEqual([
+      "3840×2160 · 29.97 fps · 16:9",
+      "1920×1080 · 60 fps · 16:9",
+      "2560×1600 · 24 fps · custom",
+      "1080×1920 · 30 fps · 9:16",
     ]);
-    expect(rows[0]!.querySelector(".project-format")?.getAttribute("title")).toBe("3840×2160 · 29.97 fps · 16:9");
-    expect(rows[3]!.querySelector(".project-format")?.getAttribute("title")).toBe("1080×1920 · 30 fps · 9:16");
 
     expect(rows.map(r => r.querySelector(".project-size-total")?.textContent)).toEqual([
       "4.86 GB",
@@ -785,13 +785,7 @@ it("shows Format and Size columns with cache breakdown and graceful fallbacks", 
       "—",
       "—",
     ]);
-    // Cache sub-line appears only when cache is at least 1 MB; smaller caches still appear in the tooltip.
-    expect(rows.map(r => r.querySelector(".project-size-cache")?.textContent ?? null)).toEqual([
-      "1.42 GB cache",
-      null,
-      null,
-      null,
-    ]);
+    // How much of it is cache is on hover.
     expect(rows[0]!.querySelector(".project-size")?.getAttribute("title")).toBe("3.44 GB media · 1.42 GB cache");
     expect(rows[1]!.querySelector(".project-size")?.getAttribute("title")).toBe("611.9 MB media · 512 KB cache");
     expect(rows[2]!.querySelector(".project-size")?.classList.contains("is-empty")).toBe(true);
@@ -843,6 +837,9 @@ it("opens the Updates page from Projects without restarting", async () => {
     expect(shortcut().textContent).toBe("Update Scarlet 60%");
     expect(shortcut().getAttribute("aria-description")).toBe("Preparing Scarlet update · 60%");
     expect(shortcut().querySelector(".update-button-ring")).not.toBeNull();
+    await act(async () => { shortcut().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
+    expectDownloadMenu(60);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
 
     status.mockResolvedValue({ ready: revision, building: null });
     await act(async () => refreshUpdateStatus());
@@ -1111,14 +1108,19 @@ it("keeps incoming files on the local project row when a linked computer has the
   const project = { ...db.summaries[PRJ]!, name: "Local cut", poster: null };
   const here = { id: "here", name: "Laptop" };
   const studio = { id: "studio", name: "Mac Studio", online: true };
+  const spark = { id: "spark", name: "spark-fd61", online: true };
   vi.spyOn(linkedDevices, "useDeviceList").mockReturnValue({
-    view: { state: "on", device: here, peers: [studio] },
-    peers: [{ ...studio, projects: [{ ...project, name: "Studio cut" }] }], refresh: vi.fn(), error: "",
+    view: { state: "on", device: here, peers: [studio, spark] },
+    peers: [
+      { ...studio, projects: [{ ...project, name: "Studio cut" }] },
+      { ...spark, projects: [] },
+    ], refresh: vi.fn(), error: "",
   });
   const job = { projectId: PRJ, state: "sending" as const, file: 1, files: 1, sent: 20, total: 50 };
   vi.spyOn(linkedDevices, "useFileSends").mockReturnValue([
     { ...job, id: "in", source: studio.id, destination: here.id, name: "studio.mov" },
     { ...job, id: "out", destination: studio.id, name: "laptop.mov" },
+    { ...job, id: "peer", source: spark.id, destination: studio.id, remote: true, name: "spark.mov" },
   ]);
   vi.spyOn(linkedDevices, "useProjectMoves").mockReturnValue({ moves: [], reload: vi.fn() });
   vi.spyOn(api, "projects").mockResolvedValue({ projects: [project] });
@@ -1129,9 +1131,9 @@ it("keeps incoming files on the local project row when a linked computer has the
   const root = createRoot(container);
   try {
     await act(async () => root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>));
-    const progress = (name: string) => container.querySelector(`[aria-label="Open ${name}"]`)?.closest(".project-entry")?.querySelector(".file-send-head > span");
-    expect(progress("Local cut")?.textContent).toBe("Receiving studio.mov");
-    expect(progress("Studio cut")?.textContent).toBe("Sending laptop.mov");
+    const progresses = (name: string) => [...(container.querySelector(`[aria-label="Open ${name}"]`)?.closest(".project-entry")?.querySelectorAll(".file-send-head > span") ?? [])].map(el => el.textContent);
+    expect(progresses("Local cut")).toEqual(["Receiving studio.mov"]);
+    expect(progresses("Studio cut")).toEqual(["Sending laptop.mov", "Receiving spark.mov"]);
   } finally {
     await act(() => root.unmount());
     useProjectStore.setState(previous, true);

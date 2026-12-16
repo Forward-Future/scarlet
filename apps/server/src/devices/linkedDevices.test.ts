@@ -1,3 +1,4 @@
+import { seedSkillList } from "../services/skillSeed.js";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { execFileSync } from "node:child_process";
@@ -13,7 +14,7 @@ import { WebSocket } from "ws";
 import { afterEach, expect, it, onTestFailed, vi } from "vitest";
 import { createApp } from "../app.js";
 import type { Ctx } from "../context.js";
-import { ensureGraphics } from "../db.js";
+import { ensureGraphics, openDb } from "../db.js";
 import { accessToken, editorToken, publishDesktopSession } from "../auth.js";
 import { attachWebSocket } from "../ws.js";
 import { AppUpdates } from "./appUpdates.js";
@@ -596,6 +597,50 @@ function deviceRequest(local: { baseUrl: string; token: string }, path: string, 
   });
 }
 
+it("browses one shared level at a time and copies only the chosen video over the link", async () => {
+  const { laptop, studio } = await paired();
+  const { ffmpeg } = await import("../render/ffmpeg.js");
+  const { project } = await laptop.client.createProject({ name: "Selected takes" });
+  const remote = laptop.remote(studio.links);
+  const folder = await realpath(await mkdtemp(join(tmpdir(), "takes-")));
+  clean.push(() => rm(folder, { recursive: true, force: true }));
+  await mkdir(join(folder, "Interview"));
+  await writeFile(join(folder, "Notes.txt"), "private");
+  await mkdir(join(folder, ".hidden"));
+  if (process.platform !== "win32") await symlink(studio.root, join(folder, "Link"));
+  const original = join(folder, "Interview", "Selected.mp4");
+  await ffmpeg(["-f", "lavfi", "-i", "color=size=160x90:d=1", "-c:v", "libx264", "-y", original]);
+  const bytes = await readFile(original);
+  await writeFile(join(folder, "Interview", "Other.mp4"), bytes);
+  // Whole-computer browsing is on by default for same-account computers; only the local editor can change it.
+  expect((await remote.libraryMedia("root")).directories?.some(d => d.name === "Home")).toBe(true);
+  const editor = new ScarletClient({ baseUrl: studio.baseUrl, token: editorToken(studio.ctx) });
+  await expect(studio.client.updateSettings({ videoBrowsing: "off" })).rejects.toThrow();
+  await editor.updateSettings({ videoBrowsing: "folders", remoteVideoFolders: [folder] });
+  const roots = await remote.libraryMedia("root");
+  expect(JSON.stringify(roots)).not.toContain(folder);
+  const shared = roots.directories!.find(d => d.name.startsWith("takes-"))!;
+  const listing = await remote.libraryMedia(shared.id);
+  expect(listing.directories?.map(d => d.name)).toEqual(["Interview"]);
+  expect(listing.folderVideos).toEqual([]);
+  const videos = await remote.libraryMedia(listing.directories![0]!.id);
+  const selected = videos.folderVideos!.find(v => v.name === "Selected.mp4")!;
+  expect((await fetch(remote.folderVideoFrameUrl(selected.id, 320, 0))).status).toBe(200);
+  const result = await deviceRequest(laptop, "/receive", "POST", { source: studio.links.id, projectId: project.id,
+    videos: [{ source: "folder", id: selected.id, importId: crypto.randomUUID() }] });
+  expect(result.status).toBe(202);
+  await vi.waitFor(() => expect(laptop.ctx.repos.projects.listMedia(project.id).map(m => m.name)).toEqual(["Selected.mp4"]), { timeout: 10000 });
+  expect(await readFile(original)).toEqual(bytes);
+  await editor.updateSettings({ remoteVideoFolders: [] });
+  await expect(remote.libraryMedia(shared.id)).rejects.toThrow();
+  await expect(remote.checkFolderVideo(selected.id)).rejects.toThrow();
+  await editor.updateSettings({ videoBrowsing: "computer" });
+  expect((await remote.libraryMedia("root")).directories?.some(d => d.name === "Home")).toBe(true);
+  await editor.updateSettings({ videoBrowsing: "off" });
+  await expect(remote.libraryMedia("root")).rejects.toThrow();
+  await expect(remote.checkFolderVideo(selected.id)).rejects.toThrow();
+}, 20000);
+
 it.each([false, true])("keeps sending the other videos when a queued folder recording disappears (partial refresh %s)", async refresh => {
   const { laptop, studio } = await paired();
   const { ffmpeg } = await import("../render/ffmpeg.js");
@@ -818,6 +863,126 @@ it("rejects remote paths, third-party destinations and videos no longer availabl
   await studio.client.deleteProject(shoot.id);
   expect((await ask(body)).status).toBe(404);
   expect(studio.links.sends.list()).toEqual([]);
+});
+
+it("lets a linked computer pull videos directly from a third same-account computer, with progress and controls", async () => {
+  const { laptop, studio, account } = await paired();
+  const { ffmpeg } = await import("../render/ffmpeg.js");
+  const spark = await machine("Spark", account, "editor", "server");
+  await spark.links.signIn();
+  await linked(laptop.links, spark.links);
+  await linked(studio.links, spark.links);
+
+  const { project } = await studio.client.createProject({ name: "Remote cut" });
+  const { project: shoot } = await spark.client.createProject({ name: "Spark shoot" });
+  const path = join(spark.root, "camera.mp4");
+  await ffmpeg(["-f", "lavfi", "-i", "color=green:size=160x90:d=1", "-c:v", "libx264", "-y", path]);
+  spark.ctx.repos.projects.putMedia(shoot.id, {
+    id: "med_spark", name: "SparkCam.mp4", path, kind: "video", storage: "linked",
+  }, "ready");
+
+  // Reject invalid same-device requests, fourth-hop destination chaining, and unknown peers.
+  const importId = crypto.randomUUID();
+  const videos = [{ source: "project" as const, id: "med_spark", importId }];
+  expect((await deviceRequest(laptop, "/receive", "POST", { source: studio.links.id, destination: studio.links.id, projectId: project.id, videos })).status).toBe(400);
+  expect((await deviceRequest(laptop, "/receive", "POST", { source: laptop.links.id, destination: studio.links.id, projectId: project.id, videos })).status).toBe(400);
+  expect((await laptop.links.request(studio.links.id, "/videos/receive", jsonRequest({
+    source: spark.links.id, destination: spark.links.id, projectId: project.id, videos,
+  }))).status).toBe(400);
+
+  // Older destination computer returning 403 maps to an update prompt.
+  const rawRequest = laptop.links.request.bind(laptop.links);
+  const older = vi.spyOn(laptop.links, "request").mockImplementation((id, p, ...args) =>
+    id === studio.links.id && p === "/videos/receive"
+      ? Promise.resolve(new Response(null, { status: 403 }))
+      : rawRequest(id, p, ...args));
+  const upgrade = await deviceRequest(laptop, "/receive", "POST", { source: spark.links.id, destination: studio.links.id, projectId: project.id, videos });
+  expect(upgrade.status).toBe(409);
+  expect(await upgrade.json()).toMatchObject({ error: { code: "update_required", message: expect.stringContaining("Mac Studio") } });
+  older.mockRestore();
+
+  // Hold the upload open briefly so laptop can observe, pause, resume and cancel the third-party transfer.
+  const receive = studio.links.incomingSends.receive.bind(studio.links.incomingSends);
+  let hold = true;
+  vi.spyOn(studio.links.incomingSends, "receive").mockImplementation((peer, url, req) =>
+    hold && url.pathname.endsWith("/open") ? Promise.resolve(new Response(null, { status: 503 })) : receive(peer, url, req));
+  const body = { source: spark.links.id, destination: studio.links.id, projectId: project.id, videos };
+  const progress = async () => (await (await deviceRequest(laptop, "/sends")).json() as { sends: FileSend[] }).sends;
+
+  expect((await deviceRequest(laptop, "/receive", "POST", body)).status).toBe(202);
+  // Retrying with the same importId is idempotent.
+  expect((await deviceRequest(laptop, "/receive", "POST", body)).status).toBe(202);
+  const sends = await progress();
+  expect(sends).toMatchObject([{
+    source: spark.links.id, destination: studio.links.id, remote: true, projectId: project.id, name: "SparkCam.mp4", files: 1,
+  }]);
+  // The controlling laptop never owns the send itself.
+  expect(laptop.links.sends.list()).toEqual([]);
+  const id = sends[0]!.id;
+  const control = `/receive/${spark.links.id}/${id}?destination=${studio.links.id}`;
+  expect((await deviceRequest(laptop, control, "PUT", { paused: true })).status).toBe(200);
+  expect(await progress()).toMatchObject([{ id, state: "paused" }]);
+  expect((await deviceRequest(laptop, control, "PUT", { paused: false })).status).toBe(200);
+  expect((await progress())[0]?.state).not.toBe("paused");
+  expect((await deviceRequest(laptop, control, "DELETE")).status).toBe(200);
+  expect(await progress()).toEqual([]);
+  expect(spark.links.sends.list()).toEqual([]);
+
+  // Release the hold and verify the video transfers directly from Spark to Studio.
+  hold = false;
+  const deliver = { source: spark.links.id, destination: studio.links.id, projectId: project.id,
+    videos: [{ source: "project" as const, id: "med_spark", importId: crypto.randomUUID() }] };
+  expect((await deviceRequest(laptop, "/receive", "POST", deliver)).status).toBe(202);
+  await vi.waitFor(async () => {
+    expect((await studio.client.media(project.id)).media.map(m => m.name)).toEqual(["SparkCam.mp4"]);
+  }, { timeout: 10_000 });
+  await vi.waitFor(async () => expect(await progress()).toEqual([]), { timeout: 5_000 });
+
+  // Cross-owner tailnet peer cannot trigger or be targeted by a third-party pull.
+  account.tailnetEnabled = true;
+  const guest = await machine("Guest", account, "other");
+  await guest.links.signIn();
+  const studioNode = (await studio.links.view()).tailnetNodeId!;
+  const guestNode = (await guest.links.view()).tailnetNodeId!;
+  await studio.links.setApproval(guestNode, true);
+  await guest.links.setApproval(studioNode, true);
+  await linked(studio.links, guest.links);
+  const laptopNode = (await laptop.links.view()).tailnetNodeId!;
+  await laptop.links.setApproval(guestNode, true);
+  await guest.links.setApproval(laptopNode, true);
+  await linked(laptop.links, guest.links);
+  expect((await guest.links.request(studio.links.id, "/videos/receive", jsonRequest({
+    source: spark.links.id, projectId: project.id, videos: [{ source: "project", id: "med_spark", importId: crypto.randomUUID() }],
+  }))).status).toBe(403);
+  // Default whole-computer folder browsing also stays restricted to computers on the same account.
+  const guestListing = await guest.remote(studio.links).libraryMedia();
+  expect(guestListing.canBrowseFolders).toBeFalsy();
+  await expect(guest.remote(studio.links).libraryMedia("root")).rejects.toThrow();
+  expect((await guest.links.request(studio.links.id, "/api/storage/folder-videos/bv_00000000000000000000000000000000/check")).status).toBe(403);
+  expect((await guest.links.request(studio.links.id, "/videos/send", jsonRequest({
+    projectId: project.id, videos: [{ source: "folder", id: "bv_00000000000000000000000000000000", importId: crypto.randomUUID() }],
+  }))).status).toBe(403);
+  const crossSource = await deviceRequest(laptop, "/receive", "POST", {
+    source: guest.links.id, destination: studio.links.id, projectId: project.id,
+    videos: [{ source: "project", id: "med_spark", importId: crypto.randomUUID() }],
+  });
+  expect(crossSource.status).toBe(403);
+
+  // Unknown source on destination surfaces a clear message.
+  const ghost = await machine("Ghost", account, "editor");
+  await ghost.links.signIn();
+  await linked(laptop.links, ghost.links);
+  const ghostNode = (await ghost.links.view()).tailnetNodeId!;
+  account.computers.get(ghostNode)!.stop();
+  account.computers.delete(ghostNode);
+  await vi.waitFor(async () => expect((await studio.links.refresh()).peers.some(p => p.id === ghostNode)).toBe(false));
+  studio.ctx.db.prepare("DELETE FROM device_peers WHERE id=?").run(ghost.links.id);
+  const missing = await deviceRequest(laptop, "/receive", "POST", {
+    source: ghost.links.id, destination: studio.links.id, projectId: project.id,
+    videos: [{ source: "project", id: "med_spark", importId: crypto.randomUUID() }],
+  });
+  expect(missing.status).toBe(404);
+  expect(await missing.json()).toMatchObject({ error: { code: "device_missing", message: expect.stringContaining("Mac Studio isn’t connected to Ghost") } });
 });
 
 it("saves transferred videos into the peer's default video folder and lets another computer pick and import them after the original project is deleted", async () => {
@@ -1285,6 +1450,35 @@ const skillsOn=(m:{ctx:Ctx})=>
   m.ctx.repos.skills.select("coalesce(json_extract(json, '$.source'), '') != 'bundled'").map(s=>[s.id,s.name,s.version,s.content]).sort();
 const stockBroll=(m:{ctx:Ctx})=>m.ctx.repos.skills.select("name = 'b-roll'")[0]!;
 
+it("acknowledges a shared skill that became bundled on just one computer", async () => {
+  const content = "---\nname: my-style\ndescription: My style\n---\nCut tight.\n";
+  const {studio,laptop,settle,id} = await sharing(content);
+  seedSkillList(laptop.ctx, [{folder:"my-style",content}]);
+  expect(laptop.ctx.repos.skills.get(id)?.source).toBe("bundled");
+  await settle();
+  for (const m of [studio,laptop]) {
+    expect(m.links.library.status(Date.now()+60_000).peers[0]?.pending.skill).toEqual([]);
+  }
+  expect(studio.ctx.repos.skills.get(id)?.source).toBeUndefined();
+  await studio.client.updateSkill(id,{content:content+"Keep pauses.\n"});
+  expect(studio.links.library.status(Date.now()+60_000).peers[0]?.pending.skill).toEqual([id]);
+  await settle();
+  expect(laptop.ctx.repos.skills.get(id)?.content).toBe(content+"Keep pauses.\n");
+  expect(laptop.links.library.status().kinds.skill).toBe("synced");
+});
+
+it("does not acknowledge different built-in text under the same shared ID", async () => {
+  const content = "---\nname: my-style\ndescription: My style\n---\nOriginal.\n";
+  const {studio,laptop,settle,id} = await sharing(content);
+  seedSkillList(laptop.ctx,[{folder:"my-style",content}],"seed");
+  await settle();
+  expect(studio.links.library.status().kinds.skill).toBe("synced");
+  seedSkillList(laptop.ctx,[{folder:"my-style",content:content+"New default.\n"}],"seed");
+  await settle();
+  expect(studio.links.library.status().peers[0]?.pending.skill).toEqual([id]);
+  expect(studio.ctx.repos.skills.get(id)?.content).toBe(content);
+});
+
 it("combines edits made to one skill on two computers, keeping both histories",async()=>{
   const {studio,laptop,settle,id}=await sharing("Cut tight.\n\nUse blue.\n");
   await laptop.client.updateSkill(id,{content:"Cut loose.\n\nUse blue.\n"});
@@ -1299,6 +1493,28 @@ it("combines edits made to one skill on two computers, keeping both histories",a
   const revisions=()=>studio.ctx.db.prepare("SELECT kind,id,time FROM linked_assets ORDER BY id").all();
   const before=revisions(); await settle();
   expect(revisions()).toEqual(before);
+});
+
+it("reads every skill and style again only after one changes, also when another engine on the library changed it",async()=>{
+  const {studio,laptop,settle,id}=await sharing("Cut tight.\n");
+  await settle();
+  const reads=[vi.spyOn(studio.ctx.repos.skills,"select"),vi.spyOn(studio.ctx.repos.styleGuides,"select")];
+  await settle(); studio.links.library.status();
+  expect(reads.map(read=>read.mock.calls.length)).toEqual([0,0]);
+  const other=openDb(join(studio.root,"scarlet.db"));
+  other.prepare("UPDATE skills SET json=json_set(json,'$.content',?) WHERE id=?").run("Cut loose.\n",id);
+  other.close();
+  await settle();
+  expect(laptop.ctx.repos.skills.get(id)?.content).toBe("Cut loose.\n");
+  // An edit that is undone after it was read, and the edit made next.
+  const skill=studio.ctx.repos.skills.get(id)!;
+  expect(()=>studio.ctx.db.transaction(()=>{
+    studio.ctx.repos.skills.put({...skill,content:"Never cut.\n"}); studio.links.library.status();
+    throw new Error("undone");
+  })()).toThrow("undone");
+  studio.ctx.repos.skills.put({...skill,content:"Cut twice.\n"});
+  await settle();
+  expect(laptop.ctx.repos.skills.get(id)?.content).toBe("Cut twice.\n");
 });
 
 it("keeps the newer wording when both computers changed the same line, and asks on both until it is settled on one",async()=>{
@@ -4039,4 +4255,160 @@ it("queues a linked folder copy before checking a large private duplicate and se
     expect(laptop.ctx.repos.projects.importedMedia(project.id, video.importId)).toBeFalsy();
   } finally { gate.resolve(); await reply; }
   await vi.waitFor(() => expect(laptop.ctx.repos.projects.importedMedia(project.id, video.importId)?.hash).toBe(hash), { timeout: 10_000 });
+});
+
+it("lets only a local editor manage a Scarlet Server over the same account", async () => {
+  const account = new Account();
+  account.approve = true;
+  const server = await machine("Server", account);
+  server.ctx.options.managedServer = true;
+  await writeFile(join(server.root, "server-status.json"), JSON.stringify({ automatic: true, phase: "ready" }));
+  const computer = await machine("Editor", account);
+  await server.links.signIn();
+  await computer.links.signIn();
+  await linked(server.links, computer.links);
+  expect((await computer.links.view()).peers[0]?.managedServer).toBe(true);
+  const editor = { baseUrl: computer.baseUrl, token: editorToken(computer.ctx) };
+  const path = "/server/" + server.links.id;
+  expect((await deviceRequest(computer, path)).status).toBe(403);
+  expect((await deviceRequest(computer, "/server-candidates")).status).toBe(403);
+  expect((await deviceRequest(computer, "/install-server", "POST", { host: "server" })).status).toBe(403);
+  expect((await deviceRequest(editor, "/install-server", "POST", { host: "-V" })).status).toBe(400);
+  expect(await (await deviceRequest(editor, path)).json()).toMatchObject({ automatic: true, phase: "ready", renders: 0 });
+  expect((await deviceRequest(editor, path, "POST", { action: "other" })).status).toBe(400);
+  expect((await deviceRequest(editor, path, "POST", { action: "restart" })).status).toBe(200);
+  expect(await readFile(join(server.root, "server-action"), "utf8")).toBe("restart");
+  expect((await deviceRequest(editor, path, "POST", { action: "manual" })).status).toBe(409);
+});
+
+it("keeps server management private even after allowing another owner to edit projects", async () => {
+  const { local, other, here, change, fromOther } = await discovered();
+  local.ctx.options.managedServer = true;
+  await local.links.refresh();
+  await other.links.refresh();
+  await other.links.setApproval(here.node, true);
+  expect((await change(true)).ok).toBe(true);
+  await linked(local.links, other.links);
+  expect((await fromOther("/server", "restart")).status).toBe(403);
+  expect((await fromOther("/app-update/restart", { ready: "1.2.3" })).status).toBe(403);
+  expect((await fromOther("/app-update/check", {})).status).toBe(403);
+  expect((await fromOther("/api/devices/install-server", { host: "server" })).status).toBe(403);
+});
+
+const sharedAgent = { id: "gemini" as const, installed: true, loggedIn: true, models: ["sample-model"] };
+async function sharedPair() {
+  const { studio, laptop } = await paired();
+  const { host } = await laptop.client.registerHost({ name: "Laptop", platform: "test", agents: [sharedAgent] });
+  const claim = () => laptop.client.request<{ task: { id: string; startedAt: string; modelRun: string } | null }>(
+    "POST", "/hosts/" + host.id + "/claim", { linkedModels: true, agents: ["gemini"], checkAgents: [] });
+  expect((await claim()).task).toBeNull();
+  await vi.waitFor(async () => expect((await studio.client.hosts()).hosts[0]?.agents).toEqual([sharedAgent]));
+  const chatModel = { agent: sharedAgent.id, model: "sample-model" };
+  const { project } = await studio.client.createProject({ name: "Interview", chatModel });
+  const ask = () => studio.client.createTask(project.id, { kind: "edit", ...chatModel, instruction: "Describe the video", context: {} });
+  return { studio, laptop, project, chatModel, ask, claim, host };
+}
+
+it("runs a shared model on the signed-in computer with prompt, tools, heartbeat and completion at the project", async () => {
+  const { studio, laptop, project, ask, claim, host } = await sharedPair();
+  const { task } = await ask();
+  const taken = await vi.waitFor(async () => {
+    const { task: run } = await claim();
+    expect(run?.id).toBe(task.id);
+    return run!;
+  });
+  expect((await claim()).task).toBeNull();
+  const worker = new ScarletClient({ baseUrl: laptop.baseUrl + "/api/model-runs/" + taken.modelRun, token: laptop.token });
+  expect((await worker.taskPrompt(task.id)).instruction).toContain("Describe the video");
+  await worker.settings();
+  const tools = worker.forProject(project.id, { taskId: task.id, startedAt: taken.startedAt });
+  expect((await tools.task(task.id, "none")).checksTaskAttempts).toBe(true);
+  expect((await tools.project(project.id)).project.name).toBe("Interview");
+  await expect(worker.project("prj_other")).rejects.toMatchObject({status:403});
+  await expect(worker.registerHost({name:"Other",platform:"test",agents:[]})).rejects.toMatchObject({status:403});
+  expect((await laptop.client.heartbeat(host.id, [sharedAgent], [task.id])).cancelled).toEqual([]);
+  await worker.completeTask(task.id, { state: "done", summary: "Finished", ifStartedAt: taken.startedAt });
+  expect(studio.ctx.repos.tasks.get(task.id)?.state).toBe("done");
+  expect(laptop.ctx.repos.tasks.get(task.id)).toBeNull();
+  await expect(worker.taskPrompt(task.id)).rejects.toThrow();
+});
+
+it("prefers a local sign-in over a shared model and keeps the project choice through sign-out", async () => {
+  const { studio, laptop, project, ask, claim, host, chatModel } = await sharedPair();
+  const { host: local } = await studio.client.registerHost({ name:"Studio", platform:"test", agents:[sharedAgent] });
+  const { task } = await ask();
+  await laptop.client.heartbeat(host.id, [sharedAgent], []);
+  expect((await claim()).task).toBeNull();
+  expect(claimTask(studio.ctx, local)?.id).toBe(task.id);
+  await laptop.client.heartbeat(host.id, [], []);
+  expect((await studio.client.hosts()).hosts.map(h => h.id)).toEqual([local.id]);
+  expect((await studio.client.project(project.id)).project.chatModel).toEqual(chatModel);
+});
+
+it("excludes approved computers with other owners from shared models", async () => {
+  const { local, other, here, change, fromOther } = await discovered();
+  await local.links.refresh();
+  await other.links.refresh();
+  await other.links.setApproval(here.node, true);
+  expect((await change(true)).ok).toBe(true);
+  await linked(local.links, other.links);
+  for (const path of ["/models/offer", "/models/claim", "/models/wake", "/models/refresh", "/models/run/example"])
+    expect((await fromOther(path, {})).status).toBe(403);
+});
+
+it("delivers a shared model request through the server worker and its project-scoped tools", async () => {
+  const { AgentHost } = await import("@scarlet/agent");
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Remote project" });
+  const seen: string[] = [];
+  const worker = new AgentHost({
+    client: laptop.client, config: { server: laptop.baseUrl, token: laptop.token, name: "Worker" },
+    workRoot: join(laptop.root, "worker"), env: {}, log: () => {}, ws: false, mcpCliPath: "fixture",
+    detect: async () => [sharedAgent], claimWaitSeconds: 1, idlePollMs: 20,
+    runner: async ({ mcp, model, instruction }) => {
+      const client = new ScarletClient({ baseUrl: mcp.env.SCARLET_SERVER!, token: mcp.env.SCARLET_TOKEN! });
+      const tools = client.forProject(project.id, { taskId: mcp.env.SCARLET_TASK!, startedAt: mcp.env.SCARLET_TASK_STARTED_AT! });
+      seen.push((await tools.project(project.id)).project.name, model!, instruction);
+      return { ok: true, summary: "Answered" };
+    },
+  });
+  const started = worker.start();
+  try {
+    await vi.waitFor(async () => expect((await studio.client.hosts()).hosts.length).toBe(1), { timeout: 3000 });
+    const { task } = await studio.client.createTask(project.id, { kind: "edit", agent: "gemini", model: "sample-model",
+      instruction: "Describe this project", context: { evidenceOnly: true } });
+    await vi.waitFor(() => expect(studio.ctx.repos.tasks.get(task.id)?.state).toBe("done"), { timeout: 5000 });
+    expect(seen.slice(0, 2)).toEqual(["Remote project", "sample-model"]);
+    expect(seen[2]).toContain("Describe this project");
+  } finally {
+    await worker.stop();
+    await started;
+  }
+});
+
+it("stops a shared model on cancellation and rejects commands from the old attempt", async () => {
+  const { studio, laptop, claim, ask, host, project } = await sharedPair();
+  const { task } = await ask();
+  await laptop.client.heartbeat(host.id, [sharedAgent], []);
+  const { task: run } = await claim();
+  expect(run?.id).toBe(task.id);
+  const worker = new ScarletClient({ baseUrl: laptop.baseUrl + "/api/model-runs/" + run!.modelRun, token: laptop.token });
+  const stale = worker.forProject(project.id, { taskId: task.id, startedAt: "2020-01-01T00:00:00.000Z" });
+  await expect(stale.project(project.id)).rejects.toMatchObject({ status: 403 });
+  await studio.client.cancelTask(task.id);
+  expect((await laptop.client.heartbeat(host.id, [sharedAgent], [task.id])).cancelled).toContain(task.id);
+  await expect(worker.updateProject(project.id, { name: "Late write" })).rejects.toThrow();
+  expect((await studio.client.project(project.id)).project.name).toBe("Interview");
+});
+
+it("restores a shared model when the signed-in computer comes back without changing the project", async () => {
+  const { studio, laptop, host, project, chatModel } = await sharedPair();
+  await laptop.client.heartbeat(host.id, [], []);
+  expect((await studio.client.hosts()).hosts).toEqual([]);
+  expect((await studio.client.project(project.id)).project.chatModel).toEqual(chatModel);
+  await laptop.client.heartbeat(host.id, [sharedAgent], []);
+  expect((await studio.client.hosts()).hosts[0]?.agents).toEqual([sharedAgent]);
+  await studio.links.signOut();
+  expect((await studio.client.hosts()).hosts).toEqual([]);
+  expect((await studio.client.project(project.id)).project.chatModel).toEqual(chatModel);
 });
