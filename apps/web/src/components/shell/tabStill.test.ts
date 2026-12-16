@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { tabLoading } from "./tabLoading";
 import { TabCover, takeStill } from "./tabStill";
 
 let editor: HTMLElement, slot: HTMLElement, tools: HTMLElement;
@@ -61,7 +62,7 @@ it("covers the live editor until its project and pictures are there, then puts i
   editor.querySelector(".list")!.scrollTop = 120;
   const still = takeStill(editor, tools)!;
   const cover = new TabCover();
-  cover.show(slot, tools, still, true);
+  cover.show(slot, tools, still);
   expect(covered()).toBe(true);
   expect([tools.style.width, tools.style.height]).toEqual(["314px", "36px"]);
 
@@ -84,7 +85,7 @@ it("covers the live editor until its project and pictures are there, then puts i
 
 it("doesn't hold up a tab where Scarlet keeps writing, or one that never gets its pictures", async () => {
   const cover = new TabCover();
-  cover.show(slot, tools, takeStill(editor, tools)!, true);
+  cover.show(slot, tools, takeStill(editor, tools)!);
   cover.settle(() => true);
   let passed = 0;
   for (; covered() && passed < 5000; passed += 50) { page().append("word "); await frame(50); }
@@ -93,7 +94,7 @@ it("doesn't hold up a tab where Scarlet keeps writing, or one that never gets it
 
   page().innerHTML = `<img src="never.jpg">`;
   const never = page().querySelector("img")!;
-  cover.show(slot, tools, takeStill(editor, tools)!, true);
+  cover.show(slot, tools, takeStill(editor, tools)!);
   sized(never);
   Object.defineProperty(never, "complete", { value: false });
   cover.settle(() => true);
@@ -109,17 +110,66 @@ it("shows the live editor at once when they press something in it or its project
   tab.className = "project-tabs";
   document.body.append(tab);
 
-  cover.show(slot, tools, still, true);
+  cover.show(slot, tools, still);
   cover.settle(() => false);
   tab.dispatchEvent(new Event("pointerdown", { bubbles: true }));
   expect(covered()).toBe(true);
   page().dispatchEvent(new Event("pointerdown", { bubbles: true }));
   expect(covered()).toBe(false);
 
-  cover.show(slot, tools, still, false);
-  expect(slot.hasAttribute("data-other")).toBe(true);
+  cover.show(slot, tools, still);
   cover.settle(() => undefined);
   await frame();
   expect(covered()).toBe(false);
-  expect(slot.hasAttribute("data-other")).toBe(false);
+});
+
+it("loads where the sidebar, picture and timeline are about to be", () => {
+  page().innerHTML = `<aside class="simple-rail"></aside><div class="timeline-panel"></div>`;
+  sized(page().querySelector(".simple-rail")!, 320, 600);
+  sized(page().querySelector(".timeline-panel")!, 480, 158);
+  const sizes = (blocks: HTMLElement) => ["--rail", "--timeline", "--aspect"].map(name => blocks.style.getPropertyValue(name));
+  expect(sizes(tabLoading(editor, tools, 0.5625).editor[0]!)).toEqual(["320px", "158px", "0.5625"]);
+  // The editor is closed while a tab on another computer opens. The next one picked goes by what was there.
+  page().innerHTML = "";
+  expect(sizes(tabLoading(editor, tools).editor[0]!)).toEqual(["320px", "158px", String(16 / 9)]);
+});
+
+it("loads for as long as the project takes, then gives way once it is ready or soon after it is there", async () => {
+  const cover = new TabCover();
+  let opened: boolean | undefined = false;
+  const load = () => {
+    opened = false;
+    cover.show(slot, tools, tabLoading(editor, tools), true);
+    cover.settle(() => opened);
+  };
+  load();
+  expect([slot.hasAttribute("data-loading"), editor.hasAttribute("data-covered")]).toEqual([true, true]);
+  expect([tools.style.width, tools.style.height]).toEqual(["314px", "36px"]);
+  for (let i = 0; i < 100; i++) await frame(100);
+  // What is under it until the project is there is another tab, or nothing.
+  document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  expect(covered()).toBe(true);
+  opened = true;
+  for (let i = 0; i < 6; i++) await frame();
+  expect(covered()).toBe(false);
+  expect([slot.hasAttribute("data-loading"), editor.hasAttribute("data-covered")]).toEqual([false, false]);
+  expect([tools.style.width, tools.childElementCount]).toEqual(["", 1]);
+
+  // One picture that never comes doesn't keep the rest from view.
+  page().innerHTML = `<img src="never.jpg">`;
+  sized(page().querySelector("img")!);
+  Object.defineProperty(page().querySelector("img"), "complete", { value: false });
+  load();
+  opened = true;
+  let passed = 0;
+  for (; covered() && passed < 5000; passed += 50) await frame(50);
+  expect(passed).toBeGreaterThan(1000);
+  expect(passed).toBeLessThan(1500);
+
+  // The project can't open.
+  load();
+  await frame();
+  opened = undefined;
+  await frame();
+  expect(covered()).toBe(false);
 });

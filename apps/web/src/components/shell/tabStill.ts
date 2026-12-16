@@ -80,21 +80,21 @@ export function takeStill(editor: Element, tools?: Element | null): TabStill | u
   return { editor: editorCopies, tools: toolCopies, toolsSize: { width, height }, fit, scrolled };
 }
 
-/** How long a tab may take to catch up with its still, and how long the tab being left may stand in for one never opened here. */
-const OWN_MS = 2500, OTHER_MS = 700;
+/** How long a tab may take to catch up with its still, and how long one that is open may keep its loading blocks. */
+const STILL_MS = 2500, LOADING_MS = 1200;
 /** Frames without a change before the live editor counts as ready. One where Scarlet is writing never stops changing. */
 const QUIET_FRAMES = 3, BUSY_MS = 600;
 
-/** Shows a still over the live editor until it has caught up. */
+/** Shows a still, or a tab's loading blocks (tabLoading.ts), over the live editor until it has caught up. */
 export class TabCover {
-  private shown?: { slot: HTMLElement; tools?: HTMLElement | null; still: TabStill; own: boolean };
+  private shown?: { slot: HTMLElement; tools?: HTMLElement | null; still: TabStill; loading: boolean };
   private stop?: () => void;
 
-  /** Whether what is on screen is a still, which is no picture to take one of. */
+  /** Whether what is on screen is a cover, which is no picture to take a still of. */
   get up() { return !!this.shown; }
 
-  /** `own`: the still is of the tab being opened, not of the one it is opened from. */
-  show(slot: HTMLElement, tools: HTMLElement | null | undefined, still: TabStill, own: boolean) {
+  /** `loading`: the tab has no still, and these are the blocks in its place. */
+  show(slot: HTMLElement, tools: HTMLElement | null | undefined, still: TabStill, loading = false) {
     this.stop?.();
     if (this.shown?.still !== still) {
       this.clear();
@@ -113,13 +113,10 @@ export class TabCover {
       for (const { copy, left, top } of still.scrolled) copy.scrollTo({ left, top, behavior: "instant" });
     }
     slot.inert = true;
-    slot.toggleAttribute("data-other", !own);
-    this.shown = { slot, tools, still, own };
-  }
-
-  /** The tab on screen stands in for the one being opened. */
-  hold() {
-    if (this.shown) this.show(this.shown.slot, this.shown.tools, this.shown.still, false);
+    slot.toggleAttribute("data-loading", loading);
+    // Not left to `:has()` in the styles: WebKit can be a frame late to it, with the cover over the tabs until then.
+    slot.parentElement?.setAttribute("data-covered", "");
+    this.shown = { slot, tools, still, loading };
   }
 
   /** The live editor is under the still now. `opened` says when its project is there, or `undefined` once it won't be. */
@@ -128,7 +125,7 @@ export class TabCover {
     const editor = shown?.slot.parentElement;
     this.stop?.();
     if (!shown || !editor) return;
-    const { slot, own, still } = shown;
+    const { slot, loading, still } = shown;
     let quiet = 0, placed = false, frame = 0;
     let since = performance.now(), there = false;
     const changes = new MutationObserver(() => { quiet = 0; });
@@ -137,11 +134,13 @@ export class TabCover {
       const state = opened();
       if (state && !there) {
         there = true;
-        if (!own) since = performance.now();
+        if (loading) since = performance.now();
       }
-      if (state === undefined || performance.now() - since > (own ? OWN_MS : OTHER_MS)) return this.lift();
+      // Under the blocks is another tab, or nothing, for as long as the project takes to come.
+      const late = loading ? there && performance.now() - since > LOADING_MS : performance.now() - since > STILL_MS;
+      if (state === undefined || late) return this.lift();
       if (state && (++quiet > QUIET_FRAMES || performance.now() - since > BUSY_MS) && picturesIn(editor, slot)) {
-        if (placed || !own) return this.lift();
+        if (placed || loading) return this.lift();
         // Its lists go back first, and draw the rows that brings in.
         placed = true;
         quiet = 0;
@@ -152,6 +151,7 @@ export class TabCover {
     frame = requestAnimationFrame(look);
     // The editor got to work already: what they press has to be what they see.
     const touched = (event: Event) => {
+      if (loading && !there) return;
       if (!(event.target instanceof Element && event.target.closest(".project-tabs"))) this.lift();
     };
     const touches = ["pointerdown", "wheel", "keydown"] as const;
@@ -182,7 +182,8 @@ export class TabCover {
     if (!shown) return;
     shown.slot.replaceChildren();
     shown.slot.inert = false;
-    shown.slot.removeAttribute("data-other");
+    shown.slot.removeAttribute("data-loading");
+    shown.slot.parentElement?.removeAttribute("data-covered");
     if (shown.tools) {
       shown.tools.querySelector(":scope > .project-tab-tools-still")?.remove();
       shown.tools.style.width = shown.tools.style.height = "";

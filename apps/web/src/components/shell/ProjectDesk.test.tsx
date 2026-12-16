@@ -695,7 +695,7 @@ it("shows a tab as it was left in the frame it is picked, before its project is 
   await act(async () => {
     (tabs()[0] as HTMLButtonElement).click();
     await Promise.resolve();
-    seen.push([useProjectStore.getState().current?.id, still().querySelector("output")?.textContent, still().hasAttribute("data-other")]);
+    seen.push([useProjectStore.getState().current?.id, still().querySelector("output")?.textContent, still().hasAttribute("data-loading")]);
   });
   const name = (await api.workspace(first!.id)).project.name;
   expect(seen).toEqual([[second!.id, name, false]]);
@@ -705,18 +705,23 @@ it("shows a tab as it was left in the frame it is picked, before its project is 
   expect(container.querySelector("output")?.textContent).toContain(name);
 });
 
-it("keeps the tab they were on in view, out of reach, until one never opened here is ready", async () => {
+it("shows a tab never opened here loading, in the frame it is picked, until it is ready", async () => {
   const [first, second] = await open(2);
   laidOut();
   const detail = await act(async () => api.workspace(second!.id));
-  const shown = container.querySelector("output")!.textContent;
   let finish!: (value: typeof detail) => void;
   vi.spyOn(api, "workspace").mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
-  await click(tabs()[1]);
+  const loading = () => still().querySelector<HTMLElement>(".tab-loading");
+  await act(async () => {
+    (tabs()[1] as HTMLButtonElement).click();
+    await Promise.resolve();
+    // Nothing of the tab it was picked from is left on screen, in the video's own shape.
+    expect(loading()?.style.getPropertyValue("--aspect")).toBe(String(second!.settings.width / second!.settings.height));
+    expect(still().textContent!.trim()).toBe("");
+  });
   await eventually(() => expect(api.workspace).toHaveBeenCalled());
   expect(tabs()[1]?.getAttribute("aria-selected")).toBe("true");
-  expect(still().querySelector("output")?.textContent).toBe(shown);
-  expect(still().hasAttribute("data-other")).toBe(true);
+  expect(loading()).toBeTruthy();
   await act(async () => finish(detail));
   await opened(second!.id);
   await lifted();
@@ -727,6 +732,40 @@ it("keeps the tab they were on in view, out of reach, until one never opened her
   expect(tabs()[1]?.getAttribute("aria-selected")).toBe("true");
   expect(useProjectStore.getState().current?.id).toBe(second!.id);
   expect(first!.id).not.toBe(second!.id);
+});
+
+it("shows a second tab loading as its row arrives, but not the one left when the row goes, which is still there", async () => {
+  const [first, second] = await open();
+  laidOut();
+  await click(addProject());
+  const seen = await act(async () => {
+    byText("Second")!.click();
+    await Promise.resolve();
+    return [!!still().querySelector(".tab-loading"), useProjectStore.getState().current?.id];
+  });
+  expect(seen).toEqual([true, first!.id]);
+  await opened(second!.id);
+  await lifted();
+  expect(tabs()).toHaveLength(2);
+
+  const covers: number[] = [];
+  const watch = new MutationObserver(() => covers.push(still().childElementCount));
+  watch.observe(still(), { childList: true });
+  await closeTab(1);
+  await opened(first!.id);
+  watch.disconnect();
+  expectNoTabRow();
+  expect(covers).toEqual([]);
+});
+
+it("stops loading once a computer is slow to answer, so the way back to Projects is in reach", async () => {
+  const { land } = await onTheWayToStudio({ pick: async () => { laidOut(); await click(tabs()[1]); } });
+  vi.spyOn(api, "workspace").mockReturnValue(new Promise(() => {}));
+  computer.active = "22222222-2222-3333-4444-555555555555";
+  await land();
+  expect(still().querySelector(".tab-loading")).toBeTruthy();
+  await lifted();
+  expect(container.querySelector(".remote-reconnect-card a")?.textContent).toBe("Go to Projects");
 });
 
 it("closes the editor and lets its saves in before it opens a tab on another computer, without loading the window again", async () => {

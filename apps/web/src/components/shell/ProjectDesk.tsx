@@ -29,6 +29,7 @@ import { ProjectDeskContext, type RailStatus } from "./ProjectDeskContext";
 import { LibraryOpen, type openFromLibrary } from "./openFromLibrary";
 import { ProjectLayout } from "./ProjectLayout";
 import { ProjectTabs } from "./ProjectTabs";
+import { tabLoading } from "./tabLoading";
 import { stillFit, TabCover, takeStill } from "./tabStill";
 import "./project-desk.css";
 
@@ -169,7 +170,7 @@ function Projects({ tabbed }: { tabbed: boolean }) {
   const closing = useRef<string | undefined>(undefined);
   /** The tab closed last while it was on screen, and where it was in the row. */
   const closed = useRef<{ tab: ProjectTab; index: number }>(undefined);
-  // A picked tab shows a still at once, and opens once that is on screen (tabStill.ts).
+  // A picked tab shows a still or loads at once, and opens once that is on screen (tabStill.ts, tabLoading.ts).
   const [cover] = useState(() => new TabCover());
   const slot = useRef<HTMLDivElement>(null);
   const [picked, setPicked] = useState<string>();
@@ -257,17 +258,22 @@ function Projects({ tabbed }: { tabbed: boolean }) {
 
   const [playerToolsHost, setPlayerToolsHost] = useState<HTMLDivElement | null>(null);
   const showTabs = !grid && tabs.length > 1;
-  /** Puts the picked tab on screen as it was left. One not opened here yet leaves the tab it was picked from there until it is ready. */
-  function showStill(tab: ProjectTab) {
+  /**
+   * Puts the picked tab on screen as it was left, or loading if it hasn't been opened here yet. `moves`: the editor
+   * changes size with it, so no still fits.
+   */
+  function showTab(tab: ProjectTab, moves = false) {
     const editor = slot.current?.parentElement;
-    if (!editor || covered) return false;
-    const still = cover.up || left === key ? undefined : takeStill(editor, playerToolsHost);
-    if (still && project && !closing.current) cache.forProject(id).still = still;
-    const own = openedElsewhere(tab.id, tab.device) ? undefined : cache.peek(tab.id)?.still;
-    if (own?.fit === stillFit(editor)) cover.show(slot.current!, playerToolsHost, own, true);
-    else if (still) cover.show(slot.current!, playerToolsHost, still, false);
-    else cover.hold();
-    return cover.up;
+    const fit = editor && !covered && stillFit(editor);
+    if (!editor || !fit) return false;
+    if (project && !cover.up && left !== key && !closing.current) cache.forProject(id).still = takeStill(editor, playerToolsHost);
+    const own = moves || openedElsewhere(tab.id, tab.device) ? undefined : cache.peek(tab.id)?.still;
+    if (own?.fit === fit) cover.show(slot.current!, playerToolsHost, own);
+    else {
+      const shape = tab.settings && tab.settings.width / tab.settings.height;
+      cover.show(slot.current!, playerToolsHost, tabLoading(editor, playerToolsHost, shape || undefined), true);
+    }
+    return true;
   }
 
   /** The tab goes back to being the one on screen. */
@@ -276,10 +282,12 @@ function Projects({ tabbed }: { tabbed: boolean }) {
     setLeft(undefined);
     cover.settle(() => {
       const { current, status, trashedProject } = useProjectStore.getState();
+      // A computer that is slow to answer says so, with a way back to Projects.
+      if (slot.current?.parentElement?.querySelector(".remote-reconnect-card")) return undefined;
       return current?.id === id || (status === "error" || trashedProject?.id === id ? undefined : false);
     });
   };
-  // Its live editor is under the still from this paint on.
+  // Its live editor is under the cover from this paint on.
   useLayoutEffect(settle, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   /**
    * The tab on its way stays shut: the editor went back, or somewhere else, before it opened. Everything is as it was
@@ -308,7 +316,7 @@ function Projects({ tabbed }: { tabbed: boolean }) {
   }
   /** The editor closed for another tab opens again as it was left. */
   async function comeBack() {
-    if (active) showStill(active);
+    if (active) showTab(active);
     // Its page can come back from an effect, where React can't render at once.
     await Promise.resolve();
     // A link into the project says itself where to go.
@@ -358,8 +366,9 @@ function Projects({ tabbed }: { tabbed: boolean }) {
       remember();
     }
     const nextTabs = open.some(t => t.key === tab.key) ? open : [...open, tab];
-    // The tab row comes with a second tab and goes with it, which moves the editor.
-    const still = inPlace && tab.key !== key && grid === showGrid && (grid || showTabs === nextTabs.length > 1) && showStill(tab);
+    // The tab row comes with a second tab and goes with it, which moves the editor. A project kept from before opens at once there.
+    const moves = !grid && showTabs !== nextTabs.length > 1;
+    const shown = inPlace && tab.key !== key && grid === showGrid && !(moves && cache.peek(tab.id)?.workspace) && showTab(tab, moves);
     const nextVisible = gridTabs(nextTabs, tab.key, visibleKeys).map(t => t.key);
     change({ tabs: nextTabs, places, grid: showGrid, visible: nextVisible,
       fromGrid: !showGrid && (grid || saved.fromGrid) });
@@ -374,7 +383,7 @@ function Projects({ tabbed }: { tabbed: boolean }) {
       else if (tab.device !== device) void changeComputer(tab, address);
       else if (tab.key !== key || !showGrid) void navigate(address, { replace: replace || tab.key === key });
     };
-    if (!still) return go();
+    if (!shown) return go();
     setPicked(tab.key);
     leaving.current = { to: tab.key, stop: afterPaint(go) };
   }
