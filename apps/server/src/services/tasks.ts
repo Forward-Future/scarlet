@@ -454,21 +454,34 @@ function fastEditFailure(task: Task): boolean {
     && (task.workedMs ?? Infinity) <= FAST_FAILURE_MS;
 }
 
+// A hung or crashed worker may have run for minutes before failing. Protect the rest of
+// the queue only after consecutive failures of the same kind without saved edits.
+function workerFailure(task: Task) {
+  if (task.state !== "failed" || task.interrupted || !task.startedAt || task.changeIds.length) return;
+  const reason = taskFailureReason(task);
+  if (reason === "timeout" || reason === "crashed" || reason === "agent_not_signed_in") return reason;
+}
+
 function holdFailingQueue(ctx: Ctx, task: Task) {
-  if (!isProjectEditTask(task) || !fastEditFailure(task)) return;
+  if (!isProjectEditTask(task)) return;
+  const failure = workerFailure(task);
+  if (!failure && !fastEditFailure(task)) return;
   const selection = `project_id = ? AND agent = ? AND kind IN ${PROJECT_EDIT_KINDS} AND json_extract(json, '$.model') IS ?`;
   const args = [task.projectId, task.agent, task.model];
   const waiting = ctx.repos.tasks.select(`state = 'queued' AND ${selection}
     AND json_extract(json, '$.startedAt') IS NULL AND json_extract(json, '$.heldAfterFailures') IS NULL`, args);
   if (!waiting.length) return;
   // Completion and the hold share the claim lock. Read finish order, since parallel requests can end out of order.
-  const since = new Date(Date.parse(task.finishedAt!) - FAILURE_WINDOW_MS).toISOString();
+  const windowMs = failure ? 30 * 60_000 : FAILURE_WINDOW_MS;
+  const since = new Date(Date.parse(task.finishedAt!) - windowMs).toISOString();
   const recent = ctx.repos.tasks.select(`state IN ('failed', 'done', 'cancelled') AND ${selection}
     AND json_extract(json, '$.finishedAt') >= ?`, [...args, since],
     `json_extract(json, '$.finishedAt') DESC, rowid DESC LIMIT ${FAILURE_COUNT}`);
-  if (recent.length !== FAILURE_COUNT || !recent.every(fastEditFailure)) return;
+  if (recent.length !== FAILURE_COUNT) return;
+  const rapid = recent.every(t => fastEditFailure(t) && Date.parse(t.finishedAt!) >= Date.parse(task.finishedAt!) - FAILURE_WINDOW_MS);
+  if (!rapid && !(failure && recent.every(t => workerFailure(t) === failure))) return;
   for (const queued of waiting) saveTask(ctx, { ...queued, heldAfterFailures: true });
-  ctx.db.afterCommit(() => ctx.log(`[task] queue_paused project=${logId(task.projectId)} reason=rapid_failures count=${waiting.length}`));
+  ctx.db.afterCommit(() => ctx.log(`[task] queue_paused project=${logId(task.projectId)} reason=${rapid ? "rapid_failures" : failure} count=${waiting.length}`));
 }
 
 export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, deferredSuggestion?: string, prepared?: ReviewProjection): Task {

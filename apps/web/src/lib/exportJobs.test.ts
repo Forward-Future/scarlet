@@ -457,6 +457,21 @@ it("records that a failure was shown, once, and leaves any other state alone", a
   expect(job()).toEqual({ phase: "done", path: DESTINATION.path, context: "c" });
 });
 
+it.each([408, 429, 500, 502, 503, 504])("resumes a temporary %s transfer failure without rendering again", async status => {
+  render = { ...render, state: "done", progress: 1 };
+  asked.save.mockRejectedValueOnce(`The engine could not deliver the file (${status} Temporary)`).mockResolvedValue(DESTINATION.path);
+  vi.useFakeTimers();
+  try {
+    const saving = exportFile(project, video);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(asked.save).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(600);
+    await saving;
+    expect(asked.save).toHaveBeenCalledTimes(2);
+    expect(job()).toMatchObject({ phase: "done", path: DESTINATION.path });
+  } finally { vi.useRealTimers(); }
+});
+
 it("saves the file again when the engine went away under the save, and shows a failure that isn't the engine's", async () => {
   render = { ...render, state: "done", progress: 1 };
   // The engine restarted while the file was read: it is gone for one ask, then back with the render under its id.

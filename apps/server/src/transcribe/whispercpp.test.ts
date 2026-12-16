@@ -706,6 +706,34 @@ it("gives up the GPU build's helper only as a run would: once the CPU build has 
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+it("recovers a Windows CPU crash with one thread and the same word timings", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-whisper-cpu-"));
+  try {
+    const binary = "bundled-recovery/whisper-cli.exe";
+    vi.spyOn(whisperWorker, "transcribe").mockRejectedValue(new FfmpegError("access violation", [], ""));
+    const calls: string[][] = [];
+    vi.spyOn(ffmpeg, "run").mockImplementation(async (_, args) => {
+      calls.push(args);
+      const output = args[args.indexOf("-of") + 1] + ".json";
+      if (calls.length === 1) {
+        await writeFile(output, "{");
+        throw new FfmpegError("whisper-cli.exe exited with code 3221225477", [], "");
+      }
+      await expect(readFile(output)).rejects.toMatchObject({ code: "ENOENT" });
+      const word = { text: " Hello", offsets: { from: 120, to: 640 } };
+      await writeFile(output, JSON.stringify({ transcription: [{ ...word, tokens: [word] }] }));
+      return Buffer.alloc(0);
+    });
+    const provider = new WhisperCppProvider({ binary, model: "model.bin", serve: true });
+    const result = await provider.transcribeWav("test.wav", dir, undefined, "en", "Hello");
+    expect(result.segments[0]?.words).toMatchObject([{ text: "Hello", start: 0.12, end: 0.64 }]);
+    expect(calls).toHaveLength(2);
+    const expected = [...calls[0]!];
+    expected[expected.indexOf("-t") + 1] = "1";
+    expect(calls[1]).toEqual(expected);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 it("gives the helper on Windows only what whisper-cli would read the same from its arguments", () => {
   expect(helperCanRead("C:\\Users\\ana\\a.wav", "C:\\Users\\ana\\out", "auto", "Um, uh.", "win32")).toBe(true);
   expect(helperCanRead("C:\\Users\\José\\a.wav", "C:\\Users\\José\\out", "auto", undefined, "win32")).toBe(false);
