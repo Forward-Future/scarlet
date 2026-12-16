@@ -2,7 +2,7 @@
 
 Part of Scarlet's interface design record, which [AGENTS.md](../../AGENTS.md) lists. The editor chose what is written here: get their approval before changing a layout, a label or a shortcut it records, and when a design changes, change this file with it.
 
-The model picker above chat and the open project’s model in Settings → Models & accounts share the same model, effort and speed, including on a linked computer. If a model is unavailable for several jobs, the picker names it once and lists the affected jobs (2026-12-14).
+The model picker above chat is where a project’s model, effort and speed are chosen, including on a linked computer (2026-12-15). If a model is unavailable for several jobs, the picker names it once and lists the affected jobs (2026-12-14).
 
 The amber **Computer problems** triangle sits immediately before Project usage when the project computer has [low memory or disk space](workspace.md). Hover or focus shows the problem and what to do. Click to keep the details open, and click again, click away or press Esc to close them. File problems keep their dot on Media (2026-12-13).
 
@@ -45,3 +45,5 @@ The model selector opens on the current provider. The signed-in Claude Code tab 
 Project usage is a small chart icon beside the model picker (2026-12-10). Hover or focus shows “Project usage”, the token count and the estimated cost on separate lines (2026-12-14). A press shows the totals, active editing time and each request’s usage, newest first. The totals and column headings stay at the top while the requests scroll. Retries stay with the original request. The figures remain available after editing finishes and when the project reopens. Prices are estimates at standard API rates.
 
 Export remembers the chosen quality and caption format on this computer. Resolution, caption track and processed audio stay with the project version while available. A marked range, where the file goes and permission to publish are fresh choices. YouTube keeps an edited title and description as a draft until the upload succeeds. Automatic chapters follow the current video and visibility starts private.
+
+In the Update Scarlet menu, **Update** and **Update all** stay green without an underline on hover or keyboard focus (2026-12-15).

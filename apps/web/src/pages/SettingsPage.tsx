@@ -38,7 +38,7 @@ import { desktop } from "../lib/desktop";
 import { isMacPlatform } from "../lib/shortcutLabels";
 import { useBeforeUnloadGuard, useEscapeToLeave } from "../lib/uiHooks";
 import { Link, Navigate, Outlet, useBlocker, useLocation, useMatch, useNavigate, useOutletContext } from "react-router-dom";
-import { ModelSettings } from "../components/shell/ModelSettings";
+import { DefaultModelSettings } from "../components/shell/ModelSettings";
 import { ProviderSettings } from "../components/shell/ProviderSettings";
 import { ShortcutsSettings } from "../components/shell/ShortcutsSettings";
 import { TaskModelsSettings } from "../components/shell/TaskModelsSettings";
@@ -516,7 +516,8 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
 const tabGroups = [
   [
     { id: "general", label: "General", to: "/settings" },
-    { id: "models", label: "Models & accounts", to: "/settings#models" },
+    { id: "models", label: "Models", to: "/settings#models" },
+    { id: "accounts", label: "Accounts", to: "/settings#accounts" },
     { id: "connections", label: "Linked computers", to: "/settings#connections" },
     { id: "connectors", label: "Connectors", to: "/settings#connectors" },
     { id: "media", label: "Media", to: "/settings#media" },
@@ -537,9 +538,9 @@ const tabGroups = [
 const tabs = tabGroups.flat();
 export type SettingsTab = (typeof tabs)[number];
 // Old links to tabs that were folded into another one.
-const movedTabs: Record<string, string> = { "#tools": "/settings/skills", "#storage": "/settings#usage", "#actions": "/settings/skills", "#accounts": "/settings#models" };
+const movedTabs: Record<string, string> = { "#tools": "/settings/skills", "#storage": "/settings#usage", "#actions": "/settings/skills" };
 // Links to one card keep their hash, so the card can scroll itself into view, and open the section it's in.
-const cardTabs: Record<string, string> = { "#parallel": "advanced", "#hosts": "models", "#youtube": "connectors", "#linked-settings": "connections" };
+const cardTabs: Record<string, string> = { "#parallel": "advanced", "#hosts": "accounts", "#youtube": "connectors", "#linked-settings": "connections" };
 
 // Normally the shell already read preferences. Reserve room for the server-backed
 // cards on a cold entry. Local controls stay usable even if that read fails.
@@ -692,10 +693,11 @@ export function SettingsPage() {
             <header className="page-heading" data-tauri-drag-region="deep">
               <div className="section-title-with-sync flex-wrap">
                 <h2 className="settings-section-title">{current.label}</h2>
+                {tab === "connections" && <SyncStatus query={{ devices, syncedLabel: "Library up to date" }} />}
                 {tab === "tools" && <SyncStatus query={{ devices, kinds: ["skill"], subject: "Custom and edited skills" }} />}
                 {tab === "style-guides" && <SyncStatus query={{ devices, kinds: ["style"] }} />}
               </div>
-              {(tab === "tools" || tab === "style-guides" || tab === "learn") && (
+              {(tab === "accounts" || tab === "tools" || tab === "style-guides" || tab === "learn") && (
                 <div ref={setSectionActions} className="ml-auto flex flex-wrap items-center gap-2 empty:hidden" />
               )}
               <WindowActions inSettings updates={tab === "updates" ? null : <UpdateShortcut updates={updates} />} />
@@ -718,15 +720,15 @@ export function SettingsPage() {
             {tab === "connections" && <LinkedDevicesSettings />}
             {tab === "models" && (
               <>
-                <ModelSettings projectOpen={!!liveProject} />
+                <DefaultModelSettings />
                 <SettingsCards height={480}>
                   <SettingsRevision.Provider value={revision}>
                     <TaskModelsSettings sync={devices?.librarySync?.taskModelSync} syncFailed={!!deviceError} />
                   </SettingsRevision.Provider>
                 </SettingsCards>
-                <ProviderSettings />
               </>
             )}
+            {tab === "accounts" && <ProviderSettings projectOpen={!!liveProject} actions={sectionActions} />}
             {tab === "connectors" && (
               <>
                 <DriveConnection />

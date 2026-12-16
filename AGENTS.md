@@ -48,7 +48,7 @@ What the editor chose for each part of the interface is written in `docs/design/
 - `docs/design/timeline.md`: ticks and clusters, zoom, undo, an open edit's band and handles, marking a stretch on the ruler and its close-up
 - `docs/design/header-and-export.md`: the header over the chat, the ⋯ menu, the model button and selector, Media's dot, the Export sheet, YouTube
 - `docs/design/media-and-notes.md`: the Media drawer's cards and Notes mode
-- `docs/design/settings.md`: Settings' heading row and tabs, Models & accounts, All media, Import & Export
+- `docs/design/settings.md`: Settings' heading row and tabs, Models, Accounts, All media, Import & Export
 - `docs/design/styles.md`: Settings → Styles: the gallery, the style editor, its picture and list
 - `docs/design/learnings.md`: rules Scarlet offers for a skill: the line in the chat and the Learnings card
 - `docs/design/linked-computers.md`: linking computers, staying awake, offline computers and Reconnect, sending files, one skill everywhere, updating together

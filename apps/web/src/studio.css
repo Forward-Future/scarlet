@@ -1000,7 +1000,7 @@
    own 20px at the sides, hung outside the text column, so a row lit under the pointer reaches past its words. */
 .settings-page:not([data-section="style-guides"], [data-section="learn"]) {
   --setting-indent: 36px;
-  > :not(header) { margin-block: 0; }
+  > :not(header, dialog) { margin-block: 0; }
   .usage-page, .about-settings { gap: 0; }
   .card:not(dialog, .card .card, .skill-list, .ffmpeg-banner) {
     position: relative;
@@ -1064,7 +1064,6 @@
 .task-configuration-actions .preference-select { width: 172px; max-width: 100%; }
 .task-configuration-actions :is(.btn-quiet, .btn-ghost) { min-height: 28px; padding: 4px 9px; font-size: 12px; }
 .task-models-head > .section-title-with-sync h2 { font-size: 15px; line-height: 1.25; font-weight: 600; letter-spacing: -.02em; color: var(--color-fg); }
-.task-models-head > p { margin-top: 4px; font-size: 13px; line-height: 1.45; color: var(--color-muted); }
 .task-models-group { margin-top: 16px; }
 .task-models-group + .task-models-group { margin-top: 18px; }
 .task-models-group-head { padding: 7px 0; border-bottom: 1px solid var(--color-line); }

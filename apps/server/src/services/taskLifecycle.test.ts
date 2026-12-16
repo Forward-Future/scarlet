@@ -687,6 +687,19 @@ it("keeps a hold across restart, leaves other model choices alone and resumes th
   expect((await claim(last.id))?.model).toBe("first");
 });
 
+it.each(["exited with code 1", "stalled: the agent wrote nothing for 10 minutes"])("holds queued work after repeated slow failures with no edits (%s)", async error => {
+  const edits = Array.from({ length: 4 }, () => createTask(app.ctx, {
+    projectId: project.id, kind: "edit", agent: "claude", instruction: "Edit this", createdBy: editor, wordsRead: true,
+  }));
+  for (const task of edits.slice(0, 3)) {
+    const active = (await claim(task.id))!;
+    saveTask(app.ctx, { ...active, workedMs: 604000 });
+    expect((await end(active, { state: "failed", error })).status).toBe(200);
+  }
+  expect(get(edits[3]!.id).heldAfterFailures).toBe(true);
+  expect(await claim(edits[3]!.id)).toBeNull();
+});
+
 it("does not hold edits after unrelated failures, slow runs, saved work or a success", async () => {
   const queue = (agent: Task["agent"] = "claude") => createTask(app.ctx, {
     projectId: project.id, kind: "edit", agent, instruction: "Try this edit", createdBy: editor, wordsRead: true,

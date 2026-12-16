@@ -1,4 +1,3 @@
-import type { AgentHost } from "@scarlet/shared";
 import type { AgentPick } from "../../lib/desktop";
 import { isConfiguredAgent, onlineAgents, useHostsStore } from "../../stores/hosts";
 import { modelChoices, selectVisibleModel, useModelPreferences, visibleModelChoices } from "../../stores/modelPicker";
@@ -10,8 +9,8 @@ export const PROJECT_MODEL_UNAVAILABLE = "This project’s model is unavailable.
 export const NO_AGENT_REASON = "Sign in with Claude, ChatGPT or Google to let Scarlet edit";
 
 /** Which agent, model, effort and speed the next instruction goes to, resolved against what is online. */
-export function useAgentAvailability(scope: "app" | "project" = "app", projectHosts?: AgentHost[]) {
-  const hosts = useHostsStore(s => projectHosts ?? s.hosts);
+export function useAgentAvailability(scope: "app" | "project" = "app") {
+  const hosts = useHostsStore(s => s.hosts);
   const customOpenaiModels = useHostsStore((s) => s.customOpenaiModels);
   const customClaudeModels = useHostsStore((s) => s.customClaudeModels);
   const customGeminiModels = useHostsStore((s) => s.customGeminiModels);
@@ -69,9 +68,9 @@ function agentAvailability(
   return { pick, missing, agents, choices, selected, effective, none: !effective, unavailableReason, hasCatalog: available.length > 0, hasConfiguredHost, needsSignIn };
 }
 
-/** The header and Settings use the same project selection, including tuning remembered for each model. */
-export function useModelSelection(scope: "app" | "project", projectHosts?: AgentHost[]) {
-  const availability = useAgentAvailability(scope, projectHosts);
+/** The chat's selection, including tuning remembered for each model. */
+export function useModelSelection(scope: "app" | "project") {
+  const availability = useAgentAvailability(scope);
   const { pick, selected, choices, effective } = availability;
   const projectId = useProjectStore(s => scope === "project" ? s.current?.id : undefined);
   const saveError = useProjectStore(s => scope === "project" ? s.current?.modelSaveError : undefined);

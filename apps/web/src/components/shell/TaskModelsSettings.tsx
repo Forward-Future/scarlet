@@ -26,8 +26,7 @@ export function taskModelName(hosts: readonly AgentHost[], by: { agent: string; 
  * hear audio or watch video, a built-in final review, plus editable editing tasks (Motion graphics, and any the editor adds) whose work the
  * main model hands off.
  */
-export function TaskModelsSettings({ onSignIn, sync, syncFailed = false }: {
-  onSignIn?: () => void;
+export function TaskModelsSettings({ sync, syncFailed = false }: {
   sync?: TaskModelSyncView;
   syncFailed?: boolean;
 } = {}) {
@@ -102,7 +101,6 @@ export function TaskModelsSettings({ onSignIn, sync, syncFailed = false }: {
           <h2 id="task-models-heading">Task models</h2>
           {syncLabel && <span role="status" className="inline-flex">{syncLabel}</span>}
         </div>
-        <p>Choose which models hear audio, watch video, generate images, or take over specific kinds of edits.</p>
         {choices && configurations.value !== null && <TaskModelConfigurations choices={choices} configurations={configurations.value ?? []}
           linked={!!sync?.peers.length} busy={saving} commit={commit} />}
         {configurations.error && <InlineError>{configurations.error}</InlineError>}
@@ -111,7 +109,7 @@ export function TaskModelsSettings({ onSignIn, sync, syncFailed = false }: {
       <div className="task-models-group" inert={committing}>
         <h3 className="eyebrow task-models-group-head">Audio, video &amp; images</h3>
         <ul className="task-models-list" aria-label="Audio, video and image models">
-          <MediaModelRows listening={listening} watching={watching} imageGeneration={imageGeneration} onSignIn={onSignIn} />
+          <MediaModelRows listening={listening} watching={watching} imageGeneration={imageGeneration} />
         </ul>
       </div>
 
@@ -126,7 +124,7 @@ export function TaskModelsSettings({ onSignIn, sync, syncFailed = false }: {
           <li className="task-model-row task-model-helper" aria-labelledby="review-heading">
             <div className="task-model-text">
               <span id="review-heading" className="task-model-helper-name">Review</span>
-              <p className="task-model-helper-status">Checks the finished edit automatically.</p>
+              <p className="task-model-helper-status">Checks the finished edit automatically</p>
             </div>
             <div className="task-model-pick">
               <TaskModelPicker id="automatic-review-model" label="Model for Review" value={review.model}

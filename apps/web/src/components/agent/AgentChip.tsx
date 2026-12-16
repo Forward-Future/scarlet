@@ -197,7 +197,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   }
   if (localShortcut && !missing && none && !emptyCatalog && (agents.length || !needsSignIn.length)) {
     return (
-      <Link to={agents.length ? "/settings#models" : "/settings#hosts"} className="inline-flex items-center gap-1.5 rounded-full border border-warn/40 px-3 py-1.5 text-[12px] text-warn hover:bg-warn/10" title={unavailableReason}>
+      <Link to="/settings#accounts" className="inline-flex items-center gap-1.5 rounded-full border border-warn/40 px-3 py-1.5 text-[12px] text-warn hover:bg-warn/10" title={unavailableReason}>
         <span className="size-1.5 rounded-full bg-warn" /> {agents.length ? "Choose visible models" : isDesktop() ? "Set up a model" : "No model is ready"}
       </Link>
     );
@@ -345,8 +345,8 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
               <p className="text-muted">
                 {missing && choices.length > 0 ? "Choose another model for this project."
                   : modelReport.signedOutProviders.some(provider => provider.status === "signed_out") || (needsSetup && !linkedIssues.length)
-                    ? `Sign in on ${remoteComputerName} in Scarlet’s Settings → Models & accounts.`
-                    : "Check Settings → Models & accounts."}
+                    ? `Sign in on ${remoteComputerName} in Scarlet’s Settings → Accounts.`
+                    : "Check Settings → Models and Settings → Accounts."}
               </p>
             </div>
           )}

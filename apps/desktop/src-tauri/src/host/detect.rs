@@ -146,6 +146,10 @@ pub async fn detect_claude<I: DetectIo>(io: &I, o: &DetectOptions<'_>) -> AgentA
             }
         }
     }
+    // Even a JSON error can omit loggedIn. A rejected token outranks a stale account file.
+    if logged_in.is_none() && st.code.is_some_and(|c| c != 0) && super::task_runner::is_auth_error(&format!("{}\n{}", st.stdout, st.stderr)) {
+        logged_in = Some(false);
+    }
     if logged_in.is_none() {
         if io.exists(&o.home.join(".claude").join(".credentials.json")) {
             logged_in = Some(true);
@@ -556,6 +560,11 @@ mod tests {
         let unknown = (1, "error: unknown command 'auth'");
         let with = |status, files: Vec<(PathBuf, &'static str)>| FilesIo { status, files };
         let o = DetectOptions { env: &none, home: home.clone(), models: &models };
+
+        for refusal in ["OAuth token has expired", r#"{"error":"authentication_error"}"#] {
+            let stale = with((1, refusal), vec![(home.join(".claude").join(".credentials.json"), "{}")]);
+            assert_eq!(sign_in(&detect_claude(&stale, &o).await), (Some(false), None));
+        }
 
         // The credentials file of a subscription sign-in.
         let claude = detect_claude(&with(unknown, vec![(home.join(".claude").join(".credentials.json"), "{}")]), &o).await;

@@ -39,7 +39,7 @@ export function harnessOf(agent: AgentId): Exclude<AgentId, ExtraProvider> {
 
 /**
  * Current frontier models recommended for editing, shown in the model selector out of the box for each CLI provider.
- * A provider's other models stay hidden until the editor turns them on in Settings › Models (or stars one), unless its
+ * A provider's other models stay hidden until the editor turns them on in Settings › Accounts (or stars one), unless its
  * catalog has none of these (an older CLI).
  */
 export const RECOMMENDED_MODELS: Partial<Record<AgentId, readonly string[]>> = {
@@ -50,7 +50,7 @@ export const RECOMMENDED_MODELS: Partial<Record<AgentId, readonly string[]>> = {
 
 /**
  * Providers that offer hundreds of models: their models stay out of the selector until the editor shows the ones they
- * want in Settings › Models (or stars one).
+ * want in Settings › Accounts (or stars one).
  */
 export const OPT_IN_PROVIDERS: readonly AgentId[] = ["openrouter"];
 

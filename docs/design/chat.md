@@ -38,7 +38,7 @@ If Scarlet can’t apply fixes from final review, the conversation says **Couldn
 
 A final review that couldn’t finish, even on a second try, says so once in the conversation: **The final review couldn’t finish. Your edit is saved, but it wasn’t checked.** It adds no To do and no button (added 2026-12-15; the wording hasn’t had the editor’s yes yet).
 
-After repeated quick failures that save nothing, the remaining requests for that model in the project stay in order and say “On hold” in the chat and Working. The queue says “Edits held after repeated failures” with Resume. The editor can choose a different model before resuming. Pausing the whole project still shows “Editing paused”.
+After repeated quick failures, or three consecutive crashes, timeouts or sign-in failures of the same kind within half an hour that save nothing, the remaining requests for that model in the project stay in order and say “On hold” in the chat and Working. The queue says “Edits held after repeated failures” with Resume. The editor can choose a different model before resuming. Pausing the whole project still shows “Editing paused”.
 
 Unsent messages, their targets, marked frames and references to attached files stay with their computer and conversation across launches. Opening a project never sends a draft. Scarlet waits for a send, attachment copy or dictation to finish before quitting. A live microphone recording stays in memory and needs a decision before quitting.
 

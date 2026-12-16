@@ -123,7 +123,7 @@ it.each(["local", "linked"])("keeps the same %s editor and player through Settin
     await waitFor(() => expect(back()).toBeTruthy());
     expect(document.querySelector('[role="menu"]')).toBeNull();
     await act(async () => container.querySelector<HTMLAnchorElement>('.settings-nav a[href="/settings#models"]')!.click());
-    await waitFor(() => expect(container.querySelector("#current-project-model")).toBeTruthy());
+    await waitFor(() => expect(container.querySelector("#task-models-heading")).toBeTruthy());
     await key("Escape");
     await waitFor(() => expect(back()).toBeNull());
     expect(video()).toBe(picture);
@@ -173,8 +173,7 @@ it.each(["local", "linked"])("keeps the same %s editor and player through Settin
       await waitFor(() => expect(back()?.getAttribute("href")).toBe("/"));
       expect(library.closest("[inert]")).toBeTruthy();
       await act(async () => container.querySelector<HTMLAnchorElement>('.settings-nav a[href="/settings#models"]')!.click());
-      await waitFor(() => expect(container.querySelector("#model-selector")).toBeTruthy());
-      expect(container.querySelector("#current-project-model")).toBeNull();
+      await waitFor(() => expect(container.querySelector("#task-models-heading")).toBeTruthy());
       await key("Escape");
       await waitFor(() => expect(back()).toBeNull());
       expect(container.querySelector(".library-page")).toBe(library);

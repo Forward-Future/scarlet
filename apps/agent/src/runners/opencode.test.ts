@@ -14,7 +14,7 @@ vi.mock("./spawn.js", async importOriginal => ({
 }));
 
 /** The ACP messages observed through opencode acp, including separate pending and in-progress tool notifications. */
-async function fixture(mode: "reply" | "ask" | "auth" | "no-session" | "cancel" | "wrong-model" | "legacy" = "reply") {
+async function fixture(mode: "reply" | "ask" | "auth" | "no-session" | "cancel" | "wrong-model" | "legacy" | "startup-stall" | "prompt-stall" = "reply") {
   const home = await mkdtemp(join(tmpdir(), "scarlet-opencode-"));
   onTestFinished(() => rm(home, { recursive: true, force: true }));
   const cwd = join(home, "task");
@@ -41,8 +41,9 @@ async function fixture(mode: "reply" | "ask" | "auth" | "no-session" | "cancel" 
     options: [{ value: "demo/other", name: "Other" }, { value: "demo/chosen", name: "Chosen" }] }];
   vi.mocked(spawnLines).mockImplementation((_file, _args, opts) => {
     launch = opts;
+    let stalled = false;
     let finish!: () => void;
-    const done = new Promise(resolve => { finish = () => resolve({ code: 0, aborted: controller.signal.aborted }); });
+    const done = new Promise(resolve => { finish = () => resolve({ code: 0, stalled, timedOut: stalled, aborted: controller.signal.aborted }); });
     const send = (msg: object) => queueMicrotask(() => opts.onLine(JSON.stringify({ jsonrpc: "2.0", ...msg })));
     const update = (data: object) => send({ method: "session/update", params: { sessionId: "s1", update: data } });
     opts.signal?.addEventListener("abort", () => { opts.interrupt?.(); finish(); }, { once: true });
@@ -51,6 +52,11 @@ async function fixture(mode: "reply" | "ask" | "auth" | "no-session" | "cancel" 
         const message = JSON.parse(line);
         requests.push(message);
         const { method, id } = message;
+        if ((method === "initialize" && mode === "startup-stall" && requests.length === 1)
+          || (method === "session/prompt" && mode === "prompt-stall")) {
+          stalled = true;
+          return finish();
+        }
         if (method === "initialize") send({ id, result: { protocolVersion: 1 } });
         if (method === "session/new" || method === "session/resume") {
           if (mode === "no-session") send({ id, error: { code: -32602 } });
@@ -155,4 +161,24 @@ it("cancels an in-flight prompt through ACP", async () => {
   const { options, requests } = await fixture("cancel");
   expect(await runAgent(options)).toMatchObject({ aborted: true, ok: false });
   expect(requests.at(-1)?.method).toBe("session/cancel");
+});
+
+it("restarts a silent OpenCode startup once without replaying work", async () => {
+  const { options, requests } = await fixture("startup-stall");
+  expect((await runAgent(options)).ok).toBe(true);
+  expect(requests.filter(r => r.method === "initialize")).toHaveLength(2);
+  expect(requests.filter(r => r.method === "session/prompt")).toHaveLength(1);
+});
+
+it("never replays a prompt when OpenCode stops answering", async () => {
+  const { options, requests } = await fixture("prompt-stall");
+  expect(await runAgent(options)).toMatchObject({ ok: false, stalled: true });
+  expect(requests.filter(r => r.method === "initialize")).toHaveLength(1);
+});
+
+it("respects a custom OpenCode stall limit on the first launch", async () => {
+  const { options, requests, launch } = await fixture("startup-stall");
+  expect(await runAgent({ ...options, stallMs: 12000 })).toMatchObject({ ok: false, stalled: true });
+  expect(launch().stallMs).toBe(12000);
+  expect(requests.map(r => r.method)).toEqual(["initialize"]);
 });

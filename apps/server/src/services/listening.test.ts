@@ -588,3 +588,22 @@ it("still retries transient listen failures like crashes", async () => {
   expect(await listenFor(ctx, claude.id, ask, 0)).toMatchObject({ state: "listening" });
   expect(ctx.repos.tasks.select("kind = 'listen_check'")).toHaveLength(2);
 });
+
+it("gives an offline local listener time to recover after two failures on the same request", async () => {
+  const host = hostWith([{ id: "claude", installed: true }, { ...source, id: "ollama" }]);
+  const parent = request();
+  expect(claimTask(ctx, host, parent.id)?.state).toBe("claimed");
+  for (const error of ["fetch failed", "service unavailable"]) {
+    expect(await listenFor(ctx, parent.id, ask, 0)).toMatchObject({ state: "listening" });
+    const check = claimTask(ctx, host, undefined, [], undefined, ["ollama"])!;
+    completeTask(ctx, check, { state: "failed", error });
+  }
+  expect(await listenFor(ctx, parent.id, ask, 0)).toMatchObject({ state: "unavailable" });
+  expect(ctx.repos.tasks.select("kind = 'listen_check'")).toHaveLength(2);
+  // A deliberate retry is still allowed, even while automatic retries are cooling down.
+  expect(await listenFor(ctx, parent.id, ask, 0, true)).toMatchObject({ state: "listening" });
+  const retry = claimTask(ctx, host, undefined, [], undefined, ["ollama"])!;
+  completeTask(ctx, retry, { state: "failed", error: "fetch failed" });
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61000);
+  expect(await listenFor(ctx, parent.id, ask, 0)).toMatchObject({ state: "listening" });
+});
