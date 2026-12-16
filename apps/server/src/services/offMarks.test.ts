@@ -119,6 +119,13 @@ describe("restingMarks", () => {
 
 describe("when a mark comes on", () => {
   const mark = (left: number, right: number, path = "/key/page.png") => ({ path, width: 1000, height: 500, box: [left, 0.5, right, 0.54] as [number, number, number, number] });
+  /** A line lit all at once: when it comes on, by what the page's elements show from second to second and which of them it is on. */
+  const lit = (image: number, on: (at: number) => boolean, elements: (at: number) => Parameters<ReturnType<typeof restingMarks>["shown"]>[0]) => {
+    const marks = restingMarks(), line = { ...mark(0.1, 0.5), image };
+    for (let i = 0; i <= 80; i++) { const at = i / 10; marks.shown(elements(at), at); marks.observe(on(at) ? [line] : [], at); }
+    return marks.timed(marks.list(8.1)[0]!);
+  };
+  const page = "/key/page.png", whole = { sourceTop: 0, sourceBottom: 1 };
   const shown = (path = "/key/page.png", opacity = 1) => ({ path, opacity });
 
   it("gives the seconds one is swept over its words in, and leaves out one that is there with its picture", () => {
@@ -134,6 +141,19 @@ describe("when a mark comes on", () => {
       ["/key/other.png", 0.1, undefined], ["/key/other.png", 0.6, { from: 5, to: 5 }],
     ]);
   });
+
+  it.each([
+    ["on a card over a blurred copy of its own page", 1, (at: number) => at >= 2.2, (at: number) => [{ path: page, image: 0, ...whole }, { path: page, image: 1, ...whole, opacity: Math.min(1, Math.max(0, at - 2) / 0.4) }]],
+    ["on a close-up that takes over from the whole page", 1, (at: number) => at >= 5, (at: number) => [{ path: page, image: at < 5 ? 0 : 1, ...whole }]],
+    ["further down a page that scrolls to it", 0, (at: number) => at >= 3.5, (at: number) => [{ path: page, image: 0, sourceTop: Math.min(1, Math.max(0, at - 3)) * 0.4, sourceBottom: 0.1 + Math.min(1, Math.max(0, at - 3)) * 0.6 }]],
+    ["on a page that tilts in", 0, (at: number) => at >= 0.9, (at: number) => [{ path: page, image: 0, ...whole, ...(at < 0.9 && { turned: true }) }]],
+  ])("leaves out one that is there with its place %s", (_, image, on, elements) => expect(lit(image, on, elements)).toBeUndefined());
+
+  it("times one that comes on once its place has been in view", () => {
+    expect(lit(0, at => at >= 5, at => [{ path: page, image: 0, sourceTop: 0.4, sourceBottom: at < 3 ? 0.45 : 0.7 }])).toEqual({ from: 5, to: 5 });
+    // Longer than its crop is wide, so never shown whole.
+    expect(lit(0, at => at >= 5, () => [{ path: page, image: 0, ...whole, sourceRight: 0.2 }])).toEqual({ from: 5, to: 5 });
+  });
 });
 
 describe("offMarkNotes", () => {
@@ -143,13 +163,15 @@ describe("offMarkNotes", () => {
   it("names an end that runs on over nothing, not over something the reader passed by, nor one shared by lines marked to their column", async () => {
     const folder = mkdtempSync(join(tmpdir(), "scarlet-off-marks-"));
     try {
-      // A dark spot stands after the second line's words, from 0.42 to 0.44 across. The picture is low enough to be read whole.
-      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=4000x300,drawbox=x=1680:y=184:w=80:h=4:c=black:t=fill", "-frames:v", "1", join(folder, "page.png")]);
+      // A dark spot stands after the second line's words, from 0.42 to 0.44 across, and one for the first line's first letter. The picture is low enough to be read whole.
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=4000x300,drawbox=x=1680:y=184:w=80:h=4:c=black:t=fill,drawbox=x=410:y=154:w=20:h=4:c=black:t=fill", "-frames:v", "1", join(folder, "page.png")]);
       vi.spyOn(still, "stillText").mockResolvedValue({ width: 4000, height: 300, lines: [LINE, line("and a second line beneath it", 0.6), line("with a third under that one", 0.7)] });
       const on = (left: number, right: number, top: number) => ({ path: "/key/page.png", width: 4000, height: 300, box: [left, top, right, top + 0.04] as [number, number, number, number] });
       const signal = AbortSignal.timeout(20_000), notesOn = async (marks: Parameters<typeof offMarkNotes>[1]) => (await offMarkNotes(folder, marks, signal, lineReader({} as Ctx, signal))).notes;
       expect(await notesOn([on(0.1, 0.47, 0.5)])).toEqual([expect.stringContaining("The highlight over “broke RSA-1024, a 1024-Bit key” in page.png is off its words: it runs on 7 letters past them, over nothing (they end at 0.4).")]);
       expect(await notesOn([on(0.04, 0.247, 0.5)])).toEqual([expect.stringContaining("it starts 6 letters before them, over nothing (they start at 0.1).")]);
+      // Past the picture's own edge there is nothing either.
+      expect(await notesOn([on(-0.03, 0.247, 0.5)])).toEqual([expect.stringContaining("it starts 13 letters before them, over nothing (they start at 0.1).")]);
       expect(await notesOn([on(0.1, 0.47, 0.6)])).toEqual([]);
       expect(await notesOn([on(0.1, 0.47, 0.5), on(0.1, 0.47, 0.7)])).toEqual([]);
       // One that also goes through a word is told of that alone when what it runs over isn't nothing.

@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createProject, makeMediaClip, type Project, type Timeline } from "@scarlet/timeline";
-import { ChromeNotFound, chromeCandidates, findChrome, graphicCoverage, graphicOver, hasChrome, pdfPageCount, pdfPages, pngIsFullyOpaque, renderPdfDocument, probeMedia, renderGraphic, renderGraphicStill, renderTimelineFrame, runCapture, type GraphicLegibilitySample } from "./index.js";
+import { ChromeNotFound, chromeCandidates, findChrome, graphicCoverage, graphicOver, hasChrome, pdfPageCount, pdfPages, pngIsFullyOpaque, renderPdfDocument, probeMedia, renderGraphic, renderGraphicStill, renderTimelineFrame, runCapture, type GraphicImageSample, type GraphicLegibilitySample } from "./index.js";
 import { renderLog, resolveFfmpeg, resolveFfprobe } from "./exec.js";
 import { drawingBrowsers, frameRuns, GRAPHIC_CODEC_ARGS, leaveRun, takeRun } from "./graphic.js";
 import { FrameEncoder, PictureMovie } from "./graphicEncoder.js";
@@ -1460,6 +1460,18 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(boxes(0.5)).toEqual([[0.2, 0.3, 0.5, 0.32], [0.2, 0.35, 0.4, 0.37], [0.5, 0.35, 0.7, 0.37], [0.7, 0.4, 0.925, 0.42]]);
     expect(boxes(0)[0]).toEqual([0.2, 0.3, 0.35, 0.32]);
     expect(seen.get(0)![0]).toMatchObject({ path: expect.stringMatching(/marked%20page\.png$/), width: 800, height: 1600 });
+  }, 60_000);
+
+  it("says which of a page's pictures a highlight is on, where the same one is there twice", async () => {
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0xfaf8f7:s=800x1600:d=1", "-frames:v", "1", path.join(dir, "twice.png")]);
+    const file = path.join(dir, "twice.html"), pictures: Array<GraphicImageSample[]> = [], marks: Array<NonNullable<GraphicLegibilitySample["marks"]>> = [];
+    await fs.writeFile(file, `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <img src="twice.png" style="position:absolute;left:0;top:0;width:320px;height:640px;filter:blur(8px)">
+      <div style="position:absolute;left:60px;top:20px;width:200px;height:140px;overflow:hidden"><img src="twice.png" style="width:200px;height:400px"><i style="position:absolute;left:20px;top:40px;width:80px;height:16px;background:rgba(255,240,120,0.4)"></i></div>
+    </body></html>`);
+    await renderGraphic({ htmlFile: file, width: 320, height: 180, fps: 2, duration: 0.5, output: path.join(dir, "twice.mov"), autoFormat: true, pages: 1, checkImages: s => { pictures.push(s); }, checkLegibility: s => { marks.push(s.marks ?? []); } });
+    expect(pictures[0]!.map(p => [p.image, p.width])).toEqual([[0, 320], [1, 200]]);
+    expect(marks[0]!.map(m => m.image)).toEqual([1]);
   }, 60_000);
 
   it("takes no mark on words the page sets, on a panel over the picture or on a card that lies turned for one on the picture's", async () => {

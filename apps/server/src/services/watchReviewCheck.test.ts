@@ -1542,6 +1542,36 @@ it("tells the review of a flash inside a longer note on the picture, and of one 
     expect.objectContaining({ kind: "picture", start: 30, what: "A shot shows for only one frame before switching" })]);
 });
 
+it("keeps a closing note on a long stretch when footage is put back inside it", () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  const lay = (description: string, taken: string[], pieces: Array<[id: string, timelineIn: number, sourceIn: number, sourceOut: number]>) => proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: task.id, intent: "requested", description, skipRender: true, ops: [...taken.map(clipId => ({ op: "removeClip" as const, clipId })),
+      ...pieces.map(([id, timelineIn, sourceIn, sourceOut]) => ({ op: "addClip" as const, trackId: "v1", clip: { id, kind: "media" as const, mediaId: "cam", timelineIn, sourceIn, sourceOut } }))] });
+  lay("Cut two seconds", ["raw"], [["one", 0, 0, 25], ["two", 25, 27, 60]]);
+  const small: ClosingLeftover = { id: "small", kind: "picture", start: 22, end: 30, what: "Text is too small to read" };
+  leaveFindings(task, [small]);
+  lay("Put them back", ["two"], [["again", 25, 25, 60]]);
+  done(task, "Done");
+  expect(watchReviewCheckContext(ctx, checks()[0]!).final!.closingCheckLeft).toEqual([{ ...small, end: 32 }]);
+});
+
+it("says nothing of a gap that falls between two frames of the video", () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  for (const id of ["b1", "b2"]) ctx.repos.projects.putMedia(projectId, { id, name: `${id}.mp4`, path: `${id}.mp4`, kind: "video", width: 1920, height: 1080, duration: 10, hasAudio: false, hasAlpha: false }, "ready");
+  const { settings: { fps } } = ctx.repos.projects.header(projectId)!, laid = (id: string, mediaId: string, timelineIn: number) =>
+    ({ op: "addClip" as const, trackId: "v_broll", clip: { id, kind: "media" as const, mediaId, sourceIn: 0, sourceOut: 5, timelineIn, volume: 0 } });
+  // Seven milliseconds between the first two, inside one frame, and as many between the next two, across the start of one.
+  const at = 25 + .2 / fps, next = at + 5.007;
+  proposeChange(ctx, localUser(ctx), projectId, { taskId: task.id, intent: "requested", description: "Add B-roll", skipRender: true, ops: [
+    { op: "addTrack", track: { id: "v_broll", kind: "video", name: "B-roll", clips: [] } },
+    laid("clip1", "b1", at), laid("clip2", "b2", next), laid("clip3", "b1", Math.ceil((next + 5) * fps) / fps + .003)] });
+  done(task, "Done");
+  const left = watchReviewCheckContext(ctx, checks()[0]!).final!.closingCheckLeft ?? [];
+  expect(left.map(l => Math.round(l.start))).toEqual([35]);
+});
+
 it("carries a closing note with the footage it is about, and drops it once its two ends play apart", () => {
   const { ctx } = app, user = localUser(ctx);
   const { task } = setupEditWithWatch("none");

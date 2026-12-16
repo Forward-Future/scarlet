@@ -170,10 +170,11 @@ async function greyRows(file: string, width: number, from: number, to: number, s
 
 /** How far apart the shades of a plain stretch can be, of 255. */
 const PLAIN = 24;
-/** Whether nothing is printed in part of a picture: it is all one shade. */
+/** Whether nothing is printed in part of a picture: it is all one shade, or past the picture's own edge. */
 export async function plainPart(file: string, { width, height }: { width: number; height: number }, [left, top, right, bottom]: Readonly<Part>, signal: AbortSignal): Promise<boolean> {
-  const x = Math.round(left * width), y = Math.round(top * height), wide = Math.round(right * width) - x, tall = Math.round(bottom * height) - y;
-  if (wide < 1 || tall < 1) return false;
+  const at = (share: number, size: number) => Math.round(Math.min(1, Math.max(0, share)) * size);
+  const x = at(left, width), y = at(top, height), wide = at(right, width) - x, tall = at(bottom, height) - y;
+  if (wide < 1 || tall < 1) return true;
   const { stdout } = await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-v", "error", "-i", file,
     "-vf", `crop=${wide}:${tall}:${x}:${y}:exact=1`, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"], { signal, maxStdout: 512 * 1024 * 1024 });
   let low = 255, high = 0;

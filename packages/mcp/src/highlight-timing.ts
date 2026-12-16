@@ -8,7 +8,7 @@ import { clipEnd, sourceAt, type MediaAsset, type MediaClip, type Timeline } fro
 import { round3 } from "./analysis.js";
 import { heardWords } from "./heard-words.js";
 import type { MediaSession } from "./media-session.js";
-import { readAloud, type LineRead } from "./read-aloud.js";
+import { readAloud, wordPlaces, type LineRead } from "./read-aloud.js";
 import type { TimelineWord } from "./timeline-perception.js";
 import { changedInserts, spokenAround } from "./visual-cues.js";
 
@@ -20,21 +20,41 @@ import { changedInserts, spokenAround } from "./visual-cues.js";
 const AHEAD_SECONDS = 0.7, JUST_SAID_SECONDS = 2;
 /** Further ahead than this, the words are said again for another reason. */
 const MOST_AHEAD_SECONDS = 10;
+/** A printed word or figure put another way takes up to about this long to say: “$1.4 billion” is five words. */
+const PUT_ANOTHER_WAY_SECONDS = 1;
 const BY_THE_VOICE = "screen_reading with `picture` gives each line's place and its times by the voice.";
 export const DRAWN_AHEAD_NEXT = `Seconds are the graphic's own. ${BY_THE_VOICE}`;
 /** Laid, there are two clocks: the edit's, for the clip, and the graphic's. */
 export const LAID_AHEAD_NEXT = `The seconds in \`notes\` are the graphic's own, those of the clip the edit's. ${BY_THE_VOICE}`;
 
+type Heard = Pick<TimelineWord, "text" | "start" | "end">;
+/** Whether the voice goes on from one time to another with no gap to notice. */
+function keepsTalking(words: readonly Heard[], from: number, to: number): boolean {
+  let reached = from;
+  for (const { start, end } of words) {
+    if (end < from || start >= to) continue;
+    if (start - reached > AHEAD_SECONDS) return false;
+    reached = Math.max(reached, end);
+  }
+  return to - reached <= AHEAD_SECONDS;
+}
+
 /** Say which highlights come on before the voice reaches their words. `words` are in the graphic's own seconds. */
-export function highlightsAhead(highlights: readonly GraphicHighlight[], words: readonly Pick<TimelineWord, "text" | "start" | "end">[]): string[] {
+export function highlightsAhead(highlights: readonly GraphicHighlight[], words: readonly Heard[]): string[] {
   const early = new Map<string, Array<{ at: number; said: LineRead }>>();
   for (const { picture, text, from, to } of highlights) {
-    // Where a part of the line is read, the highlight gets to it partway through its sweep. Most of the line has to be, not a few of its words in another sentence.
-    const reads = readAloud(words, [{ text, box: [0, 0, 1, 0.05] }], 1).filter(({ box: [left, , right] }) => right - left >= 0.5)
-      .map(said => ({ at: from + (to - from) * said.box[0], said }));
-    if (reads.some(({ at, said }) => said.from <= at + AHEAD_SECONDS && said.to >= at - JUST_SAID_SECONDS)) continue;
-    const next = reads.find(({ at, said }) => said.from > at && said.from - at <= MOST_AHEAD_SECONDS);
-    if (next) early.set(picture, [...early.get(picture) ?? [], next]);
+    // Where a part of the line is read, the highlight gets to it partway through its sweep.
+    const line = { text, box: [0, 0, 1, 0.05] as [number, number, number, number] };
+    const reads = readAloud(words, [line], 1).map(said => ({ at: from + (to - from) * said.box[0], said, most: said.box[2] - said.box[0] >= 0.5 }));
+    // Any of it said as the highlight gets there will do: an aside parts a line into two readings. A line read earlier can be marked while it is talked about.
+    if (reads.some(({ at, said, most }) => said.from <= at + AHEAD_SECONDS && (most || said.to >= from - JUST_SAID_SECONDS))) continue;
+    // Most of the line has to be said later, not a few of its words in another sentence.
+    const next = reads.find(({ at, said, most }) => most && said.from > at && said.from - at <= MOST_AHEAD_SECONDS);
+    if (!next) continue;
+    // Said from partway in, its opening can have been put another way: “On December fifth” for “On December 5, 2025”.
+    const opening = wordPlaces(line).filter(place => place.to <= next.said.box[0] + 1e-6).length;
+    if (next.said.from - next.at <= AHEAD_SECONDS + opening * PUT_ANOTHER_WAY_SECONDS && keepsTalking(words, from, next.said.from)) continue;
+    early.set(picture, [...early.get(picture) ?? [], next]);
   }
   const words60 = (text: string) => `“${text.length > 60 ? `${text.slice(0, 59).trimEnd()}…` : text}”`, sec = (n: number) => n.toFixed(1);
   return [...early].map(([picture, on]) => on.length === 1

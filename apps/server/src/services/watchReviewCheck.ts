@@ -143,8 +143,9 @@ function closingLeftOn(ctx: Ctx, task: Task, head: Timeline, fps: number): Closi
       return there === null ? null : there - by;
     };
     const start = at(item.start, inside, "right"), end = at(item.end, -inside, "left");
-    // Once its two ends play apart, what met there no longer does.
-    return start === null || end === null || end < start || end - start > item.end - item.start + 0.5 ? [] : [{ ...item, start: seconds(start), end: seconds(end) }];
+    // Once its two ends play apart, what met there no longer does. A note on a longer stretch, such as small text on a page, keeps with footage put back or laid inside it.
+    const long = item.end - item.start;
+    return start === null || end === null || end < start || end - start > long + Math.max(0.5, long) ? [] : [{ ...item, start: seconds(start), end: seconds(end) }];
   });
 }
 
@@ -244,7 +245,9 @@ function briefPictureLeftovers(
   const identity = previous && flashIdentity(head);
   const kept = keptClosingIds(ctx, task);
   // Two edges a couple of milliseconds apart can still show a whole frame, and "0.00 s" reads as nothing there.
-  const shown = (s: number) => s <= 1.05 / project.settings.fps ? "one frame" : `${s.toFixed(2)} s`;
+  const { fps } = project.settings, shown = (s: number) => s <= 1.05 / fps ? "one frame" : `${s.toFixed(2)} s`;
+  // A gap that falls between two frames of the video is never drawn. Its times are to the millisecond here, so an edge on a frame can read as just past it.
+  const frame = (t: number) => Math.ceil((t - 6e-4) * fps), drawn = (b: BriefPicture) => b.throughFade || frame(b.to) > frame(b.from);
   const occurrences = new Map<string, number>();
   for (const b of found) {
     // Number repeated source frames in the same order as pictureFindings, before filtering by scope or duration.
@@ -257,7 +260,7 @@ function briefPictureLeftovers(
     const n = (occurrences.get(baseId) ?? 0) + 1;
     occurrences.set(baseId, n);
     const id = n === 1 ? baseId : `${baseId}:${n}`;
-    if (kept.has(id) || !needsReview(b)) continue;
+    if (kept.has(id) || !needsReview(b) || !drawn(b)) continue;
     if (!scope.some(r => b.from <= r.end && b.to >= r.start)) continue;
     // Said already by a note on the same moment. One on a longer stretch around it, such as small text on a page, says nothing of a flash.
     if (!graphicFades.has(b) && existingLeft.some(l => l.kind === "picture" && l.end - l.start < BRIEF_PICTURE_SECONDS && l.start <= b.to + 0.05 && l.end >= b.from - 0.05)) continue;

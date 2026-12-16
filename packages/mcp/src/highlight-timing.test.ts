@@ -6,6 +6,7 @@ import { highlightsAhead, laidAhead } from "./highlight-timing.js";
 const said = (text: string, at = 0, each = 0.5) => text.split(" ").map((word, i) => ({ text: word, start: at + i * each, end: at + (i + 1) * each }));
 const on = (text: string, from: number, to = from + 1.5, picture = "post.png") => ({ picture, text, from, to });
 const LINE = "I think that evidence is very thin.";
+const DATED = "On December 5, 2025, OpenAI released its most capable model for coding yet", PAID = "The company said the new model will be available to all paid users";
 // As a finished edit played it: the post came on, its highlight ran at once, and the line was read after “Jonas Nick from Blockstream says”.
 const words = [...said("Jonas Nick from Blockstream says", 16.6, 0.4), ...said("I think that evidence is very thin", 19.6, 0.35)];
 
@@ -41,7 +42,21 @@ describe("highlightsAhead", () => {
     ["a few of its words in another sentence", [on("what evidence is there that all of these keys are broken today", 18.3)], words],
     ["words said long after", [on(LINE, 5)], words],
     ["one on a word or two", [on("very thin", 18)], words],
+    // Each comes on with the voice, whose first words aren't the line's, or stop partway through it.
+    ["a date said in words", [on(DATED, 3, 3)], said("On December fifth twenty twenty five OpenAI released its most capable model for coding yet", 3, 0.35)],
+    ["a figure said in words", [on("74.9% of developers in the survey said they use these tools", 3, 3)], said("seventy four point nine percent of developers in the survey said they use these tools", 3, 0.4)],
+    ["a line opened another way", [on("Researchers at the lab found that the model could solve problems no one had", 3, 3)], said("So what these folks found is that the model could solve problems no one had", 3, 0.4)],
+    ["a line with an aside in it", [on(PAID, 3, 10)], [...said("The company said", 3), ...said("and this is the part that surprised me", 4.5), ...said("the new model will be available to all paid users", 8.5)]],
+    ["a line with a long pause in it", [on(PAID, 3, 3)], [...said("The company said", 3), ...said("the new model will be available to all paid users", 7.5)]],
+    ["a line marked while it is talked about, between two readings", [on(PAID, 14)], [...said(`${PAID} and that matters more than people think`, 3), ...said(PAID, 20)]],
   ])("says nothing of %s", (_, highlights, heard) => expect(highlightsAhead(highlights, heard)).toEqual([]));
+
+  it("names one whose line is said from partway in, where nothing was said meanwhile or its opening is long past", () => {
+    const spoken = said("OpenAI released its most capable model for coding yet", 8);
+    // Four words are left out of “On December 5, 2025”.
+    expect(highlightsAhead([on(DATED, 5, 5)], spoken)).toHaveLength(1);
+    expect(highlightsAhead([on(DATED, 2, 2)], [...said("and this is what everyone was waiting for all week", 2.5, 0.55), ...spoken])).toHaveLength(1);
+  });
 });
 
 describe("laidAhead", () => {

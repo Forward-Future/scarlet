@@ -16,32 +16,47 @@ type Box = NonNullable<GraphicLegibilitySample["marks"]>[number]["box"];
 /** `moving` when its end never came to rest: it is still being swept across when the graphic leaves, or no two of the frames looked at agree on it. */
 type Mark = NonNullable<GraphicLegibilitySample["marks"]>[number] & { moving?: true };
 
+/** What an element shows of a picture in one frame. */
+type View = Pick<GraphicImageSample, "path" | "image" | "opacity" | "turned" | "sourceLeft" | "sourceTop" | "sourceRight" | "sourceBottom">;
+
 /** A mark in one place for less than this is on its way: wiping in, or sliding to the next words. */
 const RESTS_SECONDS = 0.4;
-/** One there within this of its picture, all of it at once, is part of the picture. Any other is timed: to the voice, as a rule. */
+/** One that comes on all at once, within this of its place coming into view, is part of the picture. Any other is timed: to the voice, as a rule. */
 const WITH_PICTURE_SECONDS = 0.4, SWEPT_SECONDS = 0.2;
 
 const startOf = ({ path, box: [left, top, , bottom] }: Mark) => [path, ...[left, top, bottom].map(n => n.toFixed(4))].join("|");
 const wholeOf = (mark: Mark) => `${startOf(mark)}|${mark.box[2].toFixed(4)}`;
+/** How much of a place in its picture an element shows. */
+const shares = ({ sourceLeft = 0, sourceTop = 0, sourceRight = 1, sourceBottom = 1 }: View, [left, top, right, bottom]: Box) =>
+  Math.max(0, Math.min(right, sourceRight) - Math.max(left, sourceLeft)) * Math.max(0, Math.min(bottom, sourceBottom) - Math.max(top, sourceTop));
 
 /** Follows a graphic's marks from frame to frame, in whatever order they are drawn, to where they come to rest. */
 export function restingMarks() {
-  const frames = new Map<number, Mark[]>(), pictures = new Map<string, number>();
-  let came: { starts: Map<string, number>; wholes: Map<string, number> } | undefined;
+  const frames = new Map<number, Mark[]>(), views = new Map<number, View[]>();
+  let came: { starts: Map<string, { at: number; mark: Mark }>; wholes: Map<string, number> } | undefined;
+  /** Since when the element a mark is on has shown the mark's place, up to `at` and with no break. A page can scroll to its lit line, or have a blurred copy of itself behind it, so when the picture first shows says little. */
+  const inView = ({ path, image, box }: Mark, at: number): number => {
+    const times = [...views.keys()].sort((a, b) => b - a);
+    const share = (time: number) => Math.max(0, ...views.get(time)!.filter(view => view.path === path && view.image === image).map(view => shares(view, box)));
+    const most = Math.max(0, ...times.map(share));
+    let since = at;
+    for (const time of times.filter(t => t <= at)) { if (!most || share(time) < most / 2) break; since = time; }
+    return since;
+  };
   return {
     observe(marks: readonly Mark[] | undefined, at: number) { frames.set(at, [...marks ?? []]); },
-    /** The graphic's pictures in the same frame, for when each comes on. */
-    shown(samples: ReadonlyArray<Pick<GraphicImageSample, "path" | "opacity">>, at: number) {
-      for (const { path, opacity = 1 } of samples) if (opacity > 0.5) pictures.set(path, Math.min(at, pictures.get(path) ?? Infinity));
-    },
+    /** What the graphic's pictures show in the same frame, for whether a mark comes on with its own. No mark is seen on one that lies turned. */
+    shown(samples: readonly View[], at: number) { views.set(at, samples.filter(({ opacity = 1, turned }) => opacity > 0.5 && !turned)); },
     /** When a mark that rests comes on and when it reaches the end of its words, once every frame has been seen. Undefined for one that is simply there with its picture. */
     timed(mark: Mark): { from: number; to: number } | undefined {
       if (!came) {
         came = { starts: new Map(), wholes: new Map() };
-        for (const at of [...frames.keys()].sort((a, b) => b - a)) for (const m of frames.get(at)!) { came.starts.set(startOf(m), at); came.wholes.set(wholeOf(m), at); }
+        for (const at of [...frames.keys()].sort((a, b) => b - a)) for (const m of frames.get(at)!) { came.starts.set(startOf(m), { at, mark: m }); came.wholes.set(wholeOf(m), at); }
       }
-      const from = came.starts.get(startOf(mark)), to = came.wholes.get(wholeOf(mark));
-      return from === undefined || to === undefined || (to - from <= SWEPT_SECONDS && from - (pictures.get(mark.path) ?? 0) <= WITH_PICTURE_SECONDS) ? undefined : { from, to };
+      const first = came.starts.get(startOf(mark)), to = came.wholes.get(wholeOf(mark));
+      if (!first || to === undefined) return undefined;
+      const { at: from, mark: seen } = first;
+      return to - from <= SWEPT_SECONDS && from - inView(seen, from) <= WITH_PICTURE_SECONDS ? undefined : { from, to };
     },
     /** The place each rests in, and the ones whose start does while the rest is swept on. A few `sampled` frames say nothing of the time between them: a place seen on two of them is held. */
     list(duration: number, sampled = false): Mark[] {

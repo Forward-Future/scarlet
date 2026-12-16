@@ -481,6 +481,8 @@ async function captureFrame(browser: Browser, page: CdpPage): Promise<Buffer> {
 /** A visible piece of a raster image, in original pixels and page pixels, before output scaling. */
 export interface GraphicImageSample {
   path: string;
+  /** Which of the page's picture elements it is, in the page's order: one picture can be on a page twice. */
+  image?: number;
   sourceWidth: number;
   sourceHeight: number;
   width: number;
@@ -545,7 +547,7 @@ const IMAGE_SAMPLES = String.raw`(() => {
   ${PICTURE_IN_BOX}
   ${TURNED}
   const samples = [];
-  for (const img of document.images) {
+  for (const [image, img] of [...document.images].entries()) {
     const url = img.currentSrc || img.src;
     if (!url || url.startsWith("data:") || /\.svg(?:[?#]|$)/i.test(url)) continue;
     const style = getComputedStyle(img);
@@ -582,6 +584,7 @@ const IMAGE_SAMPLES = String.raw`(() => {
     const sourceBottom = Math.max(0, Math.min(1, (visB - drawT) / drawH));
     samples.push({
       path: new URL(url).pathname,
+      image,
       width,
       height,
       sourceWidth: width / x,
@@ -640,8 +643,8 @@ export interface GraphicLegibilitySample {
   boxedText?: Array<{ text: string; room: number; shown?: string }>;
   /** All the words in view that the page sets itself, not those in its pictures, in the page's order. */
   ownText?: string;
-  /** See-through or blended fills laid over a picture, as a highlight is: which picture, its size, and the fill's left, top, right and bottom as fractions of the whole of it. */
-  marks?: Array<{ path: string; width: number; height: number; box: [number, number, number, number] }>;
+  /** See-through or blended fills laid over a picture, as a highlight is: which picture and which of its elements, its size, and the fill's left, top, right and bottom as fractions of the whole of it. */
+  marks?: Array<{ path: string; image?: number; width: number; height: number; box: [number, number, number, number] }>;
 }
 
 const LEGIBILITY_SAMPLES = String.raw`(() => {
@@ -1287,7 +1290,7 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
     // Where it is laid, not where the card's own edge ends it: a crop through a line is told on its own.
     const box = el.getBoundingClientRect();
     const across = n => (n - im.full.left - im.offX) / im.drawW, down = n => (n - im.full.top - im.offY) / im.drawH;
-    marks.push({ path: new URL(im.url).pathname, width: im.el.naturalWidth, height: im.el.naturalHeight, box: [across(box.left), down(box.top), across(box.right), down(box.bottom)] });
+    marks.push({ path: new URL(im.url).pathname, image: [...document.images].indexOf(im.el), width: im.el.naturalWidth, height: im.el.naturalHeight, box: [across(box.left), down(box.top), across(box.right), down(box.bottom)] });
   }
 
   // 4. Bare text-and-arrow cards: raw Unicode trend arrows (↑/↓/▲/▼) in plain text with no real visual element.
