@@ -188,13 +188,14 @@ function offersGraphicOptions(task?: Task): boolean {
   // A follow-up repair can have "none" even when the original request was a dialogue pass.
   // Leave older tasks without a recorded operation on their original tool listing too.
   if (!task) return false;
-  // A whole-video edit can include both a first cut and graphics in the same request.
-  const operation = task.context.dialogueOperation;
-  if (operation !== "none" && !(operation === "first-cut" && task.kind === "edit")) return false;
-  const { reviewRepair, dialogueRange, layers, cutIndex, reviewAllCuts, handOff } = task.context;
+  const { dialogueOperation: operation, reviewRepair, dialogueRange, layers, cutIndex, reviewAllCuts, handOff } = task.context;
+  const graphicsHandOff = task.kind === "hand_off" && handOff?.typeId === "motion-graphics";
+  // A whole-video edit can include both a first cut and graphics in the same request, and often hands the graphics to
+  // another model. That one draws the most: 57 calls and 66 minutes of waiting in one edit (2026-12-15).
+  if (operation !== "none" && !(operation === "first-cut" && (task.kind === "edit" || graphicsHandOff))) return false;
   if (reviewRepair || dialogueRange || layers?.includes("footage")) return false;
   if (cutIndex !== undefined || reviewAllCuts || task.stagedCutRevision || task.cutConflict) return false;
-  return isProjectEditTask(task) || (task.kind === "hand_off" && handOff?.typeId === "motion-graphics");
+  return isProjectEditTask(task) || graphicsHandOff;
 }
 
 export function registerGraphics(deps: GraphicsDeps) {

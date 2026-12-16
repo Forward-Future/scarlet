@@ -197,6 +197,10 @@ describe("graphic_render", () => {
     expect((await graphicHelp(titles)).help).toContain("previewOnly");
     const graphics = editTask({ kind: "hand_off", context: { dialogueOperation: "none", handOff: { typeId: "motion-graphics", name: "Titles", brief: "Draw the title" } } });
     expect((await graphicHelp(graphics)).help).toContain("previewOnly");
+    // The model a full edit hands its visuals to draws the most of all.
+    const visuals = await graphicHelp(editTask({ kind: "hand_off", context: { dialogueOperation: "first-cut", handOff: { typeId: "motion-graphics", name: "Visual pass", brief: "Draw" } } }));
+    expect(visuals.help).toContain("previewOnly");
+    expect(visuals.help).toContain("background");
   });
 
   it.each([
@@ -217,8 +221,11 @@ describe("graphic_render", () => {
     ["staged cut", editTask({ kind: "revise", context: { dialogueOperation: "none" }, stagedCutRevision: true })],
     ["review of all cuts", editTask({ kind: "edit", context: { dialogueOperation: "none", reviewAllCuts: true } })],
     ["conflicting cut", editTask({ kind: "revise", context: { dialogueOperation: "none" }, cutConflict: { version: "ver_1" } })],
-    ["handoff during a dialogue pass", editTask({ kind: "hand_off", context: {
-      dialogueOperation: "first-cut", handOff: { typeId: "motion-graphics", name: "Titles", brief: "Draw" },
+    ["graphics handed off by a local first cut", editTask({ kind: "hand_off", context: {
+      dialogueOperation: "first-cut", dialogueRange: { version: "ver_1", start: 1, end: 3 }, handOff: { typeId: "motion-graphics", name: "Titles", brief: "Draw" },
+    } })],
+    ["dialogue handed off by a full edit", editTask({ kind: "hand_off", context: {
+      dialogueOperation: "first-cut", handOff: { typeId: "dialogue", name: "Talk", brief: "Trim" },
     } })],
     ["older edit", editTask({ kind: "edit", context: {} })],
     ["other hand-off", editTask({ kind: "hand_off", context: { dialogueOperation: "none", handOff: { typeId: "dialogue", name: "Talk", brief: "Trim" } } })],
