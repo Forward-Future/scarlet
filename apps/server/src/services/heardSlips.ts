@@ -202,8 +202,10 @@ function attemptsOf(ctx: Ctx, task: Task): string[] {
 /** Whether this request's dialogue is written down: one that cuts the dialogue of the whole video, before its final review. */
 function hearsWhole(ctx: Ctx, task: Task, lead: Task, tl: Timeline, ids: readonly string[]): boolean {
   if (task.context.reviewRepair || lead.context.reviewRepair) return false;
-  const cut = (by: readonly string[]) => !!ctx.db.prepare(`SELECT 1 FROM changes WHERE project_id = ? AND json_extract(json, '$.taskId') IN (SELECT value FROM json_each(?))
-    AND json_array_length(json_extract(json, '$.cutReasons')) > 0 LIMIT 1`).get(task.projectId, JSON.stringify(by));
+  // What a hand-off saves is filed under the request it works for, with the hand-off named beside it.
+  const cut = (by: readonly string[]) => !!ctx.db.prepare(`SELECT 1 FROM changes WHERE project_id = ?
+    AND (json_extract(json, '$.taskId') IN (SELECT value FROM json_each(?)) OR json_extract(json, '$.handedOff.taskId') IN (SELECT value FROM json_each(?)))
+    AND json_array_length(json_extract(json, '$.cutReasons')) > 0 LIMIT 1`).get(task.projectId, JSON.stringify(by), JSON.stringify(by));
   // A hand-off that made none of the cuts, such as one for the visuals, leaves the words to the request it works for.
   if (isHandOff(task) && !cut(attemptsOf(ctx, task))) return false;
   const root = ctx.repos.tasks.get(runRoot(lead)) ?? lead;

@@ -9,6 +9,7 @@ import { localUser } from "../auth.js";
 import { proposeChange, submitDialogueCuts } from "./changes.js";
 import { heardSlips, passagesOver, slipsIn, writtenWords, type PlayedWord } from "./heardSlips.js";
 import * as machine from "./machine.js";
+import { saveAsRequest } from "./taskModels.js";
 import { claimTask } from "./taskQueue.js";
 import { taskPrompt } from "./taskPrompts.js";
 import { appendTaskEvent, completeTask, createTask } from "./tasks.js";
@@ -268,6 +269,19 @@ describe("the finished edit, written down by ear", () => {
       context: { checksTaskId: cut.id, handOff: { typeId: "visuals", name: "Visual pass", brief: "Add the graphics" } } });
     expect(await hear(visuals, 0)).toEqual({ slips: [] });
     expect(listens()).toHaveLength(0);
+  });
+
+  it("hears the edit for the model a request handed its dialogue to", async () => {
+    const { ctx } = app;
+    const lead = pass("edit", "Edit the interview");
+    const cutter = createTask(ctx, { projectId, kind: "hand_off", agent: "gemini", instruction: "Cut the dialogue", state: "running", createdBy: human,
+      context: { checksTaskId: lead.id, handOff: { typeId: "dialogue", name: "Dialogue", brief: "Cut the dialogue" } } });
+    expect(await hear(cutter, 0)).toEqual({ slips: [] });
+    // Its cuts are saved as the request's own, as the app files them.
+    saveAsRequest(ctx, cutter.id, taskId => submitDialogueCuts(ctx, localUser(ctx), projectId, { taskId, fromVersion: head().version, description: "Cut a word",
+      cuts: [{ start: 2, end: 2.5, review: false, kind: "filler", reason: "Asked for." }] }));
+    expect((await hear(cutter, 0)).unheard).toMatchObject({ passages: 1 });
+    expect(listens()).toHaveLength(1);
   });
 
   it("starts nothing when the editor turned listening off", async () => {
