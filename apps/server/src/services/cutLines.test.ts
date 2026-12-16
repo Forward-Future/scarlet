@@ -189,8 +189,9 @@ describe("cutLineNotes", () => {
         return { width: 500, height: 480, lines: [{ text: "The line the crop goes through", box: [0.1, 20 / 480, 0.9, 60 / 480], at: [] }] };
       });
       const part: HeldPart = { path: "/key/picture%201/page.png", width: 500, height: 4000, part: [0, 0.5, 1, 0.6], cropped: [false, true, false, true], seen: ALL, size: 1, scale: 1 };
-      const notes = await cutLineNotes({} as Ctx, folder, [part, { ...part, path: "/key/gone.png" }], false, AbortSignal.timeout(20_000));
+      const { notes, unread } = await cutLineNotes({} as Ctx, folder, [part, { ...part, path: "/key/gone.png" }], false, AbortSignal.timeout(20_000));
       expect(sizes).toEqual([480]);
+      expect(unread).toBeUndefined();
       expect(notes).toEqual([expect.stringContaining("The crop of page.png slices text: its top edge goes through the line “The line the crop goes through” (at 0.49 the line shows whole, at 0.51 it is left out).")]);
     } finally { rmSync(folder, { recursive: true, force: true }); }
   });
@@ -202,7 +203,7 @@ describe("cutLineNotes", () => {
       await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=400x600", "-f", "lavfi", "-i", "testsrc2=s=360x100", "-filter_complex", "[0][1]overlay=20:560", "-frames:v", "1", join(folder, "article.png")]);
       const read = vi.spyOn(still, "stillText").mockResolvedValue({ width: 400, height: 600, lines: [] });
       const part = (bottom: number, over: Partial<HeldPart> = {}): HeldPart => ({ path: "/key/article.png", width: 400, height: 600, part: [0, 0, 1, bottom], cropped: [false, false, false, true], seen: ALL, size: 1, scale: 0.5, ...over });
-      const notes = (p: HeldPart) => cutLineNotes({} as Ctx, folder, [p], false, AbortSignal.timeout(20_000));
+      const notes = async (p: HeldPart) => (await cutLineNotes({} as Ctx, folder, [p], false, AbortSignal.timeout(20_000))).notes;
       expect(await notes(part(0.95))).toEqual(["article.png shows 5 px of the next thing on the page along its bottom edge. Ended at 0.9317 of its height instead of 0.95, it leaves that out."]);
       expect(await notes(part(0.9317))).toEqual([]);
       // Along the video's own edge it isn't an edge anyone sees, and a pixel or less of it doesn't show.
@@ -212,6 +213,27 @@ describe("cutLineNotes", () => {
       await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-i", join(folder, "article.png"), "-vf", "crop=400:570:0:0", "-frames:v", "1", join(folder, "cut.png")]);
       expect(await notes(part(1, { path: "/key/cut.png", height: 570, cropped: [false, false, false, false] }))).toEqual(["cut.png shows 5 px of the next thing on the page along its bottom edge. Ended at 0.9807 of its height instead of 1, it leaves that out."]);
       expect(read).not.toHaveBeenCalled();
+    } finally { rmSync(folder, { recursive: true, force: true }); }
+  });
+
+  it("keeps what it finds on one picture when another can't be opened, says so only of a crop, and leaves a vector logo alone", async () => {
+    await mkdir(folder, { recursive: true });
+    try {
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=400x601", "-f", "lavfi", "-i", "testsrc2=s=360x100", "-filter_complex", "[0][1]overlay=20:561:format=gbrp", "-frames:v", "1", join(folder, "article.png")]);
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-i", join(folder, "article.png"), "-q:v", "2", "-pix_fmt", "yuvj420p", join(folder, "article.jpg")]);
+      await writeFile(join(folder, "logo.svg"), "<svg xmlns='http://www.w3.org/2000/svg' width='400' height='100'><text y='50'>Acme</text></svg>");
+      await writeFile(join(folder, "broken.png"), "not a picture");
+      vi.spyOn(still, "stillText").mockImplementation(async (_ctx, picture) => {
+        if (Buffer.from(picture).toString() === "not a picture") throw new Error("This file isn't a picture Scarlet can read.");
+        return { width: 400, height: 601, lines: [] };
+      });
+      const part = (name: string, cropped: boolean): HeldPart => ({ path: `/key/${name}`, width: 400, height: 601, part: [0, 0, 1, 0.95], cropped: [false, false, false, cropped], seen: ALL, size: 1, scale: 1 });
+      const notes = (...names: Array<[string, boolean]>) => cutLineNotes({} as Ctx, folder, names.map(([name, cropped]) => part(name, cropped)), false, AbortSignal.timeout(20_000));
+      const strip = (name: string) => expect.stringMatching(new RegExp(`^${name} shows (9|10|11|12) px of the next thing on the page along its bottom edge\\.`));
+      expect(await notes(["broken.png", true], ["article.png", true])).toEqual({ notes: [strip("article.png")], unread: "This file isn't a picture Scarlet can read." });
+      expect(await notes(["broken.png", false], ["logo.svg", true], ["logo.svg", false], ["article.png", true])).toEqual({ notes: [strip("article.png")] });
+      // An odd number of rows of a photo whose colour is kept at half size.
+      expect(await notes(["article.jpg", true])).toEqual({ notes: [strip("article.jpg")] });
     } finally { rmSync(folder, { recursive: true, force: true }); }
   });
 });

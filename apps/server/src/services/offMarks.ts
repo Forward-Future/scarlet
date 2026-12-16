@@ -9,7 +9,7 @@ import type { GraphicLegibilitySample } from "@scarlet/render";
 import { wordPlaces } from "@scarlet/mcp/read-aloud";
 import type { Ctx } from "../context.js";
 import { quote } from "./activity.js";
-import { fraction, linesBetween, pictureFile } from "./cutLines.js";
+import { fraction, linesBetween, overPictures, type PictureNotes } from "./cutLines.js";
 import type { StillLine } from "./stillText.js";
 
 type Box = NonNullable<GraphicLegibilitySample["marks"]>[number]["box"];
@@ -85,14 +85,15 @@ export function offMark([left, top, right, bottom]: Box, lines: readonly StillLi
 const MOST_MARKS = 24, MOST_NOTES = 4;
 
 /** Say which of a graphic's resting `marks` cut through a word or sit off their line, and where the words are. */
-export async function offMarkNotes(ctx: Ctx, folder: string, marks: readonly Mark[], signal: AbortSignal): Promise<string[]> {
-  const notes: string[] = [], pictures = new Map<string, Mark[]>();
-  for (const mark of marks.slice(0, MOST_MARKS)) pictures.set(mark.path, [...pictures.get(mark.path) ?? [], mark]);
-  for (const [path, on] of pictures) {
-    const file = await pictureFile(folder, path), size = on[0]!;
-    if (!file) continue;
+export async function offMarkNotes(ctx: Ctx, folder: string, marks: readonly Mark[], signal: AbortSignal): Promise<PictureNotes> {
+  const notes: string[] = [], pictures = new Map<string, { path: string; on: Mark[] }>();
+  for (const mark of marks.slice(0, MOST_MARKS)) {
+    if (!pictures.has(mark.path)) pictures.set(mark.path, { path: mark.path, on: [] });
+    pictures.get(mark.path)!.on.push(mark);
+  }
+  const unread = await overPictures(folder, pictures.values(), signal, async (file, { on }) => {
+    const size = on[0]!, told = (n: number) => fraction(n, size.height), seen = new Set<string>();
     const { lines } = await linesBetween(ctx, file, size, Math.max(0, Math.min(...on.map(m => m.box[1]))), Math.min(1, Math.max(...on.map(m => m.box[3]))), signal);
-    const told = (n: number) => fraction(n, size.height), seen = new Set<string>();
     for (const { box, moving } of on) {
       const off = offMark(box, lines, moving), key = box.map(told).join();
       if (!off || seen.has(key)) continue;
@@ -101,6 +102,6 @@ export async function offMarkNotes(ctx: Ctx, folder: string, marks: readonly Mar
         ...(off.row ? [`it sits ${Math.abs(off.row.off).toFixed(1)} of a line too ${off.row.off < 0 ? "high" : "low"} (the words run from ${told(off.row.top)} to ${told(off.row.bottom)} down the picture, the highlight from ${told(box[1])} to ${told(box[3])})`] : [])];
       notes.push(`The highlight over ${quote(off.over, 60)} in ${basename(file)} is off its words: ${said.join(", and ")}. These are fractions of the whole picture; screen_reading with \`picture\` and \`locate\` finds any words' place.`);
     }
-  }
-  return notes.length > MOST_NOTES ? [...notes.slice(0, MOST_NOTES), `${notes.length - MOST_NOTES} more highlights are off their words the same way.`] : notes;
+  });
+  return { notes: notes.length > MOST_NOTES ? [...notes.slice(0, MOST_NOTES), `${notes.length - MOST_NOTES} more highlights are off their words the same way.`] : notes, ...(unread && { unread }) };
 }

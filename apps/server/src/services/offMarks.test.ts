@@ -102,11 +102,11 @@ describe("offMarkNotes", () => {
         return { width: 500, height, lines: [{ ...LINE, box: [LINE.box[0], (2000 - from) / height, LINE.box[2], (2040 - from) / height] }] };
       });
       const on = (left: number, right: number, top = 0.5) => ({ path: "/key/page.png", width: 500, height: 4000, box: [left, top, right, top + 0.01] as [number, number, number, number] });
-      const notes = await offMarkNotes({} as Ctx, folder, [on(0.158, 0.345), on(0.158, 0.248), on(0.158, 0.345), on(0.158, 0.248, 0.52), { ...on(0.158, 0.345), path: "/key/gone.png" }], AbortSignal.timeout(20_000));
+      const { notes } = await offMarkNotes({} as Ctx, folder, [on(0.158, 0.345), on(0.158, 0.248), on(0.158, 0.345), on(0.158, 0.248, 0.52), { ...on(0.158, 0.345), path: "/key/gone.png" }], AbortSignal.timeout(20_000));
       expect(sizes).toEqual([200]);
       expect(notes).toEqual([expect.stringMatching(/^The highlight over “RSA-1024, a 1024-B” in page\.png is off its words: its right edge goes through “Bit” \(at 0\.3\d* the word is marked whole, at 0\.3\d* it is left out\)\./)]);
       from = 1944;
-      const high = await offMarkNotes({} as Ctx, folder, [on(0.158, 0.248, 0.496)], AbortSignal.timeout(20_000));
+      const { notes: high } = await offMarkNotes({} as Ctx, folder, [on(0.158, 0.248, 0.496)], AbortSignal.timeout(20_000));
       expect(high).toEqual([expect.stringContaining("The highlight over “RSA-1024,” in page.png is off its words: it sits 0.4 of a line too high (the words run from 0.5 to 0.51 down the picture, the highlight from 0.496 to 0.506).")]);
     } finally { rmSync(folder, { recursive: true, force: true }); }
   });
