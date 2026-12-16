@@ -250,26 +250,20 @@
 /* A single moment Scarlet asks the editor to check or answer about: amber, matching the check band. */
 .simple-timeline-cut.is-check { background: rgba(237, 194, 133, .85); }
 .simple-timeline-cut.is-check span { border-color: rgba(237, 194, 133, .6); background: rgba(12, 12, 12, .78); color: var(--color-warn); }
-/* Inline timeline jump pill inside Scarlet's question on top of the message box. */
+/* A time in Scarlet's question on top of the message box plays that moment: an amber link in the line, not a pill. */
 .composer-ask-jump {
   display: inline-flex; align-items: center; gap: 3.5px; vertical-align: baseline;
-  padding: 0 6.5px 0 5px;
-  border: 1px solid color-mix(in srgb, var(--color-warn) 32%, transparent); border-radius: 999px;
-  background: color-mix(in srgb, var(--color-warn) 10%, transparent); color: var(--color-warn);
+  padding: 0 4px; margin-inline: -1px; border: 0; border-radius: 5px; background: none; color: var(--color-warn);
   font: 500 11.5px/17px var(--font-time); font-variant-numeric: tabular-nums;
   white-space: nowrap; user-select: none; -webkit-user-select: none; cursor: pointer;
-  transition: background-color .12s ease, border-color .12s ease, color .12s ease;
+  transition: background-color .12s ease;
 }
 .composer-ask-jump:is(:hover, :focus-visible) {
-  background: color-mix(in srgb, var(--color-warn) 18%, transparent);
-  border-color: color-mix(in srgb, var(--color-warn) 52%, transparent);
-  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-warn) 14%, transparent);
 }
 .composer-ask-jump:focus-visible { outline: 1px solid color-mix(in srgb, var(--color-warn) 60%, transparent); outline-offset: 1px; }
 .composer-ask-jump.is-active {
-  background: color-mix(in srgb, var(--color-warn) 22%, transparent);
-  border-color: color-mix(in srgb, var(--color-warn) 65%, transparent);
-  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-warn) 20%, transparent);
 }
 .composer-ask-jump-play { width: 7.5px; height: 7.5px; flex: none; opacity: .82; }
 .composer-ask-jump:is(:hover, :focus-visible, .is-active) .composer-ask-jump-play { opacity: 1; }
@@ -656,6 +650,9 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 1
 .learn-meta > .preference-select.compact:enabled:hover,
 .learn-meta > .preference-select.compact[aria-expanded="true"] { background: rgb(255 255 255 / 5%); color: var(--color-fg); }
 .learn-decide { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: none; }
+/* Several rules wait at once, so Approve is the soft gray an edit's Keep is, not a white button a rule. */
+.learn-decide .btn-primary { background: color-mix(in srgb, var(--color-fg) 10%, var(--color-raised)); color: var(--color-fg); box-shadow: none; }
+.learn-decide .btn-primary:enabled:hover { background: color-mix(in srgb, var(--color-fg) 15%, var(--color-raised)); }
 .learn-saving { font-size: 12px; }
 /* A rule opened from its line in the chat is the one the editor came for: a faint band says which. */
 .learn-item[aria-current="true"] { margin: 0 -18px; padding-left: 18px; padding-right: 18px; background: rgb(255 255 255 / 4%); }
@@ -1148,9 +1145,12 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
 .composer-send.is-save svg { transform: none; }
 /* A pass's list sits under its line without a rule, its rows in line with the text above. */
 .req .simple-pass-list { margin: 0 -8px 4px; border-top: 0; }
-/* The header's model button carries the amber mark directly when no model is ready or an update waits. */
+/* The header's model button carries the amber mark when no model is ready or an update waits: on the icon's corner, as
+   Media and ⋯ do, or after the words when no model can be named. */
 .simple-model.needs-you { display: inline-flex; align-items: center; gap: 6px; color: var(--color-fg); }
 .simple-model .menu-dot { margin-left: 0; }
+.simple-model.btn-icon { position: relative; }
+.simple-model.btn-icon .menu-dot { position: absolute; top: 7px; right: 6px; width: 5px; height: 5px; box-shadow: 0 0 0 2px var(--color-panel); }
 .simple-model { max-width: min(180px, 100%); min-width: 0; }
 @media (max-width: 767px) {
   .simple-transcript-rail { order: 2; width: 100%; max-height: 45%; border-left: 0; border-top: 1px solid var(--color-line); }

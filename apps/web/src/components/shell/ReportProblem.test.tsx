@@ -11,7 +11,7 @@ import { RouteErrorScreen } from "./RouteErrorScreen";
 
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
-const button = (label: string) => [...document.querySelectorAll("button")].find(b => b.textContent === label);
+const button = (label: string) => [...document.querySelectorAll("button")].find(b => (b.getAttribute("aria-label") ?? b.textContent) === label);
 const dialog = () => document.querySelector("dialog");
 const logs = () => container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
 const type = (field: HTMLTextAreaElement, text: string) => {

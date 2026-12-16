@@ -139,9 +139,9 @@ export function ReportProblemCard() {
     <section className="card about-telemetry flex flex-wrap items-center justify-between gap-x-5 gap-y-3" aria-labelledby="report-problem-heading">
       <div className="min-w-0 flex-1 basis-72">
         <h2 id="report-problem-heading">Report a problem</h2>
-        <p>Tell the Scarlet team what went wrong. You can include diagnostic logs to help us investigate.</p>
+        <p>Tell the Scarlet team what went wrong, with diagnostic logs if you like.</p>
       </div>
-      <button className="btn-ghost shrink-0" onClick={() => show()}>Report a problem…</button>
+      <button className="btn-ghost shrink-0" aria-label="Report a problem…" onClick={() => show()}>Report…</button>
     </section>
   );
 }

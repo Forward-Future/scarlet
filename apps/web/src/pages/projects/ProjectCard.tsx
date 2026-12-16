@@ -33,30 +33,14 @@ function projectFacts(p: ProjectSummary): string[] {
     plural(p.mediaCount, "file")].filter(Boolean);
 }
 
-const CACHE_SUBLINE_MIN_BYTES = 1024 * 1024;
-
-/** Resolution tier and frame rate for the Format column, matching ProjectInfoPill's wording. */
-function projectFormat(settings: ProjectSummary["settings"]): { label: string; title: string } {
-  const { width, height, fps, aspect } = settings;
-  const shortSide = Math.min(width, height);
-  const isSixteenNine = width * 9 === height * 16;
-  const res = aspect === "custom" && !isSixteenNine
-    ? `${width}×${height}`
-    : shortSide === 4320
-      ? "8K"
-      : shortSide === 2160
-        ? "4K"
-        : `${shortSide}p`;
-  const rate = `${Number(fps.toFixed(3))} fps`;
-  const aspectLabel = aspect === "custom" ? (isSixteenNine ? "16:9" : "custom") : aspect;
-  return {
-    label: `${res} · ${rate}`,
-    title: `${width}×${height} · ${rate} · ${aspectLabel}`,
-  };
+/** The frame, frame rate and aspect, said on hover: nearly every project is the same, so they have no column. */
+function projectFormat({ width, height, fps, aspect }: ProjectSummary["settings"]): string {
+  const aspectLabel = aspect !== "custom" ? aspect : width * 9 === height * 16 ? "16:9" : "custom";
+  return `${width}×${height} · ${Number(fps.toFixed(3))} fps · ${aspectLabel}`;
 }
 
 /** Total size on disk (footage plus project caches) and its breakdown for the Size column. */
-function projectSizeInfo(p: ProjectSummary): { label: string; cacheLabel?: string; title?: string; empty: boolean } {
+function projectSizeInfo(p: ProjectSummary): { label: string; title?: string; empty: boolean } {
   if (!p.sizeBytes) return { label: "—", empty: true };
   const total = p.sizeBytes;
   const cache = Math.min(total, p.cacheBytes ?? 0);
@@ -67,7 +51,6 @@ function projectSizeInfo(p: ProjectSummary): { label: string; cacheLabel?: strin
   ].filter(Boolean);
   return {
     label: fmtBytes(total),
-    cacheLabel: cache >= CACHE_SUBLINE_MIN_BYTES ? `${fmtBytes(cache)} cache` : undefined,
     title: parts.length ? parts.join(" · ") : undefined,
     empty: false,
   };
@@ -272,7 +255,6 @@ export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p
   }
   const device = here && (p.device ?? here);
   const deviceStatus = p.reconnecting ? " · Reconnecting…" : p.offline ? " · Offline" : "";
-  const format = projectFormat(p.settings);
   const sizeInfo = projectSizeInfo(p);
   const contents = <>
     <div className="project-still">
@@ -289,7 +271,7 @@ export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p
     </div>
     <div className="project-caption">
       <h2 title={p.name}>{p.name}</h2>
-      <p className="project-facts" id={`project-meta-${p.id}`}>
+      <p className="project-facts" id={`project-meta-${p.id}`} title={projectFormat(p.settings)}>
         {projectFacts(p).map((fact, i) => <span key={i} className="project-fact">{i > 0 && <span className="dot-sep" aria-hidden="true">·</span>}{fact}</span>)}
       </p>
       {device && <span className="device-pill" title={device.name + deviceStatus}>
@@ -310,10 +292,8 @@ export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p
         ? <span className="review-badge"><i aria-hidden />{p.pendingChanges} to review</span>
         : <span className="sr-only">Nothing to review</span>}
     </div>
-    <div className="project-format" title={format.title}>{format.label}</div>
     <div className={`project-size${sizeInfo.empty ? " is-empty" : ""}`} id={`project-size-${p.id}`} title={sizeInfo.title}>
       <span className="project-size-total">{sizeInfo.label}</span>
-      {sizeInfo.cacheLabel && <span className="project-size-cache">{sizeInfo.cacheLabel}</span>}
     </div>
     <time className="project-date" dateTime={p.updatedAt} title={projectDateTitle(p.updatedAt, p.createdAt)}>{lastEdited}</time>
   </>;

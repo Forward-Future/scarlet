@@ -384,8 +384,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
               </div>
             </div>
             <div className="min-w-0">
-              <label className="label" htmlFor="tr-provider">Preferred model</label>
-              <PreferenceSelect id="tr-provider" value={modelChoice} valueLabel={tr.provider === "none" ? "Transcription unavailable" : undefined} disabled={busy} options={providerOptions}
+              <PreferenceSelect id="tr-provider" label="Speech transcription" value={modelChoice} valueLabel={tr.provider === "none" ? "Transcription unavailable" : undefined} disabled={busy} options={providerOptions}
                 onChange={value => void choose({ transcription: value === "openai" || value === "elevenlabs" || value === "none"
                   ? { ...tr, provider: value } : { ...tr, provider: "whispercpp", localModel: value } })} />
             </div>

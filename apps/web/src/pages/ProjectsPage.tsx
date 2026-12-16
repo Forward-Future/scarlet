@@ -182,7 +182,6 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
           {selectAll("project-selector")}
           <span aria-hidden>Project</span>
           <span aria-hidden />
-          <span className="project-col-format" aria-hidden>Format</span>
           <span className="project-col-size" aria-hidden>Size</span>
           <span aria-hidden>Last edited</span>
           {selection}

@@ -1,5 +1,4 @@
-[data-workspace] .conversation-label small:is(.is-need, :has(.composer-ask-dot)) { font-weight: 500; }
-[data-workspace] .conversation-label .composer-ask-dot { display: inline-block; margin: 0 7px 2px 0; }
+[data-workspace] .conversation-label small.is-need { font-weight: 500; }
 
 /* The message box stays put while the heading and messages move in together. */
 @media (prefers-reduced-motion: no-preference) {

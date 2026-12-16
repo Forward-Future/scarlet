@@ -189,9 +189,6 @@
   font-family: var(--font-time); font-variant-numeric: tabular-nums;
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
-[data-workspace] .conversation-label small .composer-ask-dot {
-  display: inline-block; vertical-align: middle; margin: -2px 5px 0 0;
-}
 [data-workspace] .conversation-label small.is-need { color: var(--color-warn); }
 [data-workspace] .review-poster-time { font-family: var(--font-time); font-variant-numeric: tabular-nums; }
 /* Reserve room for the longest time in the list (m:ss, mm:ss or h:mm:ss) so labels line up without a gap. */
@@ -201,6 +198,11 @@
 [data-workspace] .has-hours .review-poster-meta .review-poster-time { min-width: 7ch; }
 [data-workspace] .is-on .review-poster-time.is-need { color: var(--color-warn); }
 [data-workspace] :is(.conversation-row, .with-poster) > svg { flex: none; color: var(--color-dim); }
+/* Every row opens, so its arrow waits for the pointer or the keyboard. Touch has neither, so it stays there. */
+@media (hover: hover) {
+  [data-workspace] .review-rail :is(.conversation-row, .with-poster) > svg { opacity: 0; transition: opacity 100ms ease-out; }
+  [data-workspace] .review-rail :is(.conversation-row, .with-poster):is(:hover, :focus-visible) > svg { opacity: 1; }
+}
 [data-workspace] .review-work-line {
   display: flex; align-items: center; gap: 5px; font-size: 12px; line-height: 18px; font-weight: 400; color: var(--color-muted);
 }

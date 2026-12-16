@@ -275,7 +275,7 @@ export function ShortcutsSettings({ revealAction }: { revealAction?: string }) {
       <section className="card shortcuts-editor-card" aria-labelledby="shortcuts-preset-heading">
         <div className={`shortcuts-preset-card shortcuts-card-head${naming ? " is-naming" : ""}`}>
           <div className="shortcuts-card-head-row">
-            <h2 id="shortcuts-preset-heading">Keyboard shortcuts</h2>
+            <h2 id="shortcuts-preset-heading" className="sr-only">Keyboard shortcuts</h2>
             <div className="shortcuts-preset-controls">
               <div className="shortcuts-preset-field">
                 <label className="shortcuts-preset-label" htmlFor="shortcut-preset">Preset</label>
@@ -375,7 +375,6 @@ export function ShortcutsSettings({ revealAction }: { revealAction?: string }) {
             <div key={group.id} className="shortcuts-group">
               <div className="shortcuts-group-head">
                 <span className="eyebrow">{group.label}</span>
-                {group.detail && <span className="shortcuts-group-detail">{group.detail}</span>}
               </div>
               {actions.map(action => {
                 const binding = bindings[action.id];
@@ -400,7 +399,6 @@ export function ShortcutsSettings({ revealAction }: { revealAction?: string }) {
                         {detail && <span className="shortcuts-row-detail"><span className="dot-sep" aria-hidden="true">· </span>{detail}</span>}
                         {movedByPreset && <span className="shortcuts-preset-tag">J/K/L</span>}
                       </div>
-                      <span className="shortcuts-row-where">{action.where}</span>
                       <div className="shortcuts-row-keys">
                         {isModified && !isRecording && (
                           <button
