@@ -1,6 +1,6 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { applyOps, createProject, emptyTimeline, makeMediaClip, makeTrack, Transform, type MediaClip } from "@scarlet/timeline";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { resolveFfmpeg, runCapture } from "./exec.js";
@@ -317,6 +317,21 @@ describe("native picture composition", () => {
     expect((await plan())!.frames[0]!.map(l => l.opacity)).toEqual([1, .5]);
   });
 
+  it("draws the recording under a photo that moves for a check, as FFmpeg does, and nowhere else", async () => {
+    const { project, plan, timeline } = fixture(makeMediaClip("camera", 0, 3, 0));
+    project.media.push({ id: "photo", kind: "image", name: "Photo", path: "picture.png", width, height, hasAudio: false, hasAlpha: false });
+    const top = makeTrack("video", "Overlay"), photo = makeMediaClip("photo", 0, 3, 0);
+    top.clips.push(photo);
+    timeline.tracks.push(top);
+    const drawn = async (check: boolean) => (await plan({ start: 1, check }))!.frames[0]!.map(layer => basename(layer.path));
+    expect([await drawn(true), await drawn(false)]).toEqual([["picture.png"], ["picture.png"]]);
+    photo.keyframes = [{ time: 0, transform: { scale: 1 } }, { time: 3, transform: { scale: 1.2 } }];
+    expect([await drawn(true), await drawn(false)]).toEqual([["camera.mp4", "picture.png"], ["picture.png"]]);
+    photo.keyframes = undefined;
+    photo.transform = Transform.parse({ cropTop: .1, cropBottom: .1, scale: 1.3 });
+    expect([await drawn(true), await drawn(false)]).toEqual([["camera.mp4", "picture.png"], ["picture.png"]]);
+  });
+
   it("draws a rectangular reveal and recognizes the overlap of a dissolve", async () => {
     const first = makeMediaClip("camera", 0, 1, 0);
     const second = makeMediaClip("camera", 2, 3, 1, { transitionIn: { type: "dissolve", duration: .4, direction: "left" } });
@@ -376,6 +391,18 @@ describe("native picture composition", () => {
     expect((await plan())?.frames[0]).toHaveLength(1);
     clip.transform = Transform.parse({ shadow: true });
     expect(await plan()).toBeUndefined();
+  });
+
+  // Only Metal decodes ProRes 4444. Some cameras' frames contradict the file's own colour (`repairYuvTags`), which the reference path repairs.
+  it.runIf(process.platform === "darwin")("leaves a ProRes file with contradictory frame tags to the reference path", async () => {
+    const { project, plan } = fixture(makeMediaClip("camera", 0, 1, 0));
+    const read = async (name: string, ...tags: string[]) => {
+      await ff("-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1", "-pix_fmt", "yuv444p12le", "-c:v", "prores_ks", "-profile:v", "4444", ...tags, join(mediaRoot, name));
+      project.media[0]!.path = name;
+      return plan();
+    };
+    expect(await read("camera.mov")).toBeDefined();
+    expect(await read("contradictory.mov", "-bsf:v", "prores_metadata=color_primaries=0:color_trc=0:colorspace=0")).toBeUndefined();
   });
 
   it("does not expose clipped pixels when a push moves an animated canvas", async () => {

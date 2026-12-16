@@ -4,11 +4,13 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createProject, makeMediaClip, type Project, type Timeline } from "@scarlet/timeline";
 import { ChromeNotFound, chromeCandidates, findChrome, graphicCoverage, graphicOver, hasChrome, pdfPageCount, pdfPages, pngIsFullyOpaque, renderPdfDocument, probeMedia, renderGraphic, renderGraphicStill, renderTimelineFrame, runCapture, type GraphicLegibilitySample } from "./index.js";
-import { resolveFfmpeg, resolveFfprobe } from "./exec.js";
-import { frameRuns, GRAPHIC_CODEC_ARGS } from "./graphic.js";
-import { FrameEncoder } from "./graphicEncoder.js";
+import { renderLog, resolveFfmpeg, resolveFfprobe } from "./exec.js";
+import { drawingBrowsers, frameRuns, GRAPHIC_CODEC_ARGS, leaveRun, takeRun } from "./graphic.js";
+import { FrameEncoder, PictureMovie } from "./graphicEncoder.js";
+import { PNG_SIGNATURE } from "./png.js";
 import * as cdp from "./chromeCdp.js";
 
+const closed = cdp.Browser.prototype.close;
 let dir: string;
 
 beforeAll(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), "scarlet-graphic-test-")); });
@@ -44,6 +46,55 @@ describe("splitting a graphic's frames between tabs", () => {
     expect(frameRuns(3, 4)).toEqual([{ start: 0, end: 1 }, { start: 1, end: 2 }, { start: 2, end: 3 }]);
     expect(frameRuns(90, 1)).toEqual([{ start: 0, end: 90 }]);
   });
+
+  it("gives a tab that has finished the later half of the longest run left, but not one too short to open a page for", () => {
+    const runs = frameRuns(90, 2);
+    const [first, second] = [takeRun(runs)!, takeRun(runs)!];
+    expect([first, second]).toMatchObject([{ start: 0, at: 0, end: 45 }, { start: 45, at: 45, end: 90 }]);
+    // The first held one picture all along. The second is drawing frame 50.
+    first.at = 45;
+    second.at = 50;
+    expect(takeRun(runs)).toMatchObject({ start: 70, at: 70, end: 90 });
+    expect(takeRun(runs)).toMatchObject({ start: 60, at: 60, end: 70 });
+    expect(runs.map(r => [r.start, r.end])).toEqual([[0, 45], [45, 60], [60, 70], [70, 90]]);
+    second.at = 53;
+    for (const run of runs.slice(2)) Object.assign(run, { at: run.end });
+    expect(takeRun(runs)).toBeUndefined();
+  });
+
+  it("leaves the rest of a run to the next tab that asks, in its place", () => {
+    const runs = frameRuns(90, 2);
+    const [first] = [takeRun(runs)!, takeRun(runs)!];
+    first.at = 12;
+    leaveRun(runs, first);
+    expect(runs.map(r => [r.start, r.end])).toEqual([[0, 12], [12, 45], [45, 90]]);
+    expect(takeRun(runs)).toMatchObject({ start: 12, at: 12, end: 45 });
+  });
+});
+
+it("draws with as many browsers as there are cores and memory for, and with little of either with no fewer than before", () => {
+  const GB = 1024 ** 3, fewest = Math.min(2, Math.max(1, Math.floor(os.availableParallelism() / 2)));
+  expect(drawingBrowsers("mov", { cores: 28, memory: 20 * GB })).toBe(9);
+  expect(drawingBrowsers("mov", { cores: 28, memory: 2 * GB })).toBe(4);
+  expect(drawingBrowsers("mov", { cores: 64, memory: 60 * GB })).toBe(12);
+  // An H.264 movie needs an encoder for each.
+  expect(drawingBrowsers("mp4", { cores: 28, memory: 20 * GB })).toBe(4);
+  expect(drawingBrowsers("mov", { cores: 28, memory: 0 })).toBe(fewest);
+  expect(drawingBrowsers("mp4", { cores: 1, memory: 20 * GB })).toBe(fewest);
+});
+
+it("draws a graphic as finely as prores_ks would after searching for a quantiser, down to the pixel", async () => {
+  const searching = GRAPHIC_CODEC_ARGS.filter((arg, i) => arg !== "-q:v" && GRAPHIC_CODEC_ARGS[i - 1] !== "-q:v");
+  expect(searching).toHaveLength(GRAPHIC_CODEC_ARGS.length - 2);
+  // Noise in the colours and the alpha is the most a picture can ask of the encoder.
+  for (const source of ["testsrc2=s=640x360:r=5,format=yuva444p10le,noise=alls=100:allf=t", "mandelbrot=s=640x360:r=5,format=rgba,colorchannelmixer=aa=0.7"]) {
+    const [finest, searched] = await Promise.all([GRAPHIC_CODEC_ARGS, searching].map(async (codecArgs, i) => {
+      const output = path.join(dir, `quantiser-${i}.mov`);
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", source, "-frames:v", "3", ...codecArgs, output]);
+      return (await runCapture(resolveFfmpeg(), ["-v", "error", "-i", output, "-f", "framemd5", "-"])).stdout.toString();
+    }));
+    expect(finest).toBe(searched);
+  }
 });
 
 it("writes ProRes frames while Chrome is still drawing the start of a graphic", async () => {
@@ -65,6 +116,93 @@ it("writes ProRes frames while Chrome is still drawing the start of a graphic", 
   } finally {
     await encoder.abort();
   }
+});
+
+describe("a ProRes movie of pictures that come in any order", () => {
+  const pictures = async (count: number, source = "testsrc2=s=320x180:r=30,format=rgba,colorchannelmixer=aa=0.7") => {
+    const { stdout } = await runCapture(resolveFfmpeg(), [
+      "-v", "error", "-f", "lavfi", "-i", source, "-frames:v", String(count),
+      "-c:v", "png", "-f", "image2pipe", "-",
+    ]);
+    const starts: number[] = [];
+    for (let at = stdout.indexOf(PNG_SIGNATURE); at >= 0; at = stdout.indexOf(PNG_SIGNATURE, at + 1)) starts.push(at);
+    return starts.map((at, i) => stdout.subarray(at, starts[i + 1]));
+  };
+  const frames = async (file: string) => {
+    const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", file, "-map", "0:v", "-f", "framemd5", "-"]);
+    return stdout.toString().split("\n").filter(line => line && !line.startsWith("#")).map(line => line.split(/, */).slice(2).join(" "));
+  };
+  const options = { fps: 30000 / 1001, codecArgs: GRAPHIC_CODEC_ARGS };
+
+  it("shows each picture for its number of frames, at the same times and pixels as encoding every frame, and stores it once", async () => {
+    const [a, b, c] = await pictures(3);
+    const plain = path.join(dir, "every-frame.mov");
+    const encoder = new FrameEncoder(plain, options);
+    for (const [png, count] of [[a!, 1], [b!, 40], [c!, 2], [a!, 3]] as const) await encoder.write(png, count);
+    await encoder.close();
+
+    const scratch = path.join(dir, "shared.pictures"), output = path.join(dir, "shared.mov");
+    const movie = await PictureMovie.create(scratch, 2, options);
+    try {
+      const [third, first, second] = await Promise.all([movie.add(c!), movie.add(a!), movie.add(b!)]);
+      await movie.finish(output, [
+        { picture: first!, frames: 1 }, { picture: second!, frames: 40 }, { picture: third!, frames: 2 }, { picture: first!, frames: 3 },
+      ]);
+    } finally {
+      await movie.discard();
+    }
+    expect(await frames(output)).toEqual(await frames(plain));
+    expect((await fs.stat(output)).size).toBeLessThan((await fs.stat(plain)).size / 5);
+    expect(await probeMedia(output)).toMatchObject({ hasAlpha: true, width: 320, height: 180, duration: expect.closeTo(46 * 1001 / 30000, 2) });
+    await expect(fs.stat(scratch)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("takes many pictures smaller than ffmpeg reads at a time", async () => {
+    const tiny = await pictures(12, "color=red:s=64x36:r=30,format=rgba,fade=in:0:12");
+    expect(Math.max(...tiny.map(png => png.length))).toBeLessThan(300);
+    const output = path.join(dir, "tiny.mov");
+    const movie = await PictureMovie.create(path.join(dir, "tiny.pictures"), 1, options);
+    try {
+      const shown: Array<{ picture: number; frames: number }> = [];
+      for (const png of tiny) shown.push({ picture: await movie.add(png), frames: 1 });
+      await movie.finish(output, shown);
+    } finally {
+      await movie.discard();
+    }
+    expect(new Set(await frames(output)).size).toBe(12);
+  });
+
+  it("stops everyone waiting for an encoder when it is cancelled, and leaves nothing behind", async () => {
+    const [png] = await pictures(1);
+    const scratch = path.join(dir, "cancelled.pictures");
+    const controller = new AbortController();
+    const movie = await PictureMovie.create(scratch, 1, { ...options, signal: controller.signal });
+    const adding = Promise.allSettled(Array.from({ length: 40 }, () => movie.add(png!)));
+    controller.abort();
+    expect((await adding).filter(r => r.status === "rejected").length).toBeGreaterThan(30);
+    await expect(movie.finish(path.join(dir, "cancelled.mov"), [{ picture: 0, frames: 1 }])).rejects.toThrow(/abort/i);
+    await movie.discard();
+    await movie.discard();
+    expect((await fs.readdir(dir)).filter(name => name.startsWith("cancelled."))).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("keeps a finished graphic whose scratch file can't be removed, and says so", async () => {
+    const [png] = await pictures(1);
+    const locked = await fs.mkdtemp(path.join(dir, "locked-")), output = path.join(dir, "kept.mov"), lines: string[] = [];
+    const movie = await PictureMovie.create(path.join(locked, "kept.pictures"), 1, options);
+    const log = renderLog.log;
+    renderLog.log = line => lines.push(line);
+    try {
+      await movie.finish(output, [{ picture: await movie.add(png!), frames: 5 }]);
+      await fs.chmod(locked, 0o500);
+      await movie.discard();
+    } finally {
+      renderLog.log = log;
+      await fs.chmod(locked, 0o700);
+    }
+    expect(await frames(output)).toHaveLength(5);
+    expect(lines).toEqual(["[graphics] couldn't remove kept.pictures: EACCES"]);
+  });
 });
 
 describe.skipIf(process.platform === "win32")("a Chrome that never answers", () => {
@@ -191,8 +329,8 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     const clear = { keepClear: [[60, 20, 90, 80]] };
     const movie = await renderGraphic(opts);
     const expected = (await graphicCoverage(movie.output, times, opts, clear)).map(check => check.coveredPercent);
-    // Frame 1 reveals the layer until the second worker starts with a fresh page at frame 5.
-    expect(expected).toEqual([[100], [0], [0]]);
+    // Frame 1 reveals the layer for good. A page that starts at frame 5 hasn't seen it, so one tab draws the whole movie.
+    expect(expected).toEqual([[100], [100], [0]]);
     const checks = await renderGraphic({ ...opts, ffmpegPath: path.join(dir, "no-encoder") }, () => times);
     if (checks.format !== "checks") throw new Error("Expected check pictures only");
     const actual = await Promise.all(checks.output.map(async file => (await graphicCoverage(file, [0], opts, clear))[0]!.coveredPercent));
@@ -472,25 +610,145 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
         card.style.opacity = Math.min(1, t / 0.3).toFixed(4);
         card.style.transform = "translate3d(0," + (Math.sin(t * 1.4) * 5).toFixed(1) + "px,0) scale(" + (1 + t * 0.01).toFixed(4) + ")"; };
       window.scarletSeek(0);</script></body></html>`);
-    /** Where the card's white text sits on each frame, to a fraction of a pixel. */
-    const textPlaces = async (pages: number) => {
-      const out = await renderGraphic({ htmlFile: html, width: 320, height: 180, fps: 30, duration: 1, output: path.join(dir, `drift-${pages}.mov`), pages });
-      const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", out.output, "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"]);
-      const size = 320 * 180;
-      return Array.from({ length: stdout.length / size }, (_, f) => {
-        let sum = 0, x = 0, y = 0;
-        for (let i = 0; i < size; i++) { const v = stdout[f * size + i]! - 200; if (v > 0) { sum += v; x += v * (i % 320); y += v * Math.floor(i / 320); } }
-        return { x: x / sum, y: y / sum };
-      });
+    // The browsers' pages draw it differently from the one that drew it from the start, so one tab draws the movie.
+    const frames = async (pages: number) => {
+      const { output } = await renderGraphic({ htmlFile: html, width: 320, height: 180, fps: 30, duration: 1, output: path.join(dir, `drift-${pages}.mov`), pages });
+      return (await runCapture(resolveFfmpeg(), ["-v", "error", "-i", output, "-f", "framemd5", "pipe:1"])).stdout.toString();
     };
-    // Each tab draws one unbroken run, so within a run the text moves as evenly as it does drawn on one tab.
-    const one = await textPlaces(1), four = await textPlaces(4);
-    expect(four.length).toBe(30);
-    const starts = new Set(frameRuns(30, 4).map(r => r.start));
-    const within = Array.from({ length: 30 - 12 }, (_, n) => n + 12).filter(i => !starts.has(i) && !starts.has(i - 1));
-    const shake = (places: Array<{ x: number; y: number }>) => Math.sqrt(within.flatMap(i => (["x", "y"] as const)
-      .map(k => (places[i]![k] - 2 * places[i - 1]![k] + places[i - 2]![k]) ** 2)).reduce((a, b) => a + b, 0) / (within.length * 2));
-    expect(shake(four)).toBeLessThan(shake(one) * 1.2 + 0.02);
+    expect(await frames(4)).toBe(await frames(1));
+  });
+
+  it("draws every page once before its first jump, so how far Chrome had got by then changes no picture", async () => {
+    const htmlFile = path.join(dir, "first-draw.html");
+    await fs.writeFile(htmlFile, PAGE);
+    const first = new Map<string, "drawn" | "moved">(), send = cdp.Browser.prototype.send;
+    const spy = vi.spyOn(cdp.Browser.prototype, "send").mockImplementation(function (this: cdp.Browser, method, params, page) {
+      const did = method === "Page.captureScreenshot" ? "drawn" : String(params?.expression).includes("__scarletFrame(") ? "moved" : undefined;
+      if (page && did && !first.has(page)) first.set(page, did);
+      return send.call(this, method, params, page);
+    });
+    try {
+      // To find a graphic's format, one more page looks through it first. None of what it draws is kept.
+      for (const [autoFormat, moved] of [[false, 0], [true, 1]] as const) {
+        first.clear();
+        await renderGraphic({ htmlFile, width: 160, height: 90, fps: 30, duration: 1, pages: 3, autoFormat, output: path.join(dir, "first-draw.mov") });
+        expect(first.size).toBeGreaterThanOrEqual(3 + moved);
+        expect([...first.values()].filter(did => did === "moved")).toHaveLength(moved);
+      }
+    } finally { spy.mockRestore(); }
+  });
+
+  /** A page whose card is painted by the first seek near the start, for good, and a moving dot. */
+  const REMEMBERS = `<!doctype html><style>
+      html,body{margin:0;background:transparent}
+      #card{position:absolute;left:20px;top:60px;width:240px;height:60px;color:#fff;font:700 28px Helvetica,Arial,sans-serif}
+      #dot{position:absolute;left:0;top:10px;width:14px;height:14px;background:#fff}
+    </style><div id="card">Hello there</div><div id="dot"></div><script>
+      let from;
+      window.scarletSeek = t => {
+        from ??= t;
+        document.getElementById("card").style.background = from < 0.05 ? "#101010" : "LATER";
+        document.getElementById("dot").style.left = t * 100 + "px";
+      };
+    </script>`;
+
+  it("joins tabs whose pictures differ by less than anyone sees, and starts again on one tab only for more", async () => {
+    const start = vi.spyOn(cdp.Browser, "launch");
+    try {
+      for (const [later, browsers] of [["#131313", 3], ["#181818", 4]] as const) {
+        start.mockClear();
+        const htmlFile = path.join(dir, `remembers-${browsers}.html`);
+        await fs.writeFile(htmlFile, REMEMBERS.replace("LATER", later));
+        await renderGraphic({ htmlFile, width: 320, height: 180, fps: 30, duration: 1, pages: 3, output: path.join(dir, `remembers-${browsers}.mov`) });
+        expect(start).toHaveBeenCalledTimes(browsers);
+      }
+    } finally {
+      start.mockRestore();
+    }
+  });
+
+  it("draws a page that only works from the start on one tab, and says what failed when that fails too", async () => {
+    // Its words come as it passes half a second, and move from then on.
+    const page = (words: string) => `<!doctype html><style>p{position:absolute;color:#fff}</style><script>
+      let words;
+      window.scarletSeek = t => {
+        if (t >= .5 && t < .6) words ??= ${words};
+        if (t > .6) words.style.left = t * 100 + "px";
+      };
+    </script><body>`;
+    const opts = { width: 160, height: 90, fps: 30, duration: 1, pages: 3 };
+    const htmlFile = path.join(dir, "from-the-start.html"), output = path.join(dir, "from-the-start.mov");
+    await fs.writeFile(htmlFile, page(`document.body.appendChild(Object.assign(document.createElement("p"), { textContent: "Hello" }))`));
+    expect((await renderGraphic({ ...opts, htmlFile, output })).frames).toBe(30);
+    await fs.writeFile(htmlFile, page("undefined"));
+    await expect(renderGraphic({ ...opts, htmlFile, output })).rejects.toThrow(/The graphic's page failed: TypeError/);
+  });
+
+  it("says nothing about the frames of a drawing that is thrown away", async () => {
+    // Only a page that starts part-way shows the words with no card behind them.
+    const htmlFile = path.join(dir, "late-card.html");
+    await fs.writeFile(htmlFile, REMEMBERS.replace("LATER", "transparent"));
+    const told: string[] = [];
+    await renderGraphic({
+      htmlFile, width: 320, height: 180, fps: 30, duration: 1, pages: 3, output: path.join(dir, "late-card.mov"),
+      checkLegibility: (sample: GraphicLegibilitySample) => told.push(...sample.unbackedText.map(t => t.text)),
+    });
+    expect(told).toEqual([]);
+  });
+
+  it("leaves the drawing to fewer browsers once the editor needs the computer, and draws the same movie", async () => {
+    const htmlFile = path.join(dir, "gives-way.html");
+    await fs.writeFile(htmlFile, PAGE.replace(".5s", "3s"));
+    const opts = { htmlFile, width: 160, height: 90, fps: 30, duration: 3 };
+    const frames = async (file: string) => (await runCapture(resolveFfmpeg(), ["-v", "error", "-i", file, "-f", "framemd5", "pipe:1"])).stdout.toString();
+    const one = await renderGraphic({ ...opts, pages: 1, output: path.join(dir, "gives-way-1.mov") });
+
+    const close = vi.spyOn(cdp.Browser.prototype, "close"), GB = 1024 ** 3;
+    let progress = 0, busy = false;
+    const left: number[] = [];
+    close.mockImplementation(async function (this: cdp.Browser) {
+      left.push(progress);
+      return await closed.call(this);
+    });
+    try {
+      const { output } = await renderGraphic({
+        ...opts, output: path.join(dir, "gives-way.mov"),
+        room: () => ({ cores: busy ? 1 : 12, memory: 64 * GB }),
+        onProgress: fraction => { progress = fraction; busy ||= fraction > 0.2; },
+      });
+      expect(await frames(output)).toBe(await frames(one.output));
+      const fewest = drawingBrowsers("mov", { cores: 1 });
+      expect(left.filter(fraction => fraction < 1)).toHaveLength(4 - fewest);
+    } finally {
+      close.mockRestore();
+    }
+  });
+
+  it("draws it all with the browsers that work, and doesn't wait for one that never answers", async () => {
+    const htmlFile = path.join(dir, "few-browsers.html");
+    await fs.writeFile(htmlFile, PAGE);
+    const launch = cdp.Browser.launch.bind(cdp.Browser);
+    let stopped = false;
+    const start = vi.spyOn(cdp.Browser, "launch")
+      .mockImplementationOnce(launch)
+      .mockImplementationOnce((_chrome, signal) => new Promise((_resolve, reject) => {
+        signal!.addEventListener("abort", () => { stopped = true; reject(new Error("stopped")); });
+      }))
+      .mockRejectedValueOnce(new Error("Chrome didn't start."))
+      // This one goes before it has loaded the page.
+      .mockImplementationOnce(async (...args) => {
+        const browser = await launch(...args);
+        await browser.close();
+        return browser;
+      });
+    try {
+      const { output } = await renderGraphic({ htmlFile, width: 160, height: 90, fps: 30, duration: 1, pages: 4, output: path.join(dir, "few-browsers.mov") });
+      expect((await probeMedia(output)).duration).toBeCloseTo(1, 1);
+      expect(start).toHaveBeenCalledTimes(4);
+      expect(stopped).toBe(true);
+    } finally {
+      start.mockRestore();
+    }
   });
 
   it("draws the page at the scale asked, laid out at its own size", async () => {

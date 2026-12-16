@@ -10,7 +10,7 @@ import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { requestAttempt, requireProjectEditAttempt } from "../services/taskAttempt.js";
 import { badRequest, conflict, notFound } from "../errors.js";
-import { requestCutPlaybackFile, waitForPlayback } from "../services/playback.js";
+import { waitForRender, requestCutPlaybackFile, waitForPlayback } from "../services/playback.js";
 import { serveFile } from "../files.js";
 import { ProgressivePlayback } from "../services/progressivePlayback.js";
 import { parseFmp4Start, serveFmp4Stream } from "../fmp4Stream.js";
@@ -20,7 +20,7 @@ import { branchForAttempt, ensureBranchHead, resolveBranchHeader } from "../serv
 import { FrameCache, framePriority, machineBusy, pictureDecoder, type PicturePriority } from "../services/pictureWork.js";
 import { wantSourceProxy } from "../services/sourcePreviews.js";
 import { previewPictures } from "../services/previewPictures.js";
-import { jsonBody, numberParam, requireProject, requireProjectHeader, requireScoped } from "./util.js";
+import { jsonBody, numberParam, optionalNumberParam, requireProject, requireProjectHeader, requireScoped } from "./util.js";
 import { captionInputs, projectCaptionFonts, statSourceFiles } from "../services/renderKeys.js";
 import { measuredLoudness, measuredSoundLevels, type Loudness, type SoundLevels } from "../render/loudness.js";
 import { editorFirst } from "../services/editorFirst.js";
@@ -186,7 +186,7 @@ export function renderRoutes(ctx: Ctx) {
     const accel = ctx.settings().render.hwaccel;
     const plain = transitions ? undefined : source;
     const frameMedia = plain?.inputs ?? inputs;
-    const pictureInputs = monitor ? nativePictureKey(frameMedia, { hwaccel: accel }) : frameMedia;
+    const pictureInputs = nativePictureKey(frameMedia, { hwaccel: accel });
     const key = plain
       ? frameKey([project.id, [timeline.background, plain.mediaId], plain.frame, size, pictureInputs, dependencies], false)
       : frameKey([project.id, composition, frame, size, pictureInputs, dependencies], transitions);
@@ -219,7 +219,7 @@ export function renderRoutes(ctx: Ctx) {
       try {
         return await renderTimelineFrame(project, timeline, range, root, signal, size, {
           decoder,
-          nativeFrames: monitor && accel !== "none",
+          nativeFrames: accel !== "none" && (monitor || "check"),
           lutRoots,
           fontDirs,
           chromePath,
@@ -495,6 +495,13 @@ export function renderRoutes(ctx: Ctx) {
 
   r.on("GET", ["/renders/:renderId", "/projects/:projectId/renders/:renderId"], async (c) => {
     const render = requireRender(c.req.param("renderId"), c.req.param("projectId"));
+    // For a tool that can go on only once the render is over: answered then, or after `wait` seconds with how far it is.
+    const wait = optionalNumberParam(c.req.query("wait"), "wait");
+    if (wait !== undefined) {
+      const timeout = AbortSignal.timeout(Math.round(Math.max(0, Math.min(120, wait)) * 1000));
+      // A wait that ends because Scarlet is quitting wasn't one: the tool pauses before it asks again.
+      return c.json({ render: await waitForRender(ctx, render, AbortSignal.any([ctx.shutdown, c.req.raw.signal, timeout])), waited: !ctx.shutdown.aborted });
+    }
     if (c.req.query("inspectFile") !== "true" || render.state !== "done") return c.json({ render });
     const file = render.path && await fileInDirectoryAsync(ctx.paths.renders(render.projectId), render.path);
     if (!file) throw notFound("render file");

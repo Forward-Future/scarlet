@@ -89,15 +89,90 @@ export function clipSoundContext(p: Placement, effects: readonly Effect[], sampl
 
 /** Only mixes with a delayed input could have been trimmed against an invalid clock.
  * Include the lead-in when checking a playback section, just as renderSectionSound does. */
-export function delayedMixClock(timeline: Timeline, range: TimeRange, media: ReadonlyMap<string, MediaAsset>) {
-  const delayed = timeline.tracks.some(track => !track.muted && track.clips.some(clip =>
-    clip.timelineIn > range.start && clip.timelineIn < range.end && isAudibleClip(clip, media)));
+export function delayedMixClock(timeline: Timeline, range: TimeRange, media: ReadonlyMap<string, MediaAsset>, clock?: SectionClock) {
+  const delayed = clock ? [...clock.clips.values()].some(({ origin }) => origin > -clock.before && origin < clock.samples + clock.after)
+    : timeline.tracks.some(track => !track.muted && track.clips.some(clip =>
+      clip.timelineIn > range.start && clip.timelineIn < range.end && isAudibleClip(clip, media)));
   return delayed ? "sample-clock-1" : undefined;
 }
 
+/** Clips heard together for longer than this keep the program clock where a section cuts through both. Every section is longer. */
+const SHARED_CLOCK = 1;
+
+/** A playback section on its own sample clock, which starts at its first sample. */
+export interface SectionClock {
+  /** The section's length, within two samples of its length in seconds. The player places it by its start alone. */
+  samples: number;
+  /** The sound mixed around it for the effects on the whole mix (`sectionMixSpan`). */
+  before: number;
+  after: number;
+  /** Where each clip starts and stops, and its whole length. */
+  clips: ReadonlyMap<Clip, { origin: number; limit: number; length: number }>;
+}
+
+/** A take whose sound is its source's samples one for one. */
+const atSourceRate = (clip: MediaClip) => clip.speed === 1 && !clip.reverse && !clip.speedKeyframes?.length;
+
+/**
+ * Place a section's sound by where its edges fall in the recordings. At 29.97 fps a whole number of frames isn't a whole
+ * number of samples: rounded on the program's clock, a section that only moved, as every one after a cut does, read its
+ * recording from a sample earlier or later, and its sound was mixed and packaged again.
+ *
+ * Sections meet inside a clip, where both sides round the same place in it: nothing is repeated or lost. Two clips that
+ * both play through a whole section need the same length of it, so a longer overlap keeps the program clock there.
+ */
+export function sectionClock(timeline: Timeline, section: TimeRange, rate: number, media?: ReadonlyMap<string, MediaAsset>): SectionClock {
+  const first = Math.round(section.start * rate), last = Math.round(section.end * rate);
+  const { from, to } = sectionMixSpan(first, last, masterSoundEffects(timeline), rate);
+  const before = first - from, after = to - last, half = 0.5 / rate;
+  // Half samples are common at 44.1 kHz, and a moved clip's time carries the noise of the move. Keep them on one side.
+  const count = (seconds: number) => Math.round(seconds * rate + 1e-4);
+  const heard = timeline.tracks.flatMap(track => track.kind === "caption" || track.muted ? [] : track.clips.filter((clip): clip is MediaClip =>
+    isAudibleClip(clip, media) && clip.timelineIn < section.end + (after + 1) / rate && clipEnd(clip) > section.start - (before + 1) / rate));
+  /** Samples from a clip's first one to the one at `time`. */
+  const into = (clip: MediaClip, time: number) => atSourceRate(clip)
+    ? count(clip.sourceIn + time - clip.timelineIn) - Math.round(clip.sourceIn * rate) : count(time - clip.timelineIn);
+  const across = (time: number) => {
+    const playing = heard.filter(clip => clip.timelineIn < time - half && clipEnd(clip) > time + half);
+    const shared = playing.some((a, i) => playing.slice(i + 1).some(b =>
+      Math.min(clipEnd(a), clipEnd(b)) - Math.max(a.timelineIn, b.timelineIn) > SHARED_CLOCK));
+    return new Map(playing.map(clip => [clip, shared ? Math.round(time * rate) - Math.round(clip.timelineIn * rate) : into(clip, time)]));
+  };
+  const entering = across(section.start), leaving = across(section.end);
+  const starts = (clip: MediaClip) => entering.has(clip) ? -entering.get(clip)! : count(clip.timelineIn - section.start);
+  const lead = [...leaving.keys()].find(clip => entering.has(clip)) ?? leaving.keys().next().value;
+  const samples = lead ? starts(lead) + leaving.get(lead)! : count(section.end - section.start);
+  const origins = new Map(heard.map(clip => [clip, !entering.has(clip) && leaving.has(clip) ? samples - leaving.get(clip)!
+    : clip.timelineIn > section.end - half ? samples + count(clip.timelineIn - section.end) : starts(clip)]));
+  return { samples, before, after, clips: new Map(heard.map(clip => {
+    const origin = origins.get(clip)!, end = clipEnd(clip), length = into(clip, end);
+    // A cut leaves no gap: the clip before it stops where the next one starts.
+    const next = heard.find(other => other !== clip && Math.abs(other.timelineIn - end) <= half);
+    const limit = next ? origins.get(next)! : Math.abs(end - section.end) <= half ? samples : Math.abs(end - section.start) <= half ? 0 : origin + length;
+    return [clip, { origin, limit, length }];
+  })) };
+}
+
+/**
+ * The fades that shape what is read of a clip. Outside a fade its samples stay as they are, so a cut that moves or adds
+ * one at the far end of a take leaves the sound of the rest of the take alone.
+ */
+export function heardFades(clip: MediaClip, p: Placement) {
+  return { in: clip.audioFadeIn > 0 && p.local0 < clip.audioFadeIn,
+    out: clip.audioFadeOut > 0 && p.local0 + p.vis > Math.max(0, p.clipDur - clip.audioFadeOut) };
+}
+
 /** Round both ends on the program clock before subtracting. Rounding an offset instead
- * can repeat or lose a sample where two independently rendered windows meet. */
-export function samplePlacement(clip: Clip, range: TimeRange, rate: number): Placement | undefined {
+ * can repeat or lose a sample where two independently rendered windows meet. A playback
+ * section passes its own clock, which counts alike on both sides of its joins. */
+export function samplePlacement(clip: Clip, range: TimeRange, rate: number, clock?: SectionClock): Placement | undefined {
+  if (clock) {
+    const place = clock.clips.get(clip);
+    if (!place) return undefined;
+    const start = Math.max(place.origin, -clock.before), end = Math.min(place.limit, clock.samples + clock.after);
+    if (end <= start) return undefined;
+    return { local0: (start - place.origin) / rate, pos: (start + clock.before) / rate, vis: (end - start) / rate, clipDur: place.length / rate };
+  }
   const origin = Math.round(clip.timelineIn * rate), limit = Math.round(clipEnd(clip) * rate);
   const first = Math.round(range.start * rate);
   const start = Math.max(origin, first), end = Math.min(limit, Math.round(range.end * rate));
@@ -112,10 +187,10 @@ export function samplePlacement(clip: Clip, range: TimeRange, rate: number): Pla
  * boundary. Anchor the in-point once and advance by whole samples. Only override a seek that
  * would land on a different sample, so ordinary picture and sound reads can still share an input.
  */
-export function sourceSampleOverride(clip: MediaClip, p: Placement, rate: number): number | undefined {
-  if (clip.speed !== 1 || clip.reverse || clip.speedKeyframes?.length) return;
+export function sourceSampleOverride(clip: MediaClip, p: Placement, rate: number, always = false): number | undefined {
+  if (!atSourceRate(clip)) return;
   const sample = Math.round(clip.sourceIn * rate) + Math.round(p.local0 * rate);
-  return Math.round(Number(fnum(clip.sourceIn + p.local0)) * rate) === sample ? undefined : sample;
+  return !always && Math.round(Number(fnum(clip.sourceIn + p.local0)) * rate) === sample ? undefined : sample;
 }
 
 /** The old tempo graph concatenated short slices at whatever length the stretcher emitted. */
@@ -125,17 +200,34 @@ export function usesRampAudio(clip: Pick<MediaClip, "speedKeyframes">) {
 
 type PreviousSound = PreviousMix | "before-ramp-audio";
 
-/** Everything the mix of `range` is made of, on the range's own clock: the same sound anywhere on the timeline is the same. */
-export function soundInputs(project: Project, timeline: Timeline, range: TimeRange, media: Map<string, MediaAsset>, previousMix?: PreviousSound): unknown[] {
+/** A clip's fades as its mix hears them, each timed from its own end of the clip. */
+function mixedFades(clip: MediaClip, p: Placement, context: ReturnType<typeof clipSoundContext>, rate: number) {
+  const local0 = p.local0 - (context?.before ?? 0) / rate;
+  const heard = heardFades(clip, { ...p, local0, vis: p.vis + ((context?.before ?? 0) + (context?.after ?? 0)) / rate });
+  if (!heard.in && !heard.out) return undefined;
+  const whole = [clip.audioFadeIn, clip.audioFadeOut, p.local0, p.clipDur];
+  if (p.local0 <= 0 && p.vis >= p.clipDur || p.clipDur < clip.audioFadeOut) return whole;
+  return { in: heard.in ? [clip.audioFadeIn, Math.round(p.local0 * rate)] : undefined,
+    out: heard.out ? [clip.audioFadeOut, Math.round((p.clipDur - p.local0) * rate)] : undefined };
+}
+
+/**
+ * Everything the mix of `range` is made of, on the range's own clock: the same sound anywhere on the timeline is the same.
+ * `mix` names a file of the sound itself. The keys that name renders and measurements keep every fade of a clip.
+ */
+export function soundInputs(project: Project, timeline: Timeline, range: TimeRange, media: Map<string, MediaAsset>, previousMix?: PreviousSound, mix?: { clock?: SectionClock }): unknown[] {
   const { sampleRate } = project.settings;
+  const clock = mix?.clock;
   const previousPlacement = previousMix && previousMix !== "before-ramp-audio";
   return timeline.tracks.flatMap(track => track.clips.flatMap(clip => {
     if (clip.kind !== "media" || clip.freezeFrame) return [];
-    const p = previousPlacement ? clipPlacement(clip, range, 0.5 / sampleRate) : samplePlacement(clip, range, sampleRate);
+    const p = previousPlacement ? clipPlacement(clip, range, 0.5 / sampleRate) : samplePlacement(clip, range, sampleRate, clock);
     if (!p) return [];
     const asset = media.get(clip.mediaId);
     const win = mediaSourceWindow(clip, p.local0, p.vis);
     const mergedEffects = track.effects?.length ? [...clip.effects, ...track.effects] : clip.effects;
+    const context = previousMix === 4 ? undefined : clipSoundContext(p, mergedEffects, sampleRate);
+    const sourceSample = previousPlacement ? undefined : sourceSampleOverride(clip, p, sampleRate, !!clock);
     return [{
       source: renderSourceHash(asset) ?? asset?.path ?? clip.mediaId, kind: asset?.kind, hasAudio: asset?.hasAudio,
       ...((clip.audioTrack ?? asset?.audioTrack) !== undefined ? { audioTrack: clip.audioTrack ?? asset?.audioTrack } : {}),
@@ -146,11 +238,10 @@ export function soundInputs(project: Project, timeline: Timeline, range: TimeRan
         rampAudio: (!previousMix && usesRampAudio(clip)) || undefined,
         localStart: previousMix !== 4 && p.local0 && clip.speedKeyframes.some((k, _, keys) => k.speed !== keys[0]!.speed) ? fnum(p.local0) : undefined,
         sourceDuration: fnum(win.duration) } : {}),
-      sourceSample: previousPlacement ? undefined : sourceSampleOverride(clip, p, sampleRate),
-      seek: fnum(win.start), visible: fnum(p.vis), delay: Math.round(p.pos * sampleRate),
-      context: previousMix === 4 ? undefined : clipSoundContext(p, mergedEffects, sampleRate),
+      ...(clock && sourceSample !== undefined ? { seek: fnum(sourceSample / sampleRate) } : { sourceSample, seek: fnum(win.start) }),
+      visible: fnum(p.vis), delay: Math.round(p.pos * sampleRate), context,
       effects: mergedEffects.filter(effect => effectKind(effect.type) !== "video"),
-      fades: clip.audioFadeIn || clip.audioFadeOut ? [clip.audioFadeIn, clip.audioFadeOut, p.local0, p.clipDur] : undefined,
+      fades: mix ? mixedFades(clip, p, context, sampleRate) : clip.audioFadeIn || clip.audioFadeOut ? [clip.audioFadeIn, clip.audioFadeOut, p.local0, p.clipDur] : undefined,
       // The level a keyframe gives is timed from the clip's start, so the section's place in the clip goes with it.
       levels: clip.volumeKeyframes?.length ? [clip.volumeKeyframes, fnum(p.local0)] : undefined,
       // A sound an effect plays late used to end that much early: mixes made then aren't reused. Nor are the ones

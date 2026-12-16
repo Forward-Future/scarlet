@@ -1,3 +1,5 @@
+import { sameJson } from "./ids.js";
+import { readingBetween } from "./settled.js";
 import { clipRange } from "./time.js";
 import type { TimeRange } from "./schemaBase.js";
 import type { Clip, Timeline, Track } from "./timelineSchema.js";
@@ -71,7 +73,7 @@ function diffKeys(a: Record<string, unknown>, b: Record<string, unknown>): strin
   const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
   const changed: string[] = [];
   for (const key of keys) {
-    if (stableStringify(a[key]) !== stableStringify(b[key])) changed.push(key);
+    if (!sameJson(a[key], b[key])) changed.push(key);
   }
   return changed;
 }
@@ -97,6 +99,11 @@ function spanOf(ranges: readonly TimeRange[]): { start: number; end: number } | 
  * distinct spot edits always keep their own rows.
  */
 export function bulkSweepOnly(before: Timeline, after: Timeline): BulkSweep | undefined {
+  const sweep = readingBetween(before, after, "sweep", () => readBulkSweep(before, after));
+  return sweep && { ...sweep };
+}
+
+function readBulkSweep(before: Timeline, after: Timeline): BulkSweep | undefined {
   // Resolving an existing marker is allowed; adding or editing markers is not a pure sweep.
   const priorMarkers = new Map(before.markers.map(m => [m.id, m]));
   if (after.markers.length > before.markers.length) return undefined;

@@ -5,7 +5,7 @@ import { draftStorageKey } from "../../stores/draftParts";
 import { useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { Icon } from "../../components/ui/primitives";
-import { createdMixesForRun, createdMixSummary, type CreatedMixContext, type ResolvedCreatedMix } from "../../lib/createdMixes";
+import { createdMixesForRun, createdMixKey, createdMixSummary, type CreatedMixContext, type ResolvedCreatedMix } from "../../lib/createdMixes";
 import { clock, parseTimestamp } from "../../lib/format";
 import { isDialoguePass, waitsToPlay } from "../../lib/passCalls";
 import { aboutOne, aimOf, requestRoots, threadRuns, type Run } from "../../lib/requestRuns";
@@ -237,17 +237,19 @@ export function useConversations(scope: readonly [string, ...unknown[]], threads
     return { linked, reviewCalls };
   }, [sections, threadForRow]);
   const allTasks = useProjectStore(s => s.current?.tasks);
-  const taskEvents = useProjectStore(s => s.current?.taskEvents);
+  // Every streamed event replaces the project's map, and this hook redraws the whole workspace, with each row of its
+  // column. Only an event that made a mix says anything here.
+  const mixesMade = useProjectStore(s => createdMixKey(s.current?.taskEvents));
   const branches = useProjectStore(s => s.current?.branches);
   const activeBranch = useProjectStore(s => s.current?.project.branch ?? "main");
   const editingPaused = useProjectStore(s => Boolean(s.current?.project.editingPaused));
   const mixCtx = useMemo<CreatedMixContext>(() => ({
-    events: taskEvents ?? {},
+    events: useProjectStore.getState().current?.taskEvents ?? {},
     allTasks: allTasks ?? [],
     branches,
     activeBranch,
     editingPaused,
-  }), [taskEvents, allTasks, branches, activeBranch, editingPaused]);
+  }), [mixesMade, allTasks, branches, activeBranch, editingPaused]); // eslint-disable-line react-hooks/exhaustive-deps
   const rows = useMemo(() => saved.key === key ? threads.flatMap<ConversationRow>(thread => {
     const row = conversationRow(thread, saved.receipts[thread.id], reviewCalls.has(thread.id), mixCtx);
     if (row) return [row];

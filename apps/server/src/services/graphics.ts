@@ -7,6 +7,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -20,6 +21,7 @@ import {
   renderGraphic,
   renderPdfDocument,
   renderTimelineFrame,
+  type DrawingRoom,
   type GraphicCoverage,
   type GraphicImageSample,
   type GraphicLegibilitySample,
@@ -49,8 +51,10 @@ import { actorFor, logActivity, quote } from "./activity.js";
 import { clip, humanDuration, logId } from "../logText.js";
 import { errorMessage } from "../util.js";
 import { assertDiskSpace, isOutOfDiskError, outOfDiskError } from "./diskSpace.js";
+import { editorFirst } from "./editorFirst.js";
 import { ingestMedia } from "./ingest.js";
 import { safeFileName } from "./fileName.js";
+import { availableMemory, effectiveRenderLimits } from "./machine.js";
 import { pictureLane } from "./pictureWork.js";
 import { previewPictures } from "./previewPictures.js";
 import { cachedScreenTextAt, type ScreenTextSpan } from "./screenText.js";
@@ -403,6 +407,22 @@ export class GraphicLane {
       else this.active = false;
     }
   }
+}
+
+/** Cores a graphic may use for each render at once the editor allows: two browsers' worth. */
+const GRAPHIC_CORES = 6;
+
+/**
+ * What a graphic may take of the computer beside the editor and everything else: a quarter of the memory that is usable
+ * without swapping, or none when that is short, and every core, or half of them while the editor plays or scrubs.
+ */
+export function graphicRoom(ctx: Ctx, host: { cores?: number; memory?: number; available?: number; editorActive?: boolean } = {}): DrawingRoom {
+  const { cores = availableParallelism(), memory, available = availableMemory(), editorActive = editorFirst.editorActive() } = host;
+  const settings = ctx.settings(), { concurrencyChosen, concurrency } = settings.render;
+  return {
+    cores: Math.min(editorActive ? cores / 2 : cores, concurrencyChosen ? concurrency * GRAPHIC_CORES : Infinity),
+    ...(available !== undefined && { memory: effectiveRenderLimits(settings, { cores, memory, available }).lowMemory ? 0 : available / 4 }),
+  };
 }
 
 const graphicLanes = new WeakMap<Ctx, GraphicLane>();
@@ -941,7 +961,8 @@ async function collectGraphicChecks(
         const root = ctx.paths.media(project.id);
         const lutRoots = ctx.paths.lutRoots;
         const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
-        background = await renderTimelineFrame(project, timeline, range, root, signal, 960, { pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs })
+        const nativeFrames = ctx.settings().render.hwaccel !== "none" && "check";
+        background = await renderTimelineFrame(project, timeline, range, root, signal, 960, { nativeFrames, pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs })
           .catch((error: unknown) => {
             if (signal.aborted) return null;
             ctx.log(`[graphics] check-picture-fallback stage=background task=${taskId ? logId(taskId) : "none"} project=${logId(project.id)} at=${t.toFixed(2)} preview pictures failed, drawn from the originals: ${clip(errorMessage(error))}`);
@@ -1172,7 +1193,7 @@ function executePreparedGraphic(
       const noticed = new Map<string, string>();
       let fontChecks: ReturnType<typeof planGraphicChecks> | undefined;
       const drawn = await renderGraphic({
-        htmlFile: page, width, height, scale, fps, duration, output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal,
+        htmlFile: page, width, height, scale, fps, duration, output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal, room: () => graphicRoom(ctx),
         checkImages: (samples: GraphicImageSample[]) => {
           if (pictureCheck) checkSourcePictures(pictureCheck, outputScale, samples);
           readability.observeImages(samples);

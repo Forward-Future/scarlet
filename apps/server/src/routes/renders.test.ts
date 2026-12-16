@@ -61,7 +61,7 @@ beforeEach(() => {
   version = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 30 }]), { parent: null }).version;
 });
 afterEach(async () => {
-  await workspace.ctx.close();
+  if (!workspace.ctx.shutdown.aborted) await workspace.ctx.close();
   vi.restoreAllMocks();
   rmSync(directory, { recursive: true, force: true });
 });
@@ -705,6 +705,59 @@ it("has no file to measure for a render that failed, and says so when a finished
   rmSync(join(workspace.ctx.paths.renders(project.id), saved.path!));
   const gone = await read(`/renders/${done.id}?inspectFile=true`);
   expect([gone.status, gone.body.error]).toEqual([404, { code: "not_found", message: "render file not found" }]);
+});
+
+it("answers a wait the moment the render is over, or with how far it is when the wait runs out", async () => {
+  const { ctx } = workspace;
+  let finish = () => {};
+  vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_p, _t, _r, file) => {
+    await new Promise<void>(resolve => { finish = resolve; });
+    writeFileSync(file, "section");
+  });
+  const { id } = section();
+  await vi.waitFor(() => expect(ctx.repos.renders.get(id)?.state).toBe("running"));
+  expect((await read(`/renders/${id}?wait=0`)).body).toMatchObject({ render: { id, state: "running" }, waited: true });
+  const listening = ctx.bus.listenerCount("render.finished");
+  // What is left of a tool's own time isn't always a whole number of milliseconds once it is in seconds.
+  const waiting = read(`/projects/${project.id}/renders/${id}?wait=64.999`);
+  await vi.waitFor(() => expect(ctx.bus.listenerCount("render.finished")).toBe(listening + 1));
+  finish();
+  expect((await waiting).body).toMatchObject({ render: { id, state: "done" }, waited: true });
+  expect(ctx.bus.listenerCount("render.finished")).toBe(listening);
+  // One that is over already answers at once.
+  expect((await read(`/renders/${id}?wait=60`)).body).toMatchObject({ render: { id, state: "done" }, waited: true });
+});
+
+it("stops waiting for a render when its caller goes away", async () => {
+  const { ctx } = workspace;
+  let finish = () => {};
+  vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_p, _t, _r, file) => {
+    await new Promise<void>(resolve => { finish = resolve; });
+    writeFileSync(file, "section");
+  });
+  const { id } = section();
+  await vi.waitFor(() => expect(ctx.repos.renders.get(id)?.state).toBe("running"));
+  const listening = ctx.bus.listenerCount("render.finished"), caller = new AbortController();
+  const waiting = workspace.app.request(`/api/renders/${id}?wait=60`, { headers: { Authorization: `Bearer ${accessToken(ctx)}` }, signal: caller.signal });
+  await vi.waitFor(() => expect(ctx.bus.listenerCount("render.finished")).toBe(listening + 1));
+  caller.abort();
+  await vi.waitFor(() => expect(ctx.bus.listenerCount("render.finished")).toBe(listening));
+  await Promise.resolve(waiting).catch(() => undefined);
+  finish();
+  await settle();
+});
+
+it("doesn't call it a wait when Scarlet quits, so a tool pauses before it asks again", async () => {
+  const { ctx } = workspace;
+  vi.spyOn(ctx.render, "renderRange").mockImplementation((_p, _t, _r, _file, opts) =>
+    new Promise<void>((_resolve, reject) => { opts?.signal?.addEventListener("abort", () => reject(opts.signal!.reason as Error)); }));
+  const { id } = section();
+  await vi.waitFor(() => expect(ctx.repos.renders.get(id)?.state).toBe("running"));
+  const listening = ctx.bus.listenerCount("render.finished"), waiting = read(`/renders/${id}?wait=60`);
+  await vi.waitFor(() => expect(ctx.bus.listenerCount("render.finished")).toBe(listening + 1));
+  const closed = ctx.close();
+  expect((await waiting).body).toMatchObject({ render: { id }, waited: false });
+  await closed;
 });
 
 it("answers 404 for a render that isn't there, or isn't in the project named", async () => {

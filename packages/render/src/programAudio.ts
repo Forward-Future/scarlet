@@ -4,6 +4,7 @@
  */
 import { hash } from "node:crypto";
 import fs from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import path from "node:path";
 import { clipEnd, firstIndex, planSegments, stableStringify, timelineDuration } from "@scarlet/timeline";
 import type { Clip, Effect, MediaAsset, MediaClip, Project, Timeline, TimeRange, Track } from "@scarlet/timeline";
@@ -19,10 +20,12 @@ import {
   isAudibleClip,
   isLoudnessEffect,
   masterSoundEffects,
+  sectionClock,
   sectionMixSpan,
   soundInputs,
   trackLoudnessScope,
   wholeVideo,
+  type SectionClock,
 } from "./masterSound.js";
 import type { RenderOptions } from "./render.js";
 import { shareAudio, type SharedAudio } from "./sharedAudio.js";
@@ -31,6 +34,7 @@ import { concatFile, exportSegments, fileHasContent, publishRenderFile, renderBa
 
 export interface ProgramAudioOptions extends RenderOptions {
   exportRange?: TimeRange;
+  /** The most sections to mix at once. Default: what other mixes leave of `SECTION_MIXERS`. */
   concurrency?: number;
   onMixWarning?: (warning: string) => void;
   /** Put a lossless WAV in this handoff's staging directory. Only intermediate mixes use the shared cache. */
@@ -46,12 +50,12 @@ const sampleClock = "asettb=1/sr,asetpts=N";
  * after `skip` of them, after the effects on the whole mix: the sound around a part they hear (`sectionMixSpan`).
  */
 function audioMixPlan(project: Project, timeline: Timeline, range: TimeRange, cacheDir: string, output: "mix" | "program" | "section",
-  media: Map<string, MediaAsset>, bitrate = PROGRAM_AUDIO_BITRATE, trim?: { skip: number; samples: number }) {
+  media: Map<string, MediaAsset>, bitrate = PROGRAM_AUDIO_BITRATE, trim?: { skip: number; samples: number }, section?: SectionClock) {
   const { sampleRate, audioChannels } = project.settings;
-  const inputs = soundInputs(project, timeline, range, media);
+  const inputs = soundInputs(project, timeline, range, media, undefined, { clock: section });
   const masterEffects = masterSoundEffects(timeline);
-  const clock = masterEffects.length && delayedMixClock(timeline, range, media);
-  const samples = sampleCount(range.start, range.end, sampleRate);
+  const clock = masterEffects.length && delayedMixClock(timeline, range, media, section);
+  const samples = section ? section.before + section.samples + section.after : sampleCount(range.start, range.end, sampleRate);
   // The concat decoder uses the first ALAC section's bit depth for every packet.
   // A single camera can negotiate 16 bits and a mix 24, silently losing later audio.
   const codec = output === "program" ? ["-c:a", "aac", "-b:a", bitrate]
@@ -64,7 +68,7 @@ function audioMixPlan(project: Project, timeline: Timeline, range: TimeRange, ca
     ...(trim ? [{ trim }] : []),
   ]));
   const file = path.join(cacheDir, output + "-" + key + ".m4a");
-  return { timeline, range, samples, codec, file, trim, output };
+  return { timeline, range, samples, codec, file, trim, output, section };
 }
 
 /** The same mix before lossy encoding, with RF64 available for programs over 4 GiB. */
@@ -105,14 +109,14 @@ async function mixAudio(project: Project, plan: ReturnType<typeof audioMixPlan>,
 
 /** Render original samples. AAC encoder priming belongs to the complete program, never to an interior edit. */
 async function writeMix(project: Project, plan: ReturnType<typeof audioMixPlan>, opts: RenderOptions) {
-  const { timeline, range, samples, codec, file, trim } = plan;
+  const { timeline, range, samples, codec, file, trim, section } = plan;
   const { sampleRate } = project.settings;
   return withStagedFile(file, "part" + path.extname(file), async temp => {
     const clock = plan.output === "program" ? sampleClock : "asetpts=N/SR/TB";
     const audioFilter = trim ? `atrim=start_sample=${trim.skip}:end_sample=${trim.skip + trim.samples},${clock}`
       : plan.output === "program" ? sampleClock : undefined;
     const graph = await buildFilterGraph(project, timeline, range, { ...opts, indexedInputs: opts.indexedInputs ?? true,
-      audioOnly: true, pictureOnly: false, audioSamples: samples, audioFilter });
+      audioOnly: true, pictureOnly: false, audioSamples: samples, audioFilter, sectionClock: section });
     try {
       const args = ["-y", ...graph.args, "-map_chapters", "-1", ...soundOutput(project, temp, codec)];
       await withStreamInfoFallback(args, opts.signal, actual => runFfmpeg(actual, { ffmpegPath: opts.ffmpegPath, signal: opts.signal }));
@@ -151,10 +155,24 @@ function sectionMixes(project: Project, audible: Timeline, duration: number, cac
   return ranges.map((range, i) => audioMixPlan(project, parts[i]!, range, cacheDir, "mix", media));
 }
 
+/**
+ * How many sections are mixed side by side, across every mix under way. A section is one FFmpeg that reads and filters
+ * ten seconds of sound on about one core, in 50 to 110 MB. One at a time, the 137 sections of a 23-minute edit took
+ * the same core twice over, to measure its loudness and then to play at it, while the rest of the machine had nothing
+ * to do: the picture was ready long before. A computer with fewer than eight cores still mixes one at a time.
+ */
+export const SECTION_MIXERS = Math.max(1, Math.min(4, Math.floor(availableParallelism() / 4)));
+let mixers = 0;
+
 async function mixSections(project: Project, mixes: ReturnType<typeof sectionMixes>, opts: ProgramAudioOptions) {
-  await renderBatch(mixes.length, Math.max(1, opts.concurrency ?? 1), opts.signal, async (i, signal) => {
-    await mixAudio(project, mixes[i]!, { ...opts, signal });
-  });
+  // A second mix takes what the first has left, and at least the one it always had.
+  const workers = Math.max(1, Math.min(mixes.length, opts.concurrency ?? SECTION_MIXERS - mixers));
+  mixers += workers;
+  try {
+    await renderBatch(mixes.length, workers, opts.signal, async (i, signal) => {
+      await mixAudio(project, mixes[i]!, { ...opts, signal });
+    });
+  } finally { mixers -= workers; }
 }
 
 /** The effects on the whole mix as filters over the joined sections, back at the project's rate. None when they do nothing. */
@@ -281,8 +299,10 @@ export async function renderSectionSound(project: Project, timeline: Timeline, r
   return withPreviewSound(project, audible, spanRange, opts, inputs => {
     const sources = inputs === project ? media : new Map(inputs.media.map(asset => [asset.id, asset]));
     const sound = inputs === project ? audible : audibleTimeline(resolved, sources);
-    const plan = audioMixPlan(inputs, sound, spanRange, cacheDir, "section", sources,
-      undefined, { skip: start - from, samples: end - start });
+    const clock = sectionClock(sound, range, sampleRate, sources);
+    const mixed = { start: spanRange.start, end: spanRange.start + (clock.before + clock.samples + clock.after) / sampleRate };
+    const plan = audioMixPlan(inputs, sound, mixed, cacheDir, "section", sources,
+      undefined, { skip: clock.before, samples: clock.samples }, clock);
     return mixAudio(inputs, plan, opts);
   });
 }

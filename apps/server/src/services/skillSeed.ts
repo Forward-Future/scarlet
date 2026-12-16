@@ -101,9 +101,10 @@ export function migrateGlobalSkills(ctx: Ctx) {
     }
     // Older libraries recorded the shipped name only in the first version. An editor could have renamed
     // the skill since, so looking it up by its current command while seeding would miss that history.
+    // CROSS JOIN starts with the skills. SQLite would rather start with the versions, and read every one ever saved.
     const renamed = [...new Set(Object.entries(RETIRED_SKILLS.renamed).flatMap(([old, { to }]) => [to, old]))];
     const origins = !renamed.length ? [] : ctx.db.prepare(`SELECT skills.id, v.content FROM skills
-      JOIN skill_versions v ON v.skill_id = skills.id AND v.version = 1
+      CROSS JOIN skill_versions v ON v.skill_id = skills.id AND v.version = 1
       WHERE json_extract(skills.json, '$.bundledName') IS NULL AND json_extract(v.author, '$.type') = 'scarlet'
       AND coalesce(json_extract(skills.json, '$.source'), '') IN ('', 'bundled', 'seed')
       AND (${renamed.map(() => "v.content LIKE ?").join(" OR ")})`).all(...renamed.map(name => `%${name}%`)) as { id: string; content: string }[];

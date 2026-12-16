@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject, emptyTimeline, makeMediaClip, Transform } from "@scarlet/timeline";
-import { CreateTaskRequest, CLOSING_LEFTOVERS_MOST, REVIEW_TASK_ID, type ClosingLeftover, type Task } from "@scarlet/shared";
+import { CreateTaskRequest, CLOSING_LEFTOVERS_MOST, finishReview, REVIEW_TASK_ID, type ClosingLeftover, type Task } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
@@ -17,7 +17,7 @@ import { claimTask } from "./taskQueue.js";
 import { resolveTimeline, storeVersion } from "./timeline.js";
 import { markedPictureScope, pictureOverview, visualReviewContext } from "./betweenVisuals.js";
 import { currentProjection } from "./reviewProjection.js";
-import { computeWorkspaceState } from "./workspaceState.js";
+import { workspaceStateSteps } from "./workspaceState.js";
 import { checkWatchReviews, fitCheck, prepareWatchCompletion, reviewAppliedPass, warmWatchReviewChecks, watchReviewCheckContext } from "./watchReviewCheck.js";
 
 let app: ScarletApp;
@@ -184,8 +184,8 @@ it.each(["done", "failed"] as const)("reads unrelated edit history only for the 
     expect(readEarlier()).toBe(false);
     read.mockClear();
     const told = watchReviewCheckContext(ctx, check);
-    // The first request's result is also the second request's starting point.
-    expect(read.mock.calls.filter(([, version]) => version === graphicChange.toVersion)).toHaveLength(1);
+    // The first request's result is also the second request's starting point. Another reader can have left it decoded.
+    expect(read.mock.calls.filter(([, version]) => version === graphicChange.toVersion).length).toBeLessThanOrEqual(1);
     expect(told.appliedEdits.some(e => e.changeId === graphicChange.id)).toBe(true);
     expect(told.final!.madeByRequest).toEqual([own.id]);
     expect(told.final!.scope).toEqual([{ start: 24, end: 54 }]);
@@ -1626,6 +1626,8 @@ it("respects explicitly kept brief-picture ids during final review", () => {
 });
 
 it("yields outside the completion lock, then saves 21 findings without projecting their history twice", async () => {
+  // Too large for readers to share, so each read of a version counts.
+  vi.spyOn(app.ctx.repos.versions, "cachedSize").mockReturnValue(9 * 1024 * 1024);
   const { task, graphicChange } = setupEditWithWatch("none");
   done(task, "Added a chart.");
   const check = checks()[0]!;
@@ -1872,7 +1874,7 @@ function askForMove(context: Task["context"] = {}) {
   done(task, "Moved you left beside a bigger card.");
   return { task, change, check: checks().at(-1)! };
 }
-const waiting = () => computeWorkspaceState(app.ctx, projectId, { section: "needs_review" }).edits!.items;
+const waiting = () => finishReview(workspaceStateSteps(app.ctx, projectId, { section: "needs_review" })).edits!.items;
 
 it("brings what a review holds against a small request to the editor and leaves what they asked for as it is", () => {
   const { check, change } = askForMove();

@@ -544,7 +544,7 @@ export function registerGraphics(deps: GraphicsDeps) {
       type Box = { left: number; top: number; right: number; bottom: number };
       type Typography = { headingFontPx?: number; bodyFontPx?: number; contentWidth?: number; scrollWidth?: number };
       const shot = await deps.client.post<{ png: string; title: string; url: string; text: string; width: number; height: number; cssWidth?: number; scale?: number;
-        typography?: Typography; postLinks?: string[];
+        typography?: Typography; postLinks?: string[]; stillLoading?: true;
         headings: Array<{ text: string; box: Box }>; quotes?: Array<{ text: string; matches: Box[][] }> }>(
         `/projects/${deps.projectId}/web-captures`, { url, width, height, fullPage, locate, ...(scale !== undefined && { scale }), ...(colorScheme && { colorScheme }) });
       let host = "page";
@@ -582,6 +582,7 @@ export function registerGraphics(deps: GraphicsDeps) {
         ...(typ && { typography: typ }),
         ...(readabilityNote && { readabilityNote }),
         title: shot.title, url: shot.url,
+        ...(shot.stillLoading && { stillLoading: "Taken while something on the page was still loading. Look for a picture, a font, its styling or a section that hasn't come." }),
         ...(deps.task?.context.evidenceOnly && shot.postLinks?.length && { postLinks: shot.postLinks }),
         headings: shot.headings.map(h => ({ text: h.text, box: { left: round3(h.box.left), top: round3(h.box.top), right: round3(h.box.right), bottom: round3(h.box.bottom) } })),
         ...(shot.quotes && { quotes: shot.quotes }), text: shot.text,

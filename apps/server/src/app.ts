@@ -160,11 +160,7 @@ export function createApp(options: ServerOptions): ScarletApp {
   } catch (err) {
     ctx.log(`[edit] couldn’t read the footage that built videos left out: ${(err as Error).message}`);
   }
-  try {
-    sweepLeftovers(ctx);
-  } catch (err) {
-    ctx.log(`[storage] couldn’t remove leftover working files: ${(err as Error).message}`);
-  }
+  void ctx.track(sweepLeftovers(ctx).catch(err => ctx.log(`[storage] couldn’t remove leftover working files: ${(err as Error).message}`)));
   try {
     syncLinkedMediaAllowlist(ctx);
   } catch (err) {

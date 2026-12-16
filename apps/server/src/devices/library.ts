@@ -32,12 +32,13 @@ type Saved = Revision & { fingerprint:string };
 /** The same skill, whatever it is called here and there. */
 const sameSkill = (a:Skill,b:Skill) => JSON.stringify(Skill.parse({...a,name:b.name})) === JSON.stringify(Skill.parse(b));
 type Item = Skill | StyleGuideRecord | SavedLut | TransitionPack;
-type Local = {kind:Kind; item:Item};
+type Local = {kind:Kind; id:string; fingerprint:string};
 interface LocalRead {
   items: Local[];
   stockSkills: Set<string>;
   errors: Partial<Record<Kind, string>>;
 }
+const fingerprintOf = (item:Item) => digest(JSON.stringify(item));
 const MAX_FUTURE_SKEW_MS = 5 * 60_000;
 const MAX_REVISIONS = 5000;
 /** Grace window before a local edit not yet reflected on an online peer switches from "syncing" to "out_of_sync". */
@@ -101,13 +102,22 @@ export class SharedLibrary {
   private readonly models: TaskModelSync;
   private modelEdit = 0;
   private lastStatusSig = "";
+  /** Skills and styles as last read. A style can hold megabytes of graphics and this is checked every few seconds. */
+  private lastRead?: Pick<LocalRead,"items" | "stockSkills"> & { revision:string };
   private readonly onBusEvent = (event: WsEvent) => {
     if (this.applying || !LOCAL_LIBRARY_EVENTS.has(event.type)) return;
     this.notifyLocalChange();
   };
   constructor(private links:DeviceLinks) {
     this.ctx.db.exec(`CREATE TABLE IF NOT EXISTS linked_assets (kind TEXT NOT NULL,id TEXT NOT NULL,time INTEGER NOT NULL,
-      origin TEXT NOT NULL,deleted INTEGER NOT NULL,fingerprint TEXT NOT NULL,PRIMARY KEY(kind,id))`);
+      origin TEXT NOT NULL,deleted INTEGER NOT NULL,fingerprint TEXT NOT NULL,PRIMARY KEY(kind,id));
+      CREATE TABLE IF NOT EXISTS linked_library (singleton INTEGER PRIMARY KEY CHECK(singleton=1),revision TEXT NOT NULL);
+      INSERT OR IGNORE INTO linked_library VALUES(1,hex(randomblob(16)));`);
+    // Any engine's write to a skill or a style is seen here. Random, so a write that is undone never leaves its number
+    // to the next one.
+    for (const table of ["skills","style_guides"]) for (const action of ["INSERT","UPDATE","DELETE"])
+      this.ctx.db.exec(`CREATE TRIGGER IF NOT EXISTS linked_library_${table}_${action} AFTER ${action} ON ${table}
+        BEGIN UPDATE linked_library SET revision=hex(randomblob(16)); END`);
     this.models = new TaskModelSync(links, () => {
       // Picking a previous value still needs a fresh confirmation, even if a cached check matched it.
       this.modelEdit++;
@@ -355,9 +365,13 @@ export class SharedLibrary {
     };
   }
   private readLocals(): LocalRead {
-    const items: Local[] = [];
-    const stockSkills = new Set<string>();
+    // Read before the tables, so a write in between is found by the next check.
+    const {revision} = this.ctx.db.prepare("SELECT revision FROM linked_library").get() as {revision:string};
+    const known = this.lastRead?.revision === revision ? this.lastRead : undefined;
+    const items: Local[] = known ? [...known.items] : [];
+    const stockSkills = known?.stockSkills ?? new Set<string>();
     const errors: Partial<Record<Kind, string>> = {};
+    const add = (kind: Kind, item: Item) => items.push({ kind, id: item.id, fingerprint: fingerprintOf(item) });
     const collect = (kind: Kind, load: () => void) => {
       try {
         load();
@@ -370,20 +384,24 @@ export class SharedLibrary {
         }
       }
     };
-    collect("skill", () => {
-      for (const item of this.ctx.repos.skills.select("1=1")) {
-        if (outOfBoxSkill(item)) stockSkills.add(itemKey("skill", item.id));
-        else items.push({ kind: "skill", item });
-      }
-    });
-    collect("style", () => {
-      for (const item of listStyleGuides(this.ctx)) items.push({ kind: "style", item });
-    });
+    if (!known) {
+      collect("skill", () => {
+        for (const item of this.ctx.repos.skills.select("1=1")) {
+          if (outOfBoxSkill(item)) stockSkills.add(itemKey("skill", item.id));
+          else add("skill", item);
+        }
+      });
+      collect("style", () => {
+        for (const item of listStyleGuides(this.ctx)) add("style", item);
+      });
+      // One that couldn’t be read is tried again at the next check.
+      this.lastRead = errors.skill || errors.style ? undefined : { items: [...items], stockSkills, revision };
+    }
     collect("lut", () => {
-      for (const item of listLuts(this.ctx)) items.push({ kind: "lut", item });
+      for (const item of listLuts(this.ctx)) add("lut", item);
     });
     collect("transition", () => {
-      for (const item of listTransitionPacks(this.ctx)) items.push({ kind: "transition", item });
+      for (const item of listTransitionPacks(this.ctx)) add("transition", item);
     });
     for (const kind of sharedLibraryKinds) {
       if (!errors[kind]) delete this.loggedLocalErrors[kind];
@@ -391,8 +409,10 @@ export class SharedLibrary {
     return { items, stockSkills, errors };
   }
   private record(r:Revision, item?:Item) {
-    this.ctx.db.prepare("INSERT OR REPLACE INTO linked_assets VALUES(?,?,?,?,?,?)").run(r.kind,r.id,r.time,r.origin,Number(r.deleted),
-      item ? digest(JSON.stringify(item)) : String(r.over ?? ""));
+    this.save({...r,fingerprint:item ? fingerprintOf(item) : String(r.over ?? "")});
+  }
+  private save(r:Saved) {
+    this.ctx.db.prepare("INSERT OR REPLACE INTO linked_assets VALUES(?,?,?,?,?,?)").run(r.kind,r.id,r.time,r.origin,Number(r.deleted),r.fingerprint);
   }
   private scan() {
     const saved = new Map<string,Saved>((this.ctx.db.prepare("SELECT * FROM linked_assets").all() as Saved[])
@@ -401,13 +421,13 @@ export class SharedLibrary {
     let time = Date.now();
     const maxAllowed = time + MAX_FUTURE_SKEW_MS;
     for (const r of saved.values()) if (r.time <= maxAllowed) time = Math.max(time,r.time);
-    const current = new Map<string,Item>();
-    for (const {kind,item} of locals) {
-      const k = itemKey(kind,item.id); current.set(k,item);
-      const hash = digest(JSON.stringify(item)), old = saved.get(k);
-      if (old?.fingerprint === hash && !old.deleted) continue;
-      const r = {kind,id:item.id,time:++time,origin:this.links.id,deleted:false,fingerprint:hash};
-      this.record(r,item); saved.set(k,r);
+    const current = new Set<string>();
+    for (const {kind,id,fingerprint} of locals) {
+      const k = itemKey(kind,id), old = saved.get(k);
+      current.add(k);
+      if (old?.fingerprint === fingerprint && !old.deleted) continue;
+      const r = {kind,id,time:++time,origin:this.links.id,deleted:false,fingerprint};
+      this.save(r); saved.set(k,r);
       if (this.initializedScan && !this.applying) this.localEditsSinceStart.add(k);
     }
     // A shared skill set back to the text Scarlet ships is a stock skill here again. That isn't a delete elsewhere.
@@ -509,6 +529,11 @@ export class SharedLibrary {
       }
     }
   }
+  private item(kind:Kind,id:string):Item | null | undefined {
+    if (kind === "skill") return this.ctx.repos.skills.get(id);
+    if (kind === "style") return this.ctx.repos.styleGuides.get(id);
+    return (kind === "lut" ? listLuts(this.ctx) : listTransitionPacks(this.ctx)).find(asset => asset.id === id);
+  }
   private async assets(kind:Kind,item:Item) {
     if (kind === "style") return listFiles(this.ctx.paths.styleGuideDir(item.id));
     if (kind === "skill") return [];
@@ -537,7 +562,7 @@ export class SharedLibrary {
     const [, , rawKind, rawId, part] = path.split("/");
     const kind = Kind.parse(rawKind), id = Id.parse(rawId), key = itemKey(kind,id);
     if (localErrors[kind]) throw conflict("library_unreadable", localErrors[kind]!);
-    const item = current.get(key), rev = saved.get(key);
+    const item = current.has(key) ? this.item(kind,id) : undefined, rev = saved.get(key);
     if (!item || !rev) throw notFound("Shared asset");
     const files = await this.assets(kind,item);
     if (part === undefined) return Response.json({ revision:rev,item,versions:kind === "skill" ? this.ctx.repos.skillVersions.list(id) : [],

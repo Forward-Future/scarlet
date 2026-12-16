@@ -542,6 +542,15 @@ describe("web_capture", () => {
     expect(firstJson(await call(editing, "web_capture", { url }))).not.toHaveProperty("postLinks");
   });
 
+  it("says when the picture was taken while something was still loading, and nothing otherwise", async () => {
+    const url = "https://example.com/slow";
+    routes["POST /projects/prj_1/web-captures"] = () => ({ ...shot(url), stillLoading: true });
+    const c = await connect();
+    expect(firstJson(await call(c, "web_capture", { url })).stillLoading).toContain("was still loading");
+    routes["POST /projects/prj_1/web-captures"] = () => shot(url);
+    expect(firstJson(await call(c, "web_capture", { url }))).not.toHaveProperty("stillLoading");
+  });
+
   it("saves the picture under a name from the page's host and rounds heading boxes", async () => {
     routes["POST /projects/prj_1/web-captures"] = () => shot("https://www.example.com/post");
     const c = await connect();

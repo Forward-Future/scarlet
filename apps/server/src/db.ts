@@ -96,6 +96,20 @@ export class Db {
   }
   get inTransaction(): boolean { return this.commitEffects !== undefined; }
 
+  /**
+   * Save something nobody would miss after a power cut, such as when another computer was last online, without waiting
+   * for the drive. While other programs keep the drive busy that wait can hold the whole engine for seconds. Every
+   * engine on the library reads the write at once, and the next ordinary write, which still waits, saves both.
+   */
+  unsynced<T>(write: () => T): T {
+    // SQLite can't change this inside a transaction, which is saved as a whole.
+    if (this.inTransaction) return write();
+    const level = this.pragma("synchronous", { simple: true });
+    this.pragma("synchronous = NORMAL");
+    try { return write(); }
+    finally { this.pragma(`synchronous = ${level}`); }
+  }
+
   /** Schedule an observable effect after durable commit. Outside a transaction the write is already visible. */
   afterCommit(effect: () => void): void {
     if (this.commitEffects) this.commitEffects.push(effect);
@@ -176,6 +190,10 @@ function initializeDb(db: Db, log: (line: string) => void) {
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
   db.pragma("busy_timeout = 5000");
+  // SQLite writes any sort bigger than its 2 MB cache to a temporary file, on the engine's thread. Checking the styles for
+  // linked computers did that every few seconds: about 1 MB/s on an idle engine, and a freeze whenever the drive was busy
+  // (2026-12-13). Those files never hold saved work, so keeping them in memory leaves every save as durable as before.
+  db.pragma("temp_store = MEMORY");
   migrate(db, undefined, log);
   // These private in-flight results can coexist with a newer library schema used by another Scarlet build.
   db.exec(`CREATE TABLE IF NOT EXISTS transcription_work (

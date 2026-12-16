@@ -167,6 +167,26 @@ describe.skipIf(process.platform === "win32")("resident frame helper", () => {
     expect(await read(plan)).toEqual([1]);
   });
 
+  it("gives checks their own processes, so the editor's next seek finds its own still open", async () => {
+    // Each picture says how many its process has drawn, and a hundred more for a check, which it draws more carefully.
+    await helper("const done = count + (request.check ? 100 : 0); setTimeout(() => process.stdout.write(Buffer.concat([Buffer.from([16,0,0,0]), Buffer.alloc(16, done)])), request.fps === 1 ? 300 : 0);");
+    const read = async (job: Parameters<typeof renderFramePlan>[1]) => {
+      for await (const pixels of renderFramePlan(binary, job)) return pixels[0]!;
+    };
+    const check = { ...plan, check: true };
+    expect(await read(plan)).toBe(1);
+    expect(await read(check)).toBe(101);
+    expect(await read(check)).toBe(102);
+    expect(await read(plan)).toBe(2);
+    // A seek is answered while as many checks as the picture lane allows are being drawn, and more are left to FFmpeg.
+    const busy = await Promise.allSettled([...Array.from({ length: 5 }, () => read({ ...check, fps: 1 })), read(plan)]);
+    expect(busy.at(-1)).toEqual({ status: "fulfilled", value: 3 });
+    const refused = busy.filter(r => r.status === "rejected");
+    expect(refused.length).toBeGreaterThan(0);
+    expect(refused.length).toBeLessThan(4);
+    for (const r of refused) expect(r.reason).toBeInstanceOf(UnsupportedPicture);
+  });
+
   it("leaves a shared timestamp probe available when one requester cancels", async () => {
     await writeFile(binary, "#!/usr/bin/env node\nsetTimeout(() => console.log('-time_base test\\n-prescale test'), 50);\n", { mode: 0o755 });
     const abort = new AbortController();

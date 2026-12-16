@@ -299,7 +299,7 @@ it.each(["move", "legacy link"] as const)("protects a source needed by a %s duri
   ctx.repos.projects.remove(id);
   ctx.db.prepare("INSERT INTO storage_purges VALUES (?)").run(id);
   // Startup sweeps old med_* files before Trash recovery runs, when no media row is left to identify the original.
-  sweepLeftovers(ctx, expired);
+  await sweepLeftovers(ctx, expired);
   expect(existsSync(file)).toBe(true);
   purgeTrash(ctx, expired);
   await settle();

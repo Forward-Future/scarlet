@@ -127,7 +127,7 @@ it("pauses a running job, protects its partial from cleanup, and resumes it afte
   expect(await list()).toMatchObject([{ state: "paused" }]);
   writeFileSync(part(), bytes.subarray(0, 4));
   utimesSync(part(), new Date(0), new Date(0));
-  sweepLeftovers(workspace.ctx);
+  await sweepLeftovers(workspace.ctx);
   expect(existsSync(part())).toBe(true);
   await workspace.ctx.close();
   open();

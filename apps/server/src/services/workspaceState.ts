@@ -29,7 +29,6 @@ import {
   queueWaits,
   taskNeedsTranscripts,
   threadEditList,
-  threadTimeline,
   threadTimelineSteps,
   waitingCalls,
   type EditActionRequest,
@@ -72,7 +71,7 @@ import { adjustAppliedCut, adjustAppliedEdit, rejectEdits, type RejectedEdit } f
 import { nameCutRowsByWords } from "./cutRowWords.js";
 import { openLearnings, startDecisionCheck } from "./learnings.js";
 import { reviewTimelines } from "./timeline.js";
-import { reviewOnLatest } from "./reviewOnLatest.js";
+import { reviewOnLatestSteps } from "./reviewOnLatest.js";
 import { listProjectYouTubeUploads } from "./youtubePublish.js";
 
 const ACTIVE_UPLOAD_PHASES = new Set(["queued", "rendering", "uploading"]);
@@ -121,7 +120,7 @@ function loadProjectSnapshot(ctx: Ctx, projectId: string): ProjectSnapshot {
   if (!project) throw notFound("project");
   const branches = listBranches(ctx, projectId, { duration: true, status: true });
   const allTasks = ctx.repos.tasks.select("project_id = ?", [projectId], "created_at ASC, rowid ASC");
-  const allChanges = ctx.repos.changes.select("project_id = ?", [projectId], "created_at ASC, rowid ASC")
+  const allChanges = ctx.repos.changes.shared("project_id = ?", [projectId], "created_at ASC, rowid ASC")
     .map(change => refreshEmptyLeftOut(ctx, project, change));
   const allNotes = ctx.repos.notes.select("project_id = ?", [projectId], "created_at ASC, rowid ASC");
   const media = ctx.repos.projects.listMedia(projectId);
@@ -325,9 +324,9 @@ function* branchSteps(
     if (hasApplied) {
       let edits: ThreadEdit[];
       if (headTl) {
-        const projected = projectedRows?.get(thread.id) ?? threadTimeline(thread, headTl, links, readVersion, fps, media, scoped.changes);
+        const projected = projectedRows?.get(thread.id) ?? (yield* threadTimelineSteps(thread, headTl, links, readVersion, fps, media, scoped.changes));
         edits = opts.resolveLabels
-          ? reviewOnLatest(ctx, project.id, headTl, fps, nameCutRowsByWords(ctx, project.id, projected, readVersion), readVersion)
+          ? yield* reviewOnLatestSteps(ctx, project.id, headTl, fps, nameCutRowsByWords(ctx, project.id, projected, readVersion, media), readVersion)
           : projected;
       } else {
         edits = threadEditList(thread, media, scoped.changes);
@@ -611,11 +610,11 @@ function buildSummary(
   const openNotes = allNotes.filter(n => (n.state === "open" || n.state === "in_progress") && !n.mediaId).length;
   const fileNotes = allNotes.filter(n => n.state === "open" && Boolean(n.mediaId)).length;
   const pendingLearnings = openLearnings(ctx, project.id).filter(l => l.state === "suggested" || l.state === "saving").length;
-  // Both full-length and custom-range exports keep their owner until the desktop saves the file.
-  const activeExports = ctx.repos.renders.count(
-    "project_id = ? AND state IN ('queued','running','done') AND json_extract(json, '$.export.owner') IS NOT NULL",
-    [project.id],
-  );
+  // Both full-length and custom-range exports keep their owner until the desktop saves the file. A long project has
+  // thousands of rendered previews and few exports, so read those from their own index.
+  const activeExports = ctx.db.indexed(`SELECT count(*) AS n FROM renders INDEXED BY renders_export
+    WHERE project_id = ? AND state IN ('queued','running','done') AND json_extract(json, '$.export.owner') IS NOT NULL`,
+    s => s.get(project.id) as { n: number }).n;
   const activeYoutubeUploads = listProjectYouTubeUploads(ctx, project.id).filter(u => ACTIVE_UPLOAD_PHASES.has(u.phase)).length;
 
   let ready = 0, ingesting = 0, failed = 0, missing = 0;
@@ -689,11 +688,11 @@ export function* workspaceSummarySteps(ctx: Ctx, projectId: string, callerBranch
 }
 
 /** Full workspace state for `GET /projects/:id/workspace-state` and MCP tools. */
-export function computeWorkspaceState(
+export function* workspaceStateSteps(
   ctx: Ctx,
   projectId: string,
   opts: WorkspaceStateQuery = {},
-): WorkspaceStateResponse {
+): Generator<void, WorkspaceStateResponse> {
   const snap = loadProjectSnapshot(ctx, projectId);
   const currentBranch = opts.callerBranch ?? snap.project.branch ?? "main";
   const requestedBranch = opts.branch ?? currentBranch;
@@ -708,7 +707,7 @@ export function computeWorkspaceState(
   const analyses = new Map<string, BranchContext>();
   for (const b of snap.branches) {
     const resolveLabels = needEditLabels && (allMixes || b.name === requestedBranch);
-    analyses.set(b.name, analyzeBranch(ctx, snap, b, { resolveLabels, countsOnly: !resolveLabels }));
+    analyses.set(b.name, yield* branchSteps(ctx, snap, b, { resolveLabels, countsOnly: !resolveLabels }));
   }
 
   const summary = buildSummary(ctx, snap, analyses, currentBranch, opts.missingMediaIds);

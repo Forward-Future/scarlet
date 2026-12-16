@@ -67,11 +67,61 @@ describe("turning readings into spans", () => {
     expect(joinSpans([later, b, a])).toEqual([{ ...a, end: 75, confidence: 0.97 }, later]);
   });
 
+  /** Each span held against every one before it, which says what joining means and takes far too long for an hour. */
+  function joinOneByOne(spans: readonly ScreenTextSpan[]) {
+    const letters = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().length;
+    const out: ScreenTextSpan[] = [];
+    for (const span of [...spans].sort((a, b) => a.start - b.start)) {
+      const before = out.find(o => Math.abs(o.end - span.start) < 1e-6 && sameLine(o, span));
+      if (!before) { out.push({ ...span }); continue; }
+      const longer = letters(span.text) - letters(before.text);
+      if (longer > 0 || (longer === 0 && span.confidence > before.confidence)) before.text = span.text;
+      before.end = span.end;
+      before.confidence = Math.max(before.confidence, span.confidence);
+      before.box = [Math.min(before.box[0], span.box[0]), Math.min(before.box[1], span.box[1]), Math.max(before.box[2], span.box[2]), Math.max(before.box[3], span.box[3])];
+    }
+    return out.sort((a, b) => a.start - b.start || a.box[1] - b.box[1] || a.box[0] - b.box[0]);
+  }
+  let seed = 1;
+  const random = (below: number) => (seed = (seed * 16807) % 2147483647) % below;
+
+  it("joins lines that touch, overlap and share a place as holding each against every one before it would", () => {
+    const words = ["Settings", "Settinqs", "Edit view", "Edit vievv", "learning rate", "rate", "File", "—"];
+    for (let round = 0; round < 300; round++) {
+      const spans = Array.from({ length: random(50) }, (): ScreenTextSpan => {
+        // Some a hair off the second, on either side of it, as a seek can leave them.
+        const start = random(8) + [0, 0, 0, 4e-7, -4e-7, 1.5e-6, 0.5][random(7)]!, x = random(3) * 0.3, y = random(3) * 0.3;
+        return { start, end: start + random(4), text: words[random(words.length)]!, confidence: 0.7 + random(300) / 1000,
+          box: [x, y, x + 0.1 + random(50) / 1000, y + 0.1 + random(50) / 1000] };
+      });
+      expect(joinSpans(spans)).toEqual(joinOneByOne(spans));
+    }
+  });
+
+  it("joins the lines of an hour of a busy screen without holding each against all the others", () => {
+    const spans = Array.from({ length: 24_000 }, (_, i): ScreenTextSpan => {
+      const row = i % 30, second = Math.floor(i / 30) * 4;
+      const text = Array.from({ length: 12 }, () => String.fromCharCode(97 + random(26))).join("");
+      return { start: second, end: second + 4, text, confidence: 0.9, box: [0.1, row * 0.03, 0.5, row * 0.03 + 0.02] };
+    });
+    const timed = <T>(run: () => T) => { const from = performance.now(), result = run(); return { result, ms: performance.now() - from }; };
+    const slow = timed(() => joinOneByOne(spans)), quick = timed(() => joinSpans(spans));
+    expect(quick.result).toEqual(slow.result);
+    expect(quick.ms).toBeLessThan(slow.ms / 2);
+  });
+
   it("tells one line from another by place and words", () => {
     const at = (text: string, box: ScreenTextSpan["box"]) => ({ text, box });
     expect(sameLine(at("Bathroom weight", [0.1, 0.1, 0.3, 0.12]), at("Bathroom weiqht", [0.1, 0.1, 0.3, 0.12]))).toBe(true);
     expect(sameLine(at("Bathroom weight", [0.1, 0.1, 0.3, 0.12]), at("Location weight", [0.1, 0.1, 0.3, 0.12]))).toBe(false);
     expect(sameLine(at("Bathroom weight", [0.1, 0.1, 0.3, 0.12]), at("Bathroom weight", [0.5, 0.1, 0.7, 0.12]))).toBe(false);
+    // One letter in five may differ, however long the line and wherever the difference is.
+    const box: ScreenTextSpan["box"] = [0.1, 0.1, 0.3, 0.12];
+    for (const [a, b, same] of [["abcdefghij", "abcdefghXY", true], ["abcdefghij", "abcdefgXYZ", false], ["abcdefghij", "XYcdefghij", true],
+      ["abcdefghij", "cdefghijXY", false], ["abcdefghij", "bcdefghijX", true], ["abcdefghijk", "abcdeghi", false], ["abc", "abd", false]] as const) {
+      expect([a, b, sameLine(at(a, box), at(b, box))]).toEqual([a, b, same]);
+      expect([b, a, sameLine(at(b, box), at(a, box))]).toEqual([b, a, same]);
+    }
   });
 
   it("finds words whatever their case, punctuation or spacing", () => {

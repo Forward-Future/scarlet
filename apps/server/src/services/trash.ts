@@ -136,7 +136,9 @@ export function purgeTrash(ctx: Ctx, nowMs = Date.now()): number {
 }
 
 export function scheduleTrashPurge(ctx: Ctx): () => void {
-  ctx.db.exec("DELETE FROM task_events WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id = task_events.task_id)");
+  // Found through the index on task_id: Scarlet starts without reading what every request ever said.
+  ctx.db.exec(`DELETE FROM task_events WHERE rowid IN (SELECT event.rowid FROM task_events event
+    WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id = event.task_id))`);
   const run = () => {
     try { purgeTrash(ctx); } catch (error) { ctx.log(`[trash] cleanup will retry: ${error}`); }
   };

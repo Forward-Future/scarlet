@@ -1,5 +1,7 @@
 /** PNG framing shared by page captures, embedded metadata and motion graphics. */
-import { crc32, inflateSync } from "node:zlib";
+import { setImmediate as turn } from "node:timers/promises";
+import { promisify } from "node:util";
+import { crc32, inflate, inflateSync } from "node:zlib";
 
 export const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -90,4 +92,40 @@ export function pngIsFullyOpaque(png: Buffer): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Whether two pictures look the same: for each of `limits`, no more than `share` of the pixels have a colour, as bright
+ * as its alpha shows it, more than `levels` of 255 apart. Reads a 4K picture a few rows at a time, so nothing else waits
+ * for the whole of it.
+ */
+export async function pngsLookAlike(a: Buffer, b: Buffer, limits: ReadonlyArray<readonly [levels: number, share: number]>): Promise<boolean> {
+  if (a.equals(b)) return true;
+  const [one, two] = [pngImage(a), pngImage(b)];
+  const { width, height, colorType } = one;
+  if (width !== two.width || height !== two.height || colorType !== two.colorType || (colorType !== 2 && colorType !== 6) ||
+      [one, two].some(p => p.bitDepth !== 8 || p.interlace || p.hasTrns)) return false;
+  const channels = colorType === 6 ? 4 : 3, stride = width * channels;
+  const pictures = await Promise.all([one, two].map(async ({ idat }) => {
+    const rows = await promisify(inflate)(Buffer.concat(idat));
+    if (rows.length < height * (stride + 1)) throw new Error("A PNG picture ends early.");
+    return { rows, prior: new Uint8Array(stride), row: new Uint8Array(stride) };
+  }));
+  const [p, q] = pictures as [typeof pictures[0], typeof pictures[0]];
+  const left = limits.map(([levels, share]) => ({ levels: levels * 255, pixels: Math.floor(width * height * share) }));
+  const least = Math.min(...left.map(limit => limit.levels));
+  for (let y = 0; y < height; y++) {
+    if (y % 64 === 63) await turn();
+    for (const picture of pictures) {
+      [picture.prior, picture.row] = [picture.row, picture.prior];
+      unfilterRow(picture.rows.subarray(y * (stride + 1), (y + 1) * (stride + 1)), picture.prior, channels, picture.row);
+    }
+    for (let i = 0; i < stride; i += channels) {
+      const s = channels === 4 ? p.row[i + 3]! : 255, t = channels === 4 ? q.row[i + 3]! : 255;
+      let apart = Math.abs(s - t) * 255;
+      for (let c = i; c < i + 3; c++) apart = Math.max(apart, Math.abs(p.row[c]! * s - q.row[c]! * t));
+      if (apart > least) for (const limit of left) if (apart > limit.levels && limit.pixels-- <= 0) return false;
+    }
+  }
+  return true;
 }

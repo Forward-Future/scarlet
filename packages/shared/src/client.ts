@@ -221,9 +221,9 @@ export class ScarletClient extends ClientTransport {
   sourceAudio(projectId: string, request: z.input<typeof SourceAudioRequest>) {
     return this.post<{ wav: string }>(`/projects/${encodeURIComponent(projectId)}/source-audio`, request);
   }
-  /** The edit's own mixed audio over a stretch of timeline seconds, or the preview render it waits on. */
-  editAudio(projectId: string, request: z.input<typeof EditAudioRequest>) {
-    return this.post<EditAudioResult>(`/projects/${encodeURIComponent(projectId)}/edit-audio`, request);
+  /** The edit's own mixed audio over a stretch of timeline seconds, or after `wait` seconds the preview render it waits on. */
+  editAudio(projectId: string, request: z.input<typeof EditAudioRequest>, wait = 0) {
+    return this.post<EditAudioResult>(`/projects/${encodeURIComponent(projectId)}/edit-audio?wait=${Math.max(0, Math.round(wait))}`, request);
   }
   /** A small MP4 of a stretch of a recording or of the edit, for a model that watches video. */
   watchClip(projectId: string, request: z.input<typeof WatchClipRequest>, wait = 20) {
@@ -659,6 +659,12 @@ export class ScarletClient extends ClientTransport {
   }
   render(renderId: string, inspectFile = false) {
     return this.withResource("renders", renderId, path => this.get<{ render: Render; fileInfo?: RenderFileInfo }>(`${path}${inspectFile ? "?inspectFile=true" : ""}`));
+  }
+  /** A render once it is over, or as it stands after `seconds`. An engine from before 2026-12-14 answers at once, without `waited`. */
+  waitForRender(renderId: string, seconds: number, signal?: AbortSignal) {
+    return this.withResource("renders", renderId, path => this.request<{ render: Render; waited?: boolean }>(
+      "GET", withQuery(path, { wait: seconds }), undefined, { signal },
+    ));
   }
   renders(projectId: string, q: { kind?: string; version?: string; currentDelivery?: boolean } = {}) {
     return this.get<{ renders: Render[]; currentDeliveryKey?: string | null; fullRenderKeys?: FullRenderKeys }>(withQuery(`/projects/${projectId}/renders`, q));

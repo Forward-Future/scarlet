@@ -28,28 +28,50 @@ function editsBetween(from: string, to: string, changes: readonly Change[]): Cha
   return steps;
 }
 
+/** A part's confident cuts, or the versions either side of the other edits made in a row. */
+type Crossing = { cuts: NonNullable<Change["cutReasons"]> } | { was: string; now: string };
+
+/**
+ * The way from one version to another. Edits that aren't a part's confident cuts are crossed together, however many
+ * there are in a row, as the engine crosses them: a timeline for each side of each was 74 for a proposal the editor
+ * had long moved on from, all read as the project opened, and the list of its edits waited behind them.
+ */
+function crossings(from: string, to: string, changes: readonly Change[]): Crossing[] | undefined {
+  const steps = editsBetween(from, to, changes);
+  if (!steps) return undefined;
+  const way: Crossing[] = [];
+  let run: { was: string; now: string } | undefined;
+  for (const applied of steps) {
+    if (shiftsByCuts(applied)) { way.push({ cuts: applied.cutReasons! }); run = undefined; continue; }
+    const now = applied.appliedVersion ?? applied.toVersion;
+    if (run) run.now = now;
+    else way.push(run = { was: applied.appliedOnto ?? applied.fromVersion, now });
+  }
+  return way;
+}
+
 /**
  * Where the footage of a cut of an earlier proposal sits on the version this pass starts from: earlier by the length of
- * every confident cut the parts since applied before it. Any other edit between the parts, such as Scarlet's crossfades
- * on the joins it made, is crossed as the engine crosses it: by the cut's footage, read on the timelines either side.
+ * every confident cut the parts since applied before it. Any other edits between the parts, such as Scarlet's crossfades
+ * on the joins it made, are crossed as the engine crosses them: by the cut's footage, read on the timelines either side.
  * Undefined when a part applied that very footage, an edit since changed the length of the cut's footage, or the edit
  * moved on some other way.
  */
 function carriedRange(pass: Change, from: Pick<Listening, "changeId" | "cut">, changes: readonly Change[], footage: Footage): TimeRange | undefined {
   const before = changes.find(c => c.id === from.changeId);
-  const steps = before && editsBetween(before.fromVersion, pass.fromVersion, changes);
+  const steps = before && crossings(before.fromVersion, pass.fromVersion, changes);
   if (!steps) return undefined;
   let { start, end } = from.cut;
-  for (const applied of steps) {
-    if (shiftsByCuts(applied)) {
+  for (const step of steps) {
+    if ("cuts" in step) {
       // A part that applied this very footage has taken the cut out of the pass.
-      if (applied.cutReasons!.some(r => r.start < end - 1e-6 && r.end > start + 1e-6)) return undefined;
-      const shift = applied.cutReasons!.reduce((sum, r) => r.end <= start + 0.05 ? sum + (r.end - r.start) : sum, 0);
+      if (step.cuts.some(r => r.start < end - 1e-6 && r.end > start + 1e-6)) return undefined;
+      const shift = step.cuts.reduce((sum, r) => r.end <= start + 0.05 ? sum + (r.end - r.start) : sum, 0);
       start -= shift;
       end -= shift;
       continue;
     }
-    const was = footage.at(applied.appliedOnto ?? applied.fromVersion), now = footage.at(applied.appliedVersion ?? applied.toVersion);
+    const was = footage.at(step.was), now = footage.at(step.now);
     if (!was || !now) return undefined;
     const map = makeTimeMap(was, now, footage.fps);
     const movedStart = map(start, "right"), movedEnd = map(end, "left");
@@ -62,8 +84,8 @@ function carriedRange(pass: Change, from: Pick<Listening, "changeId" | "cut">, c
 }
 
 /**
- * The versions whose timelines carry a pass's earlier proposals onto it: either side of each edit between them that
- * isn't a part's confident cuts. Usually none.
+ * The versions whose timelines carry a pass's earlier proposals onto it: either side of the edits between them that
+ * aren't a part's confident cuts. Usually none.
  */
 export function carryingVersions(pass: Change | undefined, earlier: readonly Change[], changes: readonly Change[]): string[] {
   if (!pass) return [];
@@ -72,8 +94,8 @@ export function carryingVersions(pass: Change | undefined, earlier: readonly Cha
     // Only a proposal a call can still name is carried: an applied part, or anything else in a long thread, would ask
     // for the timelines of every edit since.
     if (part.id === pass.id || part.state === "approved" || part.intent !== "suggestion" || !part.cutReasons?.length) continue;
-    for (const step of editsBetween(part.fromVersion, pass.fromVersion, changes) ?? []) {
-      if (!shiftsByCuts(step)) versions.add(step.appliedOnto ?? step.fromVersion).add(step.appliedVersion ?? step.toVersion);
+    for (const step of crossings(part.fromVersion, pass.fromVersion, changes) ?? []) {
+      if ("was" in step) versions.add(step.was).add(step.now);
     }
   }
   return [...versions].sort();

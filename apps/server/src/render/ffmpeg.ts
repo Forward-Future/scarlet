@@ -118,12 +118,14 @@ export const ffmpegPosition = (seconds: number) => Math.abs(seconds) < 1e-6 ? "0
 
 /**
  * Extract (part of) a file's audio as 16 kHz mono PCM wav, the format whisper wants. `audio`: the track to read, or every
- * track mixed. Without one it is the first audio stream, named, never the one FFmpeg would pick by itself.
+ * track mixed. Without one it is the first audio stream, named, never the one FFmpeg would pick by itself. `onCutShort`:
+ * the file couldn't be read past some point, a drive that dropped out or damage, and the wav ends there. FFmpeg calls
+ * that a success.
  */
 export async function extractWav(
   input: string,
   output: string,
-  opts: { start?: number; duration?: number; sampleRate?: number; audio?: HeardAudio; signal?: AbortSignal;
+  opts: { start?: number; duration?: number; sampleRate?: number; audio?: HeardAudio; signal?: AbortSignal; onCutShort?: () => void;
     progress?: { duration: number; onProgress: (fraction: number) => void } } = {},
 ): Promise<void> {
   const args: string[] = [];
@@ -134,5 +136,8 @@ export async function extractWav(
   if (opts.progress) args.push("-progress", "pipe:1", "-nostats");
   args.push(...audioMapArgs(opts.audio, { filters: SOURCE_AUDIO_CLOCK, sampleRate: rate, channelLayout: "mono", label: "wav" }),
     "-vn", "-map_metadata", "-1", "-ac", "1", "-ar", String(rate), "-c:a", "pcm_s16le", "-y", output);
-  await ffmpeg(args, { signal: opts.signal, ...opts.progress });
+  const { onCutShort } = opts;
+  await ffmpeg(args, { signal: opts.signal, ...opts.progress,
+    // FFmpeg before 6.1 names the file instead.
+    onStderrLine: onCutShort && (line => { if (line.includes("Error during demuxing") || line.startsWith(`${input}: `)) onCutShort(); }) });
 }

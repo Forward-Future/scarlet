@@ -62,15 +62,17 @@ export function hostRoutes(ctx: Ctx) {
     // The window reads a host's assistants and whether it is online. A heartbeat every 30 s that changes neither
     // was half of everything the socket sent it (5,238 of 10,937 events over two days, 2026-11-25).
     if (body.agents) {
-      save({ ...host, agents: body.agents, lastSeenAt: now(), online: true }, !withOnline(host).online || JSON.stringify(body.agents) !== JSON.stringify(host.agents));
+      const changed = !withOnline(host).online || JSON.stringify(body.agents) !== JSON.stringify(host.agents);
+      const checkIn = () => save({ ...host, agents: body.agents!, lastSeenAt: now(), online: true }, changed);
+      if (changed) checkIn(); else ctx.db.unsynced(checkIn);
     } else {
       seen(host);
     }
     // An older host only reports its presence. Current hosts renew exactly the jobs they own.
     const running = body.running ? JSON.stringify(body.running) : null;
-    ctx.db.prepare(`UPDATE tasks SET worker_seen_at = ? WHERE host_id = ? AND state IN ('claimed','running')
+    ctx.db.unsynced(() => ctx.db.prepare(`UPDATE tasks SET worker_seen_at = ? WHERE host_id = ? AND state IN ('claimed','running')
       AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))`)
-      .run(now(), host.id, running, running);
+      .run(now(), host.id, running, running));
     // A cancellation or timeout/superseded recovery may have happened while the host was disconnected, or in another engine.
     const cancelled = body.running?.length ? ctx.db.prepare(`SELECT id FROM tasks WHERE state IN ('cancelled','failed','done')
       AND id IN (SELECT value FROM json_each(?))`).all(running) as { id: string }[] : [];

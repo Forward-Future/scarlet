@@ -62,7 +62,7 @@ it("skips the recording folder on new projects and preserves recordings referenc
   const orphan = join(dir, "note_orphan.webm");
   await writeFile(orphan, "unfinished");
   ctx.repos.notes.put({ ...note, audioPath });
-  sweepLeftovers(ctx, Date.now() + 2 * 86_400_000);
+  await sweepLeftovers(ctx, Date.now() + 2 * 86_400_000);
   expect(ctx.repos.notes.get(note.id)?.audioPath).toBe(audioPath);
   expect(await readFile(join(dir, audioPath), "utf8")).toBe("saved");
   await expect(access(orphan)).rejects.toMatchObject({ code: "ENOENT" });

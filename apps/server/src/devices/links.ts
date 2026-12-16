@@ -361,7 +361,7 @@ export class DeviceLinks {
     this.unreachable.delete(node);
     if (now - h.lastSeenSavedAt >= 10_000) {
       h.lastSeenSavedAt = now;
-      try { this.ctx.db.prepare("UPDATE device_peers SET seen=? WHERE node=?").run(now, node); } catch { /* Closed during shutdown. */ }
+      try { this.saveSeen(node, now); } catch { /* Closed during shutdown. */ }
     }
     if (wasDown) {
       this.notifyChanged();
@@ -373,6 +373,10 @@ export class DeviceLinks {
         this.arrivals.checkNow();
       }
     }
+  }
+
+  private saveSeen(node: string, at: number) {
+    this.ctx.db.unsynced(() => this.ctx.db.prepare("UPDATE device_peers SET seen=? WHERE node=?").run(at, node));
   }
 
   private noteConfirmedOffline(node: string) {
@@ -788,7 +792,7 @@ export class DeviceLinks {
       }
       if (now - h.lastSeenSavedAt >= 10_000) {
         h.lastSeenSavedAt = now;
-        this.ctx.db.prepare("UPDATE device_peers SET seen=? WHERE node=?").run(now, peer.id);
+        this.saveSeen(peer.id, now);
       }
     }
 

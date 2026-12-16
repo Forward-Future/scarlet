@@ -2,12 +2,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createProject, timelineFromKeepRanges, type Author } from "@scarlet/timeline";
+import { applyOps, createProject, isSettled, timelineFromKeepRanges, type Author } from "@scarlet/timeline";
 import { openDb, type Db } from "../db.js";
 import { ensureLookupIndexes } from "../dbMigrations.js";
 import { createApp } from "../app.js";
 import { keptEdits } from "../services/changes/editReviews.js";
 import { createRepos, type Repos } from "./index.js";
+import { sharedVersions } from "./versions.js";
 
 let db: Db;
 let repos: Repos;
@@ -188,4 +189,73 @@ it("installs the indexes in a library an earlier build made, and keeps them up t
   // Opening the library again changes nothing.
   ensureLookupIndexes(db, line => log.push(line));
   expect(log).toHaveLength(1);
+});
+
+/** An interview saved `saves` times since it was laid out, each time with one more of its 20 clips turned down. */
+function interview(saves: number) {
+  const { id } = repos.projects.insert(createProject("Interview"));
+  let timeline = timelineFromKeepRanges(id, "med_a", Array.from({ length: 20 }, (_, i) => ({ start: i * 10, end: i * 10 + 8 })));
+  for (let i = 0; i <= saves; i++) {
+    if (i) timeline = applyOps(timeline, [{ op: "updateClip", clipId: timeline.tracks[0]!.clips[i % 20]!.id, patch: { volume: 0.5 + i / 100 } }]);
+    repos.versions.insert({ version: `v${i}`, projectId: id, parent: i ? `v${i - 1}` : null, changeId: null, createdAt: `2030-01-01T00:00:${String(i).padStart(2, "0")}.000Z`, timeline });
+  }
+  return id;
+}
+
+it("gives every reader of a history the same version, and anyone who asks for a version a copy to change", () => {
+  const id = interview(2), other = interview(0);
+  const read = sharedVersions(repos.versions, id), first = read("v1")!;
+  expect(first).toEqual(repos.versions.get(id, "v1")!.timeline);
+  const load = vi.spyOn(repos.versions, "get");
+  expect([read("v1"), sharedVersions(repos.versions, id)("v1")].every(t => t === first)).toBe(true);
+  expect(load).not.toHaveBeenCalled();
+  expect(isSettled(first)).toBe(true);
+  repos.versions.get(id, "v1")!.timeline.tracks[0]!.clips.length = 0;
+  expect(sharedVersions(repos.versions, id)("v1")!.tracks[0]!.clips).toHaveLength(20);
+  // A clip the next save left alone is held once for both, and a version of the same name in another project is its own.
+  const next = read("v2")!;
+  expect(next.tracks[0]!.clips.filter(clip => !first.tracks[0]!.clips.includes(clip)).map(clip => clip.id)).toEqual([next.tracks[0]!.clips[2]!.id]);
+  expect(next).toEqual(repos.versions.get(id, "v2")!.timeline);
+  for (const project of [other, id]) expect(sharedVersions(repos.versions, project)("v0")).toEqual(repos.versions.get(project, "v0")!.timeline);
+});
+
+it("never shares a version that was rolled back, purged or taken away by another engine", () => {
+  const id = interview(1);
+  const timeline = repos.versions.get(id, "v1")!.timeline;
+  const save = () => repos.versions.insert({ version: "v2", projectId: id, parent: "v1", changeId: null, createdAt: "2030-01-01T00:00:09.000Z", timeline: { ...timeline, name: "Second" } });
+  const shared = (version: string) => sharedVersions(repos.versions, id)(version);
+  expect(() => db.transaction(() => {
+    save();
+    expect(shared("v2")!.name).toBe("Second");
+    throw Error("rollback");
+  })()).toThrow("rollback");
+  expect(shared("v2")).toBeUndefined();
+  // Saved while another reader is part way through the history.
+  const reader = sharedVersions(repos.versions, id);
+  reader("v1");
+  reader("v1");
+  save();
+  expect(shared("v2")).toBe(reader("v2"));
+  expect(reader("v2")).toBe(reader("v2"));
+
+  const v1 = shared("v1");
+  db.prepare("DELETE FROM timeline_versions WHERE project_id = ? AND version = 'v1'").run(id);
+  expect(shared("v1")).toBeUndefined();
+  repos.versions.insert({ version: "v1", projectId: id, parent: "v0", changeId: null, createdAt: "2030-01-01T00:00:01.000Z", timeline });
+  expect(shared("v1")).toEqual(v1);
+  expect(shared("v1")).not.toBe(v1);
+});
+
+it("counts footage versions have in common once, and shares none too large for its budget", () => {
+  const saves = 40, id = interview(saves), MiB = 1024 * 1024;
+  const load = vi.spyOn(repos.versions, "get"), size = vi.spyOn(repos.versions, "cachedSize").mockReturnValue(9 * MiB);
+  const read = (version: string) => sharedVersions(repos.versions, id)(version)!;
+  expect(read("v0")).not.toBe(read("v0"));
+  // These would be five times the budget, were each counted whole. What each save changed comes to 24 MiB with the first.
+  size.mockReturnValue(8 * MiB);
+  const versions = Array.from({ length: saves + 1 }, (_, i) => `v${i}`);
+  const first = versions.map(read);
+  load.mockClear();
+  expect(versions.map(read).every((t, i) => t === first[i])).toBe(true);
+  expect(load).not.toHaveBeenCalled();
 });

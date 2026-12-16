@@ -10,7 +10,7 @@
  */
 import { clipEnd, type MediaAsset, type MediaClip, type Project, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
-import { pictureReader, r3, readingIdentity, withFrames, type VideoMedia } from "./pictureReading.js";
+import { pictureReader, r3, readingIdentity, withFrames, type ReadingTurn, type VideoMedia } from "./pictureReading.js";
 
 /** Bump when the reading changes: the sampling, the grid or what counts as a cut. Kept readings are read again. */
 const CUTS_VERSION = 2;
@@ -170,12 +170,12 @@ function identity(media: MediaAsset) {
 }
 
 /** Compare a window's frames one after another, with a few frames' margin either side, and keep its cuts. */
-async function readWindow(ctx: Ctx, media: VideoMedia, file: string, { start, end, unasked }: { start: number; end: number; unasked?: boolean }, signal: AbortSignal): Promise<PictureCut[]> {
+async function readWindow(ctx: Ctx, media: VideoMedia, file: string, { start, end, unasked, turn }: { start: number; end: number; unasked?: boolean; turn?: ReadingTurn }, signal: AbortSignal): Promise<PictureCut[]> {
   const fps = Math.min(CUTS_FPS, media.fps ?? CUTS_FPS);
   const margin = (HOLD + 2) / fps;
   const from = Math.max(0, start - margin), to = Math.min(media.duration ?? end, end + margin);
   const greys: Float32Array[] = [], times: number[] = [];
-  await withFrames(ctx, media, file, "picture-cuts", { start: from, end: to, fps, width: CUT_COLS, height: CUT_ROWS, signal, fromCopy: true, background: unasked }, (at, rgb) => {
+  await withFrames(ctx, media, file, "picture-cuts", { start: from, end: to, fps, width: CUT_COLS, height: CUT_ROWS, signal, fromCopy: true, background: unasked, turn }, (at, rgb) => {
     const grey = new Float32Array(CUT_COLS * CUT_ROWS);
     for (let i = 0; i < grey.length; i++) grey[i] = (rgb[i * 3]! * 3 + rgb[i * 3 + 1]! * 6 + rgb[i * 3 + 2]!) / 10;
     greys.push(grey);

@@ -112,6 +112,7 @@ interface FfprobeStream {
   duration?: string;
   sample_rate?: string;
   channels?: number;
+  bit_rate?: string;
   nb_frames?: string;
   disposition?: { attached_pic?: number };
   side_data_list?: Array<{ side_data_type?: string; rotation?: number }>;

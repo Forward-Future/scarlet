@@ -21,13 +21,13 @@ import type { AppEnv } from "../auth.js";
 import { PEER_HEADER, peerMediaValue } from "../devices/origin.js";
 import { linkedDevices } from "../devices/links.js";
 import type { Ctx } from "../context.js";
-import { resolveTimeline, reviewTimelines } from "../services/timeline.js";
+import { resolveTimeline, reviewTimelines, sharedTimeline } from "../services/timeline.js";
 import { branchForAttempt, publishBranches, resolveBranchHeader, resolveBranchProject, saveBranchSettings } from "../services/branches.js";
 import { requestAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
 import { createSampleProject } from "../services/sampleProject.js";
 import { jsonBody, optionalNumberParam, requireProject, requireProjectHeader } from "./util.js";
 import { actorFor, logActivity, quote } from "../services/activity.js";
-import { computeWorkspaceState, performEditAction } from "../services/workspaceState.js";
+import { performEditAction, workspaceStateSteps } from "../services/workspaceState.js";
 
 export function projectRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
@@ -92,7 +92,7 @@ export function projectRoutes(ctx: Ctx) {
     const annotatedMedia = await annotateMissingMedia(ctx, project.id, ctx.repos.projects.listMedia(project.id));
     const missingMediaIds = new Set(annotatedMedia.filter(m => m.missing).map(m => m.id));
 
-    return c.json(computeWorkspaceState(ctx, project.id, {
+    return c.json(await readReview(workspaceStateSteps(ctx, project.id, {
       branch,
       callerBranch,
       section,
@@ -105,7 +105,7 @@ export function projectRoutes(ctx: Ctx) {
       offset,
       taskState,
       missingMediaIds,
-    }));
+    })));
   });
 
   r.post("/projects/:id/edits/action", async c => {
@@ -146,7 +146,8 @@ export function projectRoutes(ctx: Ctx) {
     }
     const project = resolveBranchProject(ctx, id, branch);
     const annotated = { ...project, media: await annotateMissingMedia(ctx, id, project.media) };
-    const [sized] = await withProjectSizes(ctx, [ctx.repos.projects.summaries(project.id)[0]!]);
+    const [summary] = await readReview(ctx.repos.projects.summarySteps(project.id));
+    const [sized] = await withProjectSizes(ctx, [summary!]);
     const detail: ProjectDetail = {
       project: annotated,
       summary: await withAvailablePoster(ctx, sized!),
@@ -165,16 +166,18 @@ export function projectRoutes(ctx: Ctx) {
    * playback and frame requests run between long histories. A list that fails to project fails alone. */
   const projections = new WeakMap<Thread, { version: string; fps: number; edits: ThreadEdit[]; calls: KeptCallRanges }>();
   async function editLists(projectId: string, ids: string[], before?: "list" | EditRef) {
-    const { project, threads, projectChanges, head, links, media } = ctx.db.transaction(() => {
+    const { project, threads, projectChanges, saved, links, media } = ctx.db.transaction(() => {
       const project = requireProjectHeader(ctx, projectId);
       const wanted = new Set(ids);
       const allThreads = ctx.repos.projects.threads(projectId);
       const threads = allThreads.filter(thread => wanted.has(thread.id));
       const projectChanges = allThreads.flatMap(thread => thread.changes);
-      const head = project.head ? ctx.repos.versions.get(projectId, project.head)?.timeline : undefined;
-      return { project, threads, projectChanges, head, links: head ? ctx.repos.versions.links(projectId) : [], media: head ? ctx.repos.projects.listMedia(projectId) : [] };
+      const saved = project.head ? reviewTimelines(ctx, projectId)(project.head) : undefined;
+      return { project, threads, projectChanges, saved, links: saved ? ctx.repos.versions.links(projectId) : [], media: saved ? ctx.repos.projects.listMedia(projectId) : [] };
     })();
-    // Saved versions are immutable, so reading them after the snapshot sees the same history.
+    // Saved versions are immutable, so reading them after the snapshot sees the same history. One first read inside a
+    // transaction isn't shared yet, so take the video again here.
+    const head = saved && sharedTimeline(ctx, saved);
     const read = reviewTimelines(ctx, projectId, head);
     const lists: [string, ThreadEdit[]][] = [];
     const keptCalls: [string, KeptCallRanges][] = [];
@@ -194,7 +197,7 @@ export function projectRoutes(ctx: Ctx) {
           projections.set(thread, projected);
         }
         const { edits, calls } = projected;
-        lists.push([thread.id, reviewForList(ctx, projectId, head, fps, nameCutRowsByWords(ctx, projectId, edits, read), read, before)]);
+        lists.push([thread.id, await readReview(reviewForList(ctx, projectId, head, fps, nameCutRowsByWords(ctx, projectId, edits, read, media), read, before))]);
         if (Object.keys(calls).length) keptCalls.push([thread.id, calls]);
       } catch (error) {
         failed.push([thread.id, error instanceof Error ? error : new Error(String(error))]);
