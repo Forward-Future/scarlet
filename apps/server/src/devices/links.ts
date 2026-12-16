@@ -13,7 +13,7 @@ import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.
 import { detectComputerKind } from "./computerKind.js";
 import { DeviceId, Hello, PeerAgent, forwardHeaders, isClientAbort, readBoundedJson, readReply, send, sendOverAgent } from "./transport.js";
 import { linkedConnectorRoute, markConnectorPeer } from "./connectorAccess.js";
-import { PEER_HEADER, peerJson } from "./origin.js";
+import { EXTERNAL_PEER_HEADER, PEER_HEADER, peerJson } from "./origin.js";
 import { computerName, netBinary, netHostname, TailnetNet, type LinkNet, type NetFactory, type NetPeer, type NetStatus } from "./net.js";
 import { SharedModels } from "./sharedModels.js";
 import { ProjectMoves } from "./moves.js";
@@ -1238,6 +1238,9 @@ export class DeviceLinks {
     // The authenticated requester is always the destination. Never accept a third computer or a file path.
     if (url.pathname === "/videos/send" && req.method === "POST") {
       const { projectId, videos } = VideoRequest.parse(await readBoundedJson(req, 2 * 1024 * 1024));
+      if (!this.sameAccount(peerId) && videos.some(v => v.source === "folder" && v.id.startsWith("bv_"))) {
+        throw forbidden("Only computers on the same account can browse folders.");
+      }
       try {
         return Response.json(await this.sends.sendRequested(peerId, projectId, videos, req.signal), { status: 202 });
       } catch (error) {
@@ -1322,9 +1325,12 @@ export class DeviceLinks {
     let body: RequestInit["body"] = req.body;
     const headers = forwardHeaders(req.headers);
     if (/\/media\/import$/.test(url.pathname) && req.method === "POST") {
-      const input = await readBoundedJson(req, 64 * 1024) as { path?: unknown };
+      const input = await readBoundedJson(req, 64 * 1024) as { path?: unknown; folderVideoId?: unknown };
       if (input && typeof input === "object" && input.path !== undefined) {
         throw forbidden("Choose footage on the computer that holds it.");
+      }
+      if (!this.sameAccount(peerId) && input && typeof input === "object" && typeof input.folderVideoId === "string" && input.folderVideoId.startsWith("bv_")) {
+        throw forbidden("Only computers on the same account can browse folders.");
       }
       body = JSON.stringify(input);
       delete headers["content-length"];
@@ -1337,6 +1343,7 @@ export class DeviceLinks {
     }
     headers.authorization = "Bearer " + accessToken(this.ctx);
     headers[PEER_HEADER] = "1";
+    if (!this.sameAccount(peerId)) headers[EXTERNAL_PEER_HEADER] = "1";
     if (connector) markConnectorPeer(headers);
     const response = await fetch("http://127.0.0.1:" + this.localPort + url.pathname + url.search, {
       method: req.method, headers, body, duplex: "half", signal: req.signal, redirect: "error",

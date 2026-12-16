@@ -77,7 +77,7 @@ function sameFolder(a: string, b: string): boolean {
  * from another computer.
  */
 export function VideoFoldersSettings() {
-  const [mode, setMode] = useState<"off" | "folders" | "computer">("off");
+  const [mode, setMode] = useState<"off" | "folders" | "computer">("computer");
   const [info, setInfo] = useState<VideoFoldersResponse | null>(null);
   const [configured, setConfigured] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
@@ -89,7 +89,7 @@ export function VideoFoldersSettings() {
     if (typeof api.videoFolders !== "function") return;
     try {
       const [folders, settingsRes] = await Promise.all([api.videoFolders(), readSettings()]);
-      setMode(settingsRes.settings.videoBrowsing ?? "off");
+      setMode(settingsRes.settings.videoBrowsing ?? "computer");
       setInfo(folders);
       setConfigured(settingsRes.settings.remoteVideoFolders ?? []);
       setError("");
@@ -105,7 +105,7 @@ export function VideoFoldersSettings() {
     void Promise.all([api.videoFolders(), readSettings()])
       .then(([folders, settingsRes]) => {
         if (!live) return;
-        setMode(settingsRes.settings.videoBrowsing ?? "off");
+        setMode(settingsRes.settings.videoBrowsing ?? "computer");
         setInfo(folders);
         setConfigured(settingsRes.settings.remoteVideoFolders ?? []);
       })
@@ -191,7 +191,7 @@ export function VideoFoldersSettings() {
           onChange={next => {
             setSaving(true);
             setError("");
-            void saveSettings({ videoBrowsing: next }).then(res => setMode(res.settings.videoBrowsing ?? "off"))
+            void saveSettings({ videoBrowsing: next }).then(res => setMode(res.settings.videoBrowsing ?? "computer"))
               .catch(e => setError(errorMessage(e))).finally(() => setSaving(false));
           }} />
       </div>

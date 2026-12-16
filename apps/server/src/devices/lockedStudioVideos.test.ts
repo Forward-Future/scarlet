@@ -150,7 +150,16 @@ it.each(["renamed", "replaced", "corrupted copy"])("does not serve stale bytes a
     status: expect.toSatisfy((status: number) => status === 404 || status === 503),
   });
   if (change !== "corrupted copy") {
-    // There is nothing else to show. A stalled folder cannot establish that the library is empty.
+    // With folder browsing on by default, a stalled default folder warns without hiding the folder browser or leaking names.
+    const browsable = await rawList();
+    expect(browsable.status).toBe(200);
+    const browsableText = await browsable.text();
+    expect(JSON.parse(browsableText)).toMatchObject({ canBrowseFolders: true, folderWarning: expect.any(String), folderVideos: [] });
+    expect(browsableText).not.toContain(take!.name);
+    expect(browsableText).not.toContain(take!.id);
+    expect(browsableText).not.toContain(JSON.stringify(root).slice(1, -1));
+    // With browsing off, there is nothing else to show; a stalled folder cannot establish that the library is empty.
+    ctx.repos.settings.update({ videoBrowsing: "off" });
     const reply = await rawList();
     expect(reply.status).toBe(503);
     const body = await reply.text();
@@ -172,11 +181,12 @@ it("still resolves a previous transfer after repeated stalled reads consume ever
 });
 
 it("does not return an older take if the shared recording was replaced with the same size and modification time", async () => {
-  const { sharedFile, bytes, rawList, blockMovies } = await previousTransfer();
+  const { ctx, sharedFile, bytes, rawList, blockMovies } = await previousTransfer();
   const before = statSync(sharedFile);
   writeFileSync(sharedFile, Buffer.alloc(bytes.length));
   utimesSync(sharedFile, before.atimeMs / 1000, before.mtimeMs / 1000);
   blockMovies();
+  ctx.repos.settings.update({ videoBrowsing: "off" });
   expect((await rawList()).status).toBe(503);
 });
 
@@ -263,6 +273,7 @@ it.each([
 
 it("shares a folder permission error across concurrent listings without hiding other readable folders", async () => {
   const { root, ctx, rawList, list, clip } = await previousTransfer();
+  ctx.repos.settings.update({ videoBrowsing: "off" });
   Object.assign(failure, { operation: "readdir", path: realpathSync.native(defaultVideoFolder(ctx)), code: "EPERM" });
   for (const reply of await Promise.all([rawList(), rawList()])) {
     expect(reply.status).toBe(409);

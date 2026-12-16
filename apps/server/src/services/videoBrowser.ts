@@ -26,13 +26,17 @@ function digest(...values: unknown[]) {
   return createHash("sha256").update(JSON.stringify(values)).digest("hex").slice(0, 32);
 }
 
+export function videoBrowsingMode(ctx: Ctx) {
+  return ctx.settings().videoBrowsing ?? "computer";
+}
+
 export function browsingEnabled(ctx: Ctx) {
-  const mode = ctx.settings().videoBrowsing;
+  const mode = videoBrowsingMode(ctx);
   return mode === "folders" || mode === "computer";
 }
 
 async function startingPlaces(ctx: Ctx, home: string, defaultFolder: string): Promise<Location[]> {
-  if (ctx.settings().videoBrowsing === "folders") {
+  if (videoBrowsingMode(ctx) === "folders") {
     return [defaultFolder, ...ctx.settings().remoteVideoFolders].map(path => ({ name: basename(path), path }));
   }
   const places = [{ name: "Home", path: home }];
@@ -51,8 +55,7 @@ async function startingPlaces(ctx: Ctx, home: string, defaultFolder: string): Pr
 }
 
 function scope(ctx: Ctx) {
-  const { videoBrowsing, remoteVideoFolders } = ctx.settings();
-  return digest(videoBrowsing, remoteVideoFolders);
+  return digest(videoBrowsingMode(ctx), ctx.settings().remoteVideoFolders);
 }
 
 // Never accept a path from a peer. Recheck canonical paths and the current grant on every read.
@@ -60,7 +63,7 @@ async function allowed(ctx: Ctx, path: string, defaultFolder: string) {
   if (!browsingEnabled(ctx) || await realpath(path) !== path) return false;
   const library = await realpath(ctx.paths.root);
   if (isInsideDir(library, path)) return false;
-  if (ctx.settings().videoBrowsing === "computer") return true;
+  if (videoBrowsingMode(ctx) === "computer") return true;
   return [defaultFolder, ...ctx.settings().remoteVideoFolders].some(root => isInsideDir(root, path));
 }
 

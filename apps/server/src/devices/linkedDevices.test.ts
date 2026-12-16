@@ -612,9 +612,10 @@ it("browses one shared level at a time and copies only the chosen video over the
   await ffmpeg(["-f", "lavfi", "-i", "color=size=160x90:d=1", "-c:v", "libx264", "-y", original]);
   const bytes = await readFile(original);
   await writeFile(join(folder, "Interview", "Other.mp4"), bytes);
-  await expect(remote.libraryMedia("root")).rejects.toThrow();
+  // Whole-computer browsing is on by default for same-account computers; only the local editor can change it.
+  expect((await remote.libraryMedia("root")).directories?.some(d => d.name === "Home")).toBe(true);
   const editor = new ScarletClient({ baseUrl: studio.baseUrl, token: editorToken(studio.ctx) });
-  await expect(studio.client.updateSettings({ videoBrowsing: "computer" })).rejects.toThrow();
+  await expect(studio.client.updateSettings({ videoBrowsing: "off" })).rejects.toThrow();
   await editor.updateSettings({ videoBrowsing: "folders", remoteVideoFolders: [folder] });
   const roots = await remote.libraryMedia("root");
   expect(JSON.stringify(roots)).not.toContain(folder);
@@ -952,6 +953,14 @@ it("lets a linked computer pull videos directly from a third same-account comput
   await linked(laptop.links, guest.links);
   expect((await guest.links.request(studio.links.id, "/videos/receive", jsonRequest({
     source: spark.links.id, projectId: project.id, videos: [{ source: "project", id: "med_spark", importId: crypto.randomUUID() }],
+  }))).status).toBe(403);
+  // Default whole-computer folder browsing also stays restricted to computers on the same account.
+  const guestListing = await guest.remote(studio.links).libraryMedia();
+  expect(guestListing.canBrowseFolders).toBeFalsy();
+  await expect(guest.remote(studio.links).libraryMedia("root")).rejects.toThrow();
+  expect((await guest.links.request(studio.links.id, "/api/storage/folder-videos/bv_00000000000000000000000000000000/check")).status).toBe(403);
+  expect((await guest.links.request(studio.links.id, "/videos/send", jsonRequest({
+    projectId: project.id, videos: [{ source: "folder", id: "bv_00000000000000000000000000000000", importId: crypto.randomUUID() }],
   }))).status).toBe(403);
   const crossSource = await deviceRequest(laptop, "/receive", "POST", {
     source: guest.links.id, destination: studio.links.id, projectId: project.id,
