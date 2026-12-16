@@ -870,6 +870,34 @@ it("starts a run refused partway once more in a new conversation, from what it h
   expect((await end(again, { state: "failed", error })).body.task.retryTaskId).toBeUndefined();
 });
 
+it("counts a refusal however far back in the run it was, with a dropped connection between", async () => {
+  const error = "INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+  const works = (task: Task) => appendTaskEvent(app.ctx, get(task.id), { type: "tool", text: "graphic_render", data: { tool: "graphic_render" } });
+  const nextOf = async (task: Task, error: string) => {
+    works(task);
+    const next = get((await end(task, { state: "failed", error })).body.task.retryTaskId!);
+    saveTask(app.ctx, { ...next, retryAfter: new Date(Date.now() - 1000).toISOString() });
+    return (await claim(next.id))!;
+  };
+  const second = await nextOf(await request("Cut the pauses", "gemini"), error);
+  const third = await nextOf(second, "There was a network issue connecting to the server, please try again.");
+  works(third);
+  expect((await end(third, { state: "failed", error })).body.task.retryTaskId).toBeUndefined();
+});
+
+it("doesn't point a request started afresh at files that stayed in an earlier request's folder", async () => {
+  const task = await request("Cut the pauses", "gemini");
+  // A follow-up that carried on in the conversation, and the folder, of the request before it.
+  saveTask(app.ctx, { ...get(task.id), session: { agent: "gemini", id: "session-1" }, sessionWorkspaceId: "tsk_before" });
+  appendTaskEvent(app.ctx, get(task.id), { type: "tool", text: "graphic_render", data: { tool: "graphic_render" } });
+  const next = get((await end(task, { state: "failed", error: "INVALID_ARGUMENT (code 400): Request contains an invalid argument." })).body.task.retryTaskId!);
+  expect(next.sessionWorkspaceId).toBeUndefined();
+  saveTask(app.ctx, { ...next, retryAfter: new Date(Date.now() - 1000).toISOString() });
+  const { instruction } = await prompt((await claim(next.id))!.id);
+  expect(instruction).toContain("The files it made are not in your work folder");
+  expect(instruction).not.toContain("still in your work folder");
+});
+
 it("tries a Gemini request again by itself when agy says its model couldn't be reached and the host reports the run failed", async () => {
   for (const error of ["Our servers are experiencing high traffic right now, please try again in a minute.", "Agent execution terminated due to error."]) {
     const ended = (await end(await request("Show the price dropping", "gemini"), { state: "failed", error })).body.task;

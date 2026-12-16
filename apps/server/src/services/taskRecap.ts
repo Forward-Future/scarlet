@@ -132,7 +132,10 @@ export function recoveryInstruction(ctx: Ctx, task: Task, rootId?: string, curre
   const full = CONVERSATION_FULL.test(task.error ?? "");
   if (full || taskFailureReason({ kind: task.kind, error: task.error }) === "request_rejected") {
     lines.push(`${full ? "The conversation before this one ended because it held all the sound and video it can." : "The model's provider refused to go on with the conversation before this one."} ` +
-      "This one starts empty, so open again only what isn't settled yet. The files it made are still in your work folder, and the graphics it drew in the project's media.");
+      "This one starts empty, so open again only what isn't settled yet. " +
+      // A follow-up that carried on in an earlier request's conversation worked in that request's folder.
+      ((task.sessionWorkspaceId ?? rootId) === rootId ? "The files it made are still in your work folder, and the graphics it drew in the project's media."
+        : "The files it made are not in your work folder, so make again the ones you need. The graphics it drew are in the project's media."));
   }
   lines.push(...transcriptsLacked(ctx, task), ...workRecapLines(ctx, attempts, task, events));
   return lines.join("\n");
