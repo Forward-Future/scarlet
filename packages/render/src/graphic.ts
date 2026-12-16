@@ -1522,8 +1522,12 @@ export interface GraphicRenderResult {
   elapsedMs: number;
 }
 
-/** A missing font needs an editor decision. These check pictures are never a finished graphic. */
-type GraphicFontChecks = Omit<GraphicRenderResult, "format" | "output"> & { format: "checks"; output: string[] };
+/** A preview or missing font returns pictures only, never a finished graphic. */
+type GraphicChecks = Omit<GraphicRenderResult, "format" | "output"> & {
+  format: "checks";
+  output: string[];
+  layout?: { rootWidth: number; rootHeight: number };
+};
 
 /** How long a failed drawing waits for its other pages to stop and shut their encoders before it says why it failed. */
 const WORKERS_STOP_MS = 5_000;
@@ -1644,6 +1648,17 @@ const GRAPHIC_RENDER_CHROME_ARGS = [
   "--disable-partial-raster",
 ] as const;
 
+/** A movie seek reads the first frame at or after t. Match it for both kinds of check. */
+export function graphicSampleFrames(times: readonly number[], total: number, fps: number) {
+  return times.map(t => {
+    // Movie seeks use microseconds. Treat times that encode to the same timestamp as
+    // a frame boundary as that exact frame, including fractional rates such as 29.97.
+    const nearest = Math.round(t * fps);
+    const frame = fnum(nearest / fps) === fnum(t) ? nearest : Math.ceil(t * fps);
+    return Math.min(total - 1, Math.max(0, frame));
+  });
+}
+
 class NeedsAlpha extends Error {}
 class NeedsOneTab extends Error {}
 
@@ -1651,19 +1666,20 @@ class NeedsOneTab extends Error {}
  * Draw the page at every frame of `duration`. Writes ProRes 4444 with alpha by default, or with `autoFormat` picks
  * lossless PNG for static pages, visually lossless BT.709 H.264 MP4 (`-crf 10`) for full-screen opaque animations,
  * and ProRes 4444 for animations with transparency.
- * With a missingFontCheckTimes callback, a missing font can return only the requested PNGs alongside
+ * With a checkTimes callback, a preview or missing font can return only the requested PNGs alongside
  * the output path. The caller owns those temporary files and removes them after checking them.
  */
 export function renderGraphic(opts: GraphicRenderOptions): Promise<GraphicRenderResult>;
-export function renderGraphic(opts: GraphicRenderOptions, missingFontCheckTimes: () => readonly number[]): Promise<GraphicRenderResult | GraphicFontChecks>;
-export async function renderGraphic(opts: GraphicRenderOptions, missingFontCheckTimes?: () => readonly number[]): Promise<GraphicRenderResult | GraphicFontChecks> {
+export function renderGraphic(opts: GraphicRenderOptions, checkTimes: () => readonly number[], mode?: "preview"): Promise<GraphicRenderResult | GraphicChecks>;
+export async function renderGraphic(opts: GraphicRenderOptions, checkTimes?: () => readonly number[], mode?: "preview"): Promise<GraphicRenderResult | GraphicChecks> {
+  if (mode === "preview" && !checkTimes) throw new Error("A graphic preview requires sample times.");
   const started = performance.now();
   let allowMp4 = true, pages = opts.pages, before = 0, progress = 0;
   for (;;) {
     try {
       return await renderGraphicAttempt({
         ...opts, pages, onProgress: fraction => { progress = before + (1 - before) * fraction; opts.onProgress?.(progress); },
-      }, started, allowMp4, missingFontCheckTimes);
+      }, started, allowMp4, checkTimes, mode);
     } catch (error) {
       // An opening between samples invalidates the whole MP4, and a page that draws a frame from what it showed before
       // invalidates runs drawn on several tabs. The attempt has closed its workers and removed their parts.
@@ -1680,7 +1696,7 @@ export async function renderGraphic(opts: GraphicRenderOptions, missingFontCheck
 }
 
 async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number, allowMp4: boolean,
-  missingFontCheckTimes?: () => readonly number[]): Promise<GraphicRenderResult | GraphicFontChecks> {
+  checkTimes?: () => readonly number[], mode?: "preview"): Promise<GraphicRenderResult | GraphicChecks> {
   const total = Math.max(1, Math.round(opts.duration * opts.fps));
   const scale = opts.scale && opts.scale > 0 ? opts.scale : 1;
   const pixels = { width: Math.round(opts.width * scale), height: Math.round(opts.height * scale) };
@@ -1689,7 +1705,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
   const [movWorkers, mp4Workers] = (["mov", "mp4"] as const).map(format =>
     Math.max(1, Math.min(opts.pages ?? drawingBrowsers(format, start), Math.ceil(total / SHARED_FRAMES)))) as [number, number];
   // Nearly every graphic moves, so the browsers that either format needs start with the first.
-  return withGraphicBrowsers({ ...opts, extraArgs: GRAPHIC_RENDER_CHROME_ARGS, browsers: mp4Workers }, async (firstBrowser, url, openBrowser) => {
+  return withGraphicBrowsers({ ...opts, extraArgs: GRAPHIC_RENDER_CHROME_ARGS, browsers: mode === "preview" ? 1 : mp4Workers }, async (firstBrowser, url, openBrowser) => {
     const size = { width: opts.width, height: opts.height, scale };
     const slots: Array<{ browser: Browser; page: CdpPage }> = [
       { browser: firstBrowser, page: await openGraphicPage(firstBrowser, url, size, opts.signal) },
@@ -1704,6 +1720,34 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
     const frameChecks: FrameChecks | undefined = opts.checkImages || checkLegibility
       ? { images: opts.checkImages, legibility: checkLegibility }
       : undefined;
+    if (mode === "preview" && checkTimes) {
+      // Sample in time order on one page, including any late cues. Return pictures in
+      // request order. The full render still steps through and validates every frame.
+      const layout = await evaluate<{ rootWidth: number; rootHeight: number }>(firstBrowser, slots[0]!.page,
+        "({ rootWidth: document.documentElement.offsetWidth, rootHeight: document.documentElement.offsetHeight })");
+      const requested = graphicSampleFrames(checkTimes(), total, opts.fps);
+      const unique = [...new Set(requested)].sort((a, b) => a - b);
+      const files = new Map<number, string>();
+      try {
+        for (const frame of unique) {
+          opts.signal?.throwIfAborted();
+          const png = await frameAt(firstBrowser, slots[0]!.page, (frame / opts.fps) * 1000, frameChecks);
+          const file = replaceExt(opts.output, `.check-${frame}.png`);
+          files.set(frame, file);
+          await writeFile(file, png, { signal: opts.signal });
+          opts.onProgress?.(files.size / unique.length);
+        }
+        opts.signal?.throwIfAborted();
+        return {
+          format: "checks", layout, output: requested.map(frame => files.get(frame)!), frames: total, drawn: files.size,
+          missingFonts, installedFonts, problems: [...new Set(slots[0]!.page.problems)].slice(0, 10),
+          elapsedMs: Math.round(performance.now() - started),
+        };
+      } catch (error) {
+        await Promise.allSettled([...files.values()].map(file => rm(file, { force: true })));
+        throw error;
+      }
+    }
     const probeProblems: string[] = [];
     let page0Dirty = false;
     // A page with nothing that moves is one picture held for its length: a photo or a title card. Drawing each of its
@@ -1859,8 +1903,8 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
     } else {
       // For a font decision keep the movie's probes, independent worker pages and frame checks.
       // Only the requested frames need files. A movie seek reads the first frame at or after t.
-      const samples = missingFonts.length && missingFontCheckTimes
-        ? missingFontCheckTimes().map(t => Math.min(total - 1, Math.max(0, Math.ceil(t * opts.fps - 1e-6))))
+      const samples = missingFonts.length && checkTimes
+        ? graphicSampleFrames(checkTimes(), total, opts.fps)
         : undefined;
       const wanted = new Set(samples);
       const files = new Map<number, string>();
@@ -2625,7 +2669,7 @@ export async function graphicOver(movie: string, time: number, background: Buffe
   const graphicInput = graphicCheckInput(movie, still ? undefined : time);
   // Video graphics are BT.709 limited-range; still PNG graphics are full-range RGB straight from Chrome.
   const color = still ? "" : ":in_color_matrix=bt709:in_range=tv";
-  const graphicScale = `[1:v]scale=${w}:${h}:force_original_aspect_ratio=decrease:force_divisible_by=2${color},format=rgba[g]`;
+  const graphicScale = `[1:v]setpts=PTS-STARTPTS,scale=${w}:${h}:force_original_aspect_ratio=decrease:force_divisible_by=2${color},format=rgba[g]`;
   const { stdout } = await runCapture(resolveFfmpeg(opts.ffmpegPath), [
     ...FFMPEG_BASE_ARGS, ...base, ...graphicInput,
     "-filter_complex", `[0:v]scale=${w}:${h},format=rgba[b];${graphicScale};[b][g]overlay=x=(W-w)/2:y=(H-h)/2:format=auto,format=yuvj420p`,

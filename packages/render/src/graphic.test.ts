@@ -232,7 +232,7 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     const html = path.join(dir, "red.html");
     await fs.writeFile(html, "<!doctype html><html><body style=\"margin:0;background:#ff0000\"></body></html>");
     const output = path.join(dir, "red.mov");
-    await renderGraphic({ htmlFile: html, width: 64, height: 64, fps: 30, duration: 1 / 30, output });
+    await renderGraphic({ htmlFile: html, width: 64, height: 64, fps: 30, duration: 2 / 30, output });
     const { stdout: tags } = await runCapture(resolveFfprobe(), ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_space,color_primaries,color_transfer,color_range", "-of", "csv=p=0", output]);
     // Some ffmpeg builds don't write the range into a ProRes movie; unknown reads as limited range, as tv does.
     const [range, ...matrix] = tags.toString().trim().split(",");
@@ -249,6 +249,11 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     const [jr, jg, jb] = await pixel(jpeg, 32, 32);
     expect(jr).toBeGreaterThan(235);
     expect(Math.max(jg, jb)).toBeLessThan(25);
+    // A seek between frames must still put the first returned frame on the background.
+    await fs.writeFile(jpeg, await graphicOver(output, 0.012, null, { width: 64, height: 64 }));
+    const [offRed, offGreen, offBlue] = await pixel(jpeg, 32, 32);
+    expect(offRed).toBeGreaterThan(235);
+    expect(Math.max(offGreen, offBlue)).toBeLessThan(25);
   });
 
   const fade = (timing: string) => `<!doctype html><style>
@@ -454,6 +459,66 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     if (opaque.format !== "checks") throw new Error("Expected check pictures only");
     expect((await pixel(opaque.output[0]!, 80, 40))[0]).toBeGreaterThan(235);
     expect((await pixel(opaque.output[1]!, 80, 40))[2]).toBeGreaterThan(235);
+  });
+
+  it("matches the movie on a check rounded to a frame boundary by the media reader", async () => {
+    const htmlFile = path.join(dir, "seek-precision.html");
+    await fs.writeFile(htmlFile, `<!doctype html><script>
+      window.scarletSeek = t => { document.body.style.background = t > 0.125 ? "blue" : "red"; };
+    </script>`);
+    const opts = { htmlFile, width: 64, height: 64, duration: 0.5, fps: 24, output: path.join(dir, "seek-precision.mov") };
+    const movie = await renderGraphic(opts);
+    const times = [0.1250002, 0.126];
+    const preview = await renderGraphic(opts, () => times, "preview");
+    if (preview.format !== "checks") throw new Error("Expected check pictures");
+    for (const [i, time] of times.entries()) {
+      const jpg = path.join(dir, `seek-precision-${i}.jpg`);
+      await fs.writeFile(jpg, await graphicOver(movie.output, time, null, opts));
+      for (const file of [jpg, preview.output[i]!]) expect((await pixel(file, 32, 32))[i === 0 ? 0 : 2]).toBeGreaterThan(230);
+    }
+  });
+
+  it("seeks straight to the requested moments for a long scripted layout preview", async () => {
+    const htmlFile = path.join(dir, "long-preview.html");
+    await fs.writeFile(htmlFile, `<!doctype html><style>body{margin:0}</style><script>
+      window.scarletSeek = async t => {
+        if (t !== 590) throw new Error("unexpected preview seek " + t);
+        document.body.style.background = "red";
+      };
+    </script>`);
+    const result = await renderGraphic({
+      htmlFile, width: 64, height: 64, duration: 600, fps: 120, autoFormat: true,
+      output: path.join(dir, "long-preview.mov"), ffmpegPath: path.join(dir, "no-encoder"),
+    }, () => [590, 590], "preview");
+    expect(result).toMatchObject({ format: "checks", frames: 72000, drawn: 1, problems: [] });
+    expect((await pixel(result.output[0]!, 32, 32))[0]).toBeGreaterThan(235);
+  });
+
+  it("removes a partially drawn layout preview when the request is cancelled", async () => {
+    const htmlFile = path.join(dir, "cancel-preview.html");
+    await fs.writeFile(htmlFile, PAGE);
+    const controller = new AbortController();
+    await expect(renderGraphic({
+      htmlFile, width: 160, height: 80, duration: 2, fps: 10, output: path.join(dir, "cancel-preview.mov"),
+      signal: controller.signal, onProgress: () => controller.abort(),
+    }, () => [0, 1], "preview")).rejects.toThrow(/abort/i);
+    expect((await fs.readdir(dir)).filter(f => f.startsWith("cancel-preview.check-"))).toEqual([]);
+  });
+
+  it("checks layout at the chosen times with normal fonts and no encoder or finished movie", async () => {
+    const htmlFile = path.join(dir, "layout.html");
+    const output = path.join(dir, "layout.mov");
+    await fs.writeFile(htmlFile, PAGE.replace('"Scarlet Test Missing Face", ', ""));
+    const checkLegibility = vi.fn();
+    const result = await renderGraphic({
+      htmlFile, width: 320, height: 180, scale: 2, fps: 30, duration: 60, output, autoFormat: true,
+      ffmpegPath: path.join(dir, "no-encoder"), checkLegibility,
+    }, () => [0.8, 0, 0.8], "preview");
+    expect(result).toMatchObject({ format: "checks", frames: 1800, drawn: 2, missingFonts: [] });
+    expect(checkLegibility).toHaveBeenCalledTimes(2);
+    expect(result.output[0]).toBe(result.output[2]);
+    await expect(fs.stat(output)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await probeMedia(result.output[0]!)).toMatchObject({ width: 640, height: 360, hasAlpha: true });
   });
 
   it("leaves normal animation rendering alone when all fonts are present", async () => {

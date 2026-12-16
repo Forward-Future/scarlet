@@ -129,3 +129,23 @@ it("keeps an attachment's name as given, minus what could leave its folder or hi
   expect(attachmentName("../..//.hidden")).toBe("hidden");
   expect(attachmentName("tab\there.png")).toBe("tab_here.png");
 });
+
+it("runs two independent graphics and drains to one when capacity falls", async () => {
+  let capacity = 2;
+  const lane = new GraphicLane(() => capacity);
+  const signal = new AbortController().signal;
+  const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const started: number[] = [];
+  const jobs = [0, 1, 2].map(i => lane.run(signal, async () => {
+    started.push(i);
+    await gates[i]?.promise;
+  }));
+  expect(started).toEqual([0, 1]);
+  capacity = 1;
+  gates[0]!.resolve();
+  await jobs[0];
+  expect(started).toEqual([0, 1]);
+  gates[1]!.resolve();
+  await Promise.all(jobs);
+  expect(started).toEqual([0, 1, 2]);
+});

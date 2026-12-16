@@ -801,9 +801,10 @@ export class ScarletClient extends ClientTransport {
     return this.post<GraphicRenderResponse & { media?: MediaAsset }>(`/projects/${apiPathId(projectId)}/graphics`, form);
   }
   /** Start a graphic render with a bounded wait; returns the finished graphic or a pending job handle if still queued/rendering. */
-  startGraphicRender(projectId: string, form: FormData, waitSeconds: number) {
+  startGraphicRender(projectId: string, form: FormData, waitSeconds: number, previewOnly = false) {
     return this.post<(GraphicRenderResponse & { media?: MediaAsset }) | GraphicRenderPending>(
-      withQuery(`/projects/${apiPathId(projectId)}/graphics`, { wait: Math.max(0, Math.round(waitSeconds)) }),
+      // Older engines must reject a preview rather than import it as finished media.
+      withQuery(`/projects/${apiPathId(projectId)}/graphics${previewOnly ? "/preview" : ""}`, { wait: Math.max(0, Math.round(waitSeconds)) }),
       form,
     );
   }

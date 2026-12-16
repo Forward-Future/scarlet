@@ -305,6 +305,8 @@ export function watchMachine(shutdown: AbortSignal, onMemorySample?: () => void,
   return first;
 }
 
+export function recentCpuBusy(): number | undefined { return recent?.busy; }
+
 /** The computer over the last few seconds: `cpu_busy=97 free_gb=1.2`. Without the watch, just its available memory. */
 export function recentLoad(): string {
   return loadText(recent?.busy, availableMemory() ?? freemem());
