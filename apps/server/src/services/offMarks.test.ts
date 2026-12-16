@@ -51,6 +51,18 @@ describe("offMark", () => {
     expect(offMark([0.13, 0.49, 0.345, 0.6], [LINE, line("and a second line under it", 0.55)])).toBeUndefined();
   });
 
+  it("says when one end runs on past the line and the other fits its words", () => {
+    // The line runs from 0.1 to 0.4, each letter a hundredth.
+    expect(offMark([0.158, 0.498, 0.47, 0.542], [LINE])).toEqual({ over: "RSA-1024, a 1024-Bit key", edges: [], out: { side: "right", letters: expect.closeTo(7, 6), end: 0.4 } });
+    expect(offMark([0.06, 0.498, 0.247, 0.542], [LINE])).toEqual({ over: "broke RSA-1024,", edges: [], out: { side: "left", letters: expect.closeTo(4, 6), end: 0.1 } });
+    // A little air at an end, room at both, and an end still on its way are the design's own.
+    expect(offMark([0.158, 0.498, 0.42, 0.542], [LINE])).toBeUndefined();
+    expect(offMark([0.06, 0.498, 0.44, 0.542], [LINE])).toBeUndefined();
+    expect(offMark([0.06, 0.498, 0.247, 0.542], [LINE], true)).toBeUndefined();
+    // Beside the end that runs on, one inside a word is still named.
+    expect(offMark([0.13, 0.498, 0.47, 0.542], [LINE])).toMatchObject({ edges: [{ side: "left", word: "broke" }], out: { side: "right" } });
+  });
+
   it("puts a line the reader found in pieces together, and goes by the line most of the mark is on", () => {
     const pieces = [line("broke RSA-1024,", 0.5), line("a 1024-Bit key", 0.501, 0.26), line("another line altogether", 0.545)];
     expect(offMark([0.158, 0.5, 0.345, 0.545], pieces)!.edges).toMatchObject([{ side: "right", word: "Bit" }]);
@@ -108,6 +120,23 @@ describe("restingMarks", () => {
 describe("offMarkNotes", () => {
   const folder = mkdtempSync(join(tmpdir(), "scarlet-off-marks-"));
   afterEach(() => vi.restoreAllMocks());
+
+  it("names an end that runs on over nothing, not over something the reader passed by, nor one shared by lines marked to their column", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "scarlet-off-marks-"));
+    try {
+      // A dark spot stands after the second line's words, from 0.42 to 0.44 across. The picture is low enough to be read whole.
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=4000x300,drawbox=x=1680:y=184:w=80:h=4:c=black:t=fill", "-frames:v", "1", join(folder, "page.png")]);
+      vi.spyOn(still, "stillText").mockResolvedValue({ width: 4000, height: 300, lines: [LINE, line("and a second line beneath it", 0.6), line("with a third under that one", 0.7)] });
+      const on = (left: number, right: number, top: number) => ({ path: "/key/page.png", width: 4000, height: 300, box: [left, top, right, top + 0.04] as [number, number, number, number] });
+      const signal = AbortSignal.timeout(20_000), notesOn = async (marks: Parameters<typeof offMarkNotes>[1]) => (await offMarkNotes(folder, marks, signal, lineReader({} as Ctx, signal))).notes;
+      expect(await notesOn([on(0.1, 0.47, 0.5)])).toEqual([expect.stringContaining("The highlight over “broke RSA-1024, a 1024-Bit key” in page.png is off its words: it runs on 7 letters past them, over nothing (they end at 0.4).")]);
+      expect(await notesOn([on(0.04, 0.247, 0.5)])).toEqual([expect.stringContaining("it starts 6 letters before them, over nothing (they start at 0.1).")]);
+      expect(await notesOn([on(0.1, 0.47, 0.6)])).toEqual([]);
+      expect(await notesOn([on(0.1, 0.47, 0.5), on(0.1, 0.47, 0.7)])).toEqual([]);
+      // One that also goes through a word is told of that alone when what it runs over isn't nothing.
+      expect(await notesOn([on(0.12, 0.47, 0.6)])).toEqual([expect.stringMatching(/is off its words: its left edge goes through “and” \([^)]*\)\. /)]);
+    } finally { rmSync(folder, { recursive: true, force: true }); }
+  });
 
   it("reads each picture once, round its marks, and gives the places as fractions of the whole of it", async () => {
     try {

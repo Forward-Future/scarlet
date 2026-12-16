@@ -168,6 +168,19 @@ async function greyRows(file: string, width: number, from: number, to: number, s
   return stdout.length === width * (to - from) ? stdout : undefined;
 }
 
+/** How far apart the shades of a plain stretch can be, of 255. */
+const PLAIN = 24;
+/** Whether nothing is printed in part of a picture: it is all one shade. */
+export async function plainPart(file: string, { width, height }: { width: number; height: number }, [left, top, right, bottom]: Readonly<Part>, signal: AbortSignal): Promise<boolean> {
+  const x = Math.round(left * width), y = Math.round(top * height), wide = Math.round(right * width) - x, tall = Math.round(bottom * height) - y;
+  if (wide < 1 || tall < 1) return false;
+  const { stdout } = await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-v", "error", "-i", file,
+    "-vf", `crop=${wide}:${tall}:${x}:${y}:exact=1`, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"], { signal, maxStdout: 512 * 1024 * 1024 });
+  let low = 255, high = 0;
+  for (const shade of stdout) { if (shade < low) low = shade; if (shade > high) high = shade; }
+  return stdout.length > 0 && high - low <= PLAIN;
+}
+
 /** Read the pictures in `folder` where a graphic shows them, and say which lines each crop goes through, where a strip of something else shows along an edge, and where the edge would clear them. With `sampled`, only a few of its frames were seen. */
 export async function cutLineNotes(folder: string, parts: readonly HeldPart[], sampled: boolean, signal: AbortSignal, linesBetween: LinesBetween): Promise<PictureNotes> {
   const notes: string[] = [];
