@@ -763,6 +763,15 @@ describe("graphicEndsBeforeCut", () => {
       { clip: "g1", mediaId: "card_fade", graphicEnd: 10, cutAt: 10, gap: 0, fade: "both", videoFadeOut: 0.25 },
     ]);
 
+    // Trimmed a tenth of a second short of its 0.7 s fade, it has still faded by the cut.
+    const nearlyWhole = withJumpCut([
+      { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt_fade", sourceIn: 0, sourceOut: 4.9, timelineIn: 5.1 } },
+    ]);
+    const held = gfxMedia.map(m => m.id === "lt_fade" ? { ...m, graphic: { ...m.graphic!, holds: [{ start: 0.7, end: 4.3 }] } } : m);
+    expect(graphicEndsBeforeCut(nearlyWhole, held, hd)).toEqual([
+      { clip: "g1", mediaId: "lt_fade", graphicEnd: 10, cutAt: 10, gap: 0, fade: "graphic" },
+    ]);
+
     // Trimming past a baked-in fade-out so the clip survives to the cut clears the finding.
     const trimmedClean = withJumpCut([
       { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt_fade", sourceIn: 0, sourceOut: 4.5, timelineIn: 5.5 } },
@@ -970,6 +979,17 @@ describe("graphicEndsBeforeCut", () => {
     expect(graphicHoldsDuringReturn(trimmedPastFade, gfxMedia, hd)).toEqual([{
       clip: "cirg", mediaId: "lt_fade", graphicEnd: 9.96, moveFrom: 9.25, moveTo: 10, underClip: "cam1", underMediaId: "camera",
     }]);
+
+    // A pass drew each card a tenth of a second longer than it played it, and all eleven were read as staying up (2026-12-16).
+    // Its last 0.7 s take this one off the picture, so 0.1 s short of its end it has gone, and 0.3 s short it hasn't.
+    // One that moves all along isn't taken to be leaving since its last still stretch.
+    const media = (stillUntil: number) => gfxMedia.map(m => m.id === "lt_fade" ? { ...m, graphic: { ...m.graphic!, holds: [{ start: 0.7, end: stillUntil }] } } : m);
+    const short = (by: number) => withReturn([
+      { op: "addClip", trackId: "v2", clip: { id: "cirg", kind: "media", mediaId: "lt_fade", sourceIn: 0, sourceOut: 5 - by, timelineIn: 4.96 + by } },
+    ]);
+    expect(graphicHoldsDuringReturn(short(0.1), media(4.3), hd)).toEqual([]);
+    expect(graphicHoldsDuringReturn(short(0.3), media(4.3), hd)).toHaveLength(1);
+    expect(graphicHoldsDuringReturn(short(0.3), media(1), hd)).toHaveLength(1);
 
     // 4. Full-screen opaque graphic hides the camera completely and is not flagged by graphicHoldsDuringReturn.
     const fullCard = withReturn([

@@ -128,11 +128,18 @@ function clipFadesOut(clip: PictureClip, asset: MediaAsset | undefined): boolean
   return clip.kind === "media" && (clip.videoFadeOut > 0 || playsGraphicEdge(clip, asset, "out"));
 }
 
+/**
+ * Whether a card comes or goes by itself at that edge of its clip. One trimmed inside the last fifth of its own entrance or
+ * exit still does, being all but off the picture by then: a website card trimmed two frames short of its 0.7 s fade was read
+ * as hanging over the next shot (2026-12-15), and one trimmed four frames short as staying up while the camera returned
+ * (2026-12-16). A card that moves all along has no still stretch near its edge, so no more than the engine reads a fade over counts.
+ */
 function playsGraphicEdge(clip: MediaClip, asset: MediaAsset | undefined, edge: "in" | "out") {
   if (clip.freezeFrame || !asset?.graphic) return false;
-  const sourceStart = clip.reverse ? edge === "out" : edge === "in";
-  return sourceStart ? asset.graphic.fadesIn === true && clip.sourceIn <= 0.05
-    : asset.graphic.fadesOut === true && (asset.duration === undefined || clip.sourceOut >= asset.duration - 0.05);
+  const { fadesIn, fadesOut, holds } = asset.graphic, { duration } = asset;
+  const within = (left: number, whole: number) => left <= Math.max(0.05, Math.min(0.85, whole) * 0.2) + 1e-6;
+  if (clip.reverse ? edge === "out" : edge === "in") return fadesIn === true && within(clip.sourceIn, holds?.[0]?.start ?? 0);
+  return fadesOut === true && (duration === undefined || within(duration - clip.sourceOut, duration - (holds?.at(-1)?.end ?? duration)));
 }
 
 /**
@@ -373,18 +380,6 @@ function graphicFadeDips({ graphics, picture, filling, canvas, playsTransition }
 }
 
 /**
- * Whether a card trimmed a little inside its own entrance or exit has yet to come, or has all but gone, at that edge of
- * its clip. A website card trimmed two frames short of its 0.7 s fade was off the picture by then, and was still read as
- * hanging over the next shot (2026-12-15).
- */
-function barelyShown(clip: MediaClip, asset: MediaAsset, edge: "in" | "out"): boolean {
-  const { graphic, duration } = asset, holds = graphic?.holds;
-  if (!holds?.length || duration === undefined || clip.freezeFrame || clip.reverse) return false;
-  return edge === "in" ? graphic!.fadesIn === true && clip.sourceIn <= holds[0]!.start * 0.2
-    : graphic!.fadesOut === true && duration - clip.sourceOut <= (duration - holds.at(-1)!.end) * 0.2;
-}
-
-/**
  * Catch a card that comes or goes a few frames off a cut beneath it: it hangs over the next shot, or the next shot plays
  * bare before it. The picture shows around a card, so its edges aren't among the changes of picture above. A run ended a
  * card at 72.04, 1.4 ms past the cut it was made for, and the next take's first frame played under it (2026-12-15).
@@ -398,10 +393,7 @@ function cardsOffCuts({ graphics, picture, filling, edgesNear, cutsBeneath, canv
   for (const { clip, asset, order, end } of graphics) {
     if ((asset.graphic?.opaqueShare ?? 1) < 0.125 || end - clip.timelineIn <= 2 * limit || isOpaqueAsset(asset)) continue;
     const shown = (t: number) => [...(clip.timelineIn <= t && t < end ? [clip.id] : []), ...picture(t, order).map(s => s.clip.id)];
-    for (const [edge, fades] of [
-      [clip.timelineIn, clipFadesIn(clip, asset) || barelyShown(clip, asset, "in")],
-      [end, clipFadesOut(clip, asset) || barelyShown(clip, asset, "out")],
-    ] as const) {
+    for (const [edge, fades] of [[clip.timelineIn, clipFadesIn(clip, asset)], [end, clipFadesOut(clip, asset)]] as const) {
       if (fades) continue;
       const cuts = edgesNear(edge, limit).filter(at => cutsBeneath(at, order)).sort((a, b) => Math.abs(a - edge) - Math.abs(b - edge));
       const cut = cuts[0];
