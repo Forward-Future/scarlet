@@ -500,9 +500,31 @@ export interface GraphicImageSample {
   faded?: boolean;
 }
 
+/** How a page draws a picture in its box, in page pixels: its scale each way, where it starts, and the room inside the box's border. */
+const PICTURE_IN_BOX = String.raw`
+  const pictureIn = (img, style, box) => {
+    // A transform changes the box on screen, not the CSS pixels its picture is placed by.
+    const zoom = (shown, own) => own && Math.abs(shown - own) > 1 ? shown / own : 1;
+    const zx = zoom(box.width, img.offsetWidth), zy = zoom(box.height, img.offsetHeight);
+    const rim = side => (parseFloat(style["border" + side + "Width"]) || 0) + (parseFloat(style["padding" + side]) || 0);
+    const inside = { left: box.left + rim("Left") * zx, top: box.top + rim("Top") * zy, right: box.right - rim("Right") * zx, bottom: box.bottom - rim("Bottom") * zy };
+    const wide = (inside.right - inside.left) / zx, tall = (inside.bottom - inside.top) / zy;
+    let x = wide / img.naturalWidth, y = tall / img.naturalHeight;
+    if (style.objectFit === "contain") x = y = Math.min(x, y);
+    if (style.objectFit === "cover") x = y = Math.max(x, y);
+    if (style.objectFit === "none") x = y = 1;
+    if (style.objectFit === "scale-down") x = y = Math.min(1, x, y);
+    // object-position: a percentage is that share of the room left over, and pixels are used as they are.
+    const [across, down] = (style.objectPosition || "").match(/calc\([^()]*\)|[^\s()]+/g) || [];
+    const start = (text, room) => text ? [...text.matchAll(/([+-]?)\s*([\d.]+)(%|px)/g)].reduce((sum, [, sign, n, unit]) => sum + (sign === "-" ? -n : +n) * (unit === "%" ? room / 100 : 1), 0) : room / 2;
+    return { x: x * zx, y: y * zy, inside, left: inside.left + start(across, wide - img.naturalWidth * x) * zx, top: inside.top + start(down, tall - img.naturalHeight * y) * zy };
+  };
+`;
+
 // Read the image after the page has positioned it. In particular, an overflow-hidden tile can
 // show a tiny part of a much larger screenshot. The image's scale survives that clipping.
 const IMAGE_SAMPLES = String.raw`(() => {
+  ${PICTURE_IN_BOX}
   const samples = [];
   for (const img of document.images) {
     const url = img.currentSrc || img.src;
@@ -528,22 +550,17 @@ const IMAGE_SAMPLES = String.raw`(() => {
       if (s.overflowY !== "visible") { top = Math.max(top, clip.top); bottom = Math.min(bottom, clip.bottom); }
     }
     if (right <= left || bottom <= top) continue;
-    let x = box.width / img.naturalWidth, y = box.height / img.naturalHeight;
-    if (style.objectFit === "contain") x = y = Math.min(x, y);
-    if (style.objectFit === "cover") x = y = Math.max(x, y);
-    if (style.objectFit === "none") x = y = 1;
-    if (style.objectFit === "scale-down") x = y = Math.min(1, x, y);
+    const { x, y, inside, left: drawL, top: drawT } = pictureIn(img, style, box);
     const drawW = img.naturalWidth * x, drawH = img.naturalHeight * y;
     if (!(drawW > 0) || !(drawH > 0)) continue;
-    const offX = (box.width - drawW) / 2, offY = (box.height - drawH) / 2;
-    const visL = Math.max(left, box.left + offX), visT = Math.max(top, box.top + offY);
-    const visR = Math.min(right, box.left + offX + drawW), visB = Math.min(bottom, box.top + offY + drawH);
+    const visL = Math.max(left, inside.left, drawL), visT = Math.max(top, inside.top, drawT);
+    const visR = Math.min(right, inside.right, drawL + drawW), visB = Math.min(bottom, inside.bottom, drawT + drawH);
     if (visR <= visL || visB <= visT) continue;
     const width = visR - visL, height = visB - visT;
-    const sourceLeft = Math.max(0, Math.min(1, (visL - (box.left + offX)) / drawW));
-    const sourceTop = Math.max(0, Math.min(1, (visT - (box.top + offY)) / drawH));
-    const sourceRight = Math.max(0, Math.min(1, (visR - (box.left + offX)) / drawW));
-    const sourceBottom = Math.max(0, Math.min(1, (visB - (box.top + offY)) / drawH));
+    const sourceLeft = Math.max(0, Math.min(1, (visL - drawL) / drawW));
+    const sourceTop = Math.max(0, Math.min(1, (visT - drawT) / drawH));
+    const sourceRight = Math.max(0, Math.min(1, (visR - drawL) / drawW));
+    const sourceBottom = Math.max(0, Math.min(1, (visB - drawT) / drawH));
     samples.push({
       path: new URL(url).pathname,
       width,
@@ -606,6 +623,7 @@ export interface GraphicLegibilitySample {
 }
 
 const LEGIBILITY_SAMPLES = String.raw`(() => {
+  ${PICTURE_IN_BOX}
   const unbackedText = [];
   const unbackedImageStrips = [];
   const skinnyImageCrops = [];
@@ -772,14 +790,9 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
       if (el.naturalWidth && el.naturalHeight) {
         const box = clippedBox(el);
         if (box && box.width >= 2 && box.height >= 2) {
-          const full = el.getBoundingClientRect();
-          let sx = full.width / el.naturalWidth, sy = full.height / el.naturalHeight;
-          if (s.objectFit === "contain") sx = sy = Math.min(sx, sy);
-          if (s.objectFit === "cover") sx = sy = Math.max(sx, sy);
-          if (s.objectFit === "none") sx = sy = 1;
-          if (s.objectFit === "scale-down") sx = sy = Math.min(1, sx, sy);
+          const full = el.getBoundingClientRect(), { x: sx, y: sy, left, top } = pictureIn(el, s, full);
           const drawW = el.naturalWidth * sx, drawH = el.naturalHeight * sy;
-          const offX = (full.width - drawW) / 2, offY = (full.height - drawH) / 2;
+          const offX = left - full.left, offY = top - full.top;
           const info = { el, order: idx, z: getZ(el), box, full, sx, sy, drawW, drawH, offX, offY, effOp, url: el.currentSrc || el.src || "" };
           visibleImages.push(info);
           backers.push({ el, order: idx, z: info.z, box, effOp, isImage: true, rgb: null });

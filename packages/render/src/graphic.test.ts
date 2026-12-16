@@ -396,6 +396,36 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(result.missingFonts).toHaveLength(1);
   });
 
+  it("reads the part of a picture its page really shows, wherever the page places it in its box", async () => {
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=100x400", "-frames:v", "1", path.join(dir, "placed-page.png")]);
+    const htmlFile = path.join(dir, "placed-page.html"), ways: Array<[css: string, top: number, bottom: number]> = [
+      // A box 50 wide and 50 tall over a picture 50 × 200 once it covers: 50 of its 200 show, with 150 left over.
+      ["object-fit:cover", 0.375, 0.625],
+      ["object-fit:cover;object-position:top", 0, 0.25],
+      ["object-fit:cover;object-position:50% 100%", 0.75, 1],
+      ["object-fit:cover;object-position:50% 20%", 0.15, 0.4],
+      ["object-fit:cover;object-position:0 -30px", 0.15, 0.4],
+      ["object-fit:cover;object-position:left 0 bottom 10px", 0.8, 1],
+      // Half as large on screen: its own pixels shrink with it.
+      ["object-fit:cover;object-position:0 -30px;transform:scale(.5)", 0.15, 0.4],
+      // At its own size, 400 tall, with 350 left over.
+      ["object-fit:none;object-position:0 -100px", 0.25, 0.375],
+      // A border takes 5 of the box at each side: 40 × 40 shows a picture 40 × 160.
+      ["object-fit:cover;object-position:top;box-sizing:border-box;border:5px solid red", 0, 0.25],
+      ["", 0, 1],
+    ];
+    await fs.writeFile(htmlFile, `<!doctype html><style>body{margin:0}img{position:absolute;width:50px;height:50px}</style>
+      ${ways.map(([css], n) => `<img src="placed-page.png" style="left:${(n % 5) * 60}px;top:${Math.floor(n / 5) * 60}px;${css}">`).join("")}`);
+    let parts: Array<[number, number]> = [];
+    await renderGraphic({ htmlFile, width: 320, height: 120, fps: 10, duration: 0.3, pages: 1, output: path.join(dir, "placed-page.mov"),
+      checkImages: images => { parts = images.map(({ sourceTop, sourceBottom }) => [sourceTop!, sourceBottom!]); } });
+    expect(parts).toHaveLength(ways.length);
+    for (const [n, [css, top, bottom]] of ways.entries()) {
+      expect(parts[n]![0], css).toBeCloseTo(top, 4);
+      expect(parts[n]![1], css).toBeCloseTo(bottom, 4);
+    }
+  });
+
   it("keeps image checks on every animation frame even when the page opens without an image", async () => {
     const htmlFile = path.join(dir, "no-initial-image.html");
     await fs.writeFile(htmlFile, PAGE);
