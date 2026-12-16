@@ -23,7 +23,7 @@ import { useUiStore } from "../stores/ui";
 import { ProjectsPage } from "./ProjectsPage";
 import { UploadList, useUploader } from "../components/media/UploadDropzone";
 
-it.each(["empty", "populated"])("can start a project from the %s library and creates it only on submit", async (library) => {
+it.each(["empty", "populated", "tab"])("can start a project from the %s library and creates it only on submit", async (library) => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const previous = useProjectStore.getState();
   const previousUi = useUiStore.getState();
@@ -44,12 +44,12 @@ it.each(["empty", "populated"])("can start a project from the %s library and cre
     return <p>Project workspace{search}</p>;
   }
   try {
-    await act(async () => root.render(<MemoryRouter><Routes>
+    await act(async () => root.render(<MemoryRouter initialEntries={[{ pathname: "/", state: { newProject: library === "tab" } }]}><Routes>
       <Route path="/" element={<ProjectsPage />} /><Route path="/p/:id" element={<Workspace />} />
     </Routes></MemoryRouter>));
     expect(container.querySelector(".library-first-edit") !== null).toBe(library === "empty");
     expect(button("Quick start")).toBeUndefined();
-    await act(() => button("New project").click());
+    if (library !== "tab") await act(() => button("New project").click());
     expect(container.querySelectorAll("dialog[open]")).toHaveLength(1);
     const name = container.querySelector<HTMLInputElement>("#np-name")!;
     expect(document.activeElement).toBe(name);

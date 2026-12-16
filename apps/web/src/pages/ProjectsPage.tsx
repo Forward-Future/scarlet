@@ -9,7 +9,7 @@ import { computerChoice } from "../components/ui/ComputerIcon";
 import { PageCovered } from "../lib/pageVisibility";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import type { DeviceIdentity, FileSend, ProjectMove } from "@scarlet/shared";
 import { clientForDevice, errorMessage, IS_MOCK } from "../lib/client";
 import { isDesktop } from "../lib/desktop";
@@ -286,7 +286,8 @@ export function ProjectsPage() {
     setView(next);
     try { localStorage.setItem("scarlet.projectView", next); } catch { /* Storage is optional. */ }
   };
-  const [createDialog, setCreateDialog] = useState<{ sources: string[]; fileFolders?: Record<string, string>; error?: string } | null>(null);
+  const fromTab = useLocation().state?.newProject === true;
+  const [createDialog, setCreateDialog] = useState<{ sources: string[]; fileFolders?: Record<string, string>; error?: string } | null>(fromTab ? { sources: [] } : null);
   const [dropError, setDropError] = useState("");
   const { notice, local } = useImportTranscription();
   // Where the grid puts what the list has in its heading row: the box that selects every project beside the layout
@@ -482,7 +483,7 @@ export function ProjectsPage() {
       <TrashUndoNote onRestored={refresh} />
 
       {createDialog && (
-        <NewProjectModal homes={homes} here={here} connecting={connecting} initialFiles={createDialog.sources} initialFolders={createDialog.fileFolders} initialError={createDialog.error} empty={empty} notice={notice} local={local} onClose={() => setCreateDialog(null)} />
+        <NewProjectModal homes={homes} here={here} connecting={connecting} initialFiles={createDialog.sources} initialFolders={createDialog.fileFolders} initialError={createDialog.error} empty={empty} notice={notice} local={local} onClose={() => fromTab ? navigate(-1) : setCreateDialog(null)} />
       )}
     </div>
   );

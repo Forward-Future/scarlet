@@ -143,19 +143,22 @@ it("opens a project from the keyboard menu, skipping open and offline choices, a
   await press(open, "ArrowDown");
   await act(async () => { await new Promise(resolve => requestAnimationFrame(resolve)); });
   const items = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
-  expect(items).toHaveLength(3);
-  expect(items[0]!.textContent).toBe("All projects");
+  expect(items).toHaveLength(4);
+  expect(items[0]!.textContent).toBe("New project");
+  expect(items[1]!.textContent).toBe("Open existing project…");
   expect(document.activeElement).toBe(items[0]!);
-  expect(items[1]!.disabled).toBe(true);
+  expect(items[2]!.disabled).toBe(true);
   await press(items[0]!, "ArrowDown");
-  expect(document.activeElement).toBe(items[2]!);
-  await act(async () => items[2]!.click());
+  expect(document.activeElement).toBe(items[1]!);
+  await press(items[1]!, "ArrowDown");
+  expect(document.activeElement).toBe(items[3]!);
+  await act(async () => items[3]!.click());
   expect(onSelect).toHaveBeenCalledWith(paused);
   expect(document.querySelector('[role="menu"]')).toBeNull();
   expect(document.activeElement).toBe(open);
   await act(async () => open.click());
   await act(async () => document.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click());
-  expect(onProjects).toHaveBeenCalledOnce();
+  expect(onProjects).toHaveBeenCalledWith("new");
 });
 
 it("uses the workspace hover note once and leaves the title strip draggable outside project controls", async () => {
@@ -172,6 +175,18 @@ it("uses the workspace hover note once and leaves the title strip draggable outs
   expect(tab.title).toBe("Interview · 2 to review");
 });
 
+it("keeps both actions when every project is open and lists other projects by latest update", async () => {
+  await render({ available: [first, second] });
+  const toggle = () => act(async () => container.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!.click());
+  const labels = () => Array.from(document.querySelectorAll('[role="menuitem"]'), item => item.textContent);
+  await toggle();
+  expect(labels()).toEqual(["New project", "Open existing project…"]);
+  await toggle();
+  await render({ available: [first, { ...paused, updatedAt: "2026-12-10T12:00:00Z" }, { ...extra, updatedAt: "2026-12-15T12:00:00Z" }] });
+  await toggle();
+  expect(labels().slice(2)).toEqual(["Trailer", "Outro"]);
+});
+
 it("keeps a long project menu outside the tab strip, inside the viewport and reachable by key", async () => {
   const available = Array.from({ length: 120 }, (_, i) => ({ key: "project-" + i, id: String(i), name: "Project " + i }));
   await render({ available });
@@ -186,10 +201,10 @@ it("keeps a long project menu outside the tab strip, inside the viewport and rea
   expect(parseFloat(panel.style.left) + parseFloat(panel.style.width)).toBeLessThan(window.innerWidth);
   expect(parseFloat(panel.style.top) + 0.75 * window.innerHeight).toBeLessThan(window.innerHeight);
   const choices = panel.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
-  expect(choices).toHaveLength(121);
+  expect(choices).toHaveLength(122);
   await press(choices[0]!, "End");
   expect(document.activeElement?.textContent).toBe("Project 119");
-  await press(choices[120]!, "Escape");
+  await press(choices[121]!, "Escape");
   expect(document.querySelector('[role="menu"]')).toBeNull();
   expect(document.activeElement).toBe(open);
 });
