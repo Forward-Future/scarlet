@@ -80,8 +80,8 @@ const oneShotAdapters = new Set<string>();
 const oneShotHelpers = new Set<string>();
 
 /** whisper-cli's options for a run of its own, after the adapter's and the model's. */
-function oneShotArgs(args: string[], wav: string, base: string, language: string, prompt: string | undefined, onProgress: unknown) {
-  args = [...args, "-f", wav, "-ojf", "-of", base, "-np", "-l", language, "-t", String(whisperThreads())];
+function oneShotArgs(args: string[], wav: string, base: string, language: string, prompt: string | undefined, onProgress: unknown, threads: number) {
+  args = [...args, "-f", wav, "-ojf", "-of", base, "-np", "-l", language, "-t", String(threads)];
   // Conditioning on earlier text can lock long recordings into repeating one sentence for minutes.
   // A prompt is part of that text context, so prompted dialogue windows keep it.
   if (prompt) args.push("--prompt", prompt);
@@ -396,9 +396,23 @@ export class WhisperCppProvider implements TranscriptionProvider {
           helperFailed = true;
         }
       }
-      await run(binary, oneShotArgs(args, wav, base, selected, prompt, onProgress), {
-        env: cudaDevice ? { ...process.env, CUDA_VISIBLE_DEVICES: cudaDevice } : undefined,
-        signal, onStderrLine: onProgress || script ? onStderrLine : undefined });
+      const once = (threads: number) => run(binary, oneShotArgs(args, wav, base, selected, prompt, onProgress, threads),
+        { env: cudaDevice ? { ...process.env, CUDA_VISIBLE_DEVICES: cudaDevice } : undefined,
+          signal, onStderrLine: onProgress || script ? onStderrLine : undefined });
+      const threads = whisperThreads();
+      try {
+        await once(threads);
+      } catch (error) {
+        signal?.throwIfAborted();
+        // Windows already fell through to the bundled CPU build (or has no Vulkan build).
+        // Give a crashed parallel reader one isolated, single-threaded attempt with the same weights.
+        if (!this.opts.serve || script || binary !== this.opts.binary || !/\.exe$/i.test(binary)
+          || threads <= 1 || !localWorkerCrash(error)) throw error;
+        await rm(base + ".json", { force: true });
+        signal?.throwIfAborted();
+        this.opts.log?.("[whisper] The Windows CPU worker stopped. Trying this audio with one thread.");
+        await once(1);
+      }
       const result = await this.readRun(base);
       if (helperFailed) {
         // Only a run of its own finishing the reading shows the failure was the helper's. One that fails too is the

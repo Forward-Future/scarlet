@@ -10,6 +10,7 @@ import { discoverModels, MODEL_ID, ModelCatalogError, type CliAgent } from "./mo
 import { detectProviders, resolveProviders, type FetchFn } from "./providers.js";
 import { stopCliTree } from "./processTree.js";
 import { agyLogShowsAuthenticated, agyLogShowsNetworkError, captureLogSnapshot, isNetworkError } from "./runners/geminiOffline.js";
+import { isAuthError } from "./runners/types.js";
 import { CLI_TELEMETRY_OFF, errMsg } from "./runners/spawn.js";
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
@@ -202,6 +203,8 @@ export async function detectClaude(o: DetectCtx): Promise<AgentAvailability> {
       }
     }
   }
+  // A failed status command can return a JSON error without loggedIn. Ignore stale account files then.
+  if (loggedIn === undefined && st?.code && isAuthError(`${st.stdout}\n${st.stderr}`)) loggedIn = false;
   if (loggedIn === undefined) {
     if (await exists(join(o.home, ".claude", ".credentials.json"))) {
       loggedIn = true;

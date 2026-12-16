@@ -144,6 +144,9 @@ describe("sign-in detection without a status command to trust", () => {
     // Plain-text "Not logged in" wins over a stale credentials file.
     expect(await detectClaude({ ...credentials, exec: cli({ code: 1, stdout: "Not logged in · Please run /login" }) })).toMatchObject({ loggedIn: false });
 
+    for (const stdout of ["OAuth token has expired", '{"error":"authentication_error"}']) {
+      expect(await detectClaude({ ...credentials, exec: cli({ code: 1, stdout }) })).toMatchObject({ loggedIn: false });
+    }
     const account = await base(cli("throws"));
     await writeFile(join(account.home, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "matt@example.com" } }));
     expect(await detectClaude(account)).toMatchObject({ loggedIn: true, auth: "subscription" });
