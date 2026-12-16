@@ -240,12 +240,14 @@ export interface ReadShotOptions {
   canvas: CanvasSize;
   /** The recordings that are the camera and the screen. */
   camera?: string; screen?: string;
+  /** The saved shot's own layer for the screen recording, when a clip is a page that shot was laid with in its place. */
+  standsFor?: (mark: NonNullable<MediaClip["shot"]>) => ShotLayer | undefined;
 }
 
 export interface ShotReading {
   layers: ShotLayer[];
-  /** What each layer played, in the same order, and its settled framing as that clip has it. */
-  played: Array<{ trackId: string; mediaId?: string; clipIds: string[]; pose?: Record<string, number> }>;
+  /** What each layer played, in the same order, and its settled framing as that clip has it. `page`: one drawn for the moment, in the screen recording's place. */
+  played: Array<{ trackId: string; mediaId?: string; clipIds: string[]; pose?: Record<string, number>; page?: true }>;
   from: number; to: number; at: number;
 }
 
@@ -276,7 +278,11 @@ function settledMoment(layers: readonly Layer[], from: number, to: number): numb
 
 /** The share of the canvas a layer is seen in at a moment, past the solid pictures over it. */
 function seenShare(layer: Layer, over: readonly Layer[], at: number, sizeOf: (clip: MediaClip | ColorClip) => Size, solid: (clip: MediaClip | ColorClip) => boolean, canvas: Size): number {
-  const boxAt = (l: Layer) => boxOf(l.clip.kind === "media" ? poseAt(l.clip, at - l.clip.timelineIn) : poseOf(Transform.parse(l.clip.transform ?? {})), sizeOf(l.clip), canvas);
+  const boxAt = ({ clip }: Layer) => {
+    const box = boxOf(clip.kind === "media" ? poseAt(clip, at - clip.timelineIn) : poseOf(Transform.parse(clip.transform ?? {})), sizeOf(clip), canvas);
+    const key = clip.kind === "media" ? clip.keyframes?.filter(k => k.mask && clip.timelineIn + k.time <= at + 1e-6).sort((a, b) => a.time - b.time).at(-1) : undefined;
+    return meet(box, clip.mask && windowOf({ ...clip.mask, ...key?.mask }) || box);
+  };
   const own = boxAt(layer), covers = over.filter(l => solid(l.clip)).map(boxAt);
   const COLS = 64, ROWS = 36;
   let seen = 0;
@@ -341,7 +347,8 @@ export function readShot(timeline: Timeline, media: readonly MediaAsset[], opts:
     return { width: asset?.width || canvas.width, height: asset?.height || canvas.height };
   };
   const solid = (clip: MediaClip | ColorClip) => {
-    if (clip.opacity < 1 || clip.mask || (clip.blendMode && clip.blendMode !== "normal")) return false;
+    // Behind the two halves of a split screen, each inside its own hard-edged mask, nothing shows.
+    if (clip.opacity < 1 || clip.mask && (clip.mask.feather || !windowOf(clip.mask)) || (clip.blendMode && clip.blendMode !== "normal")) return false;
     const asset = clip.kind === "media" ? assets.get(clip.mediaId) : undefined;
     return clip.kind === "color" || !!asset && (asset.kind === "graphic" ? !!asset.graphic?.fullFrame || asset.hasAlpha === false : !asset.hasAlpha);
   };
@@ -365,7 +372,15 @@ export function readShot(timeline: Timeline, media: readonly MediaAsset[], opts:
     if (a < to && b > to && b - to <= 3) to = b;
   }
 
-  const roleOf = (clip: MediaClip): ShotLayerPlays => clip.mediaId === opts.camera ? "camera" : clip.mediaId === opts.screen ? "screen" : "picture";
+  // A page this moment was given in a saved shot's place for the screen recording isn't part of the look: read as a
+  // picture of its own, a yes to the shot as it was laid took the recording out of it for good (2026-12-15).
+  const recorded = seen.flatMap(l => l.clip.kind === "media" && l.clip.mediaId === opts.screen ? [l.clip.shot] : []);
+  const standing = new Map(seen.flatMap(({ clip }) => {
+    const mark = clip.kind === "media" && clip.mediaId !== opts.camera && clip.mediaId !== opts.screen && !clip.shot?.recording ? clip.shot : undefined;
+    const layer = mark && recorded.every(r => r?.id === mark.id && r.layer === mark.layer) ? opts.standsFor?.(mark) : undefined;
+    return layer ? [[clip.id, layer] as const] : [];
+  }));
+  const roleOf = (clip: MediaClip): ShotLayerPlays => clip.mediaId === opts.camera ? "camera" : clip.mediaId === opts.screen || standing.has(clip.id) ? "screen" : "picture";
   // Of two pictures from one recording, the one the video goes on with is the recording and the other its copy.
   const main = new Map<string, Layer>();
   for (const l of seen) if (l.clip.kind === "media" && roleOf(l.clip) !== "picture") {
@@ -384,7 +399,9 @@ export function readShot(timeline: Timeline, media: readonly MediaAsset[], opts:
       played.push({ trackId: track.id, clipIds: [c.id] });
       continue;
     }
-    const clip = l.clip, role = roleOf(clip), copy = role !== "picture" && main.get(clip.mediaId) !== l;
+    const clip = l.clip, role = roleOf(clip), copy = role !== "picture" && main.get(clip.mediaId) !== l, saved = standing.get(clip.id);
+    // Around the page the recording shows in the same place: that is the shot's.
+    if (saved && recorded.length) continue;
     const clips = track.clips.filter((c): c is MediaClip => c.kind === "media" && visual(c) && c.mediaId === clip.mediaId && during(c, from, to)).sort((a, b) => a.timelineIn - b.timelineIn);
     const asset = assets.get(clip.mediaId), last = clips.at(-1)!;
     let path = pathOf(clips, from, to), mask = (path.findLast(k => k.at <= at + 1e-6) ?? path[0])?.mask;
@@ -425,11 +442,15 @@ export function readShot(timeline: Timeline, media: readonly MediaAsset[], opts:
     const baseEffects = new Set(copy && base?.clip.kind === "media" ? base.clip.effects.map(e => JSON.stringify(e)) : []);
     const effects = role === "picture" || copy ? clip.effects.filter(e => e.enabled !== false && !baseEffects.has(JSON.stringify(e))) : [];
     const landed = fills ? place.map(r4) as ShotBox : role === "picture" ? landedBox(asset?.graphic?.box, settled) : undefined;
+    if (saved) {
+      played.push({ trackId: track.id, mediaId: clip.mediaId, clipIds: clips.map(c => c.id), pose: raw, page: true });
+      if (landed && saved.landed && sameBox(landed, saved.landed, 0.004)) { layers.push(saved); continue; }
+    }
     layers.push({
       plays: role,
       name: (copy ? still.flipX ? "Mirrored edge" : role === "camera" ? "Second camera picture" : "Second screen picture" : role === "camera" ? "Camera" : role === "screen" ? "Screen" : clip.label || asset?.name.replace(/\.[a-z0-9]{2,4}$/i, "") || "Picture").slice(0, SHOT_LIMITS.layerName),
       ...(copy && { copy: true }),
-      ...(role !== "picture" && { source: { width: size(clip).width, height: size(clip).height } }),
+      ...(role !== "picture" && { source: saved?.source ?? { width: size(clip).width, height: size(clip).height } }),
       ...(landed && { landed }), ...(fills && { fills }),
       transform: { ...still, ...settled },
       ...(mask && { mask }),
@@ -441,7 +462,7 @@ export function readShot(timeline: Timeline, media: readonly MediaAsset[], opts:
       ...((role === "picture" || copy) && last.videoFadeOut > 0 && { fadeOut: last.videoFadeOut }),
       ...(effects.length && { effects }),
     });
-    played.push({ trackId: track.id, mediaId: clip.mediaId, clipIds: clips.map(c => c.id), pose: raw });
+    if (!saved) played.push({ trackId: track.id, mediaId: clip.mediaId, clipIds: clips.map(c => c.id), pose: raw });
   }
   return { layers, played, from, to, at };
 
@@ -596,6 +617,8 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
   let paged = false;
   /** A page this shot was laid with before. The recording itself, laid again over the camera, isn't one. */
   const isPage = (c: Clip, recording?: string) => c.kind === "media" && c.shot?.id === shot.id && c.shot.layer === stand && !c.shot.recording && c.mediaId !== recording;
+  /** Whether a page laid before is still up for this stretch: the one beside it can run a hair into it, and goes. */
+  const stays = (c: Clip) => !(c.timelineIn < opts.from - 0.5 && clipEnd(c) <= opts.from + 0.5) && !(clipEnd(c) > opts.to + 0.5 && c.timelineIn >= opts.to - 0.5);
   const ops: TimelineOp[] = [];
   let made = timeline;
   const run = (op: TimelineOp) => { ops.push(op); made = applyOps(made, [op]); };
@@ -608,7 +631,7 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
     const here = layersOf(made).filter((l): l is Layer & { clip: MediaClip } => l.clip.kind === "media" && assets.get(l.clip.mediaId)?.kind === "video" && during(l.clip, opts.from, opts.to));
     const candidates = [...new Set(here.map(l => l.clip.mediaId))].filter(id => id !== other);
     const mediaId = opts[role] ?? (candidates.length === 1 && recorded.length === 1 ? candidates[0] : undefined);
-    if (role === "screen" && pageLayer) paged = !!opts.drawsPage || (given.length ? given.some(p => p.mediaId !== mediaId) : layersOf(made).some(l => isPage(l.clip, mediaId) && during(l.clip, opts.from, opts.to)));
+    if (role === "screen" && pageLayer) paged = !!opts.drawsPage || (given.length ? given.some(p => p.mediaId !== mediaId) : layersOf(made).some(l => isPage(l.clip, mediaId) && during(l.clip, opts.from, opts.to) && stays(l.clip)));
     const spared = role === "screen" && paged;
     if (!mediaId && spared) continue;
     if (!mediaId) throw new Error(`Say which recording is the ${role} for “${shot.name}”: ${candidates.length ? `${candidates.map(name).join(", ")} play there` : "no recording plays there"}.`);
@@ -625,7 +648,7 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
   if (!parts.size && !paged) throw new Error(`“${shot.name}” has no camera or screen in it.`);
 
   /** The recording this video has under the other and the shot has over it. Its picture is laid again over that one, silent, as an inset is. */
-  let raised: "camera" | "screen" | undefined;
+  let raised: "camera" | "screen" | undefined, misordered: { why: string; screenOver: boolean } | undefined;
   if (parts.size === 2) {
     const layerOf = (role: "camera" | "screen") => recorded.find(l => l.plays === role)!;
     const placeIn = (role: "camera" | "screen") => placeOf(poseOf(layerOf(role).transform), layerOf(role).mask, layerOf(role).source ?? size(parts.get(role)!.mediaId), canvas) ?? WHOLE;
@@ -635,7 +658,7 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
     const pair = tracksOf.get("camera")!.flatMap(camera => tracksOf.get("screen")!.map(screen => ({ camera, screen }))).find(t => !meets || t.camera > t.screen === cameraOver);
     if (pair) for (const role of ["camera", "screen"] as const) parts.get(role)!.trackId = made.tracks[pair[role]]!.id;
     else if (sameBox(placeIn(under), WHOLE, 0.01)) raised = cameraOver ? "camera" : "screen";
-    else throw new Error(`“${shot.name}” has the ${cameraOver ? "camera over the screen" : "screen over the camera"}, and this timeline has them the other way round. Move one with moveClip in the same call.`);
+    else misordered = { why: `“${shot.name}” has the ${cameraOver ? "camera over the screen" : "screen over the camera"}, and this timeline has them the other way round. Move one with moveClip in the same call.`, screenOver: !cameraOver };
   }
 
   // The stretch falls on the cuts it nearly meets, else on whole frames, so no sliver of a clip is left at either end.
@@ -665,18 +688,27 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
     });
   };
   const lengthOf = (mediaId: string) => { const asset = assets.get(mediaId); return asset?.kind === "image" ? Infinity : asset?.duration || asset?.graphic?.duration || Infinity; };
-  const recording = parts.get("screen")?.mediaId;
-  /** Whether pages hide the recording all through. Where one ends early, or the recording has a turn of its own, it is seen. */
+  const recording = parts.get("screen")?.mediaId ?? (pageLayer && opts.screen);
+  /** The pages and the recording in turn, when they are given. */
+  const turns = paged && given.length ? spansOf(given, from, to) : [];
+  /** Whether pages hide the recording all through. Where one ends early or is see-through, or the recording has a turn of its own, it is seen. */
   const covered = paged && (() => {
-    const pages = given.length ? spansOf(given, from, to).filter(s => s.mediaId !== recording).map(s => [s.a, Math.min(s.b, s.a + lengthOf(s.mediaId))] as const)
-      : opts.drawsPage ? [[from, to] as const] : layersOf(made).flatMap(l => isPage(l.clip, recording) ? [[l.clip.timelineIn, clipEnd(l.clip)] as const] : []);
+    const hides = (mediaId: string) => mediaId !== recording && (!assets.get(mediaId)?.hasAlpha || !!assets.get(mediaId)!.graphic?.fullFrame);
+    const pages = given.length ? turns.filter(s => hides(s.mediaId)).map(s => [s.a, Math.min(s.b, s.a + lengthOf(s.mediaId))] as const)
+      : opts.drawsPage ? [[from, to] as const] : layersOf(made).flatMap(l => isPage(l.clip, recording) && hides((l.clip as MediaClip).mediaId) ? [[l.clip.timelineIn, clipEnd(l.clip)] as const] : []);
     const near = frame * 2 + 1e-6;
     return pages.sort((a, b) => a[0] - b[0]).reduce((reached, [a, b]) => a <= reached + near ? Math.max(reached, b) : reached, from) >= to - near;
   })();
+  if (misordered) {
+    // Under the camera and behind the pages all through, the recording has no part in the shot and plays on as it did.
+    if (!covered || !misordered.screenOver) throw new Error(misordered.why);
+    parts.delete("screen");
+  }
   /** Where nothing of the recording can be seen, behind the page or behind it and the camera beside it, it is left as it plays: framing it asks what of it viewers may see. */
   const untouched = covered && (() => {
     const place = pageLayer!.landed!, beside = recorded.find(l => l.plays === "camera"), solid = (l: ShotLayer) => !l.transform.cornerRadius && !l.transform.rotation && (l.opacity ?? 1) === 1;
-    if (!solid(pageLayer!)) return false;
+    // One that slides in or out leaves its place bare on the way.
+    if (!solid(pageLayer!) || pageLayer!.keys?.length) return false;
     if (sameBox(place, WHOLE, 0.01)) return true;
     const [under, over] = [parts.get("screen"), parts.get("camera")].map(p => made.tracks.findIndex(t => t.id === p?.trackId)) as [number, number];
     if (!beside?.source || !solid(beside) || recorded.some(l => l.keys?.length) || under > over) return false;
@@ -685,14 +717,16 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
   })();
 
   const gaps: string[] = [];
-  for (const [role, p] of parts) {
-    if (role === "screen" && paged) continue;
-    let reached = from;
-    for (const c of made.tracks.find(t => t.id === p.trackId)!.clips.filter(c => c.kind === "media" && c.mediaId === p.mediaId && visual(c) && during(c, from, to)).sort((a, b) => a.timelineIn - b.timelineIn)) {
+  // Beside pages, the recording is needed only in its own turns.
+  const needed = [...[...parts.keys()].filter(role => role === "camera" || !paged).map(role => ({ role, a: from, b: to })), ...turns.filter(t => t.mediaId === recording).map(({ a, b }) => ({ role: "screen" as const, a, b }))];
+  for (const { role, a, b } of needed) {
+    const p = parts.get(role);
+    let reached = a;
+    for (const c of p ? made.tracks.find(t => t.id === p.trackId)!.clips.filter(c => c.kind === "media" && c.mediaId === p.mediaId && visual(c) && during(c, a, b)).sort((x, y) => x.timelineIn - y.timelineIn) : []) {
       if (c.timelineIn > reached + frame * 1.5) gaps.push(`the ${role} at ${reached.toFixed(2)}–${c.timelineIn.toFixed(2)} s`);
       reached = Math.max(reached, clipEnd(c));
     }
-    if (reached < to - frame * 1.5) gaps.push(`the ${role} at ${reached.toFixed(2)}–${to.toFixed(2)} s`);
+    if (reached < b - frame * 1.5) gaps.push(`the ${role} at ${reached.toFixed(2)}–${b.toFixed(2)} s`);
   }
   if (gaps.length) throw new Error(`“${shot.name}” is missing ${gaps.join(" and ")}: that recording doesn't play there on its track. Lay it with \`ops\` in the same call, or give the stretch where it plays.`);
 
@@ -711,7 +745,10 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
   for (const layer of recorded) for (const side of ["start", "end"] as const) {
     const first = side === "start" ? layer.keys?.find(k => k.from === "start") : layer.keys?.findLast(k => k.from === "end");
     if (!first?.rest || opts[side === "start" ? "moveIn" : "moveOut"] !== undefined) continue;
-    const here = restAt(parts.get(layer.plays as "camera")!, side === "start" ? from : to, side === "start" ? "in" : "out");
+    const part = parts.get(layer.plays as "camera" | "screen");
+    // The page taking a recording's place where it doesn't play moves as the shot has it.
+    if (!part) continue;
+    const here = restAt(part, side === "start" ? from : to, side === "start" ? "in" : "out");
     if (here && !kindred(here, { ...poseOf(layer.transform), ...first.transform } as Pose)) moves[side] = false;
   }
   if (!moves.start && shot.layers.some(l => l.keys?.some(k => k.from === "start" && k.time > 0))) cuts.push("in");
@@ -868,7 +905,10 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
   const indexOf = (trackId: string) => made.tracks.findIndex(t => t.id === trackId);
   /** The tracks each layer is on, by its level: the next one goes over those of every level below it and under those above. */
   const levels = new Map<number, Set<string>>([...based.keys()].map(role => [levelOf(role), new Set([parts.get(role as "camera" | "screen")!.trackId])]));
-  for (const [level, clips] of keeps) levels.set(level, new Set(clips.map(c => made.tracks.find(t => t.clips.some(k => k.id === c.id))!.id)));
+  const trackOf = (c: Clip) => made.tracks.find(t => t.clips.some(k => k.id === c.id))!.id;
+  /** A page laid before the recording was put over it: it goes over that one again, where the shot has it. */
+  const sunk = (c: Clip) => paged && parts.has("screen") && indexOf(trackOf(c)) < indexOf(parts.get("screen")!.trackId);
+  for (const [level, clips] of keeps) if (!clips.some(sunk)) levels.set(level, new Set(clips.map(trackOf)));
   const levelsOf = (which: (level: number) => boolean) => [...levels].filter(([level]) => which(level)).flatMap(([, tracks]) => [...tracks].map(indexOf));
   /** The highest track under the recordings with a picture of its own there: what goes under the camera still goes over that. */
   const shownBelow = () => made.tracks.reduce((top, t, n) => n < lowest() && t.kind === "video" && !t.hidden && !partTracks.has(t.id) && ![...levels.values()].some(tracks => tracks.has(t.id))
@@ -878,9 +918,11 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
     return t.kind === "video" && !t.hidden && !partTracks.has(t.id) && !t.effects?.length && !t.clips.some(c => during(c, start, end));
   };
   const trackFor = (level: number, start: number, end: number, label: string): string => {
-    const under = level < firstRecorded, floor = Math.max(-1, ...levelsOf(n => n < level), ...(under ? [shownBelow()] : []));
     // The next layer up the shot is a ceiling: a copy under the camera stays under it. One laid again over the rest has none of its own yet.
     const ceiling = Math.min(made.tracks.length, ...levelsOf(n => n > level && !(raised && n === levelOf(raised))));
+    // A page goes over every picture the video has there under the next layer: one between it and the camera would hide it.
+    const shown = paged && level === stand! + 0.5 ? made.tracks.findLastIndex((t, n) => n < ceiling && t.kind === "video" && !t.hidden && !partTracks.has(t.id) && t.clips.some(c => visual(c) && !own.has(c.id) && during(c, from, to))) : -1;
+    const under = level < firstRecorded, floor = Math.max(-1, shown, ...levelsOf(n => n < level), ...(under ? [shownBelow()] : []));
     let found: string | undefined;
     for (let n = floor + 1; n < ceiling && !found; n++) if (free(n, start, end)) found = made.tracks[n]!.id;
     if (!found) {
@@ -994,9 +1036,9 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
     const ids: string[] = [];
     let trackId = "";
     if (pictures.length) for (const { mediaId, a, b, shared: told } of spansOf(pictures, start, end)) {
+      if (told) shared.push({ mediaId, from: r4(a) });
       // In its own turn the recording shows, under the pages.
       if (paged && mediaId === recording) continue;
-      if (told) shared.push({ mediaId, from: r4(a) });
       const laid = lay(mediaId, a, b, { beside: trackId || undefined });
       trackId ||= laid.trackId;
       ids.push(laid.id);
@@ -1004,6 +1046,7 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
     else {
       const kept = keeps.get(level) ?? [];
       for (const clip of kept) {
+        if (sunk(clip)) run({ op: "moveClip", clipId: clip.id, timelineIn: clip.timelineIn, trackId: trackId && free(indexOf(trackId), clip.timelineIn, clipEnd(clip)) ? trackId : trackFor(level, clip.timelineIn, clipEnd(clip), label) });
         const laid = lay(clip.mediaId, clip.timelineIn, clipEnd(clip), { existing: clip });
         trackId ||= laid.trackId;
         ids.push(laid.id);
@@ -1027,8 +1070,12 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
 export const ShotLook = z.array(z.object({ mediaId: Id.optional(), pose: z.record(z.number()) }));
 export type ShotLook = z.infer<typeof ShotLook>;
 
-export const lookOf = ({ layers, played }: Pick<ShotReading, "layers" | "played">): ShotLook => layers.flatMap((l, i) =>
-  l.plays === "color" || l.copy || l.fixed ? [] : [{ ...(l.plays !== "picture" && { mediaId: played[i]!.mediaId }), pose: l.fills ? {} : played[i]!.pose ?? poseOf(l.transform) }]);
+export const lookOf = ({ layers, played }: Pick<ShotReading, "layers" | "played">): ShotLook => {
+  // Beside the camera a page drawn for the moment may be drawn again: another in its place is the same look.
+  const beside = layers.some(l => l.plays === "camera" && !l.copy);
+  return layers.flatMap((l, i) => l.plays === "color" || l.copy || l.fixed ? []
+    : [{ ...(l.plays !== "picture" && !(played[i]!.page && beside) && { mediaId: played[i]!.mediaId }), pose: l.fills ? {} : played[i]!.pose ?? poseOf(l.transform) }]);
+};
 
 /** Whether a video still shows a look anywhere: the recording settles in that framing, with a picture where each of its own sat. A card redrawn with other words is the same look. */
 export function showsLook(timeline: Timeline, look: ShotLook): boolean {

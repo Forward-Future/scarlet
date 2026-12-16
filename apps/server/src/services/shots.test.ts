@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createProject, makeTrack, type EditOp, type MediaClip, type Project, type Timeline } from "@scarlet/timeline";
+import { createProject, makeTrack, placeShot, type EditOp, type MediaClip, type Project, type Timeline } from "@scarlet/timeline";
 import type { StyleGuideRecord, Task, User } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { actorFor } from "./activity.js";
@@ -13,7 +13,7 @@ import { faces } from "./faces.js";
 import * as machine from "./machine.js";
 import { answerShotOffer, offerShot, saveShot, shotOfferPicture } from "./shots.js";
 import { createSkill } from "./skills.js";
-import { createStyleGuide, exportStyleGuideDefinition, importStyleGuideDefinition, styleGuideAssetPaths, updateStyleGuide } from "./styleGuides.js";
+import { createStyleGuide, exportStyleGuideDefinition, importStyleGuideDefinition, savedShotStretches, styleGuideAssetPaths, updateStyleGuide } from "./styleGuides.js";
 import { createTask, saveTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
 
@@ -164,6 +164,32 @@ it("asks about a look once: not one already saved, nor one the editor turned dow
   expect(shots()).toHaveLength(1);
   expect(shots()[0]!.layers[0]!.transform.x).toBe(-0.2);
   await expect(answerShotOffer(ctx(), editor, head(), second.id, next.id, true)).rejects.toMatchObject({ code: "already_answered" });
+});
+
+it("keeps the screen recording in a shot offered again from where a page drawn for the moment took its place", async () => {
+  ctx().repos.projects.putMedia(project.id, { id: "scr", name: "scr.mp4", path: "scr.mp4", kind: "video", duration: 60, width: 3840, height: 2160 } as never, "ready");
+  ctx().repos.projects.putMedia(project.id, { id: "page", name: "Page.mov", path: "other.mov", kind: "video", duration: 10, width: 1920, height: 1080, graphic: { source: "graphics/other/index.html", fullFrame: true } } as never, "ready");
+  const corner = (x: number) => ({ ...tf(x, 0.34), scale: 0.26 });
+  save([{ op: "addTrack", track: makeTrack("video", "Corner", "corner") }, { op: "addClip", trackId: "corner", clip: { id: "inset", kind: "media", mediaId: "cam", timelineIn: 20, sourceIn: 20, sourceOut: 26, volume: 0, transform: corner(0.36) } },
+    { op: "addClip", trackId: "cards", clip: { id: "screen", kind: "media", mediaId: "scr", timelineIn: 18, sourceIn: 18, sourceOut: 40 } }] as EditOp[]);
+  const look = { name: "A page with me small in the corner", when: "a page to read", camera: "cam", screen: "scr" };
+  await saveShot(ctx(), editor, head(), { ...look, from: 20, to: 26 });
+  const plays = () => shots()[0]!.layers.map(l => l.plays), lay = (from: number, to: number, pictures?: { mediaId: string }[]) =>
+    placeShot(here(), ctx().repos.projects.listMedia(project.id), shots()[0]!, { from, to, canvas: { width: 1920, height: 1080, fps: 30 }, camera: "cam", screen: "scr", pictures });
+  expect(plays()).toEqual(["screen", "camera"]);
+  save(lay(30, 36, [{ mediaId: "page" }]).ops as EditOp[]);
+  // The review and its repair hear of it as the editor's own, though neither recording's own clip was framed for it.
+  expect(savedShotStretches(ctx(), here())).toEqual([{ start: 30, end: 36, name: look.name }]);
+  const task = request(), offer = { ...look, from: 30, to: 36 };
+  await expect(offerShot(ctx(), head(), task, offer)).rejects.toMatchObject({ code: "shot_saved" });
+  const inset = here().tracks.flatMap(t => t.clips).find(c => c.kind === "media" && c.mediaId === "cam" && c.shot && c.timelineIn === 30)!;
+  save([{ op: "updateClip", clipId: inset.id, patch: { transform: corner(0.3) } }]);
+  const { offer: moved } = await offerShot(ctx(), head(), task, offer);
+  finish(task);
+  await answerShotOffer(ctx(), editor, head(), task.id, moved.id, true);
+  expect(plays()).toEqual(["screen", "camera"]);
+  expect(shots()[0]!.layers[1]!.transform.x).toBe(0.3);
+  expect(lay(37, 39).layers.map(l => l.plays)).toEqual(["screen", "camera"]);
 });
 
 it("keeps each yes as its own shot, though two videos called theirs the same", async () => {

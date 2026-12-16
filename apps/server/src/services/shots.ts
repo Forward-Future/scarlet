@@ -8,7 +8,7 @@ import { basename, dirname, join, relative, sep } from "node:path";
 import { graphicCoverage, renderTimelineFrame, resolveMediaFileAsync } from "@scarlet/render";
 import { escapeGraphicHtml, extractGraphicSlots, instantiateGraphicTemplate, isHandOff, restoreGraphicTemplate, STYLE_GUIDE_LIMITS, StyleGuideShot,
   type OfferedShotResult, type SaveShotPicture, type SaveShotRequest, type SavedShotResult, type ShotOffer, type StyleGuideGraphic, type StyleGuideRecord, type Task, type User } from "@scarlet/shared";
-import { clipEnd, describeShot, faceStretches, lookOf, newId, placeShot, readShot, renewShot, sameLook, SHOT_LIMITS, ShotLook, showsLook, usualFace,
+import { clipEnd, describeShot, drawnPageAt, faceStretches, lookOf, newId, placeShot, readShot, renewShot, sameLook, SHOT_LIMITS, ShotLook, showsLook, usualFace,
   type Author, type MediaAsset, type Project, type ShotBox, type ShotLayer, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
@@ -190,12 +190,15 @@ export async function readProjectShot(ctx: Ctx, project: Project, body: SaveShot
   const { camera, screen, face, unread } = await recordings(ctx, timeline, media, body, signal);
   await measureCards(ctx, project, timeline, media, body, signal);
   const asking = <T>(read: () => T): T => { try { return read(); } catch (error) { throw badRequest("bad_shot", errorMessage(error)); } };
-  const reading = asking(() => readShot(timeline, media, { from: body.from, to: body.to, at: body.at, canvas, camera, screen }));
+  const kept = new Map(guides.flatMap(g => (g.shots ?? []).map(s => [s.id, s] as const)));
+  const standsFor = ({ id, layer }: { id: string; layer: number }) => { const shot = kept.get(id); return shot && drawnPageAt(shot) === layer ? shot.layers[layer] : undefined; };
+  const reading = asking(() => readShot(timeline, media, { from: body.from, to: body.to, at: body.at, canvas, camera, screen, standsFor })), page = reading.played.find(p => p.page);
   if (!reading.layers.some(l => l.plays === "camera" || l.plays === "screen")) throw badRequest("no_recording", "Neither the camera nor the screen shows there, so there is no layout to keep. Name the recording with `camera` or `screen` if it does.");
   const notes: string[] = [], designs: StyleGuideGraphic[] = [], layers: ShotLayer[] = [];
   const named = (id: string | undefined) => `${id} (${media.find(m => m.id === id)?.name})`;
   if (camera) notes.push(`The camera is ${named(camera)}${face ? "" : `, ${unread ? "where Scarlet couldn't look for a face" : "with no one face found in it"}, so another recording isn't fitted to sit the same`}.`);
-  if (reading.layers.some(l => l.plays === "screen")) notes.push(`The screen is ${named(screen)}.`);
+  if (page) notes.push(`${named(page.mediaId)} is this moment's page: its place is the shot's, for the screen recording or for any page drawn for a moment.`);
+  else if (reading.layers.some(l => l.plays === "screen")) notes.push(`The screen is ${named(screen)}.`);
   const drawn = new Map<string, PictureDesign>();
   for (const [i, layer] of reading.layers.entries()) {
     if (layer.plays === "camera" && layer.source && face) { layers.push({ ...layer, source: { ...layer.source, face } }); continue; }
@@ -215,7 +218,7 @@ export async function readProjectShot(ctx: Ctx, project: Project, body: SaveShot
   const shot = asking(() => StyleGuideShot.omit({ id: true }).parse({ name: body.name, when: body.when, layers: old ? renewShot(old, { layers }).layers : layers, duration: Math.round((reading.to - reading.from) * 1000) / 1000, canvas: { width, height },
     from: { projectId: project.id, projectName: project.name.slice(0, 255), time: reading.from }, ...(designs.length && { designs }) }));
   // What was read must lay back down where it came from.
-  asking(() => placeShot(timeline, media, { id: "shot", ...shot }, { from: reading.from, to: reading.to, canvas, camera, screen, withoutPictures: true }));
+  asking(() => placeShot(timeline, media, { id: "shot", ...shot }, { from: reading.from, to: reading.to, canvas, camera, screen, withoutPictures: true, ...(page && { drawsPage: true }) }));
   return { shot, look: lookOf({ ...reading, layers }), from: reading.from, to: reading.to, at: reading.at, version, notes, picture: await still(ctx, project, timeline, reading.at, signal) };
 }
 

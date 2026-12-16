@@ -69,15 +69,15 @@ const chrome = (ctx: Ctx) => findChrome(undefined, ctx.options.env ?? process.en
 
 /** The stretches of a version laid from the editor's saved shots and still framed as they were saved, by the shot's name. */
 export function savedShotStretches(ctx: Ctx, timeline: Timeline): Array<{ start: number; end: number; name: string }> {
-  const laid = new Map<string, TimeRange[]>();
-  for (const track of timeline.tracks) for (const c of track.kind === "video" && !track.hidden ? track.clips : []) {
-    if (c.enabled !== false && c.shot?.recording) laid.set(c.shot.id, [...laid.get(c.shot.id) ?? [], { start: c.timelineIn, end: clipEnd(c) }]);
-  }
-  if (!laid.size) return [];
+  const laid = timeline.tracks.flatMap(t => t.kind === "video" && !t.hidden ? t.clips.filter(c => c.enabled !== false && c.shot) : []);
+  if (!laid.length) return [];
   // One the editor has since taken out of their styles isn't their choice any more.
-  const names = new Map(listStyleGuides(ctx).flatMap(g => (g.shots ?? []).map(s => [s.id, s.name] as const)));
-  return [...laid].flatMap(([id, ranges]) => names.has(id) ? mergeRanges(ranges, 0.05).map(({ start, end }) => ({ start, end, name: names.get(id)! })) : [])
-    .sort((a, b) => a.start - b.start || a.end - b.end);
+  return listStyleGuides(ctx).flatMap(g => g.shots ?? []).flatMap(shot => {
+    // Where the speaker still is as the shot has them. A shot without them is its page, which can be one drawn for the moment.
+    const own = (plays: "camera" | "screen") => shot.layers.findIndex(l => l.plays === plays && !l.copy), layer = own("camera") < 0 ? own("screen") : own("camera");
+    const ranges: TimeRange[] = laid.filter(c => c.shot!.id === shot.id && c.shot!.layer === layer).map(c => ({ start: c.timelineIn, end: clipEnd(c) }));
+    return mergeRanges(ranges, 0.05).map(({ start, end }) => ({ start, end, name: shot.name }));
+  }).sort((a, b) => a.start - b.start || a.end - b.end);
 }
 
 export function listStyleGuides(ctx: Ctx): StyleGuideRecord[] {

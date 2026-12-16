@@ -91,7 +91,7 @@ export interface ShotsDeps {
 }
 
 /** What fills a page's place over a stretch, and how much of what it was to show doesn't fit there. */
-type LaidPage = Pick<PageAsk, "from" | "to" | "place"> & { frame: Box; hidden: number; asked: boolean };
+type LaidPage = Pick<PageAsk, "mediaId" | "from" | "to" | "place"> & { frame: Box; hidden: number; asked: boolean };
 
 export interface LaidShot extends PlacedShot {
   name: string;
@@ -203,6 +203,10 @@ export function createShots(deps: ShotsDeps) {
     if (needs("screen") && !screen) {
       const others = here.filter(id => id !== camera);
       if (others.length === 1) screen = others[0];
+      // Named for the page where it doesn't play, a recording as long as the camera's is still the screen recording, not a
+      // clip to play from its first second (2026-12-15).
+      const ran = (id: string) => camera && id !== camera && media.get(id)?.kind === "video" && (media.get(id)!.duration ?? 0) >= (media.get(camera)?.duration ?? 0) / 2;
+      screen ??= use.pictures?.map(p => typeof p === "string" ? p : p.mediaId).find(ran);
     }
     return { ...(camera && { camera }), ...(screen && { screen }) };
   };
@@ -276,8 +280,8 @@ export function createShots(deps: ShotsDeps) {
       // Never more than viewers may see, which no save takes: what it leaves out of the part asked for is said instead.
       const { frame, hidden } = placed.insideWithin ?? placed, last = laid.at(-1);
       if (!seen) return frame;
-      if (last && last.to >= ask.from - 0.05 && last.frame.every((n, i) => Math.abs(n - frame[i]!) < 1e-3)) last.to = ask.to;
-      else laid.push({ from: ask.from, to: ask.to, place: ask.place, frame, hidden, asked: !!asked });
+      if (last && last.mediaId === ask.mediaId && last.to >= ask.from - 0.05 && last.frame.every((n, i) => Math.abs(n - frame[i]!) < 1e-3)) last.to = Math.max(last.to, ask.to);
+      else laid.push({ mediaId: ask.mediaId, from: ask.from, to: ask.to, place: ask.place, frame, hidden, asked: !!asked });
       return frame;
     } };
   };
@@ -341,11 +345,11 @@ export function biggerThanSaved({ box, saved }: PlacedShot["landed"][number]): s
 
 /** What laying a shot came to, for the save's result: the clips to revise it by, and anything that isn't as it was saved. */
 export function shotReport(laid: LaidShot) {
-  const content = laid.layers.filter(l => l.plays === "picture"), percent = (box: readonly number[]) => box.map(pct1), cut = laid.pages.filter(p => p.hidden >= 0.01);
+  const content = laid.layers.filter(l => l.plays === "picture"), percent = (box: readonly number[]) => box.map(pct1), cut = laid.pages.filter(p => p.hidden >= 0.01), several = new Set(laid.pages.map(p => p.mediaId)).size > 1;
   return {
     shot: laid.name, from: round3(laid.from), to: round3(laid.to),
     ...(content.length && { pictures: content.map(l => ({ trackId: l.trackId, clips: l.clipIds })) }),
-    ...(laid.pages.length && { page: { region: percent(laid.pages[0]!.place), shows: laid.pages.map(p => ({ from: round3(p.from), to: round3(p.to), frame: percent(p.frame), ...(p.hidden >= 0.01 && { hidden: Math.round(p.hidden * 100) }) })) } }),
+    ...(laid.pages.length && { page: { region: percent(laid.pages[0]!.place), shows: laid.pages.map(p => ({ ...(several && { mediaId: p.mediaId }), from: round3(p.from), to: round3(p.to), frame: percent(p.frame), ...(p.hidden >= 0.01 && { hidden: Math.round(p.hidden * 100) }) })) } }),
     ...(cut.length && { pageCut: cut.some(p => !p.asked) ? "The page's place is another shape than what showed there, and `hidden` is the percent of it that no longer shows. Give `show`, the part viewers must see." : "`hidden` is the percent of `show` that doesn't show: past the place's edge, under the camera or outside what viewers may see." }),
     ...(laid.cuts.length && { cuts: laid.cuts.map(c => `${c}: the video shows another layout there, so the move was left out`) }),
     ...(laid.fitted && { fitted: `the presenter sits elsewhere in this recording: ${laid.fitted.cropped ? "the camera's crop was moved" : `x ${laid.fitted.here.x}, y ${laid.fitted.here.y}, scale ${laid.fitted.here.scale} instead of ${laid.fitted.saved.x}, ${laid.fitted.saved.y}, ${laid.fitted.saved.scale}`} so they land where the shot had them` }),

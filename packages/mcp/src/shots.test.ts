@@ -96,6 +96,18 @@ it("plays a page drawn for the moment in the screen recording's place", async ()
   expect(area(shown(await put({ shot: "Page beside me", pictures: ["drawn"], show: [0, 10, 60, 90] }))[0]!)).toEqual([0, 5, 60, 95]);
 });
 
+it("says which page shows when the recording and a drawn page take turns", async () => {
+  const drawn = { id: "drawn", name: "NSA page", kind: "graphic", file: "drawn.mp4", duration: 4, width: 2560, height: 2160, hasAudio: false };
+  const files = { ...project, media: [...project.media, drawn] } as unknown as Project;
+  const report = shotReport(await shots().lay(video(), files, { shot: "Page beside me", from: 40, to: 50, pictures: ["drawn", { mediaId: "scr", from: 44 }] }));
+  // The recording's own crop is not the page's: drawn in the place's shape, all of it shows.
+  expect(report.page!.shows).toEqual([{ mediaId: "scr", from: 40, to: 50, frame: [16.7, 0, 83.4, 100], hidden: 33 }, { mediaId: "drawn", from: 40, to: 44, frame: [0, 0, 100, 100] }]);
+  // Named where it doesn't play, it is asked for and not laid from its first second with its sound.
+  const alone = video();
+  alone.tracks[0]!.clips = [makeMediaClip("scr", 0, 30, 0, { id: "s1" })];
+  await expect(shots().lay(alone, files, { shot: "Page with me in the corner", from: 40, to: 50, pictures: ["scr"] })).rejects.toThrow(/screen.mp4.* doesn't play at 40–50 s/);
+});
+
 it("takes the part asked for from the page and never from a picture beside it", async () => {
   // The page on the left, and a photo filling the right half under a small camera (2026-12-15: `show` cropped the photo too).
   const photo = { id: "photo", name: "Portrait", kind: "image", file: "photo.png", width: 3840, height: 2160, hasAudio: false };
