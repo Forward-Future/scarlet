@@ -10,9 +10,9 @@ const options: { value: MediaStorageMode; label: string }[] = [
 ];
 
 const descriptions: Record<MediaStorageMode, string> = {
-  auto: "Uses an instant, zero-extra-space clone on the same drive when supported, or leaves files in place on other drives without duplicating them.",
-  link: "Leaves local files where they already live on disk instead of copying them into Scarlet’s library. If you move or rename a file later, you can locate it from Media.",
-  copy: "Copies every local file you add into Scarlet’s project library so projects stay self-contained even if the original files are moved or deleted.",
+  auto: "Takes no extra space. Files on the same drive are cloned when the drive allows it; others stay where they are.",
+  link: "Files stay where they are. If you move or rename one later, locate it from Media.",
+  copy: "Every file is copied into Scarlet’s library, so a project keeps working if the originals move or are deleted.",
 };
 
 /**
@@ -28,15 +28,13 @@ export function MediaStorageSettings() {
           <span className="transcription-glyph"><Icon name="film" size={22} /></span>
           <div>
             <h2 id="media-storage-heading">Imported footage</h2>
-            <p>How Scarlet stores local files you add to a project.</p>
+            <p>{descriptions[value]}</p>
           </div>
         </div>
         <div className="min-w-0">
-          <label className="label" htmlFor="media-storage">When adding files</label>
-          <PreferenceSelect id="media-storage" value={value} disabled={busy} options={options} onChange={next => void choose(next)} />
+          <PreferenceSelect id="media-storage" label="Imported footage" value={value} disabled={busy} options={options} onChange={next => void choose(next)} />
         </div>
       </div>
-      <p className="transcription-status text-muted">{descriptions[value]}</p>
       {error && <InlineError>{error}</InlineError>}
     </section>
   );

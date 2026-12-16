@@ -179,15 +179,10 @@ export function ProviderModels({ id, provider, catalog, shown }: {
                   <ul className={`divide-y divide-line/60${section.label ? "" : " border-t border-line/60"}`}>
                     {section.rows.map(m => {
                       const on = shown.has(m);
-                      // The ID tells two models with one name apart, and is noise beside any other.
-                      const twin = catalog.some(other => other !== m && other.label === m.label);
                       return (
                         <li key={m.key} data-model-state={on ? "active" : "hidden"} className="flex items-center gap-2 py-1">
                           <FavoriteButton choice={m} />
-                          <div className="flex min-w-0 flex-1 items-baseline gap-2" title={m.model}>
-                            <span className={`truncate text-[13px] ${on ? "text-fg" : "text-dim"}`}>{m.label}</span>
-                            {twin && m.model && <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-dim">{m.model}</span>}
-                          </div>
+                          <span className={`min-w-0 flex-1 truncate text-[13px] ${on ? "text-fg" : "text-dim"}`} title={m.model && m.model !== m.label ? m.model : undefined}>{m.label}</span>
                           <Toggle checked={on} label={`Show ${AGENT_LABEL[m.agent]} · ${m.label} in selector`} onChange={v => setVisible([m.key], v)} />
                         </li>
                       );
@@ -198,10 +193,10 @@ export function ProviderModels({ id, provider, catalog, shown }: {
             </div>
           </div>
           {scrollCue.canScrollUp && (
-            <div aria-hidden className="pointer-events-none absolute left-0 right-[15px] top-0 h-5 bg-gradient-to-b from-panel to-transparent" />
+            <div aria-hidden className="pointer-events-none absolute left-0 right-[15px] top-0 h-5 bg-gradient-to-b from-(--color-bg) to-transparent" />
           )}
           {scrollCue.canScrollDown && (
-            <div aria-hidden className="pointer-events-none absolute left-0 right-[15px] bottom-0 h-8 bg-gradient-to-t from-panel via-panel/80 to-transparent" />
+            <div aria-hidden className="pointer-events-none absolute left-0 right-[15px] bottom-0 h-8 bg-gradient-to-t from-(--color-bg) to-transparent" />
           )}
         </div>
         {(scrollCue.canScrollDown || scrollCue.canScrollUp) && (

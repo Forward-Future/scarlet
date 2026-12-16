@@ -386,7 +386,6 @@ export function ConversationButton({ thread, status, subtitle, answer, answerTim
       {work && <small className="review-work-line">{work}</small>}
       {/* A reply already read says so, with or without a time, so a row left in Needs review says why it's there. */}
       {!work && (subtitle || status || answer || answerTime) && <small className={!subtitle && status && NEEDS_ATTENTION.has(status) ? "is-need" : undefined}>
-        {thread.question && <span className="composer-ask-dot" aria-hidden="true" />}
         {answerTime && `${answerTime} · `}{subtitle ?? status ?? "Replied"}
       </small>}
     </span>

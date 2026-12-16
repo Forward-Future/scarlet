@@ -114,7 +114,7 @@ export function DriveConnection({ onConnected, chooseMore, link, disabled, onPic
         <p className="text-[12px] text-muted mt-1 max-w-xl">Your other computers on the same account can browse the Drive files you chose and add them to projects here. Google sign-in stays on this computer.</p></div>
       <Toggle label="Allow imports from linked computers" checked={status.allowLinked} disabled={busy}
         onChange={value => void act(() => trackSave(connectors().allowLinked(value)))} />
-    </div> : status && !status.connecting && !status.connected && <p className={`text-description text-muted${onConnected ? "" : " ml-[50px]"}`}>
+    </div> : status && !status.connecting && !status.connected && <p className={`text-description text-muted${onConnected ? "" : " ml-9"}`}>
       {status.needsReconnect && <>Reconnect to use selected files only. To remove earlier access to all files, revoke Scarlet in your{" "}
         <button type="button" className="underline" onClick={() => void desktop.openUrl("https://myaccount.google.com/permissions")
           .catch(e => setError(errorMessage(e)))}>Google Account</button> first. This can disconnect YouTube too. </>}

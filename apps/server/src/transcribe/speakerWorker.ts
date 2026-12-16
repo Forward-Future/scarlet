@@ -32,10 +32,8 @@ export async function runSpeakerWorker(wav: string, segmentation: string, embedd
     : createRequire(require.resolve("sherpa-onnx-node"))(`sherpa-onnx-${process.platform === "win32" ? "win" : process.platform}-${process.arch}`);
   const wave = addon.readWave(wav);
   if (wave.sampleRate !== 16000) throw new Error("Speaker analysis requires 16 kHz audio.");
-  // DirectML takes about 10 s to prepare both models, then runs well ahead of the CPU: 5 minutes of speech took 19-25 s
-  // and about 20 s of CPU, against 24-33 s and 92-127 s on the CPU, with the same turns (RTX PRO 6000, 2026-11-06).
-  // On 90 s it lost, 13-15 s against 5-8 s, so a short recording stays on the CPU.
-  const provider = gpu && wave.samples.length >= 180 * 16000 ? "directml" : "cpu";
+  // Use the installed DirectML runtime even for short clips. The parent retries a failed worker on CPU.
+  const provider = gpu ? "directml" : "cpu";
   // Speaker matching can overlap Whisper and Uhm, leaving cores for playback.
   const cores = availableParallelism();
   const numThreads = Math.min(cores, cores >= 16 ? 4 : 2);
@@ -58,7 +56,7 @@ export async function runSpeakerWorker(wav: string, segmentation: string, embedd
     if (processed < total) report("identifying", Math.floor(100 * processed / total));
     else report("grouping");
   });
-  const extractor = addon.createSpeakerEmbeddingExtractor({ model: embedding, numThreads, provider: "cpu" });
+  const extractor = addon.createSpeakerEmbeddingExtractor({ model: embedding, numThreads, provider });
   return clusterExcerpts(turns.map((t, index) => {
     report("matching", Math.floor(100 * index / turns.length));
     const duration = t.end - t.start;

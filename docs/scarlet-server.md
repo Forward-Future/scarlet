@@ -7,6 +7,7 @@ Keep footage, editing requests, previews and exports on another computer. You us
 Use a regular user account on Ubuntu 24.04 with systemd or a Mac with a signed-in desktop session. Both Intel/AMD and ARM64 are supported. Allow 5 GB free for the first build plus room for projects, models and updates. Leave the host awake and connected. The initial build needs internet access and can take several minutes.
 
 - On Ubuntu, install the prerequisites with `sudo apt install python3 git curl cmake build-essential ffmpeg`. The installer requests permission to run your user services after logout using loginctl. If your administrator disables this, ask them to enable lingering for your account.
+- For GPU transcription on Linux, install the NVIDIA CUDA toolkit or install Vulkan build tools (on Ubuntu, `sudo apt install libvulkan-dev glslc spirv-headers`) before building Scarlet Server. With both available, Scarlet tries CUDA first, then Vulkan. It keeps a CPU build for machines without a working GPU.
 - On Mac, install the Xcode command line tools, Python 3.9 or newer, CMake and FFmpeg. With Homebrew, use `brew install python cmake ffmpeg`. The service starts at login. Lock the session instead of logging out.
 - Install Chrome or Chromium for motion graphics. Video acceleration depends on the host's drivers and FFmpeg. Sign in to model providers separately using their command line tools on the server under the same user. Restart Scarlet Server after installing a provider. Your desktop credentials stay on your desktop.
 

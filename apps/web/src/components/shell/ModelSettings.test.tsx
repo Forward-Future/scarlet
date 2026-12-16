@@ -271,13 +271,15 @@ it("keeps a short list in the provider's order, and groups hidden models under a
     expect(labels()).toEqual(catalog);
     expect(headings()).toEqual([]);
     expect(container.querySelector('input[aria-label="Filter models"]')).toBeNull();
+    // A row is the model's name. Its raw id is on hover.
     expect(rows()[1]!.textContent).toBe("Fable 5.2");
+    expect(rows()[1]!.querySelector("span[title]")?.getAttribute("title")).toBe("fable[1m]");
     await act(() => toggle("Fable 5.2").click());
     expect(labels()).toEqual(catalog);
     expect(toggle("Fable 5.2").getAttribute("aria-checked")).toBe("false");
     expect(container.querySelector('[data-provider="claude"] [aria-expanded]')?.textContent).toBe("1 of 4 models shown");
 
-    // Two models with one name show their IDs. More models than a glance holds are grouped, with a filter.
+    // More models than a glance holds are grouped, with a filter.
     const more = ["a", "b", "c", "d", "e"];
     await act(() => useHostsStore.setState({ hosts: [{ ...host, online: true, agents: [{
       id: "claude", installed: true, models: ["opus", "claude-opus-5-5", ...more, "sonnet", "haiku"],
@@ -286,7 +288,6 @@ it("keeps a short list in the provider's order, and groups hidden models under a
     await act(() => useModelPreferences.setState({ hidden: [], shown: ["claude:haiku", "claude:opus"] }));
     expect(headings()).toEqual(["Models", "Hidden· 7"]);
     expect(labels().slice(0, 2)).toEqual(["Opus 5.5", "haiku"]);
-    expect(rows()[0]!.textContent).toBe("Opus 5.5opus");
     expect(container.querySelector('input[aria-label="Filter models"]')).not.toBeNull();
     await act(() => container.querySelector<HTMLButtonElement>('[aria-label="Hide all Claude Code models"]')!.click());
     expect(headings()).toEqual(["Hidden· 9"]);

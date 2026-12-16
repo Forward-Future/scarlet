@@ -90,7 +90,6 @@ export function SkillsPage() {
                 <Link to={`/settings/skills/${s.id}`} className="flex-1 min-w-0">
                   <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5">
                     <span className={`skill-row-name wrap-anywhere ${s.enabled ? "text-fg" : "text-muted"}`}>{label(s)}</span>
-                    <span className="text-dim text-detail">v{s.version}</span>
                     {s.source?.startsWith("change:") && <Chip tone="neutral">from an applied edit</Chip>}
                   </div>
                   <div className="text-muted text-description leading-[1.45] line-clamp-2 wrap-anywhere">{s.description || "No description"}</div>
@@ -108,7 +107,8 @@ export function SkillsPage() {
                 >
                   <Icon name={s.favorite ? "star-filled" : "star"} size={14} />
                 </button>
-                <span className="skill-date">{relTime(s.updatedAt)}</span>
+                {/* A skill never changed has nothing to say here: every one starts at v1. */}
+                <span className="skill-date">{s.version > 1 && `v${s.version} · ${relTime(s.updatedAt)}`}</span>
               </li>
             ))}
           </ul>

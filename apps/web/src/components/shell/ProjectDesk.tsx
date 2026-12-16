@@ -481,7 +481,10 @@ function Projects({ tabbed }: { tabbed: boolean }) {
       change({ ...session, tabs: ordered, visible: gridTabs(ordered, key, []).map(t => t.key) });
     }}
     onGrid={() => active && select(active, !grid)}
-    onProjects={() => { leavingForLibrary(); void navigate("/"); }} />;
+    onProjects={action => {
+      leavingForLibrary();
+      void navigate("/", { state: { newProject: action === "new" } });
+    }} />;
   // Only the tab controls and grid come and go. Keeping the editor in the same
   // slot preserves its player and project subscription when the preference changes.
   return <>

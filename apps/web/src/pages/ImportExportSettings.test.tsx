@@ -154,7 +154,7 @@ it("keeps a selected preference accessible and lets the editor include more", as
   expect(box("Talking to you").checked).toBe(true);
   expect(button("More preferences").getAttribute("aria-expanded")).toBe("false");
   await press(button("More preferences"));
-  await press(box("Ask me to check"));
+  await press(box("Checking with you"));
   expect(document.querySelector("dialog")!.textContent).toContain("2 preferences");
 });
 
@@ -278,7 +278,7 @@ it("confirms only selected changes, protects later work and shows what is left a
   expect(box("Remove @neon").disabled).toBe(true);
   expect(box("Remove /outro").disabled).toBe(true);
   expect(button("Undo selected…").disabled).toBe(true);
-  const setting = "Restore the previous setting for Ask me to check";
+  const setting = "Restore the previous setting for Checking with you";
   await press(box(setting));
   await press(button("Undo selected…"));
   expect(document.querySelector("dialog")!.textContent).toContain(setting);
@@ -300,7 +300,7 @@ it("names anything that must be undone together and checks again if the library 
   }] });
   const undo = vi.spyOn(api, "undoKitImport").mockRejectedValue(new Error("Review the updated list."));
   await press(button("Import history"));
-  await press(box("Restore the previous setting for Ask me to check"));
+  await press(box("Restore the previous setting for Checking with you"));
   expect(el.textContent).toContain("Also select /intro");
   expect(button("Undo selected…").disabled).toBe(true);
   await press(button("Select all"));

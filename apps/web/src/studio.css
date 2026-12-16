@@ -228,7 +228,7 @@
 /* The list leads each row with a still big enough to tell projects apart by their footage. */
 .project-columns, .list .project-link { display: grid; }
 .project-columns, .list .project-link, .list .project-entry:has(> .project-sends) {
-  grid-template-columns: 128px var(--project-details, minmax(0, 1fr) minmax(110px, 13%) minmax(108px, 12.5%) minmax(86px, 10%)) minmax(80px, 9.5%) 28px;
+  grid-template-columns: 128px var(--project-details, minmax(0, 1fr) minmax(110px, 13%) minmax(86px, 10%)) minmax(80px, 9.5%) 28px;
   align-items: center;
   column-gap: var(--project-col-gap, 20px);
 }
@@ -259,7 +259,7 @@
     grid-template-columns: subgrid;
     margin-inline: -48px -14px;
   }
-  .list .project-entry:has(> .project-sends) :is(.project-format, .project-size) { display: none; }
+  .list .project-entry:has(> .project-sends) .project-size { display: none; }
   .list .project-entry:has(> .project-sends) .project-review { grid-column: 4; }
   .list .project-entry:has(> .project-sends) .project-date { grid-column: 5; }
   .list .project-entry:has(> .project-sends) h2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -340,7 +340,7 @@
 }
 @keyframes project-activity-turn { to { transform: rotate(360deg); } }
 @keyframes project-activity-breathe { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
-.project-review, .project-format, .project-size, .project-date { font-size: var(--text-description); color: var(--color-muted); }
+.project-review, .project-size, .project-date { font-size: var(--text-description); color: var(--color-muted); }
 .project-review { min-width: 0; }
 .project-trashing { display: inline-flex; align-items: center; gap: 6px; color: var(--color-fg); }
 .project-trashing .project-activity-mark { margin-top: 0; }
@@ -349,11 +349,8 @@
 }
 .project-entry[data-trashing] .project-link { cursor: progress; }
 .project-entry[data-trashing] .project-link > :not(.project-review) { opacity: .55; }
-.project-format, .project-size, .project-date { font-family: var(--font-time); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.project-format { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.project-size { display: flex; flex-direction: column; gap: 1px; line-height: 1.35; }
+.project-size, .project-date { font-family: var(--font-time); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .project-size.is-empty { color: var(--color-dim); }
-.project-size-cache { font-size: var(--text-detail); color: var(--color-dim); }
 .review-badge { display: flex; align-items: center; gap: 7px; color: var(--color-fg); white-space: nowrap; }
 .review-badge i { flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--color-warn); }
 .grid.project-collection {
@@ -374,14 +371,18 @@
 .grid .project-entry { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr; }
 .grid .project-card:hover { border-color: var(--color-dim); }
 .grid .project-card.is-selected { border-color: var(--color-fg); background: var(--color-raised); }
-.grid .project-link { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto 1fr auto auto; align-items: baseline; gap: 12px; padding: 0 16px 14px; }
+.grid .project-link { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: repeat(4, auto) 1fr auto; align-items: baseline; column-gap: 12px; padding: 0 16px 14px; }
 .grid .project-still { grid-column: 1 / -1; margin-inline: -16px; border-radius: 9px 9px 0 0; }
-.grid .project-caption { grid-column: 1 / -1; }
-.grid .project-format { grid-column: 1; grid-row: 3; font-size: var(--text-detail); color: var(--color-dim); margin-top: -4px; }
-.grid .project-size { grid-column: 2; grid-row: 3; justify-self: end; font-size: var(--text-detail); color: var(--color-dim); margin-top: -4px; }
-.grid .project-size.is-empty, .grid .project-size-cache { display: none; }
-.grid .project-review { grid-column: 1; grid-row: 4; }
-.grid .project-date { grid-column: 2; grid-row: 4; justify-self: end; }
+/* Name, facts, computer, activity. The size ends the facts' line and the date ends the last one, so both sides of a card are used. */
+.grid .project-caption { grid-area: 2 / 1 / span 4 / -1; display: grid; grid-template: subgrid / subgrid; align-items: baseline; margin-top: 12px; }
+.grid .project-caption > * { grid-column: 1 / -1; }
+.grid .project-caption > .project-facts { grid-area: 2 / 1; }
+.grid .project-caption > .device-pill { grid-row: 3; justify-self: start; }
+.grid .project-caption > .project-activity { grid-row: 4; }
+.grid .project-size { grid-area: 3 / 2; justify-self: end; }
+.grid .project-size.is-empty { display: none; }
+.grid .project-review { grid-area: 6 / 1; align-self: end; margin-top: 12px; }
+.grid .project-date { grid-area: 6 / 2; place-self: end; margin-top: 12px; }
 .project-card ul { padding: 0 12px; }
 .empty-state {
   display: grid;
@@ -446,7 +447,6 @@
   .list.project-collection {
     --project-details: minmax(0, 1fr) minmax(108px, 14%) minmax(82px, 11%);
   }
-  .project-col-format, .list .project-format { display: none; }
 }
 @media (max-width: 900px) {
   .list.project-collection {
@@ -462,9 +462,8 @@
   .list .project-still { grid-column: 1; grid-row: 1 / span 2; }
   .list .project-link:has(> .project-size:not(.is-empty)) .project-still { grid-row: 1 / span 3; }
   .list .project-caption { grid-column: 2; }
-  .list .project-format { display: none; }
   .list .project-size { grid-column: 2; order: 1; font-size: 11.5px; color: var(--color-dim); }
-  .list .project-size.is-empty, .list .project-size-cache { display: none; }
+  .list .project-size.is-empty { display: none; }
   .list .project-review { grid-column: 2; order: 2; }
   .list .project-date { grid-column: 3; grid-row: 1 / span 2; align-self: start; }
   .list .project-link:has(> .project-size:not(.is-empty)) .project-date { grid-row: 1 / span 3; }
@@ -996,33 +995,61 @@
   .transcription-status { flex-direction: column; align-items: flex-start; margin-left: 20px; }
   .transcription-status > [role="status"] { flex: none; }
 }
-/* General shares one text edge from the heading to the field and its explanation. */
-.general-settings > .transcription-preferences {
+/* Every settings page is one sheet: its sections sit on the page itself, parted by a fine line, and share the page
+   heading's left edge. Styles and studies keep their cards, since those are pictures to pick from. A section keeps its
+   own 20px at the sides, hung outside the text column, so a row lit under the pointer reaches past its words. */
+.settings-page:not([data-section="style-guides"], [data-section="learn"]) {
   --setting-indent: 36px;
+  > :not(header) { margin-block: 0; }
+  .usage-page, .about-settings { gap: 0; }
+  .card:not(dialog, .card .card, .skill-list, .ffmpeg-banner) {
+    position: relative;
+    margin-inline: -20px;
+    padding-block: 22px;
+    border: none;
+    border-radius: 0;
+    background: none;
+    &::before { content: ""; position: absolute; inset: 0 20px auto; border-top: 1px solid var(--settings-line); }
+  }
+  .skill-list { border-width: 1px 0; border-color: var(--settings-line); border-radius: 0; background: none; }
+  .skill-row { padding-inline: 0; }
+  /* Bands inside a section end on the same edges as the lines between sections. */
+  :is(.shortcuts-card-head, .shortcuts-toolbar, .shortcuts-footer) { margin-inline: 20px; padding-inline: 0; }
+  .shortcuts-card-head { padding-top: 0; }
+  .shortcuts-footer { padding-bottom: 0; background: none; }
+  .usage-band { margin-inline: 20px; padding: 0; }
+  .usage-band + .usage-band { margin-top: 22px; padding-top: 22px; }
+  .usage-dev-summary { margin-inline: 12px; padding: 4px 8px; border-radius: 6px; }
+  .usage-dev-body { margin: 12px 20px 0; padding: 12px 0 0; }
+}
+.settings-page { --settings-line: rgb(255 255 255 / 10%); }
+/* A section with an icon shares one text edge from its title to its field and its explanation. */
+.settings-page .transcription-preferences {
   display: grid;
   grid-template-columns: var(--setting-indent) minmax(0, 1fr);
   row-gap: 12px;
-  padding-block: 22px;
-  border: none;
-  border-top: 1px solid rgb(255 255 255 / 10%);
-  border-radius: 0;
-  background: transparent;
+  padding-inline: 20px;
+  > fieldset { display: contents; }
+  > :first-child:not(fieldset), > fieldset > :first-child { grid-column: 1 / -1; padding: 0; }
+  > :not(:first-child, dialog, fieldset), > fieldset > :not(:first-child, dialog) { grid-column: 2; min-width: 0; margin: 0; }
 }
-.general-settings > .transcription-preferences > :first-child { grid-column: 1 / -1; padding: 0; }
-.general-settings > .transcription-preferences > :not(:first-child, dialog) { grid-column: 2; margin: 0; }
-.general-settings .transcription-heading { gap: 14px; }
-.general-settings .transcription-glyph {
+.settings-page .transcription-heading { gap: 14px; }
+/* Beside a title and two lines or more, the icon stays level with the title's block instead of floating halfway down. */
+.settings-page .transcription-heading:has(p) { align-items: flex-start; }
+.settings-page .transcription-heading:has(p) > .transcription-glyph { margin-top: 7px; }
+.settings-page .transcription-glyph {
   width: 22px;
   height: 22px;
   color: var(--color-muted);
   border: none;
   background: none;
 }
-.general-settings .transcription-status { padding: 0; background: none; }
-.general-settings .talking-to-you-field { width: 100%; background: var(--color-panel); }
-.general-settings .import-history-toggle { padding: 8px 0; border: none; }
+.settings-page .transcription-status:not(.is-alert) { padding: 0; background: none; }
+.settings-page .talking-to-you-field { width: 100%; background: var(--color-panel); }
+.settings-page :is(.import-history-toggle, .transcription-setup-row) { padding: 8px 0; border: none; border-radius: 0; }
+.settings-page .transcription-setup-row:hover { background: none; }
 @container (max-width: 570px) {
-  .general-settings .transcription-header > :nth-child(2) { margin-left: var(--setting-indent); }
+  .settings-page .transcription-header > :nth-child(2) { margin-left: var(--setting-indent); }
 }
 /* Task models: Audio & video helpers (Hearing, Vision) and editable editing tasks in one card. */
 .task-models-card { container-type: inline-size; padding: 20px; }
@@ -3844,7 +3871,7 @@
 /* Settings → Usage: unified tokens, plan limits and storage cards in Scarlet's neutral studio palette. */
 .usage-page, .usage-stack { display: grid; gap: 20px; }
 .usage-card { container-type: inline-size; overflow: hidden; }
-.usage-band { padding: 20px 22px; }
+.usage-band { padding: 20px; }
 .usage-band + .usage-band { border-top: 1px solid color-mix(in srgb, var(--color-line) 72%, transparent); }
 .usage-head, .usage-subhead-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .usage-head h3 { font-size: 15px; line-height: 1.25; font-weight: 600; letter-spacing: -.02em; color: var(--color-fg); }
@@ -4130,11 +4157,12 @@
 .shortcuts-row { border-bottom: 1px solid color-mix(in srgb, var(--color-line) 55%, transparent); padding: 6px 0; }
 .shortcuts-row:last-child { border-bottom: 0; }
 .shortcuts-row-main {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; min-height: 28px;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 28px;
 }
 .shortcuts-row-label { display: flex; align-items: baseline; column-gap: 16px; row-gap: 2px; flex-wrap: wrap; min-width: 0; padding: 3px; margin: -3px; overflow: clip; font-size: 13px; color: var(--color-fg); }
 .shortcuts-row-name { display: inline-flex; align-items: center; gap: 6px; }
 .shortcuts-row-name .shortcuts-step-back { width: 64px; min-height: 26px; padding: 2px 5px; font: inherit; font-variant-numeric: tabular-nums; text-align: center; }
+.shortcuts-row.is-fixed .shortcuts-row-main { grid-template-columns: minmax(0, 1fr) auto auto; }
 .shortcuts-row.is-fixed .shortcuts-row-label { color: var(--color-muted); }
 .shortcuts-row-detail { position: relative; min-width: 0; font-size: var(--text-detail); color: var(--color-dim); }
 .shortcuts-row-detail > .dot-sep { position: absolute; right: calc(100% + 6px); width: 4px; text-align: center; color: var(--color-dim); pointer-events: none; }

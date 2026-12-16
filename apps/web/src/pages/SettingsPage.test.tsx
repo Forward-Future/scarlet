@@ -286,7 +286,8 @@ it("says who is signed in once on Accounts, and has no default to pick on Media 
   await press("Media");
   // The model is picked in the selector, which a default here never changed once one was picked.
   expect(el.querySelector("form h2")?.textContent).toBe("Speech transcription");
-  expect([...el.querySelectorAll<HTMLLabelElement>("form label")].map(label => [label.htmlFor, label.textContent])).toEqual([["tr-provider", "Preferred model"]]);
+  expect(el.querySelectorAll("form label")).toHaveLength(0);
+  expect(el.querySelector("#tr-provider")?.getAttribute("aria-label")).toBe("Speech transcription");
   // The one choice left is saved as it is made, and nothing else goes with it.
   await selectOption(transcribeWith(), "Whisper large-v3-turbo (default)");
   expect(save).toHaveBeenCalledExactlyOnceWith({ transcription: expect.objectContaining({ provider: "whispercpp", localModel: "whispercpp" }) });
@@ -323,11 +324,13 @@ it("picks how much Scarlet checks with the editor on General, saved as it is cho
   await open();
   const card = el.querySelector(".check-in-preferences")!;
   expect(card.querySelector("h2")?.textContent).toBe("Checking with you");
-  expect(card.querySelector("label")?.textContent).toBe("Ask me to check");
+  // The heading names the picker: a label of its own would say the same thing twice.
   const pick = card.querySelector<HTMLElement>("#check-in")!;
+  expect(pick.getAttribute("aria-label")).toBe("Checking with you");
+  expect(card.querySelectorAll("label, .transcription-heading p")).toHaveLength(0);
   // Balanced until the editor says otherwise, and the line under it says which kinds of cut and repeat that step brings them (never a quota).
   expect(pick.textContent).toBe("Balanced");
-  expect(card.querySelector(".transcription-status")?.textContent).toBe("Scarlet asks you about a cut that still sounds wrong once it has listened, a cut that leaves out a take saying something the kept one doesn’t, or a repeated line it genuinely can’t tell was accidental rather than meant for emphasis. The cuts are already in the video and wait in Needs review until you keep them.");
+  expect(card.querySelector(".transcription-status")?.textContent).toBe("Scarlet asks you about a cut that still sounds wrong once it has listened, a cut that leaves out a take saying something the kept one doesn’t, or a repeated line it genuinely can’t tell was accidental rather than meant for emphasis. Those cuts are already in the video and wait in Needs review until you keep them.");
   expect((await openOptions(pick)).map(option => option.textContent)).toEqual(["Less", "Balanced", "More"]);
   await act(async () => pick.click());
   await selectOption(pick, "More");
@@ -346,12 +349,12 @@ it("shows no cuts-as-it-goes switch in Checking with you, and turns off learning
   const learnings = el.querySelector(".learning-preferences")!;
   expect(el.querySelector(".check-in-preferences")!.nextElementSibling).toBe(learnings);
   expect(learnings.querySelector("h2")?.textContent).toBe("Learnings");
-  expect(learnings.querySelector(".transcription-status")?.textContent).toContain("Each read is a short model run.");
-  const offer = learnings.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Offer rules"]')!;
+  expect(learnings.querySelector("p")?.textContent).toContain("a short model run");
+  const offer = learnings.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Learnings"]')!;
   expect(offer.getAttribute("aria-checked")).toBe("true");
   await act(async () => offer.click());
   expect(save).toHaveBeenLastCalledWith({ learningChecks: false });
-  expect(learnings.querySelector(".transcription-status")?.textContent).toBe("Scarlet doesn’t read your requests or decisions for rules, and offers none. Rules already waiting stay in Learnings.");
+  expect(learnings.querySelector("p")?.textContent).toBe("Scarlet offers no new rules for your skills. Any already waiting stay in Learnings.");
 });
 
 const typeInto = (field: HTMLInputElement | HTMLTextAreaElement, value: string) => act(async () => {
@@ -977,15 +980,15 @@ it("saves the Imported footage storage setting on Media and updates its descript
   expect(el.querySelector("#media-storage-heading")?.textContent).toBe("Imported footage");
   const select = el.querySelector<HTMLButtonElement>("#media-storage")!;
   expect(select.textContent).toContain("Automatic");
-  expect(el.textContent).toContain("zero-extra-space clone");
+  expect(el.textContent).toContain("Takes no extra space.");
 
   await selectOption(select, "Leave files in place");
   expect(save).toHaveBeenCalledWith({ mediaStorage: "link" });
-  expect(el.textContent).toContain("Leaves local files where they already live on disk");
+  expect(el.textContent).toContain("Files stay where they are.");
 
   await selectOption(select, "Copy to library");
   expect(save).toHaveBeenLastCalledWith({ mediaStorage: "copy" });
-  expect(el.textContent).toContain("Copies every local file you add into Scarlet’s project library");
+  expect(el.textContent).toContain("Every file is copied into Scarlet’s library");
 });
 
 it("keeps a fixed top window drag strip above the sections and above the scrolling Settings page", async () => {

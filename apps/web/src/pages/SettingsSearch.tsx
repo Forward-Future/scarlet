@@ -91,7 +91,7 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
     about: [
       { label: "Scarlet version", target: ".about-build", keywords: "commit" },
       { label: "Report a problem", target: labelled("report-problem"), keywords: "bug support feedback", available: desktop },
-      { label: "Usage telemetry", target: labelled("telemetry"), keywords: "privacy analytics send usage reports tracking" },
+      { label: "Usage reports", target: labelled("telemetry"), keywords: "privacy analytics send usage telemetry tracking" },
       { label: "Credits", target: ".about-credits", keywords: "filler words" },
     ],
   };

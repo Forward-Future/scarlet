@@ -35,7 +35,9 @@ it.each([false, true])("distinguishes questions, moves only arriving requests an
   try {
     await show([waiting]);
     const origin = el.querySelector("button")!;
-    expect(origin.querySelector(".is-need .composer-ask-dot")?.getAttribute("aria-hidden")).toBe("true");
+    // Amber words say it: no dot beside them.
+    expect(origin.querySelector(".is-need")?.textContent).toBe("Needs your answer");
+    expect(origin.querySelector(".composer-ask-dot")).toBeNull();
     expect(animate).not.toHaveBeenCalled();
     Object.defineProperty(origin, "offsetTop", { value: 48 });
     await show([review, waiting]);

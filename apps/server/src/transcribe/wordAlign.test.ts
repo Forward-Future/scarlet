@@ -110,7 +110,7 @@ describe("the aligner in the audio helper", () => {
     const classes = 5 + SPANISH_CTC_LETTERS.length;
     const { ort, sessions } = runtime({ classes, wrong: ["webgpu"] });
     vi.spyOn(uhm, "loadRuntime").mockReturnValue(ort);
-    vi.spyOn(uhm, "webgpuAvailable").mockReturnValue(true);
+    vi.spyOn(uhm, "audioGpu").mockReturnValue("webgpu");
     const kept = new uhm.Sessions();
     const file = join(dir, "spanish.wav");
     await writeFile(file, wav(audio(4, { 100: "__A_Ñ_O__" }, ch => ch === "_" ? 0 : 5 + SPANISH_CTC_LETTERS.indexOf(ch))));
@@ -228,7 +228,7 @@ describe("the aligner in the audio helper", () => {
     it("uses the GPU once its first window matches the CPU's, and keeps the session for the next request", async () => {
       const { ort, sessions } = runtime();
       vi.spyOn(uhm, "loadRuntime").mockReturnValue(ort);
-      vi.spyOn(uhm, "webgpuAvailable").mockReturnValue(true);
+      vi.spyOn(uhm, "audioGpu").mockReturnValue("webgpu");
       const notes: string[] = [];
       const kept = new uhm.Sessions(note => notes.push(note));
       const file = await recording(70, { 100: hiYou, 1600: hiYou });
@@ -246,7 +246,7 @@ describe("the aligner in the audio helper", () => {
     it("gives up a GPU whose output differs from the CPU's, and saves only the CPU's", async () => {
       const { ort, sessions } = runtime({ wrong: ["webgpu"] });
       vi.spyOn(uhm, "loadRuntime").mockReturnValue(ort);
-      vi.spyOn(uhm, "webgpuAvailable").mockReturnValue(true);
+      vi.spyOn(uhm, "audioGpu").mockReturnValue("webgpu");
       const notes: string[] = [];
       const kept = new uhm.Sessions(note => notes.push(note));
       const file = await recording(70, { 1600: hiYou });
