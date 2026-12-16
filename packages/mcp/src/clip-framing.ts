@@ -13,6 +13,9 @@ export interface UnframedClip {
   beside: { clipId: string; transform?: Transform; keyframes?: TransformKeyframe[] };
 }
 
+/** A transform written out at its defaults frames nothing: its clip plays full frame as one without it does. */
+const FULL_FRAME = clipFramingKey({} as MediaClip);
+
 /**
  * Footage an edit puts back or copies arrives as new clips, which play their recording full frame unless the edit
  * frames them. Beside clips of the same recording that are zoomed or inset, that shows as a jump: a speed-up put a
@@ -30,7 +33,7 @@ export function unframedBeside(before: Timeline | null, after: Timeline): Unfram
     clips.forEach((clip, i) => {
       if (existing.has(clip.id) || isClipFramed(clip)) return;
       // A saved shot's framing is that shot's own: the footage either side of it is meant to play as it did.
-      const near = [clips[i - 1], clips[i + 1]].find(c => c && !c.shot && c.mediaId === clip.mediaId && isClipFramed(c));
+      const near = [clips[i - 1], clips[i + 1]].find(c => c && !c.shot && c.mediaId === clip.mediaId && clipFramingKey(c) !== FULL_FRAME);
       if (!near) return;
       found.push({ clipId: clip.id, trackId: track.id, at: round3(clip.timelineIn),
         beside: { clipId: near.id, ...(near.transform && { transform: near.transform }), ...(near.keyframes?.length && { keyframes: near.keyframes }) } });

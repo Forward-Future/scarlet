@@ -42,6 +42,15 @@ describe("unframedBeside", () => {
       { op: "addClip", trackId: "cam", clip: { id: "back", kind: "media", mediaId: "camera", sourceIn: 10, sourceOut: 15, timelineIn: 10 } },
     ]);
     expect(unframedBeside(before, shot)).toEqual([]);
+    // Neighbours whose transform is written out at its defaults fill the frame too.
+    const full = { x: 0, y: 0, scale: 1, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 };
+    const plain = applyOps(before, [
+      { op: "updateClip", clipId: "a", patch: { transform: full } },
+      { op: "updateClip", clipId: "b", patch: { transform: full } },
+      { op: "rippleInsertGap", at: 10, duration: 5 },
+      { op: "addClip", trackId: "cam", clip: { id: "back", kind: "media", mediaId: "camera", sourceIn: 10, sourceOut: 15, timelineIn: 10 } },
+    ]);
+    expect(unframedBeside(before, plain)).toEqual([]);
     // A split keeps the framing on both halves, so nothing it makes is new and unframed.
     expect(unframedBeside(before, applyOps(before, [{ op: "splitClip", clipId: "a", at: 5, newClipId: "a2" }]))).toEqual([]);
   });
