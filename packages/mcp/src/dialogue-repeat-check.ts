@@ -5,7 +5,7 @@
 import { ScarletApiError, type RepeatEvidence, type ScarletClient, type Task } from "@scarlet/shared";
 import { BRIEF_PICTURE_SECONDS, briefPictures, graphicEndsBeforeCut, graphicHoldsDuringReturn } from "./brief-pictures.js";
 import { cameraMotions } from "./camera-motion.js";
-import { CarriedWork } from "./carried-work.js";
+import { askThrough, CarriedWork } from "./carried-work.js";
 import type { MediaSession } from "./media-session.js";
 import type { SessionErrorHelpers } from "./media-state.js";
 import { OFF_PICTURE_NEXT } from "./framing-report.js";
@@ -132,9 +132,9 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
       const now = keep?.length ? version : pictures?.version ?? version ?? (await getHeader()).project.head;
       if (!now) throw new Error("The timeline has no footage yet.");
       try {
-        return { pictures, found: await client.checkDialogueRepeats(projectId, taskId!, { version: now,
+        return { pictures, found: await askThrough(() => client.checkDialogueRepeats(projectId, taskId!, { version: now,
           keep, offset, silencesFrom, piecesUnder, startedAt: task?.startedAt, ...(deps.listenSeconds && { listenSeconds: deps.listenSeconds }),
-          ...(hearUntil && { hearSeconds: Math.max(0, (hearUntil - Date.now()) / 1000) }), ...(pictures && { pictures: { version: pictures.version, findings: pictures.findings } }) }) };
+          ...(hearUntil && { hearSeconds: Math.max(0, (hearUntil - Date.now()) / 1000) }), ...(pictures && { pictures: { version: pictures.version, findings: pictures.findings } }) })) };
       } catch (err) {
         // A save sent beside the check moved the video on while it read: it reads the video as that save left it (26 checks
         // in 16 runs came back empty-handed for this, to 2026-12-14). A reading its call no longer waits for stops here.
@@ -160,19 +160,26 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
 
   type Checked = Awaited<ReturnType<typeof checkRepeats>>;
   const checks = new CarriedWork<Checked>();
+  const afterSave = (version: string | undefined) => JSON.stringify(["saved", version]);
 
   /** The check the model asks for. */
   async function askRepeats(...asked: Parameters<typeof checkRepeats>): Promise<Checked | StillReading> {
     const [version, keep] = asked;
     // The edit as it is now is part of what was asked: once it moves on, the same words ask for another reading.
     const now = keep?.length ? version : (await getHeader()).project.head ?? undefined;
-    return await checks.collect(JSON.stringify(["asked", now, ...asked]), () => checkRepeats(...asked), waitLeft(5) * 1000)
+    // What it keeps is no longer to be listed, by this check or by one still under way.
+    if (keep?.length) checks.forget();
+    return await checks.collect(JSON.stringify(["asked", now, ...asked]), async () => {
+      // The check a save's receipt left running reads the same sound: this one goes on from what it read, not beside it.
+      await checks.ended(afterSave(now));
+      return checkRepeats(...asked);
+    }, waitLeft(5) * 1000)
       ?? { version: now, status: "reading", next: "Scarlet is still reading the finished edit and goes on. Call again with the same arguments for what it finds." };
   }
 
   /** The check Scarlet runs after a save. The save's receipt doesn't wait past its own call for it. */
   async function recheckRepeats(version: string): Promise<Checked | StillReading> {
-    return await checks.collect(JSON.stringify(["saved", version]), () => checkRepeats(version), waitLeft(10) * 1000)
+    return await checks.collect(afterSave(version), () => checkRepeats(version), waitLeft(10) * 1000)
       ?? { version, status: "reading", next: "The edit was saved. Its sound is still being read: call dialogue_check_repeats for what plays on it." };
   }
 

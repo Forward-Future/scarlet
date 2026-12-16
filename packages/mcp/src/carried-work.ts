@@ -2,8 +2,22 @@ import { notePreparing, raceTimeout, unmeasured } from "./tool-result.js";
 
 interface Job<T> { done: Promise<T>; missed: Map<string, string>; finished?: number }
 
-/** How long a result nobody collected is kept: after that the edit is read afresh. */
-const KEPT_MS = 10 * 60_000;
+/** How long a result waits for the call that comes back for it. Later, what it lists may have been heard or kept since. */
+const KEPT_MS = 30_000;
+
+/** Node gives up on an answer that hasn't begun after five minutes, and the engine stops working on it. */
+const unanswered = (err: unknown) => (err as { cause?: { code?: unknown } } | undefined)?.cause?.code === "UND_ERR_HEADERS_TIMEOUT";
+
+/** Ask the engine for something that can take longer than Node waits for an answer. It keeps what it has read, so the next ask goes on from there. */
+export async function askThrough<T>(ask: () => Promise<T>, tries = 4): Promise<T> {
+  for (let n = 1; ; n++) {
+    try {
+      return await ask();
+    } catch (err) {
+      if (n >= tries || !unanswered(err)) throw err;
+    }
+  }
+}
 
 /**
  * Work that can outlast the call that asks for it. What isn't done when the call has to answer goes on, and the next
@@ -14,6 +28,16 @@ const KEPT_MS = 10 * 60_000;
  */
 export class CarriedWork<T> {
   private readonly jobs = new Map<string, Job<T>>();
+
+  /** Hand none of the work so far to anyone: something it reads has changed. */
+  forget() {
+    this.jobs.clear();
+  }
+
+  /** Until the work with that key, if any, has ended either way. */
+  async ended(key: string): Promise<void> {
+    await this.jobs.get(key)?.done.catch(() => undefined);
+  }
 
   /** What `run` gives, or undefined when it is still going after `waitMs`. */
   async collect(key: string, run: () => Promise<T>, waitMs: number): Promise<T | undefined> {

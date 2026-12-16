@@ -2180,6 +2180,17 @@ describe("hearing and seeing the edit itself", () => {
       await vi.waitFor(() => expect(audits()).toBe(before + 2));
       finish!();
       expect(await again).toMatchObject({ remaining: 1 });
+      // One left running lists what a later call keeps: once something is kept, the next check reads the edit afresh.
+      expect(await read()).toMatchObject({ status: "reading" });
+      finish!();
+      const keeps = ok(c, "dialogue_check_repeats", { version: "v7", keep: [{ id: "r1", reason: "Meant" }] });
+      await vi.waitFor(() => expect(audits()).toBe(before + 4));
+      finish!();
+      await keeps;
+      const after = read();
+      await vi.waitFor(() => expect(audits()).toBe(before + 5));
+      finish!();
+      expect(await after).toMatchObject({ remaining: 1 });
     } finally { await c.close(); mock.state.project.head = pristine.head; }
   });
 
