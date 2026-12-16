@@ -6982,7 +6982,7 @@ it("closes a 1–3 frame sliver against an earlier join unless kept, while prese
   expect(afterJoin?.[1]).toBeCloseTo(15 - 1 / fps, 9);
   // The move is the engine's, for safety, and the save says what it moved and why (rule 6).
   expect(snapped.slivers).toEqual([{ asked: { start: 10.01, end: 10.5 }, saved: { start: 10, end: expect.closeTo(10.5, 1) },
-    why: expect.stringMatching(/^Its start moved \d+ ms earlier onto the join at 10\.00 s/) }]);
+    why: expect.stringMatching(/^Its start moved \d+ ms earlier onto the join at 10 s/) }]);
 
   // A cut starting 4+ frames (5.14 -> 5 frames after 5) past an earlier join preserves the picture between them.
   const three = await cut(snapped.version, 12, 13);
@@ -6994,6 +6994,28 @@ it("closes a 1–3 frame sliver against an earlier join unless kept, while prese
   // Two cuts of one save two frames apart meet as well, and the save says which moved to meet which.
   const pair = await cuts(wider.version, [{ start: 2, end: 2.5 }, { start: 2.5 + 2 / fps, end: 3 }]);
   expect(pair.slivers).toEqual([expect.objectContaining({ asked: { start: 2, end: 2.5 }, why: expect.stringMatching(/^Its end moved \d+ ms later to meet the cut at /) })]);
+});
+
+it("leaves no frame of the recording before a cut of its start or after one of its end", async () => {
+  const fps = workspace.ctx.repos.projects.get(project.id)!.settings.fps;
+  // The recording ends a quarter of a frame past a whole one, as recordings do.
+  const end = 20 + .25 / fps, { base, task } = dialoguePassInParts(end);
+  const save = async (cuts: Array<{ start: number; end: number }>, kept?: Array<{ start: number; end: number }>) => {
+    const res = await api("POST", projectsPath() + "/dialogue-cuts", { taskId: task.id, fromVersion: base, description: "Part", ...(kept && { kept }),
+      cuts: cuts.map(r => ({ ...r, review: true, reason: "Setup talk." })) });
+    expect(res.status).toBe(201);
+    const body = await res.json() as { changes: Change[]; slivers?: Array<{ why: string }> };
+    const { timeline } = await (await api("GET", projectsPath() + "/timeline?version=" + body.changes[0]!.toVersion)).json();
+    return { plays: straightCuts((timeline.tracks as Array<{ clips: Clip[] }>).flatMap(t => t.clips)).map(c => c.kind === "media" ? [c.sourceIn, c.sourceOut] : []), why: body.slivers?.map(s => s.why) };
+  };
+  // To the end as an agent reads it, a millisecond out, with nothing to tell.
+  expect(await save([{ start: 15, end: Math.round(end * 1000) / 1000 }])).toEqual({ plays: [[0, 15]], why: undefined });
+  // A frame past the start, and two short of the end.
+  const both = await save([{ start: 1 / fps, end: 5 }, { start: 15, end: 20 - 2 / fps }]);
+  expect(both.plays).toEqual([[5, 15]]);
+  expect(both.why).toEqual([expect.stringMatching(/^Its start moved \d+ ms earlier onto the start of the video, /), expect.stringMatching(/^Its end moved \d+ ms later onto the end of the video, /)]);
+  // Footage named to keep plays.
+  expect((await save([{ start: 2 / fps, end: 5 }], [{ start: 0, end: 2 / fps }])).plays[0]![0]).toBe(0);
 });
 
 it("keeps selected and protected sub-frame boundaries intact in persisted dialogue removals", async () => {

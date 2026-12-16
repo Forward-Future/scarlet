@@ -1,5 +1,5 @@
 /** Phase 2 of planning dialogue cuts: every removal's edges, measured against the audio and placed. */
-import { cutSliverLimit, snapRangeToCutJoins, timelineCutJoins, type Project, type TimeRange } from "@scarlet/timeline";
+import { cutSliverLimit, cutStopName, cutStops, snapRangeToCutJoins, type Project, type TimeRange } from "@scarlet/timeline";
 import { round2 as r2 } from "./analysis.js";
 import type { DialoguePlanSources } from "./dialogue-cut-resolve.js";
 import { dialogueJoinChecker, quietFrameNote, SAME_WORD_UNHEARD, sameWordEnd } from "./dialogue-join.js";
@@ -237,14 +237,15 @@ export async function adjustDecisionEdges(
   // A removal (applied or staged for review) that stops a few frames short of a join an earlier save made leaves
   // those frames playing between the two, a flash of picture and a blip of sound: one pass left four of 1-3 frames,
   // each where a cut given in seconds ended or began just beside an earlier one (2026-11-16), and staged review cuts
-  // left 2-frame slivers beside earlier cuts (2026-11-30). The edge goes on to the join, and the gate says so.
-  const joinsHere = timelineCutJoins(tl);
+  // left 2-frame slivers beside earlier cuts (2026-11-30). The edge goes on to the join, and the gate says so. So does
+  // one that stops as far short of the video's own start or end.
+  const stops = cutStops(tl), ends = stops.at(-1)!;
   const decisionReach = (d: PlannedDecision) => ({ start: Math.min(d.start, d.originalRange?.start ?? d.start), end: Math.max(d.end, d.originalRange?.end ?? d.end) });
   decisions.forEach((d, i) => {
     const c = removals[i]!;
     const { range, snapped } = snapRangeToCutJoins(
       d,
-      joinsHere,
+      stops,
       sliver,
       { min: scope.start, max: scope.end },
       reach => kept.some(k => k.start < reach.end - 1e-9 && k.end > reach.start + 1e-9)
@@ -260,7 +261,7 @@ export async function adjustDecisionEdges(
     if (d.originalRange) d.originalRange = { start: Math.min(d.originalRange.start, d.start), end: Math.max(d.originalRange.end, d.end) };
     for (const s of snapped) {
       report.push({ cut: c.input, kind: c.kind, ...(c.words && { words: c.words }), asked: c.decision, outcome: d.review ? "review" : "cut", range: [r2(d.start), r2(d.end)],
-        evidence: `The ${s.side} met the join at ${r2(s.to)} s: the ${s.gapMs} ms between would have played as a flash between two cuts.` });
+        evidence: `The ${s.side} met ${cutStopName(s.to, ends)}: the ${s.gapMs} ms between would have played as a flash.` });
     }
   });
   return decisions;

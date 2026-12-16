@@ -156,7 +156,12 @@ export function equivalentShifts(words: ReadonlyArray<Pick<TranscriptWord, "text
 
 async function placeWordCut(tl: Timeline, words: TranscriptWord[], ref: { mediaId: string; fromWord: number; toWord: number; clipId?: string; leave?: number; voiceIn?: number }, sources: DialoguePlanSources) {
   const { fromWord, toWord } = ref;
-  const before = words[fromWord - 1], after = words[toWord + 1];
+  const clips = audibleClipsInTrackOrder(tl).filter(c => c.mediaId === ref.mediaId && (!ref.clipId || c.id === ref.clipId));
+  const plays = (w: TranscriptWord | undefined) => w && clips.some(c => playsWord(c, w)) ? w : undefined;
+  // Only a word this version plays keeps a pause beside it. One before the video starts, or taken out by an earlier cut,
+  // leaves none: the clip goes from its own edge. Measured from “Click.”, said as the recording began, a cut of the sync
+  // count after it left the 50 ms after that word at the head of the video, one frame of the presenter looking down (2026-12-16).
+  const before = plays(words[fromWord - 1]), after = plays(words[toWord + 1]);
   // The gap either side of the removed words: its middle, and the edge of the kept word beside it.
   const sides = [...(before ? [{ kept: before.end, middle: (before.end + words[fromWord]!.start) / 2 }] : []),
     ...(after ? [{ kept: after.start, middle: (words[toWord]!.end + after.start) / 2 }] : [])];
@@ -166,12 +171,13 @@ async function placeWordCut(tl: Timeline, words: TranscriptWord[], ref: { mediaI
   // so the recording is measured there as well. Every other gap is read once, at its middle.
   const beyond = sides.filter(s => { const page = pageAt(s.middle); return page && !pageReaches(page, s.kept); });
   if (beyond.length) await sources.measure(beyond.map(s => ({ mediaId: ref.mediaId, t: s.kept })));
-  const clips = audibleClipsInTrackOrder(tl).filter(c => c.mediaId === ref.mediaId && (!ref.clipId || c.id === ref.clipId));
   const playing = clips.find(c => words[fromWord]!.start < c.sourceOut && words[toWord]!.end > c.sourceIn) ?? clips[0];
   // The pace, `leave` and `voiceIn` are what the editor hears; the quiet is measured in the recording, which the clip plays at its speed.
   const speed = playing?.speed ?? 1, asked = sources.pace ?? DEFAULT_PACE;
   const pace = { after: asked.after * speed, before: asked.before * speed };
-  const cut = wordCutRange(words, fromWord, toWord, pageAt, ref.leave === undefined ? undefined : ref.leave * speed, pace, ref.voiceIn === undefined ? undefined : ref.voiceIn * speed, sources.breath);
+  const first = before ? 0 : fromWord;
+  const cut = wordCutRange(words.slice(first, after ? undefined : toWord + 1), fromWord - first, toWord - first, pageAt, ref.leave === undefined ? undefined : ref.leave * speed, pace,
+    ref.voiceIn === undefined ? undefined : ref.voiceIn * speed, sources.breath);
   if (ref.clipId && clips[0]) {
     // No neighboring recognized word can justify removing a long unmeasured lead-in or tail at a clip boundary.
     const { sourceIn, sourceOut } = clips[0];
@@ -214,6 +220,9 @@ async function placeWordCut(tl: Timeline, words: TranscriptWord[], ref: { mediaI
     source: { start: round3(cut.start), end: Number.isFinite(cut.end) ? round3(cut.end) : null } };
 }
 
+/** A word plays in the clip that keeps its midpoint, as timeline_transcript lists it. */
+const playsWord = (c: MediaClip, w: TimeRange) => w.start + w.end >= 2 * c.sourceIn && w.start + w.end < 2 * c.sourceOut;
+
 /** Where a clip plays an instant of the recording, held to the part of it the clip plays. */
 const onClip = (clip: MediaClip) => (source: number) =>
   sourceToTimeline(clip, Math.min(Math.max(source, clip.sourceIn), clip.sourceOut));
@@ -226,7 +235,7 @@ const onClip = (clip: MediaClip) => (source: number) =>
  * clip order.
  */
 function playedOnce(clips: readonly MediaClip[], word: TranscriptWord, what: string, version: string) {
-  const playing = clips.filter(c => word.start + word.end >= 2 * c.sourceIn && word.start + word.end < 2 * c.sourceOut);
+  const playing = clips.filter(c => playsWord(c, word));
   // In order of where the word starts, a placement joins a group only while the group still puts both ends of the word
   // within a millisecond, so clips a little apart each can't chain into one, in any order. Every group that starts within
   // a millisecond is looked at, as a clip at another speed can fall between two of the same placement.

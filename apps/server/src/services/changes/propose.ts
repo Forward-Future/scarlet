@@ -9,6 +9,7 @@ import {
   clipById,
   clipRange,
   cutSliverLimit,
+  cutStops,
   describeDiff,
   diffTimelines,
   frameAligned,
@@ -20,7 +21,6 @@ import {
   OpError,
   pictureSyncOnly,
   snapRangeToCutJoins,
-  timelineCutJoins,
   timelineDuration,
   WritableTimeline,
   type Change,
@@ -255,7 +255,7 @@ function opsOnWholeFrames(ctx: Ctx, projectId: string, body: ProposeChangeReques
       duration ??= timelineDuration(cur ?? resolveTimeline(ctx, project, version));
       const placed = drift.place(op);
       const met = cur && placed.end > placed.start && !selectedRange(task?.context)
-        ? snapRangeToCutJoins(placed, timelineCutJoins(cur), sliver, { min: 0, max: Math.min(duration, timelineDuration(cur)) })
+        ? snapRangeToCutJoins(placed, cutStops(cur), sliver, { min: 0, max: Math.min(duration, timelineDuration(cur)) })
         : { range: placed, snapped: [] };
       const aligned = selectedRange(task?.context) ? frameAlignedRemoval(met.range, fps, met.range) : frameAligned(met.range, fps);
       const startSnapped = met.snapped.some(s => s.side === "start");

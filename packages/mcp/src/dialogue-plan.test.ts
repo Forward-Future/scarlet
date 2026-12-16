@@ -1193,6 +1193,29 @@ describe("dialogue plan", () => {
     expect(take).toMatchObject({ start: 1.467, end: 18.533, review: false });
   });
 
+  it("takes a removal to the clip's own edge where the word beside it doesn't play", async () => {
+    // “finish” is said as the recording starts, and “next” was taken out by an earlier cut.
+    for (const leave of [undefined, .6]) {
+      const { tl, sources } = laidOut([take(1.38, 3.2, 0)]);
+      const plan = await planDialogueCuts({ tl, localPauses: false, cuts: [cut({ mediaId: "mic", fromWord: 1, toWord: 1, leave })] }, sources);
+      expect(plan).toMatchObject({ outcome: "ready", decisions: [{ start: 0, end: expect.closeTo(3.2 - 1.38, 6) }] });
+    }
+    // Where they play, the pause beside each stays, as the pace asks.
+    const { tl, sources } = laidOut([take(1, 5, 0)]);
+    const kept = await planDialogueCuts({ tl, localPauses: false, cuts: [cut({ mediaId: "mic", fromWord: 1, toWord: 1 })] }, sources);
+    expect(kept).toMatchObject({ outcome: "ready", decisions: [{ start: expect.closeTo(.53, 1), end: expect.closeTo(2.3, 1) }] });
+  });
+
+  it("meets the start and the end of the video that a cut stops a few frames short of", async () => {
+    const { tl, sources } = laidOut([take(0, 5, 0)]);
+    const { plan, line } = await whenSaved(planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: .05, end: 1.6 })] }, sources));
+    expect(plan.decisions[0]).toMatchObject({ start: 0 });
+    expect(line!.evidence).toContain("The start met the start of the video: the 50 ms between would have played as a flash.");
+    const last = await whenSaved(planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: 3, end: 4.95 })] }, sources));
+    expect(last.plan.decisions[0]).toMatchObject({ end: 5 });
+    expect(last.line!.evidence).toContain("The end met the end of the video: the 50 ms between would have played as a flash.");
+  });
+
   it("keeps a removal of the edit's last words inside an edit that ends between two milliseconds", async () => {
     const { tl, sources } = fixture();
     // The clip ends on a frame of a 30 fps edit, 4.9666… s. Rounded to the millisecond, the word range would end past it.

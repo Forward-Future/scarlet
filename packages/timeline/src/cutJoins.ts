@@ -1,6 +1,6 @@
 import type { TimeRange } from "./schemaBase.js";
 import type { MediaClip, Timeline, Track } from "./timelineSchema.js";
-import { clipDuration, mainFootage } from "./time.js";
+import { clipDuration, mainFootage, timelineDuration } from "./time.js";
 
 /** Footage shorter than this between two cuts plays as a flash, not as something seen or heard: about three frames. */
 export const CUT_SLIVER_SECONDS = 0.1;
@@ -87,6 +87,20 @@ export function timelineCutJoins(tl: Timeline): number[] {
   return joins.sort((a, b) => a - b);
 }
 
+/**
+ * Where a cut stops rather than a few frames short: the joins earlier cuts made, and the video's own start and end. A
+ * cut from the first word played left one frame of the raw recording before the opening line, and one to the last word a
+ * quarter of a frame after the closing one, with the presenter's own screen in it (2026-12-16).
+ */
+export function cutStops(tl: Timeline): number[] {
+  return [0, ...timelineCutJoins(tl), timelineDuration(tl)];
+}
+
+/** Where a snapped edge stands now, in words. */
+export function cutStopName(at: number, duration: number): string {
+  return at <= 1e-6 ? "the start of the video" : at >= duration - 1e-6 ? "the end of the video" : `the join at ${Math.round(at * 100) / 100} s`;
+}
+
 export interface CutSliverSnap {
   side: "start" | "end";
   from: number;
@@ -95,7 +109,7 @@ export interface CutSliverSnap {
 }
 
 /**
- * Extend a cut's `start` and/or `end` onto a nearby existing cut join when the footage left between them
+ * Extend a cut's `start` and/or `end` onto a nearby stop (`cutStops`) when the footage left between them
  * would be shorter than `limit` (a 1–3 frame flash), staying within `bounds` and clear of `blocked` stretches.
  */
 export function snapRangeToCutJoins(

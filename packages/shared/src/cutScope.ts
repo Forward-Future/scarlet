@@ -1,4 +1,4 @@
-import { applyOpInPlace, cutSliverLimit, frameAlignedRemoval, makeTimeMap, mergeRanges, onFrame, removedJoins, snapRangeToCutJoins, sourceToTimeline, timelineCutJoins, timelineDuration, type Timeline, type TimelineOp, type TimeRange } from "@scarlet/timeline";
+import { applyOpInPlace, cutSliverLimit, cutStops, frameAlignedRemoval, makeTimeMap, mergeRanges, onFrame, removedJoins, snapRangeToCutJoins, sourceToTimeline, timelineDuration, type Timeline, type TimelineOp, type TimeRange } from "@scarlet/timeline";
 import type { Task } from "./tasks.js";
 
 /**
@@ -178,7 +178,7 @@ export function boundedRippleOps(ops: readonly TimelineOp[], scope: TimeRange, f
     const shifted = drift.place(op);
     const placed = { start: Math.min(Math.max(shifted.start, scope.start), end), end: Math.max(Math.min(shifted.end, end), scope.start) };
     const met = cur && placed.end > placed.start
-      ? snapRangeToCutJoins(placed, timelineCutJoins(cur), sliver, { min: scope.start, max: end })
+      ? snapRangeToCutJoins(placed, cutStops(cur), sliver, { min: scope.start, max: end })
       : { range: placed, snapped: [] };
     const aligned = frameAlignedRemoval(met.range, fps, { start: scope.start, end });
     if (met.snapped.some(s => s.side === "start")) aligned.start = Math.max(scope.start, onFrame(met.range.start, fps));

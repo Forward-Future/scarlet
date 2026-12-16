@@ -13,6 +13,7 @@ import {
   bulkSweepOnly,
   clipById,
   cutSliverLimit,
+  cutStops,
   describeDiff,
   diffTimelines,
   frameAligned,
@@ -20,7 +21,6 @@ import {
   onFrame,
   pictureSyncOnly,
   snapRangeToCutJoins,
-  timelineCutJoins,
   timelineDuration,
   unevenPictures,
   type Author,
@@ -185,7 +185,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       }
       const placed = drift.place(op);
       const met = cur && placed.end > placed.start
-        ? snapRangeToCutJoins(placed, timelineCutJoins(cur), sliver, { min: 0, max: Math.min(ends, timelineDuration(cur)) })
+        ? snapRangeToCutJoins(placed, cutStops(cur), sliver, { min: 0, max: Math.min(ends, timelineDuration(cur)) })
         : { range: placed, snapped: [] };
       // A removal that runs to the end of the edit keeps its end, which need not be on a frame.
       const runsToEnd = met.range.end >= ends - 1e-6;
