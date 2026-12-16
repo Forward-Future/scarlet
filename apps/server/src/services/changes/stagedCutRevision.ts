@@ -145,7 +145,8 @@ export function reviseStagedCut(ctx: Ctx, user: User, named: Change, namedIndex:
       if (met.snapped.length) {
         effective = {
           start: met.snapped.some(s => s.side === "start") ? onFrame(met.range.start, fps) : range.start,
-          end: met.snapped.some(s => s.side === "end") ? onFrame(met.range.end, fps) : range.end,
+          // The video can end between two frames.
+          end: met.snapped.some(s => s.side === "end") ? (met.range.end >= tlDur - 1e-6 ? met.range.end : onFrame(met.range.end, fps)) : range.end,
         };
       }
     }

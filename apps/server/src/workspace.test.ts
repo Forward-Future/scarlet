@@ -7018,6 +7018,27 @@ it("leaves no frame of the recording before a cut of its start or after one of i
   expect((await save([{ start: 2 / fps, end: 5 }], [{ start: 0, end: 2 / fps }])).plays[0]![0]).toBe(0);
 });
 
+it("keeps a first word shorter than those frames, refuses a cut that would then leave nothing, and leaves nothing past the last whole frame", async () => {
+  const fps = workspace.ctx.repos.projects.get(project.id)!.settings.fps;
+  // The recording ends 0.6 ms past a whole frame.
+  const end = 20.0006, { base, task } = dialoguePassInParts(end);
+  const save = (cuts: Array<{ start: number; end: number }>) => api("POST", projectsPath() + "/dialogue-cuts", { taskId: task.id, fromVersion: base, description: "Part",
+    cuts: cuts.map(r => ({ ...r, review: true, reason: "Setup talk." })) });
+  const cut = async (range: { start: number; end: number }) => {
+    const res = await save([range]), body = await res.json() as { changes: Change[] };
+    expect(res.status).toBe(201);
+    const { timeline } = await (await api("GET", projectsPath() + "/timeline?version=" + body.changes[0]!.toVersion)).json();
+    return straightCuts((timeline.tracks as Array<{ clips: Clip[] }>).flatMap(t => t.clips)).map(c => c.kind === "media" ? [c.sourceIn, c.sourceOut] : []);
+  };
+  expect(await cut({ start: 15, end: 20 - 1 / fps })).toEqual([[0, 15]]);
+  const whole = await save([{ start: 1 / fps, end: 20 - 1 / fps }]);
+  expect(whole.status).toBe(400);
+  expect((await whole.json()).error.message).toBe("These ranges remove the whole timeline. Retain some footage.");
+  // “I” is all the video opens on.
+  micWords([["I", 0, 2 / fps], ["um,", 1, 1.4], ["think", 6, 6.4]]);
+  expect((await cut({ start: 2 / fps, end: 5 }))[0]).toEqual([0, 2 / fps]);
+});
+
 it("keeps selected and protected sub-frame boundaries intact in persisted dialogue removals", async () => {
   const { base, task } = dialoguePassInParts();
   const range = { start: 5.0005, end: 10.9995 };

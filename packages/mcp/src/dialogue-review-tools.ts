@@ -474,7 +474,7 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
           : snapRangeToCutJoins(baseRange, stops, sliver, sliverBounds);
         const range = met.range;
         const onQuietFrame = join?.status === "unchanged" ? quietFrameNote(move, baseRange) : undefined;
-        const sliverNote = met.snapped.map(s => `The ${s.side} met ${cutStopName(s.to, tlDuration)}: the ${s.gapMs} ms between would have played as a flash.`).join(" ");
+        const sliverNote = met.snapped.filter(s => s.gapMs).map(s => `The ${s.side} met ${cutStopName(s.to, tlDuration)}: the ${s.gapMs} ms between would have played as a flash.`).join(" ");
         const audioNote = [join?.status === "unchanged" ? onQuietFrame : join?.reason, sliverNote].filter(Boolean).join(" ") || undefined;
         let savedRange = range;
         let savedAudioNote = audioNote;

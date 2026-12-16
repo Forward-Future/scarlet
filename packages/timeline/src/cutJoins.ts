@@ -87,13 +87,24 @@ export function timelineCutJoins(tl: Timeline): number[] {
   return joins.sort((a, b) => a - b);
 }
 
+/** Where the main footage starts and ends with none of its own beside it, such as under a graphic that fills the picture. */
+function mainFootageEdges(tl: Timeline): number[] {
+  const track = mainFootage(tl), clips = track ? enabledMediaClips(track, false) : [];
+  return clips.flatMap((c, i) => {
+    const end = c.timelineIn + clipDuration(c), before = clips[i - 1], after = clips[i + 1];
+    return [...(before && c.timelineIn - before.timelineIn - clipDuration(before) <= 0.01 ? [] : [c.timelineIn]), ...(after && after.timelineIn - end <= 0.01 ? [] : [end])];
+  });
+}
+
 /**
- * Where a cut stops rather than a few frames short: the joins earlier cuts made, and the video's own start and end. A
- * cut from the first word played left one frame of the raw recording before the opening line, and one to the last word a
- * quarter of a frame after the closing one, with the presenter's own screen in it (2026-12-16).
+ * Where a cut stops rather than a few frames short: the joins earlier cuts made, the edges of the main footage, and the
+ * video's own start and end. A cut from the first word played left one frame of the raw recording before the opening
+ * line, and one to the last word a quarter of a frame after the closing one, with the presenter's own screen in it (2026-12-16).
  */
 export function cutStops(tl: Timeline): number[] {
-  return [0, ...timelineCutJoins(tl), timelineDuration(tl)];
+  const end = timelineDuration(tl), joins = timelineCutJoins(tl);
+  const known = (at: number) => [0, end, ...joins].some(t => Math.abs(t - at) <= JOIN_DEDUP_SECONDS);
+  return [0, ...[...joins, ...mainFootageEdges(tl).filter(at => !known(at))].sort((a, b) => a - b), end];
 }
 
 /** Where a snapped edge stands now, in words. */
@@ -105,6 +116,7 @@ export interface CutSliverSnap {
   side: "start" | "end";
   from: number;
   to: number;
+  /** 0 when only rounding lay between the two: nothing to tell anyone. */
   gapMs: number;
 }
 

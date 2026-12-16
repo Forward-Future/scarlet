@@ -1206,6 +1206,30 @@ describe("dialogue plan", () => {
     expect(kept).toMatchObject({ outcome: "ready", decisions: [{ start: expect.closeTo(.53, 1), end: expect.closeTo(2.3, 1) }] });
   });
 
+  it("keeps what a clip plays beside a removal, where the transcript stretched the next word over it", async () => {
+    /** The planned range of a cut of one word, with sound where `heard` has it. */
+    const without = async (said: Array<[start: number, end: number, text: string]>, heard: Array<[number, number]>, clips: Take[], word: number) => {
+      const { tl, sources } = laidOut(clips);
+      const stored = said.map(([start, end, text]) => ({ start, end, text })), sounds = heard.map(([start, end]) => ({ start, end }));
+      const level = Array.from({ length: 500 }, (_, i) => sounds.some(v => v.start <= i / 50 && i / 50 < v.end) ? .12 : .001);
+      sources.words = async () => stored;
+      sources.pages = () => [{ mediaId: "mic", start: 0, end: 10, edges: joinEvidence(stored, { from: 0, to: 10, peaks: level, rms: level, speechActivity: sounds }) }];
+      const plan = await planDialogueCuts({ tl, localPauses: false, cuts: [cut({ mediaId: "mic", fromWord: word, toWord: word })] }, sources);
+      if (plan.outcome !== "ready") throw new Error(plan.outcome);
+      return plan.decisions[0]!;
+    };
+    // “The company” was started over, and its first take is cut: the clip starts at 3.9 s, before “The company said, um”.
+    // The transcript has the opening once, on the first take, with “said,” drawn out over the second.
+    const again: Parameters<typeof without>[0] = [[.5, .9, "The"], [1, 1.4, "company"], [1.5, 5.3, "said,"], [5.5, 5.8, "um,"], [6.1, 6.4, "the"], [6.45, 6.8, "new"], [6.85, 7.3, "model"]];
+    const heard: Array<[number, number]> = [[.5, .92], [1, 1.42], [4, 4.35], [4.4, 4.85], [4.95, 5.35], [5.5, 5.85], [6.1, 6.42], [6.45, 6.82], [6.85, 7.32]];
+    const um = await without(again, heard, [take(3.9, 10, 0)], 3);
+    expect(um.start).toBeGreaterThanOrEqual(5.35 - 3.9 - .01);
+    expect(um.end).toBeLessThanOrEqual(6.1 - 3.9 + .01);
+    // The last word, drawn out past the end of its clip.
+    const last = await without([[5, 5.4, "and"], [5.5, 5.8, "um,"], [6, 9, "ship."]], [[5, 5.42], [5.5, 5.82], [6, 6.5]], [take(4.8, 7, 0)], 1);
+    expect(last.end).toBeLessThanOrEqual(6 - 4.8 + .01);
+  });
+
   it("meets the start and the end of the video that a cut stops a few frames short of", async () => {
     const { tl, sources } = laidOut([take(0, 5, 0)]);
     const { plan, line } = await whenSaved(planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: .05, end: 1.6 })] }, sources));
@@ -1214,6 +1238,42 @@ describe("dialogue plan", () => {
     const last = await whenSaved(planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: 3, end: 4.95 })] }, sources));
     expect(last.plan.decisions[0]).toMatchObject({ end: 5 });
     expect(last.line!.evidence).toContain("The end met the end of the video: the 50 ms between would have played as a flash.");
+  });
+
+  it("leaves a word said in those few frames at the start or the end", async () => {
+    const { tl, sources } = laidOut([take(0, 5, 0)]);
+    sources.words = async () => [{ start: .01, end: .08, text: "I" }, ...words, { start: 4.93, end: 4.99, text: "so" }];
+    const plan = await planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: .09, end: 1.6 }), cut({ start: 3, end: 4.92 })] }, sources);
+    expect(plan).toMatchObject({ outcome: "ready", decisions: [{ start: .09 }, { end: 4.92 }] });
+  });
+
+  it("says nothing of an edge that only rounding kept from the end of the video", async () => {
+    const { tl, sources } = laidOut([take(0, 5, 0)]);
+    const { plan, line } = await whenSaved(planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: 3, end: 4.9997 })] }, sources));
+    expect(plan.decisions[0]).toMatchObject({ end: 5 });
+    expect(line?.evidence ?? "").not.toContain("flash");
+  });
+
+  it("takes what is left of the same footage along when a removal reaches the last sound or the first", async () => {
+    /** A cut of one word with the microphone on `mic`, and `picture` on the video track. */
+    const without = async (word: number, mic: [from: number, to: number, at: number], picture: Array<[id: string, from: number, to: number, at: number]>) => {
+      const { tl, sources } = laidOut([take(...mic)]), project = await sources.project();
+      project.media.push({ id: "cam", kind: "video", name: "Camera", path: "cam.mp4", hasAudio: false }, { id: "card", kind: "graphic", name: "Card", path: "card.mov", hasAudio: false });
+      sources.project = async () => project;
+      tl.tracks[0]!.clips = picture.map(([id, from, to, at]) => makeMediaClip(id, from, to, at));
+      return whenSaved(planDialogueCuts({ tl, localPauses: false, cuts: [cut({ mediaId: "mic", fromWord: word, toWord: word })] }, sources));
+    };
+    // The camera was stopped 0.3 s after the microphone.
+    const last = await without(2, [0, 5, 0], [["cam", 0, 5.3, 0]]);
+    expect(last.plan.decisions[0]).toMatchObject({ end: 5.3 });
+    expect(last.line!.evidence).toContain("The end went on to the end of the video: only 0.30 s of the same footage, with no sound, was left there.");
+    // And started 0.3 s before it.
+    const first = await without(0, [.5, 5, .3], [["cam", 0, 4.8, 0]]);
+    expect(first.plan.decisions[0]).toMatchObject({ start: 0 });
+    expect(first.line!.evidence).toContain("The start went back to the start of the video");
+    // A card that comes on there or holds past the voice stays, and so does footage that runs on for longer.
+    for (const picture of [[["cam", 0, 5, 0], ["card", 0, 4, 5]], [["cam", 0, 3, 0], ["card", 0, 2.3, 3]], [["cam", 0, 7, 0]]] as Parameters<typeof without>[2][])
+      expect((await without(2, [0, 5, 0], picture)).plan.decisions[0]).toMatchObject({ end: 5 });
   });
 
   it("keeps a removal of the edit's last words inside an edit that ends between two milliseconds", async () => {

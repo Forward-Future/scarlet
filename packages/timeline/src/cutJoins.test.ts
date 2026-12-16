@@ -34,6 +34,17 @@ describe("cutStops", () => {
     const met = snapRangeToCutJoins({ start: 1 / NTSC, end: 300 / NTSC }, cutStops(tl), cutSliverLimit(NTSC), { min: 0, max: end });
     expect(met).toMatchObject({ range: { start: 0, end }, snapped: [{ side: "start", gapMs: 33 }, { side: "end", gapMs: 8 }] });
   });
+
+  it("counts where the main footage starts and ends under a graphic on another track", () => {
+    const tl = timelineWithTracks([
+      { ...makeTrack("video", "V1", "v1"), clips: [makeMediaClip("med", 0, 5, 1), makeMediaClip("med", 8, 11, 8)] },
+      { ...makeTrack("video", "V2", "v2"), clips: [makeMediaClip("card", 0, 2, 6), makeMediaClip("outro", 0, 3, 11)] },
+    ]);
+    expect(cutStops(tl)).toEqual([0, 1, 6, 8, 11, 14]);
+    // Two pieces with nothing cut between them aren't a stop.
+    tl.tracks[0]!.clips = [makeMediaClip("med", 0, 5, 0), makeMediaClip("med", 5, 14, 5)];
+    expect(cutStops(tl)).toEqual([0, 14]);
+  });
 });
 
 describe("timelineCutJoins", () => {

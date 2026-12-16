@@ -240,6 +240,10 @@ export async function adjustDecisionEdges(
   // left 2-frame slivers beside earlier cuts (2026-11-30). The edge goes on to the join, and the gate says so. So does
   // one that stops as far short of the video's own start or end.
   const stops = cutStops(tl), ends = stops.at(-1)!;
+  // A word said in those few frames at the very start or end stays, however short it is: it is what the video opens or closes on.
+  const reads = (range: TimeRange) => timelineWordsNear(tl, project, range, mediaId => sources.words(mediaId, undefined, false), 0);
+  const lone = [...(decisions.some(d => d.start > 1e-6 && d.start <= sliver) ? await reads({ start: 0, end: sliver }) : []),
+    ...(decisions.some(d => ends - d.end > 1e-6 && ends - d.end <= sliver) ? await reads({ start: ends - sliver, end: ends }) : [])];
   const decisionReach = (d: PlannedDecision) => ({ start: Math.min(d.start, d.originalRange?.start ?? d.start), end: Math.max(d.end, d.originalRange?.end ?? d.end) });
   decisions.forEach((d, i) => {
     const c = removals[i]!;
@@ -249,6 +253,7 @@ export async function adjustDecisionEdges(
       sliver,
       { min: scope.start, max: scope.end },
       reach => kept.some(k => k.start < reach.end - 1e-9 && k.end > reach.start + 1e-9)
+        || ((reach.start <= 1e-6 || reach.end >= ends - 1e-6) && lone.some(w => w.at >= reach.start && w.at < reach.end))
         || decisions.some((o, k) => {
           if (k === i) return false;
           const other = decisionReach(o);
@@ -260,6 +265,7 @@ export async function adjustDecisionEdges(
     d.end = range.end;
     if (d.originalRange) d.originalRange = { start: Math.min(d.originalRange.start, d.start), end: Math.max(d.originalRange.end, d.end) };
     for (const s of snapped) {
+      if (!s.gapMs) continue;
       report.push({ cut: c.input, kind: c.kind, ...(c.words && { words: c.words }), asked: c.decision, outcome: d.review ? "review" : "cut", range: [r2(d.start), r2(d.end)],
         evidence: `The ${s.side} met ${cutStopName(s.to, ends)}: the ${s.gapMs} ms between would have played as a flash.` });
     }

@@ -92,6 +92,7 @@ function whyConfidentCutsWait(ctx: Ctx, sourceTask: Task | null | undefined, bra
   return undefined;
 }
 
+const WHOLE_TIMELINE = "These ranges remove the whole timeline. Retain some footage.";
 /** Refuse a plan whose ranges can't be cut from a timeline of `duration` seconds. */
 function assertCutRanges(cuts: readonly TimeRange[], duration: number): void {
   const sorted = [...cuts].sort((a, b) => a.start - b.start);
@@ -102,7 +103,7 @@ function assertCutRanges(cuts: readonly TimeRange[], duration: number): void {
   if (empty) throw badRequest("invalid_cuts", `The range ${span(empty)} is empty. Give each range an end after its start.`);
   if (past) throw badRequest("invalid_cuts", `The range ${span(past)} runs past the end of the timeline at ${duration.toFixed(2)} s.`);
   if (second > 0) throw badRequest("invalid_cuts", `The ranges ${span(sorted[second - 1]!)} and ${span(sorted[second]!)} overlap. End the first where the second starts, or merge them.`);
-  if (sorted.reduce((n, c) => n + c.end - c.start, 0) >= duration - 1e-7) throw badRequest("invalid_cuts", "These ranges remove the whole timeline. Retain some footage.");
+  if (sorted.reduce((n, c) => n + c.end - c.start, 0) >= duration - 1e-7) throw badRequest("invalid_cuts", WHOLE_TIMELINE);
 }
 
 /** Check the version being saved, after any rebase. A word belongs to the range containing its midpoint,
@@ -528,7 +529,10 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
     const onFrames = aligned.onFrames;
     const pauses = cuts.filter(c => c.submitted && c.kind === "pause");
     const sliver = cutSliverLimit(fps);
-    const wordsIn = pauseWords(ctx, projectId, headTimeline, pauses, sliver);
+    // The first and last words of the video too, where another cut stops a few frames from either: one said there stays.
+    const nearEnds = cuts.filter(c => c.submitted && c.kind !== "pause").flatMap(c => [
+      ...(c.start > 1e-6 && c.start <= sliver ? [{ start: 0, end: c.start }] : []), ...(duration - c.end > 1e-6 && duration - c.end <= sliver ? [{ start: c.end, end: duration }] : [])]);
+    const wordsIn = pauseWords(ctx, projectId, headTimeline, [...pauses, ...nearEnds].sort((a, b) => a.start - b.start), sliver);
     const wordIn = (start: number, end: number) => wordsIn(start, end)[0];
     // Close any 1–3 frame slivers between adjacent cuts (including newly submitted cuts beside carried cuts)
     // and between submitted cuts and existing joins on the target version, or its start and end, without crossing
@@ -631,20 +635,23 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
           sliver,
           { min, max },
           reach => kept.some(k => k.start < reach.end - 1e-9 && k.end > reach.start + 1e-9)
-            || (c.kind === "pause" && !!wordIn(reach.start, reach.end))
+            || ((c.kind === "pause" || reach.start <= 1e-6 || reach.end >= duration - 1e-6) && !!wordIn(reach.start, reach.end))
             || cuts.some((o, k) => k !== i && o.originalRange && o.originalRange.start < reach.end - 1e-9 && o.originalRange.end > reach.start + 1e-9),
         );
         if (!snapped.length) continue;
         const start = snapped.some(s => s.side === "start") ? Math.max(min, onFrame(range.start, fps)) : c.start;
-        const end = snapped.some(s => s.side === "end") ? Math.min(max, onFrame(range.end, fps)) : c.end;
+        // The video can end between two frames, and what is left after the frame before would still play.
+        const end = snapped.some(s => s.side === "end") ? (range.end >= duration - 1e-6 ? range.end : Math.min(max, onFrame(range.end, fps))) : c.end;
         const candidate = [...cuts];
         candidate[i] = widened(c, start, end);
         if (!wouldMergeProtected(candidate) && originalValid(candidate)) {
           cuts = candidate;
-          for (const s of snapped) because(i, `Its ${s.side} moved ${s.gapMs} ms ${s.side === "start" ? "earlier" : "later"} onto ${cutStopName(s.to, duration)}, so the footage between doesn't play as a flash.`);
+          for (const s of snapped) if (s.gapMs) because(i, `Its ${s.side} moved ${s.gapMs} ms ${s.side === "start" ? "earlier" : "later"} onto ${cutStopName(s.to, duration)}, so the footage between doesn't play as a flash.`);
         }
       }
     }
+    // The edges moved outward, so what was asked for left something and what is saved may not.
+    if (cuts.reduce((n, c) => n + c.end - c.start, 0) >= duration - 1e-7) throw badRequest("invalid_cuts", WHOLE_TIMELINE);
     const slivers = [...widenedWhy].flatMap(([i, why]) => {
       const c = cuts[i]!, was = unwidened[i]!;
       if (Math.abs(c.start - was.start) < 1e-6 && Math.abs(c.end - was.end) < 1e-6) return [];
