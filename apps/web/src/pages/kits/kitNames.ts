@@ -10,8 +10,8 @@ export const kinds: Record<KitKind, { one: string; many: string }> = {
 export const preferenceNames: Record<KitPreference, string> = {
   defaultStyle: "Default style",
   talkingToYou: "Talking to you",
-  checkIn: "Ask me to check",
-  learningChecks: "Offer rules",
+  checkIn: "Checking with you",
+  learningChecks: "Learnings",
   taskModels: "Task models",
 };
 

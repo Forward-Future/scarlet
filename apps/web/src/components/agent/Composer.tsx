@@ -965,7 +965,6 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
           with one press. Its × makes the message a new edit instead, as the Answer tag's did. */}
       {asked && <div className="composer-ask" role="group" aria-label="Scarlet’s question">
         <div className="composer-ask-head">
-          <span className="composer-ask-dot" aria-hidden />
           <span className="composer-ask-label">
             {askedSubject ? <>Scarlet asks about {askedSubject.onOpen
               ? <button type="button"

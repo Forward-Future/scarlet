@@ -7,6 +7,7 @@ import { isComposing } from "../../lib/hotkeys";
 import { useProjectStore } from "../../stores/project";
 import { useSkillsStore } from "../../stores/skills";
 import { useAgentAvailability } from "../agent/AgentChip";
+import { skillDisplayLabel } from "../agent/skillSuggestions";
 import { Icon } from "../ui/primitives";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
 
@@ -112,8 +113,8 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
   // The rule is saved by the model chosen now, not the one the request it came from ran on.
   const { effective, missing, unavailableReason } = useAgentAvailability("project");
   // Skills are listed by name, as they are everywhere else. The suggested one stays on offer even if it was switched off since.
-  const options = skills.filter(s => s.enabled || s.id === learning.skillId).sort((a, b) => a.name.localeCompare(b.name))
-    .map(s => ({ value: s.id, label: s.name }));
+  const options = skills.filter(s => s.enabled || s.id === learning.skillId)
+    .map(s => ({ value: s.id, label: skillDisplayLabel(s) })).sort((a, b) => a.label.localeCompare(b.label));
   const chosen = options.some(o => o.value === skillId) ? skillId : learning.skillId;
 
   // Clicking the rule turns it into a line the editor rewords in place. Enter or a press elsewhere keeps the new

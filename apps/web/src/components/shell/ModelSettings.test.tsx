@@ -275,10 +275,9 @@ it("renders each model on one line and places disabled models below active ones"
     expect(labels()).toEqual(["Fable 5.2", "Haiku 5.5", "Opus 5.5", "Sonnet 5.5"]);
     expect([...container.querySelectorAll("h4")].map(h => h.textContent)).toEqual(["Models", "Hidden· 2"]);
 
-    // Label and raw model id share a single flex row.
-    const textRow = rows()[0]!.querySelector("div")!;
-    expect(textRow.className).toContain("flex");
-    expect([...textRow.children].map(el => el.textContent)).toEqual(["Fable 5.2", "fable[1m]"]);
+    // A row is the model's name. Its raw id is on hover.
+    expect(rows()[0]!.textContent).toBe("Fable 5.2");
+    expect(rows()[0]!.querySelector("span[title]")?.getAttribute("title")).toBe("fable[1m]");
 
     // Turning off an active model moves it below the remaining active models.
     await act(() => toggle("Fable 5.2").click());
