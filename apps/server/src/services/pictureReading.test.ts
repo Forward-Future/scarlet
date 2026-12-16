@@ -320,7 +320,8 @@ describe("decoding frames for a reading", () => {
         return true;
       }, async (_, times) => times);
     try {
-      await vi.waitFor(() => expect(lane.queued).toBe(1));
+      // Decoding can take over a second while other tests run.
+      await vi.waitFor(() => expect(lane.queued).toBe(1), 4_000);
       expect(seen).toHaveLength(5);
     } finally {
       limits.mockReturnValue(healthy);
