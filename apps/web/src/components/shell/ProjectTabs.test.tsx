@@ -136,6 +136,19 @@ it("reorders with the pointer, suppresses the following click, and cancels an in
   expect(onReorder).toHaveBeenCalledTimes(1);
 });
 
+it("reserves tab and plus menu spinners for active edits while keeping media details and review counts", async () => {
+  const media: ProjectTab = { ...first, activity: [{ kind: "transcribing" }] };
+  const linked: ProjectTab = { ...extra, device: "studio", pendingChanges: 13, activity: [{ kind: "caching" }, { kind: "importing" }] };
+  await render({ tabs: [media, paused], available: [linked, second] });
+  expect(tabs()[0]!.querySelector('[data-state="working"]')).toBeNull();
+  expect(tabs()[0]!.getAttribute("aria-description")).toBe("Transcribing · 2 to review");
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!.click());
+  const items = document.querySelectorAll('[role="menuitem"]');
+  expect(items[2]!.querySelector('[data-state="working"]')).toBeNull();
+  expect(items[2]!.querySelector(".project-tab-review")?.textContent).toBe("13");
+  expect(items[3]!.querySelector('[data-state="working"]')).toBeTruthy();
+});
+
 it("opens a project from the keyboard menu, skipping open and offline choices, and links back to Projects", async () => {
   const { onSelect, onProjects } = await render();
   const open = container.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!;
