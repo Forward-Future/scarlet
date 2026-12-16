@@ -200,7 +200,7 @@ async function releaseCancelled(saved: PendingExport, renders?: Render[]) {
 
 async function run(projectId: string, file: ExportFile, context: string, version: string, project?: ProjectData, resumed?: Render, restored?: PendingExport, device = restored?.device ?? activeDevice) {
   const key = exportJobKey(projectId, device);
-  // A reload can return to the library or a different computer. Never send a retry there.
+  // The window can go on to the library or a different computer. Never send a retry there.
   const engine = () => device === activeDevice ? api : clientForDevice(device);
   // Recovery can start in the library, before opening the project restores its last saved video.
   const prior = useExports.getState().jobs[key] ?? previousLinkedResult(device, projectId);
@@ -331,8 +331,8 @@ async function run(projectId: string, file: ExportFile, context: string, version
       update({ phase: file.includeProcessedAudio ? "rendering" : "saving", remainingSeconds: undefined });
       // The timeline files link the copies where the folder will be, so the engine is told where that is.
       const { files, staging } = file.includeProcessedAudio
-        ? await api.handoff(projectId, version, path!, true, wait.signal)
-        : await api.handoff(projectId, version, path!);
+        ? await engine().handoff(projectId, version, path!, true, wait.signal)
+        : await engine().handoff(projectId, version, path!);
       handoffStaging = staging;
       if (cancelled) return;
       if (file.includeProcessedAudio) update({ phase: "saving" });
@@ -344,18 +344,18 @@ async function run(projectId: string, file: ExportFile, context: string, version
     let url: () => string;
     // Waits until the engine answers again.
     let engineBack = async () => {
-      while (!cancelled && !await api.me().then(() => true, err => { if (unreachable(err)) return false; return true; })) {
+      while (!cancelled && !await engine().me().then(() => true, err => { if (unreachable(err)) return false; return true; })) {
         await new Promise(resolve => setTimeout(resolve, 1000));
       }
     };
     if (file.format === "otio") {
-      url = () => api.otioUrl(projectId, version);
+      url = () => engine().otioUrl(projectId, version);
     } else if (file.format === "srt" || file.format === "vtt") {
       const captions = {
         ...(file.trackId ? { trackId: file.trackId } : {}),
         ...(file.video.range ? { start: file.video.range.start, end: file.video.range.end } : {}),
       };
-      url = () => file.format === "srt" ? api.srtUrl(projectId, version, captions) : api.vttUrl(projectId, version, captions);
+      url = () => file.format === "srt" ? engine().srtUrl(projectId, version, captions) : engine().vttUrl(projectId, version, captions);
     } else {
       if (!restored && !resumed) update({ phase: "rendering", waiting: true });
       if (!restored && !resumed && !onHost) await desktop.keepVideoExport(ticket);

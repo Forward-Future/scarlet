@@ -1,6 +1,5 @@
 import { isPlayableMedia, type MediaAsset } from "@scarlet/timeline";
-import { api, activeDevice } from "./client";
-import { deviceCall } from "./linkedDevices";
+import { localApi } from "./client";
 import { isLink } from "./pendingImports";
 
 const importChecks = new Map<string, (fraction: number) => void>();
@@ -9,18 +8,17 @@ export function reportImportCheck(importId: string, fraction: number) {
   importChecks.get(importId)?.(fraction);
 }
 
+/** Copies or downloads a file into one of this computer's projects. Another computer's are sent theirs (lib/linkedDevices.ts). */
 export async function importLocalFile(projectId: string, path: string, onCheck: (fraction: number) => void, importId: string = crypto.randomUUID(), deferFormat = false, signal?: AbortSignal, folder?: string) {
   importChecks.set(importId, onCheck);
-  const progress = activeDevice && !isLink(path) ? window.setInterval(() => {
-    void deviceCall<{fraction:number}>("/progress/"+importId).then(({fraction})=>{if(fraction>0) importChecks.get(importId)?.(fraction);}).catch(()=>{});
-  },500) : undefined;
+  // A file's turn can come while a tab shows another computer's project.
+  const client = localApi();
   try {
     // A link downloads; a path is copied and reports its progress.
     const source = isLink(path) ? { url: path, importId } : { path, importId };
     const request = { ...source, ...(folder && { folder }), ...(deferFormat && { deferFormat }) };
-    return (await (signal ? api.importMedia(projectId, request, signal) : api.importMedia(projectId, request))).media;
+    return (await (signal ? client.importMedia(projectId, request, signal) : client.importMedia(projectId, request))).media;
   } finally {
-    window.clearInterval(progress);
     importChecks.delete(importId);
   }
 }

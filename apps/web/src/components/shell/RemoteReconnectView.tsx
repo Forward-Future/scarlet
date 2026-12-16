@@ -29,7 +29,7 @@ export interface RemoteReconnectViewProps {
 }
 
 /** A project that is only being read shows no card for this long: its computer is there, and nothing was lost. */
-const CARD_AFTER_MS = 2500;
+export const CARD_AFTER_MS = 2500;
 /** When the wait on screen began. The window's own wait for the engine and the project's are one wait. */
 let waitingSince: number | undefined;
 

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
-import { flushSaves, nativePreferenceWriter, onFlushSaves, trackSave } from "./pendingSaves";
+import { flushSaves, nativePreferenceWriter, onFlushSaves, savesSettled, trackSave } from "./pendingSaves";
 
 function deferred() {
   let resolve!: () => void;
@@ -68,4 +68,18 @@ it("ignores superseded failures and never retries an older snapshot over a new c
   expect(flushSaves(true)).toBe("saving");
   await vi.waitFor(() => expect(flushSaves(false)).toBe("ready"));
   expect(write.mock.calls).toEqual([["old"], ["new"], ["changed again"], ["last choice"]]);
+});
+
+it("waits for the saves on their way and the ones they begin, but no longer than it was given", async () => {
+  expect(await savesSettled(1000)).toBe(true);
+  const first = deferred(), last = deferred();
+  trackSave(first.promise.then(() => trackSave(last.promise)));
+  let settled: boolean | undefined;
+  void savesSettled(60_000).then(done => { settled = done; });
+  first.resolve();
+  await first.promise;
+  expect(await savesSettled(5)).toBe(false);
+  expect(settled).toBeUndefined();
+  last.resolve();
+  await vi.waitFor(() => expect(settled).toBe(true));
 });

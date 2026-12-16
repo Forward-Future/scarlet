@@ -10,8 +10,8 @@ function warnOnce(event: "draft-not-saved" | "draft-unreadable", err: unknown) {
 }
 
 /** Each project keeps its own: rewording a request in one project leaves the words kept for another as they are. */
-const LEGACY_REWORDING_KEY = draftStorageKey("scarlet.rewording.v1");
-const rewordingKey = (projectId: string) => `${LEGACY_REWORDING_KEY}:${projectId}`;
+const legacyRewordingKey = () => draftStorageKey("scarlet.rewording.v1");
+const rewordingKey = (projectId: string) => `${legacyRewordingKey()}:${projectId}`;
 function readRewording(key: string, projectId: string): { id: string; text: string } | undefined {
   const saved = JSON.parse(readDraftValue(key) ?? "null") as { projectId?: unknown; id?: unknown; text?: unknown } | null;
   return saved && saved.projectId === projectId && typeof saved.id === "string" && typeof saved.text === "string" ? { id: saved.id, text: saved.text } : undefined;
@@ -20,7 +20,7 @@ function readRewording(key: string, projectId: string): { id: string; text: stri
 export function savedRewording(projectId: string): { id: string; text: string } | undefined {
   try {
     // Words kept before each project had its own slot are in the one slot all projects shared.
-    return readRewording(rewordingKey(projectId), projectId) ?? readRewording(LEGACY_REWORDING_KEY, projectId);
+    return readRewording(rewordingKey(projectId), projectId) ?? readRewording(legacyRewordingKey(), projectId);
   } catch (err) {
     warnOnce("draft-unreadable", err);
     return undefined;
@@ -30,6 +30,6 @@ export function saveRewording(projectId: string, rewording: { id: string; text: 
   try {
     saveDraftValue(rewordingKey(projectId), rewording ? JSON.stringify({ projectId, ...rewording }) : null);
     // The shared slot is this project's no longer: its words are in the project's own now, or done with.
-    if (readRewording(LEGACY_REWORDING_KEY, projectId)) saveDraftValue(LEGACY_REWORDING_KEY, null);
+    if (readRewording(legacyRewordingKey(), projectId)) saveDraftValue(legacyRewordingKey(), null);
   } catch (err) { warnOnce("draft-not-saved", err); /* Without storage the words last for this session only. */ }
 }

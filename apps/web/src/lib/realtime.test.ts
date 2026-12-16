@@ -8,7 +8,7 @@ import { useSkillsStore } from "../stores/skills";
 import { useUiStore } from "../stores/ui";
 import { startAppLog, stopAppLog } from "./appLog";
 import { showThisComputer, useLinkedProjectCatalog } from "../stores/computerScope";
-import { dispatchWsEvent, followThisComputer, leaveProject, reconnectRealtime, startRealtime, subscribeProject } from "./realtime";
+import { dispatchWsEvent, followThisComputer, leaveProject, moveRealtime, reconnectRealtime, startRealtime, subscribeProject } from "./realtime";
 import { importLocalFile } from "./upload";
 
 /** A socket the test opens and drops by hand. */
@@ -516,4 +516,19 @@ it("refreshes local settings only after media preference approval, not on every 
   dispatchWsEvent({ type: "media_import_access.updated", preferencesChanged: true });
   expect(refresh).toHaveBeenCalledOnce();
   expect(load).toHaveBeenCalledOnce();
+});
+
+it("opens another computer's connection as a first one, with nothing missed to read again", () => {
+  const reconnected = vi.fn();
+  window.addEventListener("scarlet:reconnected", reconnected);
+  onTestFinished(() => window.removeEventListener("scarlet:reconnected", reconnected));
+  stop = startRealtime();
+  const first = latest();
+  first.open();
+  moveRealtime();
+  expect(first.readyState).toBe(3);
+  expect(latest()).not.toBe(first);
+  latest().open();
+  expect(status()).toBe("open");
+  expect(reconnected).not.toHaveBeenCalled();
 });
