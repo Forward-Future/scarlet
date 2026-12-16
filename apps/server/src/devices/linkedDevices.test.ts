@@ -864,6 +864,114 @@ it("rejects remote paths, third-party destinations and videos no longer availabl
   expect(studio.links.sends.list()).toEqual([]);
 });
 
+it("lets a linked computer pull videos directly from a third same-account computer, with progress and controls", async () => {
+  const { laptop, studio, account } = await paired();
+  const { ffmpeg } = await import("../render/ffmpeg.js");
+  const spark = await machine("Spark", account, "editor", "server");
+  await spark.links.signIn();
+  await linked(laptop.links, spark.links);
+  await linked(studio.links, spark.links);
+
+  const { project } = await studio.client.createProject({ name: "Remote cut" });
+  const { project: shoot } = await spark.client.createProject({ name: "Spark shoot" });
+  const path = join(spark.root, "camera.mp4");
+  await ffmpeg(["-f", "lavfi", "-i", "color=green:size=160x90:d=1", "-c:v", "libx264", "-y", path]);
+  spark.ctx.repos.projects.putMedia(shoot.id, {
+    id: "med_spark", name: "SparkCam.mp4", path, kind: "video", storage: "linked",
+  }, "ready");
+
+  // Reject invalid same-device requests, fourth-hop destination chaining, and unknown peers.
+  const importId = crypto.randomUUID();
+  const videos = [{ source: "project" as const, id: "med_spark", importId }];
+  expect((await deviceRequest(laptop, "/receive", "POST", { source: studio.links.id, destination: studio.links.id, projectId: project.id, videos })).status).toBe(400);
+  expect((await deviceRequest(laptop, "/receive", "POST", { source: laptop.links.id, destination: studio.links.id, projectId: project.id, videos })).status).toBe(400);
+  expect((await laptop.links.request(studio.links.id, "/videos/receive", jsonRequest({
+    source: spark.links.id, destination: spark.links.id, projectId: project.id, videos,
+  }))).status).toBe(400);
+
+  // Older destination computer returning 403 maps to an update prompt.
+  const rawRequest = laptop.links.request.bind(laptop.links);
+  const older = vi.spyOn(laptop.links, "request").mockImplementation((id, p, ...args) =>
+    id === studio.links.id && p === "/videos/receive"
+      ? Promise.resolve(new Response(null, { status: 403 }))
+      : rawRequest(id, p, ...args));
+  const upgrade = await deviceRequest(laptop, "/receive", "POST", { source: spark.links.id, destination: studio.links.id, projectId: project.id, videos });
+  expect(upgrade.status).toBe(409);
+  expect(await upgrade.json()).toMatchObject({ error: { code: "update_required", message: expect.stringContaining("Mac Studio") } });
+  older.mockRestore();
+
+  // Hold the upload open briefly so laptop can observe, pause, resume and cancel the third-party transfer.
+  const receive = studio.links.incomingSends.receive.bind(studio.links.incomingSends);
+  let hold = true;
+  vi.spyOn(studio.links.incomingSends, "receive").mockImplementation((peer, url, req) =>
+    hold && url.pathname.endsWith("/open") ? Promise.resolve(new Response(null, { status: 503 })) : receive(peer, url, req));
+  const body = { source: spark.links.id, destination: studio.links.id, projectId: project.id, videos };
+  const progress = async () => (await (await deviceRequest(laptop, "/sends")).json() as { sends: FileSend[] }).sends;
+
+  expect((await deviceRequest(laptop, "/receive", "POST", body)).status).toBe(202);
+  // Retrying with the same importId is idempotent.
+  expect((await deviceRequest(laptop, "/receive", "POST", body)).status).toBe(202);
+  const sends = await progress();
+  expect(sends).toMatchObject([{
+    source: spark.links.id, destination: studio.links.id, remote: true, projectId: project.id, name: "SparkCam.mp4", files: 1,
+  }]);
+  // The controlling laptop never owns the send itself.
+  expect(laptop.links.sends.list()).toEqual([]);
+  const id = sends[0]!.id;
+  const control = `/receive/${spark.links.id}/${id}?destination=${studio.links.id}`;
+  expect((await deviceRequest(laptop, control, "PUT", { paused: true })).status).toBe(200);
+  expect(await progress()).toMatchObject([{ id, state: "paused" }]);
+  expect((await deviceRequest(laptop, control, "PUT", { paused: false })).status).toBe(200);
+  expect((await progress())[0]?.state).not.toBe("paused");
+  expect((await deviceRequest(laptop, control, "DELETE")).status).toBe(200);
+  expect(await progress()).toEqual([]);
+  expect(spark.links.sends.list()).toEqual([]);
+
+  // Release the hold and verify the video transfers directly from Spark to Studio.
+  hold = false;
+  const deliver = { source: spark.links.id, destination: studio.links.id, projectId: project.id,
+    videos: [{ source: "project" as const, id: "med_spark", importId: crypto.randomUUID() }] };
+  expect((await deviceRequest(laptop, "/receive", "POST", deliver)).status).toBe(202);
+  await vi.waitFor(async () => {
+    expect((await studio.client.media(project.id)).media.map(m => m.name)).toEqual(["SparkCam.mp4"]);
+  }, { timeout: 10_000 });
+  await vi.waitFor(async () => expect(await progress()).toEqual([]), { timeout: 5_000 });
+
+  // Cross-owner tailnet peer cannot trigger or be targeted by a third-party pull.
+  account.tailnetEnabled = true;
+  const guest = await machine("Guest", account, "other");
+  await guest.links.signIn();
+  const studioNode = (await studio.links.view()).tailnetNodeId!;
+  const guestNode = (await guest.links.view()).tailnetNodeId!;
+  await studio.links.setApproval(guestNode, true);
+  await guest.links.setApproval(studioNode, true);
+  await linked(studio.links, guest.links);
+  const laptopNode = (await laptop.links.view()).tailnetNodeId!;
+  await laptop.links.setApproval(guestNode, true);
+  await guest.links.setApproval(laptopNode, true);
+  await linked(laptop.links, guest.links);
+  expect((await guest.links.request(studio.links.id, "/videos/receive", jsonRequest({
+    source: spark.links.id, projectId: project.id, videos: [{ source: "project", id: "med_spark", importId: crypto.randomUUID() }],
+  }))).status).toBe(403);
+  const crossSource = await deviceRequest(laptop, "/receive", "POST", {
+    source: guest.links.id, destination: studio.links.id, projectId: project.id,
+    videos: [{ source: "project", id: "med_spark", importId: crypto.randomUUID() }],
+  });
+  expect(crossSource.status).toBe(403);
+
+  // Unknown source on destination surfaces a clear message.
+  const ghost = await machine("Ghost", account, "editor");
+  await ghost.links.signIn();
+  await linked(laptop.links, ghost.links);
+  studio.ctx.db.prepare("DELETE FROM device_peers WHERE id=?").run(ghost.links.id);
+  const missing = await deviceRequest(laptop, "/receive", "POST", {
+    source: ghost.links.id, destination: studio.links.id, projectId: project.id,
+    videos: [{ source: "project", id: "med_spark", importId: crypto.randomUUID() }],
+  });
+  expect(missing.status).toBe(404);
+  expect(await missing.json()).toMatchObject({ error: { code: "device_missing", message: expect.stringContaining("Mac Studio isn’t connected to Ghost") } });
+});
+
 it("saves transferred videos into the peer's default video folder and lets another computer pick and import them after the original project is deleted", async () => {
   const { laptop, studio } = await paired();
   const { ffmpeg } = await import("../render/ffmpeg.js");

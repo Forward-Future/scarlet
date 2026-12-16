@@ -277,11 +277,15 @@ export function MediaPage({ uploads, openId, headerSlot, folderSlot, inDrawer = 
     </div>
   ) : null;
 
-  const canBrowse = !!remoteComputer || onlinePeers.length > 0;
-  const browseLabel = remoteComputer ? `From ${remoteComputer.name}` : "From another computer…";
+  const remoteSources = remoteComputer
+    ? [remoteComputer, ...onlinePeers.filter(peer => peer.id !== remoteComputer.id)]
+    : onlinePeers;
+  const hasOtherPeers = !!remoteComputer && remoteSources.length > 1;
+  const canBrowse = remoteSources.length > 0;
+  const browseLabel = remoteComputer && !hasOtherPeers ? `From ${remoteComputer.name}` : "From another computer…";
   const showHeaderAdd = hasContents || !!localImport || sends.length > 0 || driveActive;
   const browseSize = showHeaderAdd ? 16 : 12;
-  const browseIcon = remoteComputer ? <ComputerIcon device={remoteComputer} size={browseSize} /> : <Icon name="desktop-pc" size={browseSize} />;
+  const browseIcon = remoteComputer && !hasOtherPeers ? <ComputerIcon device={remoteComputer} size={browseSize} /> : <Icon name="desktop-pc" size={browseSize} />;
   const openDrive = () => setDrivePickerProject(current.id);
   const headerControls = (showHeaderAdd || (clips.length === 0 && processing.available)) ? (
     <>
@@ -293,7 +297,7 @@ export function MediaPage({ uploads, openId, headerSlot, folderSlot, inDrawer = 
       )}
       {showHeaderAdd && canBrowse && (
         <TipButton className="btn-icon" disabled={adding} aria-label={browseLabel}
-          tip={remoteComputer ? `Add videos already on ${remoteComputer.name}` : "Add videos from another computer"} onClick={() => setRemotePickerOpen(true)}>
+          tip={remoteComputer && !hasOtherPeers ? `Add videos already on ${remoteComputer.name}` : "Add videos from another computer"} onClick={() => setRemotePickerOpen(true)}>
           {browseIcon}
         </TipButton>
       )}
@@ -492,7 +496,7 @@ export function MediaPage({ uploads, openId, headerSlot, folderSlot, inDrawer = 
           <ImportProgress localImport={localImport} />
         </div>
       )}
-      {sends.map(send => <div key={`${send.source ?? ""}/${send.id}`} className="card mb-3 px-3 py-2.5"><SendProgress send={send} detailed /></div>)}
+      {sends.map(send => <div key={`${send.source ?? ""}/${send.destination}/${send.id}`} className="card mb-3 px-3 py-2.5"><SendProgress send={send} detailed /></div>)}
       <ConnectorProgress key={current.id} projectId={current.id} device={activeDevice} onActiveChange={reportDriveActivity} />
       <InlineError>{processing.error || pickerError || cacheError || relinkError}</InlineError>
       <UploadList items={items} onDismiss={dismiss} />
@@ -540,7 +544,7 @@ export function MediaPage({ uploads, openId, headerSlot, folderSlot, inDrawer = 
           if (!activeDevice && !await requireVideoTools()) return false;
           await connectors(activeDevice).importFiles(current.id, files);
         }} onClose={() => setDrivePickerProject(undefined)} />}
-      {remotePickerOpen && remoteComputer && (
+      {remotePickerOpen && remoteComputer && !hasOtherPeers && (
         <RemoteLibraryModal
           device={remoteComputer}
           client={api}
@@ -549,8 +553,9 @@ export function MediaPage({ uploads, openId, headerSlot, folderSlot, inDrawer = 
           onClose={() => setRemotePickerOpen(false)}
         />
       )}
-      {remotePickerOpen && !activeDevice && (
-        <LinkedVideosModal devices={onlinePeers} projectId={current.id} existingMedia={media} onClose={() => setRemotePickerOpen(false)} />
+      {remotePickerOpen && (!activeDevice || hasOtherPeers) && (
+        <LinkedVideosModal devices={remoteSources} destination={remoteComputer} client={remoteComputer ? api : undefined}
+          project={current.project} projectId={current.id} existingMedia={media} onClose={() => setRemotePickerOpen(false)} />
       )}
       {/* The project's copy is deleted with it, so it asks first, as every press that deletes does. The dialog says why the engine wouldn't. */}
       {removal && <ConfirmDialog open danger onClose={() => setRemoval(null)} title={`Remove “${removal.name}”?`} confirmLabel="Remove"

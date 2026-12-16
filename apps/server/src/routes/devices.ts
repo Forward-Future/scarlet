@@ -18,7 +18,7 @@ import { InstallHost, installServer, ServerAction, ServerStatus } from "../devic
 import { DeviceId, readReply } from "../devices/transport.js";
 import { Id } from "../devices/files.js";
 import { fromLinkedComputer } from "../devices/origin.js";
-import { ReceiveVideos } from "../devices/videoRequests.js";
+import { ReceiveRequest } from "../devices/videoRequests.js";
 import { badRequest, forbidden, HttpError, notFound } from "../errors.js";
 import { AnalysisCache } from "../services/analysisCache.js";
 import { HandoffRequest } from "../services/handoff.js";
@@ -139,16 +139,31 @@ export function deviceRoutes(ctx: Ctx, access: MediaAccess) {
     await next();
   });
   r.post("/receive", async c => {
-    await devices(ctx).videoRequests.start(await jsonBody(c, ReceiveVideos), c.req.raw.signal);
+    const links = devices(ctx);
+    const { destination, ...body } = await jsonBody(c, ReceiveRequest);
+    if (destination && destination !== links.id) await links.videoRequests.startOn(destination, body, c.req.raw.signal);
+    else await links.videoRequests.start(body, c.req.raw.signal);
     return c.json({ ok: true }, 202);
   });
   r.put("/receive/:source/:id", async c => {
+    const links = devices(ctx);
     const { paused } = await jsonBody(c, z.object({ paused: z.boolean() }));
-    await devices(ctx).videoRequests.change(DeviceId.parse(c.req.param("source")), z.string().uuid().parse(c.req.param("id")), c.req.raw.signal, paused);
+    const source = DeviceId.parse(c.req.param("source"));
+    const id = z.string().uuid().parse(c.req.param("id"));
+    const rawDest = c.req.query("destination");
+    const destination = rawDest ? DeviceId.parse(rawDest) : undefined;
+    if (destination && destination !== links.id) await links.videoRequests.changeOn(destination, source, id, c.req.raw.signal, paused);
+    else await links.videoRequests.change(source, id, c.req.raw.signal, paused);
     return c.json({ ok: true });
   });
   r.delete("/receive/:source/:id", async c => {
-    await devices(ctx).videoRequests.change(DeviceId.parse(c.req.param("source")), z.string().uuid().parse(c.req.param("id")), c.req.raw.signal);
+    const links = devices(ctx);
+    const source = DeviceId.parse(c.req.param("source"));
+    const id = z.string().uuid().parse(c.req.param("id"));
+    const rawDest = c.req.query("destination");
+    const destination = rawDest ? DeviceId.parse(rawDest) : undefined;
+    if (destination && destination !== links.id) await links.videoRequests.changeOn(destination, source, id, c.req.raw.signal);
+    else await links.videoRequests.change(source, id, c.req.raw.signal);
     return c.json({ ok: true });
   });
   // Poll transfers in both directions. Local outbound actions don't wait on another computer to reply.
@@ -286,7 +301,10 @@ export function deviceRoutes(ctx: Ctx, access: MediaAccess) {
       const trashed = c.req.method === "DELETE" ? /^\/api\/projects\/([\w-]+)$/.exec(route)?.[1] : undefined;
       const restored = c.req.method === "POST" && /^\/api\/projects\/[\w-]+\/restore$/.test(route);
       links.invalidateCatalog(peer, { trashed, restored });
-      if (trashed) links.sends.cancelProject(peer, trashed);
+      if (trashed) {
+        links.sends.cancelProject(peer, trashed);
+        links.videoRequests.forgetRemoteProject(peer, trashed);
+      }
     }
     return response;
   });

@@ -418,10 +418,11 @@ export function useFileSends(on = true, arrived?: () => void) {
   return sends;
 }
 /** Start, pause, carry on with or cancel a send. Every place that shows them looks again at once. */
-export async function changeFileSend(method: "POST" | "PUT" | "DELETE", id = "", body?: unknown, source?: string) {
+export async function changeFileSend(method: "POST" | "PUT" | "DELETE", id = "", body?: unknown, source?: string, destination?: string) {
   let sends: FileSend[] | undefined;
   try {
-    const path = source ? `/receive/${encodeURIComponent(source)}/${encodeURIComponent(id)}` : "/sends" + (id && "/" + encodeURIComponent(id));
+    const dest = destination ? `?destination=${encodeURIComponent(destination)}` : "";
+    const path = source ? `/receive/${encodeURIComponent(source)}/${encodeURIComponent(id)}${dest}` : "/sends" + (id && "/" + encodeURIComponent(id));
     const reply = await deviceCall<{ sends?: FileSend[] }>(path, method, body);
     if (Array.isArray(reply?.sends)) sends = reply.sends;
   } finally {

@@ -321,6 +321,10 @@ it("preserves incoming transfers on outbound updates and polls again after contr
   expect(fetchState.calls.slice(-2)).toEqual([`DELETE /api/devices/receive/${studio.id}/send_1`, "GET /api/devices/sends"]);
   expect(el.textContent).toBe("b.mov sending");
   expect(arrived).toHaveBeenCalledTimes(1);
+
+  const remote = "33333333-3333-4333-8333-333333333333";
+  await act(async () => changeFileSend("PUT", "send_2", { paused: true }, studio.id, remote));
+  expect(fetchState.calls.at(-2)).toBe(`PUT /api/devices/receive/${studio.id}/send_2?destination=${remote}`);
 });
 
 it("loads local computer identity via /devices/self and keeps its laptop kind after the 5-minute peer cache expires", async () => {

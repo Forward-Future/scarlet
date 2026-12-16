@@ -223,10 +223,11 @@ function previewReason(problem: PreviewProblem, count = 1) {
   }
 }
 
-function RemoteVideoThumb({ client, video, canCheck, onFailure }: {
+function RemoteVideoThumb({ client, video, canCheck, eager, onFailure }: {
   client: ScarletApi;
   video: RemoteVideoItem;
   canCheck?: boolean;
+  eager?: boolean;
   onFailure: (problem: PreviewProblem) => void;
 }) {
   const [loaded, setLoaded] = useState(false);
@@ -263,7 +264,8 @@ function RemoteVideoThumb({ client, video, canCheck, onFailure }: {
   return (
     <span className="remote-video-thumb" aria-hidden="true">
       {!loaded && <Spinner className="absolute size-3" />}
-      <img src={src} alt="" draggable={false} loading="lazy" className={loaded ? undefined : "opacity-0"}
+      <img ref={img => { if (img?.complete && img.naturalWidth > 0 && !loaded) setLoaded(true); }}
+        src={src} alt="" draggable={false} loading={eager ? "eager" : "lazy"} className={loaded ? undefined : "opacity-0"}
         onLoad={() => setLoaded(true)} onError={() => void diagnose()} />
     </span>
   );
@@ -484,7 +486,7 @@ function VideoPicker({
               </button>
             </li>
           ))}
-          {filtered.map(video => {
+          {filtered.map((video, index) => {
             const checked = selectedIds.has(video.id);
             const failure = issue?.video.id === video.id ? issue : undefined;
             const problem = failedPreviews.get(video.id);
@@ -506,7 +508,7 @@ function VideoPicker({
                   />
                   {reason
                     ? <span className="remote-video-thumb" title={reason.detail || reason.label}><Icon name="film" size={14} /></span>
-                    : <RemoteVideoThumb key={reload} client={client} video={video} canCheck={data?.canCheckFolderVideos}
+                    : <RemoteVideoThumb key={reload} client={client} video={video} canCheck={data?.canCheckFolderVideos} eager={index < 6}
                         onFailure={why => setFailedPreviews(prev => new Map(prev).set(video.id, why))} />}
                   <span className="remote-video-info">
                     <span className="remote-video-name" title={video.name}>{video.name}</span>

@@ -9,7 +9,7 @@ import { z } from "zod/v3";
 import { accessToken, resolveToken } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { ensureColumn } from "../db.js";
-import { conflict, forbidden, HttpError, notFound } from "../errors.js";
+import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
 import { detectComputerKind } from "./computerKind.js";
 import { DeviceId, Hello, PeerAgent, forwardHeaders, isClientAbort, readBoundedJson, readReply, send, sendOverAgent } from "./transport.js";
 import { linkedConnectorRoute, markConnectorPeer } from "./connectorAccess.js";
@@ -20,7 +20,7 @@ import { ProjectMoves } from "./moves.js";
 import { FileArrivals } from "./arrivals.js";
 import { IncomingSends } from "./incomingSends.js";
 import { FileSends } from "./sends.js";
-import { VideoRequest, VideoRequests } from "./videoRequests.js";
+import { ReceiveVideos, VideoRequest, VideoRequests } from "./videoRequests.js";
 import { receiveMediaReuse } from "./mediaReuse.js";
 import { DeviceHandoffs } from "./handoff.js";
 import { downloadHostExport, saveOnDevice } from "./export.js";
@@ -467,7 +467,8 @@ export class DeviceLinks {
   /** Project access granted to another owner never grants access to change our model preferences. */
   sameAccount(id: string) {
     const row = this.row(id);
-    return this.signedIn() && !!row && !row.removed && !row.requires_approval;
+    if (!this.signedIn() || !row || row.removed || row.requires_approval) return false;
+    return !this.last.peers.find(p => p.id === row.node)?.requiresApproval;
   }
 
   /** How this computer is currently reaching a linked computer over the link, when known. */
@@ -1250,6 +1251,35 @@ export class DeviceLinks {
       if (!this.sends.requestedBy(id, peerId)) throw notFound("Transfer");
       if (req.method === "DELETE") this.sends.cancel(id);
       else this.sends.pause(id, z.object({ paused: z.boolean() }).parse(await smallJson(req)).paused);
+      return Response.json({ ok: true });
+    }
+    // Another of the editor's own computers can ask this one to pull videos directly from a third same-account computer.
+    if (url.pathname === "/videos/receive" && req.method === "POST") {
+      if (!this.sameAccount(peerId)) throw forbidden();
+      const { source, projectId, videos } = ReceiveVideos.parse(await readBoundedJson(req, 2 * 1024 * 1024));
+      if (source === this.id) throw badRequest("same_device", "Add videos from the project computer directly.");
+      const sourceRow = this.row(source);
+      if (!sourceRow || sourceRow.removed) throw new HttpError(404, "device_missing", `${this.name} isn’t connected to that computer yet.`);
+      if (!this.sameAccount(source)) throw new HttpError(403, "same_account_required", "Only computers on the same account can copy videos between them.");
+      const sends = await this.videoRequests.start({ source, projectId, videos }, req.signal);
+      return Response.json({ ok: true, sends }, { status: 202 });
+    }
+    if (url.pathname === "/videos/receives" && req.method === "GET") {
+      if (!this.sameAccount(peerId)) throw forbidden();
+      return Response.json({ sends: await this.videoRequests.list(false) });
+    }
+    if (url.pathname.startsWith("/videos/receives/") && (req.method === "PUT" || req.method === "DELETE")) {
+      if (!this.sameAccount(peerId)) throw forbidden();
+      const parts = url.pathname.slice("/videos/receives/".length).split("/");
+      if (parts.length !== 2) throw notFound("Transfer");
+      const source = DeviceId.parse(parts[0]);
+      const id = z.string().uuid().parse(parts[1]);
+      const sourceRow = this.row(source);
+      if (sourceRow && !sourceRow.removed && !this.sameAccount(source)) {
+        throw new HttpError(403, "same_account_required", "Only computers on the same account can copy videos between them.");
+      }
+      const paused = req.method === "PUT" ? z.object({ paused: z.boolean() }).parse(await smallJson(req)).paused : undefined;
+      await this.videoRequests.change(source, id, req.signal, paused);
       return Response.json({ ok: true });
     }
     if (url.pathname.startsWith("/send/")) return this.incomingSends.receive(peerId, url, req);

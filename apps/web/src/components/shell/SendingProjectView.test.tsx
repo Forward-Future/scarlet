@@ -133,3 +133,22 @@ it("shows Already there for reused files and Checking… while verifying a match
   expect(second!.querySelector(".is-state")!.textContent).toContain("Checking…");
   expect(second!.querySelector(".sending-card-meta")!.textContent).toBe("Checking on Mac Studio… · 4.00 GB");
 });
+
+it("shows remote-to-remote copies without local frame URLs and forwards source and destination controls", async () => {
+  await show([{
+    ...send,
+    id: "r1",
+    source: "spark",
+    destination: "d1",
+    remote: true,
+    items: [{ name: "remote.mp4", size: 4 * GB, sent: GB, state: "sending" }],
+    files: 1,
+    file: 1,
+  }], []);
+  expect(el.querySelector("h1")!.textContent).toBe("Copying to Mac Studio");
+  expect(cards()[0]!.querySelector("img")).toBeNull();
+  await press("Pause");
+  expect(changeFileSend).toHaveBeenLastCalledWith("PUT", "r1", { paused: true }, "spark", "d1");
+  await press("Cancel");
+  expect(changeFileSend).toHaveBeenLastCalledWith("DELETE", "r1", undefined, "spark", "d1");
+});
