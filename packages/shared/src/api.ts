@@ -725,8 +725,9 @@ export const ServerSettings = z.object({
     .optional(),
   /** How local footage is stored on import: instant clone when free or leave in place (`auto`), always leave in place (`link`), or always copy (`copy`). */
   mediaStorage: MediaStorageMode.default("auto"),
-  /** Additional local folders whose videos are offered when selecting footage from another computer. Scarlet's default video folder is always included. */
+  /** Whether same-account linked computers can browse folders on this computer. Defaults to `computer` when unset. */
   videoBrowsing: z.enum(["off", "folders", "computer"]).optional(),
+  /** Additional local folders whose videos are offered when selecting footage from another computer. Scarlet's default video folder is always included. */
   remoteVideoFolders: z.array(z.string().min(1).max(4096)).max(64).default([]),
   /** Alpha feature switches saved by this computer. */
   alphaFeatures: AlphaFeatures,

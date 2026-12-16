@@ -7,6 +7,6 @@ export function useProjectTransfers() {
   const projectId = useProjectStore(s => s.current?.id);
   const { view: devices } = useDeviceList();
   const sends = useFileSends(!!activeDevice || !!devices?.peers.length)
-    .filter(s => s.projectId === projectId && (s.source ? !activeDevice : s.destination === activeDevice));
+    .filter(s => s.projectId === projectId && (s.source && !s.remote ? !activeDevice : s.destination === activeDevice));
   return { devices, sends };
 }

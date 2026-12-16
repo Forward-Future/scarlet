@@ -1219,6 +1219,96 @@ it("offers From <computer> in an empty remote Media drawer and matches format on
   }
 });
 
+it("lets a remote Media drawer switch to another online linked computer and displays remote-to-remote transfers", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const previous = useProjectStore.getState();
+  const db = buildDb();
+  const project = createProject("Remote cut");
+  const studioId = "22222222-2222-4222-8222-222222222222";
+  const sparkId = "33333333-3333-4333-8333-333333333333";
+  useProjectStore.setState({
+    current: { id: project.id, project, timeline: null, media: [], changes: [], notes: [], renders: [], tasks: [], taskEvents: {}, versions: [] },
+    updateProject: vi.fn().mockResolvedValue(project),
+  });
+  localStorage.setItem(`scarlet.device.${studioId}`, "Mac Studio");
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue(studioId);
+  vi.spyOn(linkedDevices, "useDeviceList").mockReturnValue({
+    view: {
+      state: "on",
+      device: { id: "11111111-1111-4111-8111-111111111111", name: "Laptop" },
+      peers: [
+        { id: studioId, name: "Mac Studio", online: true },
+        { id: sparkId, name: "spark-fd61", online: true },
+      ],
+    },
+    peers: [], refresh: vi.fn(), error: "",
+  });
+  vi.spyOn(linkedDevices, "cachedComputer").mockImplementation(id => ({
+    name: id === sparkId ? "spark-fd61" : "Mac Studio",
+  }));
+  vi.spyOn(linkedDevices, "useFileSends").mockReturnValue([{
+    id: "in_remote", source: sparkId, destination: studioId, remote: true, projectId: project.id,
+    state: "sending", name: "incoming.mp4", file: 1, files: 1, sent: 1, total: 10,
+  }]);
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+  vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+  vi.spyOn(api, "libraryMedia").mockResolvedValue({
+    projects: [{ id: "prj_src", name: "Studio Raw", files: [{ id: "med_s", name: "Studio.mov", kind: "video", duration: 60, storage: "library" }] }],
+  });
+  const importMedia = vi.spyOn(api, "importMedia").mockResolvedValue({
+    media: fixtureVideo({ id: "med_added_s", name: "Studio.mov" }),
+  });
+  const sparkClient = {
+    libraryMedia: vi.fn().mockResolvedValue({
+      canSendVideos: true, projects: [], folderVideos: [{ id: "fv_spark", name: "Spark.mp4", folderName: "Scarlet", size: 5000 }],
+    }),
+    frameUrl: vi.fn((id: string) => `http://spark.test/${id}`),
+    folderVideoFrameUrl: vi.fn((id: string) => `http://spark.test/fv/${id}`),
+  } as unknown as typeof api;
+  vi.spyOn(client, "clientForDevice").mockImplementation(id => id === sparkId ? sparkClient : api);
+  const receive = vi.spyOn(linkedDevices, "deviceCall").mockResolvedValue({ ok: true });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(
+      <MemoryRouter>
+        <MediaPage uploads={{ items: [], dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} onPlay={vi.fn()} />
+      </MemoryRouter>,
+    ));
+    expect(container.textContent).toContain("Receiving incoming.mp4 from spark-fd61");
+    const open = container.querySelector<HTMLButtonElement>('button[aria-label="From another computer…"]')!;
+    expect(open).toBeTruthy();
+    await act(async () => open.click());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    await act(async () => container.querySelector<HTMLInputElement>('.remote-video-row input[type="checkbox"]')!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Videos from"]')!.click());
+    const sparkOpt = [...container.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "spark-fd61")!;
+    await act(async () => sparkOpt.click());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(container.querySelector("dialog[open]")?.textContent).toContain("Studio.mov · Mac Studio");
+    await act(async () => container.querySelector<HTMLInputElement>('.remote-video-row input[type="checkbox"]')!.click());
+    const addBtn = [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === "Add 2 videos")!;
+    await act(async () => addBtn.click());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(importMedia).toHaveBeenCalledWith(project.id, expect.objectContaining({ mediaId: "med_s" }));
+    expect(receive).toHaveBeenCalledWith("/receive", "POST", {
+      source: sparkId, destination: studioId, projectId: project.id,
+      videos: [{ source: "folder", id: "fv_spark", importId: expect.any(String) }],
+    });
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
+    localStorage.clear();
+    useProjectStore.setState(previous, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
 const driveButton = (container: Element) => container.querySelector<HTMLButtonElement>(
   'button[title="Add files from Google Drive"], button[aria-label="Add files from Google Drive"]',
 );

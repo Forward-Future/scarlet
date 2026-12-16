@@ -87,6 +87,7 @@ describe("VideoFoldersSettings", () => {
     await flush();
 
     expect(el.textContent).toContain("Video folders");
+    expect(el.querySelector('[aria-label="Browse from linked computers"]')?.textContent).toBe("Whole computer");
     expect(el.textContent).toContain("Scarlet");
     expect(el.textContent).toContain("Default");
     expect(el.textContent).toContain("Movies › Scarlet");

@@ -703,6 +703,63 @@ it("explains an older source before creating a project and shows its videos afte
   expect(make).not.toHaveBeenCalled();
 });
 
+it("lets a remote project mix its own videos, another linked computer’s videos, and local files, retrying only the failed batch", async () => {
+  const created = createProject("Interview");
+  const studio = mockPeerClient({
+    // The project host itself does not need canSendVideos to add its own videos directly.
+    libraryMedia: vi.fn().mockResolvedValue({ projects: studioLibrary.projects, folderVideos: [] }),
+    createProject: vi.fn().mockResolvedValue({ project: created }),
+    importMedia: vi.fn().mockResolvedValue({ media: { id: "med_1", name: "Interview.mov", kind: "video" } as MediaAsset }),
+  });
+  const mini = mockPeerClient({
+    libraryMedia: vi.fn().mockResolvedValue({
+      canSendVideos: true, projects: [], folderVideos: [{ id: "fv_demo", name: "Demo.mp4", folderName: "Movies", size: 6000 }],
+    }),
+  });
+  vi.spyOn(client, "clientForDevice").mockImplementation(id => id === "studio" ? studio : mini);
+  const receive = vi.spyOn(linkedDevices, "deviceCall")
+    .mockRejectedValueOnce(new Error("Reconnect Mac mini."))
+    .mockResolvedValue({ ok: true });
+  const sendLocal = vi.spyOn(deviceProjects, "addDeviceFiles").mockResolvedValue("");
+  const assign = vi.fn();
+  const prevLocation = window.location;
+  Object.defineProperty(window, "location", { value: { ...prevLocation, assign }, configurable: true });
+  try {
+    localStorage.setItem("scarlet.newProjectDevice", "studio");
+    await showLocalProject(computers, ["/local/Screen.mov"]);
+    // Starts on the chosen Work from computer and offers switching to any other online computer.
+    expect(container.querySelector('[aria-label="Videos from"]')?.textContent).toContain("Mac Studio");
+    await act(async () => firstVideo().click());
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Videos from"]')!.click());
+    const miniOption = [...container.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "Mac mini")!;
+    await act(async () => miniOption.click());
+    await flush();
+    expect(container.textContent).toContain("Interview.mov · Mac Studio");
+    await act(async () => firstVideo().click());
+    expect(container.textContent).toContain("Videos from other computers will be copied to Mac Studio.");
+
+    await act(async () => localButton("Create project").click());
+    expect(container.textContent).toContain("Your project was created. Reconnect Mac mini.");
+    expect(studio.createProject).toHaveBeenCalledOnce();
+    expect(studio.importMedia).toHaveBeenCalledOnce();
+    expect(receive).toHaveBeenCalledExactlyOnceWith("/receive", "POST", {
+      source: "mini", destination: "studio", projectId: created.id,
+      videos: [{ source: "folder", id: "fv_demo", importId: expect.any(String) }],
+    });
+    expect(sendLocal).not.toHaveBeenCalled();
+
+    await act(async () => localButton("Continue").click());
+    expect(studio.createProject).toHaveBeenCalledOnce();
+    expect(studio.importMedia).toHaveBeenCalledOnce();
+    expect(receive).toHaveBeenCalledTimes(2);
+    expect(receive.mock.calls[1]).toEqual(receive.mock.calls[0]);
+    expect(sendLocal).toHaveBeenCalledExactlyOnceWith("studio", created.id, ["/local/Screen.mov"]);
+    expect(assign).toHaveBeenCalledWith(`/p/${created.id}?device=studio&panel=media`);
+  } finally {
+    Object.defineProperty(window, "location", { value: prevLocation, configurable: true });
+  }
+});
+
 it("never silently creates a local project if its chosen host stops responding", async () => {
   localStorage.setItem("scarlet.newProjectDevice", "studio");
   vi.spyOn(client, "clientForDevice").mockReturnValue(mockPeerClient());

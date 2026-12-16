@@ -83,12 +83,12 @@ function itemGlyph(item: FileSendItem, phase: FileSendPhase | undefined) {
 /** The line under a send's bar, what the connection is, and how full the bar is (undefined while it can't say). */
 export function sendStatus(send: FileSend, computer: string) {
   const { state, sent, total, rate } = send;
-  const destination = send.source ? "this device" : computer;
+  const destination = send.remote ? cachedComputer(send.destination).name : (send.source ? "this device" : computer);
   const phase = effectivePhase(send);
   const amount = total ? [pct(Math.min(sent / total, 0.99)), `${fmtBytes(sent)} of ${fmtBytes(total)}`] : [];
   const speed = state === "sending" && phase === "sending" && rate ? fmtRate(rate) : "";
   const eta = speed && rate && total > sent ? remainingTimeLabel((total - sent) / rate) : "";
-  const reusedNote = send.reusedFiles ? `${plural(send.reusedFiles, "file")} already ${send.source ? "here" : "there"}` : "";
+  const reusedNote = send.reusedFiles ? `${plural(send.reusedFiles, "file")} already ${send.source && !send.remote ? "here" : "there"}` : "";
   const route = state === "sending" ? routeInfo(send.route, send.relay) : null;
 
   let parts: string[];
@@ -132,9 +132,11 @@ export function SendProgress({ send, detailed = false }: { send: FileSend; detai
   const [expanded, setExpanded] = useState(false);
   const { state } = send;
   const computer = cachedComputer(send.source ?? send.destination).name;
+  const targetComputer = send.remote ? cachedComputer(send.destination).name : computer;
+  const receivingHere = !!send.source && !send.remote;
   const change = (method: "PUT" | "DELETE", body?: unknown) => {
     setError("");
-    void changeFileSend(method, send.id, body, send.source).catch(e => setError(errorMessage(e)));
+    void changeFileSend(method, send.id, body, send.source, ...(send.remote ? [send.destination] : [])).catch(e => setError(errorMessage(e)));
   };
 
   const { statusParts, route, barValue, phase } = sendStatus(send, computer);
@@ -189,7 +191,7 @@ export function SendProgress({ send, detailed = false }: { send: FileSend; detai
               <li key={`${idx}-${item.name}`} className={`file-send-item is-${item.state}${active ? " is-current" : ""}`}>
                 {itemGlyph(item, phase)}
                 <span className="file-send-item-name" title={item.name}>{item.name}</span>
-                <span className="file-send-item-meta" title={item.error}>{itemMeta(item, phase, computer, !!send.source)}</span>
+                <span className="file-send-item-meta" title={item.error}>{itemMeta(item, phase, targetComputer, receivingHere)}</span>
               </li>
             );
           })}
