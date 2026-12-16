@@ -170,16 +170,34 @@ async function greyRows(file: string, width: number, from: number, to: number, s
 
 /** How far apart the shades of a plain stretch can be, of 255. */
 const PLAIN = 24;
-/** Whether nothing is printed in part of a picture: it is all one shade, or past the picture's own edge. */
+/**
+ * Whether nothing is printed in part of a picture: it is all one shade, or past the picture's own edge. The upright lines
+ * of a table are no print: a highlight ran on from a table's first word over a row of empty cells, and each line between
+ * them passed for something it could be on (2026-12-16). A line or a filled cell goes on above and below the part, as far
+ * again as it is tall; a letter, an emoji or a blacked-out word doesn't.
+ */
 export async function plainPart(file: string, { width, height }: { width: number; height: number }, [left, top, right, bottom]: Readonly<Part>, signal: AbortSignal): Promise<boolean> {
   const at = (share: number, size: number) => Math.round(Math.min(1, Math.max(0, share)) * size);
   const x = at(left, width), y = at(top, height), wide = at(right, width) - x, tall = at(bottom, height) - y;
   if (wide < 1 || tall < 1) return true;
-  const { stdout } = await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-v", "error", "-i", file,
-    "-vf", `crop=${wide}:${tall}:${x}:${y}:exact=1`, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"], { signal, maxStdout: 512 * 1024 * 1024 });
-  let low = 255, high = 0;
-  for (const shade of stdout) { if (shade < low) low = shade; if (shade > high) high = shade; }
-  return stdout.length > 0 && high - low <= PLAIN;
+  const from = Math.max(0, y - tall), rows = Math.min(height, y + 2 * tall) - from;
+  const { stdout: grey } = await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-v", "error", "-i", file,
+    "-vf", `crop=${wide}:${rows}:${x}:${from}:exact=1`, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"], { signal, maxStdout: 512 * 1024 * 1024 });
+  if (grey.length !== wide * rows) return false;
+  const shades = (column: number, first: number, last: number) => {
+    let low = 255, high = 0;
+    for (let row = first; row < last; row++) { const shade = grey[row * wide + column]!; if (shade < low) low = shade; if (shade > high) high = shade; }
+    return { low, high };
+  };
+  const inside = Array.from({ length: wide }, (_, column) => shades(column, y - from, y - from + tall));
+  // The ground is what most of its columns are.
+  const ground = inside.map(({ low, high }) => (low + high) / 2).sort((a, b) => a - b)[wide >> 1]!;
+  return inside.every(({ low, high }, column) => {
+    if (high - ground <= PLAIN / 2 && ground - low <= PLAIN / 2) return true;
+    if (high - low > PLAIN) return false;
+    const { low: lowest, high: highest } = shades(column, 0, rows);
+    return highest - lowest <= PLAIN;
+  });
 }
 
 /** Read the pictures in `folder` where a graphic shows them, and say which lines each crop goes through, where a strip of something else shows along an edge, and where the edge would clear them. With `sampled`, only a few of its frames were seen. */

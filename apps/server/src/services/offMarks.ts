@@ -81,6 +81,8 @@ export function restingMarks() {
 const LETTERS_IN = 0.45;
 /** How many letters past the end of its line an edge must be, where the other edge fits the words. A little air is a design's own; one ran on a third past a post's only line, and one began out in the margin (2026-12-16). */
 const LETTERS_OUT = 2.5;
+/** How many lines of nothing a mark too tall for one line must cover on one side of its words, where the other side fits them. */
+const LINES_OUT = 1.5, LINES_FIT = 0.75;
 
 export interface OffMark {
   /** The letters it covers. */
@@ -91,11 +93,13 @@ export interface OffMark {
   row?: { top: number; bottom: number; off: number };
   /** The edge out past the end of the line, how many letters, and where the line ends. */
   out?: { side: "left" | "right"; letters: number; end: number };
+  /** The lines it covers above or below its words, of a mark over two lines tall, and where the words run. */
+  room?: { side: "above" | "below"; lines: number; top: number; bottom: number };
 }
 
+const middle = ({ box: [, top, , bottom] }: StillLine) => (top + bottom) / 2;
 /** The line a mark is on, in the pieces the reader found it in. Undefined when it covers several lines, or is on none. */
 function lineUnder([left, top, right, bottom]: Box, lines: readonly StillLine[]): { main: StillLine; row: StillLine[] } | undefined {
-  const middle = ({ box: [, t, , b] }: StillLine) => (t + b) / 2;
   const shared = ({ box: [l, t, r, b] }: StillLine) => Math.max(0, Math.min(bottom, b) - Math.max(top, t)) * Math.max(0, Math.min(right, r) - Math.max(left, l));
   const main = lines.reduce<StillLine | undefined>((best, line) => shared(line) > (best ? shared(best) : 0) ? line : best, undefined);
   if (!main) return undefined;
@@ -104,6 +108,33 @@ function lineUnder([left, top, right, bottom]: Box, lines: readonly StillLine[])
   if (mark < 0.4 * tall || mark > 2 * tall) return undefined;
   return { main, row: lines.filter(line => Math.abs(middle(line) - middle(main)) < 0.4 * tall).sort((x, y) => x.box[0] - y.box[0]) };
 }
+/** How a mark over two lines tall misses the lines it is on: it fits them on one side, and on the other goes on over as much again of the page, as one laid by the numbers of a line further up does. */
+function roomOver(box: Box, lines: readonly StillLine[]): OffMark | undefined {
+  const [left, top, right, bottom] = box;
+  const on = lines.filter(({ box: [l, t, r, b] }) => Math.min(right, r) > Math.max(left, l) && Math.min(bottom, b) - Math.max(top, t) > 0.4 * (b - t));
+  if (!on.length) return undefined;
+  const tall = on.map(({ box: [, t, , b] }) => b - t).sort((a, b) => a - b)[on.length >> 1]!, first = Math.min(...on.map(line => line.box[1])), last = Math.max(...on.map(line => line.box[3]));
+  const above = (first - top) / tall, below = (bottom - last) / tall, side = above > below ? "above" : "below";
+  if (Math.max(above, below) < LINES_OUT || Math.min(above, below) > LINES_FIT) return undefined;
+  const rows = [...on].sort((a, b) => Math.abs(middle(a) - middle(b)) < 0.4 * tall ? a.box[0] - b.box[0] : middle(a) - middle(b));
+  return { over: lettersUnder(box, rows), edges: [], room: { side, lines: Math.max(above, below), top: first, bottom: last } };
+}
+/**
+ * The line a sentence goes on to where a mark stops with its own line in the middle of one, and no mark is on it: “…solve
+ * problems related to” was lit, and “cryptography.” under it never was (2026-12-16). Only one that starts in lower case,
+ * as tall, right under it: a post's date, a byline or the next cell of a table goes on from nothing.
+ */
+export function goesOnTo(box: Box, lines: readonly StillLine[], marks: readonly Box[]): string | undefined {
+  const under = lineUnder(box, lines);
+  const end = under?.row.filter(line => line.box[0] < box[2] && line.box[2] > box[0]).at(-1), start = under?.row[0];
+  if (!end || !start) return undefined;
+  const letter = (end.box[2] - end.box[0]) / end.text.length, tall = end.box[3] - end.box[1];
+  if (box[2] < end.box[2] - letter || box[2] > end.box[2] + LETTERS_OUT * letter || /[.!?:;…]["'”’)\]]*\s*$/u.test(end.text)) return undefined;
+  const next = lines.filter(({ text, box: [l, t, , b] }) => /^\p{Ll}/u.test(text) && t > end.box[3] - 0.3 * tall && t < end.box[3] + 0.9 * tall
+    && b - t > 0.75 * tall && b - t < 1.33 * tall && Math.abs(l - start.box[0]) < 4 * letter).sort((a, b) => a.box[1] - b.box[1])[0];
+  if (!next || marks.some(([l, t, r, b]) => l < next.box[2] && r > next.box[0] && Math.min(b, next.box[3]) - Math.max(t, next.box[1]) > 0.4 * (next.box[3] - next.box[1]))) return undefined;
+  return next.text;
+}
 /** The letters of a row between a mark's ends. */
 const lettersUnder = ([left, , right]: Box, row: readonly StillLine[]) => row.map(({ text, box: [l, , r], at }) =>
   [...text].filter((_, i) => { const x = l + (at.length === text.length ? at[i]! : (i + 0.5) / text.length) * (r - l); return x >= left && x <= right; }).join("")).join(" ").trim();
@@ -111,7 +142,7 @@ const lettersUnder = ([left, , right]: Box, row: readonly StillLine[]) => row.ma
 /** How a mark misses the words of `lines` under it. Undefined when it fits them, covers several lines, or is on none. Where it is `moving`, its end is nowhere yet. */
 export function offMark(box: Box, lines: readonly StillLine[], moving = false): OffMark | undefined {
   const under = lineUnder(box, lines);
-  if (!under) return undefined;
+  if (!under) return roomOver(box, lines);
   const { main, row } = under, [left, top, right, bottom] = box, [, t, , b] = main.box, tall = b - t, mark = bottom - top;
   const words = row.flatMap(line => {
     const printed = [...line.text.matchAll(/[\p{L}\p{N}\p{M}]+/gu)], letter = (line.box[2] - line.box[0]) / line.text.length, margin = LETTERS_IN * letter;
@@ -136,11 +167,11 @@ export function offMark(box: Box, lines: readonly StillLine[], moving = false): 
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 /** Marks looked at, and notes given: a page with more off than this is out all over. */
-const MOST_MARKS = 24, MOST_NOTES = 4;
+const MOST_MARKS = 24, MOST_NOTES = 4, MOST_OPEN = 2;
 
-/** Say which of a graphic's resting `marks` cut through a word, run on past the words or sit off their line, and where the words are. The `timed` ones come back with their words, for whoever knows when those are said. */
+/** Say which of a graphic's resting `marks` cut through a word, run on past the words, sit off their line or stop short of their sentence, and where the words are. The `timed` ones come back with their words, for whoever knows when those are said. */
 export async function offMarkNotes(folder: string, marks: readonly Mark[], signal: AbortSignal, linesBetween: LinesBetween, timed?: (mark: Mark) => { from: number; to: number } | undefined): Promise<PictureNotes & { highlights?: GraphicHighlight[] }> {
-  const notes: string[] = [], highlights: GraphicHighlight[] = [], pictures = new Map<string, { path: string; on: Mark[] }>();
+  const notes: string[] = [], open: string[] = [], highlights: GraphicHighlight[] = [], pictures = new Map<string, { path: string; on: Mark[] }>();
   for (const mark of marks.slice(0, MOST_MARKS)) {
     if (!pictures.has(mark.path)) pictures.set(mark.path, { path: mark.path, on: [] });
     pictures.get(mark.path)!.on.push(mark);
@@ -159,8 +190,11 @@ export async function offMarkNotes(folder: string, marks: readonly Mark[], signa
       const when = timed?.(mark), text = when && lettersUnder(box, lineUnder(box, lines)?.row ?? []);
       if (when && text) highlights.push({ picture: basename(file), text, from: round2(when.from), to: round2(when.to) });
       const off = offMark(box, lines, moving), key = box.map(told).join();
-      if (!off || seen.has(key)) continue;
+      if (seen.has(key)) continue;
       seen.add(key);
+      const next = moving ? undefined : goesOnTo(box, lines, marks.filter(m => m !== mark && m.path === mark.path).map(m => m.box));
+      if (next) open.push(`The highlight over ${quote(lettersUnder(box, lineUnder(box, lines)!.row), 60)} in ${basename(file)} stops with its line in the middle of a sentence, which goes on to a line with none: ${quote(next, 60)}. If the voice reads on, that line needs one too.`);
+      if (!off) continue;
       if (off.out) {
         // Marks on several lines that end together were made for the column, and what the reader passed over, such as an emoji, can be meant.
         const { side, end } = off.out, at = side === "left" ? 0 : 2, tall = box[3] - box[1], air = Math.abs(box[at] - end) / off.out.letters / 4;
@@ -169,10 +203,17 @@ export async function offMarkNotes(folder: string, marks: readonly Mark[], signa
         if (column || !await plainPart(file, size, strip, signal)) delete off.out;
         if (!off.out && !off.edges.length && !off.row) continue;
       }
+      if (off.room) {
+        // What it covers there can be meant: a picture, or lines the reader passed over.
+        const { side, lines: much, top: first, bottom: last } = off.room, air = Math.max(first - box[1], box[3] - last) / much / 4;
+        if (!await plainPart(file, size, side === "above" ? [box[0], box[1], box[2], first - air] : [box[0], last + air, box[2], box[3]], signal)) continue;
+      }
       const said = [...(off.out ? [off.out.side === "left" ? `it starts ${Math.round(off.out.letters)} letters before them, over nothing (they start at ${told(off.out.end)})` : `it runs on ${Math.round(off.out.letters)} letters past them, over nothing (they end at ${told(off.out.end)})`] : []), ...off.edges.map(e => `its ${e.side} edge goes through “${e.word}” (at ${told(e.whole)} the word is marked whole, at ${told(e.without)} it is left out)`),
+        ...(off.room ? [`it covers ${Math.round(off.room.lines)} lines of nothing ${off.room.side} them (the words run from ${told(off.room.top)} to ${told(off.room.bottom)} down the picture, the highlight from ${told(box[1])} to ${told(box[3])})`] : []),
         ...(off.row ? [`it sits ${Math.abs(off.row.off).toFixed(1)} of a line too ${off.row.off < 0 ? "high" : "low"} (the words run from ${told(off.row.top)} to ${told(off.row.bottom)} down the picture, the highlight from ${told(box[1])} to ${told(box[3])})`] : [])];
       notes.push(`The highlight over ${quote(off.over, 60)} in ${basename(file)} is off its words: ${said.join(", and ")}. These are fractions of the whole picture; screen_reading with \`picture\` and \`locate\` finds any words' place.`);
     }
   });
-  return { notes: notes.length > MOST_NOTES ? [...notes.slice(0, MOST_NOTES), `${notes.length - MOST_NOTES} more highlights are off their words the same way.`] : notes, ...(highlights.length && { highlights: highlights.sort((a, b) => a.from - b.from) }), ...(unread && { unread }) };
+  const off = notes.length > MOST_NOTES ? [...notes.slice(0, MOST_NOTES), `${notes.length - MOST_NOTES} more highlights are off their words the same way.`] : notes;
+  return { notes: [...off, ...open.slice(0, MOST_OPEN)], ...(highlights.length && { highlights: highlights.sort((a, b) => a.from - b.from) }), ...(unread && { unread }) };
 }

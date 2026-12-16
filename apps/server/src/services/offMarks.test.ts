@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveFfmpeg, runCapture } from "@scarlet/render";
 import type { Ctx } from "../context.js";
 import { lineReader } from "./cutLines.js";
-import { offMark, offMarkNotes, restingMarks } from "./offMarks.js";
+import { goesOnTo, offMark, offMarkNotes, restingMarks } from "./offMarks.js";
 import * as still from "./stillText.js";
 
 /** A line whose letters are each a hundredth of the picture wide, from `left`. */
@@ -69,10 +69,43 @@ describe("offMark", () => {
     expect(offMark([0.158, 0.5, 0.362, 0.545], pieces)).toBeUndefined();
   });
 
+  // A highlight 3.7 lines tall lay over the space above the one line its card quoted (2026-12-16).
+  it("says when a tall mark covers lines of nothing on one side of its words, and leaves a block with room all round alone", () => {
+    const [first, second] = [line("On November 16th, Anthropic shared", 0.5), line("with several of us a first draft", 0.55)];
+    const room = (top: number, bottom: number, lines = [first!, second!]) => offMark([0.08, top, 0.46, bottom], lines);
+    expect(room(0.36, 0.53, [first!])).toEqual({ over: first!.text, edges: [], room: { side: "above", lines: expect.closeTo(3.5, 6), top: 0.5, bottom: 0.54 } });
+    expect(room(0.49, 0.67)).toEqual({ over: `${first!.text} ${second!.text}`, edges: [], room: { side: "below", lines: expect.closeTo(2, 6), top: 0.5, bottom: expect.closeTo(0.59, 6) } });
+    expect(room(0.49, 0.6)).toBeUndefined();
+    expect(room(0.42, 0.67)).toBeUndefined();
+    expect(room(0.36, 0.49)).toBeUndefined();
+  });
+
   it("leaves the end of a mark still being swept across alone", () => {
     expect(offMark([0.158, 0.498, 0.345, 0.542], [LINE], true)).toBeUndefined();
     expect(offMark([0.13, 0.498, 0.345, 0.542], [LINE], true)!.edges).toMatchObject([{ side: "left", word: "broke" }]);
   });
+});
+
+// “…solve problems related to” was lit, and “cryptography.” on the line under it never was (2026-12-16).
+describe("goesOnTo", () => {
+  const lit = line("to stop using its models to solve problems related to"), end = lit.box[2], rest = line("cryptography.", 0.55);
+  const on = (left: number, right: number, top = 0.498) => [left, top, right, top + 0.044] as [number, number, number, number];
+
+  it("gives the line a sentence goes on to when a mark stops with its own", () => {
+    expect(goesOnTo(on(0.1, end), [rest, lit], [])).toBe("cryptography.");
+    expect(goesOnTo(on(0.3, end + 0.01), [rest, lit], [on(0.1, end, 0.3)])).toBe("cryptography.");
+  });
+
+  it.each<[string, still.StillLine[], ReturnType<typeof on>, Array<ReturnType<typeof on>>]>([
+    ["the next line has a mark of its own", [lit, rest], on(0.1, end), [on(0.1, 0.23, 0.548)]],
+    ["it stops before its line does", [lit, rest], on(0.1, end - 0.03), []],
+    ["it runs on past its line", [lit, rest], on(0.1, end + 0.04), []],
+    ["the sentence ends with the line", [line("They are not calling out this one."), rest], on(0.1, 0.44), []],
+    ["the next line starts afresh", [lit, line("9:40 AM · Nov 29, 2026", 0.55)], on(0.1, end), []],
+    ["the next line is further down", [lit, line("cryptography.", 0.6)], on(0.1, end), []],
+    ["the next line is in another column", [lit, line("cryptography.", 0.55, 0.4)], on(0.1, end), []],
+    ["the next line is in smaller type", [lit, { ...rest, box: [0.1, 0.55, 0.2, 0.575] }], on(0.1, end), []],
+  ])("says nothing where %s", (_, lines, box, marks) => expect(goesOnTo(box, lines, marks)).toBeUndefined());
 });
 
 describe("restingMarks", () => {
@@ -180,6 +213,36 @@ describe("offMarkNotes", () => {
       expect(await notesOn([on(0.1, 0.47, 0.5), on(0.1, 0.47, 0.7)])).toEqual([]);
       // One that also goes through a word is told of that alone when what it runs over isn't nothing.
       expect(await notesOn([on(0.12, 0.47, 0.6)])).toEqual([expect.stringMatching(/is off its words: its left edge goes through “and” \([^)]*\)\. /)]);
+    } finally { rmSync(folder, { recursive: true, force: true }); }
+  });
+
+  it("counts a table's empty cells as nothing, whatever lines run down between them, and names lines of nothing above a tall mark's words", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "scarlet-off-marks-"));
+    try {
+      // The lines of a table run all the way down, 1.6 letters and 4.6 letters after the words, and a dark box stands above the second line.
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=4000x300,drawbox=x=1662:y=0:w=6:h=300:c=gray:t=fill,drawbox=x=1782:y=0:w=6:h=300:c=gray:t=fill,drawbox=x=2400:y=60:w=300:h=30:c=black:t=fill", "-frames:v", "1", join(folder, "page.png")]);
+      vi.spyOn(still, "stillText").mockResolvedValue({ width: 4000, height: 300, lines: [LINE, line("Galactic", 0.5, 0.55)] });
+      const on = (left: number, right: number, top: number, bottom = top + 0.04) => ({ path: "/key/page.png", width: 4000, height: 300, box: [left, top, right, bottom] as [number, number, number, number] });
+      const signal = AbortSignal.timeout(20_000), notesOn = async (...marks: Parameters<typeof offMarkNotes>[1]) => (await offMarkNotes(folder, marks, signal, lineReader({} as Ctx, signal))).notes;
+      expect(await notesOn(on(0.1, 0.47, 0.5))).toEqual([expect.stringContaining("it runs on 7 letters past them, over nothing (they end at 0.4)")]);
+      expect(await notesOn(on(0.08, 0.41, 0.34, 0.53))).toEqual([expect.stringContaining("The highlight over “broke RSA-1024, a 1024-Bit key” in page.png is off its words: it covers 4 lines of nothing above them (the words run from 0.5 to 0.54 down the picture, the highlight from 0.34 to 0.53).")]);
+      expect(await notesOn(on(0.54, 0.65, 0.2, 0.53))).toEqual([]);
+    } finally { rmSync(folder, { recursive: true, force: true }); }
+  });
+
+  it("says when a sentence goes on to a line with no highlight, after what is off its words", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "scarlet-off-marks-"));
+    try {
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=4000x300", "-frames:v", "1", join(folder, "page.png")]);
+      vi.spyOn(still, "stillText").mockResolvedValue({ width: 4000, height: 300, lines: [line("to solve problems related to"), line("cryptography.", 0.55)] });
+      const on = (left: number, right: number, top = 0.5) => ({ path: "/key/page.png", width: 4000, height: 300, box: [left, top, right, top + 0.04] as [number, number, number, number] });
+      const signal = AbortSignal.timeout(20_000), notesOn = async (...marks: Parameters<typeof offMarkNotes>[1]) => (await offMarkNotes(folder, marks, signal, lineReader({} as Ctx, signal))).notes;
+      const open = "The highlight over “to solve problems related to” in page.png stops with its line in the middle of a sentence, which goes on to a line with none: “cryptography.”. If the voice reads on, that line needs one too.";
+      expect(await notesOn(on(0.1, 0.38))).toEqual([open]);
+      expect(await notesOn(on(0.1, 0.38), on(0.1, 0.23, 0.55))).toEqual([]);
+      // One still being swept on ends nowhere yet.
+      expect(await notesOn({ ...on(0.1, 0.38), moving: true })).toEqual([]);
+      expect(await notesOn(on(0.115, 0.38))).toEqual([expect.stringContaining("its left edge goes through “to”"), expect.stringContaining("goes on to a line with none")]);
     } finally { rmSync(folder, { recursive: true, force: true }); }
   });
 
