@@ -56,6 +56,13 @@ describe("highlightsAhead", () => {
     // Four words are left out of “On December 5, 2025”.
     expect(highlightsAhead([on(DATED, 5, 5)], spoken)).toHaveLength(1);
     expect(highlightsAhead([on(DATED, 2, 2)], [...said("and this is what everyone was waiting for all week", 2.5, 0.55), ...spoken])).toHaveLength(1);
+    // Talk that goes on for longer than a date takes to say.
+    expect(highlightsAhead([on(DATED, 3)], [...said("this came out last week and people have been going crazy about it ever since", 3.05, 0.34), ...spoken])).toHaveLength(1);
+  });
+
+  it("names one whose line is read after a few of its words were said in another sentence", () => {
+    expect(highlightsAhead([on(PAID, 3)], [...said("so what the new model will do for you is honestly kind of wild and here is exactly what they said", 1.8, 0.33), ...said(PAID, 9, 0.33)]))
+      .toEqual([expect.stringMatching(/ at 3\.0 s, 6\.0 s before those words are said /)]);
   });
 });
 

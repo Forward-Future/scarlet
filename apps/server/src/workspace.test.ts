@@ -7031,12 +7031,27 @@ it("keeps a first word shorter than those frames, refuses a cut that would then 
     return straightCuts((timeline.tracks as Array<{ clips: Clip[] }>).flatMap(t => t.clips)).map(c => c.kind === "media" ? [c.sourceIn, c.sourceOut] : []);
   };
   expect(await cut({ start: 15, end: 20 - 1 / fps })).toEqual([[0, 15]]);
+  // A word nobody said, with no time to say it in, doesn't hold them.
+  micWords([["thanks.", 13, 14], ["you", 19.98, 20]]);
+  expect(await cut({ start: 15, end: 20 - 2 / fps })).toEqual([[0, 15]]);
   const whole = await save([{ start: 1 / fps, end: 20 - 1 / fps }]);
   expect(whole.status).toBe(400);
   expect((await whole.json()).error.message).toBe("These ranges remove the whole timeline. Retain some footage.");
   // “I” is all the video opens on.
   micWords([["I", 0, 2 / fps], ["um,", 1, 1.4], ["think", 6, 6.4]]);
   expect((await cut({ start: 2 / fps, end: 5 }))[0]).toEqual([0, 2 / fps]);
+});
+
+it("cuts the second take where the editor kept the first, or hasn't answered about it", async () => {
+  const { base, submit, staged, choose } = dialoguePassInParts();
+  const two = { start: 10, end: 20, review: false, reason: "The second take." };
+  const plays = async (changes: Change[]) => {
+    const { timeline } = await (await api("GET", projectsPath() + "/timeline?version=" + changes.find(c => c.state === "approved")!.toVersion)).json();
+    return straightCuts((timeline.tracks as Array<{ clips: Clip[] }>).flatMap(t => t.clips)).map(c => c.kind === "media" ? [c.sourceIn, c.sourceOut] : []);
+  };
+  const { review } = await submit(base, [staged(0, 10)]);
+  await choose(review, [{ index: 0, choice: "keep" }]);
+  expect(await plays((await submit(base, [two])).changes)).toEqual([[0, 10]]);
 });
 
 it("keeps selected and protected sub-frame boundaries intact in persisted dialogue removals", async () => {

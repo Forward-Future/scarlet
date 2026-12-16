@@ -10,7 +10,7 @@ import {
   type Task,
   type TaskEvent,
 } from "@scarlet/shared";
-import { CutAssessment, cutSliverLimit, cutStopName, cutStops, snapRangeToCutJoins, timelineDuration, type Author, type Change } from "@scarlet/timeline";
+import { CutAssessment, cutSliverLimit, snapRangeToCutJoins, timelineCutJoins, timelineDuration, type Author, type Change } from "@scarlet/timeline";
 import { round2, round3 } from "./analysis.js";
 import {
   checkDialogueJoin,
@@ -18,7 +18,6 @@ import {
   dialogueJoinChecker,
   dialogueJoinWords,
   quietFrameNote,
-  snapLimit,
 } from "./dialogue-join.js";
 import { cutReading, joinPlays, NOTE_QUOTE_REACH, quotesAwayFromCut, timelineWordsNear } from "./dialogue-plan.js";
 import { inspectDialogueSuggestion, MAX_WHOLE_PICTURE_SHEETS, type DialogueInspection } from "./dialogue-review.js";
@@ -429,14 +428,12 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
       // A request about one staged cut seldom reads the recording in pages, so the sound beside each new edge is measured
       // here, as dialogue_check_join does. Without it no edge could be judged, and none snapped.
       if (!pause) await measureTimeline(tl, moves.flatMap(m => m.keep ? [] : [m.start, m.end]));
-      // A revised cut stopping a few frames short of a join already on this timeline, or of the video's start or end, meets it so no 1-3 frame flash is left there.
-      const stops = !pause ? cutStops(tl) : [];
+      // Joins already on this timeline: a revised cut stopping a few frames short of one meets it so no 1-3 frame flash sits between them.
+      const joinsHere = !pause ? timelineCutJoins(tl) : [];
       const tlDuration = timelineDuration(tl);
       const sliver = cutSliverLimit(project.settings.fps);
-      // Read the cuts beside it only where an edge could end up that near one.
-      const nearStop = moves.some(m => !m.keep && stops.some(at => Math.min(Math.abs(at - m.start), Math.abs(at - m.end)) <= sliver + snapLimit));
-      const local = nearStop && await localPausesMode();
-      const reviewCuts = nearStop && tl.version === change.fromVersion
+      const local = !pause && joinsHere.length > 0 && await localPausesMode();
+      const reviewCuts = !pause && joinsHere.length > 0 && tl.version === change.fromVersion
         ? (await client.cutReview(change.id).catch(without("failed to read neighboring staged cuts while revising", undefined)))?.review?.cuts.map(c => ({ ...c.removed }))
         : undefined;
       // Revisions keep their slots. When a later part has carried the pass, the engine translates every
@@ -469,12 +466,12 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
         const sliverBounds = local
           ? (own ? { min: own.start, max: own.end } : { min: baseRange.start, max: baseRange.end })
           : { min: prev ? Math.max(0, prev.end + pad) : 0, max: next ? Math.min(tlDuration, next.start - pad) : tlDuration };
-        const met = move.keep || !nearStop
+        const met = move.keep || pause || !joinsHere.length
           ? { range: baseRange, snapped: [] }
-          : snapRangeToCutJoins(baseRange, stops, sliver, sliverBounds);
+          : snapRangeToCutJoins(baseRange, joinsHere, sliver, sliverBounds);
         const range = met.range;
         const onQuietFrame = join?.status === "unchanged" ? quietFrameNote(move, baseRange) : undefined;
-        const sliverNote = met.snapped.filter(s => s.gapMs).map(s => `The ${s.side} met ${cutStopName(s.to, tlDuration)}: the ${s.gapMs} ms between would have played as a flash.`).join(" ");
+        const sliverNote = met.snapped.map(s => `The ${s.side} met the join at ${round2(s.to)} s: the ${s.gapMs} ms between would have played as a flash between two cuts.`).join(" ");
         const audioNote = [join?.status === "unchanged" ? onQuietFrame : join?.reason, sliverNote].filter(Boolean).join(" ") || undefined;
         let savedRange = range;
         let savedAudioNote = audioNote;

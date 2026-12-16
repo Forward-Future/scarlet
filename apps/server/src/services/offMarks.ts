@@ -23,6 +23,8 @@ type View = Pick<GraphicImageSample, "path" | "image" | "opacity" | "turned" | "
 const RESTS_SECONDS = 0.4;
 /** One that comes on all at once, within this of its place coming into view, is part of the picture. Any other is timed: to the voice, as a rule. */
 const WITH_PICTURE_SECONDS = 0.4, SWEPT_SECONDS = 0.2;
+/** A page dimmed so that its lit line stands out still shows at this strength. A mark is seen from half of it, so one that fades in with its page comes on soon after. */
+const DIMMED = 0.3;
 
 const startOf = ({ path, box: [left, top, , bottom] }: Mark) => [path, ...[left, top, bottom].map(n => n.toFixed(4))].join("|");
 const wholeOf = (mark: Mark) => `${startOf(mark)}|${mark.box[2].toFixed(4)}`;
@@ -46,7 +48,7 @@ export function restingMarks() {
   return {
     observe(marks: readonly Mark[] | undefined, at: number) { frames.set(at, [...marks ?? []]); },
     /** What the graphic's pictures show in the same frame, for whether a mark comes on with its own. No mark is seen on one that lies turned. */
-    shown(samples: readonly View[], at: number) { views.set(at, samples.filter(({ opacity = 1, turned }) => opacity > 0.5 && !turned)); },
+    shown(samples: readonly View[], at: number) { views.set(at, samples.filter(({ opacity = 1, turned }) => opacity > DIMMED && !turned)); },
     /** When a mark that rests comes on and when it reaches the end of its words, once every frame has been seen. Undefined for one that is simply there with its picture. */
     timed(mark: Mark): { from: number; to: number } | undefined {
       if (!came) {

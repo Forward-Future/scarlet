@@ -13,6 +13,7 @@ import {
   makeTimeMap,
   mergeRanges,
   onFrame,
+  SHORTEST_WORD_SECONDS,
   snapRangeToCutJoins,
   SUMMARY_MAX,
   timelineDuration,
@@ -635,7 +636,8 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
           sliver,
           { min, max },
           reach => kept.some(k => k.start < reach.end - 1e-9 && k.end > reach.start + 1e-9)
-            || ((c.kind === "pause" || reach.start <= 1e-6 || reach.end >= duration - 1e-6) && !!wordIn(reach.start, reach.end))
+            || (c.kind === "pause" && !!wordIn(reach.start, reach.end))
+            || ((reach.start <= 1e-6 || reach.end >= duration - 1e-6) && wordsIn(reach.start, reach.end).some(w => w.end - w.start >= SHORTEST_WORD_SECONDS))
             || cuts.some((o, k) => k !== i && o.originalRange && o.originalRange.start < reach.end - 1e-9 && o.originalRange.end > reach.start + 1e-9),
         );
         if (!snapped.length) continue;
@@ -650,8 +652,8 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
         }
       }
     }
-    // The edges moved outward, so what was asked for left something and what is saved may not.
-    if (cuts.reduce((n, c) => n + c.end - c.start, 0) >= duration - 1e-7) throw badRequest("invalid_cuts", WHOLE_TIMELINE);
+    // The edges moved outward, so what was asked for left something and what is saved may not. A cut an earlier save staged isn't in the video yet, and the editor may keep it.
+    if (cuts.reduce((n, c) => n + (c.submitted ? c.end - c.start : 0), 0) >= duration - 1e-7) throw badRequest("invalid_cuts", WHOLE_TIMELINE);
     const slivers = [...widenedWhy].flatMap(([i, why]) => {
       const c = cuts[i]!, was = unwidened[i]!;
       if (Math.abs(c.start - was.start) < 1e-6 && Math.abs(c.end - was.end) < 1e-6) return [];

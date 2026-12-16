@@ -20,8 +20,8 @@ import { changedInserts, spokenAround } from "./visual-cues.js";
 const AHEAD_SECONDS = 0.7, JUST_SAID_SECONDS = 2;
 /** Further ahead than this, the words are said again for another reason. */
 const MOST_AHEAD_SECONDS = 10;
-/** A printed word or figure put another way takes up to about this long to say: “$1.4 billion” is five words. */
-const PUT_ANOTHER_WAY_SECONDS = 1;
+/** Put another way, the opening of a line takes about this long to say for each of its words, and longer for a figure: “1.4” is three. */
+const WORD_SECONDS = 0.4, FIGURE_SECONDS = 1;
 const BY_THE_VOICE = "screen_reading with `picture` gives each line's place and its times by the voice.";
 export const DRAWN_AHEAD_NEXT = `Seconds are the graphic's own. ${BY_THE_VOICE}`;
 /** Laid, there are two clocks: the edit's, for the clip, and the graphic's. */
@@ -47,13 +47,15 @@ export function highlightsAhead(highlights: readonly GraphicHighlight[], words: 
     const line = { text, box: [0, 0, 1, 0.05] as [number, number, number, number] };
     const reads = readAloud(words, [line], 1).map(said => ({ at: from + (to - from) * said.box[0], said, most: said.box[2] - said.box[0] >= 0.5 }));
     // Any of it said as the highlight gets there will do: an aside parts a line into two readings. A line read earlier can be marked while it is talked about.
-    if (reads.some(({ at, said, most }) => said.from <= at + AHEAD_SECONDS && (most || said.to >= from - JUST_SAID_SECONDS))) continue;
+    // Words from the middle of it that are said again as it is read were another sentence's: “so what the new model will do for you is …”.
+    const borrowed = ({ from: at, box: [left, , right] }: LineRead) => left > 0.05 && reads.some(({ said, most }) => most && said.from > at && said.box[0] <= left && said.box[2] >= right);
+    if (reads.some(({ at, said, most }) => said.from <= at + AHEAD_SECONDS && (most || (said.to >= from - JUST_SAID_SECONDS && !borrowed(said))))) continue;
     // Most of the line has to be said later, not a few of its words in another sentence.
     const next = reads.find(({ at, said, most }) => most && said.from > at && said.from - at <= MOST_AHEAD_SECONDS);
     if (!next) continue;
     // Said from partway in, its opening can have been put another way: “On December fifth” for “On December 5, 2025”.
-    const opening = wordPlaces(line).filter(place => place.to <= next.said.box[0] + 1e-6).length;
-    if (next.said.from - next.at <= AHEAD_SECONDS + opening * PUT_ANOTHER_WAY_SECONDS && keepsTalking(words, from, next.said.from)) continue;
+    const opening = wordPlaces(line).filter(place => place.to <= next.said.box[0] + 1e-6).reduce((sum, { token }) => sum + (/\d/.test(token) ? FIGURE_SECONDS : WORD_SECONDS), 0);
+    if (next.said.from - next.at <= AHEAD_SECONDS + opening && keepsTalking(words, from, next.said.from)) continue;
     early.set(picture, [...early.get(picture) ?? [], next]);
   }
   const words60 = (text: string) => `“${text.length > 60 ? `${text.slice(0, 59).trimEnd()}…` : text}”`, sec = (n: number) => n.toFixed(1);

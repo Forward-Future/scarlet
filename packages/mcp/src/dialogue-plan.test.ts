@@ -1228,6 +1228,10 @@ describe("dialogue plan", () => {
     // The last word, drawn out past the end of its clip.
     const last = await without([[5, 5.4, "and"], [5.5, 5.8, "um,"], [6, 9, "ship."]], [[5, 5.42], [5.5, 5.82], [6, 6.5]], [take(4.8, 7, 0)], 1);
     expect(last.end).toBeLessThanOrEqual(6 - 4.8 + .01);
+    // A flash is told by how long it plays: at twice the speed, 0.19 s of “plan,” after a join is a scrap of a removed word, and goes.
+    const plan: Parameters<typeof without>[0] = [[1, 1.4, "the"], [4.8, 5.25, "plan,"], [5.4, 5.8, "um,"], [6.2, 6.6, "we"], [6.7, 7.1, "ship"]];
+    const scrap = await without(plan, plan.map(([start, end]) => [start, end]), [take(0, 3, 0, 2), take(5.06, 10, 1.5, 2)], 2);
+    expect(scrap.start).toBe(1.5);
   });
 
   it("meets the start and the end of the video that a cut stops a few frames short of", async () => {
@@ -1245,6 +1249,18 @@ describe("dialogue plan", () => {
     sources.words = async () => [{ start: .01, end: .08, text: "I" }, ...words, { start: 4.93, end: 4.99, text: "so" }];
     const plan = await planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: .09, end: 1.6 }), cut({ start: 3, end: 4.92 })] }, sources);
     expect(plan).toMatchObject({ outcome: "ready", decisions: [{ start: .09 }, { end: 4.92 }] });
+    // A word nobody said, with no time to say it in, doesn't hold the flash after the closing line.
+    sources.words = async () => [...words, { start: 4.97, end: 5, text: "you" }];
+    expect(await planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: 3, end: 4.92 })] }, sources)).toMatchObject({ outcome: "ready", decisions: [{ end: 5 }] });
+  });
+
+  it("leaves a short word where the camera starts under a card on another track", async () => {
+    const { tl, sources } = laidOut([take(0, 5, 2)]), project = await sources.project();
+    project.media.push({ id: "card", kind: "graphic", name: "Card", path: "card.mov", hasAudio: false });
+    sources.project = async () => project;
+    tl.tracks[0]!.clips = [makeMediaClip("card", 0, 2, 0)];
+    sources.words = async () => [{ start: .01, end: .08, text: "I" }, ...words];
+    expect(await planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: 2.1, end: 3.6 })] }, sources)).toMatchObject({ outcome: "ready", decisions: [{ start: 2.1 }] });
   });
 
   it("says nothing of an edge that only rounding kept from the end of the video", async () => {
@@ -1254,26 +1270,21 @@ describe("dialogue plan", () => {
     expect(line?.evidence ?? "").not.toContain("flash");
   });
 
-  it("takes what is left of the same footage along when a removal reaches the last sound or the first", async () => {
+  it("says how much picture without sound a removal of the first or last words leaves past them", async () => {
     /** A cut of one word with the microphone on `mic`, and `picture` on the video track. */
     const without = async (word: number, mic: [from: number, to: number, at: number], picture: Array<[id: string, from: number, to: number, at: number]>) => {
       const { tl, sources } = laidOut([take(...mic)]), project = await sources.project();
-      project.media.push({ id: "cam", kind: "video", name: "Camera", path: "cam.mp4", hasAudio: false }, { id: "card", kind: "graphic", name: "Card", path: "card.mov", hasAudio: false });
+      project.media.push({ id: "cam", kind: "video", name: "Camera", path: "cam.mp4", hasAudio: false });
       sources.project = async () => project;
       tl.tracks[0]!.clips = picture.map(([id, from, to, at]) => makeMediaClip(id, from, to, at));
-      return whenSaved(planDialogueCuts({ tl, localPauses: false, cuts: [cut({ mediaId: "mic", fromWord: word, toWord: word })] }, sources));
+      const { plan, line } = await whenSaved(planDialogueCuts({ tl, localPauses: false, cuts: [cut({ mediaId: "mic", fromWord: word, toWord: word })] }, sources));
+      return { ...plan.decisions[0]!, told: line?.evidence ?? "" };
     };
-    // The camera was stopped 0.3 s after the microphone.
-    const last = await without(2, [0, 5, 0], [["cam", 0, 5.3, 0]]);
-    expect(last.plan.decisions[0]).toMatchObject({ end: 5.3 });
-    expect(last.line!.evidence).toContain("The end went on to the end of the video: only 0.30 s of the same footage, with no sound, was left there.");
-    // And started 0.3 s before it.
-    const first = await without(0, [.5, 5, .3], [["cam", 0, 4.8, 0]]);
-    expect(first.plan.decisions[0]).toMatchObject({ start: 0 });
-    expect(first.line!.evidence).toContain("The start went back to the start of the video");
-    // A card that comes on there or holds past the voice stays, and so does footage that runs on for longer.
-    for (const picture of [[["cam", 0, 5, 0], ["card", 0, 4, 5]], [["cam", 0, 3, 0], ["card", 0, 2.3, 3]], [["cam", 0, 7, 0]]] as Parameters<typeof without>[2][])
-      expect((await without(2, [0, 5, 0], picture)).plan.decisions[0]).toMatchObject({ end: 5 });
+    // The camera was stopped 0.3 s after the microphone, or started 0.3 s before it.
+    expect(await without(2, [0, 5, 0], [["cam", 0, 5.3, 0]])).toMatchObject({ end: 5, review: false, told: "0.30 s of picture without sound plays on after this, to the end of the video. To take it too, give the cut in seconds." });
+    expect(await without(0, [.5, 5, .3], [["cam", 0, 4.8, 0]])).toMatchObject({ start: .3, review: false, told: "0.30 s of picture without sound plays before this, from the start of the video. To take it too, give the cut in seconds." });
+    // Nothing where the two end together, nor where the picture is meant to go on.
+    for (const picture of [[["cam", 0, 5, 0]], [["cam", 0, 7, 0]]] as Parameters<typeof without>[2][]) expect(await without(2, [0, 5, 0], picture)).toMatchObject({ end: 5, told: "" });
   });
 
   it("keeps a removal of the edit's last words inside an edit that ends between two milliseconds", async () => {

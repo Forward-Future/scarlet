@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { taskDialogueOperation, type StagedCutRevision, type User } from "@scarlet/shared";
-import { cutSliverLimit, cutStops, frameAligned, isPublishedCall, onFrame, ProjectSettings, snapRangeToCutJoins, timelineDuration, type Change, type CutAssessment } from "@scarlet/timeline";
+import { cutSliverLimit, frameAligned, isPublishedCall, onFrame, ProjectSettings, snapRangeToCutJoins, timelineCutJoins, timelineDuration, type Change, type CutAssessment } from "@scarlet/timeline";
 import type { Ctx } from "../../context.js";
 import { now } from "../../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../../errors.js";
@@ -121,33 +121,35 @@ export function reviseStagedCut(ctx: Ctx, user: User, named: Change, namedIndex:
     const fps = project.settings.fps;
     const aFrame = 1 / fps;
     let effective = range;
-    // An agent revision stopping a few frames short of an existing cut join, or of the video's start or end, meets it so no 1–3 frame flash stays between them.
+    // An agent revision stopping a few frames short of an existing cut join meets that join so no 1–3 frame flash stays between them.
     if (!body.keep && !local && (!!task || body.author?.type === "agent")) {
       const namedVersion = body.version ?? named.fromVersion;
       const input = namedVersion === change.fromVersion ? review.original : resolveTimeline(ctx, project, namedVersion);
-      const tlDur = timelineDuration(input);
-      let min = 0, max = tlDur;
-      if (namedVersion === change.fromVersion) {
-        const before = cuts[index - 1], after = cuts[index + 1];
-        if (before) min = Math.max(min, before.end + aFrame);
-        if (after) max = Math.min(max, after.start - aFrame);
-      } else {
-        const locate = currentCutRanges(ctx, project, change, review, input);
-        for (let i = 0; i < review.cuts.length; i++) {
-          if (i === index) continue;
-          const other = locate(i);
-          if (other.kind === "gone" || !other.range) continue;
-          if (other.range.end <= range.start + 1e-6) min = Math.max(min, other.range.end + aFrame);
-          if (other.range.start >= range.end - 1e-6) max = Math.min(max, other.range.start - aFrame);
+      const joins = timelineCutJoins(input);
+      if (joins.length) {
+        const tlDur = timelineDuration(input);
+        let min = 0, max = tlDur;
+        if (namedVersion === change.fromVersion) {
+          const before = cuts[index - 1], after = cuts[index + 1];
+          if (before) min = Math.max(min, before.end + aFrame);
+          if (after) max = Math.min(max, after.start - aFrame);
+        } else {
+          const locate = currentCutRanges(ctx, project, change, review, input);
+          for (let i = 0; i < review.cuts.length; i++) {
+            if (i === index) continue;
+            const other = locate(i);
+            if (other.kind === "gone" || !other.range) continue;
+            if (other.range.end <= range.start + 1e-6) min = Math.max(min, other.range.end + aFrame);
+            if (other.range.start >= range.end - 1e-6) max = Math.min(max, other.range.start - aFrame);
+          }
         }
-      }
-      const met = snapRangeToCutJoins(range, cutStops(input), cutSliverLimit(fps), { min, max });
-      if (met.snapped.length) {
-        effective = {
-          start: met.snapped.some(s => s.side === "start") ? onFrame(met.range.start, fps) : range.start,
-          // The video can end between two frames.
-          end: met.snapped.some(s => s.side === "end") ? (met.range.end >= tlDur - 1e-6 ? met.range.end : onFrame(met.range.end, fps)) : range.end,
-        };
+        const met = snapRangeToCutJoins(range, joins, cutSliverLimit(fps), { min, max });
+        if (met.snapped.length) {
+          effective = {
+            start: met.snapped.some(s => s.side === "start") ? onFrame(met.range.start, fps) : range.start,
+            end: met.snapped.some(s => s.side === "end") ? onFrame(met.range.end, fps) : range.end,
+          };
+        }
       }
     }
     let placement = placeRevision(ctx, project, change, review, index, body, effective, task, scoped, named.fromVersion);

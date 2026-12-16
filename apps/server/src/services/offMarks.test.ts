@@ -146,11 +146,15 @@ describe("when a mark comes on", () => {
     ["on a card over a blurred copy of its own page", 1, (at: number) => at >= 2.2, (at: number) => [{ path: page, image: 0, ...whole }, { path: page, image: 1, ...whole, opacity: Math.min(1, Math.max(0, at - 2) / 0.4) }]],
     ["on a close-up that takes over from the whole page", 1, (at: number) => at >= 5, (at: number) => [{ path: page, image: at < 5 ? 0 : 1, ...whole }]],
     ["further down a page that scrolls to it", 0, (at: number) => at >= 3.5, (at: number) => [{ path: page, image: 0, sourceTop: Math.min(1, Math.max(0, at - 3)) * 0.4, sourceBottom: 0.1 + Math.min(1, Math.max(0, at - 3)) * 0.6 }]],
+    ["on a page that fades in slowly", 0, (at: number) => at >= 1.75, (at: number) => [{ path: page, image: 0, ...whole, opacity: Math.min(1, Math.max(0, at - 1) / 1.5) }]],
     ["on a page that tilts in", 0, (at: number) => at >= 0.9, (at: number) => [{ path: page, image: 0, ...whole, ...(at < 0.9 && { turned: true }) }]],
   ])("leaves out one that is there with its place %s", (_, image, on, elements) => expect(lit(image, on, elements)).toBeUndefined());
 
   it("times one that comes on once its place has been in view", () => {
     expect(lit(0, at => at >= 5, at => [{ path: page, image: 0, sourceTop: 0.4, sourceBottom: at < 3 ? 0.45 : 0.7 }])).toEqual({ from: 5, to: 5 });
+    // The page dims as its line lights, or is dim all through.
+    expect(lit(0, at => at >= 5, at => [{ path: page, image: 0, ...whole, opacity: at < 5 ? 1 : 0.45 }])).toEqual({ from: 5, to: 5 });
+    expect(lit(0, at => at >= 5, () => [{ path: page, image: 0, ...whole, opacity: 0.5 }])).toEqual({ from: 5, to: 5 });
     // Longer than its crop is wide, so never shown whole.
     expect(lit(0, at => at >= 5, () => [{ path: page, image: 0, ...whole, sourceRight: 0.2 }])).toEqual({ from: 5, to: 5 });
   });

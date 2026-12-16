@@ -1,5 +1,5 @@
 /** Phase 2 of planning dialogue cuts: every removal's edges, measured against the audio and placed. */
-import { cutSliverLimit, cutStopName, cutStops, snapRangeToCutJoins, type Project, type TimeRange } from "@scarlet/timeline";
+import { cutSliverLimit, cutStopName, cutStops, SHORTEST_WORD_SECONDS, snapRangeToCutJoins, type Project, type TimeRange } from "@scarlet/timeline";
 import { round2 as r2 } from "./analysis.js";
 import type { DialoguePlanSources } from "./dialogue-cut-resolve.js";
 import { dialogueJoinChecker, quietFrameNote, SAME_WORD_UNHEARD, sameWordEnd } from "./dialogue-join.js";
@@ -240,8 +240,9 @@ export async function adjustDecisionEdges(
   // left 2-frame slivers beside earlier cuts (2026-11-30). The edge goes on to the join, and the gate says so. So does
   // one that stops as far short of the video's own start or end.
   const stops = cutStops(tl), ends = stops.at(-1)!;
-  // A word said in those few frames at the very start or end stays, however short it is: it is what the video opens or closes on.
-  const reads = (range: TimeRange) => timelineWordsNear(tl, project, range, mediaId => sources.words(mediaId, undefined, false), 0);
+  // A word said in those few frames at the very start or end stays: it is what the video opens or closes on.
+  const reads = (range: TimeRange) => timelineWordsNear(tl, project, range, async mediaId =>
+    (await sources.words(mediaId, undefined, false))?.filter(w => w.end - w.start >= SHORTEST_WORD_SECONDS) ?? null, 0);
   const lone = [...(decisions.some(d => d.start > 1e-6 && d.start <= sliver) ? await reads({ start: 0, end: sliver }) : []),
     ...(decisions.some(d => ends - d.end > 1e-6 && ends - d.end <= sliver) ? await reads({ start: ends - sliver, end: ends }) : [])];
   const decisionReach = (d: PlannedDecision) => ({ start: Math.min(d.start, d.originalRange?.start ?? d.start), end: Math.max(d.end, d.originalRange?.end ?? d.end) });

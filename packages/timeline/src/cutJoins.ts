@@ -15,6 +15,9 @@ export function cutSliverLimit(fps: number): number {
   return Math.min(0.13, Math.max(CUT_SLIVER_SECONDS, frames));
 }
 
+/** Nobody says a word in less than this. One a transcript times shorter is made up, as Whisper does in the silence a recording ends on. */
+export const SHORTEST_WORD_SECONDS = 0.05;
+
 const JOIN_DEDUP_SECONDS = 0.005;
 
 function enabledMediaClips(track: Track, audibleOnly: boolean): MediaClip[] {
@@ -87,24 +90,14 @@ export function timelineCutJoins(tl: Timeline): number[] {
   return joins.sort((a, b) => a - b);
 }
 
-/** Where the main footage starts and ends with none of its own beside it, such as under a graphic that fills the picture. */
-function mainFootageEdges(tl: Timeline): number[] {
-  const track = mainFootage(tl), clips = track ? enabledMediaClips(track, false) : [];
-  return clips.flatMap((c, i) => {
-    const end = c.timelineIn + clipDuration(c), before = clips[i - 1], after = clips[i + 1];
-    return [...(before && c.timelineIn - before.timelineIn - clipDuration(before) <= 0.01 ? [] : [c.timelineIn]), ...(after && after.timelineIn - end <= 0.01 ? [] : [end])];
-  });
-}
-
 /**
- * Where a cut stops rather than a few frames short: the joins earlier cuts made, the edges of the main footage, and the
- * video's own start and end. A cut from the first word played left one frame of the raw recording before the opening
- * line, and one to the last word a quarter of a frame after the closing one, with the presenter's own screen in it (2026-12-16).
+ * Where a dialogue cut stops rather than a few frames short: the joins earlier cuts made, and the video's own start and end.
+ * A cut from the first word played left one frame of the raw recording before the opening line, and one to the last word a
+ * quarter of a frame after the closing one, with the presenter's own screen in it (2026-12-16). A word can be said in those
+ * few frames, so only a caller that reads the words there goes on to the ends.
  */
 export function cutStops(tl: Timeline): number[] {
-  const end = timelineDuration(tl), joins = timelineCutJoins(tl);
-  const known = (at: number) => [0, end, ...joins].some(t => Math.abs(t - at) <= JOIN_DEDUP_SECONDS);
-  return [0, ...[...joins, ...mainFootageEdges(tl).filter(at => !known(at))].sort((a, b) => a - b), end];
+  return [0, ...timelineCutJoins(tl), timelineDuration(tl)];
 }
 
 /** Where a snapped edge stands now, in words. */
@@ -121,7 +114,7 @@ export interface CutSliverSnap {
 }
 
 /**
- * Extend a cut's `start` and/or `end` onto a nearby stop (`cutStops`) when the footage left between them
+ * Extend a cut's `start` and/or `end` onto a nearby stop, an earlier join or one of `cutStops`, when the footage left between them
  * would be shorter than `limit` (a 1–3 frame flash), staying within `bounds` and clear of `blocked` stretches.
  */
 export function snapRangeToCutJoins(
