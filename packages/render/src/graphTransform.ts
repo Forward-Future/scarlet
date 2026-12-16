@@ -179,17 +179,27 @@ export function fillsFrames(
   );
 }
 
+/** Whether footage that shows fewer pictures a second than the video has none left on its clip's last frame. It plays
+ * from the first picture its seek keeps, up to one of its own longer ones late, so it can end that much early: 5 of 150
+ * random cuts to footage at other rates left that frame empty (2026-12-15). */
+function endsEarly(p: Placement, win: SourceWindow, rate: number, fps: number, speed: number) {
+  if (rate * speed > fps - 1e-6) return false;
+  const pictures = Math.ceil(win.end * rate - 1e-3) - Math.ceil(win.start * rate - 1e-3);
+  const lastFrame = (Math.ceil((p.pos + p.vis - FRAME_SLACK) * fps - 1e-6) - 1) / fps;
+  return p.pos + pictures / rate / speed < lastFrame + 0.25 / fps;
+}
+
 /** A fractional seek can discard the first source tick, and placing the
  * remaining pictures can lose another tick to rounding. Only the clip's
  * half-open window may use the repeated tail, never a real gap after it. */
 export function needsTrimTail(clip: MediaClip, asset: MediaAsset | undefined, p: Placement, win: SourceWindow, fps: number) {
-  // Protect reframed layers where a missing picture reveals the layer below.
-  // Plain footage keeps its existing render path and cached sections.
-  if (!clip.transform && !clip.mask && !clip.keyframes?.length) return false;
+  // Protect reframed layers where a missing picture reveals the layer below. Plain footage keeps its existing render
+  // path and cached sections, except where it runs out of pictures before the cut.
+  const rate = asset?.fps || fps;
+  if (!clip.transform && !clip.mask && !clip.keyframes?.length && !endsEarly(p, win, rate, fps, clip.speed ?? 1)) return false;
   if (asset?.kind !== "video" || clip.freezeFrame || clip.reverse || clip.speedKeyframes?.length ||
       (asset.duration !== undefined && win.end > asset.duration + 1e-6)) return false;
   const offGrid = (tick: number) => Math.abs(tick - Math.round(tick)) > 1e-6;
-  const rate = asset.fps || fps;
   return offGrid(p.pos * fps) || offGrid((p.pos + p.vis) * fps) || offGrid(win.start * rate) || offGrid(win.end * rate);
 }
 

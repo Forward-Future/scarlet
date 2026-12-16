@@ -719,7 +719,9 @@ async function writeFilterGraph(
     // only its final in-range picture, after all timing and motion filters.
     // The overlay window still ends it exactly at the cut, including on a gap.
     if (!opts.singleFrame && sourceWindow && needsTrimTail(clip, media.get(clip.mediaId), p, sourceWindow, fps)) {
-      chain.push("tpad=stop_mode=clone:stop=2");
+      // Slowed footage can be out of pictures for as many frames as one of its own is held.
+      const lost = Math.ceil(fps / ((media.get(clip.mediaId)?.fps || fps) * speed) - 1e-6);
+      chain.push(`tpad=stop_mode=clone:stop=${Math.max(2, lost)}`);
     }
     const check = onCanvasFrames ? coverChecks.get(clip) : undefined;
     const rawLbl = label("v");
