@@ -167,7 +167,8 @@ describe("laying a shot", () => {
 
   it("slows a picture drawn a hair short of its place to fill it, so the shot never plays bare before the next one", () => {
     // Drawn in whole frames, a 10 s card ended 7 ms before the next began, and one frame showed neither (2026-12-15).
-    const r = place(sideShot(), 25, 41.007, { pictures: [{ mediaId: "card" }, { mediaId: "other", from: 35.007 }] });
+    const cut = applyOps(sideShot(), [{ op: "splitClip", clipId: "c2", at: 35.007, newClipId: "c2b" }]);
+    const r = place(cut, 25, 41, { pictures: [{ mediaId: "card" }, { mediaId: "other", from: 35.007 }] });
     const [card, other] = on(r.timeline, r.layers[3]!.trackId, 25, 41);
     expect([card!.sourceOut, clipEnd(card!), other!.timelineIn]).toEqual([10, expect.closeTo(35.007, 9), 35.007]);
     expect(card!.speed).toBeCloseTo(10 / 10.007, 9);
@@ -176,6 +177,20 @@ describe("laying a shot", () => {
     const short = place(sideShot(), 25, 41.2, { pictures: [{ mediaId: "card" }, { mediaId: "other", from: 35.2 }] });
     expect(on(short.timeline, short.layers[3]!.trackId, 25, 40)[0]).toMatchObject({ speed: 1, sourceOut: 10 });
     expect(short.lengths).toEqual([{ mediaId: "card", lasts: 10, place: 10.2 }]);
+  });
+
+  it("puts the times given for its pictures on the cuts and on its own ends, as it does its own", () => {
+    // Given the stretch's own start in hundredths of a second, a page began 1.9 ms after the cut the stretch went onto,
+    // and a frame of the bare screen recording played before it (2026-12-16).
+    const pictures = (from: number, change: number, to: number) => {
+      const r = place(sideShot(), from, to, { pictures: [{ mediaId: "card", from, to: change }, { mediaId: "other", from: change, to }] });
+      expect(r.alsoOver).toEqual([]);
+      return on(r.timeline, r.layers[3]!.trackId, 40, 70).map(c => [c.mediaId, c.timelineIn, clipEnd(c)]);
+    };
+    for (const off of [0.002, 0.004, -0.004]) expect(pictures(45 + off, 54 + off, 60 + off), `${off}`).toEqual([["card", 45, 54], ["other", 54, 60]]);
+    // A frame or so from the stretch's own end is that end.
+    const r = place(sideShot(), 45, 60, { pictures: [{ mediaId: "card", from: 45.03, to: 59.97 }] });
+    expect(on(r.timeline, r.layers[3]!.trackId, 40, 70).map(c => [c.timelineIn, clipEnd(c)])).toEqual([[45, 55]]);
   });
 
   it("takes the picture it had, else the one this save put there, and asks when there are several", () => {

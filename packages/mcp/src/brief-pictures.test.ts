@@ -611,6 +611,32 @@ describe("briefPictures across full-screen graphics and fades over A-roll", () =
   });
 });
 
+describe("a full-screen page a hair after the cut it was laid for", () => {
+  it("goes onto the cut, so no frame of the recording beneath it shows first", () => {
+    // 5:55 of an edit (2026-12-16): he goes to the corner on the cut at 355.2881, and the page he reads came at 355.29.
+    const FPS = 30_000 / 1001, hd = { width: 1920, height: 1080, fps: FPS }, cut = 10_648 / FPS - 0.00014;
+    const assets = [
+      { id: "camera", kind: "video", width: 1920, height: 1080, hasAudio: true },
+      { id: "screen", kind: "video", width: 1920, height: 1080 },
+      { id: "page", kind: "graphic", duration: 17.717691, width: 1920, height: 1080, hasAlpha: false, graphic: { source: "page.html", fullFrame: true } },
+    ] as MediaAsset[];
+    const small = { x: 0.345, y: 0.332, scale: 0.293, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 };
+    const media = (id: string, mediaId: string, timelineIn: number, to: number, sourceIn: number, extra = {}) => ({ op: "addClip", trackId: { screen: "v1", page: "pages", camera: "cam" }[mediaId]!,
+      clip: { id, kind: "media", mediaId, volume: 0, timelineIn, sourceIn, sourceOut: sourceIn + to - timelineIn, ...extra } });
+    const before = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "pages", kind: "video", name: "Pages", clips: [] } }, { op: "addTrack", track: { id: "cam", kind: "video", name: "Camera", clips: [] } },
+      media("s1", "screen", 346, cut, 1001), media("s2", "screen", cut, 373, 1040), media("c1", "camera", 346, cut, 1002), media("c2", "camera", cut, 373, 1041, { transform: small }),
+    ] as never);
+    for (const late of [0.0012, 0.0019, 0.0026, 0.0049]) {
+      const after = applyOps(before, [media("page", "page", cut + late, 373, 0)] as never), { ops, met } = flashesOntoCuts(before, after, assets, hd, () => true);
+      expect(met.map(m => m.clips), `${late}`).toEqual([["page"]]);
+      const saved = applyOps(after, ops), page = saved.tracks.find(t => t.id === "pages")!.clips[0]!;
+      expect([page.timelineIn, clipEnd(page)].map(t => Math.round(t * 1e6))).toEqual([cut, 373].map(t => Math.round(t * 1e6)));
+      expect(newBriefPictures(before, saved, assets, hd)).toEqual([]);
+    }
+  });
+});
+
 describe("a card a few frames off the camera's cut", () => {
   const FPS = 30_000 / 1001, hd = { width: 1920, height: 1080, fps: FPS }, all = () => true;
   const cut = 2159 / FPS;

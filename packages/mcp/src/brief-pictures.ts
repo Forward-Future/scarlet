@@ -770,11 +770,13 @@ export function flashesOntoCuts(
   for (const flash of newBriefPictures(before, after, media, canvas, cuts).filter(f => !f.throughFade && !f.recordingCuts?.length && f.seconds <= flashLimit)) {
     // Read as it stands: a clip with a flash at both ends has had its first end moved.
     const tracks = tl.tracks.map((track, order) => ({ track, order })).filter(({ track }) => track.kind === "video" && !track.hidden);
-    // The clip edges at each end of the flash, and whether one of them is the bottom picture's.
-    const edgesAt = (t: number) => tracks.flatMap(({ track, order }) => track.clips.flatMap(clip => (clip.kind !== "media" && clip.kind !== "color") || clip.enabled === false ? [] :
-      ([["start", clip.timelineIn], ["end", clipEnd(clip)]] as const).filter(([, at]) => near(at, t, 0.002)).map(([side, at]) => ({ clip, side, order, at }))));
+    // The clip edges at each end of the flash, and whether one of them is the bottom picture's. The two ends can be
+    // closer than an edge is looked for: a page laid at 355.29, 1.9 ms after its cut, was taken for part of the cut and
+    // left there, with a frame of the bare screen recording before it (2026-12-16). So an edge belongs to the nearer end.
+    const edgesAt = (t: number, other: number) => tracks.flatMap(({ track, order }) => track.clips.flatMap(clip => (clip.kind !== "media" && clip.kind !== "color") || clip.enabled === false ? [] :
+      ([["start", clip.timelineIn], ["end", clipEnd(clip)]] as const).filter(([, at]) => near(at, t, 0.002) && Math.abs(at - t) <= Math.abs(at - other)).map(([side, at]) => ({ clip, side, order, at }))));
     const bottom = Math.min(...tracks.filter(({ track }) => track.clips.some(c => c.enabled !== false && c.timelineIn <= flash.from + 0.002 && clipEnd(c) >= flash.to - 0.002)).map(t => t.order));
-    const atFrom = edgesAt(flash.from), atTo = edgesAt(flash.to);
+    const atFrom = edgesAt(flash.from, flash.to), atTo = edgesAt(flash.to, flash.from);
     // Ordered list of safe edge-move or sliver-removal attempts to close this 1–3 frame flash.
     type Attempt = { kind: "move"; moving: ReturnType<typeof edgesAt>; to: number } | { kind: "remove"; clips: PictureClip[] };
     const attempts: Attempt[] = [];

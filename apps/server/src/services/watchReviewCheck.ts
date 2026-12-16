@@ -134,8 +134,17 @@ function closingLeftOn(ctx: Ctx, task: Task, head: Timeline, fps: number): Closi
   const map = read === head ? undefined : makeTimeMap(read, head, fps);
   return audit.left.flatMap(item => {
     if (!map) return [item];
-    const start = map(item.start, "right") ?? map(item.start, "left"), end = map(item.end, "left") ?? map(item.end, "right");
-    return start === null || end === null || end < start ? [] : [{ ...item, start: seconds(start), end: seconds(end) }];
+    // Its times are to the millisecond, which can put an end just inside the clip beside it, and that clip can be anywhere
+    // now: a frame left after the last word was carried to 5:21 with the segue before it, and the note over 5:21 to the
+    // end hid a flash at 5:55 from the final review (2026-12-16). So each end is read from a little inside.
+    const inside = Math.min(1e-3, Math.max(0, item.end - item.start) / 4);
+    const at = (t: number, by: number, side: "left" | "right") => {
+      const there = map(t + by, side) ?? map(t + by, side === "left" ? "right" : "left");
+      return there === null ? null : there - by;
+    };
+    const start = at(item.start, inside, "right"), end = at(item.end, -inside, "left");
+    // Once its two ends play apart, what met there no longer does.
+    return start === null || end === null || end < start || end - start > item.end - item.start + 0.5 ? [] : [{ ...item, start: seconds(start), end: seconds(end) }];
   });
 }
 
@@ -234,6 +243,8 @@ function briefPictureLeftovers(
   const previous = before && new Set(measure(before).map(flashIdentity(before, makeTimeMap(before, head, project.settings.fps))));
   const identity = previous && flashIdentity(head);
   const kept = keptClosingIds(ctx, task);
+  // Two edges a couple of milliseconds apart can still show a whole frame, and "0.00 s" reads as nothing there.
+  const shown = (s: number) => s <= 1.05 / project.settings.fps ? "one frame" : `${s.toFixed(2)} s`;
   const occurrences = new Map<string, number>();
   for (const b of found) {
     // Number repeated source frames in the same order as pictureFindings, before filtering by scope or duration.
@@ -248,16 +259,17 @@ function briefPictureLeftovers(
     const id = n === 1 ? baseId : `${baseId}:${n}`;
     if (kept.has(id) || !needsReview(b)) continue;
     if (!scope.some(r => b.from <= r.end && b.to >= r.start)) continue;
-    if (!graphicFades.has(b) && existingLeft.some(l => l.kind === "picture" && l.start <= b.to + 0.05 && l.end >= b.from - 0.05)) continue;
+    // Said already by a note on the same moment. One on a longer stretch around it, such as small text on a page, says nothing of a flash.
+    if (!graphicFades.has(b) && existingLeft.some(l => l.kind === "picture" && l.end - l.start < BRIEF_PICTURE_SECONDS && l.start <= b.to + 0.05 && l.end >= b.from - 0.05)) continue;
     // Two boundaries inside the recording can be ordinary screen activity. One can be the tail
     // of a scene exposed by a trim. Keep new edit boundaries and overlay gaps in the fallback.
     const sourceOnly = less && b.recordingCuts?.length === 2;
     const what = graphicFades.get(b) ?? (sourceOnly ? `The recording itself changes twice in ${b.seconds.toFixed(2)} s`
       : b.recordingCuts?.length
-        ? `A scene flashes for ${b.seconds.toFixed(2)} s at a cut inside the clip`
+        ? `A scene flashes for ${shown(b.seconds)} at a cut inside the clip`
         : b.throughFade
-          ? (b.seconds <= 0.001 ? "A fade dips briefly through the shot beneath" : `A fade briefly reveals the shot beneath for ${b.seconds.toFixed(2)} s`)
-          : `A shot shows for only ${b.seconds.toFixed(2)} s before switching`);
+          ? (b.seconds <= 0.001 ? "A fade dips briefly through the shot beneath" : `A fade briefly reveals the shot beneath for ${shown(b.seconds)}`)
+          : `A shot shows for only ${shown(b.seconds)} before switching`);
     const target = sourceOnly || (identity && previous.has(identity(b))) ? leads : direct;
     target.push({ id, kind: "picture", start: seconds(b.from), end: seconds(b.to), what });
   }

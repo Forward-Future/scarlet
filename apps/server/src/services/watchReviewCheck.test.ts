@@ -1524,6 +1524,42 @@ it.each(["balanced", "less"] as const)("preserves a measured quick scene switch 
   expect(reviewNotes()).toEqual([]);
 });
 
+it("tells the review of a flash inside a longer note on the picture, and of one a frame long as a frame", () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  const { settings: { fps } } = ctx.repos.projects.header(projectId)!;
+  for (const id of ["b1", "b2"]) ctx.repos.projects.putMedia(projectId, { id, name: `${id}.mp4`, path: `${id}.mp4`, kind: "video", width: 1920, height: 1080, duration: 10, hasAudio: false, hasAlpha: false }, "ready");
+  const place = (at: number) => proposeChange(ctx, localUser(ctx), projectId, { taskId: task.id, intent: "requested", description: "Add B-roll", skipRender: true, ops: [
+    { op: "addTrack", track: { id: "v_broll", kind: "video", name: "B-roll", clips: [] } },
+    { op: "addClip", trackId: "v_broll", clip: { id: "clip1", kind: "media", mediaId: "b1", sourceIn: 0, sourceOut: 5, timelineIn: 25, volume: 0 } },
+    { op: "addClip", trackId: "v_broll", clip: { id: "clip2", kind: "media", mediaId: "b2", sourceIn: 0, sourceOut: 5, timelineIn: at, volume: 0 } },
+  ] });
+  place(30 + 1 / fps);
+  const small: ClosingLeftover = { id: "small", kind: "picture", start: 25, end: 35, what: "Text is too small to read" };
+  leaveFindings(task, [small]);
+  done(task, "Done");
+  expect(watchReviewCheckContext(ctx, checks()[0]!).final!.closingCheckLeft).toEqual([small,
+    expect.objectContaining({ kind: "picture", start: 30, what: "A shot shows for only one frame before switching" })]);
+});
+
+it("carries a closing note with the footage it is about, and drops it once its two ends play apart", () => {
+  const { ctx } = app, user = localUser(ctx);
+  const { task } = setupEditWithWatch("none");
+  const piece = (id: string, timelineIn: number, sourceIn: number, sourceOut: number) => ({ op: "addClip" as const, trackId: "v1", clip: { id, kind: "media" as const, mediaId: "cam", timelineIn, sourceIn, sourceOut } });
+  const cut = (description: string, taken: string, pieces: Array<ReturnType<typeof piece>>) => proposeChange(ctx, user, projectId, {
+    taskId: task.id, intent: "requested", description, skipRender: true, ops: [...taken.split(" ").map(clipId => ({ op: "removeClip" as const, clipId })), ...pieces] });
+  // A tenth of a second of the recording is left after the last words, which end a hair past 40 s.
+  cut("Cut to the last words", "raw", [piece("words", 0, 0, 40.0004), piece("sliver", 40.0004, 59.9, 60)]);
+  // Measured to the millisecond, the sliver's start falls just inside the words before it.
+  const sliver: ClosingLeftover = { id: "sliver", kind: "picture", start: 40, end: 40.1, what: "A picture shows for only a moment" };
+  const said: ClosingLeftover = { id: "said", kind: "repeat", start: 32, end: 35, what: "Plays twice: “we strongly support”" };
+  leaveFindings(task, [sliver, said, { id: "join-20-in", kind: "join", start: 19.5, end: 20.5, what: "A word sounds cut off at the cut: “ma”" }]);
+  // The last ten seconds of words then move up to 20 s. The sliver still plays last, and nothing meets at that join now.
+  cut("Move the segue up", "words", [piece("open", 0, 0, 20), piece("segue", 20, 30, 40.0004), piece("rest", 30.0004, 20, 30)]);
+  done(task, "Done");
+  expect(watchReviewCheckContext(ctx, checks()[0]!).final!.closingCheckLeft).toEqual([sliver, { ...said, start: 22, end: 25 }]);
+});
+
 function addGraphicPair(task: Task, gap: number) {
   const { ctx } = app;
   for (const id of ["Chart", "Report"]) {

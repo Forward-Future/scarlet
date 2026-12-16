@@ -663,15 +663,22 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
 
   // The stretch falls on the cuts it nearly meets, else on whole frames, so no sliver of a clip is left at either end.
   const edgesOfParts = [...parts.values()].flatMap(p => made.tracks.find(t => t.id === p.trackId)!.clips.filter(c => c.kind === "media" && c.mediaId === p.mediaId).flatMap(c => [c.timelineIn, clipEnd(c)]));
-  const settle = (t: number) => {
-    const near = edgesOfParts.reduce<number | undefined>((best, e) => Math.abs(e - t) <= Math.max(frame * 1.5, 0.05) && (best === undefined || Math.abs(e - t) < Math.abs(best - t)) ? e : best, undefined);
+  const settle = (t: number, onto: readonly number[] = edgesOfParts) => {
+    const near = onto.reduce<number | undefined>((best, e) => Math.abs(e - t) <= Math.max(frame * 1.5, 0.05) && (best === undefined || Math.abs(e - t) < Math.abs(best - t)) ? e : best, undefined);
     return near ?? Math.round(t * fps) / fps;
   };
   const from = settle(opts.from), to = settle(opts.to);
   if (to - from < frame * 2) throw new Error(`“${shot.name}” has no length at ${opts.from}–${opts.to} s.`);
 
-  /** When each picture given for one place shows: at its own times, or in turn, where the ones with none share what is between those that have one. */
-  const spansOf = (pictures: readonly ShotPicture[], start: number, end: number) => {
+  /**
+   * When each picture given for one place shows: at its own times, or in turn, where the ones with none share what is
+   * between those that have one. Its times meet the stretch's ends and the cuts as the stretch's do: a page given the
+   * stretch's own start, 355.29, came 1.9 ms after the cut the stretch went onto, and the bare screen recording played
+   * for a frame before it (2026-12-16).
+   */
+  const spansOf = (given: readonly ShotPicture[], start: number, end: number) => {
+    const onEdges = (t: number | undefined) => t === undefined ? undefined : settle(t, [start, end, ...edgesOfParts]);
+    const pictures = given.map(p => ({ ...p, from: onEdges(p.from), to: onEdges(p.to) }));
     const begins = pictures.map((p, n) => p.from ?? (n ? pictures[n - 1]!.to : start)), untold = new Set<number>();
     begins.forEach((known, n) => {
       if (known !== undefined) return;
