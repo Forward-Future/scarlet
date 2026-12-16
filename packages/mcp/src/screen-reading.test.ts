@@ -47,8 +47,24 @@ describe("screenReadings", () => {
     // The browser's own bar over a link in the page, and neither a file's name nor a line below what is read.
     expect(page(address("see example.org/other for more", 0.4), address("< > C https://news.example.com/a/lineage?id=2 ☆", 0.06))).toBe("https://news.example.com/a/lineage?id=2");
     expect(page(address("notes.final.md", 0.06), address("example.org/footer", 0.9))).toBeUndefined();
-    // The page open before this one is not the page read from.
+    // The page open before this one is not the page read from, nor when its tab was left just before the first word.
     expect(page(address("example.org/before", 0.06, 10, 11))).toBeUndefined();
+    expect(page(address("example.org/before", 0.06, 10, 12.6), address("example.org/now", 0.06, 13, 25))).toBe("example.org/now");
+  });
+
+  it("reads a site's first page by its name alone, and takes no file, sentence or link in the page for an address", () => {
+    const address = (text: string, y: number, left = 0.16): ScreenLine => ({ start: 10, end: 25, text, box: [left, y, left + 0.1, y + 0.02] });
+    const page = (...more: ScreenLine[]) => screenReadings(timeline(), said("leave your lineage pure do not investigate origin", 3), new Map([["screen", [...lines, ...more]]]))[0]!.page;
+    // As the screen of a recording read (2026-12-15): the bar holds the name alone, over a link to another of its pages.
+    expect(page(address("cirg.org", 0.09), address("cirg.org/statements/1/", 0.21, 0.32))).toBe("cirg.org");
+    for (const text of ["Node.js/React", "README.md/CHANGELOG.md", "alpha.ts", "name@example.com", "Cryptography Incident Review Group - cirg.org", "Sign in to example.org/login to go on"])
+      expect(page(address(text, 0.09)), text).toBeUndefined();
+    // A link further down is no bar.
+    expect(page(address("example.org/other", 0.4))).toBeUndefined();
+    // Two windows side by side: the passage, 30–60% across, is under the left one's bar, and none of a window that starts past it.
+    expect(page(address("example.org/left", 0.09, 0.05), address("example.org/right", 0.1, 0.7))).toBe("example.org/left");
+    expect(page(address("example.org/left", 0.09, 0.02), address("example.org/right", 0.1, 0.3))).toBe("example.org/right");
+    expect(page(address("example.org/right", 0.09, 0.7))).toBeUndefined();
   });
 
   it("matches only text on screen as it is said, and not a few common words", () => {
