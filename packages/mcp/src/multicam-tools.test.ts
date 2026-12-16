@@ -324,4 +324,54 @@ describe("multi-cam MCP tools (timeline_sync_multicam, multicam_analyze, timelin
       await c.close();
     }
   });
+
+  it("preserves the hub's drift speed when syncing a constant-offset recording transitively", async () => {
+    // ref_only hears host on [0, 80); drifting_hub hears host on [0, 80) and guest on [80, 120) with steady drift;
+    // mic_guest_drifted hears guest on [80, 120) at a constant +1 s offset from drifting_hub (so it shares no audio with ref_only).
+    const refOnly = Array.from({ length: N }, (_, i) => (i / syncRate < 80 ? hostRaw[i]! : 0.001));
+    const room = Array.from({ length: N }, (_, i) => (i / syncRate < 80 ? hostRaw[i]! : guestRaw[i]!));
+    const hubLen = 115 * syncRate;
+    const driftingHub = Array.from({ length: hubLen }, (_, i) => room[Math.round(i * driftRate) + Math.round(1.5 * syncRate)]! * 0.5);
+    const driftedMicLen = 112 * syncRate;
+    const driftedMic = Array.from({ length: driftedMicLen }, (_, i) => {
+      const refIdx = Math.round((i + 1 * syncRate) * driftRate) + Math.round(1.5 * syncRate);
+      return refIdx / syncRate >= 80 ? guestRaw[refIdx]! : 0.001;
+    });
+    signals.ref_only = refOnly;
+    signals.drifting_hub = driftingHub;
+    signals.mic_guest_drifted = driftedMic;
+    mock.state.project.media.push(
+      { id: "ref_only", kind: "audio", name: "RefOnly.wav", path: "RefOnly.wav", duration: 120, hasAudio: true },
+      { id: "drifting_hub", kind: "video", name: "DriftingHub.mp4", path: "DriftingHub.mp4", duration: 115, width: 1920, height: 1080, fps: 30, hasAudio: true },
+      { id: "mic_guest_drifted", kind: "audio", name: "GuestMicDrifted.wav", path: "GuestMicDrifted.wav", duration: 112, hasAudio: true },
+    );
+    const c = await connect({ taskId: "tsk_mc_drift" });
+    try {
+      const res = await ok(c, "timeline_sync_multicam", {
+        intent: "requested",
+        referenceId: "ref_only",
+        cameras: [{ mediaId: "drifting_hub", name: "Hub" }],
+        audio: [
+          { mediaId: "ref_only", name: "Ref" },
+          { mediaId: "mic_guest_drifted", name: "Guest mic drifted" },
+        ],
+        description: "Sync through drifting hub camera",
+        reason: "Verify transitive constant-offset sync inherits the hub's drift speed.",
+      });
+      const report = jsonPart(res, "measurements");
+      expect(report.measurements.drifting_hub.kind).toBe("drift");
+      expect(report.measurements.drifting_hub.speed).not.toBe(1);
+      expect(report.measurements.mic_guest_drifted).toMatchObject({ kind: "drift", syncedVia: "drifting_hub" });
+      expect(report.measurements.mic_guest_drifted.speed).toBe(report.measurements.drifting_hub.speed);
+      expect(report.measurements.mic_guest_drifted.speed).toBeCloseTo(1 / driftRate, 3);
+      expect(report.measurements.mic_guest_drifted.offset).toBeCloseTo(1.5 + 1.0 * driftRate, 1);
+      expect(report.measurements.mic_guest_drifted.msPerMinute).toBeCloseTo(report.measurements.drifting_hub.msPerMinute, 0);
+      expect(report.sync.summary).toContain("placed in line throughout");
+    } finally {
+      delete signals.ref_only;
+      delete signals.drifting_hub;
+      delete signals.mic_guest_drifted;
+      await c.close();
+    }
+  });
 });

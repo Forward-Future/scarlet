@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ClosingLeftover } from "@scarlet/shared";
 import type { Timeline } from "@scarlet/timeline";
 import { heardJoinKeys, listenWindows, versionJoins } from "./joinsHeard.js";
 import { leftovers } from "./passRepeats.js";
@@ -50,5 +51,20 @@ describe("closing-check leftovers", () => {
       ["r1", 30, "Plays twice: “we strongly”"],
       ["p1", 50, "Text is hidden under an inset"],
     ]);
+  });
+
+  it("clamps padded leftover start times at zero in the opening second", () => {
+    const left = leftovers({
+      repeats: [], silences: [], shortPieces: [], quietPhrases: [], pictures: [],
+      joins: [{ at: 0.2, side: "in", issue: "clipped", heard: "el", expected: "Hello" }],
+      readBack: [{ id: "rb1", at: 0.4, heard: "um", expected: "well" }],
+      fragments: [{ id: "f1", at: 0.8, before: "We", after: "started" }],
+    });
+    expect(left.map(l => [l.id, l.start, l.end])).toEqual([
+      ["join-0.2-in", 0, 0.7],
+      ["rb1", 0, 1.4],
+      ["f1", 0, 1.8],
+    ]);
+    for (const item of left) expect(() => ClosingLeftover.parse(item)).not.toThrow();
   });
 });
