@@ -141,7 +141,7 @@ function UpdateProgressRing({ percent }: { percent: number }) {
 
 type Updates = ReturnType<typeof useUpdateMenu>;
 
-const updateLink = "-mr-1.5 min-h-7 shrink-0 rounded px-1.5 text-[12px] font-medium text-ok underline-offset-2 enabled:hover:underline focus-visible:underline disabled:text-dim";
+const updateLink = "-mr-1.5 min-h-7 shrink-0 rounded px-1.5 text-[12px] font-medium text-ok disabled:text-dim";
 
 function ComputerUpdateItem({ device, name, version, restarting, disabled, onClick }: {
   device: ReturnType<typeof useLocalComputer>;
