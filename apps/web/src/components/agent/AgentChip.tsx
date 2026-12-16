@@ -246,7 +246,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
         {...(inMenu && { role: "menuitem" })}
         className={inMenu ? `${MENU_ITEM_CLASS} text-fg`
           : iconOnly ? "btn-icon text-fg aria-expanded:bg-raised"
-          : inHeader ? `${selected && !headerAttention ? "btn-icon" : "btn-quiet"} simple-model aria-expanded:bg-raised aria-expanded:text-fg${!connecting && (none || headerAttention) ? " needs-you" : ""}`
+          : inHeader ? `${selected ? "btn-icon" : "btn-quiet"} simple-model aria-expanded:bg-raised aria-expanded:text-fg${!connecting && (none || headerAttention) ? " needs-you" : ""}`
           : `inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] hover:text-fg ${none && !connecting ? "border-warn/40 text-warn" : "border-line text-muted hover:border-dim"}`}
       >
         {iconOnly ? dialEffort ? <EffortDial level={effortLevel(efforts, dialEffort.id)} size={16} /> : <GaugeIcon size={16} /> : inMenu ? <>

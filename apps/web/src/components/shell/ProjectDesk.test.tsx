@@ -98,7 +98,7 @@ async function open(count = 1) {
 
 function Library() {
   const { state } = useLocation();
-  return <output data-closed={state?.closeProject}>Library</output>;
+  return <output data-new={state?.newProject} data-closed={state?.closeProject}>Library</output>;
 }
 
 async function renderDesk(id: string, covered = false) {
@@ -175,10 +175,18 @@ it("opens a second tab, preserves drafts and clocks, closes its neighbor and ret
   expect(loadTabs().tabs).toEqual([]);
 });
 
+it("requests the creation dialog without closing any tabs", async () => {
+  await open();
+  await click(addProject());
+  await click(byText("New project"));
+  expect(container.querySelector("output")?.dataset.new).toBe("true");
+  expect(loadTabs().tabs).toHaveLength(1);
+});
+
 it("distinguishes a visit to Projects from closing the last project", async () => {
   await open();
   await click(addProject());
-  await click(byText("All projects"));
+  await click(byText("Open existing project…"));
   expect(container.textContent).toBe("Library");
   expect(container.querySelector("output")?.dataset.closed).toBeUndefined();
   expect(loadTabs().tabs).toHaveLength(1);
@@ -905,7 +913,7 @@ it("comes back to the tab it was on as it was left when the one picked is closed
 it("doesn't open the tab picked once the editor has gone to Projects", async () => {
   const { land } = await onTheWayToStudio();
   await click(addProject());
-  await click(byText("All projects"));
+  await click(byText("Open existing project…"));
   await land();
   expect(editor()).toBe("Library");
 });

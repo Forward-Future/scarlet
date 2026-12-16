@@ -15,6 +15,7 @@ import { useProjectStore } from "../../stores/project";
 import { showThisComputer } from "../../stores/computerScope";
 import { AgentChip } from "../agent/AgentChip";
 import { desktop, type HostStatus } from "../../lib/desktop";
+import { currentRunChoice } from "../agent/useModelSelection";
 import { TaskModelsSettings } from "./TaskModelsSettings";
 import { ModelSettings } from "./ModelSettings";
 
@@ -85,13 +86,20 @@ it.each(["local", "linked"])("shares the %s project's choice and tuning with the
     const tuned = { agent: "claude", model: "opus", effort: "high", serviceTier: "fast" };
     expect(save).toHaveBeenLastCalledWith(project.id, { chatModel: tuned });
     expect(useProjectStore.getState().current?.project.chatModel).toEqual(tuned);
+    const selected = button("#current-project-model").textContent;
+    await act(() => useModelPreferences.getState().setVisible(["claude:opus"], false));
+    expect(button("#current-project-model").textContent).toBe(selected);
+    expect(useModelPreferences.getState().hidden).toContain("claude:opus");
     await visit(false);
+    expect(currentRunChoice()).toEqual(tuned);
     expect(button(".simple-model").title).toContain("Opus · High effort · Fast");
     await click(".simple-model");
     await click('[aria-label="Claude Code · Sonnet"]');
     await visit(true);
     expect(button("#current-project-model").textContent).toBe("Sonnet");
     await click("#current-project-model");
+    expect(el.querySelector('[aria-label="Claude Code · Opus"]')).toBeNull();
+    await act(() => useModelPreferences.getState().setVisible(["claude:opus"], true));
     await click('[aria-label="Claude Code · Opus"]');
     expect(save).toHaveBeenLastCalledWith(project.id, { chatModel: tuned });
     expect(useModelPreferences.getState().defaultProjectModel).toEqual(defaultProjectModel);
@@ -267,10 +275,9 @@ it("renders each model on one line and places disabled models below active ones"
     expect(labels()).toEqual(["Fable 5.2", "Haiku 5.5", "Opus 5.5", "Sonnet 5.5"]);
     expect([...container.querySelectorAll("h4")].map(h => h.textContent)).toEqual(["Models", "Hidden· 2"]);
 
-    // Label and raw model id share a single flex row.
-    const textRow = rows()[0]!.querySelector("div")!;
-    expect(textRow.className).toContain("flex");
-    expect([...textRow.children].map(el => el.textContent)).toEqual(["Fable 5.2", "fable[1m]"]);
+    // A row is the model's name. Its raw id is on hover.
+    expect(rows()[0]!.textContent).toBe("Fable 5.2");
+    expect(rows()[0]!.querySelector("span[title]")?.getAttribute("title")).toBe("fable[1m]");
 
     // Turning off an active model moves it below the remaining active models.
     await act(() => toggle("Fable 5.2").click());

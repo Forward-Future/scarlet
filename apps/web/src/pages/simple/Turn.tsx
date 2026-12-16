@@ -689,7 +689,9 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     const ended = runEnded(task);
     const editsProject = isProjectEditTask(task);
     const paused = editingPaused && editsProject && task.state === "queued";
-    const stands = runIsActive(task) ? task.state === "waiting_for_user" ? <span className="unit-dot" aria-hidden />
+    // A question on top of the message box needs no mark here too. The dot stands beside Answer, while the box is aimed
+    // elsewhere.
+    const stands = runIsActive(task) ? task.state === "waiting_for_user" ? actions.answering === task.id ? null : <span className="unit-dot" aria-hidden />
         : paused ? <span className="unit-word" title={PAUSED_HINT}>Paused</span>
         : task.state === "queued" && task.heldAfterFailures ? <span className="unit-word" title="Resume queued edits after repeated failures">On hold</span> : null
       : ended ? <span className="unit-word">{ended}</span> : proposing ? <span className="unit-word">Suggestion</span> : null;

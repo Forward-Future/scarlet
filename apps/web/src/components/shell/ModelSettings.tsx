@@ -301,7 +301,7 @@ export function ModelSettings({ onSignIn, projectOpen = false }: { onSignIn?: ()
         agents.length ? <p className="mt-4 text-[13px] text-muted">Couldn’t read the model list. Refresh models to try again, and update Claude Code, Codex or Gemini if it still fails.</p> :
         !providers.length && <p className="mt-4 text-[13px] text-muted">Models appear when Claude Code, Codex or Gemini is online. <ManageSignIn onSignIn={onSignIn} /></p>)}
       {active && <div>
-        <p className="mb-2 text-[13px] text-muted">Show or hide models here.{!projectOpen && " To switch models in a project, use the model picker above the chat."}</p>
+        {!projectOpen && <p className="mb-2 text-[13px] text-muted">To switch models in a project, use the picker above its chat.</p>}
         <ModelProviders providers={providers} active={active} warnProviders={disconnectedIds} onChange={prefs.setSettingsProvider} />
         {activeDisconnected ? (
           <div className="flex flex-wrap items-center justify-between gap-3 py-4" data-provider-disconnected={active}>
@@ -342,10 +342,7 @@ export function ModelSettings({ onSignIn, projectOpen = false }: { onSignIn?: ()
                         return (
                           <li key={m.key} data-model-state={isHidden ? "hidden" : "active"} className="flex items-center gap-2 py-1">
                             <FavoriteButton choice={m} />
-                            <div className="flex min-w-0 flex-1 items-baseline gap-2">
-                              <span className={`truncate text-[13px] ${isHidden ? "text-dim" : "text-fg"}`}>{m.label}</span>
-                              {m.model && m.model !== m.label && <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-dim">{m.model}</span>}
-                            </div>
+                            <span className={`min-w-0 flex-1 truncate text-[13px] ${isHidden ? "text-dim" : "text-fg"}`} title={m.model && m.model !== m.label ? m.model : undefined}>{m.label}</span>
                             <Toggle checked={!isHidden} label={`Show ${AGENT_LABEL[m.agent]} · ${m.label} in selector`} onChange={(v) => setVisible([m.key], v)} />
                           </li>
                         );
@@ -356,10 +353,10 @@ export function ModelSettings({ onSignIn, projectOpen = false }: { onSignIn?: ()
               </div>
             </div>
             {scrollCue.canScrollUp && (
-              <div aria-hidden className="pointer-events-none absolute left-0 right-[15px] top-0 h-5 bg-gradient-to-b from-panel to-transparent" />
+              <div aria-hidden className="pointer-events-none absolute left-0 right-[15px] top-0 h-5 bg-gradient-to-b from-(--color-bg) to-transparent" />
             )}
             {scrollCue.canScrollDown && (
-              <div aria-hidden className="pointer-events-none absolute left-0 right-[15px] bottom-0 h-8 bg-gradient-to-t from-panel via-panel/80 to-transparent" />
+              <div aria-hidden className="pointer-events-none absolute left-0 right-[15px] bottom-0 h-8 bg-gradient-to-t from-(--color-bg) to-transparent" />
             )}
           </div>
           {(scrollCue.canScrollDown || scrollCue.canScrollUp) && (

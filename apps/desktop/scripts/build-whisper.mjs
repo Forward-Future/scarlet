@@ -2,7 +2,7 @@
 // keeps running between readings (addServeMode, whisper-serve.h).
 //
 // macOS: one build, which runs on the GPU through Metal.
-// Linux x64: a baseline CPU build and a Haswell build the engine selects on compatible CPUs.
+// Linux: portable and optimized CPU builds plus Vulkan and, on NVIDIA hosts with the toolkit, CUDA.
 // Windows: the CPU build every PC can run, and a Vulkan build in binaries/whisper-gpu/ that the engine tries first.
 // Vulkan runs on any recent NVIDIA, AMD or Intel GPU and needs only the driver's loader at run time. Building it
 // needs the Vulkan SDK (VULKAN_SDK with Include, Lib/vulkan-1.lib and Bin/glslc.exe); GitHub's workflow installs it.
@@ -13,7 +13,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, freemem, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { downloadVerifiedFile, hostTripleOrNone } from "./targets.mjs";
@@ -121,9 +121,9 @@ extern "C" int whisper_scarlet_reset_state(struct whisper_context * ctx) {
 }
 
 const gpuRequired = !!process.env.GITHUB_ACTIONS;
-const verified = ({ output }) => {
+const verified = ({ output, key = recipe }) => {
   const receipt = output + ".sha256";
-  return existsSync(receipt) && existsSync(output) && readFileSync(receipt, "utf8") === `${recipe} ${sha(readFileSync(output))}`;
+  return existsSync(receipt) && existsSync(output) && readFileSync(receipt, "utf8") === `${key} ${sha(readFileSync(output))}`;
 };
 
 // Keep both builds on ARMv8-A. Only the second may use the extra instructions checked in localModel.ts.
@@ -132,6 +132,22 @@ const baseline = linuxX64 ? x64Flags("OFF") : linuxArm ? armFlags("") : [];
 const variants = [{ name: "CPU", output: join(bin, `whisper-cli-${target}${windows ? ".exe" : ""}`), flags: baseline }];
 if (linuxX64) variants.push({ name: "Haswell", output: join(bin, "whisper-cpu", "whisper-cli"), flags: x64Flags("ON") });
 if (linuxArm) variants.push({ name: "ARM dot product", output: join(bin, "whisper-cpu", "whisper-cli-arm64"), flags: armFlags("+dotprod+fp16") });
+// Linux desktop releases use Vulkan across GPU vendors. Source-built servers can also target the local CUDA GPU.
+const linuxGpu = folder => join(bin, folder, `whisper-cli-${process.arch}`);
+if (linux) {
+  if (gpuRequired || spawnSync("glslc", ["--version"]).status === 0) {
+    variants.push({ name: "Vulkan", output: linuxGpu("whisper-vulkan"),
+      flags: [...baseline, "-DGGML_VULKAN=ON"], optional: !gpuRequired });
+  }
+  const nvcc = process.env.CUDACXX || (existsSync("/usr/local/cuda/bin/nvcc") ? "/usr/local/cuda/bin/nvcc" : "nvcc");
+  const compiler = spawnSync(nvcc, ["--version"], { encoding: "utf8" });
+  const arch = process.env.CUDAARCHS || "native";
+  if (compiler.status === 0 && (process.env.CUDAARCHS || existsSync("/dev/nvidiactl") || existsSync("/dev/dxg"))) {
+    variants.push({ name: "CUDA", output: linuxGpu("whisper-cuda"), key: sha(recipe + compiler.stdout + arch),
+      flags: [...baseline, "-DGGML_CUDA=ON", `-DCMAKE_CUDA_COMPILER=${nvcc}`, `-DCMAKE_CUDA_ARCHITECTURES=${arch}`],
+      optional: true });
+  }
+}
 const gpu = windows && { name: "Vulkan", output: join(bin, "whisper-gpu", "whisper-cli.exe"), flags: ["-DGGML_VULKAN=ON"], optional: !gpuRequired };
 if (gpu) {
   if (process.env.VULKAN_SDK) variants.push(gpu);
@@ -161,36 +177,48 @@ if (pending.length) {
     execFileSync(windows ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar", ["-xzf", archive, "-C", work]);
     addServeMode(join(work, `whisper.cpp-${revision}`));
     const cmake = process.env.CMAKE_COMMAND || "cmake";
-    for (const [index, { name, output, flags }] of pending.entries()) {
-      console.log(`[whisper] building the ${name} whisper-cli`);
-      const build = join(work, String(index));
-      execFileSync(cmake, ["-S", join(work, `whisper.cpp-${revision}`), "-B", build, "-DCMAKE_BUILD_TYPE=Release",
-        "-DBUILD_SHARED_LIBS=OFF", "-DGGML_NATIVE=OFF", "-DGGML_OPENMP=OFF", "-DWHISPER_BUILD_TESTS=OFF",
-        "-DWHISPER_BUILD_EXAMPLES=ON", "-DWHISPER_BUILD_SERVER=OFF", "-DWHISPER_CURL=OFF", ...flags, ...platformFlags], { stdio: "inherit" });
-      execFileSync(cmake, ["--build", build, "--config", "Release", "--target", "whisper-cli", "--parallel", "4"], { stdio: "inherit" });
-      mkdirSync(dirname(output), { recursive: true });
-      copyFileSync(windows ? join(build, "bin/Release/whisper-cli.exe") : join(build, "bin/whisper-cli"), output);
-      if (!windows) chmodSync(output, 0o755);
-      // A Linux builder may lack the extensions used by the optimized executable.
-      // A Windows runner can lack the Vulkan loader needed to start the GPU program.
-      if (name === "CPU" || (name === "Vulkan" && existsSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "vulkan-1.dll")))) {
-        execFileSync(output, ["--help"], { stdio: "ignore" });
-        // The engine keeps a whisper-cli running with --serve (whisper-serve.h): this one must know the option.
-        if (spawnSync(output, ["--serve", "-m", join(work, "no-model.bin")], { input: "", encoding: "utf8" }).stderr?.includes("unknown argument")) {
-          throw new Error("The whisper-cli just built has no --serve.");
+    for (const [index, variant] of pending.entries()) {
+      const { name, output, flags, key = recipe } = variant;
+      try {
+        console.log(`[whisper] building the ${name} whisper-cli`);
+        const build = join(work, String(index));
+        execFileSync(cmake, ["-S", join(work, `whisper.cpp-${revision}`), "-B", build, "-DCMAKE_BUILD_TYPE=Release",
+          "-DBUILD_SHARED_LIBS=OFF", "-DGGML_NATIVE=OFF", "-DGGML_OPENMP=OFF", "-DWHISPER_BUILD_TESTS=OFF",
+          "-DWHISPER_BUILD_EXAMPLES=ON", "-DWHISPER_BUILD_SERVER=OFF", "-DWHISPER_CURL=OFF", ...flags, ...platformFlags], { stdio: "inherit" });
+        // CUDA template compilation can take several GB per compiler process.
+        const jobs = linux ? Math.max(1, Math.min(12, availableParallelism(), Math.floor(freemem() / (name === "CUDA" ? 3e9 : 1.5e9)))) : 4;
+        execFileSync(cmake, ["--build", build, "--config", "Release", "--target", "whisper-cli", "--parallel", String(jobs)], { stdio: "inherit" });
+        mkdirSync(dirname(output), { recursive: true });
+        copyFileSync(windows ? join(build, "bin/Release/whisper-cli.exe") : join(build, "bin/whisper-cli"), output);
+        if (!windows) chmodSync(output, 0o755);
+        // A Linux builder may lack the extensions used by the optimized executable.
+        // A Windows runner can lack the Vulkan loader needed to start the GPU program.
+        if (name === "CPU" || (name === "Vulkan" && existsSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "vulkan-1.dll")))) {
+          execFileSync(output, ["--help"], { stdio: "ignore" });
+          // The engine keeps a whisper-cli running with --serve (whisper-serve.h): this one must know the option.
+          if (spawnSync(output, ["--serve", "-m", join(work, "no-model.bin")], { input: "", encoding: "utf8" }).stderr?.includes("unknown argument")) {
+            throw new Error("The whisper-cli just built has no --serve.");
+          }
         }
+        writeFileSync(output + ".sha256", `${key} ${sha(readFileSync(output))}`);
+      } catch (error) {
+        if (!variant.optional) throw error;
+        console.warn(`[whisper] Optional ${name} build failed: ${error.message}`);
       }
-      writeFileSync(output + ".sha256", `${recipe} ${sha(readFileSync(output))}`);
     }
-  } catch (error) {
-    // A failed download or build stops everything unless only the optional GPU program is still missing.
-    if (pending.some(variant => !variant.optional && !verified(variant))) throw error;
-    console.warn(`[whisper] the GPU whisper-cli did not build, so this build transcribes on the CPU: ${error.message}`);
   } finally {
     // A compiler or a virus scanner can still hold a file. A folder left in the temp directory is no reason to stop.
     try { rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); }
     catch { console.warn(`[whisper] left ${work} behind`); }
   }
+}
+
+// Server updates copy the previous release's cache. Do not ship a stale build.
+if (linux) for (const folder of ["whisper-cuda", "whisper-vulkan"]) {
+  const output = linuxGpu(folder);
+  if (variants.some(variant => variant.output === output && verified(variant))) continue;
+  rmSync(output, { force: true });
+  rmSync(output + ".sha256", { force: true });
 }
 
 if (gpu && !verified(gpu)) {

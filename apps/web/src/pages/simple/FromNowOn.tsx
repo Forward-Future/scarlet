@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { Learning, ShotOffer, Task } from "@scarlet/shared";
 import { useAgentAvailability } from "../../components/agent/AgentChip";
+import { skillDisplayLabel } from "../../components/agent/skillSuggestions";
 import { Icon } from "../../components/ui/primitives";
 import { ImagePreviewModal } from "../../components/ui/ImagePreviewModal";
 import { api, errorMessage } from "../../lib/client";
@@ -135,10 +136,10 @@ function RuleQuestion({ learning, count, onReview, ...answering }: { learning: L
   return <Row count={count} ask="Do this from now on?"
     answers={<>
       {settle ? <button type="button" className="composer-ask-choice" disabled={busy} onClick={() => onReview!(learning.id)}>Review</button>
-        : <button type="button" className="composer-ask-choice" disabled={busy} title={skill && `Adds it to ${skill.name}`} onClick={() => answer(async () => {
+        : <button type="button" className="composer-ask-choice" disabled={busy} title={skill && `Adds it to ${skillDisplayLabel(skill)}`} onClick={() => answer(async () => {
           if (missing) throw new Error(unavailableReason);
           await useProjectStore.getState().approveLearning(learning.id, { ...effective, skillId: learning.skillId });
-        }, skill ? `Adding it to ${skill.name}` : "Adding it to your skill")}>Yes</button>}
+        }, skill ? `Adding it to ${skillDisplayLabel(skill)}` : "Adding it to your skill")}>Yes</button>}
       <button type="button" className="composer-ask-choice" disabled={busy} onClick={() => answer(() => useProjectStore.getState().declineLearning(learning.id))}>No</button>
     </>}
     failed={failed ? `Couldn’t save that. ${failed}` : learning.error && <>Not saved. {onReview && <button type="button" className="simple-link" onClick={() => onReview(learning.id)}>See why</button>}</>}>

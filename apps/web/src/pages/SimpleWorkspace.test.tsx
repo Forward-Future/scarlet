@@ -6277,8 +6277,8 @@ it("marks the menu while a rule waits in Learnings, and lists each with its skil
   const panel = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Learnings"]')!;
   const rows = [...panel.querySelectorAll<HTMLElement>(".learn-item")];
   expect(rows.map(r => [r.querySelector(".learn-rule")!.textContent, r.querySelector('[role="combobox"]')!.textContent, r.querySelector("button.learn-from")!.textContent]))
-    .toEqual([["Leave the breath before a punchline.", "dialogue-pass", "Replaces 2 lines"],
-      ["Keep a laugh in.", "frame-screen", "Details"]]);
+    .toEqual([["Leave the breath before a punchline.", "Dialogue pass", "Replaces 2 lines"],
+      ["Keep a laugh in.", "Frame screen", "Details"]]);
   // Source words and replaced passages stay folded behind the quiet details toggle until opened.
   expect(rows[0]!.querySelector(".learn-details")).toBeNull();
   expect(rows[1]!.querySelector(".learn-details")).toBeNull();
@@ -6301,16 +6301,16 @@ it("marks the menu while a rule waits in Learnings, and lists each with its skil
   expect(declineLearning).toHaveBeenCalledWith("lrn_b");
   // The editor can send a rule to another skill.
   await click(rows[1]!.querySelector('[role="combobox"]')!);
-  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "dialogue-pass")!);
+  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "Dialogue pass")!);
   await click(buttonIn(rows[1]!, "Approve")!);
   expect(approveLearning).toHaveBeenLastCalledWith("lrn_b", { skillId: "skl_dialogue", agent: "claude", model: "opus" });
   // Those passages are in the skill the rule was offered for. Sent to another, it replaces none of them.
   await click(rows[0]!.querySelector('[role="combobox"]')!);
-  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "frame-screen")!);
+  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "Frame screen")!);
   expect(rows[0]!.querySelector(".learn-replaces")).toBeNull();
   expect(rows[0]!.querySelector("button.learn-from")!.textContent).toBe("Details");
   await click(rows[0]!.querySelector('[role="combobox"]')!);
-  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "dialogue-pass")!);
+  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "Dialogue pass")!);
   expect(rows[0]!.querySelector(".learn-replaces")).not.toBeNull();
   expect(rows[0]!.querySelector("button.learn-from")!.textContent).toBe("Replaces 2 lines");
   // Esc closes the list and leaves the rest as it was.
@@ -6403,10 +6403,10 @@ it("adds a rule to its skill from Yes beside the edits, saved by the model chose
   useProjectStore.setState({ current: data, approveLearning });
   await show();
   const asked = () => container.querySelector<HTMLElement>(".from-now-on");
-  expect(buttonIn(asked()!, "Yes")!.title).toBe("Adds it to dialogue-pass");
+  expect(buttonIn(asked()!, "Yes")!.title).toBe("Adds it to Dialogue pass");
   await click(buttonIn(asked()!, "Yes")!);
   expect(approveLearning).toHaveBeenCalledWith("lrn_a", { skillId: "skl_dialogue", agent: "claude", model: "opus" });
-  expect(asked()!.textContent).toBe("Adding it to dialogue-pass");
+  expect(asked()!.textContent).toBe("Adding it to Dialogue pass");
 });
 
 it("opens Learnings wider than the chat column, with a borderless skill picker and single-row footer", async () => {
@@ -6421,7 +6421,7 @@ it("opens Learnings wider than the chat column, with a borderless skill picker a
     const actions = panel.querySelector<HTMLElement>(".learn-actions")!;
     const picker = actions.querySelector<HTMLElement>('[role="combobox"]')!;
     // The full skill name stays available on hover.
-    expect([picker.textContent, picker.title]).toEqual(["dialogue-pass", "dialogue-pass"]);
+    expect([picker.textContent, picker.title]).toEqual(["Dialogue pass", "Dialogue pass"]);
     // One quiet footer: skill picker and folded details on the left, Approve and × together on the right.
     expect([...actions.children].map(part => part.className)).toEqual(["learn-meta", "learn-decide"]);
     expect([...actions.querySelector(".learn-decide")!.children].map(button => button.textContent || button.getAttribute("aria-label"))).toEqual(["Approve", "Decline"]);
@@ -6598,12 +6598,12 @@ it("discards an answer when the skill changes and lets the editor write a differ
     await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === name)!);
   };
   await click(buttonIn(row, replaceException.label)!);
-  await choose("frame-screen");
+  await choose("Frame screen");
   expect(row.querySelector(".learn-question")).toBeNull();
   expect(row.querySelector(".learn-rule")?.textContent).toBe(pending.rule);
   await click(buttonIn(row, "Approve")!);
   expect(approveLearning).toHaveBeenLastCalledWith(pending.id, { skillId: "skl_frame", agent: "claude", model: "opus" });
-  await choose("dialogue-pass");
+  await choose("Dialogue pass");
   expect(buttonIn(row, "Approve")!.disabled).toBe(true);
   await click(buttonIn(row, keepException.label)!);
   await click(row.querySelector(".learn-rule")!);
@@ -6670,7 +6670,7 @@ it("asks for the skills again when Learnings opens after a read of them failed, 
     // Opened again once the engine is back, it asks again: the picker names the skill Scarlet picked, and the rule can be approved.
     await press("Escape");
     await openPanel();
-    expect(saveTo()).toEqual(["dialogue-pass", false, false]);
+    expect(saveTo()).toEqual(["Dialogue pass", false, false]);
     expect(read).toHaveBeenCalledTimes(2);
   } finally { await act(async () => useSkillsStore.setState(library, true)); }
 });
@@ -6696,7 +6696,7 @@ it("says why a rule has no skill to be saved to while the skills can't be read, 
     expect(read).toHaveBeenCalledTimes(2);
     const row = panel().querySelector<HTMLElement>(".learn-item")!;
     expect([row.querySelector('[role="combobox"]')!.textContent, buttonIn(row, "Approve")!.disabled, said()])
-      .toEqual(["dialogue-pass", false, undefined]);
+      .toEqual(["Dialogue pass", false, undefined]);
   } finally { await act(async () => useSkillsStore.setState(library, true)); }
 });
 

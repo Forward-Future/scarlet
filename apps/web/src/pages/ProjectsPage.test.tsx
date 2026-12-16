@@ -23,7 +23,7 @@ import { useUiStore } from "../stores/ui";
 import { ProjectsPage } from "./ProjectsPage";
 import { UploadList, useUploader } from "../components/media/UploadDropzone";
 
-it.each(["empty", "populated"])("can start a project from the %s library and creates it only on submit", async (library) => {
+it.each(["empty", "populated", "tab"])("can start a project from the %s library and creates it only on submit", async (library) => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const previous = useProjectStore.getState();
   const previousUi = useUiStore.getState();
@@ -44,12 +44,12 @@ it.each(["empty", "populated"])("can start a project from the %s library and cre
     return <p>Project workspace{search}</p>;
   }
   try {
-    await act(async () => root.render(<MemoryRouter><Routes>
+    await act(async () => root.render(<MemoryRouter initialEntries={[{ pathname: "/", state: { newProject: library === "tab" } }]}><Routes>
       <Route path="/" element={<ProjectsPage />} /><Route path="/p/:id" element={<Workspace />} />
     </Routes></MemoryRouter>));
     expect(container.querySelector(".library-first-edit") !== null).toBe(library === "empty");
     expect(button("Quick start")).toBeUndefined();
-    await act(() => button("New project").click());
+    if (library !== "tab") await act(() => button("New project").click());
     expect(container.querySelectorAll("dialog[open]")).toHaveLength(1);
     const name = container.querySelector<HTMLInputElement>("#np-name")!;
     expect(document.activeElement).toBe(name);
@@ -670,7 +670,7 @@ it("says what waits on the editor in the chat's words, with no heading over that
     // The engine counts as the project's chat does, so the row counts what waits in Needs review.
     expect([...container.querySelectorAll(".project-review")].map(el => el.textContent)).toEqual(["5 to review", "1 to review", "Nothing to review"]);
     expect(container.querySelectorAll(".review-badge")).toHaveLength(2);
-    expect([...container.querySelectorAll(".project-columns span")].map(el => el.textContent)).toEqual(["Project", "", "Format", "Size", "Last edited"]);
+    expect([...container.querySelectorAll(".project-columns span")].map(el => el.textContent)).toEqual(["Project", "", "Size", "Last edited"]);
     expect(container.textContent).not.toMatch(/needs? you/);
   } finally {
     await act(() => root.unmount());
@@ -718,7 +718,7 @@ it("says under a project's details what Scarlet is doing in it, and nothing whil
   }
 });
 
-it("shows Format and Size columns with cache breakdown and graceful fallbacks", async () => {
+it("shows a Size column with its breakdown and the format on hover, and graceful fallbacks", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const previous = useProjectStore.getState();
   const db = buildDb();
@@ -771,14 +771,13 @@ it("shows Format and Size columns with cache breakdown and graceful fallbacks", 
   try {
     await act(async () => root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>));
     const rows = [...container.querySelectorAll(".project-card")];
-    expect(rows.map(r => r.querySelector(".project-format")?.textContent)).toEqual([
-      "4K · 29.97 fps",
-      "1080p · 60 fps",
-      "2560×1600 · 24 fps",
-      "1080p · 30 fps",
+    // The frame, frame rate and aspect are on hover, over the line of facts under the name.
+    expect(rows.map(r => r.querySelector(".project-facts")?.getAttribute("title"))).toEqual([
+      "3840×2160 · 29.97 fps · 16:9",
+      "1920×1080 · 60 fps · 16:9",
+      "2560×1600 · 24 fps · custom",
+      "1080×1920 · 30 fps · 9:16",
     ]);
-    expect(rows[0]!.querySelector(".project-format")?.getAttribute("title")).toBe("3840×2160 · 29.97 fps · 16:9");
-    expect(rows[3]!.querySelector(".project-format")?.getAttribute("title")).toBe("1080×1920 · 30 fps · 9:16");
 
     expect(rows.map(r => r.querySelector(".project-size-total")?.textContent)).toEqual([
       "4.86 GB",
@@ -786,13 +785,7 @@ it("shows Format and Size columns with cache breakdown and graceful fallbacks", 
       "—",
       "—",
     ]);
-    // Cache sub-line appears only when cache is at least 1 MB; smaller caches still appear in the tooltip.
-    expect(rows.map(r => r.querySelector(".project-size-cache")?.textContent ?? null)).toEqual([
-      "1.42 GB cache",
-      null,
-      null,
-      null,
-    ]);
+    // How much of it is cache is on hover.
     expect(rows[0]!.querySelector(".project-size")?.getAttribute("title")).toBe("3.44 GB media · 1.42 GB cache");
     expect(rows[1]!.querySelector(".project-size")?.getAttribute("title")).toBe("611.9 MB media · 512 KB cache");
     expect(rows[2]!.querySelector(".project-size")?.classList.contains("is-empty")).toBe(true);

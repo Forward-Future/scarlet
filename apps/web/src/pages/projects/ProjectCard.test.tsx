@@ -280,9 +280,8 @@ it("shows checking and reused file status while moving a project to another comp
   expect(el.querySelector(".project-move-text")!.textContent).toBe("Moving to Mac Studio · 80% · 2 files already there");
 });
 
-it("keeps Format and Size cells out of the way during active transfers and aligned in grid view", () => {
+it("keeps the Size cell out of the way during active transfers and aligned in grid view", () => {
   const studioCss = readFileSync(`${import.meta.dirname}/../../studio.css`, "utf8");
-  expect(studioCss).toMatch(/\.list\s+\.project-entry:has\(>\s*\.project-sends\)\s+:is\(\.project-format,\s*\.project-size\)\s*\{\s*display:\s*none;\s*\}/);
-  expect(studioCss).toMatch(/\.grid\s+\.project-format\s*\{[^}]*grid-row:\s*3/);
-  expect(studioCss).toMatch(/\.grid\s+\.project-size\s*\{[^}]*grid-row:\s*3/);
+  expect(studioCss).toMatch(/\.list\s+\.project-entry:has\(>\s*\.project-sends\)\s+\.project-size\s*\{\s*display:\s*none;\s*\}/);
+  expect(studioCss).toMatch(/\.grid\s+\.project-size\s*\{[^}]*grid-area:\s*3\s*\/\s*2/);
 });

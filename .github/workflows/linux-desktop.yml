@@ -48,7 +48,7 @@ jobs:
           .github/scripts/apt-install.sh \
             build-essential libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
             librsvg2-dev libssl-dev libxdo-dev patchelf ffmpeg fonts-dejavu-core \
-            webkit2gtk-driver xvfb xauth dbus-x11 espeak-ng
+            webkit2gtk-driver xvfb xauth dbus-x11 espeak-ng libvulkan-dev glslc spirv-headers
 
       - name: Stamp the shared release version before building
         run: |
@@ -56,7 +56,7 @@ jobs:
           version=${RELEASE_VERSION:-$(node apps/desktop/scripts/release-version.mjs for-commit)}
           node apps/desktop/scripts/release-version.mjs set "$version" --tag "v$version"
 
-      # Both whisper-cli builds come from pinned sources, and build-whisper.mjs keeps a build only if its receipt
+      # All whisper-cli builds come from pinned sources, and build-whisper.mjs keeps a build only if its receipt
       # names the script's current recipe. So a build restored here is used as is, and a changed recipe builds again.
       - name: Restore whisper-cli built by this recipe
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -64,6 +64,7 @@ jobs:
           path: |
             apps/desktop/src-tauri/binaries/whisper-cli-${{ env.TARGET }}*
             apps/desktop/src-tauri/binaries/whisper-cpu
+            apps/desktop/src-tauri/binaries/whisper-vulkan
           key: whisper-cli-${{ env.TARGET }}-ubuntu-24.04-${{ hashFiles('apps/desktop/scripts/build-whisper.mjs', 'apps/desktop/scripts/whisper-serve.h') }}
 
       - name: Restore pinned headless browser
@@ -124,7 +125,7 @@ jobs:
           engine=$(grep -E '/scarlet-engine$' <<< "$payload")
           resources=$(dirname "$engine")
           [[ "$resources" == /usr/lib/* ]]
-          for executable in "$engine" "$resources/whisper-cli" "$resources/whisper-cpu/whisper-cli" "$resources/scarlet-net" \
+          for executable in "$engine" "$resources/whisper-cli" "$resources/whisper-cpu/whisper-cli" "$resources/whisper-vulkan/whisper-cli" "$resources/scarlet-net" \
               "$resources/scarlet-elevenlabs" "$resources/chrome-headless-shell/chrome-headless-shell" /usr/bin/scarlet-desktop; do
             test -s "$executable" && test -x "$executable"
           done

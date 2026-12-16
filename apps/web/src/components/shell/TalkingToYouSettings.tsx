@@ -27,14 +27,13 @@ export function TalkingToYouSettings() {
           <span className="transcription-glyph"><Icon name="chat" size={22} /></span>
           <div>
             <h2 id="talking-to-you-heading">Talking to you</h2>
-            <p>How Scarlet writes to you in the chat and on its cards, in your own words.</p>
+            <p>How Scarlet writes to you, in every project and with any model. How it cuts and frames goes in your skills.</p>
           </div>
         </div>
       </div>
       <textarea className="field talking-to-you-field" data-save-on-blur="" aria-labelledby="talking-to-you-heading" rows={4} maxLength={TALKING_TO_YOU_MAX}
         spellCheck disabled={busy} value={text} placeholder={"For example: keep notes short and plain.\nSay times as 1:05, not 65 seconds."}
         onChange={e => setDraft(e.target.value)} onBlur={() => void save()} />
-      <p className="transcription-status text-muted">Used in every project, whichever model you pick. Your instructions for Claude, Codex or Gemini in your own coding chats stay there. How Scarlet cuts and frames goes in your skills.</p>
       {error && <InlineError>{error}</InlineError>}
     </section>
   );

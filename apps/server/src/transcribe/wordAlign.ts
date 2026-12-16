@@ -16,7 +16,7 @@ import {
 import { audioWorker, type AudioRequest } from "./audioWorker.js";
 import { EmissionFile } from "./emissions.js";
 import { LocalWhisperModel } from "./localModel.js";
-import { loadRuntime, webgpuAvailable, withInference, type Sessions } from "./uhm.js";
+import { audioGpu, loadRuntime, withInference, type Sessions } from "./uhm.js";
 
 // English wav2vec2 CTC (facebook/wav2vec2-base-960h, Apache-2.0), ONNX export for Transformers.js. On recorded
 // dialogue the fp16 export matched it but ran ~25% slower on CPU; the 8-bit export left ~3× as many starts in silence.
@@ -592,12 +592,12 @@ type ReadWindow = (part: Float32Array) => Promise<Float32Array>;
 function withAligner<T>(ort: Runtime, model: string, lang: AlignLanguage, sessions: Sessions | undefined,
   work: (readWindow: ReadWindow) => Promise<T>) {
   const { classes } = lang;
-  const gpu = sessions && webgpuAvailable() ? { gpu: "webgpu" as const, cpuNodes: lang === ENGLISH ? WEBGPU_CPU_NODES : undefined } : {};
+  const gpu = sessions ? audioGpu(ort) : undefined;
   return withInference(ort, model, async (session, provider) => {
     let verified = sessions?.verified.has(model) ?? false;
     return work(async part => {
       const logits = await infer(ort, session, part, classes);
-      if (!verified && (provider === "webgpu" || (provider === "dml" && lang === SPANISH))) {
+      if (!verified && (provider === "webgpu" || provider === "cuda" || (provider === "dml" && lang === SPANISH))) {
         const expected = await withInference(ort, model, cpu => infer(ort, cpu, part, classes), { sessions, gpu: false });
         const { worst, flips } = compareLogits(expected, logits, classes);
         if (!(worst <= GPU_LOGIT_TOLERANCE && flips <= GPU_FLIP_TOLERANCE)) {
@@ -609,7 +609,7 @@ function withAligner<T>(ort: Runtime, model: string, lang: AlignLanguage, sessio
       }
       return logits;
     });
-  }, { sessions, ...gpu });
+  }, { sessions, gpu, cpuNodes: lang === ENGLISH ? WEBGPU_CPU_NODES : undefined });
 }
 
 /** One window's logits, its audio normalized like the model's feature extractor. */

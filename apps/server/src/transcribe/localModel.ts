@@ -1,9 +1,10 @@
 import { hashFile } from "@scarlet/render";
 import type { LocalModelStatus } from "@scarlet/shared";
 import { createHash } from "node:crypto";
-import { constants, createWriteStream, lstatSync, readFileSync, statSync, type WriteStream } from "node:fs";
+import { constants, createWriteStream, existsSync, readdirSync, lstatSync, readFileSync, statSync, type WriteStream } from "node:fs";
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import { basename, delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { isSea } from "node:sea";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -126,18 +127,43 @@ export function devWhisperCli(env: NodeJS.ProcessEnv, sea = isSea()): string | u
   }
 }
 
-/**
- * The GPU build of whisper-cli. Windows bundles a Vulkan build beside the CPU one, which runs on any recent NVIDIA,
- * AMD or Intel GPU. It needs the driver's Vulkan loader, so the CPU build stays as the fallback. macOS's single build
- * already runs on Metal.
- */
-export function bundledWhisperGpu(env: NodeJS.ProcessEnv): string | undefined {
-  if (process.platform !== "win32") return;
-  for (const dir of [env.SCARLET_BIN_DIR, dirname(process.execPath)]) {
-    if (!dir) continue;
-    const file = join(dir, "whisper-gpu", "whisper-cli.exe");
-    if (usableFile(file)) return file;
+function linuxRenderDevice() {
+  try { return readdirSync("/dev/dri").some(name => /^renderD\d+$/.test(name)); }
+  catch { return false; }
+}
+
+/** Separate GPU executables keep both Linux CPU builds independent of the graphics drivers. */
+export function bundledWhisperGpus(env: NodeJS.ProcessEnv, platform = process.platform,
+  nvidia = platform === "linux" && (existsSync("/dev/nvidiactl") || existsSync("/dev/dxg")),
+  render = platform === "linux" && linuxRenderDevice()): string[] {
+  const dirs = [env.SCARLET_BIN_DIR, dirname(process.execPath)];
+  if (platform === "win32") {
+    for (const dir of dirs) {
+      if (!dir) continue;
+      const file = join(dir, "whisper-gpu", "whisper-cli.exe");
+      if (usableExecutable(file)) return [file];
+    }
   }
+  if (platform !== "linux") return [];
+  const visible = env.CUDA_VISIBLE_DEVICES?.trim();
+  if (visible === "" || visible === "-1") return [];
+  const folders = [];
+  if (nvidia) folders.push("whisper-cuda");
+  // Do not bypass an explicit CUDA device restriction through another driver.
+  if ((render || nvidia) && visible === undefined) folders.push("whisper-vulkan");
+  return folders.flatMap(folder => {
+    for (const dir of dirs) {
+      if (!dir) continue;
+      const file = join(dir, folder, "whisper-cli");
+      if (usableExecutable(file)) return [file];
+    }
+    // Some source-built linked servers only stage CPU programs. Use this release's own build.
+    if (!isSea() && env.SCARLET_BIN_DIR === fileURLToPath(new URL("../../../../tools", import.meta.url))) {
+      const file = fileURLToPath(new URL(`../../../desktop/src-tauri/binaries/${folder}/whisper-cli-${process.arch}`, import.meta.url));
+      if (usableExecutable(file)) return [file];
+    }
+    return [];
+  });
 }
 
 /** Tuning hooks for LocalWhisperModel download retries, stall timeouts, and Windows rename retries. */

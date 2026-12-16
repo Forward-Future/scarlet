@@ -58,12 +58,13 @@ export interface LocalRuntime {
   adapterOwnsModel?: boolean;
   separateWhisperLane?: boolean;
   gpuBinary?: string;
+  gpuFallback?: string;
   /** The executable is the one Scarlet ships (`ctx.whisperCli`), not one the editor chose. */
   bundled?: boolean;
   reason?: string;
 }
 
-export function resolveLocalRuntime(ctx: Pick<Ctx, "paths" | "whisperCli" | "whisperCliBundled" | "whisperGpu" | "crisperAdapter">, settings: Settings): LocalRuntime {
+export function resolveLocalRuntime(ctx: Pick<Ctx, "paths" | "whisperCli" | "whisperCliBundled" | "whisperGpu" | "whisperGpuFallback" | "crisperAdapter">, settings: Settings): LocalRuntime {
   const paths = crisperPaths(ctx.paths.root);
   // A release without presets could still use the installer-provided launcher and weights.
   const legacyPreset = !settings.localModel && settings.whisperCppPath && settings.whisperModelPath &&
@@ -93,7 +94,8 @@ export function resolveLocalRuntime(ctx: Pick<Ctx, "paths" | "whisperCli" | "whi
   const bundledBinary = !customBinary && binary === ctx.whisperCli && ctx.whisperCliBundled !== false;
   return { selected, active: selected === "custom" ? "custom" : "whispercpp", binary, model,
     adapterOwnsModel: settings.localModel === "custom" && !!customBinary && !model,
-    separateWhisperLane: bundledBinary && bundledWhisperOnGpu(process.platform, process.arch, binary), gpuBinary: bundledBinary ? ctx.whisperGpu : undefined,
+    separateWhisperLane: bundledBinary && bundledWhisperOnGpu(process.platform, process.arch, binary),
+    gpuBinary: bundledBinary ? ctx.whisperGpu : undefined, gpuFallback: bundledBinary ? ctx.whisperGpuFallback : undefined,
     ...(bundledBinary && { bundled: true }),
     reason: presetIssue ? presetIssue + "Scarlet is using bundled Whisper." : undefined };
 }

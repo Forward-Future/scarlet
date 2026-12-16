@@ -19,7 +19,7 @@ vi.mock("@scarlet/render", async actual => {
   const render = await actual<typeof import("@scarlet/render")>();
   return { ...render, hashFile: (...args: Parameters<typeof render.hashFile>) => { hashing.count++; return render.hashFile(...args); } };
 });
-import { BUNDLED_WHISPER_CPP, LocalWhisperModel, bundledWhisperCli, bundledWhisperGpu, bundledWhisperModel, devWhisperCli, parseRetryAfterMs, renameWithRetry, supportsWhisperArm, supportsWhisperAvx2 } from "./localModel.js";
+import { BUNDLED_WHISPER_CPP, LocalWhisperModel, bundledWhisperCli, bundledWhisperGpus, bundledWhisperModel, devWhisperCli, parseRetryAfterMs, renameWithRetry, supportsWhisperArm, supportsWhisperAvx2 } from "./localModel.js";
 
 const bytes = Buffer.from("test model");
 const model = { name: "test.bin", url: "https://example.invalid/test.bin", size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
@@ -84,7 +84,7 @@ it("finds the bundled whisper-cli beside the engine only when its program is rea
   await mkdir(file);
   expect(bundledWhisperCli({ SCARLET_BIN_DIR: dir })).toBeUndefined();
   // Only Windows has a separate GPU build.
-  if (process.platform !== "win32") expect(bundledWhisperGpu({ SCARLET_BIN_DIR: dir })).toBeUndefined();
+  if (process.platform !== "win32") expect(bundledWhisperGpus({ SCARLET_BIN_DIR: dir })).toEqual([]);
 });
 
 it("keeps the CPU runtime available on startup when access to optional Windows runtimes is denied", async () => {
@@ -97,7 +97,7 @@ it("keeps the CPU runtime available on startup when access to optional Windows r
     inaccessible.add(join(dir, "whisper-gpu", "whisper-cli.exe"));
     inaccessible.add(join(dir, "speaker-gpu", "sherpa-onnx.node"));
     expect(bundledWhisperCli(env)).toBe(cpu);
-    expect(bundledWhisperGpu(env)).toBeUndefined();
+    expect(bundledWhisperGpus(env)).toEqual([]);
     expect(speakerGpuRuntime(env)).toBeUndefined();
     // Even if the required binary is also locked, only transcription should be unavailable.
     inaccessible.add(cpu);
@@ -166,14 +166,35 @@ it("selects Linux's optimized Whisper only on CPUs that can run it", async () =>
   expect(bundledWhisperCli(env, true)).toBe(optimized);
 });
 
+it("selects an executable Linux CUDA helper unless GPUs are disabled", async () => {
+  const file = join(dir, "whisper-cuda", "whisper-cli");
+  const env = { SCARLET_BIN_DIR: dir };
+  await mkdir(join(dir, "whisper-cuda"));
+  await writeFile(file, "", { mode: 0o755 });
+  expect(bundledWhisperGpus(env, "linux", true)).toEqual([]);
+  await writeFile(file, "program");
+  expect(bundledWhisperGpus(env, "linux", true)).toEqual([file]);
+  expect(bundledWhisperGpus(env, "linux", false, false)).toEqual([]);
+  const vulkan = join(dir, "whisper-vulkan", "whisper-cli");
+  await mkdir(join(dir, "whisper-vulkan"));
+  await writeFile(vulkan, "program", { mode: 0o755 });
+  expect(bundledWhisperGpus(env, "linux", true, true)).toEqual([file, vulkan]);
+  expect(bundledWhisperGpus(env, "linux", false, true)).toEqual([vulkan]);
+  expect(bundledWhisperGpus(env, "linux", false, false)).toEqual([]);
+  for (const value of ["", "-1"]) {
+    expect(bundledWhisperGpus({ ...env, CUDA_VISIBLE_DEVICES: value }, "linux", true)).toEqual([]);
+  }
+  expect(bundledWhisperGpus({ ...env, CUDA_VISIBLE_DEVICES: "1" }, "linux", true)).toEqual([file]);
+});
+
 it.runIf(process.platform === "win32")("uses the GPU whisper-cli only when its program is really there", async () => {
   const file = join(dir, "whisper-gpu", "whisper-cli.exe");
   await mkdir(join(dir, "whisper-gpu"));
   // A build without the GPU program ships an empty file, which replaces one an earlier update installed.
   await writeFile(file, "");
-  expect(bundledWhisperGpu({ SCARLET_BIN_DIR: dir })).toBeUndefined();
+  expect(bundledWhisperGpus({ SCARLET_BIN_DIR: dir })).toEqual([]);
   await writeFile(file, "program");
-  expect(bundledWhisperGpu({ SCARLET_BIN_DIR: dir })).toBe(file);
+  expect(bundledWhisperGpus({ SCARLET_BIN_DIR: dir })).toEqual([file]);
 });
 
 it("rejects corrupt downloads, cleans up partial files and repairs a damaged cache on retry", async () => {
