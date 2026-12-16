@@ -7,7 +7,7 @@ const block = (name = "") => `<i class="${name}"></i>`;
 const row = `<div class="tab-loading-row">${block("is-thumb")}<span>${block()}${block()}</span></div>`;
 
 /**
- * What a tab that has no still shows until it is ready: the editor's layout in plain blocks with light passing over
+ * What a tab with no still that fits shows until it is ready: the editor's layout in plain blocks with light passing over
  * them, each where the real thing is about to be. `aspect` is the shape of the project's video.
  */
 export function tabLoading(editor: Element, tools?: Element | null, aspect = 16 / 9): TabStill {

@@ -134,6 +134,21 @@ it("loads where the sidebar, picture and timeline are about to be", () => {
   expect(sizes(tabLoading(editor, tools).editor[0]!)).toEqual(["320px", "158px", String(16 / 9)]);
 });
 
+it("keeps the grid's sidebar as wide as it was while what is in it changes", async () => {
+  const cover = new TabCover();
+  cover.show(slot, tools, tabLoading(editor), true);
+  expect(editor.style.width).toBe("");
+  document.body.toggleAttribute("data-grid", true);
+  sized(editor, 320, 600);
+  cover.show(slot, tools, tabLoading(editor), true);
+  sized(editor, 0, 600);
+  cover.show(slot, tools, tabLoading(editor), true);
+  expect(editor.style.width).toBe("320px");
+  cover.lift();
+  expect(editor.style.width).toBe("");
+  document.body.removeAttribute("data-grid");
+});
+
 it("loads for as long as the project takes, then gives way once it is ready or soon after it is there", async () => {
   const cover = new TabCover();
   let opened: boolean | undefined = false;
@@ -144,6 +159,8 @@ it("loads for as long as the project takes, then gives way once it is ready or s
   };
   load();
   expect([slot.hasAttribute("data-loading"), editor.hasAttribute("data-covered")]).toEqual([true, true]);
+  // An inert cover would let a press through to the buttons under it.
+  expect(slot.inert).toBe(false);
   expect([tools.style.width, tools.style.height]).toEqual(["314px", "36px"]);
   for (let i = 0; i < 100; i++) await frame(100);
   // What is under it until the project is there is another tab, or nothing.

@@ -259,8 +259,8 @@ function Projects({ tabbed }: { tabbed: boolean }) {
   const [playerToolsHost, setPlayerToolsHost] = useState<HTMLDivElement | null>(null);
   const showTabs = !grid && tabs.length > 1;
   /**
-   * Puts the picked tab on screen as it was left, or loading if it hasn't been opened here yet. `moves`: the editor
-   * changes size with it, so no still fits.
+   * Puts the picked tab on screen as it was left, or loading if no still of it fits: it hasn't been opened here yet, or
+   * was last seen at another size. `moves`: the editor changes size with it.
    */
   function showTab(tab: ProjectTab, moves = false) {
     const editor = slot.current?.parentElement;
@@ -312,7 +312,15 @@ function Projects({ tabbed }: { tabbed: boolean }) {
     }
     if (next !== latest.current) change(next);
     if (here && left === key) void comeBack();
-    else cover.lift();
+    else if (!here || !stillOpening()) cover.lift();
+  }
+  /** Covers the tab on screen again if its project hasn't come yet: the editor under it is another tab's until then. */
+  function stillOpening() {
+    const { current, status } = useProjectStore.getState();
+    if (!active || !current || current.id === id || status === "error") return false;
+    const shown = showTab(active);
+    settle();
+    return shown;
   }
   /** The editor closed for another tab opens again as it was left. */
   async function comeBack() {
@@ -366,9 +374,11 @@ function Projects({ tabbed }: { tabbed: boolean }) {
       remember();
     }
     const nextTabs = open.some(t => t.key === tab.key) ? open : [...open, tab];
-    // The tab row comes with a second tab and goes with it, which moves the editor. A project kept from before opens at once there.
+    // The tab row comes with a second tab and goes with it, which moves the editor. A project kept from before is there
+    // at once then, unless the editor has to close first.
     const moves = !grid && showTabs !== nextTabs.length > 1;
-    const shown = inPlace && tab.key !== key && grid === showGrid && !(moves && cache.peek(tab.id)?.workspace) && showTab(tab, moves);
+    const atOnce = moves && tab.device === device && !!cache.peek(tab.id)?.workspace;
+    const shown = inPlace && tab.key !== key && grid === showGrid && !atOnce && showTab(tab, moves);
     const nextVisible = gridTabs(nextTabs, tab.key, visibleKeys).map(t => t.key);
     change({ tabs: nextTabs, places, grid: showGrid, visible: nextVisible,
       fromGrid: !showGrid && (grid || saved.fromGrid) });

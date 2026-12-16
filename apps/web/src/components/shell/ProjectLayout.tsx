@@ -35,7 +35,7 @@ import { ModelSettings } from "./ModelSettings";
 import { ProviderSettings } from "./ProviderSettings";
 import { ProjectSettingsDrawer } from "./ProjectSettingsDrawer";
 import { desktop } from "../../lib/desktop";
-import { RemoteReconnectView, type RemoteReconnectStatus } from "./RemoteReconnectView";
+import { CARD_AFTER_MS, RemoteReconnectView, type RemoteReconnectStatus } from "./RemoteReconnectView";
 import { SendingProjectView } from "./SendingProjectView";
 
 const SkillCreator = lazy(async () => ({ default: (await import("../../pages/SkillEditorPage")).SkillEditorPage }));
@@ -317,7 +317,14 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
   // Only hold an editor that was actually on screen in this desk. A cold open, error or unrelated route
   // must never bring back a previous project's content.
   const shown = useRef<string>(undefined);
-  const switching = tabbed && !!currentId && currentId === shown.current && !opened && status !== "error";
+  const [slow, setSlow] = useState<string>();
+  const switching = tabbed && !!currentId && currentId === shown.current && !opened && status !== "error" && slow !== id;
+  // Another project on a linked computer that doesn't answer: the one held closes, and the reconnect view says what is up.
+  useEffect(() => {
+    if (!switching || !activeDevice) return;
+    const timer = window.setTimeout(() => setSlow(id), CARD_AFTER_MS);
+    return () => window.clearTimeout(timer);
+  }, [switching, id]);
   const editorId = switching ? currentId : id;
   useLayoutEffect(() => {
     if (!switching) shown.current = opened ? id : undefined;

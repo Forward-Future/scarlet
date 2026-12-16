@@ -96,8 +96,12 @@ export class TabCover {
   /** `loading`: the tab has no still, and these are the blocks in its place. */
   show(slot: HTMLElement, tools: HTMLElement | null | undefined, still: TabStill, loading = false) {
     this.stop?.();
+    const editor = slot.parentElement!;
     if (this.shown?.still !== still) {
+      // The grid's sidebar is as wide as what is in it, which can go before the next is there.
+      const width = editor.closest("[data-grid]") ? editor.style.width || editor.getBoundingClientRect().width + "px" : "";
       this.clear();
+      editor.style.width = width;
       slot.replaceChildren(...still.editor);
       if (tools) {
         const layer = document.createElement("div");
@@ -112,10 +116,11 @@ export class TabCover {
       }
       for (const { copy, left, top } of still.scrolled) copy.scrollTo({ left, top, behavior: "instant" });
     }
-    slot.inert = true;
+    // An inert cover would let a press through to what is under it. The blocks have nothing in them to press or focus.
+    slot.inert = !loading;
     slot.toggleAttribute("data-loading", loading);
     // Not left to `:has()` in the styles: WebKit can be a frame late to it, with the cover over the tabs until then.
-    slot.parentElement?.setAttribute("data-covered", "");
+    editor.setAttribute("data-covered", "");
     this.shown = { slot, tools, still, loading };
   }
 
@@ -183,7 +188,9 @@ export class TabCover {
     shown.slot.replaceChildren();
     shown.slot.inert = false;
     shown.slot.removeAttribute("data-loading");
-    shown.slot.parentElement?.removeAttribute("data-covered");
+    const editor = shown.slot.parentElement;
+    if (editor) editor.style.width = "";
+    editor?.removeAttribute("data-covered");
     if (shown.tools) {
       shown.tools.querySelector(":scope > .project-tab-tools-still")?.remove();
       shown.tools.style.width = shown.tools.style.height = "";

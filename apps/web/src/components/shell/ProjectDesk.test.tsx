@@ -102,11 +102,14 @@ function Library() {
 }
 
 async function renderDesk(id: string, covered = false) {
+  await renderRoutes(id, covered);
+  await waitForProject(id);
+}
+async function renderRoutes(id: string, covered = false) {
   await act(async () => root.render(<PageCovered.Provider value={covered}><MemoryRouter initialEntries={["/p/" + id]}><Routes>
     <Route path="/p/:id" element={<ProjectDesk />}><Route index element={<Rail />} /></Route>
     <Route index element={<Library />} />
   </Routes></MemoryRouter></PageCovered.Provider>));
-  await waitForProject(id);
 }
 
 async function waitForProject(id: string) {
@@ -766,6 +769,63 @@ it("stops loading once a computer is slow to answer, so the way back to Projects
   expect(still().querySelector(".tab-loading")).toBeTruthy();
   await lifted();
   expect(container.querySelector(".remote-reconnect-card a")?.textContent).toBe("Go to Projects");
+});
+
+it("says so when a computer is slow to answer for a second project of its own", async () => {
+  const studio = "22222222-2222-3333-4444-555555555555";
+  computer.active = studio;
+  const { settings } = await api.settings();
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: { ...settings, alphaFeatures: { ...settings.alphaFeatures, projectTabs: true } } });
+  const list = (await api.projects()).projects.slice(0, 2);
+  saveTabs({ tabs: list.map(p => projectTab(p, studio)), places: new Map(), grid: false, visible: [] });
+  useProjectStore.setState({ list, listStatus: "ready" });
+  await renderRoutes(list[0]!.id);
+  await opened(list[0]!.id);
+  laidOut();
+  vi.spyOn(api, "workspace").mockReturnValue(new Promise(() => {}));
+  await click(tabs()[1]);
+  await eventually(() => expect(still().querySelector(".tab-loading")).toBeTruthy());
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(container.querySelector(".remote-reconnect-card a")?.textContent).toBe("Go to Projects");
+    expect(still().childElementCount).toBe(0);
+  }, 9000);
+}, 15_000);
+
+it("is still loading, without the tab it was picked from, when the next one is picked and called off", async () => {
+  const [, second] = await open(3);
+  laidOut();
+  const detail = await act(async () => api.workspace(second!.id));
+  let finish!: (value: typeof detail) => void;
+  const read = vi.spyOn(api, "workspace").mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  const loading = () => !!still().querySelector(".tab-loading");
+  await click(tabs()[1]);
+  await eventually(() => expect(read).toHaveBeenCalled());
+  expect(loading()).toBe(true);
+  await act(async () => { (tabs()[2] as HTMLButtonElement).click(); (tabs()[1] as HTMLButtonElement).click(); });
+  expect(selected()).toBe(1);
+  expect(loading()).toBe(true);
+  await act(async () => finish(detail));
+  await opened(second!.id);
+  await lifted();
+});
+
+it("loads while the editor closes when the last tab beside it is on another computer", async () => {
+  const { first, land } = await onTheWayToStudio();
+  computer.active = "22222222-2222-3333-4444-555555555555";
+  await land();
+  await eventually(() => expect(editor()).toContain("device="));
+  laidOut();
+  let saved!: () => void;
+  void trackSave(new Promise<void>(resolve => { saved = resolve; }));
+  await closeTab(1);
+  await eventually(() => expect(editor()).toBeUndefined());
+  expect(still().querySelector(".tab-loading")).toBeTruthy();
+  computer.active = "";
+  await act(async () => saved());
+  await opened(first.id);
+  await lifted();
+  expectNoTabRow();
 });
 
 it("closes the editor and lets its saves in before it opens a tab on another computer, without loading the window again", async () => {
