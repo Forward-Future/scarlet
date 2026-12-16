@@ -528,7 +528,7 @@ export function registerGraphics(deps: GraphicsDeps) {
         }),
         // The graphic is drawn and kept: a project that can't be read now doesn't lose its answer.
         ...(checks.some(c => c.textTall) && { textTallNext: textTallNext(await deps.session.getProject().then(p => p.project.settings, () => ({ width: 16, height: 9 })), !!shotCheck) }),
-        ...(result.textUnread && { textUnread: "Its text couldn't be read this time, so nothing here says whether its words are too small or a crop slices a line of them." }),
+        ...(result.textUnread && { textUnread: "Its text couldn't be read this time, so nothing here says whether its words are too small, a crop slices a line of them or a highlight misses its words." }),
         checks, ...(result.checkAt !== undefined && { checkAt: result.checkAt }), renderSeconds: round3(result.renderMs / 1000),
       };
       return { content: [{ type: "text", text: JSON.stringify(deps.explained ? deps.explained(summary) : summary) }, ...checkPictures(result.checks, shotCheck?.card.part), ...extra] };

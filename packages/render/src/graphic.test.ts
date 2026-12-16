@@ -1435,6 +1435,33 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(seen.flatMap(s => s.boxedText ?? []).some(t => t.text === "Opening wide" && t.room < 1)).toBe(true);
   }, 60_000);
 
+  it("says where each highlight lies on the picture under it, as fractions of the whole picture, frame by frame", async () => {
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0xfaf8f7:s=800x1600:d=1", "-frames:v", "1", path.join(dir, "marked page.png")]);
+    const file = path.join(dir, "marks.html");
+    // The page at half its size, its left 50 px and top 200 px off the card: a tenth of it is 40 px across and 80 px down.
+    await fs.writeFile(file, `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <div style="position:absolute;left:20px;top:10px;width:280px;height:160px;overflow:hidden;background:#fff">
+        <img src="marked page.png" style="position:absolute;left:-50px;top:-200px;width:400px;height:800px">
+        <div id="wipes" style="position:absolute;left:30px;top:40px;width:120px;height:16px;background:#dcc4ff;mix-blend-mode:multiply;transform-origin:left"></div>
+        <div style="position:absolute;left:30px;top:80px;width:80px;height:16px;background:rgba(255,240,120,0.4)"></div>
+        <svg style="position:absolute;left:0;top:0;width:280px;height:160px"><rect x="150" y="80" width="80" height="16" fill="#fff078" fill-opacity="0.4"/></svg>
+        <div style="position:absolute;left:230px;top:120px;width:90px;height:16px;background:rgba(255,240,120,0.4)"></div>
+        <div style="position:absolute;left:30px;top:120px;width:80px;height:16px;background:#fff"></div>
+        <div style="position:absolute;left:130px;top:120px;width:80px;height:16px;background:rgba(0,0,0,0.5);color:#fff;font:10px Helvetica">Said</div>
+        <div style="position:absolute;left:130px;top:140px;width:80px;height:16px;background:rgba(255,240,120,0.4);opacity:0.2"></div>
+      </div>
+      <script>window.scarletSeek = t => { document.getElementById("wipes").style.transform = "scaleX(" + Math.min(1, 0.5 + t) + ")"; };</script>
+    </body></html>`);
+    const seen = new Map<number, NonNullable<GraphicLegibilitySample["marks"]>>();
+    await renderGraphic({ htmlFile: file, width: 320, height: 180, fps: 4, duration: 1, output: path.join(dir, "marks.mov"), autoFormat: true, pages: 1, checkLegibility: (s, at) => { seen.set(at, s.marks ?? []); } });
+    expect([...seen.keys()].sort((a, b) => a - b).slice(0, 3)).toEqual([0, 0.25, 0.5]);
+    const boxes = (at: number) => seen.get(at)!.map(m => m.box.map(n => Number(n.toFixed(4))));
+    // What covers the page, holds words of its own or can hardly be seen is no highlight; one past the card's edge is told as it is laid.
+    expect(boxes(0.5)).toEqual([[0.2, 0.3, 0.5, 0.32], [0.2, 0.35, 0.4, 0.37], [0.5, 0.35, 0.7, 0.37], [0.7, 0.4, 0.925, 0.42]]);
+    expect(boxes(0)[0]).toEqual([0.2, 0.3, 0.35, 0.32]);
+    expect(seen.get(0)![0]).toMatchObject({ path: expect.stringMatching(/marked%20page\.png$/), width: 800, height: 1600 });
+  }, 60_000);
+
   it("reports bare transparent text, detached unbacked split crops, and invisible highlights while passing backed cards and visible highlights", async () => {
     const darkPng = path.join(dir, "dark-page.png");
     const lightPng = path.join(dir, "light-page.png");

@@ -104,10 +104,22 @@ export function cutLines(lines: readonly Pick<StillLine, "text" | "box">[], part
   return found;
 }
 
+/** The lines of a picture from one height of it to another, as fractions of the whole, with a strip past each end so none is only ever seen cut. */
+export async function linesBetween(ctx: Ctx, file: string, { width, height }: { width: number; height: number }, top: number, bottom: number, signal: AbortSignal) {
+  const past = Math.round(width * PAST), from = Math.max(0, Math.floor(top * height) - past), to = Math.min(height, Math.ceil(bottom * height) + past);
+  const picture = from === 0 && to === height ? await readFile(file) : (await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-v", "error", "-i", file,
+    "-vf", `crop=${width}:${to - from}:0:${from}`, "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-compression_level", "1", "pipe:1"], { signal, maxStdout: 512 * 1024 * 1024 })).stdout;
+  const lines = (await stillText(ctx, picture, signal)).lines.map((line): StillLine => ({ ...line,
+    box: [line.box[0], (from + line.box[1] * (to - from)) / height, line.box[2], (from + line.box[3] * (to - from)) / height] }));
+  return { lines, picture, from, to };
+}
+
 /** Reading takes about a second a crop: these many of the largest are read. */
 const MOST_PARTS = 4;
 /** How far past the crop is read, as a share of the picture's width: more than the tallest headline's line. */
 const PAST = 0.08;
+/** A place in a picture as told, fine enough for a page many screens tall. */
+export const fraction = (value: number, height: number) => String(Number(value.toFixed(height > 8000 ? 5 : 4)));
 
 /** Read the pictures in `folder` where a graphic crops them, and say which lines each crop goes through and where it would clear them. With `sampled`, only a few of its frames were seen. */
 export async function cutLineNotes(ctx: Ctx, folder: string, parts: readonly HeldPart[], sampled: boolean, signal: AbortSignal): Promise<string[]> {
@@ -115,18 +127,13 @@ export async function cutLineNotes(ctx: Ctx, folder: string, parts: readonly Hel
   for (const { path, width, height, part, cropped } of parts.slice(0, MOST_PARTS)) {
     const file = await pictureFile(folder, path);
     if (!file) continue;
-    const past = Math.round(width * PAST), from = Math.max(0, Math.floor(part[1] * height) - past), to = Math.min(height, Math.ceil(part[3] * height) + past);
-    const whole = from === 0 && to === height;
-    const picture = whole ? await readFile(file) : (await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-v", "error", "-i", file,
-      "-vf", `crop=${width}:${to - from}:0:${from}`, "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-compression_level", "1", "pipe:1"], { signal, maxStdout: 512 * 1024 * 1024 })).stdout;
-    const lines = (await stillText(ctx, picture, signal)).lines.map(({ text, box: [l, t, r, b] }) => ({ text,
-      box: [l, (from + t * (to - from)) / height, r, (from + b * (to - from)) / height] as StillLine["box"] }));
+    const { lines, picture, from, to } = await linesBetween(ctx, file, { width, height }, part[1], part[3], signal);
     const { stdout: grey } = await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-v", "error", "-f", "image2pipe", "-i", "pipe:0",
       "-vf", "format=gray", "-frames:v", "1", "-f", "rawvideo", "pipe:1"], { signal, stdin: picture, maxStdout: 512 * 1024 * 1024 });
     const cut = cutLines(lines, part, cropped, grey.length === width * (to - from)
       ? ([l, t, r, b], y) => strokesAt(grey, width, [l * width, t * height - from, r * width, b * height - from], y * height - from) : undefined);
     if (!cut.length) continue;
-    const edge = (value: number) => String(Number(value.toFixed(height > 8000 ? 5 : 4)));
+    const edge = (value: number) => fraction(value, height);
     const said = cut.map(c => "lines" in c
       ? `its ${c.side} edge cuts ${c.lines} lines short, such as ${quote(c.text, 60)} (at ${edge(c.whole)} they show whole)`
       : `its ${c.side} edge goes through the line ${quote(c.text, 60)} (at ${edge(c.whole)} the line shows whole, at ${edge(c.without)} it is left out)`);
@@ -162,7 +169,7 @@ export function strokesAt(grey: Uint8Array, width: number, box: [number, number,
 }
 
 /** The file in `folder` that Chrome loaded from `path`, whose first parts name the server and its folder. */
-async function pictureFile(folder: string, path: string): Promise<string | undefined> {
+export async function pictureFile(folder: string, path: string): Promise<string | undefined> {
   const parts = path.split("/").filter(Boolean).map(part => { try { return decodeURIComponent(part); } catch { return part; } });
   for (let i = 0; i < parts.length; i++) {
     const file = await fileInDirectoryAsync(folder, parts.slice(i).join("/"));

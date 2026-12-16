@@ -338,6 +338,35 @@ describe.skipIf(!hasChrome())("graphics", () => {
     } finally { vi.restoreAllMocks(); await rm(work, { recursive: true }); }
   });
 
+  // Placed by eye, highlights went out over “n 1024-B” and “for E” on four cards of one edit, with nothing to say so (2026-12-15).
+  it("says which word a highlight cuts through and where the word is, and nothing of one on whole words", async () => {
+    const work = await mkdtemp(join(dir, "off-words-"));
+    vi.spyOn(screenText, "screenTextReady").mockResolvedValue(true);
+    vi.spyOn(stillText, "framesText").mockResolvedValue([]);
+    const text = "broken a 1024-Bit key";
+    vi.spyOn(stillText, "stillText").mockImplementation(async (_ctx, picture) => {
+      const height = Buffer.from(picture).readUInt32BE(20);
+      // The page is read from 96 px down it, 64 above the highlight, to 264. Its one line is letters 32 px wide from 64 px, 40 px tall from 160.
+      expect(height).toBe(168);
+      return { width: 800, height, lines: [{ text, box: [0.08, (160 - 96) / height, 0.92, (200 - 96) / height], at: [...text].map((_, i) => (i + 0.5) / text.length) }] };
+    });
+    try {
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=800x400", "-frames:v", "1", join(work, "page.png")]);
+      // Shown at a quarter, so a letter is 8 px: “a 1024-Bit” is from 72 px to 152.
+      const card = (name: string, left: number, right: number) => writeFile(join(work, `${name}.html`), `<!doctype html><body style="margin:0;background:transparent">
+        <img src="page.png" style="position:absolute;left:0;top:0;width:200px;height:100px">
+        <div style="position:absolute;left:${left}px;top:40px;width:${right - left}px;height:10px;background:#dcc4ff;mix-blend-mode:multiply"></div></body>`);
+      await Promise.all([card("off", 72, 138), card("on", 71, 153)]);
+      const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
+      const off = await call("graphic_render", { path: "off.html", width: 320, height: 180, duration: 2, fps: 2 });
+      expect(off.isError, textOf(off)).toBeFalsy();
+      expect(textOf(off)).toMatch(/The highlight over “a 1024-B” in page\.png is off its words: its right edge goes through “Bit” \(at 0\.7\d* the word is marked whole, at 0\.6\d* it is left out\)\./);
+      expect(textOf(off)).not.toContain("left edge");
+      expect(workspace.ctx.repos.projects.listMedia(projectId).some(m => m.graphic?.readabilityWarnings?.some(w => w.includes("“a 1024-B”")))).toBe(true);
+      expect(textOf(await call("graphic_render", { path: "on.html", width: 320, height: 180, duration: 2, fps: 2 }))).not.toContain("off its words");
+    } finally { vi.restoreAllMocks(); await rm(work, { recursive: true }); }
+  });
+
   // Told only "textTall": 2.1 where 2.1 can't be read, a pass kept two explainers set in 15 to 19 px (2026-12-15).
   it("names the words of its own a graphic sets too small for a phone, and says when most of a page it shows is", async () => {
     const work = await mkdtemp(join(dir, "small-words-"));

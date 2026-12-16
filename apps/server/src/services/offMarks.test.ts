@@ -1,0 +1,113 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveFfmpeg, runCapture } from "@scarlet/render";
+import type { Ctx } from "../context.js";
+import { offMark, offMarkNotes, restingMarks } from "./offMarks.js";
+import * as still from "./stillText.js";
+
+/** A line whose letters are each a hundredth of the picture wide, from `left`. */
+const line = (text: string, top = 0.5, left = 0.1): still.StillLine => ({ text, box: [left, top, left + text.length / 100, top + 0.04], at: [...text].map((_, i) => (i + 0.5) / text.length) });
+const LINE = line("broke RSA-1024, a 1024-Bit key");
+
+describe("offMark", () => {
+  it("names the word each edge goes through, and where the edge would take it or leave it", () => {
+    // “broke” is letters 0 to 5, “RSA” 6 to 9, “1024” 10 to 14, “a” 16, “1024” 18 to 22, “Bit” 23 to 26.
+    const off = offMark([0.13, 0.498, 0.345, 0.542], [LINE])!;
+    expect(off.over).toBe("ke RSA-1024, a 1024-B");
+    expect(off.edges.map(e => [e.side, e.word])).toEqual([["left", "broke"], ["right", "Bit"]]);
+    expect(off.edges[0]).toMatchObject({ whole: expect.closeTo(0.1, 2), without: expect.closeTo(0.155, 2) });
+    expect(off.edges[1]).toMatchObject({ whole: expect.closeTo(0.36, 2), without: expect.closeTo(0.325, 2) });
+    expect(off.row).toBeUndefined();
+    // At either place no word is cut any more.
+    for (const left of [off.edges[0]!.whole, off.edges[0]!.without]) for (const right of [off.edges[1]!.whole, off.edges[1]!.without]) expect(offMark([left, 0.498, right, 0.542], [LINE])).toBeUndefined();
+  });
+
+  it("says nothing of a mark on whole words, a little over a letter's edge, or on no words", () => {
+    expect(offMark([0.158, 0.497, 0.248, 0.543], [LINE])).toBeUndefined();
+    expect(offMark([0.164, 0.497, 0.236, 0.543], [LINE])).toBeUndefined();
+    expect(offMark([0.13, 0.7, 0.345, 0.74], [LINE])).toBeUndefined();
+    expect(offMark([0.5, 0.498, 0.6, 0.542], [LINE])).toBeUndefined();
+  });
+
+  it("says when a mark sits off its line, and leaves underlines and blocks over several lines alone", () => {
+    expect(offMark([0.155, 0.484, 0.245, 0.524], [LINE])!.row).toEqual({ top: 0.5, bottom: 0.54, off: expect.closeTo(-0.4, 6) });
+    expect(offMark([0.155, 0.516, 0.245, 0.556], [LINE])!.row!.off).toBeCloseTo(0.4, 6);
+    // Taller than its line, it covers all of it wherever its middle is.
+    expect(offMark([0.155, 0.48, 0.245, 0.542], [LINE])).toBeUndefined();
+    expect(offMark([0.13, 0.536, 0.345, 0.545], [LINE])).toBeUndefined();
+    expect(offMark([0.13, 0.49, 0.345, 0.6], [LINE, line("and a second line under it", 0.55)])).toBeUndefined();
+  });
+
+  it("puts a line the reader found in pieces together, and goes by the line most of the mark is on", () => {
+    const pieces = [line("broke RSA-1024,", 0.5), line("a 1024-Bit key", 0.501, 0.26), line("another line altogether", 0.545)];
+    expect(offMark([0.158, 0.5, 0.345, 0.545], pieces)!.edges).toMatchObject([{ side: "right", word: "Bit" }]);
+    expect(offMark([0.158, 0.5, 0.362, 0.545], pieces)).toBeUndefined();
+  });
+
+  it("leaves the end of a mark still being swept across alone", () => {
+    expect(offMark([0.158, 0.498, 0.345, 0.542], [LINE], true)).toBeUndefined();
+    expect(offMark([0.13, 0.498, 0.345, 0.542], [LINE], true)!.edges).toMatchObject([{ side: "left", word: "broke" }]);
+  });
+});
+
+describe("restingMarks", () => {
+  const mark = (left: number, right: number, path = "/key/page.png") => ({ path, width: 1000, height: 500, box: [left, 0.5, right, 0.54] as [number, number, number, number] });
+
+  it("keeps where a mark comes to rest, not where it was on its way there, whatever order its frames are drawn in", () => {
+    const marks = restingMarks();
+    marks.observe([mark(0.1, 0.4)], 0.3);
+    marks.observe(undefined, 0);
+    marks.observe([mark(0.1, 0.3)], 0.2);
+    marks.observe([mark(0.1, 0.2)], 0.1);
+    expect(marks.list(3)).toEqual([mark(0.1, 0.4)]);
+  });
+
+  it("knows each place of one that goes from words to words", () => {
+    const marks = restingMarks();
+    for (const [at, left] of [[0, 0.1], [1, 0.12], [1.1, 0.2], [1.2, 0.3], [2, 0.3]] as const) marks.observe([mark(left, left + 0.1)], at);
+    expect(marks.list(3).map(m => m.box[0])).toEqual([0.1, 0.3]);
+  });
+
+  // Read along to the end of a page, the last line's highlight was judged by where it had got to (2026-12-15).
+  it("calls one swept on to the very end moving, with where it starts", () => {
+    const marks = restingMarks();
+    for (let i = 0; i <= 20; i++) marks.observe([mark(0.1, 0.1 + i / 40)], i / 10);
+    expect(marks.list(2.1)).toEqual([{ ...mark(0.1, 0.6), moving: true }]);
+  });
+
+  it("holds what two of a few frames agree on, and says of the rest only where it starts", () => {
+    const marks = restingMarks();
+    marks.observe([mark(0.1, 0.2)], 1);
+    marks.observe([mark(0.1, 0.4), mark(0.5, 0.6), mark(0.7, 0.75)], 3);
+    marks.observe([mark(0.1, 0.4), mark(0.7, 0.8)], 5);
+    expect(marks.list(8, true)).toEqual([mark(0.1, 0.4), { ...mark(0.7, 0.8), moving: true }]);
+  });
+});
+
+describe("offMarkNotes", () => {
+  const folder = mkdtempSync(join(tmpdir(), "scarlet-off-marks-"));
+  afterEach(() => vi.restoreAllMocks());
+
+  it("reads each picture once, round its marks, and gives the places as fractions of the whole of it", async () => {
+    try {
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=500x4000", "-frames:v", "1", join(folder, "page.png")]);
+      const sizes: number[] = [];
+      // The line runs from 2000 px down the page to 2040. The page is read from 40 px above its marks to 40 below.
+      let from = 1960;
+      vi.spyOn(still, "stillText").mockImplementation(async (_ctx, picture) => {
+        const height = Buffer.from(picture).readUInt32BE(20);
+        sizes.push(height);
+        return { width: 500, height, lines: [{ ...LINE, box: [LINE.box[0], (2000 - from) / height, LINE.box[2], (2040 - from) / height] }] };
+      });
+      const on = (left: number, right: number, top = 0.5) => ({ path: "/key/page.png", width: 500, height: 4000, box: [left, top, right, top + 0.01] as [number, number, number, number] });
+      const notes = await offMarkNotes({} as Ctx, folder, [on(0.158, 0.345), on(0.158, 0.248), on(0.158, 0.345), on(0.158, 0.248, 0.52), { ...on(0.158, 0.345), path: "/key/gone.png" }], AbortSignal.timeout(20_000));
+      expect(sizes).toEqual([200]);
+      expect(notes).toEqual([expect.stringMatching(/^The highlight over “RSA-1024, a 1024-B” in page\.png is off its words: its right edge goes through “Bit” \(at 0\.3\d* the word is marked whole, at 0\.3\d* it is left out\)\./)]);
+      from = 1944;
+      const high = await offMarkNotes({} as Ctx, folder, [on(0.158, 0.248, 0.496)], AbortSignal.timeout(20_000));
+      expect(high).toEqual([expect.stringContaining("The highlight over “RSA-1024,” in page.png is off its words: it sits 0.4 of a line too high (the words run from 0.5 to 0.51 down the picture, the highlight from 0.496 to 0.506).")]);
+    } finally { rmSync(folder, { recursive: true, force: true }); }
+  });
+});

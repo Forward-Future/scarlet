@@ -68,6 +68,7 @@ import { pictureLane } from "./pictureWork.js";
 import { previewPictures } from "./previewPictures.js";
 import { cachedScreenTextAt, screenTextReady, type ScreenTextSpan } from "./screenText.js";
 import { cutLineNotes, heldParts } from "./cutLines.js";
+import { offMarkNotes, restingMarks } from "./offMarks.js";
 import { framesText, smallWords, textTall } from "./stillText.js";
 import { relieveDiskSpaceIfLow } from "./storage.js";
 import { prepareGraphicMovie } from "./graphicStorage.js";
@@ -526,7 +527,7 @@ async function computeGraphicRenderHash(
   params: { width: number; height: number; scale: number; fps: number; duration: number; hold?: GraphicHold; outputScale: number; sourcePictures: string[]; shownAt?: number },
 ): Promise<string> {
   const hash = createHash("sha256");
-  // Earlier renders don't say which of their words are too small, cut short or sliced. `shownAt` is in it for the same notes.
+  // Earlier renders don't say which of their words are too small, cut short, sliced or missed by a highlight. `shownAt` is in it for the same notes.
   hash.update("scarlet-graphic-v8\0");
   hash.update(JSON.stringify(params));
   hash.update("\0");
@@ -1081,11 +1082,13 @@ export function smallTextNotes(text: Awaited<ReturnType<typeof framesText>>, own
   return most > 0 && most <= couldNot ? [`Most of its text is ${most} percent of the video's height. ${readOnAPhone(canvas)}`] : [];
 }
 
-/** The lines of text a graphic's crops go through, read where the reader already is, as the heights are. Undefined when they couldn't be. */
-async function slicedText(ctx: Ctx, project: Project, folder: string, parts: ReturnType<ReturnType<typeof heldParts>["held"]>, sampled: boolean, signal: AbortSignal): Promise<string[] | undefined> {
-  if (!parts.length) return [];
+/** The lines of text a graphic's crops go through and the words its marks miss, read where the reader already is, as the heights are. Undefined when they couldn't be. */
+async function slicedText(ctx: Ctx, project: Project, folder: string, parts: ReturnType<ReturnType<typeof heldParts>["held"]>, marks: ReturnType<ReturnType<typeof restingMarks>["list"]>, sampled: boolean, signal: AbortSignal): Promise<string[] | undefined> {
+  if (!parts.length && !marks.length) return [];
   try {
-    return await screenTextReady(ctx) ? await cutLineNotes(ctx, folder, parts, sampled, AbortSignal.any([signal, AbortSignal.timeout(TEXT_WAIT_MS)])) : undefined;
+    if (!await screenTextReady(ctx)) return undefined;
+    const stop = AbortSignal.any([signal, AbortSignal.timeout(TEXT_WAIT_MS)]);
+    return [...await cutLineNotes(ctx, folder, parts, sampled, stop), ...await offMarkNotes(ctx, folder, marks, stop)];
   } catch (error) {
     if (!signal.aborted) ctx.log(`[graphics] crop-text-failed project=${logId(project.id)} ${errorMessage(error).slice(0, 200)}`);
     return undefined;
@@ -1382,7 +1385,7 @@ function executePreparedGraphic(
         : { mode: "custom", paths: sourcePictures, pageWidth: width, pageHeight: height };
       const assetMeta = await loadScreenshotAssetMeta(ctx, project, folder);
       const readability = createScreenshotReadabilityTracker(assetMeta, width, height);
-      const parts = heldParts({ width, height });
+      const parts = heldParts({ width, height }), marks = restingMarks();
       const shortened = shortenedText(), own = new Set<string>();
       let pictured = false;
 
@@ -1403,8 +1406,9 @@ function executePreparedGraphic(
           parts.observe(samples, at);
           pictured ||= samples.length > 0;
         },
-        checkLegibility: (sample: GraphicLegibilitySample) => {
+        checkLegibility: (sample: GraphicLegibilitySample, at: number) => {
           checkGraphicLegibility(sample, { isCustom: !design, report: notice });
+          marks.observe(sample.marks, at);
           readability.observeLegibility(sample);
           shortened.observe(sample);
           if (sample.ownText) own.add(sample.ownText);
@@ -1422,7 +1426,7 @@ function executePreparedGraphic(
       }
       notices.push(...noticed.values());
       const fewFrames = input.previewOnly === true;
-      const slicing = drawn.missingFonts.length ? [] : slicedText(ctx, project, folder, parts.held(duration, fewFrames), fewFrames, signal);
+      const slicing = drawn.missingFonts.length ? [] : slicedText(ctx, project, folder, parts.held(duration, fewFrames), marks.list(duration, fewFrames), fewFrames, signal);
       const identicalFrames = Boolean(design && drawn.identicalFrames);
       if (identicalFrames) notices.push(NO_MOTION);
       const format = drawn.format ?? "mov";

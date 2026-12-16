@@ -162,7 +162,7 @@ export const GraphicRenderResponse = z.object({
   installedFonts: z.array(z.string()).optional(),
   problems: z.array(z.string()),
   checks: z.array(GraphicCheck),
-  /** Its text couldn't be read this time, so nothing is said of small words or of a crop that slices a line. */
+  /** Its text couldn't be read this time, so nothing is said of small words, of a crop that slices a line or of a highlight off its words. */
   textUnread: z.literal(true).optional(),
   keepClear: GraphicRenderRequest.shape.keepClear,
   /** Timeline seconds the checks were laid over, when there was a picture there. */

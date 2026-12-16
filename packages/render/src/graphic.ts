@@ -620,6 +620,8 @@ export interface GraphicLegibilitySample {
   boxedText?: Array<{ text: string; room: number; shown?: string }>;
   /** All the words in view that the page sets itself, not those in its pictures, in the page's order. */
   ownText?: string;
+  /** See-through or blended fills laid over a picture, as a highlight is: which picture, its size, and the fill's left, top, right and bottom as fractions of the whole of it. */
+  marks?: Array<{ path: string; width: number; height: number; box: [number, number, number, number] }>;
 }
 
 const LEGIBILITY_SAMPLES = String.raw`(() => {
@@ -1228,6 +1230,29 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
     }
   }
 
+  // Marks on a picture's own words: a see-through or blended fill with nothing in it.
+  const marks = [];
+  if (visibleImages.length) for (const el of all) {
+    if (marks.length >= 40) break;
+    if (!el || el.childElementCount || (el.textContent || "").trim()) continue;
+    const vector = el instanceof SVGElement;
+    if (vector ? !/^rect$/i.test(el.tagName) : /^(IMG|CANVAS|VIDEO|SCRIPT|STYLE)$/i.test(el.tagName)) continue;
+    const s = getStyle(el), op = getEffOp(el);
+    if (s.visibility !== "visible" || op < 0.5) continue;
+    let fill = parseColor(vector ? s.fill : s.backgroundColor);
+    if (!vector && fill.a < 0.01) fill = bgImageInfo(s).fill;
+    const a = fill ? fill.a * (vector && Number.isFinite(parseFloat(s.fillOpacity)) ? parseFloat(s.fillOpacity) : 1) : 0;
+    if (a < 0.08 || (a * op > 0.75 && !/^(?:multiply|darken|color-burn|screen|lighten|overlay|soft-light|hard-light)$/.test(s.mixBlendMode))) continue;
+    const seen = clippedBox(el);
+    if (!seen || seen.width < 8 || seen.height < 8) continue;
+    const im = visibleImages.findLast(im => !/^data:/i.test(im.url) && isBehind(im, el) && overlapRatio(seen, im.box) >= 0.9);
+    if (!im) continue;
+    // Where it is laid, not where the card's own edge ends it: a crop through a line is told on its own.
+    const box = el.getBoundingClientRect();
+    const across = n => (n - im.full.left - im.offX) / im.drawW, down = n => (n - im.full.top - im.offY) / im.drawH;
+    marks.push({ path: new URL(im.url).pathname, width: im.el.naturalWidth, height: im.el.naturalHeight, box: [across(box.left), down(box.top), across(box.right), down(box.bottom)] });
+  }
+
   // 4. Bare text-and-arrow cards: raw Unicode trend arrows (↑/↓/▲/▼) in plain text with no real visual element.
   if (!hasVisualMedia && document.body) {
     const trendArrowRe = /[↑↓↗↘↖↙⬆⬇▲▼△▽]/;
@@ -1516,12 +1541,12 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
   }
 
   return { unbackedText, unbackedImageStrips, skinnyImageCrops, smallTextImages, invisibleHighlights, bareArrowTextCards, flatDarkCards, plainTextCards,
-    ...(boxedText.length && { boxedText }), ...(ownText && { ownText }) };
+    ...(boxedText.length && { boxedText }), ...(ownText && { ownText }), ...(marks.length && { marks }) };
 })()`;
 
-/** The pictures in view on a frame, and when that frame is, in seconds. A frame that changes nothing isn't sampled again. */
+/** What a frame shows, and when that frame is, in seconds. A frame that changes nothing isn't sampled again. */
 type CheckImages = (samples: GraphicImageSample[], at: number) => void;
-type CheckLegibility = (sample: GraphicLegibilitySample) => void;
+type CheckLegibility = (sample: GraphicLegibilitySample, at: number) => void;
 interface FrameChecks {
   images?: CheckImages;
   legibility?: CheckLegibility;
@@ -1551,7 +1576,7 @@ async function seekFrame(browser: Browser, page: CdpPage, ms: number, detectChan
     atSecond(ms),
   );
   if (res.samples) checks.images?.(res.samples, ms / 1000);
-  if (res.legibility) checks.legibility?.(res.legibility);
+  if (res.legibility) checks.legibility?.(res.legibility, ms / 1000);
   return res.changed;
 }
 
@@ -1920,7 +1945,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
           ].join(", ");
           const inspected = await evaluate<{ samples?: GraphicImageSample[]; legibility?: GraphicLegibilitySample }>(firstBrowser, slots[0]!.page, `({ ${fields} })`);
           if (inspected.samples) frameChecks.images?.(inspected.samples, 0);
-          if (inspected.legibility) frameChecks.legibility?.(inspected.legibility);
+          if (inspected.legibility) frameChecks.legibility?.(inspected.legibility, 0);
         }
         prefetched.set(0, await captureFrame(firstBrowser, slots[0]!.page));
         drawn++;
@@ -2033,7 +2058,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       const inspected: Array<{ frame: number; tell: () => void }> = [];
       const checksAt = (frame: number): FrameChecks | undefined => frameChecks && {
         images: frameChecks.images && ((samples, at) => { inspected.push({ frame, tell: () => frameChecks.images!(samples, at) }); }),
-        legibility: frameChecks.legibility && (sample => { inspected.push({ frame, tell: () => frameChecks.legibility!(sample) }); }),
+        legibility: frameChecks.legibility && ((sample, at) => { inspected.push({ frame, tell: () => frameChecks.legibility!(sample, at) }); }),
       };
       const report = () => {
         // Only of frames that stay: past a run that isn't joined yet, one tab may draw them again and differently.
