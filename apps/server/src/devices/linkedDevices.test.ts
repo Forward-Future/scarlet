@@ -972,6 +972,10 @@ it("lets a linked computer pull videos directly from a third same-account comput
   const ghost = await machine("Ghost", account, "editor");
   await ghost.links.signIn();
   await linked(laptop.links, ghost.links);
+  const ghostNode = (await ghost.links.view()).tailnetNodeId!;
+  account.computers.get(ghostNode)!.stop();
+  account.computers.delete(ghostNode);
+  await vi.waitFor(async () => expect((await studio.links.refresh()).peers.some(p => p.id === ghostNode)).toBe(false));
   studio.ctx.db.prepare("DELETE FROM device_peers WHERE id=?").run(ghost.links.id);
   const missing = await deviceRequest(laptop, "/receive", "POST", {
     source: ghost.links.id, destination: studio.links.id, projectId: project.id,
