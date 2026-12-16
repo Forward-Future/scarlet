@@ -498,6 +498,8 @@ export interface GraphicImageSample {
   y?: number;
   /** A mask fades it, so it has no hard edge. */
   faded?: boolean;
+  /** It lies turned on the page, so its edges and the region shown are only roughly these. */
+  turned?: boolean;
 }
 
 /** How a page draws a picture in its box, in page pixels: its scale each way, where it starts, and the room inside the box's border. */
@@ -523,8 +525,25 @@ const PICTURE_IN_BOX = String.raw`
 
 // Read the image after the page has positioned it. In particular, an overflow-hidden tile can
 // show a tiny part of a much larger screenshot. The image's scale survives that clipping.
+
+/** Whether an element lies turned or in perspective on the page, by its own doing or that of what holds it: its box on screen is then not its shape. */
+const TURNED = String.raw`
+  const turned = el => {
+    const drawn = el.getCTM?.();
+    if (drawn && (Math.abs(drawn.b) > 1e-3 || Math.abs(drawn.c) > 1e-3)) return true;
+    for (let p = el; p; p = p.parentElement) {
+      const { transform, rotate } = getComputedStyle(p);
+      if (rotate && rotate !== "none" && parseFloat(rotate.split(" ").at(-1))) return true;
+      if (!transform || transform === "none") continue;
+      const m = new DOMMatrix(transform);
+      if ([m.m12, m.m13, m.m14, m.m21, m.m23, m.m24].some(n => Math.abs(n) > 1e-3)) return true;
+    }
+    return false;
+  };
+`;
 const IMAGE_SAMPLES = String.raw`(() => {
   ${PICTURE_IN_BOX}
+  ${TURNED}
   const samples = [];
   for (const img of document.images) {
     const url = img.currentSrc || img.src;
@@ -577,6 +596,7 @@ const IMAGE_SAMPLES = String.raw`(() => {
       x: visL,
       y: visT,
       ...(faded && { faded }),
+      ...(turned(img) && { turned: true }),
     });
   }
   return samples;
@@ -626,6 +646,7 @@ export interface GraphicLegibilitySample {
 
 const LEGIBILITY_SAMPLES = String.raw`(() => {
   ${PICTURE_IN_BOX}
+  ${TURNED}
   const unbackedText = [];
   const unbackedImageStrips = [];
   const skinnyImageCrops = [];
@@ -1230,8 +1251,23 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
     }
   }
 
-  // Marks on a picture's own words: a see-through or blended fill with nothing in it.
+  // Marks on a picture's own words: a see-through or blended fill with nothing in it. One that words the page sets itself
+  // stand in is theirs, whatever picture lies further down.
   const marks = [];
+  let ownWords;
+  const onOwnWords = box => {
+    if (!ownWords) {
+      ownWords = [];
+      const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), range = document.createRange();
+      while (texts.nextNode()) {
+        const node = texts.currentNode, el = node.parentElement;
+        if (!node.data.trim() || !el || /^(?:script|style|title|desc)$/i.test(el.tagName) || getStyle(el).visibility !== "visible" || getEffOp(el) < 0.15) continue;
+        range.selectNodeContents(node);
+        ownWords.push(...range.getClientRects());
+      }
+    }
+    return ownWords.some(words => overlapRatio(words, box) >= 0.3 || overlapRatio(box, words) >= 0.5);
+  };
   if (visibleImages.length) for (const el of all) {
     if (marks.length >= 40) break;
     if (!el || el.childElementCount || (el.textContent || "").trim()) continue;
@@ -1246,7 +1282,8 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
     const seen = clippedBox(el);
     if (!seen || seen.width < 8 || seen.height < 8) continue;
     const im = visibleImages.findLast(im => !/^data:/i.test(im.url) && isBehind(im, el) && overlapRatio(seen, im.box) >= 0.9);
-    if (!im) continue;
+    if (!im || turned(el) || turned(im.el) || onOwnWords(seen)) continue;
+    if (backers.some(bk => bk.el !== im.el && bk.el !== el && bk.effOp >= 0.5 && isBehind(bk, el) && isBehind(im, bk.el) && getStyle(bk.el).mixBlendMode === "normal" && overlapRatio(seen, bk.box) >= 0.5)) continue;
     // Where it is laid, not where the card's own edge ends it: a crop through a line is told on its own.
     const box = el.getBoundingClientRect();
     const across = n => (n - im.full.left - im.offX) / im.drawW, down = n => (n - im.full.top - im.offY) / im.drawH;

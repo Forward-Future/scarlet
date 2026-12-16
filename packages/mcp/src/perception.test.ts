@@ -154,6 +154,17 @@ describe("timeline perception", () => {
       .toSpliced(3, 0, ["Thank", 10.1, 10.4], ["you.", 10.4, 10.6], ["Thank", 10.8, 11], ["you.", 11, 11.2]));
     expect(misplacedVerbatim(said, timelineWords(tl, new Map([["mic", quiet]])), w => quiet[w.index]!)).toEqual([]);
   });
+
+  it("takes a line said twice and written once for a repeat, where only the scan misread its first word", () => {
+    const tl = emptyTimeline("p");
+    tl.version = "v4";
+    tl.tracks[1]!.clips = [makeMediaClip("mic", 0, 8, 0)];
+    const mic = words([["It", 1.6, 1.8], ["closes", 2, 2.3], ["the", 2.4, 2.5], ["export", 2.6, 2.9], ["window", 3, 3.4], ["and", 6.6, 6.8]]);
+    const scan = words([["It", 1.6, 1.8], ["close", 2, 2.3], ["the", 2.4, 2.5], ["export", 2.6, 2.9], ["window", 3, 3.4], ["closes", 5, 5.3], ["the", 5.4, 5.5], ["export", 5.6, 5.9], ["window", 6, 6.4], ["and", 6.6, 6.8]]);
+    const said = timelineWords(tl, new Map([["mic", mic]])), heard = timelineWords(tl, new Map([["mic", scan]]));
+    expect(misplacedVerbatim(said, heard, w => scan[w.index]!)).toEqual([]);
+    expect(heardOnlyVerbatim(said, heard, w => scan[w.index]!).map(f => [f.text, f.start])).toEqual([["closes the export window", 5]]);
+  });
 });
 
 /** A 20 ms reading: `loud` ranges at -20 dBFS, the rest at the given floor. */

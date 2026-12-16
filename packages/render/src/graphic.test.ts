@@ -1462,6 +1462,29 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(seen.get(0)![0]).toMatchObject({ path: expect.stringMatching(/marked%20page\.png$/), width: 800, height: 1600 });
   }, 60_000);
 
+  it("takes no mark on words the page sets, on a panel over the picture or on a card that lies turned for one on the picture's", async () => {
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0xfaf8f7:s=800x1600:d=1", "-frames:v", "1", path.join(dir, "under.png")]);
+    const mark = (style: string) => `<i style="position:absolute;height:16px;background:rgba(255,240,120,0.4);${style}"></i>`;
+    const look = async (name: string, body: string) => {
+      const file = path.join(dir, `${name}.html`), marks: unknown[] = [], turned: Array<true | undefined> = [];
+      await fs.writeFile(file, `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">${body}</body></html>`);
+      await renderGraphic({ htmlFile: file, width: 320, height: 180, fps: 2, duration: 0.5, output: path.join(dir, `${name}.mov`), autoFormat: true, pages: 1,
+        checkImages: s => { turned.push(...s.map(i => i.turned as true | undefined)); }, checkLegibility: s => { marks.push(...s.marks ?? []); } });
+      return { marks: marks.length, turned: turned.some(Boolean) };
+    };
+    const picture = `<img src="under.png" style="position:absolute;left:0;top:0;width:320px;height:640px">`;
+    const card = (transform: string, inside = "") => `<div style="position:absolute;left:20px;top:20px;width:280px;height:140px;overflow:hidden;transform:${transform}"><img src="under.png" style="width:280px;height:560px">${inside}${mark("left:40px;top:40px;width:90px")}</div>`;
+    expect(await look("mark-plain", `${picture}${mark("left:40px;top:40px;width:90px")}`)).toEqual({ marks: 1, turned: false });
+    expect(await look("mark-own-words", `${picture}<p style="position:absolute;left:30px;top:36px;margin:0;font:16px/24px Helvetica">The attack took <span style="position:relative">${mark("left:-2px;right:-2px;top:2px")}<b style="position:relative">eleven days</b></span></p>`)).toEqual({ marks: 0, turned: false });
+    expect(await look("mark-on-panel", `${picture}<div style="position:absolute;left:20px;top:20px;width:200px;height:80px;background:#fff"></div>${mark("left:40px;top:40px;width:90px")}`)).toEqual({ marks: 0, turned: false });
+    // One with a word of the page's beside it, and a wash over the picture, still is.
+    expect(await look("mark-beside", `${picture}<div style="position:absolute;inset:0;background:rgba(0,0,0,0.2)"></div><b style="position:absolute;left:140px;top:40px">NSA</b>${mark("left:40px;top:40px;width:90px")}`)).toEqual({ marks: 1, turned: false });
+    for (const flat of ["none", "scale(1.1) translate(4px,2px)", "perspective(900px) rotateY(0deg)"]) expect(await look("mark-flat", card(flat)), flat).toEqual({ marks: 1, turned: false });
+    for (const lean of ["rotate(-1.5deg)", "perspective(900px) rotateY(12deg)", "skewX(2deg)"]) expect(await look("mark-turned", card(lean)), lean).toEqual({ marks: 0, turned: true });
+    expect(await look("mark-rotate", card("none; rotate: 2deg"))).toEqual({ marks: 0, turned: true });
+    expect(await look("mark-svg", `${picture}<svg style="position:absolute;left:0;top:0;width:320px;height:180px"><g transform="rotate(3)"><rect x="60" y="60" width="90" height="16" fill="#fff078" fill-opacity="0.4"/></g></svg>`)).toEqual({ marks: 0, turned: false });
+  }, 60_000);
+
   it("reports bare transparent text, detached unbacked split crops, and invisible highlights while passing backed cards and visible highlights", async () => {
     const darkPng = path.join(dir, "dark-page.png");
     const lightPng = path.join(dir, "light-page.png");

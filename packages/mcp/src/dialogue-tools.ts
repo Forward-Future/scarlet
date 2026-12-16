@@ -350,7 +350,8 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
         throw new Error("Read dialogue_check_repeats on this version and select a removable occurrence for a retake.");
       const anchor = await cutAnchor(tl);
       const scope = range || localPauses || selectedRange(anchor) ? cutScope(tl, anchor, range, localPauses) : undefined;
-      const request = { tl, cuts, range: scope, only, localPauses, anchor, unsureJoins };
+      // Whether each is of the one kind asked for goes by what it is called, not by the retake a repeat is placed as.
+      const request = { tl, cuts, range: scope, only: requested.every(c => c.kind === only) ? undefined : only, localPauses, anchor, unsureJoins };
       // A dispute sets aside only the cuts it names; the rest of the batch is saved (planDialogueBatch, rule 13).
       const planWithout = (aside: ReadonlySet<number>) =>
         planDialogueBatch({ ...request, ...(aside.size && { setAside: aside }) }, { ...planSources, crossfadeFrames, pace, breath });

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveFfmpeg, runCapture, type GraphicImageSample } from "@scarlet/render";
 import type { Ctx } from "../context.js";
-import { cutLineNotes, cutLines, heldParts, strayStrips, strokesAt, type HeldPart } from "./cutLines.js";
+import { cutLineNotes as notesOf, cutLines, heldParts, lineReader, strayStrips, strokesAt, type HeldPart } from "./cutLines.js";
 import * as still from "./stillText.js";
 
 const line = (text: string, top: number, bottom = top + 0.02, left = 0.1, right = 0.9) => ({ text, box: [left, top, right, bottom] as [number, number, number, number] });
@@ -136,10 +136,10 @@ describe("heldParts", () => {
       [[0, 0.2, 1, 0.3], [false, true, false, true]], [[0, 0.8, 1, 0.9], [false, true, false, true]]]);
   });
 
-  it("leaves out icons, faded edges and the video's own edges, and knows a picture's own ends from a crop's", () => {
+  it("leaves out icons, faded edges, pictures that lie turned and the video's own edges, and knows a picture's own ends from a crop's", () => {
     const parts = tracked();
     parts.observe([
-      sample({ path: "/key/icon.png", width: 90, height: 90 }), sample({ path: "/key/fade.png", faded: true }),
+      sample({ path: "/key/icon.png", width: 90, height: 90 }), sample({ path: "/key/fade.png", faded: true }), sample({ path: "/key/leaning.png", turned: true }),
       sample({ path: "/key/full.png", x: 0, y: 0, width: 1920, height: 1080 })], 0);
     expect(parts.held(5)).toEqual([]);
     parts.observe([sample({ sourceTop: 0, sourceBottom: 1 })], 0);
@@ -175,6 +175,7 @@ describe("heldParts", () => {
 
 describe("cutLineNotes", () => {
   const folder = mkdtempSync(join(tmpdir(), "scarlet-cut-lines-"));
+  const cutLineNotes = (parts: HeldPart[], signal = AbortSignal.timeout(20_000)) => notesOf(folder, parts, false, signal, lineReader({} as Ctx, signal));
   afterEach(() => vi.restoreAllMocks());
 
   it("reads the picture round the crop alone and gives the edges as fractions of the whole picture", async () => {
@@ -189,10 +190,16 @@ describe("cutLineNotes", () => {
         return { width: 500, height: 480, lines: [{ text: "The line the crop goes through", box: [0.1, 20 / 480, 0.9, 60 / 480], at: [] }] };
       });
       const part: HeldPart = { path: "/key/picture%201/page.png", width: 500, height: 4000, part: [0, 0.5, 1, 0.6], cropped: [false, true, false, true], seen: ALL, size: 1, scale: 1 };
-      const { notes, unread } = await cutLineNotes({} as Ctx, folder, [part, { ...part, path: "/key/gone.png" }], false, AbortSignal.timeout(20_000));
+      const { notes, unread } = await cutLineNotes([part, { ...part, path: "/key/gone.png" }]);
       expect(sizes).toEqual([480]);
       expect(unread).toBeUndefined();
       expect(notes).toEqual([expect.stringContaining("The crop of page.png slices text: its top edge goes through the line “The line the crop goes through” (at 0.49 the line shows whole, at 0.51 it is left out).")]);
+      // Out of time on the second of three, it keeps what it found on the first and says what stopped it.
+      const stop = new AbortController();
+      vi.mocked(still.stillText).mockImplementationOnce(vi.mocked(still.stillText).getMockImplementation()!).mockImplementationOnce(async () => { stop.abort(new Error("Out of time")); throw new Error("Out of time"); });
+      sizes.length = 0;
+      expect(await cutLineNotes([part, { ...part, part: [0, 0.2, 1, 0.3] }, { ...part, part: [0, 0.8, 1, 0.9] }], stop.signal)).toEqual({ notes, unread: "Out of time" });
+      expect(sizes).toEqual([480]);
     } finally { rmSync(folder, { recursive: true, force: true }); }
   });
 
@@ -203,15 +210,15 @@ describe("cutLineNotes", () => {
       await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=400x600", "-f", "lavfi", "-i", "testsrc2=s=360x100", "-filter_complex", "[0][1]overlay=20:560", "-frames:v", "1", join(folder, "article.png")]);
       const read = vi.spyOn(still, "stillText").mockResolvedValue({ width: 400, height: 600, lines: [] });
       const part = (bottom: number, over: Partial<HeldPart> = {}): HeldPart => ({ path: "/key/article.png", width: 400, height: 600, part: [0, 0, 1, bottom], cropped: [false, false, false, true], seen: ALL, size: 1, scale: 0.5, ...over });
-      const notes = async (p: HeldPart) => (await cutLineNotes({} as Ctx, folder, [p], false, AbortSignal.timeout(20_000))).notes;
-      expect(await notes(part(0.95))).toEqual(["article.png shows 5 px of the next thing on the page along its bottom edge. Ended at 0.9317 of its height instead of 0.95, it leaves that out."]);
+      const notes = async (p: HeldPart) => (await cutLineNotes([p])).notes;
+      expect(await notes(part(0.95))).toEqual(["article.png shows a strip of something else, 5 px deep, along its bottom edge: the next thing on the page, or part of its own design. Ended at 0.9317 of its height instead of 0.95, it leaves that out."]);
       expect(await notes(part(0.9317))).toEqual([]);
       // Along the video's own edge it isn't an edge anyone sees, and a pixel or less of it doesn't show.
       expect(await notes(part(0.95, { seen: [true, true, true, false] }))).toEqual([]);
       expect(await notes(part(0.95, { scale: 0.15 }))).toEqual([]);
       read.mockClear();
       await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-i", join(folder, "article.png"), "-vf", "crop=400:570:0:0", "-frames:v", "1", join(folder, "cut.png")]);
-      expect(await notes(part(1, { path: "/key/cut.png", height: 570, cropped: [false, false, false, false] }))).toEqual(["cut.png shows 5 px of the next thing on the page along its bottom edge. Ended at 0.9807 of its height instead of 1, it leaves that out."]);
+      expect(await notes(part(1, { path: "/key/cut.png", height: 570, cropped: [false, false, false, false] }))).toEqual(["cut.png shows a strip of something else, 5 px deep, along its bottom edge: the next thing on the page, or part of its own design. Ended at 0.9807 of its height instead of 1, it leaves that out."]);
       expect(read).not.toHaveBeenCalled();
     } finally { rmSync(folder, { recursive: true, force: true }); }
   });
@@ -228,8 +235,8 @@ describe("cutLineNotes", () => {
         return { width: 400, height: 601, lines: [] };
       });
       const part = (name: string, cropped: boolean): HeldPart => ({ path: `/key/${name}`, width: 400, height: 601, part: [0, 0, 1, 0.95], cropped: [false, false, false, cropped], seen: ALL, size: 1, scale: 1 });
-      const notes = (...names: Array<[string, boolean]>) => cutLineNotes({} as Ctx, folder, names.map(([name, cropped]) => part(name, cropped)), false, AbortSignal.timeout(20_000));
-      const strip = (name: string) => expect.stringMatching(new RegExp(`^${name} shows (9|10|11|12) px of the next thing on the page along its bottom edge\\.`));
+      const notes = (...names: Array<[string, boolean]>) => cutLineNotes(names.map(([name, cropped]) => part(name, cropped)));
+      const strip = (name: string) => expect.stringMatching(new RegExp(`^${name} shows a strip of something else, (9|10|11|12) px deep, along its bottom edge: `));
       expect(await notes(["broken.png", true], ["article.png", true])).toEqual({ notes: [strip("article.png")], unread: "This file isn't a picture Scarlet can read." });
       expect(await notes(["broken.png", false], ["logo.svg", true], ["logo.svg", false], ["article.png", true])).toEqual({ notes: [strip("article.png")] });
       // An odd number of rows of a photo whose colour is kept at half size.

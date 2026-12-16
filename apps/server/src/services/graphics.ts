@@ -67,7 +67,7 @@ import { availableMemory, effectiveRenderLimits, recentCpuBusy } from "./machine
 import { pictureLane } from "./pictureWork.js";
 import { previewPictures } from "./previewPictures.js";
 import { cachedScreenTextAt, screenTextReady, type ScreenTextSpan } from "./screenText.js";
-import { cutLineNotes, heldParts, type PictureNotes } from "./cutLines.js";
+import { cutLineNotes, heldParts, lineReader, type PictureNotes } from "./cutLines.js";
 import { offMarkNotes, restingMarks } from "./offMarks.js";
 import { framesText, smallWords, textTall } from "./stillText.js";
 import { relieveDiskSpaceIfLow } from "./storage.js";
@@ -1088,8 +1088,8 @@ async function slicedText(ctx: Ctx, project: Project, folder: string, parts: Ret
   if (!parts.length && !marks.length) return told;
   try {
     if (!await screenTextReady(ctx)) return { ...told, unread: "the reader isn't here" };
-    const stop = AbortSignal.any([signal, AbortSignal.timeout(TEXT_WAIT_MS)]);
-    for (const look of [() => cutLineNotes(ctx, folder, parts, sampled, stop), () => offMarkNotes(ctx, folder, marks, stop)]) {
+    const stop = AbortSignal.any([signal, AbortSignal.timeout(TEXT_WAIT_MS)]), lines = lineReader(ctx, stop);
+    for (const look of [() => cutLineNotes(folder, parts, sampled, stop, lines), () => offMarkNotes(folder, marks, stop, lines)]) {
       const { notes, unread } = await look();
       told.notes.push(...notes);
       told.unread ??= unread;
@@ -1372,7 +1372,7 @@ function executePreparedGraphic(
                 ...(existing.graphic.identicalFrames ? [NO_MOTION] : []),
                 ...(existing.graphic.readabilityWarnings ?? []),
               ],
-              checks, ...(!text && { textUnread: true as const }), ...(o.keepClear && { keepClear: o.keepClear }),
+              checks, ...(!text && { textUnread: ["height" as const] }), ...(o.keepClear && { keepClear: o.keepClear }),
               ...(checkAt !== undefined && { checkAt, checkVersion }),
               width, height, fps, duration,
               renderMs: 0,
@@ -1441,8 +1441,8 @@ function executePreparedGraphic(
       const sliced = await slicing;
       const readabilityWarnings = drawn.missingFonts.length ? [] : [...(text ? smallTextNotes(text, own, project.settings, o.shownAt) : []), ...readability.warnings(), ...shortened.notes(fewFrames), ...sliced.notes];
       notices.push(...readabilityWarnings);
-      const textUnread = !drawn.missingFonts.length && (!text || sliced.unread) && (own.size > 0 || pictured);
-      const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: [...notices, ...timingNotices, ...drawn.problems], checks, ...(textUnread && { textUnread }), ...(o.keepClear && { keepClear: o.keepClear }), ...(checkAt !== undefined && { checkAt, checkVersion }),
+      const textUnread = drawn.missingFonts.length ? [] : [...(!text && (own.size > 0 || pictured) ? ["height" as const] : []), ...(sliced.unread ? ["pictures" as const] : [])];
+      const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: [...notices, ...timingNotices, ...drawn.problems], checks, ...(textUnread.length && { textUnread }), ...(o.keepClear && { keepClear: o.keepClear }), ...(checkAt !== undefined && { checkAt, checkVersion }),
         width, height, fps, duration, renderMs: drawn.elapsedMs };
       const drawnLine = `task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} ${duration}s ${width}x${height}${scale !== 1 ? ` drawn-at=${Math.round(width * scale)}x${Math.round(height * scale)}` : ""}@${fps} format=${format} drawn in ${humanDuration(drawn.elapsedMs)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}${drawn.problems.length ? ` problems=${drawn.problems.length}` : ""}`;
       if (input.previewOnly) {

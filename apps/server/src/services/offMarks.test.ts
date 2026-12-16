@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveFfmpeg, runCapture } from "@scarlet/render";
 import type { Ctx } from "../context.js";
+import { lineReader } from "./cutLines.js";
 import { offMark, offMarkNotes, restingMarks } from "./offMarks.js";
 import * as still from "./stillText.js";
 
@@ -29,6 +30,16 @@ describe("offMark", () => {
     expect(offMark([0.164, 0.497, 0.236, 0.543], [LINE])).toBeUndefined();
     expect(offMark([0.13, 0.7, 0.345, 0.74], [LINE])).toBeUndefined();
     expect(offMark([0.5, 0.498, 0.6, 0.542], [LINE])).toBeUndefined();
+  });
+
+  it("measures an edge in the line's letters, which a word of narrow ones hasn't", () => {
+    // Each letter a hundredth of the picture wide, those of “will” half that.
+    const text = "machines will come", widths = [...text].map((_, i) => i >= 9 && i < 13 ? 0.5 : 1), wide = widths.reduce((a, b) => a + b);
+    const at = widths.map((w, i) => (widths.slice(0, i).reduce((a, b) => a + b, 0) + w / 2) / wide), narrow = { text, at, box: [0.1, 0.5, 0.1 + wide / 100, 0.54] } as still.StillLine;
+    // “will” is from 0.19 to 0.21.
+    expect(offMark([0.192, 0.498, 0.26, 0.542], [narrow])).toBeUndefined();
+    expect(offMark([0.196, 0.498, 0.26, 0.542], [narrow])!.edges).toMatchObject([{ side: "left", word: "will" }]);
+    expect(offMark([0.105, 0.498, 0.21, 0.542], [narrow])!.edges).toMatchObject([{ side: "left", word: "machines" }]);
   });
 
   it("says when a mark sits off its line, and leaves underlines and blocks over several lines alone", () => {
@@ -84,6 +95,14 @@ describe("restingMarks", () => {
     marks.observe([mark(0.1, 0.4), mark(0.7, 0.8)], 5);
     expect(marks.list(8, true)).toEqual([mark(0.1, 0.4), { ...mark(0.7, 0.8), moving: true }]);
   });
+
+  it("says only where a mark starts when one frame was looked at", () => {
+    const marks = restingMarks();
+    marks.observe([mark(0.1, 0.27)], 1);
+    expect(marks.list(4, true)).toEqual([{ ...mark(0.1, 0.27), moving: true }]);
+    // A picture that holds still is drawn once, and that is all of it.
+    expect(marks.list(4)).toEqual([mark(0.1, 0.27)]);
+  });
 });
 
 describe("offMarkNotes", () => {
@@ -102,12 +121,19 @@ describe("offMarkNotes", () => {
         return { width: 500, height, lines: [{ ...LINE, box: [LINE.box[0], (2000 - from) / height, LINE.box[2], (2040 - from) / height] }] };
       });
       const on = (left: number, right: number, top = 0.5) => ({ path: "/key/page.png", width: 500, height: 4000, box: [left, top, right, top + 0.01] as [number, number, number, number] });
-      const { notes } = await offMarkNotes({} as Ctx, folder, [on(0.158, 0.345), on(0.158, 0.248), on(0.158, 0.345), on(0.158, 0.248, 0.52), { ...on(0.158, 0.345), path: "/key/gone.png" }], AbortSignal.timeout(20_000));
+      const signal = AbortSignal.timeout(20_000), notesOn = (marks: Parameters<typeof offMarkNotes>[1]) => offMarkNotes(folder, marks, signal, lineReader({} as Ctx, signal));
+      const { notes } = await notesOn([on(0.158, 0.345), on(0.158, 0.248), on(0.158, 0.345), on(0.158, 0.248, 0.52), { ...on(0.158, 0.345), path: "/key/gone.png" }]);
       expect(sizes).toEqual([200]);
       expect(notes).toEqual([expect.stringMatching(/^The highlight over “RSA-1024, a 1024-B” in page\.png is off its words: its right edge goes through “Bit” \(at 0\.3\d* the word is marked whole, at 0\.3\d* it is left out\)\./)]);
       from = 1944;
-      const { notes: high } = await offMarkNotes({} as Ctx, folder, [on(0.158, 0.248, 0.496)], AbortSignal.timeout(20_000));
+      const { notes: high } = await notesOn([on(0.158, 0.248, 0.496)]);
       expect(high).toEqual([expect.stringContaining("The highlight over “RSA-1024,” in page.png is off its words: it sits 0.4 of a line too high (the words run from 0.5 to 0.51 down the picture, the highlight from 0.496 to 0.506).")]);
+      // Far apart on the page, two are read on their own, and one inside a stretch already read isn't read again.
+      sizes.length = 0;
+      const lines = lineReader({} as Ctx, signal);
+      await lines(join(realpathSync(folder), "page.png"), { width: 500, height: 4000 }, 0.45, 0.55);
+      await offMarkNotes(folder, [on(0.158, 0.248), on(0.158, 0.248, 0.9)], signal, lines);
+      expect(sizes).toEqual([480, 120]);
     } finally { rmSync(folder, { recursive: true, force: true }); }
   });
 });

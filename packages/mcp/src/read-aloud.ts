@@ -194,9 +194,10 @@ const MOST_PLACES = 3;
 /**
  * Where words stand in a picture, said aloud or not: each place a box for each line it runs over, in fractions of the
  * picture. A pass put marks on words the speaker doesn't read by eye, and on four cards they began and ended inside a
- * word (2026-12-15). A word the reader got a letter wrong in counts only where the phrase stands nowhere as written.
+ * word (2026-12-15). A word a letter off counts only where the phrase stands nowhere as written, and `read` then says what
+ * each place holds: the reader got a letter wrong, or it is another word, “billion” for “million”.
  */
-export function placesOf(phrase: string, lines: readonly PictureLine[], aspect: number): Box[][] {
+export function placesOf(phrase: string, lines: readonly PictureLine[], aspect: number): { matches: Box[][]; read?: string[] } {
   const page = pageWords(lines, aspect), want = tokens(phrase);
   const after = page.map(() => [] as number[]);
   page.forEach((word, p) => { for (const q of word.before) after[q]!.push(p); });
@@ -224,7 +225,8 @@ export function placesOf(phrase: string, lines: readonly PictureLine[], aspect: 
     return best;
   };
   const found = want.length ? page.flatMap((_, p) => follow(0, p) ?? []) : [], least = Math.min(...found.map(f => f.misread));
-  return found.filter(f => f.misread === least && least <= Math.max(1, want.length / 4)).slice(0, MOST_PLACES).map(({ words }) => {
+  const places = least <= Math.max(1, want.length / 4) ? found.filter(f => f.misread === least).slice(0, MOST_PLACES) : [];
+  const matches = places.map(({ words }) => {
     const boxes: Array<{ line: number; box: Box }> = [];
     for (const word of words.map(p => page[p]!)) {
       const open = boxes.at(-1);
@@ -233,6 +235,7 @@ export function placesOf(phrase: string, lines: readonly PictureLine[], aspect: 
     }
     return boxes.map(({ box }) => told(box));
   });
+  return { matches, ...(places.length && least > 0 && { read: places.map(({ words }) => words.map(p => page[p]!.token).join(" ")) }) };
 }
 
 /** Every line of a picture each time it is read aloud, in the order it is said. `aspect` is the picture's width over its height. */

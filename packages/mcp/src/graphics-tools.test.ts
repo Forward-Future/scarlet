@@ -559,7 +559,7 @@ describe("graphic_render", () => {
         { plays: "picture", name: "Float card", graphicId: "gfx_card", landed: [0.5, 0.1, 0.9, 0.5], transform: { ...move, scale: 0.5 } }] }] }] });
     routes["POST /projects/prj_1/graphics/preview"] = init => {
       asked = JSON.parse(String((init?.body as FormData).get("options")));
-      return renderResult({ media: undefined, source: undefined, previewOnly: true, textUnread: true, layout: { rootWidth: 1920, pixelWidth: 1920, pixelHeight: 1080 }, checks: [{ time: 0.5, box: null, textTall: 4, jpeg: "SlBFR0E=" }] });
+      return renderResult({ media: undefined, source: undefined, previewOnly: true, textUnread: ["pictures"], layout: { rootWidth: 1920, pixelWidth: 1920, pixelHeight: 1080 }, checks: [{ time: 0.5, box: null, textTall: 4, jpeg: "SlBFR0E=" }] });
     };
     const c = await connect({ capabilities: { ...full }, task: editTask({ kind: "edit", context: { dialogueOperation: "none" } } as Partial<Task>) });
     const r = await call(c, "graphic_render", { shot: { shot: "Me beside a card", from: 10, to: 16 }, fields: { headline: "Hi" }, previewOnly: true });
@@ -568,7 +568,7 @@ describe("graphic_render", () => {
     expect(asked).toMatchObject({ pictures: true, shownAt: 0.5, duration: 6 });
     for (const key of ["checkAt", "checkVersion", "checkOps"]) expect(asked).not.toHaveProperty(key);
     expect(firstJson(r)).toMatchObject({ added: false, shot: { name: "Me beside a card", note: expect.stringContaining("its card alone") }, checks: [{ time: 0.5, textTall: 2 }],
-      textTallNext: expect.stringContaining("at the size the shot plays it"), textUnread: expect.stringContaining("couldn't be read this time") });
+      textTallNext: expect.stringContaining("at the size the shot plays it"), textUnread: "The text of its pictures couldn't all be read this time, so a crop that slices a line or a highlight off its words may go unsaid here." });
     expect(texts(r)[1]).toBe("“Float card” alone at +0.500 s:");
     expect(images(r)).toEqual(["SlBFR0E="]);
   });

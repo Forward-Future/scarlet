@@ -337,7 +337,9 @@ export async function openPage(
       if (m.params.loaderId === loaderId) reached();
     }
     else if (m.method === "Network.responseReceived" || m.method === "Network.dataReceived") {
-      if (m.params?.type === "Document") answer ??= (m.params.response as { mimeType?: string } | undefined)?.mimeType;
+      const response = m.params?.response as { mimeType?: string; status?: number } | undefined;
+      // 204 and 205 stop the loading too: there is nothing to show.
+      if (m.params?.type === "Document" && response?.status !== 204 && response?.status !== 205) answer ??= response?.mimeType;
       if (PAGE_PARTS.has(m.params?.type)) parts.add(m.params?.requestId);
       if (parts.has(m.params?.requestId)) heardAt = performance.now();
     }

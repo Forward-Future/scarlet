@@ -436,6 +436,7 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     // Two of the papers a test edit looked up came back as "net::ERR_ABORTED" alone (2026-12-15).
     const files = http.createServer((req, res) => {
       if (req.url === "/moved") { res.writeHead(302, { Location: "/paper.pdf" }); res.end(); return; }
+      if (req.url === "/nothing") { res.writeHead(204, { "Content-Type": "text/html" }); res.end(); return; }
       res.writeHead(200, req.url === "/paper.pdf" ? { "Content-Type": "application/pdf" } : { "Content-Type": "application/zip" });
       res.end(req.url === "/paper.pdf" ? "%PDF-1.4\n%%EOF" : "PK");
     });
@@ -444,6 +445,8 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     try {
       const refused = (link: string) => capturePage({ url: address + link, width: 200, height: 100 }).then(() => undefined, (e: Error) => e.message);
       expect(await refused("/data")).toContain("Chrome couldn't open the page: that address is a file (application/zip) to download, not a web page.");
+      // An empty answer ends the loading the same way.
+      expect(await refused("/nothing")).not.toContain("to download");
       // Scarlet's own browser downloads a PDF. A full Chrome, which the tests can run on, opens it in its viewer.
       for (const link of ["/paper.pdf", "/moved"]) expect(await refused(link) ?? "that address is a PDF to download, not a web page", link).toContain("that address is a PDF to download, not a web page");
     } finally { files.close(); }

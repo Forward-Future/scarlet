@@ -6627,6 +6627,11 @@ describe("dialogue_apply_cuts receipts and lost batches", () => {
       const named = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Took out the first take.", cuts: [{ ...retake, kind: "filler" }] } }) as CallToolResult;
       expect(named.isError, textOf(named)).toBeFalsy();
       expect((sent[1] as { cuts: unknown[] }).cuts).toEqual(body.cuts);
+      // Asked for fillers alone, it is one: what it is called decides, not what it is placed as.
+      const only = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, only: "filler", description: "Took out the first take.", cuts: [{ ...retake, kind: "filler" }] } }) as CallToolResult;
+      expect(only.isError, textOf(only)).toBeFalsy();
+      const other = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, only: "filler", description: "Took out the first take.", cuts: [retake] } }) as CallToolResult;
+      expect(textOf(other)).toContain('every decision must be kind "filler"');
     } finally {
       restore();
       await editor.close();

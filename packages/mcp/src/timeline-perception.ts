@@ -201,9 +201,9 @@ const MISPLACED = 20;
 
 /**
  * Runs of words the transcript left out and then laid its own next words over. A line begun again is written once, and
- * the words after the part left out are stretched back over it, seconds before they are said. The two readings share no
- * word at the same time there, so heardOnlyVerbatim can't confirm the run: here they are lined up by the order of their
- * words. Read without this, such a line looked cut, and a page was shown with no highlight on it as it was read
+ * the words after the part left out are stretched back over it, seconds before they are said. The two readings put
+ * their words at different times there, so heardOnlyVerbatim can't confirm the run: here they are lined up by the order of
+ * their words. Read without this, such a line looked cut, and a page was shown with no highlight on it as it was read
  * (2026-12-15).
  */
 export function misplacedVerbatim(said: readonly TimelineWord[], heard: readonly TimelineWord[],
@@ -240,6 +240,10 @@ export function misplacedVerbatim(said: readonly TimelineWord[], heard: readonly
       // ("Thank you.", on and on) run for minutes or stand far from the next ones.
       const begins = run[0]!.start, ends = run.at(-1)!.end, listed = s[next.i]!.start, comes = h[next.k]!.start;
       if (listed < begins - reach || listed > ends || comes - ends > reach || ends - begins > MISPLACED) return;
+      // Two of its words in a row heard where it has them are said there: it was the scan that misread a word of the line.
+      // One alone is chance, “the” being in most lines.
+      const inPlace = s.slice(next.i).filter(w => w.start <= ends && key(w)).map(w => h.some(x => key(x) === key(w) && Math.abs(x.start - w.start) < 0.5));
+      if (inPlace.some((is, i) => is && inPlace[i + 1]) || inPlace.filter(Boolean).length >= inPlace.length / 2) return;
       found.push({ mediaId, start: begins, end: ends, source: { start: source(run[0]!).start, end: source(run.at(-1)!).end },
         text: run.map(x => x.text).join(" "), context: h.slice(Math.max(0, last.k - 3), next.k + 4).map(x => x.text).join(" "),
         next: { text: s.slice(next.i, next.i + 3).map(w => w.text).join(" "), listed, said: comes } });

@@ -348,7 +348,7 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(problems.join(" ")).toContain("“The bill fell by half” doesn't show whole at the moments checked: its box has room for");
     expect(problems.join(" ")).not.toMatch(/never shows whole|template root/);
     // No reader in a test: its words weren't measured, and the answer doesn't pass for "they are fine".
-    expect(textUnread).toBe(true);
+    expect(textUnread).toEqual(["height"]);
   });
 
   it("draws a page into a graphic with alpha, keeps its page beside it and reads it back", async () => {

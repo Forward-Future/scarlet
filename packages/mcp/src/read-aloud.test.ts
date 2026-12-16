@@ -77,24 +77,26 @@ describe("readAloud", () => {
 
 describe("placesOf", () => {
   it("boxes words nobody reads from their first letter to their last, one box a line", () => {
-    expect(placesOf("Recent finds, that affect", page, 1)).toEqual([[[0.33, 0.15, 0.45, 0.19], [0.1, 0.2, 0.21, 0.24]]]);
-    expect(placesOf(page[0]!.text, page, 1)).toEqual([[page[0]!.box]]);
-    expect(placesOf("labs that affect", page, 1)).toEqual([]);
-    expect(placesOf("…", page, 1)).toEqual([]);
+    expect(placesOf("Recent finds, that affect", page, 1)).toEqual({ matches: [[[0.33, 0.15, 0.45, 0.19], [0.1, 0.2, 0.21, 0.24]]] });
+    expect(placesOf(page[0]!.text, page, 1)).toEqual({ matches: [[page[0]!.box]] });
+    expect(placesOf("labs that affect", page, 1)).toEqual({ matches: [] });
+    expect(placesOf("…", page, 1)).toEqual({ matches: [] });
   });
 
   it("follows the letters, and finds words the reader ran together, parted or got a letter wrong in", () => {
     const text = "wide thin text", at = [...text].map((_, i) => (i < 5 ? i * 2 : i + 5) / 20);
-    expect(placesOf("thin", [{ text, at, box: [0.2, 0.5, 0.8, 0.55] }], 1)).toEqual([[[round3(0.2 + 0.6 * 9 / 20), 0.5, round3(0.2 + 0.6 * 13.5 / 20), 0.55]]]);
-    expect(placesOf("1024-Bit RSA", column("Breaking 1024-BitRSA by 2028", "and 10 24 bit RSA"), 1)).toEqual([[[0.19, 0.1, 0.3, 0.14]], [[0.14, 0.15, 0.27, 0.19]]]);
-    expect(placesOf("Frontier labs", column("Frontler labs said", "a frontier"), 1)).toEqual([[[0.1, 0.1, 0.23, 0.14]]]);
+    expect(placesOf("thin", [{ text, at, box: [0.2, 0.5, 0.8, 0.55] }], 1)).toEqual({ matches: [[[round3(0.2 + 0.6 * 9 / 20), 0.5, round3(0.2 + 0.6 * 13.5 / 20), 0.55]]] });
+    expect(placesOf("1024-Bit RSA", column("Breaking 1024-BitRSA by 2028", "and 10 24 bit RSA"), 1)).toEqual({ matches: [[[0.19, 0.1, 0.3, 0.14]], [[0.14, 0.15, 0.27, 0.19]]] });
+    expect(placesOf("Frontier labs", column("Frontler labs said", "a frontier"), 1)).toEqual({ matches: [[[0.1, 0.1, 0.23, 0.14]]], read: ["frontler labs"] });
+    // Another word a letter off is told as what it is.
+    expect(placesOf("$40 million", column("cost $40 billion"), 1).read).toEqual(["40 billion"]);
     // Written right somewhere, a word a letter off elsewhere is another word.
-    expect(placesOf("disclosed", column("it was disclosed", "to disclose it"), 1)).toEqual([[[0.17, 0.1, 0.26, 0.14]]]);
+    expect(placesOf("disclosed", column("it was disclosed", "to disclose it"), 1)).toEqual({ matches: [[[0.17, 0.1, 0.26, 0.14]]] });
   });
 
   it("keeps a line's place on a page many screens tall, and tells three places of a word at most", () => {
     const tall = Array.from({ length: 5 }, (_, i): PictureLine => ({ text: "the central idea", box: [0.1, 0.41234 + i * 0.01, 0.3, 0.41434 + i * 0.01] }));
-    expect(placesOf("central idea", tall, 0.1).map(p => p[0]!.slice(1))).toEqual([[0.41234, 0.3, 0.41434], [0.42234, 0.3, 0.42434], [0.43234, 0.3, 0.43434]]);
+    expect(placesOf("central idea", tall, 0.1).matches.map(p => p[0]!.slice(1))).toEqual([[0.41234, 0.3, 0.41434], [0.42234, 0.3, 0.42434], [0.43234, 0.3, 0.43434]]);
     expect(readAloud(said("the central idea of it"), tall.slice(0, 1), 0.1)[0]!.box).toEqual([0.1, 0.41234, 0.3, 0.41434]);
   });
 });

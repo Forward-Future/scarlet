@@ -30,7 +30,7 @@ export function heldParts(page: { width: number; height: number }) {
     observe(samples: readonly GraphicImageSample[], at: number) {
       const seen = new Map<string, HeldPart>();
       for (const s of samples) {
-        if ((s.opacity ?? 1) < DRAWN || s.x === undefined || s.y === undefined || !s.naturalWidth || !s.naturalHeight) continue;
+        if ((s.opacity ?? 1) < DRAWN || s.turned || s.x === undefined || s.y === undefined || !s.naturalWidth || !s.naturalHeight) continue;
         if (s.width < page.width * LEAST_WIDE || s.height < page.height * LEAST_TALL) continue;
         const part: Part = [s.sourceLeft ?? 0, s.sourceTop ?? 0, s.sourceRight ?? 1, s.sourceBottom ?? 1];
         const end = [part[0] <= 0.001, part[1] <= 0.0005, part[2] >= 0.999, part[3] >= 0.9995];
@@ -107,24 +107,37 @@ export function cutLines(lines: readonly Pick<StillLine, "text" | "box">[], part
   return found;
 }
 
-/** The lines of a picture from one height of it to another, as fractions of the whole, with a strip past each end so none is only ever seen cut. */
-export async function linesBetween(ctx: Ctx, file: string, { width, height }: { width: number; height: number }, top: number, bottom: number, signal: AbortSignal) {
-  const past = Math.round(width * PAST), from = Math.max(0, Math.floor(top * height) - past), to = Math.min(height, Math.ceil(bottom * height) + past);
-  const picture = from === 0 && to === height ? await readFile(file) : (await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-v", "error", "-i", file,
-    "-vf", `crop=${width}:${to - from}:0:${from}:exact=1`, "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-compression_level", "1", "pipe:1"], { signal, maxStdout: 512 * 1024 * 1024 })).stdout;
-  const lines = (await stillText(ctx, picture, signal)).lines.map((line): StillLine => ({ ...line,
-    box: [line.box[0], (from + line.box[1] * (to - from)) / height, line.box[2], (from + line.box[3] * (to - from)) / height] }));
-  return { lines, from, to };
+/** The rows of a picture from one height of it to another, with a strip past each end so no line is only ever seen cut. */
+function rowsAround({ width, height }: { width: number; height: number }, top: number, bottom: number) {
+  const past = Math.round(width * PAST);
+  return { from: Math.max(0, Math.floor(top * height) - past), to: Math.min(height, Math.ceil(bottom * height) + past) };
+}
+
+/** Reads a picture's lines from one height of it to another, both fractions of the whole, as the lines' boxes are. A stretch inside one already read isn't read again: a page's highlights lie on the crop it shows. */
+export type LinesBetween = (file: string, size: { width: number; height: number }, top: number, bottom: number) => Promise<StillLine[]>;
+export function lineReader(ctx: Ctx, signal: AbortSignal): LinesBetween {
+  const read = new Map<string, Array<{ top: number; bottom: number; lines: StillLine[] }>>();
+  return async (file, size, top, bottom) => {
+    const known = read.get(file)?.find(r => r.top <= top && r.bottom >= bottom);
+    if (known) return known.lines;
+    const { width, height } = size, { from, to } = rowsAround(size, top, bottom);
+    const picture = from === 0 && to === height ? await readFile(file) : (await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-v", "error", "-i", file,
+      "-vf", `crop=${width}:${to - from}:0:${from}:exact=1`, "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-compression_level", "1", "pipe:1"], { signal, maxStdout: 512 * 1024 * 1024 })).stdout;
+    const lines = (await stillText(ctx, picture, signal)).lines.map((line): StillLine => ({ ...line,
+      box: [line.box[0], (from + line.box[1] * (to - from)) / height, line.box[2], (from + line.box[3] * (to - from)) / height] }));
+    read.set(file, [...read.get(file) ?? [], { top, bottom, lines }]);
+    return lines;
+  };
 }
 
 /** Reading takes about a second a crop: these many of the largest are read, and as many more shown to their own ends have their edges looked at. */
 const MOST_PARTS = 4;
 /** How far past the crop is read, as a share of the picture's width: more than the tallest headline's line. */
-const PAST = 0.08;
+export const PAST = 0.08;
 /** A place in a picture as told, fine enough for a page many screens tall. */
 export const fraction = (value: number, height: number) => String(Number(value.toFixed(height > 8000 ? 5 : 4)));
 
-/** A strip of the next thing on the page is told from this many pixels of the video. */
+/** A strip along an edge is told from this many pixels of the video. */
 const LEAST_STRIP = 2;
 const SIDES = ["left", "top", "right", "bottom"] as const;
 
@@ -132,8 +145,8 @@ const SIDES = ["left", "top", "right", "bottom"] as const;
 export interface PictureNotes { notes: string[]; unread?: string }
 
 /**
- * Go over a graphic's pictures one at a time, and return why any couldn't be read: one that can't leaves what is found
- * on the others. A vector drawing is a logo or an icon, not a page, and is left alone.
+ * Go over a graphic's pictures one at a time, and return why any couldn't be read: one that can't, or running out of
+ * time, leaves what is found on the others. A vector drawing is a logo or an icon, not a page, and is left alone.
  */
 export async function overPictures<T extends { path: string }>(folder: string, pictures: Iterable<T>, signal: AbortSignal, read: (file: string, picture: T) => Promise<void>): Promise<string | undefined> {
   let unread: string | undefined;
@@ -141,8 +154,8 @@ export async function overPictures<T extends { path: string }>(folder: string, p
     const file = await pictureFile(folder, picture.path);
     if (!file || /\.svgz?$/i.test(file)) continue;
     try { await read(file, picture); } catch (error) {
-      if (signal.aborted) throw error;
       unread ??= errorMessage(error);
+      if (signal.aborted) break;
     }
   }
   return unread;
@@ -155,21 +168,21 @@ async function greyRows(file: string, width: number, from: number, to: number, s
   return stdout.length === width * (to - from) ? stdout : undefined;
 }
 
-/** Read the pictures in `folder` where a graphic shows them, and say which lines each crop goes through, where a strip of the next thing on the page shows along an edge, and where the edge would clear them. With `sampled`, only a few of its frames were seen. */
-export async function cutLineNotes(ctx: Ctx, folder: string, parts: readonly HeldPart[], sampled: boolean, signal: AbortSignal): Promise<PictureNotes> {
+/** Read the pictures in `folder` where a graphic shows them, and say which lines each crop goes through, where a strip of something else shows along an edge, and where the edge would clear them. With `sampled`, only a few of its frames were seen. */
+export async function cutLineNotes(folder: string, parts: readonly HeldPart[], sampled: boolean, signal: AbortSignal, linesBetween: LinesBetween): Promise<PictureNotes> {
   const notes: string[] = [];
   const strips = (file: string, { width, height, part, seen, scale }: HeldPart, grey: Uint8Array, from: number) => {
     for (const [i, deep] of strayStrips(grey, width, [part[0] * width, part[1] * height - from, part[2] * width, part[3] * height - from]).entries()) {
       if (!deep || !seen[i] || deep * scale < LEAST_STRIP) continue;
       // A pixel past it, where the ground is.
       const long = i % 2 ? height : width, clear = part[i]! + (i < 2 ? deep + 1 : -deep - 1) / long;
-      notes.push(`${basename(file)} shows ${Math.round(deep * scale)} px of the next thing on the page along its ${SIDES[i]} edge. ${i < 2 ? "Started" : "Ended"} at ${fraction(clear, height)} of its ${i % 2 ? "height" : "width"} instead of ${fraction(part[i]!, height)}, it leaves that out.`);
+      notes.push(`${basename(file)} shows a strip of something else, ${Math.round(deep * scale)} px deep, along its ${SIDES[i]} edge: the next thing on the page, or part of its own design. ${i < 2 ? "Started" : "Ended"} at ${fraction(clear, height)} of its ${i % 2 ? "height" : "width"} instead of ${fraction(part[i]!, height)}, it leaves that out.`);
     }
   };
   const isCrop = (p: HeldPart) => p.cropped.some(Boolean);
   const unread = await overPictures(folder, parts.filter(isCrop).slice(0, MOST_PARTS), signal, async (file, crop) => {
     const { width, height, part, cropped } = crop, edge = (value: number) => fraction(value, height);
-    const { lines, from, to } = await linesBetween(ctx, file, crop, part[1], part[3], signal), grey = await greyRows(file, width, from, to, signal);
+    const lines = await linesBetween(file, crop, part[1], part[3]), { from, to } = rowsAround(crop, part[1], part[3]), grey = await greyRows(file, width, from, to, signal);
     if (grey) strips(file, crop, grey, from);
     const cut = cutLines(lines, part, cropped, grey && (([l, t, r, b], y) => strokesAt(grey, width, [l * width, t * height - from, r * width, b * height - from], y * height - from)));
     if (!cut.length) return;

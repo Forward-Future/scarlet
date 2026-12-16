@@ -7,9 +7,8 @@
 import { basename } from "node:path";
 import type { GraphicLegibilitySample } from "@scarlet/render";
 import { wordPlaces } from "@scarlet/mcp/read-aloud";
-import type { Ctx } from "../context.js";
 import { quote } from "./activity.js";
-import { fraction, linesBetween, overPictures, type PictureNotes } from "./cutLines.js";
+import { fraction, overPictures, PAST, type LinesBetween, type PictureNotes } from "./cutLines.js";
 import type { StillLine } from "./stillText.js";
 
 type Box = NonNullable<GraphicLegibilitySample["marks"]>[number]["box"];
@@ -26,7 +25,9 @@ export function restingMarks() {
     observe(marks: readonly Mark[] | undefined, at: number) { frames.set(at, [...marks ?? []]); },
     /** The place each rests in, and the ones whose start does while the rest is swept on. A few `sampled` frames say nothing of the time between them: a place seen on two of them is held. */
     list(duration: number, sampled = false): Mark[] {
-      const times = [...frames.keys()].sort((a, b) => a - b), least = sampled ? Math.min(2, times.length) : 1, seconds = sampled ? 0 : Math.min(RESTS_SECONDS, duration / 2);
+      const times = [...frames.keys()].sort((a, b) => a - b), least = sampled ? 2 : 1, seconds = sampled ? 0 : Math.min(RESTS_SECONDS, duration / 2);
+      // One frame says where a mark is, not whether it is still going.
+      if (sampled && times.length === 1) return frames.get(times[0]!)!.map(mark => ({ ...mark, moving: true as const }));
       const whole = new Map<string, { mark: Mark; seconds: number; frames: number }>(), starts: typeof whole = new Map();
       const startOf = ({ path, box: [left, top, , bottom] }: Mark) => [path, ...[left, top, bottom].map(n => n.toFixed(4))].join("|");
       for (const [i, at] of times.entries()) for (const mark of frames.get(at)!) for (const [seen, key] of [[whole, `${startOf(mark)}|${mark.box[2].toFixed(4)}`], [starts, startOf(mark)]] as const) {
@@ -40,7 +41,7 @@ export function restingMarks() {
   };
 }
 
-/** How many letters into a word an edge must be, from either end of it: less is the reader's own margin. */
+/** How many of its line's letters into a word an edge must be, from either end of it: less is the reader's own margin. The word's own letters say less, being narrow in “will” and wide in “mom”. */
 const LETTERS_IN = 0.45;
 
 export interface OffMark {
@@ -64,12 +65,12 @@ export function offMark([left, top, right, bottom]: Box, lines: readonly StillLi
   // The reader can find a row in pieces.
   const row = lines.filter(line => Math.abs(middle(line) - middle(main)) < 0.4 * tall).sort((x, y) => x.box[0] - y.box[0]);
   const words = row.flatMap(line => {
-    const printed = [...line.text.matchAll(/[\p{L}\p{N}\p{M}]+/gu)];
-    return wordPlaces(line).map(place => ({ ...place, word: printed.find(p => p[0].toLowerCase().startsWith(place.token))?.[0] ?? place.token }));
+    const printed = [...line.text.matchAll(/[\p{L}\p{N}\p{M}]+/gu)], margin = LETTERS_IN * (line.box[2] - line.box[0]) / line.text.length;
+    return wordPlaces(line).map(place => ({ ...place, margin, word: printed.find(p => p[0].toLowerCase().startsWith(place.token))?.[0] ?? place.token }));
   });
   const edges: OffMark["edges"] = [];
   for (const [side, x] of [["left", left], ...(moving ? [] : [["right", right] as const])] as const) {
-    const i = words.findIndex(({ from, to, token }) => { const letter = (to - from) / token.length; return x > from + LETTERS_IN * letter && x < to - LETTERS_IN * letter; });
+    const i = words.findIndex(({ from, to, margin }) => x > from + margin && x < to - margin);
     if (i < 0) continue;
     const { word, from, to } = words[i]!, next = words[i + 1], prior = words[i - 1];
     edges.push(side === "left" ? { side, word, whole: from, without: next ? (to + next.from) / 2 : to } : { side, word, whole: to, without: prior ? (prior.to + from) / 2 : from });
@@ -85,7 +86,7 @@ export function offMark([left, top, right, bottom]: Box, lines: readonly StillLi
 const MOST_MARKS = 24, MOST_NOTES = 4;
 
 /** Say which of a graphic's resting `marks` cut through a word or sit off their line, and where the words are. */
-export async function offMarkNotes(ctx: Ctx, folder: string, marks: readonly Mark[], signal: AbortSignal): Promise<PictureNotes> {
+export async function offMarkNotes(folder: string, marks: readonly Mark[], signal: AbortSignal, linesBetween: LinesBetween): Promise<PictureNotes> {
   const notes: string[] = [], pictures = new Map<string, { path: string; on: Mark[] }>();
   for (const mark of marks.slice(0, MOST_MARKS)) {
     if (!pictures.has(mark.path)) pictures.set(mark.path, { path: mark.path, on: [] });
@@ -93,9 +94,16 @@ export async function offMarkNotes(ctx: Ctx, folder: string, marks: readonly Mar
   }
   const unread = await overPictures(folder, pictures.values(), signal, async (file, { on }) => {
     const size = on[0]!, told = (n: number) => fraction(n, size.height), seen = new Set<string>();
-    const { lines } = await linesBetween(ctx, file, size, Math.max(0, Math.min(...on.map(m => m.box[1]))), Math.min(1, Math.max(...on.map(m => m.box[3]))), signal);
+    // Marks close together are read in one go. Far apart on a long page, what lies between them isn't read.
+    const stretches: Array<{ top: number; bottom: number }> = [], near = 2 * PAST * size.width / size.height;
+    for (const { box: [, top, , bottom] } of [...on].sort((a, b) => a.box[1] - b.box[1])) {
+      const last = stretches.at(-1);
+      if (last && top - last.bottom < near) last.bottom = Math.max(last.bottom, bottom);
+      else stretches.push({ top, bottom });
+    }
     for (const { box, moving } of on) {
-      const off = offMark(box, lines, moving), key = box.map(told).join();
+      const { top, bottom } = stretches.find(s => s.top <= box[1] && s.bottom >= box[3])!;
+      const off = offMark(box, await linesBetween(file, size, Math.max(0, top), Math.min(1, bottom)), moving), key = box.map(told).join();
       if (!off || seen.has(key)) continue;
       seen.add(key);
       const said = [...off.edges.map(e => `its ${e.side} edge goes through “${e.word}” (at ${told(e.whole)} the word is marked whole, at ${told(e.without)} it is left out)`),
