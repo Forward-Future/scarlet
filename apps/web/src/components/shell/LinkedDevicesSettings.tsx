@@ -187,7 +187,7 @@ export function LinkedDevicesSettings() {
         <div className="min-w-0 flex-1">
           <strong>Synced automatically</strong>
           <small>Styles, skills, custom transitions, and LUTs sync across your computers. Projects, media, and sign-ins stay on each one.</small>
-          <small>Task models sync across computers on the same Tailscale account. Check their sync status in Models &amp; accounts.</small>
+          <small>Task models sync across computers on the same Tailscale account. Check their sync status in Models.</small>
         </div>
         <SyncStatus query={{ devices: view, syncedLabel: "Library up to date" }} />
       </div>}

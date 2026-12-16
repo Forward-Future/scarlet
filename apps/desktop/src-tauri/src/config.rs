@@ -414,7 +414,7 @@ impl Paths {
         self.config_file.with_file_name("providers.json")
     }
 
-    /// Ollama, LM Studio, OpenRouter and a custom endpoint as the editor set them in Settings › Models. It holds their keys, so
+    /// Ollama, LM Studio, OpenRouter and a custom endpoint as the editor set them in Settings › Accounts. It holds their keys, so
     /// only its owner can read it, and nothing about it is logged but that it couldn't be read.
     pub fn provider_settings(&self) -> ProviderSettings {
         let path = self.provider_settings_file();

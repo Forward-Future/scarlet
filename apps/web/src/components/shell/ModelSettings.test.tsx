@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 import { act } from "react";
-import { selectOption } from "../../../test/selectOption";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
@@ -14,112 +13,101 @@ import * as client from "../../lib/client";
 import { useProjectStore } from "../../stores/project";
 import { showThisComputer } from "../../stores/computerScope";
 import { AgentChip } from "../agent/AgentChip";
-import { desktop, type HostStatus } from "../../lib/desktop";
 import { currentRunChoice } from "../agent/useModelSelection";
 import { TaskModelsSettings } from "./TaskModelsSettings";
-import { ModelSettings } from "./ModelSettings";
+import { DefaultModelSettings } from "./ModelSettings";
+import { ProviderSettings } from "./ProviderSettings";
 
-it.each(["local", "linked"])("shares the %s project's choice and tuning with the chat header, separately from new projects", async computer => {
+it("shows and hides the linked project's own models beside this computer's, without touching the project or the default", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const before = useProjectStore.getState(), hosts = useHostsStore.getState(), prefs = useModelPreferences.getState();
-  const project = { ...buildDb().projects[0]!, name: "Interview", chatModel: { agent: "codex" as const, model: "missing" } };
+  const project = { ...buildDb().projects[0]!, chatModel: { agent: "claude" as const, model: "sonnet" } };
   const current = { id: project.id, project, timeline: null, media: [], changes: [], notes: [], renders: [], tasks: [], taskEvents: {} };
   const projectHost = { ...buildDb().hosts[0]!, online: true, agents: [{
     id: "claude" as const, installed: true, loggedIn: true, models: ["opus", "sonnet"], modelLabels: { opus: "Opus", sonnet: "Sonnet" },
-    modelOptions: { opus: { efforts: [{ id: "low" }, { id: "high" }], speeds: [{ id: "standard" }, { id: "fast" }] } },
   }] };
   const here = { ...projectHost, agents: [{ id: "ollama" as const, installed: true, loggedIn: true, models: ["local"] }] };
-  const defaultProjectModel = computer === "linked" ? { agent: "ollama" as const, model: "local" } : { agent: "claude" as const, model: "sonnet" };
+  const defaultProjectModel = { agent: "ollama" as const, model: "local" };
   const studio = "11111111-1111-4111-8111-111111111111";
-  const save = vi.spyOn(api, "updateProject").mockImplementation(async (_, body) => ({ project: { ...project, chatModel: body.chatModel } }));
+  const save = vi.spyOn(api, "updateProject");
   vi.spyOn(api, "settings").mockResolvedValue({ settings: buildDb().settings });
   vi.spyOn(api, "hosts").mockResolvedValue({ hosts: [projectHost] });
+  vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+  vi.spyOn(api, "styleGuides").mockResolvedValue({ styleGuides: [] });
   useProjectStore.setState({ current });
   useHostsStore.setState({ hosts: [projectHost], status: "ready", error: null });
-  useModelPreferences.setState({ defaultProjectModel, shown: ["claude:sonnet"],
-    hidden: computer === "linked" ? ["claude:opus"] : [], favorites: [], tuningByModel: {} });
+  useModelPreferences.setState({ defaultProjectModel, shown: ["claude:sonnet"], hidden: ["claude:opus"], favorites: [], settingsProvider: undefined });
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue(studio);
+  localStorage.setItem("scarlet.device." + studio, "Mac Studio");
+  const local = Object.create(api);
+  local.hosts = async () => ({ hosts: [here] });
+  vi.spyOn(client, "localApi").mockReturnValue(local);
   const el = document.createElement("div");
   const root = createRoot(el);
   document.body.append(el);
-  const visit = async (settings: boolean) => {
-    await act(async () => {
-      if (computer === "linked") showThisComputer(settings);
-      root.render(<MemoryRouter>{settings ? <ModelSettings projectOpen /> : <AgentChip modelScope="project" variant="header" />}</MemoryRouter>);
-    });
-  };
-  const button = (selector: string) => el.querySelector<HTMLButtonElement>(selector)!;
-  const click = (selector: string) => act(async () => button(selector).click());
+  const linked = () => el.querySelector<HTMLElement>("#linked-models")!;
+  const opus = () => linked().querySelector<HTMLButtonElement>('[aria-label="Show Claude Code · Opus in selector"]')!;
   try {
-    if (computer === "linked") {
-      vi.spyOn(client, "activeDevice", "get").mockReturnValue(studio);
-      localStorage.setItem("scarlet.device." + studio, "Mac Studio");
-      const local = Object.create(api);
-      local.hosts = async () => ({ hosts: [here] });
-      vi.spyOn(client, "localApi").mockReturnValue(local);
-      vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-      vi.spyOn(api, "styleGuides").mockResolvedValue({ styleGuides: [] });
-    }
-    await visit(true);
-    expect(el.querySelector("#current-project-model")).not.toBeNull();
-    expect(el.textContent).toContain("Interview");
-    const source = button('[aria-label="Show models from"]');
-    if (computer === "linked") {
-      expect(source?.textContent).toContain("Mac Studio");
-      const toggle = button('[aria-label="Show Claude Code · Opus in selector"]');
-      expect(toggle.getAttribute("aria-checked")).toBe("false");
-      await act(() => toggle.click());
-      expect(button('[aria-label="Show Claude Code · Opus in selector"]').getAttribute("aria-checked")).toBe("true");
-      expect(el.querySelector('[aria-label="Show Ollama · local in selector"]')).toBeNull();
-      await selectOption(source, "This computer");
-      expect(el.querySelector('[aria-label="Show Ollama · local in selector"]')).not.toBeNull();
-      expect(el.querySelector('[aria-label="Show Claude Code · Opus in selector"]')).toBeNull();
-      expect(save).not.toHaveBeenCalled();
-    } else expect(source).toBeNull();
-    expect(button("#default-project-model").textContent).toContain(computer === "linked" ? "local" : "Sonnet");
-    expect(button("#current-project-model").textContent).toContain("unavailable");
-    await click("#current-project-model");
-    expect(el.querySelector('[role="dialog"]')!.textContent).not.toContain("local");
-    await click('[aria-label="Claude Code · Opus"]');
-    await click('[aria-label="Tune Opus options"]');
-    await click('[aria-label="Effort"] [role="radio"]:last-child');
-    await click('[aria-label="Speed"] [role="radio"]:last-child');
-    const tuned = { agent: "claude", model: "opus", effort: "high", serviceTier: "fast" };
-    expect(save).toHaveBeenLastCalledWith(project.id, { chatModel: tuned });
-    expect(useProjectStore.getState().current?.project.chatModel).toEqual(tuned);
-    const selected = button("#current-project-model").textContent;
-    await act(() => useModelPreferences.getState().setVisible(["claude:opus"], false));
-    expect(button("#current-project-model").textContent).toBe(selected);
-    expect(useModelPreferences.getState().hidden).toContain("claude:opus");
-    await visit(false);
-    expect(currentRunChoice()).toEqual(tuned);
-    expect(button(".simple-model").title).toContain("Opus · High effort · Fast");
-    await click(".simple-model");
-    await click('[aria-label="Claude Code · Sonnet"]');
-    await visit(true);
-    expect(button("#current-project-model").textContent).toBe("Sonnet");
-    await click("#current-project-model");
-    expect(el.querySelector('[aria-label="Claude Code · Opus"]')).toBeNull();
-    await act(() => useModelPreferences.getState().setVisible(["claude:opus"], true));
-    await click('[aria-label="Claude Code · Opus"]');
-    expect(save).toHaveBeenLastCalledWith(project.id, { chatModel: tuned });
+    await act(async () => { showThisComputer(true); root.render(<MemoryRouter><ProviderSettings projectOpen /></MemoryRouter>); });
+    expect(linked().textContent).toContain("Models on Mac Studio");
+    expect(el.querySelector('#hosts [data-provider="ollama"]')?.textContent).toContain("1 model shown");
+    expect(el.querySelector('#hosts [data-provider="claude"]')).toBeNull();
+    expect(linked().textContent).not.toContain("Ollama");
+    const open = linked().querySelector<HTMLButtonElement>("[aria-expanded]")!;
+    expect(open.textContent).toBe("1 of 2 models shown");
+    await act(() => open.click());
+    expect(opus().getAttribute("aria-checked")).toBe("false");
+    await act(() => opus().click());
+    expect(opus().getAttribute("aria-checked")).toBe("true");
+    expect(open.textContent).toBe("2 models shown");
+    expect(save).not.toHaveBeenCalled();
     expect(useModelPreferences.getState().defaultProjectModel).toEqual(defaultProjectModel);
-    let reject!: (error: Error) => void;
-    save.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
-    await click('[aria-label="Claude Code · Sonnet"]');
-    expect(useProjectStore.getState().current?.savingModel).toBe(true);
-    await visit(false);
-    await act(async () => reject(new Error("Connection lost.")));
-    expect(button(".simple-model").title).toContain("Connection lost.");
-    expect(useProjectStore.getState().current?.savingModel).toBeFalsy();
-    await visit(true);
-    expect(button("#current-project-model").textContent).toContain("Opus");
-    expect(el.querySelector('[role="alert"]')?.textContent).toContain("Connection lost.");
-    await act(() => root.render(<MemoryRouter><ModelSettings /></MemoryRouter>));
-    expect(el.querySelector("#current-project-model")).toBeNull();
   } finally {
     await act(async () => { root.unmount(); showThisComputer(false); });
     el.remove();
     localStorage.removeItem("scarlet.device." + studio);
+    useProjectStore.setState(before, true);
+    useHostsStore.setState(hosts, true);
+    useModelPreferences.setState(prefs, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps a hidden model running in the project that uses it, and out of its picker once the project switches away", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const before = useProjectStore.getState(), hosts = useHostsStore.getState(), prefs = useModelPreferences.getState();
+  const opus = { agent: "claude" as const, model: "opus" };
+  const project = { ...buildDb().projects[0]!, chatModel: opus };
+  useProjectStore.setState({ current: { id: project.id, project, timeline: null, media: [], changes: [], notes: [], renders: [], tasks: [], taskEvents: {} } });
+  useHostsStore.setState({ status: "ready", error: null, hosts: [{ ...buildDb().hosts[0]!, online: true, agents: [{
+    id: "claude", installed: true, loggedIn: true, models: ["opus", "sonnet"], modelLabels: { opus: "Opus", sonnet: "Sonnet" },
+  }] }] });
+  useModelPreferences.setState({ shown: ["claude:sonnet"], hidden: [], favorites: [], settingsProvider: "claude" });
+  vi.spyOn(api, "updateProject").mockImplementation(async (_, patch) => ({ project: { ...project, ...patch } }) as never);
+  const el = document.createElement("div");
+  const root = createRoot(el);
+  document.body.append(el);
+  const show = (settings: boolean) => act(async () => root.render(
+    <MemoryRouter>{settings ? <ProviderSettings projectOpen /> : <AgentChip modelScope="project" variant="header" />}</MemoryRouter>));
+  const click = (selector: string) => act(async () => el.querySelector<HTMLButtonElement>(selector)!.click());
+  const toggle = '[aria-label="Show Claude Code · Opus in selector"]';
+  try {
+    await show(true);
+    await click(toggle);
+    expect(el.querySelector(toggle)!.getAttribute("aria-checked")).toBe("false");
+    expect(currentRunChoice()).toEqual(opus);
+    await show(false);
+    expect(el.querySelector<HTMLElement>(".simple-model")!.title).toContain("Opus");
+    await click(".simple-model");
+    await click('[aria-label="Claude Code · Sonnet"]');
+    expect(currentRunChoice()).toMatchObject({ agent: "claude", model: "sonnet" });
+    if (!el.querySelector('[aria-label="Claude Code · Sonnet"]')) await click(".simple-model");
+    expect(el.querySelector('[aria-label="Claude Code · Sonnet"]')).not.toBeNull();
+    expect(el.querySelector('[aria-label="Claude Code · Opus"]')).toBeNull();
+  } finally {
+    await act(() => root.unmount());
+    el.remove();
     useProjectStore.setState(before, true);
     useHostsStore.setState(hosts, true);
     useModelPreferences.setState(prefs, true);
@@ -157,7 +145,7 @@ it("sets a persistent default for new projects with the full model selector and 
   const field = () => container.querySelector<HTMLButtonElement>("#default-project-model")!;
   const dialog = () => container.querySelector<HTMLElement>('[role="dialog"][aria-label="Model selector"]');
   try {
-    await act(() => root.render(<MemoryRouter><ModelSettings /></MemoryRouter>));
+    await act(() => root.render(<MemoryRouter><DefaultModelSettings /></MemoryRouter>));
     expect(field().textContent).toContain("Opus");
     expect(field().textContent).toContain("High");
     await act(() => field().click());
@@ -197,7 +185,7 @@ it("sets a persistent default for new projects with the full model selector and 
   }
 });
 
-it("remembers the provider being browsed without changing the default or the current project", async () => {
+it("remembers which account's models are open without changing the default or the current project", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const hosts = useHostsStore.getState(), prefs = useModelPreferences.getState(), ui = useUiStore.getState();
   const host = buildDb().hosts[0]!;
@@ -208,27 +196,34 @@ it("remembers the provider being browsed without changing the default or the cur
   });
   const defaultModel = { agent: claude.id, model: "opus" };
   setOnline(true);
-  useModelPreferences.setState({ defaultProjectModel: defaultModel, hidden: [], shown: [], favorites: [] });
+  useModelPreferences.setState({ defaultProjectModel: defaultModel, settingsProvider: undefined, hidden: [], shown: [], favorites: [] });
   const container = document.createElement("div");
   const root = createRoot(container);
-  const visit = (key: number) => act(() => root.render(<MemoryRouter><ModelSettings key={key} /></MemoryRouter>));
-  const selectedTab = () => container.querySelector('[aria-label="Providers"] [aria-pressed="true"]')?.textContent;
+  const visit = (key: number) => act(() => root.render(<MemoryRouter><ProviderSettings key={key} /></MemoryRouter>));
+  const opened = () => [...container.querySelectorAll('[role="group"]')].map(list => list.getAttribute("aria-label"));
+  const press = () => act(() => container.querySelector<HTMLButtonElement>('[data-provider="ollama"] [aria-expanded]')!.click());
   try {
     await visit(1);
-    expect(selectedTab()).toBe("Claude Code");
-    await act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Ollama"]')!.click());
+    expect(opened()).toEqual([]);
+    await press();
     await visit(2);
-    expect(selectedTab()).toBe("Ollama");
-    expect(container.textContent).toContain("Manage visible models");
-    expect(container.querySelector('input[type="search"]')?.getAttribute("placeholder")).toContain("Ollama");
-    // A temporary fallback during discovery must not overwrite the editor’s choice.
+    expect(opened()).toEqual(["Ollama models"]);
+    // A provider missing during discovery must not overwrite the editor’s choice.
     await act(() => setOnline(false));
-    expect(selectedTab()).toBe("Claude Code");
+    expect(opened()).toEqual([]);
     await visit(3);
     await act(() => setOnline(true));
-    expect(selectedTab()).toBe("Ollama");
+    expect(opened()).toEqual(["Ollama models"]);
+    await press();
+    await visit(4);
+    expect(opened()).toEqual([]);
     expect(useModelPreferences.getState().defaultProjectModel).toEqual(defaultModel);
     expect(useUiStore.getState().agent).toEqual(ui.agent);
+    // With every model hidden, the first list opens by itself and stays open as one is turned on.
+    await act(() => useModelPreferences.setState({ hidden: ["claude:opus", "ollama:local"] }));
+    expect(opened()).toEqual(["Claude Code models"]);
+    await act(() => container.querySelector<HTMLButtonElement>('[role="group"] [role="switch"]')!.click());
+    expect(opened()).toEqual(["Claude Code models"]);
   } finally {
     await act(() => root.unmount());
     useHostsStore.setState(hosts, true);
@@ -237,7 +232,7 @@ it("remembers the provider being browsed without changing the default or the cur
   }
 });
 
-it("renders each model on one line and places disabled models below active ones", async () => {
+it("keeps a short list in the provider's order, and groups hidden models under a long one", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const oldHosts = useHostsStore.getState();
   const oldPrefs = useModelPreferences.getState();
@@ -259,36 +254,42 @@ it("renders each model on one line and places disabled models below active ones"
       }],
     }],
   });
-  useModelPreferences.setState({ hidden: ["claude:opus", "claude:sonnet"], shown: ["claude:haiku"], favorites: [] });
+  useModelPreferences.setState({ hidden: ["claude:opus", "claude:sonnet"], shown: ["claude:haiku"], favorites: [], settingsProvider: "claude" });
 
   const container = document.createElement("div");
   const root = createRoot(container);
-  const rows = () => [...container.querySelectorAll("li")];
+  const rows = () => [...container.querySelectorAll("li[data-model-state]")];
   const labels = () => rows().map(li => li.querySelector("span")!.textContent);
   const toggle = (label: string) =>
     container.querySelector<HTMLButtonElement>(`button[aria-label="Show Claude Code · ${label} in selector"]`)!;
 
   try {
-    await act(() => root.render(<MemoryRouter><ModelSettings /></MemoryRouter>));
+    await act(() => root.render(<MemoryRouter><ProviderSettings /></MemoryRouter>));
 
-    // Active models appear first in catalog order, disabled models below them in catalog order.
-    expect(labels()).toEqual(["Fable 5.2", "Haiku 5.5", "Opus 5.5", "Sonnet 5.5"]);
-    expect([...container.querySelectorAll("h4")].map(h => h.textContent)).toEqual(["Models", "Hidden· 2"]);
-
-    // Label and raw model id share a single flex row.
-    const textRow = rows()[0]!.querySelector("div")!;
-    expect(textRow.className).toContain("flex");
-    expect([...textRow.children].map(el => el.textContent)).toEqual(["Fable 5.2", "fable[1m]"]);
-
-    // Turning off an active model moves it below the remaining active models.
+    const catalog = ["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"];
+    const headings = () => [...container.querySelectorAll("h4")].map(h => h.textContent);
+    expect(labels()).toEqual(catalog);
+    expect(headings()).toEqual([]);
+    expect(container.querySelector('input[aria-label="Filter models"]')).toBeNull();
+    expect(rows()[1]!.textContent).toBe("Fable 5.2");
     await act(() => toggle("Fable 5.2").click());
-    expect(labels()).toEqual(["Haiku 5.5", "Opus 5.5", "Fable 5.2", "Sonnet 5.5"]);
-    expect([...container.querySelectorAll("h4")].map(h => h.textContent)).toEqual(["Models", "Hidden· 3"]);
+    expect(labels()).toEqual(catalog);
+    expect(toggle("Fable 5.2").getAttribute("aria-checked")).toBe("false");
+    expect(container.querySelector('[data-provider="claude"] [aria-expanded]')?.textContent).toBe("1 of 4 models shown");
 
-    // Turning a disabled model back on moves it back up with the active models.
-    await act(() => toggle("Opus 5.5").click());
-    expect(labels()).toEqual(["Opus 5.5", "Haiku 5.5", "Fable 5.2", "Sonnet 5.5"]);
-    expect([...container.querySelectorAll("h4")].map(h => h.textContent)).toEqual(["Models", "Hidden· 2"]);
+    // Two models with one name show their IDs. More models than a glance holds are grouped, with a filter.
+    const more = ["a", "b", "c", "d", "e"];
+    await act(() => useHostsStore.setState({ hosts: [{ ...host, online: true, agents: [{
+      id: "claude", installed: true, models: ["opus", "claude-opus-5-5", ...more, "sonnet", "haiku"],
+      modelLabels: { opus: "Opus 5.5", "claude-opus-5-5": "Opus 5.5" },
+    }] }] }));
+    await act(() => useModelPreferences.setState({ hidden: [], shown: ["claude:haiku", "claude:opus"] }));
+    expect(headings()).toEqual(["Models", "Hidden· 7"]);
+    expect(labels().slice(0, 2)).toEqual(["Opus 5.5", "haiku"]);
+    expect(rows()[0]!.textContent).toBe("Opus 5.5opus");
+    expect(container.querySelector('input[aria-label="Filter models"]')).not.toBeNull();
+    await act(() => container.querySelector<HTMLButtonElement>('[aria-label="Hide all Claude Code models"]')!.click());
+    expect(headings()).toEqual(["Hidden· 9"]);
   } finally {
     await act(() => root.unmount());
     useHostsStore.setState(oldHosts, true);
@@ -302,6 +303,8 @@ it("enables only recommended frontier models by default across Claude Code, Code
   const oldHosts = useHostsStore.getState();
   const oldPrefs = useModelPreferences.getState();
   const host = buildDb().hosts[0]!;
+  // Enough models for the list to have its filter.
+  const older = ["old-1", "old-2", "old-3", "old-4", "old-5"];
   useHostsStore.setState({
     hosts: [{
       ...host,
@@ -316,7 +319,7 @@ it("enables only recommended frontier models by default across Claude Code, Code
         {
           id: "codex",
           installed: true,
-          models: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6-luna"],
+          models: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6-luna", ...older],
           modelLabels: { "gpt-6.2-sol": "GPT-6.2-Sol", "gpt-6.2-astra": "GPT-6.2-Astra", "gpt-6.1-sol": "GPT-6.1-Sol", "gpt-6-luna": "GPT-6-Luna" },
         },
         {
@@ -328,23 +331,23 @@ it("enables only recommended frontier models by default across Claude Code, Code
       ],
     }],
   });
-  useModelPreferences.setState({ hidden: [], shown: [], favorites: [] });
+  useModelPreferences.setState({ hidden: [], shown: [], favorites: [], settingsProvider: "claude" });
 
   const container = document.createElement("div");
   const root = createRoot(container);
   const activeLabels = () => [...container.querySelectorAll('li[data-model-state="active"]')].map(li => li.querySelector("span")!.textContent);
   const hiddenLabels = () => [...container.querySelectorAll('li[data-model-state="hidden"]')].map(li => li.querySelector("span")!.textContent);
   const switchProvider = (name: string) =>
-    [...container.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === name)!;
+    container.querySelector<HTMLButtonElement>(`[data-provider="${name.toLowerCase()}"] [aria-expanded]`)!;
 
   try {
-    await act(() => root.render(<MemoryRouter><ModelSettings /></MemoryRouter>));
+    await act(() => root.render(<MemoryRouter><ProviderSettings /></MemoryRouter>));
     expect(activeLabels()).toEqual(["Opus 5.5", "Fable 5.2"]);
     expect(hiddenLabels()).toEqual(["Sonnet 5.5", "Haiku 5.5"]);
 
     await act(() => switchProvider("Codex").click());
     expect(activeLabels()).toEqual(["GPT-6.2-Sol", "GPT-6.2-Astra"]);
-    expect(hiddenLabels()).toEqual(["GPT-6.1-Sol", "GPT-6-Luna"]);
+    expect(hiddenLabels()).toEqual(["GPT-6.1-Sol", "GPT-6-Luna", ...older]);
 
     const hidden = hiddenLabels()[0]!;
     const filter = container.querySelector<HTMLInputElement>('input[aria-label="Filter models"]')!;
@@ -378,7 +381,8 @@ it("shows a scroll cue for hidden models below when the list overflows and lets 
       agents: [{
         id: "gemini",
         installed: true,
-        models: ["m1", "m2", "m3", "m4", "m5", "m6"],
+        // Only a list too long for a glance scrolls: three more on show above the six measured below.
+        models: ["a1", "a2", "a3", "m1", "m2", "m3", "m4", "m5", "m6"],
         modelLabels: {
           m1: "Model 1",
           m2: "Model 2",
@@ -390,7 +394,7 @@ it("shows a scroll cue for hidden models below when the list overflows and lets 
       }],
     }],
   });
-  useModelPreferences.setState({ hidden: ["gemini:m4", "gemini:m5", "gemini:m6"], favorites: [] });
+  useModelPreferences.setState({ hidden: ["gemini:m4", "gemini:m5", "gemini:m6"], favorites: [], settingsProvider: "gemini" });
 
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -399,11 +403,11 @@ it("shows a scroll cue for hidden models below when the list overflows and lets 
   const scrollHeight = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(360);
 
   try {
-    await act(() => root.render(<MemoryRouter><ModelSettings /></MemoryRouter>));
+    await act(() => root.render(<MemoryRouter><ProviderSettings /></MemoryRouter>));
 
     const list = container.querySelector<HTMLDivElement>(".model-list-scroll")!;
     // Simulate viewport height 200 where m4 (first hidden model) is visible and m5/m6 are below the fold.
-    const rowTops = [20, 60, 100, 150, 210, 250];
+    const rowTops = [0, 0, 0, 20, 60, 100, 150, 210, 250];
     vi.spyOn(list, "getBoundingClientRect").mockImplementation(() => ({
       top: 0, bottom: 200, left: 0, right: 400, width: 400, height: 200, x: 0, y: 0, toJSON: () => ({}),
     }));
@@ -500,10 +504,10 @@ it("shows the active Hearing and Vision models and lets the editor save each cho
     await show([claude, gemini, codex]);
     expect(shown("hearing-model")).toBe("Gemini");
     expect(container.querySelector("#hearing-model")?.getAttribute("title")).not.toContain("Automatic");
-    expect(status("hearing-heading")).toBe("Gemini hears the sound for models that can’t, so Scarlet catches a stumble or a clipped word the transcript misses.");
+    expect(status("hearing-heading")).toBe("Listens for models that can’t hear");
     expect(shown("vision-model")).toBe("Gemini 4 Neon");
     expect(container.querySelector("#vision-model")?.getAttribute("title")).not.toContain("Automatic");
-    expect(status("vision-heading")).toBe("Gemini 4 Neon watches video for models that can’t, so Scarlet sees how cuts, graphics and demos play with sound.");
+    expect(status("vision-heading")).toBe("Watches for models that can’t see video");
     // The two menus filter this catalog independently.
     await act(async () => container.querySelector<HTMLButtonElement>("#hearing-model")!.click());
     const hearingDialog = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Model selector"]')!;
@@ -517,7 +521,7 @@ it("shows the active Hearing and Vision models and lets the editor save each cho
     expect(container.querySelector('[role="dialog"][aria-label="Model selector"]')).toBe(hearingDialog);
     await act(async () => container.querySelector<HTMLButtonElement>("#hearing-model")!.click());
     expect(update).toHaveBeenLastCalledWith({ listening: "gemini:gemini-3.8-flash" });
-    expect(status("hearing-heading")).toMatch(/^Gemini 3.8 Flash hears the sound/);
+    expect(status("hearing-heading")).toBe("Listens for models that can’t hear");
     await act(async () => container.querySelector<HTMLButtonElement>("#vision-model")!.click());
     const visionDialog = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Model selector"]')!;
     expect(visionDialog).not.toBeNull();
@@ -534,14 +538,14 @@ it("shows the active Hearing and Vision models and lets the editor save each cho
     await show([claude, gemini]);
     expect(status("hearing-heading")).toBe("gpt-6-astra-audio isn’t available, so nothing hears for now. Sign in again or choose another model. Manage sign-in");
     expect(container.querySelector("#hearing-model")?.className).toContain("is-warn");
-    expect(status("vision-heading")).toMatch(/^Gemini 4 Neon watches video/);
+    expect(status("vision-heading")).toBe("Watches for models that can’t see video");
     saved = { ...saved, listening: "codex:example" };
     const refreshed = (inputModalities: string[]) => ({
       ...codex, models: ["example"], modelLabels: { example: "Example" },
       modelOptions: { example: { efforts: [], speeds: [], inputModalities } },
     });
     await show([refreshed(["audio"]), gemini]);
-    expect(status("hearing-heading")).toMatch(/^Example hears/);
+    expect(status("hearing-heading")).toBe("Listens for models that can’t hear");
     const updateInputs = async (inputs: string[]) => {
       await act(async () => useHostsStore.setState({ hosts: [{ ...host, online: true, agents: [refreshed(inputs), gemini] }] }));
     };
@@ -609,7 +613,7 @@ it("shows only image generators, including when an earlier selection named a cha
 
     await show([claude, gemini]);
     expect(shown("image-generation-model")).toBe("Nano Banana");
-    expect(status("image-generation-heading")).toContain("generates custom illustrations");
+    expect(status("image-generation-heading")).toBe("Makes pictures when an edit needs one");
 
     await act(async () => container.querySelector<HTMLButtonElement>("#image-generation-model")!.click());
     const dialog = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Model selector"]')!;
@@ -622,7 +626,7 @@ it("shows only image generators, including when an earlier selection named a cha
     expect(dialog.querySelector("[data-model-abilities]")).toBeNull();
     await act(async () => dialog.querySelector<HTMLElement>('[role="radio"][aria-label="Gemini · Nano Banana"]')!.click());
     expect(update).toHaveBeenLastCalledWith({ imageGeneration: "gemini:default" });
-    expect(status("image-generation-heading")).toContain("Nano Banana generates custom illustrations");
+    expect(status("image-generation-heading")).toBe("Makes pictures when an edit needs one");
     expect(shown("image-generation-model")).toBe("Nano Banana");
 
     saved.imageGeneration = { model: "gemini:helper-b", effort: "high" };
@@ -655,76 +659,6 @@ it("shows only image generators, including when an earlier selection named a cha
     act(() => root.unmount());
     useHostsStore.setState(oldHosts, true);
     vi.restoreAllMocks();
-  }
-});
-
-it("offers sign-in in the model selector only for disconnected providers", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
-  const oldHosts = useHostsStore.getState();
-  const oldPrefs = useModelPreferences.getState();
-  const host = buildDb().hosts[0]!;
-  const claude = { id: "claude" as const, installed: true, loggedIn: true, auth: "subscription" as const, plan: "max", models: ["opus"], modelLabels: { opus: "Opus 5.5" } };
-  const geminiDisconnected = { id: "gemini" as const, installed: true, loggedIn: false };
-  const localHost: HostStatus = {
-    hostId: "local",
-    agents: [claude, { id: "codex", installed: false }, geminiDisconnected],
-    running: [],
-    connected: true,
-    name: "Studio Mac",
-    error: null,
-    mcpCommand: null,
-    configured: true,
-  };
-  useHostsStore.setState({ status: "ready", hosts: [{ ...host, online: true, agents: [claude, geminiDisconnected] }] });
-  useModelPreferences.setState({ hidden: [], shown: [], favorites: [] });
-  vi.spyOn(desktop, "onHostStatus").mockResolvedValue(() => {});
-  vi.spyOn(desktop, "hostStatus").mockResolvedValue(localHost);
-  vi.spyOn(desktop, "onAgentLogin").mockResolvedValue(() => {});
-  vi.spyOn(desktop, "agentLoginStatus").mockResolvedValue(null);
-  const startLogin = vi.spyOn(desktop, "agentLoginStart").mockImplementation(async agent => ({ agent, state: "waiting", acceptsCode: true }));
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-  const button = (text: string) => [...container.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === text);
-  try {
-    await act(async () => root.render(<MemoryRouter><ModelSettings /></MemoryRouter>));
-    await act(async () => {});
-    // Disconnected installed provider (Gemini) stays visible in the provider bar, while uninstalled Codex stays out.
-    const tabs = [...container.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Providers"] button')];
-    expect(tabs.map(b => b.textContent?.trim())).toEqual(["Claude Code", "Gemini"]);
-    expect(tabs[1]?.getAttribute("title")).toBe("Gemini · Not signed in");
-    expect(tabs[1]?.getAttribute("aria-description")).toBe("Not signed in");
-    expect(button("Switch account")).toBeUndefined();
-    expect(button("Sign in with Claude")).toBeUndefined();
-    expect(button("Sign in with Google")).toBeUndefined();
-    // Selecting disconnected Gemini shows its disconnected panel with one-click Sign in with Google.
-    await act(async () => tabs[1]!.click());
-    expect(container.querySelector('[data-provider-disconnected="gemini"]')?.textContent).toContain("Gemini isn’t signed in");
-    expect(button("Sign in with Google")).toBeDefined();
-    await act(async () => button("Sign in with Google")!.click());
-    expect(startLogin).toHaveBeenCalledWith("gemini");
-    // Even when every installed provider is disconnected (zero online models), tabs stay visible to sign back in.
-    vi.mocked(desktop.hostStatus).mockResolvedValue({
-      ...localHost,
-      agents: [{ id: "claude", installed: true, loggedIn: false }, geminiDisconnected],
-    });
-    useHostsStore.setState({ status: "ready", hosts: [{ ...host, online: true, agents: [{ id: "claude", installed: true, loggedIn: false }, geminiDisconnected] }] });
-    await act(async () => root.render(<MemoryRouter><ModelSettings key="all-disconnected" /></MemoryRouter>));
-    await act(async () => {});
-    expect([...container.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Providers"] button')].map(b => b.textContent?.trim()))
-      .toEqual(["Claude Code", "Gemini"]);
-    expect(button("Sign in with Google")).toBeDefined();
-    await act(() => button("Claude Code")!.click());
-    expect(button("Sign in with Claude")).toBeDefined();
-  } finally {
-    await act(async () => root.unmount());
-    container.remove();
-    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
-    useHostsStore.setState(oldHosts, true);
-    useModelPreferences.setState(oldPrefs, true);
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
   }
 });
 

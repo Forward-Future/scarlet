@@ -31,7 +31,6 @@ import { useAgentAvailability } from "../agent/AgentChip";
 import { useHostsStore } from "../../stores/hosts";
 import { recordOnboarding } from "../../lib/onboarding";
 import { FirstSignInPlans, signedInForOnboarding } from "../../pages/projects/FirstSignIn";
-import { ModelSettings } from "./ModelSettings";
 import { ProviderSettings } from "./ProviderSettings";
 import { ProjectSettingsDrawer } from "./ProjectSettingsDrawer";
 import { desktop } from "../../lib/desktop";
@@ -558,10 +557,7 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
         footer={<button className="btn-primary" onClick={closeSetup}>Back to project</button>}
       >
         {setup === "send" || setup === "subscription" ? <DraftSignIn onReady={closeSetup} /> : setup === "models" ? (
-          <div className="space-y-4">
-            <ModelSettings projectOpen onSignIn={() => useUiStore.getState().setAgentSetupOpen(true)} />
-            <ProviderSettings />
-          </div>
+          <ProviderSettings projectOpen />
         ) : (
           <DesktopAgents onConnected={closeSetup} />
         )}

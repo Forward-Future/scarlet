@@ -17,7 +17,7 @@ import { useModelPreferences } from "../../stores/modelPicker";
 import { useUiStore } from "../../stores/ui";
 import { AgentChip, useAgentAvailability } from "./AgentChip";
 import { Dropdown } from "../shell/WorkspaceNavigation";
-import { ModelSettings } from "../shell/ModelSettings";
+import { ProviderSettings } from "../shell/ProviderSettings";
 
 function modelHost(models: string[]): AgentHost {
   return { ...buildDb().hosts[0]!, online: true, agents: [{
@@ -124,7 +124,7 @@ it("saves project choices without changing the default and recovers from a faile
   expect(saveDefault).not.toHaveBeenCalled();
 });
 
-it.each(["local", "linked"])("opens Models & accounts in one click from a %s project", async (computer) => {
+it.each(["local", "linked"])("opens Models in one click from a %s project", async (computer) => {
   const { container, root } = setupModelRefresh(buildDb().hosts[0]!);
   if (computer === "linked") vi.spyOn(client, "activeDevice", "get").mockReturnValue("2f1b15a7-5282-4989-9b16-2fb18f7114c5");
   const router = createMemoryRouter([
@@ -141,7 +141,7 @@ it.each(["local", "linked"])("opens Models & accounts in one click from a %s pro
   await act(async () => settings.click());
   expect(router.state.location).toMatchObject({ pathname: "/settings", hash: "#models" });
   expect(container.querySelector('[aria-label="Model selector"]')).toBeNull();
-  expect(container.querySelector(".settings-section-title")?.textContent).toBe("Models & accounts");
+  expect(container.querySelector(".settings-section-title")?.textContent).toBe("Models");
   expect(useUiStore.getState().agentSetupOpen).toBe(false);
 });
 
@@ -150,7 +150,7 @@ it("shares one discovery between the empty picker and Settings while preserving 
   readHosts.mockResolvedValue({ hosts: [modelHost(["gpt-6.1-sol", "gpt-6-luna", "gpt-6.2-sol", "studio-model"])] });
   let finishDiscovery!: (value: HostStatus) => void;
   discover.mockReturnValueOnce(new Promise(resolve => { finishDiscovery = resolve; }));
-  await act(() => root.render(<MemoryRouter><AgentChip variant="icon" /><ModelSettings /></MemoryRouter>));
+  await act(() => root.render(<MemoryRouter><AgentChip variant="icon" /><ProviderSettings /></MemoryRouter>));
   const trigger = container.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
   await act(() => trigger.click());
   const picker = container.querySelector('[aria-label="Model selector"]')!;
@@ -479,7 +479,7 @@ it("says the model list couldn't be read, with Refresh to try again, when a sign
   document.body.append(container);
   const root = createRoot(container);
   try {
-    await act(() => root.render(<MemoryRouter><AgentChip /><ModelSettings /></MemoryRouter>));
+    await act(() => root.render(<MemoryRouter><AgentChip /><ProviderSettings /></MemoryRouter>));
     const chip = container.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
     expect([chip.textContent?.trim(), chip.title]).toEqual(["Refresh models", "Couldn’t read the model list. Refresh models to try again."]);
     expect(container.textContent).toContain("Couldn’t read the model list. Refresh models to try again, and update Claude Code, Codex or Gemini if it still fails.");
@@ -590,6 +590,8 @@ it("shares provider-scoped visibility and favorites between Settings and the pic
   const button = (name: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
   const click = (el: HTMLElement) => act(() => el.click());
   const picker = () => container.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
+  /** Open or close one account's models in Settings → Accounts. */
+  const models = (provider: string) => container.querySelector<HTMLButtonElement>(`[data-provider="${provider}"] [aria-expanded]`)!;
   let mount = 0;
   const render = (url: string) => act(() => root.render(
     <MemoryRouter key={++mount} initialEntries={[url]}><Routes>
@@ -634,10 +636,12 @@ it("shares provider-scoped visibility and favorites between Settings and the pic
     expect(picker().textContent).toContain("Shared");
     expect(container.querySelector('[aria-label="Models"] [role="radio"]')?.textContent).toContain("New model");
     await click(container.querySelector<HTMLAnchorElement>('a[aria-label="Model settings"]')!);
+    await click(container.querySelector<HTMLAnchorElement>('nav a[href="/settings#accounts"]')!);
+    await click(models("codex"));
     await click(button("Show Codex · Shared in selector"));
-    await click(button("Claude Code"));
+    await click(models("claude"));
     expect(button("Show Claude Code · Shared in selector").getAttribute("aria-checked")).toBe("true");
-    await click(button("Codex"));
+    await click(models("codex"));
     expect(button("Favorite Codex · New model").getAttribute("aria-pressed")).toBe("true");
 
     const snapshot = localStorage.getItem("scarlet.modelPicker.v1")!;
@@ -653,13 +657,13 @@ it("shares provider-scoped visibility and favorites between Settings and the pic
     await click(button("Claude Code · Shared"));
     expect(useUiStore.getState().agent).toMatchObject({ agent: "claude", model: "claude-opus-5-5" });
 
-    await render("/settings#models");
-    await click(button("Claude Code"));
-    await click(button("Hide all Claude Code models"));
-    await click(button("Codex"));
-    await click(button("Hide all Codex models"));
+    await render("/settings#accounts");
+    for (const provider of ["claude", "codex"]) {
+      if (models(provider).getAttribute("aria-expanded") === "false") await click(models(provider));
+      for (const on of container.querySelectorAll<HTMLButtonElement>('[role="group"] [role="switch"][aria-checked="true"]')) await click(on);
+    }
     await render("/");
-    expect(container.querySelector('a[href="/settings#models"]')?.textContent).toContain("Choose visible models");
+    expect(container.querySelector('a[href="/settings#accounts"]')?.textContent).toContain("Choose visible models");
     await click(container.querySelector("a")!);
     await click(button("Favorite Codex · New model"));
     expect(button("Show Codex · New model in selector").getAttribute("aria-checked")).toBe("true");
