@@ -367,6 +367,31 @@ describe.skipIf(!hasChrome())("graphics", () => {
     } finally { vi.restoreAllMocks(); await rm(work, { recursive: true }); }
   });
 
+  // Hand-timed highlights ran 1.3 to 4.8 s ahead of the voice on five cards of two edits, with nothing to say so (2026-12-16).
+  it("keeps when each highlight of a drawn graphic comes on, and over which words", async () => {
+    const work = await mkdtemp(join(dir, "timed-"));
+    vi.spyOn(screenText, "screenTextReady").mockResolvedValue(true);
+    vi.spyOn(stillText, "framesText").mockResolvedValue([]);
+    const lines = ["the evidence is very thin", "and nobody has shown it"];
+    // Two lines of letters 32 px wide from 64 px, 40 px tall, at 100 and 200 px down a page low enough to be read whole.
+    vi.spyOn(stillText, "stillText").mockResolvedValue({ width: 1000, height: 300, lines: lines.map((text, i) => (
+      { text, box: [0.064, (100 + i * 100) / 300, 0.064 + text.length * 0.032, (140 + i * 100) / 300], at: [...text].map((_, n) => (n + 0.5) / text.length) })) });
+    try {
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=1000x300", "-frames:v", "1", join(work, "page.png")]);
+      // Shown at a fifth. The first line's highlight is there with the picture. The second's sweeps over it from 1 s to 2 s.
+      await writeFile(join(work, "card.html"), `<!doctype html><style>@keyframes sweep { from { width: 0 } to { width: ${23 * 6.4}px } } @keyframes come { from { visibility: hidden } to { visibility: visible } }</style>
+        <body style="margin:0;background:transparent"><img src="page.png" style="position:absolute;left:0;top:0;width:200px;height:60px">
+        <div style="position:absolute;left:12.8px;top:20px;width:${25 * 6.4}px;height:8px;background:#dcc4ff;mix-blend-mode:multiply"></div>
+        <div style="position:absolute;left:12.8px;top:40px;width:${23 * 6.4}px;height:8px;background:#dcc4ff;mix-blend-mode:multiply;animation:sweep 1s linear 1s both"></div></body>`);
+      const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
+      const drawn = await call("graphic_render", { path: "card.html", width: 320, height: 180, duration: 3, fps: 10 });
+      expect(drawn.isError, textOf(drawn)).toBeFalsy();
+      const { mediaId } = JSON.parse(textOf(drawn).split("\n")[0]!) as { mediaId: string };
+      expect(workspace.ctx.repos.projects.listMedia(projectId).find(m => m.id === mediaId)?.graphic?.highlights).toEqual([
+        { picture: "page.png", text: lines[1], from: expect.closeTo(1.1, 1), to: expect.closeTo(2, 1) }]);
+    } finally { vi.restoreAllMocks(); await rm(work, { recursive: true }); }
+  });
+
   // Told only "textTall": 2.1 where 2.1 can't be read, a pass kept two explainers set in 15 to 19 px (2026-12-15).
   it("names the words of its own a graphic sets too small for a phone, and says when most of a page it shows is", async () => {
     const work = await mkdtemp(join(dir, "small-words-"));

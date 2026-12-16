@@ -51,9 +51,8 @@ export function insertFrames<T extends Span & { kind: MediaAsset["kind"]; camera
   return [...middles, ...edges, ...spread(glides, MAX_FRAMES - middles.length - edges.length)].sort((a, b) => a.at - b.at);
 }
 
-/** Read existing transcripts only, once per audible recording. A visual check never starts a transcription. */
-export async function visualWords(tl: Timeline, spans: Span[], read: MediaSession["transcriptWords"]) {
-  if (!spans.length) return [];
+/** What the words around `spans` are read from. Existing transcripts only, once per audible recording: a visual check never starts a transcription. */
+export async function spokenAround(tl: Timeline, spans: Span[], read: MediaSession["transcriptWords"]) {
   // Only include the playback modes timelineWords maps. The same recording can appear both
   // normally and reversed on one timeline.
   const tracks = tl.tracks.map(t => ({ ...t, clips: t.clips.filter(c => c.kind === "media" &&
@@ -66,9 +65,13 @@ export async function visualWords(tl: Timeline, spans: Span[], read: MediaSessio
     const words = await read(id, false).catch(() => null);
     if (words?.length) transcripts.set(id, words);
   }));
-  return timelineWords(spoken, transcripts, {
-    start: Math.min(...spans.map(s => s.from)) - reach, end: Math.max(...spans.map(s => s.to)) + reach,
-  });
+  return { spoken, transcripts, range: { start: Math.min(...spans.map(s => s.from)) - reach, end: Math.max(...spans.map(s => s.to)) + reach } };
+}
+
+export async function visualWords(tl: Timeline, spans: Span[], read: MediaSession["transcriptWords"]) {
+  if (!spans.length) return [];
+  const { spoken, transcripts, range } = await spokenAround(tl, spans, read);
+  return timelineWords(spoken, transcripts, range);
 }
 
 const text = (words: TimelineWord[]) => words.map(w => w.text).join(" ");

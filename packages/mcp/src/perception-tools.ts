@@ -6,13 +6,14 @@ import { basename } from "node:path";
 import { z } from "zod/v3";
 import { CapturePhrases, DEFAULT_RESULT_CHARS, readOnAPhone, ScarletApiError, type ProjectDetail, type ScarletClient, type SoundLevels, type WaveformResponse } from "@scarlet/shared";
 import { clipEnd, sourceAt, timelineDuration, type MediaClip, type Project, type Timeline, type TimeRange, type TranscriptWord } from "@scarlet/timeline";
+import { heardWords } from "./heard-words.js";
 import { auditJoin, formatTimelineTranscript, heardOnlyVerbatim, joinTook, misplacedVerbatim, newJoins, timelineJoins, timelineWords, type HeardOnly, type JoinAudit, type TimelineJoin, type TimelineWord } from "./timeline-perception.js";
 import { pictureEntranceReader } from "./picture-entrance.js";
 import { measuredDenoise, noiseReductionOptions } from "./noise-reduction.js";
 import { levelProfile, pauseStats, retakeGroups } from "./media-profile.js";
 import { json, noteEvidenceMiss, text, type ToolRegistrar } from "./tool-result.js";
 import { requireMediaAsset } from "./media-state.js";
-import { captionSourceClips, OTHER_INPUT, pct1, round2, round3 } from "./analysis.js";
+import { OTHER_INPUT, pct1, round2, round3 } from "./analysis.js";
 import { placesOf, readAloud, type PictureLine } from "./read-aloud.js";
 import { passagesRead, passagesShown, recordingPlaces } from "./reads-shown.js";
 import { readArtifact } from "./workspace-files.js";
@@ -91,22 +92,8 @@ export function registerPerception(deps: PerceptionDeps) {
     return map;
   }
 
-  /**
-   * The words an edit plays in a range as they sound: the scan's word-for-word reading where it has read the recording,
-   * and the transcript elsewhere. The transcript keeps one tidy copy of a line the speaker began three times and
-   * stretches it over the take that plays, so a highlight timed by it skipped the line's first half (2026-12-15).
-   */
-  async function wordsAsHeard(tl: Timeline, transcripts: Map<string, TranscriptWord[]>, range: { start: number; end: number }): Promise<TimelineWord[]> {
-    const heard = new Map(transcripts), clips = captionSourceClips(tl, id => transcripts.has(id)).filter(c => c.timelineIn < range.end && clipEnd(c) > range.start);
-    await Promise.all([...new Set(clips.map(c => c.mediaId))].map(async mediaId => {
-      const played = clips.filter(c => c.mediaId === mediaId), from = Math.min(...played.map(c => c.sourceIn)), to = Math.max(...played.map(c => c.sourceOut));
-      const saved = await client.dialogueVerbatimWords(deps.projectId, { mediaId, from, to }).catch(without(`failed to read the verbatim words saved for ${mediaId}`, undefined));
-      if (!saved?.words.length) return;
-      const scanned = ({ start, end }: TranscriptWord) => saved.covered.some(r => (start + end) / 2 >= r.start && (start + end) / 2 < r.end);
-      heard.set(mediaId, [...saved.words, ...transcripts.get(mediaId)!.filter(w => !scanned(w))].sort((a, b) => a.start - b.start));
-    }));
-    return timelineWords(tl, heard, range);
-  }
+  const wordsAsHeard = (tl: Timeline, transcripts: Map<string, TranscriptWord[]>, range: { start: number; end: number }) =>
+    heardWords(client, deps.projectId, tl, transcripts, range, (mediaId, err) => deps.unavailable(`failed to read the verbatim words saved for ${mediaId}`, err));
 
   /**
    * The recordings whose picture plays in a range of a timeline and their source seconds there: `mediaId`, or by default

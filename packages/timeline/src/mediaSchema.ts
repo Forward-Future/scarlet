@@ -199,6 +199,8 @@ export const MediaAsset = z.object({
     identicalFrames: z.boolean().optional(),
     /** Non-blocking screenshot text-readability warnings measured when the graphic was rendered. */
     readabilityWarnings: z.array(z.string()).optional(),
+    /** Highlights that come on in their own time over its pictures' words: which words, and the graphic's seconds each comes on and reaches their end. */
+    highlights: z.array(z.object({ picture: z.string(), text: z.string(), from: Seconds, to: Seconds })).optional(),
     /** Source-time intervals (in seconds) where consecutive rendered frames are byte-identical. */
     holds: z.array(z.object({ start: Seconds, end: Seconds })).optional(),
     /** Content hash of resolved page + assets + dimensions + fps + duration, for instant deduplication. */

@@ -67,7 +67,7 @@ import { availableMemory, effectiveRenderLimits, recentCpuBusy } from "./machine
 import { pictureLane } from "./pictureWork.js";
 import { previewPictures } from "./previewPictures.js";
 import { cachedScreenTextAt, screenTextReady, type ScreenTextSpan } from "./screenText.js";
-import { cutLineNotes, heldParts, lineReader, type PictureNotes } from "./cutLines.js";
+import { cutLineNotes, heldParts, lineReader } from "./cutLines.js";
 import { offMarkNotes, restingMarks } from "./offMarks.js";
 import { framesText, smallWords, textTall } from "./stillText.js";
 import { relieveDiskSpaceIfLow } from "./storage.js";
@@ -1083,15 +1083,17 @@ export function smallTextNotes(text: Awaited<ReturnType<typeof framesText>>, own
 }
 
 /** The lines of text a graphic's crops go through and the words its marks miss, read where the reader already is, as the heights are. */
-async function slicedText(ctx: Ctx, project: Project, folder: string, parts: ReturnType<ReturnType<typeof heldParts>["held"]>, marks: ReturnType<ReturnType<typeof restingMarks>["list"]>, sampled: boolean, signal: AbortSignal): Promise<PictureNotes> {
-  const told: PictureNotes = { notes: [] };
+async function slicedText(ctx: Ctx, project: Project, folder: string, parts: ReturnType<ReturnType<typeof heldParts>["held"]>, resting: ReturnType<typeof restingMarks>, duration: number, sampled: boolean, signal: AbortSignal): Promise<Awaited<ReturnType<typeof offMarkNotes>>> {
+  const told: Awaited<ReturnType<typeof offMarkNotes>> = { notes: [] }, marks = resting.list(duration, sampled);
   if (!parts.length && !marks.length) return told;
   try {
     if (!await screenTextReady(ctx)) return { ...told, unread: "the reader isn't here" };
     const stop = AbortSignal.any([signal, AbortSignal.timeout(TEXT_WAIT_MS)]), lines = lineReader(ctx, stop);
-    for (const look of [() => cutLineNotes(folder, parts, sampled, stop, lines), () => offMarkNotes(folder, marks, stop, lines)]) {
-      const { notes, unread } = await look();
+    // A few frames say where a highlight is, not when it comes on.
+    for (const look of [() => cutLineNotes(folder, parts, sampled, stop, lines), () => offMarkNotes(folder, marks, stop, lines, sampled ? undefined : resting.timed)]) {
+      const { notes, highlights, unread }: typeof told = await look();
       told.notes.push(...notes);
+      told.highlights ??= highlights;
       told.unread ??= unread;
     }
   } catch (error) {
@@ -1372,7 +1374,7 @@ function executePreparedGraphic(
                 ...(existing.graphic.identicalFrames ? [NO_MOTION] : []),
                 ...(existing.graphic.readabilityWarnings ?? []),
               ],
-              checks, ...(!text && { textUnread: ["height" as const] }), ...(o.keepClear && { keepClear: o.keepClear }),
+              checks, ...(!text && { textUnread: ["height" as const] }), ...(existing.graphic.highlights && { highlights: existing.graphic.highlights }), ...(o.keepClear && { keepClear: o.keepClear }),
               ...(checkAt !== undefined && { checkAt, checkVersion }),
               width, height, fps, duration,
               renderMs: 0,
@@ -1410,6 +1412,7 @@ function executePreparedGraphic(
           }
           readability.observeImages(samples);
           parts.observe(samples, at);
+          marks.shown(samples, at);
           pictured ||= samples.length > 0;
         },
         checkLegibility: (sample: GraphicLegibilitySample, at: number) => {
@@ -1432,7 +1435,7 @@ function executePreparedGraphic(
       }
       notices.push(...noticed.values());
       const fewFrames = input.previewOnly === true;
-      const slicing: PictureNotes | Promise<PictureNotes> = drawn.missingFonts.length ? { notes: [] } : slicedText(ctx, project, folder, parts.held(duration, fewFrames), marks.list(duration, fewFrames), fewFrames, signal);
+      const slicing: ReturnType<typeof slicedText> = drawn.missingFonts.length ? Promise.resolve({ notes: [] }) : slicedText(ctx, project, folder, parts.held(duration, fewFrames), marks, duration, fewFrames, signal);
       const identicalFrames = Boolean(design && drawn.identicalFrames);
       if (identicalFrames) notices.push(NO_MOTION);
       const format = drawn.format ?? "mov";
@@ -1442,7 +1445,7 @@ function executePreparedGraphic(
       const readabilityWarnings = drawn.missingFonts.length ? [] : [...(text ? smallTextNotes(text, own, project.settings, o.shownAt) : []), ...readability.warnings(), ...shortened.notes(fewFrames), ...sliced.notes];
       notices.push(...readabilityWarnings);
       const textUnread = drawn.missingFonts.length ? [] : [...(!text && (own.size > 0 || pictured) ? ["height" as const] : []), ...(sliced.unread ? ["pictures" as const] : [])];
-      const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: [...notices, ...timingNotices, ...drawn.problems], checks, ...(textUnread.length && { textUnread }), ...(o.keepClear && { keepClear: o.keepClear }), ...(checkAt !== undefined && { checkAt, checkVersion }),
+      const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: [...notices, ...timingNotices, ...drawn.problems], checks, ...(textUnread.length && { textUnread }), ...(sliced.highlights && { highlights: sliced.highlights }), ...(o.keepClear && { keepClear: o.keepClear }), ...(checkAt !== undefined && { checkAt, checkVersion }),
         width, height, fps, duration, renderMs: drawn.elapsedMs };
       const drawnLine = `task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} ${duration}s ${width}x${height}${scale !== 1 ? ` drawn-at=${Math.round(width * scale)}x${Math.round(height * scale)}` : ""}@${fps} format=${format} drawn in ${humanDuration(drawn.elapsedMs)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}${drawn.problems.length ? ` problems=${drawn.problems.length}` : ""}`;
       if (input.previewOnly) {
@@ -1523,6 +1526,7 @@ function executePreparedGraphic(
         ...(sourcePictures.length && { sourcePictures }),
         ...(identicalFrames && { identicalFrames: true }),
         ...(readabilityWarnings.length && { readabilityWarnings }),
+        ...(sliced.highlights && { highlights: sliced.highlights }),
         ...(drawn.holds?.length && format !== "png" && { holds: drawn.holds }),
         ...(scale !== 1 && { page: { width, height } }),
         ...(format === "png" && { duration }),

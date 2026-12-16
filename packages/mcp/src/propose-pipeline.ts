@@ -66,6 +66,7 @@ import {
   type InsetToLook,
 } from "./clip-framing.js";
 import { BESIDE_MAX, FRAMING_REPORT_NEXT, OFF_PICTURE_NEXT, besideReach as besideReachOf, framingReport, type FramedStretch } from "./framing-report.js";
+import { LAID_AHEAD_NEXT, laidAhead } from "./highlight-timing.js";
 import { changedInserts, insertCues, insertFrames } from "./visual-cues.js";
 import type { MediaSession } from "./media-session.js";
 import type { SessionErrorHelpers } from "./media-state.js";
@@ -516,6 +517,8 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       const saved = timeline ?? await session.peekTimeline(change.toVersion);
       const cues = await insertCues(before, saved, project.media, session.transcriptWords, fps);
       if (!cues) return;
+      const unread = withoutOnce("the words said under the graphics' highlights", undefined);
+      const highlights = laidAhead({ client, projectId, read: session.transcriptWords, unread }, before, saved, project.media, fps).catch(err => { unread(err); return []; });
       const pictures: ToolResult["content"] = [];
       if (caps.images) {
         // One batched read, spread over the save. Use the actual composition (including its
@@ -551,7 +554,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
           }
         }
       }
-      return { cues, pictures, checkSpeaker: cues.inserts.some(c => c.overlay) };
+      return { cues, pictures, checkSpeaker: cues.inserts.some(c => c.overlay), highlights: await highlights };
     }
     const [{ bare, beneath, returns, motion }, briefNow, framedNow, insetNow, eyesNow, snapNow, edgesNow, inserts] = await together(
       async () => checked ? await readProject().then(({ project }) => ({
@@ -613,6 +616,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       ...(graphicEnds.length && { graphicEndsBeforeCut: graphicEnds.slice(0, 20), graphicEndsBeforeCutNext: GRAPHIC_ENDS_BEFORE_CUT_NEXT }),
       ...(graphicReturnHolds.length && { graphicHoldsDuringReturn: graphicReturnHolds.slice(0, 20), graphicHoldsDuringReturnNext: GRAPHIC_HOLDS_DURING_RETURN_NEXT }),
       ...(briefNow?.unread.length && { recordingCutsUnread: briefNow.unread }),
+      ...(inserts?.highlights.length && { highlightsAhead: inserts.highlights, highlightsAheadNext: LAID_AHEAD_NEXT }),
       ...(inserts && { visualCues: inserts.cues, visualCuesNext: "Transcript around each insert on the saved cut. Compare the crop with the words during and just after it. A hiddenRecording gives the underlying source time for media_frame. A later cut can change these times." }),
       ...(inserts?.checkSpeaker && { clearanceNext: "For visuals meant to sit beside the speaker, compare the shot with and without the overlay during the entrance, hold and exit. If it hides shoulders, hands, mic or face, make room with a smooth camera move timed to the entrance, even at 0:00, or change the layout. Verify the revision. If you cannot see the pictures, say what remains unchecked." }),
       ...(offerGone.length && { offerGone: `${offerGone.map(n => `“${n}”`).join(", ")}: this save changed the look you offered the editor, so that offer is dropped. Offer it again with offerShot once it is as it should be.` }),

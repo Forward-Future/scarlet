@@ -5,7 +5,8 @@
  * the picture's own letters once the card is drawn.
  */
 import { basename } from "node:path";
-import type { GraphicLegibilitySample } from "@scarlet/render";
+import type { GraphicImageSample, GraphicLegibilitySample } from "@scarlet/render";
+import type { GraphicHighlight } from "@scarlet/shared";
 import { wordPlaces } from "@scarlet/mcp/read-aloud";
 import { quote } from "./activity.js";
 import { fraction, overPictures, PAST, plainPart, type LinesBetween, type PictureNotes } from "./cutLines.js";
@@ -17,20 +18,38 @@ type Mark = NonNullable<GraphicLegibilitySample["marks"]>[number] & { moving?: t
 
 /** A mark in one place for less than this is on its way: wiping in, or sliding to the next words. */
 const RESTS_SECONDS = 0.4;
+/** One there within this of its picture, all of it at once, is part of the picture. Any other is timed: to the voice, as a rule. */
+const WITH_PICTURE_SECONDS = 0.4, SWEPT_SECONDS = 0.2;
+
+const startOf = ({ path, box: [left, top, , bottom] }: Mark) => [path, ...[left, top, bottom].map(n => n.toFixed(4))].join("|");
+const wholeOf = (mark: Mark) => `${startOf(mark)}|${mark.box[2].toFixed(4)}`;
 
 /** Follows a graphic's marks from frame to frame, in whatever order they are drawn, to where they come to rest. */
 export function restingMarks() {
-  const frames = new Map<number, Mark[]>();
+  const frames = new Map<number, Mark[]>(), pictures = new Map<string, number>();
+  let came: { starts: Map<string, number>; wholes: Map<string, number> } | undefined;
   return {
     observe(marks: readonly Mark[] | undefined, at: number) { frames.set(at, [...marks ?? []]); },
+    /** The graphic's pictures in the same frame, for when each comes on. */
+    shown(samples: ReadonlyArray<Pick<GraphicImageSample, "path" | "opacity">>, at: number) {
+      for (const { path, opacity = 1 } of samples) if (opacity > 0.5) pictures.set(path, Math.min(at, pictures.get(path) ?? Infinity));
+    },
+    /** When a mark that rests comes on and when it reaches the end of its words, once every frame has been seen. Undefined for one that is simply there with its picture. */
+    timed(mark: Mark): { from: number; to: number } | undefined {
+      if (!came) {
+        came = { starts: new Map(), wholes: new Map() };
+        for (const at of [...frames.keys()].sort((a, b) => b - a)) for (const m of frames.get(at)!) { came.starts.set(startOf(m), at); came.wholes.set(wholeOf(m), at); }
+      }
+      const from = came.starts.get(startOf(mark)), to = came.wholes.get(wholeOf(mark));
+      return from === undefined || to === undefined || (to - from <= SWEPT_SECONDS && from - (pictures.get(mark.path) ?? 0) <= WITH_PICTURE_SECONDS) ? undefined : { from, to };
+    },
     /** The place each rests in, and the ones whose start does while the rest is swept on. A few `sampled` frames say nothing of the time between them: a place seen on two of them is held. */
     list(duration: number, sampled = false): Mark[] {
       const times = [...frames.keys()].sort((a, b) => a - b), least = sampled ? 2 : 1, seconds = sampled ? 0 : Math.min(RESTS_SECONDS, duration / 2);
       // One frame says where a mark is, not whether it is still going.
       if (sampled && times.length === 1) return frames.get(times[0]!)!.map(mark => ({ ...mark, moving: true as const }));
       const whole = new Map<string, { mark: Mark; seconds: number; frames: number }>(), starts: typeof whole = new Map();
-      const startOf = ({ path, box: [left, top, , bottom] }: Mark) => [path, ...[left, top, bottom].map(n => n.toFixed(4))].join("|");
-      for (const [i, at] of times.entries()) for (const mark of frames.get(at)!) for (const [seen, key] of [[whole, `${startOf(mark)}|${mark.box[2].toFixed(4)}`], [starts, startOf(mark)]] as const) {
+      for (const [i, at] of times.entries()) for (const mark of frames.get(at)!) for (const [seen, key] of [[whole, wholeOf(mark)], [starts, startOf(mark)]] as const) {
         const known = seen.get(key);
         seen.set(key, { mark, seconds: (known?.seconds ?? 0) + (times[i + 1] ?? duration) - at, frames: (known?.frames ?? 0) + 1 });
       }
@@ -57,17 +76,26 @@ export interface OffMark {
   out?: { side: "left" | "right"; letters: number; end: number };
 }
 
-/** How a mark misses the words of `lines` under it. Undefined when it fits them, covers several lines, or is on none. Where it is `moving`, its end is nowhere yet. */
-export function offMark([left, top, right, bottom]: Box, lines: readonly StillLine[], moving = false): OffMark | undefined {
+/** The line a mark is on, in the pieces the reader found it in. Undefined when it covers several lines, or is on none. */
+function lineUnder([left, top, right, bottom]: Box, lines: readonly StillLine[]): { main: StillLine; row: StillLine[] } | undefined {
   const middle = ({ box: [, t, , b] }: StillLine) => (t + b) / 2;
   const shared = ({ box: [l, t, r, b] }: StillLine) => Math.max(0, Math.min(bottom, b) - Math.max(top, t)) * Math.max(0, Math.min(right, r) - Math.max(left, l));
   const main = lines.reduce<StillLine | undefined>((best, line) => shared(line) > (best ? shared(best) : 0) ? line : best, undefined);
   if (!main) return undefined;
-  const [, t, , b] = main.box, tall = b - t, mark = bottom - top;
+  const tall = main.box[3] - main.box[1], mark = bottom - top;
   // An underline has no height to compare, and a block over several lines is meant to run past their ends.
   if (mark < 0.4 * tall || mark > 2 * tall) return undefined;
-  // The reader can find a row in pieces.
-  const row = lines.filter(line => Math.abs(middle(line) - middle(main)) < 0.4 * tall).sort((x, y) => x.box[0] - y.box[0]);
+  return { main, row: lines.filter(line => Math.abs(middle(line) - middle(main)) < 0.4 * tall).sort((x, y) => x.box[0] - y.box[0]) };
+}
+/** The letters of a row between a mark's ends. */
+const lettersUnder = ([left, , right]: Box, row: readonly StillLine[]) => row.map(({ text, box: [l, , r], at }) =>
+  [...text].filter((_, i) => { const x = l + (at.length === text.length ? at[i]! : (i + 0.5) / text.length) * (r - l); return x >= left && x <= right; }).join("")).join(" ").trim();
+
+/** How a mark misses the words of `lines` under it. Undefined when it fits them, covers several lines, or is on none. Where it is `moving`, its end is nowhere yet. */
+export function offMark(box: Box, lines: readonly StillLine[], moving = false): OffMark | undefined {
+  const under = lineUnder(box, lines);
+  if (!under) return undefined;
+  const { main, row } = under, [left, top, right, bottom] = box, [, t, , b] = main.box, tall = b - t, mark = bottom - top;
   const words = row.flatMap(line => {
     const printed = [...line.text.matchAll(/[\p{L}\p{N}\p{M}]+/gu)], letter = (line.box[2] - line.box[0]) / line.text.length, margin = LETTERS_IN * letter;
     return wordPlaces(line).map(place => ({ ...place, letter, margin, line: line.box, word: printed.find(p => p[0].toLowerCase().startsWith(place.token))?.[0] ?? place.token }));
@@ -86,16 +114,16 @@ export function offMark([left, top, right, bottom]: Box, lines: readonly StillLi
   const ends = first && last && !moving ? [{ side: "left" as const, letters: (first.line[0] - left) / first.letter, end: first.line[0] }, { side: "right" as const, letters: (right - last.line[2]) / last.letter, end: last.line[2] }] : [];
   const out = ends.find((end, i) => end.letters > LETTERS_OUT && ends[1 - i]!.letters < 1);
   if (!edges.length && !misses && !out) return undefined;
-  const over = row.map(({ text, box: [l, , r], at }) => [...text].filter((_, i) => { const x = l + (at.length === text.length ? at[i]! : (i + 0.5) / text.length) * (r - l); return x >= left && x <= right; }).join("")).join(" ").trim();
-  return { over, edges, ...(misses && { row: { top: t, bottom: b, off } }), ...(out && { out }) };
+  return { over: lettersUnder(box, row), edges, ...(misses && { row: { top: t, bottom: b, off } }), ...(out && { out }) };
 }
 
+const round2 = (n: number) => Math.round(n * 100) / 100;
 /** Marks looked at, and notes given: a page with more off than this is out all over. */
 const MOST_MARKS = 24, MOST_NOTES = 4;
 
-/** Say which of a graphic's resting `marks` cut through a word, run on past the words or sit off their line, and where the words are. */
-export async function offMarkNotes(folder: string, marks: readonly Mark[], signal: AbortSignal, linesBetween: LinesBetween): Promise<PictureNotes> {
-  const notes: string[] = [], pictures = new Map<string, { path: string; on: Mark[] }>();
+/** Say which of a graphic's resting `marks` cut through a word, run on past the words or sit off their line, and where the words are. The `timed` ones come back with their words, for whoever knows when those are said. */
+export async function offMarkNotes(folder: string, marks: readonly Mark[], signal: AbortSignal, linesBetween: LinesBetween, timed?: (mark: Mark) => { from: number; to: number } | undefined): Promise<PictureNotes & { highlights?: GraphicHighlight[] }> {
+  const notes: string[] = [], highlights: GraphicHighlight[] = [], pictures = new Map<string, { path: string; on: Mark[] }>();
   for (const mark of marks.slice(0, MOST_MARKS)) {
     if (!pictures.has(mark.path)) pictures.set(mark.path, { path: mark.path, on: [] });
     pictures.get(mark.path)!.on.push(mark);
@@ -109,9 +137,11 @@ export async function offMarkNotes(folder: string, marks: readonly Mark[], signa
       if (last && top - last.bottom < near) last.bottom = Math.max(last.bottom, bottom);
       else stretches.push({ top, bottom });
     }
-    for (const { box, moving } of on) {
-      const { top, bottom } = stretches.find(s => s.top <= box[1] && s.bottom >= box[3])!;
-      const off = offMark(box, await linesBetween(file, size, Math.max(0, top), Math.min(1, bottom)), moving), key = box.map(told).join();
+    for (const mark of on) {
+      const { box, moving } = mark, { top, bottom } = stretches.find(s => s.top <= box[1] && s.bottom >= box[3])!, lines = await linesBetween(file, size, Math.max(0, top), Math.min(1, bottom));
+      const when = timed?.(mark), text = when && lettersUnder(box, lineUnder(box, lines)?.row ?? []);
+      if (when && text) highlights.push({ picture: basename(file), text, from: round2(when.from), to: round2(when.to) });
+      const off = offMark(box, lines, moving), key = box.map(told).join();
       if (!off || seen.has(key)) continue;
       seen.add(key);
       if (off.out) {
@@ -127,5 +157,5 @@ export async function offMarkNotes(folder: string, marks: readonly Mark[], signa
       notes.push(`The highlight over ${quote(off.over, 60)} in ${basename(file)} is off its words: ${said.join(", and ")}. These are fractions of the whole picture; screen_reading with \`picture\` and \`locate\` finds any words' place.`);
     }
   });
-  return { notes: notes.length > MOST_NOTES ? [...notes.slice(0, MOST_NOTES), `${notes.length - MOST_NOTES} more highlights are off their words the same way.`] : notes, ...(unread && { unread }) };
+  return { notes: notes.length > MOST_NOTES ? [...notes.slice(0, MOST_NOTES), `${notes.length - MOST_NOTES} more highlights are off their words the same way.`] : notes, ...(highlights.length && { highlights: highlights.sort((a, b) => a.from - b.from) }), ...(unread && { unread }) };
 }

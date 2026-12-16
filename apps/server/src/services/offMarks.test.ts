@@ -117,6 +117,25 @@ describe("restingMarks", () => {
   });
 });
 
+describe("when a mark comes on", () => {
+  const mark = (left: number, right: number, path = "/key/page.png") => ({ path, width: 1000, height: 500, box: [left, 0.5, right, 0.54] as [number, number, number, number] });
+  const shown = (path = "/key/page.png", opacity = 1) => ({ path, opacity });
+
+  it("gives the seconds one is swept over its words in, and leaves out one that is there with its picture", () => {
+    const marks = restingMarks();
+    // One picture is there from the start with a mark on it, and a second mark sweeps from 2 to 3 s. The other fades in at 4 s with its mark on.
+    for (let i = 60; i >= 0; i--) {
+      const at = i / 10;
+      marks.shown([shown(), shown("/key/other.png", at < 4 ? 0.2 : 1)], at);
+      marks.observe([mark(0.1, 0.2), ...(at >= 2 ? [mark(0.3, 0.3 + Math.min(1, at - 2 + 0.05) * 0.4)] : []), ...(at >= 4.1 ? [mark(0.1, 0.5, "/key/other.png")] : []), ...(at >= 5 ? [mark(0.6, 0.8, "/key/other.png")] : [])], at);
+    }
+    expect(marks.list(6).map(m => [m.path, m.box[0], marks.timed(m)])).toEqual([
+      ["/key/page.png", 0.1, undefined], ["/key/page.png", 0.3, { from: 2, to: 3 }],
+      ["/key/other.png", 0.1, undefined], ["/key/other.png", 0.6, { from: 5, to: 5 }],
+    ]);
+  });
+});
+
 describe("offMarkNotes", () => {
   const folder = mkdtempSync(join(tmpdir(), "scarlet-off-marks-"));
   afterEach(() => vi.restoreAllMocks());
@@ -135,6 +154,20 @@ describe("offMarkNotes", () => {
       expect(await notesOn([on(0.1, 0.47, 0.5), on(0.1, 0.47, 0.7)])).toEqual([]);
       // One that also goes through a word is told of that alone when what it runs over isn't nothing.
       expect(await notesOn([on(0.12, 0.47, 0.6)])).toEqual([expect.stringMatching(/is off its words: its left edge goes through “and” \([^)]*\)\. /)]);
+    } finally { rmSync(folder, { recursive: true, force: true }); }
+  });
+
+  it("gives the words under each timed mark with its seconds, whether or not it fits them", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "scarlet-off-marks-"));
+    try {
+      // Low enough to be read whole.
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=4000x300", "-frames:v", "1", join(folder, "page.png")]);
+      vi.spyOn(still, "stillText").mockResolvedValue({ width: 4000, height: 300, lines: [LINE] });
+      const on = (left: number, right: number, top = 0.5) => ({ path: "/key/page.png", width: 4000, height: 300, box: [left, top, right, top + 0.04] as [number, number, number, number] });
+      const signal = AbortSignal.timeout(20_000), fits = on(0.158, 0.247), cuts = on(0.13, 0.345), still_ = on(0.1, 0.4), beside = on(0.6, 0.8);
+      const { highlights } = await offMarkNotes(folder, [cuts, fits, still_, beside], signal, lineReader({} as Ctx, signal), mark => mark === still_ ? undefined : mark === cuts ? { from: 4.004, to: 5 } : { from: 1, to: 2.5 });
+      expect(highlights).toEqual([{ picture: "page.png", text: "RSA-1024,", from: 1, to: 2.5 }, { picture: "page.png", text: "ke RSA-1024, a 1024-B", from: 4, to: 5 }]);
+      expect((await offMarkNotes(folder, [fits], signal, lineReader({} as Ctx, signal))).highlights).toBeUndefined();
     } finally { rmSync(folder, { recursive: true, force: true }); }
   });
 

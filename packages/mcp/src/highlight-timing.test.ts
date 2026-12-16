@@ -1,0 +1,100 @@
+import { emptyTimeline, makeMediaClip, makeTrack, type MediaAsset, type MediaClip, type Timeline, type TranscriptWord } from "@scarlet/timeline";
+import { describe, expect, it, vi } from "vitest";
+import { highlightsAhead, laidAhead } from "./highlight-timing.js";
+
+/** Words said one after another from `at`. */
+const said = (text: string, at = 0, each = 0.5) => text.split(" ").map((word, i) => ({ text: word, start: at + i * each, end: at + (i + 1) * each }));
+const on = (text: string, from: number, to = from + 1.5, picture = "post.png") => ({ picture, text, from, to });
+const LINE = "I think that evidence is very thin.";
+// As a finished edit played it: the post came on, its highlight ran at once, and the line was read after “Jonas Nick from Blockstream says”.
+const words = [...said("Jonas Nick from Blockstream says", 16.6, 0.4), ...said("I think that evidence is very thin", 19.6, 0.35)];
+
+describe("highlightsAhead", () => {
+  it("says how far a highlight runs ahead of its words, and when they are said", () => {
+    expect(highlightsAhead([on(LINE, 18.3, 20)], words)).toEqual([
+      "The highlight in post.png reaches “I think that evidence is very thin.” at 18.3 s, 1.3 s before those words are said (19.6 to 22.1 s).",
+    ]);
+  });
+
+  it("puts the highlights of one picture in one note", () => {
+    const quote = ["decade-old policy is not quite the", "same thing as discovering a", "new way through the old cipher"];
+    const notes = highlightsAhead([...quote.map((text, i) => on(text, 7.6 + i * 2)), on(LINE, 18.3, 20, "other.png")], [...said(quote.join(" "), 11), ...words]);
+    expect(notes).toHaveLength(2);
+    expect(notes[0]).toMatch(/^Highlights in post\.png come on before their words are said: “decade-old policy is not quite the” at 7\.6 s \(said 11\.0 to 14\.0 s\), “same thing as discovering a” at 9\.6 s \(said 14\.0 to 16\.5 s\), “new way/);
+    expect(notes[1]).toMatch(/^The highlight in other\.png reaches /);
+  });
+
+  it("goes by when the sweep gets to the words read, where only a part of the line is", () => {
+    // “Technology (NIST)” ends the sentence before, and the voice begins at “post-quantum”, two seconds into a slow sweep.
+    const line = on("Technology NIST post-quantum cryptography standards to accelerate", 10, 14.5);
+    expect(highlightsAhead([line], said("post-quantum cryptography standards to accelerate", 11.4))).toEqual([]);
+    expect(highlightsAhead([line], said("post-quantum cryptography standards to accelerate", 14))).toEqual([
+      "The highlight in post.png reaches “post quantum cryptography standards to accelerate” at 11.1 s, 2.9 s before those words are said (14.0 to 16.5 s).",
+    ]);
+  });
+
+  it.each([
+    ["one timed by the voice", [on(LINE, 19.4)], words],
+    ["one that comes on once its words have begun", [on(LINE, 20.5)], words],
+    ["one that comes on as they end, and before they are said again", [on(LINE, 23)], [...words, ...said("I think that evidence is very thin", 26)]],
+    ["words nobody says", [on("Replies to this post are off", 2)], words],
+    ["a few of its words in another sentence", [on("what evidence is there that all of these keys are broken today", 18.3)], words],
+    ["words said long after", [on(LINE, 5)], words],
+    ["one on a word or two", [on("very thin", 18)], words],
+  ])("says nothing of %s", (_, highlights, heard) => expect(highlightsAhead(highlights, heard)).toEqual([]));
+});
+
+describe("laidAhead", () => {
+  const card = (graphic: Partial<NonNullable<MediaAsset["graphic"]>>) => [
+    { id: "camera", kind: "video", name: "Camera", duration: 900, hasAudio: true }, { id: "card", kind: "graphic", name: "Kobeissi", duration: 24, graphic: { source: "graphics/a/index.html", ...graphic } },
+  ] as MediaAsset[];
+  const media = card({ highlights: [on("decade-old policy is not quite the", 6, 7.5), on("same thing as discovering a", 9, 11.5)] });
+  /** The camera plays from 100 s of its recording, with the card over it from `at`. */
+  const laid = (at: number, change: Partial<MediaClip> = {}) => {
+    const tl = emptyTimeline("prj"), track = makeTrack("video", "Graphics");
+    tl.version = "saved";
+    tl.tracks[0]!.clips.push(makeMediaClip("camera", 100, 160, 0));
+    track.clips.push({ ...makeMediaClip("card", 0, 24, at), id: "card_clip", ...change });
+    tl.tracks.push(track);
+    return tl;
+  };
+  // Said from 16 s of the edit.
+  const spoken: TranscriptWord[] = said("decade-old policy is not quite the same thing as discovering a", 116);
+  const voice = (heard?: { words: TranscriptWord[]; covered: Array<{ start: number; end: number }> }) => ({ projectId: "prj", unread: vi.fn(), read: vi.fn(async () => spoken),
+    client: { dialogueVerbatimWords: vi.fn(async () => heard ?? { words: [], covered: [] }) } as never });
+  const ahead = (before: Timeline | null, after: Timeline, assets = media, v = voice()) => laidAhead(v, before, after, assets);
+
+  // Drawn for a card starting at 633.5 s and laid at 630, every line ran ahead of the voice (2026-12-16).
+  it("names the highlights of a card laid earlier than it was drawn for, and not of one laid where it was", async () => {
+    expect(await ahead(null, laid(10))).toEqual([]);
+    expect(await ahead(null, laid(6.5))).toEqual([{ clip: "card_clip", name: "Kobeissi", from: 6.5, to: 30.5,
+      notes: ["Highlights in post.png come on before their words are said: “decade-old policy is not quite the” at 6.0 s (said 9.5 to 12.5 s), “same thing as discovering a” at 9.0 s (said 12.5 to 15.0 s)."] }]);
+  });
+
+  it("goes by the part of the card that plays, and its speed", async () => {
+    // Its first 3.5 s left out, the card's words and highlights meet again.
+    expect(await ahead(null, laid(13.5, { sourceIn: 3.5 }))).toEqual([]);
+    expect(await ahead(null, laid(10, { sourceIn: 3.5 }))).toMatchObject([{ notes: [expect.stringContaining("at 6.0 s (said 9.5 to 12.5 s)")] }]);
+    // A highlight that comes on after the card has left, or in a card held still, isn't seen to come on.
+    expect(await ahead(null, laid(6.5, { sourceOut: 5.9 }))).toEqual([]);
+    expect(await ahead(null, laid(6.5, { freezeFrame: true }))).toEqual([]);
+  });
+
+  it("looks again when the words under a card moved, and says nothing of one this save left alone", async () => {
+    const before = laid(6.5), moved = laid(6.5);
+    expect(await ahead(before, laid(6.5))).toEqual([]);
+    moved.tracks[0]!.clips = [{ ...makeMediaClip("camera", 102, 160, 0), id: before.tracks[0]!.clips[0]!.id }];
+    expect(await ahead(before, moved)).toMatchObject([{ notes: [expect.stringContaining("(said 7.5 to 10.5 s)")] }]);
+  });
+
+  it("goes by the take that plays where the transcript has the line at one that doesn't", async () => {
+    const heard = voice({ words: said("decade-old policy is not quite the same thing as discovering a", 119.5), covered: [{ start: 100, end: 160 }] });
+    expect(await ahead(null, laid(10), media, heard)).toMatchObject([{ notes: [expect.stringContaining("(said 9.5 to 12.5 s)")] }]);
+  });
+
+  it("reads no words where no graphic has a highlight of its own", async () => {
+    const v = voice();
+    expect(await ahead(null, laid(6.5), card({}), v)).toEqual([]);
+    expect(v.read).not.toHaveBeenCalled();
+  });
+});

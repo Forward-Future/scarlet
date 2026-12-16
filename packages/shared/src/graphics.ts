@@ -145,6 +145,10 @@ const GraphicCheck = z.object({
   jpeg: z.string().optional(),
 });
 
+/** A highlight that comes on in its own time over a picture's words: which words, and the graphic's seconds it comes on and reaches their end. */
+export const GraphicHighlight = z.object({ picture: z.string(), text: z.string(), from: z.number(), to: z.number() });
+export type GraphicHighlight = z.infer<typeof GraphicHighlight>;
+
 export const GraphicRenderResponse = z.object({
   /** Sampled layout at project resolution, without adding media. */
   previewOnly: z.literal(true).optional(),
@@ -164,6 +168,7 @@ export const GraphicRenderResponse = z.object({
   checks: z.array(GraphicCheck),
   /** What of its text couldn't be read this time: how tall it is, so small words may go unsaid, or the lines of its pictures, so a crop that slices one or a highlight off its words may. */
   textUnread: z.array(z.enum(["height", "pictures"])).optional(),
+  highlights: z.array(GraphicHighlight).optional(),
   keepClear: GraphicRenderRequest.shape.keepClear,
   /** Timeline seconds the checks were laid over, when there was a picture there. */
   checkAt: z.number().optional(),

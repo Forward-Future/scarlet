@@ -43,6 +43,7 @@ import type { RecordingAreas } from "./show-area.js";
 import { CAMERA_MOTION_NEXT, newCameraMotions, type CameraMotionIssue } from "./camera-motion.js";
 import { computeFramingPlan, FramingSpecSchema, type PlanFramingDeps } from "./framing-plan.js";
 import { clearanceOption, type CameraCheck } from "./graphic-clearance.js";
+import { DRAWN_AHEAD_NEXT, drawnAhead } from "./highlight-timing.js";
 import { graphicChecks, visualWords } from "./visual-cues.js";
 import { round3 } from "./analysis.js";
 import { percentBox } from "./mcp-schema.js";
@@ -203,6 +204,8 @@ export function registerGraphics(deps: GraphicsDeps) {
   // Retain only the geometry across a queued render, never the pictures or timeline.
   const queuedChecks = new Map<string, CameraCheck>();
   const queuedShots = new Map<string, ShotCheck>();
+  /** Queued drawings whose place in the video was given. */
+  const queuedPlaces = new Set<string>();
   const planDeps: PlanFramingDeps = {
     client, projectId: deps.projectId,
     recordingAreas: deps.recordingAreas ?? (async () => undefined),
@@ -360,6 +363,7 @@ export function registerGraphics(deps: GraphicsDeps) {
       let outcome;
       let camera = jobId ? queuedChecks.get(jobId) : undefined;
       let shotCheck = jobId ? queuedShots.get(jobId) : undefined;
+      let placed = !!jobId && queuedPlaces.has(jobId);
       let previewCameraMotion: CameraMotionIssue[] = [];
       if (jobId) {
         if (args.previewOnly !== undefined || args.background !== undefined || html !== undefined || path !== undefined || styleGuideId !== undefined || graphicId !== undefined || basedOn !== undefined || framing !== undefined || keepClear !== undefined || shot !== undefined) {
@@ -420,6 +424,7 @@ export function registerGraphics(deps: GraphicsDeps) {
             previewCameraMotion = newCameraMotions(base, applyOps(base, plan.ops), project.media, project.settings);
           } catch { /* ignore invalid preview ops */ }
         }
+        placed = checkAt !== undefined;
         const context = deps.task?.context;
         const playhead = context && !context.mediaId ? context.time : undefined;
         // The shot puts its card in place once it is drawn. Over the video without that, a layout check showed it where it won't be (2026-12-15).
@@ -449,6 +454,10 @@ export function registerGraphics(deps: GraphicsDeps) {
           if (queuedShots.size >= 32) queuedShots.delete(queuedShots.keys().next().value!);
           queuedShots.set(outcome.jobId, shotCheck);
         }
+        if (placed && !jobId) {
+          if (queuedPlaces.size >= 32) queuedPlaces.delete(queuedPlaces.values().next().value!);
+          queuedPlaces.add(outcome.jobId);
+        }
         notePreparing();
         const detail = outcome.status === "queued"
           ? `Queued for graphic rendering (#${outcome.queuePosition} in line; ${outcome.elapsedSeconds} s elapsed).`
@@ -458,7 +467,7 @@ export function registerGraphics(deps: GraphicsDeps) {
           next: `${detail} No work was lost and it continues on the server. Carry on with other work, then call graphic_render with { jobId: ${JSON.stringify(outcome.jobId)} } to collect the finished graphic.`,
         });
       }
-      if (jobId) { queuedChecks.delete(jobId); queuedShots.delete(jobId); }
+      if (jobId) { queuedChecks.delete(jobId); queuedShots.delete(jobId); queuedPlaces.delete(jobId); }
       const result = outcome;
       // In a shot the picture has its own place and move, so its box on its own page says nothing of where it lands.
       const checks = result.checks.map(({ jpeg: _jpeg, backgroundJpeg: _background, ...c }) => shotCheck
@@ -474,6 +483,13 @@ export function registerGraphics(deps: GraphicsDeps) {
           const words = await visualWords(tl, [{ from, to: from + result.duration }], deps.session.transcriptWords);
           return words.length ? { version, ...graphicChecks(words, from, result.duration, checks.map(c => c.time)) } : undefined;
         }).catch(() => undefined) : undefined;
+      // Laid over the playhead for want of a place, its highlights have no words to follow yet.
+      if (placed && version && from !== undefined && result.highlights?.length) {
+        const unread = (err: unknown) => deps.errors?.unavailableOnce?.("the words said under a graphic's highlights", err);
+        const ahead = await deps.session.peekTimeline(version).then(tl => drawnAhead({ client, projectId: deps.projectId, read: deps.session.transcriptWords, unread }, tl, from, result.duration, result.highlights!))
+          .catch((err: unknown) => { unread(err); return []; });
+        if (ahead.length) problems.push(...ahead.slice(0, -1), `${ahead.at(-1)} ${DRAWN_AHEAD_NEXT}`);
+      }
       const alternative = camera && result.media && !result.media.graphic?.fullFrame && overlap.length
         ? clearanceOption(camera, result) : undefined;
       const extra: ToolResult["content"] = shotCheck && result.media ? await shotPictures(shotCheck, result.media.id, checks.map(c => c.time), problems) : [];

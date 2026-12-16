@@ -409,6 +409,43 @@ describe("graphic_render", () => {
     expect(blind.narration).toMatchObject({ version: "preview", during: "Costs", after: "less" });
   });
 
+  it("says a highlight runs ahead of the voice, by the words as they are really said on that cut", async () => {
+    const tl = emptyTimeline("prj_1");
+    tl.version = "preview";
+    tl.tracks[0]!.clips.push(makeMediaClip("speaker", 100, 130, 40));
+    const spoken = (from: number) => "I think that evidence is very thin".split(" ").map((text, i) => ({ text, start: from + i * 0.3, end: from + (i + 1) * 0.3 }));
+    routes["POST /projects/prj_1/graphics"] = () => renderResult({ checkAt: 42, checkVersion: "preview", duration: 10, highlights: [{ picture: "post.png", text: "I think that evidence is very thin.", from: 3, to: 5 }] });
+    routes["GET /projects/prj_1/timeline"] = () => ({ timeline: tl });
+    // The transcript has the line where it was first begun, at 105.2: 3.2 s into the graphic. The take that plays is read word for word at 108.
+    routes["GET /projects/prj_1/media/speaker/transcript"] = () => ({ id: "words", mediaId: "speaker", segments: [{ id: "line", start: 105.2, end: 107.3, text: "…", words: spoken(105.2) }] });
+    const card = async (at: Record<string, unknown> = { checkAt: 42 }) => firstJson(await call(await connect(), "graphic_render", { html: "<p>Post</p>", duration: 10, ...at })).problems;
+    routes["POST /projects/prj_1/dialogue-verbatim"] = () => ({ words: [], covered: [] });
+    expect(await card()).toBeUndefined();
+    routes["POST /projects/prj_1/dialogue-verbatim"] = () => ({ words: spoken(108), covered: [{ start: 100, end: 130 }] });
+    expect(await card()).toEqual(["The highlight in post.png reaches “I think that evidence is very thin.” at 3.0 s, 3.0 s before those words are said (6.0 to 8.1 s)."
+      + " Seconds are the graphic's own. screen_reading with `picture` gives each line's place and its times by the voice."]);
+    // Drawn with no place given, it is shown over the playhead, whose words aren't its own.
+    expect(await card({})).toBeUndefined();
+  });
+
+  it("knows the place a queued drawing was given when it is collected", async () => {
+    const tl = emptyTimeline("prj_1");
+    tl.version = "preview";
+    tl.tracks[0]!.clips.push(makeMediaClip("speaker", 100, 130, 40));
+    const spoken = "I think that evidence is very thin".split(" ").map((text, i) => ({ text, start: 108 + i * 0.3, end: 108.3 + i * 0.3 }));
+    routes["GET /projects/prj_1/timeline"] = () => ({ timeline: tl });
+    routes["GET /projects/prj_1/media/speaker/transcript"] = () => ({ id: "words", mediaId: "speaker", segments: [{ id: "line", start: 108, end: 110.1, text: "…", words: spoken }] });
+    routes["POST /projects/prj_1/dialogue-verbatim"] = () => ({ words: [], covered: [] });
+    const c = await connect(), collected = async (jobId: string, at: Record<string, unknown>) => {
+      routes["POST /projects/prj_1/graphics"] = () => ({ jobId, status: "rendering", elapsedSeconds: 1 });
+      routes[`GET /projects/prj_1/graphics/jobs/${jobId}`] = () => renderResult({ checkAt: 42, checkVersion: "preview", duration: 10, highlights: [{ picture: "post.png", text: "I think that evidence is very thin.", from: 3, to: 5 }] });
+      expect(firstJson(await call(c, "graphic_render", { html: "<p>Post</p>", duration: 10, ...at })).jobId).toBe(jobId);
+      return firstJson(await call(c, "graphic_render", { jobId })).problems;
+    };
+    expect(await collected("job_a", { checkAt: 42 })).toEqual([expect.stringContaining("3.0 s before those words are said")]);
+    expect(await collected("job_b", {})).toBeUndefined();
+  });
+
   it("draws a page sent as html, aims checks at the editor's playhead, and reports what was added with its check pictures", async () => {
     let form: FormData | undefined;
     routes["POST /projects/prj_1/graphics"] = init => { form = init?.body as FormData; return renderResult({ problems: ["Image failed: a.png"], checkAt: 12 }); };

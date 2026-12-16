@@ -1186,6 +1186,36 @@ describe("timeline_framing", () => {
     } finally { await c.close(); }
   });
 
+  it("says which highlights run ahead of the voice where their graphic is laid", async () => {
+    const line = "I think that evidence is very thin", highlights = [{ picture: "post.png", text: `${line}.`, from: 5, to: 7 }];
+    mock.state.project.media.push({ id: "post", kind: "graphic", name: "Post", path: "post.mov", duration: 12, hasAudio: false, graphic: { source: "graphics/post/index.html", highlights } });
+    // The line is said from 8 s of the recording, which plays from the start of the edit.
+    mock.state.transcripts = { m1: { id: "t1", mediaId: "m1", segments: [{ id: "s1", start: 8, end: 10.1, text: line, words: line.split(" ").map((text, i) => ({ text, start: 8 + i * 0.3, end: 8.3 + i * 0.3 })) }] } };
+    mock.state.timeline = { ...mock.state.timeline, version: "cut", tracks: [{ id: "v1", kind: "video", name: "Camera", muted: false, hidden: false, clips: [makeMediaClip("m1", 0, 30, 0, { id: "cam" })] }] };
+    const others = mock.state.extra!;
+    let rev = 0;
+    mock.state.extra = (req, res) => {
+      if (req.method !== "POST" || req.path !== "/projects/prj_test/changes") return others(req, res);
+      const version = `laid_${++rev}`;
+      mock.state.timeline = { ...applyOps(mock.state.timeline!, (req.body as { ops: Parameters<typeof applyOps>[1] }).ops), version };
+      return reply(res, { change: { id: version, fromVersion: "cut", toVersion: version, state: "approved", ranges: [] } });
+    };
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      const save = async (ops: unknown[]) => JSON.parse(textOf(await ok(c, "timeline_propose", { ops, description: "Showed the post", reason: "It is read aloud." })).split("\n")[0]!);
+      const early = await save([{ op: "addTrack", track: { id: "cards", kind: "video", name: "Cards", clips: [] } },
+        { op: "addClip", trackId: "cards", clip: { id: "card", kind: "media", mediaId: "post", sourceIn: 0, sourceOut: 12, timelineIn: 0, volume: 0 } }]);
+      expect(early.highlightsAhead).toEqual([{ clip: "card", name: "Post", from: 0, to: 12,
+        notes: ["The highlight in post.png reaches “I think that evidence is very thin.” at 5.0 s, 3.0 s before those words are said (8.0 to 10.1 s)."] }]);
+      expect(early.highlightsAheadNext).toContain("The seconds in `notes` are the graphic's own");
+      // Moved to where it was drawn for, it follows the voice.
+      const moved = await save([{ op: "updateClip", clipId: "card", patch: { timelineIn: 3 } }]);
+      expect(moved.visualCues.inserts).toMatchObject([{ name: "Post", from: 3 }]);
+      expect(moved).not.toHaveProperty("highlightsAhead");
+    } finally { mock.state.extra = others; await c.close(); }
+  });
+
   it("samples opening, midpoint and ending frames of a silent demo even when no transcript words are nearby", async () => {
     mock.state.project.media.push({ id: "demo_vid", kind: "video", name: "App demo", path: "demo.mp4", duration: 10, hasAudio: false });
     mock.state.transcripts = {};
