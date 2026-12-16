@@ -1,5 +1,6 @@
 import { clipEnd, timelineToSource, Transform as TransformSchema, type MediaAsset, type MediaClip, type Timeline, type Transform, type TransformKeyframe } from "@scarlet/timeline";
 import { round2, round3 } from "./analysis.js";
+import { isOpaqueAsset } from "./brief-pictures.js";
 import { clipFramingKey, isClipFramed, pictureBox, type Box } from "./framing.js";
 
 /** A clip an edit added that plays its recording full frame, beside a clip of the same recording that is framed. */
@@ -377,6 +378,36 @@ export function edgeMoments(before: Timeline | null, after: Timeline, media: rea
     for (const list of lists) if (list[round] && picked.length < EDGE_MOMENTS) picked.push(list[round]!);
   }
   return picked.sort((a, b) => a.at - b.at);
+}
+
+/** A picture that leaves no more than this share of the video bare on any side is meant to fill it. */
+const FILLS = 0.03;
+
+/**
+ * The edit with nothing laid over its picture at `at`: no caption, title or card, and no smaller picture where another
+ * fills the video behind it. Undefined when nothing is laid there. A card a little in from the side of the frame leaves a
+ * band of the picture behind it there, and five shots of a pass were told of a strip along the speaker's own picture,
+ * with advice to scale it up (2026-12-16).
+ */
+export function pictureAlone(timeline: Timeline, media: readonly MediaAsset[], at: number, canvas: { width: number; height: number }): Timeline | undefined {
+  const assets = new Map(media.map(m => [m.id, m]));
+  let filled = false, laid = false;
+  const tracks = timeline.tracks.map(track => {
+    if (track.kind === "audio" || track.hidden) return track;
+    const clips = track.clips.filter(clip => {
+      if (clip.enabled === false || clip.timelineIn > at || clipEnd(clip) <= at || clip.kind === "color") return true;
+      const asset = clip.kind === "media" ? assets.get(clip.mediaId) : undefined;
+      if (clip.kind === "media" && isOpaqueAsset(asset)) {
+        const [left, top, right, bottom] = pictureBox(clip, at - clip.timelineIn, { width: asset.width || canvas.width, height: asset.height || canvas.height }, canvas);
+        const fills = Math.max(left, top, 1 - right, 1 - bottom) <= FILLS && clip.opacity >= 1 && !clip.mask && !clip.transform?.rotation;
+        if (fills || !filled) { filled ||= fills; return true; }
+      }
+      laid = true;
+      return false;
+    });
+    return clips.length === track.clips.length ? track : { ...track, clips };
+  });
+  return laid ? { ...timeline, tracks } as Timeline : undefined;
 }
 
 /** A picture whose drawn frame has a flat strip along an edge, unlike the picture inside it. */

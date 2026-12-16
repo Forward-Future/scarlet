@@ -3,9 +3,10 @@ import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
-import { audition, auditionEdit, auditionRange, soundPicture, contactSheet, cropPicture, renderTimelineFrame, renderTimelineFrameFFmpeg, renderTimelineFramesFFmpeg, timelineEdgeStrips, fileInDirectoryAsync, hasLoudnessEffects, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveLoudness, resolveMediaFileAsync, reviewWindow, screenFrameSize, segmentKey, snapRange, watchClip, WatchClipTooLargeError, type WatchClipOptions, type HeardAudio, type PictureActivity } from "@scarlet/render";
+import { audition, auditionEdit, auditionRange, soundPicture, contactSheet, cropPicture, renderTimelineFrame, renderTimelineFrameFFmpeg, renderTimelineFramesFFmpeg, timelineEdgeStrips, fileInDirectoryAsync, hasLoudnessEffects, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveLoudness, resolveMediaFileAsync, reviewWindow, screenFrameSize, segmentKey, snapRange, watchClip, WatchClipTooLargeError, type WatchClipOptions, type HeardAudio, type PictureActivity, type EdgeSide } from "@scarlet/render";
 import { AcousticWordsRequest, EditAudioRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, PictureInspectionRequest, TimelineEdgesRequest, TimelineTextRequest, SourceAudioRequest, WatchClipRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, SCENE_SHEET_SECONDS, type CutEvent, type EditAudioResult, type WatchClipResult, type InspectionResult, type InspectionWindow, type PictureActivityWindow, type TimelineEdgesResult, type TimelineTextLine, type TimelineTextResult } from "@scarlet/shared";
 import { applyOps, clipEnd, diffTimelines, timelineDuration, TimelineOp, type MediaAsset, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { pictureAlone } from "@scarlet/mcp";
 import type { AppEnv } from "../auth.js";
 import { ffmpeg } from "../render/ffmpeg.js";
 import type { Ctx } from "../context.js";
@@ -339,6 +340,8 @@ export function inspectionRoutes(ctx: Ctx) {
     return c.json({ pictures: asked.map(({ time, key }) => ({ time, lines: found.get(key)! })) } satisfies TimelineTextResult);
   });
 
+  /** A strip no deeper than this share of the video is a line, not a gap someone left on purpose. */
+  const THIN_LINE = 0.004;
   // Moments of a saved version drawn at the video's own size, read for flat strips along their edges: a line a pixel
   // or two thin that a picture leaves, which a smaller picture would blur away.
   r.post("/projects/:id/timeline-edges", async c => {
@@ -346,7 +349,7 @@ export function inspectionRoutes(ctx: Ctx) {
     const id = c.req.param("id");
     const project = resolveBranchProject(ctx, id, branchForAttempt(ctx, id, requestAttempt(c.req.raw)));
     const timeline = resolveTimeline(ctx, project, body.version);
-    const { fps } = project.settings, duration = timelineDuration(timeline);
+    const { fps, width, height } = project.settings, duration = timelineDuration(timeline);
     const root = ctx.paths.media(project.id);
     const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
     const chromePath = ctx.options.env?.SCARLET_CHROME || undefined;
@@ -356,10 +359,18 @@ export function inspectionRoutes(ctx: Ctx) {
       const frame = Math.min(Math.max(0, Math.ceil(duration * fps - 1e-6) - 1), Math.floor(asked * fps + 1e-6));
       const range = { start: frame / fps, end: (frame + 1) / fps };
       const lutRoots = ctx.paths.lutRoots;
-      const sides = await ctx.track(lane.run(signal =>
-        timelineEdgeStrips(project, timeline, range, root, signal, { nativeFrames, pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs, chromePath })
+      const read = (edit: Timeline) => ctx.track(lane.run(signal =>
+        timelineEdgeStrips(project, edit, range, root, signal, { nativeFrames, pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs, chromePath })
           .catch(error => { signal.throwIfAborted(); ctx.log(`[inspection] reading the edges at ${range.start.toFixed(2)} s from the originals: ${(error as Error).message}`);
-            return timelineEdgeStrips(project, timeline, range, root, signal, { lutRoots, fontDirs, chromePath }); }), { signal, composite: project.settings }), project.id);
+            return timelineEdgeStrips(project, edit, range, root, signal, { lutRoots, fontDirs, chromePath }); }), { signal, composite: project.settings }), project.id);
+      const sides = await read(timeline);
+      // A deeper one may be the gap beside a card laid near the edge, so the picture is read again without the card.
+      const deep = (Object.keys(sides) as EdgeSide[]).filter(side => sides[side]! > THIN_LINE * (side === "left" || side === "right" ? width : height));
+      const alone = deep.length ? pictureAlone(timeline, project.media, range.start, project.settings) : undefined;
+      if (alone) {
+        const own = await read(alone);
+        for (const side of deep) if (own[side] === undefined) delete sides[side]; else sides[side] = own[side];
+      }
       return { time: asked, sides };
     }));
     return c.json({ frames } satisfies TimelineEdgesResult);

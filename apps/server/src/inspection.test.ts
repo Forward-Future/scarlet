@@ -8,7 +8,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { createScarletMcpServer } from "@scarlet/mcp";
 import { contactSheet, extractFrame, makeProxy, probeMedia, PREVIEW_COPY_ACTIVITY_THRESHOLD, renderTimelineFrame, resolveFfmpeg, runCapture, spawnStats, UNLABELLED_SHEET } from "@scarlet/render";
 import { ScarletClient, type InspectionResult } from "@scarlet/shared";
-import { applyOps, createProject, emptyTimeline, makeMediaClip, timelineFromKeepRanges } from "@scarlet/timeline";
+import { applyOps, createProject, emptyTimeline, makeMediaClip, timelineFromKeepRanges, type MediaAsset } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "./app.js";
 import { accessToken, localUser } from "./auth.js";
 import { proposeChange } from "./services/changes.js";
@@ -1109,4 +1109,35 @@ it("reads the strip a crop a hair off the video's shape leaves along the edge of
     expect(Math.max(...Object.values(sides))).toBeLessThanOrEqual(3);
   }
   expect((await client.timelineEdges(id, { version: version({ cropTop: 0.01, scale: 1.02 }), times: [0.5] })).frames).toEqual([{ time: 0.5, sides: {} }]);
+}, 20000);
+
+it("doesn't take the gap beside a card for a strip along the picture behind it", async () => {
+  const { ctx } = workspace;
+  const { id } = ctx.repos.projects.insert(createProject("Cards", { width: 640, height: 360, fps: 25 }));
+  ctx.paths.ensureProject(id);
+  const make = async (name: string, ...args: string[]) => {
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", ...args, join(ctx.paths.media(id), name)]);
+    return name;
+  };
+  const still = ["-frames:v", "1"], size = { width: 640, height: 360 };
+  const put = (id_: string, path: string, more: object) => ctx.repos.projects.putMedia(id, { id: id_, name: id_, path, ...size, ...more } as MediaAsset, "ready");
+  put("room", await make("room.mp4", "color=c=0x181818:s=640x360:r=25:d=2", "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p"), { kind: "video", hasAudio: false, duration: 2, fps: 25 });
+  // A white card 14 px in from the left, with nothing around it, and the same card as a photo of its own.
+  put("card", await make("card.png", "color=c=black@0:s=640x360,format=rgba,drawbox=x=14:y=40:w=240:h=280:color=white@1:t=fill:replace=1", ...still), { kind: "graphic", hasAlpha: true, duration: 2, graphic: { source: "card.html", opaqueShare: 0.29 } });
+  put("photo", await make("photo.png", "color=c=white:s=240x280", ...still), { kind: "image", hasAlpha: false, width: 240, height: 280 });
+  const version = (over: string, transform: Record<string, number> = {}, room: Record<string, number> = {}) => {
+    const place = (t: Record<string, number>) => ({ x: 0, y: 0, scale: 1, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, ...t });
+    const tl = applyOps(emptyTimeline(id), [
+      { op: "addTrack", track: { id: "cards", kind: "video", name: "Cards", clips: [] } },
+      { op: "addClip", trackId: "v1", clip: makeMediaClip("room", 0, 2, 0, { id: "r", transform: place(room) }) },
+      { op: "addClip", trackId: "cards", clip: makeMediaClip(over, 0, 2, 0, { id: "c", transform: place(transform) }) },
+    ] as never);
+    return storeVersion(ctx, id, tl, { parent: null }).version;
+  };
+  const sides = async (v: string) => (await client.timelineEdges(id, { version: v, times: [0.5] })).frames[0]!.sides;
+  expect(await sides(version("card"))).toEqual({});
+  // Its box runs from 14 px in to 254.
+  expect(await sides(version("photo", { x: -0.291, scale: 0.778 }))).toEqual({});
+  // Flush but for a line of the room, the card still leaves one, and so does a picture that ends short of the edge under it.
+  expect(await sides(version("card", { x: -0.02 }))).toEqual({ left: expect.any(Number) });
 }, 20000);
