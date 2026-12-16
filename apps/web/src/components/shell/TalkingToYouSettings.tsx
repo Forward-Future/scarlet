@@ -27,7 +27,7 @@ export function TalkingToYouSettings() {
           <span className="transcription-glyph"><Icon name="chat" size={22} /></span>
           <div>
             <h2 id="talking-to-you-heading">Talking to you</h2>
-            <p>How Scarlet writes to you, in every project and with any model. How it cuts and frames goes in your skills.</p>
+            <p>Set the tone for replies across all projects and models. Put editing preferences in Skills.</p>
           </div>
         </div>
       </div>

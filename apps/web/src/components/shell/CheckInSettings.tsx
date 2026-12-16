@@ -30,7 +30,7 @@ export function CheckInSettings() {
         </div>
       </div>
       {/* What Scarlet asks the editor to check at this step, and where those cuts are meanwhile. */}
-      <p className="transcription-status text-muted">Scarlet asks you about {CHECK_IN_KINDS[value]}. Those cuts are already in the video and wait in Needs review until you keep them.</p>
+      <p className="transcription-status text-muted">Scarlet flags {CHECK_IN_KINDS[value]}. Flagged cuts are already applied and stay in Needs review until you keep them.</p>
       {error && <InlineError>{error}</InlineError>}
     </section>
   );

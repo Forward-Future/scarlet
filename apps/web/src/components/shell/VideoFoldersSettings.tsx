@@ -168,7 +168,7 @@ export function VideoFoldersSettings() {
           <span className="transcription-glyph"><Icon name="folder" size={20} /></span>
           <div>
             <h2 id="video-folders-heading">Video folders</h2>
-            <p>Folders on this computer whose videos appear when selecting footage from your other computers.</p>
+            <p>Choose which folders share videos with your linked computers.</p>
           </div>
         </div>
         {isDesktop() && (

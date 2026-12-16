@@ -414,7 +414,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
           <div id="transcription-language" className="flex flex-col gap-3 pb-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
             <div className="min-w-0">
               <label className="block text-[13px] font-medium text-fg" htmlFor="tr-lang">Transcription language</label>
-              <p className="mt-0.5 text-[12px] text-muted">Auto-detect works for most videos. Pick a language if transcription guesses wrong.</p>
+              <p className="mt-0.5 text-[12px] text-muted">Choose a language if Auto-detect gets it wrong.</p>
             </div>
             <div className="sm:w-48 shrink-0">
               <PreferenceSelect
@@ -430,7 +430,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
           <div id="hardware-acceleration" className="flex items-center justify-between gap-4 pt-3.5 not-last:pb-3.5">
             <div className="min-w-0">
               <div className="text-[13px] font-medium text-fg">Hardware acceleration</div>
-              <p className="mt-0.5 text-[12px] text-muted">Use graphics hardware for faster previews and exports. Turn off if video looks glitchy.</p>
+              <p className="mt-0.5 text-[12px] text-muted">Speed up previews and exports. Turn off if you see glitches.</p>
             </div>
             <Toggle
               checked={rd.hwaccel !== "none"}

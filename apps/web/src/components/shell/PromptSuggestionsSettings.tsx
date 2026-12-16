@@ -11,7 +11,7 @@ export function PromptSuggestionsSettings() {
           <span className="transcription-glyph"><Icon name="pencil" size={22} /></span>
           <div>
             <h2 id="prompt-suggestions-heading">Prompt suggestions</h2>
-            <p>After replying, Scarlet can suggest your next message. Press Tab to use it or type your own.</p>
+            <p>Press Tab to fill in a suggested reply, or start typing to dismiss it.</p>
           </div>
         </div>
         <Toggle checked={value} disabled={busy} label="Prompt suggestions" onChange={next => void choose(next)} />

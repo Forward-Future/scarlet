@@ -871,9 +871,9 @@
   .settings-page [data-settings-match] { animation: settings-match 1.8s ease-out forwards; }
   @keyframes settings-match { 55% { outline-color: rgb(255 255 255 / 45%); } to { outline-color: transparent; } }
 }
-.settings-nav { display: flex; flex-direction: column; gap: 14px; }
+.settings-nav { --group-gap: 10px; display: flex; flex-direction: column; gap: var(--group-gap); }
 .settings-nav-group { display: flex; flex-direction: column; gap: 1px; }
-.settings-nav-group + .settings-nav-group { padding-top: 14px; border-top: 1px solid var(--color-seam); }
+.settings-nav-group + .settings-nav-group { padding-top: var(--group-gap); border-top: 1px solid var(--color-seam); }
 .settings-nav a {
   display: flex;
   align-items: center;
@@ -885,6 +885,12 @@
   font-size: 13px;
   color: var(--color-muted);
 }
+/* Keep the last sections in reach at the minimum window height. */
+@media (max-height: 720px) {
+  .settings-sidebar-body { padding-bottom: 10px; }
+  .settings-sidebar-head { padding-bottom: 12px; }
+  .settings-nav { --group-gap: 6px; }
+}
 .settings-nav a:hover { color: var(--color-fg); background: var(--color-hi-dim); }
 .settings-nav a[aria-current="page"] { color: var(--color-fg); background: var(--color-raised); }
 .settings-nav-dot { flex: none; width: 6px; height: 6px; border-radius: 999px; background: var(--color-warn); }
@@ -895,11 +901,7 @@
 .settings-scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
 .settings-page { max-width: 860px; }
 .settings-page[data-section="style-guides"] { max-width: 1050px; }
-.settings-page:is([data-section="style-guides"], [data-section="tools"], [data-section="learn"]) .page-heading {
-  gap: 12px;
-  margin-bottom: 14px;
-}
-.settings-page .page-heading { align-items: center; }
+.settings-page .page-heading { align-items: center; gap: 12px; margin-bottom: 16px; }
 .settings-section-title { font-size: clamp(24px, 2.4vw, 32px); line-height: 1.13; font-weight: 600; letter-spacing: -.028em; }
 /* macOS: scrollable pages (Projects, Settings, project fallbacks) scroll under a fixed 54px strip matching the rest of
    the app's headers, so the window always moves from its top edge even once the heading has scrolled away, and scrolled
@@ -1005,7 +1007,7 @@
   .card:not(dialog, .card .card, .skill-list, .ffmpeg-banner) {
     position: relative;
     margin-inline: -20px;
-    padding-block: 22px;
+    padding-block: 18px;
     border: none;
     border-radius: 0;
     background: none;
@@ -1018,7 +1020,7 @@
   .shortcuts-card-head { padding-top: 0; }
   .shortcuts-footer { padding-bottom: 0; background: none; }
   .usage-band { margin-inline: 20px; padding: 0; }
-  .usage-band + .usage-band { margin-top: 22px; padding-top: 22px; }
+  .usage-band + .usage-band { margin-top: 18px; padding-top: 18px; }
   .usage-dev-summary { margin-inline: 12px; padding: 4px 8px; border-radius: 6px; }
   .usage-dev-body { margin: 12px 20px 0; padding: 12px 0 0; }
 }
@@ -1034,6 +1036,7 @@
   > :not(:first-child, dialog, fieldset), > fieldset > :not(:first-child, dialog) { grid-column: 2; min-width: 0; margin: 0; }
 }
 .settings-page .transcription-heading { gap: 14px; }
+.settings-page .learning-preferences .transcription-header { grid-template-columns: minmax(0, 1fr) auto; }
 /* Beside a title and two lines or more, the icon stays level with the title's block instead of floating halfway down. */
 .settings-page .transcription-heading:has(p) { align-items: flex-start; }
 .settings-page .transcription-heading:has(p) > .transcription-glyph { margin-top: 7px; }
