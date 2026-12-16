@@ -6982,7 +6982,7 @@ it("closes a 1–3 frame sliver against an earlier join unless kept, while prese
   expect(afterJoin?.[1]).toBeCloseTo(15 - 1 / fps, 9);
   // The move is the engine's, for safety, and the save says what it moved and why (rule 6).
   expect(snapped.slivers).toEqual([{ asked: { start: 10.01, end: 10.5 }, saved: { start: 10, end: expect.closeTo(10.5, 1) },
-    why: expect.stringMatching(/^Its start moved \d+ ms earlier onto the join at 10 s/) }]);
+    why: expect.stringMatching(/^Its start moved \d+ ms earlier onto the join at 10\.00 s/) }]);
 
   // A cut starting 4+ frames (5.14 -> 5 frames after 5) past an earlier join preserves the picture between them.
   const three = await cut(snapped.version, 12, 13);
