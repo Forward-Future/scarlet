@@ -24,6 +24,7 @@ import { audioWorker } from "./audioWorker.js";
 export interface WhisperRequest {
   /** How the helper is started (`--serve` and the options every reading shares): one serves only requests that would start it the same way. */
   binary: string;
+  cudaDevice?: string;
   args: string[];
   wav: string;
   /** whisper-cli writes `out`.json, as with `-of out`. */
@@ -115,9 +116,11 @@ function finish(helper: Helper, job: Job, settle: () => void) {
   armIdle(helper);
 }
 
-function start(request: Pick<WhisperRequest, "binary" | "args" | "log">, key: string, background: boolean): Helper {
+function start(request: Pick<WhisperRequest, "binary" | "args" | "log" | "cudaDevice">, key: string, background: boolean): Helper {
   const { binary, args } = request;
-  const child = spawn(binary, args, { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(binary, args, {
+    env: request.cudaDevice ? { ...process.env, CUDA_VISIBLE_DEVICES: request.cudaDevice } : undefined,
+    windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   const helper: Helper = { key, child, named: `the Whisper helper${child.pid !== undefined ? ` (pid ${child.pid})` : ""}`, errors: "",
     log: request.log, startedAt: Date.now() };
   helpers.add(helper);
@@ -192,7 +195,7 @@ function start(request: Pick<WhisperRequest, "binary" | "args" | "log">, key: st
 function send(job: Job) {
   const { request } = job;
   const background = !!job.background;
-  const started = [request.binary, ...request.args].join("\0");
+  const started = [request.binary, request.cudaDevice ?? "", ...request.args].join("\0");
   const key = `${background ? "background" : "editor"}\0${started}`;
   let helper = [...helpers].find(each => each.key === key && !each.job && !each.gone);
   if (!helper) {
@@ -220,8 +223,8 @@ export const whisperWorker = {
    * Ensure an editor helper is started and loading its model before the recording arrives.
    * Refreshes an existing idle helper's timer so it stays warm while the editor speaks.
    */
-  warm(request: Pick<WhisperRequest, "binary" | "args" | "log">): boolean {
-    const started = [request.binary, ...request.args].join("\0");
+  warm(request: Pick<WhisperRequest, "binary" | "args" | "log" | "cudaDevice">): boolean {
+    const started = [request.binary, request.cudaDevice ?? "", ...request.args].join("\0");
     const key = `editor\0${started}`;
     const existing = [...helpers].find(each => each.key === key && !each.gone);
     if (existing) {

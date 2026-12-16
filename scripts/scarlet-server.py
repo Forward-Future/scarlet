@@ -140,6 +140,11 @@ def build(version, sha):
             optimized = "whisper-cli-arm64" if arch == "aarch64" else "whisper-cli"
             (tools / "whisper-cpu").mkdir()
             shutil.copy2(tree / native / "whisper-cpu" / optimized, tools / "whisper-cpu/whisper-cli")
+            for folder in ("whisper-cuda", "whisper-vulkan"):
+                gpu = tree / native / folder / ("whisper-cli-arm64" if arch == "aarch64" else "whisper-cli-x64")
+                if gpu.is_file() and gpu.stat().st_size:
+                    (tools / folder).mkdir()
+                    shutil.copy2(gpu, tools / folder / "whisper-cli")
         cmd("node", "apps/server/scripts/smoke-headless.mjs")
         (tree / ".revision").write_text(sha)
         tree.rename(dest)

@@ -22,7 +22,7 @@ import { execFile } from "node:child_process";
 import { basename, dirname, join } from "node:path";
 import { createTelemetry, type Telemetry } from "./telemetry/analytics.js";
 import { telemetryConfig } from "./telemetry/config.js";
-import { bundledWhisperCli, bundledWhisperGpu, devWhisperCli, dictationWhisperModel, LocalWhisperModel } from "./transcribe/localModel.js";
+import { bundledWhisperCli, bundledWhisperGpus, devWhisperCli, dictationWhisperModel, LocalWhisperModel } from "./transcribe/localModel.js";
 import { hasCrisperWhisper } from "./transcribe/localRuntime.js";
 import { ModelPrices } from "./repo/modelPrices.js";
 import type { PublicFetch } from "./services/publicWeb.js";
@@ -232,6 +232,7 @@ export interface Ctx {
   whisperCliBundled?: boolean;
   /** The bundled GPU build, tried before `whisperCli` when the bundled runtime is in use. */
   whisperGpu?: string;
+  whisperGpuFallback?: string;
   whisperModel: LocalWhisperModel;
   /** The smaller model that reads the editor's own words where Whisper runs on the CPU (`dictationWhisperModel`). */
   dictationModel: LocalWhisperModel;
@@ -253,6 +254,7 @@ export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
   const db = openDb(paths.db, options.log ?? (m => console.log(m)));
   const env = options.env ?? process.env;
   const bundledWhisper = bundledWhisperCli(env);
+  const [whisperGpu, whisperGpuFallback] = bundledWhisper ? bundledWhisperGpus(env) : [];
   const whisperCli = bundledWhisper ?? devWhisperCli(env);
   const whisperCliBundled = whisperCli ? !!bundledWhisper : undefined;
   // The audio helper is one per engine process. Its notes on where each model runs go to this engine's log.
@@ -344,7 +346,7 @@ export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
     crisperAdapter: env.SCARLET_CRISPER_ADAPTER,
     whisperCli,
     whisperCliBundled,
-    whisperGpu: bundledWhisper ? bundledWhisperGpu(env) : undefined,
+    whisperGpu, whisperGpuFallback,
     speakers: new RecordingSpeakers(paths.root),
     spotChecks: new AnalysisCache(owners => (owners?.length ?? 0) * 8, 1024 * 1024, 1),
     reviewDrafts: new Map(),

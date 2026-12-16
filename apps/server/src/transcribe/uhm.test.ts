@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as Ort from "onnxruntime-node";
 import { audioWorker } from "./audioWorker.js";
 import { LocalWhisperModel } from "./localModel.js";
-import { loadRuntime, runFillerWorker, Sessions, UhmDetector, wavSamples, webgpuAvailable, withInference } from "./uhm.js";
+import { audioGpu, loadRuntime, runFillerWorker, Sessions, UhmDetector, wavSamples, webgpuAvailable, withInference } from "./uhm.js";
 
 // The engine requires ONNX Runtime by name. Here that gives whichever stand-in the test has installed.
 const installed = vi.hoisted(() => ({ ort: undefined as unknown, asked: [] as string[], packaged: false }));
@@ -274,7 +274,21 @@ describe("filler detection in the audio helper", () => {
     finally { installed.packaged = false; }
   });
 
-  it("tries WebGPU on Apple silicon only", () => {
+  it("uses an installed WebGPU provider on other Macs and Linux too", () => {
+    const { ort } = runtime();
+    ort.listSupportedBackends = () => [{ name: "webgpu", bundled: true }];
+    onMachine("darwin", "x64");
+    expect(audioGpu(ort)).toBe("webgpu");
+    onMachine("linux", "arm64");
+    vi.stubEnv("CUDA_VISIBLE_DEVICES", undefined);
+    try {
+      expect(audioGpu(ort)).toBe("webgpu");
+      ort.listSupportedBackends = () => [{ name: "cpu", bundled: true }];
+      expect(audioGpu(ort)).toBeUndefined();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("expects WebGPU by default on Apple silicon", () => {
     expect(webgpuAvailable("darwin", "arm64")).toBe(true);
     expect(webgpuAvailable("darwin", "x64")).toBe(false);
     expect(webgpuAvailable("win32", "arm64")).toBe(false);

@@ -1,3 +1,4 @@
+import { whisperCudaDevice } from "./whisperCuda.js";
 import { copyFile, open, readFile, rm } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { join, win32 } from "node:path";
@@ -62,9 +63,8 @@ export function whisperThreads(cores = availableParallelism()) {
 }
 
 /**
- * Whether the bundled build runs on the GPU while the aligner, filler and speaker models run on the CPU. That is the
- * Apple silicon build, which uses Metal; ONNX Runtime has no GPU path for these models there. On Windows the GPU
- * build shares the GPU with DirectML, so Whisper keeps its turn among the other models.
+ * Apple silicon's built-in Metal backend gets a separate work lane. Windows and Linux keep their GPU
+ * builds in the shared lane because other audio models can use the same device.
  */
 export function bundledWhisperOnGpu(platform: string = process.platform, arch: string = process.arch, binary?: string) {
   return platform === "darwin" && arch === "arm64" && !(binary && failedGpu.has(binary));
@@ -144,6 +144,7 @@ export class WhisperCppProvider implements TranscriptionProvider {
     beforeRun?: () => void;
     /** Tried first. A run that fails there, for example without a Vulkan driver, runs again on `binary`. */
     gpuBinary?: string;
+    gpuFallback?: string;
     /** The portable Linux build to try if the selected optimized CPU build crashes. */
     portableBinary?: string;
     /** Both builds are the bundled whisper-cli, which stays running between readings (whisperWorker.ts). */
@@ -157,11 +158,19 @@ export class WhisperCppProvider implements TranscriptionProvider {
     log?: (message: string) => void;
   }) {}
 
+  private gpuCandidates() {
+    return [this.opts.gpuBinary, this.opts.gpuFallback].filter((file): file is string => !!file && !failedGpu.has(file));
+  }
+
+  private async cudaDevice(binary: string) {
+    if (process.platform === "linux" && binary === this.opts.gpuBinary && binary.includes("/whisper-cuda/")) return whisperCudaDevice(this.opts.log);
+  }
+
   /** Pre-start the bundled --serve helper so its model loads while the editor is still speaking. */
   async warm(signal?: AbortSignal): Promise<void> {
     if (!this.opts.serve || this.opts.crisperScript || signal?.aborted) return;
-    const gpu = this.opts.gpuBinary;
-    const useGpu = !!gpu && !failedGpu.has(gpu);
+    const [gpu] = this.gpuCandidates();
+    const useGpu = !!gpu;
     const portable = this.opts.portableBinary;
     const binary = useGpu ? gpu : portable && failedOptimized.has(this.opts.binary) ? portable : this.opts.binary;
     if (oneShotHelpers.has(binary)) return;
@@ -170,7 +179,8 @@ export class WhisperCppProvider implements TranscriptionProvider {
     if (!model || signal?.aborted) return;
     const args = ["--serve", "-m", model, "-ojf", "-np", "-t", String(whisperThreads())];
     if (this.usesMetal() && failedGpu.has(binary)) args.push("--no-gpu");
-    whisperWorker.warm({ binary, args, log: this.opts.log });
+    const cudaDevice = await this.cudaDevice(binary);
+    if (!signal?.aborted) whisperWorker.warm({ binary, args, cudaDevice, log: this.opts.log });
   }
 
   async transcribe(input: TranscribeInput): Promise<TranscribeResult> {
@@ -269,9 +279,10 @@ export class WhisperCppProvider implements TranscriptionProvider {
       return { result: { language: selected, segments: [] } };
     }
     const gpu = this.opts.gpuBinary;
+    const candidates = this.gpuCandidates();
     // The editor's own words, where no GPU build reads them: the large model while it keeps up on this computer, and
     // otherwise the smaller one, which the CPU reads in a quarter of the time. The larger one isn't fetched for it.
-    if (dictation && !(gpu && !failedGpu.has(gpu))) {
+    if (dictation && !candidates.length) {
       const quick = await this.opts.dictationModel?.(signal);
       if (quick) return { result: await this.runWhisper(this.opts.binary, quick, wav, tmpDir, signal, language, prompt, onProgress), ...(gpu && { build: "CPU" as const }) };
       // The large model, while it keeps up here: how long it took decides whether it reads the next one.
@@ -286,21 +297,25 @@ export class WhisperCppProvider implements TranscriptionProvider {
     // Fetch the model before either build runs. A download that fails is nothing the GPU did: it is thrown as it is,
     // and no build runs.
     const model = typeof this.opts.model === "function" ? await this.opts.model(signal) : this.opts.model;
-    if (gpu && !failedGpu.has(gpu)) {
+    // Only a successful retry proves that a build failed. Cancellation or unreadable input must not disable it.
+    const failed: string[] = [];
+    for (const binary of candidates) {
       try {
-        return { result: await this.runWhisper(gpu, model, wav, tmpDir, signal, language, prompt, onProgress), build: "GPU" };
+        const result = await this.runWhisper(binary, model, wav, tmpDir, signal, language, prompt, onProgress);
+        signal?.throwIfAborted();
+        for (const file of failed) failedGpu.add(file);
+        return { result, build: "GPU" };
       } catch (error) {
         signal?.throwIfAborted();
-        this.opts.log?.(`[whisper] A run failed on the GPU build and runs again on the CPU build: ${(error as Error).message}`);
-        // Only the same run finishing on the CPU build shows the failure was the GPU's. Audio whisper-cli can't read,
-        // a full disk or a missing program fails there too: that error is thrown, and the next run tries the GPU again.
-        const result = await this.runWhisper(this.opts.binary, model, wav, tmpDir, signal, language, prompt, onProgress);
-        failedGpu.add(gpu);
-        this.opts.log?.("[whisper] That run finished on the CPU build, so transcription uses the CPU until Scarlet restarts.");
-        return { result, build: "CPU" };
+        failed.push(binary);
+        this.opts.log?.(`[whisper] GPU transcription failed. Trying the next build: ${(error as Error).message}`);
       }
     }
-    return { result: await this.runWhisper(this.opts.binary, model, wav, tmpDir, signal, language, prompt, onProgress), ...(gpu && { build: "CPU" as const }) };
+    const result = await this.runWhisper(this.opts.binary, model, wav, tmpDir, signal, language, prompt, onProgress);
+    signal?.throwIfAborted();
+    for (const file of failed) failedGpu.add(file);
+    if (failed.length) this.opts.log?.("[whisper] That run finished on the CPU build, so transcription uses the CPU until Scarlet restarts.");
+    return { result, ...(gpu && { build: "CPU" as const }) };
   }
 
   // On both kinds of Mac, one executable contains both backends. Running the
@@ -311,7 +326,7 @@ export class WhisperCppProvider implements TranscriptionProvider {
 
   private async runWhisper(binary: string, model: string | undefined, wav: string, tmpDir: string, signal?: AbortSignal, language?: string, prompt?: string,
     onProgress?: (fraction: number) => void) {
-    const portable = this.opts.portableBinary;
+    const portable = binary === this.opts.binary ? this.opts.portableBinary : undefined;
     const read = (fallback: boolean) => this.readOnDevice(fallback && portable ? portable : binary, fallback && !portable,
       model, wav, tmpDir, signal, language, prompt, onProgress);
     if (!portable && !this.usesMetal()) return read(false);
@@ -365,11 +380,13 @@ export class WhisperCppProvider implements TranscriptionProvider {
       if (model) args.push("-m", model);
       if (cpu) args.push("--no-gpu");
       const selected = language || this.opts.language || "auto";
+      const cudaDevice = await this.cudaDevice(binary);
+      signal?.throwIfAborted();
       let helperFailed = false;
       if (this.opts.serve && !script && !oneShotHelpers.has(binary) && helperCanRead(wav, base, selected, prompt)) {
         try {
           // The options a run of its own gets: the ones every reading shares start the helper, the rest go in the request.
-          await whisperWorker.transcribe({ binary, args: ["--serve", ...args, "-ojf", "-np", "-t", String(whisperThreads())], wav, out: base,
+          await whisperWorker.transcribe({ binary, cudaDevice, args: ["--serve", ...args, "-ojf", "-np", "-t", String(whisperThreads())], wav, out: base,
             language: selected, prompt: prompt ?? "", maxContext: prompt ? -1 : 0, progress: !!onProgress, signal, onStderrLine, log: this.opts.log });
           return await this.readRun(base);
         } catch (error) {
@@ -379,7 +396,9 @@ export class WhisperCppProvider implements TranscriptionProvider {
           helperFailed = true;
         }
       }
-      await run(binary, oneShotArgs(args, wav, base, selected, prompt, onProgress), { signal, onStderrLine: onProgress || script ? onStderrLine : undefined });
+      await run(binary, oneShotArgs(args, wav, base, selected, prompt, onProgress), {
+        env: cudaDevice ? { ...process.env, CUDA_VISIBLE_DEVICES: cudaDevice } : undefined,
+        signal, onStderrLine: onProgress || script ? onStderrLine : undefined });
       const result = await this.readRun(base);
       if (helperFailed) {
         // Only a run of its own finishing the reading shows the failure was the helper's. One that fails too is the
