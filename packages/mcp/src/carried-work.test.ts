@@ -53,18 +53,38 @@ describe("work that outlasts its call", () => {
     expect(refused).toHaveBeenCalledTimes(1);
   });
 
-  it("goes on from the check a save left running, not beside it", async () => {
+  /** A closing check whose every call runs out of time at once, and the readings it began, ended by hand. */
+  function closingCheck() {
     const audits: Array<() => void> = [], unread = () => Promise.reject(new Error("not read"));
-    const checks = createDialogueRepeatCheck({
+    return { audits, checks: createDialogueRepeatCheck({
       projectId: "p", taskId: "t", waitLeft: () => 0, getPerception: () => ({}), proposePipeline: { explained: (o: object) => o },
       client: { checkDialogueRepeats: (_p: string, _t: string, { version }: { version: string }) => new Promise(resolve => { audits.push(() => resolve({ version, heard: 0, staged: 0, remaining: 0, repeats: [] })); }) },
       session: { getHeader: async () => ({ project: { head: "v7" } }), getProject: unread, peekTimeline: unread, readPrepared: unread },
       errors: { without: (_what: string, instead: unknown) => () => instead },
-    } as unknown as DialogueRepeatCheckDeps);
+    } as unknown as DialogueRepeatCheckDeps) };
+  }
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+
+  it("comes back to a check that kept something and outlasted its call, asked again as it says", async () => {
+    const { checks, audits } = closingCheck(), keep = [{ id: "r1", reason: "Said twice on purpose" }];
+    expect(await checks.askRepeats("v7", keep)).toMatchObject({ status: "reading" });
+    await settle();
+    // Each ask threw the reading before it away and began another, so one longer than a call never came to an end.
+    expect(await checks.askRepeats("v7", keep)).toMatchObject({ status: "reading" });
+    await settle();
+    expect(audits).toHaveLength(1);
+    audits[0]!();
+    await settle();
+    expect(await checks.askRepeats("v7", keep)).toMatchObject({ version: "v7", repeats: [] });
+    expect(audits).toHaveLength(1);
+  });
+
+  it("goes on from the check a save left running, not beside it", async () => {
+    const { checks, audits } = closingCheck();
     expect(await checks.recheckRepeats("v7")).toMatchObject({ status: "reading", next: expect.stringContaining("dialogue_check_repeats") });
     await vi.waitFor(() => expect(audits).toHaveLength(1));
     expect(await checks.askRepeats("v7")).toMatchObject({ status: "reading" });
-    await new Promise(resolve => setTimeout(resolve, 20));
+    await settle();
     expect(audits).toHaveLength(1);
     audits[0]!();
     await vi.waitFor(() => expect(audits).toHaveLength(2));

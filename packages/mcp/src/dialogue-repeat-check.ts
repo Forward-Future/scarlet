@@ -167,9 +167,10 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
     const [version, keep] = asked;
     // The edit as it is now is part of what was asked: once it moves on, the same words ask for another reading.
     const now = keep?.length ? version : (await getHeader()).project.head ?? undefined;
-    // What it keeps is no longer to be listed, by this check or by one still under way.
-    if (keep?.length) checks.forget();
-    return await checks.collect(JSON.stringify(["asked", now, ...asked]), async () => {
+    const key = JSON.stringify(["asked", now, ...asked]);
+    // What it keeps is no longer to be listed, by this check or by one still under way. Asked again for its answer, it is that check.
+    if (keep?.length) checks.forget(key);
+    return await checks.collect(key, async () => {
       // The check a save's receipt left running reads the same sound: this one goes on from what it read, not beside it.
       await checks.ended(afterSave(now));
       return checkRepeats(...asked);

@@ -29,9 +29,9 @@ export async function askThrough<T>(ask: () => Promise<T>, tries = 4): Promise<T
 export class CarriedWork<T> {
   private readonly jobs = new Map<string, Job<T>>();
 
-  /** Hand none of the work so far to anyone: something it reads has changed. */
-  forget() {
-    this.jobs.clear();
+  /** Hand none of the work so far to anyone: something it reads has changed. Work asked for as `but` already knows of it. */
+  forget(but?: string) {
+    for (const key of this.jobs.keys()) if (key !== but) this.jobs.delete(key);
   }
 
   /** Until the work with that key, if any, has ended either way. */
