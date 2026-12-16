@@ -65,6 +65,9 @@ describe("screenReadings", () => {
     expect(page(address("example.org/left", 0.09, 0.05), address("example.org/right", 0.1, 0.7))).toBe("example.org/left");
     expect(page(address("example.org/left", 0.09, 0.02), address("example.org/right", 0.1, 0.3))).toBe("example.org/right");
     expect(page(address("example.org/right", 0.09, 0.7))).toBeUndefined();
+    // A tab named like a site stands over the bar, and a bar can open with a browser's warning.
+    expect(page(address("Cal.com", 0.02), address("news.example.com/a/lineage", 0.055))).toBe("news.example.com/a/lineage");
+    expect(page(address("Not secure news.example.com/a/lineage", 0.06))).toBe("news.example.com/a/lineage");
   });
 
   it("matches only text on screen as it is said, and not a few common words", () => {

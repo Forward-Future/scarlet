@@ -55,6 +55,8 @@ const FILE_ENDINGS = new Set("js jsx ts tsx json html css txt pdf csv md py go c
 const BAR_LETTERS = 6;
 /** How far down the picture an address bar is looked for, and how far apart two windows' bars can sit to count as side by side. */
 const BAR_REACH = 0.3, SAME_ROW = 0.03;
+/** How far under a tab's name its bar sits, and how level two bars are when there are tabs to tell them from. */
+const UNDER_TAB = 0.06, LEVEL = 0.012;
 
 /** The address in a browser's bar, when a line of a screen's text reads as one. */
 function addressIn(text: string): string | undefined {
@@ -62,7 +64,7 @@ function addressIn(text: string): string | undefined {
   if (!found) return undefined;
   const [address, scheme, ending, path] = found, kind = ending!.toLowerCase();
   if (!scheme && (FILE_ENDINGS.has(kind) || (!path && !SITE_ENDINGS.has(kind)))) return undefined;
-  if (tokens(text.replace(address, " ")).join("").length > BAR_LETTERS) return undefined;
+  if (tokens(text.replace(address, " ").replace(/\bnot secure\b/i, " ")).join("").length > BAR_LETTERS) return undefined;
   return address.slice(0, 200);
 }
 
@@ -79,7 +81,9 @@ function pageAt(lines: readonly ScreenLine[], [from, to]: readonly [number, numb
     const address = addressIn(l.text);
     return address ? [{ address, top: l.box[1], left: Math.round(l.box[0] / 0.05), during: Math.min(l.end, to) - Math.max(l.start, from) }] : [];
   });
-  const top = Math.min(...bars.map(b => b.top)), row = bars.filter(b => b.top <= top + SAME_ROW);
+  // A tab can be named like a site ("Cal.com"), right over the bar with the page's address: the bar is the one with a path.
+  const highest = Math.min(...bars.map(b => b.top)), whole = bars.filter(b => b.top <= highest + UNDER_TAB && b.address.includes("/"));
+  const top = Math.min(...(whole.length ? whole : bars).map(b => b.top)), row = bars.filter(b => Math.abs(b.top - top) <= (whole.length ? LEVEL : SAME_ROW));
   // A tab switched as the reading starts leaves both addresses beside its first word: the page's is the one that stays.
   // Of two windows side by side, the passage is under the bar nearest its left.
   const stays = Math.max(...row.map(b => b.during)) - SLACK;
