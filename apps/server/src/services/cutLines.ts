@@ -12,8 +12,9 @@ import { stillText, type StillLine } from "./stillText.js";
 
 /** Part of a picture: left, top, right, bottom as fractions of it. */
 export type Part = [number, number, number, number];
-/** A picture's part that a graphic holds in view, and whether each side is a crop's edge (not the video's own, a fade, or the picture's end). */
-export interface HeldPart { path: string; width: number; height: number; part: Part; cropped: [boolean, boolean, boolean, boolean]; size: number }
+/** A picture's part that a graphic holds in view, whether each side is a crop's edge (not the video's own, a fade, or the picture's end), and whether each is in plain sight, the picture's end or not. `scale` is video pixels to one of the picture's. */
+export interface HeldPart { path: string; width: number; height: number; part: Part; cropped: Sides; seen: Sides; size: number; scale: number }
+type Sides = [boolean, boolean, boolean, boolean];
 
 /** A part in view for less than this is on its way in, out or past. */
 const HELD_SECONDS = 1;
@@ -33,9 +34,10 @@ export function heldParts(page: { width: number; height: number }) {
         const part: Part = [s.sourceLeft ?? 0, s.sourceTop ?? 0, s.sourceRight ?? 1, s.sourceBottom ?? 1];
         const end = [part[0] <= 0.001, part[1] <= 0.0005, part[2] >= 0.999, part[3] >= 0.9995];
         const frame = [s.x <= 1, s.y <= 1, s.x + s.width >= page.width - 1, s.y + s.height >= page.height - 1];
-        const cropped = end.map((ends, i) => !ends && !frame[i] && !s.faded) as HeldPart["cropped"];
-        if (!cropped.some(Boolean)) continue;
-        seen.set(`${s.path}|${part.map(edge => edge.toFixed(4)).join()}`, { path: s.path, width: s.naturalWidth, height: s.naturalHeight, part, cropped, size: s.width * s.height });
+        const inSight = frame.map(edge => !edge && !s.faded) as Sides;
+        if (!inSight.some(Boolean)) continue;
+        seen.set(`${s.path}|${part.map(edge => edge.toFixed(4)).join()}`, { path: s.path, width: s.naturalWidth, height: s.naturalHeight, part,
+          cropped: inSight.map((sight, i) => sight && !end[i]) as Sides, seen: inSight, size: s.width * s.height, scale: s.height / ((part[3] - part[1]) * s.naturalHeight) });
       }
       frames.set(at, seen);
     },
@@ -114,26 +116,41 @@ export async function linesBetween(ctx: Ctx, file: string, { width, height }: { 
   return { lines, picture, from, to };
 }
 
-/** Reading takes about a second a crop: these many of the largest are read. */
+/** Reading takes about a second a crop: these many of the largest are read, and as many more shown to their own ends have their edges looked at. */
 const MOST_PARTS = 4;
 /** How far past the crop is read, as a share of the picture's width: more than the tallest headline's line. */
 const PAST = 0.08;
 /** A place in a picture as told, fine enough for a page many screens tall. */
 export const fraction = (value: number, height: number) => String(Number(value.toFixed(height > 8000 ? 5 : 4)));
 
-/** Read the pictures in `folder` where a graphic crops them, and say which lines each crop goes through and where it would clear them. With `sampled`, only a few of its frames were seen. */
+/** A strip of the next thing on the page is told from this many pixels of the video. */
+const LEAST_STRIP = 2;
+const SIDES = ["left", "top", "right", "bottom"] as const;
+
+/** Read the pictures in `folder` where a graphic shows them, and say which lines each crop goes through, where a strip of the next thing on the page shows along an edge, and where the edge would clear them. With `sampled`, only a few of its frames were seen. */
 export async function cutLineNotes(ctx: Ctx, folder: string, parts: readonly HeldPart[], sampled: boolean, signal: AbortSignal): Promise<string[]> {
   const notes: string[] = [];
-  for (const { path, width, height, part, cropped } of parts.slice(0, MOST_PARTS)) {
+  const crops = parts.filter(p => p.cropped.some(Boolean)), others = parts.filter(p => !p.cropped.some(Boolean));
+  for (const { path, width, height, part, cropped, seen, scale } of [...crops.slice(0, MOST_PARTS), ...others.slice(0, MOST_PARTS)]) {
     const file = await pictureFile(folder, path);
     if (!file) continue;
-    const { lines, picture, from, to } = await linesBetween(ctx, file, { width, height }, part[1], part[3], signal);
+    // Nothing of a picture shown to its own ends is sliced here: only its edges are looked at.
+    const { lines, picture, from, to } = cropped.some(Boolean) ? await linesBetween(ctx, file, { width, height }, part[1], part[3], signal)
+      : { lines: [], picture: await readFile(file), from: 0, to: height };
     const { stdout: grey } = await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-v", "error", "-f", "image2pipe", "-i", "pipe:0",
       "-vf", "format=gray", "-frames:v", "1", "-f", "rawvideo", "pipe:1"], { signal, stdin: picture, maxStdout: 512 * 1024 * 1024 });
-    const cut = cutLines(lines, part, cropped, grey.length === width * (to - from)
+    const whole = grey.length === width * (to - from);
+    const cut = cutLines(lines, part, cropped, whole
       ? ([l, t, r, b], y) => strokesAt(grey, width, [l * width, t * height - from, r * width, b * height - from], y * height - from) : undefined);
-    if (!cut.length) continue;
     const edge = (value: number) => fraction(value, height);
+    const strips = whole ? strayStrips(grey, width, [part[0] * width, part[1] * height - from, part[2] * width, part[3] * height - from]) : [];
+    for (const [i, deep] of strips.entries()) {
+      if (!deep || !seen[i] || deep * scale < LEAST_STRIP) continue;
+      // A pixel past it, where the ground is.
+      const long = i % 2 ? height : width, clear = part[i]! + (i < 2 ? deep + 1 : -deep - 1) / long;
+      notes.push(`${basename(file)} shows ${Math.round(deep * scale)} px of the next thing on the page along its ${SIDES[i]} edge. ${i < 2 ? "Started" : "Ended"} at ${edge(clear)} of its ${i % 2 ? "height" : "width"} instead of ${edge(part[i]!)}, it leaves that out.`);
+    }
+    if (!cut.length) continue;
     const said = cut.map(c => "lines" in c
       ? `its ${c.side} edge cuts ${c.lines} lines short, such as ${quote(c.text, 60)} (at ${edge(c.whole)} they show whole)`
       : `its ${c.side} edge goes through the line ${quote(c.text, 60)} (at ${edge(c.whole)} the line shows whole, at ${edge(c.without)} it is left out)`);
@@ -166,6 +183,62 @@ export function strokesAt(grey: Uint8Array, width: number, box: [number, number,
   for (let row = y0; row < y1; row++) most = Math.max(most, strokes([row]));
   const edge = Math.round(y);
   return { at: edge > 0 && edge < height ? strokes([edge - 1, edge]) : 0, most };
+}
+
+/** How deep a strip is looked for, as a share of what is shown: the thin ones first, with the ground right behind them and no line of text in between. */
+const STRIP_DEPTHS = [0.015, 0.03, 0.06];
+/** A strip runs along at least this much of its edge, and has a piece at least this long: letters along an edge come in short pieces. */
+const STRIP_ALONG = 0.15, STRIP_PIECE = 0.1;
+/** Greys this close are one ground, this far apart two things. A page's ground is under at least this much of the edge, and paler or darker than a photo's sky. */
+const SAME_GROUND = 14, OTHER_THING = 30, GROUND_ALONG = 0.6, MARGIN_ALONG = 0.9, isPage = (shade: number) => shade > 215 || shade < 45;
+
+/**
+ * How deep a strip of something else shows along each edge of `part` (left, top, right, bottom, in pixels) of a grey
+ * picture: a photo's first rows under a page's last line. The page's flat ground comes first, then, at one depth along
+ * much of the edge, what isn't it. Two cards of a finished edit ended in one, and nobody told the model (2026-12-15).
+ */
+export function strayStrips(grey: Uint8Array, width: number, part: Part): Array<number | undefined> {
+  const height = Math.floor(grey.length / width);
+  const [x0, y0, x1, y1] = [Math.max(0, Math.round(part[0])), Math.max(0, Math.round(part[1])), Math.min(width, Math.round(part[2])), Math.min(height, Math.round(part[3]))];
+  const wide = x1 - x0, tall = y1 - y0;
+  const strips = SIDES.map((_, side) => STRIP_DEPTHS.reduce<number | undefined>((found, share) => found ?? strip(side, share), undefined));
+  function strip(side: number, share: number) {
+    const [along, across] = side % 2 ? [wide, tall] : [tall, wide];
+    const at = (i: number, k: number) => side === 0 ? grey[(y0 + i) * width + x0 + k]! : side === 1 ? grey[(y0 + k) * width + x0 + i]!
+      : side === 2 ? grey[(y0 + i) * width + x1 - 1 - k]! : grey[(y1 - 1 - k) * width + x0 + i]!;
+    const deepest = Math.round(share * Math.min(across, 1.5 * along)), ground = Math.max(6, Math.round(deepest / 2));
+    if (deepest < 2 || deepest + ground >= across) return undefined;
+    const shades = new Float32Array(along).fill(-1), seen = new Uint32Array(256), last = new Uint32Array(256);
+    for (let i = 0; i < along; i++) {
+      last[at(i, 0)]!++;
+      let low = 255, high = 0;
+      for (let k = deepest; k < deepest + ground; k++) { const v = at(i, k); if (v < low) low = v; if (v > high) high = v; }
+      if (high - low <= SAME_GROUND) seen[Math.round(shades[i] = (low + high) / 2)]!++;
+    }
+    // One ground the whole way along: inside a photo, each column has its own.
+    const common = seen.indexOf(Math.max(...seen)), onGround = (shade: number) => shade >= 0 && Math.abs(shade - common) <= SAME_GROUND;
+    if (!isPage(common) || shades.filter(onGround).length < GROUND_ALONG * along) return undefined;
+    // One flat shade from end to end is a margin.
+    const margin = last.indexOf(Math.max(...last));
+    if (last.subarray(Math.max(0, margin - SAME_GROUND), margin + SAME_GROUND + 1).reduce((n, count) => n + count, 0) >= MARGIN_ALONG * along) return undefined;
+    const depths = new Int32Array(along), counts = new Map<number, number>();
+    for (const [i, shade] of shades.entries()) {
+      if (!onGround(shade)) continue;
+      let k = deepest - 1, other = 0;
+      while (k >= 0 && Math.abs(at(i, k) - shade) <= SAME_GROUND) k--;
+      for (let j = 0; j <= k; j++) if (Math.abs(at(i, j) - shade) > OTHER_THING) other++;
+      if (k < 0 || other < 0.8 * (k + 1)) continue;
+      depths[i] = k + 1;
+      counts.set(k + 1, (counts.get(k + 1) ?? 0) + 1);
+    }
+    const near = (d: number) => (counts.get(d - 1) ?? 0) + (counts.get(d) ?? 0) + (counts.get(d + 1) ?? 0);
+    const deep = [...counts.keys()].reduce((best, d) => near(d) > near(best) ? d : best, 0);
+    let piece = 0, longest = 0;
+    for (const d of depths) { piece = d && Math.abs(d - deep) <= 1 ? piece + 1 : 0; longest = Math.max(longest, piece); }
+    return near(deep) >= STRIP_ALONG * along && longest >= STRIP_PIECE * along ? deep : undefined;
+  }
+  // The same on another side is the picture's own border.
+  return strips.map((deep, i) => deep && [1, 2, 3].some(turn => Math.abs((strips[(i + turn) % 4] ?? -9) - deep) <= 1) ? undefined : deep);
 }
 
 /** The file in `folder` that Chrome loaded from `path`, whose first parts name the server and its folder. */

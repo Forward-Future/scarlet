@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveFfmpeg, runCapture, type GraphicImageSample } from "@scarlet/render";
 import type { Ctx } from "../context.js";
-import { cutLineNotes, cutLines, heldParts, strokesAt, type HeldPart } from "./cutLines.js";
+import { cutLineNotes, cutLines, heldParts, strayStrips, strokesAt, type HeldPart } from "./cutLines.js";
 import * as still from "./stillText.js";
 
 const line = (text: string, top: number, bottom = top + 0.02, left = 0.1, right = 0.9) => ({ text, box: [left, top, right, bottom] as [number, number, number, number] });
@@ -82,6 +82,43 @@ describe("strokesAt", () => {
   });
 });
 
+describe("strayStrips", () => {
+  /** A page 400 px wide and 600 tall on `ground`, with what `draw` lays on it. */
+  const page = (ground: number, draw: (fill: (x0: number, y0: number, x1: number, y1: number, shade: number | ((x: number, y: number) => number)) => void) => void) => {
+    const grey = new Uint8Array(400 * 600).fill(ground);
+    draw((x0, y0, x1, y1, shade) => { for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) grey[y * 400 + x] = typeof shade === "number" ? shade : shade(x, y); });
+    return grey;
+  };
+  const photo = (x: number) => 40 + (x * 7) % 150;
+  const words = (fill: (x0: number, y0: number, x1: number, y1: number, shade: number) => void, top: number) => { for (let i = 0; i < 40; i++) fill(20 + i * 6, top, 23 + i * 6, top + 12, 20); };
+  const all: [number, number, number, number] = [0, 0, 400, 600];
+
+  it.each([["white", 252], ["near black", 24]])("finds the first rows of a photo under a page's last line, on a %s page", (_, ground) => {
+    const shot = page(ground, fill => { words(fill as never, 570); fill(20, 592, 380, 600, x => ground < 100 ? 90 + photo(x) / 2 : photo(x)); });
+    expect(strayStrips(shot, 400, all)).toEqual([undefined, undefined, undefined, 8]);
+    // Ended before it, nothing shows.
+    expect(strayStrips(shot, 400, [0, 0, 400, 591])).toEqual([undefined, undefined, undefined, undefined]);
+    // The same along the head of a crop that starts inside it.
+    const above = page(ground, fill => fill(20, 0, 380, 210, x => ground < 100 ? 90 + photo(x) / 2 : photo(x)));
+    expect(strayStrips(above, 400, [0, 204, 400, 600])).toEqual([undefined, 6, undefined, undefined]);
+  });
+
+  it("finds two dark corners, and a picture that starts down one side", () => {
+    expect(strayStrips(page(252, fill => { fill(0, 572, 48, 600, 12); fill(352, 572, 400, 600, 12); }), 400, all)[3]).toBe(28);
+    expect(strayStrips(page(252, fill => fill(388, 100, 400, 500, (_x, y) => photo(y))), 400, all)).toEqual([undefined, undefined, 12, undefined]);
+  });
+
+  it("says nothing of letters along an edge, a border, a margin, a photo's own edge or a thing shown at its full height", () => {
+    const none = [undefined, undefined, undefined, undefined];
+    expect(strayStrips(page(252, fill => words(fill as never, 594)), 400, all)).toEqual(none);
+    expect(strayStrips(page(252, fill => { fill(0, 0, 400, 4, 190); fill(0, 0, 4, 600, 190); fill(396, 0, 400, 600, 190); }), 400, all)).toEqual(none);
+    // A quoted card with the page showing beside it.
+    expect(strayStrips(page(20, fill => fill(0, 0, 12, 600, 252)), 400, all)).toEqual(none);
+    expect(strayStrips(page(252, fill => { fill(0, 0, 400, 600, photo); fill(0, 588, 400, 600, 10); }), 400, all)).toEqual(none);
+    expect(strayStrips(page(252, fill => fill(20, 500, 380, 600, photo)), 400, all)).toEqual(none);
+  });
+});
+
 describe("heldParts", () => {
   const sample = (over: Partial<GraphicImageSample> = {}): GraphicImageSample => ({
     path: "/key/page.png", sourceWidth: 2000, sourceHeight: 400, width: 850, height: 200, naturalWidth: 2000, naturalHeight: 4000,
@@ -99,15 +136,17 @@ describe("heldParts", () => {
       [[0, 0.2, 1, 0.3], [false, true, false, true]], [[0, 0.8, 1, 0.9], [false, true, false, true]]]);
   });
 
-  it("leaves out pictures shown whole, icons, faded edges and the video's own edges", () => {
+  it("leaves out icons, faded edges and the video's own edges, and knows a picture's own ends from a crop's", () => {
     const parts = tracked();
     parts.observe([
-      sample({ sourceTop: 0, sourceBottom: 1 }), sample({ path: "/key/icon.png", width: 90, height: 90 }), sample({ path: "/key/fade.png", faded: true }),
+      sample({ path: "/key/icon.png", width: 90, height: 90 }), sample({ path: "/key/fade.png", faded: true }),
       sample({ path: "/key/full.png", x: 0, y: 0, width: 1920, height: 1080 })], 0);
     expect(parts.held(5)).toEqual([]);
+    parts.observe([sample({ sourceTop: 0, sourceBottom: 1 })], 0);
+    expect(parts.held(5)).toMatchObject([{ cropped: [false, false, false, false], seen: [true, true, true, true], scale: 0.05 }]);
     // A page that starts inside the frame and runs off its foot has one cropped edge.
     parts.observe([sample({ y: 300, height: 780 })], 0);
-    expect(parts.held(5).map(p => p.cropped)).toEqual([[false, true, false, false]]);
+    expect(parts.held(5).map(p => [p.cropped, p.seen])).toEqual([[[false, true, false, false], [true, true, true, false]]]);
   });
 
   it("counts a part held for half of a graphic too short to hold one for a second", () => {
@@ -149,10 +188,30 @@ describe("cutLineNotes", () => {
         // Read from 1960 px (40 above the crop) to 2440.
         return { width: 500, height: 480, lines: [{ text: "The line the crop goes through", box: [0.1, 20 / 480, 0.9, 60 / 480], at: [] }] };
       });
-      const part: HeldPart = { path: "/key/picture%201/page.png", width: 500, height: 4000, part: [0, 0.5, 1, 0.6], cropped: [false, true, false, true], size: 1 };
+      const part: HeldPart = { path: "/key/picture%201/page.png", width: 500, height: 4000, part: [0, 0.5, 1, 0.6], cropped: [false, true, false, true], seen: ALL, size: 1, scale: 1 };
       const notes = await cutLineNotes({} as Ctx, folder, [part, { ...part, path: "/key/gone.png" }], false, AbortSignal.timeout(20_000));
       expect(sizes).toEqual([480]);
       expect(notes).toEqual([expect.stringContaining("The crop of page.png slices text: its top edge goes through the line “The line the crop goes through” (at 0.49 the line shows whole, at 0.51 it is left out).")]);
+    } finally { rmSync(folder, { recursive: true, force: true }); }
+  });
+
+  // An article's card ended in 9 px of the photo under its byline, and another in two dark corners (2026-12-15).
+  it("says when a picture ends in a strip of the next thing on the page, a crop of it or a file cut that way, and reads no text for the latter", async () => {
+    await mkdir(folder, { recursive: true });
+    try {
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=400x600", "-f", "lavfi", "-i", "testsrc2=s=360x100", "-filter_complex", "[0][1]overlay=20:560", "-frames:v", "1", join(folder, "article.png")]);
+      const read = vi.spyOn(still, "stillText").mockResolvedValue({ width: 400, height: 600, lines: [] });
+      const part = (bottom: number, over: Partial<HeldPart> = {}): HeldPart => ({ path: "/key/article.png", width: 400, height: 600, part: [0, 0, 1, bottom], cropped: [false, false, false, true], seen: ALL, size: 1, scale: 0.5, ...over });
+      const notes = (p: HeldPart) => cutLineNotes({} as Ctx, folder, [p], false, AbortSignal.timeout(20_000));
+      expect(await notes(part(0.95))).toEqual(["article.png shows 5 px of the next thing on the page along its bottom edge. Ended at 0.9317 of its height instead of 0.95, it leaves that out."]);
+      expect(await notes(part(0.9317))).toEqual([]);
+      // Along the video's own edge it isn't an edge anyone sees, and a pixel or less of it doesn't show.
+      expect(await notes(part(0.95, { seen: [true, true, true, false] }))).toEqual([]);
+      expect(await notes(part(0.95, { scale: 0.15 }))).toEqual([]);
+      read.mockClear();
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-i", join(folder, "article.png"), "-vf", "crop=400:570:0:0", "-frames:v", "1", join(folder, "cut.png")]);
+      expect(await notes(part(1, { path: "/key/cut.png", height: 570, cropped: [false, false, false, false] }))).toEqual(["cut.png shows 5 px of the next thing on the page along its bottom edge. Ended at 0.9807 of its height instead of 1, it leaves that out."]);
+      expect(read).not.toHaveBeenCalled();
     } finally { rmSync(folder, { recursive: true, force: true }); }
   });
 });
