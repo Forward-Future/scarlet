@@ -6623,6 +6623,10 @@ describe("dialogue_apply_cuts receipts and lost batches", () => {
       expect(body.cuts).toEqual([expect.objectContaining({ summary: "Cut the first “this”" })]);
       expect(body.cuts[0]!.end).toBeLessThan(4.6);
       expect(body.kept).toContainEqual({ start: 4.6, end: 5.2 });
+      // The occurrence says what goes, so the same cut called a filler is that retake.
+      const named = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Took out the first take.", cuts: [{ ...retake, kind: "filler" }] } }) as CallToolResult;
+      expect(named.isError, textOf(named)).toBeFalsy();
+      expect((sent[1] as { cuts: unknown[] }).cuts).toEqual(body.cuts);
     } finally {
       restore();
       await editor.close();

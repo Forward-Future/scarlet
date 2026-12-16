@@ -332,15 +332,17 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
       // A keep named that way is still refused with the batch: what it keeps is what the other cuts must not reach.
       const unpaired = new Set<number>();
       const pairs = new Map<number, NonNullable<ReturnType<typeof checkedRepeats.get>>>();
-      const cuts = requested.map(({ removeRepeat, ...cut }, i) => {
-        if (!removeRepeat) return cut;
+      const cuts = requested.map(({ removeRepeat, ...given }, i) => {
+        if (!removeRepeat) return given;
+        // What goes is one of two deliveries, whatever the cut calls it: a stumble called "filler" turned eight cuts away (2026-12-15).
+        const cut = { ...given, kind: "retake" as const };
         const pair = checkedVersion() === tl.version ? checkedRepeats.get(removeRepeat.id) : undefined;
         const occurrence = pair?.occurrences[removeRepeat.occurrence];
-        if (cut.kind === "retake" && !occurrence && cut.decision !== "keep" && cut.picture !== "protect") {
+        if (!occurrence && cut.decision !== "keep" && cut.picture !== "protect") {
           unpaired.add(i);
           return cut;
         }
-        if (!occurrence || cut.kind !== "retake") throw new Error("Read dialogue_check_repeats on this version and select a removable occurrence for a retake.");
+        if (!occurrence) throw new Error("Read dialogue_check_repeats on this version and select a removable occurrence for a retake.");
         pairs.set(i, pair!);
         return { ...cut, occurrence };
       });
