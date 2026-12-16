@@ -166,7 +166,11 @@ export class SharedLibrary {
     if (!onlinePeers.length) return;
     await Promise.allSettled(onlinePeers.map(async peer => {
       try {
-        await this.links.request(peer.id, "/library/poke", { method: "POST", signal: AbortSignal.timeout(8000) });
+        const res = await this.links.request(peer.id, "/library/poke", {
+          method: "POST",
+          signal: AbortSignal.any([this.ctx.shutdown, AbortSignal.timeout(8000)]),
+        }, { skipOfflineMark: true });
+        await res.body?.cancel();
       } catch {
         // Older peers without /library/poke or transiently busy peers catch up on their normal poll.
       }
@@ -495,8 +499,9 @@ export class SharedLibrary {
       const sameAccount = this.links.sameAccount(peerId);
       const checkedEdit = this.modelEdit;
       const reply = await readReply(await this.links.request(peerId, "/library/index", {
-        signal: AbortSignal.timeout(7000), headers: sameAccount ? { accept: MODEL_INDEX } : undefined,
-      }));
+        signal: AbortSignal.any([this.ctx.shutdown, AbortSignal.timeout(7000)]),
+        headers: sameAccount ? { accept: MODEL_INDEX } : undefined,
+      }, { skipOfflineMark: true }));
       if (this.ctx.shutdown.aborted || !this.links.enabled()) return;
       const index = Array.isArray(reply) ? { revisions: reply } : z.object({ revisions: z.unknown(), models: z.unknown(), bundledSkills: z.array(Revision).max(MAX_REVISIONS).optional() }).parse(reply);
       revisions = z.array(Revision).max(MAX_REVISIONS).parse(index.revisions);
@@ -682,7 +687,9 @@ export class SharedLibrary {
       return;
     }
     const url = "/library/" + key;
-    const descriptor = Descriptor.parse(await readReply(await this.links.request(peer,url), MAX_DESCRIPTOR_BYTES));
+    const descriptor = Descriptor.parse(await readReply(await this.links.request(peer, url, {
+      signal: AbortSignal.any([this.ctx.shutdown, AbortSignal.timeout(30_000)]),
+    }, { skipOfflineMark: true }), MAX_DESCRIPTOR_BYTES));
     if (descriptor.revision.time !== revision.time || descriptor.revision.origin !== revision.origin) return;
     const item = {skill:Skill, style:StyleGuideRecord, lut:SavedLut, transition:TransitionPack}[kind].parse(descriptor.item);
     if (item.id !== id) throw new Error("A shared asset changed identity.");
@@ -700,8 +707,11 @@ export class SharedLibrary {
     const tmp = await mkdtemp(join(this.ctx.paths.tmp,"linked-asset-"));
     try {
       for (const [i,f] of descriptor.files.entries()) {
-        const res = await this.links.request(peer,url + "/" + i,{signal:this.ctx.shutdown});
-        if (!res.ok) throw new Error("An asset file is unavailable.");
+        const res = await this.links.request(peer, url + "/" + i, { signal: this.ctx.shutdown }, { skipOfflineMark: true });
+        if (!res.ok) {
+          await res.body?.cancel();
+          throw new Error("An asset file is unavailable.");
+        }
         await receiveFile(tmp,f,res.body,this.ctx.shutdown);
       }
       if (!current()) return;

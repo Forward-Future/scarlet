@@ -2965,6 +2965,43 @@ it("reports live librarySync state across synced, syncing, out-of-sync, poke, an
   expect(laptop.links.library.status().state).toBe("synced");
 }, 30_000);
 
+it("marks shared-library sync requests with skipOfflineMark and a descriptor signal", async () => {
+  const { studio, laptop } = await paired();
+  studio.links.library.stop();
+  laptop.links.library.stop();
+  await studio.client.createSkill({ name: "large-pack", content: "Keep it tight." });
+
+  const origRequest = laptop.links.request.bind(laptop.links);
+  const recorded: Array<{ path: string; hasSignal: boolean; skipOfflineMark?: boolean }> = [];
+  vi.spyOn(laptop.links, "request").mockImplementation((peer, path, init, options) => {
+    if (path.startsWith("/library/")) {
+      recorded.push({ path, hasSignal: Boolean(init?.signal), skipOfflineMark: options?.skipOfflineMark });
+    }
+    return origRequest(peer, path, init, options);
+  });
+
+  await laptop.links.library.sync();
+  await (laptop.links.library as unknown as { pokePeers: () => Promise<void> }).pokePeers();
+
+  const indexCall = recorded.find(r => r.path === "/library/index");
+  const descCall = recorded.find(r => r.path.startsWith("/library/skill/"));
+  const pokeCall = recorded.find(r => r.path === "/library/poke");
+  expect(indexCall).toEqual({ path: "/library/index", hasSignal: true, skipOfflineMark: true });
+  expect(descCall).toMatchObject({ hasSignal: true, skipOfflineMark: true });
+  expect(pokeCall).toEqual({ path: "/library/poke", hasSignal: true, skipOfflineMark: true });
+
+  // A failed library request with skipOfflineMark must leave the healthy peer online.
+  vi.restoreAllMocks();
+  const agent = (laptop.links as unknown as { agentFor: (node: string) => unknown }).agentFor;
+  expect(agent).toBeTypeOf("function");
+  vi.spyOn(laptop.links as unknown as { agentFor: (node: string) => { dispatch: () => never } }, "agentFor").mockImplementation(() => {
+    throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+  });
+  await laptop.links.library.sync();
+  await (laptop.links.library as unknown as { pokePeers: () => Promise<void> }).pokePeers();
+  expect(laptop.links.peers().find(p => p.id === studio.links.id)?.online).toBe(true);
+}, 30_000);
+
 it("keeps GET /api/devices healthy and preserves saved styles when a stored style row fails schema validation", async () => {
   const { studio, laptop } = await paired();
   const { styleGuide } = await laptop.client.createStyleGuide({ name: "studio-look", instructions: "Clean white captions.", isDefault: true });

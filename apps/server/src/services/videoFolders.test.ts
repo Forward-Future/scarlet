@@ -1,10 +1,26 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ATTEMPT_HEADER, TASK_HEADER } from "@scarlet/shared";
 import { createProject } from "@scarlet/timeline";
+
+const fsFaults = vi.hoisted(() => ({ linkError: null as NodeJS.ErrnoException | null }));
+vi.mock("node:fs/promises", async real => {
+  const actual = await real<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    link: (...args: Parameters<typeof actual.link>) => {
+      if (fsFaults.linkError) {
+        const err = fsFaults.linkError;
+        fsFaults.linkError = null;
+        return Promise.reject(err);
+      }
+      return actual.link(...args);
+    },
+  };
+});
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { PEER_HEADER } from "../devices/origin.js";
@@ -330,3 +346,25 @@ it("returns discovered videos when probing duration stalls and retries the durat
     probe.mockRestore();
   }
 }, 4000);
+
+it("restores a moved transfer when claiming the final filename fails", async () => {
+  const { ctx } = workspace;
+  const source = join(dataDir, "arrived.mp4");
+  writeFileSync(source, "only-copy");
+  const clone = vi.spyOn(copies, "tryCloneFile").mockResolvedValueOnce(false);
+  fsFaults.linkError = Object.assign(new Error("permission denied"), { code: "EACCES" });
+  try {
+    const result = await saveTransferredVideoToDefaultFolder(ctx, source, {
+      name: "arrived.mp4",
+      allowMove: true,
+      probe: { kind: "video", formatName: "mov,mp4", width: 160, height: 90, duration: 1, hasAudio: false },
+    });
+    expect(result).toBeUndefined();
+    expect(existsSync(source)).toBe(true);
+    expect(readFileSync(source, "utf8")).toBe("only-copy");
+    expect(readdirSync(defaultVideoFolder(ctx))).toEqual([]);
+  } finally {
+    fsFaults.linkError = null;
+    clone.mockRestore();
+  }
+});

@@ -387,13 +387,13 @@ describe("choosing a transcription provider", () => {
       expect(provider.separateWhisperLane).toBe(false);
       await provider.transcribe({ path: window, tmpDir: dir, dialogueWindow: {} });
       expect(runs.at(-1)).toMatchObject({ binary, model });
-      expect(servedArgs.at(-1)!.slice(0, 6)).toEqual(["-I", "-B", releaseScript, "--serve", "-m", model]);
+      expect(servedArgs.at(-1)!.slice(0, 8)).toEqual(["-I", "-B", "-X", "utf8", releaseScript, "--serve", "-m", model]);
       expect(install.model).not.toHaveBeenCalled();
     }
     // A standalone engine can still use the adapter installed alongside the weights.
     const standalone = getTranscriptionProvider(engine({ provider: "whispercpp" }).ctx)!;
     await standalone.transcribe({ path: window, tmpDir: dir, dialogueWindow: {} });
-    expect(servedArgs.at(-1)!.slice(0, 6)).toEqual(["-I", "-B", script, "--serve", "-m", model]);
+    expect(servedArgs.at(-1)!.slice(0, 8)).toEqual(["-I", "-B", "-X", "utf8", script, "--serve", "-m", model]);
     const waiting = getTranscriptionProvider(preset.ctx)!;
     const marker = join(base, ".building-venv");
     await writeFile(marker, "");
