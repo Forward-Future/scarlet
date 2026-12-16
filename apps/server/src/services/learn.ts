@@ -37,7 +37,7 @@ import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
 import { clip, humanDuration } from "../logText.js";
-import { extractWav, ffmpeg, run } from "../render/ffmpeg.js";
+import { extractWav, run } from "../render/ffmpeg.js";
 import { errorMessage } from "../util.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { assertDiskSpace } from "./diskSpace.js";

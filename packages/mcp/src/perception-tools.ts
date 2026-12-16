@@ -5,7 +5,7 @@
 import { basename } from "node:path";
 import { z } from "zod/v3";
 import { CapturePhrases, DEFAULT_RESULT_CHARS, readOnAPhone, ScarletApiError, type ProjectDetail, type ScarletClient, type SoundLevels, type WaveformResponse } from "@scarlet/shared";
-import { clipEnd, sourceAt, timelineDuration, type MediaClip, type Project, type Timeline, type TimeRange, type TranscriptWord } from "@scarlet/timeline";
+import { sourceAt, timelineDuration, type MediaClip, type Project, type Timeline, type TimeRange, type TranscriptWord } from "@scarlet/timeline";
 import { heardWords } from "./heard-words.js";
 import { auditJoin, formatTimelineTranscript, heardOnlyVerbatim, joinTook, misplacedVerbatim, newJoins, timelineJoins, timelineWords, type HeardOnly, type JoinAudit, type TimelineJoin, type TimelineWord } from "./timeline-perception.js";
 import { pictureEntranceReader } from "./picture-entrance.js";

@@ -494,7 +494,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       const cues = parseSubRip(srt);
       const head = (await client.workspace(projectId)).timeline;
       if (!head) throw new Error("Assemble an edit before importing timed captions.");
-      const { look: guideStyle, chosen, note: guideNote } = await captionGuide(styleGuideId, style);
+      const { look: guideStyle, note: guideNote } = await captionGuide(styleGuideId, style);
       const captionStyle = guideStyle || style ? { ...guideStyle, ...style } : undefined;
       const visibleCaptions = head.tracks.filter(t => t.kind === "caption" && !t.hidden);
       const editDuration = timelineDuration(head);
