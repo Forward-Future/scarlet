@@ -20,7 +20,7 @@ const IDLE_POLL_MS = 60_000;
  * so with nothing caching the poll only checks in now and then, and a hidden window waits until it is shown.
  */
 class CachePoll {
-  caches?: SourceCacheStatus[];
+  caches?: Array<SourceCacheStatus & { finishedInBatch?: boolean }>;
   private readonly listeners = new Set<() => void>();
   private unsubscribe?: () => void;
   private timer?: ReturnType<typeof setTimeout>;
@@ -57,12 +57,12 @@ class CachePoll {
       const { caches: statuses } = await api.sourceCaches(this.projectId);
       if (sequence !== this.sequence) return;
       const previous = this.caches;
-      // The engine drops each request as it finishes. Keep finished members of this import in the
-      // header's duration-weighted total until the last new file finishes, then forget the batch.
-      const batch = previous && statuses.some(c => c.initial)
-        ? new Set(previous.filter(c => c.initial).map(c => c.mediaId)) : undefined;
+      // Count videos finished in this batch until the last job ends, including rebuilds.
+      // Previously cached footage elsewhere in the project must not inflate progress.
+      const batch = previous && statuses.some(c => c.state === "caching" || c.queued)
+        ? new Set(previous.filter(c => c.state === "caching" || c.queued || c.finishedInBatch).map(c => c.mediaId)) : undefined;
       const caches = batch?.size ? statuses.map(c =>
-        c.state === "ready" && batch.has(c.mediaId) ? { ...c, initial: true } : c) : statuses;
+        c.state === "ready" && batch.has(c.mediaId) ? { ...c, finishedInBatch: true } : c) : statuses;
       if (!previous || previous.length !== caches.length || caches.some((c, i) => !shallow(c, previous[i]))) {
         this.caches = caches;
         changed = true;
