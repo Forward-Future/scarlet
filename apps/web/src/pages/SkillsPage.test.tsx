@@ -3,7 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Skill } from "@scarlet/shared";
+import { SkillSyncContext } from "../lib/librarySync";
+import type { Skill, LinkedDevicesView } from "@scarlet/shared";
 import { buildDb } from "../lib/mock/fixtures";
 import { useSkillsStore } from "../stores/skills";
 import { useUiStore } from "../stores/ui";
@@ -144,4 +145,30 @@ it("shows the Learn from videos action only when the alpha switch is on", async 
   expect(container.querySelector('a[href="/settings/learn/new"]')).toBeNull();
   await act(async () => useUiStore.getState().setAlphaFeatures({ learnFromVideos: true }));
   expect(container.querySelector('a[href="/settings/learn/new"]')?.textContent).toContain("Learn from videos");
+});
+
+it("keeps sync details on the affected skill and closes them when it catches up", async () => {
+  const a = skill("my-style", {version: 4});
+  useSkillsStore.setState({status:"ready", skills:[a, skill("other-style")]});
+  const peer = {id:"studio",name:"Studio",online:false};
+  const kinds = {skill:"out_of_sync",style:"offline",lut:"offline",transition:"offline"} as const;
+  const devices: LinkedDevicesView = {
+    state:"on", device:{id:"local",name:"MacBook",kind:"laptop"}, peers:[peer],
+    librarySync:{state:"out_of_sync",kinds,syncing:false,peers:[{
+      ...peer, state:"out_of_sync",kinds,pending:{skill:[a.id],style:[],lut:[],transition:[]},
+    }]},
+  };
+  const render = (view: LinkedDevicesView | null) => act(async () => root.render(
+    <MemoryRouter><SkillSyncContext.Provider value={view}><SkillsPage /></SkillSyncContext.Provider></MemoryRouter>
+  ));
+  await render(devices);
+  const links = container.querySelectorAll<HTMLButtonElement>(".skill-sync-link");
+  expect(links).toHaveLength(1);
+  expect(links[0]!.closest("li")?.querySelector(".skill-row-name")?.textContent).toBe("My style");
+  expect(container.textContent).not.toContain("Studio is offline");
+  await act(async () => links[0]!.click());
+  expect(container.textContent).toContain("Studio is offline");
+  await render(null);
+  expect(container.querySelector(".skill-sync-link")).toBeNull();
+  expect(container.textContent).not.toContain("Studio is offline");
 });

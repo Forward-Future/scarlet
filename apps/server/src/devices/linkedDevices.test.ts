@@ -1,3 +1,4 @@
+import { seedSkillList } from "../services/skillSeed.js";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { execFileSync } from "node:child_process";
@@ -1327,6 +1328,35 @@ async function sharing(content:string) {
 const skillsOn=(m:{ctx:Ctx})=>
   m.ctx.repos.skills.select("coalesce(json_extract(json, '$.source'), '') != 'bundled'").map(s=>[s.id,s.name,s.version,s.content]).sort();
 const stockBroll=(m:{ctx:Ctx})=>m.ctx.repos.skills.select("name = 'b-roll'")[0]!;
+
+it("acknowledges a shared skill that became bundled on just one computer", async () => {
+  const content = "---\nname: my-style\ndescription: My style\n---\nCut tight.\n";
+  const {studio,laptop,settle,id} = await sharing(content);
+  seedSkillList(laptop.ctx, [{folder:"my-style",content}]);
+  expect(laptop.ctx.repos.skills.get(id)?.source).toBe("bundled");
+  await settle();
+  for (const m of [studio,laptop]) {
+    expect(m.links.library.status(Date.now()+60_000).peers[0]?.pending.skill).toEqual([]);
+  }
+  expect(studio.ctx.repos.skills.get(id)?.source).toBeUndefined();
+  await studio.client.updateSkill(id,{content:content+"Keep pauses.\n"});
+  expect(studio.links.library.status(Date.now()+60_000).peers[0]?.pending.skill).toEqual([id]);
+  await settle();
+  expect(laptop.ctx.repos.skills.get(id)?.content).toBe(content+"Keep pauses.\n");
+  expect(laptop.links.library.status().kinds.skill).toBe("synced");
+});
+
+it("does not acknowledge different built-in text under the same shared ID", async () => {
+  const content = "---\nname: my-style\ndescription: My style\n---\nOriginal.\n";
+  const {studio,laptop,settle,id} = await sharing(content);
+  seedSkillList(laptop.ctx,[{folder:"my-style",content}],"seed");
+  await settle();
+  expect(studio.links.library.status().kinds.skill).toBe("synced");
+  seedSkillList(laptop.ctx,[{folder:"my-style",content:content+"New default.\n"}],"seed");
+  await settle();
+  expect(studio.links.library.status().peers[0]?.pending.skill).toEqual([id]);
+  expect(studio.ctx.repos.skills.get(id)?.content).toBe(content);
+});
 
 it("combines edits made to one skill on two computers, keeping both histories",async()=>{
   const {studio,laptop,settle,id}=await sharing("Cut tight.\n\nUse blue.\n");
