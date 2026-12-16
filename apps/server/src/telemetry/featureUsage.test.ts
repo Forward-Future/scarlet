@@ -82,6 +82,13 @@ it.each([
   ["GET", "/projects/p1/watched-folders"],
   ["POST", "/narration/options"],
   ["POST", "/projects/p1/narration/options"],
+  ["GET", "/immich/status"],
+  ["POST", "/immich/connect"],
+  ["POST", "/immich/disconnect"],
+  ["POST", "/immich/album"],
+  ["POST", "/immich/approve"],
+  ["POST", "/immich/preview"],
+  ["POST", "/immich/import"],
   ["POST", "/settings/elevenlabs/connect"],
   ["POST", "/settings/elevenlabs/disconnect"],
   ["POST", "/projects/p1/tasks"],
@@ -152,6 +159,9 @@ const NOT_FEATURES = new Set([
   "POST /narration/options", "POST /projects/:x/narration/options",
   "POST /media/expand-paths", "POST /kits/inspect", "POST /projects/:x/media/import-frame", "POST /projects/:x/media/:x/prepare",
   "POST /speech/warm",
+  // Keep Immich account, browsing and drive permissions private. Linked files already record media.added.
+  "POST /immich/connect", "POST /immich/disconnect", "POST /immich/album",
+  "POST /immich/approve", "POST /immich/preview", "POST /immich/import",
   // Keep speech transcription account actions on this computer.
   "POST /settings/elevenlabs/connect", "POST /settings/elevenlabs/disconnect",
   "POST /projects/:x/versions/:x/cut-playback-file", "POST /projects/:x/versions/:x/prepare-playback",

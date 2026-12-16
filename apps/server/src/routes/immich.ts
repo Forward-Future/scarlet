@@ -52,19 +52,19 @@ function publicReview(review: Review, videos: Awaited<ReturnType<typeof reviewIm
 
 /** A window-only connector. The server owns credentials, mounted paths and file identities. */
 export function immichRoutes(ctx: Ctx) {
-  const r = new Hono<AppEnv>().basePath("/immich");
+  const r = new Hono<AppEnv>();
   let active: Connection | undefined;
   const current = (sessionId: string) => {
     if (!active || active.info.sessionId !== sessionId) throw disconnected();
     return active;
   };
-  r.use("*", async (c, next) => {
+  r.use("/immich/*", async (c, next) => {
     if (!c.var.editor || c.var.standalone) throw forbidden("Open Immich in the editor on this computer.");
     c.header("Cache-Control", "no-store");
     await next();
   });
-  r.get("/status", c => c.json({ connection: active?.info ?? null }));
-  r.post("/connect", async c => {
+  r.get("/immich/status", c => c.json({ connection: active?.info ?? null }));
+  r.post("/immich/connect", async c => {
     const { serverUrl, apiKey } = await jsonBody(c, connect, 16 * 1024);
     const signal = c.req.raw.signal;
     const client = (signal: AbortSignal) => createImmichClient(serverUrl, apiKey, signal);
@@ -76,14 +76,14 @@ export function immichRoutes(ctx: Ctx) {
     active = { info, client, nonce: randomUUID(), stop: new AbortController(), reviews: new Map() };
     return c.json({ connection: info });
   });
-  r.post("/disconnect", async c => {
+  r.post("/immich/disconnect", async c => {
     const { sessionId } = await jsonBody(c, session);
     current(sessionId).stop.abort(disconnected());
     active = undefined;
     return c.json({ ok: true });
   });
 
-  r.post("/album", async c => {
+  r.post("/immich/album", async c => {
     const { sessionId, albumId, projectId } = await jsonBody(c, album);
     const connection = current(sessionId);
     if (!connection.info.albums.some(a => a.id === albumId)) throw forbidden("Choose an album from this connection.");
@@ -129,7 +129,7 @@ export function immichRoutes(ctx: Ctx) {
     return c.json({ ...publicReview(review, videos), expired });
   });
 
-  r.post("/approve", async c => {
+  r.post("/immich/approve", async c => {
     const { sessionId, snapshotId, mountId } = await jsonBody(c, permission);
     const connection = current(sessionId);
     const review = connection.reviews.get(snapshotId);
@@ -152,7 +152,7 @@ export function immichRoutes(ctx: Ctx) {
   });
 
   // Even a thumbnail needs the editor bearer header. No credentials or asset IDs in a URL.
-  r.post("/preview", async c => {
+  r.post("/immich/preview", async c => {
     const { sessionId, assetId, kind } = await jsonBody(c, preview);
     const connection = current(sessionId);
     const review = [...connection.reviews.values()].find(item => item.ids.has(assetId));
@@ -167,7 +167,7 @@ export function immichRoutes(ctx: Ctx) {
     } });
   });
 
-  r.post("/import", async c => {
+  r.post("/immich/import", async c => {
     const { sessionId, projectId, snapshotId, assetId } = await jsonBody(c, selection);
     const connection = current(sessionId);
     const review = connection.reviews.get(snapshotId);
