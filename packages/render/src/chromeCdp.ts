@@ -307,6 +307,8 @@ export async function openPage(
   // The load of the navigation started below, by its loader: the first page, about:blank, may still report its own.
   const loads = new Set<string>(), reads = new Set<string>();
   let loaderId: string | undefined;
+  /** What the address answered with, where the network is listened to. */
+  let answer: string | undefined;
   let loaded: () => void = () => undefined, read: () => void = () => undefined;
   // What the page itself is made of. A script that asks its server for news again and again would never be done.
   const parts = new Set<unknown>();
@@ -335,6 +337,7 @@ export async function openPage(
       if (m.params.loaderId === loaderId) reached();
     }
     else if (m.method === "Network.responseReceived" || m.method === "Network.dataReceived") {
+      if (m.params?.type === "Document") answer ??= (m.params.response as { mimeType?: string } | undefined)?.mimeType;
       if (PAGE_PARTS.has(m.params?.type)) parts.add(m.params?.requestId);
       if (parts.has(m.params?.requestId)) heardAt = performance.now();
     }
@@ -367,6 +370,10 @@ export async function openPage(
     const asked = performance.now();
     const navigated = await within(browser.send("Page.navigate", { url }, sessionId), PAGE_LOAD_MS,
       "The graphic's page didn't finish loading within 30 s.", signal) as { errorText?: string; loaderId?: string };
+    // Chrome stops loading an address that turns out to be a download.
+    if (navigated.errorText === "net::ERR_ABORTED" && answer) {
+      throw new Error(`Chrome couldn't open the graphic's page: that address is ${/pdf/i.test(answer) ? "a PDF" : `a file (${answer})`} to download, not a web page. Download it and turn the part you need into a picture, or open a page that shows it.`);
+    }
     if (navigated.errorText) throw new Error(`Chrome couldn't open the graphic's page: ${navigated.errorText}`);
     loaderId = navigated.loaderId;
     if (!loaderId || loads.has(loaderId)) loaded();
