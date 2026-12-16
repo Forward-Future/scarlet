@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LibrarySyncState, LinkedDevicesView, PeerLibrarySync } from "@scarlet/shared";
-import { describeLibrarySync } from "./librarySync";
+import { describeLibrarySync, skillSyncWarnings } from "./librarySync";
 
 function peerSync(overrides: Partial<PeerLibrarySync> & { id: string; name: string }): PeerLibrarySync {
   const base: LibrarySyncState = overrides.state ?? "synced";
@@ -114,4 +114,22 @@ describe("describeLibrarySync", () => {
       title: "Matthew’s Mac Studio is offline — changes will sync when back online",
     });
   });
+});
+
+it("explains skill delays by computer without exposing IDs or unrelated warnings", () => {
+  const pending = { style: [], skill: ["a"], transition: [], lut: [] };
+  const peers = [
+    peerSync({id:"a",name:"Laptop",state:"out_of_sync",pending}),
+    peerSync({id:"b",name:"Studio",state:"out_of_sync",pending:{...pending,skill:["removed"]},error:"Connection timed out."}),
+    peerSync({id:"c",name:"Server",state:"out_of_sync",pending}),
+    peerSync({id:"d",name:"Other"}),
+  ];
+  const view = devicesWith(peers.map(({id,name}) => ({id,name,online:id !== "a"})),peers);
+  const warnings = skillSyncWarnings(view, new Map([["a","My style"],["b","Other"]]));
+  expect(warnings.rows.get("a")).toEqual([
+    "Laptop is offline. Sync will resume when it reconnects.",
+    "Waiting for Server to confirm the same version.",
+  ]);
+  expect(warnings.rows.has("b")).toBe(false);
+  expect(warnings.general).toEqual(["Couldn’t sync with Studio. Connection timed out."]);
 });
