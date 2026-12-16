@@ -25,10 +25,10 @@ const video = (): Timeline => ({ ...emptyTimeline("prj"), tracks: [
   { ...makeTrack("video", "Camera", "t_cam"), clips: [makeMediaClip("cam", 0, 80, 0, { id: "c1" })] },
 ] });
 const read: string[] = [];
-function shots(areas?: RecordingAreas["areas"], reading: object = { done: true }) {
+function shots(areas?: RecordingAreas["areas"], reading: object = { done: true }, saved = [beside, corner]) {
   read.length = 0;
   const client = {
-    activeStyleGuides: async () => ({ styleGuides: [{ id: "sg", name: "house", graphics: [], shots: [beside, corner] }] }),
+    activeStyleGuides: async () => ({ styleGuides: [{ id: "sg", name: "house", graphics: [], shots: saved }] }),
     get: async (path: string) => (read.push(path.match(/media\/(\w+)\/faces/)![1]!), { ...reading, spans: path.includes("/cam/") ? [{ track: 1, start: 0, end: 600, box: face, eyes: [0.5, 0.3], confidence: 1 }] : [] }),
   } as unknown as ScarletClient;
   return createShots({ client, projectId: "prj", recordingAreas: async () => ({ done: true, areas: areas ?? [], unset: [] }) });
@@ -85,7 +85,7 @@ it("plays a page drawn for the moment in the screen recording's place", async ()
   // Laid again with none it stays, and the recording given as a picture is the page it had.
   expect(shown(await put({ shot: "Page with me in the corner" }, laid.timeline)).map(c => c.mediaId)).toEqual(["drawn"]);
   const back = await put({ shot: "Page with me in the corner", pictures: ["scr"] }, laid.timeline);
-  expect([shown(back).length, pages(back).length, shotReport(back).leftOut]).toEqual([0, 2, ["scr: the shot has no more places for a picture"]]);
+  expect([shown(back).length, pages(back).length, shotReport(back).leftOut]).toEqual([0, 2, undefined]);
   // A video with no screen recording takes the shot too.
   const alone = video();
   alone.tracks.shift();
@@ -94,6 +94,43 @@ it("plays a page drawn for the moment in the screen recording's place", async ()
   const split = await put({ shot: "Page beside me", pictures: ["drawn"] });
   expect(shotReport(split)).toMatchObject({ page: { region: [0, 0, 66.7, 100], shows: [{ hidden: 33 }] }, pageCut: expect.stringContaining("Give `show`") });
   expect(area(shown(await put({ shot: "Page beside me", pictures: ["drawn"], show: [0, 10, 60, 90] }))[0]!)).toEqual([0, 5, 60, 95]);
+});
+
+it("takes the part asked for from the page and never from a picture beside it", async () => {
+  // The page on the left, and a photo filling the right half under a small camera (2026-12-15: `show` cropped the photo too).
+  const photo = { id: "photo", name: "Portrait", kind: "image", file: "photo.png", width: 3840, height: 2160, hasAudio: false };
+  const both = shot("Page and a photo", [
+    { ...screen, landed: [0, 0, 0.5, 1], transform: Transform.parse({ x: -0.25, scale: 1.003 }), mask: mask(0.25, 0.5) },
+    { plays: "picture", name: "Photo", fills: true, source: { width: 3840, height: 2160 }, landed: [0.5, 0, 1, 1], transform: Transform.parse({ x: 0.25, scale: 1.003 }), mask: mask(0.75, 0.5) },
+    corner.layers[1],
+  ]);
+  const files = { ...project, media: [...project.media, photo] } as unknown as Project;
+  const of = async (use: Partial<ShotUse>, which = both) => {
+    const laid = await shots(undefined, { done: true }, [which]).lay(video(), files, { from: 40, to: 50, shot: which.name, pictures: ["photo"], ...use });
+    return { laid, photo: area(laid.timeline.tracks.flatMap(t => t.clips).find((c): c is MediaClip => c.kind === "media" && c.mediaId === "photo")!) };
+  };
+  const whole = await of({}), part = await of({ show: [0, 0, 40, 60] });
+  expect([part.photo, whole.photo]).toEqual([[25, 0, 75, 100], [25, 0, 75, 100]]);
+  expect(area(pages(part.laid)[0]!)).not.toEqual(area(pages(whole.laid)[0]!));
+  expect(shotReport(part.laid)).toMatchObject({ page: { region: [0, 0, 50, 100], shows: [{ from: 40, to: 50 }] } });
+  // With no recording in the shot, the one picture that fills a place is the page: its top left, clear of the camera.
+  const alone = shot("A photo", both.layers.slice(1));
+  expect((await of({ show: [0, 0, 40, 60] }, alone)).photo.slice(0, 2)).toEqual([0, 0]);
+});
+
+it("reads what viewers may see of a page Scarlet laid again over the camera", async () => {
+  const over = shot("Me with the page as a card", [
+    { plays: "camera", name: "Camera", source: { width: 3840, height: 2160, face }, transform: Transform.parse({ scale: 1.003 }) },
+    { ...screen, landed: [0.55, 0.1, 0.95, 0.5], transform: Transform.parse({ x: 0.25, y: -0.2, scale: 0.4 }) },
+  ]);
+  const areas = [{ at: 0, area: [0, 0.08, 1, 1], holds: [[0, 600]] }] as unknown as RecordingAreas["areas"];
+  const put = (use: Partial<ShotUse>, on: Timeline) => shots(areas, { done: true }, [over]).lay(on, project, { shot: over.name, from: 40, to: 50, ...use });
+  const once = await put({}, video()), copy = (laid: LaidShot) => laid.timeline.tracks.flatMap(t => t.clips).filter((c): c is MediaClip => c.kind === "media" && c.mediaId === "scr" && !!c.shot);
+  expect(copy(once).map(c => area(c)[1])).toEqual([8, 8]);
+  // Asked for the top left, where the hidden top is, it stays inside. A longer stretch is covered all through.
+  expect(copy(await put({ show: [0, 0, 50, 50] }, once.timeline)).every(c => area(c)[1]! >= 8)).toBe(true);
+  const longer = copy(await put({ from: 38, to: 54 }, once.timeline));
+  expect([longer[0]!.timelineIn, longer.at(-1)!.timelineIn + longer.at(-1)!.sourceOut - longer.at(-1)!.sourceIn]).toEqual([38, 54]);
 });
 
 it("draws a page at the size of its place, and a named design in place of the shot's own", async () => {

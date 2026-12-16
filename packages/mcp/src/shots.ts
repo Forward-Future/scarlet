@@ -1,5 +1,5 @@
 /** Laying the editor's saved shots: which recording is which, where the presenter sits, and the parts Scarlet draws itself. */
-import { clipEnd, describeShot, faceStretches, placeShot, showsLook, usualFace, withDrawnPage, type MediaAsset, type PageAsk, type PlacedShot, type Project, type ShotBox, type ShotLayer, type ShotLook, type ShotPicture, type Timeline } from "@scarlet/timeline";
+import { clipEnd, describeShot, drawnPageAt, faceStretches, placeShot, showsLook, usualFace, type MediaAsset, type PageAsk, type PlacedShot, type Project, type ShotBox, type ShotLayer, type ShotLook, type ShotPicture, type Timeline } from "@scarlet/timeline";
 import { areaAt, extractGraphicSlots, isGraphicRenderPending, SaveShotPicture, SaveShotRequest, ScarletApiError, styleGuideDesign, styleGuideShot, type ActiveStyleGuide, type GraphicRenderPending, type GraphicRenderResponse, type ScarletClient, type StyleGuideShot } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { pct1, round3 } from "./analysis.js";
@@ -264,15 +264,18 @@ export function createShots(deps: ShotsDeps) {
    */
   const pages = async (shot: StyleGuideShot, screen: string | undefined, use: ShotUse): Promise<{ laid: LaidPage[]; page?: (ask: PageAsk) => ShotBox }> => {
     const laid: LaidPage[] = [];
-    const recorded = !!screen && shot.layers.some(l => l.plays === "screen" && l.fills);
-    if (!recorded && !shot.layers.some(l => l.plays === "picture" && l.fills)) return { laid };
-    const areas = recorded ? await deps.recordingAreas?.(screen, left(20, 5)).catch(error => { deps.unavailableOnce?.(`the areas viewers may see in ${screen}`, error); return undefined; }) : undefined;
+    const recorded = shot.layers.some(l => l.plays === "screen" && l.fills), pictures = shot.layers.filter(l => l.plays === "picture" && l.fills).length;
+    if (!recorded && !pictures) return { laid };
+    const areas = recorded && screen ? await deps.recordingAreas?.(screen, left(20, 5)).catch(error => { deps.unavailableOnce?.(`the areas viewers may see in ${screen}`, error); return undefined; }) : undefined;
     return { laid, page: ask => {
+      // `show` is a part of the page viewers see: the recording, what was drawn in its place, or the one picture that fills a place.
+      const seen = ask.of === "picture" ? !recorded && pictures === 1 : !ask.covered;
       const within = areas?.done && ask.mediaId === screen ? areaAt(areas.areas, ask.source)?.area as Box | undefined : undefined;
-      const inside = within && boxMeet(ask.shows, within), asked = use.show?.map(n => n / 100) as Box | undefined;
+      const inside = within && boxMeet(ask.shows, within), asked = seen ? use.show?.map(n => n / 100) as Box | undefined : undefined;
       const placed = placeFrame(asked ?? (inside && boxArea(inside) > 0 ? inside : within) ?? ask.shows, within, asked ? ask.covers : [], 1 / ask.across);
       // Never more than viewers may see, which no save takes: what it leaves out of the part asked for is said instead.
       const { frame, hidden } = placed.insideWithin ?? placed, last = laid.at(-1);
+      if (!seen) return frame;
       if (last && last.to >= ask.from - 0.05 && last.frame.every((n, i) => Math.abs(n - frame[i]!) < 1e-3)) last.to = ask.to;
       else laid.push({ from: ask.from, to: ask.to, place: ask.place, frame, hidden, asked: !!asked });
       return frame;
@@ -280,28 +283,16 @@ export function createShots(deps: ShotsDeps) {
   };
 
   const canvasOf = ({ settings: { fps, width, height } }: Project) => ({ width, height, fps });
-  /**
-   * The shot as this use plays it: a page given for the moment takes the screen recording's place, and keeps it when the
-   * shot is laid again with none. The recording itself, given as a picture, is what plays there already.
-   */
-  const asUsed = (timeline: Timeline, shot: StyleGuideShot, use: ShotUse): StyleGuideShot => {
-    const drawn = withDrawnPage(shot);
-    if (!drawn) return shot;
-    const there = timeline.tracks.flatMap(t => t.kind === "video" ? t.clips.filter(c => c.timelineIn < use.to - 0.05 && clipEnd(c) > use.from + 0.05) : []);
-    const recorded = (id: string) => there.some(c => c.kind === "media" && c.mediaId === id && (!c.shot || c.shot.recording) && (c.timelineIn < use.from - 0.05 || clipEnd(c) > use.to + 0.05));
-    const given = use.pictures?.map(p => typeof p === "string" ? p : p.mediaId);
-    return (given ? given.some(id => !recorded(id)) : there.some(c => c.shot?.id === shot.id && !c.shot.recording && shot.layers[c.shot.layer]?.plays === "screen")) ? drawn : shot;
-  };
   const wholeFrames = (seconds: number, fps: number) => Math.round(seconds * fps) / fps;
 
   /** What to draw for one of a shot's changing pictures: the only one, or the one asked for by name or design. With `otherDesign`, a name that is none of the shot's own is a design to draw in the first one's place. */
   const card = async (timeline: Timeline, project: Project, use: ShotUse, part?: string, otherDesign = false): Promise<ShotCard> => {
-    const found = await find(use.shot), shot = withDrawnPage(found.shot) ?? found.shot, wanted = part?.trim().toLowerCase();
-    const open = shot.layers.filter(l => l.plays === "picture" && !l.fixed);
+    const found = await find(use.shot), { shot } = found, wanted = part?.trim().toLowerCase(), page = drawnPageAt(shot);
+    const open = page === undefined ? shot.layers.filter(l => l.plays === "picture" && !l.fixed) : [{ ...shot.layers[page]!, name: "Page" }];
     const own = wanted ? open.find(l => l.graphicId === part!.trim() || l.name?.toLowerCase() === wanted) : undefined, layer = own ?? (wanted && !otherDesign ? undefined : open[0]);
     if (!layer) throw new Error(!open.length ? `“${shot.name}” has no picture to draw: lay it with timeline_propose \`shots\`.`
       : `“${shot.name}” has no picture called “${part}”. It has ${open.map(l => `“${l.name ?? "Picture"}”`).join(", ")}.`);
-    const placed = placeShot(timeline, project.media, shot, { from: use.from, to: use.to, canvas: canvasOf(project), ...await roles(timeline, project, shot, use), moveIn: use.moveIn, moveOut: use.moveOut, withoutPictures: true });
+    const placed = placeShot(timeline, project.media, shot, { from: use.from, to: use.to, canvas: canvasOf(project), ...await roles(timeline, project, shot, use), moveIn: use.moveIn, moveOut: use.moveOut, withoutPictures: true, ...(page !== undefined && { drawsPage: true }) });
     const start = placed.from + (layer.begins ?? 0), { settings } = project;
     const [wide, tall] = layer.fills && layer.landed ? [layer.landed[2] - layer.landed[0], layer.landed[3] - layer.landed[1]] : [1, 1], even = (n: number) => Math.round(n / 2) * 2;
     // The pictures of the whole shot need these parts: draw them beside its card, not after it.
@@ -314,20 +305,20 @@ export function createShots(deps: ShotsDeps) {
 
   /** Lay one shot over a timeline, its measured and drawn parts included. */
   const lay = async (timeline: Timeline, project: Project, use: ShotUse, opts: { found?: FoundShot; withoutPictures?: boolean; added?: ReadonlySet<string> } = {}): Promise<LaidShot> => {
-    const { guide, shot: saved } = opts.found ?? await find(use.shot), shot = asUsed(timeline, saved, use), { fps } = project.settings;
+    const { guide, shot } = opts.found ?? await find(use.shot), { fps } = project.settings;
+    const pictures = use.pictures?.map((p): ShotPicture => typeof p === "string" ? { mediaId: p } : p) ?? [];
     const { camera, screen } = await roles(timeline, project, shot, use);
     const recording = camera ? project.media.find(m => m.id === camera) : undefined;
     const sits = use.fit !== false && recording && shot.layers.some(l => l.plays === "camera" && l.source?.face) ? await face(recording) : undefined;
     const { laid, page } = await pages(shot, screen, use);
     const base = { from: use.from, to: use.to, canvas: canvasOf(project), camera, screen, ...(sits && { face: sits }), moveIn: use.moveIn, moveOut: use.moveOut, ...(page && { page }) };
     // The stretch is settled on the cuts and frames there first: what Scarlet draws lasts exactly that long.
-    const plan = placeShot(timeline, project.media, shot, { ...base, withoutPictures: true });
+    const plan = placeShot(timeline, project.media, shot, { ...base, withoutPictures: true, ...(pictures.some(p => p.mediaId !== screen) && drawnPageAt(shot) !== undefined && { drawsPage: true }) });
     const drawn: Record<number, { mediaId: string; from?: number }> = {}, missing: string[] = [];
     for (const { index, layer, missing: gone, seconds, from } of drawnParts(guide, shot, plan, fps)) {
       if (gone) missing.push(layer.name ?? "a part Scarlet draws");
       else drawn[index] = { mediaId: await draw(guide, layer, seconds, shot.name), ...(from && { from }) };
     }
-    const pictures = use.pictures?.map((p): ShotPicture => typeof p === "string" ? { mediaId: p } : p) ?? [];
     // What was just drawn isn't in the project as this call read it.
     const known = new Set(project.media.map(m => m.id));
     const media = [...Object.values(drawn), ...pictures].map(p => p.mediaId).every(id => known.has(id)) ? project.media : (await client.project(projectId)).project.media;

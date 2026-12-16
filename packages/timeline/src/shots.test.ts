@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { emptyTimeline, makeMediaClip, makeTrack } from "./builders.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import { applyOps } from "./ops.js";
-import { describeShot, faceOff, faceStretches, lookOf, placeShot, readShot, renewShot, sameLook, SavedShot, showsLook, usualFace, withDrawnPage, type PageAsk, type PlaceShotOptions, type ShotBox } from "./shots.js";
+import { describeShot, drawnPageAt, faceOff, faceStretches, lookOf, placeShot, readShot, renewShot, sameLook, SavedShot, showsLook, usualFace, type PageAsk, type PlaceShotOptions, type ShotBox } from "./shots.js";
 import { clipEnd } from "./time.js";
 import type { MediaClip, Timeline } from "./timelineSchema.js";
 
@@ -379,30 +379,108 @@ describe("a page in a shot", () => {
     expect(laid.keyframes!.map(k => k.ease)).toEqual([ease, "linear"]);
   });
 
+  /** What plays at a second of the video, bottom first. */
+  const stacked = (tl: Timeline, t: number) => tl.tracks.flatMap(k => k.clips.filter(c => c.timelineIn <= t && clipEnd(c) > t && (c.kind === "color" || c.kind === "media" && c.opacity > 0)).map(c => c.kind === "color" ? c.color : (c as MediaClip).mediaId));
+
   it("plays a page drawn for the moment where the shot has the screen recording", () => {
-    const which = withDrawnPage(saved(cornerVideo(), 0, 20))!, tl = cornerVideo();
-    const r = lay(tl, which, 40, 48, { screen: undefined, pictures: [{ mediaId: "page" }] });
-    // Under the camera, which is framed where it is, and over the recording, which plays on as it was.
+    const which = saved(cornerVideo(), 0, 20), tl = cornerVideo();
+    const r = lay(tl, which, 40, 48, { pictures: [{ mediaId: "page" }] });
+    // Under the camera, which is framed where it is, and over the recording, which plays on as it was: nobody sees it.
     const [recording, page, camera] = r.timeline.tracks.map(t => t.clips.find(c => c.timelineIn === 40 && clipEnd(c) === 48) as MediaClip | undefined);
     expect([recording, page?.mediaId, camera?.mediaId]).toEqual([undefined, "page", "cam"]);
     expect(page).toMatchObject({ transform: { x: 0, y: 0, scale: 1.003, cropLeft: 0, cropBottom: 0 }, shot: { id: "shot_page", layer: 0 } });
     expect(camera!.transform).toEqual(corner);
+    expect(r.layers.map(l => [l.name, l.plays])).toEqual([["Page", "picture"], ["Camera", "camera"]]);
     // Laid again with no other, the page stays. A new one takes its place.
-    expect(lay(r.timeline, which, 40, 48, { screen: undefined }).timeline.tracks.map(t => t.clips.length)).toEqual(r.timeline.tracks.map(t => t.clips.length));
-    const next = lay(r.timeline, which, 40, 48, { screen: undefined, pictures: [{ mediaId: "card" }] }).timeline;
-    expect(next.tracks.flatMap(t => t.clips).filter(c => c.kind === "media" && ["page", "card"].includes(c.mediaId)).map(c => (c as MediaClip).mediaId)).toEqual(["card"]);
+    expect(lay(r.timeline, which, 40, 48).timeline.tracks.map(t => t.clips.length)).toEqual(r.timeline.tracks.map(t => t.clips.length));
+    expect(stacked(lay(r.timeline, which, 40, 48, { pictures: [{ mediaId: "card" }] }).timeline, 44)).toEqual(["scr", "card", "cam"]);
+    // A video with no screen recording there takes the shot too, and one with several needn't say which it is.
+    const alone = stack(["t_cam", [clip("c1", "cam", 0, 80)]]);
+    for (const extra of [{ screen: undefined }, {}]) expect(stacked(lay(alone, which, 40, 48, { ...extra, pictures: [{ mediaId: "page" }] }).timeline, 44)).toEqual(["page", "cam"]);
+    expect(() => lay(alone, which, 40, 48)).toThrow("doesn't play at 40–48 s");
     // A shot with a picture of its own has no page to give up.
-    expect(withDrawnPage(shot())).toBeUndefined();
+    expect([drawnPageAt(which), drawnPageAt(shot())]).toEqual([0, undefined]);
+  });
+
+  it("puts a page in the recording's place over it wherever the recording is, and the camera over both", () => {
+    const which = saved(cornerVideo(), 0, 20);
+    // Over the camera, the recording hid the page and the corner camera both (2026-12-15).
+    const over = stack(["t_cam", [clip("c1", "cam", 0, 80)]], ["t_scr", [clip("s1", "scr", 0, 80)]]);
+    const r = lay(over, which, 40, 48, { pictures: [{ mediaId: "page" }] });
+    expect(stacked(r.timeline, 44)).toEqual(["cam", "scr", "page", "cam"]);
+    expect(r.timeline.tracks.at(-1)!.clips[0]).toMatchObject({ mediaId: "cam", volume: 0, transform: corner });
+    expect(stacked(lay(r.timeline, which, 40, 48).timeline, 44)).toEqual(["cam", "scr", "page", "cam"]);
+    // A page smaller than the video leaves its margins as the shot has them: the recording is in the same place, under it.
+    const card = { ...which, layers: which.layers.map(l => l.plays === "screen" ? { ...l, landed: [0.05, 0.05, 0.95, 0.95] as ShotBox, transform: { ...l.transform, scale: 0.9 } } : l) };
+    const small = lay(cornerVideo(), card, 40, 48, { pictures: [{ mediaId: "page" }] });
+    expect(stacked(small.timeline, 44)).toEqual(["scr", "page", "cam"]);
+    expect(on(small.timeline, "t_scr", 40, 48)[0]!.transform).toMatchObject({ x: 0, y: 0, scale: 0.9 });
+    expect(small.layers.map(l => l.name)).toEqual(["Screen", "Page", "Camera"]);
+    // Beside the camera, the two hide the recording between them where it is under both.
+    const split = saved(splitVideo(), 0, 20), under = () => stack(["t_scr", [clip("s1", "scr", 0, 80)]], ["t_cam", [clip("c1", "cam", 0, 80)]]);
+    const beside = lay(under(), split, 40, 48, { pictures: [{ mediaId: "page" }] });
+    expect([beside.timeline.tracks.find(t => t.id === "t_scr")!.clips, beside.layers.map(l => l.name)]).toEqual([under().tracks[0]!.clips, ["Camera", "Page"]]);
+    const above = lay(splitVideo(), split, 40, 48, { pictures: [{ mediaId: "page" }] });
+    expect(on(above.timeline, "t_scr", 40, 48)[0]).toMatchObject({ mask: left, transform: { x: -0.1665, scale: 1.003 } });
+  });
+
+  it("shows the recording in its own turn, and again when it is the page asked for", () => {
+    const which = saved(cornerVideo(), 0, 20), pages = (r: ReturnType<typeof lay>) => r.timeline.tracks.flatMap(t => t.clips).filter(c => c.kind === "media" && c.mediaId === "page").map(c => [c.timelineIn, clipEnd(c)]);
+    // Cut at both ends of the stretch, its own id laid it again from its first second, with its sound (2026-12-15).
+    const cut = stack(["t_scr", [clip("s0", "scr", 0, 40), clip("s1", "scr", 140, 150, { timelineIn: 40 }), clip("s2", "scr", 200, 230, { timelineIn: 50 })]], ["t_cam", [clip("c1", "cam", 0, 80)]]);
+    const own = lay(cut, which, 40, 50, { pictures: [{ mediaId: "scr" }] });
+    expect(own.timeline.tracks.map(t => t.clips.length)).toEqual([3, 3]);
+    expect([on(own.timeline, "t_scr", 40, 50)[0]!.sourceIn, own.noPlace, own.lengths]).toEqual([140, [], []]);
+    // The recording for the first half and a drawn page for the second.
+    const turns = lay(cornerVideo(), which, 40, 50, { pictures: [{ mediaId: "scr", from: 40, to: 45 }, { mediaId: "page", from: 45 }] });
+    expect([pages(turns), stacked(turns.timeline, 42), stacked(turns.timeline, 47)]).toEqual([[[45, 50]], ["scr", "cam"], ["scr", "page", "cam"]]);
+    expect(on(turns.timeline, "t_scr", 40, 50)[0]!.shot).toMatchObject({ recording: true });
+    // Back to the recording: the page goes.
+    const back = lay(lay(cornerVideo(), which, 40, 48, { pictures: [{ mediaId: "page" }] }).timeline, which, 40, 48, { pictures: [{ mediaId: "scr" }] });
+    expect([pages(back), stacked(back.timeline, 44)]).toEqual([[], ["scr", "cam"]]);
+  });
+
+  it("doesn't take the recording laid again over the camera for a page", () => {
+    // The page as a card over the whole camera, in a video that has the recording underneath.
+    const which = { id: "shot_page", name: "Page", layers: [
+      { plays: "camera" as const, name: "Camera", source: { width: 1920, height: 1080 }, transform: tf({ scale: 1.003 }) },
+      { plays: "screen" as const, name: "Screen", fills: true, landed: [0.55, 0.1, 0.95, 0.5] as ShotBox, source: { width: 1920, height: 1080 }, transform: tf({ x: 0.25, y: -0.2, scale: 0.4 }) },
+    ] };
+    const tl = stack(["t_scr", [clip("s1", "scr", 0, 80)]], ["t_cam", [clip("c1", "cam", 0, 80)]]), copies = (r: ReturnType<typeof lay>) => r.timeline.tracks.flatMap(t => t.clips).filter(c => c.kind === "media" && c.mediaId === "scr" && !!c.shot).map(c => [c.timelineIn, clipEnd(c)]);
+    const first = lay(tl, which, 40, 50);
+    expect([stacked(first.timeline, 45), copies(first)]).toEqual([["scr", "cam", "scr"], [[40, 50]]]);
+    // Laid again over a longer stretch, it covers all of it.
+    expect(copies(lay(first.timeline, which, 38, 54))).toEqual([[38, 54]]);
+    // A page takes that copy's place over the camera, and the recording comes back when it is asked for.
+    const paged = lay(first.timeline, which, 40, 48, { pictures: [{ mediaId: "page" }] });
+    expect([stacked(paged.timeline, 45), copies(paged)]).toEqual([["scr", "cam", "page"], [[48, 50]]]);
+    expect(stacked(lay(paged.timeline, which, 40, 48, { pictures: [{ mediaId: "scr" }] }).timeline, 45)).toEqual(["scr", "cam", "scr"]);
+  });
+
+  it("stacks what is under the camera in the shot's order, laid once or again", () => {
+    const flat = (name: string, color: string) => ({ plays: "color" as const, name, color, transform: tf({}) });
+    const which = saved(cornerVideo(), 0, 20), backed = { ...which, layers: [flat("Bottom", "#000001"), flat("Top", "#000002"), ...which.layers.map(l => l.plays === "screen" ? { ...l, landed: [0.05, 0.05, 0.95, 0.95] as ShotBox, transform: { ...l.transform, scale: 0.9 } } : l)] };
+    expect(stacked(lay(cornerVideo(), backed, 40, 48).timeline, 44)).toEqual(["#000001", "#000002", "scr", "cam"]);
+    const alone = stack(["t_cam", [clip("c1", "cam", 0, 80)]]), paged = ["#000001", "#000002", "page", "cam"];
+    const once = lay(alone, backed, 40, 48, { screen: undefined, pictures: [{ mediaId: "page" }] });
+    expect(stacked(once.timeline, 44)).toEqual(paged);
+    // The page stays where it is, and the backdrops come back under it.
+    expect(stacked(lay(once.timeline, backed, 40, 48, { screen: undefined }).timeline, 44)).toEqual(paged);
+    expect(stacked(lay(cornerVideo(), backed, 40, 48, { pictures: [{ mediaId: "page" }] }).timeline, 44)).toEqual(["#000001", "#000002", "scr", "page", "cam"]);
   });
 
   it("shows the part asked for of a page drawn in another shape, and keeps it when the shot is laid again", () => {
-    const which = withDrawnPage(saved(splitVideo(), 0, 20))!, asks: PageAsk[] = [];
-    const page = (r: ReturnType<typeof lay>) => on(r.timeline, r.layers[1]!.trackId, 40, 48)[0]!;
-    const r = lay(splitVideo(), which, 40, 48, { screen: undefined, pictures: [{ mediaId: "page" }], page: ask => { asks.push(ask); return [0, 0.1, 0.6, 1]; } });
-    expect(asks).toEqual([{ mediaId: "page", from: 40, to: 48, source: 4, place: [0, 0, 0.6669, 1], covers: [], shows: [0, 0, 1, 1], across: expect.closeTo(0.6669, 4) }]);
+    const which = saved(splitVideo(), 0, 20), asks: PageAsk[] = [], alone = stack(["t_cam", [clip("c1", "cam", 0, 80)]]);
+    const page = (r: ReturnType<typeof lay>) => on(r.timeline, r.layers.find(l => l.name === "Page")!.trackId, 40, 48)[0]!;
+    const r = lay(alone, which, 40, 48, { pictures: [{ mediaId: "page" }], page: ask => { asks.push(ask); return [0, 0.1, 0.6, 1]; } });
+    expect(asks).toEqual([{ mediaId: "page", of: "page", from: 40, to: 48, source: 4, place: [0, 0, 0.6669, 1], covers: [], shows: [0, 0, 1, 1], across: expect.closeTo(0.6669, 4) }]);
     expect(area(page(r))).toEqual([0, 0.1, 0.6, 1]);
     expect(page(r)).toMatchObject({ mask: left, transform: { x: -0.1665, scale: 1.003 } });
-    expect(area(page(lay(r.timeline, which, 40, 48, { screen: undefined })))).toEqual([0, 0.1, 0.6, 1]);
+    expect(area(page(lay(r.timeline, which, 40, 48)))).toEqual([0, 0.1, 0.6, 1]);
+    // A recording it hides is asked about as that: what was asked for is a part of the page.
+    asks.length = 0;
+    lay(splitVideo(), which, 40, 48, { pictures: [{ mediaId: "page" }], page: ask => { asks.push(ask); return ask.shows; } });
+    expect(asks.map(a => [a.mediaId, a.of, a.covered])).toEqual([["scr", "recording", true], ["page", "page", undefined]]);
   });
 
   it("names the camera over the page, in the page's place", () => {
