@@ -1121,23 +1121,23 @@ it("doesn't take the gap beside a card for a strip along the picture behind it",
   };
   const still = ["-frames:v", "1"], size = { width: 640, height: 360 };
   const put = (id_: string, path: string, more: object) => ctx.repos.projects.putMedia(id, { id: id_, name: id_, path, ...size, ...more } as MediaAsset, "ready");
-  put("room", await make("room.mp4", "color=c=0x181818:s=640x360:r=25:d=2", "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p"), { kind: "video", hasAudio: false, duration: 2, fps: 25 });
+  put("side-room", await make("room.mp4", "color=c=0x181818:s=640x360:r=25:d=2", "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p"), { kind: "video", hasAudio: false, duration: 2, fps: 25 });
   // A white card 14 px in from the left, with nothing around it, and the same card as a photo of its own.
-  put("card", await make("card.png", "color=c=black@0:s=640x360,format=rgba,drawbox=x=14:y=40:w=240:h=280:color=white@1:t=fill:replace=1", ...still), { kind: "graphic", hasAlpha: true, duration: 2, graphic: { source: "card.html", opaqueShare: 0.29 } });
-  put("photo", await make("photo.png", "color=c=white:s=240x280", ...still), { kind: "image", hasAlpha: false, width: 240, height: 280 });
+  put("side-card", await make("card.png", "color=c=black@0:s=640x360,format=rgba,drawbox=x=14:y=40:w=240:h=280:color=white@1:t=fill:replace=1", ...still), { kind: "graphic", hasAlpha: true, duration: 2, graphic: { source: "card.html", opaqueShare: 0.29 } });
+  put("side-photo", await make("photo.png", "color=c=white:s=240x280", ...still), { kind: "image", hasAlpha: false, width: 240, height: 280 });
   const version = (over: string, transform: Record<string, number> = {}, room: Record<string, number> = {}) => {
     const place = (t: Record<string, number>) => ({ x: 0, y: 0, scale: 1, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, ...t });
     const tl = applyOps(emptyTimeline(id), [
       { op: "addTrack", track: { id: "cards", kind: "video", name: "Cards", clips: [] } },
-      { op: "addClip", trackId: "v1", clip: makeMediaClip("room", 0, 2, 0, { id: "r", transform: place(room) }) },
+      { op: "addClip", trackId: "v1", clip: makeMediaClip("side-room", 0, 2, 0, { id: "r", transform: place(room) }) },
       { op: "addClip", trackId: "cards", clip: makeMediaClip(over, 0, 2, 0, { id: "c", transform: place(transform) }) },
     ] as never);
     return storeVersion(ctx, id, tl, { parent: null }).version;
   };
   const sides = async (v: string) => (await client.timelineEdges(id, { version: v, times: [0.5] })).frames[0]!.sides;
-  expect(await sides(version("card"))).toEqual({});
+  expect(await sides(version("side-card"))).toEqual({});
   // Its box runs from 14 px in to 254.
-  expect(await sides(version("photo", { x: -0.291, scale: 0.778 }))).toEqual({});
-  // Flush but for a line of the room, the card still leaves one, and so does a picture that ends short of the edge under it.
-  expect(await sides(version("card", { x: -0.02 }))).toEqual({ left: expect.any(Number) });
+  expect(await sides(version("side-photo", { x: -0.291, scale: 0.778 }))).toEqual({});
+  // Moved 12 px to the edge, it leaves two of the room beside it: a line, whoever's it is.
+  expect(await sides(version("side-card", { x: -12 / 640 }))).toEqual({ left: 2 });
 }, 20000);
