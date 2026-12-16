@@ -1150,6 +1150,13 @@ it("corrects a word in the transcripts with its times, keeps the fix while the w
     expect(await (await fix({ find: "again", replace: "a gain" })).json()).toMatchObject({ recordings: [{ count: 0 }] });
     expect((await fix({ find: "hullo", replace: "hello", from: 0, to: 20 })).status).toBe(400);
 
+    // The scan pages keep their own reading of the sound. Whoever goes by its words gets the names as the editor fixed them.
+    const scan = vi.spyOn(sharedDialogueDetector(t.ctx), "savedWords").mockResolvedValue({ covered: [{ start: 380, end: 420 }],
+      words: [{ text: "Hello,", start: 399.2, end: 399.5 }, { text: "again.", start: 400.1, end: 400.5 }] });
+    expect(await (await api("POST", `${projectsPath()}/dialogue-verbatim`, { mediaId: t.media.id, from: 380, to: 420 })).json()).toEqual({ covered: [{ start: 380, end: 420 }],
+      words: [{ text: "Hullo,", start: 399.2, end: 399.5 }, { text: "a", start: 400.1, end: 400.18 }, { text: "gain.", start: 400.18, end: 400.5 }] });
+    scan.mockRestore();
+
     // Transcribed again, Whisper says "hello" and "again" once more: the saved transcript reads as the editor fixed it.
     await transcribeMedia(t.ctx, project.id, t.media);
     expect(t.linked()!.id).not.toBe(now.id);

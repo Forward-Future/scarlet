@@ -25,6 +25,7 @@ import { framesText } from "../services/stillText.js";
 import { editorFirst } from "../services/editorFirst.js";
 import { RecentWork } from "../services/recentWork.js";
 import { emissionStorePaths } from "../services/recordingAudio.js";
+import { asCorrected } from "../services/transcriptFix.js";
 import { transcriptLanguage } from "../services/transcriptReader.js";
 import { readCachedAcousticWords } from "../transcribe/acousticWords.js";
 import { readsEnglishSpeech } from "../transcribe/wordAlign.js";
@@ -446,7 +447,9 @@ export function inspectionRoutes(ctx: Ctx) {
   r.post("/projects/:id/dialogue-verbatim", async c => {
     const { mediaId, from, to } = await jsonBody(c, DialogueRangeRequest);
     const projectId = c.req.param("id");
-    return c.json(await dialogue.savedWords(projectId, requireMedia(ctx, mediaId, projectId), from, to));
+    const media = requireMedia(ctx, mediaId, projectId);
+    const saved = await dialogue.savedWords(projectId, media, from, to);
+    return c.json({ ...saved, words: asCorrected(ctx, projectId, media, saved.words) });
   });
 
   r.post("/projects/:id/source-audio", async c => {

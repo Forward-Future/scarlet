@@ -8,11 +8,11 @@
  * Nothing primes the recogniser with the editor's spellings: a vocabulary prompt made Whisper loop and drop words
  * (2026-11-18), so a correction is made on the words Whisper gave.
  */
-import { applyWordFix, type WordFixPlace } from "@scarlet/shared";
-import { newId, type TranscriptWordFix } from "@scarlet/timeline";
+import { applyWordFix, applyWordFixes, type WordFixPlace } from "@scarlet/shared";
+import { newId, TranscriptWordFix, type TranscriptWord } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { badRequest, notFound } from "../errors.js";
-import { linkedTranscript } from "./transcriptReader.js";
+import { linkedTranscript, linkedTranscriptId } from "./transcriptReader.js";
 
 export type TranscriptFixReport =
   | { mediaId: string; name: string; count: number; wordsAdded: number; places: WordFixPlace[] }
@@ -59,4 +59,18 @@ export function fixTranscriptWords(ctx: Ctx, projectId: string, fix: TranscriptW
     }
     return { recordings };
   }, "immediate")();
+}
+
+/**
+ * Another reading of a recording's words (what its scan pages wrote down), with the words the editor corrected on its
+ * transcript corrected the same way: a name fixed there was read as before by whatever went by the scan (2026-12-15).
+ */
+export function asCorrected(ctx: Ctx, projectId: string, media: { id: string; transcriptId?: string }, words: TranscriptWord[]): TranscriptWord[] {
+  const id = linkedTranscriptId(ctx, projectId, media.id, media.transcriptId);
+  if (!id || !words.length) return words;
+  const row = ctx.db.prepare("SELECT json_extract(json, '$.wordFixes') AS fixes FROM transcripts WHERE id = ? AND project_id = ?").get(id, projectId) as { fixes: string | null } | undefined;
+  const fixes = TranscriptWordFix.array().safeParse(JSON.parse(row?.fixes ?? "[]"));
+  if (!fixes.success || !fixes.data.length) return words;
+  const text = words.map(w => w.text.trim()).join(" ");
+  return applyWordFixes({ id, mediaId: media.id, segments: [{ id: "scan", start: words[0]!.start, end: words.at(-1)!.end, text, words }] }, fixes.data).segments[0]!.words;
 }
