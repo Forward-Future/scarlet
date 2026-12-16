@@ -215,13 +215,15 @@ export const useModelPreferences = create<ModelPreferences>()(persist((set) => (
   }),
 }), { name: "scarlet.modelPicker.v1", storage: createJSONStorage(() => safeStorage), merge: restorePreferences }));
 
-/** Keep a previous pick that only the recommended list filters out. Hiding it or opting out still wins. */
+/** A saved project choice stays usable even when hidden. App defaults still respect explicit visibility. */
 export function visibleModelChoices(
   available: ModelChoice[], pick: AgentPick, prefs: Pick<ModelPreferences, "hidden" | "shown" | "favorites">,
+  scope: "app" | "project" = "app",
 ) {
   const hidden = hiddenModelChoices(prefs, available);
   return available.filter(m => !hidden.has(m) ||
-    (m.agent === pick.agent && m.model === pick.model && !prefs.hidden.includes(m.key) && !OPT_IN_PROVIDERS.includes(m.agent)));
+    (m.agent === pick.agent && m.model === pick.model &&
+      (scope === "project" || (!prefs.hidden.includes(m.key) && !OPT_IN_PROVIDERS.includes(m.agent)))));
 }
 
 export function selectVisibleModel(choices: ModelChoice[], pick: AgentPick, agents: OnlineAgent[], favorites: readonly string[] = []) {

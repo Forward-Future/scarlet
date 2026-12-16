@@ -15,6 +15,7 @@ import { useProjectStore } from "../../stores/project";
 import { showThisComputer } from "../../stores/computerScope";
 import { AgentChip } from "../agent/AgentChip";
 import { desktop, type HostStatus } from "../../lib/desktop";
+import { currentRunChoice } from "../agent/useModelSelection";
 import { TaskModelsSettings } from "./TaskModelsSettings";
 import { ModelSettings } from "./ModelSettings";
 
@@ -85,13 +86,20 @@ it.each(["local", "linked"])("shares the %s project's choice and tuning with the
     const tuned = { agent: "claude", model: "opus", effort: "high", serviceTier: "fast" };
     expect(save).toHaveBeenLastCalledWith(project.id, { chatModel: tuned });
     expect(useProjectStore.getState().current?.project.chatModel).toEqual(tuned);
+    const selected = button("#current-project-model").textContent;
+    await act(() => useModelPreferences.getState().setVisible(["claude:opus"], false));
+    expect(button("#current-project-model").textContent).toBe(selected);
+    expect(useModelPreferences.getState().hidden).toContain("claude:opus");
     await visit(false);
+    expect(currentRunChoice()).toEqual(tuned);
     expect(button(".simple-model").title).toContain("Opus · High effort · Fast");
     await click(".simple-model");
     await click('[aria-label="Claude Code · Sonnet"]');
     await visit(true);
     expect(button("#current-project-model").textContent).toBe("Sonnet");
     await click("#current-project-model");
+    expect(el.querySelector('[aria-label="Claude Code · Opus"]')).toBeNull();
+    await act(() => useModelPreferences.getState().setVisible(["claude:opus"], true));
     await click('[aria-label="Claude Code · Opus"]');
     expect(save).toHaveBeenLastCalledWith(project.id, { chatModel: tuned });
     expect(useModelPreferences.getState().defaultProjectModel).toEqual(defaultProjectModel);

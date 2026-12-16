@@ -40,6 +40,8 @@ Settings → Models & accounts → **Task models** shows sync status when the ed
 
 When Settings → Models & accounts opens from a project, **Current project model** appears above **Default model for new projects** (2026-12-14). It names the project and its computer. It shares the model, effort and speed with the picker above the chat. Both use the models available on the project’s computer, even when the rest of Settings shows local accounts. Changing the default only affects new projects.
 
+Hiding a model keeps it selected and usable in projects that already use it. Once a project switches away, the hidden model leaves its picker (2026-12-15).
+
 Under **Manage visible models**, the provider tabs let the editor browse models to show or hide (2026-12-13). Scarlet remembers the last tab on this computer. If it’s unavailable, Scarlet shows the default model’s provider or the first available tab until it returns. Browsing leaves **Default model for new projects** and the model above each project’s chat alone. From a linked project, **Manage visible models** starts on the project’s computer. The compact **Show models from** picker switches the list to **This computer** and back (2026-12-14). The new-project default and sign-in controls stay local.
 
 When Claude Code lists Fable 5.2 by its full name, it appears by default like Fable (2026-12-14). When signed in, the Claude Code tab stays in the editing model pickers even if all its models are hidden. **Show all Claude models** restores them without changing the task selection.

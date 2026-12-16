@@ -42,7 +42,7 @@ function agentAvailability(
   const pick = projectModel ?? appModel;
   const agents = onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
   const available = modelChoices(agents);
-  const choices = visibleModelChoices(available, pick, { hidden, shown, favorites });
+  const choices = visibleModelChoices(available, pick, { hidden, shown, favorites }, projectModel ? "project" : "app");
   // A project pinned to a local model must never silently send its next edit to a cloud provider.
   const selected = !projectModel ? selectVisibleModel(choices, pick, agents, favorites)
     : pick.model === undefined ? selectVisibleModel(choices.filter(m => m.agent === pick.agent), pick, agents)
