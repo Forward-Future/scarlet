@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { graphicCoverage } from "@scarlet/render";
 import { createProject, makeTrack, placeShot, type EditOp, type MediaClip, type Project, type Timeline } from "@scarlet/timeline";
 import type { StyleGuideRecord, Task, User } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
@@ -108,6 +109,15 @@ it("keeps where a card's edges were, read from its file when Scarlet hadn't", as
   writeFileSync(join(ctx().paths.media(project.id), "card.mov"), "0.5 0.1 0.95 0.6");
   await saveShot(ctx(), editor, head(), beside);
   expect(shots()[0]!.layers[1]!.landed).toEqual([0.5, 0.1, 0.95, 0.6]);
+
+  // One that turns to a taller page is as tall as both, whichever is up at the moments read by default.
+  ctx().repos.projects.putMedia(project.id, { ...old, graphic: { ...graphic, holds: [{ start: 0.5, end: 6 }, { start: 6, end: 7.5 }] } } as never, "ready");
+  vi.mocked(graphicCoverage).mockImplementationOnce(async (_file, times) => times.map(time => {
+    const box = { left: 0.5, top: time < 6 ? 0.1 : 0.02, right: 0.95, bottom: time < 6 ? 0.6 : 0.68 };
+    return { time, box, opaqueBox: box, opaqueShare: 0.2 };
+  }));
+  await saveShot(ctx(), editor, head(), { ...beside, name: "Beside two pages" });
+  expect(shots().at(-1)!.layers[1]!.landed).toEqual([0.5, 0.02, 0.95, 0.68]);
 });
 
 it("draws the picture the editor is asked by on a computer low on memory", async () => {

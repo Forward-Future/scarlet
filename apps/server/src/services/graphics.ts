@@ -341,11 +341,32 @@ function overlayFadesAt(edge: GraphicCoverage | undefined, settled: GraphicCover
   return level > 0.002 && visible(edge) < level * 0.55;
 }
 
-/** Where a partial graphic sits once it is all there: the sample with the most of it solid, its shadow and glow left out. */
-export function settledBox(samples: readonly GraphicCoverage[]): [number, number, number, number] | undefined {
-  const most = samples.reduce<GraphicCoverage | undefined>((best, c) => c.box && (!best || (c.opaqueShare ?? 0) > (best.opaqueShare ?? 0)) ? c : best, undefined);
-  const b = most && (most.opaqueBox ?? most.box);
-  return b ? [b.left, b.top, b.right, b.bottom] : undefined;
+type Still = { start: number; end: number };
+const stillAt = (t: number, holds: readonly Still[]) => holds.findIndex(h => t > h.start - 1e-3 && t < h.end - 1e-3);
+
+/** A still stretch shorter than this passes by, and past this many of a graphic's longest the rest are left unmeasured. */
+const LEAST_STILL = 0.3, MOST_STILLS = 8;
+
+/** The middle of each still stretch of a graphic that no moment in `seen` is in, so all it shows is measured. */
+export function stillMoments(holds: readonly Still[] | undefined, seen: readonly number[]): number[] {
+  const known = new Set(seen.map(t => stillAt(t, holds ?? [])));
+  return (holds ?? []).filter((h, i) => h.end - h.start >= LEAST_STILL && !known.has(i)).sort((a, b) => b.end - b.start - (a.end - a.start))
+    .slice(0, MOST_STILLS).map(h => (h.start + h.end) / 2);
+}
+
+/**
+ * Where a partial graphic sits once it is all there, its shadow and glow left out: all that it fills while it is still.
+ * A card that swaps its picture for a taller one is as tall as the taller: a shot placed one by its first picture, and
+ * the second ran off the top of the video (2026-12-15). One that never rests is where the most of it is solid.
+ */
+export function settledBox(samples: readonly GraphicCoverage[], holds: readonly Still[] = []): [number, number, number, number] | undefined {
+  const solid = (c: GraphicCoverage) => c.opaqueShare ?? 0;
+  const most = samples.reduce<GraphicCoverage | undefined>((best, c) => c.box && (!best || solid(c) > solid(best)) ? c : best, undefined);
+  if (!most) return undefined;
+  const still = samples.filter(c => c.box && stillAt(c.time, holds) >= 0 && (c.opaqueBox || !most.opaqueBox));
+  // What is larger than any still picture of it is a state it never holds, not its way in.
+  const boxes = [...still, ...(solid(most) > Math.max(0, ...still.map(solid)) * 1.02 || !still.length ? [most] : [])].map(c => (c.opaqueBox ?? c.box)!);
+  return [Math.min(...boxes.map(b => b.left)), Math.min(...boxes.map(b => b.top)), Math.max(...boxes.map(b => b.right)), Math.max(...boxes.map(b => b.bottom))];
 }
 
 /** A long hold can put all three regular samples after the entrance and before the return.
@@ -1469,6 +1490,9 @@ function executePreparedGraphic(
         }
       }
 
+      const more = fullFrame || format === "png" ? [] : stillMoments(drawn.holds, sampled.map(c => c.time));
+      if (more.length) sampled.push(...await graphicCoverage(artifact, more, project.settings, { signal }).catch(() => []));
+      const box = fullFrame ? undefined : settledBox(sampled, drawn.holds);
       const opaqueShares = sampled.flatMap(c => c.opaqueShare === undefined ? [] : [c.opaqueShare]);
       const source = relative(ctx.paths.project(project.id), page).split(sep).join("/");
       const name = o.name ?? fromStyle?.graphic.name ?? "Graphic";
@@ -1494,7 +1518,7 @@ function executePreparedGraphic(
         ...(format === "png" && { duration }),
         ...(fullFrame && { fullFrame: true }),
         ...(!fullFrame && opaqueShares.length > 0 && { opaqueShare: Math.max(...opaqueShares) }),
-        ...(!fullFrame && settledBox(sampled) && { box: settledBox(sampled) }),
+        ...(box && { box }),
         ...(fadesIn && { fadesIn: true }),
         ...(fadesOut && { fadesOut: true }),
       };

@@ -9,7 +9,7 @@ import { storeVersion } from "./timeline.js";
 import { cancelTask, createTask } from "./tasks.js";
 import {
   adoptLinkedFiles, assetPath, checkAttachments, findAttachment, graphicMedia, graphicSource, MAX_ATTACHMENT_BYTES, pageOwnSize, readDocument, readFileDocument,
-  renderProjectGraphic, saveAttachment, saveStyleGuide, startGraphicRenderJob, styleGuidePath, swapInFolder, waitGraphicRenderJob,
+  renderProjectGraphic, saveAttachment, saveStyleGuide, settledBox, startGraphicRenderJob, stillMoments, styleGuidePath, swapInFolder, waitGraphicRenderJob,
 } from "./graphics.js";
 
 // Chrome, FFmpeg and PDFium draw, measure and read pages: the test says what they give back.
@@ -51,6 +51,33 @@ function attach(id: string, files: Record<string, string | Buffer>) {
   return folder;
 }
 const graphicsFolder = () => existsSync(workspace.ctx.paths.graphics(project.id)) ? readdirSync(workspace.ctx.paths.graphics(project.id)) : [];
+
+describe("where a graphic sits at rest", () => {
+  const at = (time: number, [left, top, right, bottom]: number[], opaqueShare = (right! - left!) * (bottom! - top!)) => {
+    const b = { left: left!, top: top!, right: right!, bottom: bottom! };
+    return { time, box: b, opaqueBox: b, opaqueShare };
+  };
+
+  it("measures each still stretch no check fell in, the longest first and the passing ones not at all", () => {
+    const holds = [{ start: 0, end: 0.2 }, { start: 1, end: 4 }, { start: 4, end: 9 }, { start: 10, end: 11 }];
+    expect(stillMoments(holds, [2, 9.5])).toEqual([6.5, 10.5]);
+    expect(stillMoments(holds, [2, 6, 10.2])).toEqual([]);
+    expect(stillMoments(undefined, [2])).toEqual([]);
+    expect(stillMoments(Array.from({ length: 12 }, (_, i) => ({ start: i * 2, end: i * 2 + 1 })), [])).toHaveLength(8);
+  });
+
+  it("covers all it fills while still, and nothing it only passes over", () => {
+    const holds = [{ start: 1, end: 4 }, { start: 4, end: 9 }];
+    const samples = [at(0.5, [0.5, 0.7, 0.9, 1]), at(2, [0.5, 0.2, 0.9, 0.7]), at(6, [0.5, 0.1, 0.9, 0.8]), at(9, [0.5, 0, 0.9, 0.3])];
+    expect(settledBox(samples, holds)).toEqual([0.5, 0.1, 0.9, 0.8]);
+    // A shade or an empty start says nothing of where the solid part sits.
+    expect(settledBox([...samples, { time: 3, box: { left: 0, top: 0, right: 1, bottom: 1 }, opaqueShare: 0 }, { time: 3.5, box: null }], holds)).toEqual([0.5, 0.1, 0.9, 0.8]);
+    // A larger state it moves through all the while counts too: a slow push on a page is never still.
+    expect(settledBox([...samples, at(12, [0.4, 0.05, 0.95, 0.95])], holds)).toEqual([0.4, 0.05, 0.95, 0.95]);
+    expect(settledBox(samples)).toEqual([0.5, 0.1, 0.9, 0.8]);
+    expect(settledBox([{ time: 1, box: null }], holds)).toBeUndefined();
+  });
+});
 
 describe("attachments", () => {
   it("keeps a dropped file under its own name, counting its size and keeping a type that says something", async () => {
@@ -655,6 +682,19 @@ describe("drawing a graphic", () => {
         opaqueShare: 0.35,
         box: [0.1, 0.2, 0.9, 0.8],
       });
+
+      // A card that rests on one picture and then on a taller one, slides in from below and leaves at once: it is as tall
+      // as both, wherever the checks fall, and where it passes on the way isn't its place.
+      drawing.renderGraphic.mockImplementationOnce(async (opts: { output: string }) => {
+        writeFileSync(opts.output, "fake-mov");
+        return { output: opts.output, format: "mov", frames: 900, missingFonts: [], installedFonts: [], problems: [], elapsedMs: 5, holds: [{ start: 0.7, end: 20 }, { start: 20, end: 20.2 }, { start: 21, end: 30 }] };
+      });
+      drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) => times.map(time => {
+        const [top, bottom] = time < 0.7 ? [0.6, 1] : time < 21 ? [0.12, 0.87] : [0.04, 0.95];
+        return { time, box: { left: 0.52, top: top - 0.02, right: 0.98, bottom }, opaqueBox: { left: 0.53, top, right: 0.97, bottom }, opaqueShare: (bottom - top) * 0.44, alphaShare: 0.4 };
+      }));
+      const swapping = await draw({ options: { duration: 30, name: "Two pages", checkTimes: [0.4, 3, 12] } });
+      expect((swapping.media as { graphic?: { box?: number[] } })?.graphic?.box).toEqual([0.53, 0.04, 0.97, 0.95]);
 
       // Only the translucent backdrop fades in and out. The solid screenshot stays opaque.
       drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) =>

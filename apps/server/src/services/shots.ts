@@ -18,7 +18,7 @@ import { errorMessage } from "../util.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { resolveBranchHeader } from "./branches.js";
 import { faces } from "./faces.js";
-import { graphicMedia, mimeFor, settledBox } from "./graphics.js";
+import { graphicMedia, mimeFor, settledBox, stillMoments } from "./graphics.js";
 import { pictureLane } from "./pictureWork.js";
 import { previewPictures } from "./previewPictures.js";
 import { createStyleGuide, listStyleGuides, resolveActiveStyleGuides, saveStyleGuideAsset, updateStyleGuide } from "./styleGuides.js";
@@ -170,12 +170,12 @@ async function measureCards(ctx: Ctx, project: Project, timeline: Timeline, medi
   const over = new Set(timeline.tracks.filter(t => t.kind === "video" && !t.hidden).flatMap(t => t.clips.flatMap(c => c.kind === "media" && c.enabled !== false && c.timelineIn < to && clipEnd(c) > from ? [c.mediaId] : [])));
   await Promise.all(media.map(async (m, i) => {
     if (!over.has(m.id) || !m.graphic || m.graphic.fullFrame || m.graphic.box) return;
-    const length = m.duration || m.graphic.duration || 0;
+    const length = m.duration || m.graphic.duration || 0, { holds } = m.graphic, usual = [length / 2, length * 0.7];
     // One the video hasn't used for a while is stored packed: finding its file unpacks it.
     const box = await resolveMediaFileAsync(ctx.paths.media(project.id), m, signal).then(file => {
       if (!file) throw new Error("its file is missing");
-      return graphicCoverage(file, [length / 2, length * 0.7], project.settings, { signal });
-    }).then(settledBox).catch((error: unknown) => { ctx.log(`[shots] ${m.id}: its edges couldn't be read: ${clip(errorMessage(error))}`); return undefined; });
+      return graphicCoverage(file, [...usual, ...stillMoments(holds, usual)], project.settings, { signal });
+    }).then(samples => settledBox(samples, holds)).catch((error: unknown) => { ctx.log(`[shots] ${m.id}: its edges couldn't be read: ${clip(errorMessage(error))}`); return undefined; });
     signal?.throwIfAborted();
     if (box) media[i] = { ...m, graphic: { ...m.graphic, box } };
   }));
