@@ -116,7 +116,9 @@ it("keeps the synchronized presenter in the bottom right of the full dialogue dr
     // While the editor auditions the first cut, the second undecided passage stays in the draft.
     const { draft } = await client.cutReview(edit.changes[0].id, [1]);
     expect(draft).toBeDefined();
-    const pcm = async (file: string, at: number) => ffmpeg("-ss", String(at), "-i", file, "-t", "0.05",
+    // Read on from the start. Jumping to a moment that is also a key picture starts AAC sound a packet too late, and which
+    // pictures are key ones depends on the sections other previews left in the cache.
+    const pcm = async (file: string, at: number) => ffmpeg("-i", file, "-ss", String(at), "-t", "0.05",
       "-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "s16le", "-");
     async function renderFile(version: string, kind: "full" | "playback" | "segment", end: number) {
       const { render } = await client.requestRender(id, { version, kind, quality: "preview",
