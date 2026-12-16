@@ -15,9 +15,6 @@ export function cutSliverLimit(fps: number): number {
   return Math.min(0.13, Math.max(CUT_SLIVER_SECONDS, frames));
 }
 
-/** Nobody says a word in less than this. One a transcript times shorter is made up, as Whisper does in the silence a recording ends on. */
-export const SHORTEST_WORD_SECONDS = 0.05;
-
 const JOIN_DEDUP_SECONDS = 0.005;
 
 function enabledMediaClips(track: Track, audibleOnly: boolean): MediaClip[] {

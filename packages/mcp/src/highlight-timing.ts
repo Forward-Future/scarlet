@@ -20,8 +20,11 @@ import { changedInserts, spokenAround } from "./visual-cues.js";
 const AHEAD_SECONDS = 0.7, JUST_SAID_SECONDS = 2;
 /** Further ahead than this, the words are said again for another reason. */
 const MOST_AHEAD_SECONDS = 10;
-/** Put another way, the opening of a line takes about this long to say for each of its words, and longer for a figure: “1.4” is three. */
-const WORD_SECONDS = 0.4, FIGURE_SECONDS = 1;
+/**
+ * Put another way, the opening of a line takes about this long to say for each of its words, and longer for a figure: “1.4”
+ * is three. Words can take longer still, as “The FDA” does read out in full, where the number of a list isn't said at all.
+ */
+const WORD_SECONDS = 0.4, FIGURE_SECONDS = 1, REWORDED_SECONDS = 2;
 const BY_THE_VOICE = "screen_reading with `picture` gives each line's place and its times by the voice.";
 export const DRAWN_AHEAD_NEXT = `Seconds are the graphic's own. ${BY_THE_VOICE}`;
 /** Laid, there are two clocks: the edit's, for the clip, and the graphic's. */
@@ -54,8 +57,9 @@ export function highlightsAhead(highlights: readonly GraphicHighlight[], words: 
     const next = reads.find(({ at, said, most }) => most && said.from > at && said.from - at <= MOST_AHEAD_SECONDS);
     if (!next) continue;
     // Said from partway in, its opening can have been put another way: “On December fifth” for “On December 5, 2025”.
-    const opening = wordPlaces(line).filter(place => place.to <= next.said.box[0] + 1e-6).reduce((sum, { token }) => sum + (/\d/.test(token) ? FIGURE_SECONDS : WORD_SECONDS), 0);
-    if (next.said.from - next.at <= AHEAD_SECONDS + opening && keepsTalking(words, from, next.said.from)) continue;
+    const opening = wordPlaces(line).filter(place => place.to <= next.said.box[0] + 1e-6).map(({ token }) => token);
+    const takes = opening.reduce((sum, token) => sum + (/\d/.test(token) ? FIGURE_SECONDS : WORD_SECONDS), 0);
+    if (next.said.from - next.at <= AHEAD_SECONDS + Math.max(takes, opening.some(token => /\p{L}/u.test(token)) ? REWORDED_SECONDS : 0) && keepsTalking(words, from, next.said.from)) continue;
     early.set(picture, [...early.get(picture) ?? [], next]);
   }
   const words60 = (text: string) => `“${text.length > 60 ? `${text.slice(0, 59).trimEnd()}…` : text}”`, sec = (n: number) => n.toFixed(1);

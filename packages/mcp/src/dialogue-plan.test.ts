@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DialogueCutsRequest } from "@scarlet/shared";
-import { createProject, emptyTimeline, makeMediaClip, type MediaAsset, type MediaClip, type TimeRange } from "@scarlet/timeline";
+import { createProject, cutSliverLimit, emptyTimeline, makeMediaClip, type MediaAsset, type MediaClip, type TimeRange } from "@scarlet/timeline";
 import { DialogueEvidence } from "./dialogue-decisions.js";
 import { joinEvidence, type JoinPage } from "./dialogue-join.js";
 import { cutsReach, dialogueGate, equivalentShifts, joinPlays, keptText, planDialogueBatch, planDialogueCuts, quotesAwayFromCut, resolveCutRange, timelineWordsNear, type DialogueCutInput, type DialoguePlanSources } from "./dialogue-plan.js";
@@ -1244,14 +1244,26 @@ describe("dialogue plan", () => {
     expect(last.line!.evidence).toContain("The end met the end of the video: the 50 ms between would have played as a flash.");
   });
 
-  it("leaves a word said in those few frames at the start or the end", async () => {
+  it("leaves a word said in those few frames at the start or the end, however long the transcript makes it", async () => {
     const { tl, sources } = laidOut([take(0, 5, 0)]);
-    sources.words = async () => [{ start: .01, end: .08, text: "I" }, ...words, { start: 4.93, end: 4.99, text: "so" }];
-    const plan = await planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: .09, end: 1.6 }), cut({ start: 3, end: 4.92 })] }, sources);
-    expect(plan).toMatchObject({ outcome: "ready", decisions: [{ start: .09 }, { end: 4.92 }] });
-    // A word nobody said, with no time to say it in, doesn't hold the flash after the closing line.
-    sources.words = async () => [...words, { start: 4.97, end: 5, text: "you" }];
-    expect(await planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: 3, end: 4.92 })] }, sources)).toMatchObject({ outcome: "ready", decisions: [{ end: 5 }] });
+    // An aligner gives an “I” as little as 40 ms.
+    for (const [i, so] of [[[.01, .08], [4.93, 4.99]], [[0, .04], [4.96, 5]]] as const) {
+      sources.words = async () => [{ start: i[0], end: i[1], text: "I" }, ...words, { start: so[0], end: so[1], text: "so" }];
+      const plan = await planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: .09, end: 1.6 }), cut({ kind: "pause", start: 4, end: 4.92 })] }, sources);
+      expect(plan).toMatchObject({ outcome: "ready", decisions: [{ start: .09 }, { end: 4.92 }] });
+    }
+    // Or draws one out past where the cut of the word after it begins: “I” is heard for 60 ms of its 300, and “um,” is cut.
+    const drawn = [{ start: 0, end: .3, text: "I" }, { start: .3, end: .7, text: "um," }, ...words], sounds = [{ start: 0, end: .06 }, { start: .3, end: .7 }, ...voice];
+    const level = Array.from({ length: 250 }, (_, i) => sounds.some(v => v.start <= i / 50 && i / 50 < v.end) ? .12 : .001);
+    sources.words = async () => drawn;
+    sources.pages = () => [{ mediaId: "mic", start: 0, end: 5, edges: joinEvidence(drawn, { from: 0, to: 5, peaks: level, rms: level, speechActivity: sounds }) }];
+    const um = await whenSaved(planDialogueCuts({ tl, localPauses: false, cuts: [cut({ mediaId: "mic", fromWord: 1, toWord: 1 })] }, sources));
+    expect(um.plan.decisions[0]!.start).toBeGreaterThanOrEqual(.06);
+    expect(um.plan.decisions[0]!.start).toBeLessThanOrEqual(cutSliverLimit(30));
+    // The first of a word that is cut is no word to keep.
+    sources.pages = () => [page];
+    sources.words = async () => [{ start: .02, end: .6, text: "um," }, ...words];
+    expect(await planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: .09, end: .9 })] }, sources)).toMatchObject({ outcome: "ready", decisions: [{ start: 0 }] });
   });
 
   it("leaves a short word where the camera starts under a card on another track", async () => {
@@ -1285,6 +1297,10 @@ describe("dialogue plan", () => {
     expect(await without(0, [.5, 5, .3], [["cam", 0, 4.8, 0]])).toMatchObject({ start: .3, review: false, told: "0.30 s of picture without sound plays before this, from the start of the video. To take it too, give the cut in seconds." });
     // Nothing where the two end together, nor where the picture is meant to go on.
     for (const picture of [[["cam", 0, 5, 0]], [["cam", 0, 7, 0]]] as Parameters<typeof without>[2][]) expect(await without(2, [0, 5, 0], picture)).toMatchObject({ end: 5, told: "" });
+    // A few frames of it go with the cut, and only that is said.
+    const few = await without(2, [0, 5, 0], [["cam", 0, 5.1, 0]]);
+    expect(few).toMatchObject({ end: 5.1, told: expect.stringContaining("The end met the end of the video") });
+    expect(few.told).not.toContain("To take it too");
   });
 
   it("keeps a removal of the edit's last words inside an edit that ends between two milliseconds", async () => {

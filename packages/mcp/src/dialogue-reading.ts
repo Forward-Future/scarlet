@@ -11,7 +11,7 @@ export const audibleClipsInTrackOrder = (tl: Timeline) => audibleClipsByTrack(tl
 /** The transcript words the edit plays within `reach` seconds of a range, and inside it, in playback order. */
 export async function timelineWordsNear(tl: Timeline, project: Pick<Project, "media">, range: TimeRange,
   words: (mediaId: string) => Promise<readonly TranscriptWord[] | null>, reach: number) {
-  const heard: Array<{ at: number; text: string }> = [];
+  const heard: Array<{ at: number; start: number; end: number; text: string }> = [];
   for (const clip of audibleClipsInTrackOrder(tl)) {
     const lo = clip.timelineIn, hi = lo + clipDuration(clip);
     if (hi <= range.start - reach || lo >= range.end + reach) continue;
@@ -22,7 +22,8 @@ export async function timelineWordsNear(tl: Timeline, project: Pick<Project, "me
       const at = sourceToTimeline(clip, middle);
       if (at < range.start - reach || at > range.end + reach) continue;
       // The same recording on two tracks plays each word once.
-      if (!heard.some(h => Math.abs(h.at - at) < 1e-3 && h.text === w.text.trim())) heard.push({ at, text: w.text.trim() });
+      if (heard.some(h => Math.abs(h.at - at) < 1e-3 && h.text === w.text.trim())) continue;
+      heard.push({ at, start: sourceToTimeline(clip, Math.max(w.start, clip.sourceIn)), end: sourceToTimeline(clip, Math.min(w.end, clip.sourceOut)), text: w.text.trim() });
     }
   }
   return heard.sort((a, b) => a.at - b.at);

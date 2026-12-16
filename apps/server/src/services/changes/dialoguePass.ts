@@ -4,8 +4,6 @@ import { cutAnchorOn, cutScope, selectedRange, taskDialogueOperation, type Dialo
 import {
   clipEnd,
   cutSliverLimit,
-  cutStopName,
-  cutStops,
   describeDialogueRemovals,
   frameAlignedRemoval,
   historyLineage,
@@ -13,9 +11,9 @@ import {
   makeTimeMap,
   mergeRanges,
   onFrame,
-  SHORTEST_WORD_SECONDS,
   snapRangeToCutJoins,
   SUMMARY_MAX,
+  timelineCutJoins,
   timelineDuration,
   type Change,
   type CutAssessment,
@@ -530,14 +528,11 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
     const onFrames = aligned.onFrames;
     const pauses = cuts.filter(c => c.submitted && c.kind === "pause");
     const sliver = cutSliverLimit(fps);
-    // The first and last words of the video too, where another cut stops a few frames from either: one said there stays.
-    const nearEnds = cuts.filter(c => c.submitted && c.kind !== "pause").flatMap(c => [
-      ...(c.start > 1e-6 && c.start <= sliver ? [{ start: 0, end: c.start }] : []), ...(duration - c.end > 1e-6 && duration - c.end <= sliver ? [{ start: c.end, end: duration }] : [])]);
-    const wordsIn = pauseWords(ctx, projectId, headTimeline, [...pauses, ...nearEnds].sort((a, b) => a.start - b.start), sliver);
+    const wordsIn = pauseWords(ctx, projectId, headTimeline, pauses, sliver);
     const wordIn = (start: number, end: number) => wordsIn(start, end)[0];
     // Close any 1–3 frame slivers between adjacent cuts (including newly submitted cuts beside carried cuts)
-    // and between submitted cuts and existing joins on the target version, or its start and end, without crossing
-    // scope, kept footage, or merging protected review slots.
+    // and between submitted cuts and existing joins on the target version, without crossing scope, kept footage,
+    // or merging protected review slots. The video's own start and end are met where the words there are known: in the plan.
     const boundedRebase = !!toHead && (!!body.range || kept.length > 0);
     // Each such move goes back to the model with why (`slivers`), as putting cuts on frames does (`onFrames`).
     const unwidened = cuts.map(({ start, end }) => ({ start, end }));
@@ -620,40 +615,41 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
           }
         }
       }
-      // Pass B: snap submitted cuts onto existing joins on the target timeline, and onto its start and end.
-      const stops = cutStops(headTimeline), pad = 1 / fps;
-      for (let i = 0; i < cuts.length; i++) {
-        const c = cuts[i]!;
-        if (!c.submitted || c.preserveEdges || c.protectedSlot) continue;
-        const prev = cuts[i - 1], next = cuts[i + 1];
-        const prevReviewGuard = !isApplied(c) && prev && !isApplied(prev) && (prev.protectedSlot || prev.preserveEdges);
-        const nextReviewGuard = !isApplied(c) && next && !isApplied(next) && (next.protectedSlot || next.preserveEdges);
-        const min = Math.max(scopeMin, prev ? prev.end + (prevReviewGuard ? pad : 0) : 0);
-        const max = Math.min(scopeMax, next ? next.start - (nextReviewGuard ? pad : 0) : duration);
-        const { range, snapped } = snapRangeToCutJoins(
-          c,
-          stops,
-          sliver,
-          { min, max },
-          reach => kept.some(k => k.start < reach.end - 1e-9 && k.end > reach.start + 1e-9)
-            || (c.kind === "pause" && !!wordIn(reach.start, reach.end))
-            || ((reach.start <= 1e-6 || reach.end >= duration - 1e-6) && wordsIn(reach.start, reach.end).some(w => w.end - w.start >= SHORTEST_WORD_SECONDS))
-            || cuts.some((o, k) => k !== i && o.originalRange && o.originalRange.start < reach.end - 1e-9 && o.originalRange.end > reach.start + 1e-9),
-        );
-        if (!snapped.length) continue;
-        const start = snapped.some(s => s.side === "start") ? Math.max(min, onFrame(range.start, fps)) : c.start;
-        // The video can end between two frames, and what is left after the frame before would still play.
-        const end = snapped.some(s => s.side === "end") ? (range.end >= duration - 1e-6 ? range.end : Math.min(max, onFrame(range.end, fps))) : c.end;
-        const candidate = [...cuts];
-        candidate[i] = widened(c, start, end);
-        if (!wouldMergeProtected(candidate) && originalValid(candidate)) {
-          cuts = candidate;
-          for (const s of snapped) if (s.gapMs) because(i, `Its ${s.side} moved ${s.gapMs} ms ${s.side === "start" ? "earlier" : "later"} onto ${cutStopName(s.to, duration)}, so the footage between doesn't play as a flash.`);
+      // Pass B: snap submitted cuts onto existing joins on the target timeline.
+      const joins = timelineCutJoins(headTimeline);
+      if (joins.length) {
+        const pad = 1 / fps;
+        for (let i = 0; i < cuts.length; i++) {
+          const c = cuts[i]!;
+          if (!c.submitted || c.preserveEdges || c.protectedSlot) continue;
+          const prev = cuts[i - 1], next = cuts[i + 1];
+          const prevReviewGuard = !isApplied(c) && prev && !isApplied(prev) && (prev.protectedSlot || prev.preserveEdges);
+          const nextReviewGuard = !isApplied(c) && next && !isApplied(next) && (next.protectedSlot || next.preserveEdges);
+          const min = Math.max(scopeMin, prev ? prev.end + (prevReviewGuard ? pad : 0) : 0);
+          const max = Math.min(scopeMax, next ? next.start - (nextReviewGuard ? pad : 0) : duration);
+          const { range, snapped } = snapRangeToCutJoins(
+            c,
+            joins,
+            sliver,
+            { min, max },
+            reach => kept.some(k => k.start < reach.end - 1e-9 && k.end > reach.start + 1e-9)
+              || (c.kind === "pause" && !!wordIn(reach.start, reach.end))
+              || cuts.some((o, k) => k !== i && o.originalRange && o.originalRange.start < reach.end - 1e-9 && o.originalRange.end > reach.start + 1e-9),
+          );
+          if (!snapped.length) continue;
+          const start = snapped.some(s => s.side === "start") ? Math.max(min, onFrame(range.start, fps)) : c.start;
+          const end = snapped.some(s => s.side === "end") ? Math.min(max, onFrame(range.end, fps)) : c.end;
+          const candidate = [...cuts];
+          candidate[i] = widened(c, start, end);
+          if (!wouldMergeProtected(candidate) && originalValid(candidate)) {
+            cuts = candidate;
+            for (const s of snapped) because(i, `Its ${s.side} moved ${s.gapMs} ms ${s.side === "start" ? "earlier" : "later"} onto the join at ${s.to.toFixed(2)} s, so the footage between doesn't play as a flash.`);
+          }
         }
       }
     }
-    // The edges moved outward, so what was asked for left something and what is saved may not. A cut an earlier save staged isn't in the video yet, and the editor may keep it.
-    if (cuts.reduce((n, c) => n + (c.submitted ? c.end - c.start : 0), 0) >= duration - 1e-7) throw badRequest("invalid_cuts", WHOLE_TIMELINE);
+    // Edges that moved outward, or a staged cut settled as one that goes in with these, can leave nothing where what was asked for left something.
+    if (cuts.reduce((n, c) => n + (c.submitted || c.settled ? c.end - c.start : 0), 0) >= duration - 1e-7) throw badRequest("invalid_cuts", WHOLE_TIMELINE);
     const slivers = [...widenedWhy].flatMap(([i, why]) => {
       const c = cuts[i]!, was = unwidened[i]!;
       if (Math.abs(c.start - was.start) < 1e-6 && Math.abs(c.end - was.end) < 1e-6) return [];

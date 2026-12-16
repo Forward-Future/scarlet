@@ -46,6 +46,7 @@ describe("highlightsAhead", () => {
     ["a date said in words", [on(DATED, 3, 3)], said("On December fifth twenty twenty five OpenAI released its most capable model for coding yet", 3, 0.35)],
     ["a figure said in words", [on("74.9% of developers in the survey said they use these tools", 3, 3)], said("seventy four point nine percent of developers in the survey said they use these tools", 3, 0.4)],
     ["a line opened another way", [on("Researchers at the lab found that the model could solve problems no one had", 3, 3)], said("So what these folks found is that the model could solve problems no one had", 3, 0.4)],
+    ["initials read out as the names they stand for", [on("The FDA approved the first drug of its kind on Monday", 3)], said("The Food and Drug Administration approved the first drug of its kind on Monday", 3, 0.4)],
     ["a line with an aside in it", [on(PAID, 3, 10)], [...said("The company said", 3), ...said("and this is the part that surprised me", 4.5), ...said("the new model will be available to all paid users", 8.5)]],
     ["a line with a long pause in it", [on(PAID, 3, 3)], [...said("The company said", 3), ...said("the new model will be available to all paid users", 7.5)]],
     ["a line marked while it is talked about, between two readings", [on(PAID, 14)], [...said(`${PAID} and that matters more than people think`, 3), ...said(PAID, 20)]],
@@ -56,6 +57,8 @@ describe("highlightsAhead", () => {
     // Four words are left out of “On December 5, 2025”.
     expect(highlightsAhead([on(DATED, 5, 5)], spoken)).toHaveLength(1);
     expect(highlightsAhead([on(DATED, 2, 2)], [...said("and this is what everyone was waiting for all week", 2.5, 0.55), ...spoken])).toHaveLength(1);
+    // The number of a list isn't said (2026-12-16).
+    expect(highlightsAhead([on("1. 256-bit elliptic curves are likely broken", 3)], [...said("and here is what he told us about it", 1.2, 0.4), ...said("256 bit elliptic curves are likely broken", 5.1, 0.4)])).toHaveLength(1);
     // Talk that goes on for longer than a date takes to say.
     expect(highlightsAhead([on(DATED, 3)], [...said("this came out last week and people have been going crazy about it ever since", 3.05, 0.34), ...spoken])).toHaveLength(1);
   });

@@ -1,5 +1,5 @@
 /** Phase 2 of planning dialogue cuts: every removal's edges, measured against the audio and placed. */
-import { cutSliverLimit, cutStopName, cutStops, SHORTEST_WORD_SECONDS, snapRangeToCutJoins, type Project, type TimeRange } from "@scarlet/timeline";
+import { cutSliverLimit, cutStopName, cutStops, snapRangeToCutJoins, type Project, type TimeRange } from "@scarlet/timeline";
 import { round2 as r2 } from "./analysis.js";
 import type { DialoguePlanSources } from "./dialogue-cut-resolve.js";
 import { dialogueJoinChecker, quietFrameNote, SAME_WORD_UNHEARD, sameWordEnd } from "./dialogue-join.js";
@@ -240,11 +240,14 @@ export async function adjustDecisionEdges(
   // left 2-frame slivers beside earlier cuts (2026-11-30). The edge goes on to the join, and the gate says so. So does
   // one that stops as far short of the video's own start or end.
   const stops = cutStops(tl), ends = stops.at(-1)!;
-  // A word said in those few frames at the very start or end stays: it is what the video opens or closes on.
-  const reads = (range: TimeRange) => timelineWordsNear(tl, project, range, async mediaId =>
-    (await sources.words(mediaId, undefined, false))?.filter(w => w.end - w.start >= SHORTEST_WORD_SECONDS) ?? null, 0);
-  const lone = [...(decisions.some(d => d.start > 1e-6 && d.start <= sliver) ? await reads({ start: 0, end: sliver }) : []),
-    ...(decisions.some(d => ends - d.end > 1e-6 && ends - d.end <= sliver) ? await reads({ start: ends - sliver, end: ends }) : [])];
+  // A word said in those few frames at the very start or end stays: it is what the video opens or closes on. Its time in the
+  // transcript says nothing of that: an “I” there was 40 ms long, and others are drawn out past where the cut begins.
+  const said = (await Promise.all([...(decisions.some(d => d.start > 1e-6 && d.start <= sliver) ? [{ start: 0, end: sliver }] : []),
+    ...(decisions.some(d => ends - d.end > 1e-6 && ends - d.end <= sliver) ? [{ start: ends - sliver, end: ends }] : [])]
+    .map(range => timelineWordsNear(tl, project, range, mediaId => sources.words(mediaId, undefined, false), 2)))).flat();
+  /** Only the words a cut takes give way: those it names, or those in the seconds it gives. */
+  const opensOrCloses = (reach: TimeRange, taken: TimeRange) => (reach.start <= 1e-6 || reach.end >= ends - 1e-6)
+    && said.some(w => w.start < reach.end - 1e-6 && w.end > reach.start + 1e-6 && (w.at < taken.start || w.at > taken.end));
   const decisionReach = (d: PlannedDecision) => ({ start: Math.min(d.start, d.originalRange?.start ?? d.start), end: Math.max(d.end, d.originalRange?.end ?? d.end) });
   decisions.forEach((d, i) => {
     const c = removals[i]!;
@@ -254,7 +257,7 @@ export async function adjustDecisionEdges(
       sliver,
       { min: scope.start, max: scope.end },
       reach => kept.some(k => k.start < reach.end - 1e-9 && k.end > reach.start + 1e-9)
-        || ((reach.start <= 1e-6 || reach.end >= ends - 1e-6) && lone.some(w => w.at >= reach.start && w.at < reach.end))
+        || opensOrCloses(reach, c.spoken ?? d)
         || decisions.some((o, k) => {
           if (k === i) return false;
           const other = decisionReach(o);

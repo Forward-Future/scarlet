@@ -160,13 +160,13 @@ const SILENT_END_SECONDS = 1;
 /**
  * Picture that plays on without sound past where a cut of the first or last words of the video goes: a camera stopped 0.3 s
  * after the microphone leaves that much of the raw recording after the closing line. It can be a shot meant to open or
- * close the video, so the model is told and decides.
+ * close the video, so the model is told and decides. A few frames of it, `flash` seconds at most, go with the cut (decidedEdges).
  */
-function silentBeyond(tl: Timeline, project: Pick<Project, "media">, cut: { start?: number; end?: number }): string[] {
+function silentBeyond(tl: Timeline, project: Pick<Project, "media">, flash: number, cut: { start?: number; end?: number }): string[] {
   const media = new Map(project.media.map(m => [m.id, m])), end = timelineDuration(tl);
   const heard = audibleClipsInTrackOrder(tl).filter(c => media.get(c.mediaId)?.hasAudio !== false);
   const first = Math.min(...heard.map(c => c.timelineIn)), last = Math.max(...heard.map(clipEnd));
-  const left = (seconds: number) => seconds > 1e-3 && seconds <= SILENT_END_SECONDS;
+  const left = (seconds: number) => seconds > flash && seconds <= SILENT_END_SECONDS;
   const says = (seconds: number, where: string) => `${seconds.toFixed(2)} s of picture without sound plays ${where} of the video. To take it too, give the cut in seconds.`;
   return [...(cut.start !== undefined && cut.start <= first + 1e-3 && left(cut.start) ? [says(cut.start, "before this, from the start")] : []),
     ...(cut.end !== undefined && cut.end >= last - 1e-3 && left(end - cut.end) ? [says(end - cut.end, "on after this, to the end")] : [])];
@@ -237,7 +237,7 @@ async function placeWordCut(tl: Timeline, words: TranscriptWord[], ref: { mediaI
     `Keep them if they play as one word, or remove them with a word beside them.`);
   // Where the words themselves play: the edges sit in the silence either side of them.
   const spoken = { start: Math.max(start, place(words[fromWord]!.start, "start", words[fromWord]!)), end: Math.min(end, place(words[toWord]!.end, "end", words[toWord]!)) };
-  return { start, end, words: cut.text, problems: cut.problems, dips: [...cut.dips, ...cut.retimed, ...silentBeyond(tl, project, { ...(!before && { start }), ...(!after && { end }) })], ...(cut.breath && { breath: cut.breath }), spoken,
+  return { start, end, words: cut.text, problems: cut.problems, dips: [...cut.dips, ...cut.retimed, ...silentBeyond(tl, project, sliver, { ...(!before && { start }), ...(!after && { end }) })], ...(cut.breath && { breath: cut.breath }), spoken,
     source: { start: round3(cut.start), end: Number.isFinite(cut.end) ? round3(cut.end) : null } };
 }
 
