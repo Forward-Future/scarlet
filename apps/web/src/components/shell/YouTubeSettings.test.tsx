@@ -49,7 +49,7 @@ describe("YouTubeSettings", () => {
     await mount();
     // At rest the card says only where it stands, in plain words, with one button and no form.
     expect(el.textContent).toContain("Not connected");
-    expect(el.textContent).toContain("upload finished videos with their chapters straight to YouTube Studio");
+    expect(el.textContent).toContain("Upload finished videos with chapters to YouTube Studio");
     for (const word of ["OAuth", "Client ID", "PKCE", "oken"]) expect(el.textContent).not.toContain(word);
     expect(el.querySelector("input")).toBeNull();
     expect(buttonByText("Use your own Google app")?.getAttribute("aria-expanded")).toBe("false");

@@ -10,7 +10,7 @@ const options: { value: MediaStorageMode; label: string }[] = [
 ];
 
 const descriptions: Record<MediaStorageMode, string> = {
-  auto: "Takes no extra space. Files on the same drive are cloned when the drive allows it; others stay where they are.",
+  auto: "Takes no extra space. Scarlet clones files on the same drive when possible and leaves the rest in place.",
   link: "Files stay where they are. If you move or rename one later, locate it from Media.",
   copy: "Every file is copied into Scarlet’s library, so a project keeps working if the originals move or are deleted.",
 };

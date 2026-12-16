@@ -177,7 +177,7 @@ export function YouTubeSettings() {
           <span className="transcription-glyph"><YouTubeMark size={20} /></span>
           <div>
             <h2 id="youtube-heading">YouTube</h2>
-            <p>Connect your channel to upload finished videos with their chapters straight to YouTube Studio.</p>
+            <p>Upload finished videos with chapters to YouTube Studio.</p>
           </div>
         </div>
         <div className="flex items-center gap-2 flex-wrap">

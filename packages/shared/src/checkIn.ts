@@ -31,7 +31,7 @@ export const CHECK_IN_REPEAT_REASONS: Record<CheckIn, string> = {
 
 /** The same kinds in the editor's words, for Settings. */
 export const CHECK_IN_KINDS: Record<CheckIn, string> = {
-  less: "a cut that still sounds wrong once it has listened, or a repeated line that looks like an accidental stumble it couldn’t cut cleanly",
-  balanced: "a cut that still sounds wrong once it has listened, a cut that leaves out a take saying something the kept one doesn’t, or a repeated line it genuinely can’t tell was accidental rather than meant for emphasis",
-  more: "a cut that still sounds wrong once it has listened, a cut that leaves out a take saying something the kept one doesn’t, a cut that picked between takes on taste, or a repeated line you might want to tighten on taste",
+  less: "cuts that still sound wrong and likely stumbles it couldn’t cut cleanly",
+  balanced: "cuts that still sound wrong, details lost between takes and repeats that might be intentional",
+  more: "cuts that still sound wrong, details lost between takes, close calls between takes and repeats you might want to cut",
 };

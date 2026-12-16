@@ -61,7 +61,7 @@ export function NarrationConnection() {
         </svg></span>
         <div className="min-w-0">
           <h2>ElevenLabs narration</h2>
-          <p className="leading-5 text-muted">Ask Scarlet to narrate a script. Each take sends the words to ElevenLabs and uses your credits.</p>
+          <p className="leading-5 text-muted">Each take sends your script to ElevenLabs and uses your credits.</p>
         </div>
       </div>
       {IS_MOCK ? <span className="text-xs text-muted">Connect in your own library.</span>
