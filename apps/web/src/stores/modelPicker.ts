@@ -77,9 +77,9 @@ interface ModelPreferences {
   /** Copied into each new project when it is created. */
   defaultProjectModel?: AgentPick;
   setDefaultProjectModel(model: AgentPick): void;
-  /** Last tab browsed in Manage visible models, independent of the model used for edits. */
+  /** The provider whose models are open in Settings › Accounts, independent of the model used for edits. */
   settingsProvider?: AgentId;
-  setSettingsProvider(provider: AgentId): void;
+  setSettingsProvider(provider: AgentId | undefined): void;
   /** Last effort and speed per model, keyed by [project ID, model key] for a project or by model key for the app. */
   tuningByModel: Record<string, ModelTuning>;
   setVisible(keys: string[], visible: boolean): void;

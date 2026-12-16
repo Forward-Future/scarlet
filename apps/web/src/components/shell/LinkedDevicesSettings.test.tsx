@@ -295,7 +295,7 @@ describe("LinkedDevicesSettings", () => {
     expect(text()).toContain("Synced automatically");
     expect(text()).toContain("Styles, skills, custom transitions, and LUTs sync across your computers.");
     expect(text()).toContain("Task models sync across computers on the same Tailscale account.");
-    expect(text()).toContain("Check their sync status in Models & accounts.");
+    expect(text()).toContain("Check their sync status in Models.");
     expect(text()).toContain("Projects, media, and sign-ins stay on each one.");
     expect(el.querySelector(".linked-sync-row .sync-status")?.textContent).toBe("Library up to date");
   });

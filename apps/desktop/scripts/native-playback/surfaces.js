@@ -38,7 +38,8 @@
   // Each editor tab also supplies its saved item link and a ready marker shared by new and saved items.
   const tabs = [
     ["General", "/settings", () => has(".talking-to-you-field") && has(".check-in-preferences") && has(".learning-preferences")],
-    ["Models & accounts", "/settings#models", () => has(".task-models-list button") && has("#task-models-heading") && has("#hosts") && !has('#hosts [aria-label="Loading"]')],
+    ["Models", "/settings#models", () => has(".task-models-list button") && has("#task-models-heading")],
+    ["Accounts", "/settings#accounts", () => has("#hosts [data-provider]") && !has('#hosts [aria-label="Loading"]')],
     ["Linked computers", "/settings#connections", () => has("#linked-settings") && has("#linked-settings button")],
     ["Connectors", "/settings#connectors", () => has('section[aria-label="Google Drive"] h2') && has("#youtube-settings button") && !has('section[aria-label="Google Drive"] [aria-label="Loading"]')],
     ["Media", "/settings#media", () => has(".all-media") && has(".all-media summary, .all-media-project, .all-media button") && has(".media-storage-preferences")],

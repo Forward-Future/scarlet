@@ -12,7 +12,7 @@ import { useLearnStore } from "./learn";
 import { readPromptSuggestions, useUiStore } from "./ui";
 import { useYouTubeStore } from "./youtube";
 
-// Settings shows local accounts, but its current-project field still needs the other computer's model list.
+// Settings shows local accounts, but which of the project's models show still needs the other computer's model list.
 type Catalog = Pick<ReturnType<typeof useHostsStore.getState>, "hosts" | "status" | "error">;
 export const useLinkedProjectCatalog = create<Catalog>(() => ({ hosts: [], status: "idle", error: null }));
 const reports = changedDuringLoad<AgentHost>();

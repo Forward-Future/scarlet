@@ -2,7 +2,7 @@
 
 Part of Scarlet's interface design record, which [AGENTS.md](../../AGENTS.md) lists. The editor chose what is written here: get their approval before changing a layout, a label or a shortcut it records, and when a design changes, change this file with it.
 
-The model picker above chat and the open project’s model in Settings → Models & accounts share the same model, effort and speed, including on a linked computer. If a model is unavailable for several jobs, the picker names it once and lists the affected jobs (2026-12-14).
+The model picker above chat is where a project’s model, effort and speed are chosen, including on a linked computer (2026-12-15). If a model is unavailable for several jobs, the picker names it once and lists the affected jobs (2026-12-14).
 
 The amber **Computer problems** triangle sits immediately before Project usage when the project computer has [low memory or disk space](workspace.md). Hover or focus shows the problem and what to do. Click to keep the details open, and click again, click away or press Esc to close them. File problems keep their dot on Media (2026-12-13).
 

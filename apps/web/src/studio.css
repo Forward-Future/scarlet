@@ -1064,7 +1064,6 @@
 .task-configuration-actions .preference-select { width: 172px; max-width: 100%; }
 .task-configuration-actions :is(.btn-quiet, .btn-ghost) { min-height: 28px; padding: 4px 9px; font-size: 12px; }
 .task-models-head > .section-title-with-sync h2 { font-size: 15px; line-height: 1.25; font-weight: 600; letter-spacing: -.02em; color: var(--color-fg); }
-.task-models-head > p { margin-top: 4px; font-size: 13px; line-height: 1.45; color: var(--color-muted); }
 .task-models-group { margin-top: 16px; }
 .task-models-group + .task-models-group { margin-top: 18px; }
 .task-models-group-head { padding: 7px 0; border-bottom: 1px solid var(--color-line); }

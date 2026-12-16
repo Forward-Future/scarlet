@@ -256,7 +256,7 @@ it("leaves Esc to an open list, which closes without leaving Settings", async ()
   expect(el.textContent).toBe("Project library");
 });
 
-it("says who is signed in once on Models & accounts, and has no default to pick on Media that the selector would override", async () => {
+it("says who is signed in once on Accounts, and has no default to pick on Media that the selector would override", async () => {
   const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } as typeof settings }));
   vi.stubGlobal("__TAURI_INTERNALS__", {});
   vi.spyOn(desktop, "onHostStatus").mockResolvedValue(() => {});
@@ -266,15 +266,14 @@ it("says who is signed in once on Models & accounts, and has no default to pick 
   });
   vi.spyOn(desktop, "providerSettings").mockRejectedValue(new Error("Still connecting"));
   await open("/settings#accounts");
-  // Old #accounts link opens the combined Models & accounts section, with no duplicate sign-in card.
-  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Models & accounts");
+  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Accounts");
   expect(el.querySelector('[aria-haspopup="menu"]')).toBeNull();
   expect(el.querySelectorAll("#hosts")).toHaveLength(1);
   // A link to the sign-in card opens the section it's in.
   await act(async () => root.unmount());
   root = createRoot(el);
   await open("/settings#hosts");
-  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Models & accounts");
+  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Accounts");
   expect(el.querySelectorAll("#hosts")).toHaveLength(1);
   expect(el.querySelector("#youtube-settings")).toBeNull();
   // Existing links from Export go straight to the YouTube card in Connectors.
@@ -879,13 +878,13 @@ it("says on Models what is true signed in or not: no models until Claude Code or
     // And with nobody signed in, where the link beside it is the way on.
     await act(async () => useHostsStore.setState({ status: "ready", error: null, hosts: [] }));
     expect(said()).toBe("Models appear when Claude Code, Codex or Gemini is online. Manage sign-in");
-    expect(el.querySelector('.settings-page section.card p a')?.getAttribute("href")).toBe("/settings#hosts");
+    expect(el.querySelector('.settings-page section.card p a')?.getAttribute("href")).toBe("/settings#accounts");
   } finally {
     await act(async () => useHostsStore.setState(hosts, true));
   }
 });
 
-it("shows disconnected provider sign-in and Switch account right inside Settings → Models on desktop", async () => {
+it("shows disconnected provider sign-in and Switch account right inside Settings → Accounts on desktop", async () => {
   const prevHosts = useHostsStore.getState();
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
   const claude = { id: "claude" as const, installed: true, loggedIn: true, auth: "subscription" as const, plan: "max", models: ["opus"], modelLabels: { opus: "Opus 5.5" } };
@@ -913,11 +912,11 @@ it("shows disconnected provider sign-in and Switch account right inside Settings
   const startLogin = vi.spyOn(desktop, "agentLoginStart").mockResolvedValue({ agent: "gemini", state: "waiting", acceptsCode: true });
   try {
     useHostsStore.setState({ status: "ready", error: null, hosts: [{ ...buildDb().hosts[0]!, online: true, agents: [claude, gemini] }] });
-    await open("/settings#models");
+    await open("/settings#accounts");
     await act(async () => {});
-    expect(el.querySelector("#providers-heading")?.textContent).toBe("Providers");
-    expect(el.querySelector('[data-provider-group="sign-in"]')?.textContent).toContain("Switch account");
-    const geminiRow = el.querySelector('[data-provider-group="sign-in"] [data-provider="gemini"]')!;
+    expect(el.querySelector(".page-heading")?.textContent).toBe("AccountsRefresh models");
+    expect(el.querySelector('[data-provider="claude"]')?.textContent).toContain("Switch account");
+    const geminiRow = el.querySelector('[data-provider="gemini"]')!;
     expect(geminiRow.textContent).toContain("Not signed in");
     const signInBtn = [...geminiRow.querySelectorAll("button")].find(b => b.textContent?.trim() === "Sign in with Google")!;
     await act(async () => signInBtn.click());
@@ -1005,15 +1004,17 @@ it("lists the sections down the left in groups, with the open one named over its
   await open("/settings");
   const nav = el.querySelector('aside nav[aria-label="Settings sections"]')!;
   expect([...nav.querySelectorAll(".settings-nav-group")].map(group => [...group.querySelectorAll("a")].map(a => a.textContent)))
-    .toEqual([["General", "Models & accounts", "Connectors", "Media"], ["Skills", "Styles", "Shortcuts"], ["Usage", "Advanced", "Updates", "About"]]);
+    .toEqual([["General", "Models", "Accounts", "Connectors", "Media"], ["Skills", "Styles", "Shortcuts"], ["Usage", "Advanced", "Updates", "About"]]);
   expect(heading()).toBe("Settings");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("General");
   // General is how Scarlet works with the editor; models/accounts and footage have sections of their own.
   for (const card of [".check-in-preferences", ".learning-preferences", "#import-export"]) expect(el.querySelector(card)).not.toBeNull();
   for (const id of ["#hosts", "#youtube-settings", "#linked-settings", "#tr-provider", "#media-storage"]) expect(el.querySelector(id)).toBeNull();
-  await press("Models & accounts");
-  expect(el.querySelector(".settings-section-title")?.textContent).toBe("Models & accounts");
-  expect(nav.querySelector('a[aria-current="page"]')?.textContent).toBe("Models & accounts");
+  for (const section of ["Models", "Accounts"]) {
+    await press(section);
+    expect(el.querySelector(".settings-section-title")?.textContent).toBe(section);
+    expect(nav.querySelector('a[aria-current="page"]')?.textContent).toBe(section);
+  }
 });
 
 it.each([false, true])("opens Google Drive and YouTube from the top-level Connectors section with computer linking available: %s", async available => {
@@ -1053,7 +1054,7 @@ it("gives the editor's other computers a section of their own, Linked computers,
   linked.available = true;
   linked.view = { state: "off", device: { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro" }, peers: [] } as unknown as LinkedDevicesView;
   await open("/settings#models");
-  expect(sections().slice(0, 5)).toEqual(["General", "Models & accounts", "Linked computers", "Connectors", "Media"]);
+  expect(sections().slice(0, 6)).toEqual(["General", "Models", "Accounts", "Linked computers", "Connectors", "Media"]);
   expect(el.querySelector("#linked-settings")).toBeNull();
   await press("Linked computers");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("Linked computers");
@@ -1283,7 +1284,7 @@ it("finds the review bar under General and changes the asset color on this compu
 it("finds Image generation by the name of the built-in generator", async () => {
   await open();
   await typeInto(settingsSearch(), "nano banana");
-  expect(results().map(row => row.textContent)).toEqual(["Image generationModels & accounts"]);
+  expect(results().map(row => row.textContent)).toEqual(["Image generationModels"]);
 });
 
 it("clears unsuccessful searches with Escape or the clear button and restores the same page", async () => {
@@ -1321,7 +1322,7 @@ it("finds Google Drive in Connectors without requiring linked computers", async 
 it.each(["save configuration", "model configurations", "task model presets"])("finds Task models by %s", async query => {
   await open();
   await typeInto(settingsSearch(), query);
-  expect(results().map(row => row.textContent)).toContain("Task modelsModels & accounts");
+  expect(results().map(row => row.textContent)).toContain("Task modelsModels");
   await searchKey("Enter");
   await vi.waitFor(() => expect(el.querySelector("[data-settings-match]")?.contains(el.querySelector("#task-models-heading"))).toBe(true));
 });
@@ -1430,7 +1431,7 @@ it("shows all the cards together when revisiting settings while a refresh is sti
   expect(transcribeWith()).not.toBeNull();
   expect(el.textContent).toContain("Imported footage");
   expect(el.textContent).toContain("Video folders");
-  await press("Models & accounts");
+  await press("Models");
   expect(el.querySelector("#task-models-heading")).not.toBeNull();
   await press("Advanced");
   expect(languageSelect()).not.toBeNull();

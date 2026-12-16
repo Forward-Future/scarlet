@@ -33,12 +33,15 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
       { label: "Import & Export", target: "#import-export", keywords: "share skills styles preferences kit history undo looks transitions LUTs" },
     ],
     models: [
-      { label: "Model selector", target: "#model-selector", keywords: "current project model change effort speed default new projects favorites hidden show refresh" },
+      { label: "Default model for new projects", target: "#default-model", keywords: "model selector change effort speed" },
       { label: "Task models", target: labelled("task-models"), keywords: "editing tasks motion graphics add task saved configurations presets" },
       { label: "Hearing", target: labelled("hearing"), keywords: "audio sound listening" },
       { label: "Vision", target: labelled("vision"), keywords: "watch video" },
       { label: "Image generation", target: labelled("image-generation"), keywords: `generate images illustrations ${IMAGE_GENERATORS.map(g => g.label).join(" ")}` },
-      { label: "Providers", target: "#hosts", keywords: `sign in login switch account update all API key endpoint ${Object.values(AGENT_LABEL).join(" ")}`, available: desktop },
+    ],
+    accounts: [
+      { label: "Providers", target: "#hosts", keywords: `sign in login switch account update all add provider API key endpoint ${Object.values(AGENT_LABEL).join(" ")}`, available: desktop },
+      { label: "Models shown in the selector", target: "#hosts", keywords: "manage visible models show hide hidden favorites refresh models" },
     ],
     connections: [
       { label: "Your other computers", target: "#linked-settings", keywords: "link devices tailscale network remote sync reconnect stay awake sleep" },
