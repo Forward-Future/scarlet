@@ -44,6 +44,8 @@ export const GraphicRenderRequest = z.object({
   height: z.number().int().positive().max(8192).optional(),
   /** The size of the place a saved shot gives this page, when that isn't the whole video: a page that sets out no size of its own is drawn at it. */
   place: z.object({ width: z.number().int().positive().max(8192), height: z.number().int().positive().max(8192) }).optional(),
+  /** The size the video shows it at, 1 for its page filling the frame: how large its text comes out. */
+  shownAt: z.number().positive().max(20).optional(),
   fps: z.number().positive().max(120).optional(),
   name: z.string().trim().min(1).max(200).optional(),
   /** Timeline seconds to lay the check pictures over, on the head (or `checkVersion`) timeline. */
@@ -160,6 +162,8 @@ export const GraphicRenderResponse = z.object({
   installedFonts: z.array(z.string()).optional(),
   problems: z.array(z.string()),
   checks: z.array(GraphicCheck),
+  /** Its text couldn't be read this time, so nothing is said of small words or of a crop that slices a line. */
+  textUnread: z.literal(true).optional(),
   keepClear: GraphicRenderRequest.shape.keepClear,
   /** Timeline seconds the checks were laid over, when there was a picture there. */
   checkAt: z.number().optional(),

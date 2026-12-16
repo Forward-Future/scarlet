@@ -7,7 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ScarletClient, StyleGuideRecord, type AgentCapabilities, type Task } from "@scarlet/shared";
-import { applyOps, emptyTimeline, makeMediaClip, TimelineOp } from "@scarlet/timeline";
+import { applyOps, emptyTimeline, makeMediaClip, makeTrack, TimelineOp } from "@scarlet/timeline";
 import { namedFiles, relativeLinks } from "./page-files.js";
 import { clearanceOption, type CameraCheck } from "./graphic-clearance.js";
 import { createScarletMcpServer, type ScarletMcpContext } from "./server.js";
@@ -527,8 +527,43 @@ describe("graphic_render", () => {
     const drawn = await draw({ shot: page, html: "<p>The page</p>" });
     expect(drawn.asked).toMatchObject({ place: { width: 1280, height: 1080 }, duration: 6, checkAt: 10 });
     expect(drawn.said.problems).toEqual(["In the shot 33% of it doesn't show: its place there is 1280×1080, another shape. Draw it in that shape."]);
+    // The shot plays its card at a size of its own, which is the size its words are judged at.
+    expect([plain.asked.shownAt, drawn.asked.shownAt]).toEqual([1, 1.003]);
     expect(texts(await call(c, "graphic_render", { shot: page }))[0]).toContain("draw a page for it here with html");
     expect(texts(await call(c, "graphic_render", { shot: card, keepClear: [[0, 0, 10, 10]] }))[0]).toContain("has its own framing");
+    // The screen recording that shows once a short page ends loses its own sides to the place, which isn't said of the page.
+    media.push({ id: "scr", name: "scr.mov", kind: "video", duration: 30, width: 1920, height: 1080 });
+    Object.assign(media[1]!, { width: 1280, duration: 4 });
+    tl.tracks.push({ ...makeTrack("video", "Screen", "v_scr"), clips: [makeMediaClip("scr", 0, 30, 0)] });
+    const short = firstJson(await call(await connect({ capabilities: { ...full } }), "graphic_render", { shot: { ...page, camera: "cam", screen: "scr" }, html: "<p>The page</p>" }));
+    expect(short).toMatchObject({ mediaId: "med_gfx", shot: { name: "Page beside me" } });
+    expect(short).not.toHaveProperty("problems");
+  });
+
+  it("shows a saved shot's card alone in a layout check, which draws nothing for the shot to put in place", async () => {
+    const tl = emptyTimeline("prj_1"), canvas = { width: 1920, height: 1080 }, move = { scale: 1.003, rotation: 0, x: 0, y: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 };
+    tl.version = "v_head";
+    tl.tracks[0]!.clips.push(makeMediaClip("cam", 0, 30, 0));
+    let asked: Record<string, unknown> = {};
+    routes["GET /projects/prj_1"] = () => ({ project: { id: "prj_1", name: "Demo", head: "v_head", settings: { ...canvas, fps: 30, sampleRate: 48000 }, media: [{ id: "cam", name: "cam.mov", kind: "video", duration: 30, ...canvas }] } });
+    routes["GET /projects/prj_1/timeline"] = () => ({ timeline: tl });
+    routes["GET /style-guides/active"] = () => ({ styleGuides: [{ id: "sg_ff", name: "FF", graphics: [{ id: "gfx_card", name: "Float card", html: "<p>{{headline}}</p>" }], shots: [
+      { id: "shot_card", name: "Me beside a card", when: "", duration: 6, canvas, layers: [{ plays: "camera", name: "Camera", source: canvas, transform: { ...move, x: 0.3335 } },
+        { plays: "picture", name: "Float card", graphicId: "gfx_card", landed: [0.5, 0.1, 0.9, 0.5], transform: { ...move, scale: 0.5 } }] }] }] });
+    routes["POST /projects/prj_1/graphics/preview"] = init => {
+      asked = JSON.parse(String((init?.body as FormData).get("options")));
+      return renderResult({ media: undefined, source: undefined, previewOnly: true, textUnread: true, layout: { rootWidth: 1920, pixelWidth: 1920, pixelHeight: 1080 }, checks: [{ time: 0.5, box: null, textTall: 4, jpeg: "SlBFR0E=" }] });
+    };
+    const c = await connect({ capabilities: { ...full }, task: editTask({ kind: "edit", context: { dialogueOperation: "none" } } as Partial<Task>) });
+    const r = await call(c, "graphic_render", { shot: { shot: "Me beside a card", from: 10, to: 16 }, fields: { headline: "Hi" }, previewOnly: true });
+    expect(r.isError, texts(r)[0]).toBeFalsy();
+    // Over the edit's own framing it showed centered, where the shot never puts it.
+    expect(asked).toMatchObject({ pictures: true, shownAt: 0.5, duration: 6 });
+    for (const key of ["checkAt", "checkVersion", "checkOps"]) expect(asked).not.toHaveProperty(key);
+    expect(firstJson(r)).toMatchObject({ added: false, shot: { name: "Me beside a card", note: expect.stringContaining("its card alone") }, checks: [{ time: 0.5, textTall: 2 }],
+      textTallNext: expect.stringContaining("at the size the shot plays it"), textUnread: expect.stringContaining("couldn't be read this time") });
+    expect(texts(r)[1]).toBe("“Float card” alone at +0.500 s:");
+    expect(images(r)).toEqual(["SlBFR0E="]);
   });
 
   it("reads a page from the task folder with the linked files that exist beside it", async () => {

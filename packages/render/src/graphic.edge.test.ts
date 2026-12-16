@@ -245,6 +245,12 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
           <div style="position:absolute;left:320px;top:31px;font-size:12px;line-height:19px">${"Side<br>".repeat(30)}</div>`);
         return;
       }
+      if (req.url === "/tight") {
+        // Two headlines of three lines, 54 px apart in letters of 64: tails meet tall letters between the first two lines alone.
+        const headline = (top: number, lines: string[]) => `<h1 style="position:absolute;left:20px;top:${top}px;margin:0;font:800 64px/54px Arial">${lines.join("<br>")}</h1>`;
+        res.end(`<!doctype html><title>Tight</title><body style="margin:0;height:900px">${headline(100, ["gypsy", "hobbled", "gypsy"])}${headline(600, ["BIG", "NEWS", "TODAY"])}`);
+        return;
+      }
       if (req.url === "/quote") {
         res.end(`<!doctype html><meta charset="utf-8"><body style="margin:0;font:20px/30px monospace">
           <div style="display:none">Only these words</div>
@@ -364,6 +370,14 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     expect(rows[7]).toBeLessThan(302);
     for (const [i, y] of [330, 360, 390, 420, 450, 480, 510].entries()) expect(Math.abs(rows[i + 8]! - y)).toBeLessThanOrEqual(2);
     expect(missing).toEqual({ text: "nothing here", matches: [] });
+  }, process.platform === "win32" ? 180_000 : 30_000);
+
+  it("gives no row between lines set so tight that their letters meet", async () => {
+    const shot = await capturePage({ url: `${base}/tight`, width: 400, height: 900, locate: ["hobbled", "NEWS"] });
+    const [meet, clear] = shot.quotes!.map(q => q.edges!.map(y => Math.round(y * 900)));
+    // The first headline's lines part at 154 and 208, the second's at 654 and 708.
+    expect(meet!.filter(y => y > 120 && y < 240)).toEqual([expect.closeTo(210, -1)]);
+    expect(clear!.filter(y => y > 620 && y < 740)).toEqual([expect.closeTo(656, -1), expect.closeTo(710, -1)]);
   }, process.platform === "win32" ? 180_000 : 30_000);
 
   it("keeps a long page drawn sharp to what one picture holds, and refuses a window too large for one", async () => {

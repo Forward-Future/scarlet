@@ -116,6 +116,22 @@ describe("heldParts", () => {
     expect(parts.held(0.9)).toHaveLength(1);
     expect(parts.held(0.35)).toHaveLength(0);
   });
+
+  it("goes by the frames themselves when only a few were drawn: what two of them show stays, and what one shows may be passing", () => {
+    const parts = tracked(), passing = sample({ sourceTop: 0.5, sourceBottom: 0.6 });
+    parts.observe([sample()], 0.4);
+    parts.observe([sample()], 0.6);
+    parts.observe([passing], 0.8);
+    expect(parts.held(0.9, true).map(p => p.part[1])).toEqual([0.2]);
+    // The time from the last one to the end was never seen.
+    const late = tracked();
+    late.observe([sample()], 1);
+    late.observe([passing], 1.2);
+    expect(late.held(9, true)).toEqual([]);
+    const only = tracked();
+    only.observe([passing], 1.2);
+    expect(only.held(9, true)).toHaveLength(1);
+  });
 });
 
 describe("cutLineNotes", () => {
@@ -134,7 +150,7 @@ describe("cutLineNotes", () => {
         return { width: 500, height: 480, lines: [{ text: "The line the crop goes through", box: [0.1, 20 / 480, 0.9, 60 / 480], at: [] }] };
       });
       const part: HeldPart = { path: "/key/picture%201/page.png", width: 500, height: 4000, part: [0, 0.5, 1, 0.6], cropped: [false, true, false, true], size: 1 };
-      const notes = await cutLineNotes({} as Ctx, folder, [part, { ...part, path: "/key/gone.png" }], AbortSignal.timeout(20_000));
+      const notes = await cutLineNotes({} as Ctx, folder, [part, { ...part, path: "/key/gone.png" }], false, AbortSignal.timeout(20_000));
       expect(sizes).toEqual([480]);
       expect(notes).toEqual([expect.stringContaining("The crop of page.png slices text: its top edge goes through the line “The line the crop goes through” (at 0.49 the line shows whole, at 0.51 it is left out).")]);
     } finally { rmSync(folder, { recursive: true, force: true }); }

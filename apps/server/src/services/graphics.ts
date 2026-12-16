@@ -502,11 +502,11 @@ function resolveStyleGuideHtmlGraphic(
 async function computeGraphicRenderHash(
   folder: string,
   html: string,
-  params: { width: number; height: number; scale: number; fps: number; duration: number; hold?: GraphicHold; outputScale: number; sourcePictures: string[] },
+  params: { width: number; height: number; scale: number; fps: number; duration: number; hold?: GraphicHold; outputScale: number; sourcePictures: string[]; shownAt?: number },
 ): Promise<string> {
   const hash = createHash("sha256");
-  // Earlier renders can have lost brief moments of transparency between opacity samples.
-  hash.update("scarlet-graphic-v7\0");
+  // Earlier renders don't say which of their words are too small, cut short or sliced. `shownAt` is in it for the same notes.
+  hash.update("scarlet-graphic-v8\0");
   hash.update(JSON.stringify(params));
   hash.update("\0");
   hash.update(html);
@@ -681,9 +681,10 @@ export function shortenedText() {
     observe(sample: GraphicLegibilitySample) {
       for (const { text, ...box } of sample.boxedText ?? []) if (box.room > (seen.get(text)?.room ?? -1)) seen.set(text, box);
     },
-    notes(): string[] {
+    /** With `sampled`, only a few frames were seen, so only those are spoken of. */
+    notes(sampled = false): string[] {
       return [...seen].filter(([, { room }]) => room < 1).slice(0, 3).map(([text, { room, shown }]) =>
-        `${quote(text)} never shows whole: ${shown !== undefined ? `its box ends it at “${shown}…”` : `its box has room for ${Math.round(room * 100)}% of it and cuts the rest`}. Fewer words or a wider box would show it all.`);
+        `${quote(text)} ${sampled ? "doesn't show whole at the moments checked" : "never shows whole"}: ${shown !== undefined ? `its box ends it at “${shown}…”` : `its box has room for ${Math.round(room * 100)}% of it and cuts the rest`}. Fewer words or a wider box would show it all.`);
     },
   };
 }
@@ -1032,16 +1033,16 @@ const TEXT_WAIT_MS = 20_000;
  * model at any size, and all three test edits laid pages with text too small for a phone (2026-12-15). A graphic waits
  * for no download, so it is read only where the reader already is.
  */
-async function drawnText(ctx: Ctx, project: Project, artifact: string | readonly string[], times: readonly number[], signal: AbortSignal): Promise<Awaited<ReturnType<typeof framesText>>> {
+async function drawnText(ctx: Ctx, project: Project, artifact: string | readonly string[], times: readonly number[], signal: AbortSignal): Promise<Awaited<ReturnType<typeof framesText>> | undefined> {
   const stop = AbortSignal.any([signal, AbortSignal.timeout(TEXT_WAIT_MS)]);
   try {
-    if (!await screenTextReady(ctx)) return [];
+    if (!await screenTextReady(ctx)) return undefined;
     const size = screenFrameSize(project.settings.width, project.settings.height);
     const frames = await Promise.all(times.map((t, i) => graphicOver(typeof artifact === "string" ? artifact : artifact[i]!, t, null, size, { signal: stop })));
     return await framesText(ctx, frames, size, stop);
   } catch (error) {
     if (!signal.aborted) ctx.log(`[graphics] text-height-failed project=${logId(project.id)} ${errorMessage(error).slice(0, 200)}`);
-    return [];
+    return undefined;
   }
 }
 
@@ -1059,14 +1060,14 @@ export function smallTextNotes(text: Awaited<ReturnType<typeof framesText>>, own
   return most > 0 && most <= couldNot ? [`Most of its text is ${most} percent of the video's height. ${readOnAPhone(canvas)}`] : [];
 }
 
-/** The lines of text a graphic's crops go through, read where the reader already is, as the heights are. */
-async function slicedText(ctx: Ctx, project: Project, folder: string, parts: ReturnType<ReturnType<typeof heldParts>["held"]>, signal: AbortSignal): Promise<string[]> {
+/** The lines of text a graphic's crops go through, read where the reader already is, as the heights are. Undefined when they couldn't be. */
+async function slicedText(ctx: Ctx, project: Project, folder: string, parts: ReturnType<ReturnType<typeof heldParts>["held"]>, sampled: boolean, signal: AbortSignal): Promise<string[] | undefined> {
   if (!parts.length) return [];
   try {
-    return await screenTextReady(ctx) ? await cutLineNotes(ctx, folder, parts, AbortSignal.any([signal, AbortSignal.timeout(TEXT_WAIT_MS)])) : [];
+    return await screenTextReady(ctx) ? await cutLineNotes(ctx, folder, parts, sampled, AbortSignal.any([signal, AbortSignal.timeout(TEXT_WAIT_MS)])) : undefined;
   } catch (error) {
     if (!signal.aborted) ctx.log(`[graphics] crop-text-failed project=${logId(project.id)} ${errorMessage(error).slice(0, 200)}`);
-    return [];
+    return undefined;
   }
 }
 
@@ -1138,7 +1139,7 @@ async function collectGraphicChecks(
       return picture;
     }, { signal, composite: timeline ? project.settings : undefined })));
   }
-  const text = await reading, heights = text.map(textTall);
+  const text = await reading, heights = text?.map(textTall) ?? [];
   const checks = coverage.map(({ time, box, opaqueBox, coveredPercent }, i) => ({
     time, box, ...(opaqueBox && { opaqueBox }), ...(coveredPercent && { coveredPercent }), ...(heights[i] && { textTall: heights[i] }), ...pictures[i],
   }));
@@ -1317,7 +1318,7 @@ function executePreparedGraphic(
         } catch { /* not a path inside the folder */ }
       }
       const sourcePictures = [...sources].sort();
-      const renderHash = fromStyle ? await computeGraphicRenderHash(folder, html, { width, height, scale, fps, duration, ...(hold && { hold }), outputScale, sourcePictures }) : undefined;
+      const renderHash = fromStyle ? await computeGraphicRenderHash(folder, html, { width, height, scale, fps, duration, ...(hold && { hold }), outputScale, sourcePictures, ...(o.shownAt && { shownAt: Math.round(o.shownAt * 100) / 100 }) }) : undefined;
 
       // Reuse an identical ready style graphic already rendered in this project without launching Chrome or ffmpeg again.
       if (renderHash) {
@@ -1332,7 +1333,7 @@ function executePreparedGraphic(
             stat(existingPage).catch(() => null),
           ]);
           if (existingArtifact && artStat && artStat.isFile() && pageStat?.isFile()) {
-            const { checkAt, checkVersion, checks, timingNotices } = await collectGraphicChecks(ctx, project, existingArtifact, o, { fps, duration }, input.taskId, signal);
+            const { checkAt, checkVersion, checks, timingNotices, text } = await collectGraphicChecks(ctx, project, existingArtifact, o, { fps, duration }, input.taskId, signal);
             ctx.log(`[graphics] graphic-reused task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} media=${logId(existing.id)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}`);
             return {
               missingFonts: [],
@@ -1341,7 +1342,7 @@ function executePreparedGraphic(
                 ...(existing.graphic.identicalFrames ? [NO_MOTION] : []),
                 ...(existing.graphic.readabilityWarnings ?? []),
               ],
-              checks, ...(o.keepClear && { keepClear: o.keepClear }),
+              checks, ...(!text && { textUnread: true as const }), ...(o.keepClear && { keepClear: o.keepClear }),
               ...(checkAt !== undefined && { checkAt, checkVersion }),
               width, height, fps, duration,
               renderMs: 0,
@@ -1362,6 +1363,7 @@ function executePreparedGraphic(
       const readability = createScreenshotReadabilityTracker(assetMeta, width, height);
       const parts = heldParts({ width, height });
       const shortened = shortenedText(), own = new Set<string>();
+      let pictured = false;
 
       const noticed = new Map<string, string>();
       const notice = (key: string, message: string) => { if (!noticed.has(key)) noticed.set(key, message); };
@@ -1378,12 +1380,13 @@ function executePreparedGraphic(
           }
           readability.observeImages(samples);
           parts.observe(samples, at);
+          pictured ||= samples.length > 0;
         },
         checkLegibility: (sample: GraphicLegibilitySample) => {
           checkGraphicLegibility(sample, { isCustom: !design, report: notice });
           readability.observeLegibility(sample);
           shortened.observe(sample);
-          for (const words of sample.ownText ?? []) own.add(words);
+          if (sample.ownText) own.add(sample.ownText);
         },
         onProgress: hooks?.onProgress,
       }, () => {
@@ -1397,22 +1400,24 @@ function executePreparedGraphic(
         );
       }
       notices.push(...noticed.values());
-      const slicing = drawn.missingFonts.length ? [] : slicedText(ctx, project, folder, parts.held(duration, input.previewOnly), signal);
+      const fewFrames = input.previewOnly === true;
+      const slicing = drawn.missingFonts.length ? [] : slicedText(ctx, project, folder, parts.held(duration, fewFrames), fewFrames, signal);
       const identicalFrames = Boolean(design && drawn.identicalFrames);
       if (identicalFrames) notices.push(NO_MOTION);
       const format = drawn.format ?? "mov";
       const { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices, text } =
         await collectGraphicChecks(ctx, project, drawn.output, o, { fps, duration }, input.taskId, signal, samplePlan);
-      const { width: across, height: down } = project.settings, size = o.place ? Math.max(o.place.width / across, o.place.height / down) : 1;
-      const readabilityWarnings = drawn.missingFonts.length ? [] : [...smallTextNotes(text, own, project.settings, size), ...readability.warnings(), ...shortened.notes(), ...await slicing];
+      const sliced = await slicing;
+      const readabilityWarnings = drawn.missingFonts.length ? [] : [...(text ? smallTextNotes(text, own, project.settings, o.shownAt) : []), ...readability.warnings(), ...shortened.notes(fewFrames), ...(sliced ?? [])];
       notices.push(...readabilityWarnings);
-      const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: [...notices, ...timingNotices, ...drawn.problems], checks, ...(o.keepClear && { keepClear: o.keepClear }), ...(checkAt !== undefined && { checkAt, checkVersion }),
+      const textUnread = !drawn.missingFonts.length && !(text && sliced) && (own.size > 0 || pictured);
+      const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: [...notices, ...timingNotices, ...drawn.problems], checks, ...(textUnread && { textUnread }), ...(o.keepClear && { keepClear: o.keepClear }), ...(checkAt !== undefined && { checkAt, checkVersion }),
         width, height, fps, duration, renderMs: drawn.elapsedMs };
       const drawnLine = `task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} ${duration}s ${width}x${height}${scale !== 1 ? ` drawn-at=${Math.round(width * scale)}x${Math.round(height * scale)}` : ""}@${fps} format=${format} drawn in ${humanDuration(drawn.elapsedMs)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}${drawn.problems.length ? ` problems=${drawn.problems.length}` : ""}`;
       if (input.previewOnly) {
         const layout = drawn.format === "checks" ? drawn.layout : undefined;
-        if (layout && (layout.rootWidth !== width || layout.rootHeight !== height)) {
-          base.problems.push(`The template root is ${layout.rootWidth}×${layout.rootHeight} CSS pixels in a ${width}×${height} viewport. Check the scale before reusing this layout. The width and height inputs set the viewport without reducing output resolution.`);
+        if (layout && (layout.rootWidth !== width || (layout.rootHeight ?? height) !== height)) {
+          base.problems.push(`The template root is ${layout.rootWidth}${layout.rootHeight === undefined ? " CSS pixels wide" : `×${layout.rootHeight} CSS pixels`} in a ${width}×${height} viewport. Check the scale before reusing this layout. The width and height inputs set the viewport without reducing output resolution.`);
         }
         return { ...base, previewOnly: true, layout: {
           ...layout,

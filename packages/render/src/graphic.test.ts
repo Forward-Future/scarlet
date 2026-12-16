@@ -943,6 +943,44 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     await expect(renderGraphicStill({ ...drawing, time: 0.5 })).rejects.toThrow(/stopped answering at 0\.5 s/);
   }, 60_000);
 
+  it("draws a page on one tab when it waits for good wherever another begins part-way", async () => {
+    const html = path.join(dir, "waits-part-way.html");
+    await fs.writeFile(html, `<!doctype html><html><body style="margin:0;background:#123"><div id="bar" style="height:50px;background:#fff"></div><script>
+      let begin; const begun = new Promise(done => { begin = done; });
+      window.scarletSeek = async t => { if (t === 0) begin(); await begun; bar.style.width = 20 + 100 * t + "px"; };</script></body></html>`);
+    const drawn = await renderGraphic({ htmlFile: html, width: 200, height: 100, fps: 10, duration: 3, pages: 2, answerMs: 1500, output: path.join(dir, "waits-part-way.mov") });
+    expect(drawn).toMatchObject({ format: "mov", frames: 30 });
+  }, 60_000);
+
+  it("tells its checks of every frame it drew when a page with a missing font takes too long to go through", async () => {
+    // The first half is slow, so the second half is drawn and waiting to be told of when the time is up.
+    const html = path.join(dir, "late-check.html");
+    await fs.writeFile(html, `<!doctype html><html><body style="margin:0;font:14px 'Scarlet Test Missing Face',sans-serif">Hi<script>
+      window.scarletSeek = async t => { if (t < 1) await new Promise(r => setTimeout(r, 120)); document.body.style.background = "rgb(0,0," + (100 + Math.round(t * 60)) + ")"; };</script></body></html>`);
+    const now = performance.now.bind(performance), told: number[] = [];
+    let passed = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now() + passed);
+    try {
+      const drawn = await renderGraphic({ htmlFile: html, width: 200, height: 100, fps: 10, duration: 2, pages: 2, output: path.join(dir, "late-check.mov"),
+        checkImages: (_samples, at) => { told.push(at); if (at >= 0.7) passed = 30_000; } }, () => [0.5, 1.5]);
+      expect(drawn.missingFonts).toHaveLength(1);
+      expect(told).toContain(1.5);
+    } finally { clock.mockRestore(); }
+  }, 60_000);
+
+  it("gives the size a layout check's page sets itself, and no height where nothing on it does", async () => {
+    const html = path.join(dir, "layout.html"), placed = `<div style="position:absolute;inset:0;background:#123"></div>`;
+    const layout = async (root: string, body: string) => {
+      await fs.writeFile(html, `<!doctype html><html style="${root}"><body style="margin:0;${body}">${placed}</body></html>`);
+      const drawn = await renderGraphic({ htmlFile: html, width: 320, height: 180, fps: 10, duration: 1, output: path.join(dir, "layout.mov") }, () => [0.5], "preview");
+      return drawn.format === "checks" ? drawn.layout : undefined;
+    };
+    // Every part placed: the root is as tall as the words in its flow, none, and a layout check called that a wrong scale.
+    expect(await layout("", "")).toEqual({ rootWidth: 320 });
+    expect(await layout("width:160px;height:90px", "")).toEqual({ rootWidth: 160, rootHeight: 90 });
+    expect(await layout("", "height:90px")).toEqual({ rootWidth: 320, rootHeight: 90 });
+  }, 60_000);
+
   it("draws a PDF's pages for a model that can't open the file, and leaves out pages past its end", async () => {
     // Two pages, the first with a red heading.
     const page = (text: string, color: string) => `BT /F1 32 Tf ${color} rg 72 700 Td (${text}) Tj ET`;
@@ -1369,14 +1407,16 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
       <div id="nearly" style="${line}top:95px;left:170px;white-space:nowrap;text-overflow:ellipsis">Dec 2, 2026</div>
       <div style="${line}top:70px;width:150px;height:40px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2">Four lines of words in a box that holds only two of them</div>
       <div style="${line}top:120px;width:150px">These words wrap as they please</div>
+      <div style="position:absolute;left:170px;top:120px;color:#fff"><span>Keys</span><b>12 GB</b> <i style="opacity:0">not yet</i><i>a month</i></div>
       <div id="opening" style="${line}top:150px;width:40px;white-space:nowrap">Opening wide</div>
       <script>const nearly = document.getElementById("nearly"); nearly.style.width = nearly.getBoundingClientRect().width - 0.3 + "px";
         window.scarletSeek = t => { document.getElementById("opening").style.width = 40 + 600 * t + "px"; };</script>
     </body></html>`);
     const seen: GraphicLegibilitySample[] = [];
     await renderGraphic({ htmlFile: file, width: 320, height: 180, fps: 5, duration: 0.6, output: path.join(dir, "boxed-text.mov"), autoFormat: true, pages: 1, checkLegibility: s => seen.push(s) });
-    expect(new Set(seen.flatMap(s => s.ownText ?? []))).toEqual(new Set(["words.example.com · Dec 2, 2026", "example.com · Dec 2, 2026", "Dec 2, 2026",
-      "Four lines of words in a box that holds only two of them", "These words wrap as they please", "Opening wide"]));
+    // All of its words in one, however many elements a line of them is: a label beside its value was named by neither (2026-12-15).
+    expect(new Set(seen.map(s => s.ownText))).toEqual(new Set([
+      "words.example.com · Dec 2, 2026 example.com · Dec 2, 2026 Dec 2, 2026 Four lines of words in a box that holds only two of them These words wrap as they please Keys 12 GB a month Opening wide"]));
     // A third of a pixel over, and its last characters are dots: a card's date went out as "Dec 2, 20…" by 2 px (2026-12-15).
     const shown = new Map(seen.flatMap(s => s.boxedText ?? []).map(t => [t.text, t.shown]));
     expect(shown.get("Dec 2, 2026")).toMatch(/^Dec 2, 20?2?$/);

@@ -39,9 +39,9 @@ export function heldParts(page: { width: number; height: number }) {
       }
       frames.set(at, seen);
     },
-    /** The parts that stay in view, the largest first. Of a few `sampled` frames, one seen only once may be passing by. */
+    /** The parts that stay in view, the largest first. A few `sampled` frames say nothing of the time between them: one seen on two of them stays, and one seen once may be passing by. */
     held(duration: number, sampled = false): HeldPart[] {
-      const times = [...frames.keys()].sort((a, b) => a - b), least = sampled ? Math.min(2, times.length) : 1;
+      const times = [...frames.keys()].sort((a, b) => a - b), least = sampled ? Math.min(2, times.length) : 1, seconds = sampled ? 0 : Math.min(HELD_SECONDS, duration / 2);
       const parts = new Map<string, { part: HeldPart; seconds: number; frames: number }>();
       for (const [i, at] of times.entries()) for (const [key, part] of frames.get(at)!) {
         const known = parts.get(key) ?? { part, seconds: 0, frames: 0 };
@@ -49,7 +49,7 @@ export function heldParts(page: { width: number; height: number }) {
         known.frames++;
         parts.set(key, known);
       }
-      return [...parts.values()].filter(p => p.frames >= least && p.seconds >= Math.min(HELD_SECONDS, duration / 2)).map(p => p.part).sort((a, b) => b.size - a.size);
+      return [...parts.values()].filter(p => p.frames >= least && p.seconds >= seconds).map(p => p.part).sort((a, b) => b.size - a.size);
     },
   };
 }
@@ -109,8 +109,8 @@ const MOST_PARTS = 4;
 /** How far past the crop is read, as a share of the picture's width: more than the tallest headline's line. */
 const PAST = 0.08;
 
-/** Read the pictures in `folder` where a graphic crops them, and say which lines each crop goes through and where it would clear them. */
-export async function cutLineNotes(ctx: Ctx, folder: string, parts: readonly HeldPart[], signal: AbortSignal): Promise<string[]> {
+/** Read the pictures in `folder` where a graphic crops them, and say which lines each crop goes through and where it would clear them. With `sampled`, only a few of its frames were seen. */
+export async function cutLineNotes(ctx: Ctx, folder: string, parts: readonly HeldPart[], sampled: boolean, signal: AbortSignal): Promise<string[]> {
   const notes: string[] = [];
   for (const { path, width, height, part, cropped } of parts.slice(0, MOST_PARTS)) {
     const file = await pictureFile(folder, path);
@@ -130,7 +130,7 @@ export async function cutLineNotes(ctx: Ctx, folder: string, parts: readonly Hel
     const said = cut.map(c => "lines" in c
       ? `its ${c.side} edge cuts ${c.lines} lines short, such as ${quote(c.text, 60)} (at ${edge(c.whole)} they show whole)`
       : `its ${c.side} edge goes through the line ${quote(c.text, 60)} (at ${edge(c.whole)} the line shows whole, at ${edge(c.without)} it is left out)`);
-    notes.push(`The crop of ${basename(file)} slices text: ${said.join(", and ")}. Edges are fractions of the whole picture. A line cut on purpose can stay.`);
+    notes.push(`The crop of ${basename(file)} slices text${sampled ? " at the moments checked" : ""}: ${said.join(", and ")}. Edges are fractions of the whole picture. A line cut on purpose can stay.`);
   }
   return notes;
 }

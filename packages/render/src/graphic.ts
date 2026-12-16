@@ -618,8 +618,8 @@ export interface GraphicLegibilitySample {
   plainTextCards: Array<{ width: number; height: number; lines: number; words: number; text: string; reason: "quote-box" | "arrow-box" | "text-only-card" }>;
   /** Text in a box that ends what doesn't fit in dots or at its edge, the share of it the box has room for (1 when it fits), and what shows before the dots. */
   boxedText?: Array<{ text: string; room: number; shown?: string }>;
-  /** The words in view that the page sets itself, not those in its pictures. */
-  ownText?: string[];
+  /** All the words in view that the page sets itself, not those in its pictures, in the page's order. */
+  ownText?: string;
 }
 
 const LEGIBILITY_SAMPLES = String.raw`(() => {
@@ -1476,17 +1476,24 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
   }
 
   // 7. Text whose own box ends it early: dots, a line clamp, or one long line past the edge.
-  // The words of each element go along, so what is read off the drawn frame can be told from the words in its pictures.
-  const boxedText = [], ownText = [];
+  const boxedText = [];
   const tidy = words => words.trim().replace(/\s+/g, " ").slice(0, 120);
+  const inView = el => !/^(?:script|style|title|desc)$/i.test(el.tagName) && getStyle(el).visibility === "visible" && getEffOp(el) >= 0.5;
+  // The page's words go along, so what is read off the drawn frame can be told from the words in its pictures. They are one
+  // text: a line on the frame is often several elements, such as a label and its value.
+  let ownText = "";
+  const words = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_TEXT);
+  while (words.nextNode() && ownText.length < 20000) {
+    const { data, parentElement } = words.currentNode;
+    if (data.trim() && parentElement && inView(parentElement)) ownText += data.trim().replace(/\s+/g, " ") + " ";
+  }
+  ownText = ownText.trim();
   for (const el of all) {
-    if (boxedText.length >= 24 && ownText.length >= 80) break;
+    if (boxedText.length >= 24) break;
     const own = [...el.childNodes].filter(n => n.nodeType === 3 && n.data.trim());
-    if (!own.length || /^(?:script|style|title|desc)$/i.test(el.tagName)) continue;
+    if (!own.length || !inView(el)) continue;
     const s = getStyle(el);
-    if (s.visibility !== "visible" || getEffOp(el) < 0.5) continue;
-    if (ownText.length < 80) ownText.push(tidy(el.textContent));
-    if (boxedText.length >= 24 || !(el instanceof HTMLElement) || !(el.clientWidth > 8) || !(el.clientHeight > 4)) continue;
+    if (!(el instanceof HTMLElement) || !(el.clientWidth > 8) || !(el.clientHeight > 4)) continue;
     const oneLine = s.overflowX !== "visible" && /^(?:nowrap|pre)$/.test(s.whiteSpace);
     const clamped = s.overflowY !== "visible" && /^\d+$/.test(s.webkitLineClamp || "");
     if (!oneLine && !clamped) continue;
@@ -1509,7 +1516,7 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
   }
 
   return { unbackedText, unbackedImageStrips, skinnyImageCrops, smallTextImages, invisibleHighlights, bareArrowTextCards, flatDarkCards, plainTextCards,
-    ...(boxedText.length && { boxedText }), ...(ownText.length && { ownText }) };
+    ...(boxedText.length && { boxedText }), ...(ownText && { ownText }) };
 })()`;
 
 /** The pictures in view on a frame, and when that frame is, in seconds. A frame that changes nothing isn't sampled again. */
@@ -1622,7 +1629,7 @@ export interface GraphicRenderResult {
 type GraphicChecks = Omit<GraphicRenderResult, "format" | "output"> & {
   format: "checks";
   output: string[];
-  layout?: { rootWidth: number; rootHeight: number };
+  layout?: { rootWidth: number; rootHeight?: number };
 };
 
 /** How long a failed drawing waits for its other pages to stop and shut their encoders before it says why it failed. */
@@ -1826,8 +1833,9 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
     if (mode === "preview" && checkTimes) {
       // Sample in time order on one page, including any late cues. Return pictures in
       // request order. The full render still steps through and validates every frame.
-      const layout = await evaluate<{ rootWidth: number; rootHeight: number }>(firstBrowser, slots[0]!.page,
-        "({ rootWidth: document.documentElement.offsetWidth, rootHeight: document.documentElement.offsetHeight })");
+      // A height that neither html nor body sets is only how far the words in the flow reach: 0 for a page of placed parts.
+      const layout = await evaluate<{ rootWidth: number; rootHeight?: number }>(firstBrowser, slots[0]!.page,
+        `({ rootWidth: document.documentElement.offsetWidth, ...([document.documentElement, document.body].some(el => el && String(el.computedStyleMap().get("height")) !== "auto") && { rootHeight: document.documentElement.offsetHeight }) })`);
       const requested = graphicSampleFrames(checkTimes(), total, opts.fps);
       const unique = [...new Set(requested)].sort((a, b) => a - b);
       const files = new Map<number, string>();
@@ -2105,8 +2113,10 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
           }
           if (run.end < total) {
             const after = runs[runs.indexOf(run) + 1] as TakenRun;
-            if (late()) after.joined = true;
-            else {
+            if (late()) {
+              after.joined = true;
+              report();
+            } else {
               run.next = await frameAt(slot.browser, slot.page, (run.end / opts.fps) * 1000);
               await join(after);
             }
@@ -2199,8 +2209,8 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
             if (!run) break;
             if (again) await renewPage(slot);
             await drawRun(slot, run, k).catch((error: unknown) => {
-              // A page that leans on an earlier frame can break where it starts part-way. One tab draws it, or says what's wrong.
-              throw run.start > 0 && error instanceof PageError ? new NeedsOneTab() : error;
+              // A page that leans on an earlier frame can break, or wait for good, where it starts part-way. One tab draws it, or says what's wrong.
+              throw run.start > 0 && (error instanceof PageError || error instanceof PageStuck) ? new NeedsOneTab() : error;
             });
           }
         } finally {
@@ -2401,6 +2411,20 @@ const QUOTE_BOXES = String.raw`(phrases, width, height) => {
     return false;
   }
   const fraction = n => Math.round(n * 100000) / 100000;
+  // How much of a line's box is air over its tallest letter and under its deepest. A font leaves up to a third of it
+  // empty, and a tight headline's boxes overlap whether or not its letters do.
+  const pen = document.createElement("canvas").getContext("2d"), airs = new Map();
+  function airIn(node) {
+    let air = airs.get(node);
+    if (!air) {
+      const { fontStyle, fontWeight, fontSize, fontFamily } = getComputedStyle(node.parentElement);
+      pen.font = "10px sans-serif";
+      pen.font = [fontStyle, fontWeight, fontSize, fontFamily].join(" ");
+      const m = pen.measureText(node.data.slice(0, 2000)), tall = m.fontBoundingBoxAscent + m.fontBoundingBoxDescent;
+      airs.set(node, air = tall ? [m.fontBoundingBoxAscent - m.actualBoundingBoxAscent, m.fontBoundingBoxDescent - m.actualBoundingBoxDescent].map(n => Math.max(0, Math.min(0.5, n / tall))) : [0, 0]);
+    }
+    return air;
+  }
   // Where a crop's top or bottom goes between two lines, from ten lines above a match to ten below. A model given only
   // the quote's own lines put a margin round them, and it ran through another line on 25 of 72 crops (2026-12-15).
   function edgesRound(lines, near) {
@@ -2416,7 +2440,10 @@ const QUOTE_BOXES = String.raw`(phrases, width, height) => {
         if (!r.width || !r.height || Math.min(right, from + r.width) - Math.max(left, from) < 0.3 * Math.min(r.width, right - left) || clipped(spans[i].node, r)) continue;
         if (b < top - reach) higher = true;
         else if (t > bottom + reach) lower = true;
-        else rects.push({ top: t, bottom: b });
+        else {
+          const [over, under] = airIn(spans[i].node);
+          rects.push({ top: t + over * r.height, bottom: b - under * r.height });
+        }
       }
     }
     const rows = [];
@@ -2428,6 +2455,8 @@ const QUOTE_BOXES = String.raw`(phrases, width, height) => {
     const first = rows.findIndex(r => r.bottom > top), last = rows.findLastIndex(r => r.top < bottom), edges = [];
     for (let i = Math.max(higher ? 1 : 0, first - 10); i <= Math.min(rows.length - (lower ? 1 : 0), last + 11); i++) {
       const above = rows[i - 1], below = rows[i], half = Math.min(...[above, below].filter(Boolean).map(r => r.bottom - r.top)) / 2;
+      // Lines whose letters meet have no row between them.
+      if (above && below && below.top <= above.bottom) continue;
       if (above && below && below.top - above.bottom <= 4 * half) edges.push((above.bottom + below.top) / 2);
       else edges.push(...(above ? [above.bottom + half] : []), ...(below ? [below.top - half] : []));
     }
