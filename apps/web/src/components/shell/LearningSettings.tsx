@@ -17,7 +17,7 @@ export function LearningSettings() {
           <div>
             <h2 id="learnings-heading">Learnings</h2>
             <p>{value
-              ? "Scarlet offers rules for your skills, from what you ask for and decide. Looking for one is a short model run, and nothing in a skill changes unless you approve it."
+              ? "Scarlet uses a short model run to suggest skill rules based on your decisions. You approve each change."
               : "Scarlet offers no new rules for your skills. Any already waiting stay in Learnings."}</p>
           </div>
         </div>

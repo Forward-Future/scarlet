@@ -330,13 +330,13 @@ it("picks how much Scarlet checks with the editor on General, saved as it is cho
   expect(card.querySelectorAll("label, .transcription-heading p")).toHaveLength(0);
   // Balanced until the editor says otherwise, and the line under it says which kinds of cut and repeat that step brings them (never a quota).
   expect(pick.textContent).toBe("Balanced");
-  expect(card.querySelector(".transcription-status")?.textContent).toBe("Scarlet asks you about a cut that still sounds wrong once it has listened, a cut that leaves out a take saying something the kept one doesn’t, or a repeated line it genuinely can’t tell was accidental rather than meant for emphasis. Those cuts are already in the video and wait in Needs review until you keep them.");
+  expect(card.querySelector(".transcription-status")?.textContent).toBe("Scarlet flags cuts that still sound wrong, details lost between takes and repeats that might be intentional. Flagged cuts are already applied and stay in Needs review until you keep them.");
   expect((await openOptions(pick)).map(option => option.textContent)).toEqual(["Less", "Balanced", "More"]);
   await act(async () => pick.click());
   await selectOption(pick, "More");
   expect(save).toHaveBeenCalledExactlyOnceWith({ checkIn: "more" });
   expect(pick.textContent).toBe("More");
-  expect(card.querySelector(".transcription-status")?.textContent).toContain("a cut that picked between takes on taste, or a repeated line you might want to tighten on taste");
+  expect(card.querySelector(".transcription-status")?.textContent).toContain("close calls between takes and repeats you might want to cut");
   expect(card.querySelector(".transcription-status")?.textContent).not.toMatch(/one in (four|ten)|about half/);
 });
 
@@ -1216,6 +1216,23 @@ it.each([["Scarlet updates", ".settings-section-title"], ["release notes", ".abo
     expect(el.querySelector(selector)?.hasAttribute("data-settings-match")).toBe(true);
   },
 );
+
+it("lists Linked computers once and finds it by service name", async () => {
+  linked.available = true;
+  await open();
+  for (const term of ["linked computers", "tailscale"]) {
+    await typeInto(settingsSearch(), term);
+    expect(results().filter(row => row.textContent === "Linked computers")).toHaveLength(1);
+  }
+});
+
+it("opens the Review task model directly from search", async () => {
+  await open();
+  await typeInto(settingsSearch(), "models review");
+  expect(results()[0]?.textContent).toBe("ReviewModels");
+  await searchKey("Enter");
+  await vi.waitFor(() => expect(el.querySelector("[data-settings-match]")?.getAttribute("aria-labelledby")).toBe("review-heading"));
+});
 
 it("searches across sections without leaving the open page, then reveals the selected setting as it loads", async () => {
   await open();

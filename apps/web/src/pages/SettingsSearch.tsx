@@ -35,6 +35,7 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
     models: [
       { label: "Default model for new projects", target: "#default-model", keywords: "model selector change effort speed" },
       { label: "Task models", target: labelled("task-models"), keywords: "editing tasks motion graphics add task saved configurations presets" },
+      { label: "Review", target: labelled("review"), keywords: "check finished edit automatically model" },
       { label: "Hearing", target: labelled("hearing"), keywords: "audio sound listening" },
       { label: "Vision", target: labelled("vision"), keywords: "watch video" },
       { label: "Image generation", target: labelled("image-generation"), keywords: `generate images illustrations ${IMAGE_GENERATORS.map(g => g.label).join(" ")}` },
@@ -44,7 +45,6 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
       { label: "Models shown in the selector", target: "#hosts", keywords: "manage visible models show hide hidden favorites refresh models" },
     ],
     connections: [
-      { label: "Linked computers", target: "#linked-settings", keywords: "your other computers link devices tailscale network remote sync reconnect server ssh" },
       { label: "Stay awake when idle", target: "#linked-stay-awake", keywords: "sleep keep awake linked computers" },
     ],
     connectors: [
@@ -99,6 +99,7 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
 }
 
 const sectionKeywords: Partial<Record<SettingsTab["id"], string>> = {
+  connections: "your other computers link devices tailscale network remote sync reconnect server ssh",
   tools: "new skill favorites enable disable",
   "style-guides": "default style import file new built in presets transitions graphics color LUTs",
   learn: "study videos",
@@ -204,7 +205,7 @@ export function SettingsSearch({ tabs, options, children }: {
     {searching ? <>
       <div ref={list} role="listbox" id="settings-results" aria-label="Settings search results" className="settings-search-results">
         {results.map((result, i) => (
-          <button key={result.tab.id + result.target} id={`setting-${i}`} type="button" role="option" tabIndex={-1}
+          <button key={result.tab.id + result.target + result.label} id={`setting-${i}`} type="button" role="option" tabIndex={-1}
             aria-selected={active === i} onMouseDown={e => e.preventDefault()} onClick={() => open(result)}>
             {result.label}
             {result.label !== result.tab.label && <small>{result.tab.label}</small>}
