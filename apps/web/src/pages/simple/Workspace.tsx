@@ -48,6 +48,7 @@ import { listMoments, momentRange } from "../../lib/editMoments";
 import { reviewStops, rowAfter, rowBeside, rowPlace, rowsOfTab, tabShown, type ListOrder, type ReviewStop } from "../../lib/reviewTabs";
 import { editFocus, editKindWord, editRowTitle } from "../../lib/editKind";
 import { PageCovered } from "../../lib/pageVisibility";
+import { trackSave } from "../../lib/pendingSaves";
 import { player } from "../../lib/player";
 import { expandCut } from "../../lib/expandedCut";
 import { cutChange } from "../../lib/appliedCutPlayback";
@@ -2327,7 +2328,7 @@ export function Workspace() {
       const now = useProjectStore.getState().current;
       return now?.id === current.id && (now.project.branch ?? "main") === activeBranch && now.project.branchId === current.project.branchId;
     };
-    const step = await undoLast(current.id, project, version => {
+    const step = await trackSave(undoLast(current.id, project, version => {
       if (!sameMix()) throw new Error("The open mix has changed.");
       return useProjectStore.getState().historyEdit(version, "revert");
     }, takeBackCall, {
@@ -2336,7 +2337,7 @@ export function Workspace() {
       onTaskUpdated: task => useProjectStore.getState().applyEvent({ type: "task.updated", projectId: current.id, task }),
       // A Keep, Add or Reject edit taken back opens its edit again: the notice says it's done once that card is up.
       holdNotice: s => (s.kind === "keep" || (s.kind === "revision" && !!s.edit && !!s.threadId)) && threadsNow.current.some(t => t.id === s.threadId),
-    });
+    }));
     // A call taken back is open on its card already.
     if (!sameMix() || step?.kind === "call") return;
     if (step?.kind === "callAdjust") {

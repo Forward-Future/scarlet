@@ -31,6 +31,8 @@ export interface TranscribeInput {
   tmpDir: string;
   /** Optional caller-owned destination for the full 16 kHz mono decode produced by local Whisper. */
   keepWavAt?: string;
+  /** The recording couldn't be read to its end, so the decode at `keepWavAt` stops before it. */
+  onCutShort?: () => void;
   /** How much of the recording the provider has transcribed so far, 0..1. */
   onProgress?: (fraction: number) => void;
   /** Durable prefix of a full recording. Save only the new segments, on the recording's clock,

@@ -106,6 +106,25 @@ it("returns the requested edited sound right to both edges, without rendering a 
   }
 });
 
+it("answers with the edited sound as soon as it is mixed when the call waits for it", async () => {
+  await twoPieces();
+  const { ctx } = workspace;
+  const request = async (wait: number, from: number, to: number) =>
+    await (await api("POST", `/projects/${project.id}/edit-audio?wait=${wait}`, { from, to })).json() as EditAudioResult;
+  expect(await request(20, 0.5, 3)).toMatchObject({ state: "ready", from: 0.5, to: 3 });
+  // A wait that runs out says what it waits on, and the sound goes on being mixed.
+  let mixed!: () => void;
+  const mixing = new Promise<void>(resolve => { mixed = resolve; });
+  const renderRange = ctx.render.renderRange.bind(ctx.render);
+  vi.spyOn(ctx.render, "renderRange").mockImplementation(async (...args) => { await mixing; return renderRange(...args); });
+  const began = performance.now();
+  expect(await request(1, 0, 1)).toMatchObject({ state: "preparing", renderIds: [expect.any(String)] });
+  expect(performance.now() - began).toBeGreaterThan(900);
+  const next = request(20, 0, 1);
+  mixed();
+  expect(await next).toMatchObject({ state: "ready", from: 0, to: 1 });
+});
+
 it("watches a finished source checkpoint with the original sound and falls back outside its range", async () => {
   const { ctx } = workspace;
   ctx.paths.ensureProject(project.id);
@@ -171,6 +190,42 @@ it("makes a watch clip of the edit from its playback sections until the recordin
   const meta = await probeMedia(file);
   expect(meta.height).toBeLessThanOrEqual(360);
   expect(meta.duration).toBeCloseTo(2.5, 0);
+}, 60_000);
+
+it("draws a short stretch of the edit by itself before the minute round it, and the stretch after it from that minute", async () => {
+  const { ctx } = workspace;
+  ctx.paths.ensureProject(project.id);
+  ctx.repos.projects.putMedia(project.id, { id: "still", kind: "image", path: "still.png", name: "still" }, "ready");
+  const { version } = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "still", [{ start: 0, end: 480 }]), { parent: null });
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 3, burst: 0, lowMemory: false });
+  // Each second of the edit is two shades brighter than the one before, so a clip's first picture says where it begins.
+  const shade = (second: number) => 2 * (second % 100) + 20;
+  const drawn: string[] = [];
+  vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_project, _timeline, range, file) => {
+    drawn.push(`${range.start}-${range.end}`);
+    await ffmpeg(["-f", "lavfi", "-i", `color=s=160x90:r=2:d=${range.end - range.start},geq=lum='2*mod(floor(T+${range.start}),100)+20':cb=128:cr=128`,
+      "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-shortest", "-c:v", "libx264", "-c:a", "aac", "-y", file]);
+    return {} as Awaited<ReturnType<typeof ctx.render.renderRange>>;
+  });
+  const firstShade = async (body: object) => {
+    const file = join(directory, "watched.mp4");
+    writeFileSync(file, Buffer.from((await clipOf({ version, ...body })).mp4, "base64"));
+    // The brightness as the clip holds it: some FFmpegs stretch its range on the way to a grey picture.
+    return (await ffmpeg(["-i", file, "-frames:v", "1", "-vf", "crop=60:40:80:40,scale=2:2", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"]))[0]!;
+  };
+  const near = (value: number, second: number) => expect(Math.abs(value - shade(second)), `${value} at ${second} s`).toBeLessThanOrEqual(1);
+  near(await firstShade({ from: 78.01, to: 86.99 }), 78);
+  expect(drawn[0]).toBe("78-87");
+  await vi.waitFor(() => expect(drawn).toEqual(["78-87", "60-120"]), 20_000);
+  // The next stretch reads the minute, and the minute after it is drawn ahead.
+  near(await firstShade({ from: 90, to: 99 }), 90);
+  await vi.waitFor(() => expect(drawn.slice(2)).toEqual(["120-180"]), 20_000);
+  // One across two minutes, then one that is most of its minute.
+  near(await firstShade({ from: 236, to: 244 }), 236);
+  await vi.waitFor(() => expect(drawn.slice(3)).toEqual(["236-244", "240-300"]), 20_000);
+  near(await firstShade({ from: 310, to: 350 }), 310);
+  expect(drawn.slice(5)).toContain("300-360");
+  expect(drawn).not.toContain("310-350");
 }, 60_000);
 
 it("refreshes source and edited watch clips, including reusable pieces, after changing track or relinking", async () => {

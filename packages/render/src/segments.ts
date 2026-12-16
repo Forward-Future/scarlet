@@ -11,12 +11,14 @@ import path from "node:path";
 import { isPlaybackWindow, mergeRanges, planPlaybackSegments, planSegments, sourceClockAnchors, timelineDuration, TimelinePlanningError } from "@scarlet/timeline";
 import type { Clip, Project, Timeline, TimeRange } from "@scarlet/timeline";
 import { hdrEncoder } from "./hdrExport.js";
+import { joinMovies } from "./joinMovies.js";
 import { hardwareEncoderFailure, withRenderEncoder, type VideoEncoder } from "./encoder.js";
 import { hasVisibleCaptions } from "./captionCues.js";
 import { captionRendererKind } from "./chromeCaptions.js";
-import { FfmpegError, LOCAL_MEDIA_INPUT, failureReason, logElapsed, logRender, requireDrawtext, runFfmpeg, runFields, sampleCount, spawnObserver } from "./exec.js";
+import { FfmpegError, LOCAL_MEDIA_INPUT, failureReason, logElapsed, logRender, requireDrawtext, runFfmpeg, runFields, spawnObserver } from "./exec.js";
 import { copyOriginalPicture, wholeOriginalPicture } from "./pictureCopy.js";
 import { deliveryRuns, nativeMovie, nativePictureKey, nativeUhdDelivery, pictureConcurrency } from "./nativeMovie.js";
+import { sectionClock } from "./masterSound.js";
 import { renderProgramAudio, renderSectionSound } from "./programAudio.js";
 import { outputSize, renderRange, type RenderOptions } from "./render.js";
 import { RenderEtaEstimator, segmentComplexity } from "./renderEta.js";
@@ -73,6 +75,8 @@ export interface AssembleOptions {
   pictureDurations?: number[];
   /** Completed gapless AAC program. Keep its MP4 priming edit intact during remux. */
   completedAudio?: { file: string; pictureDurations: number[]; sampleRate: number };
+  /** Copy a short preview's packets here and start FFmpeg only for movies this can't join (`joinMovies`). */
+  joinHere?: boolean;
   ffmpegPath?: string;
   signal?: AbortSignal;
   tempDir?: string;
@@ -81,10 +85,15 @@ export interface AssembleOptions {
 /** Concatenate identically-encoded mp4 segments without re-encoding. */
 export async function assembleSegments(files: string[], output: string, opts: AssembleOptions = {}): Promise<void> {
   if (!files.length) throw new Error("no segments to assemble");
+  const audio = opts.completedAudio;
+  const durations = audio?.pictureDurations ?? opts.pictureDurations;
+  if (durations && durations.length !== files.length) throw new Error("Picture duration count differs.");
+  if (audio && opts.joinHere) {
+    const joined = await joinMovies(files, audio, output).then(() => true, () => false);
+    opts.signal?.throwIfAborted();
+    if (joined) return;
+  }
   await withTempDir(opts.tempDir, "scarlet-concat-", async tmp => {
-    const audio = opts.completedAudio;
-    const durations = audio?.pictureDurations ?? opts.pictureDurations;
-    if (durations && durations.length !== files.length) throw new Error("Picture duration count differs.");
     const list = files.map((file, i) => {
       const entry = concatFile(file);
       return durations ? entry + "\nduration " + durations[i]!.toFixed(9) : entry;
@@ -346,14 +355,16 @@ export async function renderPlaybackSegment(project: Project, timeline: Timeline
   const { fps, sampleRate } = project.settings;
   const section = opts.playbackSection ?? range;
   if (opts.playbackSection && !isPlaybackWindow(section, range, fps)) throw new Error("Invalid playback window");
+  const media = new Map(project.media.map(asset => [asset.id, asset]));
+  const clock = sectionClock(timeline, section, sampleRate, media);
+  const sampleAt = (time: number) => time === section.end ? clock.samples : Math.round((time - section.start) * sampleRate);
+  const skip = sampleAt(range.start), samples = sampleAt(range.end) - skip;
   // Key windows by the entire section's inputs and their relative frames. The same
   // source at a different edit position can still reuse the picture.
-  const skip = sampleCount(section.start, range.start, sampleRate);
   const windowKey = opts.playbackSection
     ? `-window-${Math.round((range.start - section.start) * fps)}-${Math.round((range.end - section.start) * fps)}` : "";
   const encoder = nativePictureKey(videoEncoder.cacheKey, opts) + windowKey;
   await fs.mkdir(cacheDir, { recursive: true });
-  const media = new Map(project.media.map(asset => [asset.id, asset]));
   const transitions = planTransitions(pictureTimeline(project, timeline), media, project.settings.fps);
   const [part] = segmentTimelines(transitions.timeline, [section]);
   const captionRenderer = captionRendererKind({ captionRenderer: opts.captionRenderer, chromePath: opts.chromePath });
@@ -365,7 +376,6 @@ export async function renderPlaybackSegment(project: Project, timeline: Timeline
   }
   // A level or soundtrack change can reuse the picture, including one made by a full preview.
   const wasCached = seg.cached;
-  const samples = sampleCount(range.start, range.end, project.settings.sampleRate);
   const live = !wasCached && opts.onPlaybackChunk && videoEncoder.name === "h264_videotoolbox"
     ? new PlaybackMux(samples, opts, skip) : undefined;
   const sound = await renderWithSound(opts.signal, async signal => {
@@ -717,11 +727,12 @@ async function renderSections(project: Project, timeline: Timeline, cacheDir: st
     try {
       const file = await renderProgramAudio(project, timeline, cacheDir, {
         ...opts,
+        // The picture's encoders are counted apart. Held to one, as after a failure, the sound keeps to one too.
+        concurrency: opts.concurrency === 1 ? 1 : undefined,
         onMixWarning: warn,
         exportRange: opts.exportRange ? { start: ranges[0]!.start, end: ranges.at(-1)!.end } : undefined,
         probes,
         quality,
-        concurrency: 1,
         signal: mixSignal,
       });
       soundReady = Date.now() - started;
@@ -741,6 +752,7 @@ async function renderSections(project: Project, timeline: Timeline, cacheDir: st
       ffmpegPath: opts.ffmpegPath, signal: opts.signal, tempDir: opts.tempDir,
       // Use the standard two-pass index layout on recovery instead of reserving space up front.
       deliveryFps: recovering ? undefined : project.settings.fps,
+      joinHere: !exporting,
       completedAudio: { file: sound, pictureDurations, sampleRate: project.settings.sampleRate },
     });
     await publishRenderFile(assembled, output, "output", opts.signal);

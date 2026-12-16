@@ -5,7 +5,8 @@ import type { Ctx } from "../context.js";
 import { conflict, notFound } from "../errors.js";
 import { waitFor } from "../events.js";
 
-export async function waitForPlayback(ctx: Ctx, render: Render, signal: AbortSignal) {
+/** `render` as it stands once it is over, or when `signal` ends. */
+export async function waitForRender(ctx: Ctx, render: Render, signal: AbortSignal): Promise<Render> {
   while (!signal.aborted && (render.state === "queued" || render.state === "running")) {
     // A fast render can finish between enqueueing it and this reader subscribing. Read before
     // waiting so that a missed notification never adds the one-second cross-process poll delay.
@@ -16,7 +17,14 @@ export async function waitForPlayback(ctx: Ctx, render: Render, signal: AbortSig
     // Other engine processes can publish into the same database without firing our bus.
     await waitFor(ctx.bus, "render.finished", 1000, e => e.renderId === render.id, signal);
   }
+  return render;
+}
+
+export async function waitForPlayback(ctx: Ctx, asked: Render, signal: AbortSignal) {
   if (signal.aborted) return;
+  const render = await waitForRender(ctx, asked, signal);
+  // Its reader left while it was still being made.
+  if (render.state === "queued" || render.state === "running") return;
   if (render.state !== "done" || !render.path) throw conflict("playback_unavailable", render.error || "Couldn’t prepare this section.");
   ctx.renders.playbackReady(render);
   return join(ctx.paths.renders(render.projectId), render.path);

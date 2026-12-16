@@ -13,6 +13,8 @@ const fetchState = vi.hoisted(() => ({
   calls: [] as string[],
   failures: new Set<string>(),
   moves: new Map<string, ProjectMove[]>(),
+  /** Set to keep replies back until each is let go. */
+  held: undefined as (() => void)[] | undefined,
 }));
 
 vi.mock("./client", () => ({
@@ -23,7 +25,9 @@ vi.mock("./client", () => ({
   loggedFetch: vi.fn(async (url: string, init?: RequestInit) => {
     const path = new URL(url).pathname + new URL(url).search;
     fetchState.calls.push(`${init?.method ?? "GET"} ${path}`);
+    if (fetchState.held) await new Promise<void>(resolve => fetchState.held!.push(resolve));
     if (fetchState.failures.has(path)) throw new TypeError("Load failed");
+    if (path === "/api/devices/updates") return Response.json({ computers: [] });
     if (path.startsWith("/api/devices/moves/")) {
       return Response.json({ moves: fetchState.moves.get(path) ?? [] });
     }
@@ -48,6 +52,7 @@ vi.mock("./client", () => ({
 }));
 
 const { cachedComputer, changeFileSend, clearDeviceCache, rememberLocalComputer, setTailnetPeerApproval, useDeviceList, useFileSends, useLocalComputer, useProjectMoves } = await import("./linkedDevices");
+const { useOtherComputersUpdate } = await import("./otherComputersUpdate");
 
 const here = { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro" };
 const studio = { id: "22222222-2222-4222-8222-222222222222", name: "Mac Studio" };
@@ -64,6 +69,7 @@ beforeEach(() => {
   fetchState.moves.clear();
   fetchState.devices = [];
   fetchState.sends = [];
+  fetchState.held = undefined;
   el = document.createElement("div");
   document.body.append(el);
   root = createRoot(el);
@@ -525,4 +531,25 @@ it("shares a single transfer poll across the header and drawer until the last re
   await act(async () => root.render(null));
   await advance(1200);
   expect(reads("/api/devices/sends")).toBe(3);
+});
+
+it("asks each list just once more for all the news of other computers that came while it was being read", async () => {
+  const lists = ["/api/devices/sends", `/api/devices/moves/${studio.id}`, "/api/devices/updates"];
+  const reads = () => lists.map(path => fetchState.calls.filter(call => call === `GET ${path}`).length);
+  const news = () => act(async () => { window.dispatchEvent(new CustomEvent("scarlet:device-change", { detail: "devices.updated" })); });
+  const completed = () => {};
+  function Lists() {
+    useFileSends();
+    useProjectMoves([studio.id], completed);
+    useOtherComputersUpdate();
+    return null;
+  }
+  await act(async () => root.render(<Lists />));
+  expect(reads()).toEqual([1, 1, 1]);
+  const held: (() => void)[] = fetchState.held = [];
+  for (let i = 0; i < 5; i++) await news();
+  expect(reads()).toEqual([2, 2, 2]);
+  fetchState.held = undefined;
+  await act(async () => { held.forEach(go => go()); await new Promise(resolve => setTimeout(resolve, 0)); });
+  expect(reads()).toEqual([3, 3, 3]);
 });

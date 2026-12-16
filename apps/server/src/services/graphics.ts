@@ -5,14 +5,17 @@
  * A graphic's page and every file it links to are kept in one folder of the project (`graphics/<id>/index.html`), so
  * any later request, by any model, can read and revise it.
  */
+import { statfsSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   fileInDirectoryAsync,
   findChrome,
   graphicCoverage,
+  graphicSampleFrames,
   graphicOver,
   readCaptureMeta,
   readMediaMeta,
@@ -21,6 +24,7 @@ import {
   renderPdfDocument,
   renderTimelineFrame,
   screenFrameSize,
+  type DrawingRoom,
   type GraphicCoverage,
   type GraphicHold,
   type GraphicImageSample,
@@ -56,8 +60,10 @@ import { actorFor, logActivity, quote } from "./activity.js";
 import { clip, humanDuration, logId } from "../logText.js";
 import { errorMessage } from "../util.js";
 import { assertDiskSpace, isOutOfDiskError, outOfDiskError } from "./diskSpace.js";
+import { editorFirst } from "./editorFirst.js";
 import { ingestMedia } from "./ingest.js";
 import { safeFileName } from "./fileName.js";
+import { availableMemory, effectiveRenderLimits, recentCpuBusy } from "./machine.js";
 import { pictureLane } from "./pictureWork.js";
 import { previewPictures } from "./previewPictures.js";
 import { cachedScreenTextAt, screenTextReady, type ScreenTextSpan } from "./screenText.js";
@@ -319,13 +325,6 @@ function defaultCheckTimes(duration: number, fps: number, extra: number[] = []) 
   return [...frames].sort((a, b) => a - b).map(n => n / fps);
 }
 
-/**
- * When a graphic's last frame starts. It is drawn in whole frames, so a length between two frames ends a little before or
- * after the one asked for, and looking one frame back from that could read past the last frame: 6 of the 33 cards one
- * edit was told fade out were still up at full strength (2026-12-15).
- */
-const lastFrameAt = (duration: number, fps: number) => Math.max(0, (Math.round(duration * fps) - 1) / fps);
-
 /** Compare each end with the nearby settled beat, since a different beat may fill much more of the frame. */
 function overlayFadesAt(edge: GraphicCoverage | undefined, settled: GraphicCoverage | undefined, samples: GraphicCoverage[]) {
   if (!edge) return false;
@@ -370,6 +369,7 @@ function checkGraphicTiming(start: number, duration: number, fps: number, { entr
 }
 
 export interface GraphicInput {
+  previewOnly?: boolean;
   /** The run that asked for it. */
   taskId?: string;
   options: GraphicRenderRequest;
@@ -380,12 +380,25 @@ export interface GraphicInput {
 /** Minimum free space required on the library drive before launching Chrome + ProRes graphic encoding. */
 const GRAPHIC_MIN_FREE_BYTES = 256 * 1024 * 1024;
 
-/**
- * Serialize heavy motion-graphic renders per engine: each render spins up headless Chrome tabs and a ProRes 4444
- * ffmpeg encode, so running several at once saturates CPU, blocks the event loop, and multiplies peak temp disk usage.
- */
+/** Each job already uses parallel browsers and encoders. Admit a second
+ * only on a large, idle machine. Never interrupt a render when pressure rises. */
+function graphicSlots(ctx: Ctx) {
+  const gb = 1024 ** 3;
+  if (ctx.shutdown.aborted) return 1;
+  const limits = effectiveRenderLimits(ctx.settings());
+  if (limits.concurrency - ctx.renders.activeCount() < 2 || limits.lowMemory || availableParallelism() < 12 ||
+      (availableMemory() ?? 0) < 12 * gb || (recentCpuBusy() ?? 100) >= 75 || editorFirst.editorActive()) return 1;
+  try {
+    const disk = statfsSync(ctx.paths.tmp);
+    return disk.bavail * disk.bsize >= 20 * gb ? 2 : 1;
+  } catch { return 1; }
+}
+
 export class GraphicLane {
-  private active = false;
+  private active = 0;
+  get running() { return this.active; }
+  constructor(private readonly capacity: () => number = () => 1) {}
+
   private readonly waiting: Array<{ token?: symbol; start(): void }> = [];
 
   /** 1-based queue position for a waiting token, or 0 if active/not queued. */
@@ -395,7 +408,7 @@ export class GraphicLane {
   }
 
   async run<T>(signal: AbortSignal, job: () => Promise<T>, opts?: { token?: symbol; onStart?: () => void }): Promise<T> {
-    if (this.active) {
+    if (this.waiting.length || (this.active > 0 && this.active >= this.capacity())) {
       signal.throwIfAborted();
       await new Promise<void>((resolve, reject) => {
         const entry = {
@@ -414,25 +427,47 @@ export class GraphicLane {
         this.waiting.push(entry);
       });
     } else {
-      this.active = true;
+      this.active++;
     }
     try {
       signal.throwIfAborted();
       opts?.onStart?.();
       return await job();
     } finally {
-      const next = this.waiting.shift();
-      if (next) next.start();
-      else this.active = false;
+      this.active--;
+      const capacity = this.waiting.length ? this.capacity() : 1;
+      while (this.waiting.length && this.active < capacity) {
+        this.active++;
+        this.waiting.shift()!.start();
+      }
     }
   }
+}
+
+/** Cores a graphic may use for each render at once the editor allows: two browsers' worth. */
+const GRAPHIC_CORES = 6;
+
+/**
+ * What a graphic may take of the computer beside the editor and everything else: a quarter of the memory that is usable
+ * without swapping, or none when that is short, and every core, or half of them while the editor plays or scrubs.
+ */
+export function graphicRoom(ctx: Ctx, host: { cores?: number; memory?: number; available?: number; editorActive?: boolean } = {}): DrawingRoom {
+  const { cores = availableParallelism(), memory, available = availableMemory(), editorActive = editorFirst.editorActive() } = host;
+  const settings = ctx.settings(), { concurrencyChosen, concurrency } = settings.render;
+  // Workers consult this again between frames, so a running graphic can
+  // give up browsers when another starts or the editor starts playing.
+  const sharing = Math.max(1, graphicLane(ctx).running);
+  return {
+    cores: Math.min(editorActive ? cores / 2 : cores, concurrencyChosen ? concurrency * GRAPHIC_CORES : Infinity) / sharing,
+    ...(available !== undefined && { memory: effectiveRenderLimits(settings, { cores, memory, available }).lowMemory ? 0 : available / (4 * sharing) }),
+  };
 }
 
 const graphicLanes = new WeakMap<Ctx, GraphicLane>();
 function graphicLane(ctx: Ctx): GraphicLane {
   let lane = graphicLanes.get(ctx);
   if (!lane) {
-    lane = new GraphicLane();
+    lane = new GraphicLane(() => graphicSlots(ctx));
     graphicLanes.set(ctx, lane);
   }
   return lane;
@@ -967,6 +1002,13 @@ function resolveCheckTimeline(ctx: Ctx, project: Project, o: GraphicRenderReques
   }
 }
 
+/** The encoder rounds duration to a whole number of frames. A seek past the last one
+ * can return the empty background even though the graphic is still visible: 6 of the 33
+ * cards one edit was told fade out were still up at full strength (2026-12-15). */
+function lastGraphicFrame(duration: number, fps: number) {
+  return Math.max(0, Math.round(duration * fps) - 1) / fps;
+}
+
 /** Plan both the graphic samples and the edit behind them against the same timeline version. */
 function planGraphicChecks(ctx: Ctx, project: Project, o: GraphicRenderRequest, dims: { fps: number; duration: number }) {
   const { base: baseTimeline, preview: timeline } = resolveCheckTimeline(ctx, project, o);
@@ -978,7 +1020,7 @@ function planGraphicChecks(ctx: Ctx, project: Project, o: GraphicRenderRequest, 
       graphicEdgeMoves(timeline, project.media, checkAt, checkAt + dims.duration, project.settings.fps), timingNotices)
     : [];
   const checkTimes = (o.checkTimes?.length ? o.checkTimes : defaultCheckTimes(dims.duration, dims.fps, extra))
-    .map(t => Math.min(t, lastFrameAt(dims.duration, dims.fps)));
+    .map(t => Math.min(t, lastGraphicFrame(dims.duration, dims.fps)));
   return { timeline, checkAt, checkVersion, timingNotices, checkTimes };
 }
 
@@ -1042,9 +1084,14 @@ async function collectGraphicChecks(
   const { timeline, checkAt, checkVersion, timingNotices, checkTimes } = plan;
   const { width, height } = project.settings;
   const measure = (file: string, times: number[]) => graphicCoverage(file, times, { width, height }, { signal, keepClear: o.keepClear });
-  const coverage = typeof artifact === "string" ? await measure(artifact, checkTimes)
+  // Seek the graphic to the same frame the still sampler draws. Keep the requested time for
+  // the edit behind it and for the caller, independent of the movie container's time base.
+  const total = Math.max(1, Math.round(dims.duration * dims.fps));
+  const graphicTimes = graphicSampleFrames(checkTimes, total, dims.fps).map(frame => frame / dims.fps);
+  const coverage = typeof artifact === "string"
+    ? (await measure(artifact, graphicTimes)).map((row, i) => ({ ...row, time: checkTimes[i]! }))
     : await Promise.all(checkTimes.map(async (t, i) => (await measure(artifact[i]!, [t]))[0]!));
-  const reading = drawnText(ctx, project, artifact, checkTimes, signal);
+  const reading = drawnText(ctx, project, artifact, graphicTimes, signal);
   let pictures: Array<{ jpeg?: string; backgroundJpeg?: string } | undefined> = [];
   if (o.pictures) {
     // Match renderTimelineFrame's longest side so the same camera area is visible in both pictures.
@@ -1062,7 +1109,8 @@ async function collectGraphicChecks(
         const root = ctx.paths.media(project.id);
         const lutRoots = ctx.paths.lutRoots;
         const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
-        background = await renderTimelineFrame(project, timeline, range, root, signal, 960, { pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs })
+        const nativeFrames = ctx.settings().render.hwaccel !== "none" && "check";
+        background = await renderTimelineFrame(project, timeline, range, root, signal, 960, { nativeFrames, pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs })
           .catch((error: unknown) => {
             if (signal.aborted) return null;
             ctx.log(`[graphics] check-picture-fallback stage=background task=${taskId ? logId(taskId) : "none"} project=${logId(project.id)} at=${t.toFixed(2)} preview pictures failed, drawn from the originals: ${clip(errorMessage(error))}`);
@@ -1072,7 +1120,7 @@ async function collectGraphicChecks(
             return null;
           });
       }
-      const composite = await graphicOver(typeof artifact === "string" ? artifact : artifact[i]!, t, background, size, { signal }).catch((error: unknown) => {
+      const composite = await graphicOver(typeof artifact === "string" ? artifact : artifact[i]!, graphicTimes[i]!, background, size, { signal }).catch((error: unknown) => {
         if (!signal.aborted) checkPictureFailed("overlay", t, error);
         return undefined;
       });
@@ -1122,7 +1170,7 @@ interface GraphicExecutionHooks {
   onProgress?: (fraction: number) => void;
 }
 
-/** Validate graphic options and instantiate any saved style template before entering the serialized render lane. */
+/** Validate graphic options and instantiate any saved style template before entering the render queue. */
 async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicInput): Promise<PreparedProjectGraphic> {
   const o = input.options;
   if (o.checkOps?.length) {
@@ -1245,15 +1293,15 @@ function executePreparedGraphic(
     checkAttempt();
     ctx.paths.ensureProject(project.id);
     await mkdir(ctx.paths.tmp, { recursive: true, mode: 0o700 });
-    await relieveDiskSpaceIfLow(ctx, project.id).catch(() => undefined);
+    if (!input.previewOnly) await relieveDiskSpaceIfLow(ctx, project.id).catch(() => undefined);
     await assertDiskSpace(ctx.paths.tmp, GRAPHIC_MIN_FREE_BYTES, "render this graphic", ctx.options.env);
     const sourceId = newId("gfx");
-    const folder = join(ctx.paths.graphics(project.id), sourceId);
     const work = join(ctx.paths.tmp, `graphic-${randomUUID()}`);
-    await mkdir(folder, { recursive: true, mode: 0o700 });
+    const folder = input.previewOnly ? join(work, "page") : join(ctx.paths.graphics(project.id), sourceId);
     await mkdir(work, { recursive: true, mode: 0o700 });
     let kept = false;
     try {
+      await mkdir(folder, { recursive: true, mode: 0o700 });
       if (based) await copyFiles(dirname(based.page), folder);
       await writeAssets(folder, input.assets);
       const copies = new Map<string, string>();
@@ -1298,8 +1346,7 @@ function executePreparedGraphic(
               width, height, fps, duration,
               renderMs: 0,
               reused: true,
-              media: existing,
-              source: existingPage,
+              ...(input.previewOnly ? { previewOnly: true as const } : { media: existing, source: existingPage }),
             };
           }
         }
@@ -1318,11 +1365,17 @@ function executePreparedGraphic(
 
       const noticed = new Map<string, string>();
       const notice = (key: string, message: string) => { if (!noticed.has(key)) noticed.set(key, message); };
-      let fontChecks: ReturnType<typeof planGraphicChecks> | undefined;
+      let samplePlan: ReturnType<typeof planGraphicChecks> | undefined;
+      let largest: GraphicImageSample | undefined;
       const drawn = await renderGraphic({
-        htmlFile: page, width, height, scale, fps, duration, ...(hold && { hold }), output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal,
+        htmlFile: page, width, height, scale, fps, duration, ...(hold && { hold }), output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal, room: () => graphicRoom(ctx),
         checkImages: (samples: GraphicImageSample[], at: number) => {
           if (pictureCheck) checkSourcePictures(pictureCheck, outputScale, samples, notice);
+          if (input.previewOnly) {
+            for (const image of samples) {
+              if (!largest || image.width * image.height > largest.width * largest.height) largest = image;
+            }
+          }
           readability.observeImages(samples);
           parts.observe(samples, at);
         },
@@ -1334,9 +1387,9 @@ function executePreparedGraphic(
         },
         onProgress: hooks?.onProgress,
       }, () => {
-        fontChecks = planGraphicChecks(ctx, project, o, { fps, duration });
-        return fontChecks.checkTimes;
-      });
+        samplePlan ??= planGraphicChecks(ctx, project, o, { fps, duration });
+        return samplePlan.checkTimes;
+      }, input.previewOnly ? "preview" : undefined);
       if (!design && !drawn.missingFonts.length && drawn.hasAnimationHook && drawn.identicalFrames && drawn.frames > 2 && duration >= 0.5) {
         throw badRequest(
           "graphic_static_animation",
@@ -1344,18 +1397,32 @@ function executePreparedGraphic(
         );
       }
       notices.push(...noticed.values());
-      const slicing = drawn.missingFonts.length ? [] : slicedText(ctx, project, folder, parts.held(duration), signal);
+      const slicing = drawn.missingFonts.length ? [] : slicedText(ctx, project, folder, parts.held(duration, input.previewOnly), signal);
       const identicalFrames = Boolean(design && drawn.identicalFrames);
       if (identicalFrames) notices.push(NO_MOTION);
       const format = drawn.format ?? "mov";
       const { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices, text } =
-        await collectGraphicChecks(ctx, project, drawn.output, o, { fps, duration }, input.taskId, signal, fontChecks);
+        await collectGraphicChecks(ctx, project, drawn.output, o, { fps, duration }, input.taskId, signal, samplePlan);
       const { width: across, height: down } = project.settings, size = o.place ? Math.max(o.place.width / across, o.place.height / down) : 1;
       const readabilityWarnings = drawn.missingFonts.length ? [] : [...smallTextNotes(text, own, project.settings, size), ...readability.warnings(), ...shortened.notes(), ...await slicing];
       notices.push(...readabilityWarnings);
       const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: [...notices, ...timingNotices, ...drawn.problems], checks, ...(o.keepClear && { keepClear: o.keepClear }), ...(checkAt !== undefined && { checkAt, checkVersion }),
         width, height, fps, duration, renderMs: drawn.elapsedMs };
       const drawnLine = `task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} ${duration}s ${width}x${height}${scale !== 1 ? ` drawn-at=${Math.round(width * scale)}x${Math.round(height * scale)}` : ""}@${fps} format=${format} drawn in ${humanDuration(drawn.elapsedMs)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}${drawn.problems.length ? ` problems=${drawn.problems.length}` : ""}`;
+      if (input.previewOnly) {
+        const layout = drawn.format === "checks" ? drawn.layout : undefined;
+        if (layout && (layout.rootWidth !== width || layout.rootHeight !== height)) {
+          base.problems.push(`The template root is ${layout.rootWidth}×${layout.rootHeight} CSS pixels in a ${width}×${height} viewport. Check the scale before reusing this layout. The width and height inputs set the viewport without reducing output resolution.`);
+        }
+        return { ...base, previewOnly: true, layout: {
+          ...layout,
+          pixelWidth: Math.round(width * scale), pixelHeight: Math.round(height * scale),
+          ...(largest && {
+            largestImageWidthPercent: Math.round(100 * largest.width / width),
+            largestImageHeightPercent: Math.round(100 * largest.height / height),
+          }),
+        } };
+      }
       if (drawn.format === "checks" || drawn.missingFonts.length) {
         ctx.log(`[graphics] graphic-not-added ${drawnLine} missing-fonts=${drawn.missingFonts.length}: the editor chooses a font`);
         return base;
@@ -1363,7 +1430,7 @@ function executePreparedGraphic(
 
       const artifact = drawn.output;
       // Measure whether the rendered graphic covers the full frame once settled, and whether either edge fades.
-      const lastFrame = lastFrameAt(duration, fps);
+      const lastFrame = lastGraphicFrame(duration, fps);
       // Even a completely opaque asset can leave the camera visible beside it when fitted.
       let fullFrame = coverage.some(c => (c.opaqueShare ?? 0) >= 0.85);
       const sampled = [...coverage];
@@ -1441,7 +1508,7 @@ function executePreparedGraphic(
       if (isOutOfDiskError(error)) throw outOfDiskError("render this graphic");
       throw error;
     } finally {
-      if (!kept) await rm(folder, { recursive: true, force: true });
+      if (!kept && !input.previewOnly) await rm(folder, { recursive: true, force: true });
       await rm(work, { recursive: true, force: true });
     }
   }, { token: hooks?.token, onStart: hooks?.onStart });

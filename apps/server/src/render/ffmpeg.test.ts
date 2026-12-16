@@ -1,7 +1,7 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { extractWav, ffmpeg, FfmpegError, ffmpegPosition, ffprobe, run } from "./ffmpeg.js";
 
 let directory: string;
@@ -99,6 +99,19 @@ it("says which stream is missing with ffmpeg's own words when the file has no su
 it("reads a file's streams with ffprobe", async () => {
   const out = await ffprobe(["-select_streams", "a", "-show_entries", "stream=channels", "-of", "csv=p=0", tone]);
   expect(out.toString().trim().split(/\s+/)).toEqual(["2", "1"]);
+});
+
+it("says when a recording couldn't be read to its end, which FFmpeg calls a success", async () => {
+  const sound = join(directory, "talk.ogg"), hurt = join(directory, "hurt.ogg"), out = join(directory, "talk.wav");
+  await ffmpeg(["-f", "lavfi", "-i", "anoisesrc=sample_rate=48000:duration=4:seed=1", "-c:a", "flac", "-y", sound]);
+  const bytes = readFileSync(sound), cutShort = vi.fn();
+  await extractWav(sound, out, { onCutShort: cutShort });
+  expect([wav(out).seconds, cutShort.mock.calls.length]).toEqual([4, 0]);
+  // A hole wider than the longest page, half-way in.
+  writeFileSync(hurt, bytes.fill(0, bytes.length / 2, bytes.length / 2 + 140_000));
+  await extractWav(hurt, out, { onCutShort: cutShort });
+  expect(wav(out).seconds).toBeLessThan(2.5);
+  expect(cutShort).toHaveBeenCalled();
 });
 
 it("returns what a program wrote, and counts it as it arrives", async () => {

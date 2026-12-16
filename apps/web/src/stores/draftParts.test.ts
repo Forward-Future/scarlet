@@ -226,3 +226,49 @@ it("warns if a pending attachment copy fails while quit waits", async () => {
   expect(flushSaves(false)).toBe("failed");
   expect(useAttachmentsStore.getState().byProject.p?.[0]?.state).toBe("failed");
 });
+
+it("keeps each computer's unsent message, files, marks and rewording to itself as a tab moves the window between them", async () => {
+  const studio = "11111111-1111-4111-8111-111111111111";
+  localStorage.setItem("scarlet.drafts.v1." + studio, JSON.stringify({ '["project",null]': { agentDraft: "Waiting on the studio", agentContext: null } }));
+  const load = async () => ({
+    ui: (await import("./ui")).useUiStore, files: (await import("./attachments")).useAttachmentsStore,
+    marks: (await import("./pictureMarks")).usePictureMarksStore, words: await import("../pages/simple/rewordingStorage"),
+    ...await import("./draftParts"),
+  });
+  type Window = Awaited<ReturnType<typeof load>>;
+  const write = (w: Window, text: string) => {
+    w.ui.getState().setAgentDraft(text);
+    w.files.getState().addMedia("project", text);
+    w.marks.getState().start("project", { time: 3, mediaId: text });
+    w.marks.getState().add("project", { kind: "point", box: { x: .5, y: .5, w: 0, h: 0 } });
+    w.words.saveRewording("project", { id: "request", text });
+  };
+  const written = (w: Window) => [w.ui.getState().agentDraft, w.files.getState().mediaByProject.project?.[0],
+    w.marks.getState().byProject.project?.mediaId, w.words.savedRewording("project")?.text];
+
+  const here = await load();
+  here.ui.getState().openDraft("project");
+  write(here, "Local");
+  here.showDraftsOf(studio);
+  expect(here.ui.getState()).toMatchObject({ draftOwner: null, agentDraft: "" });
+  here.ui.getState().openDraft("project");
+  expect(written(here)).toEqual(["Waiting on the studio", undefined, undefined, undefined]);
+  write(here, "Studio");
+  here.showDraftsOf("");
+  // Scarlet can be open twice: what it wrote there meanwhile is the newer.
+  const key = "scarlet.drafts.v1." + studio;
+  localStorage.setItem(key, localStorage.getItem(key)!.replace("Studio", "Newer"));
+  here.ui.getState().openDraft("project");
+  expect(written(here)).toEqual(["Local", "Local", "Local", "Local"]);
+  expect(here.marks.getState().past.project).toHaveLength(1);
+  here.showDraftsOf(studio);
+  here.ui.getState().openDraft("project");
+  expect(written(here)).toEqual(["Newer", "Studio", "Studio", "Studio"]);
+
+  // Scarlet quit, and opens again on the other computer's project.
+  vi.resetModules();
+  window.history.replaceState(null, "", "/p/project?device=" + studio);
+  const again = await load();
+  again.ui.getState().openDraft("project");
+  expect(written(again)).toEqual(["Newer", "Studio", "Studio", "Studio"]);
+});

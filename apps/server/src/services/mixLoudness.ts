@@ -36,7 +36,7 @@ export function mixReader(ctx: Ctx) {
       await assertDiskSpace(cache, (to - from) * sampleRate * audioChannels * 4 + 32 * 1024 * 1024,
         "measure the final mix", ctx.options.env);
       const file = await renderProgramAudio(inputs, timeline, cache, {
-        quality: "delivery", mediaRoot, signal: work, concurrency: 1,
+        quality: "delivery", mediaRoot, signal: work,
         exportRange: from === 0 && to === duration ? undefined : { start: from, end: to },
       });
       // The range, if any, is already baked into the delivery file. Read it from zero.

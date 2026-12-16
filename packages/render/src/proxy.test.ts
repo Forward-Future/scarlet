@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
+import { compactGraphicMovie } from "./compactGraphic.js";
 import * as encoder from "./encoder.js";
 import * as exec from "./exec.js";
 import * as probe from "./probe.js";
@@ -200,4 +201,32 @@ it("bounds both the original decode and the ProRes encoder for transparent previ
     expect(output).toContain("prores_ks");
     expect(output[output.indexOf("-thread_type:v") + 1]).toBe("slice");
   } finally { vi.restoreAllMocks(); }
+});
+
+it("reads a held picture of a graphic once, and makes the same small copy as reading every repeat", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-held-proxy-"));
+  try {
+    const whole = join(dir, "whole.mov"), shared = join(dir, "shared.mov");
+    // A picture each for frames 0 to 2, one held for 3 to 9 and one to the end, on a clock that skips a tick here and there.
+    await exec.runCapture(exec.resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=red@0.5:s=320x180:r=30,format=yuva444p10le," +
+      "drawbox=w=90:h=70:color=blue:t=fill:enable='eq(n,1)',drawbox=w=90:h=70:color=green:t=fill:enable='between(n,3,9)'," +
+      "settb=1/497233,setpts='N*16574-gte(N,2)-gte(N,5)-gte(N,20)'", "-frames:v", "30", "-c:v", "prores_ks", "-profile:v", "4444", "-threads:v", "1",
+      "-fps_mode:v", "passthrough", "-enc_time_base:v", "1/497233", "-video_track_timescale", "497233", whole]);
+    expect(await compactGraphicMovie(whole, shared)).toBe(true);
+    const run = vi.spyOn(exec, "runFfmpeg");
+    await makeProxy(whole, join(dir, "a.mov"), { height: 90 });
+    await makeProxy(shared, join(dir, "b.mov"), { height: 90 });
+    // FFmpeg before 7 refuses the packet filter, and a third run makes that copy without it.
+    expect(run.mock.calls.slice(0, 2).map(([args]) => args.includes("-bsf:v"))).toEqual([false, true]);
+    const copy = await readFile(join(dir, "a.mov"));
+    expect((await readFile(join(dir, "b.mov"))).equals(copy)).toBe(true);
+    // An older FFmpeg refuses the packet filter: the copy is made from every repeat instead.
+    run.mockClear().mockRejectedValueOnce(new exec.FfmpegError("Option bsf cannot be applied to input url", "ffmpeg", [], 1, ""));
+    await makeProxy(shared, join(dir, "c.mov"), { height: 90 });
+    expect(run.mock.calls.map(([args]) => args.includes("-bsf:v"))).toEqual([true, false]);
+    expect((await readFile(join(dir, "c.mov"))).equals(copy)).toBe(true);
+  } finally {
+    vi.restoreAllMocks();
+    await rm(dir, { recursive: true, force: true });
+  }
 });

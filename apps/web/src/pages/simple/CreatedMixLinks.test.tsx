@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CREATED_MIX_OFFER, fullRenderContext, Task } from "@scarlet/shared";
+import { CREATED_MIX_OFFER, fullRenderContext, Task, type TaskEvent } from "@scarlet/shared";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { api } from "../../lib/client";
 import { player } from "../../lib/player";
@@ -44,7 +44,8 @@ describe("created mix links in threads", () => {
     vi.unstubAllGlobals();
   });
 
-  it("shows a Created a new mix link in the thread and switches directly to that mix on click", async () => {
+  /** The workspace after a request for a vertical short, whose run reports the mix it made now or before the window opened. */
+  const open = async (reported: boolean) => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const verticalSettings = { ...project.settings, aspect: "9:16" as const, width: 1080, height: 1920 };
@@ -73,6 +74,21 @@ describe("created mix links in threads", () => {
       context: { branch: "NSA & Cloudflare Panic Short", spawnedFromTaskId: shortTask.id },
       createdAt: "2026-12-07T10:00:30.000Z",
     });
+    const event: TaskEvent = {
+      id: "ev_mix_1",
+      taskId: shortTask.id,
+      at: "2026-12-07T10:00:30.000Z",
+      type: "log",
+      text: "Created mix “NSA & Cloudflare Panic Short”",
+      data: {
+        kind: "editor_progress",
+        offer: CREATED_MIX_OFFER,
+        branch: "NSA & Cloudflare Panic Short",
+        branchId: "br_short",
+        aspect: "9:16",
+        spawnedTaskId: spawnedTask.id,
+      },
+    };
     const data: ProjectData = {
       id: PRJ,
       project,
@@ -81,24 +97,8 @@ describe("created mix links in threads", () => {
       changes: [],
       notes: [],
       renders: db.renders,
-      tasks: [shortTask, spawnedTask],
-      taskEvents: {
-        [shortTask.id]: [{
-          id: "ev_mix_1",
-          taskId: shortTask.id,
-          at: "2026-12-07T10:00:30.000Z",
-          type: "log",
-          text: "Created mix “NSA & Cloudflare Panic Short”",
-          data: {
-            kind: "editor_progress",
-            offer: CREATED_MIX_OFFER,
-            branch: "NSA & Cloudflare Panic Short",
-            branchId: "br_short",
-            aspect: "9:16",
-            spawnedTaskId: spawnedTask.id,
-          },
-        }],
-      },
+      tasks: reported ? [shortTask, spawnedTask] : [shortTask],
+      taskEvents: reported ? { [shortTask.id]: [event] } : {},
       taskEventScopes: { [shortTask.id]: "conversation" },
       branches: [
         { name: "main", branchId: "br_main", head: project.head, settings: project.settings },
@@ -131,11 +131,24 @@ describe("created mix links in threads", () => {
 
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
 
-    const row = [...container.querySelectorAll<HTMLButtonElement>(".conversation-row")].find(b => b.textContent?.includes("/short"))!;
-    expect(row).toBeTruthy();
-    expect(row.textContent).toContain("Created mix · NSA & Cloudflare Panic Short");
+    const row = () => [...container.querySelectorAll<HTMLButtonElement>(".conversation-row")].find(b => b.textContent?.includes("/short"))!;
+    const report = (e: TaskEvent) => act(async () => useProjectStore.getState().applyEvent({ type: "task.event", projectId: PRJ, taskId: shortTask.id, event: e }));
+    return { row, report, event, switchBranch, pauseSpy };
+  };
 
-    await act(async () => row.click());
+  it("names a new mix in the list of conversations as soon as its run reports it", async () => {
+    const { row, report, event } = await open(false);
+    await report({ ...event, id: "ev_0", text: "Working", data: { kind: "editor_progress" } });
+    expect(row().textContent).not.toContain("Created mix");
+    await report(event);
+    expect(row().textContent).toContain("Created mix · NSA & Cloudflare Panic Short");
+  });
+
+  it("shows a Created a new mix link in the thread and switches directly to that mix on click", async () => {
+    const { row, switchBranch, pauseSpy } = await open(true);
+    expect(row().textContent).toContain("Created mix · NSA & Cloudflare Panic Short");
+
+    await act(async () => row().click());
 
     const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
     expect(panel).toBeTruthy();

@@ -35,7 +35,7 @@ export class ElevenLabsProvider implements TranscriptionProvider {
     const alreadyDecoded = !!input.dialogueWindow;
     const wav = alreadyDecoded ? input.path : input.keepWavAt ?? join(input.tmpDir, newId("recording") + ".wav");
     try {
-      if (!alreadyDecoded) await extractWav(input.path, wav, { signal: input.signal, audio: input.audio });
+      if (!alreadyDecoded) await extractWav(input.path, wav, { signal: input.signal, audio: input.audio, onCutShort: input.onCutShort });
       const handle = await open(wav, "r");
       let duration: number;
       try {

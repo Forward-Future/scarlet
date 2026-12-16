@@ -1,13 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
-import { open, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { basename, extname, join } from "node:path";
-import { heardAudioKey, speechActivity, speechActivityOf, speechActivityStart, type HeardAudio } from "@scarlet/render";
+import type { Stats } from "node:fs";
+import { link, open, readdir, realpath, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { basename, dirname, extname, join } from "node:path";
+import { heardAudioKey, SOURCE_AUDIO_CLOCK, speechActivity, speechActivityOf, speechActivityStart, type HeardAudio } from "@scarlet/render";
+import { sha256 } from "@scarlet/timeline";
 import { clip, humanDuration, logId, throttledLog } from "../logText.js";
 import { extractWav } from "../render/ffmpeg.js";
 import { EMISSION_STORE_SUFFIXES, pcmWavHeader } from "../transcribe/wordAlign.js";
-import { readWavDataLayout, errorMessage } from "../util.js";
+import { errorMessage, isCompleteUncompressedWav, readWavDataLayout } from "../util.js";
+import { freeDiskBytes } from "./diskSpace.js";
+import { CRITICAL_DISK_BYTES } from "./storage.js";
 
-type Paths = { paths: { tmp: string; waveforms(projectId: string): string }; log?: (line: string) => void };
+type Paths = { paths: { tmp: string; waveforms(projectId: string): string; proxies(projectId: string): string }; log?: (line: string) => void };
 
 /** A recording in the library is saved under its media id: that id, for the log, and never its path. */
 const fileId = (file: string) => logId(basename(file, extname(file)));
@@ -53,9 +57,18 @@ export async function emissionStorePaths(ctx: Paths, projectId: string, file: st
     .flatMap(store => EMISSION_STORE_SUFFIXES.map(suffix => store + suffix));
 }
 
-/** How long a recording's decode is kept after its last reader, for the next scan page to find it. */
+/** How long a decode that isn't kept stays after its last reader, for the next scan page to find it. */
 const KEEP_MS = 120_000;
 const RATE = 16000;
+/**
+ * A decode is kept with the recording's playback copies when it takes at most this share of what the recording takes:
+ * 115 MB an hour, under 1% of camera footage. The same disk budget, eviction and Clear cache apply to it. A 23 GB
+ * recording takes 12 s of processor time and 5 to 20 s to decode, and while a decode went two minutes after its last
+ * reader, ten recordings were decoded 58 times in five days, each time with a tool or the editor waiting (2026-12-14).
+ */
+const KEPT_SHARE = 1 / 4;
+/** Raise it when what extractWav writes changes: a decode kept from before isn't read again. */
+const DECODE_VERSION = 1;
 
 /** A recording decoded to 16 kHz mono PCM. Times are seconds from its start. */
 export interface RecordingAudio {
@@ -65,12 +78,19 @@ export interface RecordingAudio {
   pcm(from: number, to: number): Promise<Int16Array>;
   /** Write [from, to) as a WAV of its own, as extractWav would cut it from the source. */
   writeWindow(target: string, from: number, to: number): Promise<void>;
-  /** Call when done with it. The file goes two minutes after its last reader. */
+  /** Call when done with it. A decode that isn't kept goes two minutes after its last reader. */
   release(): void;
 }
 
-type Decode = { wav: string; samples: number; data: number };
-const decodes = new Map<string, { decoded: Promise<Decode>; users: number; timer?: ReturnType<typeof setTimeout> }>();
+type Decode = { wav: string; samples: number; data: number; kept?: boolean };
+type Stamp = Awaited<ReturnType<typeof stamp>>;
+/**
+ * Decodes that are running, being read, or waiting out KEEP_MS. `recording`: what every decode kept of it starts with.
+ * `file`: where this one is kept, once it is (`kept`). `gone`: a newer one took its place or the recording left the
+ * project, so it goes with its last reader, or isn't kept at all.
+ */
+type Held = { decoded: Promise<Decode>; recording: string; file: string; users: number; kept?: boolean; gone?: true; timer?: ReturnType<typeof setTimeout> };
+const decodes = new Map<string, Held>();
 
 /** Where the samples start in a 16 kHz mono 16-bit WAV, and how many there are. FFmpeg may write LIST chunks first. */
 async function wavLayout(path: string) {
@@ -82,26 +102,126 @@ async function wavLayout(path: string) {
   } finally { await handle.close(); }
 }
 
+/** What every decode kept of a recording starts with, whichever file it was then and whichever track was heard. */
+const keptDecodes = (ctx: Paths, projectId: string, mediaId: string) => join(ctx.paths.proxies(projectId), `decoded-${sha256(mediaId).slice(0, 32)}-`);
+
+/** Where a recording's decode is kept: named for the recording, for the track heard (`track`), then for the file as it is now. */
+function keptDecode(ctx: Paths, projectId: string, mediaId: string, [source, size, mtimeMs, ctimeMs, audio]: Stamp) {
+  const track = `${keptDecodes(ctx, projectId, mediaId)}${sha256(JSON.stringify([audio])).slice(0, 8)}-`;
+  return { track, wav: `${track}${sha256(JSON.stringify([DECODE_VERSION, SOURCE_AUDIO_CLOCK, RATE, source, size, mtimeMs, ctimeMs])).slice(0, 32)}.wav` };
+}
+
+/** The decode kept for the file as it is now. One a full disk or a power cut left short is decoded again. */
+async function readKept(ctx: Paths, projectId: string, mediaId: string, identity: Stamp): Promise<Decode | undefined> {
+  const { wav } = keptDecode(ctx, projectId, mediaId, identity);
+  const handle = await open(wav, "r").catch(() => undefined);
+  if (!handle) return;
+  try {
+    const layout = await isCompleteUncompressedWav(handle, RATE) && await readWavDataLayout(handle);
+    if (!layout) return;
+    // Its last use, which decides what goes first when the caches outgrow their room.
+    const now = new Date();
+    await utimes(wav, now, now).catch(() => { /* It is read all the same. */ });
+    return { wav, ...layout, kept: true };
+  } catch { /* It is decoded again. */ } finally { await handle.close(); }
+}
+
+/** Delete a kept decode. One that another program holds open stays for the next clean-up. */
+const drop = (wav: string) => rm(wav, { force: true }).catch(() => { /* Held open. */ });
+
+/** Delete the kept decodes that start with `path`, but for `current`. One being read goes with its last reader. */
+async function dropKept(path: string, current?: string) {
+  for (const name of await readdir(dirname(path)).catch(() => [])) {
+    const file = join(dirname(path), name);
+    if (!file.startsWith(path) || file === current) continue;
+    const reading = [...decodes.values()].find(held => held.file === file);
+    if (reading) reading.gone = true;
+    else await drop(file);
+  }
+}
+
 /**
- * The whole recording as 16 kHz mono PCM, decoded once for everything that reads it while a pass runs: an hour
- * takes about two seconds to decode and 110 MB of scratch space. Cutting each scan page's minute out of the source
- * instead took ffmpeg 0.5 to 0.9 s a page on an 8 GB recording, twice over (the page's audio, and its speech
- * detection), which was as long as the models then ran.
+ * Keep a finished decode for every later read of the recording. `move` puts the file in place: a rename, or a link for a
+ * decode its owner is still reading. Without room for it, or once the recording has changed or left the project
+ * (`gone`), it stays where it was made.
  */
-export async function recordingWav(ctx: Paths, file: string, signal: AbortSignal, audio?: HeardAudio): Promise<RecordingAudio> {
-  const key = JSON.stringify([ctx.paths.tmp, await stamp(file, audio)]);
+async function keep(ctx: Paths, projectId: string, mediaId: string, source: string, audio: HeardAudio | undefined, identity: Stamp, wav: string, move: typeof rename, gone = () => false) {
+  const kept = keptDecode(ctx, projectId, mediaId, identity);
+  try {
+    const { size } = await stat(wav);
+    if (size > identity[1] * KEPT_SHARE) return;
+    // With less room than this the caches are being cleared, this one with them.
+    const free = await freeDiskBytes(dirname(kept.wav));
+    if (free !== undefined && free < CRITICAL_DISK_BYTES) return;
+    const handle = await open(wav, "r+");
+    try {
+      // A track with no sound in it decodes to nothing, which the next read wouldn't take for a whole decode.
+      if (!await isCompleteUncompressedWav(handle, RATE)) return;
+      // On the disk before it has its name: after a power cut, sound that never reached it would read as silence.
+      await handle.sync();
+    } finally { await handle.close(); }
+    if (gone() || JSON.stringify(await stamp(source, audio)) !== JSON.stringify(identity)) return;
+    await move(wav, kept.wav);
+  } catch (error) {
+    // A file system message names the library's path, so it is logged by its code.
+    ctx.log?.(`[audio] ${fileId(source)}: its decode wasn't kept: ${(error as NodeJS.ErrnoException).code ?? clip(errorMessage(error))}`);
+    return;
+  }
+  // This is where its readers find it now, whatever becomes of the older ones.
+  await dropKept(kept.track, kept.wav);
+  return kept.wav;
+}
+
+/**
+ * Keep the decode a transcription made for itself, for the dialogue pass and the checks that read the recording next.
+ * `before`: the recording as it was when the decode began. The transcription goes on reading `wav` and removes it.
+ */
+export async function keepDecode(ctx: Paths, projectId: string, mediaId: string, file: string, audio: HeardAudio | undefined, wav: string, before: Pick<Stats, "size" | "mtimeMs" | "ctimeMs">) {
+  const identity = await stamp(file, audio).catch(() => undefined);
+  if (!identity || identity[1] !== before.size || identity[2] !== before.mtimeMs || identity[3] !== before.ctimeMs) return;
+  if (!await readKept(ctx, projectId, mediaId, identity)) await keep(ctx, projectId, mediaId, file, audio, identity, wav, link);
+}
+
+/** The decodes of a recording that left the project go with it, on every track: one still running or being read, with its last reader. */
+export async function removeDecodes(ctx: Paths, projectId: string, mediaId: string) {
+  const recording = keptDecodes(ctx, projectId, mediaId);
+  for (const held of decodes.values()) if (held.recording === recording) held.gone = true;
+  await dropKept(recording);
+}
+
+/**
+ * The whole recording as 16 kHz mono PCM, decoded once for everything that reads it. Cutting each scan page's minute out
+ * of the source instead took ffmpeg 0.5 to 0.9 s a page on an 8 GB recording, twice over (the page's audio, and its
+ * speech detection), which was as long as the models then ran.
+ */
+export async function recordingWav(ctx: Paths, projectId: string, mediaId: string, file: string, signal: AbortSignal, audio?: HeardAudio): Promise<RecordingAudio> {
+  const identity = await stamp(file, audio);
+  const recording = keptDecodes(ctx, projectId, mediaId), key = JSON.stringify([ctx.paths.tmp, recording, identity]);
   let entry = decodes.get(key);
   if (!entry) {
     const wav = join(ctx.paths.tmp, `recording-${randomUUID()}.wav`);
-    // The decode outlives the request that started it, so that request's signal doesn't stop it for the others.
-    const began = performance.now();
-    const decoded = extractWav(file, wav, { audio }).then(async () => ({ wav, ...await wavLayout(wav) }));
-    const created = entry = { decoded, users: 0 };
-    decodes.set(key, created);
     const log = ctx.log;
-    if (log) void decoded.then(d => log(`[audio] ${fileId(file)} decoded whole for reading: ${humanDuration(d.samples / RATE * 1000)} of sound in ${humanDuration(performance.now() - began)}`),
-      error => throttled(log)(`decode:${key}`, `[audio] ${fileId(file)} couldn't be decoded whole after ${humanDuration(performance.now() - began)}: ${clip(errorMessage(error))}`))
-      .catch(() => { /* A log line never breaks what it describes. */ });
+    // The decode outlives the request that started it, so that request's signal doesn't stop it for the others.
+    const decode = async (): Promise<Decode> => {
+      const began = performance.now();
+      let cutShort = false;
+      const layout = extractWav(file, wav, { audio, onCutShort: () => { cutShort = true; } }).then(() => wavLayout(wav));
+      if (log) void layout.then(d => log(`[audio] ${fileId(file)} decoded whole for reading: ${humanDuration(d.samples / RATE * 1000)} of sound in ${humanDuration(performance.now() - began)}`),
+        error => throttled(log)(`decode:${key}`, `[audio] ${fileId(file)} couldn't be decoded whole after ${humanDuration(performance.now() - began)}: ${clip(errorMessage(error))}`))
+        .catch(() => { /* A log line never breaks what it describes. */ });
+      const made = await layout;
+      // Kept, one that a drive's hiccup cut short would leave the rest of the recording unheard for good.
+      if (cutShort) log?.(`[audio] ${fileId(file)} couldn't be read to its end: its decode isn't kept`);
+      const kept = cutShort ? undefined : await keep(ctx, projectId, mediaId, file, audio, identity, wav, rename, () => !!created.gone);
+      return { ...made, wav: kept ?? wav, kept: !!kept };
+    };
+    const decoded = readKept(ctx, projectId, mediaId, identity).then(async kept => {
+      const found = kept ?? await decode();
+      created.kept = found.kept;
+      return found;
+    });
+    const created: Held = entry = { decoded, recording, file: keptDecode(ctx, projectId, mediaId, identity).wav, users: 0 };
+    decodes.set(key, created);
     // A file that can't be deleted (held open by another program) stays for the startup sweep: nothing to stop the engine over.
     decoded.catch(() => { if (decodes.get(key) === created) decodes.delete(key); return rm(wav, { force: true }).catch(() => {}); });
   }
@@ -113,6 +233,12 @@ export async function recordingWav(ctx: Paths, file: string, signal: AbortSignal
     if (released) return;
     released = true;
     if (--held.users > 0) return;
+    if (held.kept) {
+      // The next reader looks for it again: clearing the caches may have taken it in between.
+      decodes.delete(key);
+      if (held.gone) void drop(held.file);
+      return;
+    }
     held.timer = setTimeout(() => {
       if (decodes.get(key) === held) decodes.delete(key);
       void held.decoded.then(({ wav }) => rm(wav, { force: true })).catch(() => {});
@@ -183,11 +309,11 @@ function pcmWindows({ wav, samples, data }: Decode): Omit<RecordingAudio, "relea
  * overlapping window, 808 times on one pass, and each decoded its minute again from the source, two at a time: 7 s a
  * call on average. A recording that won't decode whole is read by the window.
  */
-export async function recordingSpeechActivity(ctx: Paths, file: string, from: number, to: number, signal: AbortSignal, audio?: HeardAudio) {
+export async function recordingSpeechActivity(ctx: Paths, projectId: string, mediaId: string, file: string, from: number, to: number, signal: AbortSignal, audio?: HeardAudio) {
   const start = speechActivityStart(from);
   let recording: RecordingAudio | undefined;
   try {
-    recording = await recordingWav(ctx, file, signal, audio);
+    recording = await recordingWav(ctx, projectId, mediaId, file, signal, audio);
   } catch {
     signal.throwIfAborted();
     // The decode's failure is logged where it happened; this read goes on by the window.

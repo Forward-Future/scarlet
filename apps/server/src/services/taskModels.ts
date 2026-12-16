@@ -15,12 +15,9 @@ import { computerNameForModelStatus, hostsWithOnline, recordHelperUnavailable } 
 import { runAttemptIds, runRoot } from "./runAttempts.js";
 import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, cancelTask, createTask, requestedDialogue, saveTask } from "./tasks.js";
 
-/** How long since a host's last heartbeat it still counts as online (`ONLINE_WINDOW_MS` in routes/hosts.ts). */
-const HOST_ONLINE_MS = 90_000;
-
 type By = HandOffModel;
 
-const onlineHosts = (ctx: Ctx) => ctx.repos.hosts.select().filter(h => h.lastSeenAt && Date.now() - Date.parse(h.lastSeenAt) < HOST_ONLINE_MS);
+const onlineHosts = (ctx: Ctx) => hostsWithOnline(ctx).filter(h => h.online);
 
 function matchingAgents(ctx: Ctx, by: Pick<By, "agent" | "model">) {
   return onlineHosts(ctx).flatMap(h => h.agents.filter(a => a.id === by.agent && a.installed && a.loggedIn !== false
@@ -78,7 +75,7 @@ export function reviewModel(ctx: Ctx): { by?: By; unavailable?: string } {
   const choice = type && taskModelChoice(type);
   if (!choice) return {};
   if (!signedIn(ctx, choice)) {
-    const label = formatSelectedModelName(choice.agent, choice.model, ctx.repos.hosts.select());
+    const label = formatSelectedModelName(choice.agent, choice.model, hostsWithOnline(ctx));
     return { unavailable: `${label} is unavailable for final review. Scarlet chose the reviewer automatically.` };
   }
   return { by: { agent: choice.agent, ...(choice.model && { model: choice.model }), ...resolvedTuning(ctx, choice) } };

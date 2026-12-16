@@ -13,7 +13,7 @@ import { WebSocket } from "ws";
 import { afterEach, expect, it, onTestFailed, vi } from "vitest";
 import { createApp } from "../app.js";
 import type { Ctx } from "../context.js";
-import { ensureGraphics } from "../db.js";
+import { ensureGraphics, openDb } from "../db.js";
 import { accessToken, editorToken, publishDesktopSession } from "../auth.js";
 import { attachWebSocket } from "../ws.js";
 import { AppUpdates } from "./appUpdates.js";
@@ -1374,6 +1374,28 @@ it("combines edits made to one skill on two computers, keeping both histories",a
   const revisions=()=>studio.ctx.db.prepare("SELECT kind,id,time FROM linked_assets ORDER BY id").all();
   const before=revisions(); await settle();
   expect(revisions()).toEqual(before);
+});
+
+it("reads every skill and style again only after one changes, also when another engine on the library changed it",async()=>{
+  const {studio,laptop,settle,id}=await sharing("Cut tight.\n");
+  await settle();
+  const reads=[vi.spyOn(studio.ctx.repos.skills,"select"),vi.spyOn(studio.ctx.repos.styleGuides,"select")];
+  await settle(); studio.links.library.status();
+  expect(reads.map(read=>read.mock.calls.length)).toEqual([0,0]);
+  const other=openDb(join(studio.root,"scarlet.db"));
+  other.prepare("UPDATE skills SET json=json_set(json,'$.content',?) WHERE id=?").run("Cut loose.\n",id);
+  other.close();
+  await settle();
+  expect(laptop.ctx.repos.skills.get(id)?.content).toBe("Cut loose.\n");
+  // An edit that is undone after it was read, and the edit made next.
+  const skill=studio.ctx.repos.skills.get(id)!;
+  expect(()=>studio.ctx.db.transaction(()=>{
+    studio.ctx.repos.skills.put({...skill,content:"Never cut.\n"}); studio.links.library.status();
+    throw new Error("undone");
+  })()).toThrow("undone");
+  studio.ctx.repos.skills.put({...skill,content:"Cut twice.\n"});
+  await settle();
+  expect(laptop.ctx.repos.skills.get(id)?.content).toBe("Cut twice.\n");
 });
 
 it("keeps the newer wording when both computers changed the same line, and asks on both until it is settled on one",async()=>{
@@ -4152,4 +4174,122 @@ it("keeps server management private even after allowing another owner to edit pr
   expect((await fromOther("/app-update/restart", { ready: "1.2.3" })).status).toBe(403);
   expect((await fromOther("/app-update/check", {})).status).toBe(403);
   expect((await fromOther("/api/devices/install-server", { host: "server" })).status).toBe(403);
+});
+
+const sharedAgent = { id: "gemini" as const, installed: true, loggedIn: true, models: ["sample-model"] };
+async function sharedPair() {
+  const { studio, laptop } = await paired();
+  const { host } = await laptop.client.registerHost({ name: "Laptop", platform: "test", agents: [sharedAgent] });
+  const claim = () => laptop.client.request<{ task: { id: string; startedAt: string; modelRun: string } | null }>(
+    "POST", "/hosts/" + host.id + "/claim", { linkedModels: true, agents: ["gemini"], checkAgents: [] });
+  expect((await claim()).task).toBeNull();
+  await vi.waitFor(async () => expect((await studio.client.hosts()).hosts[0]?.agents).toEqual([sharedAgent]));
+  const chatModel = { agent: sharedAgent.id, model: "sample-model" };
+  const { project } = await studio.client.createProject({ name: "Interview", chatModel });
+  const ask = () => studio.client.createTask(project.id, { kind: "edit", ...chatModel, instruction: "Describe the video", context: {} });
+  return { studio, laptop, project, chatModel, ask, claim, host };
+}
+
+it("runs a shared model on the signed-in computer with prompt, tools, heartbeat and completion at the project", async () => {
+  const { studio, laptop, project, ask, claim, host } = await sharedPair();
+  const { task } = await ask();
+  const taken = await vi.waitFor(async () => {
+    const { task: run } = await claim();
+    expect(run?.id).toBe(task.id);
+    return run!;
+  });
+  expect((await claim()).task).toBeNull();
+  const worker = new ScarletClient({ baseUrl: laptop.baseUrl + "/api/model-runs/" + taken.modelRun, token: laptop.token });
+  expect((await worker.taskPrompt(task.id)).instruction).toContain("Describe the video");
+  await worker.settings();
+  const tools = worker.forProject(project.id, { taskId: task.id, startedAt: taken.startedAt });
+  expect((await tools.task(task.id, "none")).checksTaskAttempts).toBe(true);
+  expect((await tools.project(project.id)).project.name).toBe("Interview");
+  await expect(worker.project("prj_other")).rejects.toMatchObject({status:403});
+  await expect(worker.registerHost({name:"Other",platform:"test",agents:[]})).rejects.toMatchObject({status:403});
+  expect((await laptop.client.heartbeat(host.id, [sharedAgent], [task.id])).cancelled).toEqual([]);
+  await worker.completeTask(task.id, { state: "done", summary: "Finished", ifStartedAt: taken.startedAt });
+  expect(studio.ctx.repos.tasks.get(task.id)?.state).toBe("done");
+  expect(laptop.ctx.repos.tasks.get(task.id)).toBeNull();
+  await expect(worker.taskPrompt(task.id)).rejects.toThrow();
+});
+
+it("prefers a local sign-in over a shared model and keeps the project choice through sign-out", async () => {
+  const { studio, laptop, project, ask, claim, host, chatModel } = await sharedPair();
+  const { host: local } = await studio.client.registerHost({ name:"Studio", platform:"test", agents:[sharedAgent] });
+  const { task } = await ask();
+  await laptop.client.heartbeat(host.id, [sharedAgent], []);
+  expect((await claim()).task).toBeNull();
+  expect(claimTask(studio.ctx, local)?.id).toBe(task.id);
+  await laptop.client.heartbeat(host.id, [], []);
+  expect((await studio.client.hosts()).hosts.map(h => h.id)).toEqual([local.id]);
+  expect((await studio.client.project(project.id)).project.chatModel).toEqual(chatModel);
+});
+
+it("excludes approved computers with other owners from shared models", async () => {
+  const { local, other, here, change, fromOther } = await discovered();
+  await local.links.refresh();
+  await other.links.refresh();
+  await other.links.setApproval(here.node, true);
+  expect((await change(true)).ok).toBe(true);
+  await linked(local.links, other.links);
+  for (const path of ["/models/offer", "/models/claim", "/models/wake", "/models/refresh", "/models/run/example"])
+    expect((await fromOther(path, {})).status).toBe(403);
+});
+
+it("delivers a shared model request through the server worker and its project-scoped tools", async () => {
+  const { AgentHost } = await import("@scarlet/agent");
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Remote project" });
+  const seen: string[] = [];
+  const worker = new AgentHost({
+    client: laptop.client, config: { server: laptop.baseUrl, token: laptop.token, name: "Worker" },
+    workRoot: join(laptop.root, "worker"), env: {}, log: () => {}, ws: false, mcpCliPath: "fixture",
+    detect: async () => [sharedAgent], claimWaitSeconds: 1, idlePollMs: 20,
+    runner: async ({ mcp, model, instruction }) => {
+      const client = new ScarletClient({ baseUrl: mcp.env.SCARLET_SERVER!, token: mcp.env.SCARLET_TOKEN! });
+      const tools = client.forProject(project.id, { taskId: mcp.env.SCARLET_TASK!, startedAt: mcp.env.SCARLET_TASK_STARTED_AT! });
+      seen.push((await tools.project(project.id)).project.name, model!, instruction);
+      return { ok: true, summary: "Answered" };
+    },
+  });
+  const started = worker.start();
+  try {
+    await vi.waitFor(async () => expect((await studio.client.hosts()).hosts.length).toBe(1), { timeout: 3000 });
+    const { task } = await studio.client.createTask(project.id, { kind: "edit", agent: "gemini", model: "sample-model",
+      instruction: "Describe this project", context: { evidenceOnly: true } });
+    await vi.waitFor(() => expect(studio.ctx.repos.tasks.get(task.id)?.state).toBe("done"), { timeout: 5000 });
+    expect(seen.slice(0, 2)).toEqual(["Remote project", "sample-model"]);
+    expect(seen[2]).toContain("Describe this project");
+  } finally {
+    await worker.stop();
+    await started;
+  }
+});
+
+it("stops a shared model on cancellation and rejects commands from the old attempt", async () => {
+  const { studio, laptop, claim, ask, host, project } = await sharedPair();
+  const { task } = await ask();
+  await laptop.client.heartbeat(host.id, [sharedAgent], []);
+  const { task: run } = await claim();
+  expect(run?.id).toBe(task.id);
+  const worker = new ScarletClient({ baseUrl: laptop.baseUrl + "/api/model-runs/" + run!.modelRun, token: laptop.token });
+  const stale = worker.forProject(project.id, { taskId: task.id, startedAt: "2020-01-01T00:00:00.000Z" });
+  await expect(stale.project(project.id)).rejects.toMatchObject({ status: 403 });
+  await studio.client.cancelTask(task.id);
+  expect((await laptop.client.heartbeat(host.id, [sharedAgent], [task.id])).cancelled).toContain(task.id);
+  await expect(worker.updateProject(project.id, { name: "Late write" })).rejects.toThrow();
+  expect((await studio.client.project(project.id)).project.name).toBe("Interview");
+});
+
+it("restores a shared model when the signed-in computer comes back without changing the project", async () => {
+  const { studio, laptop, host, project, chatModel } = await sharedPair();
+  await laptop.client.heartbeat(host.id, [], []);
+  expect((await studio.client.hosts()).hosts).toEqual([]);
+  expect((await studio.client.project(project.id)).project.chatModel).toEqual(chatModel);
+  await laptop.client.heartbeat(host.id, [sharedAgent], []);
+  expect((await studio.client.hosts()).hosts[0]?.agents).toEqual([sharedAgent]);
+  await studio.links.signOut();
+  expect((await studio.client.hosts()).hosts).toEqual([]);
+  expect((await studio.client.project(project.id)).project.chatModel).toEqual(chatModel);
 });

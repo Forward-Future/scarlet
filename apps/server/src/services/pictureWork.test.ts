@@ -96,6 +96,43 @@ describe("picture lane", () => {
     expect(started).toEqual(["rest 1", "still", "agent 1", "agent 2", "rest 2"]);
   });
 
+  it("starts one more window of a reading only while a slot stays free after it, and not while the editor looks", async () => {
+    let now = 0, behind = true;
+    const lane = new PictureLane(3, 1, () => now);
+    const started: string[] = [];
+    const add = (name: string, options: Parameters<PictureLane["run"]>[1] = {}) => {
+      const g = gate();
+      const done = lane.run(async () => { started.push(name); await g.opened; }, options);
+      return { release: g.open, done };
+    };
+    const spare = { spare: () => behind };
+    const first = add("window 1"), second = add("window 2", spare), third = add("window 3", spare);
+    await tick();
+    // The third would take the last slot: a request of any kind still finds it free.
+    expect(started).toEqual(["window 1", "window 2"]);
+    const frame = add("agent's frame");
+    await tick();
+    expect(started).toEqual(["window 1", "window 2", "agent's frame"]);
+    frame.release(); await frame.done;
+    // Once the windows before it have their frames, it is a request like any other.
+    behind = false;
+    lane.recheck();
+    await tick();
+    expect(started).toEqual(["window 1", "window 2", "agent's frame", "window 3"]);
+    for (const job of [first, second, third]) { job.release(); await job.done; }
+    behind = true;
+    const scrub = add("scrub", { priority: true });
+    scrub.release(); await scrub.done;
+    const fourth = add("window 4", spare);
+    await tick();
+    expect(started).not.toContain("window 4");
+    now += 60_000;
+    lane.recheck();
+    await tick();
+    expect(started.at(-1)).toBe("window 4");
+    fourth.release(); await fourth.done;
+  });
+
   it("calls a machine busy once it has twice as much work as cores", () => {
     expect(machineBusy(0, 18)).toBe(false);
     expect(machineBusy(30, 18)).toBe(false);

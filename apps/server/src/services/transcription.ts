@@ -29,7 +29,7 @@ import { audioLane, whisperLane, type AudioLane, type AudioWork } from "./audioW
 import { scanAheadOfPasses } from "./dialoguePrefetch.js";
 import { runLocalRecognition } from "./localRecognition.js";
 import { quietProgress } from "./progressSave.js";
-import { emissionStore } from "./recordingAudio.js";
+import { emissionStore, keepDecode } from "./recordingAudio.js";
 import { matchesSpeakerStream } from "./recordingSpeakers.js";
 import { createTask, hasTranscript, saveTask } from "./tasks.js";
 import { claimTranscriptionWork, ELEVENLABS_UPLOAD_INTERRUPTED, openTranscriptionWork, transcriptionIdentity, transcriptionInterruption, type TranscriptionResume } from "./transcriptionWork.js";
@@ -402,7 +402,8 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
   const policy = ctx.repos.settings.transcriptionSignal;
   const signal = AbortSignal.any([interrupted, policy]);
   if (transcriptionHeld(ctx, projectId)) controller.abort(new Error("Project media processing stopped."));
-  let wav: string | undefined;
+  let wav: string | undefined, cutShort = false;
+  const onCutShort = () => { cutShort = true; };
   const waitForRoom = () => ctx.renders.waitForMediaRoom(projectId, signal, blockedBy => {
     quietProgress(ctx, `transcription wait (${task.id})`, () => ctx.db.transaction(() => {
       const current = ctx.repos.tasks.get(task.id);
@@ -483,7 +484,7 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
       ctx.log(`[transcribe] recognition_started ${target} provider=${provider.name}`);
       progress.transcribing(recognized);
       return provider.transcribe({ path: src, audio: heardAudio(asset),
-        duration: asset.duration, tmpDir: ctx.paths.tmp, signal, keepWavAt: wav,
+        duration: asset.duration, tmpDir: ctx.paths.tmp, signal, keepWavAt: wav, onCutShort,
         checkpoint: saved.recognition, onProgress: progress.transcribing, beforeUpload,
       });
     };
@@ -555,8 +556,9 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     if (alignable) await waitForRoom();
     // The old process's scratch WAV is gone. Recreate the shared decode before alignment or the gap check reads it.
     if (wav && (saved.aligned || (provider.name === "elevenlabs" && saved.recognition.through > 0))) {
-      await extractWav(src, wav, { signal, audio: heardAudio(asset) });
+      await extractWav(src, wav, { signal, audio: heardAudio(asset), onCutShort });
     }
+    if (wav && stamp && !cutShort) await keepDecode(ctx, projectId, asset.id, src, heardAudio(asset), wav, stamp);
     // While a pass is reading this recording, its alignment lets the speakers a pass waits for finish first
     // (RecordingSpeakers.awaitedByPass). Nothing a pass reads needs word times before its first page.
     // A pass reading any recording of the project counts: it turns to this one next, and its first page here waits

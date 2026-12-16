@@ -1,10 +1,11 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyOps, emptyTimeline, type MediaAsset, type Project } from "@scarlet/timeline";
-import { describe, expect, it } from "vitest";
-import { edgeStrips, renderTimelineGray } from "./edges.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { edgeStrips, renderTimelineGray, timelineEdgeStrips } from "./edges.js";
 import { resolveFfmpeg, runCapture } from "./exec.js";
+import { closeNativeFrames } from "./nativeFrames.js";
 
 /** A grey frame drawn by `shade(x, y)`. */
 function frame(width: number, height: number, shade: (x: number, y: number) => number) {
@@ -39,31 +40,56 @@ describe("edgeStrips", () => {
   });
 });
 
-describe("renderTimelineGray", () => {
+describe("an edit's own frames", () => {
+  afterEach(() => { closeNativeFrames(); vi.unstubAllEnvs(); });
+
+  /** A white video in a project of `dir`, and an edit that plays it placed by `transform`. */
+  async function white(dir: string) {
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=1280x720:r=30:d=1",
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1", join(dir, "white.mp4")]);
+    const media = { id: "m", kind: "video", name: "white.mp4", path: "white.mp4", storage: "copied", duration: 1, width: 1280, height: 720, fps: 30,
+      hasAudio: false, hasAlpha: false } as MediaAsset;
+    const project = { id: "p", name: "p", settings: { width: 640, height: 360, fps: 30, sampleRate: 48000 }, media: [media] } as unknown as Project;
+    const edit = (transform: Record<string, number>) => applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "v", kind: "video", name: "V", clips: [] } },
+      { op: "addClip", trackId: "v", clip: { id: "c", kind: "media", mediaId: "m", sourceIn: 0, sourceOut: 1, timelineIn: 0,
+        transform: { x: 0, y: 0, scale: 1, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, ...transform } } },
+    ]);
+    return { project, edit };
+  }
+  const range = { start: 0.5, end: 0.5 + 1 / 30 };
+
   it("reads the strip the render leaves where a crop a hair off the video's shape is fitted, and none once scaled to cover", async () => {
     const dir = await mkdtemp(join(tmpdir(), "scarlet-edges-"));
     try {
-      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=1280x720:r=30:d=1",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1", join(dir, "white.mp4")]);
-      const media = { id: "m", kind: "video", name: "white.mp4", path: "white.mp4", storage: "copied", duration: 1, width: 1280, height: 720, fps: 30,
-        hasAudio: false, hasAlpha: false } as MediaAsset;
-      const project = { id: "p", name: "p", settings: { width: 640, height: 360, fps: 30, sampleRate: 48000 }, media: [media] } as unknown as Project;
-      const read = async (transform: Record<string, number>) => {
-        const timeline = applyOps(emptyTimeline("p"), [
-          { op: "addTrack", track: { id: "v", kind: "video", name: "V", clips: [] } },
-          { op: "addClip", trackId: "v", clip: { id: "c", kind: "media", mediaId: "m", sourceIn: 0, sourceOut: 1, timelineIn: 0,
-            transform: { x: 0, y: 0, scale: 1, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, ...transform } } },
-        ]);
-        const { gray, width, height } = await renderTimelineGray(project, timeline, { start: 0.5, end: 0.5 + 1 / 30 }, dir);
-        expect([width, height]).toEqual([640, 360]);
-        return edgeStrips(gray, width, height);
-      };
+      const { project, edit } = await white(dir);
+      const { width, height } = await renderTimelineGray(project, edit({}), range, dir);
+      expect([width, height]).toEqual([640, 360]);
+      const read = (transform: Record<string, number>) => timelineEdgeStrips(project, edit(transform), range, dir);
       expect(await read({})).toEqual({});
       // 0.4% off the top: the boxes leave under a pixel each side, and the render puts the gap at one edge.
       const strips = await read({ cropTop: 0.004 });
       expect(Object.keys(strips).length).toBeGreaterThan(0);
       expect(Math.max(...Object.values(strips))).toBeLessThanOrEqual(3);
       expect(await read({ cropTop: 0.004, scale: 1.01 })).toEqual({});
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it.skipIf(process.platform === "win32")("reads the frame helper's picture where it draws one, and FFmpeg's where it doesn't", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-edges-"));
+    try {
+      const { project, edit } = await white(dir);
+      const helper = async (script: string) => {
+        closeNativeFrames();
+        await writeFile(join(dir, "helper"), `#!/usr/bin/env node\nrequire("readline").createInterface({ input: process.stdin }).on("line", line => {\nconst { width, height } = JSON.parse(line);\n${script}\n});\n`, { mode: 0o755 });
+        vi.stubEnv("SCARLET_NATIVE_FRAMES", join(dir, "helper"));
+        return timelineEdgeStrips(project, edit({}), range, dir, undefined, { nativeFrames: true });
+      };
+      // Two rows of pure blue along the bottom of a white frame: dark, though one of its three colours is as bright.
+      expect(await helper(`const frame = Buffer.alloc(4 + width * height * 4, 255); frame.writeUInt32LE(width * height * 4);
+        for (let i = width * (height - 2); i < width * height; i++) frame.fill(0, 4 + i * 4 + 1, 4 + i * 4 + 3);
+        process.stdout.write(frame);`)).toEqual({ bottom: 2 });
+      expect(await helper("process.exit(1);")).toEqual({});
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 });

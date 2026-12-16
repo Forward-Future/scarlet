@@ -711,6 +711,45 @@ it("keeps pages the bundled Whisper read through an update that installs it agai
   expect(await (await request("checkpoints", 0, 120)).json()).toEqual([]);
 });
 
+it("keeps pages CrisperWhisper read through an update that brings its adapter again, and reads them again once the adapter changes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-dialogue-adapter-"));
+  onTestFinished(async () => { vi.restoreAllMocks(); await rm(dir, { recursive: true, force: true }); });
+  const adapter = join(dir, "adapter.py");
+  await writeFile(adapter, "adapter v1");
+  const app = createApp({ dataDir: join(dir, "data"), skillsSeedDir: join(dir, "empty-seed"), env: { SCARLET_CRISPER_ADAPTER: adapter }, log: () => {} });
+  onTestFinished(() => app.ctx.close());
+  const base = join(app.ctx.paths.root, "models", "crisperwhisper");
+  for (const file of [join(base, "venv", ...(process.platform === "win32" ? ["Scripts", "python.exe"] : ["bin", "python"])),
+    join(base, "crisper_cli.py"), join(base, "model", "model.safetensors")]) {
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, "fixture", { mode: 0o700 });
+  }
+  const read = vi.spyOn(WhisperCppProvider.prototype, "transcribeWav").mockResolvedValue({ language: "en", segments: [] });
+  vi.spyOn(UhmDetector.prototype, "detect").mockResolvedValue([]);
+  app.ctx.repos.settings.update({ transcription: { provider: "whispercpp", localModel: "crisperwhisper" } });
+  const project = app.ctx.repos.projects.insert(createProject("Adapter update"));
+  app.ctx.paths.ensureProject(project.id);
+  const media = app.ctx.repos.projects.putMedia(project.id, { id: "mic", name: "Mic", kind: "audio", path: "mic.wav", duration: 120 }, "ready");
+  await writeFile(join(app.ctx.paths.media(project.id), media.path), "recording");
+  vi.spyOn(app.ctx.speakers, "turns").mockResolvedValue([{ start: 0, end: 60, speaker: 1 }]);
+  const request = (route: string) => app.app.request(`/api/projects/${project.id}/dialogue-${route}`, {
+    method: "POST", headers: { Authorization: `Bearer ${accessToken(app.ctx)}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ mediaId: media.id, from: 0, to: route === "checkpoints" ? 120 : 60 }),
+  });
+  expect((await request("detections")).ok).toBe(true);
+  const reads = read.mock.calls.length;
+  expect(reads).toBeGreaterThan(0);
+  // An update installs the same adapter again, in another folder where the app itself moves: new file times, a new path.
+  app.ctx.crisperAdapter = join(dir, "next-release.py");
+  await writeFile(app.ctx.crisperAdapter, "adapter v1");
+  expect(await (await request("checkpoints")).json()).toEqual([{ start: 0, end: 60 }]);
+  expect((await request("detections")).ok).toBe(true);
+  expect(read).toHaveBeenCalledTimes(reads);
+  // An adapter that reads differently reads the page again.
+  await writeFile(app.ctx.crisperAdapter, "adapter v2");
+  expect(await (await request("checkpoints")).json()).toEqual([]);
+});
+
 it("keys scan checkpoints by file stamp when using a dev fallback whisper-cli", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-dialogue-dev-fallback-"));
   onTestFinished(async () => { vi.restoreAllMocks(); await rm(dir, { recursive: true, force: true }); });

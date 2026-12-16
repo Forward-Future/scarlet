@@ -397,7 +397,7 @@
 /* On the icon's own corner. Media's wide pill, while it is busy, has its percentage there. */
 :is(.simple-media:not(.is-busy), .simple-more).needs-you::after { top: 7px; right: 6px; }
 :is(.simple-media, .simple-more) .progress-line { left: 4px; right: 4px; bottom: 2px; }
-/* Keep simultaneous jobs on one line. Use the actual room beside the window controls. */
+/* Use the actual room beside the window controls. */
 .simple-header:has(.media-activities, .update-trigger) { container: workspace-header / inline-size; }
 /* Media keeps room for its percentage unless the back arrow and the other tools need it. */
 .simple-tools:has(> :nth-child(5)) { --beside-media: 164px; }
@@ -406,32 +406,33 @@
 .simple-tools > .simple-media.is-busy { flex: 0 1 auto; min-width: clamp(40px, 100cqi - var(--beside-media, 130px), 78px); width: auto;
   gap: 7px; padding: 3px 8px; }
 .simple-media.is-busy > svg { flex: none; }
-.media-activities { display: flex; container: media-activities / inline-size; width: 96px; min-width: 0; gap: 17px; font-size: 12px; line-height: 16px; font-weight: 500; }
+.media-activities { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; container: media-activities / inline-size; width: 110px; min-width: 0; column-gap: 17px; font-size: 12px; line-height: 16px; font-weight: 500; }
 .media-activity { display: flex; align-items: center; justify-content: space-between; gap: 5px; position: relative;
-  flex: 1; min-width: 0; white-space: nowrap; padding-bottom: 3px; }
-.media-activities:has(> :nth-child(2)) { width: 209px; }
+  min-width: 0; white-space: nowrap; padding-bottom: 3px; }
 .media-activity + .media-activity::before { content: ""; position: absolute; left: -9px; top: 2px;
   width: 1px; height: 13px; background: var(--color-line); }
 .media-activity-label { overflow: hidden; text-overflow: ellipsis; }
 .media-activity > svg { display: none; }
 .media-activity-percent { color: var(--color-fg); font-variant-numeric: tabular-nums; flex: none; text-align: right; }
 .simple-media .media-activity .progress-line { inset: auto 0 0; }
-@container workspace-header (width < 365px) {
-  .media-activities:has(> :nth-child(2)) { width: 107px; }
-}
-@container media-activities (width < 201px) {
-  .media-activity:not(:only-child) .media-activity-label { display: none; }
-  .media-activity:not(:only-child) > svg { display: block; flex: none; }
-  .media-activity:not(:only-child) .media-activity-percent { font-size: 11px; }
-}
-@container media-activities (width < 102px) {
-  .media-activity { gap: 2px; }
-  .media-activity > svg { width: 11px; }
-}
-@container media-activities (width < 85px) {
-  .media-activity-label, .media-activity + .media-activity { display: none; }
+/* Two jobs share the same space as one named job, even in wide sidebars. */
+.media-activity:not(:only-child) .media-activity-label { display: none; }
+.media-activity:not(:only-child) > svg { display: block; flex: none; }
+.media-activity:not(:only-child) .media-activity-percent { font-size: 11px; }
+@container media-activities (width < 104px) {
+  .media-activity-label { display: none; }
   .media-activity > svg { display: block; flex: none; }
   .media-activity-percent { font-size: 11px; }
+  .media-activity { gap: 2px; }
+}
+/* Keep both percentages when only one icon and number fit across. */
+@container media-activities (43px <= width < 104px) {
+  .media-activity:not(:only-child) { grid-column: 1; line-height: 14px; padding-bottom: 2px; }
+  .media-activity + .media-activity::before { display: none; }
+  .media-activity:not(:only-child) .progress-line { height: 1px; }
+}
+@container media-activities (width < 43px) {
+  .media-activity + .media-activity { display: none; }
 }
 .simple-tools:has(.media-activities) > div:has(> .simple-model) { min-width: 28px; }
 .simple-rail[data-narrow] .simple-header:has(.media-activities) { gap: 2px; }
@@ -446,7 +447,7 @@
   }
 }
 @container workspace-header (width < 320px) {
-  .media-activities { font-size: 11px; gap: 9px; }
+  .media-activities { font-size: 11px; column-gap: 9px; }
   .media-activity { gap: 2px; }
   .media-activity + .media-activity::before { left: -5px; }
   .simple-tools > .simple-media.is-busy { padding-inline: 3px; gap: 3px; }

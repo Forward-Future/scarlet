@@ -177,7 +177,7 @@ export const scarletRenderAdapter: RenderAdapter = {
       try {
         const sound = await R.renderProgramAudio(inputs, timeline, cacheDir, {
           mediaRoot: opts.mediaRoot, signal: opts.signal, quality: opts.quality, exportRange: opts.exportRange,
-          concurrency: 1, onMixWarning: opts.onWarning,
+          onMixWarning: opts.onWarning,
         });
         await copyFile(sound, outputPath);
         return;

@@ -144,7 +144,14 @@ const GraphicCheck = z.object({
 });
 
 export const GraphicRenderResponse = z.object({
-  /** Absent when the graphic was not imported (a font is missing). */
+  /** Sampled layout at project resolution, without adding media. */
+  previewOnly: z.literal(true).optional(),
+  layout: z.object({
+    pixelWidth: z.number(), pixelHeight: z.number(),
+    rootWidth: z.number().optional(), rootHeight: z.number().optional(),
+    largestImageWidthPercent: z.number().optional(), largestImageHeightPercent: z.number().optional(),
+  }).optional(),
+  /** Absent for previews and missing fonts. */
   media: z.unknown().optional(),
   /** The page Scarlet kept for this graphic, to read or revise. */
   source: z.string().optional(),

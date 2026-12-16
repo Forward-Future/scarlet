@@ -62,9 +62,10 @@ const rowKind = (label: string) => label === LEFT_OUT ? "left out" as const : cu
  * Each is named by the words beside it instead, as the transcript has them: "Shortened the pause after “okay”",
  * "Cut a false start: “so the model”". This only names what the cut took out and where; it decides nothing.
  */
-export function nameCutRowsByWords(ctx: Ctx, projectId: string, edits: ThreadEdit[], read: (version: string) => Timeline | undefined): ThreadEdit[] {
+export function nameCutRowsByWords(ctx: Ctx, projectId: string, edits: ThreadEdit[], read: (version: string) => Timeline | undefined,
+  files?: readonly { id: string; transcriptId?: string }[]): ThreadEdit[] {
   if (!edits.some(e => !e.summary && e.beforeCut && rowKind(e.label))) return edits;
-  const media = new Map(ctx.repos.projects.listMedia(projectId).map(m => [m.id, m.transcriptId]));
+  const media = new Map((files ?? ctx.repos.projects.listMedia(projectId)).map(m => [m.id, m.transcriptId]));
   // A transcript is rewritten in place while its words are placed (each turn of alignment, a spelling fixed meanwhile),
   // so it is read, and its rows named, by its revision as well as its id.
   const ids = [...new Set([...media.values()].filter((id): id is string => !!id))];

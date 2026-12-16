@@ -62,3 +62,57 @@
   .project-desk-body[data-grid] { flex-direction: column-reverse; }
   .project-desk-body[data-grid] .project-desk-editor { flex: 0 0 42%; width: 100%; }
 }
+/* A tab as it was left, or loading, over the live editor until that has caught up (tabStill.ts). */
+.project-desk-editor[data-covered] { position: relative; isolation: isolate; }
+/* Media reaches up beside the tabs, where the cover doesn't. */
+.project-desk-editor[data-covered] > :not(.project-tab-still) { clip-path: inset(0); }
+.project-tab-still { position: absolute; inset: 0; z-index: 2147483647; display: flex; flex-direction: column; background: var(--color-bg); pointer-events: none; }
+.project-tab-still:empty { display: none; }
+/* Nothing to press yet, and a press must not reach the tab still open behind it. */
+.project-tab-still[data-loading] { pointer-events: auto; }
+:is(.project-tab-still, .project-tab-tools-still) :not(.tab-loading, .tab-loading *) { animation: none !important; transition: none !important; }
+.project-tab-tools[data-covered] { position: relative; flex: none; }
+.project-tab-tools[data-covered] > :not(.project-tab-tools-still) { visibility: hidden; }
+.project-tab-tools-still { position: absolute; inset: 0; pointer-events: none; }
+/* A second tab brings its row along. The player's buttons in it are the first tab's until the second is open. */
+.project-tabs:has(~ .project-desk-body .project-tab-still[data-loading]) .project-tab-tools:not([data-covered]) { visibility: hidden; }
+
+/* A tab opened here for the first time (tabLoading.ts): plain blocks where its sidebar, picture and timeline are about to be. */
+.tab-loading { display: flex; flex: 1; min-width: 0; min-height: 0; }
+.tab-loading i { display: block; position: relative; overflow: hidden; border-radius: 5px; background: rgb(255 255 255 / 6%); }
+/* Moved, not repainted, so it stays smooth while the project loads. */
+.tab-loading i::after {
+  content: ""; position: absolute; inset: 0; transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 8%), transparent);
+  animation: tab-loading-sweep 1.6s ease-in-out var(--since) infinite;
+}
+@keyframes tab-loading-sweep { to { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) {
+  .tab-loading i::after { display: none; }
+  .tab-loading i { animation: pulse-dot 2.4s ease-in-out var(--since) infinite !important; }
+}
+.tab-loading-rail { display: flex; flex-direction: column; flex: none; width: var(--rail); max-width: 100%; overflow: hidden; border-right: 1px solid var(--color-seam); background: var(--color-panel); }
+.tab-loading-rail > header { display: flex; align-items: center; justify-content: flex-end; gap: 12px; flex: none; height: var(--top-row); padding: 0 18px; border-bottom: 1px solid var(--color-seam); }
+.tab-loading-rail > header > i { width: 20px; height: 20px; }
+.tab-loading-rail > header > i:first-child { margin-right: auto; }
+.tab-loading-rows { flex: 1; min-height: 0; padding: 14px 20px; overflow: hidden; }
+.tab-loading-row { display: flex; align-items: center; gap: 10px; height: 57px; }
+.tab-loading-row > .is-thumb { flex: none; width: 52px; height: 30px; }
+.tab-loading-row > span { display: grid; flex: 1; gap: 8px; }
+.tab-loading-row > span > i { width: 72%; height: 10px; }
+.tab-loading-row > span > i + i { width: 34%; height: 8px; }
+.tab-loading-row:nth-child(even) > span > i:first-child { width: 88%; }
+.tab-loading-rail > footer { flex: none; padding: 12px; border-top: 1px solid var(--color-line); background: #111; }
+.tab-loading-rail > footer > i { height: 108px; border-radius: 10px; }
+.tab-loading-stage { display: flex; flex-direction: column; flex: 1; min-width: 0; overflow: hidden; background: #0b0b0b; }
+.tab-loading-view { display: grid; place-items: start center; flex: 1; min-height: 0; margin: 18px clamp(12px, 2vw, 24px) 0; container-type: size; }
+.tab-loading-view > i { width: min(100%, calc(100cqh * var(--aspect))); aspect-ratio: var(--aspect); border-radius: 0; }
+.tab-loading-controls { display: flex; align-items: center; justify-content: space-between; flex: none; height: 63px; padding: 14px clamp(12px, 2vw, 24px) 0; }
+.tab-loading-controls > i { width: 20px; height: 20px; }
+.tab-loading-controls > i + i { width: 96px; }
+.tab-loading-timeline { display: flex; flex-direction: column; gap: 14px; flex: none; height: var(--timeline); padding: 36px 5px 16px; border-top: 1px solid var(--color-seam); background: #131313; }
+.tab-loading-timeline > i { flex: 1; border-radius: 3px; }
+.tab-loading-timeline > i + i { flex: none; width: 72px; height: 10px; margin-left: calc(clamp(12px, 2vw, 24px) - 5px); }
+.tab-loading-tools { align-items: center; justify-content: flex-end; gap: 28px; height: 100%; padding-right: 12px; }
+.tab-loading-tools > i { width: 104px; height: 12px; }
+.tab-loading-tools > i + i { width: 56px; }

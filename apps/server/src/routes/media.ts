@@ -666,7 +666,7 @@ export function mediaRoutes(ctx: Ctx) {
       const audio = heardAudio(media);
       const key = JSON.stringify(["vad", file, media.hash, info.size, info.ctimeMs, info.mtimeMs, from, speechTo, heardAudioKey(audio)]);
       // Up to a minute, read because someone asked: a running edit checks its joins with it while caching is paused too.
-      const spans = await speech.get(key, () => ctx.track(recordingSpeechActivity(ctx, file, from, speechTo, ctx.projectSignal(media.projectId), audio), media.projectId));
+      const spans = await speech.get(key, () => ctx.track(recordingSpeechActivity(ctx, media.projectId, media.id, file, from, speechTo, ctx.projectSignal(media.projectId), audio), media.projectId));
       return c.json({ mediaId: media.id, from, to, ...wf, ...pauses, speechActivity: spans });
     }
     if (c.req.query("format") === "peaks-f64le") {

@@ -851,7 +851,7 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
         const ranges = mergeRanges(selected.map(p => p.source));
         if (!store || ranges.some(r => store!.missing(...store!.frameRange(r.start, r.end)).length)) {
           await store?.close(); store = null;
-          const wav = async () => (recording ??= await recordingWav(ctx, file, signal, heardAudio(media))).wav;
+          const wav = async () => (recording ??= await recordingWav(ctx, project.id, mediaId, file, signal, heardAudio(media))).wav;
           await measureRecordingWords(ctx, mediaId, { file: path, wav }, ranges, signal);
           store = await EmissionFile.open(path);
         }

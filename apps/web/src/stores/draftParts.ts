@@ -1,10 +1,32 @@
 import { appLog, errorName } from "../lib/appLog";
 import { projectDevice } from "../lib/deviceScope";
 
-// Changing computers reloads the window. Settings leaves the project's computer connected.
-// Keep the original keys for local drafts, which predate links between computers.
-const device = typeof window === "undefined" ? "" : projectDevice();
+// Each computer's drafts are saved apart: two can hold a copy of the same project. Settings leaves the project's
+// computer connected. Keep the original keys for local drafts, which predate links between computers.
+let device = typeof window === "undefined" ? "" : projectDevice();
 export const draftStorageKey = (base: string) => device ? base + "." + device : base;
+
+const holders = new Set<(from: string) => void>();
+/**
+ * Give a store the drafts of the computer the window shows. `now` is what isn't all saved, such as a file that couldn't
+ * be added: a computer the window was on before gets that back as it was left, and any other `undefined`.
+ */
+export function draftsByComputer<T>({ now, show }: { now?(): T; show(left: T | undefined): void }) {
+  const kept = new Map<string, T>();
+  holders.add(from => {
+    if (now) kept.set(from, now());
+    show(kept.get(device));
+  });
+}
+
+/** A tab took the window to another computer without loading it again (lib/switchComputer.ts). */
+export function showDraftsOf(computer: string) {
+  const from = device;
+  if (from === computer) return;
+  device = computer;
+  for (const change of holders) change(from);
+}
+
 const partKey = (part: string) => draftStorageKey(`scarlet.draft.${part}.v1`);
 
 export function draftOwnerKey(projectId: string, threadId?: string) {

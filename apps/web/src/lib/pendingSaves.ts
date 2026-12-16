@@ -13,6 +13,19 @@ export function trackSave<T>(save: Promise<T>): Promise<T> {
   return save;
 }
 
+/** Whether every save on its way has ended, and any that one of them began, waiting `ms` at most. */
+export async function savesSettled(ms: number) {
+  const until = performance.now() + ms;
+  while (pending.size) {
+    const left = until - performance.now();
+    if (left <= 0) return false;
+    let timer: number | undefined;
+    await Promise.race([Promise.allSettled(pending), new Promise(resolve => { timer = window.setTimeout(resolve, left); })]);
+    window.clearTimeout(timer);
+  }
+  return true;
+}
+
 export function onFlushSaves(callback: () => void): () => void {
   flushers.add(callback);
   return () => { flushers.delete(callback); };

@@ -551,7 +551,7 @@ export class AgentHost {
   /** Recover cancellations missed before subscribing or while disconnected. */
   private async checkCancellations(): Promise<void> {
     await Promise.allSettled([...this.running.values()].map(async (run) => {
-      const { task } = await this.client.task(run.task.id, "none");
+      const { task } = await this.target(run.task).client.task(run.task.id, "none");
       if (task.state === "cancelled") run.controller.abort("server-cancelled");
     }));
   }
@@ -583,6 +583,13 @@ export class AgentHost {
 
   // -- claim loop -----------------------------------------------------------
 
+  private target(task: Task & { modelRun?: string }) {
+    if (task.modelRun === undefined) return { client: this.client, server: this.config.server };
+    if (!/^[a-f0-9]{64}$/.test(task.modelRun)) throw new Error("Invalid linked request");
+    const server = this.config.server.replace(/\/+$/, "") + "/api/model-runs/" + task.modelRun;
+    return { client: new ScarletClient({ baseUrl: server, token: this.config.token }), server };
+  }
+
   private async claimLoop(): Promise<void> {
     const limit = Math.min(MAX_PARALLEL_LIMIT, Math.max(1, Math.floor(positive(this.config.maxParallel) ?? 4)));
     while (!this.stopped) {
@@ -602,7 +609,7 @@ export class AgentHost {
         const res = await this.client.request<{ task: Task | null }>(
           "POST",
           `/hosts/${this.config.hostId}/claim?wait=${wait}`,
-          { agents: idle, checkAgents: checkIdle },
+          { agents: idle, checkAgents: checkIdle, linkedModels: true },
           { signal: this.stopController.signal },
         );
         task = res?.task ?? null;
@@ -618,7 +625,7 @@ export class AgentHost {
         continue;
       }
       if (this.stopped) {
-        await this.client.completeTask(task.id, { state: "cancelled", interrupted: true, ifStartedAt: task.startedAt })
+        await this.target(task).client.completeTask(task.id, { state: "cancelled", interrupted: true, ifStartedAt: task.startedAt })
           .catch((err) => this.log(`could not hand back task ${task.id}, claimed while shutting down: ${errMsg(err)}`));
         break;
       }
@@ -715,7 +722,8 @@ export class AgentHost {
     };
     const started = performance.now();
     const identity = `task=${task.id} attempt=${task.startedAt ?? "unknown"}`;
-    const events = createEventForwarder(this.client, task, signal, runLog, this.opts.eventFlushMs ?? 30_000);
+    const { client } = this.target(task);
+    const events = createEventForwarder(client, task, signal, runLog, this.opts.eventFlushMs ?? 30_000);
     let cwd: string | undefined;
     let confirmedQuota: SubscriptionQuota | undefined;
     const setActiveCwd = (next: string) => {
@@ -727,7 +735,7 @@ export class AgentHost {
       // A newer claim of this task may be using the folder.
       if (signal.reason === "superseded") return;
       const { landed, carriesOn, warmUntil } = await this.completions.deliver(
-        task, signal, { state, summary, error, stopped, sessionId }, identity, started,
+        task, signal, { state, summary, error, stopped, sessionId }, identity, started, client,
       );
       if (cwd) {
         const interrupted = (state === "cancelled" && this.stopped) || stopped || carriesOn;
@@ -756,7 +764,7 @@ export class AgentHost {
     // 0 turns the stall limit off, as it does in the desktop's own host (desktop.json). Anything else that isn't a positive number is the default.
     const stallMinutes = this.config.stallMinutes === 0 ? 0 : positive(this.config.stallMinutes) ?? DEFAULT_STALL_MS / 60_000;
     const stallMs = this.opts.stallMs ?? stallMinutes * 60_000;
-    const liveUsage = createLiveUsageReporter(this.client, task, signal, runLog);
+    const liveUsage = createLiveUsageReporter(client, task, signal, runLog);
     let questionSeen: string | undefined;
     let observedSessionId: string | undefined;
     // What the run reported, counted for the line that says how it ended. Never its words.
@@ -856,7 +864,7 @@ export class AgentHost {
       let deliveryError: unknown;
       const delivered = await retryReport(3, signal, {
         run: async () => {
-          const { waiting } = await this.client.postTaskQuestion(task.id, task.startedAt, question, signal, { sessionId: sessionId ?? null });
+          const { waiting } = await client.postTaskQuestion(task.id, task.startedAt, question, signal, { sessionId: sessionId ?? null });
           this.log(`[host] question ${identity} outcome=${waiting ? "waiting" : "not_waiting"}`);
           // The answer may be days away. The run that carries on writes the token file again.
           const activeDir = cwd ?? prepared.cwd;
@@ -923,7 +931,8 @@ export class AgentHost {
 
   /** Prepare the task folder, fetch the engine's prompt and build the MCP spec. `fresh` skips resuming the CLI session. */
   async prepare(task: Task, fresh = false, signal?: AbortSignal): Promise<Prepared> {
-    const { task: current } = await this.client.task(task.id, "none");
+    const { client, server } = this.target(task);
+    const { task: current } = await client.task(task.id, "none");
     if (current.state === "cancelled") {
       this.running.get(task.id)?.controller.abort("server-cancelled");
       throw new Error("Task cancelled");
@@ -942,7 +951,7 @@ export class AgentHost {
     await privateDirectory(artifacts);
     // The run is stopped at its time cap, so the prompt says so: the agent is told it will be cut off.
     const promptOptions = { workDir: artifacts, fresh, timeLimitMinutes: promptTimeLimit(this.runTimeoutMs) };
-    const prompt = await this.client.taskPrompt(task.id, promptOptions);
+    const prompt = await client.taskPrompt(task.id, promptOptions);
     const warmWorkspaceId = !fresh && typeof (prompt as { sessionWorkspaceId?: unknown }).sessionWorkspaceId === "string"
       ? (prompt as { sessionWorkspaceId: string }).sessionWorkspaceId
       : undefined;
@@ -957,7 +966,7 @@ export class AgentHost {
     const runningEntry = this.running.get(task.id);
     if (runningEntry && (!signal || runningEntry.controller.signal === signal)) runningEntry.cwd = cwd;
     this.cancelWarmCleanup(cwd);
-    const promptWithoutShell = () => this.client.taskPrompt(task.id, { ...promptOptions, workDir: artifacts, shell: false });
+    const promptWithoutShell = () => client.taskPrompt(task.id, { ...promptOptions, workDir: artifacts, shell: false });
     const { systemPrompt, instruction, resumeSession, plan } = prompt;
     const extendedCacheTtl = (prompt as { extendedCacheTtl?: unknown }).extendedCacheTtl === true ? true : undefined;
     // Read with care: an engine from before it had the words leaves them out.
@@ -973,7 +982,7 @@ export class AgentHost {
       command: nodeExecutable(),
       args: [this.opts.mcpCliPath ?? resolveMcpCliPath()],
       env: mcpEnv({
-        SCARLET_SERVER: this.config.server,
+        SCARLET_SERVER: server,
         SCARLET_TOKEN: this.config.token,
         SCARLET_PROJECT: task.projectId,
         SCARLET_TASK: task.id,

@@ -11,21 +11,26 @@ import { join } from "node:path";
  * that fails is forgotten, so the next ask draws it again.
  */
 export class DrawnPieces {
-  private readonly groups = new Map<string, { dir: string; pieces: Map<number, Promise<string>>; users: number }>();
+  private readonly groups = new Map<string, { dir: string; pieces: Map<number | string, Promise<string>>; users: number }>();
   /** Folders made, so a group drawn again after it was let go never shares the folder being removed. */
   private made = 0;
-  private readonly waiting: { group: string; index: number; start: () => void; drop: () => void }[] = [];
+  private readonly waiting: { group: string; index: number | string; start: () => void; drop: () => void }[] = [];
   /** Pieces waiting their turn that were drawn ahead, as `group:index`. */
   private readonly aheadOf = new Set<string>();
   private running = 0;
 
   constructor(private readonly root: string, private readonly atOnce = 2, private readonly keepGroups = 3) {}
 
+  /** Whether piece `index` of `group` is drawn or being drawn, not only in line. */
+  begun(group: string, index: number | string) {
+    return !!this.groups.get(group)?.pieces.has(index) && !this.waiting.some(w => w.group === group && w.index === index);
+  }
+
   /**
    * The file of piece `index` of `group`, drawn by `draw` into the path it is given unless it is drawn or being drawn.
    * `ahead`: drawn for an ask likely to come, after every piece asked for now.
    */
-  get(group: string, index: number, draw: (out: string) => Promise<void>, ahead = false): Promise<string> {
+  get(group: string, index: number | string, draw: (out: string) => Promise<void>, ahead = false): Promise<string> {
     const held = this.group(group);
     const known = held.pieces.get(index);
     if (known) {
@@ -114,7 +119,7 @@ export class DrawnPieces {
     return at < 0 ? this.waiting.length : at;
   }
 
-  private promote(group: string, index: number) {
+  private promote(group: string, index: number | string) {
     const key = `${group}:${index}`;
     if (!this.aheadOf.delete(key)) return;
     const at = this.waiting.findIndex(w => w.group === group && w.index === index);

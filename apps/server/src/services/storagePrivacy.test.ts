@@ -74,7 +74,7 @@ it.skipIf(process.platform === "win32")("protects new and existing library conte
   expect(statSync(paths.root).mode & 0o777).toBe(0o700);
 });
 
-it("preserves unrelated files and permissions when --data points to a populated shared folder", () => {
+it("preserves unrelated files and permissions when --data points to a populated shared folder", async () => {
   const paths = new Paths(join(sandbox, "other-data"));
   mkdirSync(paths.root);
   openDb(paths.db).close();
@@ -207,7 +207,7 @@ it.runIf(process.platform === "win32")("refuses an administrator-owned database 
   }
 });
 
-it.skipIf(process.platform === "win32")("sweeps ordinary temporary files and skips linked storage directories", () => {
+it.skipIf(process.platform === "win32")("sweeps ordinary temporary files and skips linked storage directories", async () => {
   const paths = new Paths(join(sandbox, "library"));
   paths.ensureRoot();
   paths.ensureProject("prj_sample");
@@ -246,11 +246,11 @@ it.skipIf(process.platform === "win32")("sweeps ordinary temporary files and ski
   for (const file of [...elsewhere, ...stays]) writeFileSync(file, "fixture");
   rmSync(paths.proxies("prj_sample"), { recursive: true });
   symlinkSync(outside, paths.proxies("prj_sample"), "dir");
-  const ctx = { paths, db: { prepare: () => ({ get: () => undefined }) }, log: () => {} } as unknown as Ctx;
+  const ctx = { paths, db: { prepare: () => ({ get: () => undefined }) }, log: () => {}, shutdown: new AbortController().signal } as unknown as Ctx;
   const later = Date.now() + 2 * 86_400_000;
   // Nothing written in the last day goes: a job here or in another engine may still be writing it.
-  expect(sweepLeftovers(ctx)).toBe(0);
-  expect(sweepLeftovers(ctx, later)).toBe(working.length + elsewhere.length + 3);
+  expect(await sweepLeftovers(ctx)).toBe(0);
+  expect(await sweepLeftovers(ctx, later)).toBe(working.length + elsewhere.length + 3);
   expect(existsSync(crashedGraphic)).toBe(false);
   expect(existsSync(crashedPreview)).toBe(false);
   expect(existsSync(crashedSnapshot)).toBe(false);
@@ -262,13 +262,13 @@ it.skipIf(process.platform === "win32")("sweeps ordinary temporary files and ski
   rmSync(paths.tmp, { recursive: true });
   symlinkSync(outside, paths.tmp, "dir");
   writeFileSync(join(outside, working[0]!), "fixture");
-  expect(sweepLeftovers(ctx, later)).toBe(0);
+  expect(await sweepLeftovers(ctx, later)).toBe(0);
   expect(existsSync(kept)).toBe(true);
   expect(existsSync(join(outside, working[0]!))).toBe(true);
   expect(() => paths.ensureRoot()).toThrow();
 });
 
-it("keeps an original just copied in with its source's old times while its import is still being added", () => {
+it("keeps an original just copied in with its source's old times while its import is still being added", async () => {
   const paths = new Paths(join(sandbox, "library"));
   paths.ensureRoot();
   paths.ensureProject("prj_sample");
@@ -277,14 +277,14 @@ it("keeps an original just copied in with its source's old times while its impor
   // The copy keeps the recording's times, a month old, and its row isn't written yet.
   const monthAgo = (Date.now() - 30 * 86_400_000) / 1000;
   utimesSync(copy, monthAgo, monthAgo);
-  const ctx = { paths, db: { prepare: () => ({ get: () => undefined }) }, log: () => {} } as unknown as Ctx;
-  expect(sweepLeftovers(ctx)).toBe(0);
+  const ctx = { paths, db: { prepare: () => ({ get: () => undefined }) }, log: () => {}, shutdown: new AbortController().signal } as unknown as Ctx;
+  expect(await sweepLeftovers(ctx)).toBe(0);
   expect(existsSync(copy)).toBe(true);
-  expect(sweepLeftovers(ctx, Date.now() + 2 * 86_400_000)).toBe(1);
+  expect(await sweepLeftovers(ctx, Date.now() + 2 * 86_400_000)).toBe(1);
   expect(existsSync(copy)).toBe(false);
 });
 
-it("keeps tracked resumable linked transfers for a week and sweeps untracked device-sends orphans after a day", () => {
+it("keeps tracked resumable linked transfers for a week and sweeps untracked device-sends orphans after a day", async () => {
   const paths = new Paths(join(sandbox, "library"));
   paths.ensureRoot();
   const sendsDir = join(paths.root, "device-sends");
@@ -305,20 +305,21 @@ it("keeps tracked resumable linked transfers for a week and sweeps untracked dev
       }),
     },
     log: () => {},
+    shutdown: new AbortController().signal,
   } as unknown as Ctx;
 
   // Fresh files stay untouched.
-  expect(sweepLeftovers(ctx)).toBe(0);
+  expect(await sweepLeftovers(ctx)).toBe(0);
   expect(existsSync(trackedFile)).toBe(true);
   expect(existsSync(orphanFile)).toBe(true);
 
   // After 2 days: untracked orphan is removed, tracked resumable transfer stays intact.
-  expect(sweepLeftovers(ctx, Date.now() + 2 * 86_400_000)).toBe(1);
+  expect(await sweepLeftovers(ctx, Date.now() + 2 * 86_400_000)).toBe(1);
   expect(existsSync(orphanFile)).toBe(false);
   expect(existsSync(trackedFile)).toBe(true);
 
   // After 8 days: abandoned tracked transfer is swept along with its row.
-  expect(sweepLeftovers(ctx, Date.now() + 8 * 86_400_000)).toBe(1);
+  expect(await sweepLeftovers(ctx, Date.now() + 8 * 86_400_000)).toBe(1);
   expect(existsSync(trackedFile)).toBe(false);
   expect(deleted).toEqual([trackedId]);
 });

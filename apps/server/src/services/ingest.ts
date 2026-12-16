@@ -25,7 +25,7 @@ import { downloadImport } from "./importUrl.js";
 import { checkLibraryVideo } from "./libraryMedia.js";
 import { hasDependentMediaLinks, isProjectFile, syncLinkedMediaAllowlist } from "./mediaPath.js";
 import { quietProgress } from "./progressSave.js";
-import { emissionStorePaths } from "./recordingAudio.js";
+import { emissionStorePaths, removeDecodes } from "./recordingAudio.js";
 import { savedSpeakerTurns } from "./recordingSpeakers.js";
 import { prepareSourceColor, sourceColorPath } from "./sourceColor.js";
 import { prepareSourceProxies, sourcePreviews } from "./sourcePreviews.js";
@@ -1177,4 +1177,5 @@ export async function removeProjectMedia(ctx: Ctx, projectId: string, id: string
   const files = [sourceColorPath(ctx, projectId, id), ...waveforms, ...previews.flat(), ...(keepOriginal ? [] : [claimed ?? libraryOriginal, ...audio.flat()])];
   await Promise.all([...new Set(files)]
     .map(path => path && rm(path, { recursive: true, force: true }).catch(error => ctx.log(`[media] ${id} left ${path} behind: ${errorMessage(error)}`))));
+  await removeDecodes(ctx, projectId, id);
 }

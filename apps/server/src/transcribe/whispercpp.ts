@@ -196,6 +196,7 @@ export class WhisperCppProvider implements TranscriptionProvider {
       await extractWav(input.path, wav, {
         signal: input.signal,
         audio: input.audio,
+        onCutShort: input.onCutShort,
       });
       if (input.checkpoint) return await this.transcribeChunks(wav, input, input.checkpoint);
       const decoded = performance.now();

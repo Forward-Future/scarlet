@@ -22,7 +22,7 @@ import { resolvePromptStyleGuides, savedShotStretches } from "./styleGuides.js";
 import { requestAnswers, runAttemptIds, runAttempts, runRoot } from "./runAttempts.js";
 import { logActivity } from "./activity.js";
 import { createTask, saveTask } from "./tasks.js";
-import { resolveTimeline, reviewTimelines, reviewTodosSince } from "./timeline.js";
+import { resolveTimeline, reviewTimelines, reviewTodosSince, sharedTimeline } from "./timeline.js";
 import { baseCameraIds, hasPictureReview, markedPictureScope, pictureOverview, visualReviewContext } from "./betweenVisuals.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
 
@@ -541,7 +541,7 @@ export function watchReviewCheckContext(ctx: Ctx, check: Task): WatchReviewCheck
 export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, WatchReviewCheckContext> {
   const task = request(ctx, check);
   const project = resolveBranchProject(ctx, task.projectId, check.context.branch ?? task.context.branch);
-  const head = resolveTimeline(ctx, project, check.context.version);
+  const head = sharedTimeline(ctx, resolveTimeline(ctx, project, check.context.version));
   const read = reviewTimelines(ctx, task.projectId, head);
   const branch = project.branch ?? "main";
   const allThreads = ctx.repos.projects.threads(task.projectId);

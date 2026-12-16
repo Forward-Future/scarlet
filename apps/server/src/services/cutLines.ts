@@ -39,15 +39,17 @@ export function heldParts(page: { width: number; height: number }) {
       }
       frames.set(at, seen);
     },
-    /** The parts that stay in view, the largest first. */
-    held(duration: number): HeldPart[] {
-      const times = [...frames.keys()].sort((a, b) => a - b), seconds = new Map<string, { part: HeldPart; seconds: number }>();
+    /** The parts that stay in view, the largest first. Of a few `sampled` frames, one seen only once may be passing by. */
+    held(duration: number, sampled = false): HeldPart[] {
+      const times = [...frames.keys()].sort((a, b) => a - b), least = sampled ? Math.min(2, times.length) : 1;
+      const parts = new Map<string, { part: HeldPart; seconds: number; frames: number }>();
       for (const [i, at] of times.entries()) for (const [key, part] of frames.get(at)!) {
-        const known = seconds.get(key) ?? { part, seconds: 0 };
+        const known = parts.get(key) ?? { part, seconds: 0, frames: 0 };
         known.seconds += (times[i + 1] ?? duration) - at;
-        seconds.set(key, known);
+        known.frames++;
+        parts.set(key, known);
       }
-      return [...seconds.values()].filter(s => s.seconds >= Math.min(HELD_SECONDS, duration / 2)).map(s => s.part).sort((a, b) => b.size - a.size);
+      return [...parts.values()].filter(p => p.frames >= least && p.seconds >= Math.min(HELD_SECONDS, duration / 2)).map(p => p.part).sort((a, b) => b.size - a.size);
     },
   };
 }

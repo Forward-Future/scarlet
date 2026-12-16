@@ -102,9 +102,14 @@ interface PictureOptions {
   defer?: Error;
   /** Plain thumbnail requests have no client-side limit on how many connections they can hold. */
   thumbnail?: boolean;
+  /**
+   * One more window of a reading that is decoding another, for as long as this says so. It starts only while a slot
+   * stays free for whoever asks next, and not while the editor looks at pictures.
+   */
+  spare?: () => boolean;
 }
 
-interface PictureTurn { rank: number; gpu: boolean; large: boolean }
+interface PictureTurn { rank: number; gpu: boolean; large: boolean; spare?: () => boolean }
 
 export class PictureLane {
   private active = 0;
@@ -125,7 +130,8 @@ export class PictureLane {
   constructor(readonly slots: number, readonly reserved = 1, private readonly now = () => performance.now(),
     private readonly limits?: () => RenderLimits, private readonly shutdown?: AbortSignal) {}
 
-  private room({ rank, large }: PictureTurn, low: boolean) {
+  private room({ rank, large, spare }: PictureTurn, low: boolean) {
+    if (spare?.() && (this.active >= this.slots - 1 || this.editorLooking())) return false;
     // Several inputs can be decoded at full resolution even for one small JPEG.
     // Keep two UHD checks in flight across batches, leaving other slots for lighter jobs.
     if (large && this.largeComposites >= 2) return false;
@@ -186,7 +192,7 @@ export class PictureLane {
     const { demand } = options;
     if (demand) demand.priority = wanted(demand);
     const large = !!options.composite && options.composite.width * options.composite.height >= 3840 * 2160;
-    const turn = { rank: rankOf(demand?.priority ?? options.priority), gpu: !!options.gpu && !large, large };
+    const turn = { rank: rankOf(demand?.priority ?? options.priority), gpu: !!options.gpu && !large, large, spare: options.spare };
     signal?.throwIfAborted();
     const asked = this.now();
     if (turn.rank >= 2) {
@@ -248,6 +254,7 @@ export class PictureLane {
       };
       const entry = {
         large: turn.large,
+        spare: turn.spare,
         get rank() { return turn.rank; },
         get gpu() { return turn.gpu && turn.rank === 0; },
         start: (past: boolean) => { clean(); resolve(past); },
@@ -306,6 +313,9 @@ export class PictureLane {
       this.waiting.splice(index, 1)[0]!.start(true);
     }
   }
+
+  /** Look at the line again: what a waiting turn says of itself (`spare`) has changed. */
+  recheck() { this.admit(); }
 
   /** Requests waiting for a turn. */
   get queued() { return this.waiting.length; }

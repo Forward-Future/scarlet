@@ -1,4 +1,3 @@
-import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod/v3";
 import {
   DEFAULT_RESULT_CHARS,
@@ -49,7 +48,7 @@ export interface DialogueReviewToolsDeps {
   revision: RevisionTracker;
   stagedState: StagedReviewState;
   localPausesMode(): Promise<boolean>;
-  rendersDone(ids: string[]): Promise<boolean>;
+  rendersDone(ids: string[], seconds: number): Promise<boolean>;
   inspect(request: () => Promise<InspectionResult>, onReady?: (windows: InspectionWindow[]) => void, batchSignal?: AbortSignal): Promise<ToolResult>;
   postEvent(ev: Omit<TaskEvent, "taskId">): Promise<{ posted: boolean; error?: string }>;
   writeArtifact?: (path: string, data: Uint8Array) => Promise<string>;
@@ -83,8 +82,7 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
       let result = await client.contactSheet(projectId, request);
       while (result.state === "preparing") {
         if (Date.now() > deadline) throw new Error("Frames are still preparing. Inspect this cut again.");
-        if (await rendersDone(result.renderIds)) result = await client.contactSheet(projectId, request);
-        else await delay(300);
+        if (await rendersDone(result.renderIds, (deadline - Date.now()) / 1000)) result = await client.contactSheet(projectId, request);
       }
       return result;
     });

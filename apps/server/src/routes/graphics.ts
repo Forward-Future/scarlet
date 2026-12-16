@@ -159,7 +159,7 @@ export function graphicRoutes(ctx: Ctx) {
 
   // -- graphics -------------------------------------------------------------
 
-  r.post("/projects/:id/graphics", async (c) => {
+  r.on("POST", ["/projects/:id/graphics", "/projects/:id/graphics/preview"], async (c) => {
     const id = c.req.param("id");
     const attempt = requestAttempt(c.req.raw);
     const project = resolveBranchProject(ctx, id, branchForAttempt(ctx, id, attempt));
@@ -185,7 +185,7 @@ export function graphicRoutes(ctx: Ctx) {
     }
     if (!options) throw badRequest("missing_options", "multipart field `options` is required");
     const waitMs = parseGraphicWaitMs(c.req.query("wait"));
-    const input = { options, html, assets, taskId: attempt?.taskId || undefined };
+    const input = { options, html, assets, previewOnly: c.req.path.endsWith("/preview"), taskId: attempt?.taskId || undefined };
     if (waitMs !== undefined) {
       const outcome = await startGraphicRenderJob(ctx, project, input, c.var.user, check, waitMs, c.req.raw.signal, attempt);
       if (!outcome.done) return c.json(outcome.pending, 202);

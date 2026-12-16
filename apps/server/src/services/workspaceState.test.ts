@@ -83,6 +83,25 @@ it("counts exports through the final save and excludes playback previews and fai
   expect(active()).toBe(0);
 });
 
+it("counts exports from their own index, past every preview a long project has rendered", () => {
+  const { ctx } = workspace;
+  const active = () => computeWorkspaceStateSummary(ctx, project.id).activeExports;
+  const render = Render.parse({ id: "rnd_1", projectId: project.id, version: project.head, key: "final",
+    kind: "export", quality: "delivery", state: "running", progress: 0.3,
+    export: { owner: crypto.randomUUID(), name: "final.mp4", ticket: 1 } });
+  ctx.repos.renders.put(render);
+  ctx.repos.renders.put({ ...render, id: "rnd_other", key: "other", projectId: ctx.repos.projects.insert(createProject("Another")).id });
+  const prepare = vi.spyOn(ctx.db, "prepare");
+  expect(active()).toBe(1);
+  const counts = [...new Set(prepare.mock.calls.map(([sql]) => sql))].filter(sql => /FROM renders\b/.test(sql));
+  prepare.mockRestore();
+  expect(counts.flatMap(sql => (ctx.db.prepare("EXPLAIN QUERY PLAN " + sql).all(project.id) as { detail: string }[]).map(row => row.detail)))
+    .toEqual(["SCAN renders USING INDEX renders_export"]);
+  // A library another build has taken the index out of reads the same.
+  ctx.db.exec("DROP INDEX renders_export");
+  expect(active()).toBe(1);
+});
+
 function stageTwoCalls() {
   const { ctx } = workspace;
   const user = editorUser();
@@ -195,7 +214,7 @@ describe("workspace state and edit control", () => {
     const queued = editTask("Change the ending");
     reads.mockClear();
     expect(summary()).toMatchObject({ counts: { done: 2 }, tasks: { queued: 1 } });
-    expect(reads.mock.calls.map(([, version]) => version)).toEqual([ctx.repos.projects.header(project.id)!.head]);
+    expect(reads).not.toHaveBeenCalled();
     saveTask(ctx, { ...queued, state: "done" });
     const revision = editTask("Change this cut", { branch: "main", threadId: first.threadId, changeId: first.changeId, editIndex: 0 });
     expect(summary().counts).toMatchObject({ done: 1, working: 1 });

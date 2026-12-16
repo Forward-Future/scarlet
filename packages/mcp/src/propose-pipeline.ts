@@ -277,12 +277,18 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     const range = { start: Math.min(...framed.map(f => f.from)), end: Math.max(...framed.map(f => f.to)) };
     const besideReach = besideReachOf(made, framed);
     const perception = getPerception();
+    // Read side by side, and named in one order whichever fails first.
+    const failed = new Map<string, unknown>();
+    const without = (what: string) => (error: unknown) => { failed.set(what, error); return undefined; };
     const [found, moving, beside] = await Promise.all([
-      perception.readingsOn(made, project, range, { wait: 0 }).catch(error => { noteUnmeasured("the passages read aloud from the screen", error); return undefined; }),
-      perception.motionOn(made, project, range, { wait: 0 }).catch(error => { noteUnmeasured("where the picture changes", error); return undefined; }),
+      perception.readingsOn(made, project, range, { wait: 0 }).catch(without("the passages read aloud from the screen")),
+      perception.motionOn(made, project, range, { wait: 0 }).catch(without("where the picture changes")),
       besideReach.sources.length ? perception.besideOn(made, project, besideReach.sources, { start: range.start - BESIDE_MAX, end: range.end + BESIDE_MAX }, 0, besideReach.clocks)
-        .catch(error => { noteUnmeasured("what the screen shows beside the framed stretches", error); return undefined; }) : undefined,
+        .catch(without("what the screen shows beside the framed stretches")) : undefined,
     ]);
+    for (const what of ["what the screen shows beside the framed stretches", "the passages read aloud from the screen", "where the picture changes"]) {
+      if (failed.has(what)) noteUnmeasured(what, failed.get(what));
+    }
     const evidence = !!found?.readings.length || !!moving?.spans.length || !!beside;
     const report = evidence ? framingReport(before, made, project.media, project.settings, found?.readings, moving?.spans, beside?.evidence, smallTextUnder) : framed;
     // The holds where a picture over the recording, such as a camera inset, hides its text or anything else on it, in timeline seconds.

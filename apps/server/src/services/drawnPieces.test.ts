@@ -32,6 +32,7 @@ it("draws a few pieces at once, the ones asked for now before the ones drawn ahe
   await vi.waitFor(() => expect([...g.started].sort()).toEqual(["0", "2"]));
   // Piece 1, asked for now, waits ahead of the pieces drawn ahead.
   expect(pieces.queued).toEqual(["v1:1", "v1:3", "v1:4"]);
+  expect([0, 2, 3, 9].map(i => pieces.begun("v1", i))).toEqual([true, true, false, false]);
   // Piece 4, wanted now, goes ahead of piece 3.
   const a4 = pieces.get("v1", 4, g.draw("4 again"));
   expect(pieces.queued).toEqual(["v1:1", "v1:4", "v1:3"]);

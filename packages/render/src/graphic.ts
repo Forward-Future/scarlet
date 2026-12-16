@@ -12,6 +12,7 @@
  *
  * Chrome is driven over the DevTools protocol on a pipe (`--remote-debugging-pipe`): no port, no extra dependency.
  */
+import { createHash } from "node:crypto";
 import { rename, rm, writeFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import path from "node:path";
@@ -25,6 +26,7 @@ import {
   hasChrome,
   inBrowser,
   openPage,
+  PageError,
   PageStuck,
   withGraphicBrowsers,
   within,
@@ -33,11 +35,11 @@ import {
   type GraphicPageOptions,
 } from "./chromeCdp.js";
 import { AbortError, FFMPEG_BASE_ARGS, even, fnum, logElapsed, logRender, resolveFfmpeg, runCapture } from "./exec.js";
-import { encodeStill, FrameEncoder } from "./graphicEncoder.js";
+import { encodeStill, FrameEncoder, PictureMovie } from "./graphicEncoder.js";
 import { PRORES_INPUT } from "./mediaInput.js";
 import { renderBatch } from "./segmentUtils.js";
 import { pdfPageCount, pdfPages, renderPdfDocument } from "./pdf.js";
-import { pngIsFullyOpaque } from "./png.js";
+import { pngIsFullyOpaque, pngsLookAlike } from "./png.js";
 import { embedCaptureMeta, type CaptureTextBlock } from "./pngMeta.js";
 import { stackPngs } from "./pngStack.js";
 import { isImagePath } from "./probe.js";
@@ -55,6 +57,9 @@ export const GRAPHIC_CODEC_ARGS = [
   // Parallelize slices within a frame. Frame threading keeps one 10-bit alpha picture
   // and the encoder's scratch buffers per core, several GiB per worker at 4K.
   "-c:v", "prores_ks", "-thread_type:v", "slice", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-alpha_bits", "16", "-vendor", "apl0",
+  // The finest quantiser. With alpha, prores_ks allows itself many times the usual bits, so its own search for one
+  // ends here too, after two thirds of the encoding time.
+  "-q:v", "1",
   "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
 ];
 
@@ -465,6 +470,8 @@ async function prepare(browser: Browser, page: CdpPage, stretch?: { hold: Graphi
   }
   return evaluate<{ missing: MissingFont[]; installed: string[] }>(browser, page, PREPARE, "while its fonts and pictures loaded");
 }
+
+const digest = (png: Buffer) => createHash("sha1").update(png).digest("hex");
 
 async function captureFrame(browser: Browser, page: CdpPage): Promise<Buffer> {
   const { data } = await answered(page, browser.send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true, captureBeyondViewport: false, fromSurface: true }, page.sessionId), "while a frame was drawn") as { data: string };
@@ -1556,8 +1563,14 @@ export interface GraphicRenderOptions extends GraphicPageOptions {
    */
   autoFormat?: boolean;
   ffmpegPath?: string;
-  /** Isolated single-tab browsers drawing runs in parallel; default from the CPU count, at most 2. */
+  /** Isolated single-tab browsers that draw it together; default from `room`, at most 12. */
   pages?: number;
+  /**
+   * What the drawing may take of the computer. Default: every core, and a quarter of the memory that is free. A function
+   * is asked again as it draws: with fewer cores, or once memory has run short, the browsers too many leave the rest to
+   * the others.
+   */
+  room?: DrawingRoom | (() => DrawingRoom);
   /**
    * Picture pixels per page pixel. The page is laid out at `width` × `height` and drawn at that size times `scale`,
    * as a browser draws a page on a sharper screen: text, lines and shapes are drawn afresh at the larger size.
@@ -1592,8 +1605,12 @@ export interface GraphicRenderResult {
   elapsedMs: number;
 }
 
-/** A missing font needs an editor decision. These check pictures are never a finished graphic. */
-type GraphicFontChecks = Omit<GraphicRenderResult, "format" | "output"> & { format: "checks"; output: string[] };
+/** A preview or missing font returns pictures only, never a finished graphic. */
+type GraphicChecks = Omit<GraphicRenderResult, "format" | "output"> & {
+  format: "checks";
+  output: string[];
+  layout?: { rootWidth: number; rootHeight: number };
+};
 
 /** How long a failed drawing waits for its other pages to stop and shut their encoders before it says why it failed. */
 const WORKERS_STOP_MS = 5_000;
@@ -1604,11 +1621,34 @@ const WORKERS_STOP_MS = 5_000;
  */
 const FONT_CHECK_MS = 20_000;
 
+/** One picture a browser drew and the frames that show it. */
+interface Shot {
+  start: number;
+  end: number;
+  digest: string;
+  /** Its number in the ProRes movie. */
+  picture?: number;
+}
+
 export interface FrameRun {
   /** First frame of the run. */
   start: number;
-  /** Frame after its last. */
+  /** Frame after its last, brought forward when another browser takes the rest. */
   end: number;
+}
+
+/** A run one browser is drawing, and what it drew. */
+export interface TakenRun extends FrameRun {
+  /** The frame it is on. */
+  at: number;
+  shots: Shot[];
+  /** Its first picture, and the one its browser draws where the next run starts, until the two runs are joined. */
+  first?: Buffer;
+  next?: Buffer;
+  /** It starts on the picture the run before it ends on, so its frames are the ones a single tab would draw. */
+  joined?: boolean;
+  /** Its frames as a movie, for a codec that can't hold a picture without encoding it again. */
+  part?: { file: string; seconds: number };
 }
 
 /** `total` frames as `count` unbroken runs, in order, of lengths that differ by at most one frame. */
@@ -1617,24 +1657,66 @@ export function frameRuns(total: number, count: number): FrameRun[] {
   return Array.from({ length: n }, (_, k) => ({ start: Math.floor(k * total / n), end: Math.floor((k + 1) * total / n) }));
 }
 
+/** Fewer frames than this are drawn sooner by the browser that has them than by one that has to open a page first. */
+const SHARED_FRAMES = 8;
+
+/**
+ * How far apart two browsers' pictures of one frame may be: more than so many of 255 levels in no more than a share of the
+ * pixels. A layer that first shows part-way (`will-change`) can fall on its pixels differently in a page that jumped past
+ * that moment: along the edges of faint words by up to nine levels in one pixel of 2,200, and in an installed Chrome by
+ * up to 56 in 28 of 4K's 8.3 million, which nobody sees. A page that remembers what it drew before differs by far more,
+ * or in far more places.
+ */
+const JOIN_LIMITS = [[4, 1 / 1000], [16, 1 / 100_000], [64, 0]] as const;
+
+/** The next run for a browser with nothing to draw: one nobody has yet, or the later half of the longest that is left. */
+export function takeRun(runs: Array<FrameRun | TakenRun>): TakenRun | undefined {
+  let run = runs.find(r => !("at" in r));
+  if (!run) {
+    const longest = (runs as TakenRun[]).reduce((a, b) => (b.end - b.at > a.end - a.at ? b : a));
+    const left = longest.end - longest.at;
+    if (left < SHARED_FRAMES) return undefined;
+    run = { start: longest.end - Math.floor(left / 2), end: longest.end };
+    longest.end = run.start;
+    runs.splice(runs.indexOf(longest) + 1, 0, run);
+  }
+  return Object.assign(run, { at: run.start, shots: [] });
+}
+
+/** End a run where it is, and leave its other frames as a run for another browser. */
+export function leaveRun(runs: Array<FrameRun | TakenRun>, run: TakenRun) {
+  runs.splice(runs.indexOf(run) + 1, 0, { start: run.at, end: run.end });
+  run.end = run.at;
+}
+
+/** Processor cores, and bytes of memory: none when it is short, and left out while nobody knows. */
+export interface DrawingRoom {
+  cores: number;
+  memory?: number;
+}
+
+/**
+ * How many browsers draw a graphic. Chrome spends most of a frame waiting for its 60 Hz clock, not working, so more of
+ * them finish sooner almost in proportion. With its share of the encoding each takes about two cores and, at 4K, 0.5 GB
+ * for a ProRes movie or 1.5 GB for an H.264 one, where each needs an encoder of its own. With little room a graphic
+ * keeps the two (one on two cores) it had until 2026-12-14: a Mac that was already swapping drew no faster with nine.
+ */
+export function drawingBrowsers(format: "mov" | "mp4", { cores, memory = 0 }: DrawingRoom): number {
+  const [most, gigabytes] = format === "mp4" ? [4, 1.5] : [12, 0.5];
+  return Math.max(Math.min(2, Math.max(1, Math.floor(availableParallelism() / 2))),
+    Math.min(most, Math.floor(cores / 3), Math.floor(memory / (gigabytes * 1024 ** 3))));
+}
+
 /**
  * Join movie parts written with the same settings into `output`, in order, without encoding them again. Each part's
- * length is stated: an MP4 part's own ends where its last frame starts, and its frames would land early. A ProRes
- * single-frame hold chunk repeats `repeat` times via packet copy (zero re-encoding).
+ * length is stated: an MP4 part's own ends where its last frame starts, and its frames would land early.
  */
-async function joinParts(parts: Array<{ file: string; seconds: number; repeat?: number }>, output: string, opts: { ffmpegPath?: string; signal?: AbortSignal }) {
+async function joinParts(parts: Array<{ file: string; seconds: number }>, output: string, opts: { ffmpegPath?: string; signal?: AbortSignal }) {
   const list = replaceExt(output, ".parts.txt");
-  const lines: string[] = [];
-  for (const p of parts) {
-    const entry = `file '${p.file.replace(/'/g, "'\\''")}'\nduration ${p.seconds.toFixed(9)}\n`;
-    const n = Math.max(1, p.repeat ?? 1);
-    for (let i = 0; i < n; i++) lines.push(entry);
-  }
-  await writeFile(list, lines.join(""), { signal: opts.signal });
+  await writeFile(list, parts.map(p => `file '${p.file.replace(/'/g, "'\\''")}'\nduration ${p.seconds.toFixed(9)}\n`).join(""), { signal: opts.signal });
   try {
     await runCapture(resolveFfmpeg(opts.ffmpegPath), [
-      ...FFMPEG_BASE_ARGS, "-y", "-f", "concat", "-safe", "0", "-i", list, "-map", "0:v", "-c", "copy",
-      ...(path.extname(output).toLowerCase() === ".mp4" ? ["-movflags", "+faststart"] : []), output,
+      ...FFMPEG_BASE_ARGS, "-y", "-f", "concat", "-safe", "0", "-i", list, "-map", "0:v", "-c", "copy", "-movflags", "+faststart", output,
     ], { signal: opts.signal });
   } catch (error) {
     await rm(output, { force: true });
@@ -1644,51 +1726,75 @@ async function joinParts(parts: Array<{ file: string; seconds: number; repeat?: 
   }
 }
 
-/** Extra Chrome flags for deterministic multi-layer graphic capture: finish every compositor/raster stage before draw. */
+/**
+ * Extra Chrome flags for deterministic multi-layer graphic capture: finish every compositor/raster stage before draw,
+ * and repaint all of a tile that changes. Repainting just the part that changed left a few pixels of earlier frames
+ * at its edge, so tabs that started on different frames drew the same one differently at 1x (2026-12-14).
+ */
 const GRAPHIC_RENDER_CHROME_ARGS = [
   "--run-all-compositor-stages-before-draw",
   "--disable-new-content-rendering-timeout",
+  "--disable-partial-raster",
 ] as const;
 
+/** A movie seek reads the first frame at or after t. Match it for both kinds of check. */
+export function graphicSampleFrames(times: readonly number[], total: number, fps: number) {
+  return times.map(t => {
+    // Movie seeks use microseconds. Treat times that encode to the same timestamp as
+    // a frame boundary as that exact frame, including fractional rates such as 29.97.
+    const nearest = Math.round(t * fps);
+    const frame = fnum(nearest / fps) === fnum(t) ? nearest : Math.ceil(t * fps);
+    return Math.min(total - 1, Math.max(0, frame));
+  });
+}
+
 class NeedsAlpha extends Error {}
+class NeedsOneTab extends Error {}
 
 /**
  * Draw the page at every frame of `duration`. Writes ProRes 4444 with alpha by default, or with `autoFormat` picks
  * lossless PNG for static pages, visually lossless BT.709 H.264 MP4 (`-crf 10`) for full-screen opaque animations,
  * and ProRes 4444 for animations with transparency.
- * With a missingFontCheckTimes callback, a missing font can return only the requested PNGs alongside
+ * With a checkTimes callback, a preview or missing font can return only the requested PNGs alongside
  * the output path. The caller owns those temporary files and removes them after checking them.
  */
 export function renderGraphic(opts: GraphicRenderOptions): Promise<GraphicRenderResult>;
-export function renderGraphic(opts: GraphicRenderOptions, missingFontCheckTimes: () => readonly number[]): Promise<GraphicRenderResult | GraphicFontChecks>;
-export async function renderGraphic(opts: GraphicRenderOptions, missingFontCheckTimes?: () => readonly number[]): Promise<GraphicRenderResult | GraphicFontChecks> {
+export function renderGraphic(opts: GraphicRenderOptions, checkTimes: () => readonly number[], mode?: "preview"): Promise<GraphicRenderResult | GraphicChecks>;
+export async function renderGraphic(opts: GraphicRenderOptions, checkTimes?: () => readonly number[], mode?: "preview"): Promise<GraphicRenderResult | GraphicChecks> {
+  if (mode === "preview" && !checkTimes) throw new Error("A graphic preview requires sample times.");
   const started = performance.now();
-  let progress = 0;
-  try {
-    return await renderGraphicAttempt({
-      ...opts, onProgress: fraction => { progress = fraction; opts.onProgress?.(fraction); },
-    }, started, true, missingFontCheckTimes);
-  } catch (error) {
-    if (!(error instanceof NeedsAlpha)) throw error;
-    opts.signal?.throwIfAborted();
-    // An opening between samples invalidates the whole MP4. The first attempt has closed its
-    // workers and removed their parts. Redraw once with alpha, keeping progress moving forward.
-    return renderGraphicAttempt({
-      ...opts, onProgress: fraction => opts.onProgress?.(progress + (1 - progress) * fraction),
-    }, started, false, missingFontCheckTimes);
+  let allowMp4 = true, pages = opts.pages, before = 0, progress = 0;
+  for (;;) {
+    try {
+      return await renderGraphicAttempt({
+        ...opts, pages, onProgress: fraction => { progress = before + (1 - before) * fraction; opts.onProgress?.(progress); },
+      }, started, allowMp4, checkTimes, mode);
+    } catch (error) {
+      // An opening between samples invalidates the whole MP4, and a page that draws a frame from what it showed before
+      // invalidates runs drawn on several tabs. The attempt has closed its workers and removed their parts.
+      // Redraw, keeping progress moving forward.
+      if (error instanceof NeedsAlpha) allowMp4 = false;
+      else if (error instanceof NeedsOneTab) {
+        pages = 1;
+        logRender("[graphics] a page that started part-way failed or drew its first frame differently: drawing the whole graphic on one tab");
+      } else throw error;
+      opts.signal?.throwIfAborted();
+      before = progress;
+    }
   }
 }
 
 async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number, allowMp4: boolean,
-  missingFontCheckTimes?: () => readonly number[]): Promise<GraphicRenderResult | GraphicFontChecks> {
+  checkTimes?: () => readonly number[], mode?: "preview"): Promise<GraphicRenderResult | GraphicChecks> {
   const total = Math.max(1, Math.round(opts.duration * opts.fps));
-  // Each worker runs in its own single-tab Chrome process rather than sharing tabs inside one browser: sharing one
-  // chrome-headless-shell across 4 tabs caused bottom scrolling layers to drop out under load (2026-12-02). Two
-  // isolated single-tab browsers are both faster and lighter on memory than four tabs in one browser.
-  const workers = Math.max(1, Math.min(opts.pages ?? Math.min(2, Math.max(1, Math.floor(availableParallelism() / 2))), total));
   const scale = opts.scale && opts.scale > 0 ? opts.scale : 1;
   const pixels = { width: Math.round(opts.width * scale), height: Math.round(opts.height * scale) };
-  return withGraphicBrowsers({ ...opts, extraArgs: GRAPHIC_RENDER_CHROME_ARGS }, async (firstBrowser, url, openBrowser) => {
+  const room = () => typeof opts.room === "function" ? opts.room() : opts.room ?? { cores: availableParallelism(), memory: process.availableMemory() / 4 };
+  const start = room();
+  const [movWorkers, mp4Workers] = (["mov", "mp4"] as const).map(format =>
+    Math.max(1, Math.min(opts.pages ?? drawingBrowsers(format, start), Math.ceil(total / SHARED_FRAMES)))) as [number, number];
+  // Nearly every graphic moves, so the browsers that either format needs start with the first.
+  return withGraphicBrowsers({ ...opts, extraArgs: GRAPHIC_RENDER_CHROME_ARGS, browsers: mode === "preview" ? 1 : mp4Workers }, async (firstBrowser, url, openBrowser) => {
     const size = { width: opts.width, height: opts.height, scale };
     const slots: Array<{ browser: Browser; page: CdpPage }> = [
       { browser: firstBrowser, page: await openGraphicPage(firstBrowser, url, size, opts) },
@@ -1704,6 +1810,34 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
     const frameChecks: FrameChecks | undefined = opts.checkImages || checkLegibility
       ? { images: opts.checkImages, legibility: checkLegibility }
       : undefined;
+    if (mode === "preview" && checkTimes) {
+      // Sample in time order on one page, including any late cues. Return pictures in
+      // request order. The full render still steps through and validates every frame.
+      const layout = await evaluate<{ rootWidth: number; rootHeight: number }>(firstBrowser, slots[0]!.page,
+        "({ rootWidth: document.documentElement.offsetWidth, rootHeight: document.documentElement.offsetHeight })");
+      const requested = graphicSampleFrames(checkTimes(), total, opts.fps);
+      const unique = [...new Set(requested)].sort((a, b) => a - b);
+      const files = new Map<number, string>();
+      try {
+        for (const frame of unique) {
+          opts.signal?.throwIfAborted();
+          const png = await frameAt(firstBrowser, slots[0]!.page, (frame / opts.fps) * 1000, frameChecks);
+          const file = replaceExt(opts.output, `.check-${frame}.png`);
+          files.set(frame, file);
+          await writeFile(file, png, { signal: opts.signal });
+          opts.onProgress?.(files.size / unique.length);
+        }
+        opts.signal?.throwIfAborted();
+        return {
+          format: "checks", layout, output: requested.map(frame => files.get(frame)!), frames: total, drawn: files.size,
+          missingFonts, installedFonts, problems: [...new Set(slots[0]!.page.problems)].slice(0, 10),
+          elapsedMs: Math.round(performance.now() - started),
+        };
+      } catch (error) {
+        await Promise.allSettled([...files.values()].map(file => rm(file, { force: true })));
+        throw error;
+      }
+    }
     const probeProblems: string[] = [];
     let page0Dirty = false;
     // A page with nothing that moves is one picture held for its length: a photo or a title card. Drawing each of its
@@ -1807,36 +1941,33 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
     // Only frame 0 is kept from the probe: drawn first in a fresh tab, it is the frame a run from 0 draws. Any other
     // probe frame came after a jump across the graphic, and Chrome draws a frame from where its tab was left.
     for (const i of [...prefetched.keys()]) if (i !== 0) prefetched.delete(i);
-    const remaining = held ? 0 : total - prefetched.size;
-    if (!held && remaining > 0) {
-      const needed = Math.min(workers, remaining);
-      const openWorkerSlot = async (existingBrowser?: Browser) => {
-        const b = existingBrowser ?? await openBrowser();
-        const page = await openGraphicPage(b, url, size, opts);
-        await prepare(b, page, stretch);
-        return { browser: b, page };
-      };
-      if (page0Dirty) {
-        // The probe tab already sought across the timeline; close it and give every worker a fresh single-tab browser
-        // (reusing the already-warm first browser for worker 0) so no end-of-graphic state leaks into early frames.
-        probeProblems.push(...slots[0]!.page.problems);
-        await closePage(firstBrowser, slots[0]!.page);
-        slots.length = 0;
-        const fresh = await Promise.all(Array.from({ length: needed }, (_, k) => openWorkerSlot(k === 0 ? firstBrowser : undefined)));
-        slots.push(...fresh);
-      } else if (needed > 1) {
-        const more = await Promise.all(Array.from({ length: needed - 1 }, () => openWorkerSlot()));
-        slots.push(...more);
-      }
-    }
+    /**
+     * Draw a page as it loaded, before its first jump. A layer keeps how its pixels fell where Chrome first drew it, and
+     * how far a page got before that jump was chance: two of them then drew one frame a little differently.
+     */
+    const settle = (browser: Browser, page: CdpPage) => captureFrame(browser, page);
+    const openWorkerPage = async (browser: Browser) => {
+      const page = await openGraphicPage(browser, url, size, opts);
+      await prepare(browser, page, stretch);
+      await settle(browser, page);
+      return page;
+    };
+    /** Chrome draws a frame from where its tab was left, so a tab that has been elsewhere in the graphic is replaced. */
+    const renewPage = async (slot: { browser: Browser; page: CdpPage }) => {
+      probeProblems.push(...slot.page.problems);
+      await closePage(slot.browser, slot.page);
+      slot.page = await openWorkerPage(slot.browser);
+    };
 
-    // Each isolated single-tab browser draws one unbroken run of frames into parts of its own, and the parts are
-    // joined in order. Chrome draws a frame from the state its tab was left in, so tabs taking turns frame by frame
-    // drew neighbouring frames from different histories (2026-12-01), and sharing one browser across multiple tabs
-    // dropped scrolling compositor layers under load (2026-12-02).
-    // Static holds skip Chrome capture (when `window.scarletSeek` leaves the DOM/styles unchanged) and, for intra-only
-    // ProRes 4444 `.mov`, encode a single frame once and packet-copy it across the hold via concat, turning 4K
-    // multi-second cards from minutes into seconds with identical frames and alpha.
+    // Each isolated single-tab browser draws an unbroken run of frames on a page of its own. Chrome draws a frame from
+    // the state its tab was left in, so tabs taking turns frame by frame drew neighbouring frames from different
+    // histories (2026-12-01), and sharing one browser across multiple tabs dropped scrolling compositor layers under
+    // load (2026-12-02). Each also draws the frame the next run starts on: the runs are joined only where a fresh page drew
+    // that one the same to the eye, and otherwise the whole movie is drawn again on one tab.
+    // A browser that has finished takes over the end of the longest run left: a hold costs next to nothing to draw, so
+    // equal runs kept most browsers waiting for the one that had all the motion.
+    // Static holds skip Chrome capture (when `window.scarletSeek` leaves the DOM/styles unchanged). ProRes 4444 also
+    // encodes each picture once however long it is held, turning 4K multi-second cards from minutes into seconds.
     let reference: Buffer | undefined;
     let identicalFrames = total > 1;
     let holds: Array<{ start: number; end: number }> | undefined;
@@ -1848,13 +1979,12 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
     const encoding = { fps: opts.fps, ffmpegPath: opts.ffmpegPath, signal: opts.signal, codecArgs };
     if (held) {
       if (format === "mov" && total >= 4) {
-        const holdFile = replaceExt(targetOutput, ".hold0.mov");
+        const movie = await PictureMovie.create(replaceExt(targetOutput, ".pictures"), 1, encoding);
         try {
-          await encodeStill(holdFile, held, encoding);
-          await joinParts([{ file: holdFile, seconds: 1 / opts.fps, repeat: total }], targetOutput, { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
+          await movie.finish(targetOutput, [{ picture: await movie.add(held), frames: total }]);
           opts.onProgress?.(1);
         } finally {
-          await rm(holdFile, { force: true });
+          await movie.discard();
         }
       } else {
         await encodeStill(targetOutput, held, encoding, total, opts.onProgress);
@@ -1863,40 +1993,78 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
     } else {
       // For a font decision keep the movie's probes, independent worker pages and frame checks.
       // Only the requested frames need files. A movie seek reads the first frame at or after t.
-      const samples = missingFonts.length && missingFontCheckTimes
-        ? missingFontCheckTimes().map(t => Math.min(total - 1, Math.max(0, Math.ceil(t * opts.fps - 1e-6))))
+      const samples = missingFonts.length && checkTimes
+        ? graphicSampleFrames(checkTimes(), total, opts.fps)
         : undefined;
       const sampling = performance.now();
+      const late = () => performance.now() - sampling > FONT_CHECK_MS;
       const wanted = new Set(samples);
       const files = new Map<number, string>();
-      const runs = frameRuns(total, slots.length);
-      const ext = path.extname(targetOutput);
       const stop = new AbortController();
       const stopAll = () => stop.abort(opts.signal?.reason);
       opts.signal?.addEventListener("abort", stopAll, { once: true });
-      const done = runs.map(() => 0);
-      const workerParts: Array<Array<{ file: string; seconds: number; repeat?: number }>> = runs.map(() => []);
-      // Keep only the first and last span's PNG per worker so holds that cross worker boundaries merge without buffering the run.
-      const workerSpans: Array<Array<{ startFrame: number; endFrame: number; png?: Buffer }>> = runs.map(() => []);
+      const encOpts = { ...encoding, signal: stop.signal };
+      const workers = format === "mp4" ? mp4Workers : movWorkers;
+      const runs: Array<FrameRun | TakenRun> = frameRuns(total, workers);
+      const reached = (run: FrameRun | TakenRun) => "at" in run ? run.at : run.start;
+      // The checks hear about the frames in order, whichever browser drew them, so what they say about a graphic
+      // doesn't depend on how many there were.
+      const inspected: Array<{ frame: number; tell: () => void }> = [];
+      const checksAt = (frame: number): FrameChecks | undefined => frameChecks && {
+        images: frameChecks.images && ((samples, at) => { inspected.push({ frame, tell: () => frameChecks.images!(samples, at) }); }),
+        legibility: frameChecks.legibility && (sample => { inspected.push({ frame, tell: () => frameChecks.legibility!(sample) }); }),
+      };
+      const report = () => {
+        // Only of frames that stay: past a run that isn't joined yet, one tab may draw them again and differently.
+        let drawnTo = 0;
+        for (const [k, run] of runs.entries()) {
+          if (k && !("joined" in run)) break;
+          drawnTo = reached(run);
+          if (drawnTo < run.end) break;
+        }
+        inspected.sort((a, b) => a.frame - b.frame);
+        while (inspected[0] && inspected[0].frame < drawnTo) inspected.shift()!.tell();
+        opts.onProgress?.(runs.reduce((sum, r) => sum + reached(r) - r.start, 0) / total);
+      };
+      /** Compare the pictures where `run` meets the one before it, once both are drawn. */
+      const join = async (run: TakenRun | undefined) => {
+        const before = run && runs[runs.indexOf(run) - 1] as TakenRun | undefined;
+        if (!before?.next || !run?.first) return;
+        const { next } = before, { first } = run;
+        before.next = run.first = undefined;
+        if (!await pngsLookAlike(next, first, JOIN_LIMITS)) throw new NeedsOneTab();
+        run.joined = true;
+        report();
+      };
+      /** Browsers with a page open that will ask for another run. */
+      const drawing = new Set<number>();
+      /**
+       * Whether browser `k` is one too many by now, with another there to draw what it leaves. The drawing's own memory
+       * isn't free any more, so of that only a shortage counts.
+       */
+      const leaves = (k: number) => {
+        if (opts.pages || k < 1) return false;
+        const { cores, memory } = room();
+        const most = drawingBrowsers(format === "mp4" ? "mp4" : "mov", { cores, memory: memory === 0 ? 0 : Infinity });
+        return k >= most && [...drawing].some(other => other < most);
+      };
       const tempFiles: string[] = [];
-      const drawRun = async (slot: { browser: Browser; page: CdpPage }, run: FrameRun, k: number) => {
-        const advance = (i: number) => {
-          done[k] = i + 1 - run.start;
-          opts.onProgress?.(done.reduce((a, b) => a + b, 0) / total);
-        };
+      let movie: PictureMovie | undefined;
+      const drawRun = async (slot: { browser: Browser; page: CdpPage }, run: TakenRun, k: number) => {
         if (samples) {
           let synced = false;
-          for (let i = run.start; i < run.end; i++) {
+          for (; run.at < run.end; run.at++, report()) {
             stop.signal.throwIfAborted();
+            const i = run.at;
             // Nothing drawn here is added: once going through the whole movie stops being quick, only the frames asked for are drawn.
-            if (!wanted.has(i) && performance.now() - sampling > FONT_CHECK_MS) {
+            if (!wanted.has(i) && late()) {
               identicalFrames = false;
               reference = undefined;
-              advance(i);
+              if (i === run.start) run.joined = true;
               continue;
             }
             const cached = prefetched.get(i);
-            const changed = !cached && await seekFrame(slot.browser, slot.page, (i / opts.fps) * 1000, synced, frameChecks);
+            const changed = !cached && await seekFrame(slot.browser, slot.page, (i / opts.fps) * 1000, synced, checksAt(i));
             if (!cached) synced = true;
             // An unexpected transparent frame restarts the movie with alpha and a fresh frame
             // history. Check changed MP4 frames here too, even if we won't keep their pictures.
@@ -1904,9 +2072,14 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
             // A saved design can report no motion as well as a missing font. Stop comparing
             // as soon as two frames differ, just as in the movie path.
             const compareMotion = identicalFrames && (cached || changed);
-            if (wanted.has(i) || verifyAlpha || compareMotion) {
+            const opening = i > 0 && i === run.start;
+            if (wanted.has(i) || verifyAlpha || compareMotion || opening) {
               const png = cached ?? await captureFrame(slot.browser, slot.page);
               if (!cached) drawn++;
+              if (opening) {
+                run.first = png;
+                await join(run);
+              }
               if (compareMotion) trackIdentical(png);
               if (verifyAlpha && !pngIsFullyOpaque(png)) throw new NeedsAlpha();
               if (wanted.has(i)) {
@@ -1916,116 +2089,133 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
                 files.set(i, file);
               }
             }
-            advance(i);
+          }
+          if (run.end < total) {
+            const after = runs[runs.indexOf(run) + 1] as TakenRun;
+            if (late()) after.joined = true;
+            else {
+              run.next = await frameAt(slot.browser, slot.page, (run.end / opts.fps) * 1000);
+              await join(after);
+            }
           }
           return;
         }
-        const parts = workerParts[k]!;
-        const spans = workerSpans[k]!;
-        let seq = 0;
         let encoder: FrameEncoder | undefined;
-        let encoderFile = "";
-        let encoderFrames = 0;
-        let heldPng: Buffer | undefined;
-        let heldStart = run.start;
-        let heldCount = 0;
+        let shot: Shot | undefined;
+        let shown: Buffer | undefined;
         let pageSynced = false;
-        const encOpts = { ...encoding, signal: stop.signal };
-        const nextFile = () => {
-          const f = replaceExt(targetOutput, `.w${k}.s${seq++}${ext}`);
-          tempFiles.push(f);
-          return f;
-        };
-        const closeEncoder = async () => {
-          if (!encoder) return;
-          const active = encoder;
-          encoder = undefined;
-          await active.close();
-          if (encoderFrames > 0) parts.push({ file: encoderFile, seconds: encoderFrames / opts.fps });
-          encoderFrames = 0;
-        };
-        const flushHeld = async () => {
-          if (!heldPng || !heldCount) return;
-          stop.signal.throwIfAborted();
-          // The probes only predict the format. Verify every distinct picture before dropping alpha.
-          if (format === "mp4" && !pngIsFullyOpaque(heldPng)) throw new NeedsAlpha();
-          const png = heldPng;
-          const startFrame = heldStart;
-          const count = heldCount;
-          heldPng = undefined;
-          heldCount = 0;
-          if (spans.length > 1) spans[spans.length - 1]!.png = undefined;
-          spans.push({ startFrame, endFrame: startFrame + count, png });
-          if (format === "mov" && count >= 4) {
-            await closeEncoder();
-            const holdFile = nextFile();
-            await encodeStill(holdFile, png, encOpts);
-            parts.push({ file: holdFile, seconds: 1 / opts.fps, repeat: count });
-          } else {
-            if (!encoder) {
-              encoderFile = nextFile();
-              encoder = new FrameEncoder(encoderFile, encOpts);
-            }
-            await encoder.write(png, count);
-            encoderFrames += count;
-          }
-          done[k] = (done[k] ?? 0) + count;
-          opts.onProgress?.(done.reduce((a, b) => a + b, 0) / total);
-        };
+        const seek = (i: number, checks?: FrameChecks) =>
+          seekFrame(slot.browser, slot.page, (i / opts.fps) * 1000, pageSynced && shown !== undefined, checks);
         try {
-          for (let i = run.start; i < run.end; i++) {
+          for (; run.at < run.end; run.at++) {
             stop.signal.throwIfAborted();
+            const i = run.at;
+            if (i > run.start && leaves(k)) {
+              leaveRun(runs, run);
+              break;
+            }
             const cached = prefetched.get(i);
-            if (cached) {
-              prefetched.delete(i);
-              trackIdentical(cached);
-              await flushHeld();
-              heldPng = cached;
-              heldStart = i;
-              heldCount = 1;
-              continue;
+            prefetched.delete(i);
+            const changed = cached !== undefined || await seek(i, checksAt(i));
+            if (!cached) pageSynced = true;
+            if (changed || !shot) {
+              const png = cached ?? await captureFrame(slot.browser, slot.page);
+              if (!cached) drawn++;
+              trackIdentical(png);
+              if (!shot || !shown?.equals(png)) {
+                // The probes only predict the format. Verify every distinct picture before dropping alpha.
+                if (format === "mp4" && !pngIsFullyOpaque(png)) throw new NeedsAlpha();
+                shown = png;
+                shot = { start: i, end: i, digest: digest(png), picture: await movie?.add(png) };
+                run.shots.push(shot);
+                if (i && i === run.start) {
+                  run.first = png;
+                  await join(run);
+                }
+                report();
+              }
             }
-            const changed = await seekFrame(slot.browser, slot.page, (i / opts.fps) * 1000, pageSynced && heldPng !== undefined, frameChecks);
-            pageSynced = true;
-            if (!changed && heldPng !== undefined) {
-              heldCount++;
-              continue;
-            }
-            const png = await captureFrame(slot.browser, slot.page);
-            drawn++;
-            trackIdentical(png);
-            if (heldPng && png.equals(heldPng)) {
-              heldCount++;
-            } else {
-              await flushHeld();
-              heldPng = png;
-              heldStart = i;
-              heldCount = 1;
+            shot.end = i + 1;
+            if (!movie) {
+              if (!encoder) {
+                run.part = { file: replaceExt(targetOutput, `.s${i}${path.extname(targetOutput)}`), seconds: 0 };
+                tempFiles.push(run.part.file);
+                encoder = new FrameEncoder(run.part.file, encOpts);
+              }
+              await encoder.write(shown!, 1);
             }
           }
-          await flushHeld();
-          await closeEncoder();
+          if (run.end < total) {
+            run.next = await seek(run.end) ? await captureFrame(slot.browser, slot.page) : shown!;
+            await join(runs[runs.indexOf(run) + 1] as TakenRun);
+          }
+          await encoder?.close();
+          if (run.part) run.part.seconds = (run.end - run.start) / opts.fps;
+          report();
         } catch (error) {
-          if (encoder) await encoder.abort();
+          await encoder?.abort();
           throw error;
         }
       };
+      let noneLeft = () => {};
+      const allTaken = new Promise<undefined>(resolve => { noneLeft = () => resolve(undefined); });
+      /** One browser's part of the work, for as long as there is a run to take. */
+      const work = async (k: number) => {
+        let slot = k ? undefined : slots[0]!;
+        if (!slot) {
+          const open = async () => {
+            const browser = await openBrowser();
+            return { browser, page: await openWorkerPage(browser) };
+          };
+          // The others can draw it all without one that doesn't start or load the page, or does so too late.
+          slot = await Promise.race([open().catch(() => undefined), allTaken]);
+          stop.signal.throwIfAborted();
+          if (!slot) return;
+          slots.push(slot);
+        } else if (page0Dirty && prefetched.size < total) {
+          // The probe tab already sought across the timeline: no end-of-graphic state may leak into early frames.
+          await renewPage(slot);
+        } else if (!page0Dirty) {
+          await settle(slot.browser, slot.page);
+        }
+        drawing.add(k);
+        try {
+          for (let again = false; ; again = true) {
+            if (leaves(k)) return await slot.browser.close();
+            const run = takeRun(runs);
+            if (!run) break;
+            if (again) await renewPage(slot);
+            await drawRun(slot, run, k).catch((error: unknown) => {
+              // A page that leans on an earlier frame can break where it starts part-way. One tab draws it, or says what's wrong.
+              throw run.start > 0 && error instanceof PageError ? new NeedsOneTab() : error;
+            });
+          }
+        } finally {
+          drawing.delete(k);
+        }
+        noneLeft();
+      };
       try {
+        if (format === "mov" && !samples) {
+          movie = await PictureMovie.create(replaceExt(targetOutput, ".pictures"), Math.min(workers, Math.max(2, Math.ceil(workers / 2))), encOpts);
+        }
         // The first page to fail stops the others, whose encoders are shut before the parts are removed below: on Windows
         // a part ffmpeg still holds can't be removed. A page still busy in Chrome holds that failure back only briefly.
         let failure: { error: unknown } | undefined;
         let failed = () => {};
         const stopped = new Promise<void>(resolve => { failed = resolve; });
-        const settled = Promise.allSettled(runs.map((run, k) => drawRun(slots[k]!, run, k).catch((error: unknown) => {
+        const settled = Promise.allSettled(Array.from({ length: workers }, (_, k) => work(k).catch((error: unknown) => {
           failure ??= { error };
           stop.abort(error);
           failed();
+          noneLeft();
           throw error;
         })));
         let grace: ReturnType<typeof setTimeout> | undefined;
         await Promise.race([settled, stopped.then(() => Promise.race([settled, new Promise<void>(resolve => { grace = setTimeout(resolve, WORKERS_STOP_MS); })]))]);
         clearTimeout(grace);
         if (failure) throw failure.error;
+        const taken = runs as TakenRun[];
         if (samples) {
           // Only a completed check transfers its pictures to the caller. Validation errors,
           // cancellation and alpha retries clean up everything this attempt started writing.
@@ -2042,26 +2232,17 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
           targetOutput = replaceExt(opts.output, ".png");
           await writeFile(targetOutput, reference, { signal: opts.signal });
         } else {
-          const mergedSpans: Array<{ startFrame: number; endFrame: number; png?: Buffer }> = [];
-          for (const span of workerSpans.flat()) {
-            const prev = mergedSpans.at(-1);
-            if (prev && prev.endFrame === span.startFrame && prev.png && span.png && prev.png.equals(span.png)) {
-              prev.endFrame = span.endFrame;
-              prev.png = span.png;
-            } else {
-              mergedSpans.push({ ...span });
-            }
+          const shots: Shot[] = [];
+          for (const shot of taken.flatMap(run => run.shots)) {
+            const last = shots.at(-1);
+            if (last?.digest === shot.digest) last.end = shot.end;
+            else shots.push(shot);
           }
-          const longHolds = mergedSpans
-            .filter(s => s.endFrame - s.startFrame >= 4)
-            .map(s => ({ start: s.startFrame / opts.fps, end: s.endFrame / opts.fps }));
+          const longHolds = shots.filter(s => s.end - s.start >= 4).map(s => ({ start: s.start / opts.fps, end: s.end / opts.fps }));
           if (longHolds.length) holds = longHolds;
-          const allParts = workerParts.flat();
-          if (allParts.length === 1 && !allParts[0]!.repeat) {
-            await rename(allParts[0]!.file, targetOutput);
-          } else {
-            await joinParts(allParts, targetOutput, { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
-          }
+          if (movie) await movie.finish(targetOutput, shots.map(s => ({ picture: s.picture!, frames: s.end - s.start })));
+          else if (taken.length === 1) await rename(taken[0]!.part!.file, targetOutput);
+          else await joinParts(taken.map(r => r.part!), targetOutput, { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
         }
       } catch (error) {
         // A format retry occurs before assembly, so no final MP4 belongs to this attempt.
@@ -2069,6 +2250,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
         throw error;
       } finally {
         opts.signal?.removeEventListener("abort", stopAll);
+        await movie?.discard();
         // A part left behind is only a temporary file: it never takes the place of the drawing's own result or error.
         await Promise.all(tempFiles.map(file => rm(file, { force: true, maxRetries: 5, retryDelay: 100 })
           .catch((error: unknown) => logRender(() => `[graphics] couldn't remove ${path.basename(file)}: ${error instanceof Error ? error.message : String(error)}`))));
@@ -2160,6 +2342,8 @@ export interface PageCapture {
   background?: "light" | "dark";
   /** Links to X posts found on the page. Leads only, not fetched or verified. */
   postLinks?: string[];
+  /** Something the page asked for hadn't come, and nothing had for `PAGE_LOAD_GRACE_MS`. */
+  stillLoading?: true;
   /** The page's headings and the part of the picture each sits in, as fractions of it. */
   headings: Array<{ text: string; box: { left: number; top: number; right: number; bottom: number } }>;
   /** Each occurrence has one box per line, and `edges` the rows between the lines round it, all in fractions of the saved picture. */
@@ -2415,6 +2599,15 @@ export const MAX_PAGE_CAPTURE_HEIGHT = 60_000;
 export const PAGE_CAPTURE_PIECE_HEIGHT = 8192;
 
 /**
+ * How long a page on the web is waited for when nothing more of it comes, once its document has been read. Of 88 pages an
+ * editor's runs captured in five days to 2026-12-14, 8 hadn't finished at 30 s and gave no picture; the rest took 10 s or
+ * less, two aside.
+ */
+export const PAGE_LOAD_GRACE_MS = 8_000;
+/** How long each step of taking a page's picture may take. One whose script never rests answers nothing. */
+const PAGE_STEP_MS = 60_000;
+
+/**
  * Open a page on the web in headless Chrome and take its picture: the window, or the whole page down to its end. The
  * page gets a moment after it loads for what it draws late (fonts, embeds), and keeps its own background. With
  * `scale`, the page lays out at the window's size and draws `scale` pixels per CSS pixel (4 over 1920 × 1080 is 8K).
@@ -2434,14 +2627,16 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       ...opts,
       ...(proxy && { extraArgs: [`--proxy-server=${proxy.url}`, "--proxy-bypass-list=<-loopback>"] }),
     }, async browser => {
-      const page = await openPage(browser, opts.url, { width: opts.width, height: opts.height, scale }, opts.signal, { allowRequest, ...(opts.colorScheme && { colorScheme: opts.colorScheme }) })
+      const page = await openPage(browser, opts.url, { width: opts.width, height: opts.height, scale }, opts.signal,
+        { allowRequest, loadGraceMs: PAGE_LOAD_GRACE_MS, answerMs: 0, ...(opts.colorScheme && { colorScheme: opts.colorScheme }) })
         .catch((error: Error) => { throw error instanceof AbortError ? error : new Error(error.message.replace(/the graphic's page/gi, "the page")); });
-      await browser.send("Emulation.setDefaultBackgroundColorOverride", {}, page.sessionId);
+      const step = <T>(work: Promise<T>) => within(work, PAGE_STEP_MS, "The page stopped responding while its picture was taken.", opts.signal);
+      await step(browser.send("Emulation.setDefaultBackgroundColorOverride", {}, page.sessionId));
       await within(new Promise(resolve => setTimeout(resolve, 1500)), 5000, "", opts.signal);
-      const facts = await evaluate<{ title: string; url: string; text: string; height: number; postLinks: string[]; background?: PageCapture["background"];
+      const facts = await step(evaluate<{ title: string; url: string; text: string; height: number; postLinks: string[]; background?: PageCapture["background"];
         typography?: PageCaptureTypography;
         blocks?: Array<{ left: number; top: number; right: number; bottom: number; fs: number; chars: number; heading?: boolean }>;
-        headings: Array<{ text: string; left: number; top: number; right: number; bottom: number }> }>(browser, page, PAGE_FACTS);
+        headings: Array<{ text: string; left: number; top: number; right: number; bottom: number }> }>(browser, page, PAGE_FACTS));
       const wanted = opts.fullPage ? Math.max(opts.height, Math.min(Math.ceil(facts.height), opts.maxHeight ?? 12_000)) : opts.height;
       // A whole page too long for one picture at this scale is drawn a little less sharp, in quarter steps, rather
       // than cut short, when the caller left the choice to fit it.
@@ -2450,7 +2645,7 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
         const fit = Math.max(1, Math.floor(4 * Math.min(scale, Math.sqrt(MAX_PAGE_CAPTURE_PIXELS / (opts.width * wanted)), MAX_PAGE_CAPTURE_HEIGHT / wanted)) / 4);
         if (fit < scale) {
           used = fit;
-          await browser.send("Emulation.setDeviceMetricsOverride", { width: opts.width, height: opts.height, deviceScaleFactor: used, mobile: false }, page.sessionId);
+          await step(browser.send("Emulation.setDeviceMetricsOverride", { width: opts.width, height: opts.height, deviceScaleFactor: used, mobile: false }, page.sessionId));
           await within(new Promise(resolve => setTimeout(resolve, 500)), 5000, "", opts.signal);
         }
       }
@@ -2458,19 +2653,19 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       const longest = Math.floor(Math.min(MAX_PAGE_CAPTURE_PIXELS / (opts.width * used * used), MAX_PAGE_CAPTURE_HEIGHT / used));
       const height = opts.fullPage ? Math.max(opts.height, Math.min(wanted, longest)) : opts.height;
       const quotes = opts.locate?.length
-        ? await evaluate<PageCapture["quotes"]>(browser, page, `(${QUOTE_BOXES})(${JSON.stringify(opts.locate)}, ${opts.width}, ${height})`)
+        ? await step(evaluate<PageCapture["quotes"]>(browser, page, `(${QUOTE_BOXES})(${JSON.stringify(opts.locate)}, ${opts.width}, ${height})`))
         : undefined;
-      const shoot = async (top: number, tall: number) => Buffer.from((await browser.send("Page.captureScreenshot", { format: "png",
-        captureBeyondViewport: !!opts.fullPage, clip: { x: 0, y: top, width: opts.width, height: tall, scale: 1 } }, page.sessionId) as { data: string }).data, "base64");
+      const shoot = async (top: number, tall: number) => Buffer.from((await step(browser.send("Page.captureScreenshot", { format: "png",
+        captureBeyondViewport: !!opts.fullPage, clip: { x: 0, y: top, width: opts.width, height: tall, scale: 1 } }, page.sessionId)) as { data: string }).data, "base64");
       let png: Buffer;
       if (height * used <= PAGE_CAPTURE_PIECE_HEIGHT) png = await shoot(0, height);
       else {
         // Each piece a whole number of CSS pixels that is a whole number of the picture's, at any scale in quarter steps.
-        const step = Math.max(4, Math.floor(PAGE_CAPTURE_PIECE_HEIGHT / used / 4) * 4);
+        const tall = Math.max(4, Math.floor(PAGE_CAPTURE_PIECE_HEIGHT / used / 4) * 4);
         const pieces: Buffer[] = [];
-        for (let top = 0; top < height; top += step) {
+        for (let top = 0; top < height; top += tall) {
           opts.signal?.throwIfAborted();
-          pieces.push(await shoot(top, Math.min(step, height - top)));
+          pieces.push(await shoot(top, Math.min(tall, height - top)));
         }
         png = await stackPngs(pieces);
       }
@@ -2502,7 +2697,7 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       const drawn = png.length >= 24 ? { width: png.readUInt32BE(16), height: png.readUInt32BE(20) } : undefined;
       return { png, title: facts.title, url: facts.url, text: facts.text, ...(quotes && { quotes }),
         ...(facts.background && { background: facts.background }),
-        ...(facts.postLinks.length && { postLinks: facts.postLinks }),
+        ...(facts.postLinks.length && { postLinks: facts.postLinks }), ...(page.stillLoading && { stillLoading: true }),
         width: drawn?.width ?? Math.round(opts.width * used), height: drawn?.height ?? Math.round(height * used),
         cssWidth: opts.width, scale: used, ...(facts.typography && { typography: facts.typography }), headings };
     });
@@ -2525,13 +2720,13 @@ export interface GraphicCoverage {
   alphaShare?: number;
 }
 
-/** A check needs only one picture from a rendered PNG, ProRes MOV or H.264 MP4. */
 /**
- * A movie's clock rounds each frame's time, so its last frame can sit a hair before the time asked for, and a seek past
- * it reads nothing: 9 of 34 cards on one edit counted as faded out while they were still up at full strength, each
- * reported as a card to draw again (2026-12-14).
+ * A movie's clock rounds each frame's time, a QuickTime one of 600 ticks a second by up to 0.83 ms, so its last frame can
+ * sit a hair before the time asked for, and a seek past it reads nothing: 9 of 34 cards on one edit counted as faded out
+ * while they were still up at full strength, each reported as a card to draw again (2026-12-14).
  */
-const SEEK_EARLY = 0.005;
+const SEEK_EARLY = 0.0009;
+/** A check needs only one picture from a rendered PNG, ProRes MOV or H.264 MP4. */
 function graphicCheckInput(file: string, time?: number) {
   if (time === undefined) return ["-i", file];
   const decode = path.extname(file).toLowerCase() === ".mov" ? PRORES_INPUT : ["-threads:v", "4"];

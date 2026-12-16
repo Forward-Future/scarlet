@@ -11,7 +11,7 @@ import type { Ctx } from "../context.js";
 import { audioWorker } from "../transcribe/audioWorker.js";
 import { LocalWhisperModel } from "../transcribe/localModel.js";
 import { SCREEN_TEXT_MODELS, type ScreenLine } from "../transcribe/screenTextModel.js";
-import { pictureGrid, pictureReader, r3, readingFrameSize, readingIdentity, withFrames, type VideoMedia } from "./pictureReading.js";
+import { pictureGrid, pictureReader, r3, readingFrameSize, readingIdentity, withFrames, type ReadingTurn, type VideoMedia } from "./pictureReading.js";
 
 /** Bump when the reading changes: the models, the sampling or how lines become spans. Kept readings are read again. */
 const SCREEN_TEXT_VERSION = 3;
@@ -35,17 +35,29 @@ export function pictureChanged(before: Float32Array, after: Float32Array) {
 
 const plain = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
-/** How alike two readings are, 0..1: one minus their edit distance over the longer one's length. */
-function likeness(a: string, b: string) {
-  if (a === b) return 1;
-  if (!a || !b) return 0;
-  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+/** The two rows of distances `alike` works in, kept: comparing the lines of a busy screen would leave thousands to clear away. */
+const rows: [Uint8Array, Uint8Array] = [new Uint8Array(201), new Uint8Array(201)];
+
+/** Whether two readings of up to 200 letters are the same but for a letter or two: at least 80% alike, one minus their edit distance over the longer one's length. */
+function alike(a: string, b: string) {
+  if (a === b) return true;
+  const longer = Math.max(a.length, b.length), far = (distance: number) => 1 - distance / longer < 0.8;
+  // The distance is never less than the difference in length, nor than the least in any row, so most pairs are told apart early.
+  if (!a || !b || far(Math.abs(a.length - b.length))) return false;
+  let [prev, next] = rows;
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
   for (let i = 1; i <= a.length; i++) {
-    const next = [i];
-    for (let j = 1; j <= b.length; j++) next[j] = Math.min(prev[j]! + 1, next[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
-    prev = next;
+    const letter = a.charCodeAt(i - 1);
+    let least = next[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const distance = Math.min(prev[j]! + 1, next[j - 1]! + 1, prev[j - 1]! + (letter === b.charCodeAt(j - 1) ? 0 : 1));
+      next[j] = distance;
+      if (distance < least) least = distance;
+    }
+    if (far(least)) return false;
+    [prev, next] = [next, prev];
   }
-  return 1 - prev[b.length]! / Math.max(a.length, b.length);
+  return !far(prev[b.length]!);
 }
 
 function boxOverlap(a: ScreenTextSpan["box"], b: ScreenTextSpan["box"]) {
@@ -65,7 +77,7 @@ export function sameLine(a: Pick<ScreenTextSpan, "text" | "box">, b: Pick<Screen
   const x = plain(a.text), y = plain(b.text);
   if (!x || !y) return false;
   const short = x.length <= y.length ? x : y, long = short === x ? y : x;
-  return x === y || (short.length >= 4 && long.includes(short)) || likeness(x.slice(0, 200), y.slice(0, 200)) >= 0.8;
+  return x === y || (short.length >= 4 && long.includes(short)) || alike(x.slice(0, 200), y.slice(0, 200));
 }
 
 /** Keep the fuller, surer reading of a line seen twice, and the box that holds both. */
@@ -106,14 +118,34 @@ export function spansFromFrames(frames: ReadonlyArray<{ at: number; lines: reado
 /** Spans of neighbouring windows, with a line that runs across the boundary made one. */
 export function joinSpans(spans: readonly ScreenTextSpan[]): ScreenTextSpan[] {
   const out: ScreenTextSpan[] = [];
+  // Which of `out` end in each millisecond: a span can only carry on one that ends where it starts. Held against every
+  // span before it instead, the 24,000 spans of a 48-minute screen recording kept the engine from answering anything
+  // else for 0.6 to 1.6 s each time they were asked for (2026-12-14).
+  const ending = new Map<number, Set<number>>();
+  const endsAt = (end: number) => Math.floor(end * 1000);
+  const note = (index: number) => {
+    const at = endsAt(out[index]!.end), there = ending.get(at);
+    if (there) there.add(index);
+    else ending.set(at, new Set([index]));
+  };
   for (const span of [...spans].sort((a, b) => a.start - b.start)) {
-    const before = out.find(o => Math.abs(o.end - span.start) < 1e-6 && sameLine(o, span));
+    // The first of them in `out`, whichever ended there last.
+    let first = Infinity;
+    for (let at = endsAt(span.start) - 1, i = 0; i < 3; at++, i++) {
+      for (const index of ending.get(at) ?? []) {
+        if (index < first && Math.abs(out[index]!.end - span.start) < 1e-6 && sameLine(out[index]!, span)) first = index;
+      }
+    }
+    const before = out[first];
     if (before) {
+      ending.get(endsAt(before.end))!.delete(first);
       before.end = span.end;
       absorb(before, span);
+      note(first);
       continue;
     }
     out.push({ ...span, box: [...span.box] as ScreenTextSpan["box"] });
+    note(out.length - 1);
   }
   return out.sort((a, b) => a.start - b.start || a.box[1] - b.box[1] || a.box[0] - b.box[0]);
 }
@@ -148,11 +180,11 @@ const identity = screenTextIdentity;
  * reader ten at a time while the rest decode. Ten seconds to a decode took six seeks a window, and each seek decodes
  * up to the distance between keyframes again (withFrames).
  */
-async function readWindow(ctx: Ctx, media: VideoMedia, file: string, { start, end, unasked }: { start: number; end: number; unasked?: boolean }, signal: AbortSignal): Promise<ScreenTextSpan[]> {
+async function readWindow(ctx: Ctx, media: VideoMedia, file: string, { start, end, unasked, turn }: { start: number; end: number; unasked?: boolean; turn?: ReadingTurn }, signal: AbortSignal): Promise<ScreenTextSpan[]> {
   const { width, height } = await readingFrameSize(media, file);
   const [finder, reader, letters] = await screenTextModels(ctx, signal);
   let last: Float32Array | undefined;
-  const read = await withFrames(ctx, media, file, "screen-text", { start, end, fps: SCREEN_TEXT_FPS, width, height, signal, batch: BATCH_FRAMES, background: unasked }, (_, rgb) => {
+  const read = await withFrames(ctx, media, file, "screen-text", { start, end, fps: SCREEN_TEXT_FPS, width, height, signal, batch: BATCH_FRAMES, background: unasked, turn }, (_, rgb) => {
     const grid = pictureGrid(rgb, width, height);
     if (last && !pictureChanged(last, grid)) return false;
     last = grid;

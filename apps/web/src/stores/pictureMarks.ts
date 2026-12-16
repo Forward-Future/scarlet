@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { PictureMarks, PictureMarkKind, type PictureMark } from "@scarlet/shared";
 import { ProjectSettings } from "@scarlet/timeline";
-import { readDraftParts, saveDraftParts } from "./draftParts";
+import { draftsByComputer, readDraftParts, saveDraftParts } from "./draftParts";
 import { appLog } from "../lib/appLog";
 
 /** The frame the editor marked: where it is in the video, and their marks on it, in fractions of the frame. */
@@ -125,4 +125,11 @@ usePictureMarksStore.subscribe((state, previous) => {
     saved[id] = { time, version, mediaId, format, review, marks };
   }
   saveDraftParts("marks", saved);
+});
+draftsByComputer<Pick<PictureMarksState, "byProject" | "past">>({
+  now: () => {
+    const { byProject, past } = usePictureMarksStore.getState();
+    return { byProject, past };
+  },
+  show: left => usePictureMarksStore.setState({ marking: null, ...(left ?? { byProject: savedMarks(), past: {} }) }),
 });

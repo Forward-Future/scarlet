@@ -1,6 +1,8 @@
 import { betterVideoFormat, hasInitialTimeline, ProjectSettings, videoFormat, type MediaAsset, type Project } from "@scarlet/timeline";
 import { useProjectStore } from "../stores/project";
-import { engineUnavailable, errorMessage } from "./client";
+import { api, engineUnavailable, errorMessage } from "./client";
+import { projectDevice } from "./deviceScope";
+import { trackSave } from "./pendingSaves";
 import { clearSetsFormat, pendingImports } from "./pendingImports";
 
 type Snapshot = Pick<Project, "id" | "settings" | "head">;
@@ -18,6 +20,8 @@ export interface FormatMatch {
 
 function matcher(project: Snapshot, quiet: boolean): FormatMatch {
   let best: Format | undefined;
+  // The last file can arrive while a tab shows another computer's project. The format is still this one's.
+  const client = api, computer = projectDevice();
   const add = (media: MediaAsset) => {
     const format = videoFormat(media);
     if (format && (!best || betterVideoFormat(best, format))) best = format;
@@ -27,13 +31,14 @@ function matcher(project: Snapshot, quiet: boolean): FormatMatch {
     async settle() {
       let transient = false;
       try {
-        if (best) await useProjectStore.getState().updateProject({ settings: best, expectedFormat: { settings: project.settings, head: project.head } }, project.id);
+        const format = best && { settings: best, expectedFormat: { settings: project.settings, head: project.head } };
+        if (format) await (client === api ? useProjectStore.getState().updateProject(format, project.id) : trackSave(client.updateProject(project.id, format)));
       } catch (error) {
         transient = engineUnavailable(error);
         if (!quiet) throw new Error(`Couldn’t set the project’s format from its videos: ${errorMessage(error)}`);
       } finally {
         // Keep the first-file marks if the engine dropped out mid-settle so reconnect/relaunch retries setting the format.
-        if (!transient) clearSetsFormat(project.id);
+        if (!transient) clearSetsFormat(project.id, computer);
       }
     },
   };

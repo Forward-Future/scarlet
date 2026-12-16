@@ -788,8 +788,11 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
   }
 
   for (const def of captured) {
-    const inputSchema = unsharedShape(def.shape);
-    toolParameters.set(def.name, z.object(inputSchema));
+    const shape = unsharedShape(def.shape);
+    // The SDK normally drops unrecognized keys. Never turn a draft from a stale
+    // tool listing into a save when this session does not offer layout previews.
+    const inputSchema = def.name === "graphic_render" && !("previewOnly" in shape) ? z.object(shape).strict() : shape;
+    toolParameters.set(def.name, inputSchema instanceof z.ZodObject ? inputSchema : z.object(shape));
     const alwaysLoad = ALWAYS_LOADED_TOOLS.has(def.name) || FEW_TOOL_TASKS.has(ctx.task?.kind ?? "");
     const description = allowProjectSwitch && def.name === "project_get"
       ? `${def.description} In standalone MCP sessions, refreshes to the latest project when following latest; use project_list and project_select to view or switch projects.`

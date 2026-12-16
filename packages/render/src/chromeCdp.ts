@@ -25,6 +25,10 @@ const PAGE_LOAD_MS = 30_000;
 /** How long an open page has to answer one request. A first frame with several 4K pictures is slow on a busy computer,
  * but never this slow: past it, the page's script is waiting for something that won't come. */
 const PAGE_ANSWER_MS = 60_000;
+/** What a page waits for before it says it has loaded, as Chrome names it. A video that plays on is not among them. */
+const PAGE_PARTS = new Set<unknown>(["Document", "Stylesheet", "Script", "Image", "Font"]);
+/** Whether Chrome draws the page within two seconds. */
+const DRAWS_AGAIN = "new Promise(done => { requestAnimationFrame(() => done(true)); setTimeout(done, 2000, false); })";
 
 /** `work`, unless `ms` pass first (an error saying `message`) or `signal` aborts. Leaves no timer or listener behind. */
 export async function within<T>(work: Promise<T>, ms: number, message: string | (() => Error), signal?: AbortSignal): Promise<T> {
@@ -118,6 +122,8 @@ export interface CdpPage {
   problems: string[];
   /** Milliseconds it has to answer one request. Zero when the caller times its own. */
   answerMs?: number;
+  /** Something it asked for was still loading when it was taken as it stood (`loadGraceMs`). */
+  stillLoading?: true;
   dispose?: () => void;
 }
 
@@ -283,7 +289,13 @@ export async function openPage(
   url: string,
   size: { width: number; height: number; scale: number },
   signal?: AbortSignal,
-  opts?: { beforeNavigateScript?: string; allowRequest?: (url: string) => boolean | Promise<boolean>; newWindow?: boolean; pauseAnimations?: boolean; colorScheme?: "light" | "dark"; answerMs?: number },
+  opts?: { beforeNavigateScript?: string; allowRequest?: (url: string) => boolean | Promise<boolean>; newWindow?: boolean; pauseAnimations?: boolean; colorScheme?: "light" | "dark"; answerMs?: number;
+    /**
+     * Take the page as it stands once its document is read and nothing more of it has come for this long, or after 30 s
+     * in all. For a page from the web, where something it asks for may never finish: a graphic drawn before its own
+     * files have loaded would be wrong, so without this it fails.
+     */
+    loadGraceMs?: number },
 ): Promise<CdpPage> {
   const { targetId } = await browser.send("Target.createTarget", {
     url: "about:blank",
@@ -293,10 +305,13 @@ export async function openPage(
   const problems: string[] = [];
   const note = (line: string) => { if (problems.length < 10 && !problems.includes(line)) problems.push(line.slice(0, 300)); };
   // The load of the navigation started below, by its loader: the first page, about:blank, may still report its own.
-  const loads = new Set<string>();
+  const loads = new Set<string>(), reads = new Set<string>();
   let loaderId: string | undefined;
-  let loaded: () => void = () => undefined;
-  const load = new Promise<void>(resolve => { loaded = resolve; });
+  let loaded: () => void = () => undefined, read: () => void = () => undefined;
+  // What the page itself is made of. A script that asks its server for news again and again would never be done.
+  const parts = new Set<unknown>();
+  let heardAt = 0;
+  const load = new Promise<void>(resolve => { loaded = resolve; }), document = new Promise<void>(resolve => { read = resolve; });
   const unlisten = browser.on(m => {
     if (m.sessionId !== sessionId) return;
     if (m.method === "Fetch.requestPaused" && opts?.allowRequest) {
@@ -314,10 +329,17 @@ export async function openPage(
       }
       return;
     }
-    if (m.method === "Page.lifecycleEvent" && m.params?.name === "load" && typeof m.params.loaderId === "string") {
-      loads.add(m.params.loaderId);
-      if (m.params.loaderId === loaderId) loaded();
+    if (m.method === "Page.lifecycleEvent" && (m.params?.name === "load" || m.params?.name === "DOMContentLoaded") && typeof m.params.loaderId === "string") {
+      const [seen, reached] = m.params.name === "load" ? [loads, loaded] : [reads, read];
+      seen.add(m.params.loaderId);
+      if (m.params.loaderId === loaderId) reached();
     }
+    else if (m.method === "Network.responseReceived" || m.method === "Network.dataReceived") {
+      if (PAGE_PARTS.has(m.params?.type)) parts.add(m.params?.requestId);
+      if (parts.has(m.params?.requestId)) heardAt = performance.now();
+    }
+    // Nobody is here to answer an alert, and the page does nothing until somebody has.
+    else if (m.method === "Page.javascriptDialogOpening") void browser.send("Page.handleJavaScriptDialog", { accept: false }, sessionId).catch(() => undefined);
     else if (m.method === "Runtime.exceptionThrown") {
       const details = m.params?.exceptionDetails as { text?: string; exception?: { description?: string } } | undefined;
       note(`Script error: ${details?.exception?.description?.split("\n")[0] ?? details?.text ?? "unknown"}`);
@@ -338,17 +360,40 @@ export async function openPage(
       ...(opts?.colorScheme ? [browser.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: opts.colorScheme }] }, sessionId)] : []),
       ...(opts?.pauseAnimations ? [browser.send("Animation.setPlaybackRate", { playbackRate: 0 }, sessionId)] : []),
       ...(opts?.allowRequest ? [browser.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] }, sessionId)] : []),
+      ...(opts?.loadGraceMs !== undefined ? [browser.send("Network.enable", {}, sessionId)] : []),
       ...(opts?.beforeNavigateScript ? [browser.send("Page.addScriptToEvaluateOnNewDocument", { source: opts.beforeNavigateScript }, sessionId)] : []),
     ]);
     signal?.throwIfAborted();
+    const asked = performance.now();
     const navigated = await within(browser.send("Page.navigate", { url }, sessionId), PAGE_LOAD_MS,
       "The graphic's page didn't finish loading within 30 s.", signal) as { errorText?: string; loaderId?: string };
     if (navigated.errorText) throw new Error(`Chrome couldn't open the graphic's page: ${navigated.errorText}`);
     loaderId = navigated.loaderId;
     if (!loaderId || loads.has(loaderId)) loaded();
+    if (loaderId && reads.has(loaderId)) read();
     // Chrome exiting or a stop ends the wait at once, with its own reason.
-    await within(Promise.race([load, browser.gone]), PAGE_LOAD_MS, "The graphic's page didn't finish loading within 30 s.", signal);
-    return { targetId, sessionId, problems, ...(opts?.answerMs !== undefined && { answerMs: opts.answerMs }), dispose: () => { unlisten(); } };
+    const wait = <T>(work: Promise<T>, ms = PAGE_LOAD_MS) => within(Promise.race([work, browser.gone]), ms, "The graphic's page didn't finish loading within 30 s.", signal);
+    const graceMs = opts?.loadGraceMs;
+    let stillLoading = false;
+    if (graceMs === undefined) await wait(load);
+    else {
+      await wait(Promise.race([load, document]));
+      let look: ReturnType<typeof setInterval> | undefined;
+      const readAt = heardAt = performance.now(), last = Math.max(asked + PAGE_LOAD_MS, readAt + graceMs);
+      const quiet = new Promise<boolean>(resolve => {
+        look = setInterval(() => { if (performance.now() >= Math.min(heardAt + graceMs, last)) resolve(true); }, Math.min(100, graceMs));
+      });
+      try { stillLoading = await wait(Promise.race([load.then(() => false), quiet]), PAGE_LOAD_MS + 2 * graceMs); }
+      finally { clearInterval(look); }
+    }
+    const page: CdpPage = { targetId, sessionId, problems, ...(opts?.answerMs !== undefined && { answerMs: opts.answerMs }),
+      ...(stillLoading && { stillLoading }), dispose: () => { unlisten(); } };
+    // While a stylesheet in its head is on its way, Chrome draws nothing of a page, so then loading is given up on. Only
+    // then: a page that hears its requests have failed may say so in place of what it shows, and lose a late picture.
+    if (stillLoading && !await within(evaluate<boolean>(browser, page, DRAWS_AGAIN), 10_000, "", signal).catch(() => { signal?.throwIfAborted(); return true; })) {
+      await browser.send("Page.stopLoading", {}, sessionId).catch(() => undefined);
+    }
+    return page;
   } catch (error) {
     unlisten();
     throw error;
@@ -361,13 +406,16 @@ export async function closePage(browser: Browser, page: CdpPage): Promise<void> 
   await browser.send("Target.closeTarget", { targetId: page.targetId }).catch(() => undefined);
 }
 
+/** The page's own script failed. */
+export class PageError extends Error {}
+
 /** What `expression` gives in the page. `when` names the moment for the error when the page never answers. */
 export async function evaluate<T>(browser: Browser, page: CdpPage, expression: string, when?: string): Promise<T> {
   const result = await answered(page, browser.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, page.sessionId), when) as {
     result?: { value?: T }; exceptionDetails?: { text?: string; exception?: { description?: string } };
   };
   if (result.exceptionDetails) {
-    throw new Error(`The graphic's page failed: ${result.exceptionDetails.exception?.description?.split("\n")[0] ?? result.exceptionDetails.text}`);
+    throw new PageError(`The graphic's page failed: ${result.exceptionDetails.exception?.description?.split("\n")[0] ?? result.exceptionDetails.text}`);
   }
   return result.result?.value as T;
 }
@@ -531,29 +579,39 @@ async function startGraphicAssetServer(rootDir: string, ffmpegPath?: string): Pr
 /**
  * Serves the graphic's folder over one ephemeral loopback asset server and lets the caller open one or more
  * isolated single-tab headless Chrome instances against it, closing every browser and the server on exit or abort.
+ * `browsers` start together, for the caller to open as it needs them.
  */
 export async function withGraphicBrowsers<T>(
-  opts: GraphicPageOptions & { extraArgs?: readonly string[]; ffmpegPath?: string },
+  opts: GraphicPageOptions & { extraArgs?: readonly string[]; ffmpegPath?: string; browsers?: number },
   run: (browser: Browser, url: string, openBrowser: () => Promise<Browser>) => Promise<T>,
 ): Promise<T> {
   if (!existsSync(opts.htmlFile)) throw new Error(`No graphic page at ${opts.htmlFile}`);
   const server = await startGraphicAssetServer(dirname(opts.htmlFile), opts.ffmpegPath);
   const chrome = findChrome(opts.chromePath);
   const extraArgs = [`--proxy-server=${server.origin}`, "--proxy-bypass-list=<-loopback>", ...(opts.extraArgs ?? [])];
-  const browsers = new Set<Browser>();
-  const abort = () => { for (const b of browsers) void b.close(); };
+  const browsers: Array<Promise<Browser>> = [];
+  // One can still be starting when the others have drawn everything, or failed.
+  const over = new AbortController();
+  const signal = opts.signal ? AbortSignal.any([opts.signal, over.signal]) : over.signal;
+  const close = () => Promise.all(browsers.map(b => b.then(b => b.close(), () => undefined)));
+  const abort = () => void close();
   opts.signal?.addEventListener("abort", abort, { once: true });
+  const start = () => {
+    signal.throwIfAborted();
+    const browser = Browser.launch(chrome, signal, CHROME_START_MS, extraArgs);
+    // Whoever opens it hears why it didn't start.
+    browser.catch(() => undefined);
+    browsers.push(browser);
+  };
+  let opened = 0;
   const openBrowser = async (): Promise<Browser> => {
-    opts.signal?.throwIfAborted();
-    const b = await Browser.launch(chrome, opts.signal, CHROME_START_MS, extraArgs);
-    if (opts.signal?.aborted) {
-      await b.close();
-      throw new AbortError();
-    }
-    browsers.add(b);
-    return b;
+    if (opened === browsers.length) start();
+    const browser = await browsers[opened++]!;
+    signal.throwIfAborted();
+    return browser;
   };
   try {
+    for (let i = 0; i < (opts.browsers ?? 1); i++) start();
     const first = await openBrowser();
     const result = await run(first, server.urlFor(basename(opts.htmlFile)), openBrowser);
     opts.signal?.throwIfAborted();
@@ -563,7 +621,8 @@ export async function withGraphicBrowsers<T>(
     throw error;
   } finally {
     opts.signal?.removeEventListener("abort", abort);
-    await Promise.all([...browsers].map(b => b.close()));
+    over.abort();
+    await close();
     await server.close();
   }
 }

@@ -35,8 +35,8 @@ export class HostsRepo extends JsonStore<AgentHost> {
   /** A claim or presence-only heartbeat says nothing about the provider list a newer host saved. */
   seen(host: AgentHost): AgentHost {
     const lastSeenAt = now();
-    this.db.prepare("UPDATE agent_hosts SET last_seen_at = ?, json = json_set(json, '$.online', json('true'), '$.lastSeenAt', ?) WHERE id = ?")
-      .run(lastSeenAt, lastSeenAt, host.id);
+    this.db.unsynced(() => this.db.prepare("UPDATE agent_hosts SET last_seen_at = ?, json = json_set(json, '$.online', json('true'), '$.lastSeenAt', ?) WHERE id = ?")
+      .run(lastSeenAt, lastSeenAt, host.id));
     return { ...host, online: true, lastSeenAt };
   }
 

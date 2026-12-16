@@ -13,7 +13,8 @@ function setUp(...saved: Timeline[]) {
   const versions = new Map(saved.map(t => [t.version!, t]));
   const insert = vi.fn((row: { version: string; timeline: Timeline }) => { versions.set(row.version, row.timeline); return row; });
   const log = vi.fn();
-  const ctx = { log, repos: { versions: { get: (_: string, v: string) => versions.has(v) ? { timeline: versions.get(v) } : undefined, insert } } } as unknown as Ctx;
+  const ctx = { log, repos: { versions: { get: (_: string, v: string) => versions.has(v) ? { timeline: versions.get(v) } : undefined,
+    ids: () => new Set(versions.keys()), insert } } } as unknown as Ctx;
   return { ctx, insert, log, read: (v: string) => versions.get(v) };
 }
 const cut = (spot: number, at: number, before: string, start: number, end: number): ThreadEdit =>
@@ -128,19 +129,26 @@ it("keeps base untouched on fallback when audio effects already match head", () 
 
 it("bounds history reads across parallel reviews, keeps hot versions and pins the working cut", () => {
   const head = version("current", [[0, 10]]);
-  const saved = ["a", "b", "c", "large"].map(id => version(id, [[0, 10]]));
+  // Nine of 7 MiB fit in what all readers share: "a", "b" and these.
+  const rest = ["c", "d", "e", "f", "g", "h", "i"];
+  const saved = ["a", "b", ...rest, "last", "large"].map(id => version(id, [[0, 10]]));
   const { ctx } = setUp(...saved);
   const get = vi.spyOn(ctx.repos.versions, "get");
   ctx.repos.versions.cachedSize = (_, id) => (id === "large" ? 9 : 7) * 1024 * 1024;
   const first = reviewTimelines(ctx, "project", head), second = reviewTimelines(ctx, "project", head);
   first("a");
   second("b");
-  first("a"); // Most recently used, so "b" is evicted when the shared budget fills.
-  second("c");
+  for (const id of rest) first(id);
+  second("b");
+  first("a"); // Most recently used with "b", so "c" is evicted when the shared budget fills.
+  second("last");
   first("a");
   second("b");
+  expect(get.mock.calls.map(([, id]) => id)).toEqual(["a", "b", ...rest, "last"]);
+  get.mockClear();
+  second("c");
   first("large");
   first("large"); // No space reserved for oversize versions.
   expect(second("current")).toBe(head);
-  expect(get.mock.calls.map(([, id]) => id)).toEqual(["a", "b", "c", "b", "large", "large"]);
+  expect(get.mock.calls.map(([, id]) => id)).toEqual(["c", "large", "large"]);
 });

@@ -23,7 +23,7 @@ export function hostsWithOnline(ctx: Ctx): AgentHost[] {
   return ctx.repos.hosts.select().map((h) => ({
     ...h,
     online: Boolean(h.lastSeenAt && nowMs - Date.parse(h.lastSeenAt) < HOST_ONLINE_MS),
-  }));
+  })).concat(linkedDevices(ctx)?.models.hosts() ?? []);
 }
 
 /** Name this computer in error messages when linked computers are in use or the request arrived over a link. */

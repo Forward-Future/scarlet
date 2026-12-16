@@ -68,6 +68,13 @@ function mixActivity(branch: string, allTasks: readonly Task[], editingPaused: b
   return undefined;
 }
 
+/** Names the events that made a mix, among everything the runs reported. It stays the same while they only report progress. */
+export function createdMixKey(events: CreatedMixContext["events"] = {}): string {
+  let key = "";
+  for (const task in events) events[task]?.forEach((ev, i) => { if (createdMixOf(ev)) key += `${task}/${i} `; });
+  return key;
+}
+
 /**
  * Resolve every mix created by one request run, combining explicit `created_mix` conversation events
  * with a fallback to sibling tasks whose `spawnedFromTaskId` points to the run (for older threads).

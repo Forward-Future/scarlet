@@ -2,7 +2,7 @@ import { setImmediate as yieldToEditor } from "node:timers/promises";
 import { threadTimelineSteps, type ThreadEdit } from "@scarlet/shared";
 import type { Project, Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
-import { reviewTimelines } from "./timeline.js";
+import { reviewTimelines, sharedTimeline } from "./timeline.js";
 
 /** Never hold a database transaction across a turn. Give playback the first turn and a turn every 12 ms thereafter. */
 export async function readReview<T>(steps: Generator<void, T>): Promise<T> {
@@ -51,10 +51,11 @@ export function* projectReview(ctx: Ctx, project: Project, head: Timeline, chang
   const threads = ctx.repos.projects.threads(projectId, branch);
   const all = threads.flatMap(t => t.changes);
   const links = ctx.repos.versions.links(projectId);
-  const read = reviewTimelines(ctx, projectId, head);
+  const shared = sharedTimeline(ctx, head);
+  const read = reviewTimelines(ctx, projectId, shared);
   for (const thread of threads) {
     if (!thread.changes.some(c => c.state === "approved" && (!changes || changes.has(c.id)))) continue;
-    const projected = yield* threadTimelineSteps({ ...thread, flagged: undefined }, head, links, read, project.settings.fps, project.media, all);
+    const projected = yield* threadTimelineSteps({ ...thread, flagged: undefined }, shared, links, read, project.settings.fps, project.media, all);
     rows.set(thread.id, projected.filter(e => !e.elsewhere));
   }
   return snapshot;

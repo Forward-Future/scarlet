@@ -74,7 +74,7 @@ export async function adjacentPictureReads(
 
 /** Rule out an inset, fade, or transparent overlay before opening a potentially large original
  * just to check coverage. Its picture may already be entirely available from a preview copy. */
-function coverScale(clip: Clip, p: Placement, trackEffects?: readonly Effect[]) {
+export function coverScale(clip: Clip, p: Placement, trackEffects?: readonly Effect[]) {
   if (clip.kind !== "media" && clip.kind !== "color") return;
   if (clip.opacity < 1 || clip.mask || (clip.blendMode && clip.blendMode !== "normal")) return;
   if (trackEffects?.some(effect => effect.enabled !== false && effectKind(effect.type) !== "audio")) return;

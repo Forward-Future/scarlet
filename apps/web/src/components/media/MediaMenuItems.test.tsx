@@ -256,10 +256,12 @@ it("pauses and resumes processing from the More menu during audio-only transcrip
   const toggle = () => extraMenuRows()[0]!;
   expect(btn.getAttribute("aria-description")).toBe("Transcription in progress");
   expect(btn.title).toBe("Media · Transcribing");
+  expect(btn.querySelector(".progress-line.is-unknown")).not.toBeNull();
   expect(toggle().textContent).toBe("Pause media processing");
   await act(async () => toggle().click());
   expect(update).toHaveBeenNthCalledWith(1, PRJ, { mediaPaused: true });
   expect(toggle().textContent).toBe("Resume media processing");
+  expect(btn.querySelector(".media-activities")).toBeNull();
   await act(async () => toggle().click());
   expect(update).toHaveBeenNthCalledWith(2, PRJ, { mediaPaused: false });
 });
@@ -284,7 +286,7 @@ it("shows caching progress line and transcription status on the Media button", a
   vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [{ mediaId: "cam", state: "caching", initial: true, progress: 0.03 }] });
   const running = { ...transcription("cam", "running"), progress: { stage: "transcribing" as const, fraction: 0.45 } };
   const cachingBtn = await show([video("cam", { name: "Screen 2026-11-19.mp4", transcriptId: undefined })], [running]);
-  expect(cachingBtn.querySelector(".progress-line")).not.toBeNull();
+  expect([...cachingBtn.querySelectorAll<HTMLElement>(".progress-line > span")].map(el => el.style.width)).toEqual(["3%", "45%"]);
   expect(cachingBtn.title).toBe("Media · Caching 3%. Transcribing 45%");
   expect(cachingBtn.getAttribute("aria-description")).toBe("Caching 3%. Transcription in progress");
 
@@ -293,12 +295,15 @@ it("shows caching progress line and transcription status on the Media button", a
   const queued = { ...transcription("clip", "queued"), progress: { stage: "queued" as const, fraction: 0 } };
   const queuedBtn = await show([video("clip", { transcriptId: undefined })], [queued]);
   expect(queuedBtn.title).toBe("Media · Queued");
+  expect(queuedBtn.querySelector(".media-activities")).toBeNull();
 
-  // Audio-only transcription shows its percent on hover.
+  // Background transcription has no edit to display its progress.
   const mic = { ...video("mic", { transcriptId: undefined }), kind: "audio" as const };
   const micRunning = { ...transcription(mic.id, "running"), progress: { stage: "transcribing" as const, fraction: 0.62 } };
   const micBtn = await show([mic], [micRunning]);
   expect(micBtn.title).toBe("Media · Transcribing 62%");
+  expect(micBtn.textContent).toBe("Transcribing62%");
+  expect(micBtn.querySelector<HTMLElement>(".progress-line > span")?.style.width).toBe("62%");
 });
 
 it("says what transcription is waiting for until it resumes, even with another file queued", async () => {
@@ -308,6 +313,7 @@ it("says what transcription is waiting for until it resumes, even with another f
   const blocked = { ...transcription("cam", "running"), progress: { stage: "aligning" as const, fraction: 0.45, blockedBy: "memory" as const } };
   const button = await show([cam, other], [blocked, queued]);
   expect(button.title).toBe("Media · Waiting for memory");
+  expect(button.querySelector(".media-activities")).toBeNull();
   expect(button.getAttribute("aria-description")).toBe("Waiting for memory");
   const running = { ...blocked, progress: { ...blocked.progress, blockedBy: undefined } };
   const resumed = await show([cam], [running]);

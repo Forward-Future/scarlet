@@ -82,6 +82,9 @@ pub struct AgentHost {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Task {
+    /// Return address on this engine for one attempt owned by a linked project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_run: Option<String>,
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_root_id: Option<String>,
