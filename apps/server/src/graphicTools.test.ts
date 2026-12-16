@@ -503,7 +503,11 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(sampled.mediaId).toBeUndefined();
     expect(sampled.source).toBeUndefined();
 
-    // The next full call still reuses the rendered media without redrawing it.
+    // The next full call still reuses the rendered media without redrawing it, with when its highlights come on.
+    const highlights = [{ picture: "statement.png", text: "a quantum computer", from: 0.1, to: 0.4 }], { projects } = workspace.ctx.repos;
+    const kept = projects.listMedia(projectId).find(m => m.id === firstOut.mediaId)!;
+    projects.putMedia(projectId, { ...kept, graphic: { ...kept.graphic!, highlights } }, "ready");
+    const answers = vi.spyOn(ScarletClient.prototype, "startGraphicRender");
     const second = await call("graphic_render", {
       styleGuideId: "ff-test",
       graphicId: "Full-screen article",
@@ -514,6 +518,8 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(second.isError, textOf(second)).toBeFalsy();
     const secondOut = JSON.parse(textOf(second));
     expect(secondOut.mediaId).toBe(firstOut.mediaId);
+    expect(await answers.mock.results.at(-1)!.value).toMatchObject({ reused: true, highlights });
+    answers.mockRestore();
     expect(secondOut.reused).toBe(true);
     expect(secondOut.problems).toEqual(firstOut.problems);
     expect(secondOut.renderSeconds).toBe(0);
