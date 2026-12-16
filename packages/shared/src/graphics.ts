@@ -145,8 +145,8 @@ const GraphicCheck = z.object({
   jpeg: z.string().optional(),
 });
 
-/** A highlight that comes on in its own time over a picture's words: which words, and the graphic's seconds it comes on and reaches their end. */
-export const GraphicHighlight = z.object({ picture: z.string(), text: z.string(), from: z.number(), to: z.number() });
+/** A highlight that comes on in its own time over a picture's words: which words, and the graphic's seconds it comes on and reaches their end. `until` is when those words are gone from it, faded by half or off the picture, where that is before its last frame. */
+export const GraphicHighlight = z.object({ picture: z.string(), text: z.string(), from: z.number(), to: z.number(), until: z.number().optional() });
 export type GraphicHighlight = z.infer<typeof GraphicHighlight>;
 
 export const GraphicRenderResponse = z.object({

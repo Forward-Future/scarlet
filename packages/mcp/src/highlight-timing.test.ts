@@ -1,6 +1,6 @@
 import { emptyTimeline, makeMediaClip, makeTrack, type MediaAsset, type MediaClip, type Timeline, type TranscriptWord } from "@scarlet/timeline";
 import { describe, expect, it, vi } from "vitest";
-import { highlightsAhead, laidAhead } from "./highlight-timing.js";
+import { goneBeforeSaid, highlightsAhead, laidOffTheVoice } from "./highlight-timing.js";
 
 /** Words said one after another from `at`. */
 const said = (text: string, at = 0, each = 0.5) => text.split(" ").map((word, i) => ({ text: word, start: at + i * each, end: at + (i + 1) * each }));
@@ -69,7 +69,37 @@ describe("highlightsAhead", () => {
   });
 });
 
-describe("laidAhead", () => {
+describe("goneBeforeSaid", () => {
+  const POST = ["Shor’s Algorithm might be running successfully", "in a black project, which would mean many", "current encryption protocols are no longer secure."];
+  // Read line after line from 0.3 s, its last word ending at 8.7 s.
+  const read = said("Shor's algorithm might be running successfully in a black project which would mean many current encryption protocols are no longer secure", 0.3, 0.4);
+  const post = (until?: number) => POST.map((text, i) => ({ ...on(text, 0.3 + i * 2.4, 2.5 + i * 2.4), ...(until !== undefined && { until }) }));
+
+  // The card faded over the speaker's last words on a post in each of three finished edits (2026-12-16).
+  it("names a picture that fades before its last line is said to the end", () => {
+    expect(goneBeforeSaid(post(8.2), read, 8.5)).toEqual([
+      "post.png is gone or half faded by 8.2 s, before the voice is done with “current encryption protocols are no longer secure.” (5.9 to 8.7 s).",
+    ]);
+  });
+
+  it("names a clip that ends before they are", () => {
+    expect(goneBeforeSaid(post(), read, 7.5)).toEqual([expect.stringMatching(/^post\.png is gone or half faded by 7\.5 s, before the voice is done with “current encryption protocols/)]);
+  });
+
+  it("says one thing of a picture that leaves as it is read: when its last line is said", () => {
+    expect(goneBeforeSaid(post(4), read, 9)).toEqual([expect.stringContaining("gone or half faded by 4.0 s, before the voice is done with “current encryption protocols are no longer secure.” (5.9 to 8.7 s)")]);
+  });
+
+  it.each([
+    ["one that stays to the last word", post(8.7), read, 9],
+    ["one that is half gone as the last word dies away", post(8.55), read, 8.7],
+    ["one with a last word the transcript stretches over the pause after it", post(8.9), [...read.slice(0, -1), { text: "secure.", start: 8.3, end: 9.8 }], 9],
+    ["words read again once it has left", [on(POST[0]!, 0.3)].map(h => ({ ...h, until: 4 })), [...said(POST[0]!, 0.3, 0.4), ...said(POST[0]!, 9, 0.4)], 5],
+    ["words nobody says", [{ ...on("Replies to this post are off", 2), until: 4 }], read, 5],
+  ])("says nothing of %s", (_, highlights, heard, end) => expect(goneBeforeSaid(highlights, heard, end)).toEqual([]));
+});
+
+describe("laidOffTheVoice", () => {
   const card = (graphic: Partial<NonNullable<MediaAsset["graphic"]>>) => [
     { id: "camera", kind: "video", name: "Camera", duration: 900, hasAudio: true }, { id: "card", kind: "graphic", name: "Kobeissi", duration: 24, graphic: { source: "graphics/a/index.html", ...graphic } },
   ] as MediaAsset[];
@@ -87,7 +117,7 @@ describe("laidAhead", () => {
   const spoken: TranscriptWord[] = said("decade-old policy is not quite the same thing as discovering a", 116);
   const voice = (heard?: { words: TranscriptWord[]; covered: Array<{ start: number; end: number }> }) => ({ projectId: "prj", unread: vi.fn(), read: vi.fn(async () => spoken),
     client: { dialogueVerbatimWords: vi.fn(async () => heard ?? { words: [], covered: [] }) } as never });
-  const ahead = (before: Timeline | null, after: Timeline, assets = media, v = voice()) => laidAhead(v, before, after, assets);
+  const ahead = (before: Timeline | null, after: Timeline, assets = media, v = voice()) => laidOffTheVoice(v, before, after, assets);
 
   // Drawn for a card starting at 633.5 s and laid at 630, every line ran ahead of the voice (2026-12-16).
   it("names the highlights of a card laid earlier than it was drawn for, and not of one laid where it was", async () => {
@@ -103,6 +133,15 @@ describe("laidAhead", () => {
     // A highlight that comes on after the card has left, or in a card held still, isn't seen to come on.
     expect(await ahead(null, laid(6.5, { sourceOut: 5.9 }))).toEqual([]);
     expect(await ahead(null, laid(6.5, { freezeFrame: true }))).toEqual([]);
+  });
+
+  it("names a card cut off, or faded, before the voice is done with its last line", async () => {
+    expect(await ahead(null, laid(10, { sourceOut: 10.5 }))).toMatchObject([{ to: 20.5, notes: ["post.png is gone or half faded by 10.5 s, before the voice is done with “same thing as discovering a” (9.0 to 11.3 s)."] }]);
+    const faded = card({ highlights: media[1]!.graphic!.highlights!.map(h => ({ ...h, until: 11 })) });
+    expect(await ahead(null, laid(10, { sourceOut: 11.5 }), faded)).toMatchObject([{ notes: [expect.stringContaining("gone or half faded by 11.0 s")] }]);
+    // By the clip's own fade.
+    expect(await ahead(null, laid(10, { sourceOut: 11.5, videoFadeOut: 1 }))).toMatchObject([{ notes: [expect.stringContaining("gone or half faded by 11.0 s")] }]);
+    expect(await ahead(null, laid(10, { sourceOut: 11.5 }))).toEqual([]);
   });
 
   it("looks again when the words under a card moved, and says nothing of one this save left alone", async () => {

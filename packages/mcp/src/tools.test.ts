@@ -1206,13 +1206,13 @@ describe("timeline_framing", () => {
       const save = async (ops: unknown[]) => JSON.parse(textOf(await ok(c, "timeline_propose", { ops, description: "Showed the post", reason: "It is read aloud." })).split("\n")[0]!);
       const early = await save([{ op: "addTrack", track: { id: "cards", kind: "video", name: "Cards", clips: [] } },
         { op: "addClip", trackId: "cards", clip: { id: "card", kind: "media", mediaId: "post", sourceIn: 0, sourceOut: 12, timelineIn: 0, volume: 0 } }]);
-      expect(early.highlightsAhead).toEqual([{ clip: "card", name: "Post", from: 0, to: 12,
+      expect(early.offTheVoice).toEqual([{ clip: "card", name: "Post", from: 0, to: 12,
         notes: ["The highlight in post.png reaches “I think that evidence is very thin.” at 5.0 s, 3.0 s before those words are said (8.0 to 10.1 s)."] }]);
-      expect(early.highlightsAheadNext).toContain("The seconds in `notes` are the graphic's own");
+      expect(early.offTheVoiceNext).toContain("The seconds in `notes` are the graphic's own");
       // Moved to where it was drawn for, it follows the voice.
       const moved = await save([{ op: "updateClip", clipId: "card", patch: { timelineIn: 3 } }]);
       expect(moved.visualCues.inserts).toMatchObject([{ name: "Post", from: 3 }]);
-      expect(moved).not.toHaveProperty("highlightsAhead");
+      expect(moved).not.toHaveProperty("offTheVoice");
     } finally { mock.state.extra = others; await c.close(); }
   });
 

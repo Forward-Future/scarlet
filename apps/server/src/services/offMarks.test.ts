@@ -191,6 +191,19 @@ describe("when a mark comes on", () => {
     // Longer than its crop is wide, so never shown whole.
     expect(lit(0, at => at >= 5, () => [{ path: page, image: 0, ...whole, sourceRight: 0.2 }])).toEqual({ from: 5, to: 5 });
   });
+
+  // A card faded over the last words the speaker read on it (2026-12-16).
+  it.each([
+    ["half faded", (at: number) => [{ path: page, image: 0, ...whole, opacity: Math.min(1, Math.max(0, 7.5 - at)) }], 7.1],
+    ["half faded, where the page was dimmed as its line lit", (at: number) => [{ path: page, image: 0, ...whole, opacity: (at < 5 ? 1 : 0.8) * Math.min(1, Math.max(0, 7.5 - at)) }], 7.1],
+    ["off the picture, scrolled on", (at: number) => [{ path: page, image: 0, sourceTop: Math.max(0, at - 6) * 0.4, sourceBottom: 1 }], 7.4],
+    ["over, as another page comes", (at: number) => [{ path: at < 6 ? page : "/key/other.png", image: 0, ...whole }], 6],
+  ])("says when the words are %s", (_, elements, until) => expect(lit(0, at => at >= 5, elements)).toEqual({ from: 5, to: 5, until }));
+
+  it("says nothing of words that go and come back, or stay up on another copy of the page", () => {
+    expect(lit(0, at => at >= 5, at => [{ path: page, image: 0, ...whole, opacity: at > 6 && at < 7 ? 0.4 : 1 }])).toEqual({ from: 5, to: 5 });
+    expect(lit(0, at => at >= 5 && at < 6, at => [{ path: page, image: at < 6 ? 0 : 1, ...whole }])).toEqual({ from: 5, to: 5 });
+  });
 });
 
 describe("offMarkNotes", () => {

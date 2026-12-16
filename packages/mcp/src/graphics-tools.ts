@@ -43,7 +43,7 @@ import type { RecordingAreas } from "./show-area.js";
 import { CAMERA_MOTION_NEXT, newCameraMotions, type CameraMotionIssue } from "./camera-motion.js";
 import { computeFramingPlan, FramingSpecSchema, type PlanFramingDeps } from "./framing-plan.js";
 import { clearanceOption, type CameraCheck } from "./graphic-clearance.js";
-import { DRAWN_AHEAD_NEXT, drawnAhead } from "./highlight-timing.js";
+import { DRAWN_NEXT, drawnOffTheVoice } from "./highlight-timing.js";
 import { graphicChecks, visualWords } from "./visual-cues.js";
 import { round3 } from "./analysis.js";
 import { percentBox } from "./mcp-schema.js";
@@ -486,9 +486,9 @@ export function registerGraphics(deps: GraphicsDeps) {
       // Laid over the playhead for want of a place, its highlights have no words to follow yet.
       if (placed && version && from !== undefined && result.highlights?.length) {
         const unread = (err: unknown) => deps.errors?.unavailableOnce?.("the words said under a graphic's highlights", err);
-        const ahead = await deps.session.peekTimeline(version).then(tl => drawnAhead({ client, projectId: deps.projectId, read: deps.session.transcriptWords, unread }, tl, from, result.duration, result.highlights!))
+        const notes = await deps.session.peekTimeline(version).then(tl => drawnOffTheVoice({ client, projectId: deps.projectId, read: deps.session.transcriptWords, unread }, tl, from, result.duration, result.highlights!))
           .catch((err: unknown) => { unread(err); return []; });
-        if (ahead.length) problems.push(...ahead.slice(0, -1), `${ahead.at(-1)} ${DRAWN_AHEAD_NEXT}`);
+        if (notes.length) problems.push(...notes.slice(0, -1), `${notes.at(-1)} ${DRAWN_NEXT}`);
       }
       const alternative = camera && result.media && !result.media.graphic?.fullFrame && overlap.length
         ? clearanceOption(camera, result) : undefined;

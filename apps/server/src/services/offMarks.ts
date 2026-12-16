@@ -45,12 +45,19 @@ export function restingMarks() {
     for (const time of times.filter(t => t <= at)) { if (!most || share(time) < most / 2) break; since = time; }
     return since;
   };
+  /** The first frame from which no copy of the picture shows the mark's place at half the strength it had at `lit`: the card has faded, or the page has gone on. Undefined where the last frame shows it. */
+  const goneAt = ({ path, box }: Mark, lit: number): number | undefined => {
+    const times = [...views.keys()].sort((a, b) => a - b);
+    const strength = (time: number) => Math.max(0, ...(views.get(time) ?? []).filter(view => view.path === path).map(view => shares(view, box) * (view.opacity ?? 1)));
+    const half = strength(lit) / 2;
+    return half > 0 ? times[times.findLastIndex(time => strength(time) >= half) + 1] : undefined;
+  };
   return {
     observe(marks: readonly Mark[] | undefined, at: number) { frames.set(at, [...marks ?? []]); },
     /** What the graphic's pictures show in the same frame, for whether a mark comes on with its own. No mark is seen on one that lies turned. */
     shown(samples: readonly View[], at: number) { views.set(at, samples.filter(({ opacity = 1, turned }) => opacity > DIMMED && !turned)); },
-    /** When a mark that rests comes on and when it reaches the end of its words, once every frame has been seen. Undefined for one that is simply there with its picture. */
-    timed(mark: Mark): { from: number; to: number } | undefined {
+    /** When a mark that rests comes on, when it reaches the end of its words and when those are gone, once every frame has been seen. Undefined for one that is simply there with its picture. */
+    timed(mark: Mark): { from: number; to: number; until?: number } | undefined {
       if (!came) {
         came = { starts: new Map(), wholes: new Map() };
         for (const at of [...frames.keys()].sort((a, b) => b - a)) for (const m of frames.get(at)!) { came.starts.set(startOf(m), { at, mark: m }); came.wholes.set(wholeOf(m), at); }
@@ -58,7 +65,9 @@ export function restingMarks() {
       const first = came.starts.get(startOf(mark)), to = came.wholes.get(wholeOf(mark));
       if (!first || to === undefined) return undefined;
       const { at: from, mark: seen } = first;
-      return to - from <= SWEPT_SECONDS && from - inView(seen, from) <= WITH_PICTURE_SECONDS ? undefined : { from, to };
+      if (to - from <= SWEPT_SECONDS && from - inView(seen, from) <= WITH_PICTURE_SECONDS) return undefined;
+      const until = goneAt(mark, to);
+      return { from, to, ...(until !== undefined && { until }) };
     },
     /** The place each rests in, and the ones whose start does while the rest is swept on. A few `sampled` frames say nothing of the time between them: a place seen on two of them is held. */
     list(duration: number, sampled = false): Mark[] {
@@ -170,7 +179,7 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 const MOST_MARKS = 24, MOST_NOTES = 4, MOST_OPEN = 2;
 
 /** Say which of a graphic's resting `marks` cut through a word, run on past the words, sit off their line or stop short of their sentence, and where the words are. The `timed` ones come back with their words, for whoever knows when those are said. */
-export async function offMarkNotes(folder: string, marks: readonly Mark[], signal: AbortSignal, linesBetween: LinesBetween, timed?: (mark: Mark) => { from: number; to: number } | undefined): Promise<PictureNotes & { highlights?: GraphicHighlight[] }> {
+export async function offMarkNotes(folder: string, marks: readonly Mark[], signal: AbortSignal, linesBetween: LinesBetween, timed?: (mark: Mark) => { from: number; to: number; until?: number } | undefined): Promise<PictureNotes & { highlights?: GraphicHighlight[] }> {
   const notes: string[] = [], open: string[] = [], highlights: GraphicHighlight[] = [], pictures = new Map<string, { path: string; on: Mark[] }>();
   for (const mark of marks.slice(0, MOST_MARKS)) {
     if (!pictures.has(mark.path)) pictures.set(mark.path, { path: mark.path, on: [] });
@@ -188,7 +197,7 @@ export async function offMarkNotes(folder: string, marks: readonly Mark[], signa
     for (const mark of on) {
       const { box, moving } = mark, { top, bottom } = stretches.find(s => s.top <= box[1] && s.bottom >= box[3])!, lines = await linesBetween(file, size, Math.max(0, top), Math.min(1, bottom));
       const when = timed?.(mark), text = when && lettersUnder(box, lineUnder(box, lines)?.row ?? []);
-      if (when && text) highlights.push({ picture: basename(file), text, from: round2(when.from), to: round2(when.to) });
+      if (when && text) highlights.push({ picture: basename(file), text, from: round2(when.from), to: round2(when.to), ...(when.until !== undefined && { until: round2(when.until) }) });
       const off = offMark(box, lines, moving), key = box.map(told).join();
       if (seen.has(key)) continue;
       seen.add(key);

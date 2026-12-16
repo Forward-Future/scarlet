@@ -10,6 +10,7 @@ import { ScarletClient, StyleGuideRecord, type AgentCapabilities, type Task } fr
 import { applyOps, emptyTimeline, makeMediaClip, makeTrack, TimelineOp } from "@scarlet/timeline";
 import { namedFiles, relativeLinks } from "./page-files.js";
 import { clearanceOption, type CameraCheck } from "./graphic-clearance.js";
+import { DRAWN_NEXT } from "./highlight-timing.js";
 import { createScarletMcpServer, type ScarletMcpContext } from "./server.js";
 
 type Handler = (init: RequestInit | undefined, url: URL) => unknown;
@@ -409,7 +410,7 @@ describe("graphic_render", () => {
     expect(blind.narration).toMatchObject({ version: "preview", during: "Costs", after: "less" });
   });
 
-  it("says a highlight runs ahead of the voice, by the words as they are really said on that cut", async () => {
+  it("says a highlight runs ahead of the voice, or its picture leaves before it, by the words as they are really said on that cut", async () => {
     const tl = emptyTimeline("prj_1");
     tl.version = "preview";
     tl.tracks[0]!.clips.push(makeMediaClip("speaker", 100, 130, 40));
@@ -423,7 +424,10 @@ describe("graphic_render", () => {
     expect(await card()).toBeUndefined();
     routes["POST /projects/prj_1/dialogue-verbatim"] = () => ({ words: spoken(108), covered: [{ start: 100, end: 130 }] });
     expect(await card()).toEqual(["The highlight in post.png reaches “I think that evidence is very thin.” at 3.0 s, 3.0 s before those words are said (6.0 to 8.1 s)."
-      + " Seconds are the graphic's own. screen_reading with `picture` gives each line's place and its times by the voice."]);
+      + ` ${DRAWN_NEXT}`]);
+    // Timed by the voice, on a card that fades as it leaves.
+    routes["POST /projects/prj_1/graphics"] = () => renderResult({ checkAt: 42, checkVersion: "preview", duration: 8, highlights: [{ picture: "post.png", text: "I think that evidence is very thin.", from: 6, to: 8, until: 7.7 }] });
+    expect(await card()).toEqual([`post.png is gone or half faded by 7.7 s, before the voice is done with “I think that evidence is very thin.” (6.0 to 8.1 s). ${DRAWN_NEXT}`]);
     // Drawn with no place given, it is shown over the playhead, whose words aren't its own.
     expect(await card({})).toBeUndefined();
   });
