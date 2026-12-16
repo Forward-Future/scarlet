@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEven
 import { clientForDevice } from "../../lib/client";
 import { deviceName } from "../../lib/deviceScope";
 import { blurOnPointerClick } from "../../lib/hotkeys";
-import type { ProjectTab } from "../../stores/projectTabs";
+import { hasActiveEdit, type ProjectTab } from "../../stores/projectTabs";
 import { ProjectPoster } from "../review/QueuedImg";
 import { interactiveFrameUrl } from "../review/thumbs";
 import { Icon } from "../ui/primitives";
@@ -42,7 +42,7 @@ function tabStatus(tab: ProjectTab) {
 function Status({ tab }: { tab: ProjectTab }) {
   if (tab.offline) return <span className="project-tab-offline">Offline</span>;
   return <>
-    {tab.activity?.some(item => !item.paused) && <span className="project-activity-mark" data-state="working" aria-hidden="true" />}
+    {hasActiveEdit(tab) && <span className="project-activity-mark" data-state="working" aria-hidden="true" />}
     {!!tab.pendingChanges && <span className="project-tab-review" aria-hidden="true">{tab.pendingChanges}</span>}
   </>;
 }

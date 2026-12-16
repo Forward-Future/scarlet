@@ -19,7 +19,7 @@ import { usePlayerStore } from "../../stores/player";
 import { ProjectTabCache } from "../../stores/projectTabCache";
 import { useProjectStore } from "../../stores/project";
 import {
-  closeTrashedTab, gridTabs, loadTabs, PROJECT_TRASHED, previewRevision, projectTab, reorderTabs, saveTabs, tabAddress, tabKey, tabPlace, type ProjectTab, type TabSession,
+  closeTrashedTab, gridTabs, hasActiveEdit, loadTabs, PROJECT_TRASHED, previewRevision, projectTab, reorderTabs, saveTabs, tabAddress, tabKey, tabPlace, type ProjectTab, type TabSession,
 } from "../../stores/projectTabs";
 import { matchesShortcut } from "../../stores/shortcuts";
 import { GridPreview } from "../player/GridPreview";
@@ -517,7 +517,7 @@ function Projects({ tabbed }: { tabbed: boolean }) {
                   title={'Edit ' + tab.name + (tab.device ? ' · ' + deviceName(tab.device) : '')}>
                   <span>{tab.name}</span>
                   {tab.offline ? <small>Offline</small> : <>
-                    {tab.activity?.some(a => !a.paused) && <span className="project-activity-mark" data-state="working" aria-label="Working" />}
+                    {hasActiveEdit(tab) && <span className="project-activity-mark" data-state="working" aria-label="Working" />}
                     {!!tab.pendingChanges && <small>{tab.pendingChanges} to review</small>}
                   </>}
                 </button>

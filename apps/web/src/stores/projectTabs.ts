@@ -8,6 +8,10 @@ export type ProjectTab = Pick<ProjectSummary, "id" | "name" | "poster" | "activi
     offline?: boolean;
   };
 
+export function hasActiveEdit(tab: ProjectTab) {
+  return tab.activity?.some(item => item.kind === "editing" && !item.paused) ?? false;
+}
+
 export function tabKey(id: string, device?: string) {
   return (device || "local") + "/" + id;
 }
