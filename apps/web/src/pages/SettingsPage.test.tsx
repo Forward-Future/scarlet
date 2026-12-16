@@ -1065,6 +1065,29 @@ it("gives the editor's other computers a section of their own, Linked computers,
   root = createRoot(el);
   await open("/settings#linked-settings");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("Linked computers");
+  // When signed in with a synced peer, the heading carries Library up to date like Skills and Styles.
+  await act(async () => root.unmount());
+  root = createRoot(el);
+  linked.view = {
+    state: "on",
+    account: "you@gmail.com",
+    device: { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro" },
+    peers: [{ id: "22222222-2222-4222-8222-222222222222", name: "Mac Studio", online: true, projects: 1 }],
+    librarySync: {
+      state: "synced",
+      kinds: { style: "synced", skill: "synced", transition: "synced", lut: "synced" },
+      syncing: false,
+      peers: [{
+        id: "22222222-2222-4222-8222-222222222222",
+        name: "Mac Studio",
+        state: "synced",
+        kinds: { style: "synced", skill: "synced", transition: "synced", lut: "synced" },
+        pending: { style: [], skill: [], transition: [], lut: [] },
+      }],
+    },
+  } as unknown as LinkedDevicesView;
+  await open("/settings#connections");
+  expect(el.querySelector(".page-heading .sync-status")?.textContent).toBe("Library up to date");
   // Where they can't be linked there is no empty section to open.
   await act(async () => root.unmount());
   root = createRoot(el);

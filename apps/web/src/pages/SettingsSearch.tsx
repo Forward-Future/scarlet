@@ -44,7 +44,8 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
       { label: "Models shown in the selector", target: "#hosts", keywords: "manage visible models show hide hidden favorites refresh models" },
     ],
     connections: [
-      { label: "Your other computers", target: "#linked-settings", keywords: "link devices tailscale network remote sync reconnect stay awake sleep" },
+      { label: "Linked computers", target: "#linked-settings", keywords: "your other computers link devices tailscale network remote sync reconnect server ssh" },
+      { label: "Stay awake when idle", target: "#linked-stay-awake", keywords: "sleep keep awake linked computers" },
     ],
     connectors: [
       { label: "ElevenLabs narration", target: named("ElevenLabs narration"), keywords: "voice text to speech generate API key MCP" },
