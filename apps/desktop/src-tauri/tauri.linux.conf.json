@@ -8,6 +8,8 @@
       "linux/bin/whisper-cli": "whisper-cli",
       "linux/bin/scarlet-net": "scarlet-net",
       "linux/bin/scarlet-elevenlabs": "scarlet-elevenlabs",
+      "linux/bin/whisper-vulkan/whisper-cli": "whisper-vulkan/whisper-cli",
+      "linux/bin/whisper-cuda/whisper-cli": "whisper-cuda/whisper-cli",
       "linux/bin/whisper-cpu/whisper-cli": "whisper-cpu/whisper-cli"
     },
     "linux": {
@@ -15,6 +17,7 @@
         "depends": [
           "ffmpeg (>= 7:5.1)",
           "xdg-utils",
+          "libvulkan1",
           "gstreamer1.0-plugins-base",
           "gstreamer1.0-plugins-good",
           "gstreamer1.0-plugins-bad",

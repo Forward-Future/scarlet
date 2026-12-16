@@ -652,6 +652,40 @@ it("doesn't read a cancelled reading again with a run of its own", async () => {
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+it("keeps using Vulkan after it recovers a failed CUDA read", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-vulkan-"));
+  try {
+    const order: string[] = [];
+    vi.spyOn(ffmpeg, "run").mockImplementation(async (binary, args) => {
+      order.push(binary);
+      if (binary === "cuda-primary") throw new Error("CUDA unavailable");
+      await writeFile(args[args.indexOf("-of") + 1] + ".json", silence);
+      return Buffer.alloc(0);
+    });
+    const whisper = new WhisperCppProvider({ binary: "baseline", gpuBinary: "cuda-primary", gpuFallback: "vulkan", model: "model.bin" });
+    await whisper.transcribeWav("a.wav", dir);
+    await whisper.transcribeWav("b.wav", dir);
+    expect(order).toEqual(["cuda-primary", "vulkan", "vulkan"]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("retries a CUDA crash on the optimized CPU before the portable CPU", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-cuda-"));
+  try {
+    const order: string[] = [];
+    vi.spyOn(ffmpeg, "run").mockImplementation(async (binary, args) => {
+      order.push(binary);
+      if (binary === "cuda") throw new FfmpegError("whisper-cli exited with signal SIGABRT", [], "");
+      await writeFile(args[args.indexOf("-of") + 1] + ".json", silence);
+      return Buffer.alloc(0);
+    });
+    const whisper = new WhisperCppProvider({ binary: "optimized", portableBinary: "portable", gpuBinary: "cuda", model: "model.bin" });
+    await whisper.transcribeWav("a.wav", dir);
+    await whisper.transcribeWav("b.wav", dir);
+    expect(order).toEqual(["cuda", "optimized", "optimized"]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 it("gives up the GPU build's helper only as a run would: once the CPU build has finished what the GPU build couldn't", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-whisper-helper-"));
   try {

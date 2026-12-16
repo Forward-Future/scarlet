@@ -53,7 +53,7 @@ fn build_frames(manifest: &Path, target: &str) {
 #[cfg(unix)]
 fn stage_linux_sidecars(manifest: &Path, target: &str) {
     let staged = manifest.join("linux/bin");
-    std::fs::create_dir_all(staged.join("whisper-cpu")).expect("create the staged Linux programs folder");
+    std::fs::create_dir_all(&staged).expect("create the staged Linux programs folder");
     // Leave a correct link alone: `tauri dev` watches this folder, and rewriting it would rebuild the app forever.
     let link = |from: String, to: PathBuf| {
         if std::fs::read_link(&to).is_ok_and(|current| current == Path::new(&from)) {
@@ -65,13 +65,20 @@ fn stage_linux_sidecars(manifest: &Path, target: &str) {
     for name in ["scarlet-engine", "whisper-cli", "scarlet-net", "scarlet-elevenlabs"] {
         link(format!("../../binaries/{name}-{target}"), staged.join(name));
     }
-    let cpu = if target == "aarch64-unknown-linux-gnu" { "whisper-cli-arm64" } else { "whisper-cli" };
-    let program = manifest.join("binaries/whisper-cpu").join(cpu);
-    if !program.exists() {
-        std::fs::create_dir_all(program.parent().unwrap()).expect("create optimized runtime directory");
-        std::fs::write(&program, b"").expect("create development placeholder");
+    let arm = target == "aarch64-unknown-linux-gnu";
+    for (folder, file) in [
+        ("whisper-cpu", if arm { "whisper-cli-arm64" } else { "whisper-cli" }),
+        ("whisper-vulkan", if arm { "whisper-cli-arm64" } else { "whisper-cli-x64" }),
+        ("whisper-cuda", if arm { "whisper-cli-arm64" } else { "whisper-cli-x64" }),
+    ] {
+        std::fs::create_dir_all(staged.join(folder)).expect("create the staged Linux programs folder");
+        let program = manifest.join("binaries").join(folder).join(file);
+        if !program.exists() {
+            std::fs::create_dir_all(program.parent().unwrap()).expect("create runtime directory");
+            std::fs::write(&program, b"").expect("create optional runtime placeholder");
+        }
+        link(format!("../../../binaries/{folder}/{file}"), staged.join(folder).join("whisper-cli"));
     }
-    link(format!("../../../binaries/whisper-cpu/{cpu}"), staged.join("whisper-cpu/whisper-cli"));
 }
 
 #[cfg(not(unix))]
