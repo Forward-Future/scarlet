@@ -63,6 +63,20 @@ pub fn warning(work: &UnderWay, leaving: Leaving) -> Option<String> {
     })
 }
 
+fn quit_warning(work: &UnderWay, changing_library: bool, leaving: Leaving) -> Option<String> {
+    if !changing_library {
+        return warning(work, leaving);
+    }
+    let library = match leaving {
+        Leaving::Quit => "Scarlet is moving or updating your library folder. Quitting now will interrupt it.",
+        Leaving::Restart => "Scarlet is moving or updating your library folder. Restarting now will interrupt it.",
+    };
+    match warning(work, leaving) {
+        Some(other) => Some(format!("{library} {other}")),
+        None => Some(library.to_string()),
+    }
+}
+
 /// Ask the engine what quitting would stop. None when it can't say in a moment.
 pub async fn under_way(url: &str, token: &str) -> Option<UnderWay> {
     match tokio::time::timeout(Duration::from_secs(2), Api::new(url, token).get::<UnderWay>("/under-way")).await {
@@ -138,7 +152,8 @@ pub async fn confirm_if_busy(app: &AppHandle, leaving: Leaving) -> bool {
         _ => None,
     };
     let running_here = state.host.status().await.running.len();
-    let Some(asked) = warning(&what_would_stop(said, running_here), leaving) else {
+    let changing_library = crate::storage::is_changing_library();
+    let Some(asked) = quit_warning(&what_would_stop(said, running_here), changing_library, leaving) else {
         log::info!("{doing} at once: nothing under way");
         return true;
     };
@@ -254,5 +269,18 @@ mod tests {
             assert_eq!(warning(&what_would_stop(None, 2), Leaving::Quit).as_deref(), Some("Quitting stops the 2 edits Scarlet is working on. They carry on when you open Scarlet again."));
             assert_eq!(warning(&what_would_stop(silent, 0), Leaving::Quit), None);
         }
+    }
+
+    #[test]
+    fn warns_before_quitting_or_restarting_during_a_library_change() {
+        let idle = UnderWay::default();
+        assert_eq!(quit_warning(&idle, false, Leaving::Quit), None);
+        let quit_msg = quit_warning(&idle, true, Leaving::Quit).unwrap();
+        assert!(quit_msg.contains("library folder") && quit_msg.contains("Quitting"));
+        let restart_msg = quit_warning(&idle, true, Leaving::Restart).unwrap();
+        assert!(restart_msg.contains("library folder") && restart_msg.contains("Restarting"));
+        let busy = UnderWay { edits: 1, queued: 0, exports: 0 };
+        let combined = quit_warning(&busy, true, Leaving::Quit).unwrap();
+        assert!(combined.contains("library folder") && combined.contains("edit Scarlet is working on"));
     }
 }
