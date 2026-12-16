@@ -10,6 +10,8 @@ import { FFMPEG_BASE_ARGS, resolveFfmpeg, runCapture } from "./exec.js";
  * strips in view and keeps them (2026-12-15).
  *
  * The strips stand in an SVG of the picture's own size, so a page lays it out, crops it and reads its pixels as before.
+ * An SVG left to itself keeps its own shape inside a box of another one and leaves the rest bare: `preserveAspectRatio`
+ * lets the box stretch it, as it would the picture.
  */
 
 /** Pictures of more pixels than this are cut into strips. A 4K frame has 8.3 million. */
@@ -59,7 +61,7 @@ export async function pictureStrips(file: string, opts: { ffmpegPath?: string; s
       `[0:v]split=${strips.length}${strips.map((_, n) => `[s${n}]`).join("")};` +
         strips.map(({ top, tall }, n) => `[s${n}]crop=${width}:${tall}:0:${top}[o${n}]`).join(";"),
       ...files.flatMap((out, n) => ["-map", `[o${n}]`, "-frames:v", "1", "-pix_fmt", "rgb24", "-compression_level", "1", out])], { signal: opts.signal });
-    const parts = [`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`];
+    const parts = [`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">`];
     for (const [n, { top, tall }] of strips.entries())
       parts.push(`<image y="${top}" width="${width}" height="${tall}" preserveAspectRatio="none" href="data:image/png;base64,${(await readFile(files[n]!)).toString("base64")}"/>`);
     return Buffer.from(`${parts.join("")}</svg>`);

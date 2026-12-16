@@ -453,6 +453,44 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     expect([...whole.subarray((95 * 640 + 625) * 3, (95 * 640 + 625) * 3 + 3)]).not.toEqual([255, 255, 255]);
   });
 
+  it("fits a long page's strips to a box of another shape as it fits the picture itself", async () => {
+    const plain = path.join(dir, "fit-plain.png"), clear = path.join(dir, "fit-clear.png");
+    // A slope of colour in both directions, so a wrong crop or stretch shows everywhere.
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=black:s=3840x2700:d=1,format=gbrp,geq=r='255*X/W':g='255*Y/H':b=80", "-frames:v", "1", "-pix_fmt", "rgb24", plain]);
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-i", plain, "-pix_fmt", "rgba", clear]);
+    expect(await pictureStrips(plain)).toBeDefined();
+    expect(await pictureStrips(clear)).toBeUndefined();
+    const at = (n: number) => `position:absolute;left:${(n % 4) * 160}px;top:${Math.floor(n / 4) * 170}px;width:150px;height:160px;`;
+    const ways: Array<(file: string, box: string) => string> = [
+      (file, box) => `<img src="${file}" style="${box}">`,
+      (file, box) => `<img src="${file}" style="${box}object-fit:cover">`,
+      (file, box) => `<img src="${file}" style="${box}object-fit:cover;object-position:left top">`,
+      (file, box) => `<img src="${file}" style="${box}object-fit:contain">`,
+      (file, box) => `<img src="${file}" style="${box}height:auto">`,
+      (file, box) => `<div style="${box}background:url(${file}) center/cover"></div>`,
+      (file, box) => `<div style="${box}background:url(${file}) center/contain no-repeat"></div>`,
+      (file, box) => `<div style="${box}background:url(${file}) 0 0/100% 100%"></div>`,
+    ];
+    const draw = async (name: string) => {
+      const html = path.join(dir, `${name}.html`), out = path.join(dir, `${name}-drawn.png`);
+      await fs.writeFile(html, `<!doctype html><body style="margin:0;background:#fff">${ways.map((way, n) => way(`${name}.png`, at(n))).join("")}`);
+      await fs.writeFile(out, (await renderGraphicStill({ htmlFile: html, width: 640, height: 340, time: 0 })).png);
+      return (await runCapture(resolveFfmpeg(), ["-v", "error", "-i", out, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])).stdout;
+    };
+    const striped = await draw("fit-plain"), whole = await draw("fit-clear");
+    const off = ways.map((_, n) => {
+      let most = 0;
+      for (let y = 3; y < 157; y++) for (let x = 3; x < 147; x++) {
+        const i = ((Math.floor(n / 4) * 170 + y) * 640 + (n % 4) * 160 + x) * 3;
+        // The edge of a picture fitted inside its box is blended with the page, a hair apart in the two.
+        const edge = [-3, 3, -640 * 3, 640 * 3].some(step => Math.abs(whole[i + step]! - whole[i]!) + Math.abs(whole[i + step + 2]! - whole[i + 2]!) > 40);
+        if (!edge) most = Math.max(most, ...[0, 1, 2].map(c => Math.abs(striped[i + c]! - whole[i + c]!)));
+      }
+      return most;
+    });
+    expect(off.every(most => most <= 8), String(off)).toBe(true);
+  });
+
   it("draws one moment at the page's own size when no width is asked", async () => {
     const html = path.join(dir, "plain.html");
     await fs.writeFile(html, "<!doctype html><html><body style=\"margin:0;background:#00f\"></body></html>");
