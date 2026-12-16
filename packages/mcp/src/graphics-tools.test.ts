@@ -154,11 +154,18 @@ describe("graphic_render", () => {
     // The page it revises was saved with its addresses rewritten, so an address it names to be replaced is too.
     expect((await sentPage({ basedOn: "med_old", replacements: [{ find: `${address}/banner.png`, replace: `${workDir}/later.png` }] })).options.replacements)
       .toEqual([{ find: "task-files/banner.png", replace: "task-files/later.png" }]);
-    // A page sent as a file finds the pictures beside it, whether its path is relative or whole.
-    writeFileSync(join(workDir, "readings", "card.html"), `<img src="post.png"><img src="../banner.png">`);
+    // A page sent as a file finds the pictures beside it, whether its path is relative or whole. Those in the folder above
+    // are written from the task's folder, since the page is drawn with nothing above it: six pages were refused for them.
+    writeFileSync(join(workDir, "readings", "card.html"), `<img src="post.png"><img src="../banner.png"><p style="background:url(../later.png)">../gone.png</p><img src="../../banner.png">
+      <script>const UP = '../'; a.src = UP + "body two.png"; b.src = \`../readings/\${name}.png\`; c.src = "../gone.png";</script>`);
     for (const path of ["readings/card.html", join(workDir, "readings", "card.html"), join(realpathSync(workDir), "readings", "card.html")]) {
-      expect((await sentPage({ path })).files, path).toEqual({ "post.png": "readings/post.png", "../banner.png": "banner.png" });
+      const card = await sentPage({ path });
+      expect(card.html, path).toBe(`<img src="post.png"><img src="task-files/banner.png"><p style="background:url(task-files/later.png)">../gone.png</p><img src="../../banner.png">
+      <script>const UP = 'task-files/'; a.src = UP + "body two.png"; b.src = \`task-files/readings/\${name}.png\`; c.src = "../gone.png";</script>`);
+      expect(card.files, path).toEqual({ "post.png": "readings/post.png", "task-files/banner.png": "banner.png", "task-files/later.png": "later.png", "task-files/body two.png": "body two.png", "task-files/readings/post.png": "readings/post.png" });
     }
+    expect((await sentPage({ basedOn: "med_old", replacements: [{ find: "../banner.png", replace: "'../later.png'" }] })).options.replacements)
+      .toEqual([{ find: "task-files/banner.png", replace: "'task-files/later.png'" }]);
     const filled = await sentPage({ styleGuideId: "sg_1", graphicId: "gfx_1", fields: { image: `${workDir}/banner.png`, caption: "later.png" } });
     expect(filled.options.fields).toEqual({ image: "task-files/banner.png", caption: "later.png" });
     expect(filled.files).toEqual({ "task-files/banner.png": "banner.png" });

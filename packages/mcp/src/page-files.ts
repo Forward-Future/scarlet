@@ -53,6 +53,23 @@ export function fromTaskFolder(text: string, folders: readonly string[]): string
 }
 
 /**
+ * `text` with each path that climbs out of the page's own folder (`../sources/shot.png`) to something in the task's
+ * written from the task's folder: the page is drawn from a folder of its own, with nothing above it. `folder` is where
+ * the page is, inside the artifact folder.
+ */
+export function fromPageFolder(text: string, artifactDir: string, folder: string): string {
+  const page = folder.replace(/\\/g, "/");
+  return text.replace(/(^|["'`(=]\s*)((?:\.\/)*(?:\.\.\/)+)([^"'`\r\n<>]{0,400})/g, (whole, before: string, climbs: string, rest: string) => {
+    const above = posix.join(page, climbs);
+    if (above.startsWith("..")) return whole;
+    // A link outside quotes ends at a space or a bracket, and a template's own part isn't known here.
+    const named = (/["'`]/.test(before) ? rest : rest.split(/[\s)]/, 1)[0]!).split("${", 1)[0]!;
+    const path = named ? asRead(named) : "";
+    return path === undefined || !existsSync(join(artifactDir, above, path)) ? whole : `${before}${posix.join(TASK_FILES, above, "/")}${rest}`;
+  });
+}
+
+/**
  * Every file of the task's artifact folder that `html` names, as the page will ask for it and where it is. `folder` is
  * where the page itself is, inside the artifact folder. A script can keep the folder and the name apart
  * (`FOLDER + "shot.png"`), so each name is also looked for in every folder the page spells.
@@ -60,14 +77,16 @@ export function fromTaskFolder(text: string, folders: readonly string[]): string
 export function namedFiles(html: string, artifactDir: string, folder = "."): Array<{ name: string; path: string }> {
   const named = new Map<string, string>();
   const add = (name: string) => {
-    const link = name.replace(/\\/g, "/");
+    // As a browser asks for it. One that climbs out of the page's folder has nothing there to find.
+    const link = name.includes("..") ? posix.normalize(name.replace(/\\/g, "/")) : name.replace(/\\/g, "/");
+    if (link === ".." || link.startsWith("../")) return;
     const path = link === TASK_FILES || link.startsWith(`${TASK_FILES}/`) ? link.slice(TASK_FILES.length + 1) : posix.join(folder.replace(/\\/g, "/"), link);
     if (path && !path.startsWith("../") && !named.has(link) && existsSync(join(artifactDir, path))) named.set(link, path);
   };
   for (const link of [...relativeLinks(html), ...scriptAssetLinks(html)]) add(link);
   const folders = new Set<string>();
   for (const match of html.matchAll(/["'`]([^"'`\r\n<>]{1,400})["'`]|["'`]([^"'`\r\n<>${}]{1,400})\$\{/g)) {
-    const spelled = asRead(match[1] ?? match[2] ?? "")?.replace(/\\/g, "/");
+    const spelled = asRead((match[1] ?? match[2] ?? "").split("${", 1)[0]!)?.replace(/\\/g, "/");
     if (spelled && (spelled.endsWith("/") || spelled.startsWith(TASK_FILES)) && !new RegExp(`\\.(?:${FILE_TYPES})$`, "i").test(spelled)) folders.add(spelled);
   }
   if (folders.size) {

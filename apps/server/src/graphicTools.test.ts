@@ -1,4 +1,4 @@
-import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -168,6 +168,20 @@ describe.skipIf(!hasChrome())("graphics", () => {
     await rm(work, { recursive: true });
     const src = /<img src="([^"]+)"/.exec(await readFile(source, "utf8"))![1]!;
     expect(await readFile(join(dirname(source), src), "utf8")).toBe(picture);
+    expect(checks[0].box).toBeTruthy();
+  });
+
+  it("draws a page kept in a folder of the task's with a picture from the folder beside it", async () => {
+    const work = await mkdtemp(join(dir, "beside-"));
+    for (const folder of ["pages", "sources"]) await mkdir(join(work, folder));
+    const picture = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="red"/></svg>';
+    await writeFile(join(work, "sources", "post.svg"), picture);
+    await writeFile(join(work, "pages", "reading.html"), '<!doctype html><body style="background:transparent"><img src="../sources/post.svg"></body>');
+    const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
+    const drawn = await call("graphic_render", { path: "pages/reading.html", width: 320, height: 180, duration: 0.4, fps: 2 });
+    expect(drawn.isError, textOf(drawn)).toBeFalsy();
+    const { source, checks } = JSON.parse(textOf(drawn));
+    expect(await readFile(join(dirname(source), "task-files", "sources", "post.svg"), "utf8")).toBe(picture);
     expect(checks[0].box).toBeTruthy();
   });
 

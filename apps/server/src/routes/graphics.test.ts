@@ -1,7 +1,11 @@
+import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { serve } from "@hono/node-server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { findChrome, hasChrome } from "@scarlet/render";
 import { createProject, emptyTimeline, type Project } from "@scarlet/timeline";
@@ -252,6 +256,24 @@ describe("the style guide", () => {
     expect(existsSync(file)).toBe(false);
     expect(await prompt(task)).not.toContain("# Style guide");
   });
+});
+
+it("says what is wrong with a graphic's files or options after all of them have arrived, over a real connection", async () => {
+  // Answered while its pictures were still on their way, two of six refused pages heard only that the connection closed.
+  const server = serve({ hostname: "127.0.0.1", port: 0, fetch: workspace.app.fetch }) as Server;
+  if (!server.listening) await once(server, "listening");
+  const send = async (options: object, name: string) => {
+    const form = new FormData();
+    form.append("options", JSON.stringify(options));
+    form.append("html", new Blob(["<p>Post</p>"], { type: "text/html" }), "index.html");
+    for (const file of [name, "large.png"]) form.append("asset", new Blob([Buffer.alloc(24 * 1024 * 1024, 7)]), file);
+    const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/projects/${project.id}/graphics`, { method: "POST", headers: auth(), body: form });
+    return [res.status, (await res.json() as { error: { code: string } }).error.code];
+  };
+  try {
+    expect(await send({ duration: 2 }, "../post.png")).toEqual([400, "bad_asset"]);
+    expect(await send({ duration: "long" }, "post.png")).toEqual([400, "bad_options"]);
+  } finally { server.close(); }
 });
 
 describe.skipIf(!hasChrome())("graphics", () => {

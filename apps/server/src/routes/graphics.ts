@@ -168,21 +168,26 @@ export function graphicRoutes(ctx: Ctx) {
     let options: GraphicRenderRequest | undefined;
     let html: string | undefined;
     const assets = new Map<string, Buffer>();
+    // What is wrong with a part is said once every part is in: an answer sent while pictures are still arriving closes
+    // the connection, and all the sender hears is that it closed.
+    let refused: unknown;
     try {
       for await (const part of parseMultipartRequest(c.req.raw, { maxFileSize: 256 * 1024 * 1024, maxTotalSize: 320 * 1024 * 1024, maxParts: 80 })) {
         if (part.name === "options" && !part.isFile) {
           try { options = GraphicRenderRequest.parse(JSON.parse(await part.text())); }
-          catch (error) { throw badRequest("bad_options", `Invalid graphic options: ${(error as Error).message.slice(0, 400)}`); }
+          catch (error) { refused ??= badRequest("bad_options", `Invalid graphic options: ${(error as Error).message.slice(0, 400)}`); }
         } else if (part.name === "html") {
           html = await part.text();
         } else if (part.name === "asset" && part.isFile) {
-          assets.set(assetPath(part.filename || ""), Buffer.from(await part.bytes()));
+          const bytes = Buffer.from(await part.bytes());
+          try { assets.set(assetPath(part.filename || ""), bytes); } catch (error) { refused ??= error; }
         }
       }
     } catch (error) {
       multipartError(error, { tooLarge: () => new HttpError(413, "assets_too_large", "The graphic's files are too large together."),
         invalid: () => badRequest("bad_upload", "Incomplete or invalid upload.") });
     }
+    if (refused) throw refused;
     if (!options) throw badRequest("missing_options", "multipart field `options` is required");
     const waitMs = parseGraphicWaitMs(c.req.query("wait"));
     const input = { options, html, assets, previewOnly: c.req.path.endsWith("/preview"), taskId: attempt?.taskId || undefined };

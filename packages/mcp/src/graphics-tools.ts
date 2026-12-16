@@ -47,7 +47,7 @@ import { graphicChecks, visualWords } from "./visual-cues.js";
 import { round3 } from "./analysis.js";
 import { percentBox } from "./mcp-schema.js";
 import type { Explained } from "./explained.js";
-import { fromTaskFolder, namedFiles } from "./page-files.js";
+import { fromPageFolder, fromTaskFolder, namedFiles } from "./page-files.js";
 import { biggerThanSaved, ShotCheckInput, styleFiles, type ShotCard, type Shots, type ShotUse } from "./shots.js";
 import { errorText, json, notePreparing, type ToolRegistrar, type ToolResult } from "./tool-result.js";
 
@@ -222,9 +222,11 @@ export function registerGraphics(deps: GraphicsDeps) {
     // Inside the task's folder, however the path was written: the prompt gives that folder by its whole address.
     const inside = pagePath && dirs.map(d => relative(d, resolve(dir, pagePath))).find(p => p && !p.startsWith("..") && !isAbsolute(p));
     const folder = inside ? dirname(inside) : undefined;
-    const html = written.html === undefined ? undefined : own(written.html);
-    // The page it changes was saved with the addresses rewritten, so what is looked for in it is rewritten too.
-    const replacements = written.replacements?.map(change => ({ ...change, find: own(change.find), replace: own(change.replace) }));
+    const html = written.html === undefined ? undefined : fromPageFolder(own(written.html), dir, folder ?? ".");
+    // The page it changes was saved with the addresses rewritten, so what is looked for in it is rewritten too. A path
+    // that climbs can only be from a page in a folder of the task's.
+    const change = (text: string) => fromPageFolder(own(text), dir, "page");
+    const replacements = written.replacements?.map(c => ({ ...c, find: change(c.find), replace: change(c.replace) }));
     const fields = written.fields && Object.fromEntries(Object.entries(written.fields).map(([slot, value]) => [slot, typeof value === "string" ? own(value) : value]));
     const assets: SentFile[] = [];
     const bring = async (name: string, path: string) => {
