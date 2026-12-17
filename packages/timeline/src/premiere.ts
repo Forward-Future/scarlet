@@ -93,7 +93,7 @@ function audioLevels(clip: MediaClip, cut: Cut) {
 }
 
 export function toPremiereXml(project: Project, timeline: Timeline, sources: Map<string, HandoffSource>,
-  colorStills = new Map<string, HandoffSource>()): string {
+  colorStills = new Map<string, HandoffSource>(), freezes = new Map<string, HandoffSource>(), processed?: HandoffSource): string {
   const { width, height, fps, sampleRate } = project.settings;
   const rate = exactRate(fps).rate;
   const assets = new Map(project.media.map(asset => [asset.id, asset]));
@@ -126,7 +126,7 @@ export function toPremiereXml(project: Project, timeline: Timeline, sources: Map
       const visual = video.length, audible = audio.length;
       for (const clip of lane.sort((a, b) => a.timelineIn - b.timelineIn)) {
         if (clip.kind === "caption") continue;
-        const source = clip.kind === "media" ? sources.get(clip.mediaId) : colorStills.get(clip.color);
+        const source = clip.kind === "media" ? freezes.get(clip.id) ?? sources.get(clip.mediaId) : colorStills.get(clip.color);
         if (!source) continue;
         const media = clip.kind === "media" ? clip : undefined;
         const start = frames(clip.timelineIn, rate), end = frames(clipEnd(clip), rate);
@@ -150,7 +150,7 @@ export function toPremiereXml(project: Project, timeline: Timeline, sources: Map
           add("video", visual, 1);
           pictures.push(cut);
         }
-        if (!media || !plays(track, media) || !hasSound(source)) continue;
+        if (processed || !media || !plays(track, media) || !hasSound(source)) continue;
         const selected = media.audioTrack ?? assets.get(media.mediaId)?.audioTrack ?? 0;
         let channel = 1, row = audible, pair = 0;
         const counts = channels(source);
@@ -165,24 +165,52 @@ export function toPremiereXml(project: Project, timeline: Timeline, sources: Map
       }
     }
   }
-  linkDialogue(pictures, dialogue, rate);
+  if (processed) {
+    // Keep the finished mix continuous, with edit points at the boundaries of the main picture.
+    const main = video[0] ?? [];
+    const byStart = new Map(main.map(item => [item.cut.start, item.cut]));
+    const edges = [...new Set([0, frames(timelineDuration(timeline), rate),
+      ...main.flatMap(item => [item.cut.start, item.cut.end])])].sort((a, b) => a - b);
+    for (let i = 1; i < edges.length; i++) {
+      const start = edges[i - 1]!, end = edges[i]!;
+      const picture = byStart.get(start);
+      const cut: Cut = { start, end, from: start, to: end, rate, source: processed,
+        group: picture?.end === end ? picture.group : [] };
+      for (let c = 0; c < processed.audioChannels!; c++) {
+        const row = audio[c] ??= [];
+        const item: Item = { id: `clipitem-${next++}`, cut, kind: "audio", track: c + 1,
+          channel: c + 1, index: row.length + 1, pair: processed.audioChannels === 2 ? 1 : undefined };
+        row.push(item);
+        cut.group.push(item);
+      }
+    }
+  } else linkDialogue(pictures, dialogue, rate);
 
   function clipXml(item: Item) {
     const cut = item.cut;
     const { clip, source, start, end, from, to } = cut;
     const duration = Math.max(to, frames(source.duration / (clip?.speed ?? 1), cut.rate));
-    const speed = clip && clip.speed !== 1 ? "<filter><effect><name>Time Remap</name><effectid>timeremap</effectid>" +
+    const speed = clip && !source.still && clip.speed !== 1 ? "<filter><effect><name>Time Remap</name><effectid>timeremap</effectid>" +
       `<effecttype>motion</effecttype><mediatype>${item.kind}</mediatype><parameter><parameterid>speed</parameterid>` +
       `<name>speed</name><value>${clip.speed * 100}</value></parameter></effect></filter>` : "";
     const fx = item.kind === "video" ? premiereMotion(clip ?? cut.color!, source, project.settings, from, cut.rate, to)
-      : audioLevels(clip!, cut);
+      : clip ? audioLevels(clip, cut) : "";
     return `<clipitem id="${item.id}"><name>${xml(clip?.label || source.fileName)}</name><enabled>TRUE</enabled>` +
       `<duration>${duration}</duration>${rateXml(cut.rate)}<start>${start}</start><end>${end}</end><in>${from}</in><out>${to}</out>` +
       (source.still ? "<stillframe>TRUE</stillframe>" : "") + fileXml(cut) +
       (item.kind === "audio" ? `<sourcetrack><mediatype>audio</mediatype><trackindex>${item.channel}</trackindex></sourcetrack>` : "") +
       speed + fx + links(cut.group) + "</clipitem>";
   }
-  const tracks = (rows: Item[][]) => rows.map(row => `<track>${row.map(clipXml).join("\n")}</track>`).join("\n");
+  const tracks = (rows: Item[][]) => rows.map((row, i) => {
+    // Premiere writes one XML row per channel and uses the exploded indices to reassemble a stereo track.
+    const pairIndex = (item: Item) => item.cut.group.filter(other => other.pair === item.pair).indexOf(item);
+    const side = row[0]?.pair ? pairIndex(row[0]) : -1;
+    const other = rows[side === 0 ? i + 1 : i - 1];
+    const stereo = side >= 0 && other?.length === row.length && row.every((item, j) =>
+      item.pair && pairIndex(item) === side && other[j]?.cut === item.cut && other[j]?.pair === item.pair);
+    const attrs = stereo ? ` currentExplodedTrackIndex="${side}" totalExplodedTrackCount="2" premiereTrackType="Stereo"` : "";
+    return `<track${attrs}>${row.map(clipXml).join("\n")}</track>`;
+  }).join("\n");
   const markers = timeline.markers.map(mark => `<marker><name>${xml(mark.text || "Marker")}</name>` +
     `<in>${frames(mark.time, rate)}</in><out>${mark.end === undefined ? -1 : frames(mark.end, rate)}</out></marker>`).join("");
   return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n<xmeml version="5"><sequence id="sequence-1">` +

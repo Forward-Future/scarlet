@@ -170,6 +170,11 @@ it("links a zoomed camera shot to the chosen stereo stream after a mono stream i
     expect(items).toHaveLength(3);
     for (const item of items) expect(item.links.toSorted()).toEqual(items.map(other => other.id).sort());
     expect(items[0]!.body).toContain("<when>15</when><value>120</value>");
+    timeline.tracks[0]!.clips.push(makeMediaClip("cam", 0.5, 2.5, 0.6, { freezeFrame: true }));
+    const held = await buildHandoff(ctx, project, timeline, join(root, "Transfer"));
+    expect(held.files).toContainEqual(expect.objectContaining({ path: "Media/Freeze 1.png", size: expect.any(Number) }));
+    expect(premiereItems(premiereXml(held))[1]!.body).toContain("<start>15</start><end>65</end><in>0</in><out>50</out>");
+    expect(premiereXml(held)).toContain("Freeze%201.png");
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -233,6 +238,10 @@ it("hands off sample-aligned, processed tracks and a mastered mix only on reques
     const result = await buildHandoff(ctx, project, timeline, folder, undefined, true);
     // Processed WAVs are alternatives to the editable camera cuts. Never play both mixes at once.
     const xml = premiereXml(result);
+    const processed = result.files.find(f => f.path.endsWith("Premiere processed.xml"));
+    if (!processed || !("text" in processed)) throw new Error("Missing processed sequence");
+    expect(processed.text).toContain("Final%20mix.wav");
+    expect(premiereItems(processed.text)[0]!.links).toHaveLength(3);
     expect(xml).toBe(premiereXml(basic));
     expect(xml).not.toContain(".wav");
     expect(premiereItems(xml)).toHaveLength(5); // one picture, two camera channels and two separate sound channels

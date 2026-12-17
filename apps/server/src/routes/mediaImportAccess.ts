@@ -11,17 +11,19 @@ import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { fromLinkedComputer } from "../devices/origin.js";
-import { badRequest, forbidden, notFound, HttpError } from "../errors.js";
+import { badRequest, conflict, forbidden, notFound, HttpError } from "../errors.js";
 import { headlessImportFile, refuseHeadlessPath } from "../headless.js";
 import { fileIdentity, localMediaPath, requestedMedia, requestedSearch } from "../services/requestedMedia.js";
-import { relinkMedia } from "../services/ingest.js";
+import { setAside } from "./mediaOrganization.js";
+import { checkLibraryVideo } from "../services/libraryMedia.js";
+import { relinkMedia, removeProjectMedia } from "../services/ingest.js";
 import { requestAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
 import { jsonBody, requireMedia, requireProjectHeader } from "./util.js";
 
 const decision = z.object({ decision: z.enum(["deny", "once", "folder"]) }).strict();
 type Decision = z.infer<typeof decision>["decision"];
 type Details = { projectId: string; projectName: string } & (
-  { folder: string; files: string[]; destination?: string; relink?: string; search?: string[] } | { preferences: MediaPreferencePrompt }
+  { folder: string; files: string[]; destination?: string; relink?: string; search?: string[] } | { preferences: MediaPreferencePrompt } | { removal: { name: string; linked: boolean } }
 );
 type Prompt = Details & { id: string; expiresAt: number };
 
@@ -73,11 +75,38 @@ export function mediaImportAccessRoutes(ctx: Ctx) {
     const body = await jsonBody(c, decision);
     const entry = pending.get(c.req.param("id"));
     if (!entry) throw notFound("import request");
-    if (body.decision === "folder" && ("preferences" in entry.prompt || entry.prompt.search)) throw forbidden("This request cannot grant lasting folder access.");
+    if (body.decision === "folder" && ("removal" in entry.prompt || "preferences" in entry.prompt || entry.prompt.search)) throw forbidden("This request cannot grant lasting folder access.");
     entry.finish(body.decision);
     // The editor waits for this response on quit. Approval can still require a provider check before saving.
     if (body.decision === "once") await entry.settled;
     return c.json({ ok: true });
+  });
+
+  r.post("/projects/:id/media/:mediaId/cleanup", async c => {
+    if (!c.var.standalone || fromLinkedComputer() || requestAttempt(c.req.raw)) throw forbidden("Only local external tools can request cleanup.");
+    const { action } = await jsonBody(c, z.object({ action: z.enum(["set_aside", "remove"]) }).strict());
+    const project = requireProjectHeader(ctx, c.req.param("id"));
+    const id = c.req.param("mediaId");
+    const item = requireMedia(ctx, id, project.id);
+    const version = ctx.repos.versions.versionUsingMedia(project.id, id);
+    if (version) throw conflict("media_in_use", `${item.name} is used in version ${version}.`);
+    if (action === "set_aside") {
+      ctx.db.transaction(() => setAside(ctx, project.id, id, item.name), "immediate")();
+      return c.json({ setAside: true });
+    }
+    if (item.status === "failed") {
+      await removeProjectMedia(ctx, project.id, id, c.var.user, "unreadable");
+    } else {
+      if (ctx.options.headless) throw forbidden("Removing readable media requires approval in Scarlet.");
+      const confirmed = { name: item.name, storage: item.storage ?? "library", approvedPath: item.path };
+      checkLibraryVideo(ctx, project.id, item, confirmed);
+      const signal = AbortSignal.any([c.req.raw.signal, ctx.projectSignal(project.id), ctx.shutdown]);
+      const decision = await ask({ projectId: project.id, projectName: project.name,
+        removal: { name: item.name, linked: confirmed.storage === "linked" } }, signal);
+      if (decision !== "once" || signal.aborted) throw forbidden("Removal was not approved.");
+      await removeProjectMedia(ctx, project.id, id, c.var.user, confirmed);
+    }
+    return c.json({ removed: true });
   });
 
   r.post("/projects/:id/media-preferences", async c => {

@@ -263,6 +263,27 @@ describe.skipIf(!hasChrome())("graphics", () => {
     return { status: res.status, body: await res.json() as GraphicRenderResponse & { media?: { id: string; kind: string; hasAlpha: boolean; graphic?: { source: string } } } };
   }
 
+  it("stretches the original clock and reports text evidence without changing the source", async () => {
+    const html = `<body style="background:white"><div id="footer" dir="rtl" style="width:55px;height:20px;overflow:hidden;color:#aaa;font:16px sans-serif">متن فارسی طولانی</div>
+      <div id="dot" style="position:absolute;width:40px;height:40px;background:red"></div>
+      <script>window.scarletSeek = t => document.getElementById("dot").style.left = (t*200)+"px"</script>`;
+    const first = await render({ duration: 0.5 }, html);
+    expect(first.status, JSON.stringify(first.body)).toBe(201);
+    const revised = await render({ basedOn: first.body.media!.id, retime: "stretch", duration: 1, checkTimes: [0.6] });
+    expect(revised.status, JSON.stringify(revised.body)).toBe(201);
+    expect(revised.body.media!.graphic).toMatchObject({ animationSeconds: 0.5 });
+    expect(revised.body.problems.join(" ")).toMatch(/0.60 s · #footer: text extends/);
+    expect(revised.body.problems.join(" ")).toContain("contrast 2.32:1");
+  }, 30000);
+
+  it("reports separated punctuation in a mixed-direction line and collisions in a row", async () => {
+    const result = await render({ duration: 1 }, `<body style="background:white">
+      <div dir="rtl" id="line" style="white-space:pre">فارسی (\nEnglish)</div>
+      <div style="display:flex"><div id="left" style="min-width:0;width:10px">Overflow</div><div>Right</div></div>`);
+    expect(result.body.problems.join(" ")).toContain("#line: punctuation separated");
+    expect(result.body.problems.join(" ")).toContain("#left: text overlaps");
+  }, 15000);
+
   it("samples a layout without leaving a source, media or timeline edit, then renders the real motion", async () => {
     const page = LOWER_THIRD.replace("{{Name}}", "Daniel").replace("{{Title}}", "Host");
     const options = { duration: 1.01, pictures: true, checkTimes: [0.8, 0, 0.8, 1.01], keepClear: [[0, 0, 100, 100]] };

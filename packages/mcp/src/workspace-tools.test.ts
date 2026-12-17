@@ -1179,8 +1179,8 @@ describe("scarlet_status, project_update, media_manage, note_manage, learning_ma
       if (req.method === "PUT" && req.path === "/projects/prj_test/media/m1/relink") {
         return reply(res, { media: { ...mock.state.project.media[0], status: "ready", missing: false } });
       }
-      if (req.method === "DELETE" && req.path === "/projects/prj_test/media/m2") {
-        return reply(res, { ok: true });
+      if (req.method === "POST" && req.path === "/projects/prj_test/media/m2/cleanup") {
+        return reply(res, (req.body as { action: string }).action === "set_aside" ? { setAside: true } : { removed: true });
       }
       if (req.method === "POST" && req.path === "/projects/prj_test/notes") {
         const b = req.body as Record<string, unknown>;
@@ -1236,7 +1236,8 @@ describe("scarlet_status, project_update, media_manage, note_manage, learning_ma
       expect((await call(c, "media_manage", { action: "set_voice_roles", mediaId: "m1", meInput: 1, otherInput: 1, from: 0, to: 10 })).isError).toBe(true);
       await ok(c, "media_manage", { action: "set_voice_roles", mediaId: "m1", meInput: 1, otherInput: 2, from: 5, to: 20 });
       await ok(c, "media_manage", { action: "relink", mediaId: "m1", path: "/media/talk.mp4" });
-      await ok(c, "media_manage", { action: "remove", mediaId: "m2" });
+      expect(jsonOf(await ok(c, "media_manage", { action: "set_aside", mediaId: "m2" }))).toMatchObject({ setAside: true });
+      expect(jsonOf(await ok(c, "media_manage", { action: "remove", mediaId: "m2" }))).toMatchObject({ removed: true });
 
       // note_manage (create raw-file note + update)
       const createdNote = jsonOf<{ note: { id: string; mediaId?: string } }>(

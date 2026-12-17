@@ -27,3 +27,5 @@ In a local project, dropping a folder into Media keeps its hierarchy for video, 
 Returning to Notes mode after a restart opens the same raw file paused at its own time. Back to your edit keeps the separate time on the working video. If the raw file is gone, the video opens instead. An unsent note and the choice to send it as an edit stay with that file.
 
 From another computer offers Folders alongside Library when browsing is enabled there. Open a folder, preview a video or select videos across folders before adding them. (2026-12-15)
+
+An external tool can set an unused file aside in Removed files. Permanent removal of a readable file needs one approval in Scarlet. The prompt names the file and project and explains whether Scarlet will delete its library copy or leave a linked original on disk. Deny, Esc and timeout leave the file alone.

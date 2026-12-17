@@ -37,6 +37,7 @@ describe("Premiere linked timelines", () => {
     expect(xml).toContain("<xmeml version=\"5\">");
     expect(xml).toContain("One &lt; Two &amp; More");
     expect(xml).toContain("A &amp; B.mov");
+    for (const side of [0, 1]) expect(xml).toContain(`currentExplodedTrackIndex="${side}" totalExplodedTrackCount="2" premiereTrackType="Stereo"`);
     expect(xml.match(/<pathurl>/g)).toHaveLength(1);
     expect(xml.match(/<file id="file-1"/g)).toHaveLength(6);
     expect(xml).toContain("<frame>107892</frame><displayformat>DF</displayformat>");

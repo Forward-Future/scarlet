@@ -864,7 +864,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       const pinned = version && version !== "head" ? version : (await getHeader()).project.head;
       if (!pinned) throw new Error("The timeline has no footage yet.");
       const preview = canPreviewOps && Array.isArray(ops) && ops.length > 0;
-      const { pictures } = await client.timelinePictures(projectId, { version: pinned, times, width: width ?? 1280, ...(preview && { ops }),
+      const { pictures } = await client.timelinePictures(projectId, { version: pinned, branch: session.targetMix()?.name, times, width: width ?? 1280, ...(preview && { ops }),
         ...(area && { area: area.map(n => n / 100) }) });
       if (!preview) session.sawPictures(pinned, pictures.map(p => p.time), asked);
       if (!preview && task?.kind === "instruction_check") await postEvent({ type: "log", text: "",

@@ -323,7 +323,11 @@ export class ScarletClient extends ClientTransport {
   organizeMedia(projectId: string, mediaId: string, change: { action: "move"; folder: string | null } | { action: "remove"; name: string } | { action: "restore" }) {
     return this.post<{ media?: MediaAsset }>("/projects/" + apiPathId(projectId) + "/media/" + apiPathId(mediaId) + "/organize", change);
   }
-  /** Take a file Scarlet couldn't read out of the project. The engine refuses one the video or its history uses. */
+  cleanupMedia(projectId: string, mediaId: string, action: "set_aside" | "remove", signal?: AbortSignal) {
+    return this.request<{ removed?: boolean; setAside?: boolean }>("POST",
+      `/projects/${apiPathId(projectId)}/media/${apiPathId(mediaId)}/cleanup`, { action }, { signal });
+  }
+  /** Take a file Scarlet could not read out of the project. */
   removeMedia(projectId: string, mediaId: string) {
     return this.delete<Record<string, never>>(`/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}`);
   }

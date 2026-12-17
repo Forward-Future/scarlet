@@ -457,7 +457,10 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       handler: (args: z.infer<z.ZodObject<Shape>>, signal?: AbortSignal) => Promise<ToolResult>,
     ) => {
       if (!offers(name)) return;
-      captureSchema?.({ name, description, shape });
+      const namedMix = !ctx.task && !ctx.taskId && ["timeline_get", "timeline_frame", "timeline_transcript", "timeline_propose"].includes(name);
+      captureSchema?.({ name, description, shape: namedMix ? { ...shape,
+        branch: z.string().trim().min(1).max(80).optional().describe("Use the named mix’s head without switching the open mix. Omit version or use head."),
+      } : shape });
       handlers.set(name, async (args, signal) => {
         const calls = running.get(name) ?? new Set<Promise<unknown>>();
         running.set(name, calls);
@@ -481,8 +484,11 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
               const selected = await revision.useStagedCut();
               if (selected) throw selected;
             }
+            const run = () => handler(args as z.infer<z.ZodObject<Shape>>, signal);
+            const branch = namedMix && typeof args.branch === "string" ? args.branch : undefined;
+            if (branch && args.version && args.version !== "head") throw new Error("Give branch or version, not both.");
             result = await callDeadline.run(deadline, () => toolDiagnostics.run(diagnostic, () => unmeasured.run(missed,
-              () => session.withWordChecks(() => handler(args as z.infer<z.ZodObject<Shape>>, signal)))));
+              () => session.withWordChecks(() => branch ? session.onMix(branch, run) : run()))));
             outcome = result.isError ? "failed" : diagnostic.preparing ? "preparing" : "ok";
           } catch (err) {
             outcome = err instanceof MediaPreparing ? "preparing" : "failed";

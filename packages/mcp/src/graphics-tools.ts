@@ -304,6 +304,7 @@ export function registerGraphics(deps: GraphicsDeps) {
         path: z.string().optional().describe("Or an HTML file in the task artifact directory"),
         assets: z.array(z.string().trim().min(1)).max(40).optional().describe("Optional relative paths of extra files in the task artifact directory to bundle beside `path` (HTML/CSS links and quoted image/font names in scripts are also bundled automatically)"),
       } : {}),
+      retime: z.literal("stretch").optional().describe("With basedOn and duration, scale the original animation across the new duration at project fps. Omit to keep its clock."),
       basedOn: z.string().optional().describe("mediaId of the graphic this revises"),
       duration: z.number().positive().max(600).optional().describe("Seconds; defaults to the saved style graphic's or revised graphic's duration"),
       width: z.number().int().positive().max(8192).optional(),
@@ -324,7 +325,7 @@ export function registerGraphics(deps: GraphicsDeps) {
       let camera = jobId ? queuedChecks.get(jobId) : undefined;
       let previewCameraMotion: CameraMotionIssue[] = [];
       if (jobId) {
-        if (args.previewOnly !== undefined || args.background !== undefined || html !== undefined || path !== undefined || styleGuideId !== undefined || graphicId !== undefined || basedOn !== undefined || framing !== undefined || keepClear !== undefined) {
+        if (args.previewOnly !== undefined || args.background !== undefined || html !== undefined || path !== undefined || styleGuideId !== undefined || graphicId !== undefined || basedOn !== undefined || args.retime !== undefined || framing !== undefined || keepClear !== undefined) {
           return errorText("Pass jobId by itself to wait for a graphic render already in progress.");
         }
         outcome = await client.waitGraphicRender(deps.projectId, jobId, waitSeconds);
@@ -362,7 +363,7 @@ export function registerGraphics(deps: GraphicsDeps) {
         const fd = new FormData();
         fd.append("options", JSON.stringify({
           styleGuideId, graphicId, fields: pictures?.fields, replacements,
-          basedOn, duration, width, height, fps, name, checkTimes, keepClear,
+          basedOn, retime: args.retime, duration, width, height, fps, name, checkTimes, keepClear,
           checkAt: checkAt ?? playhead ?? 0,
           ...(checkVersion && { checkVersion }),
           ...(checkOps?.length && { checkOps }),

@@ -37,6 +37,7 @@ import { encodeStill, FrameEncoder, PictureMovie } from "./graphicEncoder.js";
 import { PRORES_INPUT } from "./mediaInput.js";
 import { renderBatch } from "./segmentUtils.js";
 import { pdfPageCount, pdfPages, renderPdfDocument } from "./pdf.js";
+import { measureText, textContrast, type TextSample } from "./graphicText.js";
 import { pngIsFullyOpaque, pngsLookAlike } from "./png.js";
 import { embedCaptureMeta, type CaptureTextBlock } from "./pngMeta.js";
 import { stackPngs } from "./pngStack.js";
@@ -178,7 +179,7 @@ const GRAPHIC_CLOCK_GUARD = String.raw`(() => {
 })();`;
 
 /** Runs in the page once it has loaded: waits for its fonts and pictures, pauses its clock, and finds fonts it asked for and didn't get. */
-const PREPARE = String.raw`(async () => {
+const prepareScript = (clockScale: number) => String.raw`(async () => {
   const disableTransitions = () => {
     if (document.getElementById("__scarlet_no_transitions")) return;
     const style = document.createElement("style");
@@ -244,6 +245,7 @@ const PREPARE = String.raw`(async () => {
     return mutObs;
   };
   window.__scarletFrame = async (ms, waitPaint = true, detectChange = false) => {
+    ms *= ${clockScale};
     const hasSeek = freezeIfSeek();
     let track = Boolean(detectChange && hasSeek && !hasDynamicMedia());
     let prevSheets = null, prevScroll = null;
@@ -448,8 +450,8 @@ function openGraphicPage(browser: Browser, url: string, size: { width: number; h
   });
 }
 
-async function prepare(browser: Browser, page: CdpPage) {
-  return evaluate<{ missing: MissingFont[]; installed: string[] }>(browser, page, PREPARE);
+async function prepare(browser: Browser, page: CdpPage, clockScale = 1) {
+  return evaluate<{ missing: MissingFont[]; installed: string[] }>(browser, page, prepareScript(clockScale));
 }
 
 const digest = (png: Buffer) => createHash("sha1").update(png).digest("hex");
@@ -1496,6 +1498,8 @@ export interface GraphicRenderOptions extends GraphicPageOptions {
   scale?: number;
   /** Inspect placed pictures on the actual render, without seeking a worker out of order. */
   checkImages?: CheckImages;
+  clockScale?: number;
+  reportText?: (issue: string, seconds: number) => void;
   /** Inspect text backing surfaces, split-crop backgrounds, and highlight visibility on rendered frames. */
   checkLegibility?: CheckLegibility;
   onProgress?: (fraction: number) => void;
@@ -1710,12 +1714,36 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
     const slots: Array<{ browser: Browser; page: CdpPage }> = [
       { browser: firstBrowser, page: await openGraphicPage(firstBrowser, url, size, opts.signal) },
     ];
-    const { missing: missingFonts, installed: installedFonts } = await prepare(firstBrowser, slots[0]!.page);
+    const { missing: missingFonts, installed: installedFonts } = await prepare(firstBrowser, slots[0]!.page, opts.clockScale);
     const hasAnimationHook = await evaluate<boolean>(
       firstBrowser,
       slots[0]!.page,
       'typeof window.scarletSeek === "function" || document.getAnimations().length > 0',
     ).catch(() => false);
+    if (opts.reportText && checkTimes && !missingFonts.length &&
+        await evaluate<boolean>(firstBrowser, slots[0]!.page, "!!document.body?.innerText.trim() || typeof window.scarletSeek === 'function'")) {
+      // Never draw output from the page where we temporarily hid text.
+      const page = slots[0]!.page;
+      const frames = graphicSampleFrames(checkTimes(), total, opts.fps);
+      for (const frame of [...new Set(frames)].sort((a,b) => a-b)) {
+        opts.signal?.throwIfAborted();
+        const time = frame / opts.fps;
+        await seekFrame(firstBrowser, page, time * 1000);
+        try {
+          const { issues, runs } = await evaluate<TextSample>(firstBrowser, page, measureText);
+          if (runs.length) issues.push(...textContrast(await captureFrame(firstBrowser, page), scale, runs));
+          for (const issue of issues.slice(0, 12)) opts.reportText(issue, time);
+        } catch {
+          opts.reportText("Text measurements unavailable", time);
+        } finally {
+          await evaluate(firstBrowser, page, "window.__restoreText?.()");
+        }
+        if (!hasAnimationHook && await evaluate<boolean>(firstBrowser, page, STILL)) break;
+      }
+      await closePage(firstBrowser, page);
+      slots[0]!.page = await openGraphicPage(firstBrowser, url, size, opts.signal);
+      await prepare(firstBrowser, slots[0]!.page, opts.clockScale);
+    }
     const checkLegibility = missingFonts.length ? undefined : opts.checkLegibility;
     const frameChecks: FrameChecks | undefined = opts.checkImages || checkLegibility
       ? { images: opts.checkImages, legibility: checkLegibility }
@@ -1858,7 +1886,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
     const settle = (browser: Browser, page: CdpPage) => captureFrame(browser, page);
     const openWorkerPage = async (browser: Browser) => {
       const page = await openGraphicPage(browser, url, size, opts.signal);
-      await prepare(browser, page);
+      await prepare(browser, page, opts.clockScale);
       await settle(browser, page);
       return page;
     };

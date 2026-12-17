@@ -237,3 +237,27 @@ it("needs the editor’s permission to point a standalone client at a new source
   const retry = await (await add(file)).json() as { media: { id: string } };
   expect(retry.media.id).not.toBe(media.id);
 });
+
+it("sets aside reversibly and binds permanent removal to one editor approval", async () => {
+  const { ctx } = app;
+  publishDesktopSession(ctx, 41001);
+  const { token } = JSON.parse(readFileSync(join(root, "library", "desktop-session.json"), "utf8"));
+  ctx.paths.ensureProject(project);
+  ctx.repos.projects.putMedia(project, { id: "take", kind: "audio", path: file, storage: "linked", name: "Take.wav",
+    importId: crypto.randomUUID(), provenance: { by: "agent", createdAt: new Date().toISOString() } }, "ready");
+  const cleanup = (action: string) => call(`/projects/${project}/media/take/cleanup`, "POST", { action }, false, { Authorization: "Bearer " + token });
+  expect((await cleanup("set_aside")).status).toBe(200);
+  expect(ctx.repos.projects.getMedia("take")).toBeNull();
+  await call(`/projects/${project}/media/take/organize`, "POST", { action: "restore" });
+  const denied = cleanup("remove");
+  const id = await requestId();
+  expect((await respond(id, "folder")).status).toBe(403);
+  await respond(id, "deny");
+  expect((await denied).status).toBe(403);
+  expect(ctx.repos.projects.getMedia("take")).toBeTruthy();
+  const allowed = cleanup("remove");
+  await respond(await requestId(), "once");
+  expect((await allowed).status).toBe(200);
+  expect(ctx.repos.projects.getMedia("take")).toBeNull();
+  expect(readFileSync(file).length).toBeGreaterThan(0);
+});
