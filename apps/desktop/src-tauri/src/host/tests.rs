@@ -421,6 +421,326 @@ async fn a_run_paused_on_a_question_keeps_its_session_and_drops_the_file_with_it
     assert!(folder.join(".scarlet").join("mcp.json").exists(), "the newer attempt's control file was removed");
 }
 
+#[tokio::test]
+async fn a_paused_or_interrupted_opencode_run_keeps_its_session_but_not_its_copied_sign_in() {
+    let engine = api::fake::engine(|route, _| match route {
+        "POST /api/tasks/tsk_oc_auth/question" => (200, r#"{"waiting":true}"#.into()),
+        _ => (200, r#"{"task":{"state":"done"}}"#.into()),
+    }).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, _) = runtime(&engine.url, dir.path());
+    let oc = Task { agent: "opencode".into(), ..task("tsk_oc_auth") };
+    let folder = rt.run_dir(&oc);
+    let mut home_os = folder.as_os_str().to_os_string();
+    home_os.push(".opencode");
+    let home = PathBuf::from(home_os);
+    let auth = home.join("data").join("opencode").join("auth.json");
+    let session = home.join("session").join("ses_1.db");
+    std::fs::create_dir_all(auth.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(session.parent().unwrap()).unwrap();
+    std::fs::write(&auth, r#"{"demo":{"type":"api","key":"dummy"}}"#).unwrap();
+    std::fs::write(&session, "session").unwrap();
+
+    // Paused on a question: the copy goes now; the session the answer resumes in stays.
+    rt.ask_editor(&oc, "Keep the cold open?", Some("ses_1"), &CancellationToken::new(), None).await;
+    assert!(!auth.exists(), "the copied sign-in stayed on disk through the pause");
+    assert!(session.exists(), "the paused run's session was removed");
+
+    // Interrupted (the host hard-killed the bridge, so its own exit cleanup never ran): same.
+    std::fs::write(&auth, r#"{"demo":{"type":"api","key":"dummy"}}"#).unwrap();
+    rt.finish(&oc, "cancelled", None, Some("cancelled".into()), true).await;
+    assert!(!auth.exists(), "the copied sign-in stayed on disk after the interrupted run");
+    assert!(session.exists(), "the interrupted run's session was removed");
+
+    // Beside a newer attempt at the same run, the older attempt's ending leaves the newer one's copy alone.
+    let newer = Task { agent: "opencode".into(), resume_root_id: Some(oc.id.clone()), ..task("tsk_oc_newer") };
+    let older_run = Arc::new(RunningTask::new(oc.project_id.clone(), oc.agent.clone(), CancellationToken::new(), rt.run_dir(&oc)));
+    let newer_run = Arc::new(RunningTask::new(newer.project_id.clone(), newer.agent.clone(), CancellationToken::new(), rt.run_dir(&newer)));
+    assert_eq!(rt.run_dir(&newer), folder);
+    rt.running.lock().unwrap().insert(oc.id.clone(), older_run.clone());
+    rt.running.lock().unwrap().insert(newer.id.clone(), newer_run);
+    std::fs::write(&auth, r#"{"demo":{"type":"api","key":"dummy"}}"#).unwrap();
+    rt.complete_attempt(&oc, "cancelled", None, Some("cancelled".into()), Some(&older_run)).await;
+    assert!(auth.exists(), "the older attempt removed the newer attempt's copied sign-in");
+    assert!(session.exists());
+
+    // And when the successor itself ends, its copy goes — the session still stays for a resume.
+    rt.finish(&newer, "cancelled", None, Some("cancelled".into()), true).await;
+    assert!(!auth.exists(), "the successor attempt's copied sign-in stayed after it ended");
+    assert!(session.exists(), "the successor's session was removed");
+}
+
+#[tokio::test]
+async fn copied_opencode_sign_in_is_removed_only_for_the_attempt_that_owns_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, _) = runtime("http://127.0.0.1:1", dir.path());
+    let oc = Task { agent: "opencode".into(), ..task("tsk_oc_owner") };
+    let folder = rt.run_dir(&oc);
+    let auth = opencode_home(&folder).join("data").join("opencode").join("auth.json");
+    let session = opencode_home(&folder).join("session").join("ses_1.db");
+    std::fs::create_dir_all(auth.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(session.parent().unwrap()).unwrap();
+    std::fs::write(&session, "session").unwrap();
+    std::fs::write(&auth, r#"{"demo":{"type":"api","key":"dummy"}}"#).unwrap();
+
+    rt.remove_copied_opencode_auth_if_owner(&oc, None, &folder).await;
+    assert!(!auth.exists(), "the copied sign-in stayed with no newer attempt");
+    assert!(session.exists(), "the session was removed with no newer attempt");
+
+    let newer = Task { agent: "opencode".into(), resume_root_id: Some(oc.id.clone()), ..task("tsk_oc_owner_newer") };
+    let older_run = Arc::new(RunningTask::new(oc.project_id.clone(), oc.agent.clone(), CancellationToken::new(), rt.run_dir(&oc)));
+    let newer_run = Arc::new(RunningTask::new(newer.project_id.clone(), newer.agent.clone(), CancellationToken::new(), rt.run_dir(&newer)));
+    assert_eq!(rt.run_dir(&newer), folder);
+    rt.running.lock().unwrap().insert(oc.id.clone(), older_run.clone());
+    rt.running.lock().unwrap().insert(newer.id.clone(), newer_run.clone());
+    std::fs::write(&auth, r#"{"demo":{"type":"api","key":"dummy"}}"#).unwrap();
+
+    rt.remove_copied_opencode_auth_if_owner(&oc, Some(&older_run), &folder).await;
+    assert!(auth.exists(), "the older attempt removed the newer attempt's copied sign-in");
+    assert!(session.exists(), "the older attempt removed the newer attempt's session");
+
+    rt.remove_copied_opencode_auth_if_owner(&newer, Some(&newer_run), &folder).await;
+    assert!(!auth.exists(), "the copied sign-in stayed for the attempt that owns the folder");
+    assert!(session.exists(), "the newer attempt's session was removed");
+}
+
+/// The isolated OpenCode home next to a run folder: the folder's path with `.opencode` appended.
+fn opencode_home(folder: &Path) -> PathBuf {
+    let mut home = folder.as_os_str().to_os_string();
+    home.push(".opencode");
+    PathBuf::from(home)
+}
+
+/// A fake `opencode` where the runner resolves it: on the assistant PATH under the test home.
+fn install_fake_opencode(rt: &HostRuntime) {
+    let prefix = crate::util::assistant_prefix(&rt.paths.home);
+    #[cfg(windows)]
+    {
+        std::fs::create_dir_all(&prefix).unwrap();
+        let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".into());
+        std::fs::copy(comspec, prefix.join("opencode.exe")).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = prefix.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let cli = bin.join("opencode");
+        std::fs::write(&cli, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+}
+
+/// Point the runtime's bridge at a script in the work root: `/bin/sh <script>` on Unix, that script
+/// under PowerShell on Windows. The bridge runs as `<launcher> opencode-run`, with the run's prompt
+/// on stdin and the run folder as its working directory. Gives the script's path.
+fn install_bridge(rt: &mut Arc<HostRuntime>, dir: &Path, stem: &str, script: &str) -> PathBuf {
+    let ext = if cfg!(windows) { "ps1" } else { "sh" };
+    let path = dir.join(format!("{stem}.{ext}"));
+    std::fs::write(&path, script).unwrap();
+    Arc::get_mut(rt).unwrap().mcp = if cfg!(windows) {
+        McpLauncher {
+            program: "powershell.exe".into(),
+            prefix_args: vec![
+                "-NoProfile".into(),
+                "-ExecutionPolicy".into(),
+                "Bypass".into(),
+                "-File".into(),
+                path.to_string_lossy().into_owned(),
+            ],
+        }
+    } else {
+        McpLauncher { program: "/bin/sh".into(), prefix_args: vec![path.to_string_lossy().into_owned()] }
+    };
+    path
+}
+
+#[cfg(windows)]
+const QUESTION_BRIDGE: &str = r##"
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+[void][Console]::In.ReadToEnd()
+$opencodeHome = (Get-Location).Path + ".opencode"
+New-Item -ItemType Directory -Force -Path "$opencodeHome/data/opencode" | Out-Null
+New-Item -ItemType Directory -Force -Path "$opencodeHome/session" | Out-Null
+[System.IO.File]::WriteAllText("$opencodeHome/data/opencode/auth.json", '{"demo":{"type":"api","key":"dummy"}}')
+[System.IO.File]::WriteAllText("$opencodeHome/session/ses_1.db", "session")
+[Console]::WriteLine('{"result":{"ok":true,"summary":"","question":"Keep it?","sessionId":"ses_1"}}')
+exit 0
+"##;
+
+#[cfg(unix)]
+const QUESTION_BRIDGE: &str = r##"
+cat > /dev/null
+home="$(pwd).opencode"
+mkdir -p "$home/data/opencode" "$home/session"
+printf '%s' '{"demo":{"type":"api","key":"dummy"}}' > "$home/data/opencode/auth.json"
+printf 'session' > "$home/session/ses_1.db"
+echo '{"result":{"ok":true,"summary":"","question":"Keep it?","sessionId":"ses_1"}}'
+exit 0
+"##;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancelling_while_posting_an_opencode_question_leaves_no_copied_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, _) = runtime("http://127.0.0.1:1", dir.path());
+    let oc = Task { agent: "opencode".into(), ..task("tsk_oc_cancel") };
+    let folder = rt.task_dir("prj_1", "tsk_oc_cancel");
+    let home = opencode_home(&folder);
+    let auth = home.join("data").join("opencode").join("auth.json");
+    let session = home.join("session").join("ses_1.db");
+    install_fake_opencode(&rt);
+    struct Gate {
+        auth_present: Option<bool>,
+        arrived: bool,
+        release: bool,
+    }
+    let gate = Arc::new((StdMutex::new(Gate { auth_present: None, arrived: false, release: false }), std::sync::Condvar::new()));
+    let (gate_seen, auth_seen) = (gate.clone(), auth.clone());
+    let engine = api::fake::engine(move |route, _| {
+        if route.contains("/prompt") {
+            return (200, r#"{"systemPrompt":"SYSTEM","instruction":"Ask me"}"#.into());
+        }
+        if route == "POST /api/tasks/tsk_oc_cancel/question" {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut gate = gate_seen.0.lock().unwrap();
+            gate.auth_present = Some(auth_seen.exists());
+            gate.arrived = true;
+            gate_seen.1.notify_all();
+            while !gate.release {
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                let (guard, _) = gate_seen.1.wait_timeout(gate, deadline - now).unwrap();
+                gate = guard;
+            }
+            return (200, r#"{"waiting":true}"#.into());
+        }
+        (200, "{}".into())
+    }).await;
+    let wired = Arc::get_mut(&mut rt).unwrap();
+    wired.api = Api::new(&engine.url, "sct_test");
+    wired.server = engine.url.clone();
+    install_bridge(&mut rt, dir.path(), "bridge-question", QUESTION_BRIDGE);
+
+    let cancel = CancellationToken::new();
+    let host = rt.clone();
+    let run_cancel = cancel.clone();
+    let running = tokio::spawn(async move { host.run_task(oc, run_cancel).await });
+    until("the question post", || gate.0.lock().unwrap().arrived).await;
+    cancel.cancel();
+    {
+        let mut released = gate.0.lock().unwrap();
+        released.release = true;
+        gate.1.notify_all();
+    }
+    tokio::time::timeout(Duration::from_secs(10), running).await.expect("the run did not finish after the cancel").unwrap();
+    assert_eq!(gate.0.lock().unwrap().auth_present, Some(false), "the copied sign-in was still on disk when the question was posted");
+    assert!(session.exists(), "the cancelled run's session was removed");
+    assert!(
+        engine.seen.lock().unwrap().iter().any(|(route, _)| route == "POST /api/tasks/tsk_oc_cancel/question"),
+        "the question was never posted"
+    );
+}
+
+#[cfg(windows)]
+const RETRY_BRIDGE: &str = r##"
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+[void][Console]::In.ReadToEnd()
+$marker = "$PSCommandPath.old-cwd"
+$probe = "$PSCommandPath.probe"
+$opencodeHome = (Get-Location).Path + ".opencode"
+New-Item -ItemType Directory -Force -Path "$opencodeHome/data/opencode" | Out-Null
+New-Item -ItemType Directory -Force -Path "$opencodeHome/session" | Out-Null
+if (-not (Test-Path -LiteralPath $marker)) {
+  [System.IO.File]::WriteAllText($marker, (Get-Location).Path)
+  [System.IO.File]::WriteAllText("$opencodeHome/data/opencode/auth.json", '{"demo":{"type":"api","key":"dummy"}}')
+  [System.IO.File]::WriteAllText("$opencodeHome/session/ses_1.db", "session")
+  [Console]::WriteLine('{"result":{"ok":false,"summary":"","sessionId":"ses_1","resumeFailed":true}}')
+} else {
+  $old = [System.IO.File]::ReadAllText($marker)
+  if (Test-Path -LiteralPath "$old.opencode/data/opencode/auth.json") {
+    [System.IO.File]::WriteAllText($probe, "present")
+  } else {
+    [System.IO.File]::WriteAllText($probe, "gone")
+  }
+  [System.IO.File]::WriteAllText("$opencodeHome/data/opencode/auth.json", '{"demo":{"type":"api","key":"dummy"}}')
+  [System.IO.File]::WriteAllText("$opencodeHome/session/ses_2.db", "session")
+  [Console]::WriteLine('{"result":{"ok":true,"summary":"Done.","sessionId":"ses_2"}}')
+}
+exit 0
+"##;
+
+#[cfg(unix)]
+const RETRY_BRIDGE: &str = r##"
+cat > /dev/null
+marker="$0.old-cwd"
+probe="$0.probe"
+home="$(pwd).opencode"
+mkdir -p "$home/data/opencode" "$home/session"
+if [ ! -f "$marker" ]; then
+  printf '%s' "$(pwd)" > "$marker"
+  printf '%s' '{"demo":{"type":"api","key":"dummy"}}' > "$home/data/opencode/auth.json"
+  printf 'session' > "$home/session/ses_1.db"
+  echo '{"result":{"ok":false,"summary":"","sessionId":"ses_1","resumeFailed":true}}'
+else
+  old="$(cat "$marker")"
+  if [ -f "$old.opencode/data/opencode/auth.json" ]; then printf 'present' > "$probe"; else printf 'gone' > "$probe"; fi
+  printf '%s' '{"demo":{"type":"api","key":"dummy"}}' > "$home/data/opencode/auth.json"
+  printf 'session' > "$home/session/ses_2.db"
+  echo '{"result":{"ok":true,"summary":"Done.","sessionId":"ses_2"}}'
+fi
+exit 0
+"##;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_opencode_resume_removes_the_old_folders_copied_sign_in_before_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, _) = runtime("http://127.0.0.1:1", dir.path());
+    let oc = Task { agent: "opencode".into(), ..task("tsk_oc_retry") };
+    let old_folder = rt.task_dir("prj_1", "tsk_oc_old");
+    let new_folder = rt.task_dir("prj_1", "tsk_oc_retry");
+    assert_ne!(old_folder, new_folder);
+    let old_home = opencode_home(&old_folder);
+    let old_auth = old_home.join("data").join("opencode").join("auth.json");
+    let old_session = old_home.join("session").join("ses_1.db");
+    let new_auth = opencode_home(&new_folder).join("data").join("opencode").join("auth.json");
+    install_fake_opencode(&rt);
+    let fresh_saw_auth = Arc::new(StdMutex::new(None::<bool>));
+    let (fresh_saw, old_auth_seen) = (fresh_saw_auth.clone(), old_auth.clone());
+    let engine = api::fake::engine(move |route, _| {
+        if route.contains("/prompt") && route.contains("fresh=1") {
+            *fresh_saw.lock().unwrap() = Some(old_auth_seen.exists());
+            return (200, r#"{"systemPrompt":"SYSTEM","instruction":"Retry fresh"}"#.into());
+        }
+        if route.contains("/prompt") {
+            return (200, r#"{"systemPrompt":"SYSTEM","instruction":"Initial","sessionWorkspaceId":"tsk_oc_old"}"#.into());
+        }
+        (200, r#"{"task":{"state":"done"}}"#.into())
+    }).await;
+    let wired = Arc::get_mut(&mut rt).unwrap();
+    wired.api = Api::new(&engine.url, "sct_test");
+    wired.server = engine.url.clone();
+    let script = install_bridge(&mut rt, dir.path(), "bridge-retry", RETRY_BRIDGE);
+    let probe = PathBuf::from(format!("{}.probe", script.to_string_lossy()));
+
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        rt.clone().run_task(oc, CancellationToken::new()),
+    ).await.expect("the run did not finish");
+    assert!(!old_auth.exists(), "the old folder's copied sign-in stayed after the failed resume");
+    assert!(old_session.exists(), "the old folder's session was removed");
+    assert_eq!(*fresh_saw_auth.lock().unwrap(), Some(false), "the old folder's copied sign-in was still there when the fresh retry was prepared");
+    assert_eq!(
+        std::fs::read_to_string(&probe).unwrap().trim(),
+        "gone",
+        "the retry bridge still found the old folder's copied sign-in"
+    );
+    assert!(!new_auth.exists(), "the new folder's copied sign-in stayed after the retry");
+}
+
 #[test]
 fn logs_the_engine_state_when_it_differs_from_the_host_outcome() {
     crate::util::test_log::capture();

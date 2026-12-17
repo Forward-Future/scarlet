@@ -21,7 +21,7 @@ import { linkedProjectDefaults, useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { Dropzone, enqueueImports, filename } from "../../components/media/UploadDropzone";
 import { importRemoteVideos, remoteImportError, RemoteVideoError } from "../../components/media/RemoteLibraryVideos";
-import { LinkedVideos, receiveLinkedVideos, unavailableVideoSource, type LinkedVideo } from "../../components/media/LinkedVideos";
+import { LinkedVideos, linkedVideoCopyNote, receiveLinkedVideos, unavailableVideoSource, type LinkedVideo } from "../../components/media/LinkedVideos";
 import { Field, Icon, InlineError, Modal, Spinner } from "../../components/ui/primitives";
 
 /** A project is named for its first video until the editor names it. */
@@ -51,6 +51,10 @@ export function NewProjectModal({ initialFiles, initialFolders, initialError, em
   const queued = useRef(false);
   const remoteDevice = peers.find(d => d.id === remoteHome?.id);
   const remoteClient = useMemo(() => remoteDevice && clientForDevice(remoteDevice.id), [remoteDevice?.id]);
+  const remoteSources = useMemo(
+    () => remoteDevice ? [remoteDevice, ...peers.filter(d => d.id !== remoteDevice.id)] : (remoteHome ? [] : peers),
+    [remoteDevice, remoteHome, peers],
+  );
   const createProject = useProjectStore((s) => s.createProject);
   const navigate = useNavigate();
   const initialName = initialFiles.length ? nameFrom(initialFiles) : "";
@@ -188,9 +192,11 @@ export function NewProjectModal({ initialFiles, initialFolders, initialError, em
         throw new Error("Add reference files on the computer that holds the project.");
       }
       if (remoteDevice && remoteClient) {
+        const directFiles = remoteFiles.filter(video => video.device.id === remoteDevice.id);
+        const externalFiles = remoteFiles.filter(video => video.device.id !== remoteDevice.id);
         // A remembered listing or a cached thumbnail does not prove the original is still readable.
         if (!startedProject) {
-          for (const video of remoteFiles) {
+          for (const video of directFiles) {
             if (video.source !== "folder" || !video.canCheckFolderVideos) continue;
             setVideoStep("checking");
             try { await remoteClient.checkFolderVideo(video.id); }
@@ -203,11 +209,11 @@ export function NewProjectModal({ initialFiles, initialFolders, initialError, em
           name: name.trim() || "Untitled project", ...await linkedProjectDefaults(remoteClient),
         })).project;
         setStartedProject(project);
-        if (remoteFiles.length) {
+        if (directFiles.length) {
           setVideoStep("adding");
-          const deferFormat = remoteFiles.length > 1;
+          const deferFormat = directFiles.length > 1;
           if (deferFormat) deferredRemoteFormat.current = true;
-          const imported = await importRemoteVideos(remoteClient, project.id, remoteFiles, remoteDevice.name, { deferFormat });
+          const imported = await importRemoteVideos(remoteClient, project.id, directFiles, remoteDevice.name, { deferFormat });
           setVideoStep(undefined);
           if (deferredRemoteFormat.current) {
             const best = bestVideoFormat(imported);
@@ -218,11 +224,19 @@ export function NewProjectModal({ initialFiles, initialFolders, initialError, em
               });
             }
           }
+          queued.current = true;
+          setRemoteFiles(prev => prev.filter(video => video.device.id !== remoteDevice.id));
+        }
+        if (externalFiles.length) {
+          await receiveLinkedVideos(project.id, externalFiles, id => {
+            queued.current = true;
+            setRemoteFiles(prev => prev.filter(video => video.device.id !== id));
+          }, remoteDevice.id);
         }
         await queueDriveFiles(project);
         // Local files are sent in the background. Media shows how far they are, as it does for a project here.
         if (files.length) await addDeviceFiles(remoteDevice.id, project.id, files);
-        window.location.assign(projectAddress(project.id, remoteDevice.id, files.length > 0 || remoteFiles.length > 0 || queued.current));
+        window.location.assign(projectAddress(project.id, remoteDevice.id, files.length > 0 || directFiles.length > 0 || externalFiles.length > 0 || queued.current));
         return;
       }
       // Hold the selection here until this computer can read it. A blank project needs no video tools.
@@ -327,10 +341,10 @@ export function NewProjectModal({ initialFiles, initialFolders, initialError, em
                 onClick={() => selectDriveFiles(driveFiles.filter(item => item.id !== file.id))}><Icon name="x" size={11} /></button>
             </li>)}
           </ul>}
-          <LinkedVideos issue={issue} devices={remoteHome ? (remoteDevice ? [remoteDevice] : []) : peers}
-            copyToThisDevice={!remoteHome} expanded={!!remoteHome || browse} selected={remoteFiles} onChange={selectRemoteFootage} disabled={busy} />
-          {!remoteHome && remoteFiles.length > 0 && <p className="mt-2 text-[12px] text-muted">
-            Selected videos will be copied to this device.
+          <LinkedVideos key={remoteHome?.id ?? "local"} issue={issue} devices={remoteSources}
+            directDeviceId={remoteDevice?.id} expanded={!!remoteHome || browse} selected={remoteFiles} onChange={selectRemoteFootage} disabled={busy} />
+          {linkedVideoCopyNote(remoteFiles, remoteHome) && <p className="mt-2 text-[12px] text-muted">
+            {linkedVideoCopyNote(remoteFiles, remoteHome)}
           </p>}
           {/* Said only when audio leaves this computer or can't be transcribed: local transcription is the quiet default. */}
           {(files.length > 0 || remoteFiles.length > 0 || driveFiles.length > 0) && notice && !local && <p className="mt-2 text-[12px] text-muted">{notice}</p>}

@@ -188,7 +188,7 @@ it("says Paused on Media and offers Resume for as long as the project is paused,
   expect(rows()).toEqual([]);
 });
 
-it("counts newly added videos by their length, so the figure only goes up", async () => {
+it.each([true, false])("weights active cache batches by length (initial %s)", async initial => {
   const figure = () => container.querySelector(".caching-figure")?.textContent;
   /** The engine's next answer, read as it is when a cache finishes. */
   const then = async (caches: Awaited<ReturnType<typeof api.sourceCaches>>["caches"], revision: number) => {
@@ -197,14 +197,14 @@ it("counts newly added videos by their length, so the figure only goes up", asyn
     await act(async () => {});
   };
   // The first of two videos is nearly cached and the second waits its turn: the two are half done between them.
-  vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [{ mediaId: "cam", state: "caching", initial: true, progress: 0.9 }, { mediaId: "screen", state: "uncached", queued: true, initial: true }] });
-  await show([video("cam"), video("screen")]);
+  vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [{ mediaId: "cam", state: "caching", initial, progress: 0.9 }, { mediaId: "screen", state: "uncached", queued: true, initial }, { mediaId: "old", state: "ready" }] });
+  await show([video("cam"), video("screen"), video("old")]);
   expect(figure()).toBe("Caching 45%");
   // The second starts. The figure was the average of the videos caching at that moment, which dropped to 5% here.
-  await then([{ mediaId: "cam", state: "ready" }, { mediaId: "screen", state: "caching", initial: true, progress: 0.05 }], 1);
+  await then([{ mediaId: "cam", state: "ready" }, { mediaId: "screen", state: "caching", initial, progress: 0.05 }], 1);
   expect(figure()).toBe("Caching 52%");
   // It says 100% only once every video is cached, as Media's rows do. Rounded, 99.6% read 100% beside a row at 99%.
-  await then([{ mediaId: "cam", state: "ready" }, { mediaId: "screen", state: "caching", initial: true, progress: 0.996 }], 2);
+  await then([{ mediaId: "cam", state: "ready" }, { mediaId: "screen", state: "caching", initial, progress: 0.996 }], 2);
   expect(figure()).toBe("Caching 99%");
   await then([{ mediaId: "cam", state: "ready" }, { mediaId: "screen", state: "ready" }], 3);
   expect(figure()).toBeUndefined();
@@ -416,19 +416,19 @@ it("shows a new video's caching progress and goes quiet when it finishes, even w
   expect(btn.title).toBe("Media");
 });
 
-it("keeps background rebuilds out of Media's progress and leaves them available to pause", async () => {
+it("shows rebuilds alongside imports and keeps progress visible until both finish", async () => {
   const existing = [{ mediaId: "old", state: "caching" as const, progress: .8 }, { mediaId: "ready", state: "ready" as const }];
   vi.mocked(api.sourceCaches).mockResolvedValue({ caches: existing });
   const btn = await show([video("old"), video("ready")]);
-  expect(btn.title).toBe("Media");
-  expect(btn.querySelector(".progress-line")).toBeNull();
+  expect(btn.title).toBe("Media · Caching 80%");
+  expect(btn.querySelector(".progress-line")).not.toBeNull();
   expect(extraMenuRows().map(row => row.textContent)).toContain("Pause media processing");
 
   vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [...existing, { mediaId: "new", state: "caching", initial: true, progress: .25 }] });
   await show([video("old"), video("ready"), video("new")]);
-  expect(btn.title).toBe("Media · Caching 25%");
+  expect(btn.title).toBe("Media · Caching 52%");
   vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [...existing, { mediaId: "new", state: "ready" }] });
   await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, sourcePreviewRevisions: { new: 1 } } })));
-  expect(btn.title).toBe("Media");
-  expect(btn.querySelector(".progress-line")).toBeNull();
+  expect(btn.title).toBe("Media · Caching 90%");
+  expect(btn.querySelector(".progress-line")).not.toBeNull();
 });

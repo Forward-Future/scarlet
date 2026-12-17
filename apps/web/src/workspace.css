@@ -1088,7 +1088,7 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
 .picture-mark-tip-head strong { font-weight: 500; color: var(--color-fg); }
 .picture-mark-tip-head kbd { padding: 0 5px; border-radius: 4px; border: 1px solid rgb(255 255 255 / 16%);
   background: rgb(255 255 255 / 8%); color: var(--color-fg); font: 500 10.5px/1.5 var(--font-mono, ui-monospace, monospace); }
-.picture-mark-tip-desc { color: var(--color-muted); }
+.picture-mark-tip-desc { color: var(--color-muted); white-space: normal; }
 @media (prefers-reduced-motion: no-preference) {
   .picture-mark-tip { animation: picture-mark-tip-in 90ms ease-out; }
   @keyframes picture-mark-tip-in { from { opacity: 0; transform: translateY(-2px); } to { opacity: 1; transform: translateY(0); } }

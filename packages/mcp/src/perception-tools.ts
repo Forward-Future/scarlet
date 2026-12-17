@@ -383,17 +383,24 @@ export function registerPerception(deps: PerceptionDeps) {
       if (!joins.length) return text(`No ${changeId ? "new " : ""}joins on version ${tl.version}${at ? " at those times" : ""}.`);
       const page = joins.slice(0, MAX_AUDITS);
       const audits = await auditJoins(tl, project, page, all);
+      // `auditJoins` emits one entry per audible track in each join, so page by whole joins
+      // to keep `next` aligned with `page` and avoid splitting simultaneous multi-track cuts.
+      const joinEnds: number[] = [];
+      for (let i = 0, used = 0; i < page.length; i++) {
+        used += page[i]!.tracks.length;
+        joinEnds.push(used);
+      }
       const budget = deps.resultChars ?? DEFAULT_RESULT_CHARS;
-      const buildAudit = (count: number) => {
-        const slice = audits.slice(0, count);
+      const buildAudit = (joinCount: number) => {
+        const slice = audits.slice(0, joinEnds[joinCount - 1]!);
         const clean = slice.filter(a => a.verdict === "clean").length;
         return { version: tl.version, ...(changeId && { changeId }), joins: joins.length, clean, audits: slice,
           // `from` takes a join up to a millisecond before it, so the next page starts two past the last one audited.
-          ...(joins.length > slice.length && { next: `Call again with from=${page[slice.length - 1]!.at + .002}` }) };
+          ...(joins.length > joinCount && { next: `Call again with from=${page[joinCount - 1]!.at + .002}` }) };
       };
-      let count = audits.length;
-      while (count > 1 && JSON.stringify(buildAudit(count)).length > budget) count--;
-      return json(buildAudit(count));
+      let joinCount = page.length;
+      while (joinCount > 1 && JSON.stringify(buildAudit(joinCount)).length > budget) joinCount--;
+      return json(buildAudit(joinCount));
     });
 
   tool("timeline_diff",

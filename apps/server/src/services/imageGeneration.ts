@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { logConversionOf, resolveMediaFileAsync } from "@scarlet/render";
+import { basename, join } from "node:path";
+import { fileInDirectoryAsync, logConversionOf, resolveMediaFileAsync } from "@scarlet/render";
 import {
   inspectSelectedModels,
   isHandOff,
@@ -90,12 +90,15 @@ function jobDir(ctx: Ctx, projectId: string, jobId: string): string {
 
 async function readResultMeta(ctx: Ctx, projectId: string, jobId: string): Promise<StoredResultMeta | undefined> {
   try {
-    const raw = await readFile(join(jobDir(ctx, projectId, jobId), "result.json"), "utf8");
+    const dir = jobDir(ctx, projectId, jobId);
+    const metaPath = await fileInDirectoryAsync(dir, "result.json");
+    if (!metaPath) return undefined;
+    const raw = await readFile(metaPath, "utf8");
     const parsed = JSON.parse(raw) as StoredResultMeta;
-    if (!parsed || typeof parsed.outputFile !== "string" || !parsed.width || !parsed.height) return undefined;
-    const output = join(jobDir(ctx, projectId, jobId), parsed.outputFile);
-    const info = await stat(output).catch(() => null);
-    if (!info?.isFile()) return undefined;
+    if (!parsed || typeof parsed.outputFile !== "string" || typeof parsed.mimeType !== "string" ||
+        basename(parsed.outputFile) !== parsed.outputFile || !parsed.width || !parsed.height) return undefined;
+    const output = await fileInDirectoryAsync(dir, parsed.outputFile);
+    if (!output) return undefined;
     return parsed;
   } catch {
     return undefined;
@@ -427,7 +430,9 @@ export async function readGeneratedImage(
 ): Promise<{ path: string; mimeType: string }> {
   const meta = await readResultMeta(ctx, projectId, jobId);
   if (!meta) throw notFound("generated image");
-  return { path: join(jobDir(ctx, projectId, jobId), meta.outputFile), mimeType: meta.mimeType };
+  const path = await fileInDirectoryAsync(jobDir(ctx, projectId, jobId), meta.outputFile);
+  if (!path) throw notFound("generated image");
+  return { path, mimeType: meta.mimeType };
 }
 
 /** Locate one stored reference image for an image-generation job. */
@@ -439,16 +444,20 @@ export async function readGeneratedImageReference(
 ): Promise<{ path: string; mimeType: string; filename: string }> {
   if (!SAFE_ID.test(jobId) || !SAFE_ID.test(refId)) throw notFound("reference image");
   const dir = jobDir(ctx, projectId, jobId);
-  let manifest: StoredRefManifest[];
+  const manifestPath = await fileInDirectoryAsync(dir, "refs.json");
+  if (!manifestPath) throw notFound("reference image");
+  let manifest: unknown;
   try {
-    manifest = JSON.parse(await readFile(join(dir, "refs.json"), "utf8")) as StoredRefManifest[];
+    manifest = JSON.parse(await readFile(manifestPath, "utf8"));
   } catch {
     throw notFound("reference image");
   }
-  const entry = manifest.find(item => item.id === refId);
-  if (!entry) throw notFound("reference image");
-  const path = join(dir, "refs", entry.filename);
-  const st = await stat(path).catch(() => null);
-  if (!st?.isFile()) throw notFound("reference image");
+  if (!Array.isArray(manifest)) throw notFound("reference image");
+  const entry = manifest.find((item): item is StoredRefManifest =>
+    Boolean(item) && typeof item === "object" && (item as StoredRefManifest).id === refId);
+  if (!entry || typeof entry.filename !== "string" || typeof entry.mimeType !== "string" ||
+      basename(entry.filename) !== entry.filename) throw notFound("reference image");
+  const path = await fileInDirectoryAsync(join(dir, "refs"), entry.filename);
+  if (!path) throw notFound("reference image");
   return { path, mimeType: entry.mimeType, filename: entry.filename };
 }

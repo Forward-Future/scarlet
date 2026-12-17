@@ -432,4 +432,22 @@ describe("a query", () => {
     // A client bound to a project keeps the same engine, token and preview setting.
     expect(secure.forProject("p1").frameUrl("m1", 1)).toBe(secure.frameUrl("m1", 1));
   });
+
+  it("rejects path-traversal and fragment resource IDs before issuing requests", () => {
+    const { client, calls } = engine();
+    const bad = "../../../devices/sign-out#";
+    expect(() => client.transcribe(bad)).toThrow("Invalid resource ID");
+    expect(() => client.setMediaAudioTrack(bad, "all")).toThrow("Invalid resource ID");
+    expect(() => client.setMediaVoiceRoles(bad, { roles: {}, from: 0, to: 1 })).toThrow("Invalid resource ID");
+    expect(() => client.approveLearning("p1", bad)).toThrow("Invalid resource ID");
+    expect(() => client.reviseLearning("p1", bad, { rule: "x" })).toThrow("Invalid resource ID");
+    expect(() => client.declineLearning("p1", bad)).toThrow("Invalid resource ID");
+    expect(() => client.project(bad)).toThrow("Invalid resource ID");
+    expect(() => client.deleteProject(bad)).toThrow("Invalid resource ID");
+    expect(() => client.skill(bad)).toThrow("Invalid resource ID");
+    expect(() => client.approveChange(bad)).toThrow("Invalid resource ID");
+    expect(() => client.answerTask(bad, "ok")).toThrow("Invalid resource ID");
+    expect(() => client.handoff("p1", bad, "/tmp/out")).toThrow("Invalid resource ID");
+    expect(calls).toEqual([]);
+  });
 });

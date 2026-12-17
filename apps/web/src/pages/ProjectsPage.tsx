@@ -92,7 +92,7 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
   const sendsByProject = useMemo(() => {
     const groups = new Map<string, FileSend[]>();
     for (const send of sends) {
-      const key = (send.source ? "local" : send.destination) + "/" + send.projectId;
+      const key = (send.source && !send.remote ? "local" : send.destination) + "/" + send.projectId;
       const group = groups.get(key);
       if (group) group.push(send);
       else groups.set(key, [send]);

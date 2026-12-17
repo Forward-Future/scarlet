@@ -1,5 +1,5 @@
 import { deflateSync } from "node:zlib";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -370,5 +370,51 @@ describe("generateImageFor end-to-end lifecycle", () => {
     expect(imgRes.status).toBe(200);
     expect(imgRes.headers.get("content-type")).toBe("image/png");
     expect(Buffer.from(await imgRes.arrayBuffer()).equals(outPng)).toBe(true);
+  });
+
+  it("rejects generated-image metadata that escapes the job folder or is malformed", async () => {
+    const project = ctx.repos.projects.insert(createProject("Traversal"));
+    const outside = join(dataDir, "secret.txt");
+    await writeFile(outside, "top-secret");
+
+    const traversalDir = join(ctx.paths.generatedImages(project.id), "job_traverse");
+    await mkdir(join(traversalDir, "refs"), { recursive: true });
+    await writeFile(join(traversalDir, "result.json"), JSON.stringify({
+      outputFile: "../../../../secret.txt",
+      mimeType: "image/png",
+      width: 1,
+      height: 1,
+    }));
+    await writeFile(join(traversalDir, "refs.json"), JSON.stringify([
+      { id: "ref_1", filename: "../../../../../secret.txt", mimeType: "image/png" },
+    ]));
+    await expect(readGeneratedImage(ctx, project.id, "job_traverse")).rejects.toMatchObject({ status: 404 });
+    await expect(readGeneratedImageReference(ctx, project.id, "job_traverse", "ref_1")).rejects.toMatchObject({ status: 404 });
+
+    const malformedDir = join(ctx.paths.generatedImages(project.id), "job_bad");
+    await mkdir(malformedDir, { recursive: true });
+    await writeFile(join(malformedDir, "out.png"), makeTestPng(1, 1, 255));
+    await writeFile(join(malformedDir, "result.json"), JSON.stringify({ outputFile: "out.png", width: 1, height: 1 }));
+    await writeFile(join(malformedDir, "refs.json"), JSON.stringify({ not: "an-array" }));
+    await expect(readGeneratedImage(ctx, project.id, "job_bad")).rejects.toMatchObject({ status: 404 });
+    await expect(readGeneratedImageReference(ctx, project.id, "job_bad", "ref_1")).rejects.toMatchObject({ status: 404 });
+
+    if (process.platform !== "win32") {
+      const symlinkDir = join(ctx.paths.generatedImages(project.id), "job_link");
+      await mkdir(join(symlinkDir, "refs"), { recursive: true });
+      await symlink(outside, join(symlinkDir, "out.png"));
+      await symlink(outside, join(symlinkDir, "refs", "ref.png"));
+      await writeFile(join(symlinkDir, "result.json"), JSON.stringify({
+        outputFile: "out.png",
+        mimeType: "image/png",
+        width: 1,
+        height: 1,
+      }));
+      await writeFile(join(symlinkDir, "refs.json"), JSON.stringify([
+        { id: "ref_1", filename: "ref.png", mimeType: "image/png" },
+      ]));
+      await expect(readGeneratedImage(ctx, project.id, "job_link")).rejects.toMatchObject({ status: 404 });
+      await expect(readGeneratedImageReference(ctx, project.id, "job_link", "ref_1")).rejects.toMatchObject({ status: 404 });
+    }
   });
 });

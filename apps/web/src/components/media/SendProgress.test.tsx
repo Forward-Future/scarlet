@@ -5,7 +5,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const changeFileSend = vi.hoisted(() => vi.fn(async () => {}));
-vi.mock("../../lib/linkedDevices", () => ({ changeFileSend, cachedComputer: (id: string) => ({ name: id === "here" ? "MacBook" : "Mac Studio" }) }));
+vi.mock("../../lib/linkedDevices", () => ({
+  changeFileSend,
+  cachedComputer: (id: string) => ({ name: id === "here" ? "MacBook" : id === "spark" ? "spark-fd61" : "Mac Studio" }),
+}));
 const { SendProgress } = await import("./SendProgress");
 
 const send: FileSend = {
@@ -77,6 +80,16 @@ it("names the source when receiving, saves here, and controls the job on its sou
   expect(el.textContent).toContain("Some files weren’t received");
   await press("Retry");
   expect(changeFileSend).toHaveBeenLastCalledWith("PUT", "s1", { paused: false }, "studio");
+
+  const thirdParty = { source: "spark", destination: "studio", remote: true };
+  await show({ ...thirdParty, phase: "finishing", items: [{ ...send.items![0]!, state: "finishing" }, send.items![1]!] }, true);
+  expect(el.querySelector(".file-send-head > span")!.textContent).toBe("Receiving file 1 of 2 from spark-fd61");
+  expect(el.textContent).toContain("Saving a.mp4 on Mac Studio");
+  expect(el.querySelector(".file-send-item-meta")!.textContent).toBe("Saving on Mac Studio…");
+  await press("Pause");
+  expect(changeFileSend).toHaveBeenLastCalledWith("PUT", "s1", { paused: true }, "spark", "studio");
+  await press("Cancel");
+  expect(changeFileSend).toHaveBeenLastCalledWith("DELETE", "s1", undefined, "spark", "studio");
 });
 
 it("shows destination, per-file progress, phases, and relay details in detailed view", async () => {

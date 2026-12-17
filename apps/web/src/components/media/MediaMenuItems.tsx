@@ -28,13 +28,16 @@ export function useMediaWarning(importFailed = false): string | undefined {
     [tasks, media, paused, importFailed]);
 }
 
-/** Media shows only the initial playback copies of newly added videos, weighted by duration. */
+/** Media shows the current batch of playback copies, weighted by duration. */
 export function useVideoCaching() {
   const media = useProjectStore(s => s.current?.media) ?? [];
   const paused = useProjectStore(s => !!s.current?.project.mediaPaused);
   const { caches } = useSourceCaches();
-  const listed = media.filter(m => m.kind === "video" && caches.get(m.id)?.initial)
-    .map(m => ({ seconds: m.duration ?? 0, cache: caches.get(m.id)! }));
+  const listed = media.flatMap(m => {
+    const cache = caches.get(m.id);
+    return m.kind === "video" && cache && (cache.state === "caching" || cache.queued || cache.finishedInBatch)
+      ? [{ seconds: m.duration ?? 0, cache }] : [];
+  });
   const active = !paused && listed.some(v => v.cache.state === "caching");
   const measured = listed.some(({ cache }) => cache.state === "ready" || (cache.state === "caching" && cache.progress != null));
   const progress = active && measured ? cachedShare(listed) : undefined;

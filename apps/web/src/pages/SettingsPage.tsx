@@ -1,3 +1,4 @@
+import { SkillSyncContext } from "../lib/librarySync";
 import { SyncStatus } from "../components/ui/SyncStatus";
 import { SettingsSearch } from "./SettingsSearch";
 import { NarrationConnection } from "../components/connectors/NarrationConnection";
@@ -694,7 +695,8 @@ export function SettingsPage() {
               <div className="section-title-with-sync flex-wrap">
                 <h2 className="settings-section-title">{current.label}</h2>
                 {tab === "connections" && <SyncStatus query={{ devices, syncedLabel: "Library up to date" }} />}
-                {tab === "tools" && <SyncStatus query={{ devices, kinds: ["skill"], subject: "Custom and edited skills" }} />}
+                {tab === "tools" && devices?.librarySync?.kinds.skill !== "out_of_sync" &&
+                  <SyncStatus query={{ devices, kinds: ["skill"], subject: "Custom and edited skills" }} />}
                 {tab === "style-guides" && <SyncStatus query={{ devices, kinds: ["style"] }} />}
               </div>
               {(tab === "accounts" || tab === "tools" || tab === "style-guides" || tab === "learn") && (
@@ -750,7 +752,9 @@ export function SettingsPage() {
             )}
             {tab === "tools" && (
               <>
-                <Outlet context={sectionActions} />
+                <SkillSyncContext.Provider value={devices}>
+                  <Outlet context={sectionActions} />
+                </SkillSyncContext.Provider>
                 <EditingToolsSettings />
               </>
             )}

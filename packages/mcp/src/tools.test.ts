@@ -3206,6 +3206,46 @@ describe("timeline_join_audit", () => {
     } finally { await c.close(); }
   });
 
+  it("pages simultaneous multi-track joins by whole join without crashing or skipping", async () => {
+    const tl = emptyTimeline("prj_test");
+    tl.version = "dual_track";
+    const clips = (prefix: string) => Array.from({ length: 46 }, (_, i) => makeMediaClip("m1", i * 2, i * 2 + 1, i, { id: `${prefix}_${i}` }));
+    tl.tracks[1]!.clips = clips("v");
+    tl.tracks.push({ id: "a2", kind: "audio", name: "A2", muted: false, hidden: false, clips: clips("a") });
+    mock.state.timeline = tl;
+    mock.state.waveform = (mediaId, from, to, points) => ({ mediaId, from, to, peaks: Array(points).fill(0.001), rms: Array(points).fill(0.001), speechActivity: [] });
+    const full = await connect();
+    const tight = await connect({
+      agent: "gemini",
+      capabilities: { images: true, audio: false, files: false, plan: false, resultChars: 14_000 },
+    });
+    try {
+      const first = JSON.parse(textOf(await ok(full, "timeline_join_audit")));
+      expect(first).toMatchObject({ joins: 45, next: "Call again with from=40.002" });
+      expect(first.audits).toHaveLength(80);
+      const rest = JSON.parse(textOf(await ok(full, "timeline_join_audit", { from: 40.002 })));
+      expect(rest.joins).toBe(5);
+      expect(rest.audits).toHaveLength(10);
+      expect(rest).not.toHaveProperty("next");
+
+      // Tight budget (previously crashed when 40 < slice.length < 45 or skipped joins when smaller).
+      const seen: number[] = [];
+      let from: number | undefined;
+      for (let guard = 0; guard < 20; guard++) {
+        const page = JSON.parse(textOf(await ok(tight, "timeline_join_audit", from === undefined ? {} : { from })));
+        expect(page.audits.length % 2).toBe(0);
+        for (const a of page.audits as Array<{ join: number }>) seen.push(a.join);
+        const match = /from=([\d.]+)/.exec(page.next ?? "");
+        if (!match) break;
+        from = Number(match[1]);
+      }
+      expect(seen).toEqual(Array.from({ length: 45 }, (_, i) => [i + 1, i + 1]).flat());
+    } finally {
+      await full.close();
+      await tight.close();
+    }
+  });
+
   it("pages timeline_transcript to stay within caps.resultChars", async () => {
     const words = Array.from({ length: 400 }, (_, i) => ({
       text: `word_${String(i).padStart(3, "0")}`,

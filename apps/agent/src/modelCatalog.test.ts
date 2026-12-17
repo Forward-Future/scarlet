@@ -1,11 +1,20 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
-import { discoverModels } from "./modelCatalog.js";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { discoverModels, ModelCatalogError } from "./modelCatalog.js";
+import { privateDirectory } from "./private-files.js";
+import type * as PrivateFiles from "./private-files.js";
 import { spawnLines, type SpawnHandle } from "./runners/spawn.js";
 
-vi.mock("./runners/spawn.js", () => ({ spawnLines: vi.fn() }));
+vi.mock("./runners/spawn.js", () => ({
+  spawnLines: vi.fn(),
+  errMsg: (e: unknown) => e instanceof Error ? e.message : String(e),
+}));
+vi.mock("./private-files.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof PrivateFiles>();
+  return { ...actual, privateDirectory: vi.fn(async () => {}) };
+});
 afterEach(() => vi.clearAllMocks());
 
 /** Drive the same stdin/stdout exchange on platforms with and without these CLIs installed. */
@@ -284,4 +293,25 @@ it("distinguishes genuine auth_required from offline network failures during ses
   } finally {
     await rm(home, { recursive: true, force: true });
   }
+});
+
+it("names a failed OpenCode settings read instead of hiding it behind a bare process failure", async () => {
+  const home = await mkdtemp(join(tmpdir(), "scarlet-opencode-catalog-"));
+  onTestFinished(async () => { await rm(home, { recursive: true, force: true }); });
+  await expect(discoverModels("opencode", "opencode", { HOME: home, OPENCODE_CONFIG: home })).rejects.toMatchObject({ reason: "process_failed", detail: expect.stringContaining("provider settings") });
+});
+
+it("names a failed pre-spawn step by its first stderr line, not the whole failed-command message", async () => {
+  const home = await mkdtemp(join(tmpdir(), "scarlet-opencode-catalog-"));
+  onTestFinished(async () => { await rm(home, { recursive: true, force: true }); });
+  vi.mocked(privateDirectory).mockRejectedValueOnce(Object.assign(
+    new Error("Command failed: powershell.exe -NoProfile -NonInteractive -Command <acl script>"),
+    { stderr: "\nException calling \"SetAccessControl\" with \"2\" argument(s): \"Attempted to perform an unauthorized operation.\"\nAt line:1 char:543\n" },
+  ));
+  const failure = await discoverModels("opencode", "opencode", { HOME: home }).then(() => undefined, (err: unknown) => err);
+  if (!(failure instanceof ModelCatalogError)) throw new Error("Expected a ModelCatalogError");
+  expect(failure.reason).toBe("process_failed");
+  expect(failure.detail).toContain("Exception calling \"SetAccessControl\"");
+  expect(failure.detail).not.toContain("Command failed");
+  expect(failure.detail).not.toContain("At line");
 });

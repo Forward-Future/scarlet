@@ -863,7 +863,7 @@ def prepare_runtime(model, threads):
     return cache, torch, load_audio
 
 
-def serve(model, threads, requests=sys.stdin):
+def serve(model, threads, requests=None):
     """Answer requests, one JSON line each on stdin, until stdin closes: {"id", "wav", "out", "language", "progress"}
     writes `out`.json as a run with `-f wav -of out` does, and one JSON line goes back on stdout, {"id", "ok": true}
     or {"id", "error"}. Anything else the libraries print goes to stderr. A request that fails ends the worker, so the
@@ -873,6 +873,10 @@ def serve(model, threads, requests=sys.stdin):
     "stderr_end": true. The engine reads the two pipes separately, and on Windows the reply often arrives first: it
     waits for both, so a request's last progress lines stay with it rather than going to the next request."""
     global progress_wanted
+    if requests is None:
+        if hasattr(sys.stdin, "reconfigure"):
+            sys.stdin.reconfigure(encoding="utf-8")
+        requests = sys.stdin
     replies = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     sys.stdout = sys.stderr
@@ -885,13 +889,13 @@ def serve(model, threads, requests=sys.stdin):
         replies.flush()
 
     while True:
-        line = requests.readline()
-        if not line:
-            return 0
-        if not line.strip():
-            continue
         request = {}
         try:
+            line = requests.readline()
+            if not line:
+                return 0
+            if not line.strip():
+                continue
             request = json.loads(line)
             progress_wanted = bool(request.get("progress"))
             # Hold a macOS ASR slot only while actively loading/decoding so idle workers never block other libraries.

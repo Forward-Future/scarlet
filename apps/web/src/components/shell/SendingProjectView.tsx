@@ -4,7 +4,7 @@ import type { FileSend, FileSendItem, FileSendPhase } from "@scarlet/shared";
 import type { MediaAsset } from "@scarlet/timeline";
 import { clock } from "@scarlet/timeline";
 import { api, errorMessage } from "../../lib/client";
-import { changeFileSend } from "../../lib/linkedDevices";
+import { cachedComputer, changeFileSend } from "../../lib/linkedDevices";
 import { sendItemCanPreview, sendItemFrameUrl } from "../../lib/sendThumbnails";
 import { itemMeta, sendStatus } from "../media/SendProgress";
 import { DotList, Icon, InlineError, Spinner, type IconName } from "../ui/primitives";
@@ -21,6 +21,7 @@ function glyphFor(name: string): IconName {
 
 interface SendEntry {
   sendId: string;
+  source?: string;
   index: number;
   item: FileSendItem;
 }
@@ -47,23 +48,24 @@ function combine(sends: FileSend[]): FileSend {
 function entriesOf(sends: FileSend[]): SendEntry[] {
   return sends.flatMap(send => {
     if (send.items?.length) {
-      return send.items.map((item, index) => ({ sendId: send.id, index, item }));
+      return send.items.map((item, index) => ({ sendId: send.id, source: send.source, index, item }));
     }
     const state: FileSendItem["state"] = send.state === "failed" ? "failed" : send.state === "paused" ? "paused" : send.state === "waiting" ? "waiting" : "sending";
     return [{
       sendId: send.id,
+      source: send.source,
       index: Math.max(0, (send.file || 1) - 1),
       item: { name: send.name, size: send.total, sent: send.sent, state },
     }];
   });
 }
 
-function Poster({ sendId, index, item, media, phase }: { sendId: string; index: number; item: FileSendItem; media?: MediaAsset; phase?: FileSendPhase }) {
+function Poster({ sendId, source, index, item, media, phase }: { sendId: string; source?: string; index: number; item: FileSendItem; media?: MediaAsset; phase?: FileSendPhase }) {
   const arrived = item.state === "done";
   const remoteSrc = arrived && media && media.kind !== "audio"
     ? api.frameUrl(media.id, media.duration ? Math.min(1, media.duration / 2) : 0, 640)
     : undefined;
-  const localSrc = !remoteSrc && media?.kind !== "audio" && sendItemCanPreview(item.name)
+  const localSrc = !source && !remoteSrc && media?.kind !== "audio" && sendItemCanPreview(item.name)
     ? sendItemFrameUrl(sendId, index, 640)
     : undefined;
   const src = remoteSrc ?? localSrc;
@@ -106,17 +108,24 @@ export function SendingProjectView({ projectName, computer, sends, media }: {
   const [error, setError] = useState("");
   const send = combine(sends);
   const { state } = send;
-  const { statusParts, route, barValue, phase } = sendStatus(send, computer);
+  const statusComputer = send.source ? cachedComputer(send.source).name : computer;
+  const { statusParts, route, barValue, phase } = sendStatus(send, statusComputer);
   const entries = entriesOf(sends);
+  const allFromPeers = sends.every(s => !!s.source);
   // Once one failed, Retry and Dismiss are about that one: the others carry on, or stay paused, as they were.
   const about = state === "failed" ? sends.filter(s => s.state === "failed") : sends;
   const change = (method: "PUT" | "DELETE", body?: unknown) => {
     setError("");
-    void Promise.all(about.map(s => changeFileSend(method, s.id, body))).catch(e => setError(errorMessage(e)));
+    void Promise.all(about.map(s => changeFileSend(
+      method,
+      s.id,
+      body,
+      ...(s.source ? [s.source, ...(s.remote ? [s.destination] : [])] : []),
+    ))).catch(e => setError(errorMessage(e)));
   };
   const heading = state === "failed"
-    ? (entries.length === 1 ? `Couldn’t send ${send.name}` : "Some files weren’t sent")
-    : `Sending to ${computer}`;
+    ? (entries.length === 1 ? `Couldn’t ${allFromPeers ? "copy" : "send"} ${send.name}` : `Some files weren’t ${allFromPeers ? "copied" : "sent"}`)
+    : allFromPeers ? `Copying to ${computer}` : `Sending to ${computer}`;
   const columns = Math.min(entries.length, 3);
 
   return (
@@ -141,7 +150,7 @@ export function SendingProjectView({ projectName, computer, sends, media }: {
               <button type="button" className="btn-quiet" onClick={() => change("DELETE")}>{state === "failed" ? "Dismiss" : "Cancel"}</button>
             </div>
           </div>
-          <progress className="activity-progress sending-project-bar" aria-label={`Sending files to ${computer}`} value={barValue} max={1} />
+          <progress className="activity-progress sending-project-bar" aria-label={`${allFromPeers ? "Copying" : "Sending"} files to ${computer}`} value={barValue} max={1} />
           <p role="status" className="sending-project-status tnum">
             <DotList items={[
               ...statusParts.map((part, i) => (
@@ -154,9 +163,9 @@ export function SendingProjectView({ projectName, computer, sends, media }: {
           </p>
           <InlineError>{error || send.error}</InlineError>
           <ul className={`sending-project-grid${columns === 1 ? " is-single" : ""}`} style={{ "--columns": columns } as CSSProperties}>
-            {entries.map(({ sendId, index, item }) => (
-              <li key={`${sendId}-${index}-${item.name}`} className="sending-card">
-                <Poster sendId={sendId} index={index} item={item} phase={phase} media={item.state === "done" ? media.find(m => m.name === item.name) : undefined} />
+            {entries.map(({ sendId, source, index, item }) => (
+              <li key={`${source ?? ""}-${sendId}-${index}-${item.name}`} className="sending-card">
+                <Poster sendId={sendId} source={source} index={index} item={item} phase={phase} media={item.state === "done" ? media.find(m => m.name === item.name) : undefined} />
                 <span className="sending-card-name" title={item.name}>{item.name}</span>
                 <span className="sending-card-meta tnum" title={item.error}>{itemMeta(item, phase, computer)}</span>
               </li>

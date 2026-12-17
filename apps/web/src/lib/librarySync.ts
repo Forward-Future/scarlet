@@ -1,3 +1,4 @@
+import { createContext } from "react";
 import {
   sharedLibraryKinds,
   worstLibrarySyncState,
@@ -147,6 +148,29 @@ export function describeLibrarySync(query: SyncQuery): SyncDisplay | null {
     label: "Out of sync",
     title: withHint(detail),
   };
+}
+
+export const SkillSyncContext = createContext<LinkedDevicesView | null>(null);
+
+/** Warnings without a local row (including deleted skills) stay with the list. */
+export function skillSyncWarnings(devices: LinkedDevicesView | null, skills: ReadonlyMap<string, string>) {
+  const rows = new Map<string, string[]>();
+  const general: string[] = [];
+  if (devices?.peers.length && devices.state !== "off" && devices.state !== "unavailable") {
+    for (const peer of devices.librarySync?.peers ?? []) {
+      if (peer.kinds.skill !== "out_of_sync") continue;
+      const offline = devices.peers.find(p => p.id === peer.id)?.online === false;
+      const reason = offline ? `${peer.name} is offline. Sync will resume when it reconnects.`
+        : peer.error ? `Couldn’t sync with ${peer.name}. ${peer.error}`
+        : `Waiting for ${peer.name} to confirm the same version.`;
+      const ids = peer.pending.skill;
+      if (!ids.length || ids.some(id => !skills.has(id))) general.push(reason);
+      for (const id of ids) {
+        if (skills.has(id)) rows.set(id, [...(rows.get(id) ?? []), reason]);
+      }
+    }
+  }
+  return { rows, general };
 }
 
 /** A saved choice may reach the card before the corresponding device status. Confirm only the visible choices. */

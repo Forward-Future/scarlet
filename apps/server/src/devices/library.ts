@@ -35,7 +35,7 @@ type Item = Skill | StyleGuideRecord | SavedLut | TransitionPack;
 type Local = {kind:Kind; id:string; fingerprint:string};
 interface LocalRead {
   items: Local[];
-  stockSkills: Set<string>;
+  stockSkills: Map<string, () => string[]>;
   errors: Partial<Record<Kind, string>>;
 }
 const fingerprintOf = (item:Item) => digest(JSON.stringify(item));
@@ -54,7 +54,11 @@ const Descriptor = z.object({revision:Revision, item:z.unknown(), versions:z.arr
 const itemKey = (kind:Kind,id:string) => kind + "/" + id;
 const newer = (a:Revision,b:Revision|undefined) => !b || a.time > b.time || a.time === b.time && a.origin > b.origin;
 
-function revisionsMatch(a: Revision | undefined, b: Revision | undefined): boolean {
+// A bundled copy can acknowledge the last shared revision without offering it for download.
+type StatusRevision = Revision & { bundled?: boolean };
+function revisionsMatch(a: StatusRevision | undefined, b: StatusRevision | undefined): boolean {
+  if (a?.bundled && (!b || b.bundled)) return true;
+  if (b?.bundled && !a) return true;
   if (!a && !b) return true;
   if (a?.deleted && !b) return true;
   if (!a && b?.deleted) return true;
@@ -71,7 +75,7 @@ function emptyPending(): Record<SharedLibraryKind, string[]> {
 }
 
 interface PeerTrack {
-  revisions: Map<string, Revision>;
+  revisions: Map<string, StatusRevision>;
   verifiedAt: number;
   errors: Partial<Record<Kind, string>>;
   fetchError?: string;
@@ -162,7 +166,11 @@ export class SharedLibrary {
     if (!onlinePeers.length) return;
     await Promise.allSettled(onlinePeers.map(async peer => {
       try {
-        await this.links.request(peer.id, "/library/poke", { method: "POST", signal: AbortSignal.timeout(8000) });
+        const res = await this.links.request(peer.id, "/library/poke", {
+          method: "POST",
+          signal: AbortSignal.any([this.ctx.shutdown, AbortSignal.timeout(8000)]),
+        }, { skipOfflineMark: true });
+        await res.body?.cancel();
       } catch {
         // Older peers without /library/poke or transiently busy peers catch up on their normal poll.
       }
@@ -221,9 +229,9 @@ export class SharedLibrary {
     if (!peers.length) {
       return { state: "synced", kinds: emptyKinds("synced"), syncing: false, peers: [], taskModelSync };
     }
-    const { saved, current, localErrors } = this.scan();
-    const localMap = new Map<string, Revision>();
-    for (const [k, r] of saved) if (r.deleted || current.has(k) || localErrors[r.kind]) localMap.set(k, r);
+    const scan = this.scan();
+    const { localErrors } = scan;
+    const localMap = this.statusRevisions(scan);
 
     const peerViews: PeerLibrarySync[] = peers.map(peer => {
       const track = this.peerState.get(peer.id);
@@ -369,7 +377,7 @@ export class SharedLibrary {
     const {revision} = this.ctx.db.prepare("SELECT revision FROM linked_library").get() as {revision:string};
     const known = this.lastRead?.revision === revision ? this.lastRead : undefined;
     const items: Local[] = known ? [...known.items] : [];
-    const stockSkills = known?.stockSkills ?? new Set<string>();
+    const stockSkills = known?.stockSkills ?? new Map<string, () => string[]>();
     const errors: Partial<Record<Kind, string>> = {};
     const add = (kind: Kind, item: Item) => items.push({ kind, id: item.id, fingerprint: fingerprintOf(item) });
     const collect = (kind: Kind, load: () => void) => {
@@ -387,8 +395,16 @@ export class SharedLibrary {
     if (!known) {
       collect("skill", () => {
         for (const item of this.ctx.repos.skills.select("1=1")) {
-          if (outOfBoxSkill(item)) stockSkills.add(itemKey("skill", item.id));
-          else add("skill", item);
+          if (!outOfBoxSkill(item)) {
+            add("skill", item);
+            continue;
+          }
+          // Only hash previously shared skills, once per library change.
+          let hashes: string[] | undefined;
+          stockSkills.set(itemKey("skill", item.id), () => hashes ??= [
+            fingerprintOf({...item,source:undefined}),
+            fingerprintOf({...item,source:undefined,bundledName:undefined}),
+          ]);
         }
       });
       collect("style", () => {
@@ -438,7 +454,23 @@ export class SharedLibrary {
       if (this.initializedScan && !this.applying) this.localEditsSinceStart.add(k);
     }
     this.initializedScan = true;
-    return {saved,current,localErrors};
+    // Seeding an identical custom copy changes only its provenance. A later release
+    // may change its contents, so never acknowledge a revision on the ID alone.
+    const acknowledged = new Set<string>();
+    for (const [key,hashes] of stock) {
+      const previous = saved.get(key);
+      if (!previous || previous.deleted || localErrors.skill) continue;
+      if (hashes().includes(previous.fingerprint)) acknowledged.add(key);
+    }
+    return {saved,current,acknowledged,localErrors};
+  }
+  private statusRevisions({saved,current,acknowledged,localErrors}: ReturnType<SharedLibrary["scan"]>) {
+    const map = new Map<string, StatusRevision>();
+    for (const [key,r] of saved) {
+      if (r.deleted || current.has(key) || localErrors[r.kind]) map.set(key,r);
+      else if (acknowledged.has(key)) map.set(key,{...r,bundled:true});
+    }
+    return map;
   }
   sync(): Promise<void> {
     // A request made after the current index was taken must wait for a fresh one.
@@ -467,10 +499,11 @@ export class SharedLibrary {
       const sameAccount = this.links.sameAccount(peerId);
       const checkedEdit = this.modelEdit;
       const reply = await readReply(await this.links.request(peerId, "/library/index", {
-        signal: AbortSignal.timeout(7000), headers: sameAccount ? { accept: MODEL_INDEX } : undefined,
-      }));
+        signal: AbortSignal.any([this.ctx.shutdown, AbortSignal.timeout(7000)]),
+        headers: sameAccount ? { accept: MODEL_INDEX } : undefined,
+      }, { skipOfflineMark: true }));
       if (this.ctx.shutdown.aborted || !this.links.enabled()) return;
-      const index = Array.isArray(reply) ? { revisions: reply } : z.object({ revisions: z.unknown(), models: z.unknown() }).parse(reply);
+      const index = Array.isArray(reply) ? { revisions: reply } : z.object({ revisions: z.unknown(), models: z.unknown(), bundledSkills: z.array(Revision).max(MAX_REVISIONS).optional() }).parse(reply);
       revisions = z.array(Revision).max(MAX_REVISIONS).parse(index.revisions);
       if (sameAccount && this.links.sameAccount(peerId)) {
         // A newer or malformed preference must never block an unrelated skill or style.
@@ -486,6 +519,11 @@ export class SharedLibrary {
       track.fetchError = undefined;
       track.verifiedAt = Date.now();
       track.revisions = new Map(revisions.map(r => [itemKey(r.kind, r.id), r]));
+      // Only for comparison. Never pull, delete or replace anything from these acknowledgments.
+      if ("bundledSkills" in index) for (const r of index.bundledSkills ?? []) {
+        const key = itemKey(r.kind,r.id);
+        if (r.kind === "skill" && !r.deleted && !track.revisions.has(key)) track.revisions.set(key,{...r,bundled:true});
+      }
     } catch (e) {
       track.fetchError = e instanceof Error ? e.message : "Couldn’t check shared library.";
       this.publishIfChanged();
@@ -518,8 +556,7 @@ export class SharedLibrary {
       if (!localErrors[kind] && !failedKinds.has(kind)) delete track.errors[kind];
     }
     const after = this.scan();
-    const localMap = new Map<string, Revision>();
-    for (const [k, r] of after.saved) if (r.deleted || after.current.has(k) || after.localErrors[r.kind]) localMap.set(k, r);
+    const localMap = this.statusRevisions(after);
     const now = Date.now();
     for (const key of new Set([...localMap.keys(), ...track.revisions.keys()])) {
       if (revisionsMatch(localMap.get(key), track.revisions.get(key))) {
@@ -552,12 +589,14 @@ export class SharedLibrary {
       return new Response(null, { status: 204 });
     }
     if (req.method !== "GET") throw notFound("Shared asset");
-    const {saved,current,localErrors} = this.scan();
+    const {saved,current,acknowledged,localErrors} = this.scan();
     if (path === "/library/index") {
       const revisions = [...saved].filter(([k,r]) => !localErrors[r.kind] && (r.deleted || current.has(k)))
         .map(([, { fingerprint, ...r }]) => r);
       if (!sameAccount || req.headers.get("accept") !== MODEL_INDEX) return Response.json(revisions);
-      return Response.json({ revisions, models: this.models.snapshot() });
+      const bundledSkills = [...saved].filter(([key]) => acknowledged.has(key))
+        .map(([, { fingerprint, ...r }]) => r);
+      return Response.json({ revisions, bundledSkills, models: this.models.snapshot() });
     }
     const [, , rawKind, rawId, part] = path.split("/");
     const kind = Kind.parse(rawKind), id = Id.parse(rawId), key = itemKey(kind,id);
@@ -649,7 +688,9 @@ export class SharedLibrary {
       return;
     }
     const url = "/library/" + key;
-    const descriptor = Descriptor.parse(await readReply(await this.links.request(peer,url), MAX_DESCRIPTOR_BYTES));
+    const descriptor = Descriptor.parse(await readReply(await this.links.request(peer, url, {
+      signal: AbortSignal.any([this.ctx.shutdown, AbortSignal.timeout(30_000)]),
+    }, { skipOfflineMark: true }), MAX_DESCRIPTOR_BYTES));
     if (descriptor.revision.time !== revision.time || descriptor.revision.origin !== revision.origin) return;
     const item = {skill:Skill, style:StyleGuideRecord, lut:SavedLut, transition:TransitionPack}[kind].parse(descriptor.item);
     if (item.id !== id) throw new Error("A shared asset changed identity.");
@@ -667,8 +708,11 @@ export class SharedLibrary {
     const tmp = await mkdtemp(join(this.ctx.paths.tmp,"linked-asset-"));
     try {
       for (const [i,f] of descriptor.files.entries()) {
-        const res = await this.links.request(peer,url + "/" + i,{signal:this.ctx.shutdown});
-        if (!res.ok) throw new Error("An asset file is unavailable.");
+        const res = await this.links.request(peer, url + "/" + i, { signal: this.ctx.shutdown }, { skipOfflineMark: true });
+        if (!res.ok) {
+          await res.body?.cancel();
+          throw new Error("An asset file is unavailable.");
+        }
         await receiveFile(tmp,f,res.body,this.ctx.shutdown);
       }
       if (!current()) return;

@@ -98,7 +98,32 @@ describe("on Windows", () => {
     expect(script).toContain("$acl.SetAccessRuleProtection($true,$false)");
     expect(script).toContain("'ContainerInherit,ObjectInherit','None','Allow'");
     expect(script).toContain("[System.IO.Directory]::SetAccessControl($env:SCARLET_PRIVATE_DIRECTORY,$acl)");
+    expect(script).toContain("GetAccessControl");
+    expect(script).toContain("GetOwner");
+    expect(script).toContain("$id.Value");
+    expect(script).toContain("SetOwner");
+    expect(script).toContain("if ($o.Value -ne $id.Value)");
+    expect(script).not.toContain("catch { }");
+    expect(script).not.toContain("catch {}");
+    expect(script).toContain('throw "Could not check who owns this private folder:');
+    expect(script).toContain('throw "Could not make the current user the owner of this private folder:');
+    expect(script).not.toContain("$id.User");
     expect(script).not.toContain("FileSecurity");
+  });
+
+  it("only sets the owner when the current user isn't the confirmed owner, and fails clearly otherwise", async () => {
+    const dir = await tempDir();
+    const target = join(dir, "agent.json");
+    await writeFile(target, "x");
+    await privateFile(target);
+    const { script } = call();
+    expect(script).toContain("if ($o.Value -ne $id.Value)");
+    expect(script).toContain('throw "Could not check who owns this private folder:');
+    expect(script).toContain('throw "Could not check who owns this private file:');
+    expect(script).toContain('throw "Could not make the current user the owner of this private folder:');
+    expect(script).toContain('throw "Could not make the current user the owner of this private file:');
+    expect(script).not.toContain("catch { }");
+    expect(script).not.toContain("catch {}");
   });
 
   it("gives a file its own access list beside its folder's, in the same process", async () => {
@@ -111,6 +136,7 @@ describe("on Windows", () => {
     expect(options.env).toMatchObject({ SCARLET_PRIVATE_DIRECTORY: dir, SCARLET_PRIVATE_FILE: target });
     expect(script).toContain("[System.Security.AccessControl.FileSecurity]::new()");
     expect(script).toContain("[System.IO.File]::SetAccessControl($env:SCARLET_PRIVATE_FILE,$acl)");
+    expect(script).toContain("[System.IO.File]::GetAccessControl($env:SCARLET_PRIVATE_FILE)");
     expect(script.indexOf("DirectorySecurity")).toBeLessThan(script.indexOf("FileSecurity"));
   });
 

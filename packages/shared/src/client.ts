@@ -108,7 +108,7 @@ export class ScarletClient extends ClientTransport {
     return this.post<{ project: Project }>("/projects/sample", body);
   }
   project(id: string) {
-    return this.get<ProjectDetail>(`/projects/${id}`);
+    return this.get<ProjectDetail>(`/projects/${apiPathId(id)}`);
   }
   projectInfo(id: string) {
     return this.get<Pick<ProjectDetail, "project">>(`/projects/${apiPathId(id)}?view=project`);
@@ -117,7 +117,7 @@ export class ScarletClient extends ClientTransport {
     return this.get<{ project: Pick<Project, "id" | "head" | "settings"> }>(`/projects/${apiPathId(id)}?view=header`);
   }
   workspace(id: string) {
-    return this.get<Pick<ProjectDetail, "project" | "timeline"> & { playbackWindows?: boolean }>(`/projects/${id}?view=workspace`);
+    return this.get<Pick<ProjectDetail, "project" | "timeline"> & { playbackWindows?: boolean }>(`/projects/${apiPathId(id)}?view=workspace`);
   }
   /** Authoritative workspace state: Needs review, Safe edits, Working, Done, mixes, tasks, and project status. */
   workspaceState(
@@ -159,10 +159,10 @@ export class ScarletClient extends ClientTransport {
     return this.post<void>("/usage-checkpoints", body);
   }
   recordEditReview(projectId: string, body: EditReviewRequest) {
-    return this.post<void>(`/projects/${projectId}/edit-reviews`, body);
+    return this.post<void>(`/projects/${apiPathId(projectId)}/edit-reviews`, body);
   }
   updateProject(id: string, body: UpdateProjectRequest) {
-    return this.patch<{ project: Project }>(`/projects/${id}`, body);
+    return this.patch<{ project: Project }>(`/projects/${apiPathId(id)}`, body);
   }
   stopEditing(id: string, body?: { exceptTaskId?: string }) {
     return this.post<{ project: Project; tasks: Task[] }>(`/projects/${apiPathId(id)}/stop-editing`, body);
@@ -171,7 +171,7 @@ export class ScarletClient extends ClientTransport {
     return this.post<{ project: Project; tasks: Task[] }>(`/projects/${apiPathId(id)}/resume-editing`, body);
   }
   deleteProject(id: string) {
-    return this.delete<Record<string, never>>(`/projects/${id}`);
+    return this.delete<Record<string, never>>(`/projects/${apiPathId(id)}`);
   }
 
   contactSheet(projectId: string, request: z.input<typeof SheetRequest>, signal?: AbortSignal) {
@@ -339,11 +339,11 @@ export class ScarletClient extends ClientTransport {
   }
   /** Choose which audio track (or all tracks mixed) Scarlet reads from a multi-track recording. */
   setMediaAudioTrack(mediaId: string, audioTrack: AudioTrackSelection) {
-    return this.put<{ media: MediaAsset }>(`/media/${encodeURIComponent(mediaId)}/audio-track`, { audioTrack });
+    return this.put<{ media: MediaAsset }>(`/media/${apiPathId(mediaId)}/audio-track`, { audioTrack });
   }
   /** Assign isolated voice inputs (me / other) on a synchronized multi-input recording. */
   setMediaVoiceRoles(mediaId: string, body: { roles: DialogueVoiceRoles; from: number; to: number }) {
-    return this.put<{ media: MediaAsset }>(`/media/${encodeURIComponent(mediaId)}/voice-roles`, body);
+    return this.put<{ media: MediaAsset }>(`/media/${apiPathId(mediaId)}/voice-roles`, body);
   }
   waveform(mediaId: string, from: number, to: number, points = 1000, cachedOnly = false, speechActivity = false, pauses?: { thresholdDb: number; minSilence: number }) {
     return this.withResource("media", mediaId, path => this.get<WaveformResponse>(withQuery(`${path}/waveform`, {
@@ -396,7 +396,7 @@ export class ScarletClient extends ClientTransport {
       `/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}/retakes?from=${from}&to=${to}`);
   }
   transcribe(mediaId: string, provider?: string) {
-    return this.post<{ task: Task }>(`/media/${mediaId}/transcribe`, { provider });
+    return this.post<{ task: Task }>(`/media/${apiPathId(mediaId)}/transcribe`, { provider });
   }
   prepareMedia(projectId: string, mediaId: string, kind: "transcript" | "waveform") {
     return this.post<{ state: "ready" } | { state: "processing"; taskId: string }>(
@@ -614,16 +614,16 @@ export class ScarletClient extends ClientTransport {
     return this.withResource("changes", changeId, path => this.post<{ change: Change; replaced?: string; index?: number; carried?: true }>(`${path}/staged-cuts/${index}`, body));
   }
   approveChange(changeId: string, spots?: number[], restoredCuts?: number[]) {
-    return this.post<ApproveResponse>(`/changes/${changeId}/approve`, { spots, restoredCuts });
+    return this.post<ApproveResponse>(`/changes/${apiPathId(changeId)}/approve`, { spots, restoredCuts });
   }
   rejectChange(changeId: string, reason?: string) {
-    return this.post<{ change: Change }>(`/changes/${changeId}/reject`, { reason });
+    return this.post<{ change: Change }>(`/changes/${apiPathId(changeId)}/reject`, { reason });
   }
   reopenChange(changeId: string) {
-    return this.post<{ change: Change }>(`/changes/${changeId}/reopen`);
+    return this.post<{ change: Change }>(`/changes/${apiPathId(changeId)}/reopen`);
   }
   reviseChange(changeId: string, body: ReviseRequest) {
-    return this.post<{ change: Change; note: Note; task?: Task }>(`/changes/${changeId}/revise`, body);
+    return this.post<{ change: Change; note: Note; task?: Task }>(`/changes/${apiPathId(changeId)}/revise`, body);
   }
 
   // Notes
@@ -733,11 +733,11 @@ export class ScarletClient extends ClientTransport {
   }
   /** Answer Scarlet's question. Files and project media attached to the answer are kept with the request, as its own are. */
   answerTask(taskId: string, text: string, skillIds?: string[], runWith?: RunChoice, options?: AnswerOptions) {
-    return this.post<{ task: Task }>(`/tasks/${taskId}/answer`, { ...runWith, text, skillIds, ...options });
+    return this.post<{ task: Task }>(`/tasks/${apiPathId(taskId)}/answer`, { ...runWith, text, skillIds, ...options });
   }
   /** Keep a queued request from starting while the editor changes its words, or let it go. Renew it to keep holding. */
   holdForRewording(taskId: string, on: boolean) {
-    return this.post<{ task: Task }>(`/tasks/${taskId}/hold`, { on });
+    return this.post<{ task: Task }>(`/tasks/${apiPathId(taskId)}/hold`, { on });
   }
   /** Files on their way into the project from another of the editor's computers, which new requests wait for. */
   filesOnTheWay(projectId: string) {
@@ -781,7 +781,7 @@ export class ScarletClient extends ClientTransport {
     })));
   }
   completeTask(taskId: string, body: CompleteTaskRequest) {
-    return this.post<{ task: Task }>(`/tasks/${taskId}/complete`, body);
+    return this.post<{ task: Task }>(`/tasks/${apiPathId(taskId)}/complete`, body);
   }
   recordTaskUsage(taskId: string, body: RecordTaskUsageRequest, signal?: AbortSignal) {
     return this.withResource("tasks", taskId, path => this.request<Record<string, never>>("POST", path + "/usage", body, { signal }));
@@ -886,33 +886,33 @@ export class ScarletClient extends ClientTransport {
     return this.post<{ skill: Skill }>("/skills", body);
   }
   skill(skillId: string) {
-    return this.get<{ skill: Skill; versions: SkillVersion[]; edits?: Task[] }>(`/skills/${skillId}`);
+    return this.get<{ skill: Skill; versions: SkillVersion[]; edits?: Task[] }>(`/skills/${apiPathId(skillId)}`);
   }
   updateSkill(skillId: string, body: Partial<UpsertSkillRequest>) {
-    return this.put<{ skill: Skill }>(`/skills/${skillId}`, body);
+    return this.put<{ skill: Skill }>(`/skills/${apiPathId(skillId)}`, body);
   }
   editSkillText(skillId: string, body: SkillTextEditRequest) {
     return this.patch<{ skill: Skill }>(`/skills/${apiPathId(skillId)}`, body);
   }
   deleteSkill(skillId: string) {
-    return this.delete<Record<string, never>>(`/skills/${skillId}`);
+    return this.delete<Record<string, never>>(`/skills/${apiPathId(skillId)}`);
   }
   skillFromChange(changeId: string, name: string, agent?: string) {
     return this.post<{ task: Task }>("/skills/from-change", { changeId, name, agent });
   }
 
   saveTaskSkill(projectId: string, taskId: string, body: TaskSkillDraft & { changeId: string; hostId: string }) {
-    return this.post<{ skill: Skill }>(`/projects/${projectId}/tasks/${taskId}/skill`, body);
+    return this.post<{ skill: Skill }>(`/projects/${apiPathId(projectId)}/tasks/${apiPathId(taskId)}/skill`, body);
   }
   /** Ask an agent to revise the skill as the editor describes. The skill changes when the task saves it. */
   settleSkillConflict(skillId: string, body: SettleSkillConflictRequest) {
-    return this.post<{ skill: Skill }>(`/skills/${skillId}/conflict`, body);
+    return this.post<{ skill: Skill }>(`/skills/${apiPathId(skillId)}/conflict`, body);
   }
   editSkill(skillId: string, body: EditSkillRequest) {
-    return this.post<{ task: Task }>(`/skills/${skillId}/edit`, body);
+    return this.post<{ task: Task }>(`/skills/${apiPathId(skillId)}/edit`, body);
   }
   saveSkillEdit(projectId: string, taskId: string, body: TaskSkillDraft & { skillId: string; hostId: string }) {
-    return this.post<{ skill: Skill }>(`/projects/${projectId}/tasks/${taskId}/skill-edit`, body);
+    return this.post<{ skill: Skill }>(`/projects/${apiPathId(projectId)}/tasks/${apiPathId(taskId)}/skill-edit`, body);
   }
   clarifyLearning(projectId: string, taskId: string, body: ClarifyLearningRequest & { skillId: string; hostId: string }) {
     return this.post<{ learning: Learning }>(`/projects/${apiPathId(projectId)}/tasks/${apiPathId(taskId)}/learning-question`, body);
@@ -1207,22 +1207,22 @@ export class ScarletClient extends ClientTransport {
 
   // Learnings: rules picked up from requests, waiting for the editor
   learnings(projectId: string) {
-    return this.get<{ learnings: Learning[] }>(`/projects/${projectId}/learnings`);
+    return this.get<{ learnings: Learning[] }>(`/projects/${apiPathId(projectId)}/learnings`);
   }
   suggestLearning(projectId: string, taskId: string, body: SuggestLearningRequest) {
     // What the offer reports beside it: how many rules the request had already offered, and earlier rules for the skill
     // that come from some of the same decisions (`shared` of the `of` this rule cites).
     return this.post<{ learning: Learning; skill: Pick<Skill, "id" | "name">; alsoOffered?: number;
-      overlaps?: Array<{ rule: string; state: Learning["state"]; shared: number; of: number }> }>(`/projects/${projectId}/tasks/${taskId}/learnings`, body);
+      overlaps?: Array<{ rule: string; state: Learning["state"]; shared: number; of: number }> }>(`/projects/${apiPathId(projectId)}/tasks/${apiPathId(taskId)}/learnings`, body);
   }
   approveLearning(projectId: string, learningId: string, body: ApproveLearningRequest = {}) {
-    return this.post<{ learning: Learning }>(`/projects/${projectId}/learnings/${learningId}/approve`, body);
+    return this.post<{ learning: Learning }>(`/projects/${apiPathId(projectId)}/learnings/${apiPathId(learningId)}/approve`, body);
   }
   reviseLearning(projectId: string, learningId: string, body: ReviseLearningRequest) {
-    return this.patch<{ learning: Learning }>(`/projects/${projectId}/learnings/${learningId}`, body);
+    return this.patch<{ learning: Learning }>(`/projects/${apiPathId(projectId)}/learnings/${apiPathId(learningId)}`, body);
   }
   declineLearning(projectId: string, learningId: string) {
-    return this.post<{ learning: Learning }>(`/projects/${projectId}/learnings/${learningId}/decline`, {});
+    return this.post<{ learning: Learning }>(`/projects/${apiPathId(projectId)}/learnings/${apiPathId(learningId)}/decline`, {});
   }
 
   /** Read a stretch of a saved version as a shot and keep it in a style. */
@@ -1252,7 +1252,7 @@ export class ScarletClient extends ClientTransport {
   }
   /** What the folder for finishing the edit in another app holds, linked as it will sit at `folder`. */
   handoff(projectId: string, version: string, folder: string, includeProcessedAudio?: boolean, signal?: AbortSignal) {
-    return this.request<HandoffResponse>("POST", `/projects/${projectId}/versions/${version}/handoff`,
+    return this.request<HandoffResponse>("POST", `/projects/${apiPathId(projectId)}/versions/${apiPathId(version)}/handoff`,
       { folder, ...(includeProcessedAudio && { includeProcessedAudio }) }, { signal });
   }
 

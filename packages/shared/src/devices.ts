@@ -193,8 +193,10 @@ export interface FileSendItem {
 /** A transfer between linked computers. It leaves the list once all its files have arrived. */
 export interface FileSend {
   id: string;
-  /** Set when this computer requested videos from another computer for a project here. */
+  /** Set when the destination computer requested videos from another computer instead of this computer sending them. */
   source?: string;
+  /** Set when another linked computer (destination) is receiving directly from source, not this computer. */
+  remote?: boolean;
   projectId: string;
   destination: string;
   /** Waiting: the other computer can't be reached, and it carries on by itself once it can. */
