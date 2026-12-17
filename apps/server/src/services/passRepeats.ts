@@ -43,7 +43,7 @@ const PICTURE_SAID: Record<PictureCheckFinding["kind"], string> = {
 /** The longest quote of what plays that a leftover's note carries. */
 const QUOTE = 90;
 const quoted = (text: string) => `“${text.length > QUOTE ? `${text.slice(0, QUOTE - 1).trimEnd()}…` : text}”`;
-const at3 = (n: number) => +n.toFixed(3);
+const at3 = (n: number) => +Math.max(0, n).toFixed(3);
 
 /**
  * What the closing check found that the pass neither changed nor kept, each where it plays and said in a line, kept

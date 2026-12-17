@@ -257,25 +257,37 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
           const secEnv = envelopes.get(item.mediaId);
           if (!secEnv?.length) continue;
           const asset = assets.get(item.mediaId)!;
+          const driftMsPerMinute = (speed: number) => Math.round((1 / speed - 1) * 60_000 * 10) / 10;
           for (const [hubId, hub] of hubs) {
             const rel = measureEnvelopePair(envelopes.get(hubId)!, secEnv, asset.duration!);
             if (rel.kind === "constant") {
-              measurements.set(item.mediaId, {
-                kind: "constant",
-                offset: round3(hub.offset + rel.offset / hub.speed),
-                speed: 1,
-                ...(rel.matchedWindows !== undefined && { matchedWindows: rel.matchedWindows }),
-                syncedVia: hubId,
-              });
+              const offset = round3(hub.offset + rel.offset / hub.speed);
+              const speed = Math.round(hub.speed * 1e6) / 1e6;
+              measurements.set(item.mediaId, speed === 1
+                ? {
+                    kind: "constant",
+                    offset,
+                    speed: 1,
+                    ...(rel.matchedWindows !== undefined && { matchedWindows: rel.matchedWindows }),
+                    syncedVia: hubId,
+                  }
+                : {
+                    kind: "drift",
+                    offset,
+                    speed,
+                    msPerMinute: driftMsPerMinute(speed),
+                    syncedVia: hubId,
+                  });
               progressed = true;
               break;
             }
             if (rel.kind === "drift") {
+              const speed = Math.round(hub.speed * rel.speed * 1e6) / 1e6;
               measurements.set(item.mediaId, {
                 kind: "drift",
                 offset: round3(hub.offset + rel.offset / hub.speed),
-                speed: Math.round(hub.speed * rel.speed * 1e6) / 1e6,
-                msPerMinute: rel.msPerMinute,
+                speed,
+                msPerMinute: hub.speed === 1 ? rel.msPerMinute : driftMsPerMinute(speed),
                 syncedVia: hubId,
               });
               progressed = true;
