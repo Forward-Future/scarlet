@@ -103,6 +103,11 @@ describe("placeFrame", () => {
     expect(tall.beyondWithin).toBeUndefined();
     expect(contains(tall.frame, [0.3, 0.2, 0.67, 0.8])).toBe(true);
     expect(tall.hidden).toBeGreaterThan(0);
+    // A pane too narrow for a column and the inset beside it: the frame fills the pane, and says what the inset hides.
+    const window: Box = [0.287, 0.13, 0.772, 0.892], pane = placeFrame([0.288, 0.132, 0.66, 0.55], window, [wide], 1);
+    expect(pane.beyondWithin).toBeUndefined();
+    expect(contains(window, pane.frame) && contains(pane.frame, [0.288, 0.132, 0.66, 0.55])).toBe(true);
+    expect(pane.hidden).toBeCloseTo(0.03, 2);
     // The square inset leaves room for the column beside it.
     const beside = placeFrame([0.32, 0.2, 0.68, 0.6], page, [[0.7625, 0.58, 0.9875, 0.98]], 1);
     expect(beside).toMatchObject({ hidden: 0 });

@@ -215,6 +215,15 @@ export function placeFrame(show: Box, within: Box | undefined, covers: readonly 
       : placedAt(clamp(left, bounds[0], bounds[2] - width), clamp(top, bounds[1], bounds[3] - height), width, height);
     if (held && insideBox(show, [held.frame[0] - 1e-3, held.frame[1] - 1e-3, held.frame[2] + 1e-3, held.frame[3] + 1e-3]) && better(held, kept)) kept = held;
   }
+  // Where no clear frame fits inside, the largest one there, with `show` in whichever corner of it hides the least.
+  const most = Math.min(w(bounds), h(bounds) / shape, widest);
+  if (!kept && !lane && w(show) <= most + 1e-9 && h(show) <= most * shape + 1e-9 && insideBox(show, bounds)) {
+    for (const left of [Math.max(bounds[0], show[2] - most), Math.min(bounds[2] - most, show[0])])
+      for (const top of [Math.max(bounds[1], show[3] - most * shape), Math.min(bounds[3] - most * shape, show[1])]) {
+        const held = placedAt(left, top, most, most * shape);
+        if (better(held, kept)) kept = held;
+      }
+  }
   // A frame past `within` shows what viewers may not see, and a save refuses it: 4 of one edit's first 6 page saves
   // were refused for a reach this placing had made itself (2026-12-16).
   const best = kept ?? clearest;
