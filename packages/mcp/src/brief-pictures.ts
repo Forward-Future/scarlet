@@ -163,9 +163,8 @@ export function briefPictures(timeline: Timeline, media: readonly MediaAsset[], 
 
 type Cut = NonNullable<BriefPicture["recordingCuts"]>[number];
 
-function pictureChanges(timeline: Timeline, media: readonly MediaAsset[], canvas: { width: number; height: number; fps?: number },
-  cuts?: ReadonlyMap<string, readonly RecordingCut[]>) {
-  const assets = new Map(media.map(m => [m.id, m]));
+/** The pictures of a version as layers, and what shows of them at a moment: each opaque one from the top track down to the first that fills the video. */
+function pictureLayers(timeline: Timeline, assets: ReadonlyMap<string, MediaAsset>, canvas: { width: number; height: number }) {
   // A transparent graphic can reveal the camera as it clears without ever hiding the entire shot.
   // Keep those edges separate from the opaque layers that determine cuts and occlusion.
   const graphics: Array<{ clip: MediaClip; asset: MediaAsset; order: number; end: number }> = [];
@@ -208,6 +207,19 @@ function pictureChanges(timeline: Timeline, media: readonly MediaAsset[], canvas
     }
     return shown;
   }
+  return { layers, graphics, start, end, fills, picture };
+}
+
+/** The recordings and stills on picture at a moment of a version, top first. */
+export function picturesOn(timeline: Timeline, media: readonly MediaAsset[], canvas: { width: number; height: number }): (t: number) => MediaClip[] {
+  const { picture } = pictureLayers(timeline, new Map(media.map(m => [m.id, m])), canvas);
+  return t => picture(t).flatMap(({ clip }) => clip.kind === "media" ? [clip] : []);
+}
+
+function pictureChanges(timeline: Timeline, media: readonly MediaAsset[], canvas: { width: number; height: number; fps?: number },
+  cuts?: ReadonlyMap<string, readonly RecordingCut[]>) {
+  const assets = new Map(media.map(m => [m.id, m]));
+  const { layers, graphics, start, end, fills, picture } = pictureLayers(timeline, assets, canvas);
   const crop = (c: PictureClip) => [c.transform?.cropLeft ?? 0, c.transform?.cropTop ?? 0, c.transform?.cropRight ?? 0, c.transform?.cropBottom ?? 0];
   const same = (a: SceneShown[], b: SceneShown[], tBefore?: number, tAfter?: number) => a.length === b.length && a.every((x, i) => {
     const y = b[i]!;

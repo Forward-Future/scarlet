@@ -16,10 +16,11 @@ import { requireMediaAsset } from "./media-state.js";
 import { OTHER_INPUT, pct1, round2, round3 } from "./analysis.js";
 import { placesOf, readAloud, type PictureLine } from "./read-aloud.js";
 import { passagesRead, passagesShown, recordingPlaces } from "./reads-shown.js";
+import { pagesOpen, type RecordingText } from "./pages-open.js";
 import { readArtifact } from "./workspace-files.js";
 import { screenReadings, type ScreenLine } from "./screen-reading.js";
 import { motionSpans, type DetailFrame, type MotionSecond } from "./screen-motion.js";
-import type { RecordingCut } from "./brief-pictures.js";
+import { picturesOn, type RecordingCut } from "./brief-pictures.js";
 import { standingText } from "./screenStanding.js";
 
 interface PerceptionDeps {
@@ -130,24 +131,30 @@ export function registerPerception(deps: PerceptionDeps) {
     return { reads, unread };
   }
 
+  /** The recordings whose text is read right through. One still being read would seem to have nothing open for the rest. */
+  const readThrough = (reads: ReadonlyArray<{ id: string; read: { from: number; to: number; done: boolean; spans: ScreenLine[] } }>): RecordingText[] =>
+    reads.filter(({ read }) => read.done).map(({ id, read }) => ({ mediaId: id, lines: read.spans, from: read.from, to: read.to }));
+
   /**
-   * The readings aloud from the screen on a timeline (screen_reading), with how far each recording's text is read.
-   * `wait` is how many seconds a text not read yet may hold the answer. Undefined when the timeline plays no transcribed speech.
+   * The readings aloud from the screen on a timeline (screen_reading) and the pages open through it, with how far each
+   * recording's text is read. `wait` is how many seconds a text not read yet may hold the answer. Undefined when the
+   * timeline plays no transcribed speech.
    */
   async function readingsOn(tl: Timeline, project: Project, range: { start: number; end: number }, opts: { mediaId?: string; wait: number }) {
     const transcripts = await wordsFor(tl, project);
     if (!transcripts.size) return undefined;
-    const heard = await wordsAsHeard(tl, transcripts, range);
-    const sources = pictureSources(tl, project, range, new Set(heard.map(w => w.mediaId)), opts.mediaId);
+    const heard = await wordsAsHeard(tl, transcripts, range), spoken = new Set(heard.map(w => w.mediaId));
+    const sources = pictureSources(tl, project, range, spoken, opts.mediaId);
     const { reads, unread } = await readPictures<{ spans: ScreenLine[] }>("screen-text", sources, opts.wait);
     const readings = screenReadings(tl, heard, new Map(reads.map(({ id, read }) => [id, read.spans])))
       .filter(r => r.to >= range.start && r.from <= range.end);
-    return { readings, ids: sources.map(s => s.id), unread };
+    return { readings, ids: sources.map(s => s.id), unread, pages: pagesOpen(readThrough(reads), recordingPlaces(tl, sources.map(s => s.id), spoken), range) };
   }
 
   /**
-   * The passages read aloud off a recording's screen, whether or not it is on picture, and how each plays on the finished
-   * picture. The frames are read a few at a time for `seconds`; what they hold is kept, so a second ask carries on.
+   * The passages read aloud off a recording's screen, whether or not it is on picture, how each plays on the finished
+   * picture, and the pages it had open and when the picture was away from each. The frames are read a few at a time for
+   * `seconds`; what they hold is kept, so a second ask carries on.
    */
   async function readsShownOn(tl: Timeline, project: Project, range: { start: number; end: number }, opts: { mediaId?: string; wait: number; seconds: number }) {
     const started = Date.now();
@@ -171,7 +178,8 @@ export function registerPerception(deps: PerceptionDeps) {
       for (const { time, lines } of pictures) picture.set(time, lines);
     }
     if (picture.size < looks.length) unread.push(`${picture.size} of ${looks.length} moments of the finished picture looked at so far: call again for the rest`);
-    return { ids: sources.map(s => s.id), unread, passages: passagesShown(passages, words, picture, project.settings.width / project.settings.height) };
+    return { ids: sources.map(s => s.id), unread, passages: passagesShown(passages, words, picture, project.settings.width / project.settings.height),
+      pages: pagesOpen(readThrough(reads), places, range, picturesOn(tl, project.media, project.settings)) };
   }
 
   /** Where the picture of each screen recording changes on a timeline (screen_motion), with how far each is read. */
@@ -516,6 +524,7 @@ export function registerPerception(deps: PerceptionDeps) {
       "A reading comes with `page`, the web address in the browser above it, where one shows: most likely the page it is on, so the one to capture, and it tells a source from the speaker's own document. " +
       "`picture` is a file in this task's folder: a page capture, or a frame or crop of a recording. Its own text is found and lined up with the words heard between `from` and `to`, and `marks` holds one entry for each line each time it is read, in the order it is said, so a sentence begun again is there twice: `mark` as [left, top, right, bottom, start, end], the box in fractions of that picture and the seconds after `from`, which are the graphic's own seconds when `from` is where it starts, and `words`, what is read of that line. With `locate`, `quotes` says where those words stand in it, read aloud or not, by their own letters: each of `matches` is a place, one [left, top, right, bottom] for each line it runs over. Where none holds exactly those words, `read` gives what each place holds instead: a letter misread, or another word. " +
       "With `finished`, it checks the video as it will play: each passage read aloud off a recording's screen, whether that recording is on picture or not, with `shown`, the percent of it during which the words being said can be read somewhere on the picture (the recording, a still or a drawn page alike), `missing`, the seconds in which they can't, and `tall`, the height of the lines being read in percent of the video's, with what could be read on a phone. A speaker reads their own script and notes off a screen too: those are theirs, not the viewer's, and `page` often tells which is which. " +
+      "Either list of readings begins with `pages`: what each recording had open through the range, in step with the sound whether it is on picture or not, as `page`, the address in its browser (left out for the seconds none shows: another app, or a window with its bar out of view), and `open`, the TIMELINE seconds. With `finished`, `away` is the part of those in which that recording isn't on picture with it: a page never shown, or one the picture left while the speaker still had it open. " +
       "Without either, each reading is a run of the words heard that is found, in the same order, in the text on screen of a recording whose picture plays as they are said. `from`-`to` are TIMELINE seconds of the words, `source` the recording's seconds, `said` the words heard, `matched` how many of them were found on screen, `lines` the lines they were found on, and `box` the area those lines cover as [left, top, right, bottom] in percent of the SOURCE picture: the units of screen_text, and of timeline_framing's `show`. A stretch with no reading is one where the speaker says nothing that is on screen: a demo, a comment, or text read too loosely to match. The text on screen is read by a text recognizer, so a misread word can split a reading in two, and a number read aloud as words doesn't match its digits. `mediaId` chooses the recording whose text to match; by default every recording whose picture plays and whose sound isn't the one heard. A recording's text is read once and kept: while it is still being read, the answer says how far it has got; call again for the rest. Readings are listed in time order, 100 at a time; `offset` pages on.",
     { version: z.string().optional(), from: z.number().min(0).optional().describe("Timeline seconds"), to: z.number().min(0).optional().describe("Timeline seconds"),
       mediaId: z.string().optional().describe("The recording whose text on screen to match"),
@@ -550,17 +559,19 @@ export function registerPerception(deps: PerceptionDeps) {
         const page = seen.passages.slice(offset, offset + 100), left = seen.passages.length - offset - page.length;
         return json({ version: tl.version, range: [range.start, range.end], recordings: seen.ids, passages: seen.passages.length,
           ...(seen.unread.length && { reading: seen.unread }),
+          ...(!offset && seen.pages.length && { pages: seen.pages }),
           ...(page.some(p => p.tall !== undefined) && { tallNext: readOnAPhone(project.settings) }),
           list: page.map(p => ({ ...p, said: p.said.length > 120 ? `${p.said.slice(0, 117)}…` : p.said })),
           ...(left > 0 && { next: `offset ${offset + page.length} for the next ${Math.min(100, left)}` }) });
       }
       const found = await readingsOn(tl, project, range, { mediaId, wait: 20 });
       if (!found) return text(`Version ${tl.version} plays no transcribed speech.`);
-      const { readings, ids, unread } = found;
+      const { readings, ids, unread, pages } = found;
       const pct = (box: readonly number[]) => box.map(pct1);
       const page = readings.slice(offset, offset + 100), left = readings.length - offset - page.length;
       return json({ version: tl.version, range: [range.start, range.end], recordings: ids, readings: readings.length,
         ...(unread.length && { reading: unread }),
+        ...(!offset && pages.length && { pages }),
         list: page.map(r => ({ from: r.from, to: r.to, mediaId: r.mediaId, source: r.source, ...(r.page && { page: r.page }), said: r.said.length > 160 ? `${r.said.slice(0, 157)}…` : r.said,
           matched: r.matched, box: pct(r.box),
           lines: r.lines.slice(0, 8).map(l => ({ text: l.text.slice(0, 80), box: pct(l.box) })), ...(r.lines.length > 8 && { moreLines: r.lines.length - 8 }) })),

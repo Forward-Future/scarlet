@@ -172,7 +172,7 @@ it("says whether each passage read aloud is on the finished picture, and carries
   const page = [{ text: "Do not ignore this. Do not underestimate it.", box: [0.2, 0.4, 0.7, 0.43] }, { text: "Yes, we were briefed on something big.", box: [0.2, 0.44, 0.7, 0.47] }];
   const looked: number[][] = [];
   mock.state.extra = (req, res) => {
-    if (req.path === "/projects/prj_test/media/scr/screen-text") return reply(res, { from: 0, to: 60, readSeconds: 60, done: true, spans: page.map(l => ({ ...l, start: 15, end: 40, mediaId: "scr" })) });
+    if (req.path === "/projects/prj_test/media/scr/screen-text") return reply(res, { from: 0, to: 60, readSeconds: 60, done: true, spans: [...page, { text: "social.example.com/post/17", box: [0.2, 0.05, 0.5, 0.07] }].map(l => ({ ...l, start: 15, end: 40, mediaId: "scr" })) });
     if (req.path !== "/projects/prj_test/timeline-text") return false;
     const { times } = req.body as { times: number[] };
     looked.push(times);
@@ -186,10 +186,14 @@ it("says whether each passage read aloud is on the finished picture, and carries
     expect(seen.list[0].shown).toBeLessThan(100);
     expect(seen.list[0].missing[0][0]).toBeCloseTo(21.2);
     expect(looked.flat().length).toBeGreaterThanOrEqual(3);
+    // The post was open to the end, and the screen was on picture for the first five seconds only.
+    expect(seen.pages).toEqual([{ mediaId: "scr", open: [[0, 14]], away: [[5, 14]] }, { mediaId: "scr", page: "social.example.com/post/17", open: [[14, 40]], away: [[14, 40]] }]);
     // The list a visual pass plans from says how to check them once their pictures are in.
     mock.state.timeline.tracks[1]!.clips = [makeMediaClip("scr", 0, 40, 0, { id: "s1" })];
     const plan = JSON.parse(textOf(await ok(c, "screen_reading", {})));
     expect(plan).toMatchObject({ readings: 1, onceShown: expect.stringContaining("`finished: true`") });
+    expect(plan.pages).toEqual([{ mediaId: "scr", open: [[0, 14]] }, { mediaId: "scr", page: "social.example.com/post/17", open: [[14, 40]] }]);
+    expect(JSON.parse(textOf(await ok(c, "screen_reading", { offset: 1 })))).not.toHaveProperty("pages");
   } finally { await c.close(); }
 });
 

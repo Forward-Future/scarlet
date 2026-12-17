@@ -68,6 +68,28 @@ function addressIn(text: string): string | undefined {
   return address.slice(0, 200);
 }
 
+interface Bar { address: string; top: number; left: number; during: number }
+
+/** Of the addresses up at once, the topmost window's. */
+function topRow(bars: readonly Bar[]): Bar[] {
+  // A tab can be named like a site ("Cal.com"), right over the bar with the page's address: the bar is the one with a path.
+  const highest = Math.min(...bars.map(b => b.top)), whole = bars.filter(b => b.top <= highest + UNDER_TAB && b.address.includes("/"));
+  const top = Math.min(...(whole.length ? whole : bars).map(b => b.top));
+  return bars.filter(b => Math.abs(b.top - top) <= (whole.length ? LEVEL : SAME_ROW));
+}
+
+/** The address a recording's browser shows at a source second, or undefined where none does. Undefined altogether for a recording that never shows one. */
+export function addressReader(lines: readonly ScreenLine[]): ((second: number) => string | undefined) | undefined {
+  const bars = lines.flatMap(l => {
+    const address = l.box[1] <= BAR_REACH ? addressIn(l.text) : undefined;
+    return address ? [{ address, start: l.start, end: l.end, top: l.box[1], left: Math.round(l.box[0] / 0.05) }] : [];
+  });
+  if (!bars.length) return undefined;
+  // Of two windows side by side, the left one's. A tab switched there leaves both addresses beside that second: the one up in it is the page's.
+  return second => topRow(bars.filter(b => b.start - SLACK <= second && second <= b.end + SLACK)
+    .map(b => ({ ...b, during: Math.min(0, second - b.start, b.end - second) }))).sort((a, b) => b.during - a.during || a.left - b.left)[0]?.address;
+}
+
 /**
  * The page a passage is read from, by the browser's bar above it. A visual pass searched the web for pages the speaker
  * had open (33 searches in one edit), and the closing check couldn't tell a passage read off a source from the speaker's
@@ -81,9 +103,7 @@ function pageAt(lines: readonly ScreenLine[], [from, to]: readonly [number, numb
     const address = addressIn(l.text);
     return address ? [{ address, top: l.box[1], left: Math.round(l.box[0] / 0.05), during: Math.min(l.end, to) - Math.max(l.start, from) }] : [];
   });
-  // A tab can be named like a site ("Cal.com"), right over the bar with the page's address: the bar is the one with a path.
-  const highest = Math.min(...bars.map(b => b.top)), whole = bars.filter(b => b.top <= highest + UNDER_TAB && b.address.includes("/"));
-  const top = Math.min(...(whole.length ? whole : bars).map(b => b.top)), row = bars.filter(b => Math.abs(b.top - top) <= (whole.length ? LEVEL : SAME_ROW));
+  const row = topRow(bars);
   // A tab switched as the reading starts leaves both addresses beside its first word: the page's is the one that stays.
   // Of two windows side by side, the passage is under the bar nearest its left.
   const stays = Math.max(...row.map(b => b.during)) - SLACK;
