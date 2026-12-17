@@ -22,6 +22,11 @@ mod quit;
 #[cfg(target_os = "linux")]
 mod linux;
 
+#[cfg(target_os = "linux")]
+pub fn prepare_linux_display() {
+    linux::prepare_display();
+}
+
 use std::sync::{Arc, Mutex};
 
 use tauri::{Manager, RunEvent};

@@ -218,7 +218,7 @@ pub(super) fn set_frames_env(env: &mut HashMap<String, String>, bin_dir: &Path, 
 
 fn has_bundled_whisper(bin_dir: &Path) -> bool {
     let name = if cfg!(windows) { "whisper-cli.exe" } else { "whisper-cli" };
-    let candidates = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    let candidates = if cfg!(target_os = "linux") {
         vec![bin_dir.join("whisper-cpu").join(name), bin_dir.join(name)]
     } else {
         vec![bin_dir.join(name)]

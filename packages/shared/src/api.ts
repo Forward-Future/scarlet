@@ -401,7 +401,7 @@ export const RenderKind = z.enum(["segment", "full", "proxy", "preview", "playba
 export type RenderKind = z.infer<typeof RenderKind>;
 
 export const RenderState = z.enum(["queued", "running", "done", "failed", "cancelled"]);
-const HardwareEncoder = z.enum(["none", "auto", "nvenc", "qsv", "videotoolbox"]);
+const HardwareEncoder = z.enum(["none", "auto", "nvenc", "qsv", "vaapi", "videotoolbox"]);
 
 const ExportOptions = z.object({
   height: z.number().int().min(2).max(16384).multipleOf(2).optional(),

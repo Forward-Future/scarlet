@@ -5,6 +5,7 @@ import type { DeviceIdentity } from "@scarlet/shared";
 import { clientForDevice, errorMessage, localApi } from "../../lib/client";
 import { rememberedDevice } from "../../lib/deviceScope";
 import { isEditableTarget } from "../../lib/hotkeys";
+import { isMacPlatform } from "../../lib/shortcutLabels";
 import { plural } from "../../lib/format";
 import { Icon, Spinner } from "../ui/primitives";
 import { trashChanged } from "./TrashView";
@@ -120,7 +121,7 @@ function MoveNote({ last, onRestored }: { last: TrashMove; onRestored: () => voi
       <span className="trash-undo-text">
         {error ? <>Couldn’t restore {what}: {error}</> : <><span className="trash-undo-name">{what}</span> moved to Trash</>}
       </span>
-      <button type="button" className="trash-undo-action" disabled={busy} onClick={() => void undo()} title="Undo (⌘Z)">
+      <button type="button" className="trash-undo-action" disabled={busy} onClick={() => void undo()} title={isMacPlatform() ? "Undo (⌘Z)" : "Undo (Ctrl+Z)"}>
         {busy ? <Spinner className="size-3" /> : error ? "Try again" : "Undo"}
       </button>
       <button type="button" className="trash-undo-close" aria-label="Dismiss" title="Dismiss" onClick={() => replaceMove(last, null)}>

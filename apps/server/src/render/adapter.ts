@@ -78,7 +78,7 @@ export interface RenderOptions {
   chromePath?: string;
   /** Caption renderer mode: "auto" (Chrome with drawtext fallback), "chrome", or "drawtext". */
   captionRenderer?: "auto" | "chrome" | "drawtext";
-  hwaccel?: "none" | "auto" | "nvenc" | "qsv" | "videotoolbox";
+  hwaccel?: "none" | "auto" | "nvenc" | "qsv" | "vaapi" | "videotoolbox";
   onProgress?: (p: number) => void;
   /** Called once for each thing the renderer couldn't do as asked and worked around: a missing source, an unsupported effect. */
   onWarning?: (message: string) => void;
