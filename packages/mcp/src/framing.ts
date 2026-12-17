@@ -148,8 +148,9 @@ const SIDE_LANE: Record<Exclude<Alignment, "center">, Box> = {
 };
 
 /**
- * The tightest frame of the canvas's shape that shows `show` clear of the covers. `shape` is the source's aspect over
- * the canvas's: a frame `width` of the source wide is `width * shape` of it tall. When `align` is `"left"` or
+ * The tightest frame of the canvas's shape that shows `show` clear of the covers, or `show` itself when it already has
+ * that shape. `shape` is the source's aspect over the canvas's: a frame `width` of the source wide is `width * shape` of
+ * it tall. When `align` is `"left"` or
  * `"right"`, places `show` in that half (zooming in just enough to keep the full picture edge-to-edge with no empty
  * border, anchored near the top of `show` so headroom stays intact).
  */
@@ -157,8 +158,11 @@ export function placeFrame(show: Box, within: Box | undefined, covers: readonly 
   const bounds = within ?? WHOLE;
   const widest = Math.min(1, 1 / shape);
   const lane = align === "center" ? undefined : SIDE_LANE[align];
+  // An area of the frame's own shape is the crop asked for: pulled back until its margins cleared the cover too, it
+  // would show more of the page, smaller.
+  const asGiven = !lane && Math.abs(w(show) * shape - h(show)) <= 0.015 * h(show);
   let best: (PlacedFrame & { width: number }) | undefined;
-  for (const freeArea of freeAreas(covers)) {
+  for (const freeArea of asGiven ? [WHOLE] : freeAreas(covers)) {
     const narrowed = lane ? meet(freeArea, lane) : freeArea;
     const free = lane && w(narrowed) >= Math.max(0.15, w(show)) && h(narrowed) > 0.15 ? narrowed : freeArea;
     const desired = Math.max(w(show) / w(free), h(show) / (h(free) * shape));

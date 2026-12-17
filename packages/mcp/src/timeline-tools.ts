@@ -51,7 +51,7 @@ import { proposalGrades, videoSources } from "./grade-patch.js";
 import { DOUBLED_SOUND, doubledSoundText, FAST_RELEASE, fastReleases, introducedStretchedGraphics, layeredSoundFound, OPS_DOC, STRETCHED_GRAPHIC, stretchedGraphicText, validateOps } from "./timeline-validation.js";
 import { errorText, formatZodError, json, text, type ToolRegistrar } from "./tool-result.js";
 import type { SnappedEdge } from "./framing.js";
-import { computeFramingPlan, emptySideShiftError, findEmptySideShifts, FramingSpecSchema, framingsThatHold } from "./framing-plan.js";
+import { computeFramingPlan, coversFirst, emptySideShiftError, findEmptySideShifts, FramingSpecSchema, framingsThatHold } from "./framing-plan.js";
 import { OfferShotInput, shotReport, ShotUseInput, type LaidShot, type Shots } from "./shots.js";
 import { splitJoinEvidence, splitJoinLabel } from "./split-join.js";
 import { transitionOps } from "./transition.js";
@@ -270,11 +270,11 @@ ${OPS_DOC}`,
       const applyBundledFraming = async (cur: Timeline): Promise<{ timeline: Timeline; ops: TimelineOp[] }> => {
         if (!framing) return { timeline: cur, ops: [] };
         const { project } = await getProject();
-        const specs = (Array.isArray(framing) ? framing : [framing]).map(asked => {
+        const specs = coversFirst(cur, (Array.isArray(framing) ? framing : [framing]).map(asked => {
           const { spec, leftOut } = framingsThatHold(asked, project.settings.fps);
           if (leftOut) framingsLeftOut.push(leftOut);
           return spec;
-        });
+        }));
         const generated: TimelineOp[] = [];
         let next = cur;
         for (const spec of specs) {

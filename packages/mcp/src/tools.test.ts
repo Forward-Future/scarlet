@@ -13,6 +13,7 @@ import { applyOps, emptyTimeline, makeMediaClip, OpError, timelineDuration, type
 import { z } from "zod/v3";
 import { toolAnnotations } from "./annotations.js";
 import { syncRate } from "./audio-sync.js";
+import { frameShown } from "./framing.js";
 import { relativeLinks } from "./page-files.js";
 import { ALWAYS_LOADED_TOOLS, createScarletMcpServer, transcriptionNote, validateOps, type ScarletMcpContext } from "./server.js";
 import { describeError, formatZodError } from "./tool-result.js";
@@ -400,6 +401,30 @@ describe("timeline_framing", () => {
       await ok(c, "timeline_propose", { ...edit, ops: [], framing: first });
       expect(proposed()[1]!.ops).toMatchObject([{ op: "updateClip", clipId: "s0" }]);
     } finally { await c.close(); }
+  });
+
+  it("places a page clear of a camera the same save shrinks to its corner, whichever is listed first", async () => {
+    // The camera fills the video until this save, which brings the page up and puts the camera in the corner over it.
+    const camera = mock.state.timeline!.tracks.find(t => t.id === "v2")!.clips[0] as MediaClip;
+    delete camera.transform;
+    const before = structuredClone(mock.state.timeline!);
+    const column = [34, 24, 66, 62];
+    const page = { mediaId: "scr", trackId: before.tracks[0]!.id, framings: [{ at: 0, show: column, over: 0 }], to: 10 };
+    const corner = { mediaId: "m1", trackId: "v2", framings: [{ at: 0, show: [34, 14, 68, 86], region: [75.5, 67.5, 98.5, 96.5], over: 0 }], to: 10 };
+    for (const framing of [[page, corner], [corner, page]]) {
+      mock.state.timeline = structuredClone(before);
+      const c = await connect();
+      try {
+        await ok(c, "timeline_get");
+        await ok(c, "timeline_propose", { description: "Showed the page", reason: "Read from it.", framing });
+      } finally { await c.close(); }
+    }
+    const [listedFirst, listedLast] = proposed().map(({ ops }) =>
+      frameShown(applyOps(before, ops as never).tracks[0]!.clips[0] as MediaClip, 1, screen, mock.state.project.settings));
+    expect(listedFirst).toEqual(listedLast);
+    // The right end of the column stops at the camera, which starts 75.5% across (frames are drawn 0.3% larger than the video).
+    const [left, , right] = listedFirst!;
+    expect((column[2]! / 100 - left) / (right - left)).toBeLessThanOrEqual(0.755 * 1.003);
   });
 
   it("leaves out a last framing that starts where the stretch ends, and says so", async () => {

@@ -61,6 +61,19 @@ describe("placeFrame", () => {
     expect(contains(frame, chart)).toBe(true);
   });
 
+  it("uses an area of the frame's own shape as the crop, and says how much of it a cover hides", () => {
+    const corner = pictureBox({ transform: inset }, 0, source, canvas);
+    const viewport: Box = [0.32, 0.24, 0.78, 0.7];
+    const given = placeFrame(viewport, [0.118, 0.106, 0.802, 0.945], [corner], 1);
+    expect(close(given.frame, viewport)).toBe(true);
+    expect(given.hidden).toBeCloseTo((corner[2] - corner[0]) * (corner[3] - corner[1]), 3);
+    expect(given.beyondWithin).toBeUndefined();
+    // The text column alone, for the same height, sits beside the inset instead.
+    const column = placeFrame([0.34, 0.24, 0.67, 0.7], undefined, [corner], 1);
+    expect(column.hidden).toBe(0);
+    expect((0.67 - column.frame[0]) / (column.frame[2] - column.frame[0])).toBeLessThanOrEqual(corner[0] + 1e-3);
+  });
+
   it("stays inside the area it may show, and says how far past it a frame had to reach", () => {
     const window: Box = [0.3, 0.05, 0.9, 0.95];
     const inside = placeFrame([0.32, 0.1, 0.6, 0.5], window, [], 1);
@@ -226,7 +239,7 @@ describe("framingOps", () => {
 
   it("moves the inset to another corner with the frame, and places the frame clear of it there", () => {
     const tl = demo([10], 30);
-    const page: Box = [0.3, 0.3, 0.9, 0.9];
+    const page: Box = [0.3, 0.3, 0.8, 0.9];
     const { ops, frames, insetClips } = framingOps(tl, media, canvas,
       [{ at: 0, show: [0.1, 0.1, 0.5, 0.5], over: 1 }, { at: 9.5, show: page, over: 1, inset: "top-left" }, { at: 20, show: page, over: 0, inset: "bottom-right" }], { mediaId: "screen" });
     const made = applyOps(tl, ops);
@@ -348,9 +361,9 @@ describe("framingOps", () => {
 
   it("places a frame without crashing when two overlays occupy opposite corners", () => {
     const covers: Box[] = [[0, 0, 0.25, 0.25], [0.75, 0.75, 1, 1]];
-    const placed = placeFrame([0.3, 0.3, 0.7, 0.7], undefined, covers, 1);
+    const placed = placeFrame([0.3, 0.3, 0.65, 0.7], undefined, covers, 1);
     expect(placed.hidden).toBe(0);
-    expect(contains(placed.frame, [0.3, 0.3, 0.7, 0.7])).toBe(true);
+    expect(contains(placed.frame, [0.3, 0.3, 0.65, 0.7])).toBe(true);
   });
 
   it("samples keyframes in timeline-local time rather than multiplying by clip speed", () => {

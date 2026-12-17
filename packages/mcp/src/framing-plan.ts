@@ -31,7 +31,7 @@ export const FramingEaseSchema = z.union([
 
 export const FramingEntrySchema = z.object({
   at: z.number().finite().nonnegative().describe("Timeline seconds where the picture starts moving to this frame"),
-  show: percentBox.describe("[left, top, right, bottom] in percent of the source. The frame fits this area tightly. Include the surroundings you want visible. For a specific crop, give the entire viewport in the target aspect ratio and omit align."),
+  show: percentBox.describe("[left, top, right, bottom] in percent of the source. The frame fits this area tightly. Include the surroundings you want visible. Under a camera inset, give only what has to stay clear of it, such as a page's text column for the height you want seen: the frame puts that beside or above the inset. For a specific crop, give the entire viewport in the target aspect ratio and omit align: it is used as given, with the inset over it."),
   within: percentBox.optional().describe("The area the frame may show, in the same units"),
   region: percentBox.optional().describe("Optional canvas region [left, top, right, bottom] in percent of the video this picture fills (e.g. [66.7, 0, 100, 100] for a right 1/3 column or [0, 0, 66.7, 100] for a left 2/3 panel). Whole video [0, 0, 100, 100] when omitted."),
   align: z.enum(ALIGNMENTS).optional().describe("Place `show` in the left or right half, or center it (default). Side alignment can increase the zoom and crop the bottom of `show` to fill the frame. Compare the graphic’s solid pixels against the framed subject with graphic_render keepClear."),
@@ -90,6 +90,16 @@ function targetTrackIndex(timeline: Timeline, mediaId: string, trackId: string |
   if (atIdx >= 0) return atIdx;
   return timeline.tracks.findIndex(t =>
     t.kind === "video" && !t.hidden && t.clips.some(c => c.kind === "media" && c.enabled !== false && c.mediaId === mediaId));
+}
+
+/**
+ * One save's framings with the upper tracks' first: a frame is placed clear of the pictures over it as they are by
+ * then. With a page listed ahead of the camera the save shrinks to a corner, the page was placed under a camera that
+ * still filled the video, so nothing was kept clear of it (all 20 such saves in one edit, 2026-12-16).
+ */
+export function coversFirst<Spec extends FramingSpecInput>(timeline: Timeline, specs: readonly Spec[]): Spec[] {
+  const track = (spec: Spec) => targetTrackIndex(timeline, spec.mediaId, spec.trackId, spec.framings[0]!.at);
+  return [...specs].sort((a, b) => track(b) - track(a));
 }
 
 /**
