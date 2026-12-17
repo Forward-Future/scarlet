@@ -25,7 +25,8 @@ const waitFor = (check: () => void) => vi.waitFor(check, { timeout: 10_000 });
 /** Long enough for a page that shouldn't begin to have begun. */
 const aMoment = () => new Promise(resolve => setTimeout(resolve, 150));
 
-describe("reading pages ahead of any pass with CrisperWhisper", () => {
+// Only a Mac ever has a second worker (secondCrisperFits), and Windows takes no library in a folder with other files in it.
+describe.skipIf(process.platform === "win32")("reading pages ahead of any pass with CrisperWhisper", () => {
   const SECONDS = 480, STARTS = [0, 58, 116, 174, 232, 290, 348, 406, 464];
   let dir: string, app: ReturnType<typeof createApp>, ctx: Ctx, project: Project, logged: string[];
   const roomForTwo = crisperWorker.roomForTwo;

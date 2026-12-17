@@ -226,6 +226,19 @@ it("doesn't begin a recording that was removed while it asked whether the comput
   expect(read).toEqual([]);
 });
 
+it("doesn't hold up a quit while it asks whether the computer is plugged in", async () => {
+  put("cam", { words: true, duration: 30 });
+  let asked = false;
+  vi.mocked(computerKind.onBattery).mockImplementationOnce(quit => new Promise(resolve => {
+    asked = true;
+    quit?.addEventListener("abort", () => resolve(false));
+  }));
+  readPicturesAhead(app.ctx, projectId);
+  await vi.waitFor(() => expect(asked).toBe(true));
+  await close();
+  expect(read).toEqual([]);
+});
+
 it("isn't held for good by the mark a killed engine left on the preview copy it was making", async () => {
   put("cam", { words: true, duration: 30 });
   app.ctx.db.prepare("INSERT INTO source_cache_requests (media_id, worker_pid) VALUES ('cam', ?)").run(spawnSync(process.execPath, ["-e", ""]).pid);

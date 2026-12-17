@@ -41,17 +41,17 @@ async function detectDarwinComputerKind(): Promise<ComputerKind | undefined> {
   return undefined;
 }
 
-/** Whether what a system says of its batteries is that one is being used up. */
+/** Whether what a system says of its batteries is that one is being used up. Windows has numbers of its own for one that is low (4) or nearly empty (5). */
 export function runsOnBattery(platform: NodeJS.Platform, output: string): boolean {
-  return (platform === "darwin" ? /'Battery Power'/ : platform === "win32" ? /^\s*1\s*$/m : /^Discharging$/m).test(output);
+  return (platform === "darwin" ? /'Battery Power'/ : platform === "win32" ? /^\s*[145]\s*$/m : /^Discharging$/m).test(output);
 }
 
-/** Whether this computer runs on its battery now. One that has none, or can't say, is plugged in. */
-export async function onBattery(): Promise<boolean> {
+/** Whether this computer runs on its battery now. One that has none, or can't say, is plugged in. `quit` ends the question: PowerShell takes a second or more to answer. */
+export async function onBattery(quit?: AbortSignal): Promise<boolean> {
   try {
-    if (process.platform === "darwin") return runsOnBattery("darwin", (await exec("/usr/bin/pmset", ["-g", "batt"], options)).stdout);
+    if (process.platform === "darwin") return runsOnBattery("darwin", (await exec("/usr/bin/pmset", ["-g", "batt"], { ...options, signal: quit })).stdout);
     if (process.platform === "win32") {
-      return runsOnBattery("win32", (await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_Battery).BatteryStatus"], options)).stdout);
+      return runsOnBattery("win32", (await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_Battery).BatteryStatus"], { ...options, signal: quit })).stdout);
     }
     const supplies = "/sys/class/power_supply";
     const states = (await readdir(supplies)).filter(name => name.startsWith("BAT")).map(name => readFile(`${supplies}/${name}/status`, "utf8"));

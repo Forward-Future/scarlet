@@ -29,6 +29,9 @@ afterEach(() => {
   rmSync(directory, { recursive: true, force: true });
 });
 
+/** How long a test waits for the drive. On GitHub's Windows computers it can stand still for more than a minute. */
+const DRIVE_MS = process.platform === "win32" ? 120_000 : 30_000;
+
 const bodies = () => (db.prepare("SELECT body FROM notes ORDER BY id").all() as { body: string | null }[]).map(row => row.body);
 
 it("releases a damaged database on failed startup and preserves the SQLite error", () => {
@@ -69,13 +72,13 @@ it("lets lone writes gather before the next checkpoint, instead of starting the 
   const library = openDb(file);
   const worker = startWalCheckpointer(library, file, () => {}, 20);
   try {
-    await expect.poll(() => library.pragma("wal_autocheckpoint", { simple: true })).toBe(0);
+    await expect.poll(() => library.pragma("wal_autocheckpoint", { simple: true }), { timeout: DRIVE_MS }).toBe(0);
     library.exec("CREATE TABLE edits (body TEXT)");
     const save = library.prepare("INSERT INTO edits VALUES (?)");
     library.transaction(() => { for (let i = 0; i < 300; i++) save.run("x".repeat(4000)); })();
     // The header counts how often the file was started over.
     const startedOver = () => readFileSync(wal).readUInt32BE(12);
-    await expect.poll(() => { save.run("lone"); return statSync(wal).size; }, { timeout: 5000, interval: 50 }).toBeLessThan(64 * 1024);
+    await expect.poll(() => { save.run("lone"); return statSync(wal).size; }, { timeout: DRIVE_MS, interval: 50 }).toBeLessThan(64 * 1024);
     const before = startedOver();
     for (let i = 0; i < 5; i++) {
       save.run("lone");
@@ -86,18 +89,18 @@ it("lets lone writes gather before the next checkpoint, instead of starting the 
     await worker?.stop();
     library.close();
   }
-});
+}, DRIVE_MS + 60_000);
 
 it("lets a few ordinary saves gather too, since the one that starts the file over waits for the drive twice", async () => {
   const file = join(directory, "library.db"), wal = file + "-wal";
   const library = openDb(file);
   const worker = startWalCheckpointer(library, file, () => {}, 20);
   try {
-    await expect.poll(() => library.pragma("wal_autocheckpoint", { simple: true })).toBe(0);
+    await expect.poll(() => library.pragma("wal_autocheckpoint", { simple: true }), { timeout: DRIVE_MS }).toBe(0);
     library.exec("CREATE TABLE versions (body TEXT)");
     const save = library.prepare("INSERT INTO versions VALUES (?)"), startedOver = () => readFileSync(wal).readUInt32BE(12);
     // A new library's tables fill the file past its limit, so it is started over once for those.
-    await expect.poll(() => { save.run("first"); return statSync(wal).size; }, { timeout: 5000, interval: 50 }).toBeLessThan(64 * 1024);
+    await expect.poll(() => { save.run("first"); return statSync(wal).size; }, { timeout: DRIVE_MS, interval: 50 }).toBeLessThan(64 * 1024);
     const before = startedOver();
     // About what a version of a long edit takes.
     for (let i = 0; i < 5; i++) {
@@ -109,7 +112,7 @@ it("lets a few ordinary saves gather too, since the one that starts the file ove
     await worker?.stop();
     library.close();
   }
-});
+}, DRIVE_MS + 60_000);
 
 it("keeps automatic checkpoints when the background connection cannot open", async () => {
   const log = vi.fn();

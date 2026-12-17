@@ -63,7 +63,8 @@ function alignerRuntime() {
   return { ort, runs };
 }
 
-describe("reading a recording's letters while CrisperWhisper reads its words", () => {
+// Only a Mac ever has a second worker (secondCrisperFits), and Windows takes no library in a folder with other files in it.
+describe.skipIf(process.platform === "win32")("reading a recording's letters while CrisperWhisper reads its words", () => {
   const SECONDS = 1300;
   // Ten minutes in the middle without a word, and a remark at 45 s that CrisperWhisper misses at first.
   const words: Said = [["hello", 12], ["there", 12.6], ["again", 130], ["friend", 250.4], ["later", 905], ["on", 905.5], ["goodbye", 1290]];

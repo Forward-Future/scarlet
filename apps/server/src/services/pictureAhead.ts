@@ -145,7 +145,7 @@ async function heldFor(ctx: Ctx, state: Ahead): Promise<number> {
   const copying = ctx.db.prepare("SELECT DISTINCT worker_pid FROM source_cache_requests WHERE worker_pid IS NOT NULL").all() as Array<{ worker_pid: number }>;
   if (busy || copying.some(({ worker_pid }) => engineIsAlive(ctx, worker_pid))) return LOOK_AGAIN_MS;
   const now = performance.now();
-  if (!state.power || now - state.power.asked >= POWER_STANDS_MS) state.power = { asked: now, battery: await onBattery() };
+  if (!state.power || now - state.power.asked >= POWER_STANDS_MS) state.power = { asked: now, battery: await onBattery(ctx.shutdown) };
   return state.power.battery ? LOOK_AGAIN_ON_BATTERY_MS : 0;
 }
 

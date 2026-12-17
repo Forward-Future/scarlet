@@ -705,7 +705,8 @@ describe("where a second worker fits", () => {
     expect(await Promise.all((await started()).map(exited))).toEqual([true, true]);
   });
 
-  it("has both yield to the editor, until somebody waits behind them", async () => {
+  // Linux can't lift a lowered priority again, so nothing is lowered there (editorFirst.ts).
+  it.skipIf(!editorFirst.lowers)("has both yield to the editor, until somebody waits behind them", async () => {
     let nobodyWaits = true;
     const background = <T>(job: () => T) => editorFirst.run(() => nobodyWaits, job);
     const first = background(() => reading("held1.wav"));

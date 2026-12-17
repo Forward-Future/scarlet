@@ -757,6 +757,7 @@ What it costs:
 - The next cards take the performance cores while the editor waits for nothing. A section, a still, the section after it or the open card's video moves them back at once: a section played beside them took 525–615 ms at the median, and 549–627 before (two pairs of 12, load 60–90; in a third pair the load doubled half-way).
 - Briefs handed off in one message all start from the version that message saw. A later one used to start after the earlier had finished, and could see their changes.
 - Reading speech takes 16.7 GB at the peak instead of 10.3 on a Mac with 48 GB or more. The second CrisperWhisper stops ten seconds after its last reading. It gets no work while the editor plays, and hands what it has back to the first when other programs have the memory. An import is then done no sooner than before. A 6 s section of 4K footage made beside none, one or two of them took 0.80–1.40, 0.82–1.35 or 0.86–1.39 s at the median (four runs of 20). A 4K picture drawn 60 times a second was done within 0.9, 1.2 or 1.3 ms at p99 while they stepped back for the editor and within 1.3, 1.0 or 9.0 ms at full speed, and none of 21,600 took a frame's time (load 8–16).
+- Two libraries open at once, as with a review build beside the installed app, share a Mac's two places for CrisperWhisper. While one reads ahead with both, a recording added to the other waits for a place: 31 s at the median and 90 s at most for an hour of speech, tried with stand-ins that took as long as the models do. Then each has one, as before.
 
 Tried and left out:
 

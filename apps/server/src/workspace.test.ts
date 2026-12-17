@@ -8,7 +8,7 @@ import timers, { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it as vitestIt, vi, onTestFinished } from "vitest";
 import { partedIt } from "../../../test/parts";
 import { pictureOffsets, pictureSyncOps } from "@scarlet/timeline";
-import { clipEnd, createProject, CUT_LEAD_SECONDS, CUT_TAIL_SECONDS, isPlayableMedia, cutPlaybackWindow, LEFT_OUT_READING, planPlaybackSegments, sha256, spanningSections, timelineDuration, timelineFromKeepRanges, Transform, type Change, type Clip, type Project } from "@scarlet/timeline";
+import { clipEnd, createProject, CUT_LEAD_SECONDS, CUT_TAIL_SECONDS, isPlayableMedia, cutPlaybackWindow, LEFT_OUT_READING, planPlaybackSegments, sha256, spanningSections, timelineDuration, timelineFromKeepRanges, Transform, type Change, type Clip, type MediaAsset, type Project } from "@scarlet/timeline";
 import { buildThreads, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, isThreadDone, queueOrder, queueWait, taskPlan, taskRecoveryAction, threadRevision, waitingCalls, type Render, type Task, type TaskPrompt } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "./app.js";
 import { BUNDLED_SKILLS } from "./bundledSkills.js";
@@ -23,7 +23,7 @@ import { RecordingSpeakers } from "./services/recordingSpeakers.js";
 import { CLASSES, SAMPLE_RATE, SEPARATOR, CTC_LETTERS } from "./transcribe/ctcAlign.js";
 import { EmissionFile } from "./transcribe/emissions.js";
 import { AnalysisCache } from "./services/analysisCache.js";
-import { encodeWaveformCache, heardAudioKey, resolveFfmpeg, runCapture } from "@scarlet/render";
+import { encodeWaveformCache, heardAudioKey, mediaFilePath, resolveFfmpeg, runCapture } from "@scarlet/render";
 import { previewPictures } from "./services/previewPictures.js";
 import { createTask, migrateDialogueOperations, appendTaskEvent, cancelTask, saveTask } from "./services/tasks.js";
 import { sharedDialogueDetector } from "./services/dialogueDetections.js";
@@ -2586,7 +2586,7 @@ it("fingerprints a second recording beside one that is coming in fast", async ()
   });
   vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "audio", duration: 10, hasAudio: true });
   try {
-    const added: Array<{ id: string; path: string }> = [];
+    const added: MediaAsset[] = [];
     for (const name of ["one.wav", "two.wav", "three.wav"]) {
       writeFileSync(join(directory, name), name);
       const result = await api("POST", `/projects/${project.id}/media/import`, { path: join(directory, name) });
@@ -2597,8 +2597,9 @@ it("fingerprints a second recording beside one that is coming in fast", async ()
     finish();
     await Promise.all(ctx.pending);
     expect(hashed()).toEqual(added.map(m => basename(m.path)));
-    for (const { id, path } of added)
-      expect(ctx.repos.projects.getMedia(id)).toMatchObject({ status: "ready", hash: await originalHash(join(ctx.paths.media(project.id), path)) });
+    // Copied into the project, or linked where it lies on a drive that can't clone it.
+    for (const media of added)
+      expect(ctx.repos.projects.getMedia(media.id)).toMatchObject({ status: "ready", hash: await originalHash(mediaFilePath(ctx.paths.media(project.id), media)) });
   } finally { finish(); }
 });
 

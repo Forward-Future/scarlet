@@ -22,7 +22,7 @@ import { DeviceLinks, jsonRequest } from "./links.js";
 import { ProjectMoves } from "./moves.js";
 import * as fingerprints from "./fileFingerprints.js";
 import { fileUpload, FileSends } from "./sends.js";
-import { chassisKind, macBatteryIsBuiltIn, runsOnBattery } from "./computerKind.js";
+import { chassisKind, macBatteryIsBuiltIn, onBattery, runsOnBattery } from "./computerKind.js";
 import { Hello, readReply } from "./transport.js";
 import type { LinkNet, NetFactory, NetOptions, NetStatus } from "./net.js";
 import { importLut, listLuts } from "../services/luts.js";
@@ -1086,6 +1086,23 @@ it("saves transferred videos into the peer's default video folder and lets anoth
   expect(remoteSettings.settings.remoteVideoFolders).toEqual([]);
 });
 
+it.skipIf(process.platform === "win32")("stops asking Windows about its battery at a quit, however long the answer takes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-battery-")), { platform, env: { PATH } } = process, quit = new AbortController();
+  clean.push(async () => {
+    Object.defineProperty(process, "platform", { value: platform });
+    process.env.PATH = PATH;
+    await rm(dir, { recursive: true, force: true });
+  });
+  await writeFile(join(dir, "powershell.exe"), "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+  process.env.PATH = `${dir}:${PATH}`;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  const asked = onBattery(quit.signal), began = performance.now();
+  quit.abort();
+  expect(await asked).toBe(false);
+  // Left alone, it waits the whole five seconds a question is given.
+  expect(performance.now() - began).toBeLessThan(3000);
+}, 20_000);
+
 it("reads Windows and Linux enclosure types and still links peers that omit or add a hardware type", () => {
   expect(["12\r\n10\r\n", "31", "7", "13", "23", "2"].map(chassisKind)).toEqual(["laptop", "laptop", "desktop", "all-in-one", "server", undefined]);
   expect(macBatteryIsBuiltIn('+-o AppleSmartBattery\n  "built-in" = Yes\n')).toBe(true);
@@ -1097,6 +1114,8 @@ it("reads Windows and Linux enclosure types and still links peers that omit or a
   // Windows: 1 is a battery that discharges, 2 one that has power. A computer without one prints nothing.
   expect(runsOnBattery("win32", "1\r\n")).toBe(true);
   expect(runsOnBattery("win32", "2\r\n")).toBe(false);
+  // It can say 4 or 5 for one that is low or nearly empty, and 8 or 9 while such a one charges.
+  expect(["4", "5", "8", "9"].map(status => runsOnBattery("win32", `${status}\r\n`))).toEqual([true, true, false, false]);
   expect(runsOnBattery("win32", "")).toBe(false);
   expect(runsOnBattery("linux", "Discharging\n")).toBe(true);
   expect(runsOnBattery("linux", "Not charging\n")).toBe(false);

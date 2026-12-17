@@ -109,7 +109,8 @@ async function readAll(readers?: number) {
 }
 
 describe("reading the text on screen with several readers", () => {
-  it("reads the same words in the same batches as one reader does", async () => {
+  // On Windows one reader reads on the graphics card, and there are never several (lineReaders).
+  it.skipIf(process.platform === "win32")("reads the same words in the same batches as one reader does", async () => {
     const alone = await readAll(), batches = runs();
     expect(alone.map(answer => answer.map(lines => lines.length))).toEqual([[40, 40, 40, 40], [20, 40], [40, 0, 40]]);
     expect(new Set(alone[0]![0]!.map(line => line.text)).size).toBe(40);
@@ -157,7 +158,7 @@ describe("reading the text on screen with several readers", () => {
     expect(said).toEqual(["screen text is read 4 batches at once on the CPU"]);
   });
 
-  it("lets go of the models it read with alone before the others load theirs", async () => {
+  it.skipIf(process.platform === "win32")("lets go of the models it read with alone before the others load theirs", async () => {
     const { read } = await helper();
     await read(requests[0]!, 1);
     expect(released()).toEqual([]);
