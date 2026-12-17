@@ -119,6 +119,39 @@ describe("editAdjustBounds and adjustEdit", () => {
     expect(nextAfterRoll.keyframes?.[0]?.time).toBeCloseTo(1, 5);
   });
 
+  it("rolls without gaps, overlaps, or source slip when the requested range sits slightly off the matched clip edges", () => {
+    const tl = baseTimeline([
+      { id: "v1", kind: "video", name: "V1", muted: false, hidden: false, clips: [
+        mc("c1", "m_main", 0, 5, 0),
+        mc("c2", "m_main", 5, 8, 5, { transform: { x: 0, y: 0, scale: 1.25, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 } }),
+        mc("c3", "m_main", 8, 20, 8),
+      ] },
+    ]);
+    // Offset by 1 frame (within `near = 1.5 / fps`) on both ends.
+    const slack = 1 / FPS;
+    const range = { start: 5 - slack, end: 8 + slack };
+
+    const rolledStart = adjustEdit(tl, range, { start: 4, end: range.end }, FPS, assets, { kind: "zoom" })!;
+    const [a1, b1, c1] = rolledStart.timeline.tracks[0]!.clips as MediaClip[];
+    expect(clipEnd(a1!)).toBeCloseTo(4, 6);
+    expect([b1!.timelineIn, clipEnd(b1!), c1!.timelineIn, clipEnd(c1!)]).toEqual([4, 8, 8, 20]);
+    expect([a1!.sourceOut, b1!.sourceIn, b1!.sourceOut, c1!.sourceIn]).toEqual([4, 4, 8, 8]);
+    expect(rolledStart.range).toEqual({ start: 4, end: 8 });
+
+    const rolledEnd = adjustEdit(tl, range, { start: range.start, end: 9.5 }, FPS, assets, { kind: "zoom" })!;
+    const [a2, b2, c2] = rolledEnd.timeline.tracks[0]!.clips as MediaClip[];
+    expect(clipEnd(a2!)).toBeCloseTo(5, 6);
+    expect([b2!.timelineIn, clipEnd(b2!), c2!.timelineIn, clipEnd(c2!)]).toEqual([5, 9.5, 9.5, 20]);
+    expect([a2!.sourceOut, b2!.sourceIn, b2!.sourceOut, c2!.sourceIn]).toEqual([5, 5, 9.5, 9.5]);
+    expect(rolledEnd.range).toEqual({ start: 5, end: 9.5 });
+
+    const rolledBoth = adjustEdit(tl, range, { start: 4, end: 9.5 }, FPS, assets, { kind: "zoom" })!;
+    const [a3, b3, c3] = rolledBoth.timeline.tracks[0]!.clips as MediaClip[];
+    expect([a3!.sourceOut, b3!.timelineIn, b3!.sourceIn, b3!.sourceOut, c3!.timelineIn, c3!.sourceIn, clipEnd(c3!)])
+      .toEqual([4, 4, 4, 9.5, 9.5, 9.5, 20]);
+    expect(timelineDuration(rolledBoth.timeline)).toBeCloseTo(20, 6);
+  });
+
   it("adjusts a music dip's volume keyframes cleanly and removes the dip when pulled to zero", () => {
     const music = mc("mus", "m_music", 0, 20, 0, { volume: 0.4 });
     const { keys } = dipKeyframes(music, [{ start: 4, end: 8 }], { depth: -12, down: 0.5, up: 0.5 });

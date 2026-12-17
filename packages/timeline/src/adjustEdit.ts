@@ -689,15 +689,20 @@ export function adjustEdit(head: Timeline, range: TimeRange, nextRange: TimeRang
 
   const first = mid[0]!;
   const last = mid.at(-1)!;
-  if (Math.abs(deltaStart) >= half && prev) {
-    const nextPrevOut = prev.sourceOut + deltaStart * prev.speed;
-    const nextFirstIn = first.sourceIn + deltaStart * first.speed;
+  const moveStart = Math.abs(deltaStart) >= half && !!prev;
+  const moveEnd = Math.abs(deltaEnd) >= half && !!next;
+  if (moveStart && prev) {
+    // Anchor source-edge deltas to each matched clip's actual edge rather than `range`, which may sit up to `near` away.
+    const prevDelta = nextStart - clipEnd(prev);
+    const firstDelta = nextStart - first.timelineIn;
+    const nextPrevOut = prev.sourceOut + prevDelta * prev.speed;
+    const nextFirstIn = first.sourceIn + firstDelta * first.speed;
     if (nextPrevOut <= prev.sourceIn + EPS || nextFirstIn < -EPS) return undefined;
-    const firstEnd = mid.length === 1 ? nextEnd : clipEnd(first);
+    const firstEnd = mid.length === 1 && moveEnd ? nextEnd : clipEnd(first);
     const nextFirstDur = firstEnd - nextStart;
     if (nextFirstDur < 1 / fps - EPS) return undefined;
     ops.push({ op: "updateClip", clipId: prev.id, patch: { sourceOut: nextPrevOut } });
-    if (mid.length > 1 || Math.abs(deltaEnd) < half) {
+    if (mid.length > 1 || !moveEnd) {
       const kf = retimedRollKeyframes(first.keyframes, clipDuration(first), nextFirstDur);
       ops.push({
         op: "updateClip",
@@ -711,11 +716,13 @@ export function adjustEdit(head: Timeline, range: TimeRange, nextRange: TimeRang
       });
     }
   }
-  if (Math.abs(deltaEnd) >= half && next) {
-    const nextLastOut = last.sourceOut + deltaEnd * last.speed;
-    const nextAfterIn = next.sourceIn + deltaEnd * next.speed;
+  if (moveEnd && next) {
+    const lastDelta = nextEnd - clipEnd(last);
+    const nextDelta = nextEnd - next.timelineIn;
+    const nextLastOut = last.sourceOut + lastDelta * last.speed;
+    const nextAfterIn = next.sourceIn + nextDelta * next.speed;
     if (nextAfterIn >= next.sourceOut - EPS || nextAfterIn < -EPS) return undefined;
-    const lastStart = mid.length === 1 ? nextStart : last.timelineIn;
+    const lastStart = mid.length === 1 && moveStart ? nextStart : last.timelineIn;
     const nextLastDur = nextEnd - lastStart;
     if (nextLastDur < 1 / fps - EPS) return undefined;
     const kf = retimedRollKeyframes(last.keyframes, clipDuration(last), nextLastDur);
@@ -723,12 +730,11 @@ export function adjustEdit(head: Timeline, range: TimeRange, nextRange: TimeRang
       sourceOut: nextLastOut,
       ...clampFades(last, nextLastDur),
       ...(kf && { keyframes: kf }),
-      ...(mid.length === 1 && Math.abs(deltaStart) >= half && prev && {
+      ...(mid.length === 1 && moveStart && {
         timelineIn: nextStart,
-        sourceIn: Math.max(0, first.sourceIn + deltaStart * first.speed),
+        sourceIn: Math.max(0, first.sourceIn + (nextStart - first.timelineIn) * first.speed),
       }),
     };
-    const nextDelta = nextEnd - next.timelineIn;
     ops.push(
       { op: "updateClip", clipId: last.id, patch: lastPatch },
       {
@@ -745,5 +751,5 @@ export function adjustEdit(head: Timeline, range: TimeRange, nextRange: TimeRang
   }
   if (!ops.length) return undefined;
   const timeline = applyOps(head, ops);
-  return { timeline, ops, range: { start: nextStart, end: nextEnd } };
+  return { timeline, ops, range: { start: moveStart ? nextStart : first.timelineIn, end: moveEnd ? nextEnd : clipEnd(last) } };
 }

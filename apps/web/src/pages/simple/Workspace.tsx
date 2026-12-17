@@ -464,15 +464,24 @@ export function Workspace() {
   // running, or carrying on, will check them.
   const passOver = passTask?.state === "done" || passTask?.state === "failed" || passTask?.state === "cancelled";
   const saveChoices = (change: Change, calls: Record<number, CutChoice>, apply?: boolean) => persistChoices(change, calls, passRunning, apply);
+  // Revised passes whose prior choices were already carried over (or already had calls): undoing all calls must not restore them.
+  const carriedChoices = useRef(new Set<string>());
   // Revising one cut replaces the pass. Calls already made on its other cuts carry over.
   useEffect(() => {
-    const task = pass && !pass.cutChoices?.length && !unsaved[pass.id] ? tasks.find(t => t.id === pass.taskId) : undefined;
+    if (!pass) return;
+    if (pass.cutChoices?.length) {
+      carriedChoices.current.add(pass.id);
+      return;
+    }
+    if (carriedChoices.current.has(pass.id) || unsaved[pass.id]) return;
+    const task = tasks.find(t => t.id === pass.taskId);
     const { changeId: from, cutIndex } = task?.kind === "revise" ? task.context : {};
     const previous = from && changes.find(c => c.id === from);
-    if (!pass || !previous || cutIndex === undefined) return;
+    if (!previous || cutIndex === undefined) return;
+    carriedChoices.current.add(pass.id);
     const { [cutIndex]: _revised, ...kept } = choicesOf(previous);
     if (Object.keys(kept).length) void saveChoices(pass, kept);
-  }, [pass?.id, tasks]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pass?.id, pass?.cutChoices?.length, tasks]); // eslint-disable-line react-hooks/exhaustive-deps
   const carrying = useMemo(() => {
     const versions = new Set(carryingVersions(pass, passThread?.changes ?? [], changes));
     for (const { range } of locatedRequests) {
@@ -4134,8 +4143,8 @@ export function Workspace() {
                 : joinedPlayer?.clock.removed ?? stepsOver(playedListen ?? playedAudition)
               : stagedCalls.map(c => c.removed),
             passageSkips: (!cutKey || afterFallback) && !callView && stagedCalls.length ? stagedCalls.map(c => c.removed) : undefined,
-            nextCutPlayback, cutPlayback: appliedListen && beforeTimeline && cutKey && appliedCut && !afterFallback
-              ? { key: editPlaybackKey(reviewingEdit!, appliedAfterVersion, cutBase), start: appliedListen.start, side: appliedSide,
+            nextCutPlayback, cutPlayback: cutEdit && appliedListen && beforeTimeline && cutKey && appliedCut && !afterFallback
+              ? { key: editPlaybackKey(cutEdit, appliedAfterVersion, cutBase), start: appliedListen.start, side: appliedSide,
                 beforeWindow: preparedEdit?.before.window, afterWindow: preparedAfter?.window,
                 beforeFile: preparedEdit?.before.file, afterFile: preparedAfter?.file }
               // On the version that still has the footage around the call, Before plays that version, and After the
