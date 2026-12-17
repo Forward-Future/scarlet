@@ -18,6 +18,7 @@ interface VideoFormat { width: number; height: number; fps: number }
 
 export interface VideoEncoder {
   hdr?: HdrTransfer;
+  nativeHdr?: { transfer: HdrTransfer; bitrate: number; metadata: string };
   name: string;
   args: string[];
   pixelFormat: string;

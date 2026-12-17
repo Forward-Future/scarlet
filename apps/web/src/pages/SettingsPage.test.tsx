@@ -172,6 +172,7 @@ it("saves faster HDR exports on Mac and honors the main hardware switch", async 
   expect(results()[0]?.textContent).toBe("Faster HDR exportsAdvanced");
   await searchKey("Enter");
   const hdr = el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Faster HDR exports"]')!;
+  expect(el.textContent).not.toMatch(/Mac renderer|Background previews|Memory reserve/);
   expect(hdr.getAttribute("aria-checked")).toBe("false");
   await act(async () => hdr.click());
   expect(save).toHaveBeenLastCalledWith({ render: { ...settings.render, accelerateHdrExports: true } });

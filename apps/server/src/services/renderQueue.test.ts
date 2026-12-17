@@ -168,7 +168,7 @@ it("keeps HDR playback separate from the SDR file, its cached pictures and expor
   const { render: hdr } = await (await request({ hdrPreview: true })).json();
   await settle();
   expect(hdr.hdrPreview).toBe(true);
-  expect(assemble.mock.calls[0]?.[4].hdrPreview).toBe(true);
+  expect(assemble.mock.calls[0]?.[4]).toMatchObject({ hdrPreview: true, concurrency: 1 });
   expect(ctx.renders.fullPreview(project, version)).toBeUndefined();
   expect(await ctx.renders.coveringPreview(project, version, { start: 0, end: 1 }, 1)).toBeUndefined();
   const { render: sdr } = await (await request({})).json();
