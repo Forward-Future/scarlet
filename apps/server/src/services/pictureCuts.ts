@@ -8,7 +8,7 @@
  * pictures in two seconds (2026-11-18). What a stretch of a recording shows between its frames is measured here; whether
  * a picture plays too briefly is the model's call.
  */
-import { clipEnd, type MediaAsset, type MediaClip, type Project, type Timeline } from "@scarlet/timeline";
+import { clipEnd, exactRate, type MediaAsset, type MediaClip, type Project, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { pictureReader, r3, readingIdentity, withFrames, type ReadingTurn, type VideoMedia } from "./pictureReading.js";
 
@@ -165,21 +165,40 @@ export async function cutsIn(
     });
 }
 
+/**
+ * When a recording's frames start, for one that keeps a standard rate to its end. A window starts on a whole minute, which
+ * falls between two frames at 29.97 a second, so each picture read there was timed up to a frame before it shows. A change
+ * then counted as just outside the clip it was in, and one white frame stayed after a cut (2026-12-17).
+ */
+function frameClock({ fps, duration = 0, previewClock }: MediaAsset) {
+  if (!fps) return;
+  const { num, den } = exactRate(fps).rate, first = previewClock?.videoStart ?? 0;
+  if (Math.abs(num / den - fps) * duration > 0.5) return;
+  /** The frame that starts at `t` or next after it. A file that keeps its times in milliseconds has them a little off. */
+  const at = (t: number) => first + Math.ceil((t - first) * num / den - 0.25) * den / num;
+  return { at, half: den / num / 2, onMinutes: Number.isInteger((CUTS_WINDOW - first) * num / den) };
+}
+
 function identity(media: MediaAsset) {
-  return readingIdentity(CUTS_VERSION, media, CUTS_FPS, CUT_COLS, CUT_ROWS, CHANGED, HOLD, LEAST, CUTS_WINDOW, SCENE_MAD, SCENE_SHARE, SCENE_RATIO, SCENE_MARGIN);
+  const clock = frameClock(media);
+  return readingIdentity(CUTS_VERSION, media, CUTS_FPS, CUT_COLS, CUT_ROWS, CHANGED, HOLD, LEAST, CUTS_WINDOW, SCENE_MAD, SCENE_SHARE, SCENE_RATIO, SCENE_MARGIN,
+    // Only recordings whose windows start between two frames were timed early: the others keep their readings.
+    ...(clock && !clock.onMinutes ? ["timed by frame"] : []));
 }
 
 /** Compare a window's frames one after another, with a few frames' margin either side, and keep its cuts. */
 async function readWindow(ctx: Ctx, media: VideoMedia, file: string, { start, end, unasked, turn }: { start: number; end: number; unasked?: boolean; turn?: ReadingTurn }, signal: AbortSignal): Promise<PictureCut[]> {
   const fps = Math.min(CUTS_FPS, media.fps ?? CUTS_FPS);
-  const margin = (HOLD + 2) / fps;
-  const from = Math.max(0, start - margin), to = Math.min(media.duration ?? end, end + margin);
+  const margin = (HOLD + 2) / fps, clock = frameClock(media);
+  const first = Math.max(0, start - margin), to = Math.min(media.duration ?? end, end + margin);
+  // Half a frame early, so that each picture read is one whole frame of the recording.
+  const from = clock ? Math.max(0, clock.at(first) - clock.half) : first;
   const greys: Float32Array[] = [], times: number[] = [];
   await withFrames(ctx, media, file, "picture-cuts", { start: from, end: to, fps, width: CUT_COLS, height: CUT_ROWS, signal, fromCopy: true, background: unasked, turn }, (at, rgb) => {
     const grey = new Float32Array(CUT_COLS * CUT_ROWS);
     for (let i = 0; i < grey.length; i++) grey[i] = (rgb[i * 3]! * 3 + rgb[i * 3 + 1]! * 6 + rgb[i * 3 + 2]!) / 10;
     greys.push(grey);
-    times.push(at);
+    times.push(clock?.at(at) ?? at);
     return false;
   }, async () => undefined);
   return (await cutsIn(greys, times, CUT_COLS, CUT_ROWS, signal)).filter(c => c.at >= start && c.at < end);

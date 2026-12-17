@@ -1,5 +1,10 @@
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { cutsIn } from "./pictureCuts.js";
+import type { Ctx } from "../context.js";
+import { ffmpeg } from "../render/ffmpeg.js";
+import { cutsIn, pictureCuts } from "./pictureCuts.js";
 
 const cols = 8, rows = 4, cells = cols * rows;
 /** Frames 1/30 s apart whose cells are `grey(frame, cell)`. */
@@ -80,5 +85,29 @@ describe("cutsIn", () => {
     // Fast continuous pan across all frames has uniform high frame-to-frame motion and zero cuts.
     const pan = frames(24, (f, c) => 30 + ((f * 15 + (c % cols) * 20) % 160));
     expect(await cutsIn(pan.greys, pan.times, cols, rows)).toEqual([]);
+  });
+});
+
+describe("pictureCuts", () => {
+  it("times a change at the frame it starts on, in a recording whose frames fall between whole seconds", async () => {
+    const root = mkdtempSync(join(tmpdir(), "picture-cuts-"));
+    try {
+      const media = join(root, "media");
+      mkdirSync(media);
+      const rate = 30000 / 1001, changes = [40, 1830, 1875, 1920];
+      // The picture turns from dark to light, or back, at each of these frames. The later ones are in the second minute read.
+      const light = changes.map(n => `gte(n,${n})`).join("+");
+      await ffmpeg(["-f", "lavfi", "-i", "color=black:s=64x36:r=30000/1001:d=70", "-vf", `lutyuv=y=40,drawbox=c=white:t=fill:enable='mod(${light},2)'`,
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-y", join(media, "clip.mp4")]);
+      const ctx = {
+        paths: { root, tmp: join(root, "tmp"), waveforms: () => join(root, "waveforms"), media: () => media },
+        log: () => {}, track: <T>(p: Promise<T>) => p, settings: () => ({ render: { hwaccel: "none" } }),
+        projectSignal: () => new AbortController().signal, mediaSignal: () => new AbortController().signal,
+      } as unknown as Ctx;
+      const read = await pictureCuts(ctx, { id: "med_1", projectId: "prj_1", kind: "video", name: "clip", path: "clip.mp4", duration: 70, hash: "h1", fps: rate, width: 64, height: 36 } as never,
+        {}, { waitMs: 60_000 });
+      expect(read.done).toBe(true);
+      expect(read.cuts.map(c => c.exactAt! * rate)).toEqual(changes.map(n => expect.closeTo(n, 3)));
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
