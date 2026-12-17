@@ -16,7 +16,7 @@ import { resolvePromptStyleGuides, savedShotStretches } from "./styleGuides.js";
 import { createTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
 import { linkedTranscript } from "./transcriptReader.js";
-import { repairsFindings, request as requestOf, skillRead, styleRead } from "./watchReviewCheck.js";
+import { readEdits, repairsFindings, request as requestOf, skillRead, styleRead } from "./watchReviewCheck.js";
 
 type Project = ReturnType<typeof resolveBranchProject>;
 
@@ -88,9 +88,8 @@ export function layoutsSettled(ctx: Ctx, review: Task): boolean {
 /** Only a full edit is read: after a smaller request the rest of the video is as the editor had it. */
 async function startFor(ctx: Ctx, request: Task, review: Task) {
   const { branch, version } = review.context, project = resolveBranchProject(ctx, request.projectId, branch), head = resolveTimeline(ctx, project, version);
-  if (!repairsFindings(ctx, request, head.version, branch)) return;
   const { spoken, places, sources } = heardOn(ctx, project, head).screens;
-  if (![...places.keys()].some(id => !spoken.has(id))) return;
+  if (![...places.keys()].some(id => !spoken.has(id)) || !repairsFindings(ctx, request, head.version, branch, await readEdits(ctx, request, project, head))) return;
   // The pages the screen had open are what the check goes by.
   await screensRead(ctx, sources, SCREENS_WAIT, ctx.shutdown);
   if (!ctx.shutdown.aborted) start(ctx, request, review);

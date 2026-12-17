@@ -371,12 +371,16 @@ function isFullEdit(root: Task, made: () => { edits: number; scope: readonly Tim
 }
 
 /** Whether what a check of this request finds on `version` is repaired, or only reported to the editor. */
-export function repairsFindings(ctx: Ctx, task: Task, version: string, branch?: string): boolean {
+export function repairsFindings(ctx: Ctx, task: Task, version: string, branch?: string, prepared?: ReviewProjection): boolean {
   return isFullEdit(ctx.repos.tasks.get(runRoot(task)) ?? task, () => {
     const project = resolveBranchProject(ctx, task.projectId, branch ?? task.context.branch);
-    return reviewScopeOn(ctx, task, project, resolveTimeline(ctx, project, version));
+    return reviewScopeOn(ctx, task, project, resolveTimeline(ctx, project, version), prepared);
   });
 }
+
+/** Where the edits a review of this request reads are on `head`, found a step at a time so playback keeps its turns. */
+export const readEdits = (ctx: Ctx, task: Task, project: Project, head: Timeline) =>
+  readReview(projectReview(ctx, project, head, new Set(reviewedChanges(ctx, task).map(c => c.id))));
 
 /** Compute the timeline stretches on `head` that `task`'s final review covers. */
 function reviewScopeOn(ctx: Ctx, task: Task, project: Project, head: Timeline, prepared?: ReviewProjection) {
@@ -423,7 +427,7 @@ export async function warmWatchReviewChecks(ctx: Ctx, check: Task, waitMs = 4000
     const head = resolveTimeline(ctx, project, check.context.version);
     // A primary recording with graphics has no secondary video to scan. Playback still covers the whole edit.
     if (!timelineCutCandidates(project, head).length) return;
-    const prepared = await readReview(projectReview(ctx, project, head, new Set(reviewedChanges(ctx, task).map(c => c.id))));
+    const prepared = await readEdits(ctx, task, project, head);
     if (ctx.shutdown.aborted) return;
     const { scope } = reviewScopeOn(ctx, task, project, head, prepared);
     await warmTimelinePictureCuts(ctx, project, head, { waitMs, scope });
@@ -550,7 +554,7 @@ export async function reviewPictures(ctx: Ctx, check: Task) {
   const project = resolveBranchProject(ctx, task.projectId, check.context.branch ?? task.context.branch);
   const head = resolveTimeline(ctx, project, check.context.version);
   const changes = reviewedChanges(ctx, task);
-  const prepared = await readReview(projectReview(ctx, project, head, new Set(changes.map(c => c.id))));
+  const prepared = await readEdits(ctx, task, project, head);
   const { scope } = reviewScopeOn(ctx, task, project, head, prepared);
   const root = ctx.repos.tasks.get(runRoot(task)) ?? task;
   return pictureOverview(ctx, project, head, root, changes, scope, reviewTimelines(ctx, task.projectId, head));
