@@ -50,7 +50,6 @@ it("keeps both cache levels separate and respects hardware and quality settings"
   expect(nativePictureKey(key, {})).not.toBe(key);
   expect(nativePictureKey(key, { smartCopy: false })).not.toBe(nativePictureKey(key, {}));
   expect(nativePictureKey(key, { hwaccel: "none" })).toBe(key);
-  expect(nativePictureKey(key, { macRenderer: "ffmpeg" })).toBe(key);
   expect(nativePictureKey(key, { hdrPreview: true })).toBe(key);
   expect(nativePictureKey(key, { best: true })).toBe(key);
   expect(nativePictureKey(key, { softwareDecode: true })).toBe(key);

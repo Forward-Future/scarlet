@@ -6,11 +6,7 @@ When the editor opens Settings from a video, playback pauses. Back and Esc retur
 
 Settings → Updates is the one page for Scarlet updates (2026-12-10). It sits just above About in the sidebar and carries the ready or issue dot. **Updates** in ⋯, the header shortcut in the editor, Projects and Settings, and **View updates** in About all open this page. The shortcut stays out of the page’s own heading. The computer list shows versions, status and the actions to check or install updates on one or all computers. **In this update** lists changes in a pending update when available. **What’s new** shows the installed release history. Back and Esc return to the project or Projects.
 
-On Mac, Settings → Advanced → **Faster HDR exports** sits below **Hardware acceleration** (2026-12-14). It starts off. It lets Original quality use this Mac’s video encoder for HDR, with software as a fallback. Turning off Hardware acceleration disables the switch and remembers the choice.
-
-**Mac renderer** uses Automatic by default. On Apple silicon, Automatic processes compatible HDR export sections in Metal when Faster HDR exports is on. Apple Native also processes compatible HDR previews and converts opaque, color-adjusted camera shots to HDR after FFmpeg applies the grade. Compatibility uses FFmpeg for movie pictures and keeps the selected hardware encoder. Unsupported sections use FFmpeg in every mode.
-
-**Background previews** controls preparation of the whole edit. On open keeps the existing behavior. On first play waits until playback starts. Off leaves playback and explicit exports available. **Memory reserve** reduces parallel work when available RAM falls below a soft target. Automatic follows the existing thresholds. A chosen reserve can raise the threshold to at most 40% of installed RAM.
+On Mac, Settings → Advanced → **Faster HDR exports** sits below **Hardware acceleration** (2026-12-14). It starts off. It lets Original quality use this Mac’s video encoder for HDR, with software as a fallback. Turning off Hardware acceleration disables the switch and remembers the choice. On Apple silicon, Scarlet automatically accelerates supported HDR previews and, with Faster HDR exports on, supported Original quality HDR exports. Scarlet manages background work and memory automatically.
 
 Settings → Advanced → Alpha features includes **Project tabs and grid** (2026-12-10). It starts off. This computer’s choice applies to the window even when the project is on a linked computer.
 

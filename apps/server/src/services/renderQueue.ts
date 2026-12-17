@@ -1447,7 +1447,7 @@ export class RenderQueue {
         // when there is room for several low-resolution proxy renders.
         const fullConcurrency = fullPreview && !render.export ? (render.hdrPreview ? 1 : Math.min(most, BACKGROUND_SLOTS)) : most;
         encoding = await this.ctx.render.renderFullCached(project, timeline, this.ctx.paths.segments(project.id), output, {
-          ...opts, ...custom, macRenderer: render.macRenderer, concurrency: fullConcurrency,
+          ...opts, ...custom, concurrency: fullConcurrency,
           automaticConcurrency: !this.ctx.settings().render.concurrencyChosen,
           shortPreviewRuns: this.priority(job) === Priority.FullCache && !!job.restartDelay,
           beforePictureBatch: worker ? signal => this.acquirePictureBatch(worker, fullPreview, signal) : undefined,

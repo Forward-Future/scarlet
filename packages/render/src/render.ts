@@ -36,8 +36,6 @@ export function timelinePreviewDecoder(accel: HwAccel | undefined, decoder: Grap
 export interface RenderOptions extends FontOptions {
   /** Benchmark control for reusing compatible original AVC pictures in UHD delivery. */
   smartCopy?: boolean;
-  /** Apple Silicon movie processing. FFmpeg still owns audio, muxing and unsupported pictures. */
-  macRenderer?: "auto" | "apple" | "ffmpeg";
   /** Subset of native pictures passed through from the source without encoding. */
   onCopiedFrames?: (frames: number) => void;
   /** Counts successful native pictures, including copies, excluding compatibility fallbacks. */
@@ -254,7 +252,7 @@ export async function renderRange(
   // frame number. Replanning at the window start changes fractional source placement.
   const section = opts.playbackSection ? snapRange(opts.playbackSection, settings.fps) : snapped;
   const splits = opts.playbackSection ? [{ range: snapped, output }] : opts.splits;
-  const finishGrade = opts.videoEncoder.nativeHdr && opts.macRenderer === "apple" && !opts.softwareDecode &&
+  const finishGrade = opts.videoEncoder.nativeHdr && !opts.softwareDecode &&
     opts.pictureOnly && !splits?.length && !opts.extraArgs?.length && gradedCameraCut(project, timeline, section, opts.transitions);
   const graph = await buildFilterGraph(project, timeline, section, {
     outputHdr: finishGrade ? undefined : opts.videoEncoder.hdr,
@@ -324,7 +322,7 @@ export async function renderRange(
       if (result && (!graph.coversComplete || await graph.coversComplete())) return result;
       opts.signal?.throwIfAborted();
       // Rebuild the original HDR graph. The SDR intermediate must never be published.
-      return await retryWith({ macRenderer: "ffmpeg" });
+      return await retryWith({ videoEncoder: { ...opts.videoEncoder, nativeHdr: undefined } });
     }
     let retriedInput = false;
     try {

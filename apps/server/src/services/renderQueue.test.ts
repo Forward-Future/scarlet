@@ -168,7 +168,7 @@ it("keeps HDR playback separate from the SDR file, its cached pictures and expor
   const { render: hdr } = await (await request({ hdrPreview: true })).json();
   await settle();
   expect(hdr.hdrPreview).toBe(true);
-  expect(assemble.mock.calls[0]?.[4].hdrPreview).toBe(true);
+  expect(assemble.mock.calls[0]?.[4]).toMatchObject({ hdrPreview: true, concurrency: 1 });
   expect(ctx.renders.fullPreview(project, version)).toBeUndefined();
   expect(await ctx.renders.coveringPreview(project, version, { start: 0, end: 1 }, 1)).toBeUndefined();
   const { render: sdr } = await (await request({})).json();
@@ -1522,24 +1522,6 @@ it("keeps a preview-quality export when caching pauses, including one restored a
     await settle();
     expect(ctx.repos.renders.get(exported.id)).toMatchObject({ state: "done", export: { owner, ...save } });
   } finally { hold.resolve(); }
-});
-
-it.skipIf(process.platform !== "darwin" || process.arch !== "arm64")("keeps the queued HDR renderer when preferences change", async () => {
-  const { ctx } = workspace;
-  const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_project, _timeline, _cache, file) => {
-    writeFileSync(file, "video");
-  });
-  const original = { ...section(), kind: "export" as const, range: null, exportOptions: { bestQuality: true } };
-  ctx.repos.settings.update({ render: { accelerateHdrExports: true, macRenderer: "apple" } });
-  const first = ctx.renders.request(original);
-  ctx.repos.settings.update({ render: { macRenderer: "ffmpeg" } });
-  await settle();
-  expect(encode.mock.lastCall?.[4].macRenderer).toBe("apple");
-  const other = ctx.renders.request(original);
-  expect(other.key).not.toBe(first.key);
-  expect(other.previewContentKey).not.toBe(first.previewContentKey);
-  await settle();
-  expect(encode.mock.lastCall?.[4].macRenderer).toBe("ffmpeg");
 });
 
 it("captures the Mac HDR choice for Original exports and separates both cache keys", async () => {

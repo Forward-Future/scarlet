@@ -184,10 +184,7 @@ export function effectiveRenderLimits(
   // reading arrives. With no watch running there is no such wake-up to wait for.
   const awaitingMac = system === "darwin" && recent !== undefined && available === undefined;
   const criticalMemory = awaitingMac || (available !== undefined && available < criticalFloor) || (compressorRatio !== undefined && compressorRatio >= 0.45);
-  // User headroom is a soft threshold. It must never raise the emergency
-  // stop threshold or leave a small machine unable to finish a manual export.
-  const reserve = Math.min(memory * .4, (settings.render.memoryReserveGB ?? 0) * GB);
-  const lowMemory = criticalMemory || (available !== undefined && available < Math.max(floor, reserve)) || (compressorRatio !== undefined && compressorRatio >= 0.35);
+  const lowMemory = criticalMemory || (available !== undefined && available < floor) || (compressorRatio !== undefined && compressorRatio >= 0.35);
   const concurrency = criticalMemory ? 1 : lowMemory ? Math.min(base, 2) : base;
   const memoryCap = Math.max(concurrency, Math.floor(memory / (3 * GB)), memory >= 6 * GB ? concurrency + 1 : concurrency);
   const wantedBurst = Math.min(2, Math.max(1, Math.ceil(concurrency / 2)));

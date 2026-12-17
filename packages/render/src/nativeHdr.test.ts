@@ -34,13 +34,22 @@ describe.runIf(process.platform === "darwin" && process.arch === "arm64" && !!na
       let native = 0;
       const result = await renderFullCached(project, timeline, join(dir, "cache"), output, {
         mediaRoot: dir, quality: "delivery", best: true, accelerateHdrExports: true, hwaccel: "auto",
-        macRenderer: "apple", segmentSeconds: 1, concurrency: 1, onNativeFrames: count => { native += count; },
+        segmentSeconds: 1, concurrency: 1, onNativeFrames: count => { native += count; },
       });
       expect(native).toBe(90);
       expect(result.warnings).toEqual([]);
       expect(await probeMedia(output)).toMatchObject({ videoCodec: "hevc", videoCodecTag: "hvc1", pixFmt: "yuv420p10le",
         videoFrameCount: 120, duration: 4, color: { hdr, bitDepth: 10, primaries: "bt2020" } });
       await runFfmpeg(["-xerror", "-i", output, "-f", "null", "-"]);
+
+      // Preview acceleration follows hardware availability without enabling faster exports.
+      const preview = join(dir, "preview.mp4");
+      let previewFrames = 0;
+      await renderFullCached(project, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 1 }]),
+        join(dir, "cache"), preview, { mediaRoot: dir, quality: "preview", height: 180, hdrPreview: true,
+          hwaccel: "auto", onNativeFrames: count => { previewFrames += count; } });
+      expect(previewFrames).toBe(30);
+      expect(await probeMedia(preview)).toMatchObject({ height: 180, videoFrameCount: 30, duration: 1, color: { hdr, bitDepth: 10 } });
 
       if (hdr === "hlg") {
         // A previous OS or encoder revision can have left incompatible cached sections.
@@ -53,7 +62,7 @@ describe.runIf(process.platform === "darwin" && process.arch === "arm64" && !!na
         });
         const retry = await renderFullCached(project, timeline, join(dir, "cache"), join(dir, "retry.mp4"), {
           mediaRoot: dir, quality: "delivery", best: true, accelerateHdrExports: true, hwaccel: "auto",
-          macRenderer: "apple", segmentSeconds: 1, concurrency: 1,
+          segmentSeconds: 1, concurrency: 1,
         });
         expect(retry.warnings).toContain("HDR sections used different video settings. Rebuilt the picture with FFmpeg.");
         expect(retry.rendered).toBe(4);

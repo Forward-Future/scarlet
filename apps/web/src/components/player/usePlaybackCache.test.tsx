@@ -16,13 +16,11 @@ const initialStore = useProjectStore.getState();
 let root: Root;
 let container: HTMLDivElement;
 let start: () => void;
-let play: () => void;
 
 type Options = Parameters<typeof usePlaybackCache>[1];
 function Cache({ options, paused = false }: { options: Options; paused?: boolean }) {
   const { cache, startCache } = usePlaybackCache(paused ? { ...project, mediaPaused: true } : project, options);
   start = startCache;
-  play = () => cache?.onFirstPlay?.();
   return <output>{cache ? [cache.state, cache.url, cache.progress].filter(v => v !== undefined).join(" ") : "unknown"}</output>;
 }
 
@@ -47,22 +45,6 @@ const listed = (...renders: Render[]) => vi.spyOn(api, "renders").mockResolvedVa
 const show = (options: Options, paused?: boolean) => act(async () => root.render(<Cache options={options} paused={paused} />));
 const after = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const state = () => container.textContent;
-
-it.each(["on-demand", "off"] as const)("does no full HDR work on open with %s background previews", async backgroundRender => {
-  vi.spyOn(api, "renders").mockResolvedValue({ renders: [], fullRenderKeys: {
-    context: "ctx", preview: "key", delivery: "output", hdrPreview: "hdr", backgroundRender,
-  } });
-  const request = vi.spyOn(api, "requestRender").mockResolvedValue({ render: render("done", { hdrPreview: true }) });
-  await show({ version, automatic: true, hdrPreview: true });
-  await after(10_000);
-  expect(request).not.toHaveBeenCalled();
-  await act(async () => { play(); play(); });
-  await after(1000);
-  expect(request).toHaveBeenCalledTimes(backgroundRender === "on-demand" ? 1 : 0);
-  if (backgroundRender === "off") await act(async () => start());
-  expect(request).toHaveBeenCalledTimes(1);
-  expect(state()).toContain("ready");
-});
 
 it("uses the saved file a version already has, and asks for nothing more", async () => {
   // A cancelled render and one for other settings are not this version's file.

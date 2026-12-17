@@ -546,7 +546,8 @@ export async function renderFullCached(
         return result;
       } catch (error) {
         if (hdr.nativeHdr && !options.signal?.aborted && error instanceof IncompatibleHevcSections) {
-          const retry = await start({ ...options, macRenderer: "ffmpeg" });
+          // Keep the hardware encoder, but rebuild every section through the same FFmpeg graph.
+          const retry = await start({ ...options, softwareDecode: true });
           retry.warnings.unshift("HDR sections used different video settings. Rebuilt the picture with FFmpeg.");
           return retry;
         }

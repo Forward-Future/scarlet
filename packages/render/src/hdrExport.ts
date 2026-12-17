@@ -31,8 +31,7 @@ function hevcTags(hdr: HdrTransfer, tags: string[]) {
 function macMovie(encoder: VideoEncoder, opts: RenderOptions, bitrate: number): VideoEncoder {
   const transfer = encoder.hdr;
   if (!transfer || encoder.name !== "hevc_videotoolbox" || process.platform !== "darwin" || process.arch !== "arm64" ||
-      opts.softwareDecode || !(opts.macRenderer === "apple" || (opts.macRenderer === "auto" && opts.quality === "delivery")) ||
-      !nativeFrameBinary()) return encoder;
+      opts.softwareDecode || opts.hwaccel === "none" || !nativeFrameBinary()) return encoder;
   return { ...encoder, args: [...encoder.args, "-bf", "0"], nativeHdr: { transfer, bitrate, metadata: hevcMetadata(transfer) } };
 }
 

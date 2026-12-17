@@ -8,7 +8,7 @@ import type { RenderOptions, RenderResult } from "./render.js";
 import type { SegmentInfo } from "./segmentKey.js";
 import { withTempDir } from "./segmentUtils.js";
 
-type Selection = Pick<RenderOptions, "softwareDecode" | "hwaccel" | "hdrPreview" | "best" | "videoEncoder" | "smartCopy" | "macRenderer">;
+type Selection = Pick<RenderOptions, "softwareDecode" | "hwaccel" | "hdrPreview" | "best" | "videoEncoder" | "smartCopy">;
 
 // The queue and the individual picture cache must both honor the opt-out.
 export function nativePictureKey(encoderKey: string, opts: Selection, recovery?: "other-renderer") {
@@ -16,12 +16,12 @@ export function nativePictureKey(encoderKey: string, opts: Selection, recovery?:
   const active = !!enabled(opts);
   const native = recovery === "other-renderer" ? !active : active;
   if (!native) return encoderKey;
-  if (opts.videoEncoder?.nativeHdr) return encoderKey + (opts.macRenderer === "apple" ? "-native-hdr-grade-v1" : "-native-hdr-v1");
+  if (opts.videoEncoder?.nativeHdr) return encoderKey + "-native-hdr-grade-v1";
   return encoderKey + (opts.smartCopy === false ? "-native-sdr-v1-encode" : "-native-sdr-v1");
 }
 
 function enabled(opts: Selection) {
-  if (opts.macRenderer === "ffmpeg" || opts.softwareDecode || opts.hwaccel === "none") return;
+  if (opts.softwareDecode || opts.hwaccel === "none") return;
   if (opts.videoEncoder?.nativeHdr) return nativeFrameBinary();
   return !opts.hdrPreview && !opts.best && !opts.videoEncoder?.hdr && nativeFrameBinary();
 }

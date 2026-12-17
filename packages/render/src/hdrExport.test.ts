@@ -35,10 +35,10 @@ describe.runIf(process.platform === "darwin")("Mac HDR exports", () => {
     expect(size.warn).not.toHaveBeenCalled();
   });
 
-  it.runIf(process.arch === "arm64")("requires the worker and keeps compatibility and software exports on their original paths", async () => {
+  it.runIf(process.arch === "arm64")("automatically accelerates eligible HDR without overriding software and recovery paths", async () => {
     vi.spyOn(exec, "runCapture").mockResolvedValue({ code: 0, stdout: Buffer.from("p010le yuv420p10le"), stderr: "" });
     const video = footage("hlg");
-    const auto = { ...opts, macRenderer: "auto" as const };
+    const auto = { ...opts, hwaccel: "auto" as const };
     vi.stubEnv("SCARLET_NATIVE_FRAMES", "");
     expect((await hdrEncoder(video, timeline, auto, undefined, size))?.nativeHdr).toBeUndefined();
     vi.stubEnv("SCARLET_NATIVE_FRAMES", process.execPath);
@@ -46,7 +46,7 @@ describe.runIf(process.platform === "darwin")("Mac HDR exports", () => {
     expect(hardware?.nativeHdr).toMatchObject({ transfer: "hlg", bitrate: 80_000_000 });
     expect(hardware?.args).toContain("-bf");
     expect((await hdrEncoder(video, timeline, auto))?.nativeHdr).toBeUndefined();
-    const reference = await hdrEncoder(video, timeline, { ...opts, macRenderer: "ffmpeg" }, undefined, size);
+    const reference = await hdrEncoder(video, timeline, { ...opts, softwareDecode: true }, undefined, size);
     expect(reference?.nativeHdr).toBeUndefined();
     expect(reference?.args).not.toContain("-bf");
     expect((await hdrEncoder(video, timeline, { ...auto, hwaccel: "none" }, undefined, size))?.name).toBe("libx265");

@@ -14,8 +14,6 @@ const SOCKET_POLL_MS = 15_000;
 interface Cache extends PlaybackCacheStatus {
   url?: string;
   renderId?: string;
-  /** Only the monitor showing this version may start its deferred preview. */
-  onFirstPlay?: () => void;
   /** A confirmed running preview, distinct from a queued job or a pending request. */
   rendering?: boolean;
 }
@@ -98,7 +96,6 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
       }
       try {
         let cache: Cache;
-        let background: "automatic" | "on-demand" | "off" = "automatic";
         if (mediaId) {
           const status = await api.sourceCache(mediaId, prepare);
           cache = status.state === "ready" ? { ...status, url: api.sourceCacheUrl(mediaId, status.fileKey) } : status;
@@ -116,7 +113,6 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
           cache = renderStatus(render, hdrPreview);
         } else {
           const { renders, fullRenderKeys } = await api.renders(id, { kind: "full", version });
-          background = fullRenderKeys?.backgroundRender ?? "automatic";
           const expected = hdrPreview ? fullRenderKeys?.hdrPreview : fullRenderKeys?.preview;
           const matches = renders.filter(r => r.key === expected && r.state !== "cancelled");
           const render = matches.find(r => r.state === "done") ?? matches.find(r => r.state !== "failed") ?? matches[0];
@@ -129,13 +125,7 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
         if (ownedId === pendingId && cache.state !== "caching") ownedId = undefined;
         const needsPreparation = action === "open" ? cache.state !== "ready"
           : action === "poll" && mediaId && cache.state === "uncached";
-        const canPrepare = !project.mediaPaused && automatic && needsPreparation;
-        if (canPrepare && background === "on-demand" && cache.state !== "caching") {
-          cache.onFirstPlay = () => {
-            if (live && sequence === generation) void read("automatic", pendingId);
-          };
-        }
-        const prepareSoon = canPrepare && background === "automatic";
+        const prepareSoon = !project.mediaPaused && automatic && needsPreparation;
         setResult({ key, cache: prepareSoon && cache.state === "failed" ? { state: "uncached" } : cache });
         if (!prepareSoon && cache.state !== "caching") return;
 
