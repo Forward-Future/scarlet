@@ -78,12 +78,23 @@ function topRow(bars: readonly Bar[]): Bar[] {
   return bars.filter(b => Math.abs(b.top - top) <= (whole.length ? LEVEL : SAME_ROW));
 }
 
+/**
+ * The addresses that stand where the browser's bar does. A bar keeps its height on the screen while one page after
+ * another shows in it; a link in a chat or in notes beside the page holds the one address. So a height with fewer than
+ * half the different addresses of the fullest one holds links.
+ */
+function inBar<T extends Pick<Bar, "address" | "top">>(found: readonly T[]): T[] {
+  const pages = found.map(b => new Set(found.filter(o => Math.abs(o.top - b.top) <= LEVEL).map(o => o.address.toLowerCase())).size);
+  const most = Math.max(...pages);
+  return found.filter((_, i) => pages[i]! * 2 >= most);
+}
+
 /** The address a recording's browser shows at a source second, or undefined where none does. Undefined altogether for a recording that never shows one. */
 export function addressReader(lines: readonly ScreenLine[]): ((second: number) => string | undefined) | undefined {
-  const bars = lines.flatMap(l => {
+  const bars = inBar(lines.flatMap(l => {
     const address = l.box[1] <= BAR_REACH ? addressIn(l.text) : undefined;
     return address ? [{ address, start: l.start, end: l.end, top: l.box[1], left: Math.round(l.box[0] / 0.05) }] : [];
-  });
+  }));
   if (!bars.length) return undefined;
   // Of two windows side by side, the left one's. A tab switched there leaves both addresses beside that second: the one up in it is the page's.
   return second => topRow(bars.filter(b => b.start - SLACK <= second && second <= b.end + SLACK)

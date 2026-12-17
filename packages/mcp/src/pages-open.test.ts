@@ -53,4 +53,13 @@ describe("the pages a recording had open", () => {
     expect(open(edit(), [...lines, under], false).map(p => p.page)).toEqual(["lab.example.org/blog/our-report", "google.com/search?q=what+came+next"]);
     expect(open(edit(), [{ ...bar("Our findings, in full", 102, 162) }])).toEqual([]);
   });
+
+  it("doesn't take a link in a chat or in notes for the page: a browser's bar shows one address after another at one height", () => {
+    const pages = [bar(REPORT, 102, 112), bar("other.example.com/news", 112, 122), bar("maps.example.net/here", 122, 132)];
+    expect(open(edit(), [...pages, bar("https://video.example.com/watch?v=abcdefgh", 132, 162, 0.16)], false)).toEqual([
+      { mediaId: "screen", page: "lab.example.org/blog/our-report", open: [[0, 10]] }, { mediaId: "screen", page: "other.example.com/news", open: [[10, 20]] },
+      { mediaId: "screen", page: "maps.example.net/here", open: [[20, 31]] }, { mediaId: "screen", open: [[31, 60]] }]);
+    // Two pages at two heights: a window moved halfway through shows its bar at both.
+    expect(open(edit(), [bar(REPORT, 102, 132), bar("other.example.com/news", 133, 162, 0.16)], false).map(p => p.page)).toEqual(["lab.example.org/blog/our-report", "other.example.com/news"]);
+  });
 });
