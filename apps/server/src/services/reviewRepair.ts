@@ -106,7 +106,7 @@ export function requestedByEditor(ctx: Ctx, task: Task): boolean {
   const check = ctx.repos.tasks.get(repair.reviewId);
   const parent = check?.context.checksTaskId && ctx.repos.tasks.get(check.context.checksTaskId);
   if (task.kind !== "edit" || task.createdBy.type !== "scarlet" ||
-      !check || (check.kind !== "instruction_check" && !(check.kind === "watch_review_check" && check.context.finalReview)) || check.state !== "done" ||
+      !check || (check.kind !== "instruction_check" && check.kind !== "layout_check" && !(check.kind === "watch_review_check" && check.context.finalReview)) || check.state !== "done" ||
       check.projectId !== task.projectId || check.context.version !== repair.version ||
       check.context.branchId !== task.context.branchId || check.context.branch !== task.context.branch ||
       !parent || parent.projectId !== task.projectId || parent.state !== "done" || parent.retryTaskId ||

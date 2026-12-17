@@ -1,24 +1,22 @@
-import { createHash } from "node:crypto";
+import { setImmediate as yieldToEditor } from "node:timers/promises";
 import { z } from "zod/v3";
-import { flattenWords, isHandOff, isProjectEditTask, LayoutFinding, requestText, type LayoutCheckResult, type Task } from "@scarlet/shared";
-import { timelineDuration, type Timeline } from "@scarlet/timeline";
+import { cutText, flattenWords, LayoutFinding, requestText, type Task } from "@scarlet/shared";
+import { historyLineage, timelineDuration, type Timeline } from "@scarlet/timeline";
 import { timelineWords } from "@scarlet/mcp";
-import { picturesShown } from "@scarlet/mcp/brief-pictures";
 import { layoutEvidence, screensBeside } from "@scarlet/mcp/layout-evidence";
 import type { LayoutCheckContext } from "@scarlet/mcp/prompt";
 import type { Ctx } from "../context.js";
-import { badRequest } from "../errors.js";
-import { waitFor } from "../events.js";
-import { resolveBranchProject } from "./branches.js";
+import { taskFailureReason } from "../telemetry/failureReason.js";
+import { resolveBranchHeader, resolveBranchProject } from "./branches.js";
+import { queueRepairs, type Repairs } from "./reviewRepair.js";
 import { requestAnswers, runRoot } from "./runAttempts.js";
 import { screenText } from "./screenText.js";
 import { taskSkillContext } from "./skills.js";
 import { resolvePromptStyleGuides, savedShotStretches } from "./styleGuides.js";
-import { requestOf } from "./taskModels.js";
-import { createTask, FINISHED_TASK } from "./tasks.js";
+import { createTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
 import { linkedTranscript } from "./transcriptReader.js";
-import { repairsFindings, runTaskIds, skillRead, styleRead } from "./watchReviewCheck.js";
+import { repairsFindings, request as requestOf, skillRead, styleRead } from "./watchReviewCheck.js";
 
 type Project = ReturnType<typeof resolveBranchProject>;
 
@@ -49,55 +47,95 @@ function layoutsIn(summary: string | null | undefined, duration: number): Layout
   } catch { return undefined; }
 }
 
+/** The longest a final review waits for the text on a recording of a screen to be read. Twenty minutes of one took 104 s (2026-12-17). */
+const SCREENS_WAIT = 4 * 60_000;
+
+/** The final reviews whose edit is being looked at for a layout check to come first, and those that turned out to need none (true). */
+const lookedAt = new WeakMap<Ctx, Map<string, boolean>>();
+
+const checksOf = (ctx: Ctx, requestId: string, projectId: string) =>
+  ctx.repos.tasks.count("project_id = ? AND kind = 'layout_check' AND json_extract(json, '$.context.checksTaskId') = ?", [projectId, requestId]);
+
 /**
- * Have a fresh run look at one thing on a finished version, for the run that placed its pictures: whether what fills the
- * picture is what the editor's words, skills and style ask for. Waits up to `waitMs` for what it would change.
+ * Whether a final review can start. On a full edit with a screen recorded beside the speaker, a fresh run first reads
+ * one thing: whether what fills the picture is what the editor's words, skills and style ask for, all the way through.
+ * A repair settles what it would lay out another way, and the review then reads the edit with that in.
  *
  * A visual pass planned to keep a report up while the speaker went through it and took it down twice. Its own closing
- * look named both stretches, and it went on to the highlights (2026-12-17). Asked nothing but this, the same model put
- * the layouts of three such edits right and left two good ones alone. What to do about each stretch stays with the run.
- *
- * Only a full edit with a screen recorded beside the speaker is read: after a smaller request the rest of the video is as
- * the editor had it. Asked again about the same picture, the request gets the answer it has or waits on the run already reading.
+ * look named both stretches, it went on to its highlights, and the final review passed them (2026-12-17). Asked nothing
+ * but this, the same model put the layouts of three such edits right and left two good ones alone.
  */
-export async function layoutsFor(ctx: Ctx, askerId: string, version: string, waitMs: number, signal?: AbortSignal): Promise<LayoutCheckResult> {
-  const asker = ctx.repos.tasks.get(askerId);
-  if (!asker || (!isProjectEditTask(asker) && !isHandOff(asker))) throw badRequest("invalid_task", "Only a request that edits the video can have its layouts checked.");
-  const project = resolveBranchProject(ctx, asker.projectId, asker.context.branch), head = resolveTimeline(ctx, project, version), request = requestOf(ctx, asker);
-  if (asker.agent === "api" || request.context.reviewRepair || !repairsFindings(ctx, request, head.version)) return { state: "unavailable", reason: "Only a full edit is read for its layouts." };
-  const { spoken, places, sources } = heardOn(ctx, project, head).screens, deadline = Date.now() + waitMs;
-  if (![...places.keys()].some(id => !spoken.has(id))) return { state: "unavailable", reason: "No screen was recorded beside the speaker." };
-  // The pages the screen had open are what the check goes by, so it starts once their text is read.
-  if ((await screensRead(ctx, sources, waitMs, signal)).reading) return { state: "reading" };
-  const picture = createHash("sha256").update(JSON.stringify(picturesShown(head, project.media, project.settings))).digest("hex").slice(0, 32);
-  const check = ctx.repos.tasks.select("project_id = ? AND kind = 'layout_check' AND state != 'cancelled' AND json_extract(json, '$.context.checksTaskId') IN (SELECT value FROM json_each(?))",
-    [project.id, JSON.stringify(runTaskIds(ctx, request))], "created_at DESC, rowid DESC").find(t => t.context.layoutCheck?.picture === picture)
-    ?? createTask(ctx, {
-      projectId: project.id, kind: "layout_check", agent: asker.agent, model: asker.model, fast: asker.fast,
-      instruction: "Check what fills the picture on `version`.",
-      context: { checksTaskId: asker.id, branch: asker.context.branch, branchId: asker.context.branchId, layoutCheck: { version: head.version, picture } },
-      createdBy: { type: "scarlet", name: "Scarlet" },
-    });
-  for (;;) {
-    const now = ctx.repos.tasks.get(check.id);
-    if (now?.state === "done") {
-      const layouts = layoutsIn(now.summary, timelineDuration(head));
-      return layouts ? { state: "read", layouts } : { state: "unavailable", reason: "The check finished without an answer." };
-    }
-    if (!now || FINISHED_TASK.has(now.state)) return { state: "unavailable", reason: now?.error?.trim() || "The check stopped before it finished." };
-    if (signal?.aborted || Date.now() >= deadline) return { state: "reading" };
-    await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => e.type === "task.updated" && e.task.id === check.id, signal);
+export function layoutsSettled(ctx: Ctx, review: Task): boolean {
+  const { projectId, context: { finalReview, checksTaskId } } = review;
+  const request = finalReview && checksTaskId ? ctx.repos.tasks.get(checksTaskId) : undefined;
+  if (!request || request.context.reviewRepair || ctx.repos.projects.listMedia(projectId).filter(m => m.kind === "video").length < 2) return true;
+  if (ctx.repos.tasks.count(`project_id = ? AND state NOT IN ('done', 'failed', 'cancelled') AND (json_extract(json, '$.context.reviewRepair.reviewedTaskId') = ?
+    OR (kind = 'layout_check' AND json_extract(json, '$.context.checksTaskId') = ?))`, [projectId, request.id, request.id])) return false;
+  if (checksOf(ctx, request.id, projectId)) return true;
+  const looked = lookedAt.get(ctx) ?? new Map<string, boolean>();
+  lookedAt.set(ctx, looked);
+  if (!looked.has(review.id)) {
+    looked.set(review.id, false);
+    // Reading the edit takes longer than a claim may.
+    void ctx.track(yieldToEditor().then(() => startFor(ctx, request, review)).catch(error => ctx.log(`[layouts] couldn't start a check for ${request.id}: ${error}`)).finally(() => {
+      looked.set(review.id, true);
+      ctx.bus.taskQueued({ taskId: review.id, projectId });
+    }), projectId);
   }
+  return looked.get(review.id)!;
+}
+
+/** Only a full edit is read: after a smaller request the rest of the video is as the editor had it. */
+async function startFor(ctx: Ctx, request: Task, review: Task) {
+  const { branch, version } = review.context, project = resolveBranchProject(ctx, request.projectId, branch), head = resolveTimeline(ctx, project, version);
+  if (!repairsFindings(ctx, request, head.version, branch)) return;
+  const { spoken, places, sources } = heardOn(ctx, project, head).screens;
+  if (![...places.keys()].some(id => !spoken.has(id))) return;
+  // The pages the screen had open are what the check goes by.
+  await screensRead(ctx, sources, SCREENS_WAIT, ctx.shutdown);
+  if (!ctx.shutdown.aborted) start(ctx, request, review);
+}
+
+/** The model that reviews the edit reads its layouts: wherever the review can run, so can this. */
+function start(ctx: Ctx, request: Task, { agent, model, effort, serviceTier, fast, context: { branch, branchId, version } }: Task) {
+  createTask(ctx, { projectId: request.projectId, kind: "layout_check", agent, model, effort, serviceTier, fast, instruction: "Check what fills the picture on `version`.",
+    context: { checksTaskId: request.id, branch, branchId, version }, createdBy: { type: "scarlet", name: "Scarlet" } });
+}
+
+/** Runs once a layout check has ended. One cut short or unreadable is tried once more, and then the final review goes ahead without it. */
+export function checkLayouts(ctx: Ctx, check: Task) {
+  if (check.kind !== "layout_check" || (check.state !== "done" && check.state !== "failed")) return;
+  try {
+    const request = requestOf(ctx, check), { branch, branchId, version } = check.context;
+    const project = resolveBranchHeader(ctx, request.projectId, branch, branchId);
+    if (!version || !project.head || request.retryTaskId) return;
+    // The editor may have taken the edit back since.
+    const { lineage, undone } = historyLineage(ctx.repos.versions.links(request.projectId), project.head);
+    if (!lineage.has(version) || undone.has(version)) return;
+    const duration = timelineDuration(resolveTimeline(ctx, project, version)), found = check.state === "done" ? layoutsIn(check.summary, duration) : undefined;
+    if (found) {
+      if (found.length) ctx.log(`[layouts] ${request.id}: ${found.length} stretch${found.length === 1 ? "" : "es"} to lay out another way`);
+      return queueRepairs(ctx, request, check, found.map(f => repairOf(f, duration)));
+    }
+    const reason = check.state === "failed" ? taskFailureReason(check) : undefined;
+    if ((!reason || check.interrupted || reason === "network" || reason === "provider_error") && checksOf(ctx, request.id, request.projectId) < 2) start(ctx, request, check);
+    else ctx.log(`[layouts] ${request.id}: not read (${reason ?? "unreadable answer"})`);
+  } catch (error) {
+    ctx.log(`[layouts] couldn't settle ${check.id}: ${error}`);
+  }
+}
+
+/** What a repair is told of a stretch: what should fill the picture there, and the editor's words it follows. */
+function repairOf({ start, end, layout, shows, check, rule }: LayoutFinding, duration: number): Repairs[number] {
+  return { start, end: Math.min(end, duration), check: cutText(`${check} What should fill the picture: ${layout}${shows ? ` (${shows})` : ""}.${rule ? ` The editor's words: “${rule}”` : ""}`, 600) };
 }
 
 /** What a layout check reads. A recording whose text on screen couldn't be read is left out of the pages. */
 export async function layoutCheckContext(ctx: Ctx, check: Task): Promise<LayoutCheckContext> {
-  const asker = ctx.repos.tasks.get(check.context.checksTaskId ?? "");
-  if (!asker || asker.projectId !== check.projectId || !check.context.layoutCheck) throw new Error("Missing the request whose layouts are checked");
-  const project = resolveBranchProject(ctx, check.projectId, check.context.branch), head = resolveTimeline(ctx, project, check.context.layoutCheck.version);
+  const request = requestOf(ctx, check), project = resolveBranchProject(ctx, check.projectId, check.context.branch), head = resolveTimeline(ctx, project, check.context.version);
   const { words, screens } = heardOn(ctx, project, head);
   const { texts } = await screensRead(ctx, screens.sources, 4000);
-  const request = requestOf(ctx, asker), root = ctx.repos.tasks.get(runRoot(request)) ?? request, { skills, styleSkills } = taskSkillContext(ctx, request);
+  const root = ctx.repos.tasks.get(runRoot(request)) ?? request, { skills, styleSkills } = taskSkillContext(ctx, request);
   const savedShots = savedShotStretches(ctx, head), round = (n: number) => Math.round(n * 100) / 100;
   const notes = ctx.repos.notes.select("project_id = ? AND state = 'open' AND json_extract(json, '$.mediaId') IS NOT NULL", [project.id]);
   return {

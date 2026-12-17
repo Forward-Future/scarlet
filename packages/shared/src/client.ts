@@ -8,7 +8,6 @@ import type { MediaPreferenceRequest, WatchedFolder } from "./api.js";
 import type { EditReviewRequest, UsageCheckpoint } from "./telemetry.js";
 import type { GenerateImageRequest, ImageGenerateResult, Listener, ListenResult, SubmittedImageMeta, WatchResult } from "./capabilities.js";
 import type { HandOffModel, HandOffResult } from "./taskModels.js";
-import type { LayoutCheckResult } from "./layoutCheck.js";
 import type { z } from "zod/v3";
 import { apiPathId, appendFields, ClientTransport, withQuery } from "./clientTransport.js";
 import type { TranscriptSearchResult } from "./transcriptSearch.js";
@@ -247,10 +246,6 @@ export class ScarletClient extends ClientTransport {
   /** Hand one kind of work to the model the editor chose for it in Task models, and wait up to `wait` seconds for it. */
   handOff(projectId: string, request: { taskId: string; type?: string; brief?: string; handoffId?: string }, wait: number) {
     return this.post<HandOffResult>(`/projects/${encodeURIComponent(projectId)}/hand-off?wait=${Math.max(0, Math.round(wait))}`, request);
-  }
-  /** Have a fresh run look at what fills the picture of a finished version for this one, and wait up to `wait` seconds for what it would change. */
-  layoutCheck(projectId: string, request: { taskId: string; version: string }, wait: number) {
-    return this.post<LayoutCheckResult>(`/projects/${encodeURIComponent(projectId)}/layout-check?wait=${Math.max(0, Math.round(wait))}`, request);
   }
   /** Generate or edit an image through the configured image-generation helper, waiting up to `wait` seconds. */
   generateImage(projectId: string, request: GenerateImageRequest, wait: number) {

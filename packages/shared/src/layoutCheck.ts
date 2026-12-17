@@ -14,9 +14,3 @@ export const LayoutFinding = z.object({
   rule: z.string().trim().max(400).optional().catch(undefined),
 });
 export type LayoutFinding = z.infer<typeof LayoutFinding>;
-
-/** What the run that placed the pictures heard back from a fresh look at them (`POST /projects/:id/layout-check`). */
-export type LayoutCheckResult =
-  | { state: "read"; layouts: LayoutFinding[] }
-  | { state: "reading" }
-  | { state: "unavailable"; reason: string };

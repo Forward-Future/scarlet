@@ -3,23 +3,24 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject, type TimelineOp } from "@scarlet/timeline";
-import type { AgentHost, LayoutCheckResult, Task } from "@scarlet/shared";
+import type { AgentHost, Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
 import { proposeChange } from "./changes.js";
-import { layoutCheckContext, layoutsFor } from "./layoutCheck.js";
+import { layoutCheckContext } from "./layoutCheck.js";
 import * as screenText from "./screenText.js";
 import { hostTaskPrompt } from "./taskPrompts.js";
 import { claimTask } from "./taskQueue.js";
 import { cancelTask, completeTask, createTask, dropOrphanedChecks } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
+import { watchReviewCheckContext } from "./watchReviewCheck.js";
 
 let app: ScarletApp;
 let directory: string;
 let projectId: string;
 /** What the text on the screen recording reads as: one address in its browser's bar, all through. */
 let onScreen: object;
-const host: AgentHost = { id: "host", name: "Test", userId: "user", platform: "test", online: true, agents: [{ id: "gemini", installed: true, models: ["neon"] }] };
+const host: AgentHost = { id: "host", name: "Test", userId: "user", platform: "test", online: true, agents: [{ id: "gemini", installed: true, models: ["neon"], modelOptions: { neon: { efforts: [{ id: "high" }], speeds: [] } } }] } as AgentHost;
 
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "scarlet-layout-check-"));
@@ -44,45 +45,58 @@ const head = () => resolveTimeline(app.ctx, app.ctx.repos.projects.header(projec
 const clip = (id: string, trackId: string, mediaId: string, from: number, seconds: number): TimelineOp =>
   ({ op: "addClip", trackId, clip: { id, kind: "media", mediaId, sourceIn: from, sourceOut: from + seconds, timelineIn: from, ...(mediaId === "scr" && { volume: 0 }) } }) as TimelineOp;
 const save = (task: Task, description: string, ...ops: TimelineOp[]) => proposeChange(app.ctx, localUser(app.ctx), projectId, { taskId: task.id, intent: "requested", description, skipRender: true, ops });
-/** A request at work on the whole video, with the camera in, and the screen over it for its first twenty seconds. */
-function firstCut(context: Task["context"] = { dialogueOperation: "first-cut" }) {
-  const request = createTask(app.ctx, { projectId, kind: "edit", agent: "gemini", model: "neon", instruction: "Edit my video", context, createdBy: { type: "human", name: "Editor" }, state: "running" });
+/** A request on the whole video that has just finished, with the camera in and the screen over it for its first twenty seconds. */
+function finished(context: Task["context"] = { dialogueOperation: "first-cut" }, screen = true) {
+  const request = createTask(app.ctx, { projectId, kind: "edit", agent: "gemini", model: "neon", effort: "high", instruction: "Edit my video", context, createdBy: { type: "human", name: "Editor" }, state: "running" });
   save(request, "Assembled", clip("c", "v1", "cam", 0, 40));
-  save(request, "Put the screen up", { op: "addTrack", track: { id: "v2", kind: "video", name: "Screen", muted: false, hidden: false, clips: [] } }, clip("s", "v2", "scr", 0, 20));
-  const visuals = createTask(app.ctx, { projectId, kind: "hand_off", agent: "gemini", model: "neon", instruction: "Place the pictures", createdBy: request.createdBy, state: "running",
-    context: { checksTaskId: request.id, handOff: { typeId: "visuals", name: "Visual editing", brief: "Place the pictures" } } });
-  return { request, visuals };
+  if (screen) save(request, "Put the screen up", { op: "addTrack", track: { id: "v2", kind: "video", name: "Screen", muted: false, hidden: false, clips: [] } }, clip("s", "v2", "scr", 0, 20));
+  return completeTask(app.ctx, request, { state: "done", summary: "Edited" });
 }
-const checks = () => app.ctx.repos.tasks.select("kind = 'layout_check'", [], "rowid");
-const ask = (task: Task, wait = 0) => layoutsFor(app.ctx, task.id, head(), wait);
-const answer = (summary: string) => completeTask(app.ctx, claimTask(app.ctx, host, checks().at(-1)!.id)!, { state: "done", summary });
+const tasks = (where: string) => app.ctx.repos.tasks.select(where, [], "rowid");
+const checks = () => tasks("kind = 'layout_check'"), reviews = () => tasks("kind = 'watch_review_check'"), repairs = () => tasks("json_extract(json, '$.context.reviewRepair') IS NOT NULL");
+const claim = (task: Task) => claimTask(app.ctx, host, task.id);
+/** The final review asks for its turn, and is held until its edit's layouts have been read. */
+async function held() {
+  expect(claim(reviews()[0]!)).toBeNull();
+  await vi.waitFor(() => expect(checks()).toHaveLength(1));
+  expect(claim(reviews()[0]!)).toBeNull();
+}
+const answer = (summary: string) => completeTask(app.ctx, claim(checks().at(-1)!)!, { state: "done", summary });
 const back = { start: 20, end: 34, layout: "full frame, speaker small", shows: "the report", check: "Keep the report up while you talk about it.", rule: "it stays until I leave it" };
 
-it("has one fresh run with the same model read a full edit's layouts, and gives every ask about that picture its answer", async () => {
-  const { request, visuals } = firstCut();
-  expect(await ask(visuals)).toEqual({ state: "reading" });
-  expect(checks()).toEqual([expect.objectContaining({ agent: "gemini", model: "neon", state: "queued", context: expect.objectContaining({ checksTaskId: visuals.id, layoutCheck: { version: head(), picture: expect.any(String) } }) })]);
-  // It answers while the run is still waiting on it.
-  const waiting = ask(visuals, 5000);
+it("reads a full edit's layouts before its final review, which then reads the edit with a repair of them in", async () => {
+  const request = finished(), first = head();
+  await held();
+  expect(checks()).toEqual([expect.objectContaining({ agent: "gemini", model: "neon", effort: "high", state: "queued", context: expect.objectContaining({ checksTaskId: request.id, version: first }) })]);
+  // One that waits out a restart is still read.
+  dropOrphanedChecks(app.ctx);
   answer(`\`\`\`json\n${JSON.stringify([back, { start: 12 }, { ...back, start: 90, end: 99 }])}\n\`\`\``);
-  const read: LayoutCheckResult = { state: "read", layouts: [back] };
-  expect(await waiting).toEqual(read);
-  expect(await ask(request)).toEqual(read);
-  expect(checks()).toHaveLength(1);
-  // Another picture is read afresh. A change that leaves what fills it alone isn't.
-  save(request, "Graded", { op: "updateClip", clipId: "c", patch: { effects: [{ id: "grade", type: "colorCorrect", params: {} }] } } as unknown as TimelineOp);
-  expect(await ask(visuals)).toEqual(read);
-  save(request, "Kept the report up", clip("s2", "v2", "scr", 20, 14));
-  expect(await ask(visuals)).toEqual({ state: "reading" });
+  expect(repairs()).toEqual([expect.objectContaining({ kind: "edit", state: "queued", context: expect.objectContaining({ reviewRepair: expect.objectContaining({ reviewId: checks()[0]!.id, reviewedTaskId: request.id, version: first,
+    findings: [{ start: 20, end: 34, check: "Keep the report up while you talk about it. What should fill the picture: full frame, speaker small (the report). The editor's words: “it stays until I leave it”" }] }) }) })]);
+  expect(claim(reviews()[0]!)).toBeNull();
+  const repair = claim(repairs()[0]!)!, { change } = save(repair, "Kept the report up", clip("s2", "v2", "scr", 20, 14));
+  expect(claim(reviews()[0]!)).toBeNull();
+  completeTask(app.ctx, app.ctx.repos.tasks.get(repair.id)!, { state: "done", summary: "Kept it up" });
+  expect(head()).not.toBe(first);
+  const review = claim(reviews()[0]!)!;
+  expect(review.context.version).toBe(head());
+  expect(watchReviewCheckContext(app.ctx, review).final!.madeByRequest).toContain(change.id);
+  // Its layouts are read once, and no picture check follows a repair the review is still to read.
+  expect([checks(), reviews()].map(list => list.length)).toEqual([1, 1]);
+});
+
+it("starts the final review at once when every layout is the one asked for", async () => {
+  finished();
+  await held();
   answer("[]");
-  expect(await ask(visuals)).toEqual({ state: "read", layouts: [] });
-  expect(checks()).toHaveLength(2);
+  expect(repairs()).toEqual([]);
+  expect(claim(reviews()[0]!)).toMatchObject({ state: "claimed", context: { version: head() } });
 });
 
 it("reads the editor's words, their skills and what is up, open and said, by the second", async () => {
   app.ctx.repos.skills.put({ id: "mine", name: "my-look", scope: "team", description: "How I cut", content: "---\nname: my-look\n---\nKeep a page up until I leave it.", enabled: true, createdAt: "2026-12-17T00:00:00.000Z", updatedAt: "2026-12-17T00:00:00.000Z" } as never);
-  const { visuals } = firstCut({ dialogueOperation: "first-cut", skillIds: ["mine"] });
-  await ask(visuals);
+  finished({ dialogueOperation: "first-cut", skillIds: ["mine"] });
+  await held();
   const check = checks()[0]!, layoutCheck = await layoutCheckContext(app.ctx, check);
   expect(layoutCheck).toMatchObject({ asked: "Edit my video", version: head(), duration: 40, skills: [{ name: "my-look", text: "Keep a page up until I leave it." }],
     recordings: [{ name: "cam.mov", heard: true }, { name: "scr.mov" }],
@@ -95,45 +109,43 @@ it("reads the editor's words, their skills and what is up, open and said, by the
   expect(prompt.instruction).toContain("Check what fills the picture on `version`.");
 });
 
-it("leaves alone a small request, a repair, and an edit with no screen beside the speaker", async () => {
-  const { request, visuals } = firstCut({ time: 5 });
-  expect(await ask(visuals)).toMatchObject({ state: "unavailable", reason: expect.stringContaining("full edit") });
-  save(request, "Took the screen off", { op: "removeClip", clipId: "s" } as TimelineOp);
-  const pass = createTask(app.ctx, { projectId, kind: "edit", agent: "gemini", instruction: "Edit my video", context: { dialogueOperation: "first-cut" }, createdBy: request.createdBy, state: "running" });
-  expect(await ask(pass)).toMatchObject({ state: "unavailable", reason: expect.stringContaining("No screen") });
-  const repair = createTask(app.ctx, { projectId, kind: "edit", agent: "gemini", instruction: "Fix what the review found", createdBy: { type: "scarlet", name: "Scarlet" }, state: "running",
-    context: { dialogueOperation: "first-cut", reviewRepair: { reviewId: "review", version: head(), asked: "Edit my video", answers: [], findings: [{ start: 1, end: 2, check: "Fix it" }] } } });
-  expect(await ask(repair)).toMatchObject({ state: "unavailable" });
+it.each([["a request about one moment", { time: 5 }, true], ["an edit with no screen beside the speaker", undefined, false]] as const)("holds no review of %s", async (_, context, screen) => {
+  finished(context, screen);
+  await vi.waitFor(() => expect(claim(reviews()[0]!)).toMatchObject({ state: "claimed" }));
   expect(checks()).toEqual([]);
 });
 
 it("waits for the text on the screen it goes by, and does without a screen that can't be read", async () => {
-  const { visuals } = firstCut();
-  onScreen = { ...onScreen, readSeconds: 20, done: false };
-  expect(await ask(visuals)).toEqual({ state: "reading" });
+  finished();
+  let read = () => {};
+  vi.mocked(screenText.screenText).mockImplementationOnce(() => new Promise(resolve => { read = () => resolve({ ...onScreen, readSeconds: 20, done: false, error: "The recording is offline." } as never); }));
+  expect(claim(reviews()[0]!)).toBeNull();
+  await vi.waitFor(() => expect(screenText.screenText).toHaveBeenCalledOnce());
   expect(checks()).toEqual([]);
-  onScreen = { ...onScreen, error: "The recording is offline." };
-  expect(await ask(visuals)).toEqual({ state: "reading" });
+  onScreen = { ...onScreen, readSeconds: 20, done: false };
+  read();
+  await held();
   expect((await layoutCheckContext(app.ctx, checks()[0]!)).pages).toEqual([]);
 });
 
-it("carries on without a check that fails or can't be read, and doesn't start it again for the same picture", async () => {
-  const { visuals } = firstCut();
-  await ask(visuals);
+it("tries a check that was cut short or can't be read once more, and then lets the final review go ahead", async () => {
+  finished();
+  await held();
   answer("The layouts look good to me.");
-  expect(await ask(visuals)).toMatchObject({ state: "unavailable" });
-  expect(checks()).toHaveLength(1);
+  expect(checks()).toHaveLength(2);
+  expect(claim(reviews()[0]!)).toBeNull();
+  completeTask(app.ctx, claim(checks()[1]!)!, { state: "failed", interrupted: true, error: "stopped" });
+  expect(checks()).toHaveLength(2);
+  expect(repairs()).toEqual([]);
+  expect(claim(reviews()[0]!)).toMatchObject({ state: "claimed" });
 });
 
-it("ends a check with the run that asked for it, starts none for a run that is over, and takes none from outside", async () => {
-  const { visuals } = firstCut();
-  await ask(visuals);
-  cancelTask(app.ctx, visuals);
-  expect(checks()[0]).toMatchObject({ state: "cancelled" });
-  const orphan = createTask(app.ctx, { projectId, kind: "layout_check", agent: "gemini", model: "neon", instruction: "Check what fills the picture", context: { checksTaskId: visuals.id }, createdBy: { type: "scarlet", name: "Scarlet" } });
-  expect(claimTask(app.ctx, host, undefined, [], undefined, ["gemini"])).toBeNull();
-  dropOrphanedChecks(app.ctx);
-  expect(app.ctx.repos.tasks.get(orphan.id)).toMatchObject({ state: "cancelled" });
+it("reviews the edit without a repair the editor stopped, and starts none from outside", async () => {
+  finished();
+  await held();
+  answer(JSON.stringify([back]));
+  cancelTask(app.ctx, repairs()[0]!);
+  expect(claim(reviews()[0]!)).toMatchObject({ state: "claimed" });
   const made = await app.app.request(`/api/projects/${projectId}/tasks`, { method: "POST", headers: { authorization: `Bearer ${accessToken(app.ctx)}`, "content-type": "application/json" },
     body: JSON.stringify({ agent: "gemini", kind: "layout_check", instruction: "x" }) });
   expect(made.status).toBe(400);

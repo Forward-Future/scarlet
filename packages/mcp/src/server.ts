@@ -14,7 +14,6 @@ import {
   taskCapabilities,
   apiPathId,
   canImportRequestedMedia,
-  isHandOff,
   isProjectEditTask,
   ScarletApiError,
   SOURCE_AUDIO_MOST,
@@ -147,8 +146,6 @@ const IMAGE_GENERATE_TOOLS: ReadonlySet<string> = new Set(["image_prepare_refere
  */
 export const ALWAYS_LOADED_TOOLS: ReadonlySet<string> = new Set(["project_get", "timeline_get", "task_log", "task_question"]);
 const FEW_TOOL_TASKS: ReadonlySet<string> = new Set(["area_check", "listen_check", "image_generate", "instruction_check", "watch_review_check", "layer_check", "layout_check", "learning_check", "skill_edit", "style_guide_edit", "learn_from_video", "skill_from_change"]);
-/** The most seconds a closing look waits for a fresh run to read the layouts. One takes about 100 (2026-12-17). */
-const LAYOUTS_WAIT = 200;
 /** Tools a request that only tightens local pauses refuses: it saves classified pauses with dialogue_apply_cuts. */
 const NOT_FOR_LOCAL_PAUSES: ReadonlySet<string> = new Set(["narration_options", "narration_generate", "media_find", "media_import", "media_wait", "timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "asset_add", "image_generate", "lut_create", "style_guide_sound_import", "style_guide_media_import", "dialogue_check_repeats", "edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "note_manage", "learning_manage", "skill_manage", "style_guide_manage", "settings_update", "export_manage"]);
 const PASS_WIDE_TOOLS: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_transition", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "dialogue_apply_cuts", "dialogue_review_save", "edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "export_manage"]);
@@ -582,7 +579,6 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     });
 
     const perception = registerPerception({
-      ...(ctx.taskId && ctx.task && (isProjectEditTask(ctx.task) || isHandOff(ctx.task)) && { layouts: (version: string) => client.layoutCheck(projectId, { taskId: ctx.taskId!, version }, waitLeft(15, LAYOUTS_WAIT)) }),
       tool, client, projectId, artifactDir,
       otherInputWords: async (mediaId, words) => (await session.otherInput(mediaId, words)).other,
       seesFrames: caps.images,

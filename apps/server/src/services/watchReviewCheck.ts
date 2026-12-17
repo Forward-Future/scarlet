@@ -122,6 +122,12 @@ function runChanges(ctx: Ctx, task: Task) {
   return ctx.repos.changes.select(`project_id = ? AND json_extract(json, '$.taskId') IN (SELECT value FROM json_each(?))`, [task.projectId, JSON.stringify(ids)]);
 }
 
+/** The changes a review of the request reads as its work: the run's own, and what was put right in them since. */
+function reviewedChanges(ctx: Ctx, task: Task) {
+  const repairs = ctx.repos.tasks.select("project_id = ? AND json_extract(json, '$.context.reviewRepair.reviewedTaskId') = ?", [task.projectId, task.id]);
+  return [...runChanges(ctx, task), ...repairs.filter(r => r.state === "done").flatMap(r => runChanges(ctx, r))];
+}
+
 /** What the pass's closing check left, the latest reading of the run, where it plays on `head`; what a later edit took out is gone. */
 function closingLeftOn(ctx: Ctx, task: Task, head: Timeline, fps: number): ClosingLeftover[] {
   // A completed check with no findings supersedes earlier findings too. Break timestamp ties by attempt.
@@ -374,7 +380,7 @@ export function repairsFindings(ctx: Ctx, task: Task, version: string, branch?: 
 
 /** Compute the timeline stretches on `head` that `task`'s final review covers. */
 function reviewScopeOn(ctx: Ctx, task: Task, project: Project, head: Timeline, prepared?: ReviewProjection) {
-  const changes = runChanges(ctx, task);
+  const changes = reviewedChanges(ctx, task);
   const made = new Set(changes.map(c => c.id));
   const projection = projectedRows(prepared, project, head.version) ? prepared! : finishReview(projectReview(ctx, project, head, made));
   const duration = timelineDuration(head);
@@ -403,7 +409,7 @@ export async function prepareWatchCompletion(ctx: Ctx, check: Task, summary?: st
     const findings = parseFindings(summary ?? check.summary)?.findings ?? [];
     // A range can match another request. For named edits, read only their conversations and this request's own.
     const wanted = findings.some(f => !f.changeId || f.spot === undefined) ? undefined :
-      new Set([...runChanges(ctx, task).map(c => c.id), ...findings.map(f => f.changeId!)]);
+      new Set([...reviewedChanges(ctx, task).map(c => c.id), ...findings.map(f => f.changeId!)]);
     return await readReview(projectReview(ctx, project, head, wanted));
   } catch { /* The authoritative completion will handle a moved project or missing request. */ }
 }
@@ -417,7 +423,7 @@ export async function warmWatchReviewChecks(ctx: Ctx, check: Task, waitMs = 4000
     const head = resolveTimeline(ctx, project, check.context.version);
     // A primary recording with graphics has no secondary video to scan. Playback still covers the whole edit.
     if (!timelineCutCandidates(project, head).length) return;
-    const prepared = await readReview(projectReview(ctx, project, head, new Set(runChanges(ctx, task).map(c => c.id))));
+    const prepared = await readReview(projectReview(ctx, project, head, new Set(reviewedChanges(ctx, task).map(c => c.id))));
     if (ctx.shutdown.aborted) return;
     const { scope } = reviewScopeOn(ctx, task, project, head, prepared);
     await warmTimelinePictureCuts(ctx, project, head, { waitMs, scope });
@@ -527,7 +533,8 @@ export function reviewAppliedPass(ctx: Ctx, change: { projectId: string; taskId?
   }
 }
 
-function request(ctx: Ctx, check: Task) {
+/** The finished request a check was started for. */
+export function request(ctx: Ctx, check: Task) {
   const task = ctx.repos.tasks.get(check.context.checksTaskId ?? "");
   if (!task || task.projectId !== check.projectId || !isProjectEditTask(task) || task.state !== "done") {
     throw new Error("Missing completed request");
@@ -542,7 +549,7 @@ export async function reviewPictures(ctx: Ctx, check: Task) {
   const task = request(ctx, check);
   const project = resolveBranchProject(ctx, task.projectId, check.context.branch ?? task.context.branch);
   const head = resolveTimeline(ctx, project, check.context.version);
-  const changes = runChanges(ctx, task);
+  const changes = reviewedChanges(ctx, task);
   const prepared = await readReview(projectReview(ctx, project, head, new Set(changes.map(c => c.id))));
   const { scope } = reviewScopeOn(ctx, task, project, head, prepared);
   const root = ctx.repos.tasks.get(runRoot(task)) ?? task;
@@ -648,7 +655,7 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
   const final = check.context.finalReview === true;
   // What the request changed, where it plays now, with a few seconds either side to hear each join and see each graphic
   // land; the whole video once that is most of it.
-  const changes = final ? runChanges(ctx, task) : [];
+  const changes = final ? reviewedChanges(ctx, task) : [];
   const made = new Set(changes.map(c => c.id));
   const ranges = appliedEdits.filter(e => made.has(e.changeId)).map(e => e.range);
   const marked = ranges.length && markedPictureScope(project, head, root, changes, read, duration);
@@ -1018,6 +1025,15 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
   })));
 }
 
+/** A final review that waited for this repair reads the edit as it is now. */
+function reviewRepaired(ctx: Ctx, repair: Task) {
+  const reviewed = ctx.repos.tasks.get(repair.context.reviewRepair?.reviewedTaskId ?? "");
+  for (const review of reviewed ? finalReviews(ctx, reviewed) : []) {
+    const { head } = resolveBranchHeader(ctx, review.projectId, review.context.branch, review.context.branchId);
+    if (review.state === "queued" && head && head !== review.context.version) saveTask(ctx, { ...review, context: { ...review.context, version: head } });
+  }
+}
+
 /** Failures a second try can't get past until the editor or their computer changes something. */
 const WAITS_ON_EDITOR: ReadonlySet<FailureReason> = new Set(["agent_not_installed", "agent_not_signed_in", "agent_incompatible",
   "rate_limited", "model_unavailable", "tools_unavailable", "out_of_disk"]);
@@ -1056,6 +1072,7 @@ export function checkWatchReviews(ctx: Ctx, task: Task, prepared?: ReviewProject
       }
       return;
     }
+    if (task.context.reviewRepair) reviewRepaired(ctx, task);
     if (task.state !== "done") return;
     if (isProjectEditTask(task)) {
       if (task.context.reviewRepair) { start(ctx, task, []); return; }

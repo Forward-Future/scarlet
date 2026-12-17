@@ -197,47 +197,6 @@ it("says whether each passage read aloud is on the finished picture, and carries
   } finally { await c.close(); }
 });
 
-// A visual pass was told it had left the page the speaker was still on, twice, and went on to its highlights (2026-12-17).
-it("hands the run that placed the pictures what a fresh reader of the whole edit would lay out another way", async () => {
-  mock.state.project = { ...mock.state.project, media: [{ id: "cam", kind: "video", name: "cam.mov", duration: 60, hasAudio: true }, { id: "scr", kind: "video", name: "screen.mov", duration: 60, hasAudio: false }] };
-  mock.state.timeline = { ...emptyTimeline("prj_test"), version: "cut", tracks: [
-    { id: "v1", kind: "video", name: "Camera", muted: false, hidden: false, clips: [makeMediaClip("cam", 0, 40, 0, { id: "c1" })] },
-    { id: "v2", kind: "video", name: "Screen", muted: false, hidden: false, clips: [makeMediaClip("scr", 0, 5, 0, { id: "s1" })] }] };
-  mock.state.transcripts = { cam: { id: "t1", mediaId: "cam", segments: [{ id: "s1", start: 0, end: 40, text: "", words: ["here", "it", "is"].map((text, i) => ({ text, start: 20 + i, end: 20.5 + i })) }] } };
-  const path = "/projects/prj_test/layout-check", layouts = [{ start: 5, end: 22, layout: "full frame, speaker small", shows: "the report", check: "Keep the report up while it is discussed.", rule: "it stays until I leave it" }];
-  let answer: object = { state: "read", layouts };
-  mock.state.extra = (req, res) => req.path === "/projects/prj_test/media/scr/screen-text" ? reply(res, { from: 0, to: 60, readSeconds: 60, done: true, spans: [] })
-    : req.path === "/projects/prj_test/timeline-text" ? reply(res, { pictures: [] }) : req.path === path && reply(res, answer);
-  const base = { state: "running", projectId: "prj_test", agent: "claude", hostId: "host_a", createdBy: { type: "human", name: "Editor" } } as const;
-  const visuals = Task.parse({ ...base, id: "visuals", kind: "hand_off", instruction: "Place the pictures", context: { checksTaskId: "edit-task" } });
-  const c = await connect({ taskId: visuals.id, task: visuals });
-  const finished = async (args: object = {}) => JSON.parse(textOf(await ok(c, "screen_reading", { finished: true, ...args })));
-  try {
-    expect(await finished()).toMatchObject({ version: "cut", layouts, layoutsNext: expect.stringContaining("closing words") });
-    expect(sent(path).map(r => r.body)).toEqual([{ taskId: "visuals", version: "cut" }]);
-    answer = { state: "reading" };
-    expect(await finished()).toMatchObject({ reading: [expect.stringContaining("call again")] });
-    answer = { state: "read", layouts: [] };
-    expect(await finished({ from: 0, to: 40 })).toMatchObject({ layouts: [] });
-    answer = { state: "unavailable", reason: "Only a full edit is read for its layouts." };
-    const without = await finished();
-    expect([without.layouts, without.layoutsNext, without.reading]).toEqual([undefined, undefined, undefined]);
-    expect(sent(path)).toHaveLength(4);
-    // A pass takes its closing look at the recording it placed, over the walkthrough alone. A look at one stretch is no closing look.
-    await finished({ from: 5, to: 39, mediaId: "scr" });
-    expect(sent(path)).toHaveLength(5);
-    await finished({ from: 10, to: 30 });
-    await finished({ offset: 100 });
-    expect(sent(path)).toHaveLength(5);
-  } finally { await c.close(); }
-  // The final review reads the same list for itself, and nobody waits on a second opinion for it.
-  const review = Task.parse({ ...base, id: "review", kind: "watch_review_check", instruction: "Review", context: { checksTaskId: "edit-task" } }), r = await connect({ taskId: review.id, task: review });
-  try {
-    await ok(r, "screen_reading", { finished: true });
-    expect(sent(path)).toHaveLength(5);
-  } finally { await r.close(); }
-});
-
 describe("audio_sync", () => {
   function envelope(seed: number, length: number) {
     return Array.from({ length }, () => {

@@ -88,7 +88,7 @@ export function taskRoutes(ctx: Ctx) {
     if (body.kind === "instruction_check") throw badRequest("not_a_request", "Scarlet checks spoken instructions after editing.");
     if (body.kind === "watch_review_check") throw badRequest("not_a_request", "Scarlet checks watch-through findings after editing.");
     if (body.kind === "layer_check") throw badRequest("not_a_request", "Scarlet starts this check itself, when requests could run at once.");
-    if (body.kind === "layout_check") throw badRequest("not_a_request", "Scarlet starts this check itself, as a full edit's pictures are finished.");
+    if (body.kind === "layout_check") throw badRequest("not_a_request", "Scarlet starts this check itself, before a full edit's final review.");
     if (body.kind === "hand_off") throw badRequest("not_a_request", "Scarlet starts this itself, when a request hands work to the model chosen for it.");
     if (body.kind === "broll_make" || body.kind === "batch_summary") throw badRequest("not_a_request", "This kind of run is retired.");
     const { mediaId, version } = body.context ?? {};

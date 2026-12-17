@@ -6,6 +6,7 @@ import { now } from "../db.js";
 import { conflict } from "../errors.js";
 import { logId, since, throttledLog } from "../logText.js";
 import { startLayerChecks } from "./layerCheck.js";
+import { layoutsSettled } from "./layoutCheck.js";
 import { effectiveRenderLimits } from "./machine.js";
 import { hostsWithOnline } from "./modelValidation.js";
 import { appendTaskEvent, editsDialogue, FINISHED_TASK, pausedWork, saveTask } from "./tasks.js";
@@ -13,7 +14,7 @@ import { appendTaskEvent, editsDialogue, FINISHED_TASK, pausedWork, saveTask } f
 const queueLogs = new WeakMap<Ctx, ReturnType<typeof throttledLog>>();
 const SIDE_CHECKS = `(${SIDE_CHECK_KINDS.map(kind => `'${kind}'`).join(",")})`;
 /** What a pause of the project's editing holds back: its requests, and the reads of their words, which run on Resume. */
-const HELD_WHILE_PAUSED = `(${[...PROJECT_EDIT_TASK_KINDS, "learning_check", "instruction_check", "watch_review_check", "layer_check"].map(kind => `'${kind}'`).join(",")})`;
+const HELD_WHILE_PAUSED = `(${[...PROJECT_EDIT_TASK_KINDS, "learning_check", "instruction_check", "watch_review_check", "layer_check", "layout_check"].map(kind => `'${kind}'`).join(",")})`;
 
 function usableAgent(host: AgentHost, task: Task) {
   const agent = host.agents.find(a => a.id === task.agent && a.installed && a.loggedIn !== false);
@@ -144,12 +145,12 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     coalesce(json_extract(q.json, '$.rewordingUntil') > ?, 0) AS rewording,
     coalesce(json_extract(q.json, '$.retryAfter') > ?, 0) AS reconnecting FROM tasks q JOIN projects p ON p.id = q.project_id
     LEFT JOIN tasks root ON root.id = json_extract(q.json, '$.resumeRootId')
-    LEFT JOIN tasks asker ON q.kind IN ('area_check', 'listen_check', 'image_generate', 'hand_off', 'layer_check', 'layout_check', 'learning_check') AND asker.id = json_extract(q.json, '$.context.checksTaskId')
+    LEFT JOIN tasks asker ON q.kind IN ('area_check', 'listen_check', 'image_generate', 'hand_off', 'layer_check', 'learning_check') AND asker.id = json_extract(q.json, '$.context.checksTaskId')
     WHERE p.deleted_at IS NULL AND q.state = 'queued' AND ${filter}
     AND (p.editing_paused = 0 OR q.kind NOT IN ${HELD_WHILE_PAUSED})
     AND coalesce(json_extract(q.json, '$.heldAfterFailures'), 0) = 0
     AND coalesce(json_extract(asker.json, '$.heldAfterFailures'), 0) = 0
-    AND (q.kind NOT IN ('area_check', 'listen_check', 'image_generate', 'layout_check', 'hand_off') OR asker.state IN ('claimed', 'running')) AND q.kind NOT IN ('broll_make', 'batch_summary')
+    AND (q.kind NOT IN ('area_check', 'listen_check', 'image_generate', 'hand_off') OR asker.state IN ('claimed', 'running')) AND q.kind NOT IN ('broll_make', 'batch_summary')
     ORDER BY coalesce(q.kind NOT IN ('layer_check', 'learning_check') AND asker.state IN ('claimed', 'running'), 0) DESC,
       coalesce(root.created_at, q.created_at), coalesce(root.rowid, q.rowid), q.rowid`)
     .iterate(checkedAt, checkedAt, ...filterArgs) as Iterable<{
@@ -204,6 +205,11 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     const needsPictures = task.kind === "area_check" || (task.context.watchCheck && !task.context.watchCheck.learnVideoId);
     if (needsPictures && effectiveRenderLimits(ctx.settings()).lowMemory) {
       logBlocked(row, "low_memory");
+      continue;
+    }
+    // A final review reads the edit with what is being put right in it.
+    if (task.kind === "watch_review_check" && !layoutsSettled(ctx, task)) {
+      logBlocked(row, "layouts");
       continue;
     }
     if (!isAsideTask({ kind: row.kind })) {

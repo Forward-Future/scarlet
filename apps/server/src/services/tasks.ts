@@ -36,6 +36,7 @@ import { requireWritableTask } from "./taskAttempt.js";
 import { checkSpokenInstructions } from "./instructionCheck.js";
 import type { ReviewProjection } from "./reviewProjection.js";
 import { checkWatchReviews } from "./watchReviewCheck.js";
+import { checkLayouts } from "./layoutCheck.js";
 import { now } from "../db.js";
 import { badRequest, conflict } from "../errors.js";
 import { clip, logId, since } from "../logText.js";
@@ -657,6 +658,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   if (!saved.context.evidenceOnly) {
     checkSpokenInstructions(ctx, saved, instructionChanges);
     checkWatchReviews(ctx, saved, prepared);
+    checkLayouts(ctx, saved);
   }
   // A follow-up queued behind this task in its thread can start now.
   ctx.bus.taskQueued({ taskId: saved.id, projectId: saved.projectId });
@@ -693,7 +695,7 @@ function finishHandOffParent(ctx: Ctx, task: Task) {
 }
 
 /** The side checks of one kind a request started that haven't finished. */
-function openChecks(ctx: Ctx, task: Task, kind: "learning_check" | "area_check" | "listen_check" | "image_generate" | "layer_check" | "layout_check" | "hand_off"): Task[] {
+function openChecks(ctx: Ctx, task: Task, kind: "learning_check" | "area_check" | "listen_check" | "image_generate" | "layer_check" | "hand_off"): Task[] {
   // A hand-off's saves ask for looks at frames as a request's do, and learn_from_video can spawn listen/watch checks.
   if (!editsDialogue(task.kind) && !isHandOff(task) && task.kind !== "learn_from_video") return [];
   return ctx.repos.tasks.select("project_id = ? AND kind = ? AND json_extract(json, '$.context.checksTaskId') = ?", [task.projectId, kind, task.id])
@@ -707,11 +709,10 @@ function openChecks(ctx: Ctx, task: Task, kind: "learning_check" | "area_check" 
  */
 export function dropWaitingLooks(ctx: Ctx, task: Task): void {
   for (const check of openChecks(ctx, task, "area_check")) if (check.state === "queued") cancelTask(ctx, check);
-  // What a listen hears, a layout check reads or image_generate produces serves only the run that asked, so one under way stops as well. A hand-off works for the
+  // What a listen hears or image_generate produces serves only the run that asked, so one under way stops as well. A hand-off works for the
   // run that handed it the work, which is over.
   for (const check of openChecks(ctx, task, "listen_check")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "image_generate")) cancelTask(ctx, check);
-  for (const check of openChecks(ctx, task, "layout_check")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "hand_off")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "layer_check")) cancelTask(ctx, check);
 }
@@ -723,7 +724,7 @@ export function dropWaitingLooks(ctx: Ctx, task: Task): void {
  */
 export function dropOrphanedChecks(ctx: Ctx): void {
   const orphans = ctx.db.prepare(`SELECT q.id FROM tasks q LEFT JOIN tasks asker ON asker.id = json_extract(q.json, '$.context.checksTaskId')
-    WHERE q.state = 'queued' AND q.kind IN ('area_check', 'listen_check', 'image_generate', 'layout_check', 'hand_off')
+    WHERE q.state = 'queued' AND q.kind IN ('area_check', 'listen_check', 'image_generate', 'hand_off')
     AND (asker.id IS NULL OR asker.state IN ('done', 'failed', 'cancelled'))`).all() as Array<{ id: string }>;
   for (const { id } of orphans) {
     const check = ctx.repos.tasks.get(id);
@@ -754,7 +755,6 @@ export function cancelTask(ctx: Ctx, task: Task, opts: { withdrawn?: boolean } =
   for (const check of openChecks(ctx, task, "area_check")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "listen_check")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "image_generate")) cancelTask(ctx, check);
-  for (const check of openChecks(ctx, task, "layout_check")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "hand_off")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "layer_check")) cancelTask(ctx, check);
   ctx.bus.taskQueued({ taskId: saved.id, projectId: saved.projectId });

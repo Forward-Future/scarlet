@@ -15,6 +15,7 @@ import { transcriptionInterruption } from "./transcriptionWork.js";
 import { checkSpokenInstructions } from "./instructionCheck.js";
 import type { ReviewProjection } from "./reviewProjection.js";
 import { checkWatchReviews } from "./watchReviewCheck.js";
+import { checkLayouts } from "./layoutCheck.js";
 import { saveLayers } from "./layerCheck.js";
 import { recoverOrphanedLearnings, skillEditEnded, startLearningCheck } from "./learnings.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
@@ -191,6 +192,7 @@ function reconcileTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, 
   // After a quit the request is read again. A check that lost its worker with Scarlet open could go on losing it.
   if (saved.kind === "instruction_check") checkSpokenInstructions(ctx, saved);
   if (saved.kind === "watch_review_check") checkWatchReviews(ctx, saved);
+  if (saved.kind === "layout_check") checkLayouts(ctx, saved);
   if (!quit && isLayerCheck(saved)) saveLayers(ctx, saved);
   // A rule the editor approved was being saved by this run. An attempt that carries on is still saving it, so the
   // rule stays with that attempt and the skill's next rule waits for it: a skill's edits run one at a time.

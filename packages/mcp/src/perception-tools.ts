@@ -4,7 +4,7 @@
  */
 import { basename } from "node:path";
 import { z } from "zod/v3";
-import { CapturePhrases, DEFAULT_RESULT_CHARS, readOnAPhone, ScarletApiError, type LayoutCheckResult, type ProjectDetail, type ScarletClient, type SoundLevels, type WaveformResponse } from "@scarlet/shared";
+import { CapturePhrases, DEFAULT_RESULT_CHARS, readOnAPhone, ScarletApiError, type ProjectDetail, type ScarletClient, type SoundLevels, type WaveformResponse } from "@scarlet/shared";
 import { sourceAt, timelineDuration, type MediaClip, type Project, type Timeline, type TimeRange, type TranscriptWord } from "@scarlet/timeline";
 import { heardWords } from "./heard-words.js";
 import { auditJoin, formatTimelineTranscript, heardOnlyVerbatim, joinTook, misplacedVerbatim, newJoins, timelineJoins, timelineWords, type HeardOnly, type JoinAudit, type TimelineJoin, type TimelineWord } from "./timeline-perception.js";
@@ -52,8 +52,6 @@ interface PerceptionDeps {
   readWaveform(mediaId: string, from: number, to: number, points: number): Promise<WaveformResponse>;
   /** Note on stderr a read that failed and was answered without. Media still being prepared is not one. */
   unavailable(what: string, err: unknown): void;
-  /** What a fresh run would have on picture instead, over a whole version (`layout-check`), for a run that places pictures. */
-  layouts?(version: string): Promise<LayoutCheckResult>;
   /** The task's own folder, where the agent keeps its files. */
   artifactDir(): Promise<string> | string;
   /** Whether this run has the frame tools: its harness shows the model images and the editor left them on. */
@@ -66,7 +64,6 @@ interface PerceptionDeps {
 const OUT_WINDOW = [1, .3] as const;
 const IN_WINDOW = [.3, 1] as const;
 const MAX_AUDITS = 40;
-const LAYOUTS_NEXT = "Each is a stretch a fresh reader of the whole edit would lay out another way, by the editor's own rules. Settle every one before going on: change it, or, where you know better, leave it and say why in your closing words.";
 /** Moments of the finished picture read in one go, and the seconds one answer may spend on them. */
 const LOOKS_AT_ONCE = 8, LOOKS_SECONDS = 75;
 /** The picture readings a recording has, by their endpoint, and what each reads of it. */
@@ -518,7 +515,7 @@ export function registerPerception(deps: PerceptionDeps) {
     "Where the speaker reads aloud from the screen, on a version of the edit (default head), or with `picture` when each line of a page you will show is read, for a highlight that follows the voice. " +
       "A reading comes with `page`, the web address in the browser above it, where one shows: most likely the page it is on, so the one to capture, and it tells a source from the speaker's own document. " +
       "`picture` is a file in this task's folder: a page capture, or a frame or crop of a recording. Its own text is found and lined up with the words heard between `from` and `to`, and `marks` holds one entry for each line each time it is read, in the order it is said, so a sentence begun again is there twice: `mark` as [left, top, right, bottom, start, end], the box in fractions of that picture and the seconds after `from`, which are the graphic's own seconds when `from` is where it starts, and `words`, what is read of that line. With `locate`, `quotes` says where those words stand in it, read aloud or not, by their own letters: each of `matches` is a place, one [left, top, right, bottom] for each line it runs over. Where none holds exactly those words, `read` gives what each place holds instead: a letter misread, or another word. " +
-      "With `finished`, it checks the video as it will play: each passage read aloud off a recording's screen, whether that recording is on picture or not, with `shown`, the percent of it during which the words being said can be read somewhere on the picture (the recording, a still or a drawn page alike), `missing`, the seconds in which they can't, and `tall`, the height of the lines being read in percent of the video's, with what could be read on a phone. A speaker reads their own script and notes off a screen too: those are theirs, not the viewer's, and `page` often tells which is which. Over most of an edit, `layouts` is what a fresh run found that read only what fills the picture, all through it, against the editor's words, skills and style: each stretch that should have another layout. " +
+      "With `finished`, it checks the video as it will play: each passage read aloud off a recording's screen, whether that recording is on picture or not, with `shown`, the percent of it during which the words being said can be read somewhere on the picture (the recording, a still or a drawn page alike), `missing`, the seconds in which they can't, and `tall`, the height of the lines being read in percent of the video's, with what could be read on a phone. A speaker reads their own script and notes off a screen too: those are theirs, not the viewer's, and `page` often tells which is which. " +
       "Either list of readings begins with `pages`: what each recording had open through the range, in step with the sound whether it is on picture or not, as `page`, the address in its browser, which another window can be covering (left out for the seconds none shows: another app, or a window with its bar out of view), and `open`, the TIMELINE seconds. With `finished`, `away` is the part of those in which that recording isn't on picture with it: a page never shown, or one the picture left while the speaker still had it open. " +
       "Without either, each reading is a run of the words heard that is found, in the same order, in the text on screen of a recording whose picture plays as they are said. `from`-`to` are TIMELINE seconds of the words, `source` the recording's seconds, `said` the words heard, `matched` how many of them were found on screen, `lines` the lines they were found on, and `box` the area those lines cover as [left, top, right, bottom] in percent of the SOURCE picture: the units of screen_text, and of timeline_framing's `show`. A stretch with no reading is one where the speaker says nothing that is on screen: a demo, a comment, or text read too loosely to match. The text on screen is read by a text recognizer, so a misread word can split a reading in two, and a number read aloud as words doesn't match its digits. `mediaId` chooses the recording whose text to match; by default every recording whose picture plays and whose sound isn't the one heard. A recording's text is read once and kept: while it is still being read, the answer says how far it has got; call again for the rest. Readings are listed in time order, 100 at a time; `offset` pages on.",
     { version: z.string().optional(), from: z.number().min(0).optional().describe("Timeline seconds"), to: z.number().min(0).optional().describe("Timeline seconds"),
@@ -549,16 +546,11 @@ export function registerPerception(deps: PerceptionDeps) {
           ...(left > 0 && { next: `offset ${offset + shown.length} for the next ${Math.min(100, left)}` }) });
       }
       if (finished) {
-        // A look at most of the edit is the closing one, whichever recording it names and wherever the walkthrough ends.
-        const closing = !offset && range.end - range.start > timelineDuration(tl) / 2;
-        const [seen, layouts] = await Promise.all([readsShownOn(tl, project, range, { mediaId, wait: 20, seconds: LOOKS_SECONDS }),
-          closing ? deps.layouts?.(tl.version!).catch(without("failed to have the layouts read", undefined)) : undefined]);
+        const seen = await readsShownOn(tl, project, range, { mediaId, wait: 20, seconds: LOOKS_SECONDS });
         if (!seen) return text(`Version ${tl.version} plays no transcribed speech.`);
         const page = seen.passages.slice(offset, offset + 100), left = seen.passages.length - offset - page.length;
-        const unread = [...seen.unread, ...(layouts?.state === "reading" ? ["what fills the picture is still being read by a fresh run: call again for its `layouts`"] : [])];
         return json({ version: tl.version, range: [range.start, range.end], recordings: seen.ids, passages: seen.passages.length,
-          ...(unread.length && { reading: unread }),
-          ...(layouts?.state === "read" && { layouts: layouts.layouts, ...(layouts.layouts.length && { layoutsNext: LAYOUTS_NEXT }) }),
+          ...(seen.unread.length && { reading: seen.unread }),
           ...(!offset && seen.pages.length && { pages: seen.pages }),
           ...(page.some(p => p.tall !== undefined) && { tallNext: readOnAPhone(project.settings) }),
           list: page.map(p => ({ ...p, said: p.said.length > 120 ? `${p.said.slice(0, 117)}…` : p.said })),

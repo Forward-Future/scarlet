@@ -67,7 +67,7 @@ export const TaskKind = z.enum([
   "instruction_check", // verify spoken editing directions against the finished playback
   "watch_review_check", // verify issues spotted during edit watch-throughs were either fixed on head or surfaced in Needs review
   "layer_check", // say which parts of the video a request changes, so requests that change different ones run at once
-  "layout_check", // say where a finished edit should have something else on picture, by the editor's words, skills and style; started by the closing look of the run that placed its pictures
+  "layout_check", // say where a finished edit should have something else on picture, by the editor's words, skills and style; started before a full edit's final review
   "hand_off", // do one kind of work for a request with the model the editor chose for it in Task models; started by its `hand_off` call, its edits join that request
   "batch_summary", // retired 2026-11-30: a run that titled a group of edits, which the edits column no longer groups. Kept so saved tasks still read.
   "broll_make", // retired 2026-11-21: a run beside a request that made one piece of B-roll. Every request has the shell and the web now. Kept so saved tasks still read.
@@ -245,8 +245,6 @@ export const Task = z.object({
       listenCheck: z.object({ mediaId: Id.optional(), version: Id.optional(), learnSessionId: Id.optional(), learnVideoId: Id.optional(), from: Seconds, to: Seconds, voice: z.enum(["me", "other voices"]).optional(), question: z.string().min(1).max(2000), verbatim: z.literal(true).optional() }).optional(),
       /** What a listen_check watches instead, for a request whose model can't watch video: a recording's stretch, the edit's (`version`), or a Learn reference video. */
       watchCheck: z.object({ mediaId: Id.optional(), version: Id.optional(), learnSessionId: Id.optional(), learnVideoId: Id.optional(), from: Seconds, to: Seconds, slow: z.number().int().min(1).max(WATCH_SLOWEST).optional(), question: z.string().min(1).max(2000) }).optional(),
-      /** The version a layout_check task reads, and what fills its picture from start to end, hashed: asked again about the same picture, the run gets the same answer. */
-      layoutCheck: z.object({ version: Id, picture: z.string().max(64) }).optional(),
       /** What an image_generate helper produces for the request in `checksTaskId`. */
       imageGenerate: z.object({
         jobId: Id,
