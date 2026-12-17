@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyOps, clipEnd, createProject, emptyTimeline, makeMediaClip, makeTrack, sourceAt, Transform, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
-import { boxInCorner, frameInRegionShown, frameShown, framingOps, maskRectAt, pictureBox, placeFrame, type Box } from "./framing.js";
+import { boxInCorner, coverOnText, frameInRegionShown, frameShown, framingOps, maskRectAt, pictureBox, placeFrame, type Box } from "./framing.js";
 import { framingReport, moveSize } from "./framing-report.js";
 
 const canvas = { width: 1920, height: 1080 };
@@ -742,6 +742,39 @@ describe("framingOps", () => {
       .toThrow(/framings\[0\]\.region needs right greater than left/);
     expect(() => framingOps(tl, media, canvas, [{ at: 0, show: [0, 0, 1, 1], region: [0, 0, 1.2, 1], over: 0 }], { mediaId: "screen" }))
       .toThrow(/framings\[0\]\.region must stay within/);
+  });
+});
+
+describe("coverOnText", () => {
+  const inset: Box = [0.755, 0.675, 0.985, 0.965];
+  /** A line of 72 letters, as wide as a page's column, that ends `past` letters under the inset's left side. */
+  const line = (past: number, top = 0.7) => {
+    const letter = 0.7 / 72, right = inset[0] + past * letter;
+    return { text: "x".repeat(72), box: [right - 0.7, top, right, top + 0.035] };
+  };
+  const on = (l: { text?: string; box: number[] }) => coverOnText([0, 0, 1, 1], [inset], [l]);
+
+  it("counts a long line whose last letters run under the inset", () => {
+    expect(on(line(2))).toBe(true);
+    expect(on(line(1))).toBe(true);
+  });
+
+  it("leaves out a line that stops at the inset's side, passes above it or only grazes its top", () => {
+    expect(on(line(0))).toBe(false);
+    expect(on(line(0.5))).toBe(false);
+    expect(on(line(30, 0.6))).toBe(false);
+    expect(on(line(2, inset[1] - 0.03))).toBe(false);
+  });
+
+  it("goes by the share hidden for a line without its words", () => {
+    expect(on({ box: line(2).box })).toBe(false);
+    expect(on({ box: line(6).box })).toBe(true);
+  });
+
+  it("counts letters on the video, wherever the frame sits on the page", () => {
+    const column = { text: "x".repeat(72), box: [0.44, 0.5, 0.67, 0.51] };
+    expect(coverOnText([0.32, 0.24, 0.78, 0.7], [[0.75, 0.5, 0.98, 0.79]], [column])).toBe(true);
+    expect(coverOnText([0.34, 0.24, 0.8, 0.7], [[0.75, 0.5, 0.98, 0.79]], [column])).toBe(false);
   });
 });
 

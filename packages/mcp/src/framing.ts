@@ -50,20 +50,30 @@ export function boxInCorner(box: Box, corner: Corner): Box {
 /** The corner of the video a box on it sits nearest. */
 export const cornerOf = (box: readonly number[]): Corner => `${(box[1]! + box[3]!) / 2 >= 0.5 ? "bottom" : "top"}-${(box[0]! + box[2]!) / 2 >= 0.5 ? "right" : "left"}`;
 
+/** How much of a letter's width a cover has to take before it hides that letter: text boxes run a little past the ink. */
+const LETTER_HIDDEN = 0.8;
+
 const overlapArea = (a: readonly number[], b: readonly number[]) =>
   Math.max(0, Math.min(a[2]!, b[2]!) - Math.max(a[0]!, b[0]!)) * Math.max(0, Math.min(a[3]!, b[3]!) - Math.max(a[1]!, b[1]!));
 
 /**
  * Whether pictures over the video (`covers`, canvas fractions) sit on a real part of any line of text, with `frame` the
  * area of the source that fills the video and each line's box in source fractions. A sentence whose end runs under the
- * inset counts.
+ * inset counts, down to its last letter: two letters of a long line are under 5% of it, so 19 of the 21 page shots in
+ * one edit whose line ends the inset cut off were saved with nothing said (2026-12-16).
  */
-export function coverOnText(frame: Box, covers: readonly Box[], lines: ReadonlyArray<{ box: readonly number[] }>): boolean {
+export function coverOnText(frame: Box, covers: readonly Box[], lines: ReadonlyArray<{ box: readonly number[]; text?: string }>): boolean {
   const [fl, ft, fr, fb] = frame, fw = fr - fl, fh = fb - ft;
   return lines.some(s => {
-    const onVideo = [(s.box[0]! - fl) / fw, (s.box[1]! - ft) / fh, (s.box[2]! - fl) / fw, (s.box[3]! - ft) / fh];
-    const seen = overlapArea(onVideo, [0, 0, 1, 1]);
-    return seen > 0 && covers.some(c => overlapArea(onVideo, c) >= 0.05 * seen);
+    const onVideo: Box = [(s.box[0]! - fl) / fw, (s.box[1]! - ft) / fh, (s.box[2]! - fl) / fw, (s.box[3]! - ft) / fh];
+    const seen = overlapArea(onVideo, WHOLE);
+    if (seen <= 0) return false;
+    const letters = s.text?.trim().length;
+    return covers.some(c => {
+      const on = meet(meet(onVideo, WHOLE), c);
+      return overlapArea(onVideo, c) >= 0.05 * seen
+        || (!!letters && w(on) >= LETTER_HIDDEN * w(onVideo) / letters && h(on) >= 0.4 * h(onVideo));
+    });
   });
 }
 
