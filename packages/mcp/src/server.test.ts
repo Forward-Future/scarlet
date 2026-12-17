@@ -4974,8 +4974,8 @@ it("says what the recording holds between two words, in the transcript and in wh
     const holds = "This pause holds 0.70 s of sound at speaking level that no word explains " +
       "(3.10–3.50, 4.20–4.50 s in m1, 3.10–3.50, 4.20–4.50 s on version restart). " +
       "Read on its own, 2.00–5.50 s in m1 (2.00–5.50 s on version restart) says “You can see, you can see”, where the transcript has “can see”. " +
-      "A shorter pause doesn't decide on that, so the trim is staged where you placed it, with the sound in it: cut it if what sounds is a false start, " +
-      "a take said again or a stray noise, keep it if it belongs. The quiet either side of one that belongs can still go, in timeline seconds.";
+      "A shorter pause doesn't decide on that, so the trim is staged where you placed it, with the sound in it, for you to cut or keep. " +
+      "The quiet either side of it can go without it, in timeline seconds.";
     expect(staged.gate.decisions).toMatchObject([{ cut: 0, kind: "pause", outcome: "review", evidence: holds }]);
     expect(submitted.at(-1)).toMatchObject([{ kind: "pause", review: true, held: holds }]);
     expect(reads).toBe(1);
@@ -6627,6 +6627,8 @@ describe("dialogue_apply_cuts receipts and lost batches", () => {
       const named = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Took out the first take.", cuts: [{ ...retake, kind: "filler" }] } }) as CallToolResult;
       expect(named.isError, textOf(named)).toBeFalsy();
       expect((sent[1] as { cuts: unknown[] }).cuts).toEqual(body.cuts);
+      expect(firstJson(named).savedAsRetakes).toEqual({ cuts: [0], reason: "removeRepeat takes out one of two deliveries, which is a retake." });
+      expect(receipt).not.toHaveProperty("savedAsRetakes");
       // Asked for fillers alone, it is one: what it is called decides, not what it is placed as.
       const only = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, only: "filler", description: "Took out the first take.", cuts: [{ ...retake, kind: "filler" }] } }) as CallToolResult;
       expect(only.isError, textOf(only)).toBeFalsy();

@@ -58,7 +58,7 @@ import { openZip } from "../zip.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { clip, humanDuration, logId } from "../logText.js";
-import { errorMessage } from "../util.js";
+import { errorMessage, round2 } from "../util.js";
 import { assertDiskSpace, isOutOfDiskError, outOfDiskError } from "./diskSpace.js";
 import { editorFirst } from "./editorFirst.js";
 import { ingestMedia } from "./ingest.js";
@@ -643,10 +643,10 @@ function checkSourcePictures(check: SourcePictureCheck, outputScale: number, sam
   });
   const sizes = (list: typeof short) => list.slice(0, 6).map(s =>
     `${basename(s.path)} has ${Math.round(s.sourceWidth)}×${Math.round(s.sourceHeight)} source pixels in view for ${Math.round(s.width * outputScale)}×${Math.round(s.height * outputScale)} video pixels`).join(". ");
-  const sharper = "Use the original image, save a full-resolution frame with media_frame (with path) or { mediaId, t, area }, or recapture the page at high resolution with web_capture. Otherwise show a wider crop or use a smaller layout. Enlarging the file won't restore detail.";
+  const sharper = "The original image, a full-resolution frame (media_frame with path, or { mediaId, t, area }) or the page captured at high resolution with web_capture has more. Enlarging the file won't restore detail.";
   const blurred = short.filter(s => s.enlarged >= BLURRED);
-  if (blurred.length) throw badRequest("graphic_capture_too_small", `${sizes(blurred)}. ${sharper}`);
-  for (const s of short) report(`soft-picture:${s.path}`, `${sizes([s])}, so it looks a little soft there. Where a sharper one can be had: ${sharper[0]!.toLowerCase()}${sharper.slice(1)}`);
+  if (blurred.length) throw badRequest("graphic_capture_too_small", `${sizes(blurred)}. ${sharper} A wider crop or a smaller place needs fewer.`);
+  for (const s of short) report(`soft-picture:${s.path}`, `${sizes([s])}, so it looks a little soft there. ${sharper}`);
 }
 
 /**
@@ -1193,6 +1193,8 @@ interface PreparedProjectGraphic {
   duration: number;
   /** A design whose timing is fixed, at another length than it was made for: the part it sits still in stretches. */
   hold?: GraphicHold;
+  /** What the response says of that. */
+  stillFitted?: GraphicRenderResponse["stillFitted"];
   animationSeconds?: number;
   resolvedHtml: string;
   captures: string[];
@@ -1232,14 +1234,19 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
   if (design && input.html !== undefined) {
     throw badRequest("saved_graphic_design", "This graphic uses a saved design. Revise its fields or text. Supply a new custom page separately without basedOn.");
   }
-  const originalSeconds = previous?.animationSeconds ?? based?.media.duration ?? previous?.duration;
-  if (o.retime && (!based || !originalSeconds || !o.duration || input.html !== undefined)) {
+  // The design a revision was drawn from, as long as the style still has it.
+  const guide = design && !fromStyle ? ctx.repos.styleGuides.get(design.styleGuideId) : undefined;
+  const saved = fromStyle?.graphic ?? (guide && styleGuideDesign(guide, design!.graphicId));
+  /** How long the design runs by its own clock, where one drawn at another length keeps its way in and out. */
+  const made = saved?.hold && saved.html && !readsItsLength(saved.html) ? saved.duration : undefined;
+  const originalSeconds = previous?.animationSeconds ?? made ?? based?.media.duration ?? previous?.duration;
+  if (o.retime === "stretch" && (!based || !originalSeconds || !o.duration || input.html !== undefined)) {
     throw badRequest("graphic_retime", "Stretch needs basedOn and duration without a replacement page.");
   }
-  const animationSeconds = o.retime ? originalSeconds : undefined;
+  const animationSeconds = o.retime === "stretch" ? originalSeconds : undefined;
   const minCustomFps = Math.min(24, project.settings.fps);
   const lowCustomFps = !design && o.fps !== undefined && o.fps < minCustomFps - 1e-6;
-  const fps = o.retime || design || lowCustomFps ? project.settings.fps : o.fps ?? project.settings.fps;
+  const fps = o.retime === "stretch" || design || lowCustomFps ? project.settings.fps : o.fps ?? project.settings.fps;
   const notices = design && o.fps !== undefined && o.fps !== fps
     ? [`Kept the saved design's motion at the project's ${fps} fps instead of ${o.fps} fps.`]
     : lowCustomFps
@@ -1262,9 +1269,6 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
   const duration = o.duration ?? fromStyle?.graphic.duration ?? based?.media.duration ?? based?.media.graphic?.duration;
   if (!duration) throw badRequest("missing_duration", "Say how many seconds the graphic lasts.");
 
-  // The design a revision was drawn from, as long as the style still has it.
-  const guide = design && !fromStyle ? ctx.repos.styleGuides.get(design.styleGuideId) : undefined;
-  const saved = fromStyle?.graphic ?? (guide && styleGuideDesign(guide, design!.graphicId));
   let resolvedHtml: string;
   let captures: string[] = [];
   if (input.html !== undefined) {
@@ -1311,10 +1315,11 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
   } else {
     throw badRequest("missing_page", "Send the graphic's page as html, or pass styleGuideId and graphicId to instantiate a saved style graphic.");
   }
-  // A revision keeps the timing of the design it was drawn from, unless the whole animation is to stretch.
-  const hold = !animationSeconds && saved?.hold && saved.duration && saved.html && !readsItsLength(saved.html) && Math.abs(saved.duration - duration) > 1 / fps
-    ? { ...saved.hold, made: saved.duration } : undefined;
-  return { input, based, fromStyle, previous, design, fps, notices, width, height, outputScale, scale, duration, animationSeconds, ...(hold && { hold }), resolvedHtml, captures };
+  // A revision keeps the timing of the design it was drawn from, unless it is asked to play another way.
+  const hold = !o.retime && made && Math.abs(made - duration) > 1 / fps ? { ...saved!.hold!, made } : undefined;
+  const moves = hold && hold.start + hold.made - hold.end;
+  const stillFitted = hold && { made: hold.made, ...(moves! > duration && { pace: round2(moves! / duration) }) };
+  return { input, based, fromStyle, previous, design, fps, notices, width, height, outputScale, scale, duration, animationSeconds, ...(hold && { hold, stillFitted }), resolvedHtml, captures };
 }
 
 function executePreparedGraphic(
@@ -1326,7 +1331,7 @@ function executePreparedGraphic(
   signal: AbortSignal,
   hooks?: GraphicExecutionHooks,
 ): Promise<GraphicRenderResponse> {
-  const { input, based, fromStyle, previous, design, fps, notices, width, height, outputScale, scale, duration, hold, resolvedHtml, captures } = prepared;
+  const { input, based, fromStyle, previous, design, fps, notices, width, height, outputScale, scale, duration, hold, stillFitted, resolvedHtml, captures } = prepared;
   const o = input.options;
   return graphicLane(ctx).run(signal, async () => {
     checkAttempt();
@@ -1382,7 +1387,7 @@ function executePreparedGraphic(
               ],
               checks, ...(!text && { textUnread: ["height" as const] }), ...(existing.graphic.highlights && { highlights: existing.graphic.highlights }), ...(o.keepClear && { keepClear: o.keepClear }),
               ...(checkAt !== undefined && { checkAt, checkVersion }),
-              width, height, fps, duration,
+              width, height, fps, duration, ...(stillFitted && { stillFitted }),
               renderMs: 0,
               reused: true,
               ...(input.previewOnly ? { previewOnly: true as const } : { media: existing, source: existingPage }),
@@ -1456,7 +1461,7 @@ function executePreparedGraphic(
       notices.push(...readabilityWarnings);
       const textUnread = drawn.missingFonts.length ? [] : [...(!text && (own.size > 0 || pictured) ? ["height" as const] : []), ...(sliced.unread ? ["pictures" as const] : [])];
       const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: [...notices, ...timingNotices, ...drawn.problems], checks, ...(textUnread.length && { textUnread }), ...(sliced.highlights && { highlights: sliced.highlights }), ...(o.keepClear && { keepClear: o.keepClear }), ...(checkAt !== undefined && { checkAt, checkVersion }),
-        width, height, fps, duration, renderMs: drawn.elapsedMs };
+        width, height, fps, duration, ...(stillFitted && { stillFitted }), renderMs: drawn.elapsedMs };
       const drawnLine = `task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} ${duration}s ${width}x${height}${scale !== 1 ? ` drawn-at=${Math.round(width * scale)}x${Math.round(height * scale)}` : ""}@${fps} format=${format} drawn in ${humanDuration(drawn.elapsedMs)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}${drawn.problems.length ? ` problems=${drawn.problems.length}` : ""}`;
       if (input.previewOnly) {
         const layout = drawn.format === "checks" ? drawn.layout : undefined;

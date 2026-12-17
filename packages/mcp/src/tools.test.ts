@@ -188,10 +188,9 @@ it("says whether each passage read aloud is on the finished picture, and carries
     expect(looked.flat().length).toBeGreaterThanOrEqual(3);
     // The post was open to the end, and the screen was on picture for the first five seconds only.
     expect(seen.pages).toEqual([{ mediaId: "scr", open: [[0, 14]], away: [[5, 14]] }, { mediaId: "scr", page: "social.example.com/post/17", open: [[14, 40]], away: [[14, 40]] }]);
-    // The list a visual pass plans from says how to check them once their pictures are in.
     mock.state.timeline.tracks[1]!.clips = [makeMediaClip("scr", 0, 40, 0, { id: "s1" })];
     const plan = JSON.parse(textOf(await ok(c, "screen_reading", {})));
-    expect(plan).toMatchObject({ readings: 1, onceShown: expect.stringContaining("`finished: true`") });
+    expect(plan).toMatchObject({ readings: 1 });
     expect(plan.pages).toEqual([{ mediaId: "scr", open: [[0, 14]] }, { mediaId: "scr", page: "social.example.com/post/17", open: [[14, 40]] }]);
     expect(JSON.parse(textOf(await ok(c, "screen_reading", { offset: 1 })))).not.toHaveProperty("pages");
   } finally { await c.close(); }
@@ -450,6 +449,13 @@ describe("timeline_framing", () => {
       expect((passage[2]! / 100 - left) / (right - left)).toBeLessThan(0.78);
       expect(previewed.framings[0]!.frame[0]! / 100).toBeCloseTo(left, 2);
       expect(previewed.framings[0]!.frame[2]! / 100).toBeCloseTo(right, 2);
+      // Wider than the tightest it was asked for, and it says by how much.
+      expect(previewed.framings[0]).toMatchObject({ wider: expect.any(Number) });
+      // Without the page's text to go by it is the tightest, and says that can change.
+      mock.state.extra = (req, res) => req.method === "GET" && req.path === "/projects/prj_test/media/scr/screen-text" ? reply(res, { from: 0, to: 1, readSeconds: 0, done: false, spans: [] }) : other?.(req, res) ?? false;
+      const early = JSON.parse(((await ok(c, "timeline_framing", { ...page, preview: true })).content[0] as { text: string }).text) as { framings: object[]; textUnread: string };
+      expect(early.framings[0]).not.toHaveProperty("wider");
+      expect(early.textUnread).toContain("can place one that has a picture over it a little wider");
     } finally { await c.close(); }
   });
 
@@ -2571,8 +2577,10 @@ describe("watch_video and watch", () => {
       // A clip is asked for smaller only where its ordinary size would take more than its share of what the harness holds.
       mock.state.timeline = { ...emptyTimeline("prj_test"), version: "long" };
       mock.state.timeline.tracks = [{ id: "v", kind: "video", name: "Video", muted: false, hidden: false, clips: [makeMediaClip("m2", 0, 2100, 0)] }];
-      await ok(c, "watch_video", { version: "long", from: 0, to: 120 });
+      expect(edited).not.toHaveProperty("quality");
+      const small = JSON.parse(textOf(await ok(c, "watch_video", { version: "long", from: 0, to: 120 })));
       expect(sent("/projects/prj_test/watch-clip").at(-1)!.body).toEqual({ version: "long", from: 0, to: 120, mostBytes: 720_000 });
+      expect(small.quality).toContain("Made smaller than usual");
       // Half an hour a clip, as it plays.
       expect(textOf(await call(c, "watch_video", { mediaId: "m2", from: 0, to: 1900 }))).toBe("Choose a stretch that plays for up to 30 minutes: 0–1900 plays for 31.7.");
       expect(textOf(await call(c, "watch_video", { mediaId: "m2", from: 0, to: 600, slow: 4 }))).toBe("Choose a stretch that plays for up to 30 minutes: 0–600 slowed 4 times plays for 40.0.");

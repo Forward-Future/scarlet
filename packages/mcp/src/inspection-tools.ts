@@ -662,6 +662,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       return json({ watch: file, ...receipt, clock: clip.clock, ...(clip.clock === "source" ? { mediaId: clip.id } : { version: clip.id, ...await reviewVersion(clip.id) }), from, to: +ends.toFixed(3), seconds: +(ends - from).toFixed(2),
         ...(ends < to - 0.05 && { ends: `${clip.clock === "edit" ? "The edit" : "The recording"} ends at ${+ends.toFixed(2)} s.` }),
         ...(clip.slow > 1 && { slow: clip.slow, plays }),
+        ...(mostBytes && { quality: "Made smaller than usual, to fit what is left of the sound and video this conversation can hold: its fine detail is softer than the video's own." }),
         ...(!passage.audio && { sound: !listen ? "Audio playback is unavailable." : clip.slow > 1 ? "A slowed clip has no sound." : "This recording has no sound." }),
         ...(clip.clock === "edit" && task?.kind !== "watch_review_check" && task?.kind !== "listen_check" && { next: AFTER_WATCH }),
         how: "Open this MP4 with your own file viewer to watch it" + (passage.audio ? ", picture and sound." : ".") + (clip.labelled

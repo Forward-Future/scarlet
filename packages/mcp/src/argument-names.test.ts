@@ -29,7 +29,7 @@ describe("arguments named another way", () => {
     ["an idea said another way, which waits for the editor", propose, { description: "Cut it", intent: "suggested" }, { description: "Cut it", intent: "suggestion" }, "Its intent was read as suggestion."],
     ["an idea with its reason", propose, { intent: "Suggestion: tighten the intro" }, { description: "Suggestion: tighten the intro", intent: "suggestion" }, "Read intent as description. Its intent was read as suggestion."],
     ["one of several options", propose, { description: "B", intent: "option B" }, { description: "B", intent: "alternative" }, "Its intent was read as alternative."],
-    ["what the save does, put in its intent", propose, { description: "Cut it", intent: "frame" }, { description: "Cut it", intent: "requested" }, "Its intent was read as requested."],
+    ["what was asked for, said another way", propose, { description: "Cut it", intent: "requested by the editor" }, { description: "Cut it", intent: "requested" }, "Its intent was read as requested."],
     ["a stretch for ripple cuts", propose, { description: "x", intent: "requested", ops: [{ op: "rippleDelete" }], start: 2, end: 9 },
       { description: "x", intent: "requested", ops: [{ op: "rippleDelete" }], range: { start: 2, end: 9 } }, "Read start and end as range."],
     ["a progress note's words", z.object({ text: z.string().min(1), stage: z.string().optional() }), { message: "Placed the posts", stage: "Visuals" }, { text: "Placed the posts", stage: "Visuals" }, "Read message as text."],
@@ -45,6 +45,14 @@ describe("arguments named another way", () => {
     const { args, note } = readArguments("timeline_propose", propose, { description: "x", intent: "requested", ops: [{ op: "updateClip" }], start: 2, end: 9 });
     expect(args).not.toHaveProperty("range");
     expect(note).toMatch(/^timeline_propose has no start and end, so those were left out\./);
+  });
+
+  it.each([
+    ["what the save does", { description: "Cut it", intent: "frame" }],
+    ["a sentence that may mean it waits for the editor", { intent: "Moved the sponsor, as an alternative to the first place" }],
+    ["a sentence beside a description", { description: "Cut it", intent: "Moved the sponsor to the midpoint" }],
+  ])("leaves an intent that is %s for the model to say again", (_name, given) => {
+    expect(readArguments("timeline_propose", propose, given)).toEqual({ args: given });
   });
 
   it("reads the id a tool needs", () => {
@@ -86,8 +94,14 @@ describe("arguments named another way", () => {
     expect(readArguments("timeline_transcript", transcript, { from: 1, includeAudio: false })).not.toHaveProperty("note");
   });
 
-  it("reads a kind said another way", () => {
-    expect(readArguments("timeline_propose", propose, { description: "x", intent: "requested", timelineEdits: [{ kind: "framing", label: "a" }] }).args.timelineEdits).toEqual([{ kind: "reframe", label: "a" }]);
+  it("reads a kind said another way and says so, and never a decision", () => {
+    const { args, note } = readArguments("timeline_propose", propose, { description: "x", intent: "requested", timelineEdits: [{ kind: "framing", label: "a" }] });
+    expect(args.timelineEdits).toEqual([{ kind: "reframe", label: "a" }]);
+    expect(note).toBe("Read timelineEdits[].kind “framing” as reframe.");
+    const cuts = z.object({ cuts: z.array(z.object({ kind: z.enum(["pause", "retake"]), decision: z.enum(["cut", "keep", "review"]) })) });
+    const given = { cuts: [{ kind: "retake", decision: "retake" }] };
+    expect(readArguments("dialogue_apply_cuts", cuts, given)).toEqual({ args: given });
+    expect(readArguments("dialogue_apply_cuts", cuts, { cuts: [{ kind: "silence", decision: "cut" }] })).toEqual({ args: { cuts: [{ kind: "pause", decision: "cut" }] }, note: "Read cuts[].kind “silence” as pause." });
   });
 
   // A save of the second full edit of 2026-12-15 went back whole for this.

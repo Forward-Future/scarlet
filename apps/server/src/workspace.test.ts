@@ -4334,13 +4334,13 @@ it("lists a word a listener heard break off in the finished edit until it is cut
   const settled = appendTaskEvent(ctx, handOff, { type: "log", text: "", data: { kind: "repeat_kept", version, ids: [found.slips[0].id], decisions: [] } });
   expect((await check({})).slips).toBeUndefined();
   ctx.db.prepare("DELETE FROM task_events WHERE id = ?").run(settled.id);
-  // Kept by a pass that can hear and never listened there: it stays kept, and the pass and the final review are told.
+  // Kept by a pass that can hear and never listened there: it stays kept, and the pass and the final review are shown it.
   const kept = await check({ listenSeconds: 60, keep: [{ id: found.slips[0].id, reason: "He says it for effect." }] });
   expect(kept.slips).toBeUndefined();
   expect(kept.remaining).toBe(first.remaining);
   expect(kept.keptUnheard).toEqual([{ id: found.slips[0].id, at: 3.5, heard: found.slips[0].heard }]);
   const slipsLeft = () => ctx.repos.tasks.get(pass.id)!.repeatAudit!.left?.filter(l => l.kind === "slip") ?? [];
-  expect(slipsLeft()).toMatchObject([{ id: found.slips[0].id, what: expect.stringContaining("kept without hearing it") }]);
+  expect(slipsLeft()).toMatchObject([{ id: found.slips[0].id, kept: true, what: expect.stringContaining("kept without hearing it") }]);
   // Once it has heard the edit play there, the keep is its own decision. A run that can't hear is never told.
   appendTaskEvent(ctx, ctx.repos.tasks.get(pass.id)!, { type: "log", text: "", data: { kind: "edit_heard", confirmed: true, version, from: 1, to: 6 } });
   const again = await check({ listenSeconds: 60, keep: [{ id: found.slips[0].id, reason: "He says it for effect." }] });

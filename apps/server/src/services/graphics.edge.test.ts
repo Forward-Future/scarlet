@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createProject, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
+import { StyleGuideRecord } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { storeVersion } from "./timeline.js";
@@ -601,6 +602,29 @@ describe("drawing a graphic", () => {
     // Written in the video's shape, it is drawn whole.
     expect(await size("<style>body { width: 1280px; height: 720px }</style>")).toEqual([1280, 720, ["Drew the page at the 1280×720 it sets out for itself."]]);
     expect(await size("<p>The page</p>", { width: 800, height: 600 })).toEqual([800, 600, []]);
+  });
+
+  it("stretches a saved design only where it sits still, says so, and plays it another way when asked", async () => {
+    missingFont();
+    const { ctx } = workspace, at = new Date().toISOString();
+    ctx.repos.styleGuides.put(StyleGuideRecord.parse({ id: "sg_house", name: "house", description: "", instructions: "", assets: [], createdAt: at, updatedAt: at, createdBy: { type: "human", name: "Editor" },
+      graphics: [{ id: "gfx_card", name: "Card", kind: "graphic", html: "<h1>{{title}}</h1>", editableText: true, usageRule: "", duration: 8, hold: { start: 1, end: 7 } }] }));
+    const asked = () => drawing.renderGraphic.mock.calls.at(-1)![0] as { hold?: object; clockScale?: number };
+    const card = (options: object) => draw({ html: undefined, options: { styleGuideId: "sg_house", graphicId: "gfx_card", fields: { title: "Hi" }, ...options } } as never);
+    expect(await card({ duration: 16 })).toMatchObject({ duration: 16, stillFitted: { made: 8 } });
+    expect(asked()).toMatchObject({ hold: { start: 1, end: 7, made: 8 } });
+    // Its way in and out take two seconds between them, so in one they play twice as fast.
+    expect((await card({ duration: 1 })).stillFitted).toEqual({ made: 8, pace: 2 });
+    expect(await card({ duration: 8 })).not.toHaveProperty("stillFitted");
+    expect(await card({ duration: 16, retime: "keep" })).not.toHaveProperty("stillFitted");
+    expect(asked()).not.toHaveProperty("hold");
+    // One drawn longer that way still runs by its design's own eight seconds, which is what a stretch scales.
+    mkdirSync(join(ctx.paths.graphics(project.id), "gfx_long"), { recursive: true });
+    writeFileSync(join(ctx.paths.graphics(project.id), "gfx_long", "index.html"), "<h1>Hi</h1>");
+    ctx.repos.projects.putMedia(project.id, { id: "long", name: "Card.mov", path: "card.mov", kind: "graphic", duration: 16, graphic: { source: "graphics/gfx_long/index.html", styleGuideId: "sg_house", graphicId: "gfx_card" } } as never, "ready");
+    expect(await draw({ html: undefined, options: { basedOn: "long", duration: 4, retime: "stretch" } })).not.toHaveProperty("stillFitted");
+    expect(asked().clockScale).toBe(2);
+    expect((await draw({ html: undefined, options: { basedOn: "long", duration: 12 } })).stillFitted).toEqual({ made: 8 });
   });
 
   it("measures the opaque area and both animated edges of full-screen graphics and overlays", async () => {

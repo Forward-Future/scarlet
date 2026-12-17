@@ -611,6 +611,20 @@ it.each(["balanced", "more"] as const)("sends every unresolved closing measureme
   expect(reviewNotes()).toEqual([]);
 });
 
+it.each([false, true])("shows the review a word the pass kept unheard, and does nothing about it unless the review reports it (reported: %s)", reported => {
+  const { task } = setupEditWithWatch("none");
+  const slip: ClosingLeftover = { id: "slip-1", kind: "slip", start: 20, end: 20.4, what: "A word breaks off, kept without hearing it: “All— the”", kept: true };
+  leaveFindings(task, [slip, LEFT[1]!]);
+  done(task, "Done");
+  const [check] = checks();
+  expect(watchReviewCheckContext(app.ctx, check!).final!.closingCheckLeft).toEqual([slip, LEFT[1]]);
+  expect(taskPrompt(app.ctx, check!).systemPrompt).toContain("it stays unless you report it");
+  const report = { start: 20, end: 20.4, check: "“All” breaks off." };
+  done(check!, JSON.stringify(reported ? [{ left: slip.id, ...report }] : []));
+  expect(repairFindings()).toEqual([...reported ? [report] : [], { start: 30, end: 33, check: LEFT[1]!.what, unverified: true }]);
+  expect(reviewNotes()).toEqual([]);
+});
+
 it("sends reported defects and omitted measurements to the same repair with their verification status", () => {
   const { task, graphicChange } = setupEditWithWatch("none");
   leaveFindings(task, LEFT);
@@ -693,7 +707,7 @@ it("tells the review which stretches are the editor's own saved shots, and the r
   const { ctx } = app, at = new Date().toISOString();
   const { task } = setupEditWithWatch("none");
   ctx.repos.styleGuides.put(StyleGuideRecord.parse({ id: "sg_house", name: "house", description: "", instructions: "", assets: [], createdAt: at, updatedAt: at, createdBy: { type: "human", name: "Editor" },
-    shots: [{ id: "shot_side", name: "Me beside a card", when: "", duration: 10, canvas: { width: 1920, height: 1080 }, createdAt: at, updatedAt: at,
+    shots: [{ id: "shot_side", name: "Me beside a card", when: "a post beside me", duration: 10, canvas: { width: 1920, height: 1080 }, createdAt: at, updatedAt: at,
       layers: [{ plays: "camera", transform: { x: -0.18, scale: 1.18 } }] }] }));
   const frame = (clipId: string, id: string) => ({ op: "updateClip" as const, clipId, patch: { transform: Transform.parse({ x: -0.18, scale: 1.18 }), shot: { id, layer: 0, recording: true } } });
   proposeChange(ctx, localUser(ctx), projectId, { taskId: task.id, intent: "requested", description: "Set the card shot", skipRender: true, ops: [
@@ -702,10 +716,11 @@ it("tells the review which stretches are the editor's own saved shots, and the r
     frame("side", "shot_side"), frame("side2", "shot_side"), frame("after", "shot_gone")] });
   done(task, "Done");
   const check = checks()[0]!, told = watchReviewCheckContext(ctx, check).final!;
-  expect(told.savedShots).toEqual([{ start: 10, end: 20, name: "Me beside a card" }]);
-  done(check, JSON.stringify([{ start: 12, end: 18, check: "The card is too tall and meets your mic." }, { start: 40, end: 41, check: "A word is cut off." }]));
-  expect(repairFindings()).toEqual([{ start: 12, end: 18, check: "The card is too tall and meets your mic.", savedShot: "Me beside a card" }, { start: 40, end: 41, check: "A word is cut off." }]);
-  expect(JSON.stringify(taskPrompt(ctx, reviewRepairs()[0]!))).toContain("fix what it shows");
+  expect(told.savedShots).toEqual([{ start: 10, end: 20, name: "Me beside a card", when: "a post beside me" }]);
+  // One that ends where the shot starts is about the picture before it.
+  done(check, JSON.stringify([{ start: 6, end: 10, check: "The page before it is blank." }, { start: 12, end: 18, check: "The card is too tall and meets your mic." }, { start: 40, end: 41, check: "A word is cut off." }]));
+  expect(repairFindings()).toEqual([{ start: 6, end: 10, check: "The page before it is blank." }, { start: 12, end: 18, check: "The card is too tall and meets your mic.", savedShot: "Me beside a card" }, { start: 40, end: 41, check: "A word is cut off." }]);
+  expect(JSON.stringify(taskPrompt(ctx, reviewRepairs()[0]!))).toContain("a fix changes what it shows");
 });
 
 it.each(["none", "first-cut"] as const)("reads the original picture rows, words and moves after a later save (dialogue: %s)", async dialogueOperation => {

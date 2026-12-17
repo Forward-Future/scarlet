@@ -26,9 +26,14 @@ const ENDS: readonly (readonly [string, string])[] = [["start", "end"], ["from",
 const STRETCHES = ["range", "sourceRange"];
 /** A save's `range` is only for ripple cuts across every track, so a stretch given beside anything else isn't one. */
 const cutsOnly = (args: Record<string, unknown>) => Array.isArray(args.ops) && args.ops.length > 0 && args.ops.every(op => isRecord(op) && op.op === "rippleDelete");
-/** What a save is, in words `intent` doesn't take. Anything else said there is what was asked for. */
-const INTENTS: readonly (readonly [string, RegExp])[] = [["suggestion", /^(?:suggest|propos|preview|idea|recommend|optional\b)/i], ["alternative", /^(?:alternat|option\b|options\b|variant|variation)/i]];
-/** A value said another way, where the parameter takes only certain words. */
+/**
+ * What a save is, in words `intent` doesn't take. Whether the editor asked for it is the model's to say, so words that
+ * say neither are refused, as they were: only a sentence about the edit, put there instead of in `description`, is one
+ * that was asked for.
+ */
+const INTENTS: readonly (readonly [string, RegExp])[] = [["requested", /^(?:request|asked)/i], ["suggestion", /^(?:suggest|propos|idea|recommend|optional\b)/i], ["alternative", /^(?:alternat|options?\b|variant|variation)/i]];
+const MAYBE_WAITS = /suggest|propos|idea|recommend|option|alternat|varia(?:nt|tion)/i;
+/** What a `kind` was called, and what the parameter calls it. */
 const SAID: Readonly<Record<string, string>> = { silence: "pause", note: "coaching", framing: "reframe", retake: "cut" };
 /** Words the editor reads on a card or beside the work. One a little too long for it sent a whole save back (44 times to 2026-12-14). */
 const SHOWN = new Set(["check", "label", "summary", "reason", "description", "stageResult"]);
@@ -69,8 +74,10 @@ interface Found {
   short: Set<string>;
   /** What a row left out, and what it was read from. */
   filled: Set<string>;
+  /** A kind called another name. */
+  said: Set<string>;
 }
-const empty = (): Found => ({ left: new Set(), short: new Set(), filled: new Set() });
+const empty = (): Found => ({ left: new Set(), short: new Set(), filled: new Set(), said: new Set() });
 
 /**
  * A list's item with what it needs from what it says: its stretch from two ends beside the rest, and its title from the
@@ -102,8 +109,11 @@ function reading(type: z.ZodTypeAny, value: unknown, found: Found, path = ""): u
       return shortened(value.trim(), most);
     }
     case "ZodEnum": {
-      const said = typeof value === "string" && !def.values!.includes(value) ? SAID[value] : undefined;
-      return said && def.values!.includes(said) ? said : value;
+      // Only what a thing is called. A decision said another way is the model's to say again: `decision: "retake"` was once read as a cut.
+      const said = typeof value === "string" && /(?:^|\.)kind$/.test(path) && !def.values!.includes(value) ? SAID[value] : undefined;
+      if (!said || !def.values!.includes(said)) return value;
+      found.said.add(`${path} “${value as string}” as ${said}`);
+      return said;
     }
     case "ZodArray": return Array.isArray(value) ? value.map(item => reading(def.type!, item, found, `${path}[]`)) : value;
     case "ZodUnion": {
@@ -180,14 +190,18 @@ export function readArguments(tool: string, parameters: z.ZodTypeAny, given: Rec
   // Every save in a request says whether it was asked for, and most were: leaving it out, or putting the description
   // there, sent a whole save back to be written again (22 times in the same edits).
   if (shape.intent && !shape.intent.safeParse(args.intent).success && (args.intent === undefined || typeof args.intent === "string")) {
-    const said = typeof args.intent === "string" ? args.intent.trim() : "", means = INTENTS.find(([, word]) => word.test(said))?.[0] ?? "requested";
-    if (said.includes(" ") && open("description")) take(["intent"], "description", said);
-    args.intent = means;
-    notes.push(`Its intent was read as ${means}.`);
+    const said = typeof args.intent === "string" ? args.intent.trim() : "", sentence = said.includes(" ") && open("description");
+    const means = INTENTS.find(([, word]) => word.test(said))?.[0] ?? (!said || sentence && !MAYBE_WAITS.test(said) ? "requested" : undefined);
+    if (means) {
+      if (sentence) take(["intent"], "description", said);
+      args.intent = means;
+      notes.push(`Its intent was read as ${means}.`);
+    }
   }
   if (took.length) notes.unshift(`Read ${list(took)}.`);
 
-  const found = empty(), read = reading(parameters, args, found) as Record<string, unknown>, { left, short, filled } = found;
+  const found = empty(), read = reading(parameters, args, found) as Record<string, unknown>, { left, short, filled, said } = found;
+  if (said.size) notes.push(`Read ${list([...said])}.`);
   if (filled.size) notes.push(`Took ${list([...filled])}.`);
   if (short.size) notes.push(`Shortened ${list([...short])}: that is what there is room for.`);
   if (left.size) notes.push(`${tool} has no ${list([...left])}, so ${left.size > 1 ? "those were" : "that was"} left out.` +

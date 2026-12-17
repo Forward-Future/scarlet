@@ -502,6 +502,8 @@ export interface PlaceShotOptions {
   moveIn?: boolean; moveOut?: boolean;
   /** Lay the shot with only the pictures given, to look at it before the rest are drawn. */
   withoutPictures?: boolean;
+  /** Lay it with a picture's place left empty where nothing is given for it and nothing is there. */
+  emptyPlaces?: boolean;
   /** A page is about to take the screen recording's place (`drawnPageAt`), so the shot doesn't need the recording there. */
   drawsPage?: boolean;
   /** Clips the same save has just put on the timeline: with no pictures given, they are the ones meant. */
@@ -546,6 +548,10 @@ export interface PlacedShot {
   shared: Array<{ mediaId: string; from: number }>;
   /** Pictures given that the shot has no place for, and its own parts this stretch is too short to show. */
   noPlace: string[]; noTime: string[];
+  /** The shot's own pictures left empty, when the lay allows it (`emptyPlaces`). */
+  empty: string[];
+  /** How many times as fast its moves play, where the stretch is too short for them. */
+  faster?: number;
   /** Where each of this moment's pictures lands, where the saved one did, and the sides of the video it runs past, as a taller page than the shot's does. */
   landed: Array<{ mediaId: string; box: ShotBox; saved?: ShotBox; past: Array<"left" | "top" | "right" | "bottom"> }>;
 }
@@ -762,10 +768,12 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
   if (!moves.end && shot.layers.some(l => l.keys?.some(k => k.from === "end" && k.time > 0))) cuts.push("out");
 
   type Placed = { keys: PoseKey[]; settled: Pose; saved: { keys: PoseKey[]; settled: Pose; source: Size }; mediaId: string; pieces: MediaClip[]; shown: Map<string, ShotBox>; trackIndex: () => number };
+  let squeezed = 1;
   const lengthened = (keys: readonly ShotKey[]): number[] => {
     // A shot too short for its moves plays both faster by the same share, and never past one another.
     const inFor = Math.max(0, ...keys.filter(k => k.from === "start").map(k => k.time)), outFor = Math.max(0, ...keys.filter(k => k.from === "end").map(k => k.time));
     const squeeze = Math.min(1, (to - from) / Math.max(1e-6, inFor + outFor));
+    squeezed = Math.min(squeezed, squeeze);
     return keys.map(k => k.from === "start" ? from + k.time * squeeze : to - k.time * squeeze);
   };
   /** The keys of a layer this lay plays, each with where it falls on the timeline. */
@@ -941,7 +949,7 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
     return found;
   };
 
-  const lengths: PlacedShot["lengths"] = [], landed: PlacedShot["landed"] = [], shared: PlacedShot["shared"] = [], noTime: string[] = [];
+  const lengths: PlacedShot["lengths"] = [], landed: PlacedShot["landed"] = [], shared: PlacedShot["shared"] = [], noTime: string[] = [], empty: string[] = [];
   /** The layers bottom first, a page just over the recording whose place it takes. */
   const order = shot.layers.flatMap((layer, i) => [{ layer, i, level: i }, ...(paged && i === stand ? [{ layer: pageLayer!, i, level: i + 0.5 }] : [])]);
   order.forEach(({ layer, i, level }) => {
@@ -1063,14 +1071,15 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
       const ownEnd = last && asset && asset.kind !== "image" && last.sourceOut < (asset.duration || asset.graphic?.duration || 0) - frame * 2;
       if (last && (ownEnd || end - start - lasts! > frame * 2)) lengths.push({ mediaId: last.mediaId, lasts: r4(ownEnd ? asset.duration || asset.graphic!.duration! : lasts!), place: r4(end - start) });
     }
-    if (!ids.length) throw new Error(`“${shot.name}” shows a picture (${label}). Draw it with graphic_render and give its mediaId in \`pictures\`.`);
+    if (!ids.length && opts.emptyPlaces) { empty.push(label); return; }
+    if (!ids.length) throw new Error(`“${shot.name}” shows a picture (${label}). Draw it with graphic_render and give its mediaId in \`pictures\`, or pass withoutVisual: true where its place is meant to be empty.`);
     placed.set(level, { name: label, plays: "picture", trackId, clipIds: ids });
     ids.forEach(id => own.add(id));
   });
 
   const alsoOver = layersOf(made).filter(l => l.track > lowest() && !own.has(l.clip.id) && during(l.clip, from, to) && !partTracks.has(made.tracks[l.track]!.id))
     .map(l => ({ clipId: l.clip.id, ...(l.clip.kind === "media" && { mediaId: l.clip.mediaId }), from: r4(Math.max(from, l.clip.timelineIn)), to: r4(Math.min(to, clipEnd(l.clip))) }));
-  return { ops, timeline: made, from: r4(from), to: r4(to), layers: [...placed].sort(([a], [b]) => a - b).map(([, layer]) => layer), cuts, replaced, ...(fitted && { fitted }), alsoOver, lengths, landed, shared, noPlace: spare.map(p => p.mediaId), noTime };
+  return { ops, timeline: made, from: r4(from), to: r4(to), layers: [...placed].sort(([a], [b]) => a - b).map(([, layer]) => layer), cuts, replaced, ...(fitted && { fitted }), alsoOver, lengths, landed, shared, noPlace: spare.map(p => p.mediaId), noTime, empty, ...(squeezed < 0.99 && { faster: Math.round(10 / squeezed) / 10 }) };
 }
 
 /** What tells whether a video still has a look: its recordings where they settled, and how its pictures sat beside them. A page is only there or not: which part of it shows isn't the look. */

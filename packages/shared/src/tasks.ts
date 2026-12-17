@@ -114,6 +114,8 @@ export const ClosingLeftover = z.object({
   start: z.number().finite().nonnegative(),
   end: z.number().finite().nonnegative(),
   what: z.string().min(1).max(400),
+  /** The pass kept it with its reason. The final review is shown it, and only what that review reports of it goes further. */
+  kept: z.literal(true).optional(),
 });
 export type ClosingLeftover = z.infer<typeof ClosingLeftover>;
 

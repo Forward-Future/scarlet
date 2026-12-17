@@ -674,6 +674,15 @@ describe("saying each thing once", () => {
     }
   });
 
+  it("has a run offer to keep a look unless the editor turned Learnings off", () => {
+    for (const progressStages of [true, false]) {
+      const told = (offersLooks?: boolean) => buildPromptParts({ project: "", skills: [], task, progressStages, offersLooks }).systemPrompt;
+      expect(told()).toContain("offer to keep it: `offerShot`");
+      expect(told(true)).toBe(told());
+      expect(told(false)).not.toContain("offerShot");
+    }
+  });
+
   it("directs questions and export offers to the main request and keeps unavailable controls out of hand-offs", () => {
     const context = { project: "", skills: [], task };
     const staged = buildPromptParts({ ...context, progressStages: true }).systemPrompt;
@@ -780,17 +789,17 @@ describe("saying each thing once", () => {
   });
 
   it("tells a review and a repair that a saved shot's layout is the editor's, only where one plays", () => {
-    const shots = [{ start: 727.5, end: 741.6, name: "Me beside a card" }];
+    const shots = [{ start: 727.5, end: 741.6, name: "Me beside a card", when: "a post beside me" }];
     const final = { scope: [{ start: 700, end: 800 }], joins: [], madeByRequest: [], closingCheckLeft: [], skills: [], styles: [], editorNotes: [], graphics: [], recordings: [] };
     const told = (extra: object) => buildSystemPrompt({ project: "", skills: [], watchReviewCheck: { asked: "Do the visuals", version: "v1", duration: 900, watches: [], appliedEdits: [], todos: [], final: { ...final, ...extra } } });
     // The check after a repair is as easily drawn to a layout as the review before it.
     for (const extra of [{}, { verifyPictures: true as const }]) {
-      expect(told({ ...extra, savedShots: shots })).toMatch(/`savedShots` are stretches[^]*showing less in it is the fix[^]*"name":"Me beside a card"/);
+      expect(told({ ...extra, savedShots: shots })).toMatch(/`savedShots` are stretches[^]*their size, and how they arrive and leave are the editor's own decision\. Using one at that moment was the editing model's[^]*"when":"a post beside me"/);
       expect(told(extra)).not.toContain("savedShots");
     }
     const repair = (savedShot?: string) => buildSystemPrompt({ project: "", skills: [], task: { ...task, context: { reviewRepair: { reviewId: "r", version: "v1", asked: "Do the visuals", answers: [],
       findings: [{ start: 730, end: 740, check: "The card meets your mic.", ...(savedShot && { savedShot }) }] } } } });
-    expect(repair("Me beside a card")).toContain("draw it again with graphic_render `shot`, showing less, and lay the shot over the same stretch again");
+    expect(repair("Me beside a card")).toContain("so a fix changes what it shows, or lays that moment another way");
     expect(repair()).not.toContain("savedShot");
   });
 

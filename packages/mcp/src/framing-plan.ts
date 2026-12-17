@@ -31,7 +31,7 @@ export const FramingEaseSchema = z.union([
 
 export const FramingEntrySchema = z.object({
   at: z.number().finite().nonnegative().describe("Timeline seconds where the picture starts moving to this frame"),
-  show: percentBox.describe("[left, top, right, bottom] in percent of the source. The frame fits this area tightly. Include the surroundings you want visible. Under a camera inset, give only what has to stay clear of it, such as a page's text column for the height you want seen: the frame puts that beside or above the inset. For a specific crop, give the entire viewport in the target aspect ratio and omit align: it is used as given, with the inset over it."),
+  show: percentBox.describe("[left, top, right, bottom] in percent of the source. The frame fits this area tightly. Include the surroundings you want visible. Under a camera inset, give only what has to stay clear of it, such as a page's text column for the height you want seen: the frame puts that beside or above the inset, wide enough to keep the lines above and below it clear too. For a specific crop, give the entire viewport in the target aspect ratio and omit align: it is used as given, with the inset over it."),
   within: percentBox.optional().describe("The area the frame may show, in the same units"),
   region: percentBox.optional().describe("Optional canvas region [left, top, right, bottom] in percent of the video this picture fills (e.g. [66.7, 0, 100, 100] for a right 1/3 column or [0, 0, 66.7, 100] for a left 2/3 panel). Whole video [0, 0, 100, 100] when omitted."),
   align: z.enum(ALIGNMENTS).optional().describe("Place `show` in the left or right half, or center it (default). Side alignment can increase the zoom and crop the bottom of `show` to fill the frame. Compare the graphic’s solid pixels against the framed subject with graphic_render keepClear."),
@@ -247,13 +247,14 @@ export async function computeFramingPlan(
     }
   }
 
-  // The text on the page decides which side of an inset a frame leaves clear, and which corner is.
+  // The text on the page decides which side of an inset a frame leaves clear, and which corner is. Placed before it is
+  // read, the same framing would come out another way the next time.
   const wantsClear = framings.some(f => f.inset === "clear");
   lines = await Promise.all(plan.frames.map(async (f, i) => {
     if (f.notOnPicture || !(opts.readText || f.covers.length || framings[i]!.inset === "clear")) return undefined;
     try {
       const read = await deps.client.get<{ done: boolean; spans: Array<{ text: string; box: [number, number, number, number] }> }>(
-        `/projects/${encodeURIComponent(deps.projectId)}/media/${encodeURIComponent(mediaId)}/screen-text?from=${f.sourceTime}&to=${f.sourceTime + 1}&wait=${framings[i]!.inset === "clear" ? 20 : 2}`);
+        `/projects/${encodeURIComponent(deps.projectId)}/media/${encodeURIComponent(mediaId)}/screen-text?from=${f.sourceTime}&to=${f.sourceTime + 1}&wait=${framings[i]!.inset === "clear" || f.covers.length ? 20 : 2}`);
       return read.done ? read.spans : undefined;
     } catch (err) {
       deps.unavailableOnce(`failed to read the screen text of ${mediaId} for framing`, err);

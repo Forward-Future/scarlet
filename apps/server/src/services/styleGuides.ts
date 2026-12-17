@@ -67,8 +67,8 @@ const PREVIEW_OUTPUT_WIDTH = 1280;
 
 const chrome = (ctx: Ctx) => findChrome(undefined, ctx.options.env ?? process.env);
 
-/** The stretches of a version laid from the editor's saved shots and still framed as they were saved, by the shot's name. */
-export function savedShotStretches(ctx: Ctx, timeline: Timeline): Array<{ start: number; end: number; name: string }> {
+/** The stretches of a version laid from the editor's saved shots and still framed as they were saved: the shot's name, and the kind of moment they keep it for. */
+export function savedShotStretches(ctx: Ctx, timeline: Timeline): Array<{ start: number; end: number; name: string; when?: string }> {
   const laid = timeline.tracks.flatMap(t => t.kind === "video" && !t.hidden ? t.clips.filter(c => c.enabled !== false && c.shot) : []);
   if (!laid.length) return [];
   // One the editor has since taken out of their styles isn't their choice any more.
@@ -76,7 +76,7 @@ export function savedShotStretches(ctx: Ctx, timeline: Timeline): Array<{ start:
     // Where the speaker still is as the shot has them. A shot without them is its page, which can be one drawn for the moment.
     const own = (plays: "camera" | "screen") => shot.layers.findIndex(l => l.plays === plays && !l.copy), layer = own("camera") < 0 ? own("screen") : own("camera");
     const ranges: TimeRange[] = laid.filter(c => c.shot!.id === shot.id && c.shot!.layer === layer).map(c => ({ start: c.timelineIn, end: clipEnd(c) }));
-    return mergeRanges(ranges, 0.05).map(({ start, end }) => ({ start, end, name: shot.name }));
+    return mergeRanges(ranges, 0.05).map(({ start, end }) => ({ start, end, name: shot.name, ...(shot.when && { when: shot.when }) }));
   }).sort((a, b) => a.start - b.start || a.end - b.end);
 }
 
@@ -1067,9 +1067,9 @@ export interface ResolvedPromptStyleGuide {
  * The styles a project editing request or hand-off works from:
  * 1. Those the editor named: picked in the message box (`context.styleGuideIds`) or typed as `@slug` in their own words.
  * 2. Otherwise the library's Default, after any an active skill names as `@slug`. A skill can name one for some videos
- *    only ("reviews use @matt-review"), which code can't tell, so the model gets both and goes by the skill's words.
+ *    only ("reviews use @reviews"), which code can't tell, so the model gets both and goes by the skill's words.
  *    Naming one once hid the Default, and a news video was given the look for reviews (2026-12-13).
- * A hand-off gets what its request has. Its brief is another model's words and picks nothing: "NOT @matt-review" in one
+ * A hand-off gets what its request has. Its brief is another model's words and picks nothing: "NOT @reviews" in one
  * gave the helper that very style (2026-12-13).
  */
 export function resolvePromptStyleGuides(ctx: Ctx, task: Task, activeSkills: readonly Skill[]): ResolvedPromptStyleGuide[] {

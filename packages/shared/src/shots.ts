@@ -63,5 +63,5 @@ export type AnswerShotOfferRequest = z.infer<typeof AnswerShotOfferRequest>;
 
 /** What keeping or offering a shot came to. `notes` says how it was read, so the caller can put a wrong guess right. */
 export interface SavedShotResult { shot: { id: string; name: string; when: string; layers: string[] }; styleGuide: { id: string; name: string }; replaced?: boolean; notes: string[] }
-/** `look` tells whether a later save changed what was offered. */
-export interface OfferedShotResult { offer: ShotOffer; look: ShotLook; layers: string[]; notes: string[] }
+/** `look` tells whether a later save changed what was offered. `dropped` names earlier offers of the request there was no more room for. */
+export interface OfferedShotResult { offer: ShotOffer; look: ShotLook; layers: string[]; notes: string[]; dropped?: string[] }

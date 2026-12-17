@@ -15,7 +15,7 @@
  * beside its stretches. A silent recording shown over the main picture is reported too, where the edit turns it on or
  * moves its edges.
  */
-import { SMALL_TEXT_PERCENT, textPercentFor } from "@scarlet/shared";
+import { SMALL_TEXT_PERCENT } from "@scarlet/shared";
 import { clipEnd, sourceToTimeline, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { pct1, round2 } from "./analysis.js";
 import { CORNERS, boxArea, boxInCorner, boxMeet, clipFramingKey, coverOnText, frameShown, pictureBox, type Box, type Corner } from "./framing.js";
@@ -251,7 +251,7 @@ const median = (values: number[]) => {
  * added or whose transform or keyframes it changed, with the clip either side of them.
  */
 export function framingReport(before: Timeline | null, after: Timeline, media: readonly MediaAsset[], canvas: Size,
-  readings: readonly ScreenReading[] = [], motion: readonly MotionSpan[] = [], beside?: BesideEvidence, smallTextUnder = textPercentFor(SMALL_TEXT_PERCENT, canvas)): FramedStretch[] {
+  readings: readonly ScreenReading[] = [], motion: readonly MotionSpan[] = [], beside?: BesideEvidence, smallTextUnder = SMALL_TEXT_PERCENT): FramedStretch[] {
   const was = new Map(before?.tracks.flatMap(t => t.clips.map(c => [c.id, c] as const)) ?? []);
   const assets = new Map(media.map(m => [m.id, m]));
   const size = (id: string): Size => ({ width: assets.get(id)?.width || canvas.width, height: assets.get(id)?.height || canvas.height });

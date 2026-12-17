@@ -36,7 +36,7 @@ export interface StillReading { version: string | undefined; status: "reading"; 
 /** Said with the first slips, and now and then after (`createExplained`). */
 const SLIPS_NEXT = "slips: a listener that hasn't read the transcript wrote down the finished edit word for word, and heard each of these words break off: a false start left in, a word cut short, or someone breaking off as people do when they talk. `at` is in timeline seconds; `source` is the word in its recording, or the space between the words either side when the transcript lacks it, and `word` its index there. The transcript joins a false start to the line said after it (“All— the major labs” reads “All the major labs”), so its words can't settle one: hear each as the edit plays it, then cut it, or keep it by its id with why.";
 /** Said with slips kept unheard, the same way. */
-const KEPT_UNHEARD_NEXT = "keptUnheard: you kept these without having heard the edit play them, and a listener heard each one break off. They stay kept. Hear each (source_audio over it, then playback_confirm), and cut it if the word breaks off; the final review listens to any left unheard.";
+const KEPT_UNHEARD_NEXT = "keptUnheard: you kept these without having heard the edit play them, and a listener heard each one break off. They stay kept. Hearing one as the edit plays it (source_audio over it, then playback_confirm) settles it, and the final review is shown any left unheard.";
 
 export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
   const { client, projectId, taskId, task, session, errors, proposePipeline, getPerception, waitLeft } = deps;

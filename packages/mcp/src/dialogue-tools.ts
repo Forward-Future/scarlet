@@ -332,10 +332,12 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
       // A keep named that way is still refused with the batch: what it keeps is what the other cuts must not reach.
       const unpaired = new Set<number>();
       const pairs = new Map<number, NonNullable<ReturnType<typeof checkedRepeats.get>>>();
+      const calledOtherwise: number[] = [];
       const cuts = requested.map(({ removeRepeat, ...given }, i) => {
         if (!removeRepeat) return given;
         // What goes is one of two deliveries, whatever the cut calls it: a stumble called "filler" turned eight cuts away (2026-12-15).
         const cut = { ...given, kind: "retake" as const };
+        if (given.kind !== "retake") calledOtherwise.push(i);
         const pair = checkedVersion() === tl.version ? checkedRepeats.get(removeRepeat.id) : undefined;
         const occurrence = pair?.occurrences[removeRepeat.occurrence];
         if (!occurrence && cut.decision !== "keep" && cut.picture !== "protect") {
@@ -433,7 +435,8 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
         data: { changeId: c.id, toVersion: c.toVersion, state: c.state } });
       // Applied cuts move the edit forward. A part that only stages cuts leaves it where it was.
       const { head, changes: savedChanges, onFrames, ...saved } = result;
-      const reported = { changes: receiptChanges(savedChanges), ...saved, ...(onFrames && { onFrames: receiptOnFrames(onFrames, framesExplained) }) };
+      const reported = { changes: receiptChanges(savedChanges), ...saved,
+        ...(calledOtherwise.length && { savedAsRetakes: { cuts: calledOtherwise, reason: "removeRepeat takes out one of two deliveries, which is a retake." } }), ...(onFrames && { onFrames: receiptOnFrames(onFrames, framesExplained) }) };
       if (onFrames) framesExplained = true;
       const continueFrom = head ?? result.changes.find(c => c.intent !== "suggestion")?.toVersion ?? tl.version;
       const decided = [...all, ...plan.kept, ...(result.editorDecided ?? [])];

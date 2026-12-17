@@ -154,7 +154,7 @@ export interface RepeatAuditResult {
   slips?: HeardSlip[];
   /** How many passages of the edit no listener has written down yet, and why. */
   slipsUnheard?: { passages: number; reason: string };
-  /** Slips this call kept though the run, which can hear, never heard the edit play them. They stay kept, and go to the final review. */
+  /** Slips this call kept though the run, which can hear, never heard the edit play them. They stay kept, and the final review is shown them. */
   keptUnheard?: Array<Pick<HeardSlip, "id" | "at" | "heard">>;
   /**
    * Joins that divide a sentence and that the pass has neither repaired nor kept, 25 from `offset`: a stray word, a
@@ -199,7 +199,7 @@ export interface RepeatAuditResult {
 }
 
 /**
- * Text whose usual line height is below this percent of a 16:9 video's height (about 27 px at 1080p) is listed by the
+ * Text whose usual line height is below this percent of the video's height (about 27 px at 1080p) is listed by the
  * closing check as `smallText` when it isn't given another bar. Matches what the shipped screen-framing skill says.
  */
 export const SMALL_TEXT_PERCENT = 2.5;

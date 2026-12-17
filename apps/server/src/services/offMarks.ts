@@ -202,7 +202,7 @@ export async function offMarkNotes(folder: string, marks: readonly Mark[], signa
       if (seen.has(key)) continue;
       seen.add(key);
       const next = moving ? undefined : goesOnTo(box, lines, marks.filter(m => m !== mark && m.path === mark.path).map(m => m.box));
-      if (next) open.push(`The highlight over ${quote(lettersUnder(box, lineUnder(box, lines)!.row), 60)} in ${basename(file)} stops with its line in the middle of a sentence, which goes on to a line with none: ${quote(next, 60)}. If the voice reads on, that line needs one too.`);
+      if (next) open.push(`The highlight over ${quote(lettersUnder(box, lineUnder(box, lines)!.row), 60)} in ${basename(file)} stops with its line in the middle of a sentence, which goes on to a line with none: ${quote(next, 60)}.`);
       if (!off) continue;
       if (off.out) {
         // Marks on several lines that end together were made for the column, and what the reader passed over, such as an emoji, can be meant.

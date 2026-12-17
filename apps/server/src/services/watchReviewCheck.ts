@@ -313,7 +313,8 @@ function inPictureScope<T extends { start: number; end?: number }>(items: T[], s
 function closingEvidence(ctx: Ctx, task: Task, project: Project, head: Timeline, scope: readonly TimeRange[],
   purpose: "review" | "fallback"): ClosingLeftover[] {
   const less = ctx.settings().checkIn === "less";
-  const fromAudit = closingLeftOn(ctx, task, head, project.settings.fps);
+  // What the pass kept is its decision: the review reads it as evidence, and Scarlet sends nothing on for it by itself.
+  const fromAudit = closingLeftOn(ctx, task, head, project.settings.fps).filter(l => purpose === "review" || !l.kept);
   const byTime = (a: ClosingLeftover, b: ClosingLeftover) => a.start - b.start;
   if (less) {
     // A framing hint can overlap an actual flash. Measure flashes independently and keep the stable id so

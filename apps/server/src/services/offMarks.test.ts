@@ -250,7 +250,7 @@ describe("offMarkNotes", () => {
       vi.spyOn(still, "stillText").mockResolvedValue({ width: 4000, height: 300, lines: [line("to solve problems related to"), line("cryptography.", 0.55)] });
       const on = (left: number, right: number, top = 0.5) => ({ path: "/key/page.png", width: 4000, height: 300, box: [left, top, right, top + 0.04] as [number, number, number, number] });
       const signal = AbortSignal.timeout(20_000), notesOn = async (...marks: Parameters<typeof offMarkNotes>[1]) => (await offMarkNotes(folder, marks, signal, lineReader({} as Ctx, signal))).notes;
-      const open = "The highlight over “to solve problems related to” in page.png stops with its line in the middle of a sentence, which goes on to a line with none: “cryptography.”. If the voice reads on, that line needs one too.";
+      const open = "The highlight over “to solve problems related to” in page.png stops with its line in the middle of a sentence, which goes on to a line with none: “cryptography.”.";
       expect(await notesOn(on(0.1, 0.38))).toEqual([open]);
       expect(await notesOn(on(0.1, 0.38), on(0.1, 0.23, 0.55))).toEqual([]);
       // One still being swept on ends nowhere yet.

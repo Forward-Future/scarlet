@@ -135,7 +135,7 @@ describe("dialogue plan", () => {
       expect(plan.decisions[0]!.end).toBeGreaterThan(2.26);
       expect(line).toMatchObject({ cut: 0, asked: "cut", outcome: "review" });
       expect(line!.evidence).toContain("says “what is happening? us We also”, where the transcript has “happening? We”");
-      expect(line!.evidence).toContain("cut it if what sounds is a false start, a take said again or a stray noise, keep it if it belongs");
+      expect(line!.evidence).toContain("with the sound in it, for you to cut or keep");
     }
     // Staged by the agent itself, it reads the same evidence.
     const own = await whenSaved(planned(said[3]!, { cuts: [cut({ kind: "pause", mediaId: "mic", afterWord: 2, leave: .12, decision: "review" })] }));
@@ -175,7 +175,7 @@ describe("dialogue plan", () => {
     sources.evidence.scans.push({ ...page, segments: [{ id: "s", start: 1, end: 3.86, text: "", words: [...words.slice(0, 2), { start: 2.7, end: 2.9, text: "so" }, words[2]!] }] });
     const heard = await whenSaved(plan(2.4, 3.2));
     expect(heard.plan.decisions).toMatchObject([{ start: 2.4, end: 3.2, review: true, kind: "pause", reason: "Wait.", held: expect.stringContaining("The scan read “so” at 2.70–2.90 s on version") }]);
-    expect(heard.line).toMatchObject({ outcome: "review", asked: "cut", evidence: expect.stringContaining("keep it if it belongs") });
+    expect(heard.line).toMatchObject({ outcome: "review", asked: "cut", evidence: expect.stringContaining("for you to cut or keep") });
     // A range whose edge goes through them is not one to decide on as placed.
     const through = await plan(2.75, 3.2);
     expect(through.outcome === "needsRevision" && through.disputedEdges[0]!.reason).toContain("A pause trim removes quiet only, so this one was not saved.");

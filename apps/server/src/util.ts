@@ -10,6 +10,10 @@ export function round3(n: number): number {
   return Math.round(n * 1000) / 1000;
 }
 
+export function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
 /**
  * Put `value` in a map kept to `limit` entries as the most recently used, letting go of the least recently used first.
  * An entry `busy` says is in use stays, even past the limit.

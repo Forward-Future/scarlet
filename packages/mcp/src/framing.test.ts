@@ -127,6 +127,9 @@ describe("placeFrame", () => {
     expect(column).toMatchObject({ hidden: 0 });
     expect(contains(column.frame, passage)).toBe(true);
     expect(across(column, passage[2])).toBeLessThanOrEqual(0.75 + 1e-3);
+    // How much more of the page that takes is said, since it was asked for the tightest.
+    expect(alone.wider).toBeUndefined();
+    expect(column.wider).toBeCloseTo((column.frame[2] - column.frame[0]) / (alone.frame[2] - alone.frame[0]) - 1, 2);
     // Lines beside the passage, wider than it, or none at all leave the tighter frame.
     for (const lines of [paragraph, [line(0.6, [0.2, 0.4])], [line(0.6, [0.3, 0.9])], []]) expect(placeFrame(passage, page, [inset], 1, "center", lines)).toEqual(alone);
   });

@@ -59,9 +59,9 @@ const quoted = (text: string) => `“${text.length > QUOTE ? `${text.slice(0, QU
 const at3 = (n: number) => +Math.max(0, n).toFixed(3);
 
 /**
- * What the closing check found that the pass neither changed nor kept, and the slips it kept without hearing them, each
- * where it plays and said in a line, kept with the request for final review (`repeatAudit.left`). The editor's check-in setting governs what to flag if
- * the review leaves any unresolved. A pass that finished with 17 of them unsaid left every one in the video
+ * What the closing check found that the pass neither changed nor kept, each where it plays and said in a line, kept with
+ * the request for final review (`repeatAudit.left`), and the slips it kept without hearing them, marked `kept`. The
+ * editor's check-in setting governs what to flag if the review leaves any of the first unresolved. A pass that finished with 17 of them unsaid left every one in the video
  * (2026-12-05).
  */
 export function leftovers(found: {
@@ -71,7 +71,7 @@ export function leftovers(found: {
   quietPhrases: Array<Pick<QuietDialogue, "id" | "start" | "end" | "text">>;
   fragments: Array<Pick<JoinFragment, "id" | "at" | "before" | "after">>;
   readBack: Array<Pick<ReadBackJoin, "id" | "at" | "heard" | "expected">>;
-  slips: Array<Pick<HeardSlip, "id" | "at" | "heard" | "source"> & { unheard?: true }>;
+  slips: Array<Pick<HeardSlip, "id" | "at" | "heard" | "source"> & { kept?: true }>;
   pictures: PictureCheckFinding[];
   joins: Array<Pick<JoinHearing, "at" | "side" | "issue" | "heard" | "expected" | "keptWord">>;
 }): ClosingLeftover[] {
@@ -81,7 +81,7 @@ export function leftovers(found: {
       what: j.issue === "clipped" ? `A word sounds cut off at the cut: ${quoted(j.heard)}${j.expected ? ` where ${quoted(j.expected)} is said` : ""}`
         : `A leftover sound plays at the cut: ${quoted(j.heard)}${j.keptWord ? ` beside ${quoted(j.keptWord)}` : ""}` })),
     ...found.readBack.map(r => ({ id: r.id, kind: "readBack" as const, start: at3(r.at - 1), end: at3(r.at + 1), what: `Heard ${quoted(r.heard)} at the cut, where ${quoted(r.expected)} was meant to play` })),
-    ...found.slips.map(s => ({ id: s.id, kind: "slip" as const, start: at3(s.at), end: at3(s.at + Math.max(0.3, s.source.end - s.source.start)), what: `A word breaks off${s.unheard ? ", kept without hearing it" : ""}: ${quoted(s.heard)}` })),
+    ...found.slips.map(s => ({ id: s.id, kind: "slip" as const, start: at3(s.at), end: at3(s.at + Math.max(0.3, s.source.end - s.source.start)), what: `A word breaks off${s.kept ? ", kept without hearing it" : ""}: ${quoted(s.heard)}`, ...(s.kept && { kept: true as const }) })),
     ...found.fragments.map(f => ({ id: f.id, kind: "fragment" as const, start: at3(f.at - 1), end: at3(f.at + 1), what: `A sentence is divided at the cut: ${quoted(`${f.before} ‖ ${f.after}`)}` })),
     ...found.shortPieces.map(p => ({ id: p.id, kind: "shortPiece" as const, start: at3(p.from), end: at3(p.to), what: `A ${p.seconds.toFixed(1)} s piece between two cuts: ${quoted(p.plays)}` })),
     ...found.quietPhrases.map(q => ({ id: q.id, kind: "quietPhrase" as const, start: at3(q.start), end: at3(q.end), what: `Said much quieter than the rest: ${quoted(q.text)}` })),
@@ -250,7 +250,7 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
       !stagedRanges.some(r => Math.min(r.end, s.end) - Math.max(r.start, s.at) >= (s.end - s.at) / 2));
     // One the pass kept by reading: the transcript joins a false start to the line said after it, so its words can't
     // show the break. “All— the major AI labs” was kept as “natural delivery of ‘All the major AI labs’” that way, the
-    // one of six slips nobody had listened to (2026-12-15). It stays kept. The pass is told, and the final review hears it.
+    // one of six slips nobody had listened to (2026-12-15). It stays kept. The pass is told, and the final review is shown it.
     const versionOf = (v: string) => v === tl.version ? tl : ctx.repos.versions.get(projectId, v)?.timeline;
     const keptUnheard = request.listenSeconds ? written.slips.filter(s => kept.has(s.id) && !slipHeard(project, s, heardByAny, versionOf)) : [];
     const keptUnheardNow = keptUnheard.filter(s => request.keep.some(k => k.id === s.id));
@@ -272,7 +272,7 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     const notHeard = heardKeys && notHeardAt.length
       ? { joins: notHeardAt.length, heard: check.played.length - notHeardAt.length, listen: listenWindows(notHeardAt, request.listenSeconds!, timelineDuration(tl)).slice(0, 12) }
       : undefined;
-    const left = leftovers({ repeats, silences, shortPieces, quietPhrases, fragments, readBack, slips: [...slips, ...keptUnheard.map(s => ({ ...s, unheard: true as const }))], pictures, joins });
+    const left = leftovers({ repeats, silences, shortPieces, quietPhrases, fragments, readBack, slips: [...slips, ...keptUnheard.map(s => ({ ...s, kept: true as const }))], pictures, joins });
     const noFindings = !check.repeats.length && !check.silences.length && !check.shortPieces.length && !check.quietPhrases.length && !check.fragments.length && !check.readBack.length && !written.slips.length && !joins.length && !unheardJoins.length && !unavailable.length &&
       !pictureFindings.length;
     // The receipt: what this reading left on the version it read, recorded with the request for the editor's window and

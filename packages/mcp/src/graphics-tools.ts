@@ -65,7 +65,7 @@ const TemplateField = z.union([
 ]);
 
 const textTallNext = (canvas: { width: number; height: number }, inShot: boolean) => `\`textTall\` is how tall most of the text is at that check, in percent of the video's height, with the graphic at ${inShot ? "the size the shot plays it" : "its own size"}. ` +
-  `${readOnAPhone(canvas)} A page's words grow as it shows less: a closer crop, or a capture at a narrower width.`;
+  readOnAPhone(canvas);
 
 interface GraphicsDeps {
   session: MediaSession;
@@ -293,11 +293,11 @@ export function registerGraphics(deps: GraphicsDeps) {
       const laid = await deps.shots.lay(base, project, { ...check.use, pictures: [{ mediaId, part: check.card.part, ...check.alone }] }, { found: check.card.found, withoutPictures: true });
       for (const landed of laid.landed) {
         const further = biggerThanSaved(landed);
-        if (further) problems.push(`In the shot it ${further}. Look at what it meets there: the framing leaves room for the saved one, and showing less keeps that size.`);
+        if (further) problems.push(`In the shot it ${further}: the framing leaves room for the saved one.`);
       }
-      for (const { past, box } of laid.landed) if (past.length) problems.push(`In the shot it runs past the ${past.join(" and the ")} of the video, from ${Math.round(box[1] * 100)}% to ${Math.round(box[3] * 100)}% down and ${Math.round(box[0] * 100)}% to ${Math.round(box[2] * 100)}% across: show less of the page, or make it smaller.`);
+      for (const { past, box } of laid.landed) if (past.length) problems.push(`In the shot it runs past the ${past.join(" and the ")} of the video, from ${Math.round(box[1] * 100)}% to ${Math.round(box[3] * 100)}% down and ${Math.round(box[0] * 100)}% to ${Math.round(box[2] * 100)}% across.`);
       const lost = Math.max(0, ...laid.pages.filter(p => p.mediaId === mediaId).map(p => p.hidden)), at = check.card.place ?? project.settings;
-      if (lost >= 0.01) problems.push(`In the shot ${Math.round(lost * 100)}% of it doesn't show: its place there is ${at.width}×${at.height}, another shape. Draw it in that shape.`);
+      if (lost >= 0.01) problems.push(`In the shot ${Math.round(lost * 100)}% of it doesn't show: its place there is ${at.width}×${at.height}, another shape.`);
       if (!deps.caps.images) return [];
       const end = check.alone?.to ?? check.card.start + check.card.seconds, start = check.alone?.from ?? check.card.start;
       const moments = [...new Set(times.map(t => round3(Math.min(start + t, end - 1 / project.settings.fps))))];
@@ -335,14 +335,14 @@ export function registerGraphics(deps: GraphicsDeps) {
       ...(deps.shots && { shot: ShotCheckInput.optional().describe("Draw the card or page of one of the editor's saved shots, for the stretch it will be laid over, in place of styleGuideId, graphicId, duration, checkAt and framing: the shot has its design, settings and length, so `fields` needs only what this moment shows. The pictures returned are the whole shot as it will play. Then lay it with timeline_propose `shots`. graphicId names which picture, when the shot has several; html, path or basedOn draws that picture another way, and a page to read in a shot that has the screen recording, in the shape of its place there. For one of several pictures in turn, give checkAt and duration") }),
       styleGuideId: z.string().trim().min(1).max(120).optional().describe("Library style guide id (or @name) owning graphicId — instantiates the saved HTML template server-side without sending html"),
       graphicId: z.string().trim().min(1).max(120).optional().describe("Saved HTML graphic id (or name) inside styleGuideId"),
-      fields: z.record(TemplateField).optional().describe("Slot values to fill into the saved style graphic (or basedOn graphic), e.g. headline, excerpt, highlight (string or string[]), ticker, duration-synced highlightStart/highlightEnd, entryDuration and exitDuration (seconds, when offered by the design, 0 for a cut); pass \"\" or [] to hide an optional slot. For a highlight that follows the voice, screen_reading with `picture` gives each line's box and seconds. For a picture saved in the task folder pass {path: 'capture.png'} (including for web_capture or media_frame output), or pass {mediaId, t, area?} to pull a full-native-resolution lossless PNG directly from a project screen recording or camera without writing temp files. Plain strings remain literal. Supply original images or high-resolution web_capture files. A crop with too few pixels for its saved layout returns the visible and required sizes so you can recapture or reframe"),
+      fields: z.record(TemplateField).optional().describe("Slot values to fill into the saved style graphic (or basedOn graphic), e.g. headline, excerpt, highlight (string or string[]), ticker, duration-synced highlightStart/highlightEnd, entryDuration and exitDuration (seconds, when offered by the design, 0 for a cut); pass \"\" or [] to hide an optional slot. For a highlight that follows the voice, screen_reading with `picture` gives each line's box and seconds. For a picture saved in the task folder pass {path: 'capture.png'} (including for web_capture or media_frame output), or pass {mediaId, t, area?} to pull a full-native-resolution lossless PNG directly from a project screen recording or camera without writing temp files. Plain strings remain literal. Supply original images or high-resolution web_capture files. A crop with fewer pixels than its place fills comes back with both sizes, and one enlarged one and a half times or more isn't drawn"),
       replacements: z.array(GraphicReplacement).max(60).optional().describe("For saved designs and their revisions, replace only visible text. Markup, styles and motion stay intact. Custom pages without a saved design also allow code replacements"),
       html: z.string().min(1).max(500_000).optional().describe("Custom complete HTML document (omit when using styleGuideId + graphicId)"),
       ...(deps.caps.files ? {
         path: z.string().optional().describe("Or an HTML file in the task artifact directory"),
         assets: z.array(z.string().trim().min(1)).max(40).optional().describe("Optional relative paths of extra files in the task artifact directory to bundle beside `path` (HTML/CSS links and quoted image/font names in scripts are also bundled automatically)"),
       } : {}),
-      retime: z.literal("stretch").optional().describe("With basedOn and duration, scale the original animation across the new duration at project fps. Omit to keep its clock."),
+      retime: z.enum(["stretch", "keep"]).optional().describe("How the animation fits another duration. stretch, with basedOn: all of it is scaled to the new one, at project fps. keep: it plays by its own clock, as every graphic does except the picture of a saved shot, whose way in and out keep their pace while the part it sits still in stretches or shortens to fit (`timing` says when)"),
       basedOn: z.string().optional().describe("mediaId of the graphic this revises"),
       duration: z.number().positive().max(600).optional().describe("Seconds; defaults to the saved style graphic's or revised graphic's duration"),
       width: z.number().int().positive().max(8192).optional(),
@@ -526,6 +526,8 @@ export function registerGraphics(deps: GraphicsDeps) {
         }),
         ...(result.reused && { reused: true }),
         duration: result.duration, width: result.width, height: result.height, fps: result.fps,
+        ...(result.stillFitted && { timing: `Its design runs ${round3(result.stillFitted.made)} s. ${result.stillFitted.pace ? `Its way in and out are longer than ${round3(result.duration)} s together, so they play ${result.stillFitted.pace} times as fast.`
+          : `The part it sits still in was ${result.stillFitted.made > result.duration ? "shortened" : "lengthened"} to fit, and its way in and out keep their pace.`}` }),
         ...(fadesOut && !shotCheck && {
           fadesOut: true,
           fadesOutNext: "The rendered picture clears at the end. Check how it moves during a smooth camera transition back to full screen. To replace a built-in fade with a slide, use fields.exitDuration: 0 when available and animate the clip with position keyframes, or check slideExitOption on the saved insert. For a hard cut, disable or trim the fade so the graphic survives at full presence until the cut.",
@@ -537,7 +539,7 @@ export function registerGraphics(deps: GraphicsDeps) {
         ...(previewCameraMotion.length && { cameraMotion: previewCameraMotion.slice(0, 20), cameraMotionNext: CAMERA_MOTION_NEXT }),
         ...(result.keepClear && { keepClear: result.keepClear }),
         ...(shotCheck && result.media && { shot: { name: shotCheck.card.found.shot.name, ...(Object.values(shotCheck.card.fields ?? {}).some(Boolean) && { savedSettings: Object.fromEntries(Object.entries(shotCheck.card.fields!).filter(([, v]) => v)) }),
-          ...(Object.keys(shotCheck.card.cuts).length && { cuts: { ...shotCheck.card.cuts, note: "The camera cuts straight to the shot (in) or away from it (out) here, so the picture should be there from its first frame, or stay to its last: use the design's own settings for that." } }),
+          ...(Object.keys(shotCheck.card.cuts).length && { cuts: { ...shotCheck.card.cuts, note: `The camera cuts straight to the shot (in) or away from it (out) at these seconds.${shotCheck.card.cuts.out !== undefined && fadesOut ? " The picture fades out before that." : ""}` } }),
           next: `Lay it with timeline_propose shots: [{ shot, from: ${shotCheck.use.from}, to: ${shotCheck.use.to}, pictures: [${JSON.stringify(result.media.id)}] }].` } }),
         ...(shotCheck && result.previewOnly && { shot: { name: shotCheck.card.found.shot.name, note: "These show its card alone. Without previewOnly the pictures are the whole shot, the card in its place." } }),
         ...(!shotCheck && !result.media?.graphic?.fullFrame && result.checks.some(c => c.backgroundJpeg || c.coveredPercent) && {

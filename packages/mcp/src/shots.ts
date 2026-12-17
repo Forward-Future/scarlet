@@ -34,12 +34,13 @@ export function styleFiles<A extends { id: string }>(guide: { shots?: ReadonlyAr
 }
 
 /** A finished look put to the editor, with the save that settles it. */
-export const OfferShotInput = SaveShotRequest.pick({ name: true, when: true, replaces: true, camera: true, screen: true }).extend({
+export const OfferShotInput = SaveShotRequest.pick({ name: true, when: true, replaces: true, styleGuideId: true, camera: true, screen: true }).extend({
   name: SaveShotRequest.shape.name.describe("What the editor would call it: “Me beside a card”"),
   when: SaveShotRequest.shape.when.describe("The kind of moment it is for, in a few plain words the editor reads under its picture: “a post or a page beside me while I talk about it”"),
   from: z.number().finite().nonnegative().describe("TIMELINE seconds of the finished shot, its moves in and out included"),
   to: z.number().finite().positive(),
   replaces: SaveShotRequest.shape.replaces.describe("The saved shot this is the better version of, when the editor corrected one of theirs"),
+  styleGuideId: SaveShotRequest.shape.styleGuideId.describe("The style to keep it in, by name or id. Left out: the one `replaces` is in, else the one the editor named for this request, their default, or one a skill names. The answer says which"),
   save: z.boolean().optional().describe("true when the editor's own words ask to keep or reuse this look: it is saved now, without asking them again"),
   camera: SaveShotRequest.shape.camera.describe("Only when Scarlet asks, as are screen and pictures"),
   pictures: z.array(SaveShotPicture.extend({ changes: z.record(z.string()).optional().describe("A name for each thing on it that changes from one use to the next, with its exact text or file on the page") })).max(8).optional(),
@@ -58,9 +59,10 @@ export function createShotOffers({ client, projectId, taskId, waitLeft }: Pick<S
           const { shot, styleGuide, replaced, notes } = await client.saveShot(projectId, body);
           return { shotSaved: shot.name, in: `@${styleGuide.name}`, ...(replaced && { replaced }), notes };
         }
-        const { offer, look, notes } = await client.offerShot(projectId, taskId, body);
-        open = [...open.filter(o => o.name !== offer.name), { name: offer.name, look }];
-        return { shotOffered: offer.name, ...(offer.replaces && { newLookFor: offer.replaces.name }), next: "The editor sees its picture and answers once this request is done. Don't ask them about it in your reply.", notes };
+        const { offer, look, notes, dropped } = await client.offerShot(projectId, taskId, body);
+        open = [...open.filter(o => o.name !== offer.name && !dropped?.includes(o.name)), { name: offer.name, look }];
+        return { shotOffered: offer.name, in: offer.styleGuide ? `@${offer.styleGuide.name}` : "a new style", ...(offer.replaces && { newLookFor: offer.replaces.name }),
+          ...(dropped?.length && { noLongerOffered: dropped }), next: "The editor sees its picture and answers once this request is done. Don't ask them about it in your reply.", notes };
       } catch (error) {
         return { shotNotOffered: error instanceof Error ? error.message : String(error), ...(error instanceof ScarletApiError && error.code === "still_looking" && { next: "Call timeline_propose again with `offerShot` alone." }) };
       }
@@ -308,7 +310,7 @@ export function createShots(deps: ShotsDeps) {
   };
 
   /** Lay one shot over a timeline, its measured and drawn parts included. */
-  const lay = async (timeline: Timeline, project: Project, use: ShotUse, opts: { found?: FoundShot; withoutPictures?: boolean; added?: ReadonlySet<string> } = {}): Promise<LaidShot> => {
+  const lay = async (timeline: Timeline, project: Project, use: ShotUse, opts: { found?: FoundShot; withoutPictures?: boolean; emptyPlaces?: boolean; added?: ReadonlySet<string> } = {}): Promise<LaidShot> => {
     const { guide, shot } = opts.found ?? await find(use.shot), { fps } = project.settings;
     const pictures = use.pictures?.map((p): ShotPicture => typeof p === "string" ? { mediaId: p } : p) ?? [];
     const { camera, screen } = await roles(timeline, project, shot, use);
@@ -327,7 +329,7 @@ export function createShots(deps: ShotsDeps) {
     const known = new Set(project.media.map(m => m.id));
     const media = [...Object.values(drawn), ...pictures].map(p => p.mediaId).every(id => known.has(id)) ? project.media : (await client.project(projectId)).project.media;
     laid.length = 0;
-    const placed = placeShot(timeline, media, shot, { ...base, drawn, ...(pictures.length && { pictures }), ...(opts.withoutPictures && { withoutPictures: true }), ...(opts.added && { added: opts.added }) });
+    const placed = placeShot(timeline, media, shot, { ...base, drawn, ...(pictures.length && { pictures }), ...(opts.withoutPictures && { withoutPictures: true }), ...(opts.emptyPlaces && { emptyPlaces: true }), ...(opts.added && { added: opts.added }) });
     return { ...placed, name: shot.name, missing, pages: laid };
   };
 
@@ -355,6 +357,9 @@ export function shotReport(laid: LaidShot) {
     ...(laid.fitted && { fitted: `the presenter sits elsewhere in this recording: ${laid.fitted.cropped ? "the camera's crop was moved" : `x ${laid.fitted.here.x}, y ${laid.fitted.here.y}, scale ${laid.fitted.here.scale} instead of ${laid.fitted.saved.x}, ${laid.fitted.saved.y}, ${laid.fitted.saved.scale}`} so they land where the shot had them` }),
     ...(laid.shared.length && { sharedTime: laid.shared.map(s => `${s.mediaId} starts at ${s.from} s: give each picture its own \`from\` to set it`) }),
     ...(laid.lengths.length && { lengths: laid.lengths.map(l => `${l.mediaId} lasts ${l.lasts} s and its place ${l.place} s`) }),
+    ...(laid.replaced.length && { replaced: laid.replaced }),
+    ...(laid.faster && { faster: `its moves play ${laid.faster} times as fast, to fit this stretch` }),
+    ...(laid.empty.length && { empty: laid.empty }),
     ...((laid.noPlace.length || laid.noTime.length) && { leftOut: [...laid.noPlace.map(id => `${id}: the shot has no more places for a picture`), ...laid.noTime.map(part => `“${part}”: this stretch is too short to show it`)] }),
     ...(laid.landed.some(biggerThanSaved) && { bigger: laid.landed.flatMap(l => biggerThanSaved(l) ? [`${l.mediaId} ${biggerThanSaved(l)}`] : []) }),
     ...(laid.landed.some(l => l.past.length) && { past: laid.landed.filter(l => l.past.length).map(({ mediaId, past }) => `${mediaId} runs past the ${past.join(" and the ")} of the video`) }),
@@ -368,7 +373,7 @@ export function savedShotsSection(guide: Pick<ActiveStyleGuide, "graphics" | "sh
   if (!guide.shots?.length) return [];
   return [
     "", "### Saved shots",
-    `Whole layouts the editor finished and kept, exactly: framing, moves, timing and the look of what is beside or over them. When a moment calls for one, lay it with timeline_propose \`shots\` instead of building it again. For a graphic in it, graphic_render with the same \`shot\`, \`from\` and \`to\` has the design, size and length, so give only what this moment shows.${guide.shots.some(s => s.layers.some(l => l.fills && l.plays === "screen")) ? " For the screen recording in it, give \`show\`, the part viewers must see. A page you draw can play in its place: draw it with the same call, and give it in \`pictures\`." : ""} style_guide_get with \`shot\` shows its picture. Which moments take one is yours to judge, and so is departing from one when the footage needs it.`,
+    `Whole layouts the editor finished and kept, exactly: framing, moves, timing and the look of what is beside or over them. When a moment calls for one, lay it with timeline_propose \`shots\` instead of building it again. For a graphic in it, graphic_render with the same \`shot\`, \`from\` and \`to\` has the design, size and length, so give only what this moment shows.${guide.shots.some(s => s.layers.some(l => l.fills && l.plays === "screen")) ? " For the screen recording in it, give \`show\`, the part viewers must see. A page you draw can play in its place: draw it with the same call, and give it in \`pictures\`." : ""} style_guide_get with \`shot\` shows its picture. Which moments take one is yours to judge, and so is departing from one.`,
     ...guide.shots.map(s => {
       // What the model fills in each time. The rest of a design is the look, already set.
       const takes = s.layers.flatMap(l => {

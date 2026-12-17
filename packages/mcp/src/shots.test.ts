@@ -185,6 +185,29 @@ it("lays nothing on half a look for the presenter, and lays the saved numbers wh
   expect(laid.layers.map(l => l.clipIds.length)).toEqual([1, 2]);
 });
 
+it("says what a shot took the place of, how much faster its moves play, and which of its places is empty", async () => {
+  const card = shot("Me beside a card", [
+    { plays: "camera", name: "Camera", source: { width: 3840, height: 2160 }, transform: Transform.parse({ x: -0.18, y: 0.09, scale: 1.18 }), keys: [{ time: 1, from: "start", transform: { x: -0.18 }, ease: "linear" }, { time: 0, from: "start", transform: { x: 0, y: 0, scale: 1 }, ease: "linear" }] },
+    { plays: "picture", name: "Card", transform: Transform.parse({}) },
+  ]);
+  const laid = async (use: Partial<ShotUse>, on = video(), empty = true) => shots(undefined, { done: false, error: "No detector" }, [card] as never).lay(on, { ...project, media: [...project.media, { id: "img", name: "post.png", kind: "image", width: 1200, height: 900 }] } as never, { shot: card.name, from: 40, to: 50, camera: "cam", ...use }, { emptyPlaces: empty });
+  await expect(laid({}, video(), false)).rejects.toThrow(/shows a picture \(Card\)/);
+  const bare = shotReport(await laid({}));
+  expect(bare).toMatchObject({ empty: ["Card"] });
+  expect(bare).not.toHaveProperty("replaced");
+  expect(bare).not.toHaveProperty("faster");
+  const first = await laid({ pictures: ["img"] }), again = shotReport(await laid({ pictures: ["img"], to: 40.5, moveIn: true }, first.timeline));
+  expect(again).toMatchObject({ replaced: [expect.any(String)], faster: "its moves play 2 times as fast, to fit this stretch" });
+  expect(again).not.toHaveProperty("empty");
+});
+
+it("says which style a look is offered for, and which earlier offer made room for it", async () => {
+  const client = { offerShot: async (_project: string, _task: string, body: { name: string; styleGuideId?: string }) => ({ offer: { name: body.name, ...(body.styleGuideId && { styleGuide: { id: "sg", name: body.styleGuideId } }) }, look: [], layers: [], notes: [], ...(body.name === "Ninth" && { dropped: ["First"] }) }) } as unknown as ScarletClient;
+  const offers = createShotOffers({ client, projectId: "prj", taskId: "tsk" });
+  expect(await offers.put({ name: "First", when: "a page", from: 40, to: 50, styleGuideId: "reviews" }, "v1")).toMatchObject({ shotOffered: "First", in: "@reviews" });
+  expect(await offers.put({ name: "Ninth", when: "a page", from: 40, to: 50 }, "v1")).toMatchObject({ shotOffered: "Ninth", in: "a new style", noLongerOffered: ["First"] });
+});
+
 it("says to offer a look again while the presenter is still being found", async () => {
   const waits: unknown[] = [];
   const client = { offerShot: async (_project: string, _task: string, body: { wait?: number }) => { waits.push(body.wait); throw new ScarletApiError(409, "still_looking", "Still finding them."); } } as unknown as ScarletClient;

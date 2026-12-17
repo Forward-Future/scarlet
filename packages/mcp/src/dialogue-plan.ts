@@ -81,7 +81,7 @@ export function dialogueScanPage(mediaId: string, from: number, to: number, audi
 const r2 = round2;
 
 /** Said of a pause trim that takes a whole sound with it, after what was measured and read there. */
-const SOUND_HELD = "A shorter pause doesn't decide on that, so the trim is staged where you placed it, with the sound in it: cut it if what sounds is a false start, a take said again or a stray noise, keep it if it belongs. The quiet either side of one that belongs can still go, in timeline seconds.";
+const SOUND_HELD = "A shorter pause doesn't decide on that, so the trim is staged where you placed it, with the sound in it, for you to cut or keep. The quiet either side of it can go without it, in timeline seconds.";
 
 /** A planning step the batch goes on without. The planner's own refusals are answers; anything else is noted. */
 const plannedWithout = <T>(sources: DialoguePlanSources, what: string, fallback: T) => (err: unknown): T => {

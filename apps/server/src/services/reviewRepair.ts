@@ -49,7 +49,8 @@ export function queueRepairs(ctx: Ctx, task: Task, check: Task, findings: Repair
   if (!findings.length) return;
   const reviewed = ctx.repos.versions.get(task.projectId, version)?.timeline, shots = reviewed ? savedShotStretches(ctx, reviewed) : [];
   findings = findings.map(f => {
-    const shot = shots.find(s => s.start < (f.end ?? f.start) + 0.05 && f.start - 0.05 < s.end);
+    // One that only meets a shot, ending where it starts, is about the picture before it.
+    const end = f.end ?? f.start, shot = shots.find(s => end - f.start > 0.1 ? Math.min(s.end, end) - Math.max(s.start, f.start) > 0.05 : s.start - 0.001 <= f.start && f.start < s.end);
     return shot ? { ...f, savedShot: shot.name } : f;
   });
   // A spoken direction and a marked visual review can have different permission to remove footage.

@@ -189,7 +189,7 @@ it("keeps the screen recording in a shot offered again from where a page drawn f
   expect(plays()).toEqual(["screen", "camera"]);
   save(lay(30, 36, [{ mediaId: "page" }]).ops as EditOp[]);
   // The review and its repair hear of it as the editor's own, though neither recording's own clip was framed for it.
-  expect(savedShotStretches(ctx(), here())).toEqual([{ start: 30, end: 36, name: look.name }]);
+  expect(savedShotStretches(ctx(), here())).toEqual([{ start: 30, end: 36, name: look.name, when: look.when }]);
   const task = request(), offer = { ...look, from: 30, to: 36 };
   await expect(offerShot(ctx(), head(), task, offer)).rejects.toMatchObject({ code: "shot_saved" });
   const inset = here().tracks.flatMap(t => t.clips).find(c => c.kind === "media" && c.mediaId === "cam" && c.shot && c.timelineIn === 30)!;
@@ -224,6 +224,32 @@ it("keeps a shot in the editor's Default, not a style a skill names for other vi
   const asked = saveTask(ctx(), { ...request(), instruction: "Move me over, in @reviews" });
   moveTo(-0.25);
   expect((await offerShot(ctx(), head(), asked, { ...beside, name: "Further over" })).offer.styleGuide!.name).toBe("reviews");
+  // So does the one the run names for it.
+  moveTo(-0.27);
+  expect((await offerShot(ctx(), head(), asked, { ...beside, name: "Further still", styleGuideId: "@house" })).offer.styleGuide!.name).toBe("house");
+});
+
+it("asks nothing of an editor who turned Learnings off, and still saves a look they ask to keep", async () => {
+  vi.spyOn(ctx(), "settings").mockReturnValue({ ...ctx().settings(), learningChecks: false });
+  const task = request();
+  await expect(offerShot(ctx(), head(), task, beside)).rejects.toMatchObject({ code: "learnings_off" });
+  expect(offers(task)).toEqual([]);
+  await saveShot(ctx(), editor, head(), beside, { taskId: task.id });
+  expect(shots()).toHaveLength(1);
+});
+
+it("says which look is no longer asked about when a request offers more than it can hold", async () => {
+  const task = request(), held: string[] = [];
+  for (let n = 1; n <= 9; n++) {
+    moveTo(-0.18 - n / 100);
+    // Each of its own moment, as looks from across a video are.
+    const { offer, dropped } = await offerShot(ctx(), head(), task, { ...beside, name: `Look ${n}` });
+    held.push(offer.id);
+    expect(dropped).toEqual(n === 9 ? ["Look 1"] : undefined);
+    saveTask(ctx(), { ...ctx().repos.tasks.get(task.id)!, shotOffers: offers(task).map(o => o.id === offer.id ? { ...o, from: n * 100, to: n * 100 + 8 } : o) });
+  }
+  expect(offers(task).map(o => o.id)).toEqual(held.slice(1));
+  expect(held.map(id => existsSync(shotOfferPicture(ctx(), project.id, id)))).toEqual([false, ...Array(8).fill(true)]);
 });
 
 it("looks for an offered look in the mix its request worked on, whichever is open", async () => {

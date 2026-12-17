@@ -197,9 +197,9 @@ ${OPS_DOC}`,
       framing: z.union([FramingSpecSchema, z.array(FramingSpecSchema).min(1).max(20)]).optional()
         .describe("Optional camera framing ({ mediaId, trackId?, framings, to? }, same shape as timeline_framing, or an array of them) applied together on the base timeline or after any supplied operations or replacement. Save B-roll, graphics or other overlays with the camera moves made for them. Give each visual and its supporting moves a single timelineEdits entry, including any check or revision, so one Reject undoes both. Save independent zooms separately even when they overlap."),
       shots: z.array(ShotUseInput).min(1).max(30).optional()
-        .describe("The editor's saved shots to lay, each over its stretch, after any `ops`: the camera and screen framed and moved as the shot has them, its copies and shades added, your pictures put in its place. Lay every use at once. Laying one where a shot was replaces it"),
-      offerShot: OfferShotInput.optional().describe("Offer to keep a finished look, so later videos start from it exactly: once the editor has corrected how a shot looks, or asked for a look, and it is one they'd want again. Give it with the save that settles it, or on its own after you've looked. Scarlet shows them its picture when this request is done and asks once"),
-      withoutVisual: z.boolean().optional().describe("Save `framing` side-shifts (`align: \"left\" | \"right\"`) with nothing beside the speaker. Your skill or the editor's words say when an off-center framing over empty space is wanted."),
+        .describe("The editor's saved shots to lay, each over its stretch, after any `ops`: the camera and screen framed and moved as the shot has them, its copies and shades added, your pictures put in its place. Laying one where a shot was replaces it"),
+      offerShot: OfferShotInput.optional().describe("Offer to keep a finished look, so later videos start from it exactly. Give it with a save or on its own. Scarlet shows the editor its picture when this request is done and asks once"),
+      withoutVisual: z.boolean().optional().describe("Save `framing` side-shifts (`align: \"left\" | \"right\"`) with nothing beside the speaker, and `shots` with a picture's place left empty. Your skill or the editor's words say when an off-center framing over empty space is wanted."),
       intent: intentInput,
       reviewGroup: reviewGroupInput,
       timelineEdits: timelineEditsInput,
@@ -302,7 +302,7 @@ ${OPS_DOC}`,
         const added = new Set(clipIds(cur).filter(id => !had.has(id)));
         let next = cur;
         for (const use of [...shots ?? []].sort((a, b) => a.from - b.from)) {
-          const laid = await saved.lay(next, project, use, { added });
+          const laid = await saved.lay(next, project, use, { added, ...(withoutVisual && { emptyPlaces: true }) });
           laidShots.push(laid);
           generated.push(...laid.ops);
           next = laid.timeline;

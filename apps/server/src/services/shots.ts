@@ -308,6 +308,9 @@ export async function saveShot(ctx: Ctx, user: User | null, project: Project, bo
 // Offering one
 // ---------------------------------------------------------------------------
 
+/** The most offers one request holds (`Task.shotOffers`). */
+const OFFERS_HELD = 8;
+
 const offerFolder = (ctx: Ctx, projectId: string, offerId: string) => join(ctx.paths.project(projectId), "shot-offers", offerId);
 
 const dropFolders = async (ctx: Ctx, projectId: string, offers: Iterable<string>) => { for (const id of offers) await rm(offerFolder(ctx, projectId, id), { recursive: true, force: true }).catch(() => undefined); };
@@ -322,9 +325,11 @@ const looksLike = (a: Pick<ShotDraft, "layers" | "designs">, b: Pick<ShotDraft, 
 
 /**
  * Read a finished shot and put it to the editor at the end of the request. One of the same moment, or by the same name,
- * that still waits on them anywhere in the project is replaced: the last look is the one they are asked about.
+ * that still waits on them anywhere in the project is replaced: the last look is the one they are asked about. With
+ * Learnings off, Scarlet asks for nothing to keep: a look is saved only when their own words ask for it.
  */
 export async function offerShot(ctx: Ctx, project: Project, task: Task, body: SaveShotRequest, opts: { signal?: AbortSignal; check?: () => void } = {}): Promise<OfferedShotResult> {
+  if (!ctx.settings().learningChecks) throw conflict("learnings_off", "The editor turned Learnings off, so Scarlet doesn't ask them what to keep. Save this look only if their own words ask for it.");
   const guide = styleFor(ctx, body, project.id, task.id), old = taken(guide, body);
   const draft = await readProjectShot(ctx, project, body, listStyleGuides(ctx), old, opts.signal);
   // Asked once: not about a look they have, or one they turned down.
@@ -342,7 +347,7 @@ export async function offerShot(ctx: Ctx, project: Project, task: Task, body: Sa
   if (draft.picture) await writeFile(join(folder, "picture.jpg"), draft.picture, { mode: 0o600 });
   const offer: ShotOffer = { id, name: draft.shot.name, when: draft.shot.when, ...(old && { replaces: { id: old.id, name: old.name } }), ...(guide && { styleGuide: { id: guide.id, name: guide.name } }),
     version: draft.version, from: draft.from, to: draft.to, at: draft.at, state: "offered", createdAt: now() };
-  const replaced: string[] = [];
+  const replaced: string[] = [], dropped: string[] = [];
   try {
     ctx.db.transaction(() => {
       opts.check?.();
@@ -351,7 +356,11 @@ export async function offerShot(ctx: Ctx, project: Project, task: Task, body: Sa
         || Math.min(o.to, offer.to) - Math.max(o.from, offer.from) > Math.min(o.to - o.from, offer.to - offer.from) / 2);
       const without = (offers: readonly ShotOffer[] = []) => offers.filter(o => !same(o) || (replaced.push(o.id), false));
       for (const other of waitingOffers(ctx, project.id)) if (other.id !== target.id && other.shotOffers!.some(same)) saveTask(ctx, { ...other, shotOffers: without(other.shotOffers) });
-      saveTask(ctx, { ...target, shotOffers: [...without(target.shotOffers), offer].slice(-8) });
+      // A request holds so many. The oldest makes room, and the run is told of any the editor hadn't answered.
+      const all = [...without(target.shotOffers), offer], over = all.slice(0, -OFFERS_HELD);
+      dropped.push(...over.filter(o => o.state === "offered").map(o => o.name));
+      replaced.push(...over.map(o => o.id));
+      saveTask(ctx, { ...target, shotOffers: all.slice(-OFFERS_HELD) });
     }, "immediate")();
   } catch (error) {
     await rm(folder, { recursive: true, force: true });
@@ -359,7 +368,7 @@ export async function offerShot(ctx: Ctx, project: Project, task: Task, body: Sa
   }
   await dropFolders(ctx, project.id, replaced);
   ctx.log(`[shots] ${id} offered by ${task.id}${old ? `, a new look for ${old.id}` : ""}`);
-  return { offer, look: draft.look, layers: describeShot(draft.shot), notes: draft.notes };
+  return { offer, look: draft.look, layers: describeShot(draft.shot), notes: draft.notes, ...(dropped.length && { dropped }) };
 }
 
 const offersIn = (ctx: Ctx, projectId: string): Task[] => ctx.repos.tasks.select("project_id = ? AND json_extract(json, '$.shotOffers') IS NOT NULL", [projectId]);

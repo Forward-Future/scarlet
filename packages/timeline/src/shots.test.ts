@@ -150,8 +150,9 @@ describe("laying a shot", () => {
   });
 
   it("plays its moves faster in a stretch too short for them", () => {
-    const camera = on(place(sideShot(), 30, 31).timeline, "t_cam", 30, 31)[0]!;
+    const short = place(sideShot(), 30, 31), camera = on(short.timeline, "t_cam", 30, 31)[0]!;
     expect(camera.keyframes!.map(k => Number(k.time.toFixed(2)))).toEqual([0, 0.5, 0.5, 1]);
+    expect([short.faster, place(sideShot(), 30, 40).faster]).toEqual([1.5, undefined]);
   });
 
   it("shows several pictures in turn, and says when one is shorter than its place", () => {
@@ -273,7 +274,11 @@ describe("laying a shot", () => {
 
   it("says what is missing rather than laying half of it", () => {
     const tl = sideShot();
-    expect(() => place(tl, 30, 40, { pictures: undefined })).toThrow(/shows a picture/);
+    expect(() => place(tl, 30, 40, { pictures: undefined })).toThrow(/shows a picture.*withoutVisual/);
+    // Left empty on purpose, the rest of the shot is laid and the empty place is named.
+    const bare = place(tl, 30, 40, { pictures: undefined, emptyPlaces: true });
+    expect([bare.empty, bare.layers.map(l => l.plays)]).toEqual([["card"], ["camera", "camera", "picture"]]);
+    expect(place(tl, 30, 40, { emptyPlaces: true }).empty).toEqual([]);
     expect(() => place(tl, 78, 90)).toThrow(/missing the camera at 80\.00–90\.00 s/);
     expect(() => place(tl, 30, 40, { camera: "card" })).toThrow(/doesn't play at 30–40 s/);
     expect(() => place(tl, 30, 40, { camera: undefined, screen: undefined })).toThrow(/Say which recording is the camera/);

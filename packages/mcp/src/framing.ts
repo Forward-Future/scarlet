@@ -89,6 +89,8 @@ export interface PlacedFrame {
   beyondWithin?: { left?: number; right?: number; top?: number; bottom?: number };
   /** The share of `show` that another picture covers or the frame leaves out. */
   hidden: number;
+  /** How much wider the frame is than the tightest that shows `show` as well, as a share of that one: wide enough that the lines above and below `show` stay clear of the covers. */
+  wider?: number;
   /** When the frame reaches past `within`: the largest frame that stays inside it around `show`, and the share of `show` that one hides. */
   insideWithin?: { frame: Box; hidden: number };
 }
@@ -157,8 +159,8 @@ const SIDE_LANE: Record<Exclude<Alignment, "center">, Box> = {
  * that shape. It stays inside `within` wherever all of `show` can, with the least of it under a cover.
  * Where two frames show `show` as well, the one that keeps the rest of its column (`lines`) clear wins over the tighter:
  * a passage alone above the inset ran the lines below it under the inset, in 24 of 106 page shots of one edit's own
- * framings, and in 4 with its column kept clear (2026-12-16). `shape` is the source's aspect over the canvas's: a frame `width` of the source wide is `width * shape` of
- * it tall. When `align` is `"left"` or
+ * framings, and in 4 with its column kept clear (2026-12-16). `wider` says when it did. `shape` is the source's aspect
+ * over the canvas's: a frame `width` of the source wide is `width * shape` of it tall. When `align` is `"left"` or
  * `"right"`, places `show` in that half (zooming in just enough to keep the full picture edge-to-edge with no empty
  * border, anchored near the top of `show` so headroom stays intact).
  */
@@ -187,6 +189,7 @@ export function placeFrame(show: Box, within: Box | undefined, covers: readonly 
   const better = (a: Candidate, b: Candidate | undefined) => !b || a.hidden < b.hidden - 1e-6 || (Math.abs(a.hidden - b.hidden) <= 1e-6 &&
     (a.runsUnder < b.runsUnder || (a.runsUnder === b.runsUnder && a.width < b.width - 1e-9)));
   let clearest: Candidate | undefined, kept: Candidate | undefined;
+  const clears: Candidate[] = [], helds: Candidate[] = [];
   for (const freeArea of asGiven ? [WHOLE] : freeAreas(covers)) {
     const narrowed = lane ? meet(freeArea, lane) : freeArea;
     const free = lane && w(narrowed) >= Math.max(0.15, w(show)) && h(narrowed) > 0.15 ? narrowed : freeArea;
@@ -208,12 +211,16 @@ export function placeFrame(show: Box, within: Box | undefined, covers: readonly 
       ? clamp(clamp(show[1], bounds[1], Math.max(bounds[1], bounds[3] - height)), 0, 1 - height)
       : origin(height, [show[1], show[3]], [free[1], free[3]], [bounds[1], bounds[3]]);
     const clear = placedAt(left, top, width, height);
+    clears.push(clear);
     if (better(clear, clearest)) clearest = clear;
     if (lane) continue;
     // Where clearing the cover takes the frame past `within`, the same frame held inside it, still around all of `show`.
     const held = !clear.beyondWithin ? clear : width > w(bounds) + 1e-9 || height > h(bounds) + 1e-9 ? undefined
       : placedAt(clamp(left, bounds[0], bounds[2] - width), clamp(top, bounds[1], bounds[3] - height), width, height);
-    if (held && insideBox(show, [held.frame[0] - 1e-3, held.frame[1] - 1e-3, held.frame[2] + 1e-3, held.frame[3] + 1e-3]) && better(held, kept)) kept = held;
+    if (held && insideBox(show, [held.frame[0] - 1e-3, held.frame[1] - 1e-3, held.frame[2] + 1e-3, held.frame[3] + 1e-3])) {
+      helds.push(held);
+      if (better(held, kept)) kept = held;
+    }
   }
   // Where no clear frame fits inside, the largest one there, with `show` in whichever corner of it hides the least.
   const most = Math.min(w(bounds), h(bounds) / shape, widest);
@@ -227,7 +234,9 @@ export function placeFrame(show: Box, within: Box | undefined, covers: readonly 
   // A frame past `within` shows what viewers may not see, and a save refuses it: 4 of one edit's first 6 page saves
   // were refused for a reach this placing had made itself (2026-12-16).
   const best = kept ?? clearest;
-  const { width: _width, runsUnder: _runsUnder, ...placed } = best!;
+  const { width: taken, runsUnder: _runsUnder, ...placed } = best!;
+  const tightest = Math.min(taken, ...(kept ? helds : clears).filter(c => Math.abs(c.hidden - placed.hidden) <= 1e-6).map(c => c.width));
+  if (taken > tightest * 1.01) placed.wider = r4(taken / tightest - 1);
   if (!placed.beyondWithin) return placed;
   // What staying inside would cost, so the choice between the two needs no second call.
   const width = Math.min(w(bounds), h(bounds) / shape, widest), height = width * shape;

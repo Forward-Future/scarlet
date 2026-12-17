@@ -31,7 +31,8 @@ export const GraphicRenderRequest = z.object({
     .refine(b => b[0]! < b[2]! && b[1]! < b[3]!, "Use [left, top, right, bottom] with positive width and height")).min(1).max(8).optional(),
   /** The graphic this one revises: its files come along. */
   basedOn: Id.optional(),
-  retime: z.literal("stretch").optional(),
+  /** How its animation fits another length: all of it scaled, or its own clock kept. Without it, the picture of a saved shot stretches only where it sits still. */
+  retime: z.enum(["stretch", "keep"]).optional(),
   /** Library style guide id (or @slug) owning `graphicId`, to instantiate a saved HTML graphic without resending its HTML. */
   styleGuideId: z.string().trim().min(1).max(120).optional(),
   /** Saved HTML graphic id (or name) inside `styleGuideId`. */
@@ -176,6 +177,8 @@ export const GraphicRenderResponse = z.object({
   /** The saved edit behind the check pictures, even if the edit moved on while drawing. */
   checkVersion: z.string().optional(),
   width: z.number(), height: z.number(), fps: z.number(), duration: z.number(),
+  /** Its design was made for `made` seconds, and the part it sits still in was drawn longer or shorter to fit. With `pace`, its way in and its way out play that many times as fast. */
+  stillFitted: z.object({ made: z.number(), pace: z.number().optional() }).optional(),
   renderMs: z.number(),
   /** True when an identical rendered graphic already existed in this project and was reused without re-rendering. */
   reused: z.boolean().optional(),

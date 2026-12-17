@@ -574,7 +574,7 @@ describe("graphic_render", () => {
     // Its place is two thirds of the video wide. One drawn in the video's shape is said to lose its sides.
     const drawn = await draw({ shot: page, html: "<p>The page</p>" });
     expect(drawn.asked).toMatchObject({ place: { width: 1280, height: 1080 }, duration: 6, checkAt: 10 });
-    expect(drawn.said.problems).toEqual(["In the shot 33% of it doesn't show: its place there is 1280×1080, another shape. Draw it in that shape."]);
+    expect(drawn.said.problems).toEqual(["In the shot 33% of it doesn't show: its place there is 1280×1080, another shape."]);
     // The shot plays its card at a size of its own, which is the size its words are judged at.
     expect([plain.asked.shownAt, drawn.asked.shownAt]).toEqual([1, 1.003]);
     expect(texts(await call(c, "graphic_render", { shot: page }))[0]).toContain("draw a page for it here with html");
