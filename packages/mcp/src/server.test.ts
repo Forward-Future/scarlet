@@ -5054,7 +5054,7 @@ it("saves a pause trim that takes only the quiet between takes the transcript ti
       "but the recording says “would do, it was, it” at 2.20–3.75 s in m1 (2.20–3.75 s on version tidied) there. " +
       "The trim takes out only the quiet beside those words, and they play on. " +
       "Read on its own, 1.40–4.40 s in m1 (1.40–4.40 s on version tidied) says “what it would do, it was, it would,”, where the transcript has “what it”. " +
-      "Saved as you placed it: decide on those words as you would on any, a take said again is a retake to cut and words that belong play as they are." })]);
+      "Saved as you placed it. Whether those words play is yours to decide." })]);
     expect(reads).toBe(1);
     // Sound beside a trim that the reading finds no word in, such as a breath, plays as it did: the trim saves.
     const saved = await apply({ kind: "pause", reason: "Keep the sentence moving.", mediaId: "m1", afterWord: 7, leave: .1, decision: "cut" });

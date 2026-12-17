@@ -138,9 +138,10 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(stretched.isError).toBe(true);
     expect(textOf(stretched)).toContain("rendered graphic");
 
-    const lowFps = await call("graphic_render", { html: PAGE.replace("{{Name}}", "Smooth"), duration: 0.5, fps: 2, name: "Smooth" });
+    const lowFps = await call("graphic_render", { html: PAGE.replace("{{Name}}", "Smooth"), duration: 0.5, fps: 2, name: "Stepped" });
     expect(lowFps.isError, textOf(lowFps)).toBeFalsy();
-    expect(JSON.parse(textOf(lowFps))).toMatchObject({ fps: 10, problems: [expect.stringContaining("10 fps")] });
+    // Drawn as asked, and said: how smooth it moves is the model's call.
+    expect(JSON.parse(textOf(lowFps))).toMatchObject({ fps: 2, problems: ["Drawn at 2 fps, as asked: its motion moves in 2 steps a second, in a video of 10 fps."] });
   });
 
   it("gives no pictures to a harness that can't see them, and doesn't add a graphic with a missing font", async () => {
@@ -839,7 +840,7 @@ describe.skipIf(!hasChrome())("graphics", () => {
       await writeFile(join(work, "passage.png"), shot.png);
       return draw("passage.png", 780);
     };
-    expect(await paragraph(24)).toEqual([expect.stringMatching(/closely spaced text.*larger card/)]);
+    expect(await paragraph(24)).toEqual([expect.stringMatching(/closely spaced text.* px box\.$/)]);
     expect(await paragraph(34)).toEqual([]);
   });
 
@@ -895,7 +896,8 @@ describe.skipIf(!hasChrome())("graphics", () => {
     const smallWebcapOut = JSON.parse(textOf(smallWebcap));
     expect(smallWebcapOut.mediaId).toMatch(/^med_/);
     expect(smallWebcapOut.problems?.join(" ")).toContain("captured at 1920px CSS width");
-    expect(smallWebcapOut.problems?.join(" ")).toContain("480–560 CSS px");
+    // The measurement alone: how to capture or show a page is a skill's to say.
+    expect(smallWebcapOut.problems?.join(" ")).not.toMatch(/480|consider|crop/i);
 
     // Reusing an identical cached saved-style render preserves its readability warnings without re-rendering.
     const { styleGuide: warnGuide } = await api.createStyleGuide({ name: "warn-cards", instructions: "Float cards." });

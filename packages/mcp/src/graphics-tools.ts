@@ -347,7 +347,7 @@ export function registerGraphics(deps: GraphicsDeps) {
       duration: z.number().positive().max(600).optional().describe("Seconds; defaults to the saved style graphic's or revised graphic's duration"),
       width: z.number().int().positive().max(8192).optional(),
       height: z.number().int().positive().max(8192).optional(),
-      fps: z.number().positive().max(120).optional().describe("Frame rate for custom graphics (defaults to the project frame rate; low frame rates below 24 fps are upgraded to the project frame rate so motion stays smooth). Saved designs keep the project frame rate."),
+      fps: z.number().positive().max(120).optional().describe("Frame rate for custom graphics (defaults to the project frame rate; below 24 its motion shows its steps, and `problems` says so). Saved designs keep the project frame rate."),
       name: z.string().trim().min(1).max(200).optional().describe("How the media list names it"),
       checkAt: z.number().nonnegative().optional().describe("Timeline start of the whole graphic including its entrance, in seconds. For an entrance with a camera move, use the start of that move. Defaults to the playhead"),
       framing: FramingSpecSchema.optional().describe("Optional planned camera framing ({ mediaId, trackId?, framings, to? }, same shape as timeline_framing) applied ONLY in memory for this preview — never saved to the live timeline — so you can check the graphic over a shifted or zoomed camera before saving both together with timeline_propose"),
@@ -691,10 +691,7 @@ export function registerGraphics(deps: GraphicsDeps) {
             estHead !== undefined ? `~${estHead}px headline` : "",
             estBody !== undefined ? `~${estBody}px body` : "",
           ].filter(Boolean).join(" / ");
-          const fix = cssWidth > 560
-            ? "For an article card beside the speaker, recapture with width: 480–560 (leaving scale omitted for 4× sharpness) so the masthead, headline, and opening lines fill a fuller card with large, readable text — or show it full-screen (Read a page)."
-            : "This page's text still reads small inside a beside-the-speaker card (small type or fixed-width layout). Consider recapturing narrower (width: 380–460, scale omitted), cropping tighter onto the quoted passage, or showing it full-screen (Read a page).";
-          readabilityNote = `Captured at ${cssWidth}px CSS width (${measured} across a ~${col}px column), which shrinks to ${scaled} inside a ~780px card beside the speaker. ${fix}`;
+          readabilityNote = `Captured at ${cssWidth}px CSS width (${measured} across a ~${col}px column), which would show as ${scaled} in a card about 780px wide.`;
         }
       }
       return json({

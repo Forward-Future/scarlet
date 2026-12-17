@@ -890,8 +890,6 @@ function evaluateMediaOcrSample(
   };
 }
 
-const SCREENSHOT_SUGGESTION = "If the words matter, crop to the key passage or show it full-screen (Read a page). For a live page, try web_capture at 480–560 CSS px wide with scale omitted for 4× sharpness.";
-
 /**
  * Track rendered screenshot text sizes across a graphic's settled frames so brief entrance animations
  * (e.g. scaling up from 0.7 to 1.0) never false-positive, and report non-blocking readability warnings
@@ -961,11 +959,8 @@ function createScreenshotReadabilityTracker(
           const origin = sourceKind === "web_capture"
             ? (cssWidth ? ` (captured at ${cssWidth}px CSS width)` : "")
             : " from the screen recording";
-          const suggestion = sourceKind === "web_capture"
-            ? "If viewers are meant to read it, consider recapturing with web_capture at a narrower width (480–560 CSS px, or 400–480 if the site uses small type, leaving scale omitted for 4× sharpness), cropping tighter onto the quoted passage, or showing it full-screen (Read a page)."
-            : SCREENSHOT_SUGGESTION;
           out.push(
-            `${name}${origin} renders with small text (~${Math.round(renderedBodyPx)}px body${headPart} at 1080p) inside a ${drawnW}×${drawnH} px box. This is likely too small to read during playback. ${suggestion}`,
+            `${name}${origin} renders with small text (~${Math.round(renderedBodyPx)}px body${headPart} at 1080p) inside a ${drawnW}×${drawnH} px box. This is likely too small to read during playback.`,
           );
           continue;
         }
@@ -976,14 +971,14 @@ function createScreenshotReadabilityTracker(
           // Font metadata measures type size, but the rendered lines also reveal tight spacing.
           if (cf.lineSpacingPx !== undefined) {
             out.push(
-              `${name} has closely spaced text (~${cf.medianLinePx}px tall, ~${cf.lineSpacingPx}px between line centers at 1080p) inside a ${drawnW}×${drawnH} px box. If viewers should read it, a tighter crop on the key passage or a larger card would help.`,
+              `${name} has closely spaced text (~${cf.medianLinePx}px tall, ~${cf.lineSpacingPx}px between line centers at 1080p) inside a ${drawnW}×${drawnH} px box.`,
             );
             continue;
           }
           if (entry.exact) continue;
           const headPart = cf.maxLinePx > cf.medianLinePx + 3 ? ` / ~${cf.maxLinePx}px tallest line` : "";
           out.push(
-            `${name} renders with small text (~${cf.medianLinePx}px body lines${headPart} at 1080p across ${cf.lineCount} lines) inside a ${drawnW}×${drawnH} px box. This is likely too small to read during playback. ${SCREENSHOT_SUGGESTION}`,
+            `${name} renders with small text (~${cf.medianLinePx}px body lines${headPart} at 1080p across ${cf.lineCount} lines) inside a ${drawnW}×${drawnH} px box. This is likely too small to read during playback.`,
           );
         }
       }
@@ -1244,13 +1239,12 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
     throw badRequest("graphic_retime", "Stretch needs basedOn and duration without a replacement page.");
   }
   const animationSeconds = o.retime === "stretch" ? originalSeconds : undefined;
-  const minCustomFps = Math.min(24, project.settings.fps);
-  const lowCustomFps = !design && o.fps !== undefined && o.fps < minCustomFps - 1e-6;
-  const fps = o.retime === "stretch" || design || lowCustomFps ? project.settings.fps : o.fps ?? project.settings.fps;
+  const fps = o.retime === "stretch" || design ? project.settings.fps : o.fps ?? project.settings.fps;
   const notices = design && o.fps !== undefined && o.fps !== fps
     ? [`Kept the saved design's motion at the project's ${fps} fps instead of ${o.fps} fps.`]
-    : lowCustomFps
-      ? [`Kept the graphic's motion at the project's ${fps} fps instead of ${o.fps} fps so animations stay smooth.`]
+    // Raised to the project's rate until 2026-12-17, which overruled a look somebody could want.
+    : fps < Math.min(24, project.settings.fps) - 1e-6
+      ? [`Drawn at ${fps} fps, as asked: its motion moves in ${fps} steps a second, in a video of ${project.settings.fps} fps.`]
       : [];
   // A revision or style template is laid out at its own page size unless asked otherwise: the page was written for it.
   const basedPage = based && (based.media.graphic?.page ?? (based.media.width && based.media.height ? { width: based.media.width, height: based.media.height } : undefined));

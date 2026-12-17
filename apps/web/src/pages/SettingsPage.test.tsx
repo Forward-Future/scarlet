@@ -355,7 +355,7 @@ it("shows no cuts-as-it-goes switch in Checking with you, and turns off learning
   expect(offer.getAttribute("aria-checked")).toBe("true");
   await act(async () => offer.click());
   expect(save).toHaveBeenLastCalledWith({ learningChecks: false });
-  expect(learnings.querySelector("p")?.textContent).toBe("Scarlet offers no new rules for your skills. Any already waiting stay in Learnings.");
+  expect(learnings.querySelector("p")?.textContent).toBe("Scarlet offers no new rules for your skills and doesn't ask to keep shots. Any already waiting stay.");
 });
 
 const typeInto = (field: HTMLInputElement | HTMLTextAreaElement, value: string) => act(async () => {

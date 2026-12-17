@@ -919,7 +919,8 @@ describe("web_capture", () => {
     const wide = firstJson(await call(c, "web_capture", { url }));
     expect(wide.cssWidth).toBe(1920);
     expect(wide.typography).toEqual({ headingFontPx: 36, bodyFontPx: 16, contentWidth: 960 });
-    expect(wide.readabilityNote).toContain("width: 480–560");
+    // What it measured, and no advice on how to capture or show it: that is a skill's to say.
+    expect(wide.readabilityNote).toMatch(/^Captured at 1920px CSS width \(headline 36px, body 16px .* in a card about 780px wide\.$/);
     const narrow = firstJson(await call(c, "web_capture", { url, width: 520 }));
     expect(narrow.cssWidth).toBe(520);
     expect(narrow.readabilityNote).toBeUndefined();
@@ -929,8 +930,7 @@ describe("web_capture", () => {
       ...shot(url), cssWidth: 520, scale: 4, typography: { headingFontPx: 20, bodyFontPx: 12, contentWidth: 960, scrollWidth: 1024 },
     });
     const fixedDesktop = firstJson(await call(c, "web_capture", { url, width: 520 }));
-    expect(fixedDesktop.readabilityNote).toContain("Read a page");
-    expect(fixedDesktop.readabilityNote).toContain("380–460");
+    expect(fixedDesktop.readabilityNote).toMatch(/in a card about 780px wide\.$/);
   });
 
   it("passes colorScheme through to web-captures and rejects unknown schemes", async () => {
