@@ -4,6 +4,24 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { openCodeDesktopOptions } from "./openCodeDesktop.js";
+import type { RunAgentOptions } from "./types.js";
+
+// The bridge runs one attempt per process, so the desktop host — not the runner — owns removing the copied
+// sign-in. This is the wiring that sets that flag; the runner-side behavior is pinned in opencode.test.ts.
+it("builds the desktop run with the host flagged as owner of the copied sign-in's removal", () => {
+  const onEvent = () => {};
+  const controller = new AbortController();
+  const request: RunAgentOptions = {
+    agent: "opencode", bin: "opencode", model: "demo/x", resumeSession: "s1", systemPrompt: "rules", instruction: "edit",
+    cwd: "ignored", mcp: { command: "engine", args: ["mcp"], env: {} }, stallMs: 5, onEvent,
+  };
+  const opts = openCodeDesktopOptions(request, controller.signal, onEvent);
+  expect(opts.hostOwnsAuthCleanup).toBe(true);
+  expect(opts).toMatchObject({ agent: "opencode", bin: "opencode", model: "demo/x", resumeSession: "s1", stallMs: 5, cwd: process.cwd() });
+  expect(opts.signal).toBe(controller.signal);
+  expect(opts.onEvent).toBe(onEvent);
+});
 
 // macOS and Linux signal the bridge twice, once as a group and once by PID. OpenCode owns a separate process group.
 it.skipIf(process.platform === "win32")("reaps a stubborn ACP process before the desktop kills its bridge", async () => {

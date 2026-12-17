@@ -83,6 +83,8 @@ export interface RunAgentOptions extends RunPrompt {
   /** Live subscription quota update emitted by the CLI during a run (e.g. Codex `account/rateLimits/updated`). */
   onQuota?: (quota: SubscriptionQuota) => void;
   signal?: AbortSignal;
+  /** The host removes the copied OpenCode sign-in itself, so the runner must not (the desktop bridge runs one attempt per process). */
+  hostOwnsAuthCleanup?: boolean;
   /** Optional cap on the whole run. None by default: a working agent takes as long as it needs. */
   timeoutMs?: number;
   /** Stop the CLI once it has written nothing for this long. Default `DEFAULT_STALL_MS`. */

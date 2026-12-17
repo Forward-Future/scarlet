@@ -36,13 +36,17 @@ export async function privateFile(path: string): Promise<void> {
 
 // Replace the DACL instead of retaining explicit grants or inheriting from a shared parent.
 async function ownerOnlyOnWindows(directory: string, file?: string): Promise<void> {
-  const ownerOnly = (kind: "Directory" | "File", path: string) => [
-    `$acl=[System.Security.AccessControl.${kind}Security]::new()`,
-    "$acl.SetOwner($id)",
-    "$acl.SetAccessRuleProtection($true,$false)",
-    `$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($id,'FullControl',${kind === "Directory" ? "'ContainerInherit,ObjectInherit','None'," : ""}'Allow'))`,
-    `[System.IO.${kind}]::SetAccessControl(${path},$acl)`,
-  ];
+  const ownerOnly = (kind: "Directory" | "File", path: string) => {
+    const noun = kind === "Directory" ? "folder" : "file";
+    return [
+      `$acl=[System.Security.AccessControl.${kind}Security]::new()`,
+      `try { $o=[System.IO.${kind}]::GetAccessControl(${path}).GetOwner([System.Security.Principal.SecurityIdentifier]) } catch { throw "Could not check who owns this private ${noun}: $($_.Exception.Message)" }`,
+      `if ($o.Value -ne $id.Value) { try { $acl.SetOwner($id) } catch { throw "Could not make the current user the owner of this private ${noun}: $($_.Exception.Message)" } }`,
+      "$acl.SetAccessRuleProtection($true,$false)",
+      `$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($id,'FullControl',${kind === "Directory" ? "'ContainerInherit,ObjectInherit','None'," : ""}'Allow'))`,
+      `[System.IO.${kind}]::SetAccessControl(${path},$acl)`,
+    ];
+  };
   const script = [
     "$ErrorActionPreference='Stop'",
     "$id=[System.Security.Principal.WindowsIdentity]::GetCurrent().User",

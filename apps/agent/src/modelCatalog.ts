@@ -11,7 +11,7 @@ import { agyLogShowsNetworkError, captureLogSnapshot, isNetworkError } from "./r
 import { stderrTail } from "./logText.js";
 import { openCodeEnv } from "./runners/openCodeEnv.js";
 import { claudeConfigDir } from "./taskDirs.js";
-import { spawnLines } from "./runners/spawn.js";
+import { errMsg, spawnLines } from "./runners/spawn.js";
 
 export type CliAgent = "claude" | "codex" | "gemini" | "opencode";
 /** A model id that is safe to pass to a CLI as a launcher argument. */
@@ -119,7 +119,15 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
   let cwd: string | undefined;
   try {
     cwd = await mkdtemp(join(tmpdir(), "scarlet-models-"));
-    if (agent === "opencode") env = await openCodeEnv(env, cwd);
+    if (agent === "opencode") {
+      try { env = await openCodeEnv(env, cwd); }
+      catch (err) {
+        const stderr = (err as { stderr?: string })?.stderr;
+        const first = stderr?.split(/\r?\n/).map(s => s.trim()).find(Boolean);
+        const detail = (first ?? errMsg(err)).replace(/\s+/g, " ").slice(0, 200);
+        throw new ModelCatalogError("process_failed", detail);
+      }
+    }
     // Let Claude Code use its account catalog even with DISABLE_TELEMETRY set by spawnLines.
     if (agent === "claude") env = { ...env, CLAUDE_CODE_GB_DISK_CACHE_WHEN_TELEMETRY_OFF: "1" };
     const resolvedIds = new Map<string, string>();
