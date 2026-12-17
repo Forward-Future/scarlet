@@ -430,8 +430,10 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       : (() => { try { return applyOps(before, body.ops!); } catch { return undefined; } })() : undefined);
     const { unchecked: noAreaUnchecked, unanswered: noAreaUnanswered, pendingAreaMedia } = author.type === "agent" && made
       ? await insideShowAreas(before, made, readProject) : { unchecked: [], unanswered: [] };
+    const mix = session.targetMix();
     const req: ProposeChangeRequest = {
       ...body,
+      ...(mix && { branch: mix.name, branchId: mix.branchId }),
       fromVersion: before && before.version !== "draft" ? before.version : undefined,
       framingReads: made && body.ops ? session.framingReads(made, body.ops) : undefined,
       pendingAreaMedia,

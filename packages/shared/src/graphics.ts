@@ -31,6 +31,7 @@ export const GraphicRenderRequest = z.object({
     .refine(b => b[0]! < b[2]! && b[1]! < b[3]!, "Use [left, top, right, bottom] with positive width and height")).min(1).max(8).optional(),
   /** The graphic this one revises: its files come along. */
   basedOn: Id.optional(),
+  retime: z.literal("stretch").optional(),
   /** Library style guide id (or @slug) owning `graphicId`, to instantiate a saved HTML graphic without resending its HTML. */
   styleGuideId: z.string().trim().min(1).max(120).optional(),
   /** Saved HTML graphic id (or name) inside `styleGuideId`. */

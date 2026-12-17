@@ -15,7 +15,7 @@ const url = "http://127.0.0.1:5999";
 const endpoint = url + "/api/media-import-access";
 const remote = "11111111-1111-4111-8111-111111111111";
 let host: HTMLDivElement, root: Root;
-let requests: (ReturnType<typeof pending> & { search?: string[]; preferences?: import("@scarlet/shared").MediaPreferencePrompt })[], grants: typeof grant[];
+let requests: (ReturnType<typeof pending> & { search?: string[]; removal?: { name: string; linked: boolean }; preferences?: import("@scarlet/shared").MediaPreferencePrompt })[], grants: typeof grant[];
 let writes: { url: string; method: string; body: unknown }[];
 let failWrite: boolean;
 
@@ -60,6 +60,17 @@ const mount = () => act(async () => root.render(<MediaImportAccess><MediaImportF
 const dialog = () => host.querySelector("dialog");
 const click = (label: string) => act(async () => { [...host.querySelectorAll("button")].find(b => b.textContent === label)!.click(); });
 const changed = () => act(async () => { dispatchWsEvent({ type: "media_import_access.updated" }); });
+
+it.each([true, false])("offers one removal only and explains what stays on disk (linked %s)", async linked => {
+  requests = [{ ...pending(), removal: { name: "Voice.wav", linked } }];
+  await mount();
+  expect(dialog()?.textContent).toContain("Voice.wav");
+  expect(dialog()?.textContent).toContain("Studio Reel");
+  expect(dialog()?.textContent).toContain(linked ? "original stays on disk" : "permanently delete the library copy");
+  expect(dialog()?.textContent).not.toContain("Allow folder");
+  await click("Remove file");
+  expect(writes.map(w => w.body)).toEqual([{ decision: "once" }]);
+});
 
 it("shows the exact change, cloud disclosure and scope without any persistent access option", async () => {
   requests = [{ ...pending(), preferences: { changes: [

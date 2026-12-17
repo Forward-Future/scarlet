@@ -264,7 +264,8 @@ export function inspectionRoutes(ctx: Ctx) {
   r.post("/projects/:id/timeline-pictures", async c => {
     const body = await jsonBody(c, PictureInspectionRequest);
     const id = c.req.param("id");
-    const project = resolveBranchProject(ctx, id, branchForAttempt(ctx, id, requestAttempt(c.req.raw)));
+    const attempt = requestAttempt(c.req.raw);
+    const project = resolveBranchProject(ctx, id, attempt ? branchForAttempt(ctx, id, attempt) : body.branch);
     let timeline = resolveTimeline(ctx, project, body.version);
     const savedVersion = timeline.version;
     let reusable = !!body.colorSamples;

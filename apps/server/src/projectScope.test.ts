@@ -215,3 +215,24 @@ it("keeps each project's cancellation signals alive until pause or Trash, then r
   expect(ctx.projectSignal(id).aborted).toBe(false);
   expect(ctx.mediaSignal(id).aborted).toBe(false);
 });
+
+it("edits two named mixes concurrently without switching or changing the open mix", async () => {
+  const names = ["English", "Persian"];
+  for (const name of names) await api.createBranch(first, { name });
+  const before = (await api.projectInfo(first)).project;
+  await Promise.all(names.map(async branch => {
+    const result = await call("timeline_propose", { branch, description: "Marked " + branch, autoApprove: true,
+      reason: "Label the current edition.", ops: [{ op: "addMarker", marker: { id: "spot", time: 0, text: branch } }] });
+    expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+    const proposal = workspace.ctx.repos.changes.select().find(c => c.description === "Marked " + branch)!;
+    expect(proposal).toMatchObject({ branch, state: "ready" });
+    const approved = await call("edit_manage", { action: "approve_change", branch, changeId: proposal.id });
+    expect(approved.isError, JSON.stringify(approved.content)).toBeFalsy();
+    const read = await call("timeline_get", { branch, format: "full" });
+    expect(JSON.stringify(read.content)).toContain(branch);
+    const mix = (await api.branches(first)).branches.find(b => b.name === branch)!;
+    expect((await api.timeline(first, mix.head!)).timeline.markers.map(m => m.text)).toEqual([branch]);
+  }));
+  expect((await api.projectInfo(first)).project).toMatchObject({ head: before.head, branch: before.branch });
+  expect((await call("timeline_get", { branch: "missing" })).isError).toBe(true);
+});

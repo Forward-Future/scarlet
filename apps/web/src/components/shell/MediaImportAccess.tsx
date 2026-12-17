@@ -8,7 +8,9 @@ import { DialogSurface, Icon, InlineError } from "../ui/primitives";
 
 interface FolderGrant { id: string; projectId: string; projectName: string; folder: string; destination?: string }
 interface ImportRequest extends FolderGrant { files: string[]; relink?: string; search?: string[]; expiresAt: number }
-type PermissionRequest = ImportRequest | {
+type PermissionRequest = ImportRequest | (Pick<FolderGrant, "id" | "projectId" | "projectName"> & {
+  expiresAt: number; removal: { name: string; linked: boolean };
+}) | {
   id: string; projectId: string; projectName: string; expiresAt: number; preferences: MediaPreferencePrompt;
 };
 interface Access { pending: PermissionRequest[]; grants: FolderGrant[] }
@@ -85,7 +87,7 @@ function ImportPermission({ request, decide }: {
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const search = "preferences" in request ? undefined : request.search;
+  const search = "removal" in request || "preferences" in request ? undefined : request.search;
   const answer = async (decision: Decision) => {
     if (busy) return;
     setBusy(true);
@@ -100,10 +102,13 @@ function ImportPermission({ request, decide }: {
         <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" className="text-warn" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
           <path d="M10 1.5 17 4v5.5c0 4.5-3.2 7.2-7 9-3.8-1.8-7-4.5-7-9V4z" />
           <rect x="7.5" y="9" width="5" height="4" rx=".75" /><path d="M8.5 9V7.5a1.5 1.5 0 0 1 3 0V9" />
-        </svg>{"preferences" in request ? "Change media preferences?" : request.destination ? "Allow this transfer?" : search ? "Allow this media search?" : request.relink ? "Allow this relink?" : "Allow this import?"}
+        </svg>{"removal" in request ? "Remove this file?" : "preferences" in request ? "Change media preferences?" : request.destination ? "Allow this transfer?" : search ? "Allow this media search?" : request.relink ? "Allow this relink?" : "Allow this import?"}
       </h2>
       <div id="import-permission-detail" className="space-y-3 text-[13px] text-muted">
-        {"preferences" in request ? <>
+        {"removal" in request ? <>
+          <p>An external tool wants to remove <bdi className="font-medium text-fg">{visibleName(request.removal.name)}</bdi> from <bdi className="font-medium text-fg">{visibleName(request.projectName)}</bdi>.</p>
+          <p>{request.removal.linked ? "The original stays on disk." : "Scarlet will permanently delete the library copy. Any original outside Scarlet stays on disk."}</p>
+        </> : "preferences" in request ? <>
           <p>An external tool working on <bdi className="font-medium text-fg">{visibleName(request.projectName)}</bdi> wants to change your settings for <strong className="text-fg">all projects on this computer</strong>.</p>
           <dl className="divide-y divide-line rounded-lg border border-line px-3">
             {request.preferences.changes.map(change => <div key={change.label} className="py-2.5">
@@ -140,8 +145,8 @@ function ImportPermission({ request, decide }: {
     </div>
     <div className="flex flex-wrap shrink-0 items-center gap-2 px-5 py-3.5 border-t border-line">
       <button type="button" className="btn-quiet mr-auto" disabled={busy} onClick={() => void answer("deny")}>Deny</button>
-      {!("preferences" in request) && !search && <button type="button" className="btn-ghost" disabled={busy} onClick={() => void answer("folder")}>Allow folder for this project</button>}
-      <button type="button" className="btn-primary" disabled={busy} onClick={() => void answer("once")}>{"preferences" in request ? "Apply changes" : "Allow once"}</button>
+      {!("removal" in request) && !("preferences" in request) && !search && <button type="button" className="btn-ghost" disabled={busy} onClick={() => void answer("folder")}>Allow folder for this project</button>}
+      <button type="button" className="btn-primary" disabled={busy} onClick={() => void answer("once")}>{"removal" in request ? "Remove file" : "preferences" in request ? "Apply changes" : "Allow once"}</button>
     </div>
   </DialogSurface>;
 }

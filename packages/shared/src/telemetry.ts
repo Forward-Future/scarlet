@@ -133,6 +133,7 @@ const FEATURES = [
   ["POST", "/projects/:id/luts", "media.lut_add"],
   ["PUT", "/projects/:id/media/:mediaId/relink", "media.relink"],
   ["DELETE", "/projects/:id/media/:mediaId", "media.remove"],
+  ["POST", "/projects/:id/media/:mediaId/cleanup", "media.remove"],
   ["DELETE", "/projects/:id/library-videos/:mediaId", "media.remove"],
   ["POST", "/media/:mediaId/transcribe", "media.transcribe"],
 

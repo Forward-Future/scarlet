@@ -2,7 +2,7 @@
  * The folder an editor takes to DaVinci Resolve, Final Cut Pro or Premiere Pro: timeline files, the captions, a Read me
  * and a copy of the footage. The engine says what goes in it; the desktop app writes it where the editor chose.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url";
 import { cachedMediaHeaders, isLinkedMedia, isStillAsset, LOCAL_MEDIA_INPUT, resolveMediaFileAsync, restoredTransitionFile, type FfprobeOutput } from "@scarlet/render";
 import {
   captionTracks, exactRate, handoffFileNames, handoffLosses, handoffRateWarnings, handoffReadMe, isDropFrameRate,
-  styledCaptionFile, parseColor, timecodeFrames, timelineToSrt, toFcpxml, toOtio, toPremiereXml, usedMedia, type HandoffSource, type Project, type Timeline,
+  timelineDuration, styledCaptionFile, parseColor, timecodeFrames, timelineToSrt, toFcpxml, toOtio, toPremiereXml, usedMedia, type HandoffSource, type Project, type Timeline,
 } from "@scarlet/timeline";
 import type { HandoffFile, HandoffResponse } from "@scarlet/shared";
 import { z } from "zod/v3";
@@ -79,10 +79,13 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
     const hit = file ? { file, pack: { fileName: basename(file), name: id, path: basename(file) } } : getTransitionPack(ctx, id);
     if (hit) packs.push(hit);
   }
+  const holds = timeline.tracks.flatMap(track => track.kind !== "video" || track.hidden ? [] :
+    track.clips.flatMap(c => c.kind === "media" && c.enabled && c.freezeFrame ? [c] : []));
   const names = handoffFileNames([
     ...assets.map(a => extname(a.name) ? a.name : `${a.name}${extname(a.path)}`),
     ...colors.map(color => `Solid ${color.replace(/^#/, "")}.png`),
     ...packs.map(({ pack }) => extname(pack.fileName) ? pack.fileName : `${pack.name}${extname(pack.path)}`),
+    ...holds.map((_, i) => `Freeze ${i + 1}.png`),
   ]);
   const mediaUrl = (name: string) => pathToFileURL(join(folder, "Media", name)).href;
   const files: HandoffFile[] = [];
@@ -150,10 +153,37 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
     files.push({ path: `Media/${name}`, source: file, size });
   }
 
+  const freezes = new Map<string, HandoffSource>();
+  for (const [i, hold] of holds.entries()) {
+    const source = sources.get(hold.mediaId);
+    if (!source || source.still) continue;
+    const file = files[assets.findIndex(a => a.id === hold.mediaId)]!;
+    if (!("source" in file)) throw badRequest("missing_freeze", "Missing freeze frame source.");
+    const name = names[assets.length + colors.length + packs.length + i]!;
+    const info = await stat(file.source, { bigint: true });
+    const key = createHash("sha256").update(JSON.stringify([file.source, String(info.mtimeNs), file.size, hold.sourceIn])).digest("hex");
+    const still = join(ctx.paths.tmp, "handoff", key + ".png");
+    await mkdir(join(ctx.paths.tmp, "handoff"), { recursive: true });
+    const size = await stat(still).then(s => s.size, async () => {
+      const staged = still + "." + randomUUID() + ".part";
+      try {
+        await ffmpeg(["-ss", String(hold.sourceIn), ...LOCAL_MEDIA_INPUT, "-i", file.source, "-map", "0:v:0",
+          "-frames:v", "1", "-c:v", "png", "-f", "image2", "-update", "1", staged], { signal });
+        const bytes = (await stat(staged)).size;
+        await rename(staged, still);
+        return bytes;
+      } finally { await rm(staged, { force: true }); }
+    });
+    freezes.set(hold.id, { url: mediaUrl(name), fileName: name, hasVideo: true, hasAudio: false,
+      width: source.width, height: source.height, duration: 0, still: true });
+    files.push({ path: `Media/${name}`, source: still, size });
+    mediaBytes += size;
+  }
+
   const fcpxml = `${base}.fcpxml`, otio = `${base}.otio`, premiere = `${base} Premiere.xml`;
   files.unshift(
     { path: fcpxml, text: toFcpxml(project, timeline, sources, { colorStills }) },
-    { path: premiere, text: toPremiereXml(project, timeline, sources, colorStills) },
+    { path: premiere, text: toPremiereXml(project, timeline, sources, colorStills, freezes) },
     { path: otio, text: JSON.stringify(toOtio(project, timeline, { sources }), null, 2) },
   );
   const captions = captionTracks(timeline);
@@ -174,7 +204,16 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
     files.push(...audio.files);
     mediaBytes += audio.mediaBytes;
   }
+  const mix = audio?.files[0];
+  const processedPremiere = mix && `${base} Premiere processed.xml`;
+  if (mix && processedPremiere) {
+    files.push({ path: processedPremiere, text: toPremiereXml(project, timeline, sources, colorStills, freezes, {
+      url: pathToFileURL(join(folder, mix.path)).href, fileName: basename(mix.path), hasVideo: false, hasAudio: true,
+      audioRate: project.settings.sampleRate, audioChannels: project.settings.audioChannels, duration: timelineDuration(timeline),
+    }) });
+  }
   files.push({ path: "Read me.txt", text: handoffReadMe({
+    processedPremiere,
     processedAudio: audio?.files.map(file => file.path),
     projectName: project.name, timelineFiles: { fcpxml, otio, premiere }, captionFiles, styledFiles,
     losses: handoffLosses(project, timeline, sources), warnings: handoffRateWarnings(project, timeline, sources),

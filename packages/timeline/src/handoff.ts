@@ -236,7 +236,7 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
     if (clip.transform?.shadow) losses.push({ at: clip.timelineIn, what: `Drop shadow on “${name}”` });
     if (clip.blendMode && clip.blendMode !== "normal") losses.push({ at: clip.timelineIn, what: `${clip.blendMode} blend mode on “${name}”` });
     if (clip.reverse) losses.push({ at: clip.timelineIn, what: `Reverse playback on “${name}”` });
-    if (clip.freezeFrame) losses.push({ at: clip.timelineIn, what: `Freeze frame on “${name}”` });
+    if (clip.freezeFrame) losses.push({ at: clip.timelineIn, what: `Freeze frame on “${name}” (included as a still in Premiere XML)` });
     if (clip.speedKeyframes?.length) losses.push({ at: clip.timelineIn, what: `Speed ramp on “${name}”` });
     if (clip.keyframes?.some(k => k.ease !== "linear")) {
       losses.push({ at: clip.timelineIn, what: `The easing of the move on “${name}” (it moves at an even pace)` });
@@ -306,6 +306,7 @@ export interface ReadMeInput {
   styledFiles?: string[];
   /** The final mix first and then the audible tracks. Empty when requested for a silent edit. */
   processedAudio?: string[];
+  processedPremiere?: string;
   losses: HandoffLoss[];
   warnings: string[];
 }
@@ -337,6 +338,9 @@ export function handoffReadMe(input: ReadMeInput): string {
   if (input.styledFiles?.length) lines.push("", "Styled subtitles (.ass)",
     ...input.styledFiles, "Open these in a subtitle editor such as Aegisub to keep caption fonts, colours and positions. Install the same fonts on the receiving machine. Word-by-word highlighting is omitted.");
   if (input.processedAudio?.length) {
+    if (input.processedPremiere) lines.push("", `For Premiere with processed sound, import ${input.processedPremiere} instead.`,
+      "The finished mix is split and linked at main picture edits. Moving a shot moves its sound, including any music.",
+      "Extending a cut reveals the adjacent mix. Use the original XML for source handles or separate microphones.");
     lines.push("", "Processed audio", ...input.processedAudio.map(file => `  ${file}`),
       "  Place the WAV files at the start of the timeline and mute the original sound.",
       "  Use the final mix for Scarlet’s finished sound, or the separate tracks to mix it yourself.",

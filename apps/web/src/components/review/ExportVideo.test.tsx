@@ -11,7 +11,7 @@ import * as linkedDevices from "../../lib/linkedDevices";
 import { rememberDevice } from "../../lib/deviceScope";
 import { desktop } from "../../lib/desktop";
 import { exportFile, exportJobKey, restoreLinkedExport, useExports } from "../../lib/exportJobs";
-import { playbackClock } from "../../lib/format";
+import { fmtBytes, playbackClock } from "../../lib/format";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { forgetOnScreenErrors } from "../../lib/problemReportStore";
 import { useProjectStore, type ProjectData } from "../../stores/project";
@@ -67,6 +67,18 @@ afterEach(async () => {
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("estimates accelerated Original HDR from the encoder target when the exported range includes HDR", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+  const settings = buildDb().settings;
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: { ...settings, render: { ...settings.render, hwaccel: "auto", accelerateHdrExports: true } } });
+  const project = { ...data.project, settings: { ...data.project.settings, width: 3840, height: 2160, fps: 60 } };
+  const media = data.media.map(m => m.kind === "video" ? { ...m, color: { hdr: "hlg" as const } } : m);
+  useProjectStore.setState({ current: { ...data, project, media } });
+  await act(async () => root.render(<ExportSheet hasCut onClose={vi.fn()} />));
+  const seconds = snapToFrame(timelineDuration(data.timeline!), 60);
+  expect(button("Original quality")?.textContent).toContain(fmtBytes(Math.round(80_320_000 / 8 * seconds)));
 });
 
 it("records one open and one explicit dismissal, even with repeated renders and tab changes", async () => {

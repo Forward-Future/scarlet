@@ -528,7 +528,7 @@ async function computeGraphicRenderHash(
 ): Promise<string> {
   const hash = createHash("sha256");
   // Earlier renders don't say which of their words are too small, cut short, sliced or missed by a highlight. `shownAt` is in it for the same notes.
-  hash.update("scarlet-graphic-v8\0");
+  hash.update("scarlet-graphic-v9\0");
   hash.update(JSON.stringify(params));
   hash.update("\0");
   hash.update(html);
@@ -1193,6 +1193,7 @@ interface PreparedProjectGraphic {
   duration: number;
   /** A design whose timing is fixed, at another length than it was made for: the part it sits still in stretches. */
   hold?: GraphicHold;
+  animationSeconds?: number;
   resolvedHtml: string;
   captures: string[];
 }
@@ -1231,9 +1232,14 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
   if (design && input.html !== undefined) {
     throw badRequest("saved_graphic_design", "This graphic uses a saved design. Revise its fields or text. Supply a new custom page separately without basedOn.");
   }
+  const originalSeconds = previous?.animationSeconds ?? based?.media.duration ?? previous?.duration;
+  if (o.retime && (!based || !originalSeconds || !o.duration || input.html !== undefined)) {
+    throw badRequest("graphic_retime", "Stretch needs basedOn and duration without a replacement page.");
+  }
+  const animationSeconds = o.retime ? originalSeconds : undefined;
   const minCustomFps = Math.min(24, project.settings.fps);
   const lowCustomFps = !design && o.fps !== undefined && o.fps < minCustomFps - 1e-6;
-  const fps = design || lowCustomFps ? project.settings.fps : o.fps ?? project.settings.fps;
+  const fps = o.retime || design || lowCustomFps ? project.settings.fps : o.fps ?? project.settings.fps;
   const notices = design && o.fps !== undefined && o.fps !== fps
     ? [`Kept the saved design's motion at the project's ${fps} fps instead of ${o.fps} fps.`]
     : lowCustomFps
@@ -1275,7 +1281,7 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
       fields: values,
       replacements: o.replacements,
       textOnlyReplacements: !!design,
-      duration,
+      duration: animationSeconds ?? duration,
       title: o.name,
     });
     let fields = o.fields, instantiated = fill(page, fields);
@@ -1305,10 +1311,10 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
   } else {
     throw badRequest("missing_page", "Send the graphic's page as html, or pass styleGuideId and graphicId to instantiate a saved style graphic.");
   }
-  // A revision keeps the timing of the design it was drawn from.
-  const hold = saved?.hold && saved.duration && saved.html && !readsItsLength(saved.html) && Math.abs(saved.duration - duration) > 1 / fps
+  // A revision keeps the timing of the design it was drawn from, unless the whole animation is to stretch.
+  const hold = !animationSeconds && saved?.hold && saved.duration && saved.html && !readsItsLength(saved.html) && Math.abs(saved.duration - duration) > 1 / fps
     ? { ...saved.hold, made: saved.duration } : undefined;
-  return { input, based, fromStyle, previous, design, fps, notices, width, height, outputScale, scale, duration, ...(hold && { hold }), resolvedHtml, captures };
+  return { input, based, fromStyle, previous, design, fps, notices, width, height, outputScale, scale, duration, animationSeconds, ...(hold && { hold }), resolvedHtml, captures };
 }
 
 function executePreparedGraphic(
@@ -1371,8 +1377,8 @@ function executePreparedGraphic(
               missingFonts: [],
               problems: [
                 ...notices, ...timingNotices,
-                ...(existing.graphic.identicalFrames ? [NO_MOTION] : []),
                 ...(existing.graphic.readabilityWarnings ?? []),
+                ...(existing.graphic.identicalFrames ? [NO_MOTION] : []),
               ],
               checks, ...(!text && { textUnread: ["height" as const] }), ...(existing.graphic.highlights && { highlights: existing.graphic.highlights }), ...(o.keepClear && { keepClear: o.keepClear }),
               ...(checkAt !== undefined && { checkAt, checkVersion }),
@@ -1397,12 +1403,13 @@ function executePreparedGraphic(
       const shortened = shortenedText(), own = new Set<string>();
       let pictured = false;
 
+      const textIssues = new Map<string, string>();
       const noticed = new Map<string, string>();
       const notice = (key: string, message: string) => { if (!noticed.has(key)) noticed.set(key, message); };
       let samplePlan: ReturnType<typeof planGraphicChecks> | undefined;
       let largest: GraphicImageSample | undefined;
       const drawn = await renderGraphic({
-        htmlFile: page, width, height, scale, fps, duration, ...(hold && { hold }), output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal, room: () => graphicRoom(ctx),
+        htmlFile: page, width, height, scale, fps, duration, ...(hold && { hold }), ...(prepared.animationSeconds && { clockScale: prepared.animationSeconds / duration }), output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal, room: () => graphicRoom(ctx),
         checkImages: (samples: GraphicImageSample[], at: number) => {
           if (pictureCheck) checkSourcePictures(pictureCheck, outputScale, samples, notice);
           if (input.previewOnly) {
@@ -1414,6 +1421,9 @@ function executePreparedGraphic(
           parts.observe(samples, at);
           marks.shown(samples, at);
           pictured ||= samples.length > 0;
+        },
+        reportText: (issue, time) => {
+          if (textIssues.size < 12 && !textIssues.has(issue)) textIssues.set(issue, `${time.toFixed(2)} s · ${issue}`);
         },
         checkLegibility: (sample: GraphicLegibilitySample, at: number) => {
           checkGraphicLegibility(sample, { isCustom: !design, report: notice });
@@ -1442,7 +1452,7 @@ function executePreparedGraphic(
       const { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices, text } =
         await collectGraphicChecks(ctx, project, drawn.output, o, { fps, duration }, input.taskId, signal, samplePlan);
       const sliced = await slicing;
-      const readabilityWarnings = drawn.missingFonts.length ? [] : [...(text ? smallTextNotes(text, own, project.settings, o.shownAt) : []), ...readability.warnings(), ...shortened.notes(fewFrames), ...sliced.notes];
+      const readabilityWarnings = drawn.missingFonts.length ? [] : [...(text ? smallTextNotes(text, own, project.settings, o.shownAt) : []), ...readability.warnings(), ...textIssues.values(), ...shortened.notes(fewFrames), ...sliced.notes];
       notices.push(...readabilityWarnings);
       const textUnread = drawn.missingFonts.length ? [] : [...(!text && (own.size > 0 || pictured) ? ["height" as const] : []), ...(sliced.unread ? ["pictures" as const] : [])];
       const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: [...notices, ...timingNotices, ...drawn.problems], checks, ...(textUnread.length && { textUnread }), ...(sliced.highlights && { highlights: sliced.highlights }), ...(o.keepClear && { keepClear: o.keepClear }), ...(checkAt !== undefined && { checkAt, checkVersion }),
@@ -1521,6 +1531,7 @@ function executePreparedGraphic(
       });
       const graphic = {
         source,
+        ...(prepared.animationSeconds && { animationSeconds: prepared.animationSeconds }),
         ...(renderHash && { renderHash }),
         ...design,
         ...(sourcePictures.length && { sourcePictures }),

@@ -9,13 +9,13 @@ import type { MediaWithStatus } from "../repo/projects.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { checkedProjectDir } from "./storage.js";
 
-export const isEditorMedia = (m: MediaWithStatus) => m.kind !== "graphic" && (!m.provenance || m.provenance.by === "human");
+export const isEditorMedia = (m: MediaWithStatus) => m.kind !== "graphic" && (!m.provenance || m.provenance.by === "human" || !!m.importId);
 
 /** Recheck the exact video and the action the editor confirmed, including when a Locate or import just finished. */
-export function checkLibraryVideo(ctx: Ctx, projectId: string, media: MediaWithStatus, confirmed: Pick<LibraryMediaFile, "name" | "storage">) {
+export function checkLibraryVideo(ctx: Ctx, projectId: string, media: MediaWithStatus, confirmed: Pick<LibraryMediaFile, "name" | "storage"> & { approvedPath?: string }) {
   const { id, path, name } = media;
   const changed = () => conflict("media_changed", "This video changed. Refresh All media and try again.");
-  if (!ctx.repos.projects.header(projectId) || !isEditorMedia(media) || media.kind !== "video" ||
+  if (!ctx.repos.projects.header(projectId) || !isEditorMedia(media) || (confirmed.approvedPath === undefined ? media.kind !== "video" : media.path !== confirmed.approvedPath) ||
       name !== confirmed.name || (media.storage ?? "library") !== confirmed.storage) throw changed();
   const cache = ctx.db.prepare("SELECT worker_pid FROM source_cache_requests WHERE media_id = ?").get(id) as { worker_pid: number | null } | undefined;
   if ((media.status !== "ready" && media.status !== "failed") || (cache?.worker_pid && engineIsAlive(ctx, cache.worker_pid)) ||

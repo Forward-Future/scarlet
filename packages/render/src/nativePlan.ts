@@ -3,7 +3,7 @@ import { eased, parseColor, pictureOrder, planTransitions, type Effect, type Med
   type Timeline, type TransformKeyframe, type TransitionMotion } from "@scarlet/timeline";
 import { resolveMediaFileAsync } from "./assetPath.js";
 import { hasVisibleCaptions } from "./captionCues.js";
-import { effectKind } from "./effects.js";
+import { effectKind, hasSdrGrade } from "./effects.js";
 import { even, fnum } from "./exec.js";
 import type { GraphOptions } from "./graph.js";
 import { coverScale, overlayWindow, sectionPictureClock } from "./graphOptimize.js";
@@ -14,6 +14,7 @@ import { hexDump, isStillAsset, parseRate, plainStill, probeMedia, sampleAspectR
   type FfprobeOutput, type ProbeResult } from "./probe.js";
 
 export interface NativeLayer {
+  tenBit?: true;
   path: string;
   /** Nearest PTS by default. With seek, advance step source pictures from the first PTS at or after time. */
   time: number;
@@ -52,6 +53,7 @@ export interface NativePlanOptions extends Pick<GraphOptions, "mediaRoot" | "pic
   width: number;
   height: number;
   format: NativeRequest["format"];
+  outputHdr?: "hlg" | "pq";
   /** A paused seek uses the source picture on screen at start. A playback section starts a new decode there. */
   singleFrame?: boolean;
   /** A picture for a model to check, in the colors FFmpeg gives one: they depend on which recordings are in the picture. */
@@ -186,19 +188,25 @@ async function picture(asset: MediaAsset, clip: MediaClip, opts: NativePlanOptio
   const source = await probeMedia(file, { signal: opts.signal, imported: proxy ? undefined : asset })
     .catch(() => { opts.signal?.throwIfAborted(); return undefined; });
   if (!source || !source.width || !source.height || source.videoStreamCount !== 1 || still !== source.isStillImage ||
-      source.color?.hdr || source.color?.log || source.displayMatrix || source.rotation) return;
+      (source.color?.hdr && (still || source.color.hdr !== opts.outputHdr)) || source.color?.log || source.displayMatrix || source.rotation) return;
   if (still) {
     if (!await plainStill(file, opts.signal).catch(() => { opts.signal?.throwIfAborted(); return false; })) return;
   } else {
-    // The movie workers decode 4:2:0 SDR and, on Metal, ProRes 4444 with its alpha intact.
+    // A 10-bit layer stays in the destination transfer. Never ask AVFoundation
+    // to infer a tone map or to convert an unknown matrix.
+    const tenBit = !!source.color?.hdr;
     const proRes = process.platform === "darwin" && source.videoCodec === "prores" &&
       (source.videoCodecTag === "ap4h" || source.videoCodecTag === "ap4x");
     const stream = (source.raw as FfprobeOutput).streams?.find(s => s.codec_type === "video");
     if (!stream || (stream.field_order && !["progressive", "unknown"].includes(stream.field_order)) ||
-        (stream.color_space && stream.color_space !== "bt709") || (stream.color_range && stream.color_range !== "tv") ||
-        source.color?.primaries || source.color?.transfer || source.color?.gamut || source.repairYuvTags || (asset.hasAlpha && !source.hasAlpha)) return;
+        (stream.color_range && stream.color_range !== "tv") || source.repairYuvTags || (asset.hasAlpha && !source.hasAlpha)) return;
+    if (tenBit) {
+      if (stream.color_space !== "bt2020nc" || stream.color_primaries !== "bt2020" || source.videoCodec !== "hevc" ||
+          stream.color_transfer !== (opts.outputHdr === "hlg" ? "arib-std-b67" : "smpte2084")) return;
+    } else if ((stream.color_space && stream.color_space !== "bt709") ||
+        source.color?.primaries || source.color?.transfer || source.color?.gamut) return;
     if (!proRes) {
-      if (source.hasAlpha || source.pixFmt !== "yuv420p") return;
+      if (source.hasAlpha || source.pixFmt !== (tenBit ? "yuv420p10le" : "yuv420p")) return;
       if (source.videoCodec === "hevc") {
         if (!singleLayerHevc(hexDump(stream.extradata))) return;
       } else if (source.videoCodec !== "h264") return;
@@ -211,6 +219,34 @@ async function picture(asset: MediaAsset, clip: MediaClip, opts: NativePlanOptio
   }
   const end = source.videoDuration && source.videoDuration > 0 ? (source.videoStart ?? 0) + source.videoDuration : Infinity;
   return { source, offset: proxy?.start ?? 0, proxy: !!proxy, end };
+}
+
+// On a graded camera cut FFmpeg owns source timestamps, SDR grading and the
+// edit clock. Lifting the final SDR canvas to HDR is equivalent only for
+// opaque layers. Transitions, titles and ungraded HDR stay on the original graph.
+export function gradedCameraCut(project: Project, timeline: Timeline, range: { start: number; end: number },
+  transitions: NativePlanOptions["transitions"]) {
+  const bg = parseColor(timeline.background);
+  if (!bg || bg.alpha !== 1 || !["black", "0x000000"].includes(bg.color) ||
+      hasVisibleCaptions(timeline, range, project.settings.fps, project.settings.sampleRate)) return false;
+  const assets = new Map(project.media.map(asset => [asset.id, asset]));
+  const plan = transitions ?? planTransitions(timeline, assets, project.settings.fps);
+  let graded = false;
+  for (const track of timeline.tracks) {
+    if (track.kind !== "video" || track.hidden) continue;
+    for (const clip of track.clips) {
+      if (clip.enabled === false || !clipPlacement(clip, range, .5 / project.settings.sampleRate)) continue;
+      if (clip.kind !== "media" || plan.motions.get(clip.id)?.length || clip.transform || clip.keyframes?.length ||
+          clip.mask || clip.opacity !== 1 || clip.videoFadeIn || clip.videoFadeOut || clip.reverse || clip.speedKeyframes?.length ||
+          (clip.blendMode && clip.blendMode !== "normal")) return false;
+      const asset = assets.get(clip.mediaId);
+      const effects = [...clip.effects, ...track.effects ?? []].filter(changesPicture);
+      if (asset?.kind !== "video" || asset.hasAlpha !== false || !asset.color || asset.color.log ||
+          !hasSdrGrade(effects) || effects.some(effect => effect.type !== "color")) return false;
+      graded = true;
+    }
+  }
+  return graded;
 }
 
 /** Return nothing for the whole request when even one visible frame needs the reference compositor. */
@@ -259,7 +295,7 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
       if (clip.blendMode && clip.blendMode !== "normal") return fallback("blend mode");
       const effect = clip.effects.find(changesPicture) ?? track.effects?.find(changesPicture);
       if (effect) return fallback(effect.type === "spotBlur" ? "spotBlur" : "picture effect");
-      if (asset.color?.hdr || asset.color?.log) return fallback("HDR or log");
+      if ((asset.color?.hdr && asset.color.hdr !== opts.outputHdr) || asset.color?.log) return fallback("HDR or log");
       if (!still && !asset.fps) return fallback("unknown frame rate");
       const tf = resolveTransform(clip);
       const { base } = tf;
@@ -333,6 +369,8 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
         if (clip.videoFadeOut) opacity *= clamp((p.clipDur - local) / clip.videoFadeOut);
         const layer = draw(local, opacity, moves, start + i / fps);
         if (layer.opacity <= 0) continue;
+        if (opts.outputHdr && (layer.border || layer.shadow)) return fallback("HDR styling");
+        if (source.color?.hdr) layer.tenBit = true;
         if (clock) {
           // fps rounds each source PTS to the nearest canvas tick, taking the last one that maps to this tick.
           // A fade runs in clip time before the placement shift. Undo both

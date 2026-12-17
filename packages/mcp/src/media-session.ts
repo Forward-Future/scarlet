@@ -86,8 +86,24 @@ export function createMediaSession(deps: MediaSessionDeps) {
   const { client, projectId, taskId, taskStartedAt, task, evidence, errors, postEvent } = deps;
   const { unavailableOnce, withoutOnce } = errors;
 
-  const getProject = () => client.projectInfo(projectId);
-  const getHeader = () => client.projectHeader(projectId);
+  // A standalone call can address a mix without moving the editor or the session's default editing base.
+  type Mix = Awaited<ReturnType<ScarletClient["branches"]>>["branches"][number];
+  const target = new AsyncLocalStorage<Mix>();
+  async function onMix<T>(name: string, run: () => Promise<T>) {
+    const mix = (await client.branches(projectId)).branches.find(b => b.name === name);
+    if (!mix?.head || !mix.settings) throw new Error(`Mix "${name}" has no saved version. Check mix_manage list.`);
+    return target.run(mix, run);
+  }
+  const getProject = async () => {
+    const result = await client.projectInfo(projectId);
+    const mix = target.getStore();
+    if (!mix) return result;
+    return { project: { ...result.project, branch: mix.name, branchId: mix.branchId, head: mix.head, settings: mix.settings! } };
+  };
+  const getHeader = async () => {
+    const mix = target.getStore();
+    return mix ? { project: { id: projectId, head: mix.head, settings: mix.settings! } } : client.projectHeader(projectId);
+  };
 
   let localRange = task?.context.dialogueRange;
 
@@ -107,13 +123,14 @@ export function createMediaSession(deps: MediaSessionDeps) {
   // the editing base but says nothing about which version of each picture the pass saw.
   const pictures = new Map<number, { version: string; asked: number }>();
   function sawPictures(version: string, times: number[], asked: number) {
+    if (target.getStore()) return;
     for (const time of times) {
       if ((pictures.get(time)?.asked ?? -1) <= asked) pictures.set(time, { version, asked });
     }
   }
 
   function framingReads(made: Timeline, ops: TimelineOp[]): ProposeChangeRequest["framingReads"] {
-    if (!pictures.size) return;
+    if (target.getStore() || !pictures.size) return;
     const framed = new Set(ops.flatMap(op => op.op === "updateClip" &&
       ("transform" in op.patch || "keyframes" in op.patch || "mask" in op.patch) ? [op.clipId] : []));
     if (!framed.size) return;
@@ -131,13 +148,14 @@ export function createMediaSession(deps: MediaSessionDeps) {
   }
 
   function moveBase(timeline: Timeline | null | undefined, asked = ++baseAsked) {
-    if (asked < baseHeld) return;
+    if (target.getStore() || asked < baseHeld) return;
     baseHeld = asked;
     lastTimeline = timeline && timeline.version !== "draft" ? timeline : undefined;
   }
 
   /** The agent's own read of a version: edits it proposes next are based on it. */
   async function getTimeline(version?: string): Promise<Timeline> {
+    if (target.getStore()) return peekTimeline(version ?? "head");
     if (lastTimeline && version === lastTimeline.version && version !== "head") return lastTimeline;
     const asked = ++baseAsked;
     const { timeline } = await client.timeline(projectId, version ?? "head");
@@ -153,6 +171,7 @@ export function createMediaSession(deps: MediaSessionDeps) {
    */
   const measuredVersions = new Map<string, Timeline>();
   async function peekTimeline(version: string): Promise<Timeline> {
+    if (version === "head") version = target.getStore()?.head ?? version;
     if (lastTimeline && version === lastTimeline.version && version !== "head") return lastTimeline;
     const kept = measuredVersions.get(version);
     if (kept) return kept;
@@ -172,7 +191,7 @@ export function createMediaSession(deps: MediaSessionDeps) {
 
   /** The version an edit goes on when none is given: the one the agent last read, or else head. */
   async function baseTimeline(): Promise<Timeline> {
-    return lastTimeline ?? await peekTimeline("head");
+    return target.getStore() ? peekTimeline("head") : lastTimeline ?? await peekTimeline("head");
   }
 
   async function headTimelineOrNull(): Promise<Timeline | null> {
@@ -772,6 +791,8 @@ export function createMediaSession(deps: MediaSessionDeps) {
   };
 
   return {
+    onMix,
+    targetMix: () => target.getStore(),
     getProject,
     getHeader,
     get lastTimeline() { return lastTimeline; },

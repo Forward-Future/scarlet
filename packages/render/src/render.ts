@@ -11,6 +11,7 @@ import { FfmpegError, even, failureReason, fnum, machineBusy, runFfmpeg, sampleC
 import type { FontOptions } from "./fonts.js";
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
 import type { CaptionRendererMode } from "./chromeCaptions.js";
+import { gradedCameraCut } from "./nativePlan.js";
 import { nativeMovie } from "./nativeMovie.js";
 import { hdrEncoder } from "./hdrExport.js";
 import { isPlatformDecoder, platformDecoder, platformDecoderFailed } from "./platformDecode.js";
@@ -251,8 +252,10 @@ export async function renderRange(
   // frame number. Replanning at the window start changes fractional source placement.
   const section = opts.playbackSection ? snapRange(opts.playbackSection, settings.fps) : snapped;
   const splits = opts.playbackSection ? [{ range: snapped, output }] : opts.splits;
+  const finishGrade = opts.videoEncoder.nativeHdr && !opts.softwareDecode &&
+    opts.pictureOnly && !splits?.length && !opts.extraArgs?.length && gradedCameraCut(project, timeline, section, opts.transitions);
   const graph = await buildFilterGraph(project, timeline, section, {
-    outputHdr: opts.videoEncoder.hdr,
+    outputHdr: finishGrade ? undefined : opts.videoEncoder.hdr,
     directPicture: !!device,
     verifyCoverEdges: opts.verifyCoverEdges ?? true,
     copyOpaque: exporting && (opts.copyOpaque ?? true),
@@ -314,6 +317,13 @@ export async function renderRange(
       // Each part restarts its clock, so ffmpeg's output time no longer measures the whole range.
       onProgress: opts.onProgress && !opts.splits?.length ? (t: number) => opts.onProgress!(Math.min(1, t / graph.duration)) : undefined,
     };
+    if (finishGrade) {
+      const result = await nativeMovie(project, timeline, snapped, output, size, opts, outputArgs, graph.args);
+      if (result && (!graph.coversComplete || await graph.coversComplete())) return result;
+      opts.signal?.throwIfAborted();
+      // Rebuild the original HDR graph. The SDR intermediate must never be published.
+      return await retryWith({ videoEncoder: { ...opts.videoEncoder, nativeHdr: undefined } });
+    }
     let retriedInput = false;
     try {
       const directArgs = device && graph.directPicture && await encodeDirectPicture(graph, device,

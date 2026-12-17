@@ -43,6 +43,8 @@ export type VersionSummary = z.infer<typeof VersionSummary>;
  * editor fixing something by hand) can skip review.
  */
 export const ProposeChangeRequest = z.object({
+  branch: z.string().trim().min(1).max(80).optional(),
+  branchId: Id.optional(),
   intent: EditIntent.optional(),
   firstCut: z.boolean().optional(),
   /** Synchronized ripple removals in the coordinates of the base version. */

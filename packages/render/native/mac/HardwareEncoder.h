@@ -1,5 +1,5 @@
 // One hardware session can feed several independent cached sections. Send
-// ordered H.264 access units to the existing muxer on the same picture clock.
+// ordered H.264 or HEVC access units to the existing muxer on the same picture clock.
 #import <VideoToolbox/VideoToolbox.h>
 #include <map>
 #include <mutex>
@@ -11,7 +11,7 @@ class HardwareEncoder {
     std::mutex gate;
     std::map<size_t, id> pending;
     size_t submitted = 0, written = 0;
-    bool failed = false;
+    bool failed = false, hevc = false;
     bool copyMode = false, compatible = false, lastIDR = false;
     SmartCopy::Config target{};
     uint32_t copied = 0;
@@ -32,24 +32,28 @@ class HardwareEncoder {
         std::vector<uint8_t> bytes;
         size_t sets = 0;
         int lengthSize = 0;
-        require(!CMVideoFormatDescriptionGetH264ParameterSetAtIndex(desc, 0, nullptr, nullptr, &sets, &lengthSize)
-                && sets >= 2 && lengthSize == 4, @"Invalid AVC configuration");
+        auto parameterSet = hevc ? CMVideoFormatDescriptionGetHEVCParameterSetAtIndex
+                                 : CMVideoFormatDescriptionGetH264ParameterSetAtIndex;
+        require(!parameterSet(desc, 0, nullptr, nullptr, &sets, &lengthSize)
+                && sets >= 2 && lengthSize == 4, @"Invalid video configuration");
         const bool first = !written || boundary(written);
         if (first) {
-            bool sps = false, pps = false;
+            bool vps = false, sps = false, pps = false;
             for (size_t i = 0; i < sets; ++i) {
                 const uint8_t *set = nullptr;
                 size_t size = 0;
-                require(!CMVideoFormatDescriptionGetH264ParameterSetAtIndex(desc, i, &set, &size, nullptr, nullptr)
-                        && set && size, @"Cannot read AVC headers");
-                sps |= (set[0] & 31) == 7;
-                pps |= (set[0] & 31) == 8;
+                require(!parameterSet(desc, i, &set, &size, nullptr, nullptr)
+                        && set && size, @"Cannot read video headers");
+                const unsigned type = hevc ? (set[0] >> 1) & 63 : set[0] & 31;
+                vps |= type == 32;
+                sps |= type == (hevc ? 33 : 7);
+                pps |= type == (hevc ? 34 : 8);
                 bytes.insert(bytes.end(), prefix, prefix+4);
                 bytes.insert(bytes.end(), set, set+size);
             }
             // Every cache file needs its own SPS and PPS. A stream-copy join
             // uses the first file's configuration, so reject a format change.
-            require(sps && pps, @"Incomplete AVC parameter sets");
+            require(sps && pps && (!hevc || vps), @"Incomplete video parameter sets");
             if (!written && !boundaries.empty()) headers = bytes;
             if (copyMode && !written && sets==2) {
                 const uint8_t *s=nullptr, *p=nullptr;
@@ -70,11 +74,11 @@ class HardwareEncoder {
             uint32_t n = 0;
             memcpy(&n, bytes.data()+p, 4);
             n = CFSwapInt32BigToHost(n);
-            require(n && p+4+n <= bytes.size(), @"Truncated AVC picture");
+            require(n && p+4+n <= bytes.size(), @"Truncated video picture");
             // ForceKeyFrame is only a request. An intra picture without an
             // IDR cannot guarantee that later pictures ignore the prior file.
-            const uint8_t type = bytes[p+4] & 31;
-            if (type == 5) {
+            const uint8_t type = hevc ? (bytes[p+4] >> 1) & 63 : bytes[p+4] & 31;
+            if (hevc ? (type == 19 || type == 20) : type == 5) {
                 idr = true;
                 if (copyMode && compatible && first) {
                     // A fresh IDR must not discard the prior run's pending output.
@@ -93,7 +97,7 @@ class HardwareEncoder {
             memcpy(bytes.data()+p, prefix, 4);
             p += 4+n;
         }
-        if (first && !boundaries.empty()) require(idr, @"Missing AVC IDR at section boundary");
+        if (first && (hevc || !boundaries.empty())) require(idr, @"Missing IDR at section boundary");
         lastIDR=idr;
         uint32_t lengthOut = (uint32_t)bytes.size();
         writeBytes(&lengthOut, 4);
@@ -144,7 +148,10 @@ public:
         }
     }
     void start(int w, int h, NSDictionary *settings, NSUInteger count) {
-        copyMode = settings[@"copy"] == (__bridge id)kCFBooleanTrue;
+        NSString *transfer = settings[@"transfer"];
+        hevc = transfer != nil;
+        if (hevc) require([transfer isEqual:@"hlg"] || [transfer isEqual:@"pq"], @"Invalid HDR transfer");
+        copyMode = !hevc && settings[@"copy"] == (__bridge id)kCFBooleanTrue;
         NSArray *cuts = settings[@"boundaries"];
         require(!cuts || ([cuts isKindOfClass:NSArray.class] && cuts.count < count), @"Invalid AVC boundaries");
         if (copyMode || cuts.count) {
@@ -164,23 +171,39 @@ public:
         duration = CMTimeMake(ticks, scale);
         NSDictionary *hardware = @{(id)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: @YES};
         NSDictionary *input = @{
-            (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+            (id)kCVPixelBufferPixelFormatTypeKey: @(hevc ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
             (id)kCVPixelBufferMetalCompatibilityKey:@YES, (id)kCVPixelBufferIOSurfacePropertiesKey:@{},
         };
-        require(!VTCompressionSessionCreate(nullptr, w, h, kCMVideoCodecType_H264,
+        require(!VTCompressionSessionCreate(nullptr, w, h, hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264,
             (__bridge CFDictionaryRef)hardware, (__bridge CFDictionaryRef)input, nullptr, output, this, &session),
-            @"Cannot open the AVC hardware encoder");
-        NSDictionary *properties = @{
-            (id)kVTCompressionPropertyKey_ProfileLevel: (id)kVTProfileLevel_H264_High_AutoLevel,
+            @"Cannot open the hardware video encoder");
+        NSMutableDictionary *properties = [@{
             (id)kVTCompressionPropertyKey_AllowFrameReordering: @NO,
             (id)kVTCompressionPropertyKey_RealTime: @NO,
             (id)kVTCompressionPropertyKey_MaxKeyFrameInterval: settings[@"interval"],
-            (id)kVTCompressionPropertyKey_Quality: settings[@"quality"],
-            (id)kVTCompressionPropertyKey_ExpectedFrameRate: @((double)scale/ticks),
-            (id)kVTCompressionPropertyKey_YCbCrMatrix: (id)kCVImageBufferYCbCrMatrix_ITU_R_709_2,
-        };
+        } mutableCopy];
+        if (hevc) {
+            require([settings[@"bitrate"] intValue] > 0, @"Invalid HEVC bitrate");
+            // Match hevc_videotoolbox's square-pixel, automatic level selection
+            // so that FFmpeg-rendered sections share the same parameter sets.
+            properties[(id)kVTCompressionPropertyKey_PixelAspectRatio] = @{
+                (id)kCMFormatDescriptionKey_PixelAspectRatioHorizontalSpacing: @1,
+                (id)kCMFormatDescriptionKey_PixelAspectRatioVerticalSpacing: @1,
+            };
+            properties[(id)kVTCompressionPropertyKey_ProfileLevel] = (id)kVTProfileLevel_HEVC_Main10_AutoLevel;
+            properties[(id)kVTCompressionPropertyKey_AverageBitRate] = settings[@"bitrate"];
+            properties[(id)kVTCompressionPropertyKey_ColorPrimaries] = (id)kCVImageBufferColorPrimaries_ITU_R_2020;
+            properties[(id)kVTCompressionPropertyKey_YCbCrMatrix] = (id)kCVImageBufferYCbCrMatrix_ITU_R_2020;
+            properties[(id)kVTCompressionPropertyKey_TransferFunction] = [transfer isEqual:@"hlg"]
+                ? (id)kCVImageBufferTransferFunction_ITU_R_2100_HLG : (id)kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ;
+        } else {
+            properties[(id)kVTCompressionPropertyKey_ProfileLevel] = (id)kVTProfileLevel_H264_High_AutoLevel;
+            properties[(id)kVTCompressionPropertyKey_ExpectedFrameRate] = @((double)scale/ticks);
+            properties[(id)kVTCompressionPropertyKey_Quality] = settings[@"quality"];
+            properties[(id)kVTCompressionPropertyKey_YCbCrMatrix] = (id)kCVImageBufferYCbCrMatrix_ITU_R_709_2;
+        }
         require(!VTSessionSetProperties(session, (__bridge CFDictionaryRef)properties) &&
-                !VTCompressionSessionPrepareToEncodeFrames(session), @"Cannot configure the AVC encoder");
+                !VTCompressionSessionPrepareToEncodeFrames(session), @"Cannot configure the video encoder");
     }
     CVPixelBufferRef surface() {
         CVPixelBufferRef pixel = nullptr;
@@ -193,7 +216,7 @@ public:
         NSDictionary *options = boundary(submitted) ? @{(id)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES} : nil;
         require(!VTCompressionSessionEncodeFrame(session, pixel, pts, duration, (__bridge CFDictionaryRef)options,
                 reinterpret_cast<void *>(submitted), nullptr),
-                @"The AVC encoder refused a frame");
+                @"The video encoder refused a frame");
         ++submitted;
     }
     bool sectionStart(size_t i) const { return !i || boundary(i); }
@@ -219,8 +242,8 @@ public:
         return Insertion::Copied;
     }
     void finish() {
-        require(!VTCompressionSessionCompleteFrames(session, kCMTimeInvalid), @"Cannot drain the AVC encoder");
+        require(!VTCompressionSessionCompleteFrames(session, kCMTimeInvalid), @"Cannot drain the video encoder");
         std::lock_guard<std::mutex> lock(gate);
-        require(!failed && pending.empty() && written == submitted, @"The AVC encoder dropped a frame");
+        require(!failed && pending.empty() && written == submitted, @"The video encoder dropped a frame");
     }
 };
