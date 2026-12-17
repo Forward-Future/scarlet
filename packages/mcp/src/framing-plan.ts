@@ -214,6 +214,7 @@ export async function computeFramingPlan(
   const { mediaId, trackId, framings, to } = spec;
   const corners: Array<Corner | undefined> = framings.map(f => f.inset === "clear" ? undefined : f.inset);
   let withinOnRecord: Array<Box | undefined> = [];
+  let lines: ComputedFramingPlan["lines"] = framings.map(() => undefined);
   const place = () => framingOps(
     before,
     project.media,
@@ -227,6 +228,7 @@ export async function computeFramingPlan(
       over: f.over,
       ...(f.ease && { ease: f.ease as (typeof MOVE_EASES)[number] | CubicBezier }),
       inset: corners[i],
+      ...(lines[i] && { lines: lines[i] }),
     })),
     { mediaId, trackId, to },
   );
@@ -245,21 +247,20 @@ export async function computeFramingPlan(
     }
   }
 
+  // The text on the page decides which side of an inset a frame leaves clear, and which corner is.
   const wantsClear = framings.some(f => f.inset === "clear");
-  const lines = (opts.readText || wantsClear)
-    ? await Promise.all(plan.frames.map(async (f, i) => {
-      if (f.notOnPicture) return undefined;
-      if (!opts.readText && framings[i]!.inset !== "clear") return undefined;
-      try {
-        const read = await deps.client.get<{ done: boolean; spans: Array<{ text: string; box: [number, number, number, number] }> }>(
-          `/projects/${encodeURIComponent(deps.projectId)}/media/${encodeURIComponent(mediaId)}/screen-text?from=${f.sourceTime}&to=${f.sourceTime + 1}&wait=${framings[i]!.inset === "clear" ? 20 : 2}`);
-        return read.done ? read.spans : undefined;
-      } catch (err) {
-        deps.unavailableOnce(`failed to read the screen text of ${mediaId} for framing`, err);
-        return undefined;
-      }
-    }))
-    : plan.frames.map(() => undefined);
+  lines = await Promise.all(plan.frames.map(async (f, i) => {
+    if (f.notOnPicture || !(opts.readText || f.covers.length || framings[i]!.inset === "clear")) return undefined;
+    try {
+      const read = await deps.client.get<{ done: boolean; spans: Array<{ text: string; box: [number, number, number, number] }> }>(
+        `/projects/${encodeURIComponent(deps.projectId)}/media/${encodeURIComponent(mediaId)}/screen-text?from=${f.sourceTime}&to=${f.sourceTime + 1}&wait=${framings[i]!.inset === "clear" ? 20 : 2}`);
+      return read.done ? read.spans : undefined;
+    } catch (err) {
+      deps.unavailableOnce(`failed to read the screen text of ${mediaId} for framing`, err);
+      return undefined;
+    }
+  }));
+  if (plan.frames.some((f, i) => f.covers.length && lines[i]?.length)) plan = place();
 
   const home = plan.frames.map(f => f.covers[0] && cornerOf(f.covers[0]));
   const noneClear = new Set<number>();

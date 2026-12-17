@@ -427,6 +427,28 @@ describe("timeline_framing", () => {
     expect((column[2]! / 100 - left) / (right - left)).toBeLessThanOrEqual(0.755 * 1.003);
   });
 
+  it("keeps a page's column clear of the camera when asked for one passage of it, saved or previewed", async () => {
+    // The camera sits in the bottom right, from 75.5% across and 67.5% down; the passage is one paragraph of a longer column.
+    const camera = mock.state.timeline!.tracks.find(t => t.id === "v2")!.clips[0] as MediaClip;
+    camera.transform = { x: 0.37, y: 0.32, scale: 0.29, cropLeft: 0.1, cropRight: 0.1 } as MediaClip["transform"];
+    const before = structuredClone(mock.state.timeline!), passage = [40, 40, 64, 48], lines = [0.42, 0.45, 0.52, 0.55, 0.58, 0.61];
+    const other = mock.state.extra;
+    mock.state.extra = (req, res) => req.method === "GET" && req.path === "/projects/prj_test/media/scr/screen-text"
+      ? reply(res, { from: 0, to: 1, readSeconds: 1, done: true, spans: lines.map(top => ({ start: 0, end: 30, text: "We have many lines of evidence relevant to it", box: [0.4, top, 0.635, top + 0.012] })) })
+      : other?.(req, res) ?? false;
+    const c = await connect();
+    try {
+      const page = { mediaId: "scr", framings: [{ at: 0, show: passage, over: 0 }], to: 10 };
+      await ok(c, "timeline_get");
+      const previewed = JSON.parse(((await ok(c, "timeline_framing", { ...page, preview: true })).content[0] as { text: string }).text) as { framings: Array<{ frame: number[] }> };
+      await ok(c, "timeline_propose", { description: "Showed the page", reason: "Read from it.", framing: page });
+      const [left, , right] = frameShown(applyOps(before, proposed()[0]!.ops as never).tracks[0]!.clips[0] as MediaClip, 1, screen, mock.state.project.settings)!;
+      expect((passage[2]! / 100 - left) / (right - left)).toBeLessThan(0.78);
+      expect(previewed.framings[0]!.frame[0]! / 100).toBeCloseTo(left, 2);
+      expect(previewed.framings[0]!.frame[2]! / 100).toBeCloseTo(right, 2);
+    } finally { await c.close(); }
+  });
+
   it("leaves out a last framing that starts where the stretch ends, and says so", async () => {
     const c = await connect();
     try {

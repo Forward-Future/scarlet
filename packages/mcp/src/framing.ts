@@ -30,7 +30,12 @@ export interface Framing {
   ease?: MoveEase;
   /** The corner of the video the picture laid over the recording sits in from this framing on, at the size and margins it has. */
   inset?: Corner;
+  /** The lines of text on the source as the frame settles, in its fractions: a frame keeps the rest of its column clear of what lies over it. */
+  lines?: readonly TextLine[];
 }
+
+/** A line of text on a picture, its box in fractions of the source. */
+export interface TextLine { box: readonly number[]; text?: string }
 
 export const ALIGNMENTS = ["left", "center", "right"] as const;
 export type Alignment = (typeof ALIGNMENTS)[number];
@@ -62,7 +67,7 @@ const overlapArea = (a: readonly number[], b: readonly number[]) =>
  * inset counts, down to its last letter: two letters of a long line are under 5% of it, so 19 of the 21 page shots in
  * one edit whose line ends the inset cut off were saved with nothing said (2026-12-16).
  */
-export function coverOnText(frame: Box, covers: readonly Box[], lines: ReadonlyArray<{ box: readonly number[]; text?: string }>): boolean {
+export function coverOnText(frame: Box, covers: readonly Box[], lines: readonly TextLine[]): boolean {
   const [fl, ft, fr, fb] = frame, fw = fr - fl, fh = fb - ft;
   return lines.some(s => {
     const onVideo: Box = [(s.box[0]! - fl) / fw, (s.box[1]! - ft) / fh, (s.box[2]! - fl) / fw, (s.box[3]! - ft) / fh];
@@ -149,19 +154,25 @@ const SIDE_LANE: Record<Exclude<Alignment, "center">, Box> = {
 
 /**
  * The tightest frame of the canvas's shape that shows `show` clear of the covers, or `show` itself when it already has
- * that shape. It stays inside `within` wherever all of `show` can, with the least of it under a cover. `shape` is the source's aspect over the canvas's: a frame `width` of the source wide is `width * shape` of
+ * that shape. It stays inside `within` wherever all of `show` can, with the least of it under a cover.
+ * Where two frames show `show` as well, the one that keeps the rest of its column (`lines`) clear wins over the tighter:
+ * a passage alone above the inset ran the lines below it under the inset, in 24 of 106 page shots of one edit's own
+ * framings, and in 4 with its column kept clear (2026-12-16). `shape` is the source's aspect over the canvas's: a frame `width` of the source wide is `width * shape` of
  * it tall. When `align` is `"left"` or
  * `"right"`, places `show` in that half (zooming in just enough to keep the full picture edge-to-edge with no empty
  * border, anchored near the top of `show` so headroom stays intact).
  */
-export function placeFrame(show: Box, within: Box | undefined, covers: readonly Box[], shape: number, align: Alignment = "center"): PlacedFrame {
+export function placeFrame(show: Box, within: Box | undefined, covers: readonly Box[], shape: number, align: Alignment = "center",
+  lines: readonly TextLine[] = []): PlacedFrame {
   const bounds = within ?? WHOLE;
   const widest = Math.min(1, 1 / shape);
   const lane = align === "center" ? undefined : SIDE_LANE[align];
   // An area of the frame's own shape is the crop asked for: pulled back until its margins cleared the cover too, it
   // would show more of the page, smaller.
   const asGiven = !lane && Math.abs(w(show) * shape - h(show)) <= 0.015 * h(show);
-  type Candidate = PlacedFrame & { width: number };
+  type Candidate = PlacedFrame & { width: number; runsUnder: number };
+  // The rest of the column `show` is part of: the lines above and below it that keep to its width.
+  const column = covers.length ? lines.filter(({ box }) => Math.min(box[2]!, show[2]) - Math.max(box[0]!, show[0]) >= 0.9 * (box[2]! - box[0]!)) : [];
   const placedAt = (left: number, top: number, width: number, height: number): Candidate => {
     const frame: Box = [left, top, left + width, top + height], seen = meet(show, frame);
     const covered = covers.reduce((sum, [l, t, r, b]) =>
@@ -170,10 +181,11 @@ export function placeFrame(show: Box, within: Box | undefined, covers: readonly 
       top: (bounds[1] - top) / height, bottom: (top + height - bounds[3]) / height };
     const beyond = Object.fromEntries(Object.entries(past).filter(([, share]) => share > 0.005).map(([side, share]) => [side, r4(share)]));
     return { frame: frame.map(r4) as Box, hidden: r4(area(show) > 0 ? clamp(1 - (area(seen) - covered) / area(show), 0, 1) : 0), width,
+      runsUnder: column.filter(line => coverOnText(frame, covers, [line])).length,
       ...(Object.keys(beyond).length && { beyondWithin: beyond }) };
   };
-  const better = (a: Candidate, b: Candidate | undefined) =>
-    !b || a.hidden < b.hidden - 1e-6 || (Math.abs(a.hidden - b.hidden) <= 1e-6 && a.width < b.width - 1e-9);
+  const better = (a: Candidate, b: Candidate | undefined) => !b || a.hidden < b.hidden - 1e-6 || (Math.abs(a.hidden - b.hidden) <= 1e-6 &&
+    (a.runsUnder < b.runsUnder || (a.runsUnder === b.runsUnder && a.width < b.width - 1e-9)));
   let clearest: Candidate | undefined, kept: Candidate | undefined;
   for (const freeArea of asGiven ? [WHOLE] : freeAreas(covers)) {
     const narrowed = lane ? meet(freeArea, lane) : freeArea;
@@ -206,7 +218,7 @@ export function placeFrame(show: Box, within: Box | undefined, covers: readonly 
   // A frame past `within` shows what viewers may not see, and a save refuses it: 4 of one edit's first 6 page saves
   // were refused for a reach this placing had made itself (2026-12-16).
   const best = kept ?? clearest;
-  const { width: _width, ...placed } = best!;
+  const { width: _width, runsUnder: _runsUnder, ...placed } = best!;
   if (!placed.beyondWithin) return placed;
   // What staying inside would cost, so the choice between the two needs no second call.
   const width = Math.min(w(bounds), h(bounds) / shape, widest), height = width * shape;
@@ -652,7 +664,7 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
       ? covers
       : covers.map(([l, t, r, b]): Box => [(l - region[0]) / w(region), (t - region[1]) / h(region), (r - region[0]) / w(region), (b - region[1]) / h(region)]);
     const regionShape = shape * h(region) / w(region);
-    const placed = placeFrame(f.show, f.within, regionCovers, regionShape, f.align);
+    const placed = placeFrame(f.show, f.within, regionCovers, regionShape, f.align, f.lines);
     if (over > 0 && previous) {
       path.push(
         { time: f.at, frame: previous.frame, region: previous.region, ease: f.ease ?? "easeInOut" },

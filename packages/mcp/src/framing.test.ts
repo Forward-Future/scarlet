@@ -110,6 +110,22 @@ describe("placeFrame", () => {
     expect((0.68 - beside.frame[0]) / (beside.frame[2] - beside.frame[0])).toBeLessThanOrEqual(0.7625 + 1e-3);
   });
 
+  it("keeps the rest of a passage's column clear of a cover, and stays tightest where nothing runs on", () => {
+    // One paragraph of a report whose column goes on below it, under an inset in the bottom right.
+    const passage: Box = [0.435, 0.47, 0.675, 0.56], page: Box = [0.12, 0.105, 0.8, 0.945], inset: Box = [0.75, 0.575, 0.975, 0.975];
+    const line = (top: number, box: [number, number] = [0.435, 0.67]) => ({ text: "in different parts of the model training pipeline", box: [box[0], top, box[1], top + 0.012] });
+    const paragraph = [line(0.5), line(0.52)], below = [line(0.6), line(0.62), line(0.64)];
+    const across = (f: { frame: Box }, x: number) => (x - f.frame[0]) / (f.frame[2] - f.frame[0]);
+    const alone = placeFrame(passage, page, [inset], 1);
+    expect(across(alone, passage[2])).toBeGreaterThan(0.95);
+    const column = placeFrame(passage, page, [inset], 1, "center", [...paragraph, ...below]);
+    expect(column).toMatchObject({ hidden: 0 });
+    expect(contains(column.frame, passage)).toBe(true);
+    expect(across(column, passage[2])).toBeLessThanOrEqual(0.75 + 1e-3);
+    // Lines beside the passage, wider than it, or none at all leave the tighter frame.
+    for (const lines of [paragraph, [line(0.6, [0.2, 0.4])], [line(0.6, [0.3, 0.9])], []]) expect(placeFrame(passage, page, [inset], 1, "center", lines)).toEqual(alone);
+  });
+
   it("says how much of an area it could not show", () => {
     const corner = pictureBox({ transform: inset }, 0, source, canvas);
     const all = placeFrame([0, 0, 1, 1], undefined, [corner], 1);
