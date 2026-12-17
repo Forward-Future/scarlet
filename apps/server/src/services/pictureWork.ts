@@ -3,9 +3,9 @@ import type { Ctx } from "../context.js";
 import { HttpError } from "../errors.js";
 import { AnalysisCache } from "./analysisCache.js";
 import { effectiveRenderLimits, type RenderLimits } from "./machine.js";
-import { logElapsed, logRender, resolveVideoEncoder, type HwAccel } from "@scarlet/render";
+import { logElapsed, logRender, machineBusy, resolveVideoEncoder, type HwAccel } from "@scarlet/render";
 // Whether the machine is too busy to give a CPU decode its cores. The renderer asks it too, for the editor's own pictures.
-export { machineBusy } from "@scarlet/render";
+export { machineBusy };
 
 export const WATCH_LOW_MEMORY = "This computer is low on memory. Scarlet can check the video when more memory is available.";
 /** Give a paused frame and the check that needs it time for another memory sample. */
@@ -92,7 +92,8 @@ export class FrameCache {
 }
 
 interface PictureOptions {
-  priority?: LanePriority;
+  /** A function where a request can come to wait for work it didn't start: `recheck` then moves a waiting turn up. */
+  priority?: LanePriority | (() => LanePriority);
   signal?: AbortSignal;
   gpu?: boolean;
   /** Size of the timeline being composited for a background check, before the final downscale. */
@@ -109,6 +110,8 @@ interface PictureOptions {
   spare?: () => boolean;
 }
 
+const priorityOf = ({ priority }: PictureOptions) => typeof priority === "function" ? priority() : priority;
+
 interface PictureTurn { rank: number; gpu: boolean; large: boolean; spare?: () => boolean }
 
 export class PictureLane {
@@ -118,7 +121,7 @@ export class PictureLane {
   private pressure = new AbortController();
   /** The agent's decodes let in past `slots` while the editor looks, each on the GPU (`frameDecoder`). */
   private extraActive = 0;
-  private readonly waiting: Array<PictureTurn & { start(extra: boolean): void; pause(low: boolean): void }> = [];
+  private readonly waiting: Array<PictureTurn & { start(extra: boolean): void; pause(low: boolean): void; reconsider(): void }> = [];
   private editorRunning = 0;
   private editorLast = -Infinity;
 
@@ -192,7 +195,7 @@ export class PictureLane {
     const { demand } = options;
     if (demand) demand.priority = wanted(demand);
     const large = !!options.composite && options.composite.width * options.composite.height >= 3840 * 2160;
-    const turn = { rank: rankOf(demand?.priority ?? options.priority), gpu: !!options.gpu && !large, large, spare: options.spare };
+    const turn = { rank: rankOf(demand?.priority ?? priorityOf(options)), gpu: !!options.gpu && !large, large, spare: options.spare };
     signal?.throwIfAborted();
     const asked = this.now();
     if (turn.rank >= 2) {
@@ -267,6 +270,10 @@ export class PictureLane {
           if (thumbnail || demand) timeout ??= setTimeout(() =>
             leave(new HttpError(503, "low_memory", "Waiting for memory to load pictures. Try again shortly.")), FRAME_MEMORY_WAIT_MS);
         },
+        reconsider: () => {
+          const rank = rankOf(priorityOf(options));
+          if (!demand && rank !== turn.rank) move(rank);
+        },
       };
       const leave = (reason: unknown) => {
         clean();
@@ -279,16 +286,19 @@ export class PictureLane {
         const index = this.waiting.findIndex(w => w.rank < turn.rank);
         this.waiting.splice(index < 0 ? this.waiting.length : index, 0, entry);
       };
+      const move = (rank: number) => {
+        this.waiting.splice(this.waiting.indexOf(entry), 1);
+        turn.rank = rank;
+        insert();
+      };
       insert();
       if (demand) demand.changed = () => {
         const next = wanted(demand);
         if (next === demand.priority) { entry.pause(this.paused()); return; }
-        this.waiting.splice(this.waiting.indexOf(entry), 1);
         if (turn.rank >= 2) { this.editorRunning--; this.editorLast = this.now(); }
         demand.priority = next;
-        turn.rank = rankOf(next);
+        move(rankOf(next));
         if (turn.rank >= 2) this.editorRunning++;
-        insert();
         this.admit();
       };
       signal?.addEventListener("abort", cancel, { once: true });
@@ -314,8 +324,11 @@ export class PictureLane {
     }
   }
 
-  /** Look at the line again: what a waiting turn says of itself (`spare`) has changed. */
-  recheck() { this.admit(); }
+  /** Look at the line again: what a waiting turn says of itself (`spare`, `priority`) has changed. */
+  recheck() {
+    for (const w of [...this.waiting]) w.reconsider();
+    this.admit();
+  }
 
   /** Requests waiting for a turn. */
   get queued() { return this.waiting.length; }
@@ -350,6 +363,18 @@ export async function pictureDecoder(accel: HwAccel): Promise<"cuda" | "videotoo
   if (accel === "none") return;
   if (accel === "videotoolbox" || (accel === "auto" && process.platform === "darwin")) return "videotoolbox";
   if (accel === "nvenc" || (accel === "auto" && await resolveVideoEncoder("auto").catch(() => "libx264") === "h264_nvenc")) return "cuda";
+}
+
+/**
+ * The decoder for a stretch of footage read to be measured. CUDA shrinks each frame on the GPU before it comes back to
+ * memory. VideoToolbox hands back every 4K frame whole: ten seconds of a 4K recording took 2.6 s that way and 0.5 s on
+ * the CPU (M-series, 2026-11-13), and a mouth followed for 30 s took 6.1 s and 2.0 s. H.264 and HEVC give the same
+ * numbers either way, ProRes ones that differ in the last decimal. So it decodes an original only while the machine is
+ * too busy to give the CPU's decoder its cores.
+ */
+export async function readingDecoder(accel: HwAccel, busy = machineBusy()): Promise<"cuda" | "videotoolbox" | undefined> {
+  const gpu = await pictureDecoder(accel);
+  return gpu === "cuda" || busy ? gpu : undefined;
 }
 
 /**

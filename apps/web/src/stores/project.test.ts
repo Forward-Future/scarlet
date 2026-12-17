@@ -459,7 +459,9 @@ it("keeps the last opened project when an earlier load or head refresh finishes 
   vi.spyOn(api, "media").mockResolvedValue({ media: [] });
   await initial.load(PRJ);
   expect(api.versions).not.toHaveBeenCalled();
-  expect(api.renders).not.toHaveBeenCalled();
+  // Asked for the player (openingPreview.ts).
+  expect(api.renders).toHaveBeenCalledTimes(1);
+  vi.mocked(api.renders).mockClear();
   await initial.refreshFullRenders();
   expect(api.renders).toHaveBeenCalledExactlyOnceWith(PRJ, { kind: "full", version: "head" });
   await initial.loadVersions();
@@ -2237,7 +2239,7 @@ it("doesn't apply a late movie check to the next project", async () => {
   vi.spyOn(api, "changes").mockResolvedValue({ changes: [] });
   vi.spyOn(api, "notes").mockResolvedValue({ notes: [] });
   let finish!: () => void;
-  vi.spyOn(api, "renders").mockImplementation(() => new Promise(resolve => {
+  vi.spyOn(api, "renders").mockResolvedValue({ renders: [] }).mockImplementationOnce(() => new Promise(resolve => {
     finish = () => resolve({ renders: [preview], fullRenderKeys: keys });
   }));
   const reload = initial.load(PRJ);

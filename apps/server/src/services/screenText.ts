@@ -5,13 +5,16 @@
  * that doesn't. This is evidence for the model, never a decision.
  */
 import { readFile } from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import type { MediaAsset } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { audioWorker } from "../transcribe/audioWorker.js";
 import { LocalWhisperModel } from "../transcribe/localModel.js";
 import { SCREEN_TEXT_MODELS, type ScreenLine } from "../transcribe/screenTextModel.js";
-import { pictureGrid, pictureReader, r3, readingFrameSize, readingIdentity, withFrames, type ReadingTurn, type VideoMedia } from "./pictureReading.js";
+import { editorFirst } from "./editorFirst.js";
+import { availableMemory } from "./machine.js";
+import { pictureGrid, pictureReader, r3, readingFrameSize, readingIdentity, withFrames, type ReadingWindow, type VideoMedia } from "./pictureReading.js";
 
 /** Bump when the reading changes: the models, the sampling or how lines become spans. Kept readings are read again. */
 const SCREEN_TEXT_VERSION = 3;
@@ -169,22 +172,36 @@ export function screenTextIdentity(media: MediaAsset) {
 }
 const identity = screenTextIdentity;
 
+const GB = 1024 ** 3;
+/**
+ * How many batches of lines to read at once. A computer with cores and memory to spare reads two, about one and a half
+ * times as fast as one, or four, two to three times as fast (M3 Ultra, 2026-12-16): the same words, for about a third
+ * less work. Each takes eight threads and 0.4 GB, so a smaller computer, or one where the editor is playing or
+ * scrubbing, reads one at a time. So does Windows, whose graphics card reads them.
+ */
+export function lineReaders({ cores = availableParallelism(), available = availableMemory() ?? 0, editorActive = editorFirst.editorActive(), system = process.platform as string } = {}): number {
+  if (system === "win32" || editorActive) return 1;
+  return cores >= 24 && available >= 16 * GB ? 4 : cores >= 16 && available >= 8 * GB ? 2 : 1;
+}
+
 /**
  * Read one window of a recording: decode it in one pass, a frame a second, and hand the frames that changed to the
  * reader ten at a time while the rest decode. Ten seconds to a decode took six seeks a window, and each seek decodes
  * up to the distance between keyframes again (withFrames).
  */
-async function readWindow(ctx: Ctx, media: VideoMedia, file: string, { start, end, unasked, turn }: { start: number; end: number; unasked?: boolean; turn?: ReadingTurn }, signal: AbortSignal): Promise<ScreenTextSpan[]> {
+async function readWindow(ctx: Ctx, media: VideoMedia, file: string, { start, end, unasked, turn }: ReadingWindow, signal: AbortSignal): Promise<ScreenTextSpan[]> {
   const { width, height } = await readingFrameSize(media, file);
   const [finder, reader, letters] = await Promise.all(modelsFor(ctx).map(m => m.get(signal))) as [string, string, string];
   let last: Float32Array | undefined;
-  const read = await withFrames(ctx, media, file, "screen-text", { start, end, fps: SCREEN_TEXT_FPS, width, height, signal, batch: BATCH_FRAMES, background: unasked, turn }, (_, rgb) => {
+  const read = await withFrames(ctx, media, file, "screen-text", { start, end, fps: SCREEN_TEXT_FPS, width, height, signal, batch: BATCH_FRAMES, unasked, turn }, (_, rgb) => {
     const grid = pictureGrid(rgb, width, height);
     if (last && !pictureChanged(last, grid)) return false;
     last = grid;
     return true;
   }, async (frames, picked) => {
-    const lines = await audioWorker.request<ScreenLine[][]>({ kind: "screenText", frames, width, height, finder, reader, letters }, { signal });
+    const lines = await audioWorker.request<ScreenLine[][]>({ kind: "screenText", frames, width, height, finder, reader, letters,
+      // Worked out as the batch is sent: a minute's batches wait in line together, and the editor can start playing meanwhile.
+      get readers() { return lineReaders(); } }, { signal, unasked });
     return picked.map((at, i) => ({ at, lines: lines[i] ?? [] }));
   });
   return spansFromFrames(read.flat(), end, width, height);
@@ -207,7 +224,7 @@ export interface ScreenTextResult {
  * returns what is ready; reading carries on in the background.
  */
 export async function screenText(ctx: Ctx, media: MediaAsset & { projectId: string }, range: { from?: number; to?: number },
-  opts: { query?: string; waitMs?: number; signal?: AbortSignal } = {}): Promise<ScreenTextResult> {
+  opts: { query?: string; waitMs?: number; signal?: AbortSignal; ahead?: boolean } = {}): Promise<ScreenTextResult> {
   const read = await reading.read(ctx, media, range, opts);
   const spans = joinSpans(read.ready.flatMap(w => w.value))
     .filter(s => s.end > read.from && s.start < read.to)

@@ -117,6 +117,15 @@ it("stops with a safe, distinct exit code when Windows refuses the library priva
   expect(out.some(line => line.startsWith("SCARLET_READY"))).toBe(false);
 });
 
+it("prepares new footage in the background and reads its pictures ahead", async ({ onTestFinished }) => {
+  const createApp = vi.fn(() => { throw new Error("no further"); });
+  vi.doMock("./app.js", () => ({ createApp }));
+  onTestFinished(() => vi.doUnmock("./app.js"));
+  await engine("serve", "--solo", "--data", directory);
+  await vi.waitFor(() => expect(createApp).toHaveBeenCalledWith(expect.objectContaining({ prepareSourceProxies: true, readPicturesAhead: true })), { timeout: 10_000 });
+  await vi.waitFor(() => expect(exits).toHaveLength(1), { timeout: 10_000 });
+});
+
 it("signals permanent library damage separately so the desktop can stop restarting", async () => {
   // Damage an existing private library. Windows refuses to take ownership of a shared
   // folder containing an unrecognizable database before SQLite can check it.

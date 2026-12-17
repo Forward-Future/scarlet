@@ -27,6 +27,11 @@ it("lowers background work only while the editor plays, and puts it back a momen
   expect(calls).toHaveLength(2);
 });
 
+it("knows where a process can be put behind the editor's and brought back", () => {
+  // Elsewhere only root can undo it, so a lowered process would stay slow for whoever waits on it next.
+  expect(editorFirst.lowers).toBe(["darwin", "win32"].includes(process.platform));
+});
+
 it("keeps background work lowered for as long as the editor waits for a playback section", () => {
   const { first, calls, advance } = harness();
   first.adopt(7, () => true);
@@ -43,6 +48,31 @@ it("lowers background work as soon as the editor starts waiting for a playback s
   first.adopt(8, () => true);
   first.hold();
   expect(calls).toEqual([[8, true]]);
+});
+
+it("tells whether the editor waits for something now, from the moment they ask until a moment after it is made", () => {
+  const { first, calls, advance } = harness();
+  first.adopt(9, () => first.asking());
+  first.touch();
+  expect(calls).toEqual([[9, true]]);
+  advance(400);
+  expect(calls).toHaveLength(1);
+  // They still count as playing, which holds back the rest of the background work for longer.
+  advance(200);
+  expect(first.editorActive()).toBe(true);
+  expect(calls).toEqual([[9, true], [9, false]]);
+
+  // What they ask for next holds it back at once, not at the next check, and for as long as it takes to make.
+  const made = first.hold();
+  expect(calls.slice(2)).toEqual([[9, true]]);
+  advance(20_000);
+  made();
+  advance(400);
+  expect(calls).toHaveLength(3);
+  advance(200);
+  expect(calls.slice(3)).toEqual([[9, false]]);
+  first.touch();
+  expect(calls.slice(4)).toEqual([[9, true]]);
 });
 
 it("has everything background work started yield while the editor waits on a dictation, urgent or not, and says so in the log", () => {

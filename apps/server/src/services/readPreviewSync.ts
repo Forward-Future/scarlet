@@ -4,7 +4,7 @@ import type { Ctx } from "../context.js";
 import { notFound } from "../errors.js";
 import { rememberLast, sameStamp } from "../util.js";
 import { readingFrameSize, readingIdentity, type VideoMedia } from "./pictureReading.js";
-import { machineBusy, pictureDecoder, pictureLane } from "./pictureWork.js";
+import { pictureLane, readingDecoder } from "./pictureWork.js";
 import { agreePreviews, matchPreview, previewGray, type PreviewSync, type PreviewWindow } from "./previewSync.js";
 
 const kept = new WeakMap<Ctx, Map<string, PreviewSync | null>>();
@@ -34,8 +34,7 @@ export async function readPreviewSync(ctx: Ctx, camera: VideoMedia, screen: Vide
   const previous = key ? cache.get(key) : undefined;
   if (previous !== undefined) return previous;
 
-  const gpu = await pictureDecoder(ctx.settings().render.hwaccel);
-  const decoder = gpu === "cuda" || (gpu === "videotoolbox" && machineBusy()) ? gpu : undefined;
+  const decoder = await readingDecoder(ctx.settings().render.hwaccel);
   async function source(media: VideoMedia, file: string, duration: number, seconds: number, maxSide: number) {
     const { width, height } = await readingFrameSize(media, file, maxSide);
     const span = Math.min(duration / 2, seconds);

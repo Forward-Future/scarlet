@@ -164,6 +164,8 @@ export interface ServerOptions {
   render?: RenderAdapter;
   /** Make complete GPU proxies for footage in the background (the desktop engine). */
   prepareSourceProxies?: boolean;
+  /** Read new footage's pictures before a request asks (the desktop engine). It fetches the models it needs. */
+  readPicturesAhead?: boolean;
   /** Run desktop database maintenance, including startup backups and background checkpoints. */
   backgroundCheckpoints?: boolean;
   /** Look up prices for models the shipped price list doesn't have. */
@@ -240,9 +242,16 @@ export interface Ctx {
   spotChecks: AnalysisCache<Array<number | null> | null>;
   /** A review selection's saved draft, and the crossfade Scarlet put on its joins. */
   reviewDrafts: Map<string, { version: string; joinFades?: JoinFades }>;
-  projectWorkPending(projectId: string): boolean;
-  /** Track work for shutdown and, when it belongs to a project, for storage cleanup. */
-  track<T>(p: Promise<T>, projectId?: string): Promise<T>;
+  /**
+   * Whether work is under way in a project that someone asked for. With `any`, also what nobody has: it leaves the
+   * project free to be moved, backed up or cleared, but can have one of its files open.
+   */
+  projectWorkPending(projectId: string, any?: boolean): boolean;
+  /**
+   * Track work for shutdown and, when it belongs to a project, for storage cleanup. `unasked` says for as long as it
+   * holds that nobody has asked for it.
+   */
+  track<T>(p: Promise<T>, projectId?: string, unasked?: () => boolean): Promise<T>;
   close(): Promise<void>;
 }
 
@@ -268,7 +277,7 @@ export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
   const prices = new ModelPrices({ file: join(paths.root, "model-prices.json"), fetch: options.modelPrices?.fetch, log: options.log ?? (m => console.log(m)) });
   const repos = createRepos(db, () => whisperCli || hasCrisperWhisper(paths.root) ? "whispercpp" : "none", prices);
   const pending = new Set<Promise<unknown>>();
-  const projectWork = new Map<string, number>();
+  const projectWork = new Map<string, Set<{ unasked?: () => boolean }>>();
   const shutdown = new AbortController();
   const log = options.log ?? ((m: string) => console.log(m));
   if (bundledWhisper && process.platform === "linux") {
@@ -352,18 +361,16 @@ export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
     reviewDrafts: new Map(),
     whisperModel: new LocalWhisperModel(join(paths.root, "models"), undefined, undefined, { shutdown: shutdown.signal }),
     dictationModel: new LocalWhisperModel(join(paths.root, "models"), dictationWhisperModel, undefined, { shutdown: shutdown.signal }),
-    projectWorkPending(projectId) {
-      return projectWork.has(projectId);
+    projectWorkPending(projectId, any) {
+      return [...projectWork.get(projectId) ?? []].some(work => any || !work.unasked?.());
     },
-    track<T>(p: Promise<T>, projectId?: string) {
+    track<T>(p: Promise<T>, projectId?: string, unasked?: () => boolean) {
       pending.add(p);
-      if (projectId !== undefined) projectWork.set(projectId, (projectWork.get(projectId) ?? 0) + 1);
+      const work = { unasked }, all = projectId === undefined ? undefined : projectWork.get(projectId) ?? new Set();
+      if (all) projectWork.set(projectId!, all.add(work));
       p.finally(() => {
         pending.delete(p);
-        if (projectId === undefined) return;
-        const remaining = projectWork.get(projectId)! - 1;
-        if (remaining > 0) projectWork.set(projectId, remaining);
-        else projectWork.delete(projectId);
+        if (all?.delete(work) && !all.size) projectWork.delete(projectId!);
       }).catch(() => {});
       return p;
     },

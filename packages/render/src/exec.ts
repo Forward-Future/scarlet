@@ -427,7 +427,9 @@ function spawnManaged<T>(
       Promise.resolve()
         .then(() => hooks.onSettled?.())
         .then(() => {
-          if (aborted) throw new AbortError();
+          // A stop can come once the process has ended, with some of what it wrote still to be read. The rest never is
+          // then: without this a reading of pictures passed for complete with its last ones missing (2026-12-17).
+          if (signal?.aborted) throw new AbortError();
           return hooks.onClose(code, killedBy);
         })
         .then(resolve, reject);

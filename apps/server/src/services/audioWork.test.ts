@@ -288,6 +288,24 @@ describe("audio lane", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("says whether it has a kind of work running, waiting or about to go on", async () => {
+    const lane = new AudioLane(), running = gate(), page = gate();
+    expect(lane.has("transcript")).toBe(false);
+    const transcript: AudioWork = { mediaId: "a", kind: "transcript" };
+    const done = lane.run(transcript, undefined, () => running.opened, { more: true });
+    const next = lane.run({ mediaId: "b", kind: "page" }, undefined, () => page.opened);
+    expect([lane.has("transcript"), lane.has("page"), lane.has("speakers")]).toEqual([true, true, false]);
+    running.open();
+    await done;
+    expect(lane.has("transcript")).toBe(true);
+    lane.release(transcript);
+    await tick();
+    expect([lane.has("transcript"), lane.has("page")]).toEqual([false, true]);
+    page.open();
+    await next;
+    expect(lane.has("page")).toBe(false);
+  });
+
   it("shares one lane per engine data directory", () => {
     expect(audioLane({ paths: { root: "/tmp/one" } })).toBe(audioLane({ paths: { root: "/tmp/one" } }));
     expect(audioLane({ paths: { root: "/tmp/one" } })).not.toBe(audioLane({ paths: { root: "/tmp/two" } }));

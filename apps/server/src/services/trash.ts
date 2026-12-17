@@ -20,15 +20,16 @@ export const purgeDate = (deletedAt: string) => new Date(Date.parse(deletedAt) +
  */
 export function removeTrashed(ctx: Ctx, selected: StorageSelection[], expired = false, opts?: { force?: boolean }): Promise<void> {
   const force = Boolean(opts?.force);
-  const forcedBusy: string[] = [];
+  const settling: string[] = [];
   // Links inside this batch disappear atomically with their sources, regardless of selection order.
   const removing = new Set(selected.map(p => p.id));
   ctx.db.transaction(() => {
     for (const project of selected) {
       if (!project.deletedAt) throw new Error("Expected a trashed project");
       validateSelection(ctx, project, false, { allowBusy: force, removing });
+      // What nobody asked for doesn't keep a project from being removed, but can still be letting go of a file.
+      if (projectBusy(ctx, project.id) || ctx.projectWorkPending(project.id, true)) settling.push(project.id);
       if (force) {
-        if (projectBusy(ctx, project.id)) forcedBusy.push(project.id);
         for (const task of ctx.repos.tasks.select("project_id = ? AND state IN ('claimed','running')", [project.id])) {
           cancelTask(ctx, task);
         }
@@ -44,7 +45,7 @@ export function removeTrashed(ctx: Ctx, selected: StorageSelection[], expired = 
     syncLinkedMediaAllowlist(ctx);
     ctx.log(`[trash] removed ${selected.length} ${selected.length === 1 ? "project" : "projects"} for good${expired ? ` after ${TRASH_DAYS} days in the trash` : ""}: ${selected.map(p => p.id).join(", ")}`);
   }
-  return finishPurges(ctx, forcedBusy.length ? new Set(forcedBusy) : undefined);
+  return finishPurges(ctx, settling.length ? new Set(settling) : undefined);
 }
 
 /** A project's rows, and a purge row so its folder is deleted after them. Run inside a transaction. */
@@ -61,10 +62,10 @@ function removeRows(ctx: Ctx, id: string) {
 /** Folders being deleted now, so two sweeps never delete the same one at once. */
 const deleting = new Map<string, Promise<void>>();
 
-/** Give aborted background jobs a brief moment to release open files before removing a forced project's folder. */
+/** Give aborted background jobs a brief moment to release open files before removing their project's folder. */
 async function waitForProjectWorkToSettle(ctx: Ctx, id: string): Promise<void> {
   const deadline = Date.now() + FORCE_WORK_SETTLE_MS;
-  while (ctx.projectWorkPending(id) && !ctx.shutdown.aborted && Date.now() < deadline) {
+  while (ctx.projectWorkPending(id, true) && !ctx.shutdown.aborted && Date.now() < deadline) {
     await delay(25, undefined, { signal: ctx.shutdown }).catch(() => undefined);
   }
 }

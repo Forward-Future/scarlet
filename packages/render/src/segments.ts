@@ -161,6 +161,8 @@ export interface CachedRenderOptions extends RenderOptions {
   concurrency?: number;
   /** The desktop chose its worker count from this machine. An explicit limit always wins. */
   automaticConcurrency?: boolean;
+  /** Mix the sound's sections side by side though the pictures are held to one encoder: that is a cut's share of the machine, not a sign that it has no room. */
+  soundTogether?: boolean;
 }
 
 export interface CachedRenderResult {
@@ -759,7 +761,7 @@ async function renderSections(project: Project, timeline: Timeline, cacheDir: st
       const file = await renderProgramAudio(project, timeline, cacheDir, {
         ...opts,
         // The picture's encoders are counted apart. Held to one, as after a failure, the sound keeps to one too.
-        concurrency: opts.concurrency === 1 ? 1 : undefined,
+        concurrency: opts.concurrency === 1 && (recovering || !opts.soundTogether) ? 1 : undefined,
         onMixWarning: warn,
         exportRange: opts.exportRange ? { start: ranges[0]!.start, end: ranges.at(-1)!.end } : undefined,
         probes,

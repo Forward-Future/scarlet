@@ -119,6 +119,18 @@ it("uses the player's program mix when auditioning whole sections", async () => 
   expect(assemble.mock.calls[0]![4]).toMatchObject({ audioOnly: true, exportRange: range });
 });
 
+it.each([false, true])("mixes the sound of a cut's file side by side unless memory is short (%s)", async lowMemory => {
+  const { ctx } = workspace;
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory });
+  const assemble = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, file) => {
+    writeFileSync(file, "assembled");
+    return { encoder: "copy", rendered: 0 };
+  });
+  ctx.renders.request({ ...section(), quality: "preview", range: ctx.renders.sectionWindow(project, version, section().range) }, "viewer");
+  await settle();
+  expect(assemble.mock.calls[0]![4]).toMatchObject({ concurrency: 1, soundTogether: !lowMemory });
+});
+
 it.each(["preview", "proxy"] as const)("rebuilds an older %s request that has no separate source key", async kind => {
   const { ctx } = workspace;
   const draw = vi.spyOn(ctx.render, "renderRange");
@@ -625,7 +637,6 @@ it("promotes the same preparation when its viewer arrives and preserves playback
   }).mockImplementation(async (_p, _t, _r, _c, out) => { writeFileSync(out, "second fragment"); });
   const input = { projectId: project.id, version, kind: "playback", quality: "preview", range: { start: 0, end: 4 } } as const;
   const warm = ctx.renders.request({ ...input, speculative: true }, "next");
-  expect(background?.()).toBe(true);
   expect(ctx.renders.request(input, "viewer").id).toBe(warm.id);
   expect(background?.()).toBe(false);
   const other = ctx.renders.request({ ...input, range: { start: 8, end: 12 } }, "second viewer");
@@ -636,6 +647,71 @@ it("promotes the same preparation when its viewer arrives and preserves playback
   await settle();
   expect(encode).toHaveBeenCalledTimes(2);
   expect(ctx.repos.renders.get(warm.id)?.state).toBe("done");
+});
+
+it.each(["the section being watched", "the section after it", "the open card's video", "a still"] as const)("slows the next card's preview while %s is being made, and no longer", async asked => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
+  const made: Array<{ yields(): boolean; finish(): void }> = [];
+  const draw = (file: string) => new Promise<void>(resolve => {
+    made.push({ yields: editorFirst.current()!, finish: () => { writeFileSync(file, "fragment"); resolve(); } });
+  });
+  vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation((_p, _t, _r, _c, file) => draw(file));
+  vi.spyOn(ctx.render, "renderRange").mockImplementation((_p, _t, _r, file) => draw(file));
+  const input = { projectId: project.id, version, quality: "preview", kind: "playback", range: { start: 8, end: 12 } } as const;
+  ctx.renders.request({ ...input, range: { start: 0, end: 4 }, speculative: true }, "next");
+  try {
+    // The editor looked at something seconds ago, and waits for nothing: other background work still yields.
+    editorFirst.touch();
+    await vi.waitFor(() => expect(made[0]!.yields()).toBe(false), 3_000);
+    expect(editorFirst.editorActive()).toBe(true);
+    const still = asked === "a still" ? editorFirst.hold() : undefined;
+    if (asked === "the section being watched") ctx.renders.request(input, "viewer");
+    if (asked === "the section after it") ctx.renders.request({ ...input, playbackPriority: "ahead" }, "viewer");
+    if (asked === "the open card's video") ctx.renders.request({ ...section(), quality: "preview" }, "viewer");
+    expect(made[0]!.yields()).toBe(true);
+    // However long it takes.
+    await new Promise(resolve => setTimeout(resolve, 700));
+    expect(made[0]!.yields()).toBe(true);
+    if (still) still();
+    else { expect(made).toHaveLength(2); made[1]!.finish(); }
+    await vi.waitFor(() => expect(made[0]!.yields()).toBe(false), 3_000);
+  } finally { for (const { finish } of made) finish(); await settle(); }
+});
+
+it("no longer slows the next card's preview for a card the editor turned away from, though its video is still being made", async () => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
+  const made: Array<{ yields(): boolean; finish(): void }> = [];
+  const draw = (file: string) => new Promise<void>(resolve => {
+    made.push({ yields: editorFirst.current()!, finish: () => { writeFileSync(file, "fragment"); resolve(); } });
+  });
+  vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation((_p, _t, _r, _c, file) => draw(file));
+  vi.spyOn(ctx.render, "renderRange").mockImplementation((_p, _t, _r, file) => draw(file));
+  ctx.renders.request({ projectId: project.id, version, quality: "preview", kind: "playback", range: { start: 0, end: 4 }, speculative: true }, "next");
+  const card = { ...section(), quality: "preview" } as const, opened = ctx.renders.request(card, "viewer");
+  try {
+    expect(made).toHaveLength(2);
+    expect(made[0]!.yields()).toBe(true);
+    // It is the next card again.
+    ctx.renders.request({ ...card, speculative: true }, "later");
+    ctx.renders.release(opened.id, "viewer");
+    await vi.waitFor(() => expect(made[0]!.yields()).toBe(false), 3_000);
+    expect(ctx.repos.renders.get(opened.id)?.state).toBe("running");
+  } finally { for (const { finish } of made) finish(); await settle(); }
+});
+
+it("holds a check the model waits for back for as long as the editor looks around", async () => {
+  const { ctx } = workspace;
+  let yields: (() => boolean) | undefined, finish!: () => void;
+  vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_p, _t, _r, file) => {
+    yields = editorFirst.current();
+    await new Promise<void>(resolve => { finish = resolve; });
+    writeFileSync(file, "checked");
+  });
+  ctx.renders.request({ ...section(), quality: "preview" });
+  try { expect(yields?.()).toBe(true); }
+  finally { finish(); await settle(); }
 });
 
 it("serves the visible frame before two earlier waits, then the next section, then the parked decoder", async () => {

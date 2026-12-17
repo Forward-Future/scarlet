@@ -88,6 +88,29 @@ it("lets lone writes gather before the next checkpoint, instead of starting the 
   }
 });
 
+it("lets a few ordinary saves gather too, since the one that starts the file over waits for the drive twice", async () => {
+  const file = join(directory, "library.db"), wal = file + "-wal";
+  const library = openDb(file);
+  const worker = startWalCheckpointer(library, file, () => {}, 20);
+  try {
+    await expect.poll(() => library.pragma("wal_autocheckpoint", { simple: true })).toBe(0);
+    library.exec("CREATE TABLE versions (body TEXT)");
+    const save = library.prepare("INSERT INTO versions VALUES (?)"), startedOver = () => readFileSync(wal).readUInt32BE(12);
+    // A new library's tables fill the file past its limit, so it is started over once for those.
+    await expect.poll(() => { save.run("first"); return statSync(wal).size; }, { timeout: 5000, interval: 50 }).toBeLessThan(64 * 1024);
+    const before = startedOver();
+    // About what a version of a long edit takes.
+    for (let i = 0; i < 5; i++) {
+      save.run("x".repeat(130_000));
+      await new Promise(resolve => setTimeout(resolve, 60));
+    }
+    expect(startedOver()).toBe(before);
+  } finally {
+    await worker?.stop();
+    library.close();
+  }
+});
+
 it("keeps automatic checkpoints when the background connection cannot open", async () => {
   const log = vi.fn();
   db.pragma("wal_autocheckpoint = 517");

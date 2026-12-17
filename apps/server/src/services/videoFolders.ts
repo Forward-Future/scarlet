@@ -1,6 +1,5 @@
 import { browsedClip } from "./videoBrowser.js";
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { link, lstat, mkdir, open, realpath, rename, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, parse, resolve } from "node:path";
@@ -203,14 +202,6 @@ function transferredVideoName(rawName: string, probe: ProbeResult): string | und
   return stem + ext;
 }
 
-async function hashFileSha256(filePath: string, signal?: AbortSignal): Promise<string> {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(filePath, { signal })) {
-    hash.update(chunk);
-  }
-  return hash.digest("hex");
-}
-
 function readMeta(ctx: Ctx, realPath: string, size: number, mtimeMs: number, ctimeMs: number): { duration?: number; hash?: string } | undefined {
   ensureMetaTable(ctx);
   const row = ctx.db.prepare("SELECT size, mtime_ms, ctime_ms, duration, hash FROM folder_video_meta WHERE path = ?").get(realPath) as
@@ -253,7 +244,7 @@ async function findExistingByHash(ctx: Ctx, dirReal: string, size: number, hash:
   if (directInfo?.isFile() && directInfo.size === size) {
     const directReal = await realpath(direct).catch(() => direct);
     if (isInsideDir(dirReal, directReal)) {
-      const actualHash = await hashFileSha256(directReal, signal).catch(() => undefined);
+      const actualHash = await ctx.render.hashFile(directReal, undefined, signal).catch(() => undefined);
       if (actualHash === hash) {
         writeFolderVideoMeta(ctx, directReal, directInfo.size, directInfo.mtimeMs, { hash, ctimeMs: directInfo.ctimeMs });
         return directReal;

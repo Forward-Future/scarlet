@@ -143,7 +143,10 @@ it("runs the hand-off beside the request with the editor's model, and its edits 
   const claude = request("claude");
   expect(claimTask(ctx, host, claude.id)?.state).toBe("claimed");
   const brief = "Add a lower third reading “Ana Ruiz, Producer” from 5 s to 9 s.";
-  expect(await handOff(ctx, claude.id, { type: "motion graphics", brief }, 0)).toMatchObject({ state: "working", by: { agent: "gemini", model: "gemini-3-pro", label: "Gemini 3 Pro" } });
+  // Claude Code sends the calls of one message together. The same brief twice is still one run.
+  const [first, again] = await Promise.all([1, 2].map(() => handOff(ctx, claude.id, { type: "motion graphics", brief }, 0)));
+  expect(first).toMatchObject({ state: "working", by: { agent: "gemini", model: "gemini-3-pro", label: "Gemini 3 Pro" } });
+  expect(again).toEqual(first);
   const [run] = ctx.repos.tasks.select("kind = 'hand_off'");
   expect(run).toMatchObject({ agent: "gemini", model: "gemini-3-pro", instruction: brief,
     context: { checksTaskId: claude.id, threadId: claude.context.threadId, time: 5, handOff: { typeId: "motion-graphics", name: "Motion graphics", brief } } });

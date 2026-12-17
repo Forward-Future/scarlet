@@ -100,6 +100,9 @@ function livePicture(job: RenderJob, rank: Priority) {
   return rank === Priority.Playback || (job.previewSegment && rank === Priority.Requested);
 }
 
+/** What the editor is waiting to see: the section at the playhead, the one after it, or the open card's video. */
+const awaited = (job: RenderJob, rank: Priority) => rank === Priority.Ahead || livePicture(job, rank);
+
 interface Worker {
   job: RenderJob;
   controller: AbortController;
@@ -832,15 +835,18 @@ export class RenderQueue {
     }
     this.waitingForPicture = [...waiting.values()].includes(Priority.Playback);
     for (const [id, worker] of this.running) {
-      if (!worker.job.playback || worker.finishing || worker.controller.signal.aborted) continue;
-      const other = waiting.get(worker.job.key);
-      if (other === undefined && this.owners.get(id)?.size === 0) {
-        this.cancel(id);
-        continue;
+      if (worker.finishing || worker.controller.signal.aborted) continue;
+      let rank = this.priority(worker.job);
+      if (worker.job.playback) {
+        const other = waiting.get(worker.job.key);
+        if (other === undefined && this.owners.get(id)?.size === 0) {
+          this.cancel(id);
+          continue;
+        }
+        rank = worker.priority = Math.min(rank, other ?? Priority.FullCache);
+        if (rank === Priority.Playback) this.waitingForPicture = true;
       }
-      worker.priority = Math.min(this.priority(worker.job), other ?? Priority.FullCache);
-      if (worker.priority === Priority.Playback) this.waitingForPicture = true;
-      if (worker.priority === Priority.Playback || worker.priority === Priority.Ahead) worker.release ??= editorFirst.hold();
+      if (awaited(worker.job, rank)) worker.release ??= editorFirst.hold();
       else if (worker.release) {
         worker.release();
         worker.release = undefined;
@@ -1283,13 +1289,16 @@ export class RenderQueue {
       this.activeKeys.add(key);
       const ac = new AbortController();
       const worker: Worker = { job, controller: ac, priority, drain: new AbortController(), activeBatches: 0,
-        release: priority === Priority.Playback || priority === Priority.Ahead ? editorFirst.hold() : undefined };
+        release: awaited(job, priority) ? editorFirst.hold() : undefined };
       this.running.set(id, worker);
       // Recheck ownership while encoding: a preparation can become the section being watched.
       const background = () => {
         if (worker.draining) return true;
         const rank = job.playback ? worker.priority : this.priority(job);
         if (rank === Priority.Next) return false;
+        // The cards the editor opens next are few and soon made, so they yield only while the editor waits for something.
+        // At the background's pace, which lasts ten seconds after every picture, three took 2.7 s where they take 0.9.
+        if (rank === Priority.Preparation) return this.waitingForPicture || editorFirst.asking();
         return rank >= Priority.Inspection || (rank === Priority.Ahead && this.waitingForPicture);
       };
       worker.closed = this.ctx.track(
@@ -1485,7 +1494,7 @@ export class RenderQueue {
         // A preview window on whole sections is assembled from the section cache: only what isn't cached is encoded.
         const assembled = sections && Math.abs(sections.start - range.start) < 1e-6 && Math.abs(sections.end - range.end) < 1e-6 &&
           await this.ctx.render.renderFullCached(project, timeline, this.ctx.paths.segments(project.id), output,
-            { ...opts, exportRange: sections, sectionSources: read, concurrency: 1 }).then(() => true, (error: unknown) => {
+            { ...opts, exportRange: sections, sectionSources: read, concurrency: 1, soundTogether: !effectiveRenderLimits(this.ctx.settings()).lowMemory }).then(() => true, (error: unknown) => {
             if (signal.aborted) throw error;
             this.ctx.log(`[render] ${id} couldn’t assemble its window from sections, rendering it whole: ${clip(errorMessage(error), 300)}`);
             rmSync(output, { force: true });

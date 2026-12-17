@@ -26,11 +26,9 @@ export function hostRoutes(ctx: Ctx) {
 
   const requireHost = (hostId: string) => requireScoped(ctx.repos.hosts, "host", hostId);
 
-  /** `announce`: tell the window. A check-in that changes nothing it shows is saved without a word. */
-  function save(host: AgentHost, announce = true): AgentHost {
-    const saved = ctx.repos.hosts.put(host);
-    const out = withOnline(saved);
-    if (announce) ctx.bus.publish({ type: "host.updated", host: out });
+  function save(host: AgentHost): AgentHost {
+    const out = withOnline(ctx.repos.hosts.put(host));
+    ctx.bus.publish({ type: "host.updated", host: out });
     return out;
   }
 
@@ -61,10 +59,8 @@ export function hostRoutes(ctx: Ctx) {
     const host = requireHost(c.req.param("hostId"));
     // The window reads a host's assistants and whether it is online. A heartbeat every 30 s that changes neither
     // was half of everything the socket sent it (5,238 of 10,937 events over two days, 2026-11-25).
-    if (body.agents) {
-      const changed = !withOnline(host).online || JSON.stringify(body.agents) !== JSON.stringify(host.agents);
-      const checkIn = () => save({ ...host, agents: body.agents!, lastSeenAt: now(), online: true }, changed);
-      if (changed) checkIn(); else ctx.db.unsynced(checkIn);
+    if (body.agents && (!withOnline(host).online || JSON.stringify(body.agents) !== JSON.stringify(host.agents))) {
+      save({ ...host, agents: body.agents, lastSeenAt: now(), online: true });
     } else {
       seen(host);
     }

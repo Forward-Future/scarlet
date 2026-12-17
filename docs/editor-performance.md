@@ -687,3 +687,94 @@ Seen and left: the sound of a cut's file is mixed again although its sections ha
 node packages/render/bench/graphic-memory.mjs <the earlier build's packages/render/dist> 2
 SCARLET_BIN_DIR="/Applications/Scarlet.app/Contents/MacOS" node packages/render/bench/native-frames.mjs
 ```
+
+## Sixth pass: work done sooner, side by side, or once
+
+The fifth pass made the work itself cheaper. This one looked at when work starts and what it waits behind, in the installed app's log of 2026-12-10 to 12-16. What a reading says doesn't change, nor any picture or sound, but for a thousandth of a second in the sync of ProRes footage, as listed below. Each change starts the same work earlier, gives it cores that were idle, or stops doing it twice.
+
+One thing follows for the first request on new footage. A tool that uses a reading only once it is there, or waits seconds for it, now finds it: a first save can end an insert on the recording's own cut or set an inset round the presenter, and its reports and the final review can say more. The next request was always answered that way.
+
+| What waited, in the log | Cause | After |
+| --- | --- | --- |
+| Four first cuts: 505 of the 1,030 s before their first version, on readings of the footage's pictures | Nothing read a recording's faces, sync, picture cuts or text until a model asked | Read once a recording has its transcript and preview copy and nothing else is going on. A request goes first and takes over what it needs, and a pause or a removal stops the rest |
+| 27 of 119 `screen_text` calls ended at their 30 s limit: 816 of 853 s | One batch of lines at a time, in a model that gains little from more cores | Two or four batches at once on a computer with the cores and the free memory for it, one while the editor plays and on Windows |
+| Freezes of 1–7 s while the drive was busy, also with nothing going on | A "still here" note from each assistant and linked computer every few seconds, each a save that waited for the drive on the engine's only thread | About a tenth of the saves, and none of them waits |
+| The first closing check of a dialogue pass: 23.5 s at the median (8) | The joins read back one batch at a time | A second Whisper takes some while its lane is idle, nothing plays and 4 GB are free |
+| Five briefs handed to other models in one message, the last started 15 minutes after the first | Claude Code runs the calls of a message side by side only when they say they are reads | `hand_off` says so |
+| 777 slow requests to get the next cards ready: 1,650 s | FFmpeg kept to the efficiency cores for ten seconds after every picture the editor saw | Held back only while something the editor asked for is being made, and half a second after |
+| A cut's file with its sections ready: 0.36–0.55 s, nearly all of it sound | Its pieces of sound mixed one after another, then ffprobe started to read a length | Mixed side by side, and the length read from the file |
+| Two 23.5 GB recordings ready 15 and 31 s after they were added, or 31 and 57 | Fingerprinted one after another on the engine's only thread | On a thread of their own, two at once from a fast drive |
+| 48 of 52 starts: 1.3 s at the median until the engine answered | macOS checks a program the first time it runs, and an update writes them all anew | The new engine and browser run once, unseen, while the app restarts |
+| The first picture of a project: 153 ms at the median before the player knew which file to open, and three players then read that file's index at once | The finished preview was asked for once the player was on screen, and the two hover previews opened it with the player | Asked for together with the project, and the hover previews open after the first picture |
+| The first list of a project's edits: 165 ms at the median, up to 684 ms | Every clip of every saved version checked, though nearly all are the ones of the version before | A clip written like one already checked is taken from there |
+| Nine of twelve starts into a project on another computer: there 2.2–4.4 s after the engine was ready | The window looked again after fixed pauses while this computer's own link came up | One look is held until the link is up |
+| Two 48-minute recordings: their transcripts 4 and 5 minutes after they were added, and the pages of their dialogue after 10 | CrisperWhisper read one window or page at a time, and nothing placed the words on the sound until the last of them was in | On a Mac with 48 GB, a second one reads while nothing plays, and the sound's letters are read beside the words |
+
+Measured on the same Mac (M3 Ultra, 28 cores, 96 GB) on December 16, 2026, old and new in turn, main `03941f79` against this branch, at a load of 15–45 unless a row says otherwise:
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| What a first request asks about the pictures of two new 6-minute recordings, one of a camera and one of a screen, both 4K | 303 s | 138 s |
+| The same once they have been read ahead | 303 s | 0.1 s |
+| The `screen_text` of that screen alone | 278 s | 114 s |
+| The next three cards, got ready as one is opened (three runs of 8, medians, load 35–74) | 2.6–5.9 s | 1.7–2.8 s |
+| A cut's file with its sections ready (three runs of 12, medians) | 382–451 ms | 250–264 ms |
+| The closing check of 45 joins; of 90 (load 60–100) | 8.6–11.5 s; 18–27 s | 6.7–7.9 s; 18–20 s |
+| Fingerprint of a 3.1 GB recording; of two at once (load 60) | 3.8 s; 4.5 s | 1.5 s; 1.6 s |
+| The engine's thread meanwhile | 74% busy; 95% | 1% busy; 2% |
+| A 2.2 GB recording added in the packaged engine, until it can be opened (two each, load 110) | 5.8 s; 8.0 s | 2.7 s; 3.9 s |
+| First picture of a project with 110 edits of 450 clips (two runs of 11 openings, medians) | 331–349 ms | 242–251 ms |
+| Its list of edits | 634–665 ms | 530–531 ms |
+| First picture of one with 20 edits of 300 clips (three runs of 11) | 229 ms | 208 ms |
+| A project on another computer, this computer's link up after 0.3 s, 1.1 s or 2.4 s | 1.7 s; 1.8 s; 3.3 s | 0.4 s; 1.2 s; 2.6 s |
+| Saves a minute by two linked engines at rest | 9.3 | 1.0 |
+| Restart after an update until the engine answers (two rounds) | 1.7 s; 2.1 s | 1.2 s; 1.2 s |
+| Two recordings with 16 and 8 minutes of speech, from adding them until all 26 pages are read (three runs) | 306–336 s | 195–233 s |
+| One with 33 minutes of speech | 378 s | 247 s |
+
+What comes out is what came out before:
+
+- Faces, picture cuts, on-screen text and window edges of the two recordings were kept as the same files, asked for or read ahead, also by the packaged engine, and lip sync as the same values in another order. One, two and four text readers gave one answer in all 16 runs.
+- On a Mac, lip sync and mouth movement are now read on the CPU unless the Mac is busy, as the other readings were. Twelve kinds of H.264 and HEVC file gave the same numbers there. On ProRes the sound's lead moved by a thousandth of a second at most, and the mouth's movement by 0.01 of 255.
+- 24 sections and the files of 10 cuts have the same sound packets, and the same samples once decoded. With a loudness target each has two forms, one from before the level is measured and one from after, and both builds made the same two.
+- The closing check heard the same words, and one recording has one fingerprint in both builds.
+- All 117 versions of a real history, read in five orders, came out equal to the ones checked clip by clip.
+- Recordings read by two CrisperWhispers have the same words, times, speakers, pages and letters as read by one, with their language set or found. Stopped or killed in the middle and resumed, both builds end with the same words too. In either, those differ a little from an uninterrupted run's: at 10 places in 33 minutes.
+
+One fault turned up on the way, from before this pass. A reading of pictures that was stopped just after FFmpeg had ended, with the last of its output still to be looked at, passed for complete without those pictures. Such a stop now counts like any other, and they are read again.
+
+In [the private window](../apps/desktop/scripts/native-playback/MACOS.md), the 27 workspace and library actions of the [interface test](../apps/desktop/scripts/native-playback/SURFACES.md) stayed under 50 ms at p95 in both builds, the slowest at 37 ms before and 36 ms after. Its Settings part stops at Accounts in both, because that page now waits for an assistant and the private window starts none.
+
+What it costs:
+
+- Four text readers hold 2.8–3.1 GB, two 2.1–2.2 GB, where one held 1.7 GB. How many read is settled as each batch is sent, by the computer's cores, the memory free just then and whether the editor plays. Those already loaded stay until the helper goes, half a minute after its last request, or once no agent is at work.
+- The closing check's second Whisper holds a model of its own, 1.1 GB, as long as an agent is at work.
+- Footage that is never edited is read too. Only what was added in the last three days is, 2 h of it at most in a project, clips from the web besides. Picture cuts and window edges, of the whole recording, take seconds from the preview copy. The rest takes minutes, and waits until the computer is plugged in, the editor has stopped playing, and no request, transcript, preview copy or render is under way. A helper that reads faces ahead lets go of the speech models, 3 GB, once they have rested half a minute.
+- On a new computer the models that read text, faces and mouths, 17 MB together, are fetched with its first new footage instead of with the first request that needs them.
+- A drive is in use while footage on it is read ahead, as it is while a preview copy is made, and macOS can refuse to eject it until that minute of footage is read. The project itself doesn't count as busy: it can be moved, backed up and have its cache cleared meanwhile.
+- The footage of a benchmark's library is read ahead too when it was added within three days, so compare times only between libraries that are equally warm.
+- Frames go to the reader of faces in temporary files, 166 MB for a minute of footage and 20 GB for two hours, as they do when a request asks.
+- The next cards take the performance cores while the editor waits for nothing. A section, a still, the section after it or the open card's video moves them back at once: a section played beside them took 525–615 ms at the median, and 549–627 before (two pairs of 12, load 60–90; in a third pair the load doubled half-way).
+- Briefs handed off in one message all start from the version that message saw. A later one used to start after the earlier had finished, and could see their changes.
+- Reading speech takes 16.7 GB at the peak instead of 10.3 on a Mac with 48 GB or more. The second CrisperWhisper stops ten seconds after its last reading. It gets no work while the editor plays, and hands what it has back to the first when other programs have the memory. An import is then done no sooner than before. A 6 s section of 4K footage made beside none, one or two of them took 0.80–1.40, 0.82–1.35 or 0.86–1.39 s at the median (four runs of 20). A 4K picture drawn 60 times a second was done within 0.9, 1.2 or 1.3 ms at p99 while they stepped back for the editor and within 1.3, 1.0 or 9.0 ms at full speed, and none of 21,600 took a frame's time (load 8–16).
+
+Tried and left out:
+
+- A full-screen graphic drawn by eight or twelve browsers with an encoder each: only 72 of 384 frames came out the same. With today's four encoders and up to four browsers that only draw, all 83 movies compared were the same files and 1.3 times as soon done, for 1.7 GB more at the peak. It helps only Macs with 18 cores or more, by 2–5 s a graphic, and it is a lot of delicate code, so it was left for a change of its own.
+- A second thread for the model that finds lines of text gained nothing: the one that reads them is what takes the time.
+- A second lane of the media engine for preview copies made one about 1.35 times as fast, for more memory, and what the chip encodes can't be shown to be the same.
+- The closing check's joins read before it is asked for would be grouped otherwise, and Whisper can then hear other words.
+- Shorter slices when a project's edits are first listed, with the files a window waits for ahead of them, gained nothing measurable once each clip is checked once.
+- The last sound encode of a finished preview started early: 1.08 times. It is one stream whose every frame depends on the one before.
+
+Seen and left:
+
+- The program that fetches web video unpacks itself at every start, 8 s each time. Kept unpacked it starts in 0.3 s. Scarlet would have to fetch its other package.
+- **Restart to update** unpacks 487 MB while the editor waits: 390 s over 47 presses, up to 102 s. It could be done in the background, with the files checked again before the swap.
+- A finished preview's sound is encoded to AAC after its exact mix is ready, most of a 46 s median wait on long edits. Carrying the exact mix instead would change what the preview file holds.
+- The first picture of a video on another computer: a prototype that read the file's index in fewer trips took 517 ms instead of 808 on a fast network, and was slower in one round on a slow one.
+- Codex and the other harnesses with a single tool call run even reads one at a time, so briefs handed off in one message still start one after another there.
+
+```sh
+MODELS="/path/to/local/models" SCARLET_BIN_DIR="/Applications/Scarlet.app/Contents/MacOS" node apps/server/scripts/bench-pass-prep.mjs <recording>...
+```

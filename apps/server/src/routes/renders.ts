@@ -129,7 +129,7 @@ export function renderRoutes(ctx: Ctx) {
       editorFirst.touch();
       if (etag && request.headers.get("If-None-Match") === etag) return new Response(null, { status: 304, headers });
       // Frames share the engine's picture lane with the agent's contact sheets. The editor's own requests go first.
-      const job = frames.get(ctx, projectId, key, priority, request.signal, decode);
+      const job = frames.get(ctx, projectId, key, priority, request.signal, signal => editorFirst.making(() => decode(signal)));
       const jpeg = await ctx.track(job, projectId);
       return new Response(new Uint8Array(jpeg), { headers: { ...headers, "Content-Type": "image/jpeg" } });
     } catch (error) {

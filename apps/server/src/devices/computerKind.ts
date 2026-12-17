@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { computerKindFromName, type ComputerKind } from "@scarlet/shared";
 
@@ -39,6 +39,24 @@ async function detectDarwinComputerKind(): Promise<ComputerKind | undefined> {
     if (macBatteryIsBuiltIn(stdout)) return "laptop";
   } catch { /* Desktop Macs have no built-in battery. */ }
   return undefined;
+}
+
+/** Whether what a system says of its batteries is that one is being used up. */
+export function runsOnBattery(platform: NodeJS.Platform, output: string): boolean {
+  return (platform === "darwin" ? /'Battery Power'/ : platform === "win32" ? /^\s*1\s*$/m : /^Discharging$/m).test(output);
+}
+
+/** Whether this computer runs on its battery now. One that has none, or can't say, is plugged in. */
+export async function onBattery(): Promise<boolean> {
+  try {
+    if (process.platform === "darwin") return runsOnBattery("darwin", (await exec("/usr/bin/pmset", ["-g", "batt"], options)).stdout);
+    if (process.platform === "win32") {
+      return runsOnBattery("win32", (await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_Battery).BatteryStatus"], options)).stdout);
+    }
+    const supplies = "/sys/class/power_supply";
+    const states = (await readdir(supplies)).filter(name => name.startsWith("BAT")).map(name => readFile(`${supplies}/${name}/status`, "utf8"));
+    return runsOnBattery(process.platform, (await Promise.all(states)).join("\n"));
+  } catch { return false; }
 }
 
 export async function detectComputerKind(): Promise<ComputerKind | undefined> {

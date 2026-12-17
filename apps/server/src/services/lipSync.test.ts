@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { Ctx } from "../context.js";
+import { editorFirst } from "./editorFirst.js";
+import { faceSamples } from "./faces.js";
 import { lipSync, lipSyncStretches, mouthOf, talkingStretches, type LipSyncStretch } from "./lipSync.js";
 
 const saved = vi.hoisted(() => [] as string[]);
@@ -90,4 +92,110 @@ it("keeps every stretch it answered on disk, however its saves land", async () =
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+describe("measuring ahead of any request", () => {
+  /** A 10-minute recording, with the signal that stops its project's media work. */
+  function setup(id: string) {
+    const dir = mkdtempSync(join(tmpdir(), "scarlet-lip-sync-ahead-")), paused = new AbortController();
+    writeFileSync(join(dir, "cam.mp4"), "");
+    const ctx = { paths: { media: () => dir, waveforms: () => dir }, track: <T>(p: T) => p, log: () => {},
+      projectSignal: () => new AbortController().signal } as unknown as Ctx;
+    const media = { id, projectId: "prj_1", kind: "video", path: "cam.mp4", duration: 600, width: 1920, height: 1080, fps: 30 } as Parameters<typeof lipSync>[1];
+    return { ctx, media, paused, done: () => { vi.mocked(faceSamples).mockReset().mockResolvedValue({ done: true, samples: [] }); rmSync(dir, { recursive: true, force: true }); } };
+  }
+
+  it("measures one stretch at a time, giving way to the editor, and a request finds them all measured", async () => {
+    const { ctx, media, paused, done } = setup("med_ahead");
+    try {
+      const read: Array<{ ahead?: boolean; background?: boolean }> = [];
+      let now = 0, most = 0;
+      vi.mocked(faceSamples).mockImplementation(async (_ctx, _media, _range, opts) => {
+        read.push({ ahead: opts?.ahead, background: editorFirst.current()?.() });
+        most = Math.max(most, ++now);
+        await new Promise(resolve => setTimeout(resolve, 1));
+        now--;
+        return { done: true, samples: [] };
+      });
+      const ahead = await lipSync(ctx, media, {}, { ahead: true, signal: paused.signal });
+      expect(ahead).toMatchObject({ done: true, stretches: Array(6).fill({ unmeasured: "No face is in frame." }) });
+      expect(read).toEqual(Array(6).fill({ ahead: true, background: true }));
+      expect(most).toBe(1);
+      expect(await lipSync(ctx, media, {})).toEqual(ahead);
+      expect(read).toHaveLength(6);
+    } finally { done(); }
+  });
+
+  it("answers one told to stop once the recording has been let go, and measures no more of it", async () => {
+    const { ctx, media, done } = setup("med_stopped"), stop = new AbortController();
+    try {
+      let letGo = false;
+      vi.mocked(faceSamples).mockImplementation(async (_ctx, _media, _range, opts) => {
+        // A decoder takes a moment to close the file.
+        await new Promise<void>(resolve => opts!.signal!.addEventListener("abort", () => setTimeout(resolve, 20)));
+        letGo = true;
+        return { done: false, samples: [] };
+      });
+      const ahead = lipSync(ctx, media, {}, { ahead: true, signal: stop.signal });
+      await vi.waitFor(() => expect(faceSamples).toHaveBeenCalledTimes(1));
+      stop.abort();
+      await ahead;
+      expect(letGo).toBe(true);
+      expect(faceSamples).toHaveBeenCalledTimes(1);
+    } finally { done(); }
+  });
+
+  it("keeps its project busy only once a request waits for what it is measuring", async () => {
+    const { ctx, media, paused, done } = setup("med_quiet"), tracked: Array<(() => boolean) | undefined> = [];
+    try {
+      let answer!: () => void;
+      const finding = new Promise<void>(resolve => { answer = resolve; });
+      vi.mocked(faceSamples).mockImplementation(async () => { await finding; return { done: true, samples: [] }; });
+      ctx.track = (work, _project, unasked) => { tracked.push(unasked); return work; };
+      const ahead = lipSync(ctx, media, { count: 1 }, { ahead: true, signal: paused.signal });
+      await vi.waitFor(() => expect(faceSamples).toHaveBeenCalledTimes(1));
+      expect(tracked.map(unasked => unasked?.())).toEqual([true]);
+      const request = lipSync(ctx, media, { count: 1 });
+      await vi.waitFor(() => expect(tracked.map(unasked => unasked?.())).toEqual([false]));
+      answer();
+      await Promise.all([ahead, request]);
+    } finally { done(); }
+  });
+
+  it("leaves what a request is measuring to it", async () => {
+    const { ctx, media, done } = setup("med_shared"), stop = new AbortController();
+    try {
+      let answer!: () => void;
+      const finding = new Promise<void>(resolve => { answer = resolve; });
+      vi.mocked(faceSamples).mockImplementation(async () => { await finding; return { done: true, samples: [] }; });
+      const request = lipSync(ctx, media, {});
+      await vi.waitFor(() => expect(faceSamples).toHaveBeenCalledTimes(6));
+      // Told to stop, it would otherwise hold up a deletion until the request's measuring ends.
+      await lipSync(ctx, media, {}, { ahead: true, signal: stop.signal });
+      expect(faceSamples).toHaveBeenCalledTimes(6);
+      answer();
+      expect(await request).toMatchObject({ done: true });
+    } finally { done(); }
+  });
+
+  it("measures for a request the stretch a pause stopped", async () => {
+    const { ctx, media, paused, done } = setup("med_paused");
+    try {
+      const asked: string[] = [];
+      vi.mocked(faceSamples).mockImplementation(async (_ctx, _media, range, opts) => {
+        if (!opts?.ahead) { asked.push(`${range.from}-${range.to}`); return { done: true, samples: [] }; }
+        await new Promise<void>(resolve => paused.signal.addEventListener("abort", () => resolve()));
+        return { done: false, samples: [] };
+      });
+      const ahead = lipSync(ctx, media, {}, { ahead: true, signal: paused.signal });
+      await vi.waitFor(() => expect(faceSamples).toHaveBeenCalledTimes(1));
+      // It joins the first stretch, whose faces are now asked for, and measures the others.
+      const requests = [lipSync(ctx, media, {}), lipSync(ctx, media, {})];
+      await vi.waitFor(() => expect(asked).toEqual(["35-65", "135-165", "235-265", "335-365", "435-465", "535-565"]));
+      paused.abort();
+      for (const answer of await Promise.all(requests)) expect(answer).toMatchObject({ done: true, stretches: Array(6).fill({ unmeasured: "No face is in frame." }) });
+      expect(asked.slice(6)).toEqual(["35-65"]);
+      await ahead;
+    } finally { done(); }
+  });
 });

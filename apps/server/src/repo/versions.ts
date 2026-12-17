@@ -1,4 +1,4 @@
-import { Author, settle, shareUnchanged, Timeline, timelineDuration } from "@scarlet/timeline";
+import { Author, readBeside, settle, shareUnchanged, Timeline, timelineDuration } from "@scarlet/timeline";
 import type { VersionSummary } from "@scarlet/shared";
 import type { Db } from "../db.js";
 
@@ -80,8 +80,9 @@ export class VersionsRepo {
     return this.validated.get(JSON.stringify([projectId, version]))?.bytes;
   }
 
-  get(projectId: string, version: string): VersionRow | null {
-    const found = this.read(projectId, version);
+  /** With `priorOf`, for a reader that never changes the timeline: its clips can be those of the version that gives. */
+  get(projectId: string, version: string, priorOf?: (parent: string | null) => Timeline | undefined): VersionRow | null {
+    const found = this.read(projectId, version, priorOf);
     if (!found) return null;
     return found.cached ? { ...found.row, timeline: JSON.parse(found.json) as Timeline } : found.row;
   }
@@ -94,7 +95,7 @@ export class VersionsRepo {
     return found.json ?? JSON.stringify(found.row.timeline);
   }
 
-  private read(projectId: string, version: string) {
+  private read(projectId: string, version: string, priorOf?: (parent: string | null) => Timeline | undefined) {
     const key = JSON.stringify([projectId, version]);
     const cached = this.validated.get(key);
     if (cached) {
@@ -117,9 +118,11 @@ export class VersionsRepo {
       .prepare("SELECT * FROM timeline_versions WHERE project_id = ? AND version = ?")
       .get(projectId, version) as Raw | undefined;
     if (!raw) return null;
-    const row = toRow(raw, Timeline.parse(JSON.parse(raw.json)));
+    const saved: unknown = JSON.parse(raw.json);
+    const { timeline, unchanged } = priorOf ? readBeside(saved, priorOf(raw.parent)) : { timeline: Timeline.parse(saved), unchanged: false };
+    const row = toRow(raw, timeline);
     // Legacy versions can acquire defaults during validation. Never send their unparsed database text.
-    const json = raw.json.length * 2 <= VersionsRepo.entryLimit ? JSON.stringify(row.timeline) : undefined;
+    const json = raw.json.length * 2 > VersionsRepo.entryLimit ? undefined : unchanged ? raw.json : JSON.stringify(timeline);
     if (json !== undefined) this.remember(key, row, json);
     return { cached: false as const, row, json };
   }
@@ -243,6 +246,8 @@ export function sharedVersions(versions: Pick<VersionsRepo, "get" | "cachedSize"
   const { entries, latest } = pool;
   let present: ReadonlySet<string> | undefined;
   const keyOf = (version: string) => JSON.stringify([projectId, version]);
+  // Most clips are written as in the version before, or in the last one read, which is counted with them.
+  const priorOf = (parent: string | null) => ((parent ? entries.get(keyOf(parent)) : undefined) ?? entries.get(latest.get(projectId) ?? ""))?.timeline;
   const drop = (key: string) => {
     pool.bytes -= entries.get(key)?.bytes ?? 0;
     entries.delete(key);
@@ -260,15 +265,13 @@ export function sharedVersions(versions: Pick<VersionsRepo, "get" | "cachedSize"
       }
       drop(key);
     }
-    const row = versions.get(projectId, version);
+    const row = versions.get(projectId, version, priorOf);
     if (!row) return undefined;
     // VersionsRepo accounts for UTF-16 JSON and its key. Skip oversized and uncommitted
     // versions. Bound tiny entries too, since each has object overhead outside the JSON.
     const size = versions.cachedSize(projectId, version);
     if (!size || size > LARGEST_SHARED) return row.timeline;
-    // Most clips are written as in the version before, or in the last one read, which is counted with them.
-    const prior = (row.parent ? entries.get(keyOf(row.parent)) : undefined) ?? entries.get(latest.get(projectId) ?? "");
-    const { timeline, own } = shareUnchanged(prior?.timeline, row.timeline);
+    const { timeline, own } = shareUnchanged(priorOf(row.parent), row.timeline);
     const clips = timeline.tracks.reduce((n, track) => n + track.clips.length, 0);
     const bytes = SLOT * (clips + 64) + (clips ? size * own / clips : size);
     entries.set(key, { timeline: settle(timeline), bytes });

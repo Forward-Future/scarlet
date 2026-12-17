@@ -7,13 +7,15 @@ import { createApp, type ScarletApp } from "../app.js";
 import type { FacesResult, FaceTrack } from "./faces.js";
 import { binMouthMotion, mouthActivity, prominentFaceTracks, MOUTH_ACTIVITY_RATE } from "./mouthActivity.js";
 
-// The face reader and the FFmpeg mouth measure are the native boundary: the test says what they find.
+// The face reader and the FFmpeg mouth measure are the native boundary: the test says what they find. It also says
+// whether the computer is busy, as a Mac decodes a recording on the CPU unless it is.
 const native = vi.hoisted(() => ({
   faces: vi.fn(),
   mouthMotion: vi.fn(),
+  machineBusy: vi.fn(() => false),
 }));
 vi.mock("./faces.js", async real => ({ ...await real<typeof import("./faces.js")>(), faces: native.faces }));
-vi.mock("@scarlet/render", async real => ({ ...await real<typeof import("@scarlet/render")>(), mouthMotion: native.mouthMotion }));
+vi.mock("@scarlet/render", async real => ({ ...await real<typeof import("@scarlet/render")>(), mouthMotion: native.mouthMotion, machineBusy: native.machineBusy }));
 
 let directory: string;
 let workspace: ScarletApp;
@@ -29,6 +31,7 @@ beforeEach(() => {
   workspace.ctx.repos.settings.update({ render: { hwaccel: "none" } });
   native.faces.mockReset();
   native.mouthMotion.mockReset();
+  native.machineBusy.mockReturnValue(false);
 });
 afterEach(async () => {
   await workspace.ctx.close();
@@ -109,6 +112,7 @@ it("keeps the reading's error beside the faces it did measure", async () => {
 
 it("measures again on the CPU when the hardware decoder fails, and gives up when the CPU fails too", async () => {
   workspace.ctx.repos.settings.update({ render: { hwaccel: "videotoolbox" } });
+  native.machineBusy.mockReturnValue(true);
   native.faces.mockResolvedValue(found([track(1, 30)]));
   native.mouthMotion
     .mockRejectedValueOnce(new Error("VideoToolbox session failed"))
@@ -131,6 +135,7 @@ it("doesn't retry on the CPU when no hardware decoder was used", async () => {
 
 it("stops between stretches, and doesn't fall back to the CPU, once the caller has gone", async () => {
   workspace.ctx.repos.settings.update({ render: { hwaccel: "videotoolbox" } });
+  native.machineBusy.mockReturnValue(true);
   native.faces.mockResolvedValue(found([track(1, 30)]));
   const gone = new AbortController();
   native.mouthMotion.mockImplementation(async () => {

@@ -3,6 +3,7 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import type { AddressInfo, Socket } from "node:net";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import { getRequestListener } from "@hono/node-server";
 import { computerKindFromName, computerKinds, ProjectSummary, type ComputerKind, type DeviceIdentity, type FileSendRoute, type HandoffResponse, type DeviceProjects, type LibrarySyncView, type LinkedComputer, type LinkedDevicesView, type PeerConnectionStatus } from "@scarlet/shared";
 import { z } from "zod/v3";
@@ -32,6 +33,8 @@ import { AppUpdates, RestartAsk } from "./appUpdates.js";
 // node can restore this link, unlike a computer permanently removed from the account.
 const REVOKED = 2;
 const STARTUP_GRACE_MS = 15_000;
+/** How often a look that waits for this computer's own link checks whether it is up. */
+const STARTUP_POLL_MS = 200;
 const KEEPALIVE_IDLE_MS = 15_000;
 const DIRECT_ONLINE_TTL_MS = 35_000;
 const CATALOG_REFRESH_MS = 30_000;
@@ -40,6 +43,13 @@ const CATALOG_TIMEOUT_MS = 10_000;
 const PING_TIMEOUT_MS = 4_000;
 const DIAL_TIMEOUT_MS = 10_000;
 const OFFLINE_BACKOFF_MS = [3_000, 6_000, 12_000, 20_000] as const;
+/**
+ * How long a computer that stays reachable goes between saves of when it was last here, in case this engine is killed.
+ * Only an offline computer shows it, so it is saved as one goes offline and as this engine stops. Saved every ten
+ * seconds for each computer, it was most of what an idle engine wrote, and while other programs kept the drive busy
+ * every save could hold the engine for seconds (2026-12-16).
+ */
+const SEEN_SAVE_MS = 10 * 60_000;
 
 interface PeerHealth {
   managedServer?: boolean;
@@ -51,6 +61,8 @@ interface PeerHealth {
   supportsPing: boolean;
   receivedIdentity: boolean;
   catalogFetchedAt: number;
+  /** When it was last here, and the last such time saved. */
+  lastSeenAt: number;
   lastSeenSavedAt: number;
 }
 
@@ -127,6 +139,13 @@ function bridge(downstream: Duplex, head: Buffer, upstream: ReturnType<typeof ht
 function upgradeHeaders(req: IncomingMessage) {
   return { connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13",
     "sec-websocket-key": String(req.headers["sec-websocket-key"] ?? "") };
+}
+
+/** Wait for `work`, for at most `ms`. It carries on by itself. */
+async function within(work: Promise<unknown>, ms: number) {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([work.catch(() => {}), new Promise<void>(resolve => { timer = setTimeout(resolve, Math.max(0, ms)); timer.unref(); })]);
+  clearTimeout(timer);
 }
 
 const sameSecret = (a: string, b: string) => {
@@ -302,6 +321,7 @@ export class DeviceLinks {
         this.ctx.db.prepare("UPDATE device_peers SET requires_approval=? WHERE node=?").run(peer.requiresApproval ? 1 : 0, row.node);
       }
       if (peer?.requiresApproval && !peer.ips.length) {
+        this.saveSeen(row.node);
         this.health.delete(row.node);
         this.dropPeerConnections(row.node);
       }
@@ -330,7 +350,7 @@ export class DeviceLinks {
   private healthFor(node: string): PeerHealth {
     let h = this.health.get(node);
     if (!h) {
-      h = { lastConfirmedAt: 0, ips: [], failures: 0, nextProbeAt: 0, reconnecting: false, supportsPing: true, receivedIdentity: false, catalogFetchedAt: 0, lastSeenSavedAt: 0 };
+      h = { lastConfirmedAt: 0, ips: [], failures: 0, nextProbeAt: 0, reconnecting: false, supportsPing: true, receivedIdentity: false, catalogFetchedAt: 0, lastSeenAt: 0, lastSeenSavedAt: 0 };
       this.health.set(node, h);
     }
     return h;
@@ -359,10 +379,7 @@ export class DeviceLinks {
     h.nextProbeAt = 0;
     h.reconnecting = false;
     this.unreachable.delete(node);
-    if (now - h.lastSeenSavedAt >= 10_000) {
-      h.lastSeenSavedAt = now;
-      try { this.saveSeen(node, now); } catch { /* Closed during shutdown. */ }
-    }
+    this.noteSeen(node, now);
     if (wasDown) {
       this.notifyChanged();
       const row = this.rowByNode(node);
@@ -375,8 +392,18 @@ export class DeviceLinks {
     }
   }
 
-  private saveSeen(node: string, at: number) {
-    this.ctx.db.unsynced(() => this.ctx.db.prepare("UPDATE device_peers SET seen=? WHERE node=?").run(at, node));
+  private noteSeen(node: string, at: number) {
+    const h = this.healthFor(node);
+    h.lastSeenAt = at;
+    if (at - h.lastSeenSavedAt >= SEEN_SAVE_MS) this.saveSeen(node);
+  }
+
+  private saveSeen(node: string) {
+    const h = this.healthFor(node);
+    if (h.lastSeenAt === h.lastSeenSavedAt) return;
+    h.lastSeenSavedAt = h.lastSeenAt;
+    try { this.ctx.db.unsynced(() => this.ctx.db.prepare("UPDATE device_peers SET seen=? WHERE node=?").run(h.lastSeenAt, node)); }
+    catch { /* Closed during shutdown. */ }
   }
 
   private noteConfirmedOffline(node: string) {
@@ -386,6 +413,7 @@ export class DeviceLinks {
     h.reconnecting = false;
     const delay = OFFLINE_BACKOFF_MS[Math.min(h.failures - 1, OFFLINE_BACKOFF_MS.length - 1)]!;
     h.nextProbeAt = now + delay;
+    this.saveSeen(node);
     this.unreachable.set(node, now);
     this.dropPeerConnections(node);
     this.notifyChanged();
@@ -428,9 +456,7 @@ export class DeviceLinks {
     if (this.last.state === "NeedsLogin" || this.last.state === "NeedsMachineAuth") return "offline";
     if (this.last.state !== "Running") {
       // While scarlet-net is cleanly starting or reconnecting (no error), show Reconnecting… instead of Offline.
-      const cleanStartup = !this.lastError && this.netStatusFailures === 0
-        && (this.opening !== undefined || (this.startedAt > 0 && Date.now() - this.startedAt < STARTUP_GRACE_MS));
-      return cleanStartup ? "reconnecting" : "offline";
+      return this.comingUp() ? "reconnecting" : "offline";
     }
     if (h?.reconnecting) return "reconnecting";
     if (this.unreachable.has(row.node)) return "offline";
@@ -442,6 +468,12 @@ export class DeviceLinks {
       return "online";
     }
     return "offline";
+  }
+
+  /** This computer's own link isn't up yet, with nothing wrong so far. */
+  private comingUp() {
+    return !["Running", "NeedsLogin", "NeedsMachineAuth"].includes(this.last.state) && !this.lastError && this.netStatusFailures === 0
+      && (this.opening !== undefined || (this.startedAt > 0 && Date.now() - this.startedAt < STARTUP_GRACE_MS));
   }
 
   private present(): Map<string, NetPeer> {
@@ -487,31 +519,36 @@ export class DeviceLinks {
       const peer = present.get(r.node);
       const status = this.peerStatus(r);
       const online = status === "online";
-      const lastSeen = online ? undefined : peer?.lastSeen ?? (r.seen ? new Date(r.seen).toISOString() : undefined);
+      const seen = Math.max(this.health.get(r.node)?.lastSeenAt ?? 0, r.seen);
+      const lastSeen = online ? undefined : peer?.lastSeen ?? (seen ? new Date(seen).toISOString() : undefined);
       // How many projects it has, once it has said: never a guess of 0.
       const projects = r.projects === null ? undefined : (JSON.parse(r.projects) as unknown[]).length;
       return { ...peerIdentity(r), ...(this.health.get(r.node)?.managedServer && !r.requires_approval && { managedServer: true }), online, status, ...(lastSeen && { lastSeen }), ...(projects !== undefined && { projects }) };
     });
   }
 
-  async view(options?: { maxWaitMs?: number }): Promise<LinkedDevicesView> {
+  /**
+   * `maxWaitMs` bounds the check with Tailscale. `startWaitMs` waits on for as long as this computer's own link is
+   * coming up, so a window that opened straight into a linked project hears the moment it can be read. `signal`: the
+   * window has gone.
+   */
+  async view(options?: { maxWaitMs?: number; startWaitMs?: number; signal?: AbortSignal }): Promise<LinkedDevicesView> {
     const device = await this.identity();
     if (!this.factory) return { state: "unavailable", device, peers: [] };
     if (!this.signedIn()) return { state: "off", device, peers: [] };
     if (this.opening) await this.opening.catch(() => {});
     const refresh = this.refresh();
-    if (options?.maxWaitMs !== undefined) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([
-        refresh.catch(() => {}),
-        new Promise<void>(resolve => {
-          timer = setTimeout(resolve, options.maxWaitMs);
-          timer.unref?.();
-        }),
-      ]);
-      clearTimeout(timer);
-    } else {
-      await refresh;
+    if (options?.maxWaitMs !== undefined) await within(refresh, options.maxWaitMs);
+    else await refresh;
+    if (options?.startWaitMs) {
+      const until = Date.now() + options.startWaitMs;
+      while (!this.ctx.shutdown.aborted && !options.signal?.aborted && this.comingUp() && this.signedIn() && Date.now() < until) {
+        await delay(Math.min(STARTUP_POLL_MS, until - Date.now()));
+        await within(this.refresh(), until - Date.now());
+      }
+      // The library is closed by now, or about to be.
+      if (this.ctx.shutdown.aborted) return { state: "starting", device, peers: [] };
+      if (!this.signedIn()) return this.view();
     }
     const st = this.last;
     const peers = this.computers();
@@ -649,6 +686,7 @@ export class DeviceLinks {
     this.agents.clear();
     for (const socket of this.sockets.keys()) socket.destroy();
     this.sockets.clear();
+    for (const node of this.health.keys()) this.saveSeen(node);
     this.health.clear();
     this.unreachable.clear();
     this.probing.clear();
@@ -791,10 +829,7 @@ export class DeviceLinks {
           if (ok) { void this.fetchCatalog(row).catch(() => {}); void this.library.sync(); }
         }));
       }
-      if (now - h.lastSeenSavedAt >= 10_000) {
-        h.lastSeenSavedAt = now;
-        this.saveSeen(peer.id, now);
-      }
+      this.noteSeen(peer.id, now);
     }
 
     // Verify any recently-alive peer whose Tailscale control-plane bit flipped offline (or disappeared) before declaring it offline.

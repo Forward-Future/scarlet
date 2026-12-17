@@ -15,7 +15,18 @@ function compatibleProviders(all: { id: string }[]) {
   return { agents, extraAgents };
 }
 
+/**
+ * How long a host that keeps checking in goes between saves of when it was last here. Each check-in was one, about ten
+ * a minute on an idle engine with those of the linked computers, and while other programs kept the drive busy every one
+ * of them could hold the engine for seconds (2026-12-16). Another engine on the library reads only what is saved and
+ * counts a host as away after 90 s. A host checks in at least every 30 s, so what is saved stays under 75 s old.
+ */
+const SEEN_SAVE_MS = 45_000;
+
 export class HostsRepo extends JsonStore<AgentHost> {
+  /** When each host last checked in with this engine, where that is later than what is saved. */
+  private readonly lastHere = new Map<string, string>();
+
   constructor(db: Db) {
     super(db, "agent_hosts", AgentHost, host => ({
       user_id: host.userId, last_seen_at: host.lastSeenAt ?? null, created_at: host.lastSeenAt ?? now(),
@@ -35,9 +46,23 @@ export class HostsRepo extends JsonStore<AgentHost> {
   /** A claim or presence-only heartbeat says nothing about the provider list a newer host saved. */
   seen(host: AgentHost): AgentHost {
     const lastSeenAt = now();
+    const saved = this.db.prepare("SELECT last_seen_at AS at FROM agent_hosts WHERE id = ?").get(host.id) as { at: string | null } | undefined;
+    // A saved time ahead of this computer's clock is put right rather than waited out.
+    const age = saved?.at ? Date.parse(lastSeenAt) - Date.parse(saved.at) : Infinity;
+    if (age >= 0 && age < SEEN_SAVE_MS) {
+      this.lastHere.set(host.id, lastSeenAt);
+      return { ...host, online: true, lastSeenAt };
+    }
     this.db.unsynced(() => this.db.prepare("UPDATE agent_hosts SET last_seen_at = ?, json = json_set(json, '$.online', json('true'), '$.lastSeenAt', ?) WHERE id = ?")
       .run(lastSeenAt, lastSeenAt, host.id));
+    this.lastHere.delete(host.id);
     return { ...host, online: true, lastSeenAt };
+  }
+
+  protected override write(host: AgentHost) {
+    const saved = super.write(host);
+    this.lastHere.delete(host.id);
+    return saved;
   }
 
   protected override serialize(host: AgentHost): string {
@@ -55,6 +80,8 @@ export class HostsRepo extends JsonStore<AgentHost> {
       host.agents = host.agents.filter((agent: { id?: unknown } | null) =>
         typeof agent?.id !== "string" || AgentId.safeParse(agent.id).success);
     }
+    const lastHere = this.lastHere.get(host?.id);
+    if (lastHere && !(host.lastSeenAt > lastHere)) Object.assign(host, { online: true, lastSeenAt: lastHere });
     return AgentHost.parse(host);
   }
 }
