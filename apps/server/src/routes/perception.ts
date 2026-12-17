@@ -22,6 +22,7 @@ import { pictureCuts } from "../services/pictureCuts.js";
 import { readPreviewSync } from "../services/readPreviewSync.js";
 import { screenMotion } from "../services/screenMotion.js";
 import { screenText } from "../services/screenText.js";
+import { layoutsFor } from "../services/layoutCheck.js";
 import { stillText } from "../services/stillText.js";
 import { listenFor, watchFor } from "../services/listening.js";
 import { handOff } from "../services/taskModels.js";
@@ -297,6 +298,16 @@ export function perceptionRoutes(ctx: Ctx) {
     const signal = AbortSignal.any([c.req.raw.signal, ctx.shutdown]);
     return c.json(await handOff(ctx, taskId, { type: typeof type === "string" ? type : undefined, brief: typeof brief === "string" ? brief : undefined,
       handoffId: typeof handoffId === "string" ? handoffId : undefined }, wait, signal));
+  });
+
+  // Have a fresh run read what fills the picture of a finished version for the run that placed it, and wait up to `wait`
+  // seconds (default 120) for what it would change. Only a running request asks, for itself.
+  r.post("/projects/:projectId/layout-check", async c => {
+    const { taskId, version } = await c.req.json().catch(() => null) as { taskId?: unknown; version?: unknown } | null ?? {};
+    if (typeof taskId !== "string" || typeof version !== "string") throw badRequest("bad_request", "Send taskId and version.");
+    requireActiveAttempt(ctx, requestAttempt(c.req.raw), c.req.param("projectId"), taskId);
+    const wait = Math.max(0, Math.min(240, optionalNumberParam(c.req.query("wait"), "wait") ?? 120)) * 1000;
+    return c.json(await layoutsFor(ctx, taskId, version, wait, AbortSignal.any([c.req.raw.signal, ctx.shutdown])));
   });
 
   const ReferenceSchema = z.union([

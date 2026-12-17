@@ -706,13 +706,8 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
         madeByRequest: [...new Set(appliedEdits.filter(e => made.has(e.changeId)).map(e => e.changeId))],
         ...(!repair && !isFullEdit(root, () => ({ edits: ranges.length, scope: reviewed, duration })) && { reportOnly: true }),
         closingCheckLeft: repair ? [] : combinedClosingLeft(ctx, task, project, head, reviewed, "review", marked || undefined),
-        skills: skills.map(skill => ({ name: skill.name, text: stripFrontmatter(skill.content).trim() })),
-        styles: styles.map(g => ({
-          name: g.name,
-          instructions: g.instructions,
-          graphics: g.graphics.map(gr => ({ id: gr.id, name: gr.name, kind: gr.kind, ...(gr.placement && { placement: gr.placement }), ...(gr.usageRule && { use: gr.usageRule }) })),
-          transitions: g.transitions.map(t => ({ name: t.name, type: t.type, ...(t.usageRule && { use: t.usageRule }) })),
-        })),
+        skills: skills.map(skillRead),
+        styles: styles.map(styleRead),
         editorNotes: ctx.repos.notes.select("project_id = ? AND state = 'open' AND json_extract(json, '$.mediaId') IS NOT NULL", [task.projectId])
           .map(n => ({ mediaId: n.mediaId!, time: seconds(n.time), text: n.text })),
         graphics,
@@ -729,6 +724,15 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
     }),
   };
 }
+
+/** A skill and a style as a check of the finished edit reads them: the words, and when each graphic and transition is used. */
+export const skillRead = (skill: ReturnType<typeof taskSkillContext>["skills"][number]) => ({ name: skill.name, text: stripFrontmatter(skill.content).trim() });
+export const styleRead = (g: ReturnType<typeof resolvePromptStyleGuides>[number]) => ({
+  name: g.name,
+  instructions: g.instructions,
+  graphics: g.graphics.map(gr => ({ id: gr.id, name: gr.name, kind: gr.kind, ...(gr.placement && { placement: gr.placement }), ...(gr.usageRule && { use: gr.usageRule }) })),
+  transitions: g.transitions.map(t => ({ name: t.name, type: t.type, ...(t.usageRule && { use: t.usageRule }) })),
+});
 
 /** Past this share of the video, the final review watches and hears all of it. */
 const WHOLE_WHEN = 0.5;

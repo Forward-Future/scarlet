@@ -216,6 +216,52 @@ export function picturesOn(timeline: Timeline, media: readonly MediaAsset[], can
   return t => picture(t).flatMap(({ clip }) => clip.kind === "media" ? [clip] : []);
 }
 
+/** A stretch of a version with the same pictures up: each recording, still and card by name, with its share of the video in percent, the largest first. */
+export interface PictureStretch { from: number; to: number; pictures: Array<{ name: string; share: number }> }
+
+/** Seconds between two looks, the least a stretch lasts to be listed (a flash is another check's), and the least of the video a see-through card covers to be one. */
+const LOOK_STEP = 0.5, LEAST_STRETCH = 1, LEAST_SOLID = 0.02;
+
+/** What is on picture from the start of a version to its end. A see-through card counts for the box its solid part sits in. */
+export function picturesShown(timeline: Timeline, media: readonly MediaAsset[], canvas: { width: number; height: number }): PictureStretch[] {
+  const assets = new Map(media.map(m => [m.id, m]));
+  const { end, fills, picture } = pictureLayers(timeline, assets, canvas);
+  const seeThrough: Array<{ clip: MediaClip; asset: MediaAsset; order: number }> = [];
+  timeline.tracks.forEach((track, order) => {
+    if (track.kind === "video" && !track.hidden) for (const clip of track.clips) {
+      const asset = clip.kind === "media" && clip.enabled !== false && clip.opacity > 0 ? assets.get(clip.mediaId) : undefined;
+      if (clip.kind === "media" && asset && (asset.graphic?.opaqueShare ?? 1) > LEAST_SOLID && !isOpaqueAsset(asset)) seeThrough.push({ clip, asset, order });
+    }
+  });
+  const rows: Array<PictureStretch & { key: string }> = [];
+  for (let from = 0; from < end; from += LOOK_STEP) {
+    const t = from + LOOK_STEP / 2, up = new Map<string, number>();
+    const add = (name: string, [left, top, right, bottom]: Box) => {
+      const share = 100 * Math.max(0, Math.min(1, right) - Math.max(0, left)) * Math.max(0, Math.min(1, bottom) - Math.max(0, top));
+      up.set(name, Math.max(up.get(name) ?? 0, share < 10 ? Math.round(share) : 5 * Math.round(share / 5)));
+    };
+    const seen = picture(t), behind = seen.find(fills)?.order ?? -1;
+    for (const { clip, box } of seen) add(clip.kind === "media" ? assets.get(clip.mediaId)!.name : "plain color", box);
+    for (const { clip, asset, order } of seeThrough) if (order > behind && clip.timelineIn <= t && t < clipEnd(clip)) {
+      add(asset.name, solidBox(clip, asset, clipBox(clip, t - clip.timelineIn, { width: asset.width || canvas.width, height: asset.height || canvas.height }, canvas)));
+    }
+    const pictures = [...up].flatMap(([name, share]) => share ? [{ name, share }] : []).sort((a, b) => b.share - a.share), key = JSON.stringify(pictures), last = rows.at(-1);
+    if (last?.key === key) last.to = from + LOOK_STEP;
+    else rows.push({ from, to: from + LOOK_STEP, pictures, key });
+  }
+  return rows.flatMap(({ key: _, ...row }) => row.to - row.from >= LEAST_STRETCH ? [row] : []);
+}
+
+/** Where the solid part of a see-through graphic lands, for one placed over `box`: all of it when that was never measured. */
+function solidBox(clip: MediaClip, asset: MediaAsset, box: Box): Box {
+  const solid = asset.graphic?.box, crop = clip.transform;
+  if (!solid) return box;
+  const left = crop?.cropLeft ?? 0, top = crop?.cropTop ?? 0, across = 1 - left - (crop?.cropRight ?? 0), down = 1 - top - (crop?.cropBottom ?? 0);
+  const x = (n: number) => box[0] + Math.max(0, Math.min(1, (n - left) / across)) * (box[2] - box[0]);
+  const y = (n: number) => box[1] + Math.max(0, Math.min(1, (n - top) / down)) * (box[3] - box[1]);
+  return [x(solid[0]), y(solid[1]), x(solid[2]), y(solid[3])];
+}
+
 function pictureChanges(timeline: Timeline, media: readonly MediaAsset[], canvas: { width: number; height: number; fps?: number },
   cuts?: ReadonlyMap<string, readonly RecordingCut[]>) {
   const assets = new Map(media.map(m => [m.id, m]));

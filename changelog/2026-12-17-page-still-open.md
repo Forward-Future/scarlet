@@ -1,3 +1,3 @@
 ## December 17, 2026
 
-- Scarlet now knows which page your screen had open at every moment of the edit, so it's less likely to leave a page while you're still on it.
+- On a full edit, Scarlet now reads its layouts once more from start to finish against your style, so it's less likely to leave a page while you're still on it.

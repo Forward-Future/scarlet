@@ -14,6 +14,7 @@ import {
   taskCapabilities,
   apiPathId,
   canImportRequestedMedia,
+  isHandOff,
   isProjectEditTask,
   ScarletApiError,
   SOURCE_AUDIO_MOST,
@@ -125,8 +126,8 @@ const INSTRUCTION_CHECK_TOOLS = new Set(["timeline_get", "timeline_at", "timelin
  */
 const WATCH_REVIEW_CHECK_TOOLS = new Set(["color_analyze", "timeline_get", "timeline_at", "timeline_transcript", "timeline_frame", "timeline_join_audit", "source_audio", "watch_video",
   "media_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "playback_confirm", "screen_text", "screen_reading", "transcript_search", "style_guide_get", "skills_list"]);
-/** A layer check reads one request and the skills it names, and answers in words. */
-const LAYER_CHECK_TOOLS: ReadonlySet<string> = new Set(["skills_list"]);
+/** A layer check reads one request and the skills it names, a layout check what fills a finished edit's picture: each answers in words. */
+const SKILL_READING_TOOLS: ReadonlySet<string> = new Set(["skills_list"]);
 /** An area check looks at one frame and says what of it viewers may see, and nothing else. */
 const AREA_CHECK_TOOLS: ReadonlySet<string> = new Set(["media_frame", "screen_area"]);
 /**
@@ -145,7 +146,9 @@ const IMAGE_GENERATE_TOOLS: ReadonlySet<string> = new Set(["image_prepare_refere
  * tools briefly (Gemini's) gets the same tools whole, and the rest through `tool_call` (`brief-tools.ts`).
  */
 export const ALWAYS_LOADED_TOOLS: ReadonlySet<string> = new Set(["project_get", "timeline_get", "task_log", "task_question"]);
-const FEW_TOOL_TASKS: ReadonlySet<string> = new Set(["area_check", "listen_check", "image_generate", "instruction_check", "watch_review_check", "layer_check", "learning_check", "skill_edit", "style_guide_edit", "learn_from_video", "skill_from_change"]);
+const FEW_TOOL_TASKS: ReadonlySet<string> = new Set(["area_check", "listen_check", "image_generate", "instruction_check", "watch_review_check", "layer_check", "layout_check", "learning_check", "skill_edit", "style_guide_edit", "learn_from_video", "skill_from_change"]);
+/** The most seconds a closing look waits for a fresh run to read the layouts. One takes about 100 (2026-12-17). */
+const LAYOUTS_WAIT = 200;
 /** Tools a request that only tightens local pauses refuses: it saves classified pauses with dialogue_apply_cuts. */
 const NOT_FOR_LOCAL_PAUSES: ReadonlySet<string> = new Set(["narration_options", "narration_generate", "media_find", "media_import", "media_wait", "timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "asset_add", "image_generate", "lut_create", "style_guide_sound_import", "style_guide_media_import", "dialogue_check_repeats", "edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "note_manage", "learning_manage", "skill_manage", "style_guide_manage", "settings_update", "export_manage"]);
 const PASS_WIDE_TOOLS: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_transition", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "dialogue_apply_cuts", "dialogue_review_save", "edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "export_manage"]);
@@ -280,7 +283,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
         ? "Scarlet exposes read-only tools for checking the finished edit against the recording."
         : ctx.task?.kind === "watch_review_check"
         ? "Scarlet exposes read-only tools for watching, hearing and checking the finished edit."
-        : ctx.task?.kind === "layer_check"
+        : ctx.task?.kind === "layer_check" || ctx.task?.kind === "layout_check"
         ? "Scarlet exposes the tool for reading the editor’s skills; an empty MCP resource list is normal."
         : ctx.task?.kind === "area_check"
         ? "Scarlet exposes the tools for looking at one frame of a recording and saving its area; an empty MCP resource list is normal."
@@ -341,7 +344,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     if (ctx.task?.kind === "learning_check" ? !LEARNING_CHECK_TOOLS.has(name) : name === "learning_suggest") return false;
     if (ctx.task?.kind === "instruction_check" && !INSTRUCTION_CHECK_TOOLS.has(name)) return false;
     if (ctx.task?.kind === "watch_review_check" && !WATCH_REVIEW_CHECK_TOOLS.has(name)) return false;
-    if (ctx.task?.kind === "layer_check" && !LAYER_CHECK_TOOLS.has(name)) return false;
+    if ((ctx.task?.kind === "layer_check" || ctx.task?.kind === "layout_check") && !SKILL_READING_TOOLS.has(name)) return false;
     if (ctx.task?.kind === "area_check" && !AREA_CHECK_TOOLS.has(name)) return false;
     if (ctx.task?.kind === "listen_check") {
       if (ctx.task.context.watchCheck?.learnSessionId) return name === "learn_video_clip";
@@ -579,6 +582,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     });
 
     const perception = registerPerception({
+      ...(ctx.taskId && ctx.task && (isProjectEditTask(ctx.task) || isHandOff(ctx.task)) && { layouts: (version: string) => client.layoutCheck(projectId, { taskId: ctx.taskId!, version }, waitLeft(15, LAYOUTS_WAIT)) }),
       tool, client, projectId, artifactDir,
       otherInputWords: async (mediaId, words) => (await session.otherInput(mediaId, words)).other,
       seesFrames: caps.images,

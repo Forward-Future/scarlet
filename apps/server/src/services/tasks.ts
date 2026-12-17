@@ -8,6 +8,7 @@ import {
   isHandOff,
   isImageGenerate,
   isLayerCheck,
+  isLayoutCheck,
   isLearningCheck,
   isProjectEditTask,
   isSkillEdit,
@@ -637,8 +638,8 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   // it did and its brief, so the request reads as finished once.
   const handOff = isHandOff(saved);
   const did = handOff ? `${saved.context.handOff?.name ?? "a hand-off"}: ${quote(saved.instruction)}` : quote(asked);
-  // A learning check, layer check or batch summary is Scarlet's own reading. None needs an entry in the activity log.
-  if (saved.kind !== "instruction_check" && saved.kind !== "watch_review_check" && !isLearningCheck(saved) && !isLayerCheck(saved) && !isBatchSummary(saved) && !isImageGenerate(saved)) logActivity(ctx, {
+  // A learning check, layer check, layout check or batch summary is Scarlet's own reading. None needs an entry in the activity log.
+  if (saved.kind !== "instruction_check" && saved.kind !== "watch_review_check" && !isLearningCheck(saved) && !isLayerCheck(saved) && !isLayoutCheck(saved) && !isBatchSummary(saved) && !isImageGenerate(saved)) logActivity(ctx, {
     projectId: isSkillEdit(saved) || isStyleGuideEdit(saved) ? null : saved.projectId,
     actor: { type: "agent", id: saved.agent, name: saved.agent, model: saved.model },
     type: `${handOff ? "hand_off" : "request"}.${body.state}`,
@@ -692,7 +693,7 @@ function finishHandOffParent(ctx: Ctx, task: Task) {
 }
 
 /** The side checks of one kind a request started that haven't finished. */
-function openChecks(ctx: Ctx, task: Task, kind: "learning_check" | "area_check" | "listen_check" | "image_generate" | "layer_check" | "hand_off"): Task[] {
+function openChecks(ctx: Ctx, task: Task, kind: "learning_check" | "area_check" | "listen_check" | "image_generate" | "layer_check" | "layout_check" | "hand_off"): Task[] {
   // A hand-off's saves ask for looks at frames as a request's do, and learn_from_video can spawn listen/watch checks.
   if (!editsDialogue(task.kind) && !isHandOff(task) && task.kind !== "learn_from_video") return [];
   return ctx.repos.tasks.select("project_id = ? AND kind = ? AND json_extract(json, '$.context.checksTaskId') = ?", [task.projectId, kind, task.id])
@@ -706,10 +707,11 @@ function openChecks(ctx: Ctx, task: Task, kind: "learning_check" | "area_check" 
  */
 export function dropWaitingLooks(ctx: Ctx, task: Task): void {
   for (const check of openChecks(ctx, task, "area_check")) if (check.state === "queued") cancelTask(ctx, check);
-  // What a listen hears or image_generate produces serves only the run that asked, so one under way stops as well. A hand-off works for the
+  // What a listen hears, a layout check reads or image_generate produces serves only the run that asked, so one under way stops as well. A hand-off works for the
   // run that handed it the work, which is over.
   for (const check of openChecks(ctx, task, "listen_check")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "image_generate")) cancelTask(ctx, check);
+  for (const check of openChecks(ctx, task, "layout_check")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "hand_off")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "layer_check")) cancelTask(ctx, check);
 }
@@ -721,7 +723,7 @@ export function dropWaitingLooks(ctx: Ctx, task: Task): void {
  */
 export function dropOrphanedChecks(ctx: Ctx): void {
   const orphans = ctx.db.prepare(`SELECT q.id FROM tasks q LEFT JOIN tasks asker ON asker.id = json_extract(q.json, '$.context.checksTaskId')
-    WHERE q.state = 'queued' AND q.kind IN ('area_check', 'listen_check', 'image_generate', 'hand_off')
+    WHERE q.state = 'queued' AND q.kind IN ('area_check', 'listen_check', 'image_generate', 'layout_check', 'hand_off')
     AND (asker.id IS NULL OR asker.state IN ('done', 'failed', 'cancelled'))`).all() as Array<{ id: string }>;
   for (const { id } of orphans) {
     const check = ctx.repos.tasks.get(id);
@@ -752,6 +754,7 @@ export function cancelTask(ctx: Ctx, task: Task, opts: { withdrawn?: boolean } =
   for (const check of openChecks(ctx, task, "area_check")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "listen_check")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "image_generate")) cancelTask(ctx, check);
+  for (const check of openChecks(ctx, task, "layout_check")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "hand_off")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "layer_check")) cancelTask(ctx, check);
   ctx.bus.taskQueued({ taskId: saved.id, projectId: saved.projectId });

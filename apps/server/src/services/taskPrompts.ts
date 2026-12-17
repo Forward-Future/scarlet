@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { openingPictures } from "./openingPictures.js";
 import { readReview } from "./reviewProjection.js";
-import { buildPromptParts, type EarlierRequest } from "@scarlet/mcp/prompt";
+import { buildPromptParts, type EarlierRequest, type LayoutCheckContext } from "@scarlet/mcp/prompt";
 import { HELPER_TOOLS, taskCapabilities, cutText, finishReview, harnessResumes, wellFormed, isAsideTask, isHandOff, isImageGenerate, isLearnFromVideo, isLayerCheck, isLearningCheck, isListenCheck, isProjectEditTask, isRejectRequest, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, usesTaskWorkspace, workspaceCapabilities, type Skill, type Task, type TaskPrompt } from "@scarlet/shared";
 import type { Change, Project } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -53,7 +53,7 @@ const REFUSED_TOOL = "Scarlet refused {tool}: only Scarlet's own tools (the scar
 const REFUSED_OUTSIDE = "Scarlet refused {tool}: it reaches outside your task folder. Keep your files in the task folder, " +
   "and read the project's footage and the video through Scarlet's tools. Carry on.";
 
-type PromptOptions = { workDir?: string; fresh?: boolean; timeLimitMinutes?: number; shell?: false };
+type PromptOptions = { workDir?: string; fresh?: boolean; timeLimitMinutes?: number; shell?: false; layoutCheck?: LayoutCheckContext };
 export function taskPrompt(...args: [Ctx, Task, PromptOptions?]) {
   return finishReview(promptSteps(...args));
 }
@@ -232,6 +232,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
     instructionCheck: task.kind === "instruction_check" ? instructionCheckContext(ctx, task) : undefined,
     watchReviewCheck: task.kind === "watch_review_check" ? yield* watchReviewCheckSteps(ctx, task) : undefined,
     layerCheck: isLayerCheck(task) ? layerCheckContext(ctx, task) : undefined,
+    layoutCheck: opts.layoutCheck,
     areaCheck: task.kind === "area_check" ? task.context.areaCheck : undefined,
     listenCheck: isListenCheck(task) ? task.context.listenCheck : undefined,
     watchCheck: isListenCheck(task) ? task.context.watchCheck : undefined,

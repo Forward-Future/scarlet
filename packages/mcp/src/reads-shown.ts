@@ -6,7 +6,7 @@
  * its place (2026-12-15). So the finished frames themselves are read, with the reader that reads a recording's screen,
  * and the words said at that moment are looked for in them: the same figure whatever shows the words.
  */
-import { clipEnd, sourceAt, type MediaClip, type Timeline } from "@scarlet/timeline";
+import { clipEnd, sourceAt, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { captionSourceClips, round2 } from "./analysis.js";
 import { readAloud, type PictureLine } from "./read-aloud.js";
 import { readingsAt, type ScreenLine } from "./screen-reading.js";
@@ -61,6 +61,23 @@ export function recordingPlaces(tl: Timeline, mediaIds: readonly string[], spoke
       return own && sourceAt(own, t);
     }];
   }));
+}
+
+/**
+ * The recordings of a screen a timeline plays (every video whose sound isn't the one heard, or else every one; `mediaId`
+ * for one alone), where each had got to at a moment, and the source seconds that play as `words` are said.
+ */
+export function screensBeside(tl: Timeline, media: readonly MediaAsset[], words: readonly TimelineWord[], mediaId?: string) {
+  const spoken = new Set(words.map(w => w.mediaId)), videos = new Map(media.filter(m => m.kind === "video").map(m => [m.id, m]));
+  const played = [...new Set(tl.tracks.filter(t => t.kind === "video").flatMap(t => t.clips.flatMap(c => c.kind === "media" && c.enabled !== false && videos.has(c.mediaId) ? [c.mediaId] : [])))];
+  const silent = played.filter(id => !spoken.has(id));
+  const places = recordingPlaces(tl, mediaId ? played.filter(id => id === mediaId) : silent.length ? silent : played, spoken);
+  const sources = [...places].flatMap(([id, at]) => {
+    const seconds = words.flatMap(w => { const s = at(w.start); return s !== undefined && s >= 0 ? [s] : []; });
+    const end = videos.get(id)?.duration ?? Infinity, from = Math.max(0, Math.min(...seconds) - 1), to = Math.min(end, Math.max(...seconds) + 2);
+    return seconds.length && to > from ? [{ id, from, to }] : [];
+  });
+  return { spoken, places, sources };
 }
 
 /** The passages read aloud off these recordings' screens, whether or not the recording is on picture, and when to look at each. */
