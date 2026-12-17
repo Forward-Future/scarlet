@@ -1042,6 +1042,17 @@ describe("general quick-scene-switch detection and flash closing", () => {
     { op: "addClip", trackId: "v1", clip: { id: "cam", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 40, timelineIn: 0 } },
   ] as never);
 
+  it("reports a recording's change just inside a clip only when a frame of the video is drawn before it", () => {
+    // A third of a frame of the old scene leads the insert in: at 30 fps, frames are drawn at 5.0 and 5.033.
+    const cuts = new Map([["screen", [fullCut(10.0)]]]);
+    const leadIn = (timelineIn: number) => briefPictures(applyOps(base, [
+      { op: "addTrack", track: { id: "v_broll", kind: "video", name: "B-roll", clips: [] } },
+      { op: "addClip", trackId: "v_broll", clip: { id: "broll", kind: "media", mediaId: "screen", sourceIn: 9.99, sourceOut: 15, timelineIn, volume: 0 } },
+    ] as never), media, { ...canvas, fps: 30 }, undefined, cuts).map(b => b.from);
+    expect(leadIn(4.995)).toEqual([4.995]);
+    expect(leadIn(5.005)).toEqual([]);
+  });
+
   it("still detects and trims a hard recording scene cut inside a fading or transitioned overlay", () => {
     const cuts = new Map([["screen", [fullCut(10.0), fullCut(14.8)]]]);
     const after = applyOps(base, [

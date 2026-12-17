@@ -466,8 +466,11 @@ function cardsOffCuts({ graphics, picture, filling, edgesNear, cutsBeneath, canv
 }
 
 function briefPicturesIn(scene: PictureChanges, min: number): BriefPicture[] {
-  const { assets, changes, picture, filling, blended, start, end } = scene;
+  const { assets, changes, picture, filling, blended, start, end, canvas: { fps } } = scene;
   const found: BriefPicture[] = [];
+  // A recording can change a hair inside a clip. The video shows what is on at each frame's own time, so a stretch that
+  // no frame falls in is never seen.
+  const unseen = (from: number, to: number) => !!fps && Math.ceil((from - 1e-3) * fps) / fps >= to - 1e-3;
   const coveredByOverlayGap = new Set<number>();
   const maxFadeLimit = min >= BRIEF_PICTURE_SECONDS ? Math.max(min, BRIEF_FADE_GAP_SECONDS) : min;
 
@@ -550,7 +553,7 @@ function briefPicturesIn(scene: PictureChanges, min: number): BriefPicture[] {
     const b = changes[i + 1]!;
     const dt = b.exactAt - a.exactAt;
     // Never let a fade or transition on a clip edge hide a hard scene cut inside the recording itself.
-    if (dt >= min - 1e-6 || (!a.cut && !b.cut && (blended(a) || blended(b)))) continue;
+    if (dt >= min - 1e-6 || (a.cut || b.cut ? unseen(a.exactAt, b.exactAt) : blended(a) || blended(b))) continue;
     const inRecording = [a.cut, b.cut].filter((c): c is Cut => !!c);
     found.push({ from: a.at, to: b.at, seconds: round3(dt) || 0.001, shows: a.after.map(s => s.clip.id),
       before: a.before.map(s => s.clip.id), after: b.after.map(s => s.clip.id), ...(inRecording.length && { recordingCuts: inRecording }) });
@@ -561,7 +564,7 @@ function briefPicturesIn(scene: PictureChanges, min: number): BriefPicture[] {
     const last = changes.at(-1)!;
     const dt = end - last.exactAt;
     const fadesAtEnd = last.after.some(({ clip }) => clip.kind === "media" && clip.videoFadeOut > 0 && near(clipEnd(clip), end, 0.002));
-    if (last.after.length > 0 && dt > 1e-3 && dt < min - 1e-6 && (!!last.cut || (!blended(last) && !fadesAtEnd))) {
+    if (last.after.length > 0 && dt > 1e-3 && dt < min - 1e-6 && (last.cut ? !unseen(last.exactAt, end) : !blended(last) && !fadesAtEnd)) {
       found.push({
         from: last.at, to: round3(end), seconds: round3(dt) || 0.001,
         shows: last.after.map(s => s.clip.id), before: last.before.map(s => s.clip.id), after: [],
