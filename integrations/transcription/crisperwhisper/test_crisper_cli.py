@@ -538,6 +538,46 @@ cli.main()
                              {"result": {"language": "en"}, "transcription": []})
             self.assertFalse((home / "out4.json").exists())
 
+    def test_serve_decodes_utf8_stdin_when_stream_starts_with_legacy_encoding(self):
+        with TemporaryDirectory() as directory:
+            home = Path(directory)
+            wav_name = "café.wav"
+            out_name = "résumé"
+            adapter = Path(__file__).with_name("crisper_cli.py")
+            driver = """
+import io
+import os
+import sys
+from types import SimpleNamespace
+sys.path.insert(0, sys.argv[1])
+import crisper_cli as cli
+# Simulate Windows stdin defaulting to cp1252 when Python starts without UTF-8 mode.
+raw = sys.stdin.buffer.read()
+sys.stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="cp1252")
+cli.wait_for_local_asr_slot = lambda: None
+torch = SimpleNamespace(backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: False)),
+                        cuda=SimpleNamespace(is_available=lambda: False))
+def load_audio(path):
+    sys.stderr.write("SEEN=" + os.fspath(path) + "\\n")
+    return []
+cli.prepare_runtime = lambda model, threads: (model.parent.parent / "cache", torch, load_audio)
+cli.quiet_steps = lambda pcm: []
+sys.argv = ["crisper_cli.py", "--serve", "-m", sys.argv[2]]
+cli.main()
+"""
+            model = home / "checkpoint/model/model.safetensors"
+            model.parent.mkdir(parents=True)
+            model.touch()
+            payload = (json.dumps({"id": 7, "wav": str(home / wav_name), "out": str(home / out_name),
+                                   "language": "fr"}, ensure_ascii=False) + "\n").encode("utf-8")
+            worker = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", "-c", driver, str(adapter.parent), str(model)],
+                                    input=payload, capture_output=True, timeout=30)
+            self.assertEqual(worker.returncode, 0, worker.stderr.decode("utf-8", "replace"))
+            replies = [json.loads(line) for line in worker.stdout.decode("utf-8").splitlines()]
+            self.assertEqual(replies, [{"id": 7, "ok": True, "stderr_end": True}])
+            self.assertIn(f"SEEN={home / wav_name}", worker.stderr.decode("utf-8"))
+            self.assertTrue((home / f"{out_name}.json").exists())
+
     @unittest.skipUnless(sys.platform == "darwin", "macOS model admission")
     def test_serve_releases_asr_slot_between_requests_so_idle_worker_does_not_block_another(self):
         with TemporaryDirectory() as directory:

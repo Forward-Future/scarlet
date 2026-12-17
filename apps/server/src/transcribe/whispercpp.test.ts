@@ -134,7 +134,7 @@ it("reads with the CrisperWhisper worker and logs its device, fallback, quiet an
       "[transcribe] crisperwhisper device = cpu",
       "[transcribe] crisperwhisper quiet = 412.5 s of 600.0 s not read",
     ]);
-    expect(requests).toMatchObject([{ binary: "python", args: ["-I", "-B", "crisper_cli.py", "--serve", "-m", "model.safetensors", "-t", String(whisperThreads())],
+    expect(requests).toMatchObject([{ binary: "python", args: ["-I", "-B", "-X", "utf8", "crisper_cli.py", "--serve", "-m", "model.safetensors", "-t", String(whisperThreads())],
       wav: "sample.wav", language: "en", progress: false }]);
     expect(run).not.toHaveBeenCalled();
     expect(await readdir(dir)).toEqual([]);

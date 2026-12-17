@@ -365,7 +365,7 @@ export class WhisperCppProvider implements TranscriptionProvider {
       if (script && model && !oneShotAdapters.has(script)) {
         // The adapter maps the dialogue prompt to its own verbatim mode, so a prompt changes nothing it reads.
         try {
-          await crisperWorker.transcribe({ binary, args: ["-I", "-B", script, "--serve", "-m", model, "-t", String(whisperThreads())], wav, out: base,
+          await crisperWorker.transcribe({ binary, args: ["-I", "-B", "-X", "utf8", script, "--serve", "-m", model, "-t", String(whisperThreads())], wav, out: base,
             language: language || this.opts.language || "auto", progress: !!onProgress, signal, onStderrLine, log: this.opts.log });
           return await this.readRun(base);
         } catch (error) {

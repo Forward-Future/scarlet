@@ -270,7 +270,7 @@ async function claimUniqueTarget(dir: string, cleanName: string, partial: string
     const candidate = join(dir, n === 1 ? cleanName : `${stem} (${n})${ext}`);
     try {
       await link(partial, candidate);
-      await rm(partial, { force: true });
+      await rm(partial, { force: true }).catch(() => {});
       return candidate;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
@@ -308,6 +308,7 @@ export async function saveTransferredVideoToDefaultFolder(
 ): Promise<SaveTransferredResult | undefined> {
   const dir = defaultVideoFolder(ctx);
   let partial: string | undefined;
+  let renamedFromSource = false;
   try {
     const cleanName = transferredVideoName(opts.name, opts.probe);
     if (!cleanName) {
@@ -356,6 +357,7 @@ export async function saveTransferredVideoToDefaultFolder(
         try {
           await rename(sourcePath, partial);
           moved = true;
+          renamedFromSource = true;
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
           await cloneOrSteadyCopy(sourcePath, partial, opts.signal, copy);
@@ -368,20 +370,31 @@ export async function saveTransferredVideoToDefaultFolder(
 
     const savedPath = await claimUniqueTarget(dirReal, cleanName, partial);
     partial = undefined;
-    if (moved) {
+    if (moved && !renamedFromSource) {
       // Cross-device move copied into partial first; remove the staging copy inside the project folder now that target is committed.
       await rm(sourcePath, { force: true }).catch(() => {});
     }
     const savedReal = await realpath(savedPath).catch(() => savedPath);
-    const savedInfo = await stat(savedReal);
-    writeFolderVideoMeta(ctx, savedReal, savedInfo.size, savedInfo.mtimeMs, {
-      ctimeMs: savedInfo.ctimeMs,
-      duration: opts.probe.duration,
-      hash: opts.hash,
-    });
+    try {
+      const savedInfo = await stat(savedReal);
+      writeFolderVideoMeta(ctx, savedReal, savedInfo.size, savedInfo.mtimeMs, {
+        ctimeMs: savedInfo.ctimeMs,
+        duration: opts.probe.duration,
+        hash: opts.hash,
+      });
+    } catch (error) {
+      ctx.log(`[media] saved transferred video but couldn’t cache its metadata: ${errorMessage(error)}`);
+    }
     return { path: savedReal, moved };
   } catch (error) {
-    if (partial) await rm(partial, { force: true }).catch(() => {});
+    if (partial) {
+      if (renamedFromSource) {
+        // `sourcePath` was moved here via rename; restore it instead of deleting the only copy.
+        await rename(partial, sourcePath).catch(() => {});
+      } else {
+        await rm(partial, { force: true }).catch(() => {});
+      }
+    }
     if (!opts.signal?.aborted) {
       const code = (error as NodeJS.ErrnoException)?.code;
       ctx.log(`[media] couldn’t save transferred video to Scarlet’s video folder${code ? ` (${code})` : ""}: ${errorMessage(error)}`);
