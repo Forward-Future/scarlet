@@ -38,20 +38,7 @@ export function mediaOrganizationRoutes(ctx: Ctx) {
       const item = requireMedia(ctx, id);
       if (item.projectId !== projectId || !isEditorMedia(item)) throw notFound("media");
       if (body.action === "remove") {
-        if (item.name !== body.name) throw conflict("media_changed", "This file changed. Check it again in Media.");
-        if (ctx.repos.versions.usesMedia(projectId, id)) throw conflict("media_in_use", `${item.name} is in the video or its history, so it can’t be removed.`);
-        if (ctx.repos.notes.count("project_id = ? AND state = 'open' AND json_extract(json, '$.mediaId') = ?", [projectId, id])) {
-          throw conflict("media_notes", `Remove the notes on ${item.name} first.`);
-        }
-        const cache = ctx.db.prepare("SELECT worker_pid FROM source_cache_requests WHERE media_id = ?").get(id) as { worker_pid: number | null } | undefined;
-        if (item.status !== "ready" || (cache?.worker_pid && engineIsAlive(ctx, cache.worker_pid)) ||
-            ctx.repos.tasks.hasActiveTranscription(projectId, id) ||
-            ctx.repos.tasks.count("project_id = ? AND kind <> 'transcribe' AND (state IN ('claimed', 'running', 'waiting_for_user') OR (state = 'queued' AND instr(json, ?)))", [projectId, JSON.stringify(id)])) {
-          throw conflict("media_busy", `Scarlet is still working with ${item.name}. Try again when it finishes.`);
-        }
-        ctx.db.prepare("UPDATE media SET removed_at = ? WHERE id = ?").run(now(), id);
-        if (item.storage === "linked") ctx.db.afterCommit(() => syncLinkedMediaAllowlist(ctx));
-        ctx.bus.publish({ type: "media.removed", projectId, mediaId: id });
+        setAside(ctx, projectId, id, body.name);
         return {};
       }
       if (body.action === "move") {
@@ -64,4 +51,25 @@ export function mediaOrganizationRoutes(ctx: Ctx) {
     }, "immediate")());
   });
   return r;
+}
+
+/** Run inside the same immediate transaction as the lookup. */
+export function setAside(ctx: Ctx, projectId: string, id: string, name: string) {
+  const item = requireMedia(ctx, id, projectId);
+  if (!isEditorMedia(item)) throw notFound("media");
+  if (item.name !== name) throw conflict("media_changed", "This file changed. Check it again in Media.");
+  const version = ctx.repos.versions.versionUsingMedia(projectId, id);
+  if (version) throw conflict("media_in_use", `${item.name} is in the video or its history, so it can’t be removed.`);
+  if (ctx.repos.notes.count("project_id = ? AND state = 'open' AND json_extract(json, '$.mediaId') = ?", [projectId, id])) {
+    throw conflict("media_notes", `Remove the notes on ${item.name} first.`);
+  }
+  const cache = ctx.db.prepare("SELECT worker_pid FROM source_cache_requests WHERE media_id = ?").get(id) as { worker_pid: number | null } | undefined;
+  if (item.status !== "ready" || (cache?.worker_pid && engineIsAlive(ctx, cache.worker_pid)) ||
+      ctx.repos.tasks.hasActiveTranscription(projectId, id) ||
+      ctx.repos.tasks.count("project_id = ? AND kind <> 'transcribe' AND (state IN ('claimed', 'running', 'waiting_for_user') OR (state = 'queued' AND instr(json, ?)))", [projectId, JSON.stringify(id)])) {
+    throw conflict("media_busy", `Scarlet is still working with ${item.name}. Try again when it finishes.`);
+  }
+  ctx.db.prepare("UPDATE media SET removed_at = ? WHERE id = ?").run(now(), id);
+  if (item.storage === "linked") ctx.db.afterCommit(() => syncLinkedMediaAllowlist(ctx));
+  ctx.bus.publish({ type: "media.removed", projectId, mediaId: id });
 }

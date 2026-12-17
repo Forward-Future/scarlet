@@ -242,6 +242,7 @@ export const SheetRequest = z.object({
   .refine(v => v.focus === undefined || (v.focus >= v.from && v.focus < v.to), "Focus must be within the window");
 /** Moments of an edit as the viewer would see them: a saved version, or that version with `ops` applied and not saved. */
 export const TimelinePicturesRequest = z.object({
+  branch: z.string().trim().min(1).max(80).optional(),
   version: z.string().min(1),
   ops: z.array(z.record(z.unknown())).max(2000).optional(),
   times: z.array(z.number().finite().nonnegative()).min(1).max(12),

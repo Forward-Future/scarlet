@@ -148,10 +148,11 @@ export class VersionsRepo {
   }
 
   /** Whether any version of the project names this file: the working video, one in its history, or one still proposed. */
-  usesMedia(projectId: string, mediaId: string): boolean {
-    return !!this.db
-      .prepare("SELECT 1 FROM timeline_versions WHERE project_id = ? AND instr(json, ?) LIMIT 1")
-      .get(projectId, JSON.stringify(mediaId));
+  versionUsingMedia(projectId: string, mediaId: string) {
+    const row = this.db
+      .prepare("SELECT version FROM timeline_versions WHERE project_id = ? AND instr(json, ?) LIMIT 1")
+      .get(projectId, JSON.stringify(mediaId)) as { version: string } | undefined;
+    return row?.version;
   }
 
   insert(row: VersionRow, validated = false): VersionRow {

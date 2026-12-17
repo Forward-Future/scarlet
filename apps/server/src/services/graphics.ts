@@ -492,7 +492,7 @@ async function computeGraphicRenderHash(
 ): Promise<string> {
   const hash = createHash("sha256");
   // Earlier renders can have lost brief moments of transparency between opacity samples.
-  hash.update("scarlet-graphic-v7\0");
+  hash.update("scarlet-graphic-v8\0");
   hash.update(JSON.stringify(params));
   hash.update("\0");
   hash.update(html);
@@ -1042,6 +1042,7 @@ interface PreparedProjectGraphic {
   outputScale: number;
   scale: number;
   duration: number;
+  animationSeconds?: number;
   resolvedHtml: string;
   captures: string[];
 }
@@ -1080,9 +1081,14 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
   if (design && input.html !== undefined) {
     throw badRequest("saved_graphic_design", "This graphic uses a saved design. Revise its fields or text. Supply a new custom page separately without basedOn.");
   }
+  const originalSeconds = previous?.animationSeconds ?? based?.media.duration ?? previous?.duration;
+  if (o.retime && (!based || !originalSeconds || !o.duration || input.html !== undefined)) {
+    throw badRequest("graphic_retime", "Stretch needs basedOn and duration without a replacement page.");
+  }
+  const animationSeconds = o.retime ? originalSeconds : undefined;
   const minCustomFps = Math.min(24, project.settings.fps);
   const lowCustomFps = !design && o.fps !== undefined && o.fps < minCustomFps - 1e-6;
-  const fps = design || lowCustomFps ? project.settings.fps : o.fps ?? project.settings.fps;
+  const fps = o.retime || design || lowCustomFps ? project.settings.fps : o.fps ?? project.settings.fps;
   const notices = design && o.fps !== undefined && o.fps !== fps
     ? [`Kept the saved design's motion at the project's ${fps} fps instead of ${o.fps} fps.`]
     : lowCustomFps
@@ -1107,6 +1113,9 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
   if (input.html !== undefined) {
     resolvedHtml = input.html;
     captures = htmlCaptureSlots(resolvedHtml);
+  } else if (based && o.retime && !o.fields && !o.replacements) {
+    resolvedHtml = await readFile(based.page, "utf8").catch(() => { throw notFound("graphic page"); });
+    captures = htmlCaptureSlots(resolvedHtml);
   } else if (fromStyle || (based && (o.fields || o.replacements))) {
     const template = fromStyle ? fromStyle.graphic.html! : await readFile(based!.page, "utf8").catch(() => { throw notFound("graphic page"); });
     const name = fromStyle ? fromStyle.graphic.name : based!.media.name;
@@ -1114,7 +1123,7 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
       fields: o.fields,
       replacements: o.replacements,
       textOnlyReplacements: !!design,
-      duration,
+      duration: animationSeconds ?? duration,
       title: o.name,
     });
     if (instantiated.unknownFields.length) {
@@ -1136,7 +1145,7 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
   } else {
     throw badRequest("missing_page", "Send the graphic's page as html, or pass styleGuideId and graphicId to instantiate a saved style graphic.");
   }
-  return { input, based, fromStyle, previous, design, fps, notices, width, height, outputScale, scale, duration, resolvedHtml, captures };
+  return { input, based, fromStyle, previous, design, fps, notices, width, height, outputScale, scale, duration, animationSeconds, resolvedHtml, captures };
 }
 
 function executePreparedGraphic(
@@ -1199,8 +1208,8 @@ function executePreparedGraphic(
               missingFonts: [],
               problems: [
                 ...notices, ...timingNotices,
-                ...(existing.graphic.identicalFrames ? [NO_MOTION] : []),
                 ...(existing.graphic.readabilityWarnings ?? []),
+                ...(existing.graphic.identicalFrames ? [NO_MOTION] : []),
               ],
               checks, ...(o.keepClear && { keepClear: o.keepClear }),
               ...(checkAt !== undefined && { checkAt, checkVersion }),
@@ -1222,11 +1231,12 @@ function executePreparedGraphic(
       const assetMeta = await loadScreenshotAssetMeta(ctx, project, folder);
       const readability = createScreenshotReadabilityTracker(assetMeta, width, height);
 
+      const textIssues = new Map<string, string>();
       const noticed = new Map<string, string>();
       let samplePlan: ReturnType<typeof planGraphicChecks> | undefined;
       let largest: GraphicImageSample | undefined;
       const drawn = await renderGraphic({
-        htmlFile: page, width, height, scale, fps, duration, output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal, room: () => graphicRoom(ctx),
+        htmlFile: page, width, height, scale, fps, duration, clockScale: prepared.animationSeconds ? prepared.animationSeconds / duration : 1, output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal, room: () => graphicRoom(ctx),
         checkImages: (samples: GraphicImageSample[]) => {
           if (pictureCheck) checkSourcePictures(pictureCheck, outputScale, samples);
           if (input.previewOnly) {
@@ -1235,6 +1245,9 @@ function executePreparedGraphic(
             }
           }
           readability.observeImages(samples);
+        },
+        reportText: (issue, time) => {
+          if (textIssues.size < 12 && !textIssues.has(issue)) textIssues.set(issue, `${time.toFixed(2)} s · ${issue}`);
         },
         checkLegibility: (sample: GraphicLegibilitySample) => {
           checkGraphicLegibility(sample, { isCustom: !design, report: (key, message) => { if (!noticed.has(key)) noticed.set(key, message); } });
@@ -1252,7 +1265,7 @@ function executePreparedGraphic(
         );
       }
       notices.push(...noticed.values());
-      const readabilityWarnings = drawn.missingFonts.length ? [] : readability.warnings();
+      const readabilityWarnings = drawn.missingFonts.length ? [] : [...readability.warnings(), ...textIssues.values()];
       if (readabilityWarnings.length) notices.push(...readabilityWarnings);
       const identicalFrames = Boolean(design && drawn.identicalFrames);
       if (identicalFrames) notices.push(NO_MOTION);
@@ -1332,6 +1345,7 @@ function executePreparedGraphic(
       });
       const graphic = {
         source,
+        ...(prepared.animationSeconds && { animationSeconds: prepared.animationSeconds }),
         ...(renderHash && { renderHash }),
         ...design,
         ...(sourcePictures.length && { sourcePictures }),

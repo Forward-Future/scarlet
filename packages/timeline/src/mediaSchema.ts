@@ -199,6 +199,7 @@ export const MediaAsset = z.object({
     /** Local capture paths to recheck when the page is revised, after placeholders have been filled. */
     sourcePictures: z.array(z.string()).optional(),
     /** A scripted graphic drew the same pixels on every frame. */
+    animationSeconds: z.number().positive().optional(),
     identicalFrames: z.boolean().optional(),
     /** Non-blocking screenshot text-readability warnings measured when the graphic was rendered. */
     readabilityWarnings: z.array(z.string()).optional(),

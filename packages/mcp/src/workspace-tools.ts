@@ -762,9 +762,9 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
   tool(
     "media_manage",
     'Transcribe, set audio track or voice roles, remove, or pause media. Actions: transcribe, set_audio_track ("all" or 0-based index), set_voice_roles (inputs 1..3 over source from–to), remove (unused unreadable file), pause_processing, or resume_processing.' +
-      (canRelink ? " Use relink to locate an original by local path." : ""),
+      (canRelink ? " Use relink to locate an original by local path. For unused media, set_aside is reversible in Media. Removing a readable file requires one-time editor approval and deletes the library copy. Linked originals stay on disk." : ""),
     {
-      action: canRelink ? z.enum([...mediaActions, "relink"]) : z.enum(mediaActions),
+      action: canRelink ? z.enum([...mediaActions, "relink", "set_aside"]) : z.enum(mediaActions),
       mediaId: z.string().min(1).optional().describe("Media asset id (required except for pause_processing / resume_processing)"),
       provider: z.string().trim().min(1).max(80).optional().describe("For transcribe: optional transcription provider override"),
       audioTrack: z.string().trim().min(1).max(16).optional().describe("For set_audio_track: \"all\" or 0-based audio track index such as \"0\" or \"1\""),
@@ -774,7 +774,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
       to: z.number().positive().optional().describe("For set_voice_roles: reference range end in source seconds (up to 60 s window)"),
       ...(canRelink && { path: z.string().min(1).max(4096).optional().describe("For relink: absolute local file path") }),
     },
-    async (args) => {
+    async (args, signal) => {
       switch (args.action) {
         case "pause_processing":
         case "resume_processing": {
@@ -818,8 +818,11 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           const { media } = await client.relinkMedia(projectId, args.mediaId, args.path);
           return json({ action: "relink", mediaId: media.id, name: media.name, status: media.status, missing: Boolean(media.missing) });
         }
+        case "set_aside":
         case "remove": {
-          if (!args.mediaId) return errorText("Provide `mediaId` for remove.");
+          if (!args.mediaId) return errorText("Provide `mediaId` for cleanup.");
+          if (canRelink) return json({ action: args.action, mediaId: args.mediaId,
+            ...await client.cleanupMedia(projectId, args.mediaId, args.action, signal) });
           await client.removeMedia(projectId, args.mediaId);
           return json({ action: "remove", mediaId: args.mediaId, removed: true });
         }

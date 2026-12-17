@@ -228,6 +228,23 @@ describe.skipIf(process.platform === "win32")("a Chrome that never answers", () 
 });
 
 describe.skipIf(!hasChrome())("drawing a graphic", () => {
+  it("scales the page clock without changing the output frame rate", async () => {
+    const htmlFile = path.join(dir, "clock.html");
+    await fs.writeFile(htmlFile, `<body style="margin:0"><style>
+      @keyframes move {from {width:1px} to {width:60px}} div {height:20px;background:red;animation:move 1s linear both}
+      </style><div></div><script>window.scarletSeek=t=>document.body.style.background=t<.5?"blue":"green"</script>`);
+    const sample = async (clockScale: number, time: number) => {
+      const output = path.join(dir, "clock.mov");
+      const result = await renderGraphic({ htmlFile, output, width: 64, height: 64, fps: 10, duration: 1, clockScale }, () => [time], "preview");
+      expect(result.frames).toBe(10);
+      if (result.format !== "checks") throw new Error("Missing frame");
+      return fs.readFile(result.output[0]!);
+    };
+    const stretched = await sample(.5, .6);
+    expect(stretched.equals(await sample(1, .3))).toBe(true);
+    expect(stretched.equals(await sample(1, .6))).toBe(false);
+  }, 30000);
+
   it("writes a graphic's colours with the BT.709 matrix the footage uses, and shows them so laid over a picture", async () => {
     const html = path.join(dir, "red.html");
     await fs.writeFile(html, "<!doctype html><html><body style=\"margin:0;background:#ff0000\"></body></html>");

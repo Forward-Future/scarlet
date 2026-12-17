@@ -1091,14 +1091,15 @@ async function ingestInBackground(ctx: Ctx, projectId: string, asset: MediaAsset
  * its private caches, since an edit, a relink, or another removal can land in the meantime.
  */
 export async function removeProjectMedia(ctx: Ctx, projectId: string, id: string, by: User,
-  intent: "unreadable" | Pick<LibraryMediaFile, "name" | "storage">) {
+  intent: "unreadable" | (Pick<LibraryMediaFile, "name" | "storage"> & { approvedPath?: string })) {
   const removable = () => {
     const media = ctx.repos.projects.getMedia(id);
     if (!media || media.projectId !== projectId) throw notFound(`media ${id}`);
     if (intent !== "unreadable") checkLibraryVideo(ctx, projectId, media, intent);
     else if (media.status !== "failed") throw conflict("media_readable", `Scarlet read ${media.name}, and can only remove a file it couldn’t read.`);
     // A clip placed while the file was still being added plays only with the file, in every version that has it.
-    if (ctx.repos.versions.usesMedia(projectId, id)) throw conflict("media_in_use", `${media.name} is in the video or its history, so it can’t be removed.`);
+    const version = ctx.repos.versions.versionUsingMedia(projectId, id);
+    if (version) throw conflict("media_in_use", `${media.name} is in the video or its history, so it can’t be removed.`);
     // Repeated links and copies from older transfers can share a recording and its audio analysis.
     const shared = Boolean(ctx.db.prepare(
       "SELECT 1 FROM media WHERE project_id = ? AND id <> ? AND json_extract(json, '$.path') = ?").get(projectId, id, media.path));

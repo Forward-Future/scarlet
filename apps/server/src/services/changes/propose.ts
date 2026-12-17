@@ -185,7 +185,8 @@ function withdrawable(ctx: Ctx, projectId: string, body: ProposeChangeRequest): 
 function opsOnWholeFrames(ctx: Ctx, projectId: string, body: ProposeChangeRequest): ProposeChangeRequest {
   const task = body.taskId ? ctx.repos.tasks.get(body.taskId) : undefined;
   if (!task && !body.range) return body;
-  const project = task?.context.branch ? resolveBranchHeader(ctx, projectId, task.context.branch) : ctx.repos.projects.header(projectId);
+  const branch = task?.context.branch ?? body.branch;
+  const project = branch ? resolveBranchHeader(ctx, projectId, branch, body.branchId) : ctx.repos.projects.header(projectId);
   const version = body.fromVersion ?? project?.head;
   if (!project || !version) return body;
   if (body.range || (selectedRange(task?.context) && body.ops?.every(op => op.op === "rippleDelete" && !op.trackIds))) {
@@ -318,7 +319,11 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     if (ctx.repos.notes.get(id)?.projectId !== projectId) throw badRequest("invalid_note", "notes must belong to this project");
   }
   const activeBranch = ctx.repos.projects.header(projectId)?.branch;
-  const project = ensureBranchHead(ctx, projectId, sourceTask?.context.branch, sourceTask?.context.reviewRepair ? sourceTask.context.branchId : undefined);
+  if (sourceTask && (body.branch || body.branchId)) throw badRequest("task_mix", "A task edits only its assigned mix.");
+  const project = ensureBranchHead(ctx, projectId, sourceTask?.context.branch ?? body.branch,
+    sourceTask?.context.reviewRepair ? sourceTask.context.branchId : body.branchId);
+  if (body.branch && body.fromVersion && body.fromVersion !== project.head)
+    throw conflict("mix_changed", "This mix changed. Read its current version and try again.");
   const fromVersion = body.fromVersion ?? project.head;
   const base = resolveTimeline(ctx, project, fromVersion);
   if (body.framingReads?.length) checkFramingReads(ctx, project, base, body.framingReads);
