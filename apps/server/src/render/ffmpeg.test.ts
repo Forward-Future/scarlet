@@ -108,7 +108,8 @@ it("says when a recording couldn't be read to its end, which FFmpeg calls a succ
   await extractWav(sound, out, { onCutShort: cutShort });
   expect([wav(out).seconds, cutShort.mock.calls.length]).toEqual([4, 0]);
   // A hole wider than the longest page, half-way in.
-  writeFileSync(hurt, bytes.fill(0, bytes.length / 2, bytes.length / 2 + 140_000));
+  const half = bytes.length >> 1;
+  writeFileSync(hurt, bytes.fill(0, half, half + 140_000));
   await extractWav(hurt, out, { onCutShort: cutShort });
   expect(wav(out).seconds).toBeLessThan(2.5);
   expect(cutShort).toHaveBeenCalled();
