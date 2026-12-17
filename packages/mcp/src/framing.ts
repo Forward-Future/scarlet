@@ -149,7 +149,7 @@ const SIDE_LANE: Record<Exclude<Alignment, "center">, Box> = {
 
 /**
  * The tightest frame of the canvas's shape that shows `show` clear of the covers, or `show` itself when it already has
- * that shape. `shape` is the source's aspect over the canvas's: a frame `width` of the source wide is `width * shape` of
+ * that shape. It stays inside `within` wherever all of `show` can, with the least of it under a cover. `shape` is the source's aspect over the canvas's: a frame `width` of the source wide is `width * shape` of
  * it tall. When `align` is `"left"` or
  * `"right"`, places `show` in that half (zooming in just enough to keep the full picture edge-to-edge with no empty
  * border, anchored near the top of `show` so headroom stays intact).
@@ -161,7 +161,20 @@ export function placeFrame(show: Box, within: Box | undefined, covers: readonly 
   // An area of the frame's own shape is the crop asked for: pulled back until its margins cleared the cover too, it
   // would show more of the page, smaller.
   const asGiven = !lane && Math.abs(w(show) * shape - h(show)) <= 0.015 * h(show);
-  let best: (PlacedFrame & { width: number }) | undefined;
+  type Candidate = PlacedFrame & { width: number };
+  const placedAt = (left: number, top: number, width: number, height: number): Candidate => {
+    const frame: Box = [left, top, left + width, top + height], seen = meet(show, frame);
+    const covered = covers.reduce((sum, [l, t, r, b]) =>
+      sum + area(meet(seen, [left + l * width, top + t * height, left + r * width, top + b * height])), 0);
+    const past = { left: (bounds[0] - left) / width, right: (left + width - bounds[2]) / width,
+      top: (bounds[1] - top) / height, bottom: (top + height - bounds[3]) / height };
+    const beyond = Object.fromEntries(Object.entries(past).filter(([, share]) => share > 0.005).map(([side, share]) => [side, r4(share)]));
+    return { frame: frame.map(r4) as Box, hidden: r4(area(show) > 0 ? clamp(1 - (area(seen) - covered) / area(show), 0, 1) : 0), width,
+      ...(Object.keys(beyond).length && { beyondWithin: beyond }) };
+  };
+  const better = (a: Candidate, b: Candidate | undefined) =>
+    !b || a.hidden < b.hidden - 1e-6 || (Math.abs(a.hidden - b.hidden) <= 1e-6 && a.width < b.width - 1e-9);
+  let clearest: Candidate | undefined, kept: Candidate | undefined;
   for (const freeArea of asGiven ? [WHOLE] : freeAreas(covers)) {
     const narrowed = lane ? meet(freeArea, lane) : freeArea;
     const free = lane && w(narrowed) >= Math.max(0.15, w(show)) && h(narrowed) > 0.15 ? narrowed : freeArea;
@@ -182,18 +195,17 @@ export function placeFrame(show: Box, within: Box | undefined, covers: readonly 
     const top = lane && height < h(show) - 1e-6
       ? clamp(clamp(show[1], bounds[1], Math.max(bounds[1], bounds[3] - height)), 0, 1 - height)
       : origin(height, [show[1], show[3]], [free[1], free[3]], [bounds[1], bounds[3]]);
-    const frame: Box = [left, top, left + width, top + height];
-    const seen = meet(show, frame);
-    const covered = covers.reduce((sum, [l, t, r, b]) =>
-      sum + area(meet(seen, [left + l * width, top + t * height, left + r * width, top + b * height])), 0);
-    const hidden = area(show) > 0 ? clamp(1 - (area(seen) - covered) / area(show), 0, 1) : 0;
-    if (!best || hidden < best.hidden - 1e-6 || (Math.abs(hidden - best.hidden) <= 1e-6 && width < best.width - 1e-9)) {
-      const past = { left: (bounds[0] - left) / width, right: (left + width - bounds[2]) / width,
-        top: (bounds[1] - top) / height, bottom: (top + height - bounds[3]) / height };
-      const beyond = Object.fromEntries(Object.entries(past).filter(([, share]) => share > 0.005).map(([side, share]) => [side, r4(share)]));
-      best = { frame: frame.map(r4) as Box, hidden: r4(hidden), width, ...(Object.keys(beyond).length && { beyondWithin: beyond }) };
-    }
+    const clear = placedAt(left, top, width, height);
+    if (better(clear, clearest)) clearest = clear;
+    if (lane) continue;
+    // Where clearing the cover takes the frame past `within`, the same frame held inside it, still around all of `show`.
+    const held = !clear.beyondWithin ? clear : width > w(bounds) + 1e-9 || height > h(bounds) + 1e-9 ? undefined
+      : placedAt(clamp(left, bounds[0], bounds[2] - width), clamp(top, bounds[1], bounds[3] - height), width, height);
+    if (held && insideBox(show, [held.frame[0] - 1e-3, held.frame[1] - 1e-3, held.frame[2] + 1e-3, held.frame[3] + 1e-3]) && better(held, kept)) kept = held;
   }
+  // A frame past `within` shows what viewers may not see, and a save refuses it: 4 of one edit's first 6 page saves
+  // were refused for a reach this placing had made itself (2026-12-16).
+  const best = kept ?? clearest;
   const { width: _width, ...placed } = best!;
   if (!placed.beyondWithin) return placed;
   // What staying inside would cost, so the choice between the two needs no second call.

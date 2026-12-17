@@ -91,6 +91,25 @@ describe("placeFrame", () => {
     expect(tall.insideWithin!.hidden).toBeCloseTo(1 - 0.375 / 0.8, 2);
   });
 
+  it("clears a cover without leaving the area it may show, and hides the least where it can't do both", () => {
+    // Beside this inset the column's frame would end at 83.3%, past a page that ends at 80.6%: above it, all of it fits.
+    const page: Box = [0.118, 0.105, 0.806, 0.945], wide: Box = [0.689, 0.62, 0.975, 0.965];
+    const above = placeFrame([0.275, 0.195, 0.66, 0.56], page, [wide], 1);
+    expect(above.beyondWithin).toBeUndefined();
+    expect(contains(page, above.frame)).toBe(true);
+    expect(above.hidden).toBe(0);
+    // A taller column fits the page only partly under the inset: it is held inside, and the share hidden is said.
+    const tall = placeFrame([0.3, 0.2, 0.67, 0.8], page, [wide], 1);
+    expect(tall.beyondWithin).toBeUndefined();
+    expect(contains(tall.frame, [0.3, 0.2, 0.67, 0.8])).toBe(true);
+    expect(tall.hidden).toBeGreaterThan(0);
+    // The square inset leaves room for the column beside it.
+    const beside = placeFrame([0.32, 0.2, 0.68, 0.6], page, [[0.7625, 0.58, 0.9875, 0.98]], 1);
+    expect(beside).toMatchObject({ hidden: 0 });
+    expect(beside.beyondWithin).toBeUndefined();
+    expect((0.68 - beside.frame[0]) / (beside.frame[2] - beside.frame[0])).toBeLessThanOrEqual(0.7625 + 1e-3);
+  });
+
   it("says how much of an area it could not show", () => {
     const corner = pictureBox({ transform: inset }, 0, source, canvas);
     const all = placeFrame([0, 0, 1, 1], undefined, [corner], 1);
