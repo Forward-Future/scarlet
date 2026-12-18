@@ -1,8 +1,8 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { createProject, timelineFromKeepRanges, Transform } from "@scarlet/timeline";
+import { createProject, makeMediaClip, timelineFromKeepRanges, Transform, Transition } from "@scarlet/timeline";
 import * as ffmpegExec from "./exec.js";
 import { buildFilterGraph, probeMedia, probeToAssetFields, renderFullCached, renderRange, resolveFfmpeg, resolveFfprobe, runCapture } from "./index.js";
 
@@ -83,3 +83,35 @@ it.each([["the same shape", "160x90", 0], ["another shape", "90x160", 1]])("goes
     }
   } finally { await rm(dir, { recursive: true, force: true }); }
 }, 60_000);
+
+it("draws a transition the quick way on a recording that fills the frame, and in its own shape on one that has changed", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-changing-transition-"));
+  try {
+    const fps = 25, ffmpeg = resolveFfmpeg(), width = 640, height = 360;
+    const part = async (size: string) => (await runCapture(ffmpeg, ["-v", "error", "-f", "lavfi", "-i",
+      `color=0xc0c0c0:s=${size}:r=${fps}:d=2,format=yuv420p`, "-c:v", "libx264", "-bf", "0", "-qp", "4", "-f", "h264", "pipe:1"])).stdout;
+    const source = join(dir, "resized.mp4");
+    await runCapture(ffmpeg, ["-v", "error", "-r", String(fps), "-f", "h264", "-i", "pipe:0", "-c:v", "copy", source], { stdin: Buffer.concat([await part("640x360"), await part("180x320")]) });
+    const project = createProject("Resized window", { width, height, fps });
+    project.media.push({ id: "cam", name: "Recording", kind: "video", path: source, ...probeToAssetFields(await probeMedia(source)) });
+    for (const look of [{ type: "blur" }, { type: "whip" }, { type: "spin" }, { type: "wipe" }, { type: "zoom", direction: "out" }, { type: "zoom", direction: "in" }] as const) for (const changed of [false, true]) {
+      const timeline = timelineFromKeepRanges(project.id, "cam", [{ start: 0, end: 2 }]), from = changed ? 2.2 : 0.2;
+      const next = makeMediaClip("cam", from + 0.8, from + 1.6, 0.8);
+      next.transitionIn = Transition.parse({ ...look, duration: 0.4 });
+      timeline.tracks[0]!.clips = [makeMediaClip("cam", from, from + 0.8, 0), next];
+      const graph = await buildFilterGraph(project, timeline, { start: 0, end: 1.6 }, { mediaRoot: dir, pictureOnly: true });
+      try {
+        // Nothing but a few pixels goes through a formula, and what is blurred is smaller than the frame.
+        const recipe = (await readFile(graph.filterArgs.at(-1)!, "utf-8")).split(";");
+        for (const line of recipe.filter(line => line.includes("geq="))) expect(line, look.type).toMatch(/\]crop=w=(?:16|640):/);
+        for (const line of recipe.filter(line => line.includes("gblur="))) expect(line, look.type).toMatch(/\]scale=[^,]*:flags=area,/);
+        const { stdout } = await runCapture(ffmpeg, ["-v", "error", ...graph.args, "-pix_fmt", "gray", "-f", "rawvideo", "-"]);
+        expect(stdout.length).toBe(40 * width * height);
+        // An upright picture in the middle, a fifth of the frame wide, with nothing beside it. Stretched, it would fill the frame.
+        const at = (n: number, x: number) => stdout[n * width * height + (height / 2) * width + x]!;
+        const travels = look.type === "whip" || look.type === "spin";
+        for (let n = 0; n < 40; n++) if (!travels || n < 15 || n > 31) expect([n, at(n, 40) > 100, at(n, 600) > 100], look.type).toEqual([n, !changed, !changed]);
+      } finally { await graph.cleanup(); }
+    }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}, 120_000);

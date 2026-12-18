@@ -58,7 +58,7 @@ const source = (format: string, top: number) => {
 describe("the steps of a transition", () => {
   for (const deep of [false, true]) {
     const format = deep ? "yuva420p10le" : "yuva420p", full = deep ? "yuva444p10le" : "yuva444p", layer = source(format, deep ? 1023 : 255);
-    it.each(steps)(`draw a ${deep ? "ten-bit " : ""}%s as its formula does`, async (_name, change, formula) => {
+    it.each(steps)(`draw a ${deep ? "ten-bit " : ""}%s as its formula does`, async (name, change, formula) => {
       const expected = await pictures(layer, `[in]format=${full},${formula},format=${format}[out]`, format);
       for (const size of [{ width: W, height: H }, undefined]) {
         const lines: string[] = [], last = applyLayerMotions("[in]", [motion(change)], W, H, c => c, names, lines, undefined, deep, size);
@@ -66,9 +66,12 @@ describe("the steps of a transition", () => {
         const { average, far } = apart(expected, await pictures(layer, `${recipe};${last}format=${format}[out]`, format));
         expect(average, size ? "in its own size" : "in any size").toBeLessThan(0.9);
         expect(far).toBeLessThan(0.01);
-        // Nothing but a few pixels goes through a formula, unless the layer's size isn't certain.
+        // Nothing but a few pixels goes through a formula, and what is blurred much is smaller. Only for zooming out a layer needs a certain size for that.
         expect(recipe).not.toContain("all_expr");
-        if (size) for (const line of lines.filter(line => line.includes("geq="))) expect(line).toMatch(/\]crop=w=(?:16|480):/);
+        for (const line of lines) {
+          if (line.includes("geq=") && (size || !line.includes("alpha("))) expect(line).toMatch(size ? /\]crop=w=(?:16|480):/ : /\]setsar=1,scale=w='(?:16|max\(16,ceil\(iw\/2\)\))':/);
+          if (line.includes("gblur=") && name !== "zoom out") expect(line).toMatch(/\](?:setsar=1,)?scale=/);
+        }
       }
     }, 60_000);
 
