@@ -143,7 +143,7 @@ interface ProjectState {
   reviseLearning(learningId: string, rule: string): Promise<void>;
   declineLearning(learningId: string): Promise<void>;
   /** Keep a look Scarlet asked about for every video, or turn it down. */
-  answerShotOffer(taskId: string, offerId: string, save: boolean): Promise<void>;
+  answerShotOffer(taskId: string, offerId: string, save: boolean): Promise<Task | undefined>;
 
   createTask(projectId: string, body: CreateTaskRequest): Promise<Task>;
   cancelTask(taskId: string, queuedOnly?: boolean): Promise<void>;
@@ -1110,6 +1110,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       if (!projectId) return;
       const { task } = await trackSave(api.answerShotOffer(projectId, taskId, offerId, { save }));
       patch(projectId, d => ({ tasks: upsert(d.tasks, task) }));
+      return task;
     },
 
     async createTask(projectId, body) {

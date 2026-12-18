@@ -130,6 +130,8 @@ it("keeps a shot on Yes: the question stays until it has gone through, says wher
     // The engine's word that it was answered arrives before its reply does.
     await put({ tasks: current.tasks.map(t => t.id === taskId ? { ...t, shotOffers: t.shotOffers!.map(o => o.id === offerId ? { ...o, state: "saved" as const } : o) } : t) });
     await new Promise<void>(resolve => { done = resolve; });
+    // Another shot has the name already, so it is kept under the next one.
+    return request("tsk", { shotOffers: [offer("shot", { name: "Me beside a card 2", state: "saved" })] });
   });
   await put({ tasks: [request("tsk", { shotOffers: [offer("shot")] }), request("tsk_b")], learnings: [rule("lrn", { taskId: "tsk_b", createdAt: at(1) })] });
   useProjectStore.setState({ answerShotOffer });
@@ -141,14 +143,14 @@ it("keeps a shot on Yes: the question stays until it has gone through, says wher
   expect(question()).toBe("Use this shot from now on?");
   expect([button("Yes")!.disabled, button("No")!.disabled]).toEqual([true, true]);
   await act(async () => done());
-  expect(container.querySelector('[role="status"]')!.textContent).toBe("Saved as “Me beside a card”");
+  expect(container.querySelector('[role="status"]')!.textContent).toBe("Saved as “Me beside a card 2”");
   expect(button("Yes")).toBeUndefined();
   await act(async () => vi.advanceTimersByTime(LINGER_MS));
   expect(container.querySelector(".from-now-on")!.textContent).toBe("Do this from now on?“Leave open space beside my head.”YesNo");
 });
 
 it("asks to update a shot by its name, and leaves nothing behind on No", async () => {
-  const answerShotOffer = vi.fn(async (taskId: string) => { await put({ tasks: current.tasks.map(t => t.id === taskId ? { ...t, shotOffers: [] } : t) }); });
+  const answerShotOffer = vi.fn(async (taskId: string) => { await put({ tasks: current.tasks.map(t => t.id === taskId ? { ...t, shotOffers: [] } : t) }); return undefined; });
   await put({ tasks: [request("tsk", { shotOffers: [offer("shot", { name: "Me beside a post", replaces: { id: "shot_old", name: "Me beside a card" } })] })] });
   useProjectStore.setState({ answerShotOffer });
   await show();

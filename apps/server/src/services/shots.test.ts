@@ -208,8 +208,9 @@ it("keeps each yes as its own shot, though two videos called theirs the same", a
   // Another video's shot by that name was kept while this one waited, and neither question said it was an update.
   updateStyleGuide(ctx(), editor, ctx().repos.styleGuides.get(style.id)!, { shots: [{ ...JSON.parse(readFileSync(join(ctx().paths.project(project.id), "shot-offers", offer.id, "shot.json"), "utf8")), id: "shot_there" }] });
   expect(offer.replaces).toBeUndefined();
-  await answerShotOffer(ctx(), editor, head(), first.id, offer.id, true);
+  const answered = await answerShotOffer(ctx(), editor, head(), first.id, offer.id, true);
   expect(shots()!.map(s => [s.id === "shot_there", s.name])).toEqual([[true, "Me beside a card"], [false, "Me beside a card 2"]]);
+  expect(answered.shotOffers![0]!.name).toBe("Me beside a card 2");
 });
 
 it("keeps a shot in the editor's Default, not a style a skill names for other videos", async () => {

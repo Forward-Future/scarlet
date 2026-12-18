@@ -439,7 +439,7 @@ export async function answerShotOffer(ctx: Ctx, user: User, project: Project, ta
     return task;
   }
   const shot = await readOffer(ctx, project.id, offerId);
-  if (!shot) throw notFound("what was read of that shot");
+  if (!shot) throw conflict("shot_gone", "Its files are no longer on this computer.");
   const picture = await readFile(join(folder, "picture.jpg")).catch(() => undefined);
   // The style may have changed since: a shot it was a new look for may be gone, and then it is a new one, and so may the
   // style. One of its name kept since, such as another video's, is another shot: a yes to this one never writes over it.
@@ -449,7 +449,7 @@ export async function answerShotOffer(ctx: Ctx, user: User, project: Project, ta
   waiting();
   const put = await putShot(ctx, user, guide, { shot, picture }, replaces);
   ctx.log(`[shots] ${offerId} kept as ${put.shot.id} in ${put.guide.id}`);
-  const task = settle({ state: "saved", saved: { styleGuideId: put.guide.id, styleGuideName: put.guide.name, shotId: put.shot.id } });
+  const task = settle({ state: "saved", name: put.shot.name, saved: { styleGuideId: put.guide.id, styleGuideName: put.guide.name, shotId: put.shot.id } });
   await dropFolders(ctx, project.id, [offerId]);
   return task;
 }

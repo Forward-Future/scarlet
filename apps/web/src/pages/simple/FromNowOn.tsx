@@ -98,12 +98,12 @@ interface Answering { onAnswer(): void; onAnswered(words?: string): void }
 function useAnswer({ onAnswer, onAnswered }: Answering) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState("");
-  const answer = (send: () => Promise<void>, words?: string) => {
+  const answer = <T,>(send: () => Promise<T>, words?: (done: T) => string) => {
     setBusy(true);
     setFailed("");
     onAnswer();
     // A question that has gone meanwhile leaves with its failed answer. One still waiting stays, and says why.
-    send().then(() => onAnswered(words), (e: unknown) => { setFailed(errorMessage(e)); setBusy(false); onAnswered(); });
+    send().then(done => onAnswered(words?.(done)), (e: unknown) => { setFailed(errorMessage(e)); setBusy(false); onAnswered(); });
   };
   return { busy, failed, answer };
 }
@@ -115,7 +115,7 @@ function ShotQuestion({ projectId, taskId, offer, count, ...answering }: { proje
   return <Row picture={<ShotPicture projectId={projectId} offer={offer} />} count={count}
     ask={was ? `Update “${was}” to look like this?` : "Use this shot from now on?"}
     answers={<>
-      <button type="button" className="composer-ask-choice" disabled={busy} title={offer.styleGuide && `Saves it in @${offer.styleGuide.name}`} onClick={() => answer(() => send(true), was ? `Updated “${was}”` : `Saved as “${offer.name}”`)}>Yes</button>
+      <button type="button" className="composer-ask-choice" disabled={busy} title={offer.styleGuide && `Saves it in @${offer.styleGuide.name}`} onClick={() => answer(() => send(true), task => was ? `Updated “${was}”` : `Saved as “${task?.shotOffers?.find(o => o.id === offer.id)?.name ?? offer.name}”`)}>Yes</button>
       <button type="button" className="composer-ask-choice" disabled={busy} onClick={() => answer(() => send(false))}>No</button>
     </>}
     failed={failed && `Couldn’t save that. ${failed}`}>
@@ -139,7 +139,7 @@ function RuleQuestion({ learning, count, onReview, ...answering }: { learning: L
         : <button type="button" className="composer-ask-choice" disabled={busy} title={skill && `Adds it to ${skillDisplayLabel(skill)}`} onClick={() => answer(async () => {
           if (missing) throw new Error(unavailableReason);
           await useProjectStore.getState().approveLearning(learning.id, { ...effective, skillId: learning.skillId });
-        }, skill ? `Adding it to ${skillDisplayLabel(skill)}` : "Adding it to your skill")}>Yes</button>}
+        }, () => skill ? `Adding it to ${skillDisplayLabel(skill)}` : "Adding it to your skill")}>Yes</button>}
       <button type="button" className="composer-ask-choice" disabled={busy} onClick={() => answer(() => useProjectStore.getState().declineLearning(learning.id))}>No</button>
     </>}
     failed={failed ? `Couldn’t save that. ${failed}` : learning.error && <>Not saved. {onReview && <button type="button" className="simple-link" onClick={() => onReview(learning.id)}>See why</button>}</>}>
