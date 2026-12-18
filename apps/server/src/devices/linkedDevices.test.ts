@@ -22,7 +22,7 @@ import { DeviceLinks, jsonRequest } from "./links.js";
 import { ProjectMoves } from "./moves.js";
 import * as fingerprints from "./fileFingerprints.js";
 import { fileUpload, FileSends } from "./sends.js";
-import { chassisKind, macBatteryIsBuiltIn } from "./computerKind.js";
+import { chassisKind, macBatteryIsBuiltIn, onBattery, runsOnBattery } from "./computerKind.js";
 import { Hello, readReply } from "./transport.js";
 import type { LinkNet, NetFactory, NetOptions, NetStatus } from "./net.js";
 import { importLut, listLuts } from "../services/luts.js";
@@ -33,6 +33,7 @@ import { claimTask } from "../services/taskQueue.js";
 import { createTask } from "../services/tasks.js";
 import { storeVersion } from "../services/timeline.js";
 import { purgeTrash } from "../services/trash.js";
+import { pictureReader, type VideoMedia } from "../services/pictureReading.js";
 import { editorFirst } from "../services/editorFirst.js";
 import { FFMPEG } from "../render/ffmpeg.js";
 import { defaultVideoFolder, resolveHomeDir } from "../services/videoFolders.js";
@@ -197,6 +198,63 @@ it("refreshes an unchanged catalog quietly but announces a renamed project", asy
     await studio.client.updateProject(project.id, { name: "Other" });
     await laptop.links.catalogs();
     expect(changed).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it("notes when a linked computer was last here once it goes away or this one closes, not while it stays online", async () => {
+  const { studio, laptop, account } = await paired();
+  const seen = (db: Pick<Ctx["db"], "prepare">) => (db.prepare("SELECT seen FROM device_peers WHERE id=?").get(laptop.links.id) as { seen: number }).seen;
+  const [studioNet, laptopNet] = ["studio", "macbook"].map(name => [...account.computers.values()].find(c => c.options.hostname.includes(name))!) as [Computer, Computer];
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const first = seen(studio.ctx.db);
+    const stay = async () => { for (let i = 0; i < 6; i++) { vi.setSystemTime(Date.now() + 11_000); await studio.links.refresh(); } return Date.now(); };
+    let lastHere = await stay();
+    expect(seen(studio.ctx.db)).toBe(first);
+
+    // This computer's own link stops. It shows the other as offline then, and has saved nothing new unless a request
+    // to that one failed.
+    const stopped = vi.spyOn(studioNet, "status").mockRejectedValue(new Error("scarlet-net stopped"));
+    await studio.links.refresh();
+    studio.ctx.db.prepare("UPDATE device_peers SET seen=?").run(first);
+    expect((await studio.links.view()).peers).toMatchObject([{ online: false, lastSeen: new Date(lastHere).toISOString() }]);
+    stopped.mockRestore();
+    await vi.waitFor(async () => { await studio.links.refresh(); expect(studio.links.peers()).toMatchObject([{ online: true }]); });
+    lastHere = await stay();
+
+    laptopNet.online = false;
+    vi.setSystemTime(Date.now() + 11_000);
+    expect((await studio.links.view()).peers).toMatchObject([{ online: false, lastSeen: new Date(lastHere).toISOString() }]);
+    expect(seen(studio.ctx.db)).toBe(lastHere);
+
+    laptopNet.online = true;
+    vi.setSystemTime(Date.now() + 60_000);
+    await vi.waitFor(async () => { await studio.links.refresh(); expect(studio.links.peers()).toMatchObject([{ online: true }]); });
+    lastHere = await stay();
+    await studio.ctx.close();
+    studio.ctx.close = async () => {}; // The clean-up closes it too.
+    const reopened = openDb(join(studio.root, "scarlet.db"));
+    try { expect(seen(reopened)).toBe(lastHere); } finally { reopened.close(); }
+  } finally { vi.useRealTimers(); }
+});
+
+it("knows when another owner's computer was last here after it has left the network", async () => {
+  const { local, other, here, there, change } = await discovered();
+  await other.links.refresh();
+  await other.links.setApproval(here.node, true);
+  await local.links.refresh();
+  expect((await change(true)).ok).toBe(true);
+  await linked(local.links, other.links);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    for (let i = 0; i < 6; i++) { vi.setSystemTime(Date.now() + 11_000); await local.links.refresh(); }
+    const lastHere = new Date().toISOString();
+    // scarlet-net knows it by its approval alone then, without an address.
+    there.signedIn = false;
+    for (let i = 0; i < 2; i++) {
+      vi.setSystemTime(Date.now() + 11_000);
+      expect((await local.links.view()).peers).toMatchObject([{ online: false, lastSeen: lastHere }]);
+    }
   } finally { vi.useRealTimers(); }
 });
 
@@ -1028,11 +1086,39 @@ it("saves transferred videos into the peer's default video folder and lets anoth
   expect(remoteSettings.settings.remoteVideoFolders).toEqual([]);
 });
 
+it.skipIf(process.platform === "win32")("stops asking Windows about its battery at a quit, however long the answer takes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-battery-")), { platform, env: { PATH } } = process, quit = new AbortController();
+  clean.push(async () => {
+    Object.defineProperty(process, "platform", { value: platform });
+    process.env.PATH = PATH;
+    await rm(dir, { recursive: true, force: true });
+  });
+  await writeFile(join(dir, "powershell.exe"), "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+  process.env.PATH = `${dir}:${PATH}`;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  const asked = onBattery(quit.signal), began = performance.now();
+  quit.abort();
+  expect(await asked).toBe(false);
+  // Left alone, it waits the whole five seconds a question is given.
+  expect(performance.now() - began).toBeLessThan(3000);
+}, 20_000);
+
 it("reads Windows and Linux enclosure types and still links peers that omit or add a hardware type", () => {
   expect(["12\r\n10\r\n", "31", "7", "13", "23", "2"].map(chassisKind)).toEqual(["laptop", "laptop", "desktop", "all-in-one", "server", undefined]);
   expect(macBatteryIsBuiltIn('+-o AppleSmartBattery\n  "built-in" = Yes\n')).toBe(true);
   expect(macBatteryIsBuiltIn('+-o AppleSmartBattery\n  "built-in" = No\n')).toBe(false);
   expect(macBatteryIsBuiltIn("")).toBe(false);
+  expect(runsOnBattery("darwin", "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t84%; discharging; 5:12 remaining present: true\n")).toBe(true);
+  expect(runsOnBattery("darwin", "Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t84%; charging; 1:02 remaining present: true\n")).toBe(false);
+  expect(runsOnBattery("darwin", "Now drawing from 'AC Power'\n")).toBe(false);
+  // Windows: 1 is a battery that discharges, 2 one that has power. A computer without one prints nothing.
+  expect(runsOnBattery("win32", "1\r\n")).toBe(true);
+  expect(runsOnBattery("win32", "2\r\n")).toBe(false);
+  // It can say 4 or 5 for one that is low or nearly empty, and 8 or 9 while such a one charges.
+  expect(["4", "5", "8", "9"].map(status => runsOnBattery("win32", `${status}\r\n`))).toEqual([true, true, false, false]);
+  expect(runsOnBattery("win32", "")).toBe(false);
+  expect(runsOnBattery("linux", "Discharging\n")).toBe(true);
+  expect(runsOnBattery("linux", "Not charging\n")).toBe(false);
   const legacy = { id: "11111111-1111-4111-8111-111111111111", name: "Cut room" };
   expect(Hello.parse(legacy)).toEqual(legacy);
   expect(Hello.parse({ ...legacy, kind: "future-hardware" })).toEqual(legacy);
@@ -1368,6 +1454,27 @@ it("moves project records and linked footage, retains a recoverable original, an
   const branches=studio.ctx.db.prepare("SELECT COUNT(*) n, COUNT(DISTINCT branch_id) ids FROM cut_branches").get() as {n:number;ids:number};
   expect(branches.ids).toBe(branches.n);
 },60000);
+
+it("moves a project whose footage begins to be read as it is copied, before anyone asked for that", async () => {
+  const { studio, laptop } = await paired(), { ctx } = studio;
+  const { project } = await studio.client.createProject({ name: "New footage" });
+  const file = join(studio.root, "camera.mp4");
+  await writeFile(file, "footage");
+  ctx.repos.projects.putMedia(project.id, { id: "med_new", kind: "video", name: "camera.mp4", path: file, storage: "linked", duration: 60 }, "ready");
+  const camera = { ...ctx.repos.projects.getMedia("med_new")!, projectId: project.id } as VideoMedia;
+  const reader = pictureReader<string>({ name: "test-ahead", window: 60, identity: () => "v1",
+    read: (_ctx, _media, _file, _window, signal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))) });
+  let reading: Promise<unknown> | undefined;
+  const request = studio.links.request.bind(studio.links);
+  vi.spyOn(studio.links, "request").mockImplementation((peer, path, init, opts) => {
+    if (init?.method === "PUT" && path.startsWith("/move/")) reading ??= reader.read(ctx, camera, {}, { ahead: true, signal: ctx.mediaSignal(project.id) });
+    return request(peer, path, init, opts);
+  });
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 15_000 });
+  // The original goes to Trash, so its reading ends.
+  expect(await reading).toMatchObject({ done: false });
+});
 
 it("checks again for edits requested while a previous library index is in flight", async () => {
   const { studio, laptop } = await paired();
@@ -4129,6 +4236,76 @@ it("returns starting with remembered peers without hanging GET /api/devices when
   const ready = await win.links.view({ maxWaitMs: 300 });
   expect(ready.state).toBe("on");
   expect(ready.peers).toMatchObject([{ name: "Mac Studio", online: true, status: "online" }]);
+});
+
+/** A laptop whose own link is starting, as when Scarlet opens straight into a project on the studio. */
+async function startingLink() {
+  const { studio, laptop, account } = await paired();
+  const net = [...account.computers.values()].find(c => c.options.hostname === "scarlet-macbook-pro")!;
+  const status = net.status.bind(net);
+  const checks = vi.spyOn(net, "status").mockResolvedValue({ state: "Starting", peers: [] });
+  const inside = laptop.links as unknown as { last: NetStatus; startedAt: number; health: Map<string, unknown> };
+  inside.last = { state: "NoState", peers: [] };
+  inside.startedAt = Date.now();
+  const window = new AbortController();
+  return { studio, laptop, checks, inside, window, up: () => checks.mockImplementation(status),
+    // Far longer than a test may take, so one that ends was let go.
+    look: () => laptop.links.view({ maxWaitMs: 300, startWaitMs: 600_000, signal: window.signal }) };
+}
+const answered = async (look: Promise<unknown>) => await Promise.race([look.then(() => true), new Promise(resolve => setTimeout(resolve, 700, false))]);
+
+it("answers a look that waits for this computer's own link the moment the link is up", async () => {
+  const { laptop, up } = await startingLink();
+  const get = async (query: string) => (await fetch(laptop.baseUrl + "/api/devices" + query, { headers: { authorization: "Bearer " + laptop.token } })).json();
+  // Without asking to wait, it says at once that the link is starting.
+  expect(await get("")).toMatchObject({ state: "starting", peers: [{ name: "Mac Studio", status: "reconnecting" }] });
+  const looks = [get("?wait=5"), get("?wait=5")];
+  expect(await answered(Promise.race(looks))).toBe(false);
+  up();
+  for (const look of looks) expect(await look).toMatchObject({ state: "on", peers: [{ name: "Mac Studio", online: true, status: "online" }] });
+});
+
+it.each<[string, (link: Awaited<ReturnType<typeof startingLink>>) => unknown, object]>([
+  ["the link has failed", ({ checks }) => { checks.mockRejectedValue(new Error("scarlet-net stopped")); },
+    { state: "starting", error: "scarlet-net stopped", peers: [{ status: "offline" }] }],
+  ["the link asks for a sign-in", ({ checks }) => { checks.mockResolvedValue({ state: "NeedsLogin", authURL: "https://login.example/a/1", peers: [] }); },
+    { state: "signingIn", peers: [{ status: "offline" }] }],
+  ["this computer was signed out", ({ laptop }) => laptop.links.signOut(), { state: "off", peers: [] }],
+  ["the link is up without that computer", ({ studio, inside, up }) => { (studio.links as unknown as { stop(): void }).stop(); inside.health.clear(); up(); },
+    { state: "on", peers: [{ name: "Mac Studio", online: false, status: "offline" }] }],
+  ["the link has taken too long", ({ inside }) => { inside.startedAt = Date.now() - 60_000; }, { state: "starting", peers: [{ status: "offline" }] }],
+  ["the window has gone", ({ window }) => window.abort(), { state: "starting", peers: [{ status: "reconnecting" }] }],
+  // Its library is closed by then, so it says nothing about the others.
+  ["this engine has closed", async ({ laptop }) => { await laptop.ctx.close(); laptop.ctx.close = async () => {}; }, { state: "starting", peers: [] }],
+])("keeps nobody waiting for this computer's own link once %s", async (_, ends, says) => {
+  const link = await startingLink();
+  const look = link.look();
+  expect(await answered(look)).toBe(false);
+  const since = Date.now();
+  await ends(link);
+  expect(await look).toMatchObject(says);
+  // Let go by what happened, not by the quarter of a minute after which a slow start counts as offline.
+  expect(Date.now() - since).toBeLessThan(10_000);
+});
+
+it("tells a look that waits when its window has gone", async () => {
+  const { laptop } = await startingLink();
+  const looks = vi.spyOn(laptop.links, "view"), window = new AbortController();
+  const look = fetch(laptop.baseUrl + "/api/devices?wait=5", { headers: { authorization: "Bearer " + laptop.token }, signal: window.signal });
+  await vi.waitFor(() => expect(looks).toHaveBeenCalled());
+  const { signal } = looks.mock.calls[0]![0]!;
+  expect(signal?.aborted).toBe(false);
+  window.abort();
+  await expect(look).rejects.toThrow();
+  await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+});
+
+it("waits no longer than it was asked to for a link that doesn't come up, even when the link's helper never answers", async () => {
+  const { laptop, checks } = await startingLink();
+  const look = () => laptop.links.view({ maxWaitMs: 30, startWaitMs: 60 });
+  expect(await look()).toMatchObject({ state: "starting", peers: [{ status: "reconnecting" }] });
+  checks.mockReturnValue(new Promise(() => {}));
+  expect(await look()).toMatchObject({ state: "starting", peers: [{ status: "reconnecting" }] });
 });
 
 it("asks before an external transfer, scopes folder access to the destination, and honors revocation", async () => {

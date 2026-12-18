@@ -623,8 +623,8 @@ export function mediaRoutes(ctx: Ctx) {
   r.get("/media/:mediaId/preview/:index", async (c) => {
     const media = requireMedia(ctx, c.req.param("mediaId"));
     // The editor is playing a source: background work yields meanwhile (editorFirst.ts).
-    editorFirst.touch();
-    const file = await sourcePreviews.get(ctx, media, Number(c.req.param("index")), c.req.raw.signal);
+    const made = editorFirst.hold();
+    const file = await sourcePreviews.get(ctx, media, Number(c.req.param("index")), c.req.raw.signal).finally(made);
     return servePreparedVideo(c.req.raw, file, media.kind, c.req.query("start"), c.req.query("fmp4"));
   });
 
@@ -812,7 +812,8 @@ export function mediaRoutes(ctx: Ctx) {
     // An agent's frame that goes to the GPU while the editor looks may run past the lane's slots then.
     const gpu = await frameGoesToGpu(ctx.settings().render.hwaccel, priority, cpuOnly);
     try {
-      const raw = await frames.get(ctx, media.projectId, key, priority, c.req.raw.signal, frame, gpu);
+      const raw = await frames.get(ctx, media.projectId, key, priority, c.req.raw.signal,
+        (signal, priority) => priority === true ? editorFirst.making(() => frame(signal, priority)) : frame(signal, priority), gpu);
       const bytes = format === "png" && !grid
         ? embedMediaMeta(Buffer.isBuffer(raw) ? raw : Buffer.from(raw), { mediaId: media.id, t, ...(area && { area }) })
         : raw;

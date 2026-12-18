@@ -28,6 +28,7 @@ import {
   type SectionClock,
 } from "./masterSound.js";
 import type { RenderOptions } from "./render.js";
+import { soundLasts } from "./joinMovies.js";
 import { shareAudio, type SharedAudio } from "./sharedAudio.js";
 import { DELIVERY_AUDIO_REVISION } from "./segmentKey.js";
 import { concatFile, exportSegments, fileHasContent, publishRenderFile, renderBatch, segmentTimelines, withStagedFile, withTempDir } from "./segmentUtils.js";
@@ -82,9 +83,13 @@ function soundOutput(project: Project, staged: string, codec: string[]) {
   ];
 }
 
+/** Seconds of sound whose file is small enough to be read whole on the engine's thread, for its length. */
+const SHORT_SOUND = 120;
+
 async function checkProgramLength(staged: string, sampleRate: number, samples: number, opts: RenderOptions) {
   // A successful exit alone does not guarantee a complete soundtrack. Check the
   // exact length before handing it to another editor or reusing it. WAV has no start timestamp.
+  if (!staged.endsWith(".wav") && samples <= SHORT_SOUND * sampleRate && await soundLasts(staged, sampleRate, samples).catch(() => false)) return;
   const { stdout } = await runCapture(resolveFfprobe(opts.ffprobePath), [
     "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=start_pts,time_base,duration_ts", "-of", "json", staged,
   ], { signal: opts.signal });

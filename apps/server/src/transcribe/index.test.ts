@@ -9,7 +9,9 @@ import { whisperWorker } from "./whisperWorker.js";
 import { crisperWorker } from "./crisperWorker.js";
 import { dictationSpeed, SLOW_MS } from "./dictationSpeed.js";
 import { bundledWhisperCli } from "./localModel.js";
-import { effectiveProviderName, getDictationProvider, getTranscriptionProvider, importTranscriptionPolicy, spokenText } from "./index.js";
+import { pcmWavHeader } from "./wordAlign.js";
+import { effectiveProviderName, getDictationProvider, getReadBackProvider, getTranscriptionProvider, importTranscriptionPolicy, spokenText } from "./index.js";
+import { askFor, audioLane, pageWhisperLane, whisperLane, type AudioWork } from "../services/audioWork.js";
 
 it("reads what was said in a short recording, without whisper's labels for silence and sounds", () => {
   const said = (...texts: string[]) => spokenText(texts.map(text => ({ text })));
@@ -30,10 +32,11 @@ it("keeps transcription off whatever a request asks for, and otherwise lets a re
 describe("choosing a transcription provider", () => {
   let dir: string;
   let window: string;
-  const machine = { platform: process.platform, arch: process.arch };
-  const onMachine = (platform: string, arch: string) => {
+  const machine = { platform: process.platform, arch: process.arch, roomForTwo: crisperWorker.roomForTwo };
+  const onMachine = (platform: string, arch: string, roomForTwo = false) => {
     Object.defineProperty(process, "platform", { value: platform });
     Object.defineProperty(process, "arch", { value: arch });
+    crisperWorker.roomForTwo = roomForTwo;
   };
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), "scarlet-provider-"));
@@ -41,7 +44,7 @@ describe("choosing a transcription provider", () => {
     await writeFile(window, Buffer.alloc(4000));
   });
   afterEach(async () => {
-    onMachine(machine.platform, machine.arch);
+    onMachine(machine.platform, machine.arch, machine.roomForTwo);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     await rm(dir, { recursive: true, force: true });
@@ -413,6 +416,63 @@ describe("choosing a transcription provider", () => {
     expect(vi.mocked(ffmpeg.run).mock.lastCall![1].slice(0, 2)).toEqual(["-m", model]);
     expect(getTranscriptionProvider(engine({ provider: "whispercpp", localModel: "custom" }, parts).ctx)).toBeNull();
     expect(getTranscriptionProvider(engine({ provider: "whispercpp", localModel: "custom", whisperModelPath: "https://example.test/model.bin" }, parts).ctx)).toBeNull();
+  });
+
+  it.each([
+    ["with room for a second worker", true, true, "crisperwhisper"],
+    ["with room for one worker", false, true, false],
+    ["with an adapter of its own, which may not stay running", true, false, false],
+  ])("gives CrisperWhisper its own lane, and reads a recording's next window while one is read, only on a computer %s", async (_where, roomForTwo, release, own) => {
+    onMachine("darwin", "arm64", roomForTwo);
+    const base = join(dir, "models", "crisperwhisper"), adapter = join(dir, "crisper_cli.py");
+    for (const file of [join(base, "venv", "bin", "python"), join(base, "crisper_cli.py"), join(base, "model", "model.safetensors"), adapter]) {
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, "fixture", { mode: 0o700 });
+    }
+    whisper();
+    const { ctx } = engine({ provider: "whispercpp", language: "en" }, { whisperCli: "/app/whisper-cli", ...(release && { crisperAdapter: adapter }) });
+    const provider = getTranscriptionProvider(ctx)!;
+    expect(provider).toMatchObject({ localModel: "crisperwhisper", separateWhisperLane: own });
+
+    const seconds = 700, recording = Buffer.concat([pcmWavHeader(seconds * 32000), Buffer.alloc(seconds * 32000, 42)]);
+    vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, wav) => writeFile(wav, recording));
+    await provider.transcribe({ path: "interview.mov", tmpDir: dir, duration: seconds, checkpoint: { through: 0, result: { segments: [] }, save: () => {} } });
+    expect(vi.mocked(crisperWorker.transcribe).mock.calls.map(([request]) => !!request.ahead)).toEqual([false, !!own]);
+  });
+
+  it("reads an edit back in lanes CrisperWhisper's recordings and pages never have, ranked by the same recordings", async () => {
+    onMachine("darwin", "arm64", true);
+    const base = join(dir, "models", "crisperwhisper"), crisperAdapter = join(dir, "crisper_cli.py"), whisperCli = join(dir, "whisper-cli");
+    for (const file of [join(base, "venv", "bin", "python"), join(base, "crisper_cli.py"), join(base, "model", "model.safetensors"), crisperAdapter, whisperCli]) {
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, "fixture", { mode: 0o700 });
+    }
+    const { ctx } = engine({ provider: "whispercpp" }, { whisperCli, crisperAdapter });
+    Object.assign(ctx.whisperModel, { status: async () => ({ state: "ready" }) });
+    const recordings = getTranscriptionProvider(ctx)!, readBack = (await getReadBackProvider(ctx)).provider!;
+    expect([recordings.localModel, readBack.localModel]).toEqual(["crisperwhisper", "whispercpp"]);
+    const lanes = [audioLane(ctx), ...[recordings, readBack].flatMap(({ separateWhisperLane }) =>
+      [whisperLane(ctx, separateWhisperLane), pageWhisperLane(ctx, separateWhisperLane, 64 * 1024 ** 3)])];
+    expect(new Set(lanes).size).toBe(5);
+    const release = audioLane(ctx).focus("interview");
+    expect(lanes.map(lane => lane.focusedOn("interview"))).toEqual(Array(5).fill(true));
+    release();
+    // A request that waits on work asks for it in whichever lane it is queued.
+    for (const lane of lanes) {
+      const gate = Promise.withResolvers<void>(), order: string[] = [];
+      const running = lane.run({ mediaId: "a", kind: "transcript" }, undefined, () => gate.promise);
+      const first = lane.run({ mediaId: "b", kind: "page" }, undefined, async () => { order.push("first"); });
+      const page: AudioWork = { mediaId: "c", kind: "page" }, asked = lane.run(page, undefined, async () => { order.push("asked"); });
+      askFor(ctx, page);
+      gate.resolve();
+      await Promise.all([running, first, asked]);
+      expect(order).toEqual(["asked", "first"]);
+      // Nor does it wait out a lane that is kept for the next step of the recording before it.
+      await lane.run({ mediaId: "a", kind: "transcript" }, undefined, async () => {}, { more: true });
+      const next: AudioWork = { mediaId: "d", kind: "page" }, read = lane.run(next, undefined, async () => "read");
+      askFor(ctx, next);
+      expect(await Promise.race([read, new Promise(resolve => setTimeout(resolve, 3_000, "still waiting"))])).toBe("read");
+    }
   });
 
   it("omits the model argument for an explicit self-contained adapter and keeps the bundled weights for a legacy binary-only choice", async () => {

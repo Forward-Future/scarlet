@@ -16,7 +16,7 @@ vi.mock("@scarlet/render", async real => ({
 }));
 vi.mock("./previewSync.js", async real => ({ ...await real<object>(), matchPreview: mock.compare }));
 vi.mock("./pictureWork.js", () => ({
-  pictureDecoder: async () => undefined,
+  readingDecoder: async () => undefined,
   pictureLane: () => ({ run: (read: () => Promise<number>) => read() }),
 }));
 

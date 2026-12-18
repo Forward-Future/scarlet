@@ -11,7 +11,7 @@ const workerSource = `
   const wal = workerData.file + "-wal";
   let failing = false;
   const timer = setInterval(() => {
-    if ((statSync(wal, { throwIfNoEntry: false })?.size ?? 0) >= 64 * 1024) {
+    if ((statSync(wal, { throwIfNoEntry: false })?.size ?? 0) >= workerData.fromBytes) {
       try {
         db.exec("PRAGMA wal_checkpoint(PASSIVE)");
         if (failing) {
@@ -34,11 +34,18 @@ const workerSource = `
   parentPort.postMessage({ type: "ready" });
 `;
 
+/**
+ * How much gathers before it is copied into the library. After each copy the next save starts the file over, and waits
+ * for the drive a second time on the engine's thread. At 64 KB that was nearly every version of an edit, and every 45 s
+ * of an idle engine. SQLite itself waits for 4 MB.
+ */
+const CHECKPOINT_BYTES = 1024 * 1024;
+
 export function startWalCheckpointer(db: Db, file: string, log: (message: string) => void, everyMs = 2000) {
   const original = Number(db.pragma("wal_autocheckpoint", { simple: true }));
   let worker: Worker;
   try {
-    worker = new Worker(workerSource, { eval: true, workerData: { file, everyMs } });
+    worker = new Worker(workerSource, { eval: true, workerData: { file, everyMs, fromBytes: CHECKPOINT_BYTES } });
   } catch (error) {
     log(`[db] Keeping SQLite's automatic checkpoints: ${error}`);
     return;

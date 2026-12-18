@@ -21,8 +21,8 @@ export type AudioRequest =
   | { kind: "align"; wav: string; model: string; request: string }
   /** `origin`: source seconds of the start of `wav`. */
   | { kind: "fillers"; wav: string; model: string; origin: number }
-  /** `frames`: packed RGB frames of `width` by `height`, one after another (screenTextModel.ts). */
-  | { kind: "screenText"; frames: string; width: number; height: number; finder: string; reader: string; letters: string }
+  /** `frames`: packed RGB frames of `width` by `height`, one after another (screenTextModel.ts). `readers`: how many batches of lines may be read at once. */
+  | { kind: "screenText"; frames: string; width: number; height: number; finder: string; reader: string; letters: string; readers?: number }
   /** `frames`: packed RGB frames of `width` by `height`, one after another, each side at most 640 (faceModel.ts). */
   | { kind: "faces"; frames: string; width: number; height: number; model: string; eyes?: { mesh: string; blendshapes: string } };
 
@@ -31,28 +31,37 @@ type Reply = { id: number; result?: unknown; error?: string; progress?: number }
  * `worker`: the helper the job was sent to. `cancel`: stops listening to its signal, in the queue and then at work.
  * `background`: the request is background work's (editorFirst.ts), such as an import's word alignment.
  */
-type Job = { id: number; message: AudioRequest; signal?: AbortSignal; onProgress?: (done: number) => void;
+type Job = RequestOptions & { id: number; message: AudioRequest;
   resolve(value: unknown): void; reject(error: unknown): void; cancel?: () => void; worker?: ChildProcess; background?: StillBackground };
 
 const IDLE_MS = 30_000;
+/** Requests that load the speech models: with them a helper holds 3.1-3.4 GB, and with the face detector alone 0.2 (2026-12-16). */
+const SPEECH: ReadonlySet<AudioRequest["kind"]> = new Set(["align", "fillers"]);
 let next = 0;
-type RequestOptions = { signal?: AbortSignal; onProgress?: (done: number) => void };
+/** `unasked`: whether nothing has asked yet for what this is for, a recording read ahead. It lets every other request go first. */
+type RequestOptions = { signal?: AbortSignal; onProgress?: (done: number) => void; unasked?: () => boolean };
 
-function helperQueue() {
+/** `kept`: whether more requests are sure to come, however long it takes. */
+function helperQueue(kept = () => false) {
   let child: ChildProcess | undefined;
   let errors = "";
   let current: Job | undefined;
   let idle: ReturnType<typeof setTimeout> | undefined;
+  /** When the helper last finished with its speech models, if it has loaded them. */
+  let spoke: number | undefined;
   const queue: Job[] = [];
   /** Why the engine stopped a helper, for the line its exit leaves in the log. */
   const stopping = new WeakMap<ChildProcess, string>();
 
+  /** Whether more requests are likely, which keeps a helper and its models through a pause. */
+  const wanted = () => kept() || !!audioWorker.wanted?.();
   const named = (worker: ChildProcess) => `the audio helper${worker.pid !== undefined ? ` (pid ${worker.pid})` : ""}`;
 
   function start() {
     const args = isSea() ? [] : [fileURLToPath(new URL("../../dist/cli.js", import.meta.url))];
     const started = spawn(process.execPath, [...args, "audio-worker"], { windowsHide: true, stdio: ["ignore", "ignore", "pipe", "ipc"] });
     errors = "";
+    spoke = undefined;
     const startedAt = Date.now();
     audioWorker.log?.(`[audio] started ${named(started)}`);
     // The helper serves background work and a pass's alike: it yields to the editor while its request is background work's.
@@ -97,6 +106,7 @@ function helperQueue() {
   function finish(job: Job, settle: () => void) {
     if (current !== job) return;
     current = undefined;
+    if (SPEECH.has(job.message.kind)) spoke = performance.now();
     job.cancel?.();
     settle();
     pump(job.message.kind === "screenText");
@@ -111,15 +121,16 @@ function helperQueue() {
   function pump(afterScreen = false) {
     if (current) return;
     clearTimeout(idle);
+    const head = Math.max(0, queue.findIndex(job => !job.unasked?.()));
     // Screen batches can take many seconds each. Let one waiting read through between them.
     // Always return to the queue head afterwards, preserving screen order and preventing starvation.
-    const nextRead = afterScreen && queue[0]?.message.kind === "screenText" ? queue.findIndex(foregroundRead) : -1;
-    const job = nextRead > 0 ? queue.splice(nextRead, 1)[0] : queue.shift();
+    const nextRead = afterScreen && queue[head]?.message.kind === "screenText" ? queue.findIndex(foregroundRead) : -1;
+    const job = queue.splice(nextRead < 0 ? head : nextRead, 1)[0];
     if (!job) {
       if (child) hold(child, false);
       const rest = () => {
         idle = setTimeout(() => {
-          if (child && audioWorker.wanted?.()) return rest();
+          if (child && wanted()) return rest();
           if (child) stopping.set(child, "stopped after half a minute idle");
           child?.kill();
           child = undefined;
@@ -132,6 +143,13 @@ function helperQueue() {
     current = job;
     job.cancel?.();
     try {
+      // Footage read ahead can keep a helper from ever being idle. Its speech models go after half a minute all the same,
+      // and only another process gives their memory back.
+      if (child && spoke !== undefined && job.unasked?.() && !SPEECH.has(job.message.kind) && performance.now() - spoke >= IDLE_MS && !wanted()) {
+        stopping.set(child, "stopped to free its speech models' memory");
+        child.kill();
+        child = undefined;
+      }
       const worker = job.worker = child ??= start();
       hold(worker, true);
       // Killing the helper is the only way to stop native inference. The next request starts another.
@@ -143,6 +161,7 @@ function helperQueue() {
       job.signal?.addEventListener("abort", abort, { once: true });
       job.cancel = () => job.signal?.removeEventListener("abort", abort);
       editorFirst.check();
+      // Copied only now, so a request can say what suits this moment (screenText.ts).
       worker.send({ id: job.id, ...job.message }, error => {
         if (error) audioWorker.log?.(`[audio] couldn't send a ${job.message.kind} request to ${named(worker)}: ${clip(error.message)}`);
         if (error) finish(job, () => job.reject(error));
@@ -163,10 +182,10 @@ function helperQueue() {
   }
 
   function request<T>(message: AudioRequest, options: RequestOptions = {}): Promise<T> {
-    const { signal, onProgress } = options;
+    const { signal } = options;
     if (signal?.aborted) return Promise.reject(signal.reason);
     return new Promise<T>((resolve, reject) => {
-      const job: Job = { id: next++, message, signal, onProgress, resolve: resolve as (value: unknown) => void, reject,
+      const job: Job = { ...options, id: next++, message, resolve: resolve as (value: unknown) => void, reject,
         background: editorFirst.current() };
       const dequeue = () => {
         const index = queue.indexOf(job);
@@ -183,11 +202,12 @@ function helperQueue() {
   return { request, releaseIdle };
 }
 
+const keepers = new Set<{ kept: () => boolean }>();
 // A minute of screen text can occupy the helper for tens of seconds while a dialogue scan
 // waits for a fraction of a second of speech analysis. Where there is room, give the screen
 // reader its own turn in parallel. Each process still starts only on demand and loads only
 // the models it uses. Smaller machines share one process and alternate between batches.
-const speech = helperQueue();
+const speech = helperQueue(() => [...keepers].some(keeper => keeper.kept()));
 const screen = availableParallelism() >= 8 && totalmem() >= 16 * 1024 ** 3 ? helperQueue() : speech;
 
 export const audioWorker = {
@@ -195,6 +215,18 @@ export const audioWorker = {
   log: undefined as ((message: string) => void) | undefined,
   /** Whether more requests are likely soon, which keeps an idle helper and its loaded models. */
   wanted: undefined as (() => boolean) | undefined,
+  /**
+   * Keep the speech helper and its models loaded while idle until the returned release is called: a recording's words
+   * are still being recognized, and are placed on its audio next. Starting it again took 9 s of an import (2026-12-16).
+   * While `kept` says no it goes after half a minute, as ever.
+   */
+  keep(kept: () => boolean): () => void {
+    const keeper = { kept };
+    keepers.add(keeper);
+    return () => { keepers.delete(keeper); };
+  },
+  /** Whether screen text is read in a helper of its own, so it holds up nothing speech needs. */
+  get screenApart() { return screen !== speech; },
   releaseIdle() {
     const released = speech.releaseIdle();
     return (screen !== speech && screen.releaseIdle()) || released;
@@ -219,7 +251,7 @@ export function serveAudioWorker() {
         const result = message.kind === "align"
           ? await align.runAlignWorker(message.wav, message.model, message.request, progress => send({ id: message.id, progress }), sessions)
           : message.kind === "screenText"
-            ? await screen.runScreenTextWorker(message.frames, message.width, message.height, message.finder, message.reader, message.letters, sessions)
+            ? await screen.runScreenTextWorker(message.frames, message.width, message.height, message.finder, message.reader, message.letters, sessions, message.readers)
             : message.kind === "faces"
               ? await faces.runFaceWorker(message.frames, message.width, message.height, message.model, sessions, message.eyes)
               : await uhm.runFillerWorker(message.wav, message.model, message.origin, sessions);
@@ -229,5 +261,6 @@ export function serveAudioWorker() {
       }
     });
   });
-  process.on("disconnect", () => process.exit(0));
+  // At once: leaving the usual way in the middle of a run on another thread (inferenceCrew.ts) ends in a crash report.
+  process.on("disconnect", () => process.kill(process.pid, "SIGKILL"));
 }

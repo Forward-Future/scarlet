@@ -5,6 +5,8 @@ import { basename, join, resolve } from "node:path";
 import { findOnPath } from "@scarlet/agent";
 import { selectedLocalModel, type LocalModelStatus, type LocalTranscriptionModel, type ServerSettings } from "@scarlet/shared";
 import { processIsAlive, type Ctx } from "../context.js";
+import type { WhisperLanes } from "../services/audioWork.js";
+import { crisperWorker } from "./crisperWorker.js";
 import { usableFile } from "./runtimeFile.js";
 import { bundledWhisperOnGpu } from "./whispercpp.js";
 
@@ -56,7 +58,7 @@ export interface LocalRuntime {
   model?: string;
   /** Legacy binary-only overrides use the bundled GGML weights. Explicit adapters may own their weights. */
   adapterOwnsModel?: boolean;
-  separateWhisperLane?: boolean;
+  separateWhisperLane?: WhisperLanes;
   gpuBinary?: string;
   gpuFallback?: string;
   /** The executable is the one Scarlet ships (`ctx.whisperCli`), not one the editor chose. */
@@ -74,8 +76,11 @@ export function resolveLocalRuntime(ctx: Pick<Ctx, "paths" | "whisperCli" | "whi
   const installation = selected === "crisperwhisper" ? crisperInstallation(paths) : undefined;
   if (installation === "ready") {
     // The worker selects the device at runtime. Keep it in the shared audio lane since the aligner
-    // can use the same GPU and a failed GPU run can continue on the CPU.
-    return { selected, active: selected, binary: paths.binary, script: ctx.crisperAdapter ?? paths.script, model: paths.model };
+    // can use the same GPU and a failed GPU run can continue on the CPU. A computer with room for two workers has room
+    // for both. The adapter must be the app's own: one installed by hand may start afresh for each reading, outside the
+    // two workers.
+    return { selected, active: selected, binary: paths.binary, script: ctx.crisperAdapter ?? paths.script, model: paths.model,
+      separateWhisperLane: crisperWorker.roomForTwo && !!ctx.crisperAdapter && "crisperwhisper" };
   }
   if (selected === "custom" && !settings.whisperCppPath && !settings.whisperModelPath) {
     return { selected, reason: "Choose a local model file or adapter executable in Advanced settings." };

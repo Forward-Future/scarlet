@@ -20,10 +20,12 @@ import { hearsSameTrack, publishMediaSelection, remakeTrackPreview } from "./aud
 import { assertDiskSpace, IMPORT_RESERVE_BYTES } from "./diskSpace.js";
 import { editorFirst } from "./editorFirst.js";
 import { awaitingVideoFormat, chosenAt } from "./filesOnTheWay.js";
+import { fingerprintInTurn } from "./fingerprintQueue.js";
 import { downloadGoogleDrive, type ResolvedGoogleDriveFile } from "./googleDrive.js";
 import { downloadImport } from "./importUrl.js";
 import { checkLibraryVideo } from "./libraryMedia.js";
 import { hasDependentMediaLinks, isProjectFile, syncLinkedMediaAllowlist } from "./mediaPath.js";
+import { stopReadingAhead } from "./pictureAhead.js";
 import { quietProgress } from "./progressSave.js";
 import { emissionStorePaths, removeDecodes } from "./recordingAudio.js";
 import { savedSpeakerTurns } from "./recordingSpeakers.js";
@@ -423,9 +425,6 @@ function nextTakeName(ctx: Ctx, projectId: string, name: string) {
   }
   return title + " v" + version + ext;
 }
-
-// File-picker imports can publish several large recordings in quick succession.
-const hashQueue = new WeakMap<Ctx, Promise<void>>();
 
 export async function ingestMedia(
   ctx: Ctx,
@@ -1018,28 +1017,17 @@ async function ingestInBackground(ctx: Ctx, projectId: string, asset: MediaAsset
   try {
     signal.throwIfAborted();
     if (asset.kind === "video") void ctx.track(prepareSourceColor(ctx, projectId, asset), projectId);
-    if (preparation?.stage === "fingerprint" && !asset.hash) {
-      // A pause ends the wait for its turn at once, and the next file still waits for the one ahead.
-      const previous = hashQueue.get(ctx);
-      const job = (async () => {
-        if (previous) await new Promise<void>((resolve, reject) => {
-          const stop = () => reject(signal.reason);
-          signal.addEventListener("abort", stop, { once: true });
-          previous.then(resolve).finally(() => signal.removeEventListener("abort", stop));
-        });
-        signal.throwIfAborted();
-        const { size, mtimeMs, ctimeMs } = await stat(src);
-        const report = reportStage("fingerprint");
-        const hashing = performance.now();
-        asset.hash = await ctx.render.hashFile(src, bytes => report(size ? bytes / size : 1), signal);
-        const latest = await stat(src);
-        if (!sameStamp(latest, { size, mtimeMs, ctimeMs })) throw new Error("Source changed while fingerprinting. Reimport the recording.");
-        asset.fingerprintStamp = { size, mtimeMs, ctimeMs };
-        ctx.log(`[ingest] ${logId(asset.id)} fingerprinted ${size} bytes in ${humanDuration(performance.now() - hashing)}`);
-      })();
-      hashQueue.set(ctx, Promise.all([previous, job.catch(() => {})]).then(() => {}));
-      await job;
-    }
+    // File-picker imports can publish several large recordings in quick succession.
+    if (preparation?.stage === "fingerprint" && !asset.hash) await fingerprintInTurn(ctx, signal, async told => {
+      const { size, mtimeMs, ctimeMs } = await stat(src);
+      const report = reportStage("fingerprint");
+      const hashing = performance.now();
+      asset.hash = await ctx.render.hashFile(src, bytes => { told(bytes); report(size ? bytes / size : 1); }, signal);
+      const latest = await stat(src);
+      if (!sameStamp(latest, { size, mtimeMs, ctimeMs })) throw new Error("Source changed while fingerprinting. Reimport the recording.");
+      asset.fingerprintStamp = { size, mtimeMs, ctimeMs };
+      ctx.log(`[ingest] ${logId(asset.id)} fingerprinted ${size} bytes in ${humanDuration(performance.now() - hashing)}`);
+    });
     let previewTrack: MediaAsset | undefined;
     if (asset.kind === "video" && !asset.previewMode && !(preparation?.stage === "waveform" && existsSync(proxy))) {
       await ctx.renders.waitForMediaRoom(projectId, signal);
@@ -1123,6 +1111,7 @@ export async function removeProjectMedia(ctx: Ctx, projectId: string, id: string
     return { media, shared };
   };
   const { media } = removable();
+  await stopReadingAhead(ctx, id);
   if (intent === "unreadable") {
     for (const task of ctx.repos.tasks.runningTranscriptions(projectId, id)) {
       ctx.db.transaction(() => cancelTask(ctx, task), "immediate")();

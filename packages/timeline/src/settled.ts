@@ -71,7 +71,7 @@ export function indexOf<T>(of: Timeline, name: string, build: () => T): T {
 }
 
 /** Whether two parsed values are written alike, down to the order of their keys. */
-function writtenAlike(a: unknown, b: unknown): boolean {
+export function writtenAlike(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
   const x = a as Record<string, unknown>, y = b as Record<string, unknown>;

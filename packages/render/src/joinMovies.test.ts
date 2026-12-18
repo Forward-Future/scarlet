@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { resolveFfmpeg, resolveFfprobe, runCapture, spawnStats } from "./exec.js";
-import { joinMovies } from "./joinMovies.js";
+import { joinMovies, soundLasts } from "./joinMovies.js";
 import { assembleSegments } from "./segments.js";
 
 let dir: string;
@@ -51,6 +51,31 @@ it.each([
   expect(bytes.indexOf("moov")).toBeGreaterThan(0);
   expect(bytes.indexOf("moov")).toBeLessThan(bytes.indexOf("mdat"));
 }, 120_000);
+
+it("reads how long a soundtrack plays as ffprobe does", async () => {
+  const probed = async (file: string) => {
+    const { stdout } = await runCapture(resolveFfprobe(), ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=start_pts,time_base,duration_ts", "-of", "json", file]);
+    return JSON.parse(stdout.toString()).streams[0];
+  };
+  for (const [rate, channels, samples] of [[48000, 2, 1], [48000, 2, 1024], [48000, 1, 1025], [44100, 2, 2047], [48000, 2, 144_017], [44100, 1, 96_000]] as const) {
+    const file = path.join(dir, `lasts-${rate}-${channels}-${samples}.m4a`);
+    await ffmpeg("-f", "lavfi", "-i", `aevalsrc=0.4*sin(2*PI*330*t):s=${rate}`, "-af", `atrim=end_sample=${samples}`, "-ac", String(channels),
+      "-c:a", "aac", "-movie_timescale", String(rate), file);
+    expect(await probed(file)).toEqual({ start_pts: 0, time_base: `1/${rate}`, duration_ts: samples });
+    expect(await soundLasts(file, rate, samples)).toBe(true);
+    expect(await soundLasts(file, rate, samples + 1)).toBe(false);
+    expect(await soundLasts(file, rate, samples - 1)).toBe(false);
+    expect(await soundLasts(file, rate + 1, samples)).toBe(false);
+    // The end of its packets is missing.
+    await fs.truncate(file, (await fs.stat(file)).size - 1);
+    await expect(soundLasts(file, rate, samples)).rejects.toThrow();
+  }
+  const picture = path.join(dir, "lasts.mp4"), wav = path.join(dir, "lasts.wav");
+  await ffmpeg("-f", "lavfi", "-i", "testsrc2=s=160x90:r=30", "-frames:v", "30", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-video_track_timescale", "48000", "-movie_timescale", "48000", "-bf", "0", picture);
+  expect(await soundLasts(picture, 48000, 48000)).toBe(false);
+  await ffmpeg("-f", "lavfi", "-i", "anullsrc=r=48000", "-t", "1", wav);
+  await expect(soundLasts(wav, 48000, 48000)).rejects.toThrow();
+});
 
 it("leaves what it can't join to FFmpeg", async () => {
   const encoder = ["-c:v", "libx264", "-preset", "ultrafast", "-bf", "0"];

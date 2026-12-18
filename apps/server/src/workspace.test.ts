@@ -8,7 +8,7 @@ import timers, { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it as vitestIt, vi, onTestFinished } from "vitest";
 import { partedIt } from "../../../test/parts";
 import { pictureOffsets, pictureSyncOps } from "@scarlet/timeline";
-import { clipEnd, createProject, CUT_LEAD_SECONDS, CUT_TAIL_SECONDS, isPlayableMedia, cutPlaybackWindow, LEFT_OUT_READING, planPlaybackSegments, sha256, spanningSections, timelineDuration, timelineFromKeepRanges, Transform, type Change, type Clip, type Project } from "@scarlet/timeline";
+import { clipEnd, createProject, CUT_LEAD_SECONDS, CUT_TAIL_SECONDS, isPlayableMedia, cutPlaybackWindow, LEFT_OUT_READING, planPlaybackSegments, sha256, spanningSections, timelineDuration, timelineFromKeepRanges, Transform, type Change, type Clip, type MediaAsset, type Project } from "@scarlet/timeline";
 import { buildThreads, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, isThreadDone, queueOrder, queueWait, taskPlan, taskRecoveryAction, threadRevision, waitingCalls, type Render, type Task, type TaskPrompt } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "./app.js";
 import { BUNDLED_SKILLS } from "./bundledSkills.js";
@@ -23,7 +23,7 @@ import { RecordingSpeakers } from "./services/recordingSpeakers.js";
 import { CLASSES, SAMPLE_RATE, SEPARATOR, CTC_LETTERS } from "./transcribe/ctcAlign.js";
 import { EmissionFile } from "./transcribe/emissions.js";
 import { AnalysisCache } from "./services/analysisCache.js";
-import { encodeWaveformCache, heardAudioKey, resolveFfmpeg, runCapture } from "@scarlet/render";
+import { encodeWaveformCache, heardAudioKey, mediaFilePath, resolveFfmpeg, runCapture } from "@scarlet/render";
 import { previewPictures } from "./services/previewPictures.js";
 import { createTask, migrateDialogueOperations, appendTaskEvent, cancelTask, saveTask } from "./services/tasks.js";
 import { sharedDialogueDetector } from "./services/dialogueDetections.js";
@@ -2455,6 +2455,8 @@ it("resumes a legacy interruption from its saved edits, answers and scanned rang
   // Refused after the attempt's last save: a write is still to do, a read isn't.
   appendTaskEvent(workspace.ctx, first, { type: "log", text: "Error: This edit takes away the footage of 3 staged cuts.", data: { kind: "tool_refused", tool: "scarlet.timeline_propose" } });
   appendTaskEvent(workspace.ctx, first, { type: "log", text: "Inspect the words first.", data: { kind: "tool_refused", tool: "scarlet.timeline_transcript" } });
+  // A hand-off is work still to do, though harnesses are told its call is a read.
+  appendTaskEvent(workspace.ctx, first, { type: "log", text: "The model for Color isn't signed in.", data: { kind: "tool_refused", tool: "scarlet.hand_off" } });
   await api("POST", `/tasks/${first.id}/cancel`);
   const next = await resume(first.id);
   expect(next.resumeRootId).toBe(task.id);
@@ -2463,6 +2465,7 @@ it("resumes a legacy interruption from its saved edits, answers and scanned rang
   expect(next.instruction).toContain("Not saved when it stopped");
   expect(next.instruction).toContain("- timeline_propose: This edit takes away the footage of 3 staged cuts.");
   expect(next.instruction).not.toContain("Inspect the words first.");
+  expect(next.instruction).toContain("- hand_off: The model for Color isn't signed in.");
   expect(next.instruction.split(change.id)).toHaveLength(2);
   expect(workspace.ctx.repos.changes.select().map(c => c.id)).toEqual([change.id]);
 });
@@ -2569,6 +2572,34 @@ it("lets go of a paused project's import waiting to be fingerprinted, and keeps 
     await api("PATCH", `/projects/${other.id}`, { mediaPaused: false });
     await vi.waitFor(() => expect(row(y.id)).toMatchObject({ status: "ready" }));
     expect(hashed()).toEqual([x, z, y].map(m => basename(m.path)));
+  } finally { finish(); }
+});
+
+it("fingerprints a second recording beside one that is coming in fast", async () => {
+  const { ctx } = workspace, originalHash = ctx.render.hashFile;
+  let finish!: () => void;
+  const gate = new Promise<void>(resolve => { finish = resolve; });
+  const hash = vi.spyOn(ctx.render, "hashFile").mockImplementation(async (file, told, signal) => {
+    told?.(2_000_000_000);
+    await gate;
+    return originalHash(file, told, signal);
+  });
+  vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "audio", duration: 10, hasAudio: true });
+  try {
+    const added: MediaAsset[] = [];
+    for (const name of ["one.wav", "two.wav", "three.wav"]) {
+      writeFileSync(join(directory, name), name);
+      const result = await api("POST", `/projects/${project.id}/media/import`, { path: join(directory, name) });
+      added.push((await result.json()).media);
+    }
+    const hashed = () => hash.mock.calls.map(([file]) => basename(file));
+    await vi.waitFor(() => expect(hashed()).toEqual(added.slice(0, 2).map(m => basename(m.path))));
+    finish();
+    await Promise.all(ctx.pending);
+    expect(hashed()).toEqual(added.map(m => basename(m.path)));
+    // Copied into the project, or linked where it lies on a drive that can't clone it.
+    for (const media of added)
+      expect(ctx.repos.projects.getMedia(media.id)).toMatchObject({ status: "ready", hash: await originalHash(mediaFilePath(ctx.paths.media(project.id), media)) });
   } finally { finish(); }
 });
 

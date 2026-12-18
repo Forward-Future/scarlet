@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type * as Ort from "onnxruntime-node";
@@ -216,6 +216,35 @@ describe("the aligner in the audio helper", () => {
       expect(again).toEqual(first);
       expect(load).toHaveBeenCalledTimes(1);
       expect(sessions).toHaveLength(1);
+    });
+
+    it("takes the windows read ahead just as it would have read them, and leaves out those no word needed", async () => {
+      const { ort, sessions } = runtime();
+      vi.spyOn(uhm, "loadRuntime").mockReturnValue(ort);
+      const file = await recording(70, { 100: hiYou, 1600: hiYou, 2900: hiYou });
+      const read = () => sessions.splice(0).flatMap(session => session.runs.map(samples => samples / SAMPLE_RATE));
+      const later = [...page, { start: 28, end: 28.4, words: words(28) }];
+      const align = async (groups: AlignRequest["groups"], name: string, ahead?: string) => {
+        const target = { ...store(), file: join(dir, name), ...(ahead && { ahead: join(dir, ahead) }) };
+        const placed = await runAlignWorker(file, "aligner.onnx", await request(groups, { store: target }));
+        return { placed, saved: await readFile(target.file), read: read() };
+      };
+      const plain = await align(page, "plain.bin"), both = await align(later, "both.bin");
+      expectHiYou(plain.placed[0]!, 2);
+      expect([plain.read, both.read]).toEqual([[30], [30, 30]]);
+
+      // The recording's first two windows, read before anybody's words were known.
+      await runAlignWorker(file, "aligner.onnx", await request([], { measure: [{ start: 0, end: 40 }], store: { file: join(dir, "ahead.part"), offset: 0 } }));
+      expect(read()).toEqual([30, 30]);
+      expect(await align(page, "taken.bin", "ahead.part")).toEqual({ ...plain, read: [] });
+      // One the words need that wasn't read ahead is read now, as are all of them without the file.
+      expect(await align(later, "one-more.bin", "ahead.part")).toEqual({ ...both, read: [30] });
+      expect(await align(page, "gone.bin", "never-made.part")).toEqual(plain);
+      // Nor is a file read from another length of the recording any use.
+      const shorter = await recording(50, { 1000: hiYou }, "shorter.wav");
+      await runAlignWorker(shorter, "aligner.onnx", await request([], { measure: [{ start: 0, end: 40 }], store: { file: join(dir, "short.part"), offset: 0 } }));
+      expect(read()).not.toEqual([]);
+      expect(await align(page, "short.bin", "short.part")).toEqual(plain);
     });
 
     it("says what is missing when it has no store, or no audio for a window the store lacks", async () => {

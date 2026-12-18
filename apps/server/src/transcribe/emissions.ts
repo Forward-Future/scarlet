@@ -97,6 +97,21 @@ export class EmissionFile {
     await this.handle.write(this.flags, index, 1, HEADER + index);
   }
 
+  /** Save the windows in `indices` that `path` holds, a file like this one of the same recording. Returns the rest. */
+  async take(path: string, indices: number[]): Promise<number[]> {
+    const other = await EmissionFile.open(path, undefined, this.classes).catch(() => null);
+    if (!other) return indices;
+    try {
+      const left: number[] = [];
+      for (const index of indices) {
+        const rows = other.samples === this.samples ? await other.read(...this.chunks[index]!.keep).catch(() => undefined) : undefined;
+        if (rows) await this.write(index, rows);
+        else left.push(index);
+      }
+      return left;
+    } finally { await other.close(); }
+  }
+
   /** Log-probabilities of frames [from, to). Every window holding them must be saved. */
   async read(from: number, to: number): Promise<Float32Array> {
     if (this.missing(from, to).length) throw new Error("Alignment frames were read before they were saved.");

@@ -5,6 +5,7 @@ import { join, win32 } from "node:path";
 import type { Ctx } from "../context.js";
 import { conflict } from "../errors.js";
 import { FfmpegError } from "../render/ffmpeg.js";
+import type { WhisperLanes } from "../services/audioWork.js";
 import { dictationSpeed } from "./dictationSpeed.js";
 import { bundledWhisperModel, portableWhisperCli } from "./localModel.js";
 import { elevenLabsConnectionSignal, elevenLabsCredential, elevenLabsWorkspaceRevision, selectedElevenLabsModel } from "./elevenlabsSetup.js";
@@ -27,10 +28,14 @@ export interface TranscribeInput {
   language?: string;
   /** Words the editor said to Scarlet and waits on: a few seconds, read for what they say, not when. */
   dictation?: boolean;
+  /** A dialogue window read while the one before it still is, with more to follow (crisperWorker.ts). */
+  ahead?: boolean;
   /** Scratch directory for wav chunks. */
   tmpDir: string;
   /** Optional caller-owned destination for the full 16 kHz mono decode produced by local Whisper. */
   keepWavAt?: string;
+  /** Told once, while words are still to be read, that the decode at `keepWavAt` is whole and which language is spoken. */
+  onLanguage?: (language: string) => void;
   /** The recording couldn't be read to its end, so the decode at `keepWavAt` stops before it. */
   onCutShort?: () => void;
   /** How much of the recording the provider has transcribed so far, 0..1. */
@@ -61,7 +66,7 @@ export interface TranscriptionProvider {
   /** Human-readable identity of the model or adapter selected for this run, without local directories. */
   readonly modelLabel?: string;
   /** Schedule recognition separately when the backend can share the machine with other audio work. */
-  readonly separateWhisperLane?: boolean;
+  readonly separateWhisperLane?: WhisperLanes;
   /** Optional pre-warm hook so a local dictation helper starts loading while the editor speaks. */
   warm?(signal?: AbortSignal): Promise<void>;
   transcribe(input: TranscribeInput): Promise<TranscribeResult>;
@@ -123,7 +128,7 @@ export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot =
   let provider: TranscriptionProvider;
   let localModel: LocalTranscriptionModel | undefined;
   let modelLabel: string | undefined;
-  let separateWhisperLane = false;
+  let separateWhisperLane: WhisperLanes = false;
   let elevenLabs: { workspaceRevision: string; signal: AbortSignal; assertCurrent(): void } | undefined;
   switch (name) {
     case "openai":
@@ -191,6 +196,8 @@ export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot =
           if (!hasCrisperWhisper(ctx.paths.root)) throw new Error("The CrisperWhisper installation changed while this recording waited. Retry transcription after setup finishes.");
         } : undefined,
         gpuBinary: runtime.gpuBinary, gpuFallback: runtime.gpuFallback, serve: runtime.bundled, language: s.language, log: message => ctx.log(message),
+        // CrisperWhisper has a lane of its own only where a second worker fits.
+        readAhead: separateWhisperLane === "crisperwhisper",
       });
       break;
     }

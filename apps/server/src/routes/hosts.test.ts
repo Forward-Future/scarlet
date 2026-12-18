@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject } from "@scarlet/timeline";
 import { createTask } from "../services/tasks.js";
 import type { WsEvent } from "@scarlet/shared";
@@ -52,6 +52,42 @@ it("tells the window of a heartbeat only when the host's assistants change or it
   await post(`/hosts/${host.id}/heartbeat`, { running: [] });
   expect(told).toHaveLength(3);
   expect(told.at(-1)).toMatchObject({ host: { id: host.id, online: true } });
+});
+
+/** What another engine on this library reads. It counts a host as away after 90 s. */
+const savedSeen = (id: string) => Date.parse((app.ctx.db.prepare("SELECT last_seen_at AS at FROM agent_hosts WHERE id = ?").get(id) as { at: string }).at);
+
+it("saves a host that keeps checking in about once a minute, and always knows when it was last here", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const agents = [{ id: "claude", installed: true }];
+    const { host } = await post<{ host: { id: string } }>("/hosts/register", { name: "Mac", platform: "darwin", agents });
+    const written = () => (app.ctx.db.prepare("SELECT total_changes() AS n").get() as { n: number }).n;
+    const before = written();
+    let oldest = 0;
+    for (let i = 0; i < 20; i++) {
+      vi.setSystemTime(Date.now() + 30_000);
+      oldest = Math.max(oldest, Date.now() - savedSeen(host.id));
+      await post(`/hosts/${host.id}/heartbeat`, { agents, running: [] });
+      await post(`/hosts/${host.id}/claim`, { agents: ["claude"] });
+      expect(app.ctx.repos.hosts.get(host.id)!.lastSeenAt).toBe(new Date().toISOString());
+    }
+    expect(written() - before).toBeLessThanOrEqual(10);
+    expect(oldest).toBeLessThan(90_000);
+    expect(told).toHaveLength(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it("puts right what it saved before the computer's clock was set back", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const agents = [{ id: "claude", installed: true }];
+    const { host } = await post<{ host: { id: string } }>("/hosts/register", { name: "Mac", platform: "darwin", agents });
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    await post(`/hosts/${host.id}/heartbeat`, { agents, running: [] });
+    // Another engine would take a host that has gone for one still here until the clock is there again.
+    expect(savedSeen(host.id)).toBe(Date.now());
+  } finally { vi.useRealTimers(); }
 });
 
 it("lists and re-registers a saved host that also reported a newer provider", async () => {

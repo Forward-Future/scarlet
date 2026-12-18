@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { ScarletApiError, ScarletClient, type WsEvent } from "@scarlet/shared";
 import { accessToken } from "./auth.js";
 import { createApp, type ScarletApp } from "./app.js";
@@ -169,6 +169,27 @@ it("keeps a claim's largest total, so a late snapshot can't undo the final one, 
   await expect(api.recordTaskUsage(task.id, { inputTokens: 9 })).rejects.toMatchObject({ status: 400 });
   await expect(api.recordTaskUsage(task.id, { inputTokens: 9, startedAt: "2026-11-05T09:00:00.000Z" })).rejects.toMatchObject({ status: 409 });
   expect((await api.projectUsage(project)).total).toMatchObject({ runs: 2, totalTokens: 4081 });
+});
+
+it("waits for the drive only for the tokens of a run that is over, since a working one saves more behind each report", async () => {
+  const { ctx } = workspace, { usage, tasks } = ctx.repos, record = usage.record.bind(usage), waits: boolean[] = [];
+  // 1 is a save that leaves the drive to catch up, 2 one that waits for it.
+  const saving = vi.spyOn(usage, "record").mockImplementation((...report) => {
+    waits.push(ctx.db.pragma("synchronous", { simple: true }) === 2);
+    record(...report);
+  });
+  try {
+    const project = (await api.createProject({ name: "Live" })).project.id;
+    const { task } = await api.createTask(project, { instruction: "x", kind: "edit", agent: "claude" });
+    const startedAt = claimAt(task.id);
+    for (const [state, inputTokens] of [["claimed", 1], ["running", 2], ["waiting_for_user", 3], ["done", 4], ["cancelled", 5]] as const) {
+      tasks.put({ ...tasks.get(task.id)!, state });
+      await api.recordTaskUsage(task.id, { inputTokens, startedAt });
+      expect(usage.taskTotals(task.id).inputTokens).toBe(inputTokens);
+    }
+    expect(waits).toEqual([false, false, true, true, true]);
+    expect(ctx.db.pragma("synchronous", { simple: true })).toBe(2);
+  } finally { saving.mockRestore(); }
 });
 
 it("still records a cancelled run, and removes usage with its project from the trash", async () => {

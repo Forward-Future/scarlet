@@ -29,7 +29,8 @@ it("rechecks the inputs of a range export and keeps the other sources' metadata 
     const output = join(root, "out.mp4");
     render.mockResolvedValueOnce({ output, duration: 1, segments: [], rendered: 0, reused: 0, encoder: "libx264", warnings: [] });
     await scarletRenderAdapter.renderFullCached(project, timeline, root, output,
-      { mediaRoot: root, quality: "delivery", exportRange: { start: 0.6, end: 0.9 } });
+      { mediaRoot: root, quality: "delivery", exportRange: { start: 0.6, end: 0.9 }, concurrency: 1, soundTogether: true });
+    expect(render.mock.lastCall![4]).toMatchObject({ concurrency: 1, soundTogether: true });
     const { media } = render.mock.lastCall![0];
     expect(media[0]!.hash).not.toBe("unverified");
     expect(media[1]).toEqual(project.media[1]);

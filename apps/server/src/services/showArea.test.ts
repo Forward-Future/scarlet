@@ -1,15 +1,16 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { resolveFfmpeg, runCapture } from "@scarlet/render";
-import { ATTEMPT_HEADER, SHOW_EDGE_VERSION, TASK_HEADER, type Task } from "@scarlet/shared";
+import { ATTEMPT_HEADER, SHOW_EDGE_VERSION, TASK_HEADER, edgeBytes, type Task } from "@scarlet/shared";
 import { createProject } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
-import { askAreas, editShowAreas, showArea } from "./showArea.js";
+import { askAreas, editShowAreas, readEdgesAhead, showArea } from "./showArea.js";
+import { editorFirst } from "./editorFirst.js";
 import { completeTask, createTask } from "./tasks.js";
 import { claimTask } from "./taskQueue.js";
 import * as machine from "./machine.js";
@@ -117,22 +118,94 @@ it("answers an unset or single whole picture without scanning, then measures a c
   const { ctx } = workspace;
   const media = { ...recordings.screen!, id: "changing", duration: 1199.73 };
   ctx.repos.projects.putMedia(projectId, media, "ready");
-  const edges = join(ctx.paths.waveforms(projectId), `${media.id}.show-edges.v${SHOW_EDGE_VERSION}.bin`);
+  const edges = () => readdirSync(ctx.paths.waveforms(projectId)).filter(name => name.startsWith(`${media.id}.show-edges.`));
   const read = (waitMs = 0) => showArea(ctx, media, { waitMs });
   expect(await read()).toMatchObject({ done: true, areas: [], unset: [[0, media.duration]] });
   await editShowAreas(ctx, media, { set: [{ at: 100, area: [0, 0, 1, 1] }] });
   expect(await read()).toMatchObject({ done: true, areas: [{ noLine: [], holds: [[0, media.duration]] }], unset: [] });
-  expect(existsSync(edges)).toBe(false);
+  expect(edges()).toEqual([]);
 
   await editShowAreas(ctx, media, { set: [{ at: 800, area: [0.375, 30 / 180, 0.875, 140 / 180] }] });
   const mixed = await read(60_000);
   expect(mixed.done).toBe(true);
-  expect(existsSync(edges)).toBe(true);
+  expect(edges()).toHaveLength(1);
   expect(mixed.areas[0]!.holds[0]![0]).toBe(0);
   expect(mixed.areas[1]!.holds.at(-1)![1]).toBe(media.duration);
   await editShowAreas(ctx, media, { remove: [100, 800] });
   expect(await read()).toMatchObject({ done: true, areas: [], unset: [[0, media.duration]] });
 }, 90_000);
+
+it("reads a recording's edges before anything asks, behind every request, and a request reads them when a pause stopped that", async () => {
+  const { ctx } = workspace, media = { ...recordings.screen!, id: "ahead" };
+  ctx.repos.projects.putMedia(projectId, media, "ready");
+  await editShowAreas(ctx, media, { set: [{ at: 100, area: [40 / 320, 30 / 180, 200 / 320, 140 / 180] }] });
+  vi.spyOn(pictureCuts, "pictureChanges").mockResolvedValue({ read: [], at: [] });
+  let behind: (() => boolean) | undefined;
+  const reads: Array<{ unasked: boolean; background: boolean }> = [];
+  vi.spyOn(pictureReading, "withFrames").mockImplementation(async (_ctx, _media, _file, _name, { signal, unasked, width, height }, keep) => {
+    reads.push({ unasked: !!unasked?.(), background: !!editorFirst.current()?.() });
+    if (unasked) {
+      behind = unasked;
+      await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    }
+    keep(0, Buffer.alloc(width * height * 3));
+    return [];
+  });
+  const ahead = readEdgesAhead(ctx, media, ctx.mediaSignal(projectId)).catch((error: unknown) => error);
+  await vi.waitFor(() => expect(behind?.()).toBe(true));
+  const requests = [showArea(ctx, media, { waitMs: 60_000 }), showArea(ctx, media, { waitMs: 60_000 })];
+  await vi.waitFor(() => expect(behind!()).toBe(false));
+  ctx.stopMedia(projectId, false);
+  for (const answer of await Promise.all(requests)) expect(answer).toMatchObject({ done: true });
+  expect(await ahead).toBeInstanceOf(Error);
+  expect(reads).toEqual([{ unasked: true, background: true }, { unasked: false, background: false }]);
+  // What has been read is there for the next to ask.
+  await readEdgesAhead(ctx, media, ctx.mediaSignal(projectId));
+  expect(reads).toHaveLength(2);
+});
+
+it("leaves the edges a request is reading to it, and otherwise stops reading them when told to", async () => {
+  const { ctx } = workspace, media = { ...recordings.screen!, id: "shared" }, stop = new AbortController();
+  ctx.repos.projects.putMedia(projectId, media, "ready");
+  await editShowAreas(ctx, media, { set: [{ at: 100, area: [40 / 320, 30 / 180, 200 / 320, 140 / 180] }] });
+  vi.spyOn(pictureCuts, "pictureChanges").mockResolvedValue({ read: [], at: [] });
+  const resume = Promise.withResolvers<void>();
+  const withFrames = vi.spyOn(pictureReading, "withFrames").mockImplementation(async (_ctx, _media, _file, _name, { signal, unasked, width, height }, keep) => {
+    if (unasked) await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    await resume.promise;
+    keep(0, Buffer.alloc(width * height * 3));
+    return [];
+  });
+  const request = showArea(ctx, media, { waitMs: 60_000 });
+  await vi.waitFor(() => expect(withFrames).toHaveBeenCalledTimes(1));
+  await readEdgesAhead(ctx, media, stop.signal);
+  expect(withFrames).toHaveBeenCalledTimes(1);
+  resume.resolve();
+  expect(await request).toMatchObject({ done: true });
+
+  const other = { ...media, id: "alone" }, ahead = readEdgesAhead(ctx, other, stop.signal);
+  await vi.waitFor(() => expect(withFrames).toHaveBeenCalledTimes(2));
+  stop.abort(new Error("removed"));
+  await expect(ahead).rejects.toThrow("removed");
+});
+
+it("reads the edges again once the recording has another file, and until then keeps those an earlier version read", async () => {
+  const { ctx } = workspace, media = { ...recordings.screen!, id: "located", hash: "first" };
+  ctx.repos.projects.putMedia(projectId, media, "ready");
+  const withFrames = vi.spyOn(pictureReading, "withFrames").mockImplementation(async (_ctx, _media, _file, _name, { width, height }, keep) => {
+    keep(0, Buffer.alloc(width * height * 3));
+    return [];
+  });
+  const read = (hash: string) => readEdgesAhead(ctx, { ...media, hash }, ctx.mediaSignal(projectId));
+  // It named the file for the recording alone.
+  writeFileSync(join(ctx.paths.waveforms(projectId), `${media.id}.show-edges.v${SHOW_EDGE_VERSION}.bin`), Buffer.alloc(edgeBytes()));
+  await read("first");
+  expect(withFrames).not.toHaveBeenCalled();
+  ctx.repos.activity.put({ id: "locate", projectId, type: "media.relinked", actor: { type: "human", name: "Editor" }, summary: "Located screen",
+    data: { mediaId: media.id }, createdAt: new Date().toISOString() });
+  for (const hash of ["second", "second", "third"]) await read(hash);
+  expect(withFrames).toHaveBeenCalledTimes(2);
+});
 
 it("looks at one frame of a recording with no area before the rest, and stops once the whole picture may show", async () => {
   const { ctx } = workspace, camera = recordings.camera!;

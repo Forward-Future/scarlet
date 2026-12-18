@@ -34,7 +34,9 @@ import { editorFirst } from "./editorFirst.js";
  * Where Whisper runs on the GPU and the other models on the CPU (the bundled build on Apple silicon), Whisper has
  * a lane of its own (`whisperLane`): it took 20 s for a 58-minute recording alone and barely longer beside the CPU
  * models, so a recording's Whisper, and each scan page's, runs while the CPU aligns. The two lanes rank work the same
- * way and share what a pass is reading.
+ * way and share what a pass is reading. So has CrisperWhisper on a Mac with room for a second worker (crisperWorker.ts):
+ * the room is there for the aligner beside it too. Everywhere else it shares the one lane. Its own lanes aren't the
+ * bundled Whisper's, which reads an edit's joins back while CrisperWhisper is on a recording for minutes.
  *
  * Voice notes and other short interactive transcriptions don't use the lane.
  */
@@ -209,6 +211,16 @@ export class AudioLane {
     }
   }
 
+  /** Whether nothing runs in the lane, waits for it or has it kept for its next step. */
+  get idle(): boolean {
+    return !this.busy;
+  }
+
+  /** Whether work of this kind runs in the lane, waits for it or has it kept for its next step. */
+  has(kind: AudioWork["kind"]): boolean {
+    return this.current?.kind === kind || this.held?.work.kind === kind || this.waiting.some(entry => entry.work.kind === kind);
+  }
+
   /** Whether work a pass needs is waiting for the lane. */
   urgentWaiting(): boolean {
     return this.waiting.some(entry => this.rank(entry.work) < 2);
@@ -253,9 +265,13 @@ export class AudioLane {
   }
 }
 
+/** Whether a local Whisper has lanes of its own: the bundled one's, or CrisperWhisper's. */
+export type WhisperLanes = boolean | "crisperwhisper";
+
 const lanes = new Map<string, AudioLane>();
 const whisperLanes = new Map<string, AudioLane>();
 const pageWhisperLanes = new Map<string, AudioLane>();
+const ownKey = (ctx: { paths: { root: string } }, separate: WhisperLanes) => separate === "crisperwhisper" ? `${ctx.paths.root}\n${separate}` : ctx.paths.root;
 
 /** The engine's audio lane. One per data directory, which is one per engine. */
 export function audioLane(ctx: { paths: { root: string }; log?: (message: string) => void }): AudioLane {
@@ -268,11 +284,12 @@ export function audioLane(ctx: { paths: { root: string }; log?: (message: string
  * The lane local Whisper takes its turn in: one of its own when it runs on the GPU beside the CPU models
  * (`TranscriptionProvider.separateWhisperLane`), and otherwise the engine's audio lane.
  */
-export function whisperLane(ctx: { paths: { root: string }; log?: (message: string) => void }, separate: boolean | undefined): AudioLane {
+export function whisperLane(ctx: { paths: { root: string }; log?: (message: string) => void }, separate: WhisperLanes | undefined): AudioLane {
   const lane = audioLane(ctx);
   if (!separate) return lane;
-  let own = whisperLanes.get(ctx.paths.root);
-  if (!own) whisperLanes.set(ctx.paths.root, own = lane.sibling("Whisper lane"));
+  const key = ownKey(ctx, separate);
+  let own = whisperLanes.get(key);
+  if (!own) whisperLanes.set(key, own = lane.sibling("Whisper lane"));
   return own;
 }
 
@@ -285,14 +302,15 @@ const PAGE_WHISPER_MEMORY = 16 * 1024 ** 3;
  * first: one Whisper run leaves the GPU room for another. Three minutes of a recording read a minute at a time took
  * 2.75 s one after another and 1.84 s all at once, two minutes 1.40 s at once, with the same words (M5 Max,
  * 2026-11-26). In one lane the pages and the reread took turns, minute by minute. A Mac with less memory keeps the one
- * lane.
+ * lane. CrisperWhisper has lanes of its own only with the memory for two.
  */
-export function pageWhisperLane(ctx: { paths: { root: string }; log?: (message: string) => void }, separate: boolean | undefined,
+export function pageWhisperLane(ctx: { paths: { root: string }; log?: (message: string) => void }, separate: WhisperLanes | undefined,
   memory = totalmem()): AudioLane {
   const lane = whisperLane(ctx, separate);
-  if (!separate || memory < PAGE_WHISPER_MEMORY) return lane;
-  let own = pageWhisperLanes.get(ctx.paths.root);
-  if (!own) pageWhisperLanes.set(ctx.paths.root, own = lane.sibling("page Whisper lane"));
+  if (!separate || separate !== "crisperwhisper" && memory < PAGE_WHISPER_MEMORY) return lane;
+  const key = ownKey(ctx, separate);
+  let own = pageWhisperLanes.get(key);
+  if (!own) pageWhisperLanes.set(key, own = lane.sibling("page Whisper lane"));
   return own;
 }
 
@@ -300,6 +318,8 @@ export function pageWhisperLane(ctx: { paths: { root: string }; log?: (message: 
 export function askFor(ctx: { paths: { root: string } }, work: AudioWork) {
   work.asked = true;
   lanes.get(ctx.paths.root)?.ask(work);
-  whisperLanes.get(ctx.paths.root)?.ask(work);
-  pageWhisperLanes.get(ctx.paths.root)?.ask(work);
+  for (const own of [true, "crisperwhisper"] as const) {
+    whisperLanes.get(ownKey(ctx, own))?.ask(work);
+    pageWhisperLanes.get(ownKey(ctx, own))?.ask(work);
+  }
 }

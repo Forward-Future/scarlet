@@ -114,8 +114,11 @@ function useRemoteReconnect(args: {
   const [feedback, setFeedback] = useState("");
   const reloadRef = useRef(reload);
   reloadRef.current = reload;
+  /** This project was read again at once after the engine refused it. The next refusal gets a pause. */
+  const readAtOnce = useRef(false);
 
   useEffect(() => {
+    readAtOnce.current = false;
     setStatus("connecting");
     setHostName(deviceId ? deviceName(deviceId) : "");
     setLastSeen(undefined);
@@ -149,7 +152,8 @@ function useRemoteReconnect(args: {
     if (view.state === "starting") {
       setStatus("reconnecting");
       setDetail("Starting connection to your other computers…");
-      return { online: false, nextDelayMs: 1500 };
+      // While the link comes up with nothing wrong, the engine holds the next look until it has: no pause before it.
+      return { online: false, nextDelayMs: peer?.status === "reconnecting" ? 100 : 1500 };
     }
     if (!peer) {
       setStatus("removed");
@@ -206,7 +210,7 @@ function useRemoteReconnect(args: {
         const nudge = wasNotOnline && offlinePolls > 0 && offlinePolls % 2 === 0;
         const view = nudge
           ? await reconnectDevice(deviceId).catch(() => deviceCall<LinkedDevicesView>(""))
-          : await deviceCall<LinkedDevicesView>("");
+          : await deviceCall<LinkedDevicesView>(wasNotOnline ? "?wait=2.5" : "");
         if (!live) return;
         const { online, nextDelayMs } = applyView(view);
         if (online) {
@@ -215,8 +219,12 @@ function useRemoteReconnect(args: {
             void reloadRef.current();
             return;
           }
+          // The engine had that computer offline when it refused the project, and has it online now: this computer's own
+          // link came up in between.
+          const justUp = errorCode === "device_offline" && !readAtOnce.current;
+          if (justUp) readAtOnce.current = true;
           // Wait briefly on repeated attempts so a transient dial failure doesn't spin in a tight loop.
-          const wait = tries === 0 ? 1500 : Math.min(5000, 2000 + tries * 1000);
+          const wait = justUp ? 100 : tries === 0 ? 1500 : Math.min(5000, 2000 + tries * 1000);
           tries++;
           timer = window.setTimeout(() => {
             if (!live) return;

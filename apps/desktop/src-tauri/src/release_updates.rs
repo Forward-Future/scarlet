@@ -356,6 +356,43 @@ pub async fn check_now(app: &AppHandle) -> Result<Option<String>, String> {
     }
 }
 
+/// Run the engine and the browser graphics are drawn in once, unseen, right after a version is installed at `app`.
+///
+/// macOS checks a newly written program the first time it runs, 1.2 s for the engine and 1.4 s for the browser, and an
+/// update writes both anew. The check now begins while the app is still on its way out: the engine was ready 1.2 s after
+/// an install instead of 1.7 to 2.1, and the first graphic's browser started at once (M3 Ultra, 2026-12-16). They run
+/// one after the other, since two checks at a time held up the app's own. Each prints a few lines and ends. If one can't
+/// run, the next start takes as long as it did before.
+#[cfg(target_os = "macos")]
+fn run_once_unseen(app: &Path) {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let Some(programs) = app.parent() else { return };
+    // `help` and not `--help`: the engine takes an argument that starts with dashes as one for its server.
+    let run = Command::new("/bin/sh")
+        .args(["-c", r#""$1" help; "$2" --version"#, "sh"])
+        .arg(programs.join("scarlet-engine"))
+        .arg(programs.join("../Resources/scarlet-browser/chrome-headless-shell"))
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        // In a group of its own, it goes on once this app has gone.
+        .process_group(0)
+        .spawn();
+    if let Err(error) = run {
+        log::warn!("release update: couldn't run the new version's programs ahead of its start: {error}");
+    }
+}
+
+/// Run what was just installed in this app's place once, unseen, so that its next start needn't wait for macOS.
+fn prepare_first_start() {
+    #[cfg(target_os = "macos")]
+    if let Ok(app) = std::env::current_exe() {
+        run_once_unseen(&app);
+    }
+}
+
 /// Install the release that is ready and restart into it. `version` is the one the window offered.
 pub fn restart(app: &AppHandle, version: &str) -> Result<(), String> {
     let updates = app.state::<ReleaseUpdates>();
@@ -391,6 +428,7 @@ pub fn restart(app: &AppHandle, version: &str) -> Result<(), String> {
         return Err(install_failure(&error));
     }
     log::info!("release update: installed {version} in {}; restarting", crate::util::human_duration(started.elapsed()));
+    prepare_first_start();
     // The exit stops the host and engine, then the new version opens in this one's place.
     app.request_restart();
     Ok(())
@@ -537,7 +575,10 @@ pub fn install_on_quit(app: &AppHandle) {
     // On Windows a successful install ends the app here, and the installer reopens it when the editor asked to restart.
     let installed = install(update.restart_after_install(relaunch), &file);
     match installed {
-        Ok(()) => log::info!("release update: installed {version} on {why}"),
+        Ok(()) => {
+            log::info!("release update: installed {version} on {why}");
+            prepare_first_start();
+        }
         Err(error) => {
             log::error!("release update: installing {version} on {why} failed: {error}");
             if relaunch {
@@ -590,6 +631,36 @@ mod tests {
             assert!(cannot_update_in_place(installed).is_none());
             assert!(cannot_update_in_place(Path::new(r"C:\Users\me\AppData\Local\Scarlet\scarlet-desktop.exe")).is_none());
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_installed_versions_engine_and_then_its_browser_run_once_unseen() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (contents, said, go) = (dir.path().join("It's \"Scarlet\".app/Contents"), dir.path().join("said"), dir.path().join("go"));
+        let program = |at: &str, script: &str| {
+            let path = contents.join(at);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let (said_at, go_at) = (said.display(), go.display());
+        // The engine's run ends once this test has moved on, and gives up after five seconds if it never does.
+        program("MacOS/scarlet-engine", &format!(
+            "n=0; while [ ! -e '{go_at}' ] && [ $n -lt 100 ]; do sleep 0.05; n=$((n+1)); done\n\
+             [ -e '{go_at}' ] || echo 'waited for' >> '{said_at}'\necho \"engine $* home=$HOME\" >> '{said_at}'\nexit 1"));
+        program("Resources/scarlet-browser/chrome-headless-shell", &format!("echo \"browser $* home=$HOME\" >> '{said_at}'"));
+
+        run_once_unseen(&contents.join("MacOS/scarlet-desktop"));
+        std::fs::write(&go, "").unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        let read = || std::fs::read_to_string(&said).unwrap_or_default();
+        while read().lines().count() < 2 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // One after the other, though the first failed, with nothing of this app's own environment.
+        assert_eq!(read(), "engine help home=\nbrowser --version home=\n");
     }
 
     #[test]

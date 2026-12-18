@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { pauseForScrub, player } from "../../lib/player";
 import { joinClock } from "../../lib/joinClock";
 import { ScrubPreview } from "./ScrubPreview";
@@ -266,6 +266,95 @@ it("keeps the decoder across zooms and releases it when the preview file changes
   expect(load).toHaveBeenCalledTimes(1);
   expect(setFile).toHaveBeenCalledWith("/revised.mp4");
   await act(async () => root.render(null));
+  expect(movie.hasAttribute("src")).toBe(false);
+});
+
+/** The page's player, which opens the same file and wants its picture first. */
+function openMonitor() {
+  const monitor = document.createElement("div");
+  monitor.className = "watch-monitor";
+  document.body.append(monitor);
+  const add = (inside: HTMLElement = monitor) => {
+    const video = document.createElement("video");
+    const state = { readyState: 0, seeking: false, videoWidth: 960 };
+    for (const key of Object.keys(state) as (keyof typeof state)[]) Object.defineProperty(video, key, { get: () => state[key] });
+    inside.append(video);
+    return (change: Partial<typeof state>, event: string) => act(async () => { Object.assign(state, change); video.dispatchEvent(new Event(event)); });
+  };
+  onTestFinished(() => monitor.remove());
+  return { monitor, add };
+}
+const copy = () => container.querySelector("video")!.getAttribute("src");
+
+it("opens its copy of the file once the player has a picture", async () => {
+  const { monitor, add } = openMonitor();
+  const main = add();
+  await show(100, 0, "/working-cut.mp4");
+  expect(copy()).toBeNull();
+  await main({ readyState: 1, seeking: true }, "loadedmetadata");
+  // Opened at the playhead's place: the first frame isn't on screen until that seek is done.
+  await main({ readyState: 2 }, "loadeddata");
+  expect(copy()).toBeNull();
+  // A player out of sight says nothing about the one that shows.
+  const parked = document.createElement("div");
+  parked.dataset.parked = "";
+  monitor.append(parked);
+  await add(parked)({ readyState: 4 }, "loadeddata");
+  expect(copy()).toBeNull();
+  await main({ seeking: false }, "seeked");
+  expect(copy()).toBe("/working-cut.mp4");
+  // Zooming keeps it. The next file waits for its own picture again, and the old one is let go at once.
+  await show(10, 30, "/working-cut.mp4");
+  expect(copy()).toBe("/working-cut.mp4");
+  await main({ readyState: 0 }, "emptied");
+  await show(10, 30, "/revised.mp4");
+  expect(copy()).toBeNull();
+  await main({ readyState: 3 }, "loadeddata");
+  expect(copy()).toBe("/revised.mp4");
+});
+
+it("opens its copy at once beside a player that has a picture", async () => {
+  await openMonitor().add()({ readyState: 4 }, "loadeddata");
+  await show(100, 0, "/working-cut.mp4");
+  expect(copy()).toBe("/working-cut.mp4");
+});
+
+it("opens its copy at the first hover, not for a drag, and after a few seconds without the player", async () => {
+  const main = openMonitor().add();
+  const bar = await show(100, 0, "/working-cut.mp4");
+  await pointer(bar, "pointerdown", 250, { buttons: 1 });
+  await pointer(bar, "pointerup", 250);
+  expect(copy()).toBeNull();
+  asked = [];
+  await pointer(bar, "pointermove", 500);
+  expect(copy()).toBe("/working-cut.mp4");
+  // It waits for the copy, as a hover always did, rather than have the engine decode the same frame.
+  expect(asked).toEqual([]);
+  // Once open, the player's own picture doesn't open it again: that would drop the frame under the pointer.
+  const setFile = vi.spyOn(container.querySelector("video")!, "src", "set");
+  await main({ readyState: 4 }, "loadeddata");
+  await act(async () => { vi.advanceTimersByTime(2_500); });
+  expect(setFile).not.toHaveBeenCalled();
+  await main({ readyState: 0 }, "emptied");
+  // One that failed waits its turn to be opened again, whatever the pointer does.
+  container.querySelector("video")!.dispatchEvent(new Event("error"));
+  await pointer(bar, "pointermove", 600);
+  expect(copy()).toBeNull();
+
+  await show(100, 0, "/revised.mp4");
+  await act(async () => { vi.advanceTimersByTime(2_400); });
+  expect(copy()).toBeNull();
+  await act(async () => { vi.advanceTimersByTime(100); });
+  expect(copy()).toBe("/revised.mp4");
+});
+
+it("stops waiting for the player when the timeline goes", async () => {
+  const main = openMonitor().add();
+  await show(100, 0, "/working-cut.mp4");
+  const movie = container.querySelector("video")!;
+  await act(async () => root.render(null));
+  expect(vi.getTimerCount()).toBe(0);
+  await main({ readyState: 4 }, "loadeddata");
   expect(movie.hasAttribute("src")).toBe(false);
 });
 

@@ -8,6 +8,7 @@ import { resumeImportsInBackground } from "../services/ingest.js";
 import { annotateMissingMedia, withAvailablePoster } from "../services/mediaPath.js";
 import { holdTranscriptions } from "../services/transcription.js";
 import { recoverSourcePreviews } from "../services/sourcePreviews.js";
+import { readPicturesAhead } from "../services/pictureAhead.js";
 import { withActivity } from "../services/projectActivity.js";
 import { withProjectSizes } from "../services/projectSize.js";
 import { prepareWorkspaceGraphics } from "../services/graphicArchive.js";
@@ -292,6 +293,7 @@ export function projectRoutes(ctx: Ctx) {
         } else {
           recoverSourcePreviews(ctx, updated.id);
           resumeProjectTranscriptions(ctx, updated.id);
+          readPicturesAhead(ctx, updated.id);
         }
       });
       // Unpaused or unarchived: its imports go on. Ones still held by a pause stay held.
@@ -301,6 +303,7 @@ export function projectRoutes(ctx: Ctx) {
           if (previous.archived && !updated.archived && !updated.mediaPaused) {
             recoverSourcePreviews(ctx, updated.id);
             resumeProjectTranscriptions(ctx, updated.id);
+            readPicturesAhead(ctx, updated.id);
           }
         });
       }

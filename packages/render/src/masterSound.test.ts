@@ -107,6 +107,24 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     }
   });
 
+  it("has ffprobe read the length of a sound file it can't read itself", async () => {
+    const cache = path.join(dir, "odd-ending");
+    await fs.mkdir(cache);
+    const run = ffmpeg.runFfmpeg;
+    const written = vi.spyOn(ffmpeg, "runFfmpeg").mockImplementation(async (args, options) => {
+      const result = await run(args, options);
+      // Bytes that belong to nothing, which ffprobe and every player step over.
+      await fs.appendFile(args.at(-1)!, Buffer.alloc(9));
+      return result;
+    });
+    const probed = vi.spyOn(ffmpeg, "runCapture");
+    try {
+      const file = await renderProgramAudio(project, withMaster([]), cache, { mediaRoot: dir, quality: "preview" });
+      expect(probed.mock.calls.filter(([program]) => program === resolveFfprobe()).length).toBeGreaterThan(0);
+      await excerptSamples(file, 6 * SR);
+    } finally { written.mockRestore(); probed.mockRestore(); }
+  });
+
   it("mixes a video's sections side by side into the same soundtrack, and holds a second mix to the room that is left", async () => {
     const file = path.join(dir, "long.wav");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=330:sample_rate=48000:duration=40", "-ac", "2", file]);
@@ -144,13 +162,36 @@ describe("the whole mix's sound effects in the player and in the export", () => 
       await render("as-asked", 1, 4);
       expect(most).toBe(4);
       // One that has mixes no more at once for encoding more pictures at once, and one at a time when it is held to that.
-      for (const [concurrency, together] of [[4, 2], [1, 1]] as const) {
+      // A cut's file has one encoder as its share of the machine, and says that its sound isn't held to it.
+      const sound: Buffer[] = [];
+      for (const [concurrency, together, soundTogether] of [[4, 2], [1, 1], [1, 2, true]] as const) {
         most = 0;
-        const cache = path.join(dir, `beside-${concurrency}`);
-        await renderFullCached(camera, edit(1), cache, path.join(dir, `beside-${concurrency}.mp4`), { mediaRoot: dir, quality: "preview", hwaccel: "none", concurrency });
+        const cache = path.join(dir, `beside-${concurrency}-${together}`);
+        await renderFullCached(camera, edit(1), cache, path.join(dir, `beside-${concurrency}-${together}.mp4`), { mediaRoot: dir, quality: "preview", hwaccel: "none", concurrency, soundTogether });
         expect(most).toBe(together);
+        sound.push(await fs.readFile(path.join(cache, (await fs.readdir(cache)).find(name => name.startsWith("program-"))!)));
       }
+      expect(sound.every(bytes => bytes.equals(sound[0]!))).toBe(true);
     } finally { spy.mockRestore(); }
+  });
+
+  it("checks a short soundtrack's length without starting ffprobe, and leaves one that is wrong to it", async () => {
+    const timeline = emptyTimeline(project.id);
+    timeline.tracks[1]!.clips = [makeMediaClip("tone", 0, 3, 0)];
+    const cache = path.join(dir, "checked-here");
+    await fs.mkdir(cache);
+    const probes = () => spy.mock.calls.filter(([, args]) => args.includes("stream=start_pts,time_base,duration_ts")).length;
+    const spy = vi.spyOn(ffmpeg, "runCapture"), run = ffmpeg.runFfmpeg;
+    const write = vi.spyOn(ffmpeg, "runFfmpeg");
+    try {
+      await renderProgramAudio(project, timeline, cache, { mediaRoot: dir });
+      expect(probes()).toBe(0);
+      // FFmpeg ends well, with half the sound.
+      write.mockImplementation((args, options) => run([...args.slice(0, -1), "-t", "1.5", args.at(-1)!], options));
+      await expect(renderProgramAudio(project, { ...timeline, tracks: timeline.tracks.map(t => ({ ...t, clips: t.clips.map(c => ({ ...c, volume: 0.5 })) })) } as Timeline, cache, { mediaRoot: dir }))
+        .rejects.toThrow("does not match the edit’s length");
+      expect(probes()).toBe(1);
+    } finally { spy.mockRestore(); write.mockRestore(); }
   });
 
   it("keeps whole takes together and reuses their sound after a trim moves the cuts", async () => {

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { fullRenderContext, ScarletApiError, type PlaybackCacheStatus, type Render } from "@scarlet/shared";
 import type { Project } from "@scarlet/timeline";
 import { api } from "../../lib/client";
+import { takePreviews } from "../../stores/openingPreview";
 import { selectHeadRender, selectRender, useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { renderCompletion } from "../../lib/renderCompletion";
@@ -112,7 +113,9 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
           }
           cache = renderStatus(render, hdrPreview);
         } else {
-          const { renders, fullRenderKeys } = await api.renders(id, { kind: "full", version });
+          const early = action === "open" ? await takePreviews(api, id, fullRenderContext({ ...project, head: version! })) : undefined;
+          if (!live || sequence !== generation) return;
+          const { renders, fullRenderKeys } = early ?? await api.renders(id, { kind: "full", version });
           const expected = hdrPreview ? fullRenderKeys?.hdrPreview : fullRenderKeys?.preview;
           const matches = renders.filter(r => r.key === expected && r.state !== "cancelled");
           const render = matches.find(r => r.state === "done") ?? matches.find(r => r.state !== "failed") ?? matches[0];

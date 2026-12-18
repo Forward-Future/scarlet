@@ -21,8 +21,9 @@ import { requireActiveAttempt, requireWritableTask } from "./taskAttempt.js";
 import { pictureChanges } from "./pictureCuts.js";
 import { reviewPendingAreas } from "./screenAreaReview.js";
 import { effectiveRenderLimits } from "./machine.js";
-import { FRAME_MEMORY_WAIT_MS } from "./pictureWork.js";
-import { withFrames, type VideoMedia } from "./pictureReading.js";
+import { editorFirst } from "./editorFirst.js";
+import { FRAME_MEMORY_WAIT_MS, pictureLane } from "./pictureWork.js";
+import { readingIdentity, withFrames, type Unasked, type VideoMedia } from "./pictureReading.js";
 
 export interface ShowAreaState {
   mediaId: string;
@@ -37,45 +38,74 @@ export interface ShowAreaState {
 }
 
 interface Edges { frames: number; bits: Buffer }
-const reading = new Map<string, Promise<Edges>>();
+/** Each by where the edges are kept. `asked`: a request waits for it. `stop`: what ends it, which for one begun ahead of any request can be a pause. */
+const reading = new Map<string, { run: Promise<Edges>; asked: boolean; stop: AbortSignal }>();
 const kept = new Map<string, Edges>();
 const failed = new Map<string, string>();
 
-const edgePath = (ctx: Ctx, media: VideoMedia) => join(ctx.paths.waveforms(media.projectId), `${media.id}.show-edges.v${SHOW_EDGE_VERSION}.bin`);
+/** Named for the recording's file too: Locate can give it another. */
+const edgePath = (ctx: Ctx, media: VideoMedia, file = readingIdentity(SHOW_EDGE_VERSION, media).slice(0, 16)) =>
+  join(ctx.paths.waveforms(media.projectId), `${media.id}.show-edges.${file}.bin`);
+/** Those an earlier version kept under the recording's name alone, unless the recording has been located since it was added. */
+const earlierEdges = async (ctx: Ctx, media: VideoMedia) => ctx.db.prepare(`SELECT 1 FROM activity
+  WHERE project_id = ? AND type = 'media.relinked' AND json_extract(json, '$.data.mediaId') = ? LIMIT 1`).get(media.projectId, media.id)
+  ? undefined : readFile(edgePath(ctx, media, `v${SHOW_EDGE_VERSION}`));
 const sourceFile = async (ctx: Ctx, media: VideoMedia) => {
   const file = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
   if (!file) throw notFound("source file");
   return file;
 };
 
-/** The recording's edges, read now if they never were. One reading per recording runs at a time. */
-function edges(ctx: Ctx, media: VideoMedia): Promise<Edges> {
-  const have = kept.get(media.id);
+async function readEdges(ctx: Ctx, media: VideoMedia, signal: AbortSignal, unasked?: Unasked): Promise<Edges> {
+  const path = edgePath(ctx, media), size = edgeBytes();
+  const saved = await readFile(path).catch(() => earlierEdges(ctx, media)).catch(() => undefined);
+  if (saved && saved.length >= size && saved.length % size === 0) return { frames: saved.length / size, bits: saved };
+  const file = await sourceFile(ctx, media), started = Date.now(), parts: Uint8Array[] = [];
+  await withFrames(ctx, media, file, "show-edges", { start: 0, end: media.duration ?? 0, fps: 1 / SHOW_EDGE_STEP, width: SHOW_EDGE_WIDTH, height: SHOW_EDGE_HEIGHT,
+    signal, fromCopy: true, unasked }, (_at, rgb) => { parts.push(edgeBits(rgb)); return false; }, async () => undefined);
+  if (!parts.length) throw new Error("no frames could be read");
+  const bits = Buffer.concat(parts);
+  await atomicWriteFile(path, bits, `${path}.${randomUUID()}`);
+  ctx.log(`[show-area] ${media.id}: read ${parts.length} frames' edges in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+  return { frames: parts.length, bits };
+}
+
+/** The recording's edges, read now if they never were. One reading per recording runs at a time. `ahead` ends one that nothing has asked for. */
+function edges(ctx: Ctx, media: VideoMedia, ahead?: AbortSignal): Promise<Edges> {
+  const path = edgePath(ctx, media), have = kept.get(path);
   if (have) return Promise.resolve(have);
-  let run = reading.get(media.id);
-  if (!run) {
-    run = (async () => {
-      const path = edgePath(ctx, media), size = edgeBytes();
-      const saved = await readFile(path).catch(() => undefined);
-      if (saved && saved.length >= size && saved.length % size === 0) return { frames: saved.length / size, bits: saved };
-      const file = await sourceFile(ctx, media), started = Date.now(), parts: Uint8Array[] = [];
-      // A reading a running edit asked for: a pause of the project's media work doesn't stop it, the project closing does.
-      await withFrames(ctx, media, file, "show-edges", { start: 0, end: media.duration ?? 0, fps: 1 / SHOW_EDGE_STEP, width: SHOW_EDGE_WIDTH, height: SHOW_EDGE_HEIGHT,
-        signal: ctx.projectSignal(media.projectId), fromCopy: true }, (_at, rgb) => { parts.push(edgeBits(rgb)); return false; }, async () => undefined);
-      if (!parts.length) throw new Error("no frames could be read");
-      const bits = Buffer.concat(parts);
-      await atomicWriteFile(path, bits, `${path}.${randomUUID()}`);
-      ctx.log(`[show-area] ${media.id}: read ${parts.length} frames' edges in ${((Date.now() - started) / 1000).toFixed(1)} s`);
-      return { frames: parts.length, bits };
-    })();
-    reading.set(media.id, run);
-    run.then(found => { failed.delete(media.id); rememberLast(kept, media.id, found, 3); }, error => {
-      failed.set(media.id, errorMessage(error));
-      if (!ctx.projectSignal(media.projectId).aborted) ctx.log(`[show-area] ${media.id}: its edges couldn’t be read: ${clip(errorMessage(error))}`);
-    })
-      .finally(() => reading.delete(media.id));
+  const running = reading.get(path);
+  if (running) {
+    if (!running.asked) { running.asked = true; pictureLane(ctx).recheck(); }
+    return running.run.catch(error => {
+      if (!running.stop.aborted || ctx.projectSignal(media.projectId).aborted) throw error;
+      return edges(ctx, media);
+    });
   }
+  // One a running edit asked for goes on until the project closes.
+  const stop = ahead ?? ctx.projectSignal(media.projectId);
+  const own = { asked: !ahead, stop }, unasked = ahead ? () => !own.asked : undefined;
+  const run = editorFirst.run(unasked, async () => {
+    try {
+      const found = await readEdges(ctx, media, stop, unasked);
+      failed.delete(path);
+      rememberLast(kept, path, found, 3);
+      return found;
+    } catch (error) {
+      if (!stop.aborted) {
+        failed.set(path, errorMessage(error));
+        ctx.log(`[show-area] ${media.id}: its edges couldn’t be read: ${clip(errorMessage(error))}`);
+      }
+      throw error;
+    } finally { reading.delete(path); }
+  });
+  reading.set(path, Object.assign(own, { run }));
   return run;
+}
+
+/** Reads a recording's edges before anything asks for them (pictureAhead.ts), behind every request and until `signal`. What a request is reading is left to it. */
+export async function readEdgesAhead(ctx: Ctx, media: VideoMedia, signal: AbortSignal): Promise<void> {
+  if (!reading.has(edgePath(ctx, media))) await edges(ctx, media, signal);
 }
 
 function saved(ctx: Ctx, mediaId: string): ShowArea[] {
@@ -102,8 +132,8 @@ export async function showArea(ctx: Ctx, media: VideoMedia, opts: { waitMs: numb
   // A background privacy check can await the actual reading even if the interactive call timed out.
   const found = opts.awaitEdges ? await run : await Promise.race([run, new Promise<undefined>(done => { setTimeout(() => done(undefined), opts.waitMs).unref(); })]);
   if (!found) {
-    const error = failed.get(media.id);
-    return { ...base, done: false, ...(error && !reading.has(media.id) && { error }), areas: areas.map(a => ({ ...a, holds: [] })), unset: [] };
+    const path = edgePath(ctx, media), error = failed.get(path);
+    return { ...base, done: false, ...(error && !reading.has(path) && { error }), areas: areas.map(a => ({ ...a, holds: [] })), unset: [] };
   }
   const size = edgeBytes();
   const assigned = assignAreas(found.frames, duration, areas, (frame, area) => sideFits(found.bits.subarray(frame * size, (frame + 1) * size), area),

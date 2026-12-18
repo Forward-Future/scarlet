@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { findBoxes, letterClasses, lineBatches, readLetters, type ScreenLine } from "../transcribe/screenTextModel.js";
 import { iou } from "../transcribe/faceModel.js";
-import { joinSpans, pictureChanged, sameLine, screenTextMatches, spansFromFrames, type ScreenTextSpan } from "./screenText.js";
+import { joinSpans, lineReaders, pictureChanged, sameLine, screenTextMatches, spansFromFrames, type ScreenTextSpan } from "./screenText.js";
 import { pictureGrid } from "./pictureReading.js";
 
 const line = (text: string, box: ScreenLine["box"], confidence = 0.95): ScreenLine => ({ text, confidence, box });
@@ -15,6 +15,20 @@ it("preserves the shape of long page lines without growing the largest reader ba
   expect(lines.filter(l => l.width === 2633)).toHaveLength(16);
   expect(batches[0]!.map(l => l.width)).toEqual([120, 192]);
   for (const batch of batches) expect(batch.length * Math.max(...batch.map(l => l.width))).toBeLessThanOrEqual(16 * 1600);
+});
+
+it("reads several batches at once only on a computer with cores and memory to spare, and never beside the editor", () => {
+  const GB = 1024 ** 3, studio = { cores: 28, available: 60 * GB, editorActive: false, system: "darwin" };
+  expect(lineReaders(studio)).toBe(4);
+  expect(lineReaders({ ...studio, cores: 16 })).toBe(2);
+  expect(lineReaders({ ...studio, cores: 14 })).toBe(1);
+  // Memory that is short now counts, however much the computer has.
+  expect(lineReaders({ ...studio, available: 12 * GB })).toBe(2);
+  expect(lineReaders({ ...studio, available: 6 * GB })).toBe(1);
+  expect(lineReaders({ ...studio, editorActive: true })).toBe(1);
+  // Windows runs these models on the graphics card, which takes one run at a time.
+  expect(lineReaders({ ...studio, system: "win32" })).toBe(1);
+  expect(lineReaders({ ...studio, system: "linux" })).toBe(4);
 });
 
 describe("choosing which frames to read", () => {

@@ -164,6 +164,7 @@ async function runServe(argv: string[]) {
     desktopPid: solo ? process.ppid : undefined,
     headless: headless ? { importDir, exportDir } : undefined,
     prepareSourceProxies: true,
+    readPicturesAhead: true,
     backgroundCheckpoints: true,
     // A server operator must opt in. Do not change the desktop library’s saved reporting preference.
     telemetry: { posthogKey: isSea() && (!headless || process.env.SCARLET_TELEMETRY_ENABLED === "1") ? DEFAULT_POSTHOG_KEY : undefined },

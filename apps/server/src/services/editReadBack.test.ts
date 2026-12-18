@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,10 +10,16 @@ import { EmissionFile } from "../transcribe/emissions.js";
 import { getReadBackProvider, type TranscribeInput, type TranscriptionProvider } from "../transcribe/index.js";
 import { bundledWhisperModel } from "../transcribe/localModel.js";
 import { pcmWavHeader } from "../transcribe/wordAlign.js";
+import { whisperLane } from "./audioWork.js";
 import { proposeChange } from "./changes.js";
+import { editorFirst } from "./editorFirst.js";
 import { compareReadBack, matchWords, readBackJoins, unreadPlaybackReason, type ExpectedWord, type ReadBackSide } from "./editReadBack.js";
+import * as machine from "./machine.js";
 import { emissionStore } from "./recordingAudio.js";
 import { createTask } from "./tasks.js";
+
+// Two Whisper runs at once need a computer with the memory for it, which a test runner may not have.
+vi.mock("node:os", async original => ({ ...await original<typeof import("node:os")>(), totalmem: () => 64 * 1024 ** 3 }));
 
 /** Words read as text, a third of a second each from `at`, as either reading gives them. */
 const said = (text: string, at = 0) => text.split(" ").map((t, i) => ({ text: t, start: at + i * .3, end: at + i * .3 + .25 }));
@@ -28,6 +34,7 @@ describe("reading the finished edit back", () => {
   const dirs: string[] = [];
   const apps: ScarletApp[] = [];
   afterEach(async () => {
+    vi.restoreAllMocks();
     while (apps.length) await apps.pop()!.ctx.close();
     while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
   });
@@ -171,6 +178,132 @@ describe("reading the finished edit back", () => {
     const cached = await readBackJoins(ctx, fullProject, [[j0Out, j0In], [j1Out, j1In]], expected, new AbortController().signal, { provider: mockProvider });
     expect(callIdx).toBe(3);
     expect(cached.joins).toHaveLength(1);
+  });
+
+  /**
+   * Fifteen joins of a recording that says another word each second, and a Whisper that hears which second it is played,
+   * on a computer with memory to spare and nothing playing.
+   */
+  function fifteenJoins(hear: (signal: AbortSignal) => Promise<void>) {
+    vi.spyOn(machine, "availableMemory").mockReturnValue(32 * 1024 ** 3);
+    vi.spyOn(editorFirst, "editorActive").mockReturnValue(false);
+    const { app } = setupApp();
+    const { ctx } = app;
+    const { id } = ctx.repos.projects.insert(createProject("ReadBackPair"));
+    ctx.paths.ensureProject(id);
+    // Two readings of one word can differ by a letter or two, so no two of these are close.
+    const word = (second: number) => String.fromCharCode(97 + second % 26).repeat(3) + String.fromCharCode(97 + Math.floor(second / 26)).repeat(3);
+    const pcm = new Int16Array(100 * SAMPLE_RATE).map((_, i) => (Math.floor(i / SAMPLE_RATE) + 1) * 100);
+    writeFileSync(join(ctx.paths.media(id), "mic.wav"), Buffer.concat([pcmWavHeader(pcm.byteLength), Buffer.from(pcm.buffer)]));
+    ctx.repos.projects.putMedia(id, { id: "mic", name: "mic.wav", path: "mic.wav", kind: "audio", hasAudio: true, duration: 100, hash: id }, "ready");
+    const joins = Array.from({ length: 15 }, (_, i): [ReadBackSide, ReadBackSide] => [
+      { mediaId: "mic", clipId: `o${i}`, trackId: "a1", timelineStart: i * 10, timelineEnd: i * 10 + 3, source: { start: i * 6, end: i * 6 + 3 } },
+      { mediaId: "mic", clipId: `i${i}`, trackId: "a1", timelineStart: i * 10 + 3, timelineEnd: i * 10 + 6, source: { start: i * 6 + 4, end: i * 6 + 7 } },
+    ]);
+    const expected = joins.flatMap(sides => sides.flatMap(side => [0, 1, 2].map((n): ExpectedWord =>
+      ({ said: word(side.source.start + n), start: side.timelineStart + n + .2, end: side.timelineStart + n + .8, clip: side.clipId }))));
+    const heard = { calls: 0, now: 0, most: 0 };
+    const provider: TranscriptionProvider = {
+      name: "whispercpp", localModel: "whispercpp", modelLabel: id, separateWhisperLane: true,
+      async transcribe({ path, signal }) {
+        heard.calls++;
+        heard.most = Math.max(heard.most, ++heard.now);
+        const file = readFileSync(path), words: Array<{ text: string; start: number; end: number }> = [];
+        try { await hear(signal!); } finally { heard.now--; }
+        for (let t = 0; 44 + (t + .5) * SAMPLE_RATE * 2 < file.length; t++) {
+          const second = Math.round(file.readInt16LE(44 + (t + .5) * SAMPLE_RATE * 2) / 100) - 1;
+          if (second >= 0) words.push({ text: word(second), start: t + .2, end: t + .8 });
+        }
+        return { segments: [{ id: "s", start: 0, end: 30, text: "", words }] };
+      },
+    };
+    const read = (signal = new AbortController().signal, budgetMs?: number) => readBackJoins(ctx, ctx.repos.projects.get(id)!, joins, expected, signal, { provider, budgetMs });
+    return { ctx, heard, read };
+  }
+
+  it("listens to two batches of joins at once where there is room for a second Whisper, and gives each join its own words", async () => {
+    const both = Promise.withResolvers<void>();
+    const { heard, read } = fifteenJoins(async () => {
+      if (heard.now === 2) both.resolve();
+      await Promise.race([both.promise, new Promise(resolve => setTimeout(resolve, 300))]);
+    });
+    // Five batches of three. A join given another's words would be read again on its own.
+    expect(await read()).toEqual({ joins: [], read: 15, unread: [] });
+    expect(heard).toEqual({ calls: 5, now: 0, most: 2 });
+  });
+
+  it("listens to one batch at a time while a transcript has the other Whisper", async () => {
+    const { ctx, heard, read } = fifteenJoins(() => new Promise(resolve => setTimeout(resolve, 20)));
+    const transcript = Promise.withResolvers<void>();
+    const running = whisperLane(ctx, true).run({ mediaId: "other", kind: "transcript" }, undefined, () => transcript.promise);
+    try {
+      expect(await read()).toEqual({ joins: [], read: 15, unread: [] });
+      expect(heard).toEqual({ calls: 5, now: 0, most: 1 });
+    } finally {
+      transcript.resolve();
+      await running;
+    }
+  });
+
+  it("never waits for a transcript that takes the other Whisper while a batch for it is being laid out", async () => {
+    const { ctx, heard, read } = fifteenJoins(async () => {});
+    const reading = read(), transcript = Promise.withResolvers<void>();
+    const running = whisperLane(ctx, true).run({ mediaId: "other", kind: "transcript" }, undefined, () => transcript.promise);
+    try {
+      expect(await Promise.race([reading, new Promise(resolve => setTimeout(resolve, 5_000, "waiting for the transcript"))]))
+        .toEqual({ joins: [], read: 15, unread: [] });
+      expect(heard).toEqual({ calls: 5, now: 0, most: 1 });
+    } finally {
+      transcript.resolve();
+      await running;
+    }
+  });
+
+  it.each([
+    ["the editor is playing", () => { vi.spyOn(editorFirst, "editorActive").mockReturnValue(true); }],
+    ["there is no memory free for a second model", () => { vi.spyOn(machine, "availableMemory").mockReturnValue(3 * 1024 ** 3); }],
+    ["how much memory is free isn't known", () => { vi.spyOn(machine, "availableMemory").mockReturnValue(undefined); }],
+  ])("listens to one batch at a time while %s", async (_, now) => {
+    const { heard, read } = fifteenJoins(() => new Promise(resolve => setTimeout(resolve, 20)));
+    now();
+    expect(await read()).toEqual({ joins: [], read: 15, unread: [] });
+    expect(heard).toEqual({ calls: 5, now: 0, most: 1 });
+  });
+
+  it("starts no batch on either once its time is up", async () => {
+    const both = Promise.withResolvers<void>();
+    const { heard, read } = fifteenJoins(async () => {
+      if (heard.now === 2) both.resolve();
+      await both.promise;
+      await new Promise(resolve => setTimeout(resolve, 60));
+    });
+    const { read: joins, unread } = await read(undefined, 50);
+    expect(heard).toEqual({ calls: 2, now: 0, most: 2 });
+    expect([joins, unread.length]).toEqual([6, 9]);
+    expect(new Set(unread.map(join => join.reason))).toEqual(new Set(["time-cap"]));
+  });
+
+  it("stops both when one batch can't be heard or the check is stopped, and says why", async () => {
+    let calls = 0;
+    const other = Promise.withResolvers<void>();
+    const failing = fifteenJoins(async signal => {
+      if (++calls === 1) {
+        await other.promise;
+        throw new Error("Whisper stopped.");
+      }
+      // Whisper reads on until it is told to stop.
+      other.resolve();
+      await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+    });
+    const failed = await failing.read();
+    expect(failing.heard).toMatchObject({ calls: 2, now: 0 });
+    expect(failed).toMatchObject({ joins: [], read: 0 });
+    expect(unreadPlaybackReason(failed.unread)).toBe("The edit couldn't be read back: Whisper stopped.");
+
+    const stop = new AbortController();
+    const stopped = fifteenJoins(async () => { stop.abort(new Error("The request was stopped.")); });
+    await expect(stopped.read(stop.signal)).rejects.toThrow("The request was stopped.");
+    expect(stopped.heard.calls).toBeLessThanOrEqual(2);
   });
 
   it("prefers bundled whisper-cli over CrisperWhisper for read-back when bundled weights are already on disk", async () => {

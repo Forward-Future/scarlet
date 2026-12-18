@@ -1,8 +1,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { applyOps, createProject, isSettled, timelineFromKeepRanges, type Author } from "@scarlet/timeline";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { applyOps, createProject, isSettled, Timeline, timelineFromKeepRanges, type Author, type MediaClip } from "@scarlet/timeline";
 import { openDb, type Db } from "../db.js";
 import { ensureLookupIndexes } from "../dbMigrations.js";
 import { createApp } from "../app.js";
@@ -217,6 +217,44 @@ it("gives every reader of a history the same version, and anyone who asks for a 
   expect(next.tracks[0]!.clips.filter(clip => !first.tracks[0]!.clips.includes(clip)).map(clip => clip.id)).toEqual([next.tracks[0]!.clips[2]!.id]);
   expect(next).toEqual(repos.versions.get(id, "v2")!.timeline);
   for (const project of [other, id]) expect(sharedVersions(repos.versions, project)("v0")).toEqual(repos.versions.get(project, "v0")!.timeline);
+});
+
+it("reads a history's versions as each read alone, and checks only what a save changed", () => {
+  const { id } = repos.projects.insert(createProject("Interview"));
+  let timeline = Timeline.parse(timelineFromKeepRanges(id, "med_a", Array.from({ length: 60 }, (_, i) => ({ start: i * 10, end: i * 10 + 8 }))));
+  const versions = Array.from({ length: 12 }, (_, i) => `v${i}`);
+  for (const [i, version] of versions.entries()) {
+    // Each cut moves every clip after it.
+    if (i) timeline = Timeline.parse(applyOps(timeline, [{ op: "rippleDelete", start: i * 30, end: i * 30 + 1 }]));
+    repos.versions.insert({ version, projectId: id, parent: i ? `v${i - 1}` : null, changeId: null, createdAt: `2030-01-01T00:00:${String(i).padStart(2, "0")}.000Z`,
+      timeline: { ...timeline, version, parent: i ? `v${i - 1}` : null } });
+  }
+  // One an earlier build saved: without a field this one fills in, and with one it takes out.
+  const old = JSON.parse(repos.versions.timelineJson(id, "v5")!) as Timeline & { extra?: string };
+  for (const clip of old.tracks[0]!.clips as Partial<MediaClip>[]) delete clip.speed;
+  old.extra = "old";
+  db.prepare("UPDATE timeline_versions SET json = ? WHERE project_id = ? AND version = 'v5'").run(JSON.stringify(old), id);
+
+  const find = (store: Repos["versions"], version: string) =>
+    ({ row: store.get(id, version), text: store.timelineJson(id, version), size: store.cachedSize(id, version) });
+  const alone = new Map(versions.map(version => [version, find(createRepos(db).versions, version)]));
+  for (const order of [versions, versions.toReversed()]) {
+    const { versions: store } = createRepos(db), read = sharedVersions(store, id);
+    const checks = vi.spyOn(Timeline, "safeParse");
+    onTestFinished(() => checks.mockRestore());
+    for (const version of order) expect(JSON.stringify(read(version))).toBe(alone.get(version)!.text);
+    const checked = checks.mock.calls.map(([saved]) => (saved as Timeline).tracks.reduce((n, track) => n + track.clips.length, 0));
+    checks.mockRestore();
+    expect(checked[0]).toBeGreaterThanOrEqual(60);
+    // The old one is checked whole, and so is what the next one read has from it: its own check changed those clips.
+    expect(checked.filter(n => n > 3)).toHaveLength(3);
+    // Everyone else then finds each version as if it had been read alone, with nothing left to check.
+    const parse = vi.spyOn(Timeline, "parse");
+    onTestFinished(() => parse.mockRestore());
+    for (const version of versions) expect(find(store, version)).toEqual(alone.get(version));
+    expect(parse).not.toHaveBeenCalled();
+    parse.mockRestore();
+  }
 });
 
 it("never shares a version that was rolled back, purged or taken away by another engine", () => {
