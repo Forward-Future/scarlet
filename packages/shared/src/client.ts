@@ -30,6 +30,8 @@ import type { RecordTaskUsageRequest, UsageGroupBy, UsageResponse } from "./usag
 import type { GraphicRenderPending, GraphicRenderResponse, SaveStyleGuideRequest } from "./graphics.js";
 import type { ImportKitRequest, ImportKitResult, KitChoices, KitImport, KitPlan, KitPreference, UndoKitImportRequest } from "./kits.js";
 import type { Skill, SkillVersion, SkillTextEditRequest, EditSkillRequest, SettleSkillConflictRequest, UpsertSkillRequest } from "./skills.js";
+import type { UnreadGuide } from "./skillCommands.js";
+import type { WordFixFound } from "./transcriptFix.js";
 import type {
   ActiveStyleGuide,
   CreateStyleGuideRequest,
@@ -389,9 +391,9 @@ export class ScarletClient extends ClientTransport {
     return this.get<MusicReading>(withQuery(`/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}/music-beats`, range));
   }
   /** Correct a word or phrase in the project's transcripts (all of them, or `mediaIds`), keeping word times. */
-  fixTranscriptWords(projectId: string, body: { find: string; replace: string; mediaIds?: string[]; from?: number; to?: number }) {
+  fixTranscriptWords(projectId: string, body: { find: string; replace: string; mediaIds?: string[]; from?: number; to?: number; addedAt?: number }) {
     return this.post<{ recordings: Array<{ mediaId: string; name: string; count: number; wordsAdded: number;
-      places: Array<{ index: number; start: number; end: number; before: string; after: string }> } | { mediaId: string; name: string; skipped: string }> }>(
+      places: Array<{ index: number; start: number; end: number; before: string; after: string }>; already?: WordFixFound[]; apart?: WordFixFound[] } | { mediaId: string; name: string; skipped: string }> }>(
       `/projects/${encodeURIComponent(projectId)}/transcripts/fix`, body);
   }
   /** Repeated lines in one recording with a take inside from–to (source seconds). */
@@ -851,6 +853,10 @@ export class ScarletClient extends ClientTransport {
   // Skills
   skills(q: { projectId?: string; taskId?: string; view?: "prompt" | "assistant" } = {}) {
     return this.get<{ skills: Skill[] }>(withQuery("/skills", q));
+  }
+  /** The guides in the editor's library that this request's prompt doesn't carry in full, with what each is to be read before. */
+  unreadGuides(taskId: string) {
+    return this.withResource("tasks", taskId, path => this.get<{ guides: UnreadGuide[] }>(path + "/unread-guides"));
   }
 
   // Transitions: global imported custom video packs shared across all projects

@@ -12,10 +12,11 @@ import { claimTask } from "../services/taskQueue.js";
 
 // The readings and runs behind these routes spawn FFmpeg, native models or other agents: the test says what they answer.
 const engine = vi.hoisted(() => ({
-  readPreviewSync: vi.fn(), screenMotion: vi.fn(), pictureCuts: vi.fn(), faces: vi.fn(), screenText: vi.fn(), lipSync: vi.fn(), mouthActivity: vi.fn(),
+  readPreviewSync: vi.fn(), clickSync: vi.fn(), screenMotion: vi.fn(), pictureCuts: vi.fn(), faces: vi.fn(), screenText: vi.fn(), lipSync: vi.fn(), mouthActivity: vi.fn(),
   showArea: vi.fn(), editShowAreas: vi.fn(), askAreas: vi.fn(), listenFor: vi.fn(), handOff: vi.fn(),
 }));
 vi.mock("../services/readPreviewSync.js", () => ({ readPreviewSync: engine.readPreviewSync }));
+vi.mock("../services/clickSync.js", () => ({ clickSync: engine.clickSync }));
 vi.mock("../services/screenMotion.js", async real => ({ ...await real<object>(), screenMotion: engine.screenMotion }));
 vi.mock("../services/pictureCuts.js", async real => ({ ...await real<object>(), pictureCuts: engine.pictureCuts }));
 vi.mock("../services/faces.js", async real => ({ ...await real<object>(), faces: engine.faces }));
@@ -85,6 +86,24 @@ it("compares two videos from this project in order and leaves inconclusive previ
   expect((await get(path + "outside")).status).toBe(404);
   expect((await get("/media/outside/preview-sync/clip")).status).toBe(404);
   expect(engine.readPreviewSync).toHaveBeenCalledTimes(2);
+});
+
+it("lines a screen up with a recording that has sound, waiting as long as asked", async () => {
+  const path = "/media/voice/click-sync/";
+  const found = { match: { offset: 1.4, uncertainty: 0.06, moments: 90, heard: 40, usual: 9, examples: [] }, moments: 120, readSeconds: 600, ofSeconds: 600, done: true };
+  engine.clickSync.mockResolvedValue(found);
+  expect((await get(path + "mute")).body).toEqual(found);
+  expect((await get(path + "clip?wait=5")).body).toEqual(found);
+  expect((await get(path + "clip?wait=9000")).body).toEqual(found);
+  expect(engine.clickSync.mock.calls.map(([ctx, heard, screen, opts]) => [ctx === workspace.ctx, heard.id, screen.id, opts.waitMs])).toEqual([
+    [true, "voice", "mute", 60_000], [true, "voice", "clip", 5000], [true, "voice", "clip", 240_000]]);
+  // Itself, a recording without a picture for a screen, one without sound to hear, one that isn't here, a wait that isn't a number.
+  expect((await get("/media/clip/click-sync/clip")).status).toBe(400);
+  expect((await get("/media/clip/click-sync/voice")).status).toBe(400);
+  expect((await get("/media/mute/click-sync/clip")).status).toBe(400);
+  expect((await get(path + "nowhere")).status).toBe(404);
+  expect((await get(path + "clip?wait=soon")).status).toBe(400);
+  expect(engine.clickSync).toHaveBeenCalledTimes(3);
 });
 
 /** A request at work, claimed by its host, and the headers its run sends. */

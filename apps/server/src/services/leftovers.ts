@@ -140,7 +140,7 @@ export async function sweepLeftovers(ctx: Ctx, now = Date.now()): Promise<number
     await sweep(ctx.paths.waveforms(id), name =>
       name.endsWith(".part")
       || /^(?:speakers|loudness|sound-levels)-.*\.tmp$/.test(name)
-      || /\.(?:screen-text|faces|picture-cuts|screen-motion)\.json\.[0-9a-f-]{36}\.tmp$/.test(name));
+      || /\.(?:screen-text|faces|picture-cuts|screen-motion|screen-moments)\.json\.[0-9a-f-]{36}\.tmp$/.test(name));
   }
   if (removed) ctx.log(`[storage] removed ${removed} leftover working ${removed === 1 ? "file" : "files"} from an earlier session`);
   return removed;

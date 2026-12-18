@@ -15,7 +15,8 @@
 import { z } from "zod/v3";
 import { parseColor } from "./color.js";
 
-export const RenderColor = z.string().refine((value) => !!parseColor(value), "invalid render color");
+export const RenderColor = z.string().refine((value) => !!parseColor(value),
+  "invalid render color: give #RRGGBB, #RRGGBBAA with the opacity last (#000000B3 is black at 70%), or a color name");
 
 export const Id = z.string().min(1);
 

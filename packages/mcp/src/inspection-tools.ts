@@ -12,6 +12,7 @@ import {
   ScarletApiError,
   SheetOptions,
   SheetRequest,
+  SOUND_PICTURE_SECONDS,
   SoundPictureOptions,
   SOURCE_AUDIO_IN_RESULT,
   SOURCE_AUDIO_MOST,
@@ -43,7 +44,7 @@ import { json, notePreparing, text, type ToolRegistrar, type ToolResult } from "
 
 /** Frames one contact sheet holds (`SheetOptions.count`). */
 const SHEET_MOST = 12;
-/** The most frames of the edit one call draws: a longer list is shown in part, with the rest to ask for. */
+/** The most frames one call draws, of the edit or of a recording: a longer list is shown in part, with the rest to ask for. */
 const FRAMES_AT_ONCE = 6;
 
 const AFTER_WATCH = "Fix real problems within the request and verify the result. Use edit_flag for a decision about an existing edit. Reserve a todo for a decision, file or permission only the editor can supply.";
@@ -733,11 +734,14 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     });
 
   /** One recording's sound picture over a passage: its layout, the picture, and the audio for a model that can hear. */
-  async function soundPicture(mediaId: string, from: number, to: number, remove: Array<{ start: number; end: number }> | undefined, voice: z.infer<typeof SourceAudioOptions.voice>): Promise<ToolResult["content"]> {
+  async function soundPicture(mediaId: string, from: number, asked: number, remove: Array<{ start: number; end: number }> | undefined, voice: z.infer<typeof SourceAudioOptions.voice>): Promise<ToolResult["content"]> {
+    // A longer passage is answered with as much as one picture holds, and told so: two passes asked for 15.5 and 18 s and were refused (2026-12-15).
+    const to = asked - from > SOUND_PICTURE_SECONDS + 1e-6 ? Math.floor((from + SOUND_PICTURE_SECONDS) * 1000) / 1000 : asked;
+    if (to < asked) remove = remove?.filter(r => r.start < to).map(r => ({ start: r.start, end: Math.min(r.end, to) }));
     const words = (await transcriptWords(mediaId).catch(withoutOnce(`failed to read the words of ${mediaId} for a sound picture`, null)))
       ?.filter(w => w.end > from && w.start < to && w.text.trim()).map(w => ({ text: w.text.trim(), start: w.start, end: w.end }));
-    const { jpeg, layout } = await client.soundPicture(projectId, { mediaId, from, to, ...(remove && { remove }), ...(voice && { voice }), ...(words && { words }) });
-    const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify({ mediaId, from, to, ...layout }) }, { type: "image", mimeType: "image/jpeg", data: jpeg }];
+    const { jpeg, layout } = await client.soundPicture(projectId, { mediaId, from, to, ...(remove?.length && { remove }), ...(voice && { voice }), ...(words && { words }) });
+    const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify({ mediaId, from, to, ...(to < asked && { rest: `One picture holds ${SOUND_PICTURE_SECONDS} s: ask from ${to} for the rest.` }), ...layout }) }, { type: "image", mimeType: "image/jpeg", data: jpeg }];
     // A model that can hear gets the passage itself with the picture, without asking twice.
     if (listen && to - from <= listen.most) {
       const passage = await heard(mediaId, from, to, voice).catch(withoutOnce(`failed to read the audio of ${mediaId} for a sound picture`, null));
@@ -892,13 +896,14 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   const canSaveFrames = Boolean(caps.files && writeArtifact);
   tool(
     "media_frame",
-    "Look at a single video frame: the one on screen at `t`, which started at or before it. `t` is seconds into the SOURCE media (not the timeline; use timeline_at to map a timeline time to a source time). `width` is the picture's width in pixels: 640 by default when inspecting, up to 8192 for full-resolution screen recordings (1280 to 1920 for reading panes, controls and text). `area` looks closer at one part of the picture. `grid` draws lines at round percents of the source picture, each labelled at the top and left edges, so an area can be named as [left, top, right, bottom] in percent: the units of screen_text's boxes and of timeline_framing." +
+    "Look at a video frame: the one on screen at `t`, which started at or before it. `times` shows several in one call, such as where a page stops scrolling. Both are seconds into the SOURCE media (not the timeline; use timeline_at to map a timeline time to a source time). `width` is the picture's width in pixels: 640 by default when inspecting, up to 8192 for full-resolution screen recordings (1280 to 1920 for reading panes, controls and text). `area` looks closer at one part of the picture. `grid` draws lines at round percents of the source picture, each labelled at the top and left edges, so an area can be named as [left, top, right, bottom] in percent: the units of screen_text's boxes and of timeline_framing." +
       (canSaveFrames
         ? " Pass `path` (e.g. `shots/post.png`) to save the frame directly to your task artifact directory at full native source resolution as a lossless PNG (cropped to `area` if given, never downscaled — `width` only sizes the inline preview image returned here), ready for `graphic_render`, `asset_add`, or local editing — never copy or base64-encode a frame through the shell."
         : ""),
     {
       mediaId: z.string().describe("Media asset id"),
-      t: z.number().min(0).describe("Source time in seconds"),
+      t: z.number().min(0).optional().describe("Source time in seconds"),
+      times: z.array(z.number().min(0)).min(1).optional().describe(`Instead of t: several source times, up to ${FRAMES_AT_ONCE} at once, each its own picture at the same width and area`),
       width: z.number().int().min(64).max(8192).optional().describe("Preview width in pixels (default 640 when inspecting, capped at 1280 when paired with `path`; saved files with `path` always keep full native resolution)"),
       area: percentBox.optional()
         .describe("Only this part of the picture: [left, top, right, bottom] in percent of it"),
@@ -906,8 +911,11 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       ...(canSaveFrames ? { path: z.string().trim().min(1).optional().describe("Save the full-resolution frame to this path in the task artifact directory (lossless PNG by default)") } : {}),
     },
     async (args) => {
-      const { mediaId, t, width, area, grid } = args;
+      const { mediaId, times, width, area, grid } = args;
       const savePath = canSaveFrames ? (args as { path?: string }).path : undefined;
+      if ((args.t === undefined) === (times === undefined)) throw new Error("Give t for one frame, or times for several.");
+      if (savePath && times && times.length > 1) throw new Error("path saves one frame: give its t, and look at the others in a call without path.");
+      const moments = times?.slice(0, FRAMES_AT_ONCE) ?? [args.t!], rest = times?.slice(FRAMES_AT_ONCE) ?? [], t = moments[0]!;
       if (area && !(area[2]! - area[0]! >= 1 && area[3]! - area[1]! >= 1)) throw new Error("area is [left, top, right, bottom] in percent, at least 1 percent each way.");
       if (savePath) {
         const format = /\.jpe?g$/i.test(savePath) ? "jpeg" as const : "png" as const;
@@ -945,12 +953,12 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         return { content };
       }
       const w = width ?? 640;
-      const { data, mimeType } = await sourceFrame(mediaId, t, w, area, grid);
-      sawFrame(mediaId, t, w, area);
+      const frames = await Promise.all(moments.map(at => sourceFrame(mediaId, at, w, area, grid)));
+      for (const at of moments) sawFrame(mediaId, at, w, area);
       return {
         content: [
-          { type: "text", text: `Frame of ${mediaId} on screen at ${t.toFixed(3)} s (${w}px wide${area ? `, ${area[0]}–${area[2]}% across and ${area[1]}–${area[3]}% down` : ""}${grid ? ", lines in percent of the whole picture" : ""}).` },
-          { type: "image", data, mimeType },
+          { type: "text", text: `${moments.length > 1 ? "Frames" : "Frame"} of ${mediaId} on screen at ${moments.map(at => `${at.toFixed(3)} s`).join(", ")} (${w}px wide${area ? `, ${area[0]}–${area[2]}% across and ${area[1]}–${area[3]}% down` : ""}${grid ? ", lines in percent of the whole picture" : ""})${moments.length > 1 ? ", in that order" : ""}.${rest.length ? ` Not shown, to ask for next: ${rest.join(", ")} s.` : ""}` },
+          ...frames.map(({ data, mimeType }) => ({ type: "image" as const, data, mimeType })),
         ],
       };
     },

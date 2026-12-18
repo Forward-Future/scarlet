@@ -1,4 +1,4 @@
-import { editFlagGroup, namedTimelineEdits, threadTimeline, unlistedTodoMarkers, type FlagEditRequest, type KeepEditsRequest, type KeptEdit, type RepeatAuditResult, type Task, type ThreadEdit, type UnkeepEditsRequest } from "@scarlet/shared";
+import { editFlagGroup, matchesEdit, namedTimelineEdits, reviewGroupKey, settledUntil, threadTimeline, unlistedTodoMarkers, type FlagEditRequest, type KeepEditsRequest, type KeptEdit, type RepeatAuditResult, type Task, type ThreadEdit, type UnkeepEditsRequest } from "@scarlet/shared";
 import { timelineDuration, type Change, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../../context.js";
 import { now } from "../../db.js";
@@ -8,7 +8,7 @@ import { resolveBranchHeader } from "../branches.js";
 import { runRoot } from "../runAttempts.js";
 import { projectedRows, type ReviewProjection } from "../reviewProjection.js";
 import { reviewTimelines } from "../timeline.js";
-import { saveChange } from "./common.js";
+import { saveChange, threadOf } from "./common.js";
 
 function groupEditsByChange<T extends { changeId: string }>(ctx: Ctx, projectId: string, edits: readonly T[]): Array<{ change: Change; edits: T[] }> {
   const byChange = new Map<string, T[]>();
@@ -170,7 +170,12 @@ function applyFlag(ctx: Ctx, projectId: string, task: Task, body: FlagEditReques
   let found: (typeof edits)[number] | undefined;
   let alsoThere: (typeof edits) = [];
   if (body.changeId !== undefined) {
-    found = edits.find(e => e.edit.changeId === body.changeId && e.edit.spot === body.spot);
+    const ref = { changeId: body.changeId, spot: body.spot! }, is = (r: { changeId: string; spot: number }) => r.changeId === ref.changeId && r.spot === ref.spot;
+    found = edits.find(e => is(e.edit));
+    // Saves of one review group are one edit to the editor, listed by its first. A part of it carries its own doubt, and
+    // the whole shows it. Told only that the part wasn't found, one run listed all 112 edits five times to place a doubt (2026-12-16).
+    const holder = found ?? edits.find(e => matchesEdit(e.edit, ref));
+    if (!found && holder?.edit.decision?.members.some(is)) found = { ...holder, edit: { ...holder.edit, ...ref } };
     if (!found) {
       // A cold-open request flagged each of its three options here, which still waited for the editor, and was told
       // only that nothing was found (2026-11-15). An option carries its doubt from when it is saved.
@@ -182,7 +187,8 @@ function applyFlag(ctx: Ctx, projectId: string, task: Task, body: FlagEditReques
           ? "Its staged cuts are the editor's calls: a doubt about one goes in the reason you save it with (dialogue_revise_cut or dialogue_review_save), which the editor reads on its card."
           : "Give the doubt as the edit's check when you save it with timeline_propose, and withdraw this one there."));
       }
-      throw notFound(`edit ${body.spot} of change ${body.changeId} on the working cut`);
+      throw notFound(`edit ${body.spot} of change ${body.changeId} on the working cut`,
+        holder && `It is now edit ${holder.edit.spot} of ${holder.edit.changeId}, ${quote(holder.edit.label)}: flag that one if the doubt still holds.`);
     }
   } else {
     const { start, end } = body.range!;
@@ -283,13 +289,20 @@ export type OpenFlag = NonNullable<RepeatAuditResult["openFlags"]>[number];
 export function openFlagsOf(ctx: Ctx, projectId: string, task: Task, changes: readonly Change[] = ctx.repos.changes.select("project_id = ?", [projectId])): OpenFlag[] {
   const sameRun = ofRun(ctx, task);
   const open: OpenFlag[] = [];
+  const settled = new Map<string, string>();
+  for (const change of changes) {
+    const key = change.kept && change.threadId === threadOf(task) ? reviewGroupKey(change) : undefined;
+    if (key) settled.set(key, settledUntil([{ change }], settled.get(key)));
+  }
   for (const change of changes) {
     if (change.state !== "approved" || !change.flags?.length) continue;
+    const until = settled.get(reviewGroupKey(change) ?? "") ?? "";
     for (const spot of new Set(change.flags.map(f => f.spot))) {
       const group = editFlagGroup(change, spot, sameRun);
       if (group.kept) continue;
       const label = change.timelineEdits?.[spot]?.label ?? change.cutReasons?.[spot]?.summary;
       for (const flag of group.flags) {
+        if (flag.at <= until) continue;
         open.push({ changeId: change.id, spot, check: flag.check, ...(label && { label }), ...(flag.location && { location: flag.location }) });
       }
     }

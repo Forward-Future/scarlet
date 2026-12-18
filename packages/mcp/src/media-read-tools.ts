@@ -39,10 +39,11 @@ export interface MediaReadToolsDeps {
   task?: Task;
   session: MediaSession;
   errors: SessionErrorHelpers;
+  waitLeft(margin: number, most?: number): number;
 }
 
 export function registerMediaReadTools(deps: MediaReadToolsDeps) {
-  const { tool, client, projectId, caps, task, session, errors } = deps;
+  const { tool, client, projectId, caps, task, session, errors, waitLeft } = deps;
   const {
     getProject,
     readPrepared,
@@ -50,6 +51,7 @@ export function registerMediaReadTools(deps: MediaReadToolsDeps) {
     transcriptWords,
     settledThrough,
     showWords,
+    wordsFixed,
     latestShownSnapshot,
     snapshotOf,
     showSnapshot,
@@ -258,8 +260,9 @@ export function registerMediaReadTools(deps: MediaReadToolsDeps) {
   tool(
     "transcript_fix",
     "Correct how a word or phrase is written in the project's transcripts, keeping word times: in every recording, or in mediaIds; from/to (source seconds, with one mediaId) limit it to a stretch. " +
-      "`find` is matched as transcript_search's exact search reads words, case and punctuation aside, and a possessive 's after it stays; `replace` is written as given, keeping each word's punctuation and a capital at the start of a sentence. " +
+      "`find` is matched as transcript_search's exact search reads words, case and punctuation aside, and a possessive 's after it stays; `replace` is written as given, keeping each word's punctuation where it has none of its own and a capital at the start of a sentence. " +
       "Where replace has as many words as find, each word keeps its time; otherwise the new words share the old ones' time and every word index after them moves, so read again before naming those words. " +
+      "To write in words that were said and left out, such as a false start, find the words before them, add theirs after those in replace, and give `addedAt`, the second they start: only the place that holds it is changed, and a cut beside them falls where they were said. " +
       "The fix stays with each transcript: a transcription made again, or its words placed again, reads the same, and transcript reads, searches, captions_generate and screen_reading use it from now on. " +
       "Captions already on the timeline keep their text (the result counts those that still read `find`), and dialogue_scan pages are their own reading of the sound. " +
       "Returns each recording's count of places, and each place's word index before the fix, source seconds and its words before and after.",
@@ -269,27 +272,34 @@ export function registerMediaReadTools(deps: MediaReadToolsDeps) {
       mediaIds: RecordingList.optional().describe("Only these recordings. Default: every recording in the project"),
       from: z.number().min(0).optional().describe("Start of the stretch to fix, source seconds of the one recording in mediaIds"),
       to: z.number().min(0).optional().describe("End of the stretch to fix, source seconds of the one recording in mediaIds"),
+      addedAt: z.number().min(0).optional().describe("Source second where the missing words replace adds after find's start, in find's own time or the gap after it, as sound_picture or hearing it shows. Without it, words added share find's time by length, everywhere it is said"),
     },
-    async ({ find, replace, mediaIds, from, to }) => {
-      const { recordings } = await client.fixTranscriptWords(projectId, { find, replace, mediaIds, from, to });
+    async ({ find, replace, mediaIds, from, to, addedAt }) => {
+      const { recordings } = await client.fixTranscriptWords(projectId, { find, replace, mediaIds, from, to, addedAt });
       // The words this session read are the ones before the fix: read them again, so word references name the fixed words.
       const changed = recordings.filter(r => "count" in r && r.count > 0);
       await Promise.all(changed.map(async r => {
         const words = await cacheTranscriptWords(r.mediaId, await getTranscript(r.mediaId, { granularity: "word" }, false));
-        showWords(r.mediaId, words);
+        if (words && "places" in r) wordsFixed(r.mediaId, words, r.places, r.wordsAdded !== 0);
       }));
       const wanted = find.split(/\s+/).map(normalizeTranscriptToken).filter(Boolean).join(" ");
       const timeline = await session.headTimelineOrNull().catch(withoutOnce("failed to read the timeline to count the captions that still read it", null));
       const captions = (timeline?.tracks ?? []).flatMap(t => t.clips).filter(c => c.kind === "caption" &&
         ` ${c.text.split(/\s+/).map(normalizeTranscriptToken).filter(Boolean).join(" ")} `.includes(` ${wanted} `)).length;
       const total = changed.reduce((n, r) => n + ("count" in r ? r.count : 0), 0);
+      const made = recordings.flatMap(r => "count" in r ? r.already ?? [] : []), apart = recordings.flatMap(r => "count" in r ? r.apart ?? [] : []);
+      const first5 = (found: typeof made, at: (p: typeof made[number]) => string) => `${found.slice(0, 5).map(at).join(", ")}${found.length > 5 ? ` and ${found.length - 5} more` : ""}`;
       return json({
         find, replace, places: total,
         recordings: recordings.filter(r => !("count" in r) || r.count > 0).map(r => "count" in r
-          ? { mediaId: r.mediaId, name: r.name, count: r.count, ...(r.wordsAdded && { wordsAdded: r.wordsAdded }),
+          ? { mediaId: r.mediaId, name: r.name, count: r.count,
+            ...(r.wordsAdded && { wordsAdded: r.wordsAdded, next: `Word indices ${r.places.length === 1 ? `after #${r.places[0]!.index + wanted.split(" ").length - 1} moved by ${r.wordsAdded > 0 ? "+" : ""}${r.wordsAdded}` : `from #${r.places[0]!.index} on moved`}: read the passage again before naming words there.` }),
             places: r.places.map(p => ({ index: p.index, start: round3(p.start), end: round3(p.end), before: p.before, after: p.after })) }
           : r),
-        ...(!total && { note: `No transcript reads "${find}"${mediaIds ? " in those recordings" : ""}${from !== undefined || to !== undefined ? " in that stretch" : ""}. transcript_search with match "fuzzy" finds how it was transcribed.` }),
+        ...(!total && { note: made.length
+          ? `Nothing changed: ${first5(made, p => `#${p.index} at ${p.start.toFixed(2)} s`)} already read${made.length === 1 ? "s" : ""} "${made[0]!.text}".${addedAt === undefined ? " If words said there are missing before them, such as a false start, give `addedAt`, the second the missing ones start." : ""}`
+          : apart.length ? `Nothing changed: ${addedAt} s is in none of the places "${find}" is said, nor in the gap after one: ${first5(apart, p => `#${p.index} at ${p.start.toFixed(2)}–${p.end.toFixed(2)} s`)}.`
+          : `No transcript reads "${find}"${mediaIds ? " in those recordings" : ""}${from !== undefined || to !== undefined ? " in that stretch" : ""}. transcript_search with match "fuzzy" finds how it was transcribed.` }),
         ...(captions && { captionsStillReading: captions }),
       });
     },
@@ -368,7 +378,7 @@ export function registerMediaReadTools(deps: MediaReadToolsDeps) {
     },
   );
 
-  tool("audio_sync", "Measure sync from shared audio or, for a silent screen recording, estimate it from a visible camera preview. The offset is how many seconds the secondary starts after the reference (negative = earlier). Placed from source zero at normal speed, the secondary's timelineIn is the reference's timelineIn plus this offset. Without a clear offset, \`fit\` can follow shared sound through the recording, with \`points\` (secondary seconds and the offset there). constant gives the offset; drift is a clock that runs at another rate (msPerMinute), which secondarySpeed on every secondary clip cancels; steps are steady parts with a jump between them (a dropout or a paused recording), each part placed at its own offset; unclear says why it couldn't tell. When one of the two is transcribed and the other is a video, `saidOnScreen` lists where the words said are found, in the same order, in the text on that video's picture as they are said, whether or not its picture is in the edit yet: `from`-`to` in the speech recording's seconds, `pictureAt` the video's, `said` the words. It is what the two recordings share, not a choice of what to show. A video whose text is still being read says how far it has got (`textRead`).",
+  tool("audio_sync", "Measure sync from shared audio. A screen recording with no sound to share is lined up by a camera preview it shows, or, where the two start within a minute of each other, by the keys and clicks the other recording heard as its still picture changed (`heard` of `moments`, against `usual` at other offsets). The offset is how many seconds the secondary starts after the reference (negative = earlier). Placed from source zero at normal speed, the secondary's timelineIn is the reference's timelineIn plus this offset. Without a clear offset, \`fit\` can follow shared sound through the recording, with \`points\` (secondary seconds and the offset there). constant gives the offset; drift is a clock that runs at another rate (msPerMinute), which secondarySpeed on every secondary clip cancels; steps are steady parts with a jump between them (a dropout or a paused recording), each part placed at its own offset; unclear says why it couldn't tell. When one of the two is transcribed and the other is a video, `saidOnScreen` lists where the words said are found, in the same order, in the text on that video's picture as they are said, whether or not its picture is in the edit yet: `from`-`to` in the speech recording's seconds, `pictureAt` the video's, `said` the words. It is what the two recordings share, not a choice of what to show. A video whose text is still being read says how far it has got (`textRead`).",
     { referenceId: z.string(), secondaryId: z.string() },
     async ({ referenceId, secondaryId }) => {
       if (referenceId === secondaryId) throw new Error("referenceId and secondaryId are the same recording. Choose two different recordings.");
@@ -393,32 +403,78 @@ export function registerMediaReadTools(deps: MediaReadToolsDeps) {
       const match = matchAudio(reference, secondary);
       if (match) return json({ ...match, ...await onScreen(project, referenceId, secondaryId, { kind: "match", offset: match.secondaryStartRelativeToReference }) });
       // A missing duration also yields an empty envelope. Only a missing track or measured silence qualifies.
-      if (first.kind === "video" && second.kind === "video" &&
-          (first.hasAudio === false || reference.length > 0) && (second.hasAudio === false || secondary.length > 0)) {
-        const reversed = reference.every(peak => peak === 0);
-        if (reversed !== secondary.every(peak => peak === 0)) {
-          const [camera, screen] = reversed ? [second, first] : [first, second];
-          const preview = await client.get<{ match: { offset: number; matchedWindows: number; support: number; uncertainty: number } | null }>(
-            `/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(camera.id)}/preview-sync/${encodeURIComponent(screen.id)}`)
-            .catch(withoutOnce("failed to measure camera preview sync", null));
-          if (preview?.match) {
-            const { offset, matchedWindows, support, uncertainty } = preview.match;
-            const relative = reversed ? -offset : offset;
-            return json({ secondaryStartRelativeToReference: relative, method: "visual", matchedWindows, support, uncertaintySeconds: uncertainty,
-              note: "Estimated from the camera preview in the screen recording. Display lag can shift this offset.",
-              ...await onScreen(project, referenceId, secondaryId, { kind: "match", offset: relative }) });
-          }
+      // A blip in an otherwise silent track, such as one sound the computer played, is nothing to match by either.
+      const known = (first.hasAudio === false || reference.length > 0) && (second.hasAudio === false || secondary.length > 0);
+      const silent = (peaks: Float64Array) => peaks.reduce((n, peak) => n + (peak > 0 ? 1 : 0), 0) <= peaks.length / 100;
+      const reversed = silent(reference), oneSilent = known && reversed !== silent(secondary);
+      if (oneSilent && first.kind === "video" && second.kind === "video") {
+        const [camera, screen] = reversed ? [second, first] : [first, second];
+        const preview = await client.get<{ match: { offset: number; matchedWindows: number; support: number; uncertainty: number } | null }>(
+          `/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(camera.id)}/preview-sync/${encodeURIComponent(screen.id)}`)
+          .catch(withoutOnce("failed to measure camera preview sync", null));
+        if (preview?.match) {
+          const { offset, matchedWindows, support, uncertainty } = preview.match;
+          const relative = reversed ? -offset : offset;
+          return json({ secondaryStartRelativeToReference: relative, method: "visual", matchedWindows, support, uncertaintySeconds: uncertainty,
+            note: "Estimated from the camera preview in the screen recording. Display lag can shift this offset.",
+            ...await onScreen(project, referenceId, secondaryId, { kind: "match", offset: relative }) });
         }
       }
-      if (!reference.length || !secondary.length) return json({ matchedWindows: 0, reason: "No unambiguous constant offset from shared audio." });
       // No one offset fits the whole recording. Follow it through the recording to say how it changes.
-      const points = syncPoints(reference, secondary);
-      const fit = fitSync(points);
-      const shown = points.length > 40 ? points.filter((_, i) => i % Math.ceil(points.length / 40) === 0) : points;
-      return json({ matchedWindows: 0, reason: "No unambiguous constant offset from shared audio.", fit,
-        points: shown.map(p => ({ at: Math.round(p.at), offset: round3(p.offset) })),
-        ...await onScreen(project, referenceId, secondaryId, fit) });
+      const heard = reference.length && secondary.length ? syncPoints(reference, secondary) : undefined;
+      const fit = heard && fitSync(heard);
+      const clicks = !fit || fit.kind === "unclear" ? await byClicks(project, referenceId, secondaryId, oneSilent ? reversed ? secondaryId : referenceId : undefined) : undefined;
+      if (clicks?.match) return json({ ...clicks.match, ...await onScreen(project, referenceId, secondaryId, { kind: "match", offset: clicks.match.secondaryStartRelativeToReference }) });
+      const shown = heard && heard.length > 40 ? heard.filter((_, i) => i % Math.ceil(heard.length / 40) === 0) : heard;
+      return json({ matchedWindows: 0, reason: "No unambiguous constant offset from shared audio.", ...(fit && { fit, points: shown!.map(p => ({ at: Math.round(p.at), offset: round3(p.offset) })) }),
+        ...(clicks && { keysAndClicks: clicks.none }), ...(fit ? await onScreen(project, referenceId, secondaryId, fit) : {}) });
     });
+
+  /** Of two recordings, the one with the most transcribed words, and the other when it is a video with a picture to read. */
+  async function speechAndPicture(project: Awaited<ReturnType<typeof getProject>>["project"], referenceId: string, secondaryId: string) {
+    const counted = await Promise.all([referenceId, secondaryId].map(async id => ({ id, words: await transcriptWords(id, false).catch(withoutOnce(`failed to read the words of ${id} for audio_sync`, null)) ?? [] })));
+    const [speech, other] = counted[1]!.words.length > counted[0]!.words.length ? [counted[1]!, counted[0]!] : [counted[0]!, counted[1]!];
+    const picture = project.media.find(m => m.id === other.id);
+    return speech.words.length && picture?.kind === "video" && picture.duration ? { speech, picture: { ...picture, duration: picture.duration } } : undefined;
+  }
+
+  /**
+   * Line a screen recording up by the keys and clicks the speech recording heard as its picture changed (the engine's
+   * clickSync.ts). `roomId` is the one of the two with sound where the other has none: it heard the room, talking or not.
+   * `none` says why there is no answer. Nothing when neither heard the room or the other has no picture.
+   */
+  async function byClicks(project: Awaited<ReturnType<typeof getProject>>["project"], referenceId: string, secondaryId: string, roomId?: string) {
+    let pair = await speechAndPicture(project, referenceId, secondaryId);
+    if (!pair && roomId) {
+      const picture = project.media.find(m => m.id === (roomId === referenceId ? secondaryId : referenceId));
+      if (picture?.kind !== "video" || !picture.duration) return;
+      // Transcribed and without a word in it is an answer too: every sharp sound can be a key.
+      const read = await getTranscript(roomId, { from: 0, to: 0, granularity: "segment" }, false).catch(withoutOnce(`failed to read the transcript of ${roomId} for audio_sync`, null));
+      if (!read) return { none: `The keys and clicks ${roomId} heard weren't compared with ${picture.id}'s picture: ${roomId} has no transcript yet, and its words tell a key from a consonant. Read it with transcript_get, then call audio_sync again.` };
+      pair = { speech: { id: roomId, words: [] }, picture: { ...picture, duration: picture.duration } };
+    }
+    if (!pair) return;
+    try {
+      interface Start { offset: number; uncertainty: number; moments: number; heard: number; usual: number; examples: Array<{ heardAt: number; screenAt: number }> }
+      const { match, likeliest, within, moments, readSeconds, ofSeconds, done, reason } = await client.get<{ match?: Start; likeliest?: Start; within: number;
+        moments: number; readSeconds: number; ofSeconds: number; done: boolean; reason?: string }>(
+        `/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(pair.speech.id)}/click-sync/${encodeURIComponent(pair.picture.id)}?wait=${waitLeft(SAID_ON_SCREEN_WAIT + 10, 60)}`);
+      const relative = (offset: number) => pair.speech.id === referenceId ? offset : -offset;
+      if (match) {
+        const { offset, uncertainty, moments, heard, usual, examples } = match;
+        return { match: { secondaryStartRelativeToReference: relative(offset), method: "keys and clicks", moments, heard, usual, examples, uncertaintySeconds: uncertainty,
+          note: `Placed by ${pair.speech.id}'s sound, not its picture. In each example a key or click is heard there at heardAt and ${pair.picture.id} changes at screenAt.` } };
+      }
+      if (!done) return { none: `${readSeconds.toFixed(0)} of ${ofSeconds.toFixed(0)} s of ${pair.picture.id} read so far for moments a key or click changed it: call audio_sync again for the rest.` };
+      const compared = reason ?? `${moments} moments the still picture of ${pair.picture.id} changed were compared with the keys and clicks heard, for starts up to ${within} s apart, and no offset stands clear of the rest.`;
+      const [example] = likeliest?.examples ?? [];
+      return { none: likeliest
+        ? `${compared} The likeliest is ${relative(likeliest.offset)} (${likeliest.heard} of ${likeliest.moments} moments, ${likeliest.usual} at a usual offset${example ? `; one is heard at ${example.heardAt} and shown at ${example.screenAt}` : ""}). It is a place to look, not a measurement: check it on moments both hold, such as a word read out as it appears.`
+        : `${compared} Nothing measured says how far apart the two start: one moment both hold, such as a word read out as it appears, gives it.` };
+    } catch (err) {
+      return withoutOnce("failed to line the recordings up by keys and clicks", undefined)(err);
+    }
+  }
 
   /**
    * Where the words said in one of two synced recordings are in the text on the other's picture: the recording with
@@ -427,10 +483,9 @@ export function registerMediaReadTools(deps: MediaReadToolsDeps) {
    */
   async function onScreen(project: Awaited<ReturnType<typeof getProject>>["project"], referenceId: string, secondaryId: string, fit: Parameters<typeof secondaryAtReference>[0]) {
     try {
-      const counted = await Promise.all([referenceId, secondaryId].map(async id => ({ id, words: await transcriptWords(id, false).catch(withoutOnce(`failed to read the words of ${id} for audio_sync`, null)) ?? [] })));
-      const [speech, other] = counted[1]!.words.length > counted[0]!.words.length ? [counted[1]!, counted[0]!] : [counted[0]!, counted[1]!];
-      const picture = project.media.find(m => m.id === other.id);
-      if (!speech.words.length || picture?.kind !== "video" || !picture.duration) return {};
+      const pair = await speechAndPicture(project, referenceId, secondaryId);
+      if (!pair) return {};
+      const { speech, picture } = pair;
       const pictureAt = speech.id === referenceId ? secondaryAtReference(fit) : referenceAtSecondary(fit);
       if (!pictureAt) return {};
       const read = await client.get<{ from: number; to: number; readSeconds: number; done: boolean; error?: string; spans: ScreenLine[] }>(

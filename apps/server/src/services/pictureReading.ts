@@ -36,6 +36,8 @@ export interface PictureReading<W> {
     previousIdentity(media: MediaAsset): string;
     slice(value: W, start: number, end: number): W;
   };
+  /** Read only the windows asked for: a reading that answers from a few of them has no use for the rest. */
+  askedOnly?: boolean;
   /**
    * Read one window (or group), `start`–`end` source seconds. `unasked` when no request asked for it: it is read behind
    * those that were, until one does (`Unasked`). `select` says which of a group's frames are wanted, none of them from
@@ -305,11 +307,11 @@ export function pictureReader<W>(spec: PictureReading<W>) {
     const missing = () => requested.filter(i => !kept.chunks[i]);
     const windows = Math.ceil(duration / spec.window);
     // Windows already queued keep their place behind the asked ones.
-    const every = Array.from({ length: windows }, (_, i) => i).filter(i => !kept.chunks[i]);
+    const every = spec.askedOnly ? [] : Array.from({ length: windows }, (_, i) => i).filter(i => !kept.chunks[i]);
     const first = missing();
     // It can be told to stop while the recording is looked up: then it begins nothing.
     const stopped = () => !!opts.ahead && !!opts.signal?.aborted;
-    if (!stopped() && (opts.ahead ? first.length : every.length && (first.length || !state.reading))) {
+    if (!stopped() && (first.length || (!opts.ahead && every.length && !state.reading))) {
       if (!opts.ahead) for (const i of first) state.asked.add(i);
       state.queue = [...new Set(opts.ahead ? [...state.queue, ...first] : [...first, ...state.queue, ...every])].filter(i => !state.busy.has(i));
       state.error = undefined;

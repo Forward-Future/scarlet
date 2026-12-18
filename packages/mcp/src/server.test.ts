@@ -166,6 +166,9 @@ describe("MCP file tools", () => {
       createdBy: { type: "human", name: "Editor" } });
     const c = await connect(run.id, dir, run);
     try {
+      // More than a search returns is as many as it does, not a refusal.
+      expect(((await c.callTool({ name: "web_image", arguments: { query: "Bernhard Riemann", limit: 20 } })) as CallToolResult).isError).toBeFalsy();
+      expect(mock.requests.findLast(r => r.path.endsWith("/web-images/search"))?.body).toMatchObject({ limit: 8 });
       const search = await c.callTool({ name: "web_image", arguments: { query: "Bernhard Riemann", limit: 3 } }) as CallToolResult;
       expect(search.isError).toBeFalsy();
       const firstText = (search.content[0] as { type: "text"; text: string }).text;
@@ -879,6 +882,23 @@ describe("timeline_propose", () => {
     expect(saved.isError, textOf(saved)).toBeFalsy();
     const request = mock.requests.find(r => r.method === "POST" && r.path.endsWith("/changes"));
     expect(ProposeChangeRequest.parse(request!.body)).toMatchObject({ description, timelineEdits: [{ ...named, reason }] });
+  });
+
+  it("takes a cut named by what it removes, as the dialogue tools name one, for a cut", async () => {
+    const old = mock.state.timeline, tl = emptyTimeline(mock.state.project.id);
+    tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 3, 0)];
+    mock.state.timeline = { ...tl, version: "v_retake" };
+    const c = await connect();
+    try {
+      const named = { label: "Cut the first try", range: { start: 1, end: 1.5 }, reason: "The second try is the complete one." };
+      const saved = await c.callTool({ name: "timeline_propose", arguments: { intent: "requested", description: "Cut the first try.",
+        ops: [{ op: "rippleDelete", start: 1, end: 1.5 }], timelineEdits: [{ ...named, kind: "retake" }] } }) as CallToolResult;
+      expect(saved.isError, textOf(saved)).toBeFalsy();
+      expect(mock.requests.find(r => r.method === "POST" && r.path.endsWith("/changes"))!.body).toMatchObject({ timelineEdits: [{ ...named, kind: "cut" }] });
+    } finally {
+      mock.state.timeline = old;
+      await c.close();
+    }
   });
 
   it("reuses the timeline it read for a proposal while fresh head reads still reach the engine", async () => {
@@ -1817,6 +1837,15 @@ describe("transcript tools", () => {
       const none = firstJson(await agent.callTool({ name: "transcript_fix", arguments: { find: "Scarlett", replace: "Scarlet" } }) as CallToolResult);
       expect(none).toMatchObject({ places: 0, recordings: [] });
       expect(none.note).toContain("fuzzy");
+      // Words that already read the fix are named, not said to be missing: a pass took that for a wrong find and tried four more (2026-12-15).
+      const made = firstJson(await agent.callTool({ name: "transcript_fix", arguments: { find: "welcome", replace: "Welcome Bach" } }) as CallToolResult);
+      expect(made).toMatchObject({ places: 0, recordings: [] });
+      expect(made.note).toMatch(/^Nothing changed: #2 at 1\.10 s, #5 at 3\.60 s already read "Welcome Bach\."\. .*the second the missing ones start\.$/);
+      // Words left out go in at the one place that holds the second they start. A second in none of them writes nothing, and says where the words are.
+      const apart = firstJson(await agent.callTool({ name: "transcript_fix", arguments: { find: "welcome Bach", replace: "welcome Bach so", mediaIds: ["m1"], addedAt: 2 } }) as CallToolResult);
+      expect(apart).toMatchObject({ places: 1, recordings: [{ count: 1, wordsAdded: 1, places: [{ index: 2, start: 1.1, end: 2.5, after: "Welcome Bach so." }] }] });
+      const nowhere = firstJson(await agent.callTool({ name: "transcript_fix", arguments: { find: "welcome Bach", replace: "welcome Bach so", mediaIds: ["m1"], addedAt: .1 } }) as CallToolResult);
+      expect(nowhere).toMatchObject({ places: 0, recordings: [], note: 'Nothing changed: 0.1 s is in none of the places "welcome Bach" is said, nor in the gap after one: #2 at 1.10–1.80 s, #6 at 3.60–4.30 s.' });
     } finally { await agent.close(); await fixture.close(); }
   });
   it("transcript_search finds phrases with context", async () => {
@@ -2412,11 +2441,15 @@ describe("task events", () => {
     expect(long.isError).toBeFalsy();
     expect(textOf(long)).toBe("Logged without the activity, which has room for one or two words.");
     expect(mock.state.events.at(-1)!.data).toEqual({ kind: "editor_progress" });
+    const empty = await client.callTool({ name: "task_log", arguments: { text: "" } }) as CallToolResult;
+    expect(empty.isError).toBe(true);
     const q = (await client.callTool({ name: "task_question", arguments: { text: "Keep the intro?" } })) as CallToolResult;
     expect(textOf(q)).toContain("Stop now");
     expect(mock.state.events.map((e) => [e.type, e.text])).toEqual([
       ["log", "reading transcript"],
       ["log", "On the second section."],
+      // Refused for its arguments, an update is in the task's history as any refusal is.
+      ["log", textOf(empty)],
       ["question", "Keep the intro?"],
     ]);
     // A question with a few clear answers hands them over too, for the editor to pick with one press.
@@ -2750,6 +2783,69 @@ describe("skills_list and misc", () => {
     expect(textOf(await client.callTool({ name: "skills_list", arguments: { skillId: "s2" } }) as CallToolResult)).toBe("x");
     expect(t).toContain("codex-only");
     expect(t).not.toContain("disabled");
+  });
+
+  it("says which guides a workflow read by itself builds on, where each can be read", async () => {
+    const guide = (id: string, name: string, content: string, enabled = true) =>
+      ({ id, name, description: name, content, scope: "team" as const, ownerId: null, projectId: null, agents: [], enabled, version: 1 });
+    mock.state.skills = [
+      guide("s_weekly", "weekly", "/pacing first, then /cards. /off is switched off and /nothing isn't here."),
+      guide("s_pacing", "pacing", "Cut tight."), guide("s_cards", "cards", "Keep it simple. /pacing sets the length."), guide("s_off", "off", "x", false),
+    ];
+    const read = async (skillId: string) => ((await client.callTool({ name: "skills_list", arguments: { skillId } })) as CallToolResult).content
+      .map(item => item.type === "text" ? item.text : "");
+    expect(await read("weekly")).toEqual([mock.state.skills[0]!.content,
+      'A note from Scarlet, not part of the skill: it builds on /pacing (skillId "s_pacing") and /cards (skillId "s_cards"). Read each with skills_list where the skill calls it, unless you have it already. Where the two differ, follow this skill.']);
+    expect((await read("cards"))[1]).toBe('A note from Scarlet, not part of the skill: it builds on /pacing (skillId "s_pacing"). Read that with skills_list where the skill calls it, unless you have it already. Where the two differ, follow this skill.');
+    expect(await read("pacing")).toEqual(["Cut tight."]);
+  });
+
+  it("points a run once to the editor's guide to the work it starts, unless it has read it", async () => {
+    const task = Task.parse({ id: "tsk_unread", state: "running", projectId: mock.state.project.id, kind: "edit", agent: "claude",
+      instruction: "Tidy this up", createdBy: { type: "human", name: "Editor" } });
+    const previous = { extra: mock.state.extra, skills: mock.state.skills, timeline: mock.state.timeline };
+    mock.state.timeline = emptyTimeline(mock.state.project.id);
+    const guides = [{ id: "s_look", name: "looking-around", before: ["timeline_transcript"] }, { id: "s_read", name: "read-it", before: ["transcript_get"] },
+      { id: "s_never", name: "never-needed", before: ["graphic_render"] }];
+    mock.state.skills = guides.map(({ id, name }) => ({ id, name, description: name, content: "Words.", scope: "team", ownerId: null, projectId: null, agents: [], enabled: true, version: 1 }));
+    mock.state.extra = (req, res) => {
+      if (!req.path.endsWith("/tasks/tsk_unread/unread-guides")) return false;
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ guides }));
+      return true;
+    };
+    const editor = await connect(task.id, undefined, task);
+    const call = async (name: string, args: Record<string, unknown> = {}) => textOf(await editor.callTool({ name, arguments: args }) as CallToolResult);
+    try {
+      expect(await call("timeline_get")).not.toContain("guide to this kind of work");
+      expect(await call("skills_list", { skillId: "read-it" })).toBe("Words.");
+      const first = await call("timeline_transcript");
+      expect(first).toContain('The editor has a guide to this kind of work: /looking-around (skillId "s_look").');
+      expect(first).not.toContain("never-needed");
+      expect(await call("timeline_transcript")).not.toContain("guide to this kind of work");
+      expect(await call("transcript_get", { mediaId: "m1" })).not.toContain("guide to this kind of work");
+      // Asked once, however many calls the run makes.
+      expect(mock.requests.filter(r => r.path.endsWith("/unread-guides"))).toHaveLength(1);
+      // An engine at work can miss the question: a later call asks it again, and none asks forever.
+      const answers = mock.state.extra!;
+      let missed = 0;
+      mock.state.extra = (req, res) => {
+        if (!req.path.endsWith("/unread-guides") || ++missed > 2) return answers(req, res);
+        res.writeHead(500, { "content-type": "application/json" }).end(JSON.stringify({ error: { code: "busy", message: "Busy" } }));
+        return true;
+      };
+      const later = await connect(task.id, undefined, task);
+      try {
+        const look = async () => textOf(await later.callTool({ name: "timeline_transcript", arguments: {} }) as CallToolResult);
+        expect(await look()).not.toContain("guide to this kind of work");
+        expect(await look()).not.toContain("guide to this kind of work");
+        expect(await look()).toContain("/looking-around");
+        missed = -Infinity;
+      } finally { await later.close(); }
+      // A run that only gathers evidence edits nothing, so no guide to an edit is its to read first.
+      const evidence = await connect("tsk_evidence", undefined, { ...task, id: "tsk_evidence", context: { evidenceOnly: true } });
+      try { expect((await evidence.callTool({ name: "timeline_transcript", arguments: {} })).isError).toBeFalsy(); } finally { await evidence.close(); }
+      expect(mock.requests.some(r => r.path.endsWith("/tasks/tsk_evidence/unread-guides"))).toBe(false);
+    } finally { Object.assign(mock.state, previous); await editor.close(); }
   });
   it("render_request/render_status and change_list work", async () => {
     const implicit = await client.callTool({ name: "render_request", arguments: {} });
@@ -4591,10 +4687,10 @@ it("lists a silence the pauses miss with what its picture does, and reports it w
         { mediaId: "m3", changedFrames: 59, frames: 246, typicalAreaPct: .04, largestAreaPct: 27, largestAt: expect.closeTo(end + .2, 2), lastChangeAt: 12.15 },
         // The recording's own picture carries no mediaId.
         { changedFrames: 59, frames: 246, typicalAreaPct: .04, largestAreaPct: 27, largestAt: expect.closeTo(end + .2, 2), lastChangeAt: 12.15 }] }]);
-    // One request covers the page, and it asks for the screen on its own clock.
-    const asked = mock.requests.filter(r => r.path.endsWith("/picture-activity"));
-    expect(asked).toHaveLength(1);
-    expect((asked[0]!.body as { windows: unknown[] }).windows).toContainEqual({ mediaId: "m3", from: expect.closeTo(end + 3, 3), to: 15.25 });
+    // Each silence is asked for on its own, so a long one doesn't hold the rest, and the screen on its own clock.
+    const asked = mock.requests.filter(r => r.path.endsWith("/picture-activity")).map(r => (r.body as { windows: unknown[] }).windows);
+    expect(asked).toHaveLength(page.silences.length);
+    expect(asked).toContainEqual([{ mediaId: "m3", from: expect.closeTo(end + 3, 3), to: 15.25 }, { mediaId: "m1", from: expect.closeTo(end, 3), to: 12.25 }]);
 
     const apply = (cuts: object[]) => call("dialogue_apply_cuts", { version: tl.version, description: "Tightened the tour", range: { start: 0, end: 30 }, cuts });
     const pause = { kind: "pause", picture: "safe", reason: "Static page." };
@@ -5060,6 +5156,10 @@ it("saves a pause trim that takes only the quiet between takes the transcript ti
     const saved = await apply({ kind: "pause", reason: "Keep the sentence moving.", mediaId: "m1", afterWord: 7, leave: .1, decision: "cut" });
     expect(saved.needsRevision).toBeUndefined();
     expect(reads).toBe(2);
+    // No pause at all is the least a join plays, not a refusal: the same cut as with 0.05.
+    const [none, least] = [await apply({ kind: "pause", reason: "Run them on.", mediaId: "m1", afterWord: 7, leave: 0, decision: "cut" }),
+      await apply({ kind: "pause", reason: "Run them on.", mediaId: "m1", afterWord: 7, leave: .05, decision: "cut" })];
+    expect(none).toEqual(least);
   } finally {
     Object.assign(mock.state, original);
     await editor.close();
@@ -6108,6 +6208,59 @@ it.each(["transcript_get", "transcript_search"])("refuses a word reference %s sh
     const applied = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Remove the first attempt", cuts: [{ ...cut, toWord: 5 }] } }) as CallToolResult;
     expect(applied.isError).toBeFalsy();
     expect(JSON.parse(textOf(applied)).gate.decisions[0].words).toBe("welcome back. so Um,");
+  } finally {
+    Object.assign(mock.state, original);
+    await editor.close();
+  }
+});
+
+it("holds word references against the words from before the model's own transcript_fix only until it reads them again", async () => {
+  const original = { extra: mock.state.extra, timeline: mock.state.timeline, waveform: mock.state.waveform, transcripts: mock.state.transcripts };
+  const tl = emptyTimeline(mock.state.project.id);
+  tl.version = "fixed";
+  tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 6, 0)];
+  mock.state.timeline = tl;
+  mock.state.waveform = spokenWaveform;
+  mock.state.extra = (req, res) => {
+    if (!req.path.endsWith("/dialogue-cuts")) return false;
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ changes: [] }));
+    return true;
+  };
+  mock.state.transcripts = { m1: structuredClone(transcript) };
+  const editor = await connect(undefined, undefined, undefined, 0);
+  try {
+    const read = async (fromWord: number, toWord: number) => textOf(await editor.callTool({ name: "transcript_get", arguments: { mediaId: "m1", fromWord, toWord } }) as CallToolResult);
+    const fix = async (args: object) => firstJson(await editor.callTool({ name: "transcript_fix", arguments: { mediaIds: ["m1"], ...args } }) as CallToolResult);
+    const cut = async (fromWord: number, toWord: number) => await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Remove the first attempt",
+      cuts: [{ mediaId: "m1", fromWord, toWord, kind: "retake", decision: "cut", reason: "The second take is cleaner." }] } }) as CallToolResult;
+    expect(await read(2, 4)).toContain("#4 2.50-2.70 Um,");
+    // Two fixes in a row, each told where the indices moved, then one read: what it names is taken at once.
+    expect((await fix({ find: "back", replace: "back so", to: 2, addedAt: 1.7 })).recordings[0]).toMatchObject({ wordsAdded: 1,
+      next: "Word indices after #3 moved by +1: read the passage again before naming words there.", places: [{ index: 3, start: 1.5, end: 2, before: "back.", after: "back so." }] });
+    await fix({ find: "so", replace: "so then", to: 2 });
+    expect(await read(2, 6)).toMatch(/#3 1\.50-1\.70 back\n#4 1\.70-.* so\n#5 .*-2\.00 then\.\n.*#6 2\.50-2\.70 Um,/s);
+    const taken = await cut(2, 6);
+    expect(taken.isError, textOf(taken)).toBeFalsy();
+    expect(JSON.parse(textOf(taken)).gate.decisions[0].words).toBe("welcome back so then. Um,");
+    // A fix that moves no index leaves each naming the word it did, read again or not.
+    expect((await fix({ find: "welcome", replace: "Welcome", to: 2 })).recordings[0]).not.toHaveProperty("next");
+    const reworded = await cut(2, 6);
+    expect(reworded.isError, textOf(reworded)).toBeFalsy();
+    expect(JSON.parse(textOf(reworded)).gate.decisions[0].words).toBe("Welcome back so then. Um,");
+    // Not read again after a fix that does, an index from before it is refused, and the reason is the fix.
+    await fix({ find: "then", replace: "then we", to: 2 });
+    const refused = await cut(2, 6);
+    expect(refused.isError).toBe(true);
+    expect(textOf(refused)).toContain("The transcript of m1 changed since you read it: your transcript_fix gave it another number of words (12 words then, 13 now)");
+    // What a save elsewhere still plays is listed by the new numbers, which is no read of this passage: the old one stays refused.
+    const elsewhere = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Cut the wait",
+      cuts: [{ start: 2.75, end: 2.95, kind: "pause", decision: "cut", reason: "Dead air." }] } }) as CallToolResult;
+    expect(elsewhere.isError, textOf(elsewhere)).toBeFalsy();
+    expect(textOf(await cut(2, 6))).toContain("your transcript_fix gave it another number of words");
+    expect(await read(2, 7)).toContain("#7 2.50-2.70 Um,");
+    const again = await cut(2, 7);
+    expect(again.isError, textOf(again)).toBeFalsy();
   } finally {
     Object.assign(mock.state, original);
     await editor.close();

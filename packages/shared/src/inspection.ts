@@ -432,6 +432,8 @@ export const WatchClipRequest = z.object({ ...WatchOptions,
 export type WatchClipResult =
   | { state: "ready"; mp4: string; clock: "source" | "edit"; id: string; from: number; to: number; sound: boolean; labelled: boolean; slow: number }
   | { state: "preparing"; renderIds: string[] };
+/** Seconds of sound one sound picture holds. */
+export const SOUND_PICTURE_SECONDS = 15;
 export const SoundPictureOptions = {
   mediaId: z.string().min(1),
   from: z.number().finite().nonnegative().describe("Start of the passage, source seconds"),
@@ -443,7 +445,7 @@ export const SoundPictureOptions = {
 export const SoundPictureRequest = z.object({ ...SoundPictureOptions,
   /** The transcript's words in the passage, drawn at their times. */
   words: z.array(z.object({ text: z.string(), start: z.number().finite(), end: z.number().finite() })).max(300).optional() })
-  .refine(v => v.to > v.from && v.to - v.from <= 15 + WINDOW_SLACK, "Choose a passage of up to fifteen source seconds");
+  .refine(v => v.to > v.from && v.to - v.from <= SOUND_PICTURE_SECONDS + WINDOW_SLACK, "Choose a passage of up to fifteen source seconds");
 /** Where each row's sound sits in a sound picture, in pixels, so a position can be turned into a time. */
 export interface SoundPictureLayout {
   width: number; height: number; pixelsPerSecond: number;

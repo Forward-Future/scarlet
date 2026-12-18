@@ -3,7 +3,7 @@ import { emptyTimeline, makeMediaClip, makeTrack, type Timeline, type TimeRange,
 import { fuzzySearchTranscript, normalizeTranscriptToken } from "@scarlet/shared";
 import { auditJoin, formatTimelineTranscript, heardOnlyVerbatim, misplacedVerbatim, newJoins, round, sourceRangeToTimeline, sourceToTimeline, timelineJoins, timelineWords, type Reading } from "./timeline-perception.js";
 import { pictureEntranceReader } from "./picture-entrance.js";
-import { captionSourceClips, mapWordsThroughClip } from "./analysis.js";
+import { audibleMediaClips, captionSourceClips, captionWordMapper, mapWordsThroughClip } from "./analysis.js";
 import { levelProfile, pauseStats, retakeGroups } from "./media-profile.js";
 
 const words = (list: Array<[string, number, number, string?]>): TranscriptWord[] =>
@@ -73,6 +73,41 @@ describe("timeline perception", () => {
       .toEqual(placed.map(w => [w.start, w.end]));
     expect(sourceToTimeline(tl, "mic", 2.5).map(p => p.time)).toEqual([1.742, 2.5]);
     expect(captionSourceClips(tl, () => true, "mic")).toEqual([ramp, reverse]);
+  });
+
+  it("captions a named recording once where its picture plays beside its own sound", () => {
+    // The picture is a few frames ahead of the sound, to match the lips. Its words would come a few frames apart, twice.
+    const tl = emptyTimeline("p");
+    const picture = makeMediaClip("cam", 10, 14, 0, { volume: 0 }), sound = makeMediaClip("cam", 9.8, 13.8, 0);
+    const later = makeMediaClip("cam", 40, 42, 6, { volume: 0 });
+    tl.tracks[0]!.clips = [picture, later];
+    tl.tracks[1]!.clips = [sound];
+    expect(captionSourceClips(tl, () => true)).toEqual([sound]);
+    // A muted placement of its own is still captioned when the recording is named.
+    expect(captionSourceClips(tl, () => true, "cam")).toEqual([sound, later]);
+    tl.tracks[1]!.muted = true;
+    expect(captionSourceClips(tl, () => true, "cam")).toEqual([picture, sound, later]);
+  });
+
+  it("captions the rest of a named recording's muted picture where its own sound plays under only part of it", () => {
+    const captions = (picture: MediaClip[], sound: MediaClip[], speech: ReturnType<typeof words>) => {
+      const tl = emptyTimeline("p");
+      tl.tracks[0]!.clips = picture;
+      tl.tracks[1]!.clips = sound;
+      const map = captionWordMapper(speech, audibleMediaClips(tl).filter(c => c.mediaId === "cam"));
+      return captionSourceClips(tl, () => true, "cam").flatMap(map).sort((a, b) => a.start - b.start).map(w => [w.text, w.start]);
+    };
+    const silent = { volume: 0 };
+    // A minute of the picture, five seconds of its own sound two frames behind it.
+    const speech = words([["One", 1, 1.4], ["two", 4.8, 4.9], ["three", 5.2, 5.6], ["four", 50, 50.4]]);
+    expect(captions([makeMediaClip("cam", 0, 60, 0, silent)], [makeMediaClip("cam", 0, 5, 0.066)], speech))
+      .toEqual([["One", 1.066], ["two", 4.866], ["three", 5.2], ["four", 50]]);
+    // One clip split in two, and only the second part silenced: the parts meet to within a rounding error.
+    const at = 0.1 + 0.2, second = makeMediaClip("cam", 10, 12, 0.3, silent);
+    expect(captions([makeMediaClip("cam", 9.7, 9.7 + at, 0), second], [], words([["Yes", 9.75, 9.9], ["and", 10.2, 10.5]]))).toEqual([["Yes", 0.05], ["and", 0.5]]);
+    // The sound of one stretch runs on for 0.2 s under the next picture.
+    expect(captions([makeMediaClip("cam", 0, 10, 0, silent), makeMediaClip("cam", 20, 40, 10, silent)], [makeMediaClip("cam", 0, 10.2, 0)], words([["First", 1, 1.4], ["next", 20.05, 20.3], ["last", 39, 39.4]])))
+      .toEqual([["First", 1], ["next", 10.05], ["last", 29]]);
   });
 
   it("reads the edit's words in playback order with stable indices and marks each join", () => {

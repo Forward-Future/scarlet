@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod/v3";
 import { readArguments, toolsTaking } from "./argument-names.js";
 import { callAsMeant } from "./brief-tools.js";
+import { timelineEditsInput } from "./mcp-schema.js";
 
 const frame = z.object({ version: z.string().optional(), times: z.array(z.number()).min(1), width: z.number().int().positive().optional() });
 const transcript = z.object({ version: z.string().optional(), from: z.number().optional(), to: z.number().optional(), detail: z.enum(["lines", "words"]).default("lines") });
@@ -98,6 +99,11 @@ describe("arguments named another way", () => {
     const { args, note } = readArguments("timeline_propose", propose, { description: "x", intent: "requested", timelineEdits: [{ kind: "framing", label: "a" }] });
     expect(args.timelineEdits).toEqual([{ kind: "reframe", label: "a" }]);
     expect(note).toBe("Read timelineEdits[].kind “framing” as reframe.");
+    // As the save's own schema has it, a cut is one kind, whatever the dialogue tools call what it takes out.
+    for (const kind of ["pause", "filler", "retake", "coaching", "silence"]) {
+      expect(readArguments("timeline_propose", z.object({ timelineEdits: timelineEditsInput }), { timelineEdits: [{ kind, label: "a", range: { start: 1, end: 1 } }] }))
+        .toEqual({ args: { timelineEdits: [{ kind: "cut", label: "a", range: { start: 1, end: 1 } }] }, note: `Read timelineEdits[].kind “${kind}” as cut.` });
+    }
     const cuts = z.object({ cuts: z.array(z.object({ kind: z.enum(["pause", "retake"]), decision: z.enum(["cut", "keep", "review"]) })) });
     const given = { cuts: [{ kind: "retake", decision: "retake" }] };
     expect(readArguments("dialogue_apply_cuts", cuts, given)).toEqual({ args: given });

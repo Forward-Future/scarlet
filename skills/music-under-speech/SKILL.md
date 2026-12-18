@@ -2,6 +2,7 @@
 name: music-under-speech
 description: Dip music under speech so every word sits clearly on top, and let it come back up in the pauses and where nobody speaks.
 category: Sound
+read-before: duckUnderSpeech
 ---
 
 # Music under speech

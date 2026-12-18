@@ -1,6 +1,6 @@
 /** Tools and failure paths server.test.ts leaves alone: sync, crossfades, comparisons, auditions, notes, annotations and what goes to stderr. */
 import "./cutSummaries.testkit.js";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -196,6 +196,33 @@ it("says whether each passage read aloud is on the finished picture, and carries
   } finally { await c.close(); }
 });
 
+describe("timeline_get to a file", () => {
+  it("saves the whole timeline for a script and answers with its version and counts, where the run has files", async () => {
+    const workDir = realpathSync(mkdtempSync(join(tmpdir(), "scarlet-timeline-"))), old = mock.state.timeline, tl = emptyTimeline("prj_test");
+    tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 3, 0), makeMediaClip("m1", 5, 9, 3)];
+    mock.state.timeline = { ...tl, version: "v_file" };
+    const c = await connect({ workDir, capabilities: { images: true, audio: false, files: true, shell: true, plan: false } }), plain = await connect({ workDir });
+    try {
+      const saved = JSON.parse(textOf(await ok(c, "timeline_get", { path: "timeline.json" }))) as { path: string; tracks: Array<{ clips: number }> };
+      expect(saved).toMatchObject({ path: join(workDir, "timeline.json"), version: "v_file", duration: 7, markers: 0 });
+      expect(saved.tracks.map(t => t.clips)).toEqual([2, ...tl.tracks.slice(1).map(() => 0)]);
+      expect(readFileSync(saved.path, "utf8")).toBe(textOf(await ok(c, "timeline_get", { format: "full" })));
+      // One stretch of it, and nowhere but the run’s own folder.
+      const part = JSON.parse(textOf(await ok(c, "timeline_get", { path: "part.json", from: 3, to: 7 }))) as { page: string; tracks: Array<{ clips: number }> };
+      expect([part.tracks[0]!.clips, part.page]).toEqual([1, "Clips in 3–7 s: 1 of 2."]);
+      expect((await call(c, "timeline_get", { path: "../outside.json" })).isError).toBe(true);
+      const offered = async (client: Client) => Object.keys((await client.listTools()).tools.find(t => t.name === "timeline_get")!.inputSchema.properties ?? {});
+      expect(await offered(c)).toContain("path");
+      expect(await offered(plain)).not.toContain("path");
+    } finally {
+      mock.state.timeline = old;
+      await c.close();
+      await plain.close();
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("audio_sync", () => {
   function envelope(seed: number, length: number) {
     return Array.from({ length }, () => {
@@ -304,6 +331,95 @@ describe("audio_sync", () => {
         expect(sent(path, "GET")).toHaveLength(2);
         if (!hasAudio) expect(windows("scr")).toEqual([]);
       } finally { await c.close(); }
+    });
+
+    // Two passes were told only that nothing matched. One found the 1.4 s by hand in fifteen calls, the other left the screen that far out (2026-12-15).
+    describe("by the keys and clicks heard", () => {
+      const path = "/projects/prj_test/media/m1/click-sync/scr";
+      const found = { match: { offset: 2.5, uncertainty: 0.06, moments: 90, heard: 41, usual: 9, examples: [{ heardAt: 12.5, screenAt: 10.04 }] }, moments: 120, readSeconds: 27.5, ofSeconds: 27.5, done: true };
+      const answer = (body: object) => {
+        const read = mock.state.extra!;
+        mock.state.extra = (req, res) => req.path === path ? reply(res, body) : req.path.includes("/preview-sync/") ? reply(res, { match: null }) : read(req, res);
+      };
+      // Silent but for one sound the computer played.
+      beforeEach(() => { levels.scr = mic.map((_, i) => i === 700 ? 0.4 : 0); });
+
+      it.each([true, false])("places a screen that shares no sound, in either order (audio track: %s)", async hasAudio => {
+        mock.state.project.media.find(m => m.id === "scr")!.hasAudio = hasAudio;
+        answer(found);
+        const c = await connect();
+        try {
+          const forward = JSON.parse(textOf(await ok(c, "audio_sync", { referenceId: "m1", secondaryId: "scr" })));
+          expect(forward).toMatchObject({ secondaryStartRelativeToReference: 2.5, method: "keys and clicks", moments: 90, heard: 41, usual: 9, uncertaintySeconds: 0.06,
+            examples: [{ heardAt: 12.5, screenAt: 10.04 }], note: expect.stringContaining("Placed by m1's sound") });
+          expect(forward.saidOnScreen.list[0].pictureAt).toEqual([7.5, 10.9]);
+          const back = JSON.parse(textOf(await ok(c, "audio_sync", { referenceId: "scr", secondaryId: "m1" })));
+          expect(back.secondaryStartRelativeToReference).toBe(-2.5);
+          expect(back.saidOnScreen).toEqual(forward.saidOnScreen);
+          // The camera preview is looked for first, for one blip isn't sound to match by.
+          expect(sent("/projects/prj_test/media/m1/preview-sync/scr", "GET")).toHaveLength(2);
+        } finally { await c.close(); }
+      });
+
+      it("says how far it has read, and what is missing when nothing stands out", async () => {
+        const c = await connect();
+        try {
+          const ask = async (body: object, args = { referenceId: "m1", secondaryId: "scr" }) => { answer({ within: 60, ...body }); return JSON.parse(textOf(await ok(c, "audio_sync", args))); };
+          const partial = await ask({ moments: 12, readSeconds: 120, ofSeconds: 600, done: false });
+          expect(partial).toMatchObject({ matchedWindows: 0, reason: "No unambiguous constant offset from shared audio.", keysAndClicks: "120 of 600 s of scr read so far for moments a key or click changed it: call audio_sync again for the rest." });
+          expect(partial.secondaryStartRelativeToReference).toBeUndefined();
+          expect((await ask({ moments: 31, readSeconds: 600, ofSeconds: 600, done: true })).keysAndClicks)
+            .toMatch(/^31 moments the still picture of scr changed were compared with the keys and clicks heard, for starts up to 60 s apart, and no offset stands clear of the rest\. Nothing measured says how far apart the two start/);
+          expect((await ask({ moments: 0, readSeconds: 240, ofSeconds: 600, done: true, reason: "Its picture never holds still, as a screen's does." })).keysAndClicks)
+            .toMatch(/^Its picture never holds still, as a screen's does\. Nothing measured says/);
+          // The best of them is named as a place to look, never as the offset.
+          const { match } = found, close = { likeliest: { ...match, heard: 22 }, moments: 120, readSeconds: 600, ofSeconds: 600, done: true };
+          const lead = await ask(close);
+          expect(lead.secondaryStartRelativeToReference).toBeUndefined();
+          expect(lead.keysAndClicks).toContain("no offset stands clear of the rest. The likeliest is 2.5 (22 of 90 moments, 9 at a usual offset; one is heard at 12.5 and shown at 10.04). It is a place to look, not a measurement");
+          expect((await ask(close, { referenceId: "scr", secondaryId: "m1" })).keysAndClicks).toContain("The likeliest is -2.5 (");
+        } finally { await c.close(); }
+      });
+
+      it("goes by the one that heard the room when nobody talks in it, once its transcript says so", async () => {
+        answer(found);
+        mock.state.transcripts = {};
+        const c = await connect();
+        try {
+          const ask = async (args: object) => JSON.parse(textOf(await ok(c, "audio_sync", args)));
+          const unread = await ask({ referenceId: "scr", secondaryId: "m1" });
+          expect(unread.keysAndClicks).toBe("The keys and clicks m1 heard weren't compared with scr's picture: m1 has no transcript yet, and its words tell a key from a consonant. Read it with transcript_get, then call audio_sync again.");
+          expect(sent(path, "GET")).toHaveLength(0);
+        } finally { await c.close(); }
+        mock.state.transcripts = { m1: { ...said, segments: [] } };
+        const again = await connect();
+        try {
+          expect(JSON.parse(textOf(await ok(again, "audio_sync", { referenceId: "scr", secondaryId: "m1" })))).toMatchObject({ secondaryStartRelativeToReference: -2.5, method: "keys and clicks" });
+        } finally { await again.close(); }
+      });
+
+      it("waits for the screen to be read within the time its harness gives a call", async () => {
+        answer(found);
+        for (const [toolWaitSeconds, most] of [[240, 60], [45, 15]] as const) {
+          const c = await connect({ capabilities: { ...agentCapabilities("claude"), toolWaitSeconds } });
+          try {
+            await ok(c, "audio_sync", { referenceId: "m1", secondaryId: "scr" });
+            const wait = Number(sent(path, "GET").at(-1)!.query.get("wait"));
+            expect(wait).toBeGreaterThan(0);
+            expect(wait).toBeLessThanOrEqual(most);
+          } finally { await c.close(); }
+        }
+      });
+
+      it("isn't asked for where the sound says how the two lie", async () => {
+        levels.scr = mic;
+        answer(found);
+        const c = await connect();
+        try {
+          expect(JSON.parse(textOf(await ok(c, "audio_sync", { referenceId: "m1", secondaryId: "scr" }))).method).toBeUndefined();
+          expect(mock.requests.some(r => r.path.includes("/click-sync/"))).toBe(false);
+        } finally { await c.close(); }
+      });
     });
 
     it("keeps the unclear audio result if preview matching is unavailable", async () => {
@@ -1730,6 +1846,22 @@ describe("media_frame", () => {
     } finally { await c.close(); }
   });
 
+  it("shows several moments of a recording in one call, in the order asked", async () => {
+    const c = await connect();
+    try {
+      const result = await ok(c, "media_frame", { mediaId: "m1", times: [12, 4.5, 30], width: 960, area: [30, 10, 80, 90] });
+      expect(mock.requests.filter(r => r.path.endsWith("/media/m1/frame")).map(r => [r.query.get("t"), r.query.get("w"), r.query.get("area")]))
+        .toEqual([["12", "960", "30,10,80,90"], ["4.5", "960", "30,10,80,90"], ["30", "960", "30,10,80,90"]]);
+      expect(textOf(result)).toBe("Frames of m1 on screen at 12.000 s, 4.500 s, 30.000 s (960px wide, 30–80% across and 10–90% down), in that order.");
+      expect(result.content.map(part => part.type)).toEqual(["text", "image", "image", "image"]);
+      // More than one call draws are shown in part, as the edit's own frames are, never refused.
+      const long = await ok(c, "media_frame", { mediaId: "m1", times: [1, 2, 3, 4, 5, 6, 7, 8] });
+      expect(textOf(long)).toContain("6.000 s (640px wide), in that order. Not shown, to ask for next: 7, 8 s.");
+      expect(long.content).toHaveLength(7);
+      for (const args of [{}, { t: 1, times: [2] }]) expect(textOf(await call(c, "media_frame", { mediaId: "m1", ...args }))).toContain("Give t for one frame, or times for several.");
+    } finally { await c.close(); }
+  });
+
   it("allows widths above 1920 and saves a full-native-resolution lossless PNG to the task folder when path is given", async () => {
     const dir = mkdtempSync(join(tmpdir(), "scarlet-media-frame-save-"));
     const pngHeader = Buffer.alloc(24);
@@ -2811,6 +2943,26 @@ describe("sound_picture", () => {
     } finally { await listening.close(); }
   });
 
+  it("draws as much of a longer passage as one picture holds, and says where the rest starts", async () => {
+    const layout = { width: 1280, height: 384, pixelsPerSecond: 85, rows: [{ shows: "recorded", top: 0, bottom: 384, left: 0, right: 1280, seconds: 15 }] };
+    mock.state.extra = (req, res) => req.path === "/projects/prj_test/sound-picture" ? reply(res, { jpeg: "/9j/", layout }) : false;
+    const seeing = await connect();
+    try {
+      const drawn = async (args: object) => JSON.parse(textOf(await ok(seeing, "sound_picture", { mediaId: "m1", ...args })));
+      expect(await drawn({ from: 1.4, to: 19.4, remove: [{ start: 3, end: 4 }, { start: 15, end: 18 }, { start: 17, end: 19 }] }))
+        .toMatchObject({ from: 1.4, to: 16.4, rest: "One picture holds 15 s: ask from 16.4 for the rest." });
+      expect(sent("/projects/prj_test/sound-picture")[0]!.body).toMatchObject({ from: 1.4, to: 16.4, remove: [{ start: 3, end: 4 }, { start: 15, end: 16.4 }] });
+      // Every range past what is drawn leaves none to take out, and the full fifteen seconds are the whole passage.
+      expect((await drawn({ from: 1.4, to: 30, remove: [{ start: 20, end: 21 }] })).rest).toBeDefined();
+      expect(sent("/projects/prj_test/sound-picture")[1]!.body).not.toHaveProperty("remove");
+      expect((await drawn({ from: 0.1, to: 15.1 })).rest).toBeUndefined();
+      // From between two milliseconds it still ends inside the limit.
+      await drawn({ from: 1.4006, to: 30 });
+      const { from, to } = sent("/projects/prj_test/sound-picture").at(-1)!.body as { from: number; to: number };
+      expect(to - from).toBeLessThanOrEqual(15);
+    } finally { await seeing.close(); }
+  });
+
   it("draws the same passage on several recordings in one call, each after its own line", async () => {
     const layout = { width: 1280, height: 384, pixelsPerSecond: 320, rows: [{ shows: "recorded", top: 0, bottom: 384, left: 0, right: 1280, seconds: 4 }] };
     mock.state.extra = (req, res) => req.path !== "/projects/prj_test/sound-picture" ? false
@@ -3550,6 +3702,59 @@ describe("what goes to stderr when a read fails and the tool answers without it"
     } finally { await c.close(); }
   });
 
+  /** A recording with a word at the start of each page and nothing after it. The first page's pictures are held until they are let go. */
+  function quietRecording(duration: number, { saved = [], onLater }: { saved?: Array<{ start: number; end: number }>; onLater?: () => void } = {}) {
+    mock.state.project.media = [{ id: "m1", kind: "video", name: "talk.mp4", path: "talk.mp4", duration, fps: 30, width: 1920, height: 1080, hasAudio: true, transcriptId: "t1" }];
+    const tl = emptyTimeline("prj_test");
+    tl.tracks[0]!.clips = [makeMediaClip("m1", 0, duration, 0)];
+    mock.state.timeline = tl;
+    mock.state.waveform = (mediaId, from, to, points) => ({ mediaId, from, to, peaks: Array(points).fill(.001), rms: Array(points).fill(.001) });
+    const held: Array<() => void> = [];
+    mock.state.extra = (req, res) => {
+      if (req.path.endsWith("/dialogue-checkpoints")) return reply(res, saved);
+      const { from = 0, windows } = (req.body ?? {}) as { from?: number; windows?: Array<{ from: number; to: number }> };
+      if (req.path.endsWith("/picture-activity")) {
+        const answer = () => reply(res, { windows: windows!.map(w => ({ ...w, changedFrames: 2, frames: 1700, largestArea: .3, typicalArea: .3, largestAt: 31, lastChangeAt: 31 })) });
+        if (windows![0]!.from < 50) held.push(answer);
+        else { answer(); onLater?.(); }
+        return true;
+      }
+      return !req.path.endsWith("/dialogue-detections") ? false : reply(res, { acoustic: [], speechActivity: [], segments: [{ id: "s", text: "Hello", start: from + 1, end: from + 1.4,
+        words: [{ text: "Hello", start: from + 1, end: from + 1.4 }] }] });
+    };
+    return { letGo: () => held.splice(0).forEach(answer => answer()) };
+  }
+
+  it("gives a silence whose picture was still being measured what it did with the next page", async () => {
+    const { letGo } = quietRecording(200);
+    const c = await connect({ capabilities: { ...agentCapabilities("claude"), toolWaitSeconds: 5 } });
+    const read = async (from: number) => JSON.parse(textOf(await ok(c, "dialogue_scan", { mediaId: "m1", from })));
+    try {
+      const first = await read(0), long = first.silences.at(-1);
+      expect(long).toMatchObject({ start: 1.4, end: 60, picture: "measuring" });
+      expect(first).not.toHaveProperty("earlierSilences");
+      letGo();
+      await vi.waitFor(async () => {
+        const next = await read(first.nextFrom);
+        expect(next.earlierSilences).toContainEqual({ start: 1.4, end: 60, picture: [{ changedFrames: 2, frames: 1700, typicalAreaPct: 30, largestAreaPct: 30, largestAt: 31, lastChangeAt: 31 }] });
+      });
+      // Once given, it isn't given again.
+      expect((await read(116)).earlierSilences ?? []).not.toContainEqual(expect.objectContaining({ start: 1.4 }));
+    } finally { await c.close(); }
+  });
+
+  it("waits on the last page for the pictures of the pages that came with it", async () => {
+    // The first page's picture is back only once the last page asks for its own.
+    const quiet = quietRecording(118, { saved: [{ start: 58, end: 118 }], onLater: () => quiet.letGo() });
+    const c = await connect({ capabilities: { ...agentCapabilities("claude"), toolWaitSeconds: 14 } });
+    try {
+      const only = JSON.parse(textOf(await ok(c, "dialogue_scan", { mediaId: "m1", from: 0 })));
+      expect(only).toMatchObject({ nextFrom: null, restoredPages: [{ from: 58, to: 118 }] });
+      expect(only.silences.at(-1)).toMatchObject({ start: 1.4, end: 60, picture: "measuring" });
+      expect(only.earlierSilences).toEqual([[0, 1], [1.4, 60]].map(([start, end]) => ({ start, end, picture: [expect.objectContaining({ changedFrames: 2, frames: 1700 })] })));
+    } finally { await c.close(); }
+  });
+
   it("notes an edit that could not be read for the pictures, and not a project that has no edit yet", async () => {
     mock.state.waveform = (mediaId, from, to, points) => ({ mediaId, from, to, peaks: Array(points).fill(.001), rms: Array(points).fill(.001) });
     const scan = async (c: Client) => JSON.parse(textOf(await ok(c, "dialogue_scan", { mediaId: "m1", from: 0, until: 30 })));
@@ -3722,7 +3927,7 @@ describe("dialogue_apply_cuts's receipt of what a saved part still plays", () =>
       expect(result.content).toEqual([{ type: "text", text: JSON.stringify({
         changes: [{ id: "chg_1", intent: "requested", state: "approved", fromVersion: "tidied", toVersion: "applied", description: "Tightened" }], continueFrom: "applied",
         audioRecheck: { version: "applied", heard: 9, remaining: 0, repeats: [], staged: 0, sync: { pairs: [{ reference: "m1", secondary: "m2", offset: 0, togetherSeconds: 2,
-          outOfLine: [], heard: [], unheard: 0 }], summary: "talk.mp4 and mic.wav: placed in line throughout; not compared by sound, as one has none." } },
+          outOfLine: [], heard: [], unheard: 0 }], summary: "talk.mp4 and mic.wav: one offset throughout (0.00 s), which sound can't confirm: too little of it is shared in the kept parts." } },
         gate: { unchangedCuts: 1, decisions: [] },
         keptSilences: [{ at: 1.5, seconds: 3.8, after: "it", before: "just", afterWord: 1 }],
         keptPauses: [{ at: 0.75, mediaId: "m1", seconds: 0.35, after: "And", before: "it", afterWord: 0 }, { at: 6.4, mediaId: "m1", seconds: 1, after: "this.", before: "so" },

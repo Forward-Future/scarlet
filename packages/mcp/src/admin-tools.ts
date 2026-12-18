@@ -4,12 +4,14 @@ import {
   apiPathId,
   ClarifyLearningRequest,
   DEFAULT_RESULT_CHARS,
+  guidesFor,
   isProjectEditTask,
   NarrationOptions,
   NarrationRequest,
   ProgressStage,
   QuestionChoices,
   skillEditTarget,
+  skillExtends,
   skillTaskTarget,
   SuggestLearningRequest,
   TaskSkillDraft,
@@ -26,6 +28,19 @@ import { clipById, describeDiff, type Author, type Change } from "@scarlet/timel
 import { stripFrontmatter } from "./prompt.js";
 import { errorText, json, text, type ToolRegistrar } from "./tool-result.js";
 import { guessKind, readArtifact, sanitize, writeArtifact } from "./workspace-files.js";
+
+/**
+ * The guides a workflow read by itself builds on. A prompt puts them ahead of it (`assistantSkills`), and a run that
+ * looks one up gets its own words alone, which leave to those guides whatever they already say.
+ */
+function guidesUnder(skill: Skill, library: Skill[]): string | undefined {
+  const guides = [...new Set(skillExtends(skill).flatMap(name => guidesFor(name, library)))].filter(guide => guide.id !== skill.id);
+  if (!guides.length) return undefined;
+  const names = guides.map(guide => `/${guide.name} (skillId "${guide.id}")`);
+  return guides.length > 1
+    ? `A note from Scarlet, not part of the skill: it builds on ${names.slice(0, -1).join(", ")} and ${names.at(-1)}. Read each with skills_list where the skill calls it, unless you have it already. Where the two differ, follow this skill.`
+    : `A note from Scarlet, not part of the skill: it builds on ${names[0]}. Read that with skills_list where the skill calls it, unless you have it already. Where the two differ, follow this skill.`;
+}
 
 export interface ChangeAndAssetToolsDeps {
   tool: ToolRegistrar;
@@ -484,7 +499,11 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
       if (skillId) {
         const skill = applicable.find(s => s.id === skillId) ?? applicable.find(s => s.name === skillId);
         if (!skill) throw new Error("This skill is unavailable for this request. Use skills_list to find an available workflow.");
-        return read(skill);
+        // A run that writes a skill reads others as they are written.
+        const working = !task || isProjectEditTask(task) || task.kind === "hand_off";
+        const under = includeVersion || !working ? undefined : guidesUnder(skill, applicable);
+        const result = read(skill);
+        return under ? { ...result, content: [...result.content, { type: "text" as const, text: under }] } : result;
       }
       return text(applicable.length ? applicable.map((s) => `${s.id} ${s.name} (${s.scope}): ${s.description}`).join("\n") : "No skills enabled.");
     },

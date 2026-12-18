@@ -36,8 +36,10 @@ import {
   type TaskEvent,
   editShots,
   StyleGuideShotEdits,
+  type WorkspaceEditItem,
 } from "@scarlet/shared";
 import type { AudioTrackSelection, ProjectSettings } from "@scarlet/timeline";
+import { round3 } from "./analysis.js";
 import type { MediaSession } from "./media-session.js";
 import { errorText, json, text, type ToolRegistrar } from "./tool-result.js";
 import { readArtifact, sanitize, writeArtifact } from "./workspace-files.js";
@@ -105,6 +107,37 @@ async function findSkill(client: ScarletClient, projectId: string, skillIdOrName
   return match;
 }
 
+/** What most edits of a page have in common, said once for all of them. */
+const SHARED_BY_EDITS = ["section", "itemType", "branch", "threadId", "threadTitle"] as const;
+
+/**
+ * A page of edits without what it repeats: what most share is in `all`, and one that differs says so itself. A summary
+ * that only repeats its label is left out, and times are to the millisecond. One request's 112 edits came to 75,000
+ * characters, two in five of them this (2026-12-16).
+ */
+function briefEdits(items: WorkspaceEditItem[]) {
+  const all: Partial<Record<(typeof SHARED_BY_EDITS)[number], string>> = {};
+  if (items.length > 1) for (const key of SHARED_BY_EDITS) {
+    const counts = new Map<string, number>();
+    for (const item of items) counts.set(item[key], (counts.get(item[key]) ?? 0) + 1);
+    const [value, count] = [...counts].sort((a, b) => b[1] - a[1])[0]!;
+    if (count > 1) all[key] = value;
+  }
+  const range = (r: { start: number; end: number } | undefined) => r && { start: round3(r.start), end: round3(r.end) };
+  const second = (at: string) => `${at.slice(0, 19)}Z`;
+  return {
+    all,
+    items: items.map(item => {
+      const { summary, createdAt, updatedAt, ...rest } = item;
+      const brief = { ...rest, ...(item.range && { range: range(item.range) }), ...(item.removed && { removed: range(item.removed) }),
+        ...(item.at !== undefined && { at: round3(item.at) }), ...(summary !== undefined && summary !== item.label && { summary }),
+        ...(createdAt && { createdAt: second(createdAt) }),
+        ...(updatedAt && Date.parse(updatedAt) - Date.parse(createdAt ?? "") >= 60_000 && { updatedAt: second(updatedAt) }) };
+      return Object.fromEntries(Object.entries(brief).filter(([key, value]) => all[key as keyof typeof all] !== value));
+    }),
+  };
+}
+
 export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
   const { tool, client, projectId, taskId, task, caps, session, artifactDir, exported, postEvent } = deps;
   const maxChars = caps.resultChars ?? DEFAULT_RESULT_CHARS;
@@ -115,7 +148,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
 
   tool(
     "edits_list",
-    "List edits in Needs review, Working, and Done. Covers flagged edits, to-do markers, open dialogue-pass calls, pending suggestions/alternatives, questions waiting on the editor, active/queued edit work, and applied, kept or rejected edits in Done. Returns each item's section, itemType, branch, threadId, changeId, spot or cutIndex, callNumber, label, kind, timeline range/at, check/reason/summary, status, and counts. Pass branch to inspect another mix or \"all\" for every mix.",
+    "List edits in Needs review, Working, and Done. Covers flagged edits, to-do markers, open dialogue-pass calls, pending suggestions/alternatives, questions waiting on the editor, active/queued edit work, and applied, kept or rejected edits in Done. Returns each item's section, itemType, branch, threadId, changeId, spot or cutIndex, callNumber, label, kind, timeline range/at, check/reason/summary, status, and counts; `all` holds what the items share, and one that differs says so itself. Pass branch to inspect another mix or \"all\" for every mix.",
     {
       section: z.enum(["needs_review", "working", "done", "safe_edits"]).optional().describe("Filter to one section. Done includes applied and kept edits. The legacy safe_edits filter returns unkept, unflagged edits in Done."),
       branch: z.string().trim().min(1).max(80).optional().describe("Mix name to inspect, or \"all\" for every mix; defaults to the current mix"),
@@ -137,7 +170,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
         offset,
       });
       const edits = state.edits ?? { total: 0, offset, limit, counts: state.summary.counts, items: [] };
-      const items = [...edits.items];
+      const { all, items } = briefEdits(edits.items);
       const base = {
         branch: state.branch,
         head: state.head,
@@ -145,6 +178,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
         counts: edits.counts,
         total: edits.total,
         offset: edits.offset,
+        ...(Object.keys(all).length && { all }),
       };
       // Fit items within resultChars budget cleanly so JSON is always valid and complete.
       const fitted: typeof items = [];

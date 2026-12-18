@@ -55,7 +55,7 @@ it("reads an editor's style after the guide it builds on, and has it win where t
   const inline = skill({ id: "skl_in", name: "my-demo", content: "---\nname: my-demo\ndescription: Mine.\n---\n## Show the demo\n\n/frame-screen, with these changes: my camera sits bottom right." });
   const called = buildSystemPrompt({ project: "A project.", skills: [framing, inline] });
   expect(called.indexOf("## frame-screen")).toBeLessThan(called.indexOf("## my-demo"));
-  expect(called).toContain("This builds on frame-screen, above, and calls each as /name where it applies, with what it changes beside the call. Where the two differ, follow this one.");
+  expect(called).toContain("This builds on frame-screen, above, and calls it as /name where it applies, with what it changes beside the call. Where the two differ, follow this one.");
   // Alone, it says nothing about a guide that isn't there.
   expect(buildSystemPrompt({ project: "A project.", skills: [style] })).not.toContain("builds on");
 });
@@ -75,6 +75,13 @@ it("says where each guide a skill builds on is, and which are only described, ne
     .toContain("This builds on frame-screen, above, punch-in, below, and dialogue-pass. Only the description of dialogue-pass is here: read it with skills_list where this needs it. Where it and one of them differ, follow this one.");
   expect(skillLeftToRead(lookup)).toBe(true);
   expect(skillLeftToRead(framing)).toBe(false);
+});
+
+it("puts a skill's own headings under its name, and leaves code as it is", () => {
+  // At the level each was written, a skill's title and sections read as skills of their own beside it.
+  const guide = skill({ content: "---\nname: house-style\n---\n# House style\n\n## When requested\n\n#### Captions\n\n##### Small print\n\n```sh\n# not a heading\n```\n\n#tag stays." });
+  const prompt = buildSystemPrompt({ project: "A project.", skills: [guide] });
+  expect(prompt).toContain("## house-style\n\nOur house rules for interviews.\n\n### House style\n\n#### When requested\n\n###### Captions\n\n###### Small print\n\n```sh\n# not a heading\n```\n\n#tag stays.");
 });
 
 describe("the prompt for revising a skill", () => {
@@ -307,13 +314,19 @@ describe("an editing prompt", () => {
     expect(pass()).toContain("A doubt about how a cut sounds (a word cut off, a breath cut into, a repeat still playing) is yours to settle first: hear the edit there and fix the cut, and flag it only if it still plays wrong or you couldn't hear it.");
     expect(pass()).not.toMatch(/source_audio or listen|without a mediaId/);
     // The pass checks its finished opening with an open question, as this run can: by eye, by ear, or by a model that can.
-    const opening = (capabilities: Partial<AgentCapabilities>) => buildSystemPrompt({ ...base, capabilities: { images: true, audio: false, files: true, plan: false, ...capabilities },
-      task: { kind: "edit" as const, instruction: "/dialogue-pass", agent: "claude", context: { dialogueOperation: "first-cut" as const } } })
+    const closing = (capabilities: Partial<AgentCapabilities>, helpers: { hasListener?: boolean; hasWatcher?: boolean } = {}) => buildSystemPrompt({ ...base, ...helpers,
+      capabilities: { images: true, audio: false, files: true, plan: false, ...capabilities },
+      task: { kind: "edit" as const, instruction: "/dialogue-pass", agent: "claude", context: { dialogueOperation: "first-cut" as const } } });
+    const opening = (...run: Parameters<typeof closing>) => closing(...run)
       .match(/- Before finishing, (.*) \(the first 20–30 s of the edit\) with an open question, and fix anything that plays wrong/)?.[1];
     expect(opening({ videoFiles: true, audioFiles: true })).toBe("watch back the finished opening");
     expect(opening({ audio: true })).toBe("hear the finished opening");
     expect(opening({ audioFiles: true })).toBe("hear the finished opening");
-    expect(opening({})).toBe("have a model that can watch or hear check the finished opening");
+    expect(opening({}, { hasListener: true })).toBe("have a model that can watch or hear check the finished opening");
+    expect(opening({}, { hasWatcher: true })).toBe("have a model that can watch or hear check the finished opening");
+    // With no such model signed in, the run was still told to have one listen. It checks what it can read and measure.
+    expect(opening({})).toBeUndefined();
+    expect(closing({})).toContain("- Before finishing, read the finished opening (the first 20–30 s of the edit) back with `timeline_transcript` and measure its joins with `timeline_join_audit`, since no model here can hear it, and fix anything that comes back wrong");
     // No run is a closing check the engine sent back (2026-11-21): one stored with that mark is asked as any pass is.
     expect(buildSystemPrompt({ ...base, task: { kind: "edit" as const, instruction: "/dialogue-pass", agent: "claude",
       context: { dialogueOperation: "first-cut" as const }, repeatAudit: { version: "v2", returns: 1 } } })).toContain("Before the pass is done");
@@ -398,6 +411,17 @@ describe("an editing prompt", () => {
     });
     expect(standalone.contextMessage).toContain("The editor chose a dialogue first cut. The dialogue pass is done when dialogue_check_repeats");
     expect(standalone.contextMessage).toContain("If the editor also asked for other edits in the same request, carry those out as well.");
+
+    // So does one with a dialogue guide of the editor's own that keeps captions for when they ask: nobody asked.
+    const own = { ...dialogueGuide, id: "skl_own", name: "my-cut", content: "---\nname: my-cut\nruns: dialogue-pass\non-request: captions\n---\nCut tight. When asked, /captions." };
+    const captions = { ...visualsGuide, id: "skl_cap", name: "captions", description: "Add captions", content: skillLookupLine("skl_cap") };
+    const mine = buildPromptParts({
+      ...base,
+      skills: [captions, own],
+      task: { kind: "edit", instruction: "/my-cut", agent: "codex", context: { dialogueOperation: "first-cut", skillIds: [own.id] } },
+    });
+    expect(mine.contextMessage).toContain("The editor chose a dialogue first cut.");
+    expect(mine.contextMessage).not.toContain("This request uses /captions");
 
     // A bare /dialogue-pass with no skillIds (when the library has other stubs) stays a standalone dialogue pass.
     const noIds = buildPromptParts({

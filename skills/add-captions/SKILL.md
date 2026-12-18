@@ -2,6 +2,7 @@
 name: add-captions
 description: Caption the current edit using the active style and short, readable lines.
 category: Picture and graphics
+read-before: captions_generate, captions_import_srt
 ---
 
 # Caption the edit

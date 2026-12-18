@@ -19,6 +19,7 @@ import { lipSync } from "../services/lipSync.js";
 import { MOUTH_MAX_STRETCHES, MOUTH_MAX_STRETCH_SECONDS, MOUTH_MAX_TOTAL_SECONDS, mouthActivity } from "../services/mouthActivity.js";
 import { musicBeats } from "../services/musicBeats.js";
 import { pictureCuts } from "../services/pictureCuts.js";
+import { clickSync } from "../services/clickSync.js";
 import { readPreviewSync } from "../services/readPreviewSync.js";
 import { screenMotion } from "../services/screenMotion.js";
 import { screenText } from "../services/screenText.js";
@@ -143,6 +144,16 @@ export function perceptionRoutes(ctx: Ctx) {
     if (camera.kind !== "video" || screen.kind !== "video" || camera.id === screen.id)
       throw badRequest("bad_pair", "Choose two different video recordings.");
     return c.json({ match: await ctx.track(readPreviewSync(ctx, camera, screen, c.req.raw.signal), projectId) });
+  });
+
+  // Where a screen recording starts against the one that heard the keys and clicks made on it. Waits up to `wait` seconds
+  // (default 60) for the screen to be read; it is read on meanwhile, and kept.
+  r.get("/projects/:projectId/media/:mediaId/click-sync/:screenId", async c => {
+    const projectId = c.req.param("projectId"), wait = optionalNumberParam(c.req.query("wait"), "wait");
+    const heard = requireMedia(ctx, c.req.param("mediaId"), projectId), screen = requireMedia(ctx, c.req.param("screenId"), projectId);
+    if (screen.kind !== "video" || (heard.kind !== "video" && heard.kind !== "audio") || heard.hasAudio === false || heard.id === screen.id)
+      throw badRequest("bad_pair", "Choose a recording with sound, then another that is a video.");
+    return c.json(await ctx.track(clickSync(ctx, heard, screen, { waitMs: Math.max(0, Math.min(240, wait ?? 60)) * 1000, signal: c.req.raw.signal }), projectId));
   });
 
   // Where a video's picture changes in a range, second by second, read once and kept as screen text is.

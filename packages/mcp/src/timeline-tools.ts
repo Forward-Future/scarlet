@@ -75,6 +75,7 @@ export interface TimelineToolsDeps {
   shots: Shots;
   useStagedCut(): Promise<Error | undefined>;
   readApprovedExample(changeId: string): Promise<Change>;
+  writeArtifact?(path: string, data: Uint8Array): Promise<string>;
 }
 
 export function registerTimelineTools(deps: TimelineToolsDeps) {
@@ -87,21 +88,31 @@ export function registerTimelineTools(deps: TimelineToolsDeps) {
   const { without, withoutUnlessPreparing, withoutOnce, unavailableOnce } = errors;
   const { ripplesOnFrames, recordingAreas, propose, presetInsetOver, presetInsetText } = proposePipeline;
   const intentInput = makeIntentInput(Boolean(taskId));
+  // Two passes over one recording wrote scripts of their own to work out exact times and ops, and could only fill them by
+  // reading the whole timeline again after each save: 1.8 million characters in one, 59% of all it was given (2026-12-16).
+  const saveTimeline = caps.files && !authoring ? deps.writeArtifact : undefined;
 
   tool(
     "timeline_get",
-    (authoring ? "Read the timeline version approved for the requested skill." : "Read a timeline version (default head).") + ` summary: per track, each clip with id, label, timeline in–out (timecodes and seconds), source range, speed, volume, fades, framing (scale, x, y, rotation, crops), mask, effects and transition in, plus markers. Pass optional from/to (TIMELINE seconds) to read one stretch; long summaries page automatically with a from cursor. full: the Timeline JSON with every clip property (transforms, masks, keyframes, effects, caption styles), taking from/to and paging the same way; ${FULL_TIMELINE_DEFAULTS} Read one stretch in full rather than the whole timeline. Clip ids are what ops reference. A media clip lasts (sourceOut - sourceIn) / speed on the timeline.`,
+    (authoring ? "Read the timeline version approved for the requested skill." : "Read a timeline version (default head).") + ` summary: per track, each clip with id, label, timeline in–out (timecodes and seconds), source range, speed, volume, fades, framing (scale, x, y, rotation, crops), mask, effects and transition in, plus markers. Pass optional from/to (TIMELINE seconds) to read one stretch; long summaries page automatically with a from cursor. full: the Timeline JSON with every clip property (transforms, masks, keyframes, effects, caption styles), taking from/to and paging the same way; ${FULL_TIMELINE_DEFAULTS} Read one stretch in full rather than the whole timeline.${saveTimeline ? " To work out many exact times or ops in a script, give path: full is saved to that file and only its version and clip counts come back." : ""} Clip ids are what ops reference. A media clip lasts (sourceOut - sourceIn) / speed on the timeline.`,
     { version: z.string().optional().describe(authoring ? "Defaults to the approved version" : "Version id; default head"),
       format: z.enum(["summary", "full", "sources"]).default("summary").describe("sources counts visible cuts and grades by recording and track."),
       from: z.number().finite().nonnegative().optional().describe("Optional start in TIMELINE seconds"),
-      to: z.number().finite().positive().optional().describe("Optional exclusive end in TIMELINE seconds") },
-    async ({ version, format, from, to }) => {
+      to: z.number().finite().positive().optional().describe("Optional exclusive end in TIMELINE seconds"),
+      ...(saveTimeline && { path: z.string().trim().min(1).optional().describe("File in the task artifact directory to save full to instead, e.g. timeline.json") }) },
+    async (args) => {
+      const { version, format, from, to } = args, path = (args as { path?: string }).path;
       if (authoring) {
         if (!authoring.changeId || (version && version !== authoring.version)) throw new Error("This skill reads only the approved timeline version.");
         await readApprovedExample(authoring.changeId);
       }
       if (from !== undefined && to !== undefined && to <= from) throw new Error("to must be greater than from.");
       const tl = await getTimeline(authoring?.version ?? version);
+      if (path && saveTimeline) {
+        const full = fullTimelinePage(tl, { from, to }), saved = JSON.parse(full) as { page?: string; tracks: Array<{ id: string; name?: string; clips: unknown[] }>; markers: unknown[] };
+        return json({ path: await saveTimeline(path, Buffer.from(full)), version: tl.version, duration: round3(timelineDuration(tl)), ...(saved.page && { page: saved.page }),
+          tracks: saved.tracks.map(({ id, name, clips }) => ({ id, ...(name && { name }), clips: clips.length })), markers: saved.markers.length });
+      }
       if (format === "sources") {
         if (from !== undefined || to !== undefined) throw new Error("sources covers the whole timeline. Omit from/to or use summary for a passage.");
         const sources = videoSources(tl);
@@ -187,7 +198,7 @@ ${OPS_DOC}`,
       description: z.string().min(1).describe("Short past-tense plain-English summary for the chat of what changed"),
       reason: editReasonInput.describe("Why you proposed the whole change. Give this for an unnamed edit or when several edits share one suggestion card."),
       noteIds: z.array(z.string()).optional().describe("Review note ids this change responds to"),
-      fromVersion: z.string().optional().describe("Version the ops apply to. Defaults to the version you last read with timeline_get or timeline_at; leave it out unless you mean another version."),
+      fromVersion: z.string().optional().describe("Version the ops apply to. Defaults to the version you last read with timeline_get or timeline_at, or, after a save of yours, to the newest: no read is needed just for its id. Leave it out unless you mean another version."),
       range: z.object({ start: z.number().finite().nonnegative(), end: z.number().finite().positive() }).optional().describe("Only when every op is a rippleDelete across all tracks (no trackIds or pictureLayout): the base version's timeline range of these synchronized removals, local pauses included. Omit it for any other op; timelineEdits marks where those apply."),
       pictureLayout: z.union([z.object({ screenClipId: z.string(), cameraClipId: z.string(),
         presenter: InsetPresenter.optional(),

@@ -33,8 +33,11 @@ const cutsOnly = (args: Record<string, unknown>) => Array.isArray(args.ops) && a
  */
 const INTENTS: readonly (readonly [string, RegExp])[] = [["requested", /^(?:request|asked)/i], ["suggestion", /^(?:suggest|propos|idea|recommend|optional\b)/i], ["alternative", /^(?:alternat|options?\b|variant|variation)/i]];
 const MAYBE_WAITS = /suggest|propos|idea|recommend|option|alternat|varia(?:nt|tion)/i;
-/** What a `kind` was called, and what the parameter calls it. */
-const SAID: Readonly<Record<string, string>> = { silence: "pause", note: "coaching", framing: "reframe", retake: "cut" };
+/**
+ * What a `kind` was called, and what the parameter calls it, whichever of these it has. A save names a cut "cut", where
+ * the dialogue tools name what it takes out: refused, the save was sent again for that word (2026-12-15).
+ */
+const SAID: Readonly<Record<string, readonly string[]>> = { silence: ["pause", "cut"], note: ["coaching"], framing: ["reframe"], retake: ["cut"], pause: ["cut"], filler: ["cut"], coaching: ["cut"] };
 /** Words the editor reads on a card or beside the work. One a little too long for it sent a whole save back (44 times to 2026-12-14). */
 const SHOWN = new Set(["check", "label", "summary", "reason", "description", "stageResult"]);
 
@@ -110,8 +113,8 @@ function reading(type: z.ZodTypeAny, value: unknown, found: Found, path = ""): u
     }
     case "ZodEnum": {
       // Only what a thing is called. A decision said another way is the model's to say again: `decision: "retake"` was once read as a cut.
-      const said = typeof value === "string" && /(?:^|\.)kind$/.test(path) && !def.values!.includes(value) ? SAID[value] : undefined;
-      if (!said || !def.values!.includes(said)) return value;
+      const said = typeof value === "string" && /(?:^|\.)kind$/.test(path) && !def.values!.includes(value) ? SAID[value]?.find(name => def.values!.includes(name)) : undefined;
+      if (!said) return value;
       found.said.add(`${path} “${value as string}” as ${said}`);
       return said;
     }

@@ -709,6 +709,57 @@ describe("a doubt a later request raises about an edit already in the video", ()
       [0, undefined, undefined, undefined], [1, "Black gap and overlapping lines", flags[0]!.at, undefined]]);
   });
 
+  it("asks the doubt raised last about an edit saved in parts, whichever part it is about", () => {
+    const part = (id: string, label: string, at: number, saved: string) => ({ ...change, id, threadId: "dialogue", taskId: "cutting", reviewGroup: "demo",
+      createdAt: saved, timelineEdits: [{ label, range: { start: at, end: at + 5 } }] });
+    const table = part("table", "Frame the table", 20, "2026-01-01T00:00:00Z"), chart = part("chart", "Frame the chart", 40, "2026-01-01T00:01:00Z");
+    const doubt = (check: string, at: string) => [{ spot: 0, check, taskId: "cutting", at }];
+    const first = "2026-01-01T00:05:00.000Z", second = "2026-01-01T00:09:00.000Z";
+    const row = (changes: Change[]) => {
+      const [dialogue] = buildThreads({ changes, notes: [], tasks: [run("cutting", "dialogue")] });
+      const edits = threadTimeline(dialogue!, head, links, () => earlier, 30);
+      expect(edits).toHaveLength(1);
+      const { check, checks, recheck, reviewRef } = edits[0]!;
+      return { check, checks: checks?.map(c => c.check), recheck, reviewRef };
+    };
+    const wrong = { ...chart, flags: doubt("Is this the right number?", first) }, cropped = { ...table, flags: doubt("Is the total cropped?", second) };
+    expect(row([table, wrong])).toEqual({ check: "Is this the right number?", checks: ["Is this the right number?"], recheck: first, reviewRef: { changeId: "chart", spot: 0 } });
+    expect(row([cropped, wrong])).toEqual({ check: "Is the total cropped?", checks: ["Is this the right number?", "Is the total cropped?"], recheck: second, reviewRef: undefined });
+    // Kept on the chart, then raised about the table: the edit needs the editor again, for that alone.
+    const kept = { ...wrong, kept: [{ spot: 0, threadId: "dialogue", at: "2026-01-01T00:07:00.000Z", recheck: first }] };
+    expect(row([cropped, kept])).toEqual({ check: "Is the total cropped?", checks: ["Is the total cropped?"], recheck: second, reviewRef: undefined });
+    expect(row([table, kept])).toMatchObject({ check: "Is this the right number?", recheck: first, reviewRef: { changeId: "chart", spot: 0 } });
+  });
+
+  it("doesn't ask again what one Keep settled about every part of an edit, once a new doubt is raised about any of them", () => {
+    const third = "2026-01-01T00:12:00.000Z";
+    const part = (id: string, at: number, saved: string, check?: string) => ({ ...change, id, threadId: "dialogue", taskId: "cutting", reviewGroup: "demo",
+      createdAt: saved, timelineEdits: [{ label: id, range: { start: at, end: at + 5 }, ...(check && { check }) }] });
+    const doubted = (part: Change, ...doubts: Array<[string, string]>): Change => ({ ...part, flags: doubts.map(([check, at]) => ({ spot: 0, check, taskId: "cutting", at })) });
+    const keptAs = (part: Change, recheck?: string): Change => ({ ...part, kept: [...part.kept ?? [], { spot: 0, threadId: "dialogue", at: third, ...(recheck && { recheck }) }] });
+    const asks = (...changes: Change[]) => {
+      const [dialogue] = buildThreads({ changes, notes: [], tasks: [run("cutting", "dialogue")] });
+      return [threadTimeline(dialogue!, head, links, () => earlier, 30), threadEditList(dialogue!)].map(edits => {
+        expect(edits).toHaveLength(1);
+        return edits[0]!.checks?.map(c => c.check);
+      });
+    };
+    const twice = (...checks: string[]) => [checks, checks];
+    // Each part was saved with a question. The Keep is on the chart, whose question the row showed.
+    const table = part("table", 20, "2026-01-01T00:00:00Z", "Is the table right?"), chart = part("chart", 40, "2026-01-01T00:01:00Z", "Is the chart right?");
+    expect(asks(table, chart)).toEqual(twice("Is the table right?", "Is the chart right?"));
+    expect(asks(table, keptAs(chart))).toEqual(twice("Is the table right?", "Is the chart right?"));
+    expect(asks(doubted(table, ["Is it cropped?", third]), keptAs(chart))).toEqual(twice("Is it cropped?"));
+    expect(asks(table, doubted(keptAs(chart), ["Is it cropped?", third]))).toEqual(twice("Is it cropped?"));
+    // A doubt was raised about each, and one more about the table once the editor had kept the edit.
+    const first = "2026-01-01T00:05:00.000Z", second = "2026-01-01T00:09:00.000Z";
+    const plain = part("table", 20, "2026-01-01T00:00:00Z"), other = doubted(part("chart", 40, "2026-01-01T00:01:00Z"), ["Is the chart small?", second]);
+    expect(asks(doubted(plain, ["Is the table small?", first], ["Is it cropped?", third]), other)).toEqual(twice("Is the table small?", "Is the chart small?", "Is it cropped?"));
+    expect(asks(doubted(plain, ["Is the table small?", first], ["Is it cropped?", third]), keptAs(other, second))).toEqual(twice("Is it cropped?"));
+    // Kept again, the row still says what that Keep settled, and not what the one before it did.
+    expect(asks(keptAs(doubted(plain, ["Is the table small?", first], ["Is it cropped?", third]), third), keptAs(other, second))).toEqual(twice("Is it cropped?"));
+  });
+
   it("opens a broad edit at the flagged footage after later cuts move it", () => {
     const working = { ...timelineFromKeepRanges("project", "interview", [{ start: 0, end: 80 }, { start: 100, end: 3468 }]), version: "v3" };
     const history = [

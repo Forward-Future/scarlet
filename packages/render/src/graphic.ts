@@ -1153,6 +1153,8 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
   }
 
   // 3. Invisible highlights: multiply/darken over dark surfaces, or near-invisible contrast on explicit highlight elements.
+  // The page's own colour is read along the edges of the box. Over all of it, heavy type covers more than half: a
+  // highlight on a bold black headline was refused as one over a dark page (2026-12-16).
   const sampleImageRgb = (im, box) => {
     try {
       const l = Math.max(box.left, im.box.left), t = Math.max(box.top, im.box.top);
@@ -1175,6 +1177,8 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
       const data = ctx.getImageData(0, 0, 24, 8).data;
       const px = [];
       for (let i = 0; i < data.length; i += 4) {
+        const x = (i / 4) % 24, y = Math.floor(i / 96);
+        if (x > 0 && x < 23 && y > 0 && y < 7) continue;
         if (data[i + 3] >= 200) px.push([data[i], data[i + 1], data[i + 2], lum(data[i], data[i + 1], data[i + 2])]);
       }
       if (!px.length) return null;

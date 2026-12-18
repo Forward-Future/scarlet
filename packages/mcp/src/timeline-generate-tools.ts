@@ -32,6 +32,7 @@ import {
   type TranscriptWord,
 } from "@scarlet/timeline";
 import {
+  audibleMediaClips,
   captionSourceClips,
   captionWordMapper,
   dedupeWords,
@@ -101,7 +102,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       reason: editReasonInput,
       timelineEdits: timelineEditsInput,
       noteIds: z.array(z.string()).optional(),
-      fromVersion: z.string().optional().describe("Version the framing applies to. Defaults to the version you last read."),
+      fromVersion: z.string().optional().describe("Version the framing applies to. Defaults to the version you last read, or, after a save of yours, to the newest. Leave it out unless you mean another version."),
       briefPictures: BriefPicturesInput,
     },
     async ({ intent, reviewGroup, mediaId, trackId, framings: asked, to, preview, withoutVisual, description, reason, timelineEdits, noteIds, fromVersion, briefPictures, ...rest }) => {
@@ -521,7 +522,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
 
   tool(
     "captions_generate",
-    "Generate a caption track from the transcript, mapped through the CURRENT edit: for audible clips by default (or all enabled placements of an explicitly named mediaId) the words inside its kept source range are placed at the matching timeline time; words that were cut out are dropped. Groups words into caption clips of at most `maxWords` words / `maxChars` characters with per-word timings (karaoke highlighting supported). The result gives each caption's reading rate: the median and the five fastest, in characters a second, with their timeline times. Choose a destination when caption tracks already exist. Replacing one track preserves the others. When an active style guide (named with @style or the library Default) has a saved captionStyle, Scarlet applies it automatically and merges any explicit `style` fields on top. `style` is a partial CaptionStyle: fontFamily (system font or a .woff2/.ttf/.otf font attached to an active style guide), fontWeight (normal, medium, semibold, bold, black), fontSize (fraction of canvas height, e.g. 0.05), color, backgroundColor, borderRadius (pill corner rounding in ems, 0 for square), backdropBlur (frosted-glass blur behind the pill, 0..40), outlineColor, outlineWidth, shadow, y (0..1 from top, 0.85 = lower third), align, maxWidth, uppercase, highlightColor, highlightStyle (color, pill, pop), animation (none, fade, pop).",
+    "Generate a caption track from the transcript, mapped through the CURRENT edit: for audible clips by default (or every enabled placement of a named mediaId, muted ones too where its own sound isn't heard) the words inside its kept source range are placed at the matching timeline time; words that were cut out are dropped. Groups words into caption clips of at most `maxWords` words / `maxChars` characters with per-word timings (karaoke highlighting supported). The result gives each caption's reading rate: the median and the five fastest, in characters a second, with their timeline times. Choose a destination when caption tracks already exist. Replacing one track preserves the others. When an active style guide (named with @style or the library Default) has a saved captionStyle, Scarlet applies it automatically and merges any explicit `style` fields on top. `style` is a partial CaptionStyle: fontFamily (system font or a .woff2/.ttf/.otf font attached to an active style guide), fontWeight (normal, medium, semibold, bold, black), fontSize (fraction of canvas height, e.g. 0.05), color, backgroundColor, borderRadius (pill corner rounding in ems, 0 for square), backdropBlur (frosted-glass blur behind the pill, 0..40), outlineColor, outlineWidth, shadow, y (0..1 from top, 0.85 = lower third), align, maxWidth, uppercase, highlightColor, highlightStyle (color, pill, pop), animation (none, fade, pop).",
     {
       mediaId: z.string().optional(),
       intent: intentInput,
@@ -560,7 +561,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       for (const id of mediaIds) {
         const last = Math.max(...clips.filter(c => c.mediaId === id).map(c => c.sourceOut));
         const words = await transcriptWords(id, true, last + 1, Math.max(0, waitUntil - Date.now()));
-        if (words) mappers.set(id, captionWordMapper(words));
+        if (words) mappers.set(id, captionWordMapper(words, mediaId ? audibleMediaClips(head).filter(c => c.mediaId === id) : []));
       }
       if (!clips.length) {
         throw new Error(

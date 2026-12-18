@@ -556,6 +556,30 @@ it("on Less, still surfaces a reported repeat and an unrelated defect, but no sp
   expect(reviewNotes()).toEqual([]);
 });
 
+it("hears of a doubt about any part of an edit saved in parts, until the editor keeps the edit", () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  const save = (id: string, at: number, label: string) => proposeChange(ctx, localUser(ctx), projectId, { taskId: task.id, intent: "requested", description: label, skipRender: true, reviewGroup: "cards",
+    ops: [{ op: "addClip", trackId: "v2", clip: { id, kind: "media", mediaId: "card", timelineIn: at, sourceIn: 0, sourceOut: 5 } }], timelineEdits: [{ label, range: { start: at, end: at + 5 } }] }).change;
+  const table = save("table", 25, "Table card"), total = save("total", 35, "Total card");
+  done(task, "Done");
+  const review = checks()[0]!;
+  const listed = () => watchReviewCheckContext(ctx, review).appliedEdits.filter(e => [table.id, total.id].includes(e.changeId)).map(e => [e.changeId, e.needsReview, e.checks]);
+  const flag = (changeId: string, check: string) => { flagEdit(ctx, projectId, task, { changeId, spot: 0, check }); return ctx.repos.changes.get(changeId)!.flags!.at(-1)!.at; };
+  expect(listed()).toEqual([[table.id, false, undefined]]);
+  flag(table.id, "Is the header cropped?");
+  const recheck = flag(total.id, "Is this the right total?");
+  expect(listed()).toEqual([[table.id, true, ["Is the header cropped?", "Is this the right total?"]]]);
+  keepEdits(ctx, projectId, { threadId: task.id, edits: [{ changeId: total.id, spot: 0, recheck }] });
+  expect(listed()).toEqual([[table.id, false, undefined]]);
+  flag(table.id, "Is the header too small?");
+  expect(listed()).toEqual([[table.id, true, ["Is the header too small?"]]]);
+  // On Less the reviewer hears what that Keep accepted, about either part.
+  ctx.repos.settings.update({ checkIn: "less" });
+  expect(watchReviewCheckContext(ctx, review).appliedEdits.find(e => e.changeId === table.id)).toMatchObject({ checks: ["Is the header too small?"],
+    keptChecks: ["Is the header cropped?", "Is this the right total?"] });
+});
+
 it("on Less, tells the reviewer which concerns the editor already kept without hiding new problems", () => {
   const { ctx } = app;
   ctx.repos.settings.update({ checkIn: "less" });

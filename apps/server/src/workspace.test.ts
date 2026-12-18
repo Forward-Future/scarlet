@@ -1164,19 +1164,29 @@ it("corrects a word in the transcripts with its times, keeps the fix while the w
     // Nothing left to fix reads zero places, and a range needs one recording.
     expect(await (await fix({ find: "again", replace: "a gain" })).json()).toMatchObject({ recordings: [{ count: 0 }] });
     expect((await fix({ find: "hullo", replace: "hello", from: 0, to: 20 })).status).toBe(400);
+    // A second for words left out needs words that come after the ones found, and a place that holds it.
+    expect((await fix({ find: "hullo", replace: "oh hullo", mediaIds: [t.media.id], addedAt: 10.2 })).status).toBe(400);
+    expect(await (await fix({ find: "hullo", replace: "hullo there", mediaIds: [t.media.id], addedAt: 5 })).json())
+      .toMatchObject({ recordings: [{ count: 0, apart: [{ index: 0, text: "hullo" }] }] });
+    // Written in, the fix is saved with how often the words after it said them already, for a transcription that hears them later.
+    expect((await fix({ find: "hullo", replace: "hullo there", mediaIds: [t.media.id], addedAt: 10.6 })).status).toBe(200);
+    expect(t.linked()!.wordFixes!.at(-1)).toEqual({ find: "hullo", replace: "hullo there", addedAt: 10.6, again: 0 });
 
     // The scan pages keep their own reading of the sound. Whoever goes by its words gets the names as the editor fixed them.
     const scan = vi.spyOn(sharedDialogueDetector(t.ctx), "savedWords").mockResolvedValue({ covered: [{ start: 380, end: 420 }],
       words: [{ text: "Hello,", start: 399.2, end: 399.5 }, { text: "again.", start: 400.1, end: 400.5 }] });
     expect(await (await api("POST", `${projectsPath()}/dialogue-verbatim`, { mediaId: t.media.id, from: 380, to: 420 })).json()).toEqual({ covered: [{ start: 380, end: 420 }],
       words: [{ text: "Hullo,", start: 399.2, end: 399.5 }, { text: "a", start: 400.1, end: 400.18 }, { text: "gain.", start: 400.18, end: 400.5 }] });
+    // The words written in at 10.6 aren't put after the last word of a reading that stops before them.
+    scan.mockResolvedValueOnce({ covered: [{ start: 0, end: 10.5 }], words: [{ text: "Hello,", start: 10.1, end: 10.5 }] });
+    expect((await (await api("POST", `${projectsPath()}/dialogue-verbatim`, { mediaId: t.media.id, from: 0, to: 10.5 })).json()).words).toEqual([{ text: "Hullo,", start: 10.1, end: 10.5 }]);
     scan.mockRestore();
 
     // Transcribed again, Whisper says "hello" and "again" once more: the saved transcript reads as the editor fixed it.
     await transcribeMedia(t.ctx, project.id, t.media);
     expect(t.linked()!.id).not.toBe(now.id);
-    expect(t.linked()!.segments.flatMap(s => s.words.map(w => w.text))).toEqual(["hullo", "a", "gain"]);
-    expect(t.linked()!.wordFixes).toHaveLength(2);
+    expect(t.linked()!.segments.flatMap(s => s.words.map(w => w.text))).toEqual(["hullo", "there", "a", "gain"]);
+    expect(t.linked()!.wordFixes).toHaveLength(3);
   } finally { t.restore(); }
 });
 
@@ -4411,12 +4421,15 @@ it("lists each join that divides a sentence until it is repaired or kept with it
   // A later pass reads it again, and repairs it.
   pass = ask();
   await claim();
-  await expect((await check(version, [{ id: "unknown", reason: "Reads whole." }])).json()).resolves.toMatchObject({ error: { code: "unknown_repeat" } });
-  // Repaired: the stray word goes, and the join is between two whole sentences.
+  const keep = [{ id: found.fragments[0].id, reason: "Reads whole." }];
+  await expect((await check(version, [...keep, { id: "unknown", reason: "Reads whole." }])).json()).resolves.toMatchObject({ error: { code: "unknown_repeat", message: expect.stringMatching(/Leave out unknown\.$/) } });
+  expect(await (await check(version, keep)).json()).toMatchObject({ remaining: 0 });
+  // Repaired after all: the stray word goes, and the join is between two whole sentences.
   const repaired = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: pass.id, description: "Remove the stray word",
     // To the frame after the join: one that stopped short of it would leave a frame of the take between two cuts.
     ops: [{ op: "rippleDelete", start: 2.55, end: 2.98 }] }).change.toVersion;
-  const after = await (await check(repaired)).json();
+  // A reason sent again for what a save has since settled still stands.
+  const after = await (await check(repaired, keep)).json();
   expect(after.remaining).toBe(0);
   expect(after.fragments).toBeUndefined();
   expect(await finish()).toMatchObject({ state: "done", repeatAudit: { remaining: 0 } });

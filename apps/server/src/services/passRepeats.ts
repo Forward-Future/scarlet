@@ -202,9 +202,12 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
         if (review) mapRanges(review.original.version, change.restoredCuts.flatMap(i => review.cuts[i]?.removed ?? []), protectedRanges);
       }
     }
-    if (request.keep.some(k => !check.repeats.some(r => r.id === k.id) && !check.silences.some(s => s.id === k.id) && !check.fragments.some(f => f.id === k.id) &&
-        !check.shortPieces.some(p => p.id === k.id) && !check.quietPhrases.some(q => q.id === k.id) && !check.readBack.some(r => r.id === k.id) && !written.slips.some(s => s.id === k.id) && !pictureFindings.some(p => p.id === k.id)))
-      throw badRequest("unknown_repeat", "A kept id must match a repeat, a silence, a short piece, a quiet phrase, a divided sentence, a join read back, a slip or a picture found on this version.");
+    // One kept on an earlier version of this pass stays kept. A run that sent all its reasons again after a save was
+    // refused over one the save had settled, and not told which (2026-12-16).
+    const found = new Set([check.repeats, check.silences, check.fragments, check.shortPieces, check.quietPhrases, check.readBack, written.slips, pictureFindings].flatMap(list => list.map(f => f.id)));
+    const unknown = request.keep.filter(k => !found.has(k.id) && !kept.has(k.id));
+    if (unknown.length)
+      throw badRequest("unknown_repeat", `A kept id must match a repeat, a silence, a short piece, a quiet phrase, a divided sentence, a join read back, a slip or a picture found on this version. Leave out ${unknown.map(k => k.id).join(", ")}.`);
     if (request.keep.length) {
       const fresh = request.keep.filter(k => !kept.has(k.id));
       if (fresh.length) appendTaskEvent(ctx, owner, { type: "log", text: "", data: { kind: "repeat_kept", version: tl.version,

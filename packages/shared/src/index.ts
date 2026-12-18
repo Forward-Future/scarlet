@@ -47,7 +47,10 @@ export {
   commandGuides,
   dialogueCommand,
   dialogueShortcut,
+  guidesFor,
   skillCommands,
+  skillOnRequest,
+  skillReadBefore,
   skillExtends,
   skillInherits,
   skillLeftToRead,
@@ -59,6 +62,7 @@ export {
   taskDialogueOperation,
   taskRunKind,
   type RunKind,
+  type UnreadGuide,
 } from "./skillCommands.js";
 export {
   SPOT_CONFLICT_MARGIN_S,
@@ -117,7 +121,7 @@ export {
   type ThreadEdit,
 } from "./threadEdits.js";
 export * from "./threadTimeline.js";
-export { reviewGroupKey } from "./reviewGroups.js";
+export { reviewGroupKey, settledUntil } from "./reviewGroups.js";
 export * from "./revisionState.js";
 export * from "./transcriptSearch.js";
 export * from "./transcriptFix.js";

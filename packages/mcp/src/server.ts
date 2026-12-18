@@ -29,6 +29,7 @@ import {
   type ScarletToolName,
   type Task,
   type TaskEvent,
+  type UnreadGuide,
 } from "@scarlet/shared";
 import type { Author } from "@scarlet/timeline";
 import { registerChangeAndAssetTools, registerExportAndTaskTools, type TaskModelOffer } from "./admin-tools.js";
@@ -74,6 +75,7 @@ import { mediaRoom } from "./media-room.js";
 import { readArtifact, removeSessionFiles, writeArtifact } from "./workspace-files.js";
 import { registerLearnTools } from "./learn-tools.js";
 import { registerWorkspaceTools } from "./workspace-tools.js";
+import { unreadGuideNote } from "./unread-guides.js";
 
 export { SCARLET_TOOL_NAMES, type ScarletToolName } from "@scarlet/shared";
 export { doubledSoundText, validateOps } from "./timeline-validation.js";
@@ -139,12 +141,13 @@ const WATCH_CHECK_TOOLS: ReadonlySet<string> = new Set(["watch_video"]);
 const IMAGE_GENERATE_TOOLS: ReadonlySet<string> = new Set(["image_prepare_references", "image_submit"]);
 /**
  * A harness with tool search (Claude Code's `ToolSearch`) lists tools by name and loads a definition when the model
- * looks it up; these are sent whole from the start of a request, as small tools nearly every request reads. A side
- * check or a skill revision has only a few tools, so all of them are, and no turn goes on a search. Claude Code cuts an
- * upfront description at 4,096 characters, so each of these stays under that (`tools.test.ts`). A harness that lists
- * tools briefly (Gemini's) gets the same tools whole, and the rest through `tool_call` (`brief-tools.ts`).
+ * looks it up; these are sent whole from the start of a request, as small tools nearly every request reads. The one
+ * that opens a guide is among them, so reading one is a single step: runs seldom opened any (rule 17). A side check or
+ * a skill revision has only a few tools, so all of them are, and no turn goes on a search. Claude Code cuts an upfront
+ * description at 4,096 characters, so each of these stays under that (`tools.test.ts`). A harness that lists tools
+ * briefly (Gemini's) gets the same tools whole, and the rest through `tool_call` (`brief-tools.ts`).
  */
-export const ALWAYS_LOADED_TOOLS: ReadonlySet<string> = new Set(["project_get", "timeline_get", "task_log", "task_question"]);
+export const ALWAYS_LOADED_TOOLS: ReadonlySet<string> = new Set(["project_get", "timeline_get", "task_log", "task_question", "skills_list"]);
 const FEW_TOOL_TASKS: ReadonlySet<string> = new Set(["area_check", "listen_check", "image_generate", "instruction_check", "watch_review_check", "layer_check", "layout_check", "learning_check", "skill_edit", "style_guide_edit", "learn_from_video", "skill_from_change"]);
 /** Tools a request that only tightens local pauses refuses: it saves classified pauses with dialogue_apply_cuts. */
 const NOT_FOR_LOCAL_PAUSES: ReadonlySet<string> = new Set(["narration_options", "narration_generate", "media_find", "media_import", "media_wait", "timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "asset_add", "image_generate", "lut_create", "style_guide_sound_import", "style_guide_media_import", "dialogue_check_repeats", "edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "note_manage", "learning_manage", "skill_manage", "style_guide_manage", "settings_update", "export_manage"]);
@@ -432,6 +435,16 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     const keptThread = ctx.task && ["edit", "note", "revise"].includes(ctx.task.kind) ? ctx.task.context.threadId ?? ctx.task.id : undefined;
     let keptAskedAt = 0;
     let keptFailure: string | undefined;
+    // The guides this request's prompt only describes, or leaves out, which the run is pointed to as it starts their work.
+    const guided = ctx.taskId && ctx.task && (keptThread || ctx.task.kind === "hand_off") && !ctx.task.context.evidenceOnly ? ctx.taskId : undefined;
+    const settledGuides = new Set<string>();
+    let guides: Promise<UnreadGuide[]> | undefined, guidesMissed = 0;
+    const askGuides = () => guided ? guides ??= client.unreadGuides(guided).then(answer => answer.guides, (err: unknown) => {
+      // One question an engine at work didn't answer in time would leave the whole run without its guides: the next calls ask again.
+      if (++guidesMissed < 3) guides = undefined;
+      if (!diagnosticSessionClosed) console.error(`[scarlet-mcp] task ${guided}: failed to read which guides it hasn't read: ${describeError(err)}`);
+      return [];
+    }) : undefined;
     async function keptLine() {
       if (!keptThread || Date.now() - keptAskedAt < 5000) return undefined;
       keptAskedAt = Date.now();
@@ -481,6 +494,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
         // The editor's Keeps are asked for as the call begins, beside its work, and added once it is done. keptLine
         // never rejects.
         const keeps = keptLine();
+        const unread = askGuides();
         try {
           const missed = new Map<string, string>();
           const diagnostic = { misses: new Set<string>(), preparing: false };
@@ -512,6 +526,13 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
           if (full) result = { ...result, content: [...result.content, { type: "text", text: full }] };
           const kept = await keeps;
           if (kept) result = { ...result, content: [...result.content, { type: "text", text: kept }] };
+          if (unread) {
+            const all = await unread;
+            // Read on purpose, a guide needs no pointing to. A refused call has its own problem to say.
+            if (name === "skills_list" && !result.isError) for (const guide of all) if ([guide.id, guide.name].includes(String(args.skillId))) settledGuides.add(guide.id);
+            const guide = result.isError ? undefined : unreadGuideNote(name, args, all, settledGuides, !!toolAnnotations(name).readOnlyHint);
+            if (guide) result = { ...result, content: [...result.content, { type: "text", text: guide }] };
+          }
           await reportResult(name, outcome, began, misses, result);
           return result;
         } finally {
@@ -555,7 +576,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     const shots = createShots({ client, projectId, taskId: ctx.taskId, author: ctx.author, waitLeft, recordingAreas: proposePipeline.recordingAreas, unavailableOnce: errors.unavailableOnce });
 
     registerMediaReadTools({
-      tool, client, projectId, caps, task: ctx.task, session, errors,
+      tool, client, projectId, caps, task: ctx.task, session, errors, waitLeft,
     });
 
     // Only sound inputs or a listening helper let this run check joins by ear.
@@ -600,7 +621,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
 
     registerTimelineTools({
       tool, client, projectId, taskId: ctx.taskId, task: ctx.task, authoring,
-      caps, session, errors, proposePipeline, shots, useStagedCut: revision.useStagedCut, readApprovedExample,
+      caps, session, errors, proposePipeline, shots, useStagedCut: revision.useStagedCut, readApprovedExample, writeArtifact: writeFile,
     });
 
     registerChangeAndAssetTools({

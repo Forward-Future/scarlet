@@ -92,6 +92,16 @@ describe("reading a video's picture a window at a time", () => {
     expect(again.reads).toEqual([]);
   });
 
+  it("leaves the rest of the video unread for a reading that answers from the windows asked for", async () => {
+    const reads: number[] = [];
+    const reader = pictureReader<{ start: number }>({ name: "asked-only", window: 60, askedOnly: true, identity: m => m.hash!, async read(_ctx, _media, _file, { index, start }) { reads.push(index); return { start }; } });
+    const [last, first] = await Promise.all([reader.read(ctx(), video(), { from: 120, to: 150 }), reader.read(ctx(), video(), { from: 0, to: 60 })]);
+    expect([last.ready, first.ready].map(r => r.map(w => w.value))).toEqual([[{ start: 120 }], [{ start: 0 }]]);
+    expect((await reader.read(ctx(), video(), { from: 130, to: 140 })).done).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(reads.sort()).toEqual([0, 2]);
+  });
+
   it("keeps the original clock, analyzing requested batches first and filling gaps in one decode", async () => {
     const reads: [number, number, boolean][] = [];
     const reader = pictureReader<number[]>({

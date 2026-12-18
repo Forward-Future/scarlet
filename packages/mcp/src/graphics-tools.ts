@@ -52,6 +52,10 @@ import { fromPageFolder, fromTaskFolder, namedFiles } from "./page-files.js";
 import { biggerThanSaved, ShotCheckInput, styleFiles, type ShotCard, type Shots, type ShotUse } from "./shots.js";
 import { errorText, json, notePreparing, type ToolRegistrar, type ToolResult } from "./tool-result.js";
 
+/** Search results a call returns at most. One that asks for more gets as many: refused, five searches for 20 were each sent again (2026-12-16). */
+const MOST_RESULTS = 8;
+const resultLimit = z.number().int().min(1).transform(n => Math.min(n, MOST_RESULTS)).optional().describe(`Search results to return, default 6; ${MOST_RESULTS} is the most there are`);
+
 const TemplateField = z.union([
   ...GraphicFieldValue.options,
   z.object({
@@ -593,7 +597,7 @@ export function registerGraphics(deps: GraphicsDeps) {
     "Search Wikipedia and Wikimedia Commons for public photos, portraits, logos and diagrams (with thumbnails and licenses), or download a public image file. Pass `query` to search (returns each match's index, title, description, pageUrl, imageUrl, width, height, mimeType, license, artist, attributionRequired, and preview thumbnails when images are enabled) OR pass `url` to download a verified public image file into the task artifact directory (returns path, width, height, mimeType, size, url, and `source` for `asset_add` or `{ path }` for `graphic_render`). Only public http and https image addresses.",
     {
       query: z.string().trim().min(1).max(200).optional().describe("Search keywords for Wikipedia and Wikimedia Commons images (omit when downloading by url)"),
-      limit: z.number().int().min(1).max(8).optional().describe("Maximum search results to return (1 to 8; default 6)"),
+      limit: resultLimit,
       source: z.enum(["all", "wikipedia", "commons"]).optional().describe("Search both Wikipedia lead images and Wikimedia Commons ('all', default), or only one"),
       url: z.string().trim().min(1).max(4096).optional().describe("Direct public image URL to download into the task artifact directory (omit when searching by query)"),
       path: z.string().trim().min(1).optional().describe("Where to save the downloaded image in the task artifact directory; default image-<host>-<time><ext>"),
@@ -718,7 +722,7 @@ export function registerGraphics(deps: GraphicsDeps) {
     "Search public videos by keyword (with thumbnails), inspect a video's details and captions, or save a clip from a public video URL. Pass `query` (with optional `limit` 1 to 8, default 6) to search public videos and return titles, channels, durations, view counts, watch URLs, and preview thumbnails when images are enabled. Pass `url` without `from` and `to` to inspect a video's title, channel, length in seconds, license, chapters, description, and captions as lines of `seconds words` (from `captionsFrom`, 20,000 characters a call; `captionsNext` is where to read on) without downloading it. Pass `url` with `from` and `to` (in seconds, up to 10 minutes a call) to save that part in the task artifact directory as an MP4 up to `height` pixels tall (default 1080) with a middle-frame picture beside it and `source` for `asset_add`. Only public finished videos: none needing sign-in, none live. The first call on a machine fetches the downloader, about 40 MB.",
     {
       query: z.string().trim().min(1).max(200).optional().describe("Search keywords for public videos (omit when passing url)"),
-      limit: z.number().int().min(1).max(8).optional().describe("Maximum search results to return when using query (1 to 8; default 6)"),
+      limit: resultLimit,
       url: z.string().optional().describe("The address of one public video's page (omit when searching with query)"),
       from: z.number().min(0).optional().describe("Where the part to save starts, in seconds of the video"),
       to: z.number().min(0).optional().describe("Where it ends"),

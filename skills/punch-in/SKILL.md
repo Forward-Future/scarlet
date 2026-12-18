@@ -2,6 +2,7 @@
 name: punch-in
 description: Punch in and out on a talking head, tighter for emphasis and across a jump cut where two pieces of the same shot meet, keeping the face well placed in every framing.
 category: Picture and graphics
+read-before: timeline_framing
 ---
 
 # Punch-ins on a talking head

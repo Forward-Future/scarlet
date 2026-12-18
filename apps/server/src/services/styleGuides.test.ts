@@ -477,6 +477,18 @@ describe("which style guides a request uses", () => {
     expect(active(baseTask({ instruction: "Use @normal", context: { skillIds: [other.id] } }))).toEqual([["normal", "mentioned"]]);
   });
 
+  it("takes the style a guide names when the chosen workflow leaves that guide to be read once it is asked for", () => {
+    guide("normal", { isDefault: true });
+    guide("bold-captions", { instructions: "Use large yellow lettering." });
+    createSkill(ctx(), editor, { name: "my-captions", content: "Two lines at most. Use @bold-captions." });
+    const workflow = createSkill(ctx(), editor, { name: "weekly", content: "---\nname: weekly\non-request: my-captions\n---\nCut it. When asked, /my-captions." });
+    const task = baseTask({ instruction: "/weekly with captions", context: { skillIds: [workflow.id] } });
+    expect(resolveActiveStyleGuides(ctx(), { taskId: task.id }).map(g => [g.name, g.reason])).toEqual([["bold-captions", "skill"]]);
+    const prompt = taskPrompt(ctx(), task, { fresh: true }).systemPrompt;
+    expect(prompt).toContain("Use large yellow lettering.");
+    expect(prompt).not.toContain("Two lines at most.");
+  });
+
   it("inherits styles only from saves still in the mix, including a shared ancestor", () => {
     guide("normal", { isDefault: true });
     guide("promo");

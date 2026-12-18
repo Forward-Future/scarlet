@@ -12,6 +12,8 @@ import { groupReviewEdits } from "./reviewGroups.js";
 export interface EditRef { changeId: string; spot: number }
 export interface EditCheck {
   check: string;
+  /** When a run raised it about the edit already saved. The one saved with the edit has none. */
+  at?: string;
   reviewRange?: TimeRange;
   reviewSays?: string;
 }
@@ -1169,7 +1171,7 @@ export function* filterSupersededEditSteps(
 /** A saved edit as it is listed, without what only placing it on the working cut needs. */
 const listed = ({ version: _version, named: _named, still: _still, resaved: _resaved, putBack: _putBack,
   markerSays: _markerSays, markerIds: _markerIds, framing: _framing, placedClips: _placedClips, placedSpan: _placedSpan, savedChecks, quiet: _quiet, ...edit }: SavedEdit): Omit<ThreadEdit, "at"> =>
-  savedChecks && savedChecks.length > 1 ? { ...edit, checks: savedChecks.map(({ check }) => ({ check })) } : edit;
+  savedChecks && savedChecks.length > 1 ? { ...edit, checks: savedChecks.map(({ check, at }) => ({ check, ...(at && { at }) })) } : edit;
 
 /** The edits one applied change made, in its own clock, as History lists them under its version. */
 export function changeEdits(change: Change): Omit<ThreadEdit, "at">[] {

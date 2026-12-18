@@ -266,13 +266,17 @@ export type TranscriptSegment = z.infer<typeof TranscriptSegment>;
 /**
  * A spelling the editor corrected across a transcript: the words that read `find` read `replace`, with their times.
  * Kept on the transcript so a transcription made again, or its words placed again, reads the same.
- * `from`/`to`: the source seconds the fix was limited to.
+ * `from`/`to`: the source seconds the fix was limited to. `addedAt`: the source second the words it adds after `find`
+ * start, at the one place that holds it. `again`: how many times in a row the words transcribed after that place then said
+ * the ones it adds, so a transcription that says them once more is known to have heard them since.
  */
 export const TranscriptWordFix = z.object({
   find: z.string().min(1),
   replace: z.string().min(1),
   from: Seconds.optional(),
   to: Seconds.optional(),
+  addedAt: Seconds.optional(),
+  again: z.number().int().nonnegative().optional(),
 });
 export type TranscriptWordFix = z.infer<typeof TranscriptWordFix>;
 

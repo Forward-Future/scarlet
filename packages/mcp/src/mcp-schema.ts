@@ -107,7 +107,8 @@ export const WordRef = {
 
 export const PauseRef = {
   afterWord: z.number().int().nonnegative().optional().describe("Pause reference, with mediaId: the index of the word the pause follows. Scarlet trims the pause to the next word within the measured quiet."),
-  leave: z.number().finite().min(0.05).max(10).optional().describe(`Seconds of pause the join plays, word to word; yours to judge by the delivery and the skill's pace. Required with afterWord. With fromWord/toWord, omitted: pace's after and before (${PAUSE_BEAT} s by default). With start/end: an edge in the quiet beside a kept word plays this pause, or pace's if omitted; one on sound stays. Give it where that quiet matters: a result appearing.`),
+  // None at all reads as the least a join plays: refused, a batch whose first cut opened the video on its first word was sent again (2026-12-15).
+  leave: z.number().finite().min(0).max(10).transform(seconds => Math.max(0.05, seconds)).optional().describe(`Seconds of pause the join plays, word to word; yours to judge by the delivery and the skill's pace. Under 0.05 plays as 0.05. Required with afterWord. With fromWord/toWord, omitted: pace's after and before (${PAUSE_BEAT} s by default). With start/end: an edge in the quiet beside a kept word plays this pause, or pace's if omitted; one on sound stays. Give it where that quiet matters: a result appearing.`),
   voiceIn: z.number().finite().min(LEAST_VOICE_IN).max(2).optional().describe(`Seconds of quiet from the cut to the next word (with a word or pause reference, or start/end); the rest of the pause plays before the cut. pace's before when omitted (${AIR_BEFORE_SPEECH} s by default); 0 cuts on the word's first sound. A voice takes about 0.04 s more to reach speaking level, so 0.03 plays as about two frames. Yours to judge at each cut.`),
 };
 

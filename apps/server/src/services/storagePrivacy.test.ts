@@ -237,7 +237,7 @@ it.skipIf(process.platform === "win32")("sweeps ordinary temporary files and ski
   mkdirSync(join(paths.waveforms("prj_sample"), "..", "renders"), { recursive: true });
   mkdirSync(paths.notes("prj_sample"));
   const elsewhere = [join(paths.root, "models", `ggml-large.bin.${uuid}.part`), join(paths.renders("prj_sample"), `rnd_1.mp4.${uuid}.assembly.mp4`),
-    join(paths.waveforms("prj_sample"), `med_1.screen-text.json.${uuid}.tmp`), join(paths.waveforms("prj_sample"), `med_1.faces.json.${uuid}.tmp`),
+    join(paths.waveforms("prj_sample"), `med_1.screen-text.json.${uuid}.tmp`), join(paths.waveforms("prj_sample"), `med_1.screen-moments.json.${uuid}.tmp`), join(paths.waveforms("prj_sample"), `med_1.faces.json.${uuid}.tmp`),
     join(paths.notes("prj_sample"), "note_abc123.webm")];
   // A section's playback copy cut off while it was written. The finished copy beside the section stays.
   const section = join(paths.segments("prj_sample"), "a".repeat(64) + ".mp4.flac-192000.mp4");

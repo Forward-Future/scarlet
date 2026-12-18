@@ -578,7 +578,7 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
         reason: z.string().trim().min(1).max(400).optional().describe("Optional plain-English reason for this specific switch"),
       })).min(1).max(500).describe("Non-overlapping timeline intervals to switch to the chosen camera angle"),
       programTrackId: z.string().optional().describe("Video track to switch angles on. Defaults to the first visible video track (v1)."),
-      fromVersion: z.string().optional().describe("Version the switches apply to. Defaults to the version you last read."),
+      fromVersion: z.string().optional().describe("Version the switches apply to. Defaults to the version you last read, or, after a save of yours, to the newest. Leave it out unless you mean another version."),
       description: z.string().min(1).default("Switch camera angles").describe("One short sentence for the chat about what changed"),
       reason: editReasonInput,
       timelineEdits: timelineEditsInput,

@@ -147,7 +147,10 @@ function toolWords(name: string, raw: unknown, callTime?: CallTime): string | un
     case "transcript_get": return `Reading the transcript${span(input, "from", "to")}`;
     case "transcript_search": return "Searching the transcript";
     case "transcript_fix": return "Correcting the transcript";
-    case "media_frame": return `Looking at the picture${span(input, "t")}`;
+    case "media_frame": {
+      const times = field(input, "times"), seen = Array.isArray(times) ? times.map(num).filter(t => t !== undefined) : [];
+      return `Looking at the picture${seen.length ? span({ start: Math.min(...seen), end: Math.max(...seen) }) : span(input, "t")}`;
+    }
     case "timeline_frame": return "Looking at the edit";
     case "screen_text": return `Reading the text on screen${span(input, "from", "to")}`;
     case "screen_motion": return `Watching where the screen changes${span(input, "from", "to")}`;

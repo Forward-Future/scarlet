@@ -51,6 +51,20 @@ describe("recordings in line through the edit", () => {
       .toBe("Camera and Screen: placed in line throughout; heard in line at 5 spots, within a frame.");
   });
 
+  it("doesn't call one steady offset right when no sound was compared", async () => {
+    // Both laid down from their starts, 2 s out of line, and cut together ever since.
+    const silent = async (mediaId: string, from: number, to: number) => mediaId === "screen" ? Array<number>(Math.round((to - from) * syncRate)).fill(0) : levels(mediaId, from, to);
+    const names = new Map([["camera", "Camera"], ["screen", "Screen"]]), unsynced = edit(keeps, () => screenStartsAfter);
+    const [pair] = await timelineSync(unsynced, assets, 30, silent);
+    expect(pair).toMatchObject({ offset: 0, outOfLine: [], heard: [], unheard: 6 });
+    expect(syncSummary([pair!], names, 30)).toBe("Camera and Screen: one offset throughout (0.00 s), which sound can't confirm: too little of it is shared in the kept parts.");
+    const [mute] = await timelineSync(edit(keeps, i => (i === 3 ? 0.2 : 0)), [asset("camera"), asset("screen", "video", false)], 30, levels);
+    expect(syncSummary([mute!], names, 30)).toBe("Camera and Screen: 1 stretch placed out of line, the rest at 2.00 s, which sound can't confirm: one has none.");
+    // Both have sound, in stretches too short to compare.
+    const [short] = await timelineSync(edit(Array.from({ length: 20 }, (_, i) => [10 + i * 20, 13.5 + i * 20])), assets, 30, levels);
+    expect(syncSummary([short!], names, 30)).toBe("Camera and Screen: one offset throughout (2.00 s), which sound can't confirm: too little of it is shared in the kept parts.");
+  });
+
   it("names a cut that trimmed one track and not the other, and hears it", async () => {
     const slipped = edit(keeps, i => (i === 3 ? 0.2 : 0));
     const [pair] = await timelineSync(slipped, assets, 30, levels, 6);

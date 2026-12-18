@@ -2,6 +2,7 @@
 name: clean-up-audio
 description: Clean up the voice recordings, such as hiss, hum, fan noise, rumble and a roomy echo, so the speech sounds clear and natural and nobody hears the processing.
 category: Sound
+read-before: denoise, voiceCleanup, expander, deesser, declick
 ---
 
 # Clean up audio

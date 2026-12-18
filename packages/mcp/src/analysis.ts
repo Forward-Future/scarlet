@@ -132,10 +132,23 @@ export function wordsByMidpoint(words: readonly TranscriptWord[]): (sourceIn: nu
   };
 }
 
-/** Index one recording's words once, then map only the words inside each cut. */
-export function captionWordMapper(words: readonly TranscriptWord[]): (clip: MediaClip) => TranscriptWord[] {
-  const inClip = wordsByMidpoint(words);
-  return clip => mapWordsThroughClip(clip, inClip(clip.sourceIn, clip.sourceOut).map(i => words[i]!));
+/** Seconds a picture can stand off its own sound and still play beside it: lips are matched to within a few frames. */
+const BESIDE = 0.5;
+
+/**
+ * Index one recording's words once, then map only the words inside each cut. `heard` is where the recording's own sound
+ * plays: a muted placement beside it leaves out the words that sound says.
+ */
+export function captionWordMapper(words: readonly TranscriptWord[], heard: readonly MediaClip[] = []): (clip: MediaClip) => TranscriptWord[] {
+  const inClip = wordsByMidpoint(words), sounding = new Set(heard);
+  const saidBeside = (clip: MediaClip, w: TranscriptWord) => {
+    const mid = (w.start + w.end) / 2, at = placedSourceRange(clip, w.start, w.end).start;
+    return heard.some(h => mid >= h.sourceIn && mid < h.sourceOut && Math.abs(placedSourceRange(h, w.start, w.end).start - at) < BESIDE);
+  };
+  return clip => {
+    const kept = inClip(clip.sourceIn, clip.sourceOut).map(i => words[i]!);
+    return mapWordsThroughClip(clip, sounding.has(clip) ? kept : kept.filter(w => !saidBeside(clip, w)));
+  };
 }
 
 /** Each track's media clips whose audio is actually heard (enabled, unmuted track, volume > 0), track by track. */
@@ -149,12 +162,24 @@ export function audibleMediaClips(timeline: Timeline): MediaClip[] {
   return audibleClipsByTrack(timeline).flat().sort((a, b) => a.timelineIn - b.timelineIn);
 }
 
-/** Use the audible edit by default. A named source also includes its enabled, muted placements. */
+/**
+ * Use the audible edit by default. A named source also includes its enabled, muted placements, but not its picture beside
+ * its own sound: one moved a few frames to match the lips gave every word of the captions twice (2026-12-16). A placement
+ * with that sound under only part of it stays, and `captionWordMapper` leaves out what the sound says there.
+ */
 export function captionSourceClips(timeline: Timeline, available: (id: string) => boolean, mediaId?: string): MediaClip[] {
-  if (!mediaId) return audibleMediaClips(timeline).filter(c => available(c.mediaId));
-  return timeline.tracks.filter(t => t.kind !== "caption").flatMap(t => t.clips)
+  const heard = audibleMediaClips(timeline).filter(c => available(c.mediaId) && (!mediaId || c.mediaId === mediaId));
+  if (!mediaId) return heard;
+  const sounding = new Set(heard), spans = mergeRanges(heard.map(c => ({ start: c.timelineIn, end: clipEnd(c) })));
+  const besideItsSound = (c: MediaClip) => {
+    const end = clipEnd(c), length = end - c.timelineIn;
+    const together = spans.reduce((sum, s) => sum + Math.max(0, Math.min(end, s.end) - Math.max(c.timelineIn, s.start)), 0);
+    return together > Math.max(length - BESIDE, length / 2);
+  };
+  const muted = timeline.tracks.filter(t => t.kind !== "caption").flatMap(t => t.clips)
     .filter((c): c is MediaClip => c.kind === "media" && c.enabled && !c.freezeFrame && c.mediaId === mediaId && available(c.mediaId))
-    .sort((a, b) => a.timelineIn - b.timelineIn);
+    .filter(c => !sounding.has(c) && !besideItsSound(c));
+  return [...heard, ...muted].sort((a, b) => a.timelineIn - b.timelineIn);
 }
 
 /** Drop words that duplicate an earlier one at (almost) the same timeline time. */

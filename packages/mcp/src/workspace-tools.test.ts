@@ -656,6 +656,36 @@ describe("edits_list & edit_manage", () => {
     }
   });
 
+  it("says what the listed edits share once, and a summary only where it says more than the label", async () => {
+    const at = "2026-12-01T08:00:00.123Z", shared = { itemType: "applied_edit" as const, branch: "main", threadId: "thr_1", threadTitle: "Tighten the talk" };
+    const items: NonNullable<WorkspaceStateResponse["edits"]>["items"] = [
+      { ...shared, section: "needs_review", changeId: "chg_1", spot: 0, label: "Cut the restart", summary: "Cut the restart", kind: "cut", range: { start: 1.23456, end: 3 }, at: 1.23456,
+        removed: { start: 9.87654, end: 12 }, status: "flagged", createdAt: at, updatedAt: "2026-12-01T08:00:01.000Z" },
+      { ...shared, section: "done", changeId: "chg_2", spot: 1, label: "Closer on the point", summary: "Moved in by a tenth", kind: "zoom", range: { start: 4, end: 6 }, status: "applied",
+        createdAt: at, updatedAt: "2026-12-01T09:30:00.000Z" },
+      { ...shared, section: "done", itemType: "todo_marker", changeId: "chg_3", spot: 0, label: "Add the other chart", kind: "other", at: 8, status: "kept" }];
+    mock.state.extra = (req, res) => {
+      if (req.path !== "/projects/prj_test/workspace-state") return false;
+      const listed = req.query.get("section") === "done" ? items.slice(1, 2) : items;
+      return reply(res, { projectId: "prj_test", branch: "main", head: "v2", summary: sampleSummary(), edits: { total: listed.length, offset: 0, limit: 50, counts: sampleSummary().counts, items: listed } });
+    };
+    const c = await connect();
+    try {
+      const { all, items: listed } = jsonOf<{ all: object; items: object[] }>(await ok(c, "edits_list", {}));
+      expect(all).toEqual({ ...shared, section: "done" });
+      expect(listed).toEqual([
+        { section: "needs_review", changeId: "chg_1", spot: 0, label: "Cut the restart", kind: "cut", range: { start: 1.235, end: 3 }, at: 1.235, removed: { start: 9.877, end: 12 },
+          status: "flagged", createdAt: "2026-12-01T08:00:00Z" },
+        { changeId: "chg_2", spot: 1, label: "Closer on the point", summary: "Moved in by a tenth", kind: "zoom", range: { start: 4, end: 6 }, status: "applied",
+          createdAt: "2026-12-01T08:00:00Z", updatedAt: "2026-12-01T09:30:00Z" },
+        { itemType: "todo_marker", changeId: "chg_3", spot: 0, label: "Add the other chart", kind: "other", at: 8, status: "kept" }]);
+      // One edit on its own says everything itself.
+      const one = jsonOf<{ all?: object; items: object[] }>(await ok(c, "edits_list", { section: "done" }));
+      expect(one.all).toBeUndefined();
+      expect(one.items).toMatchObject([{ ...shared, section: "done", changeId: "chg_2" }]);
+    } finally { await c.close(); }
+  });
+
   it("dispatches all 10 edit_manage actions, validates required fields, and preserves needsManualEdit", async () => {
     const received: unknown[] = [];
     mock.state.extra = (req, res) => {

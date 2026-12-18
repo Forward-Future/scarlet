@@ -1,7 +1,7 @@
 import { setImmediate as yieldToEditor } from "node:timers/promises";
 import { BRIEF_PICTURE_SECONDS, briefPictures, type BriefPicture, type RecordingCut } from "@scarlet/mcp/brief-pictures";
 import { stripFrontmatter, type WatchReviewCheckContext } from "@scarlet/mcp/prompt";
-import { CLEAR_HEARD_MOST, CLOSING_LEFTOVERS_MOST, editFlagGroup, FLAG_CHECK_MOST, FlagEditRequest, finishReview, inspectSelectedModels, isProjectEditTask, mapSpotAcrossTimelines, namedTimelineEdits, requestTargetKey, requestText, selectedRange, taskDialogueOperation, threadTimelineSteps, type AgentId, type ClosingLeftover, type Task, type FailureReason } from "@scarlet/shared";
+import { CLEAR_HEARD_MOST, CLOSING_LEFTOVERS_MOST, editFlagGroup, FLAG_CHECK_MOST, FlagEditRequest, finishReview, inspectSelectedModels, isProjectEditTask, mapSpotAcrossTimelines, namedTimelineEdits, requestTargetKey, requestText, selectedRange, settledUntil, taskDialogueOperation, threadTimelineSteps, type AgentId, type ClosingLeftover, type Task, type FailureReason } from "@scarlet/shared";
 import { changedSpots, clipEnd, historyLineage, makeTimeMap, mergeRanges, newId, sameJson, sourceAt, subtractRanges, timelineDuration, type Marker, type MediaClip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
@@ -620,28 +620,37 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
     const edits = yield* threadTimelineSteps({ ...thread, flagged: undefined }, head, links, read, project.settings.fps, project.media, projectChanges);
     for (const edit of edits) {
       if (edit.elsewhere) continue;
-      const change = changeById.get(edit.changeId);
-      const named = change ? namedTimelineEdits(change)?.[edit.spot] ?? change.timelineEdits?.[edit.spot] : undefined;
-      const group = change ? editFlagGroup(change, edit.spot, () => true) : { flags: [], kept: false };
-      const kept = Boolean(change?.kept?.some(k => k.spot === edit.spot));
-      // A Keep can settle several flags on the card at once. Give the reviewer what the editor actually
-      // accepted, without treating an automatic keep or an older decision as approval of a new problem.
-      const keptChecks = new Set<string>();
-      if (less && kept) {
-        for (const k of change?.kept ?? []) {
-          if (k.spot !== edit.spot || k.automatic) continue;
+      // An edit saved in parts carries each doubt on the part it is about, and the editor's one Keep on one of them.
+      const parts = (edit.decision?.members ?? [edit]).flatMap(({ changeId, spot }) => {
+        const change = changeById.get(changeId);
+        return change ? [{ change, spot }] : [];
+      });
+      const until = parts.length > 1 ? settledUntil(parts) : "";
+      const accepted = less && until ? settledUntil(parts.map(({ change, spot }) => ({ spot, change: { ...change, kept: change.kept?.filter(k => !k.automatic) } }))) : "";
+      const keptChecks = new Set<string>(), checks: string[] = [];
+      for (const { change, spot } of parts) {
+        const named = namedTimelineEdits(change)?.[spot] ?? change.timelineEdits?.[spot];
+        const group = editFlagGroup(change, spot, () => true);
+        const keeps = change.kept?.filter(k => k.spot === spot) ?? [];
+        // A Keep can settle several flags on the card at once. Give the reviewer what the editor actually
+        // accepted, without treating an automatic keep or an older decision as approval of a new problem.
+        for (const k of less ? keeps : []) {
+          if (k.automatic) continue;
           if (k.check) keptChecks.add(k.check);
           if (named?.check) keptChecks.add(named.check);
           if (k.recheck) {
-            for (const f of change?.flags ?? []) {
-              if (f.spot === edit.spot && f.at <= k.recheck) keptChecks.add(f.check);
+            for (const f of change.flags ?? []) {
+              if (f.spot === spot && f.at <= k.recheck) keptChecks.add(f.check);
             }
           }
         }
+        if (accepted) {
+          if (named?.check && (change.createdAt ?? "") <= accepted) keptChecks.add(named.check);
+          for (const f of change.flags ?? []) if (f.spot === spot && f.at <= accepted) keptChecks.add(f.check);
+        }
+        if (named?.check && !keeps.length && !(until && (change.createdAt ?? "") <= until)) checks.push(named.check);
+        if (!group.kept) for (const f of group.flags) if (f.at > until) checks.push(f.check);
       }
-      const checks: string[] = [];
-      if (named?.check && !kept) checks.push(named.check);
-      if (!group.kept) for (const f of group.flags) checks.push(f.check);
       appliedEdits.push({
         changeId: edit.changeId,
         spot: edit.spot,

@@ -2,7 +2,7 @@ import { clipEnd, clipRange, findClip, firstIndex, firstIndexBy, historyLineage,
 import { framedPassage, type clipMutations } from "./editKind.js";
 import { groupReviewEdits } from "./reviewGroups.js";
 import type { Thread } from "./threads.js";
-import { filterSupersededEditSteps, finishReview, matchesEdit, NAMED_SLACK, savedEditSteps, type ProjectFiles, type SavedEdit, type ThreadEdit } from "./threadEdits.js";
+import { filterSupersededEditSteps, finishReview, matchesEdit, NAMED_SLACK, savedEditSteps, type EditCheck, type ProjectFiles, type SavedEdit, type ThreadEdit } from "./threadEdits.js";
 
 /** How far apart, in seconds on the working cut, two named edits can sit and still be the same place. */
 const SAME_PLACE = 1;
@@ -284,7 +284,7 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
    */
   const widenReviewRanges = (
     edit: ThreadEdit,
-    checks: Array<{ check: string; reviewRange?: TimeRange; reviewSays?: string; named?: boolean }>,
+    checks: Array<EditCheck & { named?: boolean }>,
   ) => {
     if (edit.at !== undefined || edit.beforeCut || edit.kind === "cut" || edit.marker) return checks;
     const editSpan = edit.range.end - edit.range.start;
@@ -471,7 +471,7 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     if (!savedChecks?.length) return;
     const raw = savedChecks.map(cue => {
       const review = placeReview(placed, cue, placedClips);
-      return { check: cue.check, ...(review && { reviewRange: review.range }), ...(review?.says && { reviewSays: review.says }), ...(review?.named && { named: true }) };
+      return { check: cue.check, ...(cue.at && { at: cue.at }), ...(review && { reviewRange: review.range }), ...(review?.says && { reviewSays: review.says }), ...(review?.named && { named: true }) };
     });
     const checks = widenReviewRanges(placed, raw).map(({ named: _named, ...cue }) => cue);
     if (checks.length > 1) placed.checks = checks;
@@ -915,7 +915,7 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
   const takeDoubt = (into: ThreadEdit, from: ThreadEdit) => {
     if (!from.check) return;
     if (into.checks || from.checks) {
-      const cues = [...(into.checks ?? (into.check ? [{ check: into.check }] : [])), ...(from.checks ?? [{ check: from.check }])];
+      const cues = [...(into.checks ?? (into.check ? [{ check: into.check, ...(into.recheck && { at: into.recheck }) }] : [])), ...(from.checks ?? [{ check: from.check, ...(from.recheck && { at: from.recheck }) }])];
       into.checks = cues.filter((cue, i) => cues.findIndex(c => c.check === cue.check &&
         c.reviewRange?.start === cue.reviewRange?.start && c.reviewRange?.end === cue.reviewRange?.end) === i);
     }

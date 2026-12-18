@@ -66,9 +66,10 @@ describe("brief tools", () => {
     // A call through it may save an edit or open a web page, so the harness treats it as the boldest tool it reaches.
     expect(call.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true });
     // agy dropped the largest of Scarlet's tools past about 60 KB of definitions (2026-11-19). 54 KB listed each tool
-    // by its first sentence and parameters; one line each stays well under 18 KB, less than a third of that limit
-    // (15 KB until the watch tools joined on 2026-11-29; 16 KB until the 15 workspace context & control tools joined on 2026-12-01).
-    expect(size(brief)).toBeLessThan(18_000);
+    // by its first sentence and parameters; one line each stays well under 19 KB, less than a third of that limit
+    // (15 KB until the watch tools joined on 2026-11-29; 16 KB until the 15 workspace context & control tools joined on 2026-12-01;
+    // 18 KB until the guides' reader was listed whole on 2026-12-15).
+    expect(size(brief)).toBeLessThan(19_000);
   });
 
   it("grows the listing by one index line per tool, however large the tool", async () => {
@@ -86,7 +87,7 @@ describe("brief tools", () => {
     expect(size(many) - base).toBeLessThanOrEqual(added.reduce((sum, line) => sum + line.length + 2, 0));
     for (const line of added) expect(line.length).toBeLessThanOrEqual("extra_tool_149: ".length + INDEX_LINE_MAX);
     // …so three times Scarlet's tools still fit in agy's 60 KB with room to spare.
-    expect(size(many)).toBeLessThan(45_000);
+    expect(size(many)).toBeLessThan(46_000);
   });
 
   it("calls any tool through tool_call as directly, its pictures and errors included", async () => {
@@ -233,7 +234,7 @@ describe("brief tools", () => {
       // Text-only providers omit frame/audio-only tools; every remaining non-whole tool is present in the index.
       const expected = full.filter(t => !ALWAYS_LOADED_TOOLS.has(t.name) && indexedNames.includes(t.name)).map(t => t.name);
       expect(indexedNames).toContain("timeline_first_cut");
-      expect(indexedNames).toContain("skills_list");
+      expect(brief.map(t => t.name)).toContain("skills_list");
       expect(indexedNames).toContain("captions_generate");
       expect(indexedNames.length).toBe(expected.length);
     }

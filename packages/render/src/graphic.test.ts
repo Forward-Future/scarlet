@@ -1588,6 +1588,20 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     </body></html>`);
     expect(lightHighlight).toEqual({ unbackedText: [], unbackedImageStrips: [], skinnyImageCrops: [], invisibleHighlights: [], plainTextCards: [] });
 
+    // Heavy type fills most of the highlight's box. On a light page the highlight shows around it; on a dark one nothing does.
+    const heavyType = async (name: string, page: string, type: string) => {
+      const strokes = Array.from({ length: 11 }, (_, i) => `drawbox=x=${94 + i * 12}:y=53:w=10:h=18:color=${type}:t=fill`).join(",");
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", `color=c=${page}:s=320x180:d=1,format=rgb24,${strokes}`, "-frames:v", "1", path.join(dir, `${name}.png`)]);
+      return inspect(name, `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+        <div style="position:absolute;left:0;top:0;width:320px;height:180px;overflow:hidden">
+          <img src="${name}.png" style="position:absolute;left:0;top:0;width:320px;height:180px">
+          <div style="position:absolute;left:90px;top:50px;width:136px;height:24px;background:#ffe24a;mix-blend-mode:multiply"></div>
+        </div>
+      </body></html>`);
+    };
+    expect((await heavyType("headline-on-light", "0xfaf8f7", "0x050505")).invisibleHighlights).toEqual([]);
+    expect((await heavyType("headline-on-dark", "0x181818", "0xf5f5f5")).invisibleHighlights).toContainEqual(expect.objectContaining({ reason: "multiply-on-dark" }));
+
     // 7. Barely-visible faint <mark> over a dark card -> caught as low-contrast!
     const faintMark = await inspect("faint-mark", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:#101010">
       <div style="position:absolute;left:24px;top:40px;color:#fff;font:700 20px Helvetica,Arial,sans-serif">

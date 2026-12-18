@@ -38,7 +38,7 @@ export const spanOf = (ranges: ReadonlyArray<TimeRange>): TimeRange =>
 
 export function createDialoguePartLeftovers(deps: DialoguePartLeftoversDeps) {
   const { client, projectId, session, errors, silencesAsked } = deps;
-  const { transcriptWords, showWords, readQuietPhrases, trimQuietPhrase } = session;
+  const { transcriptWords, noteWords, readQuietPhrases, trimQuietPhrase } = session;
   const { without, withoutOnce } = errors;
 
   /** The words of each recording this version plays. `what` names a read that failed; `show` lets the agent cut by their indices. */
@@ -46,7 +46,7 @@ export function createDialoguePartLeftovers(deps: DialoguePartLeftoversDeps) {
     const transcripts = new Map<string, TranscriptWord[]>();
     for (const id of new Set(audibleMediaClips(tl).map(c => c.mediaId))) {
       const words = await transcriptWords(id, false).catch(without(what(id), null));
-      if (show) showWords(id, words);
+      if (show) noteWords(id, words);
       if (words) transcripts.set(id, words);
     }
     return transcripts;

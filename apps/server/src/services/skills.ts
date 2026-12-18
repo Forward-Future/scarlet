@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, rmdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { BUILT_IN_COMMANDS, commandGuides, PROJECT_EDIT_TASK_KINDS, savedLearningIds, Skill, skillCommands, skillExtends, skillGuides, skillInherits, skillLookupLine, takeChanges, textChanges, withOtherWording, type SettleSkillConflictRequest, type SkillConflict, type Task, type UpsertSkillRequest, type User } from "@scarlet/shared";
+import { guidesFor, PROJECT_EDIT_TASK_KINDS, savedLearningIds, Skill, skillCommands, skillExtends, skillGuides, skillInherits, skillLeftToRead, skillLookupLine, skillOnRequest, skillReadBefore, takeChanges, textChanges, withOtherWording, type SettleSkillConflictRequest, type SkillConflict, type Task, type UnreadGuide, type UpsertSkillRequest, type User } from "@scarlet/shared";
 import type { Author } from "@scarlet/timeline";
 import { historyLineage, newId } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -347,15 +347,17 @@ export function taskSkillContext(ctx: Ctx, task: Task) {
   const expandFull = !selected?.length && handOffSkills.length ? new Set(handOffSkills) : undefined;
   const ran = selected?.length ? new Set<string>() : skillsUsedInEdit(ctx, task);
   const skills = assistantSkills(all, selected, true, ran, expandFull);
-  // Standing instructions still reach the model in full. Only a guide actually used for this edit can select a style.
-  const styleSkills = selected?.length ? skills : skills.filter(s => ran.has(s.id) || expandFull?.has(s.id));
+  // Standing instructions still reach the model in full. Only a guide actually used for this edit can select a style, and
+  // one its workflow leaves to be read when the editor asks still does, by its original text.
+  const styleSkills = selected?.length ? skills.map(s => skillLeftToRead(s) ? all.find(o => o.id === s.id) ?? s : s)
+    : skills.filter(s => ran.has(s.id) || expandFull?.has(s.id));
   // Match the existing look layer against the full headers, before an on-demand guide loses its header.
   // Pass only the guides this task actually offers, preserving whether each is already in its prompt.
   const lookIds = new Set(all.filter(s => task.kind === "edit" && s.enabled && skillGuides(s).includes("look")).map(s => s.id));
   const lookGuides = skills.filter(s => lookIds.has(s.id));
   // Resolve the style from the original text, even when a specialist needs only a workflow's description.
   if (selected?.length && handOffSkills.length && task.context.handOff) {
-    return { skills: specialistSkills(skills, selected, handOffSkills, task.context.handOff.brief), styleSkills, lookGuides };
+    return { skills: specialistSkills(skills, all, selected, handOffSkills, task.context.handOff.brief), styleSkills, lookGuides };
   }
   return { skills, styleSkills, lookGuides };
 }
@@ -364,20 +366,27 @@ export function taskSkills(ctx: Ctx, task: Task): Skill[] {
   return taskSkillContext(ctx, task).skills;
 }
 
-function onDemand(skill: Skill): Skill {
-  return { ...skill, content: skillLookupLine(skill.id) };
+/**
+ * The enabled guides this request's prompt doesn't carry in full, each with the tools and steps it says to read it
+ * before. A run is told of one when it starts that work (`unreadGuideNote` in packages/mcp): a guide only described is
+ * read when the model chooses to open it, and none of the 51 follow-ups on one edit had (2026-12-03).
+ */
+export function unreadGuides(ctx: Ctx, task: Task): UnreadGuide[] {
+  const carried = new Set(taskSkills(ctx, task).filter(skill => !skillLeftToRead(skill)).map(skill => skill.id));
+  return assistantSkills(ctx.repos.skills.select("1=1", [], "name ASC"), undefined, false)
+    .filter(skill => !carried.has(skill.id) && !skill.source?.startsWith("quick-action:"))
+    .map(skill => ({ id: skill.id, name: skill.name, before: skillReadBefore(skill) }))
+    .filter(guide => guide.before.length);
 }
 
-/** A built-in command no enabled skill goes by brings the skills that guide it. */
-function guidesFor(name: string, skills: Skill[]): Skill[] {
-  const named = skills.find(s => s.name === name && s.enabled);
-  return named ? [named] : BUILT_IN_COMMANDS.some(c => c.name === name) ? commandGuides(name, skills) : [];
+function onDemand(skill: Skill): Skill {
+  return { ...skill, content: skillLookupLine(skill.id) };
 }
 
 /** A pinned workflow may call stock guides for every pass of a long edit. Send the specialist its
  * own branch in full, including workflows that tell it how to do that pass. The editor's words,
  * explicit inheritance, and anything singled out in the brief always travel with it. */
-function specialistSkills(skills: Skill[], selected: string[], specialists: string[], brief: string): Skill[] {
+function specialistSkills(skills: Skill[], library: Skill[], selected: string[], specialists: string[], brief: string): Skill[] {
   const callers = new Map<string, string[]>();
   for (const skill of skills) {
     for (const base of skillExtends(skill).flatMap(name => guidesFor(name, skills))) {
@@ -395,7 +404,10 @@ function specialistSkills(skills: Skill[], selected: string[], specialists: stri
   const inherited = skills.flatMap(skillInherits).flatMap(name => guidesFor(name, skills));
   const roots = [...specialists, ...[...inherited, ...named].map(s => s.id)];
   const full = new Set([...selected, ...upstream, ...assistantSkills(skills, roots, true).map(s => s.id)]);
-  return skills.map(skill => full.has(skill.id) || !outOfBoxSkill(skill) ? skill : onDemand(skill));
+  // A guide the workflow leaves for when the editor asks is read in full by the specialist whose brief names it.
+  const asked = new Set(named.map(s => s.id));
+  return skills.map(skill => asked.has(skill.id) ? library.find(s => s.id === skill.id) ?? skill
+    : full.has(skill.id) || !outOfBoxSkill(skill) ? skill : onDemand(skill));
 }
 
 // Pinned skills guide the prompt. The agent can look up any enabled skill.
@@ -404,15 +416,24 @@ export function assistantSkills(skills: Skill[], selected: string[] | undefined,
   // guides it builds on in turn: the editor's own style is read on top of the guides.
   if (forPrompt && selected?.length) {
     const seen = new Set(selected);
+    const onRequest: string[] = [];
     const under = (skill: Skill | undefined): Skill[] => !skill ? [] : skillExtends(skill).flatMap(base => {
+      // One the skill keeps for when the editor asks (captions, a hook) is described, to be read once they have.
+      if (skillOnRequest(skill).includes(base)) {
+        onRequest.push(base);
+        return [];
+      }
       return guidesFor(base, skills).filter(guide => !seen.has(guide.id)).flatMap(guide => {
         seen.add(guide.id);
         return [...under(guide), guide];
       });
     });
-    const bases = selected.flatMap(id => under(skills.find(s => s.id === id)));
+    // One switched off isn't in the prompt, so what it builds on has no place there either.
+    const bases = selected.flatMap(id => under(skills.find(s => s.id === id && s.enabled)));
+    // Another skill in the prompt may call the same guide for every video: then it is already here in full.
+    const described = onRequest.flatMap(base => guidesFor(base, skills)).filter(guide => !seen.has(guide.id)).map(onDemand);
     const chosen = skills.filter(s => selected.includes(s.id));
-    return [...new Map([...bases, ...chosen].map(s => [s.id, s])).values()].filter(skill => skill.enabled);
+    return [...new Map([...bases, ...described, ...chosen].map(s => [s.id, s])).values()].filter(skill => skill.enabled);
   }
   const available = forPrompt ? skills.filter(s => !s.source?.startsWith("quick-action:")) : skills;
   return available.filter(skill => skill.enabled).map(skill => {

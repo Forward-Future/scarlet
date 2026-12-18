@@ -262,6 +262,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
       request: owner.context.reviewRepair?.asked ?? owner.context.asked ?? requestText(owner), ...unknownGraphics(ctx, task, styleSkills) } }
       : { taskModels: offeredTaskModels, ...(unavailableTaskModels?.length && { unavailableTaskModels }) }),
     hasListener: !aside && Boolean(listenerFor(ctx, task)),
+    hasWatcher: !aside && Boolean(watcherFor(ctx, task)),
     hasImageGenerator: !aside && Boolean(imageGeneratorFor(ctx, task)),
   };
   const { systemPrompt: builtSystemPrompt, contextMessage, includesInstruction } = buildPromptParts(promptInput);

@@ -380,6 +380,8 @@ export interface PromptContext {
   unavailableTaskModels?: Array<{ name: string; description?: string; model: string; reason: string }>;
   /** Whether a listening helper model (`listen`) is available for this run when its own model cannot hear directly. */
   hasListener?: boolean;
+  /** Whether a watching helper model (`watch`) is available for this run when its own model cannot watch video. */
+  hasWatcher?: boolean;
   /** Whether the image-generation helper (`image_generate`) is available for this run. */
   hasImageGenerator?: boolean;
   /** What a hand_off task does for the request that handed it the work: the editor's kind of work, and what they asked. */
@@ -1171,7 +1173,8 @@ function broaderFirstCutSkills(task: NonNullable<PromptContext["task"]>, skills:
     const selected = skills.filter(s => c.skillIds!.includes(s.id));
     if (selected.length) {
       const selectedBroader = selected.filter(s => !isFirstCutGuide(s));
-      const broader = selectedBroader.length ? selectedBroader : skills.filter(s => !isFirstCutGuide(s));
+      // A guide offered only by its description is not part of what the editor chose.
+      const broader = selectedBroader.length ? selectedBroader : skills.filter(s => !isFirstCutGuide(s) && !skillLeftToRead(s));
       return [...new Set(broader.map(s => s.name))];
     }
   }
@@ -1289,8 +1292,8 @@ export function buildPromptParts(ctx: PromptContext): PromptParts {
       const places = [above.length ? `${list(above)}, above` : "", below.length ? `${list(below)}, below` : "", list(unread)].filter(Boolean);
       const where = places.length > 1 ? `${places.slice(0, -1).join(", ")}, and ${places.at(-1)}` : places[0];
       const toRead = !unread.length ? "" : ` Only the ${unread.length > 1 ? "descriptions" : "description"} of ${list(unread)} ${unread.length > 1 ? "are" : "is"} here: read ${unread.length > 1 ? "them" : "it"} with skills_list where this needs ${unread.length > 1 ? "them" : "it"}.`;
-      const layered = !bases.length ? "" : `\n\nThis builds on ${where}${/(?:^|[\s(])\/[a-z0-9]/im.test(stripFrontmatter(s.content)) ? ", and calls each as /name where it applies, with what it changes beside the call" : ""}.${toRead} Where ${bases.length > 1 ? "it and one of them" : "the two"} differ, follow this one.`;
-      return `## ${s.name}\n\n${s.description}${layered}\n\n${stripFrontmatter(s.content).trim()}`;
+      const layered = !bases.length ? "" : `\n\nThis builds on ${where}${/(?:^|[\s(])\/[a-z0-9]/im.test(stripFrontmatter(s.content)) ? `, and calls ${bases.length > 1 ? "each" : "it"} as /name where it applies, with what it changes beside the call` : ""}.${toRead} Where ${bases.length > 1 ? "it and one of them" : "the two"} differ, follow this one.`;
+      return `## ${s.name}\n\n${s.description}${layered}\n\n${underHeading(stripFrontmatter(s.content).trim())}`;
     });
     systemParts.push(`# Your skills\n\nThe editor’s request and selected skills give the brief. Consult other enabled guides through skills_list as needed. Preserve the editor’s stated preferences and protected moments.\n\n${blocks.join("\n\n---\n\n")}`);
   }
@@ -1412,8 +1415,10 @@ export function buildPromptParts(ctx: PromptContext): PromptParts {
       ctxLines.push(`- Before the ${broader.length ? "dialogue " : ""}pass is done, read back what the video plays where your cuts took words out, and fix what reads wrong. Then flag, each with what could be wrong, the kinds of cut the editor asked to check, and no others: ${CHECK_IN_REASONS[ctx.checkIn ?? "balanced"]}. They asked for kinds of cut, not a number of them: when none is one of those, flag none. A doubt about how a cut sounds (a word cut off, a breath cut into, a repeat still playing) is yours to settle first: hear the edit there and fix the cut, and flag it only if it still plays wrong or you couldn't hear it. If you applied a cut whose audio join Scarlet warned it couldn't place cleanly (via unsureJoins "cut"), listen to that join or flag it if you couldn't verify it plays cleanly. A cut you already flagged or staged for them needs no second flag.`);
       const back = caps.videoFiles && caps.files ? "watch back the finished opening"
         : caps.audio || (caps.audioFiles && caps.files) ? "hear the finished opening"
-        : "have a model that can watch or hear check the finished opening";
-      ctxLines.push(`- Before finishing, ${back} (the first 20–30 s of the edit) with an open question, and fix anything that plays wrong: a transcript hides stumbles, clipped syllables and false starts, and the opening is what every viewer hears. On a full multi-pass edit, also spot-check the later sections you changed rather than stopping after the opening alone.`);
+        : ctx.hasWatcher || ctx.hasListener ? "have a model that can watch or hear check the finished opening" : undefined;
+      // Without its own ears or a helper's, a run was still told to have a model listen, which no tool of its could do.
+      ctxLines.push(`- Before finishing, ${back ? `${back} (the first 20–30 s of the edit) with an open question, and fix anything that plays wrong`
+        : "read the finished opening (the first 20–30 s of the edit) back with `timeline_transcript` and measure its joins with `timeline_join_audit`, since no model here can hear it, and fix anything that comes back wrong"}: a transcript hides stumbles, clipped syllables and false starts, and the opening is what every viewer hears. On a full multi-pass edit, also spot-check the later sections you changed rather than stopping after the opening alone.`);
       if (ctx.hasListener && !caps.audio && !(caps.audioFiles && caps.files)) {
         ctxLines.push("- When a transcript passage is ambiguous — suspected off-camera asides, crew chatter, muttered notes to the editor, brainstorming, trailing-off takes, or competing takes with similar wording — have a model that can hear check the recording's delivery before deciding what stays.");
       }
@@ -1503,6 +1508,23 @@ export function buildPromptParts(ctx: PromptContext): PromptParts {
 export function buildSystemPrompt(ctx: PromptContext): string {
   const { systemPrompt, contextMessage } = buildPromptParts(ctx);
   return [systemPrompt, contextMessage].filter(Boolean).join("\n\n");
+}
+
+/**
+ * A skill's headings, moved under the prompt's own heading for it. At the level it was written, a skill's title read as
+ * the end of the skills, and its sections ("When requested", "Before you hand it back") as skills beside it.
+ */
+function underHeading(content: string): string {
+  let fence: string | undefined;
+  return content.split("\n").map(line => {
+    const mark = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+    if (mark) {
+      if (!fence) fence = mark;
+      else if (mark.startsWith(fence)) fence = undefined;
+      return line;
+    }
+    return fence ? line : line.replace(/^#{1,6}(?=\s)/, hashes => "#".repeat(Math.min(6, hashes.length + 2)));
+  }).join("\n");
 }
 
 /** Remove the YAML frontmatter block from a SKILL.md so it reads as prose. */

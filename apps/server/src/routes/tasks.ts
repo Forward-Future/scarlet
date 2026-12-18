@@ -25,6 +25,7 @@ import { actorFor, agentName, logActivity, quote } from "../services/activity.js
 import { continueWhenReady, finishRun, interruptTask, retryTask } from "../services/taskRecovery.js";
 import { listenerFor, watcherFor } from "../services/listening.js";
 import { imageGeneratorFor } from "../services/imageGeneration.js";
+import { unreadGuides } from "../services/skills.js";
 import { assertSelectedModelsAvailable } from "../services/modelValidation.js";
 import { continuationChoice, handOffTypes, skillLead } from "../services/taskModels.js";
 import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
@@ -243,6 +244,10 @@ export function taskRoutes(ctx: Ctx) {
     const layoutCheck = isLayoutCheck(task) ? await layoutCheckContext(ctx, task) : undefined;
     return c.json(await hostTaskPrompt(ctx, task, { workDir, fresh: !!fresh, timeLimitMinutes: timeLimit, ...(shell && { shell: false }), layoutCheck }));
   });
+
+  // Asked once by a run's tools as it starts working: which guides to point it to when it starts what they are for.
+  r.on("GET", ["/tasks/:taskId/unread-guides", "/projects/:projectId/tasks/:taskId/unread-guides"], (c) =>
+    c.json({ guides: unreadGuides(ctx, requireTask(c.req.param("taskId"), c.req.param("projectId"))) }));
 
   // `withdrawn`: the editor took the request back with ⌘Z, and nothing is learned from its words. Stop this edit sends
   // no such word: the request ends and what the editor said stands.
