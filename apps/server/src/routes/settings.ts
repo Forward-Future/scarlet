@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { nativeFrameBinary } from "@scarlet/render";
 import { selectedLocalModel, type ServerSettings, taskModelRevision, UsageCheckpoint } from "@scarlet/shared";
 import { z } from "zod/v3";
 import type { AppEnv } from "../auth.js";
@@ -71,6 +72,7 @@ export function settingsRoutes(ctx: Ctx) {
     const sampleThreadId = sampleProjectThreadId(ctx);
     const editorRequests = editorRequestCount(ctx, sampleThreadId);
     return c.json({ settings, transcriptionAvailable, elevenLabsTranscription: elevenLabsSetup(ctx, !!c.var.editor), telemetryUnavailable: ctx.telemetry.unavailable,
+      scarletEngineAvailable: !!nativeFrameBinary(),
       editorRequests, ...(sampleThreadId && { sampleThreadId }),
       ...!transcriptionAvailable && { transcriptionIssue: await transcriptionIssue(ctx) } });
   });
@@ -139,7 +141,7 @@ export function settingsRoutes(ctx: Ctx) {
     ctx.telemetry.refreshPreference();
     const after = settingsLine(settings);
     if (after !== before) ctx.log(`[lifecycle] settings_changed ${after}`);
-    if (previous.hwaccel !== settings.render.hwaccel || previous.previewHeight !== settings.render.previewHeight) {
+    if (previous.engine !== settings.render.engine || previous.hwaccel !== settings.render.hwaccel || previous.previewHeight !== settings.render.previewHeight) {
       ctx.bus.publish({ type: "render.settings.updated" });
     }
     return c.json({ settings: canUseLibraryPaths(c) ? settings : settingsWithoutPaths(settings) });

@@ -24,7 +24,7 @@ it("says which FFmpeg runs, and the hardware decoders and encoders its build has
 
 it("says the settings that change decoding, encoding and transcription", () => {
   const settings = ServerSettings.parse({ transcription: { provider: "whispercpp" }, render: { previewHeight: 720, concurrency: 2, concurrencyChosen: true } });
-  expect(settingsLine(settings)).toBe("hwaccel=auto preview_height=720 render_concurrency=2 transcription=whispercpp local_model=whispercpp media_storage=auto check_in=balanced");
+  expect(settingsLine(settings)).toBe("render_engine=ffmpeg hwaccel=auto preview_height=720 render_concurrency=2 transcription=whispercpp local_model=whispercpp media_storage=auto check_in=balanced");
 });
 
 it("runs as many render jobs as the computer has room for, unless someone chose a number", () => {

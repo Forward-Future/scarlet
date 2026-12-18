@@ -10,6 +10,7 @@ import { AnalysisCache } from "./analysisCache.js";
 import { pictureDecoder, pictureLane } from "./pictureWork.js";
 import { overviewSheet } from "./pictureOverview.js";
 import { previewPictures } from "./previewPictures.js";
+import { drawsWithScarlet } from "./renderKeys.js";
 
 type Mode = "uniform" | "scene" | "activity";
 type Sheet = Pick<InspectionWindow, "timestamps" | "columns" | "jpeg" | "changedFrames">;
@@ -171,7 +172,7 @@ export function inspectionPictures(ctx: Ctx) {
       const frames = raw ? indices.map(i => tiles.get(i)!)
         : await Promise.all(indices.map(i => stills.get(JSON.stringify([identity, i]), demand => ctx.track(read(demand, (options, active) =>
           renderTimelineFrame(project, timeline, { start: i / fps, end: (i + 1) / fps }, mediaRoot, active, 320,
-            { ...options, nativeFrames: accel !== "none" && "check", decoder: timelinePreviewDecoder(accel, options.decoder) })), project.id), { signal })));
+            { ...options, nativeFrames: drawsWithScarlet(ctx.settings().render) && "check", decoder: timelinePreviewDecoder(accel, options.decoder) })), project.id), { signal })));
       const sheet = await lane.run(signal => packSheet(frames, indices.map(i => i / fps), raw, signal), { signal });
       return { ...sheet, changedFrames: activity ? changes.size : undefined };
     })(), project.id), { signal: subscriber });

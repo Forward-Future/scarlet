@@ -211,7 +211,7 @@ it("progressive playback sends the prefix before publication and keeps later rea
   const { ctx } = workspace;
   const done = Promise.withResolvers<void>();
   const ticket = "ad02aef5-6c3d-4407-bc3a-a99365538ff4";
-  ctx.repos.settings.update({ render: { hwaccel: "auto" } });
+  ctx.repos.settings.update({ render: { engine: "scarlet", hwaccel: "auto" } });
   vi.stubEnv("SCARLET_NATIVE_FRAMES", process.execPath);
   const windows = process.platform === "darwin" ? "1" : null;
   const request = vi.spyOn(ctx.renders, "request");

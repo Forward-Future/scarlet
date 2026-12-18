@@ -21,7 +21,7 @@ import { FrameCache, framePriority, machineBusy, pictureDecoder, type PicturePri
 import { wantSourceProxy } from "../services/sourcePreviews.js";
 import { previewPictures } from "../services/previewPictures.js";
 import { jsonBody, numberParam, optionalNumberParam, requireProject, requireProjectHeader, requireScoped } from "./util.js";
-import { captionInputs, projectCaptionFonts, statSourceFiles } from "../services/renderKeys.js";
+import { captionInputs, drawsWithScarlet, projectCaptionFonts, statSourceFiles } from "../services/renderKeys.js";
 import { measuredLoudness, measuredSoundLevels, type Loudness, type SoundLevels } from "../render/loudness.js";
 import { editorFirst } from "../services/editorFirst.js";
 import { transitionPackFileMap } from "../services/transitions.js";
@@ -183,13 +183,15 @@ export function renderRoutes(ctx: Ctx) {
     // this interval, so retain the complete version identity during the transition.
     const captionStyle = layers.some(layer => layer.kind === "caption") ? timeline.captionStyle : undefined;
     const composition = transitions ? version : [timeline.background, captionStyle, layers];
-    const accel = ctx.settings().render.hwaccel;
+    const { hwaccel: accel, engine } = ctx.settings().render;
     const plain = transitions ? undefined : source;
     const frameMedia = plain?.inputs ?? inputs;
-    const pictureInputs = nativePictureKey(frameMedia, { hwaccel: accel });
+    // The monitor's picture has the movie's colors. The name keeps a window from reusing one it saved before that.
+    const look = monitor ? size + "-screen" : size;
+    const pictureInputs = nativePictureKey(frameMedia, { engine, hwaccel: accel });
     const key = plain
-      ? frameKey([project.id, [timeline.background, plain.mediaId], plain.frame, size, pictureInputs, dependencies], false)
-      : frameKey([project.id, composition, frame, size, pictureInputs, dependencies], transitions);
+      ? frameKey([project.id, [timeline.background, plain.mediaId], plain.frame, look, pictureInputs, dependencies], false)
+      : frameKey([project.id, composition, frame, look, pictureInputs, dependencies], transitions);
     const sameFormat = c.req.query("format") === `${width}x${height}@${fps}`;
     return requestFrame(c.req.raw, project.id, key, monitor ? "monitor" : framePriority(c.req.query("priority")), sameFormat ? "private, no-cache" : "no-store", async signal => {
       const time = frame / fps;
@@ -201,7 +203,7 @@ export function renderRoutes(ctx: Ctx) {
           const local = time - (preview.range?.start ?? 0);
           // The middle of the frame: its start can round either side of `local` in the preview's clock.
           return await extractFrame(file, Math.max(0, local + 0.5 / fps), {
-            width: Math.round(width * Math.min(1, size / Math.max(width, height))), signal, fps,
+            width: Math.round(width * Math.min(1, size / Math.max(width, height))), signal, fps, screen: monitor,
           });
         } catch (error) {
           signal.throwIfAborted();
@@ -219,7 +221,8 @@ export function renderRoutes(ctx: Ctx) {
       try {
         return await renderTimelineFrame(project, timeline, range, root, signal, size, {
           decoder,
-          nativeFrames: accel !== "none" && (monitor || "check"),
+          nativeFrames: drawsWithScarlet({ engine, hwaccel: accel }) && (monitor || "check"),
+          screen: monitor,
           lutRoots,
           fontDirs,
           chromePath,
@@ -234,7 +237,7 @@ export function renderRoutes(ctx: Ctx) {
       } catch (error) {
         if ((!usedProxy && !decoder) || signal.aborted) throw error;
         retried(`frame/${project.id}`, `[render] frame_fallback project=${logId(project.id)} version=${version} reason=decode_retry frame=${frame}`);
-        return renderTimelineFrame(project, timeline, range, root, signal, size, { lutRoots, fontDirs, chromePath, transitionPacks: transitionPackFileMap(ctx) });
+        return renderTimelineFrame(project, timeline, range, root, signal, size, { screen: monitor, lutRoots, fontDirs, chromePath, transitionPacks: transitionPackFileMap(ctx) });
       }
     }, sameFormat ? `"${key}"` : undefined);
   });
@@ -465,7 +468,7 @@ export function renderRoutes(ctx: Ctx) {
       if (!reader) return c.json({ render }, 201);
       reader.id = render.id;
       const respond = (response: Response) => {
-        if (response.ok && !playbackSection && process.platform === "darwin" && nativePictureKey("", { hwaccel: render.hwaccel })) {
+        if (response.ok && !playbackSection && process.platform === "darwin" && nativePictureKey("", { engine: render.engine, hwaccel: render.hwaccel })) {
           response.headers.set("X-Scarlet-Playback-Windows", "1");
         }
         return response;

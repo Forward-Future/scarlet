@@ -148,6 +148,7 @@ export const scarletRenderAdapter: RenderAdapter = {
       chromePath: opts.chromePath,
       captionRenderer: opts.captionRenderer,
       hwaccel: hwaccel(opts),
+      engine: opts.engine,
       onProgress: opts.onProgress,
       signal: opts.signal,
     });
@@ -211,6 +212,7 @@ export const scarletRenderAdapter: RenderAdapter = {
       chromePath: opts.chromePath,
       captionRenderer: opts.captionRenderer,
       hwaccel: hwaccel(opts),
+      engine: opts.engine,
       onProgress: opts.onProgress,
       signal: opts.signal,
       concurrency: opts.concurrency,

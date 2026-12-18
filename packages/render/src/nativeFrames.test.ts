@@ -34,31 +34,34 @@ it.each([["win32", "x64"], ["linux", "x64"], ["darwin", "x64"], ["darwin", "arm6
     vi.stubGlobal("process", Object.create(process, { platform: { value: platform }, arch: { value: arch } }));
     const enabled = platform === "darwin" && arch === "arm64";
     expect(nativeFrameBinary()).toBe(enabled ? process.execPath : undefined);
-    expect(nativePictureKey("default", {}) !== "default").toBe(enabled);
+    expect(nativePictureKey("default", { engine: "scarlet" }) !== "default").toBe(enabled);
   },
 );
 
-it("keeps both cache levels separate and respects hardware and quality settings", () => {
+it("keeps both cache levels separate and respects the engine, hardware and quality settings", () => {
   const key = "auto";
+  const engine = "scarlet" as const;
   for (const path of ["off", "", "relative/path"]) {
     vi.stubEnv("SCARLET_NATIVE_FRAMES", path);
     expect(nativeFrameBinary()).toBeUndefined();
-    expect(nativePictureKey(key, {})).toBe(key);
+    expect(nativePictureKey(key, { engine })).toBe(key);
   }
   vi.stubEnv("SCARLET_NATIVE_FRAMES", process.execPath);
   expect(nativeFrameBinary()).toBe(process.execPath);
-  expect(nativePictureKey(key, {})).not.toBe(key);
-  expect(nativePictureKey(key, { smartCopy: false })).not.toBe(nativePictureKey(key, {}));
-  expect(nativePictureKey(key, { hwaccel: "none" })).toBe(key);
-  expect(nativePictureKey(key, { hdrPreview: true })).toBe(key);
-  expect(nativePictureKey(key, { best: true })).toBe(key);
-  expect(nativePictureKey(key, { softwareDecode: true })).toBe(key);
+  expect(nativePictureKey(key, {})).toBe(key);
+  expect(nativePictureKey(key, { engine: "ffmpeg" })).toBe(key);
+  expect(nativePictureKey(key, { engine })).not.toBe(key);
+  expect(nativePictureKey(key, { engine, smartCopy: false })).not.toBe(nativePictureKey(key, { engine }));
+  expect(nativePictureKey(key, { engine, hwaccel: "none" })).toBe(key);
+  expect(nativePictureKey(key, { engine, hdrPreview: true })).toBe(key);
+  expect(nativePictureKey(key, { engine, best: true })).toBe(key);
+  expect(nativePictureKey(key, { engine, softwareDecode: true })).toBe(key);
 });
 
 it("only caps automatic UHD jobs on the native Apple delivery path", () => {
   vi.stubEnv("SCARLET_NATIVE_FRAMES", process.execPath);
   const size = { width: 3840, height: 2160 };
-  const opts = { quality: "delivery" as const, videoEncoder: { name: "h264_videotoolbox",
+  const opts = { engine: "scarlet" as const, quality: "delivery" as const, videoEncoder: { name: "h264_videotoolbox",
     args: ["-q:v", "72"], cacheKey: "test", pixelFormat: "yuv420p" as const } };
   const mac = process.platform === "darwin" && process.arch === "arm64";
   expect(pictureConcurrency(7, true, size, opts)).toBe(mac ? 4 : 7);
@@ -67,6 +70,7 @@ it("only caps automatic UHD jobs on the native Apple delivery path", () => {
   expect(pictureConcurrency(7, true, size, { ...opts, best: true })).toBe(7);
   expect(pictureConcurrency(7, true, size, { ...opts, quality: "preview" })).toBe(7);
   expect(pictureConcurrency(7, true, { width: 1920, height: 1080 }, opts)).toBe(7);
+  expect(pictureConcurrency(7, true, size, { ...opts, engine: "ffmpeg" })).toBe(7);
   vi.stubEnv("SCARLET_NATIVE_FRAMES", "off");
   expect(pictureConcurrency(7, true, size, opts)).toBe(7);
 });
@@ -263,7 +267,7 @@ describe.skipIf(process.platform === "win32")("resident frame helper", () => {
     const onNativeFrames = vi.fn();
     const encoded = await nativeMovie(project, emptyTimeline(project.id), { start: 0, end: 6 / 30 },
       slices[0]!.output, size, {
-        quality: "preview", hwaccel: "auto", pictureOnly: true, mediaRoot: folder, splits: slices, onNativeFrames,
+        engine: "scarlet", quality: "preview", hwaccel: "auto", pictureOnly: true, mediaRoot: folder, splits: slices, onNativeFrames,
         videoEncoder: { name: "libx264", cacheKey: "test", args: [], pixelFormat: "yuv420p" },
       }, ["-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p"]);
     expect(encoded?.duration).toBe(.2);

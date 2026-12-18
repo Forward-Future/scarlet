@@ -146,7 +146,7 @@ async function render(job, target, dir, resolved, arm) {
   process.env.SCARLET_NATIVE_FRAMES = testing && arm === "native" ? binary : "off";
   let nativeFrames = 0, copiedFrames = 0;
   let lastProgress = -1;
-  const opts = { mediaRoot, tempDir: dir, concurrency, automaticConcurrency: !!args.automatic, quality: job.quality, hwaccel: "auto", height: previewHeight,
+  const opts = { mediaRoot, tempDir: dir, concurrency, automaticConcurrency: !!args.automatic, quality: job.quality, engine: "scarlet", hwaccel: "auto", height: previewHeight,
     signal: AbortSignal.timeout(args.whole ? 3_600_000 : 300_000),
     onProgress: args.whole ? fraction => {
       const bucket = Math.floor(fraction * 10);

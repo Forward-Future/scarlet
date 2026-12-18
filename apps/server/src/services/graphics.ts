@@ -59,6 +59,7 @@ import { safeFileName } from "./fileName.js";
 import { availableMemory, effectiveRenderLimits, recentCpuBusy } from "./machine.js";
 import { pictureLane } from "./pictureWork.js";
 import { previewPictures } from "./previewPictures.js";
+import { drawsWithScarlet } from "./renderKeys.js";
 import { cachedScreenTextAt, type ScreenTextSpan } from "./screenText.js";
 import { relieveDiskSpaceIfLow } from "./storage.js";
 import { prepareGraphicMovie } from "./graphicStorage.js";
@@ -994,7 +995,7 @@ async function collectGraphicChecks(
         const root = ctx.paths.media(project.id);
         const lutRoots = ctx.paths.lutRoots;
         const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
-        const nativeFrames = ctx.settings().render.hwaccel !== "none" && "check";
+        const nativeFrames = drawsWithScarlet(ctx.settings().render) && "check";
         background = await renderTimelineFrame(project, timeline, range, root, signal, 960, { nativeFrames, pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs })
           .catch((error: unknown) => {
             if (signal.aborted) return null;

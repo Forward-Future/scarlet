@@ -60,12 +60,12 @@ export async function mediaToolsLine(bin = resolveFfmpeg()): Promise<string> {
 }
 
 /**
- * The settings that change how the engine decodes, encodes and transcribes, as log fields: logged when the engine is
+ * The settings that change how the engine draws, decodes, encodes and transcribes, as log fields: logged when the engine is
  * ready and again when one of them changes, so a slow stretch can be read against what was chosen at the time.
  */
 export function settingsLine(settings: Pick<ServerSettings, "render" | "transcription" | "mediaStorage" | "checkIn">): string {
   const { render, transcription } = settings;
-  return `hwaccel=${render.hwaccel} preview_height=${render.previewHeight} render_concurrency=${renderConcurrency(settings)} ` +
+  return `render_engine=${render.engine} hwaccel=${render.hwaccel} preview_height=${render.previewHeight} render_concurrency=${renderConcurrency(settings)} ` +
     `transcription=${transcription.provider} local_model=${selectedLocalModel(transcription)} media_storage=${settings.mediaStorage} check_in=${settings.checkIn}`;
 }
 
