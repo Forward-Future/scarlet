@@ -226,7 +226,8 @@ describe("cutLineNotes", () => {
   it("keeps what it finds on one picture when another can't be opened, says so only of a crop, and leaves a vector logo alone", async () => {
     await mkdir(folder, { recursive: true });
     try {
-      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=400x601", "-f", "lavfi", "-i", "testsrc2=s=360x100", "-filter_complex", "[0][1]overlay=20:561:format=gbrp", "-frames:v", "1", join(folder, "article.png")]);
+      // In full colour from the start: an older FFmpeg makes a page of half-size colour 600 rows tall.
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=400x601,format=gbrp", "-f", "lavfi", "-i", "testsrc2=s=360x100", "-filter_complex", "[0][1]overlay=20:561:format=gbrp", "-frames:v", "1", join(folder, "article.png")]);
       await runCapture(resolveFfmpeg(), ["-v", "error", "-i", join(folder, "article.png"), "-q:v", "2", "-pix_fmt", "yuvj420p", join(folder, "article.jpg")]);
       await writeFile(join(folder, "logo.svg"), "<svg xmlns='http://www.w3.org/2000/svg' width='400' height='100'><text y='50'>Acme</text></svg>");
       await writeFile(join(folder, "broken.png"), "not a picture");
