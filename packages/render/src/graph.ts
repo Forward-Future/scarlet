@@ -40,7 +40,7 @@ import {
 import { fileInDirectoryAsync } from "./assetPath.js";
 import { moviePcm, planAudioSeek } from "./audioSeek.js";
 import { audioMixStreamsFilter, resolveAudioTrack, type ResolvedAudioTrack } from "./audioTrack.js";
-import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, agreesColor, even, failureReason, ffmpegMajor, fnum, logReason, logRender, requireDrawtext, threadedAvcPreview } from "./exec.js";
+import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, agreesColor, even, failureReason, ffmpegMajor, fnum, forgetsEnds, logReason, logRender, requireDrawtext, threadedAvcPreview } from "./exec.js";
 import { removeTemporary } from "./heldFile.js";
 import { seekInput } from "./matroskaSeek.js";
 import { NO_INDEX, OWN_CLOCK, PICTURE_EDGE, ROUNDED, beatOf, breaksRate, counted, declaredRate, earlyEnd, exactRate, fromMoment, hair, hasSteadyRate, heldFrames, isUneven, nearsEnd, onScreenSeek, opensWithin, pictureAt, pictureEnd, pictureFrom, pictureOn, promisesRate, showsUntil, standsStill } from "./pictureSeek.js";
@@ -157,6 +157,8 @@ export interface GraphOptions extends FontOptions {
   /** Filters on the finished sound, after the master effects and the exact length: a pre-roll dropped, a measurement. */
   audioFilter?: string;
   pictureOnly?: boolean;
+  /** Draw this clip alone, as it is drawn among the others. */
+  only?: string;
   /** Internal analysis filters applied to the completed picture, before the output map. */
   pictureFilter?: string;
   /** Absolute directory that relative `MediaAsset.path`s resolve against. */
@@ -196,6 +198,8 @@ export interface FilterGraph {
   filterArgs: string[];
   /** Input files in `-i` order (one per media clip). */
   inputs: string[];
+  /** The file each clip's picture comes from, how it is read, and what it goes through up to the canvas (`followSteps`). */
+  pictures: Map<string, { file: string; args: string[]; steps: string[]; forgets: boolean }>;
   warnings: string[];
   /** The filter graph text (also written to `scriptPath`). */
   graph: string;
@@ -324,6 +328,7 @@ async function writeFilterGraph(
   };
   // FFmpeg before 7 doesn't pass on which colours a picture is in, and draws in Rec. 601 itself.
   const old = !opts.audioOnly && !await agreesColor(opts.ffmpegPath);
+  const forgets = !opts.audioOnly && await forgetsEnds(opts.ffmpegPath);
   // From 7 on, asking for the format in these colours makes every step before it agree on them.
   const inVideoColors = (format: string) => `format=${format}${old ? "" : ":color_spaces=bt709:color_ranges=tv"},${VIDEO_COLORS}`;
   /** Black, white and grey are the same in every standard. */
@@ -429,6 +434,7 @@ async function writeFilterGraph(
 
   const inputs: string[] = [];
   const inputArgs: string[][] = [];
+  const pictures: FilterGraph["pictures"] = new Map();
   const opened = new Map<string, number>();
   const addInput = (pre: string[], file: string, source: string[] = [...LOCAL_MEDIA_INPUT, "-i", file], shared = true): number => {
     const key = JSON.stringify([file, pre]);
@@ -804,6 +810,11 @@ async function writeFilterGraph(
     const check = onCanvasFrames ? coverChecks.get(clip) : undefined;
     const rawLbl = label("v");
     if (copyOpaque && old) chain.push(`settb=1/${fnum(fps)}`);
+    // Where a step that puts the layer together from parts forgets when its last picture ends, a layer on the canvas's frames
+    // showed the picture before in place of that one, or nothing. Another one of it, at its end, keeps the time.
+    const joined = forgets && !opts.singleFrame ? chain.findIndex((step, i) => step.includes(";") && !chain.some((later, j) => j > i && later.startsWith("loop="))) : -1;
+    if (joined >= 0 && chain.some((step, i) => i > joined && /^(?:fps|tpad)=/.test(step))) chain.splice(joined, 0, "tpad=stop_mode=clone:stop=1");
+    pictures.set(clip.id, { file: inputs[idx]!, args: inputArgs[idx]!, steps: chain, forgets });
     const srcPad = tiles === undefined ? `[${idx}:v]` : `[${idx}:g:${tiles}]`;
     const steps = (resizes ? knownSize(chain, !copyOpaque && !check && !moves.length, unpaired) : chain).join(",");
     if (check) {
@@ -1052,7 +1063,7 @@ async function writeFilterGraph(
   const toneMapFor = async (hdr: HdrTransfer | undefined, look: SdrLook | undefined) =>
     hdr ? toneMapChain(hdr, await (zscale ??= canZscale(opts.ffmpegPath)), look) : [];
   const coverChecks = new Map<MediaClip, ReturnType<typeof checkCoverEdges>>();
-  const covers = opts.audioOnly
+  const covers = opts.audioOnly || opts.only
     ? []
     : await collectCanvasCovers(timeline, range, media, W, H, fps, motionsOf, verifiedProbe, frameAspect,
       opts.verifyCoverEdges && !opts.singleFrame && !opts.pictureSource);
@@ -1097,7 +1108,7 @@ async function writeFilterGraph(
   for (const [trackIndex, track] of timeline.tracks.entries()) {
     if (track.kind === "caption") continue;
     for (const clip of pictureOrder(track.clips)) {
-      if (clip.enabled === false) continue;
+      if (clip.enabled === false || (opts.only && clip.id !== opts.only)) continue;
       // Half a sample places a clip, so the sound of a sliver at the range's edge stays. Its picture needs a frame to be on.
       const picture = clipPlacement(clip, range, 0.5 / SR);
       const heard = !opts.pictureOnly && clip.kind === "media" ? samplePlacement(clip, mixRange, SR, opts.sectionClock) : undefined;
@@ -1662,6 +1673,7 @@ async function writeFilterGraph(
     args: [...decoderArgs, ...filterArgs, ...(opts.audioOnly ? [] : ["-map", videoLabel]), ...(includeAudio ? ["-map", "[aout]"] : [])],
     inputArgs: decoderArgs, filterArgs,
     inputs,
+    pictures,
     warnings,
     graph,
     scriptPath,

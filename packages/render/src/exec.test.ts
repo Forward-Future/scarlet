@@ -15,6 +15,7 @@ import {
   ffmpegMajor,
   ffmpegVersion,
   fnum,
+  forgetsEnds,
   hasDrawtext,
   missingTextFilterMessage,
   parseFilterList,
@@ -470,6 +471,21 @@ describe("what a build offers", () => {
       expect(await agreesColor(await stands("seven", "format AVOptions:", formats, spaces))).toBe(true);
       expect(await agreesColor(await stands("unknown", "a layout Scarlet does not know"))).toBe(true);
       expect(await agreesColor(join(dir, "missing"))).toBe(true);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  // Shell scripts stand in for ffmpeg here, each with the first line of a build.
+  it.skipIf(process.platform === "win32")("tells an FFmpeg that forgets when a layer's last picture ends by its version", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-exec-"));
+    try {
+      const forgets = async (version: string) => {
+        const bin = join(dir, version);
+        await writeFile(bin, `#!/bin/sh\necho 'ffmpeg version ${version} Copyright (c) 2000-2026 the FFmpeg developers'\n`, { mode: 0o755 });
+        return forgetsEnds(bin);
+      };
+      for (const version of ["5.1.6-0+deb12u1", "6.1.1-3ubuntu5", "n7.0", "7.0.2-static"]) expect(await forgets(version), version).toBe(true);
+      for (const version of ["7.1.1-1+b1", "n8.0", "9.0.2-full_build", "10.1", "N-118193-g5f38c82536"]) expect(await forgets(version), version).toBe(false);
+      expect(await forgetsEnds(join(dir, "missing"))).toBe(false);
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 

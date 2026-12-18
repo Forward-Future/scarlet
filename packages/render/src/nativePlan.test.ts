@@ -978,8 +978,7 @@ describe("native picture composition", () => {
     expect(reasons).toEqual(Array(4).fill("HDR or log"));
   });
 
-  // FFmpeg draws these until the plan follows the clock its graph now holds them on (`heldFrames`).
-  describe.skip("a recording whose pictures come at no even rate", () => {
+  describe("a recording whose pictures come at no even rate", () => {
     /** A phone's clock: ticks early or late, and pictures that never came. The screen's: nothing new for most of a second. */
     const clocks = { phone: "settb=1/600,setpts='floor((N+floor((N+11)/16))*20.4)+mod(N*7,3)'", screen: "settb=1/600,setpts='N*20+400*floor(N/9)'" };
     const pictures: Record<string, { ticks: number[]; asset: Partial<MediaAsset> }> = {};
@@ -1085,16 +1084,22 @@ describe("native picture composition", () => {
         }
       });
 
-    it("leaves it to FFmpeg when only the pictures themselves know their times, or a finished layer lets go of its last one early", async () => {
+    // Before 7.1 FFmpeg forgot when such a layer's last picture ends, and what is under it showed until the cut.
+    it.each([["rounded corners", { cornerRadius: .2 }], ["a shadow", { shadow: true }], ["a border", { borderWidth: 6, borderColor: "#336699" }]])(
+      "keeps the last picture of a clip with %s up until the cut", async (_, finish) => {
+        const { ours, theirs } = await both("screen.mp4", { in: 0, out: .9, transform: Transform.parse({ scale: .8, ...finish }) }, { count: 27 });
+        expect(ours).toEqual([...Array(9).keys(), ...Array(18).fill(8)]);
+        // A shadow takes a little off the picture's own shades.
+        for (const [i, shade] of theirs.entries()) expect(Math.abs(shade - ours[i]!), `frame ${i}: ${theirs}`).toBeLessThanOrEqual(2);
+        expect(new Set(theirs.slice(8)).size).toBe(1);
+      });
+
+    it("leaves it to FFmpeg when only the pictures themselves know their times", async () => {
       const { project, plan } = fixture(makeMediaClip("camera", 0, 3, 0)), onFallback = vi.fn();
       delete project.media[0]!.previewClock;
       Object.assign(project.media[0]!, { path: "fragments.mp4", fps: pictures["phone.mov"]!.asset.fps });
       expect(await plan({ count: 2, onFallback })).toBeUndefined();
-      Object.assign(project.media[0]!, pictures["screen.mp4"]!.asset);
-      const rounded = fixture(makeMediaClip("camera", 0, .9, 0, { transform: Transform.parse({ scale: .8, cornerRadius: .2 }) }));
-      rounded.project.media = project.media;
-      expect(await rounded.plan({ count: 27, onFallback })).toBeUndefined();
-      expect(onFallback.mock.calls).toEqual([["uneven frame rate"], ["uneven frame rate"]]);
+      expect(onFallback.mock.calls).toEqual([["uneven frame rate"]]);
     });
   });
 

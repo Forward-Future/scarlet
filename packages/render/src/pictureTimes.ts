@@ -1,11 +1,8 @@
 /**
  * When a recording shows each of its pictures. Phones and screen recorders write one when they have it, not on an even clock, and FFmpeg
- * decides by those times which picture is on a frame of the video. The plan has to decide the same before anything is decoded.
+ * decides by those times which picture is on a frame of the video. The plan has to decide the same before anything is decoded (`followSteps`).
  */
 import { open, stat } from "node:fs/promises";
-import { mediaSourceWindow, type MediaAsset, type MediaClip } from "@scarlet/timeline";
-import { fnum } from "./exec.js";
-import { FRAME_SLACK, needsTrimTail, wholeFrameShift, type Placement } from "./graphTransform.js";
 import type { ProbeResult } from "./probe.js";
 
 /** An index of several hours. */
@@ -112,113 +109,4 @@ export async function pictureTimes(path: string, source: ProbeResult) {
     if (cache.size > 32) cache.delete(cache.keys().next().value!);
   }
   return entry.times;
-}
-
-/** What FFmpeg reads from a time in its arguments: whole microseconds. */
-export const micros = (seconds: number) => BigInt(Math.round(Number(fnum(seconds)) * 1e6));
-
-/** A time moved to another clock the way FFmpeg moves it (`av_rescale_q`): to the nearest tick, a half away from zero, or up. */
-export function moved(ticks: number | bigint, by: bigint, per: bigint, up = false) {
-  const value = BigInt(ticks) * by, spare = up ? (value > 0n ? per - 1n : 0n) : (value < 0n ? -per : per) / 2n;
-  return Number((value + spare) / per);
-}
-
-/** The first picture that FFmpeg reads after seeking to a time in the file. */
-export function pictureAfter({ scale, ticks }: PictureTimes, seconds: number) {
-  const seek = moved(micros(seconds), BigInt(scale), 1_000_000n), pictures = ticks.length - 1;
-  let low = 0, high = pictures;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if (ticks[middle]! < seek) low = middle + 1; else high = middle;
-  }
-  return low < pictures ? { seek, picture: low } : undefined;
-}
-
-/** How much of a layer its clip's fades let through, by the ticks of the clock they run on (`fade`). FFmpeg takes one of no ticks for 25 pictures. */
-export function clipFade({ videoFadeIn, videoFadeOut }: MediaClip, p: Placement, by: bigint, per: bigint) {
-  const ticks = (seconds: number) => moved(micros(seconds), by, per * 1_000_000n);
-  const comes = ticks(videoFadeIn), goes = ticks(videoFadeOut), leaves = ticks(Math.max(0, p.clipDur - videoFadeOut));
-  if ((videoFadeIn && !comes) || (videoFadeOut && !goes)) return;
-  const part = (at: number, length: number) => length ? Math.max(0, Math.min(1, at / length)) : 1;
-  return (at: number) => part(at, comes) * (goes ? 1 - part(at - leaves, goes) : 1);
-}
-
-export interface Shown {
-  /** The picture on each frame of the section, or -1 where FFmpeg draws none. */
-  pictures: Int32Array;
-  /** How much of the layer the clip's fades let through there. */
-  faded: Float64Array;
-  /** From this frame on the layer is the finished one before it once more, in its pose and its fade. */
-  end: number;
-}
-
-/**
- * Which pictures of a recording the FFmpeg graph puts on the frames of a section (`videoForMedia` in graph.ts, for a clip that fills its
- * frames and has no picture clock). It works in whole ticks and rounds at every step, and so does this.
- */
-export function shownPictures(times: PictureTimes, clip: MediaClip, asset: MediaAsset, p: Placement, opts: {
-  fps: number;
-  /** Where the section's last frame of the clip ends. */
-  last: number;
-  /** Where reading starts, in the recording and in the file that is read, whose clock can start a little apart. */
-  from: number; fileFrom: number;
-  /** When the recording shows its first picture. */
-  opening: number;
-  /** The clip time in which its effects run (`videoClockStart`). */
-  localStart: number;
-  /** Set when the clip is drawn on the canvas's frames (`usesCanvasStage`): the frame it starts on. */
-  canvasStart?: number;
-  /** Another filter puts the layer together, and lets go of its last picture at once. */
-  merged: boolean;
-  /** One frame is drawn on its own. */
-  single: boolean;
-  /** Set for a clip frozen on its first picture: the frame it starts on. */
-  frozenAt?: number;
-}): Shown | undefined {
-  const { scale, ticks } = times, { fps, last, from, localStart, canvasStart, single, frozenAt } = opts, tick = 1 / scale;
-  const start = pictureAfter(times, opts.fileFrom);
-  if (!start) return;
-  const first = start.picture, origin = ticks[first]!, speed = Number(fnum(clip.speed)), perSecond = micros(fps);
-  // A still layer fades by the time of each picture, before it goes onto the canvas's frames. One on the canvas's frames fades by those,
-  // and so does a frozen one, which is repeated on them, but for the only picture of a still layer.
-  const fine = frozenAt === undefined ? single || canvasStart === undefined : single && canvasStart === undefined;
-  const [by, per] = fine ? [BigInt(scale), 1n] : [perSecond, 1_000_000n];
-  const fade = clipFade(clip, p, by, per);
-  if (!fade) return;
-  const shown: Shown = { pictures: new Int32Array(last).fill(-1), faded: new Float64Array(last), end: last };
-  if (single || frozenAt !== undefined) {
-    const into = Number(fnum(localStart)) * (fine ? scale : Number(perSecond) / 1e6), before = frozenAt === undefined ? Math.trunc(into) : Math.round(into);
-    shown.pictures.fill(first);
-    for (let i = 0; i < last; i++) shown.faded[i] = fade(before + (fine ? 0 : i - frozenAt!));
-    return shown;
-  }
-  const span = (seconds: number) => moved(micros(seconds), BigInt(scale), 1_000_000n);
-  const window = mediaSourceWindow(clip, p.local0, p.vis), read = span(window.duration), kept = span(p.vis * clip.speed);
-  // Between two pictures the trim counts from the seek, or it would run on into the next shot.
-  const rate = asset.fps ?? fps, bySeek = !opts.opening && from > 0 && window.duration > 1.5 / rate && Math.abs(from * rate - Math.round(from * rate)) > 1e-4;
-  const base = bySeek ? start.seek : origin;
-  let end = first;
-  while (end < ticks.length - 1 && ticks[end]! - origin < read && ticks[end]! - base < kept) end++;
-  if (end === first) return;
-
-  const inClip = (at: number) => Math.trunc((at - origin) / speed + (canvasStart === undefined ? Number(fnum(localStart)) / tick : 0));
-  const shift = canvasStart === undefined ? p.pos - localStart : 0;
-  const whole = canvasStart ?? wholeFrameShift(clip, asset, p, fps);
-  const second = BigInt(scale) * 1_000_000n;
-  const frame = (at: number, up = false) => whole !== undefined ? moved(at, perSecond, second, up) + whole
-    : moved(Math.trunc(at + Math.sign(shift) * (Number(fnum(Math.abs(shift))) / tick)), perSecond, second, up);
-  // The first picture that was trimmed off, or the end of the file, ends the last one that wasn't.
-  const spare = (canvasStart === undefined && whole !== undefined && whole < (p.pos - FRAME_SLACK) * fps ? 1 : 0) + (needsTrimTail(clip, asset, p, window, fps) ? 2 : 0);
-  const drawn = frame(inClip(ticks[end]!), true), stop = Math.min(last, drawn + spare);
-  if (opts.merged && Math.min(last, frame(inClip(ticks[end - 1]!) + 1, true) + spare) < stop) return;
-
-  const before = canvasStart === undefined ? 0 : Math.floor(Number(fnum(localStart)) * Number(perSecond) / 1e6 + .001) - canvasStart;
-  shown.end = drawn;
-  for (let i = Math.max(0, frame(inClip(origin))), picture = first; i < stop; i++) {
-    const own = Math.min(i, drawn - 1);
-    while (picture + 1 < end && frame(inClip(ticks[picture + 1]!)) <= own) picture++;
-    shown.pictures[i] = picture;
-    shown.faded[i] = fade(canvasStart === undefined ? inClip(ticks[picture]!) : own + before);
-  }
-  return shown;
 }

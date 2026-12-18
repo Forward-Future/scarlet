@@ -207,6 +207,9 @@ export function fillsFrames(
   );
 }
 
+/** Whether a clip's speed changes while it plays. A frozen one shows one picture, whatever its speed. */
+export const ramps = (clip: Pick<MediaClip, "freezeFrame" | "speedKeyframes">) => !clip.freezeFrame && !!clip.speedKeyframes?.length;
+
 /** A fractional seek can discard the first source tick, and placing the
  * remaining pictures can lose another tick to rounding. Only the clip's
  * half-open window may use the repeated tail, never a real gap after it.

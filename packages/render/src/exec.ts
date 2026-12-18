@@ -699,6 +699,15 @@ export async function ffmpegMajor(ffmpegPath?: string): Promise<number | undefin
   return m ? Number(m[1]) : undefined;
 }
 
+/**
+ * Whether a picture that this ffmpeg puts together from parts loses the moment its last one ends. Before 7.1 a filter with
+ * more than one input told the next only when that picture came. A build without a version counts as a later one.
+ */
+export async function forgetsEnds(ffmpegPath?: string): Promise<boolean> {
+  const m = /version\s+n?(\d+)\.(\d+)/i.exec(await ffmpegVersion(ffmpegPath).catch(() => ""));
+  return !!m && (Number(m[1]) < 7 || (Number(m[1]) === 7 && Number(m[2]) < 1));
+}
+
 /** Older setts versions evaluate expressions on the output clock unconditionally.
  * Newer versions need prescale enabled to give the same exact integer timestamps. */
 const readSettsClock = cachedPerBinary(async bin => {
