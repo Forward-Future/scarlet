@@ -532,7 +532,7 @@ it("reuses the last completed proxy section after interruption and preserves the
 
 function pictureTimes(file: string) {
   return runCapture(resolveFfprobe(), ["-v", "error", "-select_streams", "v:0", "-show_entries",
-    "frame=pts_time", "-of", "csv=p=0", file]).then(result => result.stdout.toString().split("\n").filter(Boolean).map(parseFloat));
+    "frame=pts_time", "-of", "csv=p=0", file]).then(result => result.stdout.toString().split(/[\r\n]+/).filter(Boolean).map(parseFloat));
 }
 
 it("makes a long recording's parts side by side where the hardware decoder can help, every picture at its source time", async () => {
