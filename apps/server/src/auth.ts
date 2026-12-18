@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { closeSync, constants, existsSync, fchmodSync, fstatSync, linkSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, copyFileSync, existsSync, fchmodSync, fstatSync, linkSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { MiddlewareHandler } from "hono";
 import type { User } from "@scarlet/shared";
@@ -67,7 +67,13 @@ export function accessToken(ctx: Ctx): string {
       protectToken(tmp, fd);
       const token = "sct_" + randomBytes(32).toString("hex");
       writeFileSync(fd, token + "\n");
-      startupFileAccess("token", () => linkSync(tmp, file), ctx.log);
+      try {
+        startupFileAccess("token", () => linkSync(tmp, file), ctx.log);
+      } catch (err) {
+        // Some drives, such as an exFAT one, have no hard links. The copy doesn't replace another engine's token either.
+        if (!["ENOTSUP", "EOPNOTSUPP", "EPERM", "ENOSYS"].includes((err as NodeJS.ErrnoException).code ?? "")) throw err;
+        copyFileSync(tmp, file, constants.COPYFILE_EXCL);
+      }
       published = token;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
@@ -91,6 +97,11 @@ export function accessToken(ctx: Ctx): string {
   try {
     protectToken(file, fd);
     token = readFileSync(fd, "utf8").trim();
+    // Without hard links, an engine starting beside this one makes the file a moment before it holds the token.
+    for (let tries = 0; !token && tries < 20; tries++) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+      token = readFileSync(fd, "utf8").trim();
+    }
   } finally {
     closeSync(fd);
   }

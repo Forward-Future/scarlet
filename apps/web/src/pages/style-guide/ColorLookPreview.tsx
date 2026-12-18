@@ -1,6 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { gradePixel } from "@scarlet/timeline";
 import { StyleGuideColorAdjustments, type StyleGuideColorLook } from "@scarlet/shared";
+import { computerApi } from "../../lib/computerApi";
+import { useStyleGuidesStore } from "../../stores/styleGuides";
+import { applyLut, readLut, type ColorLut } from "./colorLut";
 
 const DEFAULT_ADJ: StyleGuideColorAdjustments = StyleGuideColorAdjustments.parse({});
 
@@ -202,9 +205,31 @@ function drawCoverImage(ctx: CanvasRenderingContext2D, img: HTMLImageElement, w:
   ctx.drawImage(img, sx, sy, sw, sh, 0, 0, w, h);
 }
 
+/** The look's LUT, read from the style that keeps it. */
+function useLookLut(lutAssetId: string | undefined): ColorLut | null {
+  const url = useStyleGuidesStore(s => {
+    const style = lutAssetId ? s.styleGuides.find(g => g.assets.some(a => a.id === lutAssetId)) : undefined;
+    return style && computerApi().styleGuideAssetUrl(style.id, lutAssetId!);
+  });
+  const [lut, setLut] = useState<ColorLut | null>(null);
+  useEffect(() => {
+    setLut(null);
+    if (!url) return;
+    const left = new AbortController();
+    fetch(url, { signal: left.signal })
+      .then(res => (res.ok ? res.text() : ""))
+      .then(text => { if (!left.signal.aborted) setLut(readLut(text)); })
+      .catch(() => undefined);
+    return () => left.abort();
+  }, [url]);
+  return lut;
+}
+
 /** A reference frame (or the editor's custom preview footage) as shot and with the look on it, either side of a draggable line. */
 export function ColorLookPreview({ look, backdropUrl }: { look: StyleGuideColorLook; backdropUrl?: string }) {
   const adj = look.adjustments;
+  // A camera conversion expects the camera's flat picture. This one has normal color already.
+  const lut = useLookLut(look.lutPurpose === "conversion" ? undefined : look.lutAssetId);
   const [split, setSplit] = useState(50);
   const [dragging, setDragging] = useState(false);
   const [backdropImage, setBackdropImage] = useState<HTMLImageElement | null>(null);
@@ -279,8 +304,10 @@ export function ColorLookPreview({ look, backdropUrl }: { look: StyleGuideColorL
       drawReferenceScene(bCtx, before.width, before.height);
       base = bCtx.getImageData(0, 0, before.width, before.height);
     }
-    aCtx.putImageData(applyAdjustmentsToImageData(base, adj, look.grade), 0, 0);
-  }, [adj, look.grade, backdropImage]);
+    const graded = applyAdjustmentsToImageData(base, adj, look.grade);
+    if (lut) applyLut(graded, lut);
+    aCtx.putImageData(graded, 0, 0);
+  }, [adj, look.grade, lut, backdropImage]);
 
   const updateSplitFromClientX = (clientX: number) => {
     const rect = stageRef.current?.getBoundingClientRect();

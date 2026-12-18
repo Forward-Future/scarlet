@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { emptyTimeline, timelineFromKeepRanges, type Timeline } from "@scarlet/timeline";
-import { fastReleases, introducedStretchedGraphics, newClipEdges, stretchedGraphicText, validateOps } from "./timeline-validation.js";
+import { fastReleases, ignoredValues, introducedStretchedGraphics, newClipEdges, stretchedGraphicText, validateOps } from "./timeline-validation.js";
 
 it("lists a cut at a second where another clip of the recording plays straight on", () => {
   // 0-10 and 10-20 are the halves of a split, and 5-10 plays again after them: its end at 10 s is a real cut.
@@ -35,6 +35,33 @@ it("finds compressors, gates and limiters whose release is so short it distorts 
     { op: "setTimeline", patch: { audioEffects: [{ type: "limiter", params: { release: 0.05 } }] } },
   ])).toEqual([{ type: "compressor", release: 0.15 }, { type: "expander", release: 0.15 }, { type: "limiter", release: 0.05 }]);
   expect(fastReleases([{ op: "updateTrack", trackId: "a1", patch: { effects: [milliseconds] } }])).toEqual([]);
+});
+
+it("finds what an edit gives a mask that its shape isn't drawn from, and a shape given to its keyframes alone", () => {
+  const found = (patch: object) => ignoredValues([{ op: "updateClip", clipId: "c1", patch }]);
+  const iris = (mask: object) => [{ time: 0, mask: { ...mask, radius: 0 } }, { time: 1, mask: { ...mask, radius: 1 }, transform: { scale: 1.1 } }];
+  expect(found({ mask: { centerX: 0.8, radius: 0.2, feather: 0.1 } })).toEqual([{ mask: "linear", keys: ["centerX", "radius"] }]);
+  expect(found({ mask: { shape: "circle", x: 0.8, y: 0.8, radius: 0.2 } })).toEqual([{ mask: "circle", keys: ["x", "y"] }]);
+  expect(found({ keyframes: iris({ shape: "circle" }) })).toEqual([{ mask: "keyframes", keys: ["shape"] }, { mask: "keyframes", keys: ["shape"] }]);
+  // Said again in the keyframes, the clip's own shape is drawn all the same.
+  expect(found({ mask: { shape: "circle", radius: 0 }, keyframes: iris({ shape: "circle" }) })).toEqual([]);
+  expect(found({ keyframes: iris({}) })).toEqual([]);
+  expect(found({ mask: null, effects: [{ type: "glow", enabled: false }] })).toEqual([]);
+});
+
+it("finds a mask given where none is read: in a transform, on a track or on a caption", () => {
+  const mask = { shape: "circle", radius: 0.2 }, whole = [{ mask: "circle", keys: ["shape", "radius"] }];
+  const clip = { kind: "media", mediaId: "m1", sourceIn: 0, sourceOut: 1, timelineIn: 0 };
+  expect(ignoredValues([{ op: "updateClip", clipId: "c1", patch: { transform: { scale: 0.5, mask } } }])).toEqual(whole);
+  expect(ignoredValues([{ op: "updateTrack", trackId: "v2", patch: { mask } }])).toEqual(whole);
+  expect(ignoredValues([{ op: "addClip", trackId: "c1", clip: { kind: "caption", text: "Hi", timelineIn: 0, timelineOut: 1, mask } }])).toEqual(whole);
+  expect(ignoredValues({ tracks: [{ id: "v2", kind: "video", mask, clips: [{ ...clip, mask }] }] })).toEqual(whole);
+  // On the clip itself it is drawn, whichever way the clip comes in.
+  expect(ignoredValues([{ op: "addClip", trackId: "v1", clip: { ...clip, mask } }, { op: "updateClip", clipId: "c1", patch: { mask } },
+    { op: "addTrack", track: { kind: "video", clips: [{ kind: "color", timelineIn: 0, timelineOut: 1, mask }] } }])).toEqual([]);
+  // A name Scarlet has no shape for is said, not tripped over: the edit is in by the time this runs.
+  expect(ignoredValues([{ op: "updateTrack", trackId: "v2", patch: { mask: { shape: "ellipse" } } }, { op: "updateTrack", trackId: "v2", patch: { mask: { shape: "constructor" } } }]))
+    .toEqual([{ mask: "ellipse", keys: ["shape"] }, { mask: "constructor", keys: ["shape"] }]);
 });
 
 it("refuses newly time-stretched or speed-ramped rendered graphics while allowing 1x reverse, splits of pre-existing stretched graphics, normal video speed changes, and freeze frames", () => {

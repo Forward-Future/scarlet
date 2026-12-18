@@ -75,14 +75,30 @@ export function LinkedDevicesSettings() {
     if (!onlinePeerIds) return;
     let active = true;
     const ids = onlinePeerIds.split(",").filter(Boolean);
-    for (const id of ids) {
-      void clientForDevice(id).hosts?.().then((res) => {
-        if (active && Array.isArray(res?.hosts)) {
-          setPeerHosts((prev) => ({ ...prev, [id]: res.hosts }));
-        }
-      }).catch(() => {});
-    }
-    return () => { active = false; };
+    const asking = new Set<string>();
+    const read = () => {
+      if (document.hidden) return;
+      for (const id of ids) {
+        if (asking.has(id)) continue;
+        asking.add(id);
+        void clientForDevice(id).hosts?.().then((res) => {
+          if (active && Array.isArray(res?.hosts)) {
+            setPeerHosts((prev) => ({ ...prev, [id]: res.hosts }));
+          }
+        }).catch(() => {}).finally(() => asking.delete(id));
+      }
+    };
+    read();
+    // The editor signs in over there with this page open, and comes back to it.
+    const timer = window.setInterval(read, 30_000);
+    window.addEventListener("focus", read);
+    document.addEventListener("visibilitychange", read);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", read);
+      document.removeEventListener("visibilitychange", read);
+    };
   }, [onlinePeerIds]);
   // Unchanged device polls leave the page alone. Keep the relative time on offline rows current.
   const showAge = view?.peers.some(peer => peer.lastSeen && peerStatus(peer) === "offline");
@@ -118,7 +134,8 @@ export function LinkedDevicesSettings() {
   const quiet = "btn-quiet text-[12px] py-1 px-2";
   const dot = view.state === "on" ? "bg-ok" : waiting ? "bg-fg pulse" : "bg-dim";
   const showList = view.state === "on" || view.peers.length > 0;
-  const managingPeer = view.peers.find(p => p.id === managingId && p.managedServer && peerStatus(p) === "online") ?? null;
+  // Its dialog says so itself while the server is away, as it is during the restart asked for there.
+  const managingPeer = view.peers.find(p => p.id === managingId) ?? null;
 
   if (!showList) {
     const signedOutStatus = view.state === "signingIn" ? "Finish signing in to Tailscale in your browser…"
@@ -136,7 +153,8 @@ export function LinkedDevicesSettings() {
           </div>
           <div className="flex items-center gap-2 shrink-0">
             {view.state === "off" && <button type="button" className="btn-primary" disabled={busy} onClick={() => void signIn()}>Sign in</button>}
-            {waiting && <button type="button" className="btn-ghost" disabled={busy} onClick={() => void signOut()}>Cancel</button>}
+            {/* It forgets every linked computer, which Cancel doesn't say. */}
+            {waiting && <button type="button" className="btn-ghost" disabled={busy} onClick={() => void signOut()}>{view.unlistedPeers ? "Sign out" : "Cancel"}</button>}
           </div>
         </div>
         <div className="linked-signed-out-status" role="status">
@@ -167,15 +185,13 @@ export function LinkedDevicesSettings() {
           </div>
           <div className="linked-account-actions">
             {view.state === "on" && (
-              <>
-                <button type="button" className="btn-ghost linked-add-server-btn" disabled={busy} onClick={() => setAddServerOpen(true)}>
-                  <Icon name="plus" size={11} />Add server
-                </button>
-                <button type="button" className={`${quiet} -mr-2`} disabled={busy} onClick={() => void signOut()}>Sign out</button>
-              </>
+              <button type="button" className="btn-ghost linked-add-server-btn" disabled={busy} onClick={() => setAddServerOpen(true)}>
+                <Icon name="plus" size={11} />Add server
+              </button>
             )}
-            {view.state === "off" && <button type="button" className="btn-primary" disabled={busy} onClick={() => void signIn()}>Sign in</button>}
-            {waiting && <button type="button" className="btn-ghost" disabled={busy} onClick={() => void signOut()}>Cancel</button>}
+            {view.state === "off"
+              ? <button type="button" className="btn-primary" disabled={busy} onClick={() => void signIn()}>Sign in</button>
+              : <button type="button" className={`${quiet} -mr-2`} disabled={busy} onClick={() => void signOut()}>Sign out</button>}
           </div>
         </div>
 

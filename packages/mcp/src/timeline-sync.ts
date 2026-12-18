@@ -41,6 +41,8 @@ function together(timeline: Timeline, media: Map<string, MediaAsset>) {
   timeline.tracks.forEach((track, index) => {
     for (const clip of track.clips) {
       if (clip.kind !== "media" || clip.enabled === false || !isSyncSpeed(clip.speed)) continue;
+      // A held, reversed or ramped piece doesn't run along with the other recording, so it has no line to be in.
+      if (clip.freezeFrame || clip.reverse || clip.speedKeyframes?.length) continue;
       const kind = media.get(clip.mediaId)?.kind;
       if (kind !== "video" && kind !== "audio") continue;
       clips.push(clip);
@@ -195,7 +197,9 @@ function compare(t: Together, a: number[], b: number[]): HeardSpot | undefined {
   const r = Math.round(sourceAt(t.reference, tlSec) * syncRate);
   const s = Math.round(sourceAt(t.secondary, tlSec) * syncRate);
   const lag = lagBetween(a.slice(r, r + WINDOW), b.slice(s - SEARCH, s + WINDOW + SEARCH), SEARCH);
-  return lag === undefined ? undefined : { at: r3((best + WINDOW / 2) / syncRate), late: r3(lag) };
+  // Each side was read from the step nearest to `tlSec`, up to half a step off. Left in, that is up to a whole step of lag that isn't there.
+  const rounding = (s / syncRate - sourceAt(t.secondary, tlSec)) - (r / syncRate - sourceAt(t.reference, tlSec));
+  return lag === undefined ? undefined : { at: r3((best + WINDOW / 2) / syncRate), late: r3(lag + rounding) };
 }
 
 /** Indices 0..n-1 in an order that covers the range evenly first: ends, middle, quarters, then the rest. */
@@ -212,17 +216,21 @@ function spreadOrder(n: number) {
   return order;
 }
 
+/** Sound this far out is off, at any frame rate: a lag is right to half a step, so sound that is two steps (40 ms) late can read as one and a half. */
+const OFF_FROM = 1.5 / syncRate;
+
 /** One line for the editor: what was checked and how it came out. */
 export function syncSummary(pairs: PairSync[], names: Map<string, string>, fps: number): string | undefined {
   if (!pairs.length) return;
-  const frame = 1 / fps;
+  // At 30 fps and below a spot can count as off by less than a frame, so there the sentence says the milliseconds.
+  const shortFrame = 1 / fps < OFF_FROM;
   return pairs.map(p => {
     const label = `${names.get(p.reference) ?? p.reference} and ${names.get(p.secondary) ?? p.secondary}`;
     const placed = p.outOfLine.length ? `${p.outOfLine.length} stretch${p.outOfLine.length === 1 ? "" : "es"} placed out of line` : "placed in line throughout";
-    const off = p.heard.filter(h => Math.abs(h.late) >= frame - 1e-3);
+    const off = p.heard.filter(h => Math.abs(h.late) >= OFF_FROM - 1e-3);
     const heard = !p.heard.length ? (p.unheard ? "not compared by sound, as too little of it is shared in the kept parts" : "not compared by sound, as one has none")
-      : off.length ? `heard ${off.length} of ${p.heard.length} spots off by a frame or more`
-      : `heard in line at ${p.heard.length} spot${p.heard.length === 1 ? "" : "s"}, within a frame`;
+      : off.length ? `heard ${off.length} of ${p.heard.length} spots off by ${shortFrame ? "a frame" : `${1000 * OFF_FROM} ms`} or more`
+      : `heard in line at ${p.heard.length} spot${p.heard.length === 1 ? "" : "s"}, within ${shortFrame ? `${2000 / syncRate} ms` : "a frame"}`;
     return `${label}: ${placed}; ${heard}.`;
   }).join(" ");
 }

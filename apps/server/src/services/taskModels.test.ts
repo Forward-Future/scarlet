@@ -87,6 +87,28 @@ it("hands off only kinds of work given to another model that is signed in now", 
   expect(prompt).toContain("`hand_off`");
 });
 
+it("hands work to the chosen model while its assistant's list of models couldn't be read, and reports one its list leaves out", async () => {
+  ctx.repos.settings.update({ taskModels: graphics("gemini:gemini-3-pro", { effort: "high" }) });
+  const host = hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, loggedIn: true }]);
+  const claude = claimTask(ctx, host, request("claude").id)!;
+  expect(handOffTypes(ctx, claude).map(t => t.name)).toEqual(["Motion graphics"]);
+  expect(unavailableHandOffTypes(ctx, claude)).toEqual([]);
+  expect(await handOff(ctx, claude.id, { type: "Motion graphics", brief: "Add a title" }, 0))
+    .toMatchObject({ state: "working", by: { agent: "gemini", model: "gemini-3-pro" } });
+  // Nothing says which efforts the model offers, so the run asks for none and the host can start it.
+  const run = claimTask(ctx, host, undefined, [], undefined, ["gemini"]);
+  expect(run).toMatchObject({ kind: "hand_off", model: "gemini-3-pro" });
+  expect(run!.effort).toBeUndefined();
+
+  const reported = () => [handOffTypes(ctx, claude).length, unavailableHandOffTypes(ctx, claude).map(t => t.name)];
+  hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, loggedIn: true, models: ["gemini-4-neon"] }]);
+  expect(reported()).toEqual([0, ["Motion graphics"]]);
+  // OpenCode is set up only once it lists a model.
+  ctx.repos.settings.update({ taskModels: graphics("opencode:local/sample") });
+  hostWith([{ id: "claude", installed: true }, { id: "opencode", installed: true }]);
+  expect(reported()).toEqual([0, ["Motion graphics"]]);
+});
+
 it("gives a hand-off the selected image, previous answers, notes, review choice and target edit", async () => {
   ctx.repos.settings.update({ taskModels: graphics("gemini:gemini-3-pro") });
   const host = hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, models: ["gemini-3-pro"] }]);

@@ -259,6 +259,7 @@ const technical = /[{}`\n\r\\]|<\/?[a-z!][^<>]*>|[-=]>|https?:\/\/|\b\w+_\w+|(?:
 const command = /(?:^|\s)(?:[$%] |(?:bash|zsh|git|npm|pnpm|npx|node|python3?|curl|cargo|sudo|exec_command|ls|cd|chmod|mkdir)\s+\S)|^(?:ran|running|executed) (?:the )?(?:terminal |shell )?commands?\b|&&|\|\|/i;
 
 const webAddress = /https?:\/\/[^\s<>"”’]+/g;
+const codedAddress = /`(https?:\/\/[^\s<>"”’`]+)`/g;
 
 // A reply or a preview failure can tell the editor which video tool needs updating. Keep
 // commands, file arguments and version banners out of it. Progress labels stay stricter.
@@ -298,11 +299,11 @@ export function editConfirmation(value?: string | null, instruction?: string, mo
     if (!line.trim() && mode === "full" && lines.at(-1)) lines.push("");
     const sentences: string[] = [];
     for (const part of line.trim().replace(/^[-*]\s+/, "").split(/(?<=[.!?])\s+/u)) {
-      // Strip inline formatting only from video tool names and versions, never from commands.
-      const plain = part.trim().replace(/\*\*/g, "");
+      // Strip inline formatting only from web addresses and video tool names and versions, never from commands.
+      const plain = part.trim().replace(/\*\*/g, "").replace(codedAddress, "$1");
       const text = videoTool.test(plain) ? plain.replace(/`((?:ff(?:mpeg|probe) ?)?v?\d+(?:\.\d+)*\+?|ff(?:mpeg|probe))`/gi, "$1") : plain;
       if (!text || (mode === "brief" && text.length > 320) || !readsPlain(text, "reply") || normalize(text) === requested) continue;
-      const sentence = /[.!?…”"]$/.test(text) ? text : text + ".";
+      const sentence = /[.!?…:”"]$/.test(text) ? text : text + ".";
       if (seen.has(sentence)) continue;
       seen.add(sentence);
       sentences.push(sentence);

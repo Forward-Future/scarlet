@@ -96,7 +96,7 @@ export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: I
               client.projects.add(m.projectId);
               ws.send(JSON.stringify({ type: "media.speakerProgress", projectId: m.projectId, active: ctx.speakers.progressFor(m.projectId) } satisfies WsEvent));
               sendResources(m.projectId, resources);
-            } else ws.send(JSON.stringify({ type: "error", message: `no project ${m.projectId}` }));
+            }
             ws.send(JSON.stringify({ type: "project.subscribed", projectId: m.projectId, found } satisfies WsEvent));
           } else if (m.type === "unsubscribe") {
             client.projects.delete(m.projectId);
@@ -119,6 +119,9 @@ export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: I
   }
 
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    // Node takes its own listeners off a connection that upgrades. One cut off after it is refused, or while a linked
+    // computer is being reached for it, would stop the engine.
+    socket.on("error", () => socket.destroy());
     // Nothing catches a throw from this listener, so one would stop the engine. `GET //` is an address URL can't read.
     try {
       upgrade(req, socket, head);
@@ -138,8 +141,7 @@ export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: I
         if (LOCAL_ONLY_WS_EVENTS.has(event.type)) continue;
         if ((event.type === "notification" || event.type === "activity.added") && (!event.projectId || !client.projects.has(event.projectId))) continue;
       }
-      const message = client.peer && (event.type === "media.updated" || event.type === "project.updated")
-        ? (remote ??= JSON.stringify(event, peerMediaValue)) : payload;
+      const message = client.peer ? (remote ??= JSON.stringify(event, peerMediaValue)) : payload;
       if (event.type !== "notification" && "projectId" in event && event.projectId !== null) {
         if (client.projects.has(event.projectId)) client.ws.send(message);
       } else {

@@ -1,7 +1,6 @@
-import { statSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { join } from "node:path";
-import { heardAudio, mediaFilePath } from "@scarlet/render";
+import { heardAudio, mediaFilePath, removeTemporary } from "@scarlet/render";
 import { applyWordFixes, ELEVENLABS_RETRY_RECORDING, ELEVENLABS_SIGN_IN_REQUIRED, type Task } from "@scarlet/shared";
 import { newId, TranscriptWordFix, type MediaAsset, type Transcript, type TranscriptSegment } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -16,7 +15,7 @@ import { readCachedAcousticWords } from "../transcribe/acousticWords.js";
 import { FRAME_SECONDS } from "../transcribe/ctcAlign.js";
 import { ElevenLabsAuthorizationError } from "../transcribe/elevenlabs.js";
 import { EmissionFile } from "../transcribe/emissions.js";
-import { availableTranscriptionProvider, effectiveProviderName, getTranscriptionProvider, type TranscriptionProvider } from "../transcribe/index.js";
+import { availableTranscriptionProvider, effectiveProviderName, getTranscriptionProvider, type TranscribeInput, type TranscriptionProvider } from "../transcribe/index.js";
 import { localWorkerCrash } from "../transcribe/workerFailure.js";
 import { putBackTidiedWords, type SaidPage } from "../transcribe/saidWords.js";
 
@@ -297,6 +296,9 @@ interface PostAlignContext {
   work: AudioWork;
   alignment: AudioWork;
   signal: AbortSignal;
+  /** Words were placed before a restart. */
+  heardBefore: boolean;
+  onHold: TranscribeInput["onHold"];
 }
 
 /**
@@ -312,11 +314,11 @@ async function fillAlignedHoles(p: PostAlignContext, alignable: boolean, moreAft
     if (!p.wav) await extractWav(p.src, full, { signal: p.signal, audio: heardAudio(p.asset) });
     const emissions = p.provider.name === "whispercpp" ? await emissionStore(p.ctx, p.projectId, p.src, heardAudio(p.asset)) : undefined;
     return await fillTranscriptHoles({
-      wav: full, segments, tmpDir: p.ctx.paths.tmp, signal: p.signal,
+      wav: full, segments, tmpDir: p.ctx.paths.tmp, signal: p.signal, heardBefore: p.heardBefore,
       acoustic: emissions && readsEnglishSpeech(p.language) ? (from, to) => readCachedAcousticWords(emissions, from, to) : undefined,
       log: message => p.ctx.log(`${message} (${p.asset.id})`),
       read: p.provider.name !== "whispercpp" ? undefined : async laid =>
-        (await p.lane.run(p.work, p.signal, () => p.provider.transcribe({ path: laid, dialogueWindow: {}, tmpDir: p.ctx.paths.tmp, signal: p.signal, language: p.language }),
+        (await p.lane.run(p.work, p.signal, () => p.provider.transcribe({ path: laid, dialogueWindow: {}, tmpDir: p.ctx.paths.tmp, signal: p.signal, language: p.language, onHold: p.onHold }),
           { more: !p.lane.focusedOn(p.asset.id) && (p.lane === audioLane(p.ctx) || moreAfter) })).segments,
       align: async found => alignTranscript(p.ctx, {
         source: p.src, wav: full, audio: heardAudio(p.asset),
@@ -330,7 +332,7 @@ async function fillAlignedHoles(p: PostAlignContext, alignable: boolean, moreAft
     p.ctx.log(`[transcribe] ${p.asset.id}: couldn’t read the stretches without words again: ${errorMessage(error)}`);
     return segments;
   } finally {
-    if (!p.wav) await rm(full, { force: true });
+    if (!p.wav) await removeTemporary(full);
   }
 }
 
@@ -391,7 +393,7 @@ async function restoreTidiedWords(
     return segments;
   } finally {
     await (store as EmissionFile | null)?.close();
-    if (!p.wav) await rm(full, { force: true });
+    if (!p.wav) await removeTemporary(full);
   }
 }
 
@@ -404,7 +406,8 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
   if (transcriptionHeld(ctx, projectId)) controller.abort(new Error("Project media processing stopped."));
   let wav: string | undefined, cutShort = false;
   const onCutShort = () => { cutShort = true; };
-  const waitForRoom = () => ctx.renders.waitForMediaRoom(projectId, signal, blockedBy => {
+  /** Say on the task what the job waits for, or that it no longer waits. */
+  const onHold = (blockedBy?: "disk" | "memory") => {
     quietProgress(ctx, `transcription wait (${task.id})`, () => ctx.db.transaction(() => {
       const current = ctx.repos.tasks.get(task.id);
       if (current?.state !== "running" || current.progress?.blockedBy === blockedBy) return;
@@ -412,7 +415,8 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
       const progress = current.progress ?? { stage: "queued", fraction: 0, words: { fraction: 0 } };
       saveTask(ctx, { ...current, progress: { ...progress, blockedBy } });
     }, "immediate")());
-  });
+  };
+  const waitForRoom = () => ctx.renders.waitForMediaRoom(projectId, signal, onHold);
   const work: AudioWork = { mediaId: asset.id, kind: "transcript", waitForRoom };
   const alignment: AudioWork = { mediaId: asset.id, kind: "alignment", waitForRoom };
   const lane = whisperLane(ctx, provider.separateWhisperLane);
@@ -438,7 +442,10 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     // Imports can claim many recordings at once. Wait before loading checkpoints or starting speaker analysis.
     await waitForRoom();
     const src = mediaFilePath(ctx.paths.media(projectId), asset);
-    const stamp = statSync(src, { throwIfNoEntry: false });
+    const stamp = await stat(src).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
+      throw error;
+    });
     const checkRunning = () => {
       ctx.settings(); // Another engine may have changed the selected model or cancelled this job.
       const running = ctx.repos.tasks.get(task.id);
@@ -485,7 +492,7 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
       progress.transcribing(recognized);
       return provider.transcribe({ path: src, audio: heardAudio(asset),
         duration: asset.duration, tmpDir: ctx.paths.tmp, signal, keepWavAt: wav, onCutShort,
-        checkpoint: saved.recognition, onProgress: progress.transcribing, beforeUpload,
+        checkpoint: saved.recognition, onProgress: progress.transcribing, onHold, beforeUpload,
       });
     };
     // Local Whisper takes its turn in the audio lane. A cloud provider only uploads, so it runs right away.
@@ -536,7 +543,8 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
         speakerSource = current;
         // Each turn of alignment rewrites the same transcript. Tell open pages when it appears and when it is final.
         if (current.transcriptId !== id || !aligning) {
-          const { status, error, projectId: _p, ...a } = current;
+          // The transcript holds the editor's spellings from here, not the recording.
+          const { status, error, projectId: _p, wordFixes: _w, ...a } = current;
           speakerSource = ctx.repos.projects.putMedia(projectId, { ...a, transcriptId: id,
             ...(!aligning && { lastTranscription: { completedAt: savedAt, model } }) }, status, error);
           ctx.bus.publish({ type: "media.updated", projectId, media: speakerSource });
@@ -577,7 +585,8 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
       } });
     // A gap reread may still insert words. Save the finished alignment (and any filled holes) before starting the
     // minute-by-minute verbatim reread so an interruption during reread resumes from the last completed minute.
-    const postCtx: PostAlignContext = { ctx, projectId, asset, src, wav, provider, language, lane, work, alignment, signal };
+    const postCtx: PostAlignContext = { ctx, projectId, asset, src, wav, provider, language, lane, work, alignment, signal,
+      heardBefore: !!saved.alignment?.through, onHold };
     const willReread = alignable && !alignmentFailed && rereadsTidiedWords(provider, language);
     const withHoles = finishedAlignment && saved.saidPages.length > 0
       ? aligned
@@ -658,7 +667,7 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     audioLane(ctx).finish(work, alignment);
     if (wav) {
       const scratch = wav;
-      const remove = () => rm(scratch, { force: true });
+      const remove = () => removeTemporary(scratch);
       // Make the transcript available immediately, and retain the scratch file for the worker reading it.
       if (labeling) ctx.track(labeling.finally(remove), projectId).catch(error => ctx.log(`[speakers] audio cleanup: ${error}`));
       else await remove();
@@ -668,14 +677,15 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
 
 /**
  * The fixes the editor made to a recording's words: on the transcript being written (fixed while it was aligned), else
- * on the one it replaces. Applied to Whisper's words as each save writes them.
+ * on the one it replaces, else on the recording, which holds them when its audio track changed. Applied to Whisper's
+ * words as each save writes them.
  */
-function editorWordFixes(ctx: Ctx, projectId: string, mediaId: string, id: string): TranscriptWordFix[] | undefined {
+export function editorWordFixes(ctx: Ctx, projectId: string, mediaId: string, id?: string): TranscriptWordFix[] | undefined {
   const row = ctx.db.prepare(`SELECT json_extract(t.json, '$.wordFixes') AS fixes FROM transcripts t
     WHERE t.project_id = ? AND t.media_id = ? AND json_extract(t.json, '$.wordFixes') IS NOT NULL
       AND (t.id = ? OR t.id = (SELECT json_extract(m.json, '$.transcriptId') FROM media m WHERE m.id = ?))
     ORDER BY t.id = ? DESC, t.created_at DESC LIMIT 1`).get(projectId, mediaId, id, mediaId, id) as { fixes: string } | undefined;
-  if (!row) return undefined;
+  if (!row) return ctx.repos.projects.getMedia(mediaId)?.wordFixes;
   const fixes = TranscriptWordFix.array().safeParse(JSON.parse(row.fixes));
   return fixes.success && fixes.data.length ? fixes.data : undefined;
 }

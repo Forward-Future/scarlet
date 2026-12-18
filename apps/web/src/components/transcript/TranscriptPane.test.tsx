@@ -2,7 +2,7 @@
 import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
-import { makeMediaClip, timelineFromKeepRanges } from "@scarlet/timeline";
+import { applyOps, makeMediaClip, timelineFromKeepRanges, type MediaAsset, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { Task } from "@scarlet/shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EditPassage } from "../review/CutTranscript";
@@ -70,12 +70,12 @@ it("reads the last source minute first when a clip plays backwards", () => {
   expect(pages(200, 220)).toEqual([]);
 });
 
-it("reads a finished transcript once, however often the column is mounted again for a new working cut", async () => {
+it("reads a finished transcript once, however often the column is mounted again", async () => {
   await mount();
   const read = vi.mocked(api.transcript).mock.calls.length;
   expect(read).toBeGreaterThan(0);
   expect(container.querySelector("[data-w]")!.textContent).toBe("word0");
-  // A new working cut gives the column a new key: it is mounted again, and shows the words it had with nothing to wait for.
+  // Another version of the video gives the column a new key: it is mounted again, and shows the words it had with nothing to wait for.
   const commits = vi.fn();
   await act(async () => root.render(<MemoryRouter><Profiler id="warm transcript" onRender={commits}>
     <TranscriptPane key="next" source={source} onAsk={() => {}} />
@@ -204,6 +204,40 @@ it.each(["a new transcript ID", "the same transcript ID after alignment"])("upda
   expect(shown()).toEqual(["replacement", "replacement"]);
 });
 
+it("shows, finds and names every word of a line that was saved in two parts under one ID", async () => {
+  const part = (start: number, end: number, ...words: Array<[text: string, start: number]>) => ({ id: "line", start, end, text: words.map(w => w[0]).join(" "),
+    words: words.map(([text, start]) => ({ text, start, end: start + 0.8 })) });
+  // Placing the words has run the two parts into each other.
+  vi.mocked(api.transcript).mockResolvedValue({ id: "test-transcript", mediaId: source.id, segments: [
+    part(8, 11, ["we", 8], ["read", 9], ["the", 10]), part(10.7, 13, ["whole", 11], ["letter", 12]),
+  ] });
+  await mount();
+  const words = [...container.querySelectorAll("[data-w]")];
+  expect(words.map(w => w.textContent)).toEqual(["we", "read", "the", "whole", "letter"]);
+  await search("the whole");
+  expect(words.map(w => w.getAttribute("data-match"))).toEqual([null, null, "current", "current", null]);
+  // The first word of one part isn't the first of the other.
+  await act(async () => at(3).dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+  expect(words.filter(w => w.classList.contains("bg-hi-dim")).map(w => w.textContent)).toEqual(["whole"]);
+  const timeline = timelineFromKeepRanges(PRJ, source.id, [{ start: 0, end: duration }]);
+  await act(async () => root.render(<EditPassage timeline={timeline} media={[source]} range={{ start: 11, end: 13 }} length="0:02" />));
+  expect(container.querySelector(".edit-passage .review-removed")?.textContent).toBe("whole letter");
+});
+
+it("shows a line that crosses a minute once, also when its words were placed between the reads of its two pages", async () => {
+  const long = { ...source, duration: 1200 };
+  // The first read ends at 600 s and the second starts there. Placing the words only ever widens the line.
+  vi.mocked(api.transcript).mockImplementation(async (mediaId, q) => {
+    const [start, end] = q!.from ? [598.75, 601.1] : [599, 601];
+    return { id: long.transcriptId, mediaId, aligning: { through: q!.from! }, segments: [
+      { id: "line", start: start!, end: end!, text: "across it", words: [{ text: "across", start: start!, end: 600 }, { text: "it", start: 600, end: end! }] },
+    ] };
+  });
+  await act(async () => root.render(<MemoryRouter><TranscriptPane source={long} onAsk={() => {}} /></MemoryRouter>));
+  expect(vi.mocked(api.transcript).mock.calls.map(([, q]) => q?.from)).toEqual([0, 600]);
+  expect([...container.querySelectorAll("[data-w]")].map(w => w.textContent)).toEqual(["across", "it"]);
+});
+
 it("keeps word activation, range selection and timestamp buttons working with delegated input", async () => {
   await mount();
   await act(async () => at(4).dispatchEvent(new KeyboardEvent("keydown", {bubbles:true, key:"Enter"})));
@@ -245,6 +279,31 @@ it("keeps just the selected words lit when a drag shrinks, reverses and the miss
   expect(selected()).toEqual([]);
 });
 
+it("leaves just the word a drag began on when it comes back to it, and asks about that one alone", async () => {
+  const onAsk = vi.fn();
+  await act(async () => root.render(<MemoryRouter><TranscriptPane source={source} onAsk={onAsk} /></MemoryRouter>));
+  const selected = () => [...container.querySelectorAll(".reading-passage .bg-hi-dim")].map(node => node.textContent);
+  const mouse = (i: number, type: string, shiftKey = false) => act(async () => { at(i).dispatchEvent(new MouseEvent(type, { bubbles: true, shiftKey })); });
+  await mouse(20, "mousedown");
+  // The pointer moving over the pressed word chooses nothing yet.
+  await mouse(20, "mouseover");
+  expect(selected()).toEqual([]);
+  await mouse(21, "mouseover");
+  await mouse(20, "mouseover");
+  expect(selected()).toEqual(["word20"]);
+  // Let go over the word it was pressed on, the browser sends a click too.
+  await mouse(20, "mouseup");
+  await mouse(20, "click");
+  // Shift + press takes the next word in, and the drag back leaves it out again.
+  await mouse(21, "mousedown", true);
+  expect(selected()).toEqual(["word20", "word21"]);
+  await mouse(20, "mouseover", true);
+  await mouse(20, "mouseup", true);
+  expect(selected()).toEqual(["word20"]);
+  await act(async () => button("Ask about this")!.click());
+  expect(onAsk).toHaveBeenCalledWith(expect.objectContaining({ time: 20, end: 21, label: "“word20”" }));
+});
+
 it("places the playhead on a clicked word without playing, and says so on hover rather than offering to play", async () => {
   await mount();
   const play = vi.spyOn(player, "play");
@@ -272,7 +331,7 @@ it("keeps unchanged matches marked while the search narrows and the current matc
 
 it("underlines only the searched words when the search holds a mark that is no word", async () => {
   // "a -": the dash is no word, so each match is the one word, not that word and the one after it.
-  expect(indexSearchWords([{ word: { text: "a" } }, { word: { text: "-" } }])("a -")).toEqual([0]);
+  expect(indexSearchWords([{ word: { text: "a" } }, { word: { text: "-" } }])("a -")).toEqual([{ start: 0, end: 1 }]);
   await mount();
   await search("word4 -");
   expect(at(4).hasAttribute("data-match")).toBe(true);
@@ -281,6 +340,20 @@ it("underlines only the searched words when the search holds a mark that is no w
   // Two words are each underlined, the match being the pair.
   await search("word4 word5");
   expect([at(4), at(5), at(6)].map(w => w.hasAttribute("data-match"))).toEqual([true, true, false]);
+});
+
+it("marks a phrase from its first word to its last, with a dash standing alone between them", async () => {
+  const words = ["say", "—", "the", "word", "then", "say", "the", "word"].map((text, i) => ({ text, start: i, end: i + 1 }));
+  vi.mocked(api.transcript).mockResolvedValue({ id: "test-transcript", mediaId: source.id,
+    segments: [{ id: "s", start: 0, end: 8, text: words.map(w => w.text).join(" "), words }] });
+  await mount();
+  await search("say the word");
+  const highlights = () => words.map((_, i) => at(i).getAttribute("data-match"));
+  expect(highlights()).toEqual(["current", "current", "current", "current", null, "", "", ""]);
+  expect(container.querySelector(".transcript-search-count")?.textContent).toBe("1 of 2");
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Next match"]')!.click());
+  expect(highlights()).toEqual(["", "", "", "", null, "current", "current", "current"]);
+  expect(usePlayerStore.getState().time).toBe(5);
 });
 
 it("retains the later match's highlight on words shared by overlapping hits", async () => {
@@ -556,6 +629,287 @@ it("follows the playhead without gliding when motion is reduced, and glides agai
   await act(async () => usePlayerStore.setState({ time: 20.5 }));
   expect(scroll.mock.contexts.at(-1)).toBe(at(20));
   expect(scroll).toHaveBeenLastCalledWith({ block: "center", behavior: "smooth" });
+});
+
+/**
+ * Words one under another, 10 px each, in a list that shows ten of them, or this many to a line: nothing is laid out here,
+ * and the column asks where they are. A word brought into view goes to the middle, and the list hears that as a scroll, as
+ * it does the editor's.
+ */
+function layOut(perLine = 1) {
+  const list = () => container.querySelector(".reading-scroll")!;
+  const line = (word: Element | number) => Math.floor(Number(word instanceof Element ? word.getAttribute("data-w") : word) / perLine);
+  const scroll = (to: number) => { list().scrollTop = Math.max(0, to * 10); list().dispatchEvent(new Event("scroll")); };
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return this.hasAttribute("data-w") ? new DOMRect(0, line(this) * 10 - list().scrollTop, 100, 10) : new DOMRect(0, 0, 100, 100);
+  });
+  vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) { scroll(line(this) - 5); });
+  return {
+    /** The first line in view. */
+    top: () => list().scrollTop / 10,
+    /** The editor scrolls to this word and reads on, for longer than the column waits before it follows the playhead. */
+    readFrom: (word: number) => act(async () => { scroll(word / perLine); vi.advanceTimersByTime(3000); }),
+  };
+}
+/** The words of the video, or of this recording. */
+const showWords = (recording?: MediaAsset) => act(async () => root.render(<MemoryRouter><TranscriptPane source={recording} onAsk={() => {}} /></MemoryRouter>));
+/** Scarlet saves this as the next version of the video. */
+const save = (version: string, timeline: Timeline, time = usePlayerStore.getState().time) => act(async () => {
+  usePlayerStore.getState().setTime(time);
+  const current = useProjectStore.getState().current!;
+  useProjectStore.setState({ current: { ...current, project: { ...project, head: version }, timeline: { ...timeline, version } } });
+});
+/** Scarlet saves a version of the video that keeps these parts of the recording. */
+const saveVersion = (version: string, keep: TimeRange[], time?: number) => save(version, timelineFromKeepRanges(PRJ, source.id, keep), time);
+/** Scarlet saves a cut in the video on screen. The footage after it gets a clip of its own. */
+const saveCut = (version: string, start: number, end: number) =>
+  save(version, applyOps(useProjectStore.getState().current!.timeline!, [{ op: "rippleDelete", start, end }]));
+
+it.each(["the video", "a recording"])("leaves the words of %s where the editor scrolled them while files are being added", async shown => {
+  const broll: MediaAsset = { ...source, id: "broll", name: "broll.mp4", transcriptId: undefined };
+  useProjectStore.setState({ current: { ...useProjectStore.getState().current!, media: [source, broll],
+    timeline: timelineFromKeepRanges(PRJ, source.id, [{ start: 0, end: duration }]) } });
+  function Column() {
+    const recording = useProjectStore(s => s.current!.media[0]);
+    return <TranscriptPane source={shown === "a recording" ? recording : undefined} onAsk={() => {}} />;
+  }
+  const { top, readFrom } = layOut();
+  await act(async () => root.render(<MemoryRouter><Column /></MemoryRouter>));
+  // A file says how far along it is about once a second, whether it is in the video or not.
+  const report = (media: MediaAsset, fraction: number) => act(async () => useProjectStore.getState().applyEvent({
+    type: "media.updated", projectId: PRJ, media: { ...media, preparation: { stage: "fingerprint", fraction } } }));
+  const reports = async () => { await report(broll, 0.2); await report(broll, 0.4); await report(source, 0.6); };
+  await readFrom(40);
+  await reports();
+  expect(top()).toBe(40);
+  // With a search, the list went back to the match.
+  await search("word4");
+  expect(top()).toBe(0);
+  await readFrom(40);
+  const removed = vi.spyOn(Element.prototype, "removeAttribute");
+  await reports();
+  expect(top()).toBe(40);
+  // The same words aren't worked out and lit again for each report either.
+  expect(removed).not.toHaveBeenCalledWith("data-current");
+});
+
+it("leaves the words where the editor scrolled them when Scarlet saves an edit, and otherwise keeps the playhead's word in view", async () => {
+  const { top, readFrom } = layOut();
+  const marked = (mark: string) => container.querySelector(`[${mark}]`)?.textContent;
+  await saveVersion("v1", [{ start: 0, end: 60 }], 30.5);
+  await act(async () => root.render(<MemoryRouter><TranscriptPane onAsk={() => {}} /></MemoryRouter>));
+  expect(top()).toBe(25);
+  await readFrom(0);
+  await saveVersion("v2", [{ start: 0, end: 60 }]);
+  expect(top()).toBe(0);
+  // A cut ahead of the playhead puts another word under it.
+  await saveVersion("v3", [{ start: 5, end: 60 }]);
+  expect([top(), marked("data-current")]).toEqual([0, "word35"]);
+  // With a search, the match in hand stays in hand and the list stays too.
+  await search("word4");
+  expect(top()).toBe(30);
+  await readFrom(0);
+  await saveVersion("v4", [{ start: 5, end: 60 }]);
+  expect([top(), marked('data-match="current"')]).toEqual([0, "word40"]);
+  // The playhead brings its word into view again when it moves.
+  await act(async () => usePlayerStore.getState().setTime(20.5));
+  expect(top()).toBe(15);
+  // With that word in view, a save that takes the playhead back with its footage takes the list along.
+  await saveVersion("v5", [{ start: 15, end: 60 }], 10.5);
+  expect([top(), marked("data-current")]).toEqual([5, "word25"]);
+});
+
+it("leaves the words where the editor scrolled them when a save takes out the silence the playhead is in", async () => {
+  // The recording opens on five seconds of silence, so with the playhead at its start no word is lit.
+  const read = vi.mocked(api.transcript).getMockImplementation()!;
+  vi.mocked(api.transcript).mockImplementation(async (...asked) => {
+    const t = await read(...asked);
+    return { ...t, segments: t.segments.map(s => ({ ...s, words: s.words.filter(w => w.start >= 5) })) };
+  });
+  const { top, readFrom } = layOut();
+  const lit = () => container.querySelector("[data-current]")?.textContent;
+  await saveVersion("v1", [{ start: 0, end: 60 }], 0);
+  await act(async () => root.render(<MemoryRouter><TranscriptPane onAsk={() => {}} /></MemoryRouter>));
+  await readFrom(30);
+  expect([top(), lit()]).toEqual([30, undefined]);
+  await saveVersion("v2", [{ start: 5, end: 60 }]);
+  expect([top(), lit()]).toEqual([30, "word5"]);
+});
+
+it("keeps the words being read where they are in the list when a save cuts or puts back footage ahead of them", async () => {
+  const { top, readFrom } = layOut();
+  const reading = () => [container.querySelectorAll("[data-w]")[Math.ceil(top())]?.textContent, top()];
+  await showWords(source);
+  await readFrom(39.6);
+  expect(reading()).toEqual(["word40", 39.6]);
+  // A project's first edit takes the place of its raw footage.
+  await saveVersion("v1", [{ start: 2, end: 60 }], 0.5);
+  await showWords();
+  expect(reading()).toEqual(["word40", 37.6]);
+  await saveCut("v2", 5, 15);
+  expect(reading()).toEqual(["word40", 27.6]);
+  // A cold open repeats some of these words at the start of the video.
+  await saveVersion("v3", [{ start: 38, end: 44 }, { start: 2, end: 7 }, { start: 17, end: 60 }]);
+  expect(reading()).toEqual(["word40", 33.6]);
+  // The words at the top are cut: the first one after them takes their place, until they are put back.
+  await saveCut("v4", 32, 37);
+  expect(reading()).toEqual(["word43", 31.6]);
+  await saveVersion("v5", [{ start: 0, end: 60 }]);
+  expect(reading()).toEqual(["word40", 39.6]);
+  // With the playhead's word in view the words stay too, and the playhead is on a later one.
+  await act(async () => usePlayerStore.getState().setTime(45.5));
+  await saveCut("v6", 5, 8);
+  expect([...reading(), container.querySelector("[data-current]")?.textContent]).toEqual(["word40", 36.6, "word48"]);
+  // The list hears that it was moved, as it hears the editor's scroll. A pick on the timeline still brings its word into view.
+  await act(async () => { container.querySelector(".reading-scroll")!.dispatchEvent(new Event("scroll")); });
+  await act(async () => usePlayerStore.getState().setTime(20.5));
+  expect(top()).toBe(15);
+  // At its very top the list stays there, so footage put back at the start shows.
+  await readFrom(0);
+  await saveCut("v7", 0, 5);
+  await saveVersion("v8", [{ start: 0, end: 60 }]);
+  expect(reading()).toEqual(["word0", 0]);
+  // When the video now ends before them, its last word is there.
+  await readFrom(50);
+  await saveCut("v9", 45, 60);
+  expect(reading()).toEqual(["word44", 44]);
+  // Below that word, where files with no words yet are named, the list stays as well.
+  await readFrom(46);
+  await saveCut("v10", 5, 10);
+  expect(top()).toBe(41);
+});
+
+it("keeps the same word at the top through many saves, though each sets the lines anew", async () => {
+  const { top, readFrom } = layOut(4);
+  const topLine = () => [...container.querySelectorAll("[data-w]")].slice(top() * 4, top() * 4 + 4).map(w => w.textContent);
+  await saveVersion("v0", [{ start: 0, end: 60 }]);
+  await showWords();
+  await readFrom(40);
+  expect(topLine()).toEqual(["word40", "word41", "word42", "word43"]);
+  for (let i = 1; i <= 10; i++) await saveCut(`v${i}`, i, i + 1);
+  expect(topLine()).toEqual(["word38", "word39", "word40", "word41"]);
+  // With the footage put back, it starts its line again.
+  await saveVersion("v11", [{ start: 0, end: 60 }]);
+  expect(topLine()).toEqual(["word40", "word41", "word42", "word43"]);
+});
+
+/** This word, or the later one where the video plays it twice. */
+const wordNode = (text: string) => [...container.querySelectorAll<HTMLElement>("[data-w]")].filter(w => w.textContent === text).at(-1)!;
+const send = (text: string, event: Event) => act(async () => { wordNode(text).dispatchEvent(event); });
+/** Shift + → on this word. */
+const extend = (from: string) => send(from, new KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight", shiftKey: true }));
+const lit = () => [...container.querySelectorAll(".bg-hi-dim")].map(w => w.textContent);
+/** The chosen words and their time, and whether the keys are on this word. */
+const chosen = (keys: string) => [container.querySelector(".transcript-chosen span")?.textContent, ...lit(), document.activeElement === wordNode(keys)];
+
+it("keeps chosen words, the keys and a drag on their words when a save cuts footage ahead of them", async () => {
+  await showWords(source);
+  await extend("word30");
+  expect(chosen("word31")).toEqual(["0:30 – 0:32", "word30", "word31", true]);
+  // A project's first edit takes the place of its raw footage.
+  await saveVersion("v1", [{ start: 1, end: 60 }]);
+  await showWords();
+  expect(chosen("word31")).toEqual(["0:29 – 0:31", "word30", "word31", true]);
+  await saveCut("v2", 5, 8);
+  expect(chosen("word31")).toEqual(["0:26 – 0:28", "word30", "word31", true]);
+  // The choice goes on from the word with the keys.
+  await extend("word31");
+  expect(chosen("word32")).toEqual(["0:26 – 0:29", "word30", "word31", "word32", true]);
+  // A cold open repeats the same words at the start of the video. The ones chosen are still the later ones.
+  await saveVersion("v3", [{ start: 30, end: 33 }, { start: 1, end: 6 }, { start: 9, end: 60 }]);
+  expect(chosen("word32")).toEqual(["0:29 – 0:32", "word30", "word31", "word32", true]);
+  // The last of them is cut, with the keys on it: the others stay chosen, and the keys go to the next word, not to the page.
+  await saveCut("v4", 31, 33);
+  expect(chosen("word34")).toEqual(["0:29 – 0:31", "word30", "word31", true]);
+  // With the others cut too, nothing is chosen. The cold open still plays the same words, but they weren't the ones.
+  await saveCut("v5", 29, 31);
+  expect(chosen("word34")).toEqual([undefined, true]);
+  // A drag goes on from the word it began on, and a field typed in meanwhile keeps the keys.
+  await send("word50", new MouseEvent("mousedown", { bubbles: true }));
+  const field = document.body.appendChild(document.createElement("input"));
+  field.focus();
+  await saveCut("v6", 5, 8);
+  await send("word52", new MouseEvent("mouseover", { bubbles: true }));
+  expect([lit(), document.activeElement === field]).toEqual([["word50", "word51", "word52"], true]);
+  field.remove();
+  // Nor does it go on from the same word in a cold open made meanwhile, once its own is cut.
+  await send("word50", new MouseEvent("mousedown", { bubbles: true }));
+  await saveVersion("v7", [{ start: 49, end: 52 }, { start: 1, end: 60 }]);
+  await saveVersion("v8", [{ start: 49, end: 52 }, { start: 1, end: 49 }, { start: 52, end: 60 }]);
+  await send("word55", new MouseEvent("mouseover", { bubbles: true }));
+  expect(lit()).toEqual([]);
+});
+
+it("takes the words being read, the chosen ones and the keys along when a save moves them in the video", async () => {
+  const { top, readFrom } = layOut();
+  await saveVersion("v1", [{ start: 0, end: 60 }]);
+  await showWords();
+  await readFrom(42);
+  await extend("word44");
+  expect([top(), ...chosen("word45")]).toEqual([42, "0:44 – 0:46", "word44", "word45", true]);
+  // The ten seconds they are in open the video.
+  const moved = [{ start: 40, end: 50 }, { start: 0, end: 40 }, { start: 50, end: 60 }];
+  await saveVersion("v2", moved);
+  expect([top(), ...chosen("word45")]).toEqual([2, "0:04 – 0:06", "word44", "word45", true]);
+  await saveVersion("v3", [{ start: 0, end: 60 }]);
+  expect([top(), ...chosen("word45")]).toEqual([42, "0:44 – 0:46", "word44", "word45", true]);
+  // When only some of the chosen words are moved, the others stay chosen, and not everything in between.
+  await act(async () => container.querySelector<HTMLElement>(".transcript-clear-btn")!.click());
+  await extend("word39");
+  await saveVersion("v4", moved);
+  expect(chosen("word40")).toEqual(["0:49 – 0:50", "word39", true]);
+});
+
+it("goes to the playhead when a save leaves none of the words that were there", async () => {
+  const other: MediaAsset = { ...source, id: "other", transcriptId: "other-transcript" };
+  useProjectStore.setState({ current: { ...useProjectStore.getState().current!, media: [source, other] } });
+  const read = vi.mocked(api.transcript).getMockImplementation()!;
+  vi.mocked(api.transcript).mockImplementation(async (id, asked) => {
+    const t = await read(id, asked);
+    return { ...t, mediaId: id, segments: t.segments.map(s => ({ ...s, id: id + s.id })) };
+  });
+  const { top, readFrom } = layOut();
+  await save("v1", timelineFromKeepRanges(PRJ, other.id, [{ start: 0, end: 60 }]), 30.5);
+  await showWords();
+  await showWords(source);
+  await readFrom(45);
+  // The video is made from the other recording. Its words were read before, so they take the place of these at once.
+  await showWords();
+  expect(top()).toBe(25);
+});
+
+it("goes to the playhead once footage that is transcribed again has its new words", async () => {
+  const { top, readFrom } = layOut();
+  await saveVersion("v1", [{ start: 0, end: 60 }], 30.5);
+  await act(async () => root.render(<MemoryRouter><TranscriptPane onAsk={() => {}} /></MemoryRouter>));
+  await readFrom(45);
+  const read = vi.mocked(api.transcript).getMockImplementation()!;
+  let finish!: () => void;
+  const finished = new Promise<void>(resolve => { finish = resolve; });
+  vi.mocked(api.transcript).mockImplementation(async (...asked) => { await finished; return read(...asked); });
+  await act(async () => useProjectStore.getState().applyEvent({ type: "media.updated", projectId: PRJ, media: { ...source, transcriptId: "new-transcript" } }));
+  // With no words the list is at its top, and hears that as a scroll. The editor didn't go there to read.
+  expect(container.querySelector("[data-w]")).toBeNull();
+  await readFrom(0);
+  await act(async () => finish());
+  expect(top()).toBe(25);
+});
+
+it("goes to the playhead when a cut opens or closes, wherever the words were scrolled to", async () => {
+  const { top, readFrom } = layOut();
+  const show = (draft: Timeline | undefined, time: number) => act(async () => {
+    usePlayerStore.getState().setTime(time);
+    root.render(<MemoryRouter><TranscriptPane draft={draft} onAsk={() => {}} /></MemoryRouter>);
+  });
+  await saveVersion("after", [{ start: 20, end: 60 }]);
+  await show(undefined, 0.5);
+  await readFrom(30);
+  await show({ ...timelineFromKeepRanges(PRJ, source.id, [{ start: 0, end: 60 }]), version: "before" }, 18.5);
+  expect(top()).toBe(13);
+  // Straight after, with no wait.
+  await show(undefined, 25.5);
+  expect(top()).toBe(20);
 });
 
 it("leaves Enter and Esc to an input method that is composing in the search", async () => {

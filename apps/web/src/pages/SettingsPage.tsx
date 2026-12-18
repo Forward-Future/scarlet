@@ -35,6 +35,7 @@ import { errorMessage } from "../lib/client";
 import { devicesAvailable, useDeviceList } from "../lib/linkedDevices";
 import { computerApi, sameComputer } from "../lib/computerApi";
 import { lastSettings, readSettings, saveSettings } from "../lib/settingsSaves";
+import { useLibraryOutcome } from "../lib/storage";
 import { desktop } from "../lib/desktop";
 import { isMacPlatform } from "../lib/shortcutLabels";
 import { useBeforeUnloadGuard, useEscapeToLeave } from "../lib/uiHooks";
@@ -67,12 +68,15 @@ const transcriptionModels: { value: LocalTranscriptionModel | "openai" | "eleven
 
 type ElevenLabsOptions = NonNullable<ServerSettings["transcription"]["elevenLabs"]>;
 
-function ElevenLabsTranscriptionOptions({ options, setup, primaryLanguage, busy, onChange, onConnect }: {
+function ElevenLabsTranscriptionOptions({ options, setup, primaryLanguage, busy, keytermsUnsaved, onChange, onKeyterms, onConnect }: {
   options?: ElevenLabsOptions;
   setup?: ElevenLabsTranscriptionSetup;
   primaryLanguage?: string;
   busy: boolean;
+  /** The engine didn't keep the spelling hints in the field, so leaving it again saves them. */
+  keytermsUnsaved: boolean;
   onChange(options: ElevenLabsOptions): void;
+  onKeyterms(options: ElevenLabsOptions): void;
   onConnect(setup: ElevenLabsTranscriptionSetup): void;
 }) {
   const [accountAction, setAccountAction] = useState<"connect" | "disconnect">();
@@ -184,7 +188,7 @@ function ElevenLabsTranscriptionOptions({ options, setup, primaryLanguage, busy,
       </div>}
       <label className="flex flex-col gap-1">
         <span className="font-medium text-fg">Spelling hints</span>
-        <input className={field} key={keyterms} defaultValue={keyterms} maxLength={5200}
+        <input className={field} data-save-on-blur="" key={keyterms} defaultValue={keyterms} maxLength={5200}
           placeholder="Names and terms, separated by commas"
           onBlur={e => {
             const input = e.currentTarget;
@@ -195,7 +199,7 @@ function ElevenLabsTranscriptionOptions({ options, setup, primaryLanguage, busy,
               return;
             }
             input.setCustomValidity("");
-            if (terms.join(", ") !== keyterms) onChange({ ...options, keyterms: terms });
+            if (keytermsUnsaved || terms.join(", ") !== keyterms) onKeyterms({ ...options, keyterms: terms });
           }} />
         <span className="text-xs text-muted">Hints may increase the transcription cost.</span>
       </label>
@@ -243,6 +247,8 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [savingImmediate, setSavingImmediate] = useState(false);
+  const [keytermsUnsaved, setKeytermsUnsaved] = useState(false);
+  const latestChoice = useRef(0);
   // Custom local model paths wait for Save so the editor can pick both files before transcription restarts.
   const [customDraft, setCustomDraft] = useState<{ whisperModelPath?: string; whisperCppPath?: string }>({});
   const localStatus = useLocalModelStatus(busy ? undefined : settings?.transcription);
@@ -296,8 +302,9 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
     if (saveError) leaving.reset();
     else leaving.proceed();
   }, [savingImmediate, leaving, saveError]);
-  // Restart to update asks the page before it restarts, so an unsaved change or pending save holds it.
-  useBeforeUnloadGuard(dirty || savingImmediate);
+  // Restart to update asks the page before it restarts, so an unsaved change holds it. A choice being saved isn't one:
+  // a quit or a restart waits for that save itself, and can ask again before the page has drawn that it is done.
+  useBeforeUnloadGuard(dirty);
 
   if (error) return <ErrorState title="Couldn’t load settings" body={error} onRetry={() => void load()} />;
   if (!settings || !tr) return <Loading label="Loading settings…" />;
@@ -336,21 +343,32 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
       setBusy(false);
     }
   };
-  const choose = async (optimistic: Partial<ServerSettings>, wire: Partial<ServerSettings> = optimistic) => {
+  /**
+   * `keyterms`: the spelling hints, saved by leaving their field. The press that left it may be on this form, so the form
+   * takes it, and the later choice stands whatever the hints' save comes to. It carries the hints as well.
+   */
+  const choose = async (optimistic: Partial<ServerSettings>, wire: Partial<ServerSettings> = optimistic, keyterms = false) => {
+    const turn = ++latestChoice.current;
     const previous = settings;
     setSettings({ ...settings, ...optimistic });
     setSaveError("");
-    setBusy(true);
+    if (!keyterms) setBusy(true);
     setSavingImmediate(true);
     try {
       const r = await saveSettings(wire);
-      setSettings(r.settings);
+      setKeytermsUnsaved(false);
+      if (turn === latestChoice.current) setSettings(r.settings);
     } catch (e2) {
-      setSettings(previous);
+      // Hints that weren't kept stay in the field.
+      if (keyterms) setKeytermsUnsaved(true);
+      if (turn !== latestChoice.current) return;
+      if (!keyterms) setSettings(previous);
       setSaveError(errorMessage(e2));
     } finally {
-      setBusy(false);
-      setSavingImmediate(false);
+      if (turn === latestChoice.current) {
+        setBusy(false);
+        setSavingImmediate(false);
+      }
     }
   };
   const chooseLanguage = (value: string) => {
@@ -405,6 +423,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
             </p>
             {tr.provider === "elevenlabs" && (
               <ElevenLabsTranscriptionOptions options={tr.elevenLabs} setup={elevenLabsSetup} primaryLanguage={languageValue} busy={busy}
+                keytermsUnsaved={keytermsUnsaved} onKeyterms={elevenLabs => void choose({ transcription: { ...tr, elevenLabs } }, undefined, true)}
                 onConnect={setElevenLabsSetup} onChange={elevenLabs => void choose({ transcription: { ...tr, elevenLabs } })} />
             )}
           </>}
@@ -581,8 +600,14 @@ export function SettingsPage() {
       window.removeEventListener("scarlet:reconnected", refresh);
     };
   }, []);
+  const drawnAt = useRef(key);
   useLayoutEffect(() => {
-    const selector = target ?? (hash === "#import-export" || hash === "#hosts" || hash === "#parallel" ? hash : null);
+    // The engine coming back from a change of library folder draws the page again. Storage says what it came to, below cards
+    // that can fill the window, so the page opens there, as at a search result, unless the editor has looked one up since.
+    const { changing, error, notice } = useLibraryOutcome.getState();
+    const told = hash === "#usage" && (changing || error || notice) && (!target || key === drawnAt.current);
+    const sought = told ? '[aria-label="Storage"]' : target;
+    const selector = sought ?? (hash === "#import-export" || hash === "#hosts" || hash === "#parallel" ? hash : null);
     const container = page.current;
     if (!container) return;
     if (!selector) {
@@ -595,7 +620,7 @@ export function SettingsPage() {
     const reveal = () => {
       const card = container.querySelector<HTMLElement>(selector);
       if (!card) return;
-      if (target && !match) {
+      if (sought && !match) {
         match = card;
         card.tabIndex = -1;
         card.focus({ preventScroll: true });
@@ -603,7 +628,7 @@ export function SettingsPage() {
         timer = window.setTimeout(() => { delete card.dataset.settingsMatch; }, 1800);
       }
       const tall = card.offsetHeight >= container.parentElement!.clientHeight;
-      card.scrollIntoView({ block: target ? (tall ? "start" : "center") : "nearest" });
+      card.scrollIntoView({ block: sought ? (tall ? "start" : "center") : "nearest" });
     };
     const observer = new ResizeObserver(reveal);
     const waiting = new MutationObserver(() => {
@@ -619,7 +644,7 @@ export function SettingsPage() {
     observer.observe(container);
     for (const event of events) window.addEventListener(event, stop, { capture: true, passive: true });
     reveal();
-    if (target && !match) waiting.observe(container, { childList: true, subtree: true });
+    if (sought && !match) waiting.observe(container, { childList: true, subtree: true });
     return () => {
       stop();
       window.clearTimeout(timer);

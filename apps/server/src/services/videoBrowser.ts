@@ -5,8 +5,8 @@ import type { LibraryMediaResponse } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { forbidden, HttpError, notFound } from "../errors.js";
 import { isVideoFile, VIDEO_EXTENSIONS } from "./folderMedia.js";
-import { boundedVideoAccess } from "./videoFolderAccess.js";
-import { isInsideDir, visibleVideoDirectory } from "./videoFolderScan.js";
+import { boundedVideoAccess, statInTime } from "./videoFolderAccess.js";
+import { isInsideDir, oneSpelling, visibleVideoDirectory } from "./videoFolderScan.js";
 
 type Location = { name: string; path: string };
 type Clip = Location & { id: string; size: number; mtimeMs: number; ctimeMs: number; folderName: string; isDefaultFolder: false };
@@ -35,9 +35,14 @@ export function browsingEnabled(ctx: Ctx) {
   return mode === "folders" || mode === "computer";
 }
 
-async function startingPlaces(ctx: Ctx, home: string, defaultFolder: string): Promise<Location[]> {
+async function startingPlaces(ctx: Ctx, home: string, defaultFolders: string[]): Promise<Location[]> {
   if (videoBrowsingMode(ctx) === "folders") {
-    return [defaultFolder, ...ctx.settings().remoteVideoFolders].map(path => ({ name: basename(path), path }));
+    // Scarlet makes a folder of its own when the first video is saved there. Until then there is nothing to open.
+    const made = await Promise.all(defaultFolders.map(path => statInTime(path, 1_000).then(() => realpath(path))
+      .catch(error => error.code === "ENOENT" ? undefined : path)));
+    // The one in the home folder can be a link to the other.
+    const own = defaultFolders.filter((_, i) => made[i] && made.indexOf(made[i]) === i);
+    return [...own, ...ctx.settings().remoteVideoFolders].map(path => ({ name: basename(path), path }));
   }
   const places = [{ name: "Home", path: home }];
   if (process.platform === "win32") {
@@ -59,23 +64,30 @@ function scope(ctx: Ctx) {
 }
 
 // Never accept a path from a peer. Recheck canonical paths and the current grant on every read.
-async function allowed(ctx: Ctx, path: string, defaultFolder: string) {
-  if (!browsingEnabled(ctx) || await realpath(path) !== path) return false;
+async function allowed(ctx: Ctx, path: string, defaultFolders: string[]) {
+  if (!browsingEnabled(ctx)) return false;
+  const real = await realpath(path);
+  if (oneSpelling(real) !== oneSpelling(path)) return false;
   const library = await realpath(ctx.paths.root);
-  if (isInsideDir(library, path)) return false;
+  if (isInsideDir(oneSpelling(library), oneSpelling(real))) return false;
   if (videoBrowsingMode(ctx) === "computer") return true;
-  return [defaultFolder, ...ctx.settings().remoteVideoFolders].some(root => isInsideDir(root, path));
+  const shared = [...defaultFolders, ...ctx.settings().remoteVideoFolders];
+  if (shared.some(folder => isInsideDir(folder, real))) return true;
+  // A shared folder can be a link, or sit under one. Those on a drive that doesn't answer must not hold up the others.
+  const targets = await Promise.all(shared.map(folder => statInTime(folder, 500).then(() => realpath(folder)).catch(() => undefined)));
+  return targets.some(target => target && isInsideDir(target, real));
 }
 
 async function clipAt(path: string, folderName: string): Promise<Clip | undefined> {
   const info = await stat(path);
   if (!info.isFile() || !await isVideoFile(path)) return;
   const { size, mtimeMs, ctimeMs } = info;
-  return { id: "bv_" + digest(path, size, mtimeMs, ctimeMs), path, name: basename(path),
+  // The change time stays out of the id. It also moves with a tag, or when the video is opened on its own computer.
+  return { id: "bv_" + digest(path, size, mtimeMs), path, name: basename(path),
     folderName, isDefaultFolder: false, size, mtimeMs, ctimeMs };
 }
 
-export async function browseVideos(ctx: Ctx, home: string, defaultFolder: string, id: string, offset: number,
+export async function browseVideos(ctx: Ctx, home: string, defaultFolders: string[], id: string, offset: number,
   signal: AbortSignal): Promise<LibraryMediaResponse> {
   if (!browsingEnabled(ctx)) throw forbidden("Folder browsing is off on this computer.");
   const grant = scope(ctx);
@@ -87,14 +99,18 @@ export async function browseVideos(ctx: Ctx, home: string, defaultFolder: string
     };
     const base = { projects: [], canBrowseFolders: true, canSendVideos: true, canCheckFolderVideos: true };
     if (id === "root") {
-      const places = await startingPlaces(ctx, home, defaultFolder);
+      const places = await startingPlaces(ctx, home, defaultFolders);
       return { ...base, directories: places.map(directory) };
     }
-    const place = locations.get(ctx)?.get(id);
-    if (!place || id !== digest(grant, place.path) || !await allowed(ctx, place.path, defaultFolder)) throw notFound("folder");
+    const listed = locations.get(ctx)?.get(id);
+    if (!listed || id !== digest(grant, listed.path)) throw notFound("folder");
+    // It may be a link by choice or have become one since. Either way, where it leads is what gets checked and listed.
+    const place = { name: listed.name, path: await realpath(listed.path) };
+    if (!await allowed(ctx, place.path, defaultFolders)) throw notFound("folder");
     const library = await realpath(ctx.paths.root);
     const entries = (await readdir(place.path, { withFileTypes: true })).filter(entry => {
-      if (entry.name.startsWith(".") || entry.isSymbolicLink() || isInsideDir(library, join(place.path, entry.name))) return false;
+      if (entry.name.startsWith(".") || entry.isSymbolicLink() ||
+          isInsideDir(oneSpelling(library), oneSpelling(join(place.path, entry.name)))) return false;
       if (entry.isDirectory()) {
         if (place.path === "/" && ["dev", "proc", "sys"].includes(entry.name)) return false;
         return visibleVideoDirectory(entry.name);
@@ -113,7 +129,7 @@ export async function browseVideos(ctx: Ctx, home: string, defaultFolder: string
         directories.push(directory({ path, name: entry.name }));
         continue;
       }
-      if (await realpath(path).catch(() => null) !== path) continue;
+      if (oneSpelling(await realpath(path).catch(() => "")) !== oneSpelling(path)) continue;
       const clip = await clipAt(path, place.name).catch(() => undefined);
       if (!clip) continue;
       remember(clips, ctx, clip.id, clip);
@@ -132,12 +148,12 @@ export async function browseVideos(ctx: Ctx, home: string, defaultFolder: string
 }
 
 // Only a previously accepted local transfer job supplies a fallback after the engine restarts.
-export async function browsedClip(ctx: Ctx, id: string, defaultFolder: string, signal?: AbortSignal, resumePath?: string) {
+export async function browsedClip(ctx: Ctx, id: string, defaultFolders: string[], signal?: AbortSignal, resumePath?: string) {
   const path = clips.get(ctx)?.get(id)?.path ?? resumePath;
   if (!path || !browsingEnabled(ctx)) return;
   const grant = scope(ctx);
   const clip = await boundedVideoAccess(ctx, "browse-clip:" + digest(grant, id, path), async () => {
-    if (!await allowed(ctx, path, defaultFolder)) return null;
+    if (!await allowed(ctx, path, defaultFolders)) return null;
     return await clipAt(path, basename(dirname(path))) ?? null;
   }, { signal, metadataOnly: extname(path).toLowerCase() !== ".ts" }).catch(error => {
     if (signal?.aborted) throw error;
@@ -145,5 +161,7 @@ export async function browsedClip(ctx: Ctx, id: string, defaultFolder: string, s
     return null;
   });
   if (clip === undefined) throw new HttpError(503, "video_folder_unavailable", "The folder didn’t respond in time.", { reason: "timeout" });
-  if (clip?.id === id && grant === scope(ctx)) return clip;
+  if (!clip || grant !== scope(ctx)) return;
+  // A copy queued by an earlier Scarlet has an id with the change time in it.
+  if (id === clip.id || id === "bv_" + digest(clip.path, clip.size, clip.mtimeMs, clip.ctimeMs)) return { ...clip, id };
 }

@@ -1,13 +1,14 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import fs, { mkdtemp, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChildProcess } from "node:child_process";
 import type { Readable } from "node:stream";
-import { afterEach, expect, it } from "vitest";
-import { Browser, closePage, evaluate, findChrome, openPage, within } from "./chromeCdp.js";
-import { hasChrome } from "./graphic.js";
+import { afterEach, expect, it, vi } from "vitest";
+import { Browser, closePage, evaluate, findChrome, hasChrome, openPage, within } from "./chromeCdp.js";
 
 let dir: string | undefined;
 afterEach(async () => { if (dir) await rm(dir, { recursive: true, force: true }); dir = undefined; });
@@ -43,10 +44,31 @@ asked.on("data", chunk => {
   } finally { await browser.close(); }
 });
 
-it.skipIf(!hasChrome())("takes a web page whose picture or stylesheet never arrives, and still waits for a picture that is late or slow", async () => {
+it.skipIf(process.platform === "win32")("deletes Chrome's folder once a program that holds a file in it lets go", async () => {
+  dir = await mkdtemp(join(tmpdir(), "scarlet-chrome-held-"));
+  const chrome = join(dir, "chrome");
+  // Answers the first thing it is asked, as a Chrome that has started does.
+  await writeFile(chrome, `#!/bin/sh\nprintf '{"id":1,"result":{}}\\0' >&4\nexec sleep 60\n`, { mode: 0o755 });
+  const browser = await Browser.launch(chrome, undefined, 5_000);
+  const { profile } = browser as unknown as { profile: string };
+  const remove = vi.spyOn(fs, "rm").mockRejectedValueOnce(Object.assign(new Error("EBUSY: held"), { code: "EBUSY" }));
+  syncBuiltinESMExports();
+  try {
+    await browser.close();
+    expect(existsSync(profile)).toBe(false);
+    // Without Node's own tries: those start anew in every folder inside, and a file two folders deep held this up for 51 s.
+    expect(remove.mock.calls).toEqual(Array(2).fill([profile, { recursive: true, force: true }]));
+  } finally {
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+    await rm(profile, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(!hasChrome())("takes a web page whose picture, stylesheet or script never arrives, and still waits for a picture that is late or slow and for the page itself", async () => {
   const picture = `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>`;
   const server = http.createServer((req, res) => {
-    if (req.url === "/never.svg" || req.url === "/never.css") return;
+    if (req.url?.startsWith("/never.")) return;
     if (req.url === "/late.svg") {
       setTimeout(() => { res.writeHead(200, { "content-type": "image/svg+xml" }); res.end(picture); }, 700);
       return;
@@ -60,6 +82,8 @@ it.skipIf(!hasChrome())("takes a web page whose picture or stylesheet never arri
     res.writeHead(200, { "content-type": "text/html" });
     // Nothing of a page is drawn while a stylesheet in its head is on its way.
     if (req.url === "/unstyled") res.end(`<!doctype html><html><head><link rel="stylesheet" href="/never.css"></head><body><p>Read me</p><img src="/late.svg"></body></html>`);
+    else if (req.url === "/deferred") res.end(`<!doctype html><p>Read me</p><img src="/late.svg"><script defer src="/never.js"></script>`);
+    else if (req.url === "/unfinished") res.write(`<!doctype html>${"<p>Read me</p>".repeat(200)}<img src="/late.svg">`);
     else res.end(`<!doctype html><p>Read me</p><img src="${req.url}.svg"><script>
       setInterval(() => fetch("/news"), 100);
       setTimeout(() => alert("Subscribe!"), 100);
@@ -70,8 +94,8 @@ it.skipIf(!hasChrome())("takes a web page whose picture or stylesheet never arri
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const browser = await Browser.launch(findChrome()!, undefined, 30_000);
   try {
-    const look = async (path: string, loadGraceMs: number) => {
-      const page = await openPage(browser, base + path, { width: 200, height: 100, scale: 1 }, undefined, { loadGraceMs });
+    const look = async (path: string, loadGraceMs: number, signal?: AbortSignal) => {
+      const page = await openPage(browser, base + path, { width: 200, height: 100, scale: 1 }, signal, { loadGraceMs });
       const [text, width] = await evaluate<[string, number]>(browser, page, "[document.body.innerText.trim(), document.images[0].naturalWidth]");
       const { data } = await within(browser.send("Page.captureScreenshot", { format: "png" }, page.sessionId), 20_000, "Nothing was drawn.") as { data: string };
       await closePage(browser, page);
@@ -85,9 +109,23 @@ it.skipIf(!hasChrome())("takes a web page whose picture or stylesheet never arri
     expect(await look("/slow", 3000)).toEqual([undefined, "Read me", 10, true]);
     expect(await look("/late", 20_000)).toEqual([undefined, "Read me", 10, true]);
     expect(await look("/unstyled", 3000)).toEqual([true, "Read me", 10, true]);
+    expect(await look("/deferred", 3000)).toEqual([true, "Read me", 10, true]);
+    await expect(look("/unfinished", 500, AbortSignal.timeout(4000))).rejects.toThrow(/abort|timeout/i);
   } finally {
     await browser.close();
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
   }
+});
+
+it.skipIf(!hasChrome())("leaves the other pages of a Chrome alone when one of them crashes, as captions share theirs", async () => {
+  const browser = await Browser.launch(findChrome());
+  try {
+    const size = { width: 64, height: 64, scale: 1 };
+    const [crashing, other] = [await openPage(browser, "data:text/html,One", size), await openPage(browser, "data:text/html,Other", size)];
+    const crashed = new Promise(resolve => browser.on(m => { if (m.method === "Inspector.targetCrashed") resolve(m.sessionId); }));
+    void browser.send("Page.crash", {}, crashing.sessionId).catch(() => undefined);
+    expect(await crashed).toBe(crashing.sessionId);
+    expect(await evaluate(browser, other, "document.body.textContent")).toBe("Other");
+  } finally { await browser.close(); }
 });

@@ -1,14 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import type { IncomingMessage } from "node:http";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { get } from "node:https";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { TASK_HEADER } from "@scarlet/shared";
 import { createProject, type MediaAsset, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
-import { badRequest } from "../errors.js";
+import { badRequest, HttpError } from "../errors.js";
 import { downloadImport } from "./importUrl.js";
 import { importTranscriptionPolicy } from "../transcribe/index.js";
 import * as ingest from "./ingest.js";
@@ -18,6 +23,7 @@ import { ensureHead } from "./timeline.js";
 
 // The download itself has its own tests. Here it hands back whatever a server would have answered.
 vi.mock("./importUrl.js", () => ({ downloadImport: vi.fn() }));
+vi.mock("node:https", async original => ({ ...await original<object>(), get: vi.fn() }));
 
 let directory: string;
 let workspace: ScarletApp;
@@ -116,7 +122,7 @@ it("publishes the recovery claim before checking the provider so a desktop repla
   const replay = importUrl(url, undefined, undefined, importId);
   try {
     expect(active).toBeDefined();
-    await vi.waitFor(() => expect(downloadImport).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(downloadImport).toHaveBeenCalledOnce(), { timeout: 10_000 });
   } finally { gate.resolve(); }
   await recovery;
   const { status, body } = await replay;
@@ -318,6 +324,45 @@ it("discards a cancelled download's saved bytes when no other window is resuming
   expect(stored()).toEqual([]);
 });
 
+it("stops a download it resumed by itself once the editor cancels it, not when a window closes or reloads", async () => {
+  const { ctx } = workspace;
+  const importId = randomUUID(), url = "https://media.example/resumed.png";
+  persistUrlImport(ctx, { projectId: project.id, importId, url });
+  releaseUrlImport(ctx, importId);
+  let download: AbortSignal | undefined;
+  const gate = Promise.withResolvers<void>();
+  vi.mocked(downloadImport).mockImplementationOnce(async (_url, signal) => {
+    download = signal;
+    return Object.assign(Readable.from((async function* () { yield bytes.subarray(0, 2); await gate.promise; yield bytes.subarray(2); })()),
+      { statusCode: 200, headers: {} }) as unknown as IncomingMessage;
+  });
+  const joins = vi.spyOn(ingest, "joinUrlImport");
+  await recoverUrlImports(ctx);
+  // The window opens and asks for its download, then reloads and asks again.
+  const closed = new AbortController();
+  const opened = importUrl(url, undefined, closed.signal, importId);
+  await vi.waitFor(() => expect(joins).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+  closed.abort();
+  const reloaded = importUrl(url, undefined, undefined, importId);
+  await vi.waitFor(() => expect(joins).toHaveBeenCalledTimes(2), { timeout: 10_000 });
+  await vi.waitFor(() => expect(stored()).toHaveLength(1), { timeout: 10_000 });
+  expect(download!.aborted).toBe(false);
+
+  const route = `/api/projects/${project.id}/media/import/${importId}`;
+  const cancel = (headers = {}) => workspace.app.request(route, { method: "DELETE", headers: { Authorization: `Bearer ${accessToken(ctx)}`, ...headers } });
+  const byTask = await cancel({ [TASK_HEADER]: "task" }), byEditor = await cancel();
+  const stopped = download!.aborted;
+  gate.resolve();
+  const answer = await reloaded;
+  await opened;
+  while (ctx.pending.size) await Promise.allSettled([...ctx.pending]);
+  await recoverUrlImports(ctx);
+  expect({ stopped, media: ctx.repos.projects.listMedia(project.id), files: stored() }).toEqual({ stopped: true, media: [], files: [] });
+  expect([byTask.status, byEditor.status, answer.status]).toEqual([403, 200, 408]);
+  expect(ctx.db.prepare("SELECT 1 FROM url_imports WHERE id = ?").get(importId)).toBeUndefined();
+  expect(downloadImport).toHaveBeenCalledOnce();
+});
+
 it("hands the existing revision and consent to a waiting window when the first connection closes", async () => {
   const { ctx } = workspace;
   const importId = randomUUID(), url = "https://media.example/hand-off.png";
@@ -420,6 +465,19 @@ it("removes what it had written when a download breaks off part-way", async () =
   expect(workspace.ctx.repos.projects.listMedia(project.id)).toEqual([]);
 });
 
+it("keeps a finished download that a scanner on Windows holds for a moment", async () => {
+  answers();
+  const publish = vi.spyOn(fs, "rename").mockRejectedValueOnce(Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" }));
+  syncBuiltinESMExports();
+  try {
+    const { status, body } = await importUrl("https://media.example/take.png");
+    expect(status, JSON.stringify(body)).toBe(201);
+    expect(downloadImport).toHaveBeenCalledOnce();
+    expect(stored()).toEqual([body.media.path]);
+    expect(readFileSync(join(workspace.ctx.paths.media(project.id), body.media.path))).toEqual(bytes);
+  } finally { publish.mockRestore(); syncBuiltinESMExports(); }
+});
+
 it("removes the copied original and rolls back its library row if saving the import fails", async () => {
   const { projects } = workspace.ctx.repos;
   vi.spyOn(projects, "touch").mockImplementationOnce(() => { throw new Error("database or disk is full"); });
@@ -471,6 +529,75 @@ it("resumes a keyed URL download via HTTP Range after a mid-stream disconnect wi
   expect(body.media.importId).toBe(importId);
   expect(readFileSync(join(workspace.ctx.paths.media(project.id), body.media.path))).toEqual(bytes);
   expect(stored()).toEqual([body.media.path]);
+});
+
+const reset = () => Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+/** A download that drops after each of its parts but the last. A try that asks for bytes the server just sent gets them again. */
+function drops(url: string, ...ends: number[]) {
+  const etag = '"take-one"', offsets: (number | undefined)[] = [], id = randomUUID();
+  const partial = join(workspace.ctx.paths.media(project.id), `.url-${id}.part`);
+  vi.mocked(downloadImport).mockImplementation(async (_url, _signal, from = 0) => {
+    offsets.push(from || undefined);
+    const end = ends[offsets.length - 1] ?? bytes.length;
+    return Object.assign(Readable.from((async function* () {
+      if (end > from) yield bytes.subarray(from, end);
+      if (end === bytes.length) return;
+      // What is still on its way to the disk when the connection drops is lost with it.
+      await vi.waitFor(() => expect(statSync(partial).size).toBe(end), { timeout: 10_000 });
+      throw reset();
+    })()), from ? { statusCode: 206, headers: { "content-range": `bytes ${from}-${bytes.length - 1}/${bytes.length}` } }
+      : { statusCode: 200, headers: { "content-length": String(bytes.length), etag } }) as unknown as IncomingMessage;
+  });
+  return { offsets, imported: importUrl(url, undefined, undefined, id) };
+}
+/** Leaves out the seconds of waiting between tries. */
+function skipWaits() {
+  const wait = globalThis.setTimeout;
+  vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms?: number) =>
+    wait(run, [1_000, 3_000, 8_000].includes(ms!) ? 0 : ms)) as typeof setTimeout);
+}
+
+it.each(["ENOTFOUND", "ENETDOWN", "a busy server"])("resumes from the last saved byte when the next try meets %s", async problem => {
+  // An address given as a number needs no lookup, so the busy server is asked through the real downloader.
+  const url = "https://93.184.216.34/clip.png", kept = 7;
+  const { downloadImport: download } = await vi.importActual<typeof import("./importUrl.js")>("./importUrl.js");
+  answers({ "content-length": String(bytes.length), etag: '"take-one"' }, (async function* () { yield bytes.subarray(0, kept); throw reset(); })());
+  if (problem === "a busy server") {
+    vi.mocked(downloadImport).mockImplementationOnce(download);
+    vi.mocked(get).mockImplementationOnce(((_url: URL, _options: object, respond: (response: unknown) => void) => {
+      queueMicrotask(() => respond(Object.assign(Readable.from([]), { statusCode: 503, headers: {} })));
+      return Object.assign(new EventEmitter(), { setTimeout() {} });
+    }) as unknown as typeof get);
+  } else vi.mocked(downloadImport).mockRejectedValueOnce(Object.assign(new Error(`getaddrinfo ${problem} media.example`), { code: problem }));
+  answers({ "content-range": `bytes ${kept}-${bytes.length - 1}/${bytes.length}` }, [bytes.subarray(kept)]).statusCode = 206;
+  skipWaits();
+  const { status, body } = await importUrl(url, undefined, undefined, randomUUID());
+  expect(status, body.error?.message).toBe(201);
+  expect(vi.mocked(downloadImport).mock.calls.map(call => call[2])).toEqual([undefined, kept, kept]);
+  expect(readFileSync(join(workspace.ctx.paths.media(project.id), body.media.path))).toEqual(bytes);
+});
+
+it("outlasts any number of short drops while each try brings in more, and stops when none does", async () => {
+  skipWaits();
+  const { offsets, imported } = drops("https://media.example/long.png", 3, 6, 9, 12, 15, 18);
+  const { status, body } = await imported;
+  expect(status, body.error?.message).toBe(201);
+  expect(offsets).toEqual([undefined, 3, 6, 9, 12, 15, 18]);
+  expect(readFileSync(join(workspace.ctx.paths.media(project.id), body.media.path))).toEqual(bytes);
+
+  const stuck = drops("https://media.example/stuck.png", 3, 3, 3, 3, 3, 3);
+  expect((await stuck.imported).status).toBeGreaterThanOrEqual(400);
+  expect(stuck.offsets).toEqual([undefined, 3, 3, 3]);
+  expect(stored()).toEqual([body.media.path]);
+});
+
+it("says a server that stays busy didn't return the file, without calling it a fault in the engine", async () => {
+  skipWaits();
+  vi.mocked(downloadImport).mockRejectedValue(new HttpError(503, "download_failed", "URL did not return a media file"));
+  expect(await importUrl("https://media.example/busy.png", undefined, undefined, randomUUID()))
+    .toEqual({ status: 400, body: { error: { code: "download_failed", message: "URL did not return a media file" } } });
+  expect(downloadImport).toHaveBeenCalledTimes(4);
+  expect(stored()).toEqual([]);
 });
 
 it("continues capped ranges after recovering a keyed download, even when more replies than retries are needed", async () => {

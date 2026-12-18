@@ -1,6 +1,7 @@
 import { detachedAudioClip, makeTrack, retimeAudioKeys } from "./builders.js";
-import { applyOps, type ProposedOp, type TimelineOp } from "./ops.js";
+import { applyOps, type ProposedOp, type SplitJoinOp, type TimelineOp } from "./ops.js";
 import type { TimeRange } from "./schemaBase.js";
+import { stepPieces } from "./stepPieces.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import type { MediaClip, Timeline, Track } from "./timelineSchema.js";
 import { clipEnd, sourceAt, uniqueId } from "./time.js";
@@ -61,7 +62,7 @@ const clock = (seconds: number) => {
 };
 
 /** The two picture clips that meet at a join, from the clip it leads into or its time on a video track. */
-function pictureJoin(timeline: Timeline, target: SplitJoinTarget, fps: number): { left: Placed; right: Placed } {
+function pictureJoin(timeline: Timeline, target: SplitJoinTarget, fps: number, cutFrom?: ReadonlyMap<string, string>): { left: Placed; right: Placed } {
   let right: Placed | undefined;
   if (target.clipId) {
     for (const track of timeline.tracks) {
@@ -88,7 +89,10 @@ function pictureJoin(timeline: Timeline, target: SplitJoinTarget, fps: number): 
   const { clip, track } = right;
   const before = track.clips.find(c => c !== clip && c.enabled && Math.abs(clipEnd(c) - clip.timelineIn) <= MEET);
   if (before?.kind !== "media") throw new Error(`Nothing on ${track.id} cuts to ${clip.id} at ${clock(clip.timelineIn)}: a split edit needs two shots that meet.`);
-  if (target.leftClipId && before.id !== target.leftClipId) throw new Error(`${target.leftClipId} doesn't cut to ${clip.id}: ${before.id} does, at ${clock(clip.timelineIn)}.`);
+  // A shot that was divided leads out with its last piece, under an id only the steps know: it goes by the shot it was cut from too.
+  const names = [before.id];
+  for (let from = cutFrom?.get(before.id); from && !names.includes(from); from = cutFrom?.get(from)) names.push(from);
+  if (target.leftClipId && !names.includes(target.leftClipId)) throw new Error(`${target.leftClipId} doesn't cut to ${clip.id}: ${names.at(-1)} does, at ${clock(clip.timelineIn)}.`);
   if (before.mediaId === clip.mediaId && before.speed === clip.speed && !!before.reverse === !!clip.reverse &&
       Math.abs(sourceAt(before, clip.timelineIn) - sourceAt(clip, clip.timelineIn)) < MEET)
     throw new Error(`The footage runs on at ${clock(clip.timelineIn)}: there is no cut there to split.`);
@@ -96,7 +100,7 @@ function pictureJoin(timeline: Timeline, target: SplitJoinTarget, fps: number): 
 }
 
 /** Compare playback at the same instant, including sound detached before a reversed shot or a speed ramp. */
-function inSync(a: MediaClip, b: MediaClip) {
+export function inSync(a: MediaClip, b: MediaClip) {
   if (a.mediaId !== b.mediaId || a.speed !== b.speed || !!a.reverse !== !!b.reverse || a.freezeFrame || b.freezeFrame) return false;
   const at = Math.max(a.timelineIn, b.timelineIn);
   if (Math.abs(sourceAt(a, at) - sourceAt(b, at)) > MEET * a.speed) return false;
@@ -137,16 +141,17 @@ function soundOf(timeline: Timeline, picture: Placed, side: "left" | "right", at
  * The ops that put the sound cut at each join `shift` seconds from its picture cut: negative, the incoming sound leads
  * (a J cut); positive, the outgoing sound carries on (an L cut); zero, the sound cuts with the picture again. The shift
  * is set, not added, so a second call replaces the first. Joins go one after another, each on the timeline the ones
- * before it left, so one clip can take a J cut at its start and an L cut at its end.
+ * before it left, so one clip can take a J cut at its start and an L cut at its end. `cutFrom` is the clip each piece an
+ * earlier step made was cut from.
  */
 export function splitJoinOps(timeline: Timeline, media: readonly Pick<MediaAsset, "id" | "kind" | "hasAudio" | "duration">[], fps: number,
-  joins: ReadonlyArray<SplitJoinTarget & { shift: number }>): { ops: TimelineOp[]; joins: SplitJoinPlaced[] } {
+  joins: ReadonlyArray<SplitJoinTarget & { shift: number }>, cutFrom?: ReadonlyMap<string, string>): { ops: TimelineOp[]; joins: SplitJoinPlaced[] } {
   const assets = new Map(media.map(m => [m.id, m]));
   const ops: TimelineOp[] = [];
   const placedJoins: SplitJoinPlaced[] = [];
   let tl = timeline;
   for (const target of joins) {
-    const { left: picL, right: picR } = pictureJoin(tl, target, fps);
+    const { left: picL, right: picR } = pictureJoin(tl, target, fps, cutFrom);
     const at = picR.clip.timelineIn, shift = target.shift;
     if (!Number.isFinite(shift)) throw new Error(`Give the join at ${clock(at)} a finite amount.`);
     const sounds = { left: soundOf(tl, picL, "left", at), right: soundOf(tl, picR, "right", at) };
@@ -244,33 +249,40 @@ export function splitJoinOps(timeline: Timeline, media: readonly Pick<MediaAsset
   return { ops, joins: placedJoins };
 }
 
+/** The join a `splitJoin` step names, and how far its sound cuts from its picture. */
+export const splitJoinTarget = (op: SplitJoinOp) => ({ clipId: op.rightClipId, leftClipId: op.leftClipId, shift: (op.trails ?? 0) - (op.leads ?? 0) });
+
 /**
  * Proposed ops with each `splitJoin` step expanded into the clip ops that make it, worked out on the timeline the ops
- * before it leave, and where each join's sound now cuts. Ops without one come back as they were.
+ * before it leave, and where each join's sound now cuts. Ops without one come back as they were. A refusal names a step
+ * by its place among them, or by the one `places` gives each in turn, where others were written out between the steps sent.
  */
 export function expandSplitJoins(timeline: Timeline, media: readonly Pick<MediaAsset, "id" | "kind" | "hasAudio" | "duration">[], fps: number,
-  proposed: readonly ProposedOp[]): { ops: TimelineOp[]; joins: SplitJoinPlaced[] } {
+  proposed: readonly ProposedOp[], places?: readonly number[]): { ops: TimelineOp[]; joins: SplitJoinPlaced[] } {
   if (!proposed.some(op => op.op === "splitJoin")) return { ops: proposed as TimelineOp[], joins: [] };
-  const ops: TimelineOp[] = [], joins: SplitJoinPlaced[] = [];
-  let tl = timeline, pending: TimelineOp[] = [];
+  const ops: TimelineOp[] = [], joins: SplitJoinPlaced[] = [], pieces = stepPieces();
+  let tl = timeline, pending: TimelineOp[] = [], nth = 0;
   for (const [i, op] of proposed.entries()) {
     if (op.op !== "splitJoin") { pending.push(op as TimelineOp); continue; }
-    tl = applyOps(tl, pending);
+    const step = `ops[${places?.[nth++] ?? i}] (splitJoin)`;
+    tl = pieces.apply(tl, pending);
     ops.push(...pending);
     pending = [];
-    if (op.leads && op.trails) throw new Error(`ops[${i}] (splitJoin): give leads or trails, not both: its sound cuts once.`);
-    if (op.leads === undefined && op.trails === undefined) throw new Error(`ops[${i}] (splitJoin): give leads or trails, in seconds (0 puts the sound back on the cut).`);
+    if (op.leads && op.trails) throw new Error(`${step}: give leads or trails, not both: its sound cuts once.`);
+    if (op.leads === undefined && op.trails === undefined) throw new Error(`${step}: give leads or trails, in seconds (0 puts the sound back on the cut).`);
     try {
-      const made = splitJoinOps(tl, media, fps, [{ clipId: op.rightClipId, leftClipId: op.leftClipId, shift: (op.trails ?? 0) - (op.leads ?? 0) }]);
+      const made = splitJoinOps(tl, media, fps, [splitJoinTarget(op)], pieces.cutFrom);
       tl = applyOps(tl, made.ops);
       ops.push(...made.ops);
       joins.push(...made.joins);
     } catch (e) {
-      throw new Error(`ops[${i}] (splitJoin): ${e instanceof Error ? e.message : String(e)}`);
+      throw new Error(`${step}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
   ops.push(...pending);
-  return { ops, joins };
+  // A piece one of these names has that id nowhere else: it is given it, and all are worked out again.
+  const named = pieces.named(proposed, ops);
+  return named ? expandSplitJoins(timeline, media, fps, named, places) : { ops, joins };
 }
 
 /** What a split edit set at one join, read from a sound clip's record: J leads, L trails. */

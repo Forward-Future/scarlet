@@ -87,15 +87,18 @@ export function useImportTranscription() {
   return { ...policy, fixing, fixError, turnOnLocal, elevenLabsRecovery };
 }
 
-/** The import notice, with the one action that lets imports be transcribed when they can't be. */
-export function ImportTranscriptionNotice({ policy }: { policy: ReturnType<typeof useImportTranscription> }) {
+/**
+ * The import notice, with the one action that lets imports be transcribed when they can't be. `fixElsewhere` takes the
+ * action's place for a project on another computer, which transcribes by its own settings.
+ */
+export function ImportTranscriptionNotice({ policy, fixElsewhere }: { policy: ReturnType<typeof useImportTranscription>; fixElsewhere?: () => void }) {
   const { notice, fix, fixing, fixError, turnOnLocal } = policy;
   if (!notice) return null;
   return <p className="import-transcription-notice mb-3 text-muted text-[12px]">
     {notice}
-    {fix && <>{" "}{"to" in fix
+    {fix && <>{" "}{"to" in fix && !fixElsewhere
       ? <Link to={fix.to} className="simple-link">{fix.label}</Link>
-      : <button type="button" className="simple-link" disabled={fixing} onClick={() => void turnOnLocal()}>{fix.label}</button>}</>}
+      : <button type="button" className="simple-link" disabled={fixing} onClick={fixElsewhere ?? (() => void turnOnLocal())}>{fix.label}</button>}</>}
     {fixError && <span role="alert" className="block text-bad">{fixError}</span>}
   </p>;
 }
@@ -192,8 +195,8 @@ function replaceBlocked(available: boolean | null | undefined, mediaPaused: bool
  * Transcribed in gray, so the line that showed its progress doesn't just go. With `quietDone`, a finished healthy one
  * is tucked away and its ↻ is the card's (`RetranscribeCorner`), beside the Transcribed mark on the poster.
  */
-export function TranscriptLine({ asset, available, cloud, elevenLabsRecovery, quietDone = false }: {
-  asset: MediaAsset; available?: boolean | null; cloud?: CloudService; elevenLabsRecovery?: ElevenLabsRecovery; quietDone?: boolean;
+export function TranscriptLine({ asset, available, cloud, fixElsewhere, elevenLabsRecovery, quietDone = false }: {
+  asset: MediaAsset; available?: boolean | null; cloud?: CloudService; fixElsewhere?: () => void; elevenLabsRecovery?: ElevenLabsRecovery; quietDone?: boolean;
 }) {
   const cancelTask = useProjectStore((s) => s.cancelTask);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
@@ -234,7 +237,8 @@ export function TranscriptLine({ asset, available, cloud, elevenLabsRecovery, qu
   if (isPreparingMedia(asset) || (transcriptId && asset.status === "failed")) return transcriptId ? <MediaStatusLine name={name} status={savedStatus} /> : null;
   if (available === false) {
     return <MediaStatusLine name={name} status={savedStatus}>
-      <Link to="/settings#media" className="simple-link">Set up transcription</Link>
+      {fixElsewhere ? <button type="button" className="simple-link" onClick={fixElsewhere}>Set up transcription</button>
+        : <Link to="/settings#media" className="simple-link">Set up transcription</Link>}
     </MediaStatusLine>;
   }
   // The pause stopped this run and resume starts it again. It reads like Caching paused, with nothing to retry.

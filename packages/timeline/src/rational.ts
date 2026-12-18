@@ -11,11 +11,15 @@ export function q(n: number, d = 1): Q {
 }
 export const add = (a: Q, b: Q) => q(a.n * b.d + b.n * a.d, a.d * b.d);
 export const sub = (a: Q, b: Q) => q(a.n * b.d - b.n * a.d, a.d * b.d);
-export const mul = (a: Q, b: Q) => q(a.n * b.n, a.d * b.d);
 export const div = (a: Q, b: Q) => q(a.n * b.d, a.d * b.n);
 export const seconds = (t: Q) => t.n / t.d;
+/**
+ * The whole frame nearest `count`. Ripples leave the two sides of a join different in their last digits, so a time
+ * halfway between two frames always goes to the later one.
+ */
+export const wholeFrame = (count: number) => Math.round(count + 1e-6);
 /** `count` frames at `rate`, rounded to a whole frame. */
-export const frames = (count: number, rate: ExactRate) => q(Math.round(count) * rate.den, rate.num);
+export const frames = (count: number, rate: ExactRate) => q(wholeFrame(count) * rate.den, rate.num);
 /** The whole frame at `rate` nearest `seconds`. */
 export const secondsQ = (s: number, rate: ExactRate) => frames(s * rate.num / rate.den, rate);
 /** The whole frame at `rate` nearest an exact time. */

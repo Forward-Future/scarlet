@@ -1,8 +1,9 @@
-import { rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { isMultipartRequest, parseMultipartRequest } from "@remix-run/multipart-parser/future";
 import { Hono } from "hono";
 import { z } from "zod/v3";
+import { removeTemporary } from "@scarlet/render";
 import { CreateNoteRequest, ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_RETRY_RECORDING, ELEVENLABS_SIGN_IN_REQUIRED,
   LIVE_DICTATION_RECORD_AGAIN, LIVE_DICTATION_SETTINGS_CHANGED, UpdateNoteRequest } from "@scarlet/shared";
 import { Author, newId, Note } from "@scarlet/timeline";
@@ -65,7 +66,12 @@ export async function readVoiceRecording(request: Request, maxBytes = 64 * 1024 
 export function noteRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
 
-  const requireNote = (noteId: string, projectId?: string) => requireScoped(ctx.repos.notes, "note", noteId, projectId);
+  const requireNote = (noteId: string, projectId?: string) => {
+    const note = requireScoped(ctx.repos.notes, "note", noteId, projectId);
+    // Not one in the copy a project leaves in Trash when it moves to another computer, as for an edit (changes.ts).
+    requireProjectHeader(ctx, note.projectId);
+    return note;
+  };
 
   r.post("/projects/:id/notes", async (c) => {
     const body = await jsonBody(c, CreateNoteRequest);
@@ -114,8 +120,7 @@ export function noteRoutes(ctx: Ctx) {
       if (!c.var.editor) throw badRequest("elevenlabs_authorization_failed", "Sign in to ElevenLabs again on the computer that holds this project.");
       throw badRequest(ELEVENLABS_SIGN_IN_REQUIRED, error.message);
     } finally {
-      await rm(abs, { force: true });
-      await rm(wav, { force: true });
+      await Promise.all([removeTemporary(abs), removeTemporary(wav)]);
     }
   });
 
@@ -132,6 +137,9 @@ export function noteRoutes(ctx: Ctx) {
     const saved = ctx.db.transaction(() => {
       const note = requireNote(c.req.param("noteId"), c.req.param("projectId"));
       requireProjectLocalPauseTarget(ctx, requestAttempt(c.req.raw), note.projectId, note.id);
+      // Requests are given the open notes only, and one on a raw file holds for each of them until the editor takes it off.
+      if (note.mediaId && (body.state === "resolved" || body.state === "in_progress"))
+        throw badRequest("note_on_file_resolved", "A note on a raw file stays open, because it holds for every later request too. Set it to dismissed only if the editor asked to take it off.");
       return ctx.repos.notes.put({ ...note, ...body, updatedAt: now() });
     }, "immediate")();
     ctx.bus.publish({ type: "note.updated", projectId: saved.projectId, note: saved });

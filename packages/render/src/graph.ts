@@ -40,27 +40,32 @@ import {
 import { fileInDirectoryAsync } from "./assetPath.js";
 import { moviePcm, planAudioSeek } from "./audioSeek.js";
 import { audioMixStreamsFilter, resolveAudioTrack, type ResolvedAudioTrack } from "./audioTrack.js";
-import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffmpegMajor, fnum, logReason, logRender, requireDrawtext, threadedAvcPreview } from "./exec.js";
+import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, agreesColor, even, failureReason, ffmpegMajor, fnum, logReason, logRender, requireDrawtext, threadedAvcPreview } from "./exec.js";
+import { removeTemporary } from "./heldFile.js";
 import { seekInput } from "./matroskaSeek.js";
+import { NO_INDEX, OWN_CLOCK, PICTURE_EDGE, ROUNDED, beatOf, breaksRate, counted, declaredRate, earlyEnd, exactRate, fromMoment, hair, hasSteadyRate, heldFrames, isUneven, nearsEnd, onScreenSeek, opensWithin, pictureAt, pictureEnd, pictureFrom, pictureOn, promisesRate, showsUntil, standsStill } from "./pictureSeek.js";
 import { packedGraphicPath, restoreGraphicFile } from "./graphicRestore.js";
 import { checkedGraphicFile } from "./graphicKey.js";
-import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, hasSdrGrade, logConversionFilters, staticOnStill } from "./effects.js";
+import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, hasSdrGrade, logConversionFilters, playedEffects, staticOnStill } from "./effects.js";
 import { convertTransfer, transferTag } from "./hdrConversion.js";
 import { canZscale, toneMapChain, type HdrTransfer, type SdrLook } from "./hdr.js";
-import { clipSoundContext, heardFades, masterSoundEffects, samplePlacement, sectionMixSpan, sourceSampleOverride, usesRampAudio, type SectionClock } from "./masterSound.js";
+import { clipSoundContext, heardFades, isStretchedPart, masterSoundEffects, samplePlacement, sectionMixSpan, sourceSampleOverride, withSoundContext, type SectionClock } from "./masterSound.js";
+import { STRETCH_JOIN, STRETCH_LOOKAHEAD, stretchedReads, usesRampAudio } from "./stretchedSound.js";
 import { clipLogConversion, logConversionOf, yuvInputFilters } from "./logConversion.js";
 import type { FontOptions } from "./fonts.js";
 import { hasVisibleCaptions } from "./captionCues.js";
 import { renderChromeCaptions, resolveCaptionRenderer, type CaptionRendererMode } from "./chromeCaptions.js";
 import { buildCaptionDrawtexts, wrapText } from "./graphCaptions.js";
-import { adjacentPictureReads, checkCoverEdges, collectCanvasCovers, directExportPicture, onCanvasClock, opaqueCanvasSource, opaqueOriginal, overlayWindow, sectionPictureClock } from "./graphOptimize.js";
+import { adjacentPictureReads, checkCoverEdges, collectCanvasCovers, directExportPicture, heldPictures, onCanvasClock, opaqueCanvasSource, opaqueOriginal, overlayWindow, sectionPictureClock, shownToEnd, startsBetween } from "./graphOptimize.js";
 import {
-  FRAME_CLOCKED,
+  COARSE_TICK,
   FRAME_SLACK,
   applyCanvasMask,
   atempoFactors,
   canPerspective,
   clipPlacement,
+  endsAtCut,
+  fadeOutLead,
   ffColor,
   fillsFrames,
   holdsFrame,
@@ -68,7 +73,6 @@ import {
   isAnimatedTransform,
   keyframeExpr,
   needsPerspectiveStage,
-  needsTrimTail,
   opaqueCanvasWindow,
   overlayPosition,
   previewCopyHeight,
@@ -78,6 +82,7 @@ import {
   signed,
   smoothTransformStages,
   speedRampPtsExpr,
+  stopsShort,
   transformChain,
   usesCanvasStage,
   videoClockStart,
@@ -85,9 +90,9 @@ import {
   type AnimatedTransform,
   type Placement,
 } from "./graphTransform.js";
-import { CUDA_FRAMES_INPUT, PRORES_INPUT, VIDEOTOOLBOX_INPUT } from "./mediaInput.js";
+import { CUDA_FRAMES_INPUT, PRORES_INPUT, TILES_INPUT, VIDEOTOOLBOX_INPUT, webmAlphaInput } from "./mediaInput.js";
 import { isPlatformDecoder, platformDecodeArgs, type PlatformDecoder } from "./platformDecode.js";
-import { cudaDecodes, hasIndexedAvc, hasIndexedClock, isQuickTimeAvc, verifiedQuickTimeIndex, isStillAsset, probeMedia, sampleAspectRatio, storedAsShown, type ProbeResult } from "./probe.js";
+import { cudaDecodes, hasIndexedAvc, hasIndexedClock, hasPalette, isQuickTimeAvc, isStillAsset, parseRate, photoTiles, probeMedia, sampleAspectRatio, storedAsShown, unnamedMatrix, verifiedQuickTimeIndex, type ProbeResult } from "./probe.js";
 import { applyJoinOverlays, applyLayerMotions, motionOffsets, motionsIn, planTransitions, type TransitionMotion } from "./transitions.js";
 
 /**
@@ -104,6 +109,7 @@ export {
   atempoFactors,
   clipPlacement,
   directExportPicture,
+  endsAtCut,
   ffColor,
   fillsFrames,
   holdsFrame,
@@ -126,8 +132,8 @@ export interface GraphOptions extends FontOptions {
   directPicture?: boolean;
   /** When the timeline was sliced after planning, use the original transitions and picture-only layers. */
   transitions?: Pick<TransitionPlan, "motions" | "layers">;
-  /** Map of imported custom transition pack id -> absolute video path on disk. */
-  transitionPacks?: Readonly<Record<string, string>>;
+  /** Map of imported custom transition pack id -> absolute video path on disk, or undefined for one that isn't here. */
+  transitionPacks?: Readonly<Record<string, string | undefined>>;
   /** Reuse probed movie headers for seeks when the caller supports discovery fallback. */
   indexedInputs?: boolean;
   /**
@@ -144,6 +150,8 @@ export interface GraphOptions extends FontOptions {
   audioSamples?: number;
   /** A playback section's sound is placed on its own sample clock (`sectionClock`). */
   sectionClock?: SectionClock;
+  /** The part of the range whose sound is joined to other sections', so a clip that goes on in them has to meet itself there. */
+  audioJoined?: TimeRange;
   /** Filters on the finished sound, after the master effects and the exact length: a pre-roll dropped, a measurement. */
   audioFilter?: string;
   pictureOnly?: boolean;
@@ -209,22 +217,30 @@ export interface FilterGraph {
 interface MediaPicture {
   copyOpaque: ReturnType<typeof opaqueCanvasWindow>;
   still: boolean;
+  /** The stream group that is the whole of a photo kept in tiles, whose first stream is one tile (`ProbeResult.tiles`). */
+  tiles?: number;
   /** Shrink the CUDA frames on the GPU before they come back to memory. */
   cudaScale: boolean;
   /** Where the clip's first frame is in an input it shares with the clips beside it. */
   sharedStart?: number;
+  /** What its pictures go through first, where they aren't as a seek to the clip should give them (`pictureSeek.ts`). */
+  opening: string[];
   clock?: ReturnType<typeof sectionPictureClock>;
   /** A still read once and repeated in the graph. */
   held: boolean;
   /** A moving graphic whose visible window stays inside one recorded static hold, decoded once and repeated. */
   heldStatic?: boolean;
+  /** A still or a held frame that would run out before its last frame (`stopsShort`). */
+  short: boolean;
   /** One picture on every project frame (`fillsFrames`). */
   filled: boolean;
   /** Clamp unclocked mid-clip seeks by `trim=end` rather than `trim=duration` so a late seek never reads past `sourceOut`. */
   trimByEnd?: boolean;
-  /** Read from a file whose clock ticks once a frame (`FRAME_CLOCKED`). */
-  countsFrames: boolean;
-  sourceYuv?: boolean;
+  /** How much less than its own length a clip plays of its input, where that begins on a whole tick of the file's clock. */
+  lag?: number;
+  /** How often its last picture is repeated to reach the end of the clip (`heldPictures`). */
+  repeats: number;
+  sourceYuv?: boolean | string;
   toneMap: string[];
   sourceHdr?: HdrTransfer;
   /** Fully opaque until its corners are rounded (a picture without alpha and no effect that could give it some), over several frames. */
@@ -266,7 +282,7 @@ export async function buildFilterGraph(
   opts: GraphOptions,
 ): Promise<FilterGraph> {
   const tmp = await fs.mkdtemp(path.join(opts.tempDir ?? os.tmpdir(), "scarlet-graph-"));
-  const cleanup = () => fs.rm(tmp, { recursive: true, force: true });
+  const cleanup = () => removeTemporary(tmp);
   try {
     return await writeFilterGraph(project, timeline, range, opts, tmp, cleanup);
   } catch (e) {
@@ -283,6 +299,9 @@ async function writeFilterGraph(
   const hdrOutput = opts.outputHdr;
   const overlayFormat = hdrOutput ? ":format=yuv420p10" : "";
   const hdrTags = hdrOutput ? "setparams=range=tv:colorspace=bt2020nc:color_primaries=bt2020:color_trc=" + transferTag(hdrOutput) : "";
+  // An older FFmpeg leaves a photo's or a caption's colours as they are whatever the canvas is called, so there the
+  // picture names none, as before.
+  const agreed = !opts.audioOnly && await agreesColor(opts.ffmpegPath), named = agreed && !hdrOutput;
   const W = even(opts.width ?? settings.width);
   const H = even(opts.height ?? settings.height);
   const frameAspect = roundedCanvasAspect(W, H, settings);
@@ -318,10 +337,14 @@ async function writeFilterGraph(
     if (!restored.has(packId)) restored.set(packId, await restoredTransitionFile(opts.mediaRoot, packId));
     const local = restored.get(packId);
     if (local) return local;
-    if (opts.transitionPacks && packId in opts.transitionPacks) return opts.transitionPacks[packId];
+    if (opts.transitionPacks && packId in opts.transitionPacks) {
+      // It can have been deleted since the caller looked.
+      const file = opts.transitionPacks[packId];
+      return file && fs.access(file).then(() => file, () => undefined);
+    }
+    const txDir = path.resolve(opts.mediaRoot, "../../../transitions");
     if (!libraryPacks) {
       libraryPacks = new Map();
-      const txDir = path.resolve(opts.mediaRoot, "../../../transitions");
       const raw = await fs.readFile(path.join(txDir, "index.json"), "utf8").catch(() => "");
       if (raw) {
         try {
@@ -329,74 +352,75 @@ async function writeFilterGraph(
           if (Array.isArray(parsed)) {
             for (const item of parsed) {
               if (typeof item?.id === "string" && typeof item?.path === "string") {
-                libraryPacks.set(item.id, path.join(txDir, item.path));
+                libraryPacks.set(item.id, item.path);
               }
             }
           }
         } catch { /* ignore invalid manifest */ }
       }
     }
-    return libraryPacks.get(packId);
+    // The list can still name one whose file is gone.
+    const listed = libraryPacks.get(packId);
+    return listed && fileInDirectoryAsync(txDir, listed);
   };
-  const packDurations = new Map<string, number>();
-  const packDurationFor = async (file: string): Promise<number | undefined> => {
-    if (packDurations.has(file)) return packDurations.get(file);
-    try {
-      const probed = await probeMedia(file, { ffprobePath: opts.ffprobePath, signal: opts.signal });
-      if (probed.duration && probed.duration > 0) {
-        packDurations.set(file, probed.duration);
-        return probed.duration;
-      }
-    } catch { /* fallback to join duration */ }
-    return undefined;
+  const packProbes = new Map<string, Promise<ProbeResult | undefined>>();
+  const probePack = (file: string) => {
+    const probe = packProbes.get(file) ?? probeMedia(file, { ffprobePath: opts.ffprobePath, signal: opts.signal }).catch(() => undefined);
+    packProbes.set(file, probe);
+    return probe;
   };
-  const packStreamCache = new Map<string, string>();
+  /**
+   * The pack as one layer or one track reads it. A stream can be read once: the second to name it was given the first
+   * input's picture in its place. So each has a stream of its own, off the one input: a matte for the picture's lead-in
+   * before the join and for the clip itself after it, an overlay for every track that changes picture through the pack.
+   */
   const preparePackStream = async (m: TransitionMotion, mode: "alpha" | "screen" | "luma"): Promise<string | undefined> => {
     const file = await packFileFor(m.packId);
-    if (!file) return undefined;
-    const cacheKey = `${mode}:${m.packId}:${fnum(m.start)}:${fnum(m.end)}`;
-    // A matte is read by each layer it reveals, the picture's lead-in before the join and the clip itself after it,
-    // and a stream can be read once: the second layer to name it was given the first input's picture as its matte.
-    // So each layer has a matte of its own, off the one input.
-    const shared = mode !== "luma";
-    if (shared && packStreamCache.has(cacheKey)) return packStreamCache.get(cacheKey);
+    if (!file) {
+      warn(`transition pack ${m.packId} isn't here; its join plays without it`);
+      return undefined;
+    }
+    const probed = await probePack(file);
     const joinDur = Math.max(1 / fps, m.end - m.start);
-    const packDur = (await packDurationFor(file)) ?? joinDur;
+    const packDur = probed?.duration || joinDur;
     const visStart = Math.max(0, m.start);
     const visEnd = Math.min(D, m.end);
     if (visEnd <= visStart) return undefined;
     const speedRatio = packDur / joinDur;
-    const seekPack = Math.max(0, (visStart - m.start) * speedRatio);
-    const readPack = Math.max(1 / fps, Math.min(packDur - seekPack, (visEnd - visStart) * speedRatio + 1 / fps));
-    const idx = addInput([...(seekPack > 0 ? ["-ss", fnum(seekPack)] : []), "-t", fnum(readPack)], file);
-    const fmt = mode === "alpha" ? "yuva444p" : mode === "luma" ? "gray" : "gbrp";
+    // A section can start partway through one of the pack's pictures. A seek to there gives the next one, which came ahead
+    // of its time, as did all after it. So the read starts a quarter of a picture before the one on screen, which began
+    // `behind` seconds of the pack ago.
+    const from = Math.max(0, (visStart - m.start) * speedRatio), rate = probed?.fps;
+    const behind = from && rate ? from - Math.floor(from * rate + 1e-4) / rate : 0;
+    const seekPack = from && rate ? Math.max(0, from - behind - 0.25 / rate) : from;
+    const readPack = Math.max(1 / fps, Math.min(packDur - seekPack, from - seekPack + (visEnd - visStart) * speedRatio + 1 / fps));
+    const seeThrough = mode === "alpha" ? probed : undefined;
+    // As footage is read.
+    const matrix = agreed && unnamedMatrix(probed) === "bt709" ? "setparams=colorspace=bt709," : "";
+    const idx = addInput([...await webmAlphaInput(seeThrough, opts.ffmpegPath, warn), ...(seekPack > 0 ? ["-ss", fnum(seekPack)] : []), "-t", fnum(readPack)], file);
+    // A matte gives only its brightness. In the stack's matrix, because the clip it covers takes the matte's (scale2ref).
+    const fmt = mode === "alpha" ? "yuva444p" : mode === "luma" ? named ? "gray,setparams=colorspace=bt709" : "gray" : hdrOutput ? "gbrp10le" : "gbrp";
     const out = label("pk");
-    const padFilters: string[] = [];
-    if (mode === "screen") {
-      // `blend` pairs inputs from t=0; pad with black before visStart and after visEnd so screen blend stays aligned on any segment.
-      const lead = visStart > 0 ? `start_duration=${fnum(visStart)}:start_mode=add:` : "";
-      const tail = D - visEnd > 0 ? `stop_duration=${fnum(D - visEnd)}:stop_mode=add:` : "";
-      if (lead || tail) padFilters.push(`tpad=${lead}${tail}color=black`);
-      lines.push(
-        `[${idx}:v]scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic,crop=${W}:${H},setpts=(PTS-STARTPTS)*${fnum(1 / speedRatio)},fps=${fnum(fps)}${padFilters.length ? `,${padFilters.join(",")}` : ""},format=${fmt}${out}`,
-      );
-    } else {
-      const shiftExpr = visStart > 0 ? `+${fnum(visStart)}/TB` : "";
-      lines.push(
-        `[${idx}:v]scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic,crop=${W}:${H},setpts=(PTS-STARTPTS)*${fnum(1 / speedRatio)}${shiftExpr},fps=${fnum(fps)},format=${fmt}${out}`,
-      );
-    }
-    if (shared) packStreamCache.set(cacheKey, out);
+    // Each of its pictures shows from the first frame after it comes. An overlay is put on the frames of the video. A matte
+    // covers a layer, whose pictures keep their own times between those frames: a little ahead, the one for each of them is
+    // there by then. Put on the video's frames too, its first came after the layer's own, which showed whole until then,
+    // and the rest came a frame or two late. At the usual rates pictures come at a half, a quarter or a fifth of a frame,
+    // and this much ahead or late none of them comes right on the edge, where rounding would decide. It stays on the last
+    // frame it runs into, as footage does.
+    const at = signed(visStart - behind / speedRatio + (mode === "luma" ? -0.23 : 0.23) / fps, "/TB");
+    lines.push(
+      `[${idx}:v]${matrix}scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic,crop=${W}:${H},settb=AVTB,setpts=(PTS-STARTPTS)*${fnum(1 / speedRatio)}${at}${mode === "luma" ? "" : `,fps=${fnum(fps)}:eof_action=pass`},format=${fmt}${out}`,
+    );
     return out;
   };
 
   const inputs: string[] = [];
   const inputArgs: string[][] = [];
   const opened = new Map<string, number>();
-  const addInput = (pre: string[], file: string, source: string[] = [...LOCAL_MEDIA_INPUT, "-i", file]): number => {
+  const addInput = (pre: string[], file: string, source: string[] = [...LOCAL_MEDIA_INPUT, "-i", file], shared = true): number => {
     const key = JSON.stringify([file, pre]);
     const previous = opened.get(key);
-    if (previous !== undefined) return previous;
+    if (shared && previous !== undefined) return previous;
     opened.set(key, inputs.length);
     inputArgs.push([...pre, ...source]);
     inputs.push(file);
@@ -435,9 +459,11 @@ async function writeFilterGraph(
 
   // Canvas.
   if (!opts.audioOnly) {
-    const background = ffColor(timeline.background);
-    const canvas = !hdrOutput ? "" : /^(black|0x000000|#000000)$/i.test(background)
-      ? ",format=yuv420p10le," + hdrTags : "," + convertTransfer("sdr", hdrOutput).join(",");
+    // FFmpeg reads and draws a layer in the range and matrix of the picture under it. Without a label on the canvas
+    // they were the first layer's, and a section of full-range footage or of a photo came out unlike the ones beside it.
+    const background = ffColor(timeline.background), black = /^(black|0x000000|#000000)$/i.test(background);
+    const canvas = hdrOutput ? black ? ",format=yuv420p10le," + hdrTags : "," + convertTransfer("sdr", hdrOutput).join(",")
+      : named ? (black ? "" : ",format=gbrp,scale=out_color_matrix=bt709:out_range=tv") + ",format=yuv420p,setparams=range=tv:colorspace=bt709" : "";
     lines.push(`color=c=${background}:s=${W}x${H}:r=${fnum(fps)}:d=${fnum(D)}${canvas}[base]`);
   }
   let stack = "[base]";
@@ -483,14 +509,33 @@ async function writeFilterGraph(
       const botC = label("bc");
       const blended = label("bm");
       const blendedA = label("bma");
-      lines.push(`color=c=black@0:s=${W}x${H}:r=${fnum(fps)}:d=${fnum(D)},format=rgba${tb}`);
-      lines.push(`${tb}${layer}overlay=x='${x}':y='${y}':eof_action=pass:enable='${enable}':format=auto,split=2${topRgb}${topA}`);
-      lines.push(`${topRgb}format=gbrp${topC}`);
-      lines.push(`${topA}alphaextract${alphaM}`);
+      const rgb = hdrOutput ? "format=gbrp16le" : "format=gbrp";
+      const ground = `color=c=black@0:s=${W}x${H}:r=${fnum(fps)}:d=${fnum(D)},`;
+      const place = `overlay=x='${x}':y='${y}':eof_action=pass:enable='${enable}':format=auto`;
+      if (hdrOutput) {
+        // In ten bits FFmpeg gets the colours wrong on a see-through ground, and only the transparency right. So the layer's
+        // colours are placed on a solid one, as if it had no transparency. Both have a colour for every pixel, as RGB does:
+        // with one for every four, a layer moves by two pixels at a time and its edge takes some of the ground's colour.
+        // Only FFmpeg 6.1 and later can be told so: `auto` keeps what it is given there, and draws in eight bits before.
+        const [clear, solid, picture, alpha] = [label("btc"), label("bts"), label("blp"), label("blt")];
+        lines.push(`${ground}format=yuva444p10le,${hdrTags},split=2${clear},format=yuv444p10le${solid}`, `${layer}format=yuva444p10le,split=2${alpha},format=yuv444p10le${picture}`,
+          `${solid}${picture}${place}${topRgb}`, `${clear}${alpha}${place},format=yuva444p10le${topA}`);
+      } else {
+        lines.push(`${ground}format=rgba${tb}`, `${tb}${layer}${place},split=2${topRgb}${topA}`);
+      }
+      lines.push(`${topRgb}${rgb}${topC}`);
+      lines.push(`${topA}${hdrOutput ? "extractplanes=a" : "alphaextract"}${alphaM}`);
       lines.push(`${stack}split=2${botOrig}${botC0}`);
-      lines.push(`${botC0}format=gbrp${botC}`);
-      lines.push(`${botC}${topC}blend=all_mode=${ffMode}:enable='${enable}',format=yuva420p${blended}`);
-      lines.push(`${blended}${alphaM}alphamerge${blendedA}`);
+      lines.push(`${botC0}${rgb}${botC}`);
+      const mix = `${botC}${topC}blend=all_mode=${ffMode}:enable='${enable}'`;
+      if (hdrOutput) {
+        // alphamerge would take the picture down to eight bits, so its planes are joined instead (`repeatCoverageAlpha`).
+        const yuv = [label("bmy"), label("bmu"), label("bmv")].join("");
+        lines.push(`${mix},format=yuv420p10le,extractplanes=y+u+v${yuv}`, `${yuv}${alphaM}mergeplanes=0x00102030:yuva420p10le${blendedA}`);
+      } else {
+        lines.push(`${mix},format=yuva420p${blended}`);
+        lines.push(`${blended}${alphaM}alphamerge${blendedA}`);
+      }
       lines.push(`${botOrig}${blendedA}overlay=0:0:eof_action=pass:enable='${enable}'${overlayFormat}${out}`);
       stack = out;
       return;
@@ -503,39 +548,45 @@ async function writeFilterGraph(
     stack = out;
   };
 
+  /** Clips whose recording's pictures come unevenly, so none can be found by counting. */
+  const uneven = new Set<string>();
+  /** The record that each recording's pictures are counted by (`counted`). */
+  const counts = new Map<string, MediaAsset>();
   // A reversed window ends just after its first displayed frame. Its grade and its preview
   // seek must start on that same source frame regardless of playback speed.
   const reverseFrameStart = (clip: MediaClip, end: number) => {
-    const rate = media.get(clip.mediaId)?.fps;
+    const rate = uneven.has(clip.id) ? fps / clip.speed : counts.get(clip.mediaId)?.fps;
     return Math.max(clip.sourceIn, end - (rate ? 1 / rate : 0));
   };
 
-  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { copyOpaque, still, cudaScale, sharedStart, clock, held, heldStatic, filled, trimByEnd, countsFrames, sourceYuv, toneMap, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
+  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { copyOpaque, still, tiles, cudaScale, sharedStart, opening, clock, held, heldStatic, short, filled, trimByEnd, lag = 0, repeats, sourceYuv, toneMap, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
     const speed = clip.speed ?? 1;
     const tenBit = !!hdrOutput && !!sourceHdr;
     const freeze = Boolean(clip.freezeFrame) || Boolean(heldStatic);
     const reversed = Boolean(clip.reverse) && !freeze;
     const ramped = !freeze && Boolean(rampSlices?.length);
     const srcDur = sourceWindow?.duration ?? (still ? p.vis : p.vis * speed);
+    /** Up to where it plays of its input, which holds one picture of it at least. */
+    const taken = (length: number) => trimByEnd ? `trim=end=${fnum(length - lag)}` : `trim=duration=${fnum(Math.max(0.001, length - lag))}`;
     const moves = motionsOf(clip.id);
-    const chain: string[] = [];
+    const chain = [...opening];
     const div = speed !== 1 && !still ? `/${fnum(speed)}` : "";
     const localStart = videoClockStart(clip, p.local0, clipEffects);
     const pictureFilters = effectFilters(clipEffects, "video", {
-      ...effectCtx, sourceYuv, constantAlpha: opaque && !still && !freeze && staticOnStill(clipEffects),
+      ...effectCtx, sourceYuv, still: still && agreed, tenBit: tenBit && !source?.hasAlpha, constantAlpha: opaque && !still && !freeze && staticOnStill(clipEffects),
       gradeClock: {
         localStart, sourceStart: reversed ? reverseFrameStart(clip, sourceWindow?.end ?? clip.sourceOut) : (sourceWindow?.start ?? clip.sourceIn),
         speed: freeze || still || opts.singleFrame ? 0 : reversed ? -speed : speed, ramp: rampSlices,
       },
     });
     // A still's clock ticks once a frame and setpts drops the fraction, so 0.033333 s would land a frame early.
-    // A take's clock can tick once a frame too: its file's own does (`countsFrames`), or it has been put on the
-    // project's frames (`fps`) before it is moved, as an animated or speed-ramped take is. A time written to six
-    // places is a hair under a whole number of such ticks as often as over it, and the take then played a frame
-    // early, with nothing on its last frame. There, a thousandth of a tick of give keeps a whole tick whole. A shift
-    // that is truly between two ticks still drops to the one before, as it did, so a frame is never later than its
-    // time. On a finer clock the fraction dropped is far inside a frame, and the shift is written as it was.
-    let framed = countsFrames;
+    // A take's clock ticks once a frame too where it has been put on the project's frames (`fps`) before it is moved,
+    // as an animated or speed-ramped take is. A time written to six places is a hair under a whole number of such
+    // ticks as often as over it, and the take then played a frame early, with nothing on its last frame. There, a
+    // thousandth of a tick of give keeps a whole tick whole. A shift that is truly between two ticks still drops to
+    // the one before, as it did, so a frame is never later than its time. On a finer clock the fraction dropped is far
+    // inside a frame, and the shift is written as it was. A file's own is finer by here (`coarse`).
+    let framed = false;
     // Footage put on the project's frames ends on the last frame whose time is before its end. FFmpeg's `fps` ended it
     // on the frame nearest its end, so a take that ran a few milliseconds into a frame had no picture there, and the
     // take after it on the track, which starts past that frame's time, isn't drawn on it either: the frame showed what
@@ -556,8 +607,8 @@ async function writeFilterGraph(
 
     // A recorded hold replaces decoded graphic frames. Its position and duration can
     // both round down, so supply one extra tick and let the overlay window own the cut.
-    // Explicit freezes and stills keep their normal duration.
-    const loopTrim = heldStatic ? `trim=end_frame=${Math.ceil(p.vis * fps) + 1}` : `trim=duration=${fnum(p.vis)}`;
+    // Explicit freezes and stills keep their normal duration unless they would stop short.
+    const loopTrim = heldStatic || short ? `trim=end_frame=${Math.ceil(p.vis * fps) + 1}` : `trim=duration=${fnum(p.vis)}`;
     if (smooth && (still || freeze)) {
       // Static image or freeze frame: prepare frame 0 once (toneMap, effects, crop, pre-scale, pad).
       // When neither transform nor mask animates, finish the static transform and mask on frame 0
@@ -601,13 +652,14 @@ async function writeFilterGraph(
       if (opts.singleFrame && (reversed || ramped)) {
         chain.push("trim=end_frame=1", "setpts=PTS-STARTPTS");
       } else {
-        chain.push(sharedStart === undefined ? (trimByEnd ? `trim=end=${fnum(srcDur)}` : `trim=duration=${fnum(srcDur)}`)
+        chain.push(sharedStart === undefined ? taken(srcDur)
           : `trim=start=${fnum(sharedStart)}:end=${fnum(sharedStart + p.vis)}`);
         if (reversed) chain.push("setpts=PTS-STARTPTS", "reverse", "setpts=PTS-STARTPTS");
         if (ramped && rampSlices) chain.push(`setpts='(${speedRampPtsExpr(rampSlices)})/TB'`);
         else chain.push(`setpts=(PTS-STARTPTS)${div}`);
         if (!opts.singleFrame) {
-          chain.push(onFrames);
+          // A ramp keeps its pictures' own times. The first can come more than half a frame after the cut: fill up to it.
+          chain.push(ramped ? `${onFrames}:start_time=0` : onFrames);
           if (ramped) chain.push(`trim=duration=${fnum(p.vis)}`);
           framed = true;
         }
@@ -647,7 +699,7 @@ async function writeFilterGraph(
       if (opts.singleFrame && (reversed || ramped)) {
         chain.push("trim=end_frame=1", `setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`);
       } else if (reversed || ramped) {
-        chain.push(`trim=duration=${fnum(srcDur)}`, "setpts=PTS-STARTPTS");
+        chain.push(taken(srcDur), "setpts=PTS-STARTPTS");
         if (reversed) chain.push("reverse", "setpts=PTS-STARTPTS");
         if (ramped && rampSlices) {
           chain.push(`setpts='(${speedRampPtsExpr(rampSlices)})/TB'`, onFrames, `trim=duration=${fnum(p.vis)}`);
@@ -662,18 +714,22 @@ async function writeFilterGraph(
         // filter's lookahead at EOF, including at slow speeds. The overlay window still owns
         // the exact end, and alpha is preserved.
         const trimSpec = "minStart" in clock ? `start_pts=${clock.minStart}:end_pts=${clock.end}` : `end_pts=${clock.end}`;
-        const ptsOffset = "graphicOffset" in clock ? clock.graphicOffset : "offset" in clock ? clock.offset : clock.clipOffset;
-        clipTime.push(`settb=1/${fnum(clock.rate, 12)}`, `setpts=PTS+${clock.start}`,
+        // A picture exactly between two frames goes to the later one. Whole microseconds leave some of those a hair before
+        // the middle, and they went to the earlier one, so that the shot stuttered.
+        const ptsOffset = ("graphicOffset" in clock ? clock.graphicOffset : "offset" in clock ? clock.offset : clock.clipOffset) ?? 0;
+        const pts = `PTS${div}${signed(ptsOffset + 5e-6, "/TB")}`;
+        // The picture on screen as a clip begins can be from before it. The clip's fades take a time before zero for one
+        // past their end: the clip faded to nothing at once, or came in without its fade.
+        clipTime.push(`settb=1/${fnum(exactRate(clock.rate, fps), 12)}`, `setpts=PTS+${clock.start}`,
           `trim=${trimSpec}`, "tpad=stop_mode=clone:stop=1", "settb=AVTB",
-          `setpts=PTS${div}${ptsOffset ? signed(ptsOffset, "/TB") : ""}`);
+          `setpts=${"clipOffset" in clock ? `'max(${pts},0)'` : pts}`);
       } else if (clock) {
         // Recover the source tick from each timestamp, including millisecond-rounded recordings
         // and their finer-clocked preview copies. Never count decoded frames across a gap.
-        clipTime.push(`settb=1/${fnum(clock.rate, 12)}`, `setpts=PTS${signed(clock.start - clock.origin)}`,
+        clipTime.push(`settb=1/${fnum(exactRate(clock.rate, fps), 12)}`, `setpts=PTS${signed(clock.start - clock.origin)}`,
           `trim=start_pts=0:end_pts=${clock.end - clock.origin}`);
       } else {
-        const trimDur = fnum(still ? p.vis : p.vis * speed);
-        clipTime.push(sharedStart === undefined ? (trimByEnd ? `trim=end=${trimDur}` : `trim=duration=${trimDur}`)
+        clipTime.push(still ? loopTrim : sharedStart === undefined ? taken(p.vis * speed)
           : `trim=start=${fnum(sharedStart)}:end=${fnum(sharedStart + p.vis)}`);
         clipTime.push(`setpts=(PTS-STARTPTS)${div}${localStart > 0 ? offset(localStart) : ""}`);
       }
@@ -691,7 +747,11 @@ async function writeFilterGraph(
 
     if (clip.videoFadeIn > 0) chain.push(`fade=t=in:st=0:d=${fnum(clip.videoFadeIn)}:alpha=1`);
     if (clip.videoFadeOut > 0) {
-      chain.push(`fade=t=out:st=${fnum(Math.max(0, p.clipDur - clip.videoFadeOut))}:d=${fnum(clip.videoFadeOut)}:alpha=1`);
+      const fade = `fade=t=out:st=${fnum(Math.max(0, p.clipDur - clip.videoFadeOut))}:d=${fnum(clip.videoFadeOut)}:alpha=1`;
+      // The filter knows no time before zero, so a fade that began before its clip gets a clock that runs ahead.
+      const lead = fadeOutLead(clip.videoFadeOut, p.clipDur);
+      if (lead) chain.push(`setpts=PTS+round(${fnum(lead)}/TB)`, fade, `setpts=PTS-round(${fnum(lead)}/TB)`);
+      else chain.push(fade);
     }
     if (clip.opacity < 1) chain.push(tenBit
       ? `lut=a='val*${fnum(clip.opacity)}'`
@@ -703,7 +763,7 @@ async function writeFilterGraph(
     const onCanvasFrames = (filled || Boolean(clock)) && !smooth && !(ramped && !opts.singleFrame);
     // Convert the unshifted timestamps first so real gaps are preserved. The overlay
     // still owns the exact cut. When rounding down, it can need one last picture.
-    const frameShift = onCanvasFrames && !clock ? wholeFrameShift(clip, media.get(clip.mediaId), p, fps) : undefined;
+    const frameShift = onCanvasFrames && !clock ? wholeFrameShift(clip, counts.get(clip.mediaId), p, fps) : undefined;
     if (frameShift !== undefined) {
       chain.push(onFrames, `setpts=PTS+${frameShift}`);
       if (frameShift < (p.pos - FRAME_SLACK) * fps) chain.push("tpad=stop_mode=clone:stop=1");
@@ -719,16 +779,15 @@ async function writeFilterGraph(
     // The trim can run out before the last tick owned by this layer. Repeat
     // only its final in-range picture, after all timing and motion filters.
     // The overlay window still ends it exactly at the cut, including on a gap.
-    if (!opts.singleFrame && sourceWindow && needsTrimTail(clip, media.get(clip.mediaId), p, sourceWindow, fps)) {
-      chain.push("tpad=stop_mode=clone:stop=2");
-    }
+    if (repeats) chain.push(`tpad=stop_mode=clone:stop=${repeats}`);
     const check = onCanvasFrames ? coverChecks.get(clip) : undefined;
     const rawLbl = label("v");
+    const srcPad = tiles === undefined ? `[${idx}:v]` : `[${idx}:g:${tiles}]`;
     if (check) {
       const edges = label("edges");
-      lines.push(`[${idx}:v]${chain.join(",")},split=2${rawLbl}${edges}`, `${edges}${check.filter}`);
+      lines.push(`${srcPad}${chain.join(",")},split=2${rawLbl}${edges}`, `${edges}${check.filter}`);
     } else {
-      lines.push(`[${idx}:v]${chain.join(",")}${rawLbl}`);
+      lines.push(`${srcPad}${chain.join(",")}${rawLbl}`);
     }
     if (copyOpaque) {
       // With zero weight on the canvas, blend copies the second picture without making or
@@ -749,12 +808,12 @@ async function writeFilterGraph(
         if (mask) lumaMasks.set(m, mask);
       }
     }
-    const lbl = applyLayerMotions(rawLbl, moves, W, H, c => ffColor(c), label, lines, m => lumaMasks.get(m));
+    const lbl = applyLayerMotions(rawLbl, moves, W, H, c => ffColor(c), label, lines, m => lumaMasks.get(m), !!hdrOutput);
     const pos = smooth ? { x: "0", y: "0" } : overlayPosition(tf, shift ? `(t${signed(-shift)})` : "t");
     overlay(lbl, pos, moves, p, clip.blendMode);
   };
 
-  const videoForColor = (clip: ColorClip, p: Placement, trackEffects?: Effect[]) => {
+  const videoForColor = (clip: ColorClip, p: Placement, short: boolean, trackEffects?: Effect[]) => {
     const tf = resolveTransform({ id: clip.id, transform: clip.transform, mask: clip.mask }, warn);
     // Pin an alpha format right at the source so the colour's alpha survives negotiation.
     const identity = !tf.base.x && !tf.base.y && tf.base.scale === 1 && !tf.base.rotation &&
@@ -790,10 +849,13 @@ async function writeFilterGraph(
     const effects = trackEffects?.length ? effectFilters(trackEffects, "video", effectCtx) : [];
     const once = !opts.singleFrame && p.vis * fps > 1 && (!identity || tf.mask || effects.length) &&
       !tf.base.shadow && staticOnStill(trackEffects ?? []);
+    // The overlay's window takes off what the extra frame is past the cut.
+    const length = short ? p.vis + 1 / fps : p.vis;
     const chain = [
-      `color=c=${ffColor(clip.color, clip.opacity)}:s=${W}x${H}:r=${fnum(fps)}:d=${fnum(p.vis)}`,
-      "format=yuva420p",
+      `color=c=${ffColor(clip.color, clip.opacity)}:s=${W}x${H}:r=${fnum(fps)}:d=${fnum(length)}`,
+      named ? "format=rgba" : "format=yuva420p",
       ...(once ? ["trim=end_frame=1"] : []),
+      ...(named ? ["scale=out_color_matrix=bt709:out_range=tv", "format=yuva420p"] : []),
       ...effects,
       ...body,
       ...(hdrOutput ? convertTransfer("sdr", hdrOutput, true) : []),
@@ -801,31 +863,31 @@ async function writeFilterGraph(
     if (once) {
       // Keep the colour source's exact stopping rule on its own frame clock: a tick
       // rounded to microseconds must precede the duration, even at a fractional cut.
-      const micros = Math.round(Number(fnum(p.vis)) * 1e6);
-      chain.push(`tpad=stop_mode=clone:stop=${Math.ceil(p.vis * fps)}`, `select='lt(round(t*1000000),${micros})'`);
+      const micros = Math.round(Number(fnum(length)) * 1e6);
+      chain.push(`tpad=stop_mode=clone:stop=${Math.ceil(length * fps)}`, `select='lt(round(t*1000000),${micros})'`);
     }
     if (p.pos > 0) chain.push(`setpts=PTS+round(${fnum(p.pos)}/TB)`);
     // A colour can be the picture a transition leaves: it fades, dips or moves on the output clock as footage does.
     const moves = motionsOf(clip.id);
     const rawLbl = label("c");
     lines.push(`${chain.join(",")}${rawLbl}`);
-    const lbl = applyLayerMotions(rawLbl, moves, W, H, c => ffColor(c), label, lines);
+    const lbl = applyLayerMotions(rawLbl, moves, W, H, c => ffColor(c), label, lines, undefined, !!hdrOutput);
     overlay(lbl, canvasAligned ? { x: "0", y: "0" } : overlayPosition(tf, "t"), moves, p, clip.blendMode);
   };
 
-  const stretchRamp = (srcPad: string, prep: string[], srcDur: number, late: number, rampSlices: SpeedRampSlice[]) => {
+  const stretchSlices = (prep: string[], srcDur: number, tailSamples: number, rampSlices: SpeedRampSlice[]) => {
     // atempo needs more than a short ramp slice to find matching waveforms. Let it see the following
     // sound from this clip, then keep exactly the output samples between successive timeline boundaries.
     // Overlap the extra few milliseconds at each join so independently stretched waves meet smoothly.
     const ordered = label("aro");
-    const lookahead = Math.ceil(SR * 0.08);
-    const crossfade = Math.max(1, Math.round(SR * 0.005));
+    const lookahead = Math.ceil(SR * STRETCH_LOOKAHEAD);
+    const crossfade = Math.max(1, Math.round(SR * STRETCH_JOIN));
     // A slow final slice may have only a few samples left. Extend the last waveform inside the
     // filter's lookahead without reading past the chosen source edge into the following take.
     const size = Math.max(1, Math.round(srcDur * SR));
     const tail = Math.min(size, lookahead);
-    prep.push(`aloop=loop=${Math.ceil(lookahead / tail)}:size=${tail}:start=${size - tail}`);
-    lines.push(`${srcPad}${prep.join(",")}${ordered}`);
+    // aloop drops samples or fails when what it repeats starts in a longer frame than that, such as a WAV's or a FLAC's.
+    lines.push(`${prep.join(",")},asetnsamples=n=${tail}:p=0,aloop=loop=${Math.ceil(lookahead / tail)}:size=${tail}:start=${size - tail}${ordered}`);
     const slices = rampSlices.map(s => ({
       ...s, samples: Math.round(s.outEnd * SR) - Math.round(s.outStart * SR),
     })).filter(s => s.samples > 0);
@@ -834,7 +896,7 @@ async function writeFilterGraph(
     let joined = "", overlap = 0;
     for (const [i, s] of slices.entries()) {
       const next = slices[i + 1];
-      const extra = next ? Math.min(crossfade, s.samples, next.samples) : Math.round(late * SR);
+      const extra = next ? Math.min(crossfade, s.samples, next.samples) : tailSamples;
       const samples = s.samples + extra;
       const offset = Math.round(s.srcStart * SR);
       const read = Math.ceil(samples * s.speed + lookahead * Math.max(1, s.speed));
@@ -853,47 +915,52 @@ async function writeFilterGraph(
     return joined;
   };
 
+  /** One read of a clip's sound: its input, what to drop before it, the filters for its clock, and its length. */
+  interface SoundRead { index: number; skip: number; filters?: string[]; duration: number }
+
   const audioForMedia = (
     clip: MediaClip,
-    idx: number,
+    reads: SoundRead[],
     p: Placement,
-    skip: number,
     track: ResolvedAudioTrack,
-    inputFilters: string[] | undefined,
     explicitTrack: boolean,
     clipEffects: Effect[],
-    srcDur: number,
     trim: { skip: number; samples: number } | undefined,
-    rampSlices?: SpeedRampSlice[],
+    rampSlices: SpeedRampSlice[] | undefined,
+    stretched: ReturnType<typeof stretchedReads> | undefined,
   ) => {
     const speed = clip.speed ?? 1;
     const reversed = Boolean(clip.reverse);
     const ramped = Boolean(rampSlices?.length);
-    // Keep a delayed microphone on the input seek clock. Fill its leading
-    // silence before trimming, changing speed or mixing it with other clips.
     // An effect that plays the sound late reads that much more of it, and the late start is dropped after it.
     const late = audioEffectDelay(clipEffects);
-    let srcPad: string;
-    if (track.mode === "mix") {
-      const mixed = `amix_${labelN++}`;
-      lines.push(audioMixStreamsFilter(idx, track.count, {
-        sampleRate: SR,
-        channelLayout: layout,
-        inputFilters,
-        outLabel: mixed,
-        prefix: `as_${labelN++}_`,
-      }));
-      srcPad = `[${mixed}]`;
-    } else {
-      srcPad = track.stream === 0 && !explicitTrack ? `[${idx}:a]` : `[${idx}:a:${track.stream}]`;
-    }
-    const clock = track.mode === "single" && inputFilters ? inputFilters[0] + "," + SOURCE_AUDIO_CLOCK : SOURCE_AUDIO_CLOCK;
+    // Keep a delayed microphone on the input seek clock. Fill its leading
+    // silence before trimming, changing speed or mixing it with other clips.
+    const sources = reads.map(({ index, skip, filters, duration }) => {
+      let srcPad: string;
+      if (track.mode === "mix") {
+        const mixed = `amix_${labelN++}`;
+        lines.push(audioMixStreamsFilter(index, track.count, {
+          sampleRate: SR,
+          channelLayout: layout,
+          inputFilters: filters,
+          outLabel: mixed,
+          prefix: `as_${labelN++}_`,
+        }));
+        srcPad = `[${mixed}]`;
+      } else {
+        srcPad = track.stream === 0 && !explicitTrack ? `[${index}:a]` : `[${index}:a:${track.stream}]`;
+      }
+      const clock = track.mode === "single" && filters ? filters[0] + "," + SOURCE_AUDIO_CLOCK : SOURCE_AUDIO_CLOCK;
+      return [`${srcPad}${clock}`, `atrim=start=${fnum(skip)}:duration=${fnum(duration)}`, "asetpts=PTS-STARTPTS"];
+    });
+    const backwards = reversed ? ["areverse", "asetpts=PTS-STARTPTS"] : [];
 
     const postChain: string[] = [];
     // The late effect is given the clip's sound and that much more to play it out. A clip played backwards or in one
     // steady stretch of a ramp has already read the extra from its source, so only what is missing is silence:
     // padding the whole delay on top of it played the clip that much past its end, over the next one.
-    if (late && (reversed || ramped)) postChain.push(`apad=whole_dur=${fnum(p.vis + late)}`);
+    if (late && !stretched && (reversed || ramped)) postChain.push(`apad=whole_dur=${fnum(p.vis + late)}`);
     postChain.push(...effectFilters(clipEffects, "audio", effectCtx));
     if (late) postChain.push(`atrim=start=${fnum(late)}`, "asetpts=PTS-STARTPTS");
     postChain.push(...levelFilters(clip, p.local0));
@@ -902,6 +969,8 @@ async function writeFilterGraph(
       if (p.local0 > 0) postChain.push(`asetpts=PTS+${fnum(p.local0)}/TB`);
       if (fades.in) postChain.push(`afade=t=in:st=0:d=${fnum(clip.audioFadeIn)}`);
       if (fades.out) {
+        const lead = fadeOutLead(clip.audioFadeOut, p.clipDur);
+        if (lead) postChain.push(`asetpts=PTS+${fnum(lead)}/TB`);
         postChain.push(`afade=t=out:st=${fnum(Math.max(0, p.clipDur - clip.audioFadeOut))}:d=${fnum(clip.audioFadeOut)}`);
       }
       postChain.push("asetpts=PTS-STARTPTS");
@@ -912,19 +981,28 @@ async function writeFilterGraph(
     if (p.pos > 0) postChain.push(`adelay=${Math.round(p.pos * SR)}S:all=1`);
     const lbl = label("a");
 
-    if (rampSlices?.length && usesRampAudio(clip)) {
-      const prep = [clock, `atrim=start=${fnum(skip)}:duration=${fnum(srcDur)}`, "asetpts=PTS-STARTPTS", `aresample=${SR}`];
-      if (reversed) prep.push("areverse", "asetpts=PTS-STARTPTS");
-      const joined = stretchRamp(srcPad, prep, srcDur, late, rampSlices);
+    if (stretched) {
+      let joined = "";
+      for (const [i, { duration, tail, slices }] of stretched.reads.entries()) {
+        const block = stretchSlices([...sources[i]!, clip.speedKeyframes?.length ? `aresample=${SR}` : `aformat=sample_rates=${SR}`, ...backwards],
+          duration, tail, slices);
+        if (joined) {
+          const pair = label("arc");
+          lines.push(`${joined}${block}acrossfade=ns=${stretched.reads[i - 1]!.tail}${pair}`);
+          joined = pair;
+        } else joined = block;
+      }
+      postChain.unshift(`atrim=start_sample=${stretched.skip}:end_sample=${stretched.skip + stretched.samples}`, "asetpts=N/SR/TB");
+      lines.push(`${joined}${postChain.join(",")}${lbl}`);
+    } else if (rampSlices?.length && usesRampAudio(clip)) {
+      const joined = stretchSlices([...sources[0]!, `aresample=${SR}`, ...backwards], reads[0]!.duration, Math.round(late * SR), rampSlices);
       lines.push(`${joined}${postChain.join(",")}${lbl}`);
     } else {
       const effectiveSpeed = ramped && rampSlices?.length === 1 ? rampSlices[0]!.speed : speed;
-      const trimDur = reversed || ramped ? srcDur : (p.vis + late) * speed;
-      const chain: string[] = [clock, `atrim=start=${fnum(skip)}:duration=${fnum(trimDur)}`, "asetpts=PTS-STARTPTS"];
-      if (reversed) chain.push("areverse", "asetpts=PTS-STARTPTS");
+      const chain: string[] = [...sources[0]!, ...backwards];
       for (const f of atempoFactors(effectiveSpeed)) chain.push(`atempo=${fnum(f)}`);
       chain.push(...postChain);
-      lines.push(`${srcPad}${chain.join(",")}${lbl}`);
+      lines.push(`${chain.join(",")}${lbl}`);
     }
     audioLabels.push(lbl);
   };
@@ -1003,7 +1081,7 @@ async function writeFilterGraph(
       const showVideo = !!picture && !opts.audioOnly && track.kind === "video" && !track.hidden && holdsFrame(p, fps) && !covered(trackIndex, p, clip);
 
       if (clip.kind === "color") {
-        if (showVideo) videoForColor(clip, p, track.effects);
+        if (showVideo) videoForColor(clip, p, stopsShort(p, fps, endsAtCut(clip, timeline.tracks, fps), true), track.effects);
         continue;
       }
       if (clip.kind !== "media") continue;
@@ -1018,8 +1096,9 @@ async function writeFilterGraph(
       const freeze = Boolean(clip.freezeFrame);
       const reversed = Boolean(clip.reverse) && !freeze;
       const ramped = !freeze && Boolean(clip.speedKeyframes?.length);
-      const clipEffects = track.effects?.length ? [...clip.effects, ...track.effects] : clip.effects;
-      const wantVideo = showVideo && asset.kind !== "audio" && holdsFrame(p, fps, still || freeze);
+      const clipEffects = playedEffects(track.effects?.length ? [...clip.effects, ...track.effects] : clip.effects, effectCtx);
+      const atCut = (still || freeze) && endsAtCut(clip, timeline.tracks, fps);
+      const wantVideo = showVideo && asset.kind !== "audio" && holdsFrame(p, fps, (still || freeze) && !atCut);
       const speed = clip.speed ?? 1;
       const win = mediaSourceWindow(clip, p.local0, p.vis);
       const audioWindow = heard && heard !== p ? mediaSourceWindow(clip, heard.local0, heard.vis) : win;
@@ -1028,15 +1107,24 @@ async function writeFilterGraph(
       if (!wantVideo && !wantAudio) continue;
 
       const srcStart = freeze ? clip.sourceIn : win.start;
+      const moving = wantVideo && asset.kind === "video" && !still, steady = hasSteadyRate(asset);
+      const unsteady = moving && !steady ? await verifiedProbe(asset) : undefined;
+      const { asset: timed, own: fileRate, end: lastTurn = Infinity } = await counted(asset, unsteady, fps, opts), rate = timed.fps || fps;
+      counts.set(asset.id, timed);
       const firstPicture = still || asset.kind === "audio" ? 0 :
-        asset.previewClock?.videoStart ?? (await verifiedProbe(asset))?.videoStart ?? 0;
+        timed.previewClock?.videoStart ?? (await verifiedProbe(asset))?.videoStart ?? 0;
+      // One whose last picture stays up for longer ends unlike the rest of it.
+      const averaged = fileRate !== undefined;
+      let loose = averaged ? win.end > lastTurn + ROUNDED : (isUneven(unsteady) && nearsEnd(asset, win)) || await standsStill(unsteady, win, opts);
+      if (loose) uneven.add(clip.id);
       // A timeline frame can land between source frames, including just past the
       // last source frame's timestamp. Seek to the frame displayed at that time.
       const singleTarget = opts.singleFrame && reversed
         ? reverseFrameStart(clip, win.end)
         : srcStart;
-      const seek = opts.singleFrame && asset.fps && singleTarget >= firstPicture
-        ? firstPicture + Math.floor((singleTarget - firstPicture) * asset.fps + 1e-7) / asset.fps : singleTarget;
+      // Backwards, that is the last one before the moment it plays from.
+      const seek = opts.singleFrame && asset.fps && !loose && singleTarget >= firstPicture
+        ? firstPicture + (reversed ? Math.max(0, pictureFrom(win.end, firstPicture, rate) - 1) : pictureOn(singleTarget, firstPicture, rate)) / rate : singleTarget;
       const color = wantVideo && !still ? await colorOf(asset) : undefined;
       const hdr = color?.hdr;
       if (hdr) hasHdrSource = true;
@@ -1063,15 +1151,17 @@ async function writeFilterGraph(
       let indexedOriginal = !!asset.previewClock && hasIndexedAvc(asset);
       // Use the same decoder arguments for the picture and sound so matching reads share one input.
       let originalDecode: readonly string[] = [];
-      const open = async (input: string, start: number, duration = p.vis * speed) => addInput([
+      // A read that starts `early`, at a key picture, keeps it. The graph ends that read.
+      const open = async (input: string, start: number, duration = p.vis * speed, early = false) => addInput([
         ...(indexedSound || (indexedPicture && (input !== file || shared || indexedOriginal)) ? INDEXED_MP4_INPUT : []),
-        ...originalDecode,
-        ...(start > 0 ? ["-ss", fnum(start)] : []), "-t", fnum(duration),
+        ...originalDecode, ...(early ? [...OWN_CLOCK, "-noaccurate_seek"] : []),
+        ...(start > 0 ? ["-ss", fnum(start)] : []), ...(early ? [] : ["-t", fnum(duration)]),
       ], input, await seekInput(input, start, opts));
-      const pictureDelay = (still || freeze || reversed || ramped) ? 0 : Math.max(0, firstPicture - srcStart) / speed;
+      const missingStart = firstPicture > PICTURE_EDGE ? firstPicture : 0;
+      const pictureDelay = (still || freeze || reversed || ramped) ? 0 : Math.max(0, missingStart - srcStart) / speed;
       if (wantVideo && pictureDelay < p.vis) {
-        const visible = pictureDelay > 0 ? { ...p, local0: p.local0 + pictureDelay, pos: p.pos + pictureDelay, vis: p.vis - pictureDelay } : p;
-        const visWin = pictureDelay > 0 ? mediaSourceWindow(clip, visible.local0, visible.vis) : win;
+        let visible = pictureDelay > 0 ? { ...p, local0: p.local0 + pictureDelay, pos: p.pos + pictureDelay, vis: p.vis - pictureDelay } : p;
+        let visWin = pictureDelay > 0 ? mediaSourceWindow(clip, visible.local0, visible.vis) : win;
         const rampSlices = ramped ? speedRampSlices(clip, visible.local0, visible.vis) : undefined;
         // A section lying completely inside a moving graphic's recorded static hold decodes one frame and repeats it.
         const graphicHold = !opts.singleFrame && !still && !freeze && !reversed && !ramped && !shared &&
@@ -1086,13 +1176,30 @@ async function writeFilterGraph(
           })
           : undefined;
         const heldStatic = Boolean(graphicHold);
-        const clock = opts.singleFrame || heldStatic || shared ? undefined : sectionPictureClock(clip, asset, visible, fps, track.effects);
+        let clock = opts.singleFrame || heldStatic || shared || loose ? undefined : sectionPictureClock(clip, timed, visible, fps, track.effects);
+        // A steady take whose picture ends a moment before its sound keeps its last one. None after it can be read.
+        const end = moving && !loose && nearsEnd(asset, visWin) ? earlyEnd(asset, await verifiedProbe(asset)) : undefined;
+        const last = end !== undefined && visWin.end > end ? Math.round((end - firstPicture) * rate) - 1 : undefined;
+        if (clock && last !== undefined) clock.start = Math.min(clock.start, last);
         const holdSeek = graphicHold
           ? Math.max(graphicHold.start + (graphicHold.start <= 1e-6 ? 0 : 0.5 / asset.fps!), Math.min(visWin.start, graphicHold.end - 1.5 / asset.fps!))
           : undefined;
-        const pictureSeek = holdSeek ?? (clock ? clock.start / clock.rate : Math.max(seek, firstPicture));
-        const pictureDuration = freeze || heldStatic ? Math.max(0.5, 4 / (asset.fps || fps))
-          : clock ? (clock.end + 1 - clock.start) / clock.rate : visWin.duration;
+        const onScreen = opts.singleFrame || clock || shared || loose ? undefined : shownToEnd(clip, timed, visible, visWin, firstPicture);
+        const pastEnd = !clock && !shared && last !== undefined && Math.max(seek, firstPicture) > firstPicture + (last + 1e-4) / rate;
+        let pictureSeek = holdSeek ?? (clock ? clock.start / clock.rate : pastEnd ? firstPicture + (last - 0.25) / rate : onScreen ?? Math.max(seek, firstPicture));
+        let pictureDuration = freeze || heldStatic ? Math.max(0.5, 4 / (asset.fps || fps))
+          : clock ? (clock.end + 1 - clock.start) / clock.rate : onScreen === undefined ? visWin.duration : 1 / rate;
+        // The pictures that this read is for: from the first, up to the second. One that averages less than its own rate has
+        // them up to a picture from where the count puts them, and is read there.
+        const own = fileRate ?? rate;
+        const pictures = [pictureSeek, pictureSeek + pictureDuration].map(seconds => pictureFrom(seconds, firstPicture, rate)) as [number, number];
+        pictures[1] = Math.max(pictures[1], pictures[0] + 1);
+        const justAfter = pictures[0] < (pictureSeek - firstPicture) * rate - 1e-4;
+        if (own !== rate && !loose) {
+          const [first, next] = pictures.map(n => pictureAt(n, rate, own, firstPicture, 0)) as [number, number];
+          pictureSeek = first;
+          pictureDuration = next - first;
+        }
         let proxy: { file: string; start: number } | undefined;
         if (!hdrOutput && opts.pictureSource && !still && !(freeze && opts.singleFrame) && !reversed && !ramped) {
           const needed = proxyHeightForClip(clip, asset, W, H, track.effects);
@@ -1103,6 +1210,21 @@ async function writeFilterGraph(
           if (clock && proxy && proxy.start > pictureSeek + 1e-6) proxy = undefined;
           // A held picture needs the recording's own time origin, not a partial copy's offset.
           if ((freeze || heldStatic) && proxy && proxy.start !== 0) proxy = undefined;
+        }
+        // A file that promises a steady rate can stand still all the same. Its copy tells without opening the original.
+        if (moving && steady && promisesRate(file) && !shared) {
+          let probe = proxy && await probeMedia(proxy.file, { ffprobePath: opts.ffprobePath, signal: opts.signal }).catch(() => undefined);
+          // One made before still parts were kept in it can stop at the first long one.
+          if (proxy && (pictureEnd(probe) ?? Infinity) + proxy.start < Math.min(win.end, (asset.duration ?? Infinity) - PICTURE_EDGE) - 1.5 / asset.fps!) proxy = undefined;
+          if (!proxy) probe = await verifiedProbe(asset);
+          const from = proxy?.start ?? 0;
+          if (probe && await breaksRate(probe, asset.fps!, { start: win.start - from, end: win.end - from }, opts)) {
+            loose = true;
+            uneven.add(clip.id);
+            clock = undefined;
+            pictureSeek = Math.max(opts.singleFrame && reversed ? reverseFrameStart(clip, win.end) : srcStart, firstPicture);
+            if (!freeze) pictureDuration = visWin.duration;
+          }
         }
         // Import records carry the probed video codec in their playback MIME type.
         const codec = /\bcodecs="(avc1|hvc1)[.,"]/i.exec(asset.originalPlaybackType ?? "")?.[1]?.toLowerCase();
@@ -1134,7 +1256,8 @@ async function writeFilterGraph(
         originalDecode = proRes ? PRORES_INPUT : cudaScale ? CUDA_FRAMES_INPUT :
           accelerate && isPlatformDecoder(opts.decoder) ? platformDecodeArgs(opts.decoder) :
           accelerate && opts.decoder !== "cuda" ? VIDEOTOOLBOX_INPUT :
-          rowThreads ? ["-thread_type", "slice"] : shortAvc ? ["-threads", "8"] : [];
+          rowThreads ? ["-thread_type", "slice"] : shortAvc ? ["-threads", "8"] :
+          asset.hasAlpha && !proxy && !still ? await webmAlphaInput(await verifiedProbe(asset), opts.ffmpegPath, warn) : [];
         // Older imports lack a saved picture clock. Validate the current file once
         // before allowing header-only seeks for stills. Probe results follow file changes.
         if (opts.singleFrame && indexedPicture && !asset.previewClock && !proxy && hasIndexedAvc(asset)) {
@@ -1144,10 +1267,42 @@ async function writeFilterGraph(
         }
         const tf = resolveTransform(clip, warn);
         const smooth = usesCanvasStage(tf) && (!needsPerspectiveStage(tf) || await (perspectiveOk ??= canPerspective(opts.ffmpegPath)));
+        // Held pictures are a frame apart, so a clip that starts between two frames is drawn from the first it has. From its
+        // start they would all fall between two, where rounding skips and repeats them. A zoom and a ramp round only once.
+        const late = loose && !opts.singleFrame && !freeze && !ramped && !smooth ? Math.ceil((visible.pos - FRAME_SLACK) * fps - 1e-6) / fps - visible.pos : 0;
+        if (late > 1e-6 && late < visible.vis) {
+          visible = { ...visible, local0: visible.local0 + late, pos: visible.pos + late, vis: visible.vis - late };
+          visWin = mediaSourceWindow(clip, visible.local0, visible.vis);
+        }
         // Every still is read and decoded once and repeated in the graph. The image demuxer's own loop (`-loop 1`)
         // read and decoded the file again for every frame, to the same picture. A GIF, a HEIC or AVIF photo and a movie
         // holding one picture have no such loop anyway.
         const held = still;
+        // A copy names no more of its colour than its recording.
+        const probeRead = () => proxy ? probeMedia(proxy.file, { ffprobePath: opts.ffprobePath, signal: opts.signal })
+          .catch(() => { opts.signal?.throwIfAborted(); return undefined; }) : verifiedProbe(asset);
+        const read = !agreed || still || hdr ? undefined : await probeRead();
+        // A file can round the times of its pictures, and a read from the moment of one can then begin with the next. So it is
+        // read from a little before the first it needs to a little before the first it doesn't. So is a clip that was cut a
+        // hair after a picture, and one that plays at another speed: half a picture can be no whole tick of its file's clock,
+        // and what comes half way between two frames then went to the one before.
+        const beat = moving && !loose && !heldStatic && (steady || averaged) ? await beatOf(file, read ?? await probeRead(), own, opts) : undefined;
+        const onBeat = !!beat && (beat.rounded || own !== rate || justAfter || (speed !== 1 && !clock && !opts.singleFrame && !freeze));
+        if (onBeat) {
+          const [first, next] = pictures.map(n => pictureAt(n, rate, own, firstPicture)) as [number, number];
+          pictureSeek = first;
+          pictureDuration = next - first;
+        }
+        // An AVI's and an MXF's clock ticks once a picture, and so can that of a movie another app made. FFmpeg cuts times to
+        // whole ticks: a take between two frames played a picture ahead, and a read could lose its last picture. So such a
+        // file is read a tick further than its take, which has its own trim, and put on a clock as fine as an MP4's first.
+        const timeBase = still || freeze || opts.singleFrame || onBeat || clock ? undefined : (read ?? await probeRead())?.videoTimeBase;
+        const tick = parseRate(timeBase), coarse = tick * fps > COARSE_TICK;
+        // FFmpeg reads from the tick nearest to the cut. Where the take's length was counted from there, the picture after it
+        // came through, or its last one was lost. Half way between two, it is read from the one before, which is on screen.
+        // One that begins after the last picture is read from that, and counts from its cut.
+        const into = pictureSeek - firstPicture, inTicks = coarse && !loose && !pastEnd;
+        const lag = inTicks ? Math.ceil(into / tick - 0.5 - 1e-4) * tick - into : 0;
         const readDur = opts.singleFrame && (reversed || ramped)
           ? Math.max(0.2, 4 / (asset.fps || fps))
           : pictureDuration;
@@ -1158,9 +1313,43 @@ async function writeFilterGraph(
           });
           checkedGraphics.add(asset.id);
         }
-        const idx = held ? addInput(["-t", fnum(p.vis)], file)
-          : shared ? await open(file, shared.start / fps, (shared.end - shared.start) / fps)
-          : await open(proxy?.file ?? file, Math.max(0, pictureSeek - (proxy?.start ?? 0)), readDur);
+        // A photo saved before Scarlet read `still` is asked for its tiles here. An FFmpeg that can't join them stops with
+        // what to do, rather than drawing one of them.
+        const inTiles = asset.still ? asset.still.tiled : still && await photoTiles(file, opts.signal) !== undefined;
+        const photo = inTiles ? await probeAsset(asset) : undefined;
+        const tiles = photo?.tiles;
+        // FFmpeg joins a photo's tiles for one clip of an input and gives the next a single tile, so each clip opens its own.
+        const input = proxy?.file ?? file, inputSeek = Math.max(0, pictureSeek - (proxy?.start ?? 0));
+        const sharedFrom = !shared ? 0 : onBeat ? pictureAt(shared.start, rate, own, firstPicture) : shared.start / fps;
+        const early = !still && (loose || (asset.kind === "video" && NO_INDEX.test(input))) ? await onScreenSeek(input, inputSeek, opts) : undefined;
+        const idx = tiles !== undefined ? addInput([...TILES_INPUT, "-t", fnum(p.vis)], file, undefined, false)
+          : held ? addInput(["-t", fnum(p.vis)], file)
+          : shared ? await open(file, sharedFrom, (shared.end - shared.start) / fps)
+          : await open(input, early?.from ?? inputSeek + lag, readDur + (coarse ? tick : 0), !!early);
+        const unnamed = unnamedMatrix(read, asset);
+        // Then each goes to its place on the beat, and the clock back to a fine one. A read's length counts from its first
+        // picture, so one more could come through at its end, which a clip played backwards began with.
+        const opening = onBeat && !clock && !opts.singleFrame && !freeze ? [...(shared ? [] : [`trim=end=${fnum(readDur)}`]),
+          ...[1, 512].map(ticks => `settb=1/${fnum(ticks * exactRate(rate, fps), 12)}`)] : [];
+        let runsOut = false;
+        if (last !== undefined && !loose) opening.push(`tpad=stop_mode=clone:stop=${Math.ceil(PICTURE_EDGE * rate) + 2}`);
+        if (loose && early) {
+          // A held frame or a single picture is the one on screen, whatever comes next. The last picture shows for as
+          // long as the file has one, and a clip that outlasts it shows what is under it from there.
+          const one = opts.singleFrame || freeze, at = one ? pictureSeek : Math.max(visWin.start, missingStart);
+          const ticks = fps / (rampSlices ? Math.min(...rampSlices.map(s => s.speed)) : speed);
+          const left = showsUntil(asset, unsteady ?? (!proxy && NO_INDEX.test(file) ? await verifiedProbe(asset) : undefined)) - at;
+          runsOut = visWin.duration > left + 1e-6;
+          opening.push(...heldFrames(early.lead + at - (proxy?.start ?? 0) - inputSeek, one ? 0.001 : visWin.duration, one ? fps : ticks,
+            one ? (left < -1e-6 ? 0 : 1) : runsOut ? Math.max(0, Math.ceil(left * ticks - 1e-6)) : Math.ceil(visWin.duration * ticks - 1e-6) + 1, opensWithin(steady ? asset.fps! : declaredRate(unsteady!))));
+        } else if (early) opening.push(...fromMoment(early.lead, readDur));
+        // A steady take's first picture is held until the next, which keeps its own time and so stays with the sound. Later
+        // sections open on the next picture, up to a whole one early, so only whole ones are waited for.
+        const delay = loose || opts.singleFrame || freeze || firstPicture > PICTURE_EDGE ? 0 : Math.max(0, firstPicture - visWin.start);
+        const wait = Math.floor((delay + ROUNDED) * rate + 1e-4);
+        if (wait > 0) opening.push("setpts=PTS-STARTPTS", `tpad=start_mode=clone:start=${wait}`);
+        // The rest of that moment is no part of what it plays: with its length counted from its first picture, it ran on past its cut.
+        const rest = Math.max(0, delay - wait / rate);
         const firstLayer = stack === "[base]";
         const visibleCanvas = copyCanvas && stack === opaqueStack && !accelerate && !proxy && !still && !hdr && !logConversion &&
           !smooth && asset.width === W && asset.height === H && !motionsOf(clip.id).length && opaqueOriginal(clip, asset, track.effects)
@@ -1168,37 +1357,46 @@ async function writeFilterGraph(
         await videoForMedia(clip, idx, visible, {
           copyOpaque: visibleCanvas && opaqueCanvasSource(await verifiedProbe(asset), W, H) ? visibleCanvas : undefined,
           still,
+          tiles,
           cudaScale,
           clock,
-          sharedStart: shared ? pictureSeek - shared.start / fps : undefined,
+          sharedStart: shared ? pictureSeek - sharedFrom : undefined,
+          opening: coarse ? [`settb=${timeBase}/512`, ...opening] : opening,
           held,
           heldStatic,
+          short: (still || freeze) && stopsShort(p, fps, atCut),
           // A single frame already seeks to the picture shown at its time.
-          filled: !opts.singleFrame && fillsFrames(clip, asset, fps),
-          trimByEnd: !opts.singleFrame && !still && !freeze && !heldStatic && !reversed && !ramped && !shared && !clock &&
-            firstPicture === 0 && pictureSeek > 0 && pictureDuration > (asset.fps ? 1.5 / asset.fps : 0.08) &&
-            Math.abs(pictureSeek * (asset.fps || fps) - Math.round(pictureSeek * (asset.fps || fps))) > 1e-4,
-          // A preview copy is an MP4, on a fine clock whatever its original's.
-          countsFrames: !proxy && FRAME_CLOCKED.test(file),
+          filled: !opts.singleFrame && (loose || fillsFrames(clip, timed, fps)),
+          trimByEnd: !opts.singleFrame && !still && !freeze && !heldStatic && !shared && !clock && !pastEnd && !onBeat &&
+            pictureDuration > (asset.fps ? 1.5 / asset.fps : 0.08) && startsBetween(pictureSeek, firstPicture, asset.fps || fps),
+          // Cut on the picture after its last, in whole milliseconds, a take can end a hair after that one.
+          lag: rest + (inTicks ? lag + hair(0, 1 / tick) * tick : delay > 0 ? hair(0, rate) / rate : 0),
+          repeats: opts.singleFrame || heldStatic || runsOut ? 0 : heldPictures(clip, timed, visible, visWin, fps, clock, false, firstPicture),
           // A preview copy of an HDR file is SDR already. One of a Log file is as shot, as the file is.
           sourceHdr: sdrGraded ? undefined : hdr,
           sourceYuv: !hdr && !logConversion && pictureEffects.some(e => e.enabled !== false && e.type === "grade" && (e.params.mask || e.params.qualifier)) &&
-            (proxy ? !asset.hasAlpha : !!(await verifiedProbe(asset))?.pixFmt?.startsWith("yuv")),
+            !asset.hasAlpha && (!!proxy || /^yuv(?!a)\w+$/.exec((await verifiedProbe(asset))?.pixFmt ?? "")?.[0]),
           toneMap: [
+            // FFmpeg takes both for BT.601. After the label, the scale keeps a conversion to RGB behind it. A small picture
+            // is converted here: the rounding of FFmpeg's quicker way darkens greys, and this one costs nothing at its size.
+            ...(unnamed === "bt709" ? ["setparams=colorspace=bt709", "scale=iw:ih"]
+              : unnamed ? ["scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_int"] : []),
+            // FFmpeg 8 takes a palette to BT.601 whatever it is asked for. From RGB it does as it is asked.
+            ...(agreed && (still ? await hasPalette(file, opts) : read?.pixFmt === "pal8") ? ["format=rgba"] : []),
             ...yuvInputFilters(!proxy && (color?.bitDepth === 12 || (logConversionOf(color) ?? logConversion)?.curve === "logc3")
               ? await verifiedProbe(asset) : undefined, true),
             ...(proxy || (hdrOutput && !sdrGraded) ? [] : await toneMapFor(hdr, color?.sdrLook)), ...logConversionFilters(logConversion),
           ],
           tf,
           smooth,
-          source: { width: asset.width, height: asset.height, hasAlpha: asset.hasAlpha, sar: smooth && !still ? sampleAspectRatio(await verifiedProbe(asset)) : 1 },
+          source: { width: photo?.width ?? asset.width, height: photo?.height ?? asset.height, hasAlpha: asset.hasAlpha, sar: smooth && !still ? sampleAspectRatio(await verifiedProbe(asset)) : 1 },
           // A single frame has no frames to share a mask with. Audio, disabled, and opaque-preserving video effects keep alpha fixed.
           opaque: !opts.singleFrame && asset.hasAlpha === false && !hasAlphaVaryingEffect(pictureEffects, false),
           effects: pictureEffects,
           sourceWindow: visWin,
           rampSlices,
         });
-        if (opts.directPicture && opts.pictureOnly && !opts.pictureFilter && !opts.singleFrame && firstLayer && !shared && !proxy && !still && !logConversion && !motionsOf(clip.id).length &&
+        if (opts.directPicture && opts.pictureOnly && !opts.pictureFilter && !opts.singleFrame && firstLayer && !shared && !proxy && !still && !opening.length && !logConversion && unnamed !== "bt601" && !motionsOf(clip.id).length &&
             directExportPicture(clip, visible, asset, await verifiedProbe(asset), W, H, fps, D, track.effects)) {
           directPicture = { file, start: pictureSeek, frames: Math.round(D * fps) };
         }
@@ -1212,43 +1410,44 @@ async function writeFilterGraph(
         // An effect that plays the sound late reads that much more of it (`audioForMedia`), so the input runs on too.
         const late = audioEffectDelay(clipEffects);
         const context = clipSoundContext(heard, clipEffects, SR);
-        const audio = context ? { ...heard, local0: Math.max(0, heard.local0 - context.before / SR),
-          vis: heard.vis + (context.before + context.after) / SR } : heard;
+        const audio = withSoundContext(heard, context, SR);
         const sound = context ? mediaSourceWindow(clip, audio.local0, audio.vis) : audioWindow;
-        const audioRampSlices = ramped ? speedRampSlices(clip, audio.local0, audio.vis) : undefined;
+        const stretched = opts.audioJoined && isStretchedPart(clip, heard, opts.audioJoined, SR, opts.sectionClock) ? stretchedReads(clip, audio, late, SR) : undefined;
+        const audioRampSlices = ramped && !stretched ? speedRampSlices(clip, audio.local0, audio.vis) : undefined;
         const endSpeed = ramped ? speedAt(clip, audio.local0 + audio.vis) : speed;
         const lateSrc = late * endSpeed;
         const sample = sourceSampleOverride(clip, audio, SR, !!opts.sectionClock);
         // Use the same microsecond value for the input seek and the relative trim after any preroll.
         const audioSeek = reversed ? Math.max(0, sound.start - lateSrc) : sample === undefined ? Number(fnum(sound.start)) : sample / SR;
         const audioTrack = resolveAudioTrack(selectedTrack, streamCount);
-        const input = await planAudioSeek(file, audioTrack, audioSeek, firstPicture,
-          { sampleRate: SR, ffprobePath: opts.ffprobePath, signal: opts.signal });
         const readAudioDur = reversed
           ? sound.end - audioSeek
           : ramped
             ? sound.duration + lateSrc
             : (audio.vis + late) * speed;
-        // The graph trims the exact source span after restoring the clock and resampling.
-        const inputDuration = readAudioDur + (audioSeek - input.start) + (input.readAhead ?? 0);
-        const index = await open(file, input.start, inputDuration);
-        // Add stream-specific flags to the shared input so a matching picture still reads it just once.
-        for (const stream of input.pcmStreams ?? []) {
-          const flag = `-flags2:a:${stream}`;
-          if (!inputArgs[index]!.includes(flag)) inputArgs[index]!.unshift(flag, "+skip_manual");
+        const reads: SoundRead[] = [];
+        for (const { start, duration } of stretched?.reads ?? [{ start: audioSeek, duration: readAudioDur }]) {
+          const input = await planAudioSeek(file, audioTrack, start, firstPicture,
+            { sampleRate: SR, ffprobePath: opts.ffprobePath, signal: opts.signal });
+          // The graph trims the exact source span after restoring the clock and resampling.
+          const index = await open(file, input.start, duration + (start - input.start) + (input.readAhead ?? 0));
+          // Add stream-specific flags to the shared input so a matching picture still reads it just once.
+          for (const stream of input.pcmStreams ?? []) {
+            const flag = `-flags2:a:${stream}`;
+            if (!inputArgs[index]!.includes(flag)) inputArgs[index]!.unshift(flag, "+skip_manual");
+          }
+          reads.push({ index, skip: input.skip, filters: input.filters, duration });
         }
         audioForMedia(
           clip,
-          index,
+          reads,
           audio,
-          input.skip,
           audioTrack,
-          input.filters,
           selectedTrack !== undefined,
           clipEffects,
-          readAudioDur,
           context && { skip: context.before, samples: Math.round(heard.vis * SR) },
           audioRampSlices,
+          stretched,
         );
       }
     }
@@ -1258,8 +1457,8 @@ async function writeFilterGraph(
       const trackOverlays: TransitionMotion[] = [];
       for (const clip of track.clips) {
         if (clip.enabled === false) continue;
+        // Both sides of a join name it, since a section that ends there has only the picture before it.
         for (const m of motionsOf(clip.id)) {
-          if (m.role !== "in") continue;
           if (m.type !== "light" && m.type !== "burn" && !(m.type === "pack" && (m.packMode === "alpha" || m.packMode === "screen"))) continue;
           const k = `${m.type}:${fnum(m.start)}:${fnum(m.end)}:${m.packId ?? ""}:${m.packMode ?? ""}`;
           if (seenJoins.has(k)) continue;
@@ -1276,7 +1475,7 @@ async function writeFilterGraph(
             if (streamLbl) packStreams.set(m, { label: streamLbl, mode: m.packMode });
           }
         }
-        stack = applyJoinOverlays(stack, trackOverlays, W, H, label, lines, m => packStreams.get(m));
+        stack = applyJoinOverlays(stack, trackOverlays, W, H, label, lines, m => packStreams.get(m), !!hdrOutput, named);
       }
     }
   }
@@ -1333,10 +1532,16 @@ async function writeFilterGraph(
           const maskLbl = label("gk");
           const pillLbl = label("gp");
           const outLbl = label("s");
-          const enable = `between(t,${fnum(blur.start - FRAME_SLACK)},${fnum(blur.end - FRAME_SLACK)})`;
+          const during = (span: { start: number; end: number }) => `between(t,${fnum(span.start - FRAME_SLACK)},${fnum(span.end - FRAME_SLACK)})`;
+          const enable = during(blur);
+          // A caption that comes and goes takes its glass along: a mask for each of its frames, as opaque as it is then.
+          // On the glass itself, `colorchannelmixer` would change its colours and `lut` takes half a megabyte a step.
+          const first = Math.floor(blur.start * fps), last = Math.ceil((blur.end - FRAME_SLACK) * fps) - 1;
+          const fades = blur.fades.length ? [`loop=${last - first}:1,setpts=PTS+${first}`,
+            ...blur.fades.map(fade => `colorchannelmixer=aa=${fnum(fade.opacity)}:enable='${during(fade)}'`), ""].join(",") : "";
           lines.push(`${stack}split=2${mainLbl}${srcLbl}`);
           lines.push(`${srcLbl}format=rgba,crop=${blur.box.width}:${blur.box.height}:${blur.box.x}:${blur.box.y},gblur=sigma=${fnum(blur.sigma)}:steps=2:enable='${enable}'${blurLbl}`);
-          lines.push(`[${maskIdx}:v]format=rgba,alphaextract${maskLbl}`);
+          lines.push(`[${maskIdx}:v]format=rgba,${fades}alphaextract${maskLbl}`);
           lines.push(`${blurLbl}${maskLbl}alphamerge${pillLbl}`);
           lines.push(`${mainLbl}${pillLbl}overlay=x=${blur.box.x}:y=${blur.box.y}:eof_action=pass:enable='${enable}'${overlayFormat}${outLbl}`);
           stack = outLbl;
@@ -1381,8 +1586,9 @@ async function writeFilterGraph(
 
   const videoLabel = opts.singleFrame && Number.isSafeInteger(opts.singleFrameIndex) ? `[vout${opts.singleFrameIndex}]` : "[vout]";
   if (!opts.audioOnly) {
-    // The canvas supplies the final stream's tags. Restore the transfer and primaries lost when overlaying on black.
-    const output = hdrOutput ? "format=yuv420p10le," + hdrTags : hasHdrSource
+    // The canvas supplies the final stream's tags. Add the transfer and primaries it doesn't have: without them a
+    // Chromium player takes a picture of fewer than 720 lines for BT.601, whatever matrix it names.
+    const output = hdrOutput ? "format=yuv420p10le," + hdrTags : named || hasHdrSource
       ? "format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709" : "format=yuv420p";
     lines.push(`${stack}trim=duration=${fnum(D)},setpts=PTS-STARTPTS,${output}${opts.pictureFilter ? "," + opts.pictureFilter : ""}${videoLabel}`);
   }

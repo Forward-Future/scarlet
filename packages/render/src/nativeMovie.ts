@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { Project, Timeline, TimeRange } from "@scarlet/timeline";
-import { fnum, logReason, logRender, runFfmpeg, settsClock } from "./exec.js";
+import { agreesColor, fnum, logReason, logRender, runFfmpeg, settsClock } from "./exec.js";
 import { nativeFrameBinary, renderFramePlan, UnsupportedPicture } from "./nativeFrames.js";
 import { nativePlan, type NativeRequest } from "./nativePlan.js";
 import type { RenderOptions, RenderResult } from "./render.js";
@@ -213,10 +213,14 @@ export async function nativeMovie(project: Project, timeline: Timeline, range: T
     // individual MP4 writers when that conversion could lose a clock tick.
     const continuous = batch && opts.cacheIntermediate && avc && avc.scale <= 1_000_000 &&
       pieces.every(part => dirname(resolve(part.output)) === dirname(resolve(output)));
+    // The hardware names the matrix alone. Write the rest in the pictures and in the file, where FFmpeg's sections have it too.
+    const named = !hdr && await agreesColor(opts.ffmpegPath);
     const encode = clock ? [
       "-y", "-f", hevc ? "hevc" : "h264", "-framerate", fnum(fps), "-i", "pipe:0", "-an", "-c:v", "copy",
       ...(hdr ? ["-tag:v", "hvc1"] : []),
-      "-bsf:v", (hdr ? hdr.metadata + "," : "") + "setts=ts=N*" + clock.ticks + ":duration=" + clock.ticks + ":time_base=1/" + clock.scale + prescale,
+      "-bsf:v", (hdr ? hdr.metadata + "," : "") + "setts=ts=N*" + clock.ticks + ":duration=" + clock.ticks + ":time_base=1/" + clock.scale + prescale +
+        (named ? ",h264_metadata=colour_primaries=1:transfer_characteristics=1" : ""),
+      ...(named ? ["-color_primaries", "bt709", "-color_trc", "bt709"] : []),
       ...(continuous ? ["-f", "segment", "-segment_format", "mp4",
         "-segment_format_options", "video_track_timescale=" + clock.scale,
         "-segment_frames", ends.slice(0, -1).join(","), "-reset_timestamps", "1"]
@@ -225,7 +229,7 @@ export async function nativeMovie(project: Project, timeline: Timeline, range: T
     ] : [
       "-y", "-f", "rawvideo", "-pix_fmt", "nv12", "-video_size", size.width + "x" + size.height,
       "-framerate", fnum(fps), "-i", "pipe:0", "-an",
-      "-vf", "setparams=range=tv:colorspace=bt709", ...outputArgs,
+      "-vf", "setparams=range=tv:colorspace=bt709" + (named ? ":color_primaries=bt709:color_trc=bt709" : ""), ...outputArgs,
     ];
     const inputPicture = gradedPicture && { ffmpegPath: opts.ffmpegPath, args: [
       ...gradedPicture, "-an", "-r", fnum(fps), "-c:v", "rawvideo", "-threads", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1",

@@ -13,7 +13,7 @@ import { cutSummary, isPublishedCall, newId, type Author, type Change, type Note
 import { editsVideo, openDialogueReview, PENDING_STATES, sameRun } from "./taskQueue.js";
 import { waitingCalls } from "./passCalls.js";
 import { brollSectionForEdit, continuousBrollSections, stretchesContiguous } from "./brollSections.js";
-import { finishReview, matchesEdit, threadEditList, type EditRef, type ProjectFiles } from "./threadEdits.js";
+import { finishReview, isRejectRequest, matchesEdit, threadEditList, type EditRef, type ProjectFiles } from "./threadEdits.js";
 import { threadTimelineSteps, type ReviewVersionLink } from "./threadTimeline.js";
 
 export type ThreadStatus = "needs_you" | "working" | "done" | "closed";
@@ -231,7 +231,10 @@ export function buildThreads(d: Source): Thread[] {
   }
   // A later version of a flagged edit, revised or undone from the request that made it, comes too: the request that
   // raised the doubt lists the edit as it is now. Oldest first, so each version follows the one it replaces.
-  const byAge = changes.toSorted((x, y) => ts(x.createdAt) - ts(y.createdAt));
+  // A rejection is no version to ask about: only the request it was rejected from lists it, as rejected.
+  const rejections = new Set(tasks.filter(isRejectRequest).map(t => t.id));
+  const byAge = changes.filter(c => !c.rejects && !(c.taskId && rejections.has(c.taskId)))
+    .sort((x, y) => ts(x.createdAt) - ts(y.createdAt));
   for (const thread of threads) {
     const flagged = thread.flagged;
     if (!flagged) continue;
@@ -445,7 +448,8 @@ export function* reviewDecisionSteps(
   let count = 0;
 
   for (const thread of buildThreads(scoped)) {
-    if (thread.question) count++;
+    // Requests about different edits of one conversation work at once, so several can wait on an answer. `question` is the first.
+    count += thread.tasks.filter(t => t.state === "waiting_for_user" && !!t.question).length;
     const pass = thread.changes.findLast(c => openDialogueReview(c, scoped.tasks));
     const calls = pass ? waitingCalls(pass, scoped) : 0;
     if (calls) count += calls;

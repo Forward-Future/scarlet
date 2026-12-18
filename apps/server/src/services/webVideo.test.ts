@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +8,7 @@ import { createProject, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { DOWNLOADERS } from "./videoDownloader.js";
-import { aboutWebVideo, captionLines, captionTrack, webVideoCaptions } from "./webVideo.js";
+import { aboutWebVideo, captionLines, captionTrack, searchWebVideos, webVideoCaptions } from "./webVideo.js";
 
 let directory: string;
 let workspace: ScarletApp;
@@ -18,7 +19,8 @@ let project: Project;
  * for a part a test picture of the length asked, drawn by ffmpeg. Every call's arguments go to calls.jsonl.
  */
 const STAND_IN = `#!/usr/bin/env node
-const { appendFileSync, writeFileSync, readFileSync } = require("node:fs");
+const { appendFileSync, chmodSync, writeFileSync, readFileSync } = require("node:fs");
+const { dirname } = require("node:path");
 const { execFileSync } = require("node:child_process");
 const args = process.argv.slice(2);
 appendFileSync(process.env.CALLS, JSON.stringify(args) + "\\n");
@@ -54,8 +56,39 @@ if (args.includes("--flat-playlist") && args.includes("-J")) {
     ...Array.from({ length: 2000 }, (_, i) => ({ tStartMs: 5000 + i * 1000, segs: [{ utf8: "running a task, line " + i }] }))] }));
 } else if (args.includes("--download-sections")) {
   const [, from, to] = /^\\*([\\d.]+)-([\\d.]+)$/.exec(after("--download-sections"));
-  execFileSync(process.env.FFMPEG, ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10", "-t", String(to - from), "-pix_fmt", "yuv420p",
+  if (from === "80") {
+    writeFileSync(after("-o").replace("%(ext)s", "mp4.part"), "");
+    for (const file of [after("-o"), after("--load-info-json")]) chmodSync(dirname(file), 0o555);
+    console.error("ERROR: unable to download video data: HTTP Error 403: Forbidden"); process.exit(1);
+  }
+  // One part is HD, all of one colour, and doesn't name the standard its colour is kept in.
+  const picture = from === "60" ? ["color=c=0x45CC2B:size=1280x720:rate=10,format=gbrp,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=unknown:colorspace=unknown"]
+    : ["testsrc=size=320x180:rate=10"];
+  execFileSync(process.env.FFMPEG, ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", ...picture, "-t", String(to - from), "-pix_fmt", "yuv420p",
     after("-o").replace("%(ext)s", "mp4")]);
+}
+`;
+
+/**
+ * yt-dlp as it comes packed: the file that is started unpacks the program into the temp folder, runs it, passes on the
+ * signals it can catch and takes the folder away once the program ends. This one never finishes: the program works on,
+ * deaf to interrupts where HOLDS is "interrupted", or the file is still unpacking it where HOLDS is "unpacking".
+ */
+const PACKED = `#!/usr/bin/env node
+const { spawn } = require("node:child_process");
+const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+const holds = () => { setInterval(() => {}, 1000); writeFileSync(process.env.CALLS, process.pid + "\\n"); };
+if (process.env.UNPACKED) {
+  if (process.env.HOLDS === "interrupted") process.on("SIGINT", () => {});
+  holds();
+} else {
+  const folder = mkdtempSync(join(tmpdir(), "_MEI"));
+  if (process.env.HOLDS === "unpacking") return holds();
+  const program = spawn(process.execPath, [__filename], { stdio: "inherit", env: { ...process.env, UNPACKED: folder } });
+  for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => program.kill(signal));
+  program.on("exit", () => { rmSync(folder, { recursive: true, force: true }); process.exit(1); });
 }
 `;
 
@@ -163,6 +196,64 @@ describe("videos from the web", () => {
     expect(waiting()).toBe(before);
   });
 
+  it.skipIf(process.platform === "win32" || !!process.env.SCARLET_TEST_WEB_VIDEO)("shows an HD part in its own colours when its file names none", async () => {
+    const { part } = await (await api("POST", `/projects/${project.id}/web-videos`, { url: "https://example.com/watch?v=agents", from: 60, to: 61 })).json() as { part: { poster: string } };
+    const poster = join(directory, "poster.jpg");
+    writeFileSync(poster, Buffer.from(part.poster, "base64"));
+    const pixel = [...execFileSync(resolveFfmpeg(), ["-v", "error", "-i", poster, "-vf", "crop=16:16,scale=1:1:flags=area,format=rgb24", "-f", "rawvideo", "-"])];
+    expect(Math.max(...[0x45, 0xcc, 0x2b].map((v, i) => Math.abs(v - pixel[i]!))), pixel.join()).toBeLessThanOrEqual(6);
+  });
+
+  it.skipIf(process.platform === "win32" || !!process.env.SCARLET_TEST_WEB_VIDEO)("says why a part failed, and carries on, when its folders can't be removed", async () => {
+    const folders = () => readdirSync(tmpdir()).filter(name => name.startsWith("scarlet-web-video-"));
+    const before = new Set(folders());
+    const uncaught = vi.fn();
+    process.on("unhandledRejection", uncaught);
+    try {
+      const res = await api("POST", `/projects/${project.id}/web-videos`, { url: "https://example.com/watch?v=agents", from: 80, to: 82 });
+      expect([res.status, (await res.json() as { error: { message: string } }).error.message]).toEqual([502, "Couldn't download that part: unable to download video data: HTTP Error 403: Forbidden"]);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(uncaught).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", uncaught);
+      for (const name of folders().filter(name => !before.has(name))) {
+        chmodSync(join(tmpdir(), name), 0o755);
+        rmSync(join(tmpdir(), name), { recursive: true, force: true });
+      }
+    }
+  });
+
+  // A scanner or a sync client can hold a file as Scarlet removes it, which Windows refuses.
+  it.skipIf(process.platform === "win32" || !!process.env.SCARLET_TEST_WEB_VIDEO)("hands a part over, and lets one nobody came for go, when its folder can't be removed", async () => {
+    const waiting = () => readdirSync(tmpdir()).filter(name => name.startsWith("scarlet-web-video-part-"));
+    const uncaught = vi.fn();
+    const held: string[] = [];
+    process.on("unhandledRejection", uncaught);
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const save = async () => {
+      const before = new Set(waiting());
+      const { part } = await (await api("POST", `/projects/${project.id}/web-videos`, { url: "https://example.com/watch?v=agents", from: 1, to: 2 })).json() as { part: { id: string; size: number } };
+      const folder = join(tmpdir(), waiting().find(name => !before.has(name))!);
+      chmodSync(folder, 0o555);
+      held.push(folder);
+      return part;
+    };
+    try {
+      const [read, left] = [await save(), await save()];
+      const file = await api("GET", `/projects/${project.id}/web-videos/${read.id}`);
+      expect([file.status, (await file.arrayBuffer()).byteLength]).toEqual([200, read.size]);
+      await vi.advanceTimersByTimeAsync(31 * 60_000);
+      vi.useRealTimers();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect((await api("GET", `/projects/${project.id}/web-videos/${left.id}`)).status).toBe(404);
+      expect(uncaught).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      process.off("unhandledRejection", uncaught);
+      for (const folder of held) { chmodSync(folder, 0o755); rmSync(folder, { recursive: true, force: true }); }
+    }
+  });
+
   it.skipIf(process.platform === "win32" || !!process.env.SCARLET_TEST_WEB_VIDEO)("refuses what it can't use and says why in the site's words", async () => {
     const said = async (body: Record<string, unknown>) => {
       const res = await api("POST", `/projects/${project.id}/web-videos`, body);
@@ -217,6 +308,31 @@ describe("videos from the web", () => {
     quitter.abort();
     await expect(first).rejects.toThrow();
     expect((await second)?.text.split("\n")[0]).toBe("1.2 Here is the agent");
+  });
+
+  it.skipIf(process.platform === "win32" || !!process.env.SCARLET_TEST_WEB_VIDEO).each([
+    ["while it works", ""], ["when an interrupt doesn't end it", "interrupted"], ["while it is still unpacking", "unpacking"],
+  ])("ends yt-dlp and what it started %s, and leaves nothing on the disk", async (_when, HOLDS) => {
+    const packed = join(directory, "yt-dlp-packed"), temp = join(directory, "temp"), running = join(directory, "running");
+    writeFileSync(packed, PACKED);
+    chmodSync(packed, 0o755);
+    mkdirSync(temp);
+    vi.stubEnv("TMPDIR", temp);
+    Object.assign(workspace.ctx.options.env!, { YT_DLP_PATH: packed, CALLS: running, HOLDS });
+    const stop = new AbortController();
+    const search = searchWebVideos(workspace.ctx, { query: "harbour at dawn" }, stop.signal).then(() => "answered", () => "stopped");
+    await vi.waitFor(() => expect(readFileSync(running, "utf8")).toMatch(/\n$/), { timeout: 20_000 });
+    const pid = Number(readFileSync(running, "utf8"));
+    const runs = () => { try { return process.kill(pid, 0); } catch { return false; } };
+    try {
+      stop.abort();
+      const call = await Promise.race([search, new Promise(resolve => setTimeout(resolve, 10_000, "still waiting"))]);
+      expect({ call, runs: runs(), left: readdirSync(temp) }).toEqual({ call: "stopped", runs: false, left: [] });
+    } finally {
+      vi.unstubAllEnvs();
+      if (runs()) process.kill(pid, "SIGKILL");
+      await search;
+    }
   });
 
   it.skipIf(process.platform === "win32" || !!process.env.SCARLET_TEST_WEB_VIDEO)("reads several videos at once when ffmpeg goes by another name", async () => {

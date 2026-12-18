@@ -86,9 +86,11 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
         const [framed, cuts] = await Promise.all([framedOn(null, tl, smallTextUnder),
           getPerception().cutsOn(tl, project, { wait: 10 }).catch(without("where the recordings cut", undefined))]);
         const brief = briefPictures(tl, project.media, project.settings, BRIEF_PICTURE_SECONDS, cuts?.cuts);
-        const returns = returnFramings(tl, project.media, project.settings, { windowSeconds: returnFramingUnder, existingBrief: brief });
+        // A stretch no frame shows is nothing to report, as a brief picture or as anything else.
+        const known = briefPictures(tl, project.media, project.settings, BRIEF_PICTURE_SECONDS, cuts?.cuts, true);
+        const returns = returnFramings(tl, project.media, project.settings, { windowSeconds: returnFramingUnder, existingBrief: known });
         const motions = cameraMotions(tl, project.media, project.settings);
-        const graphicEnds = graphicEndsBeforeCut(tl, project.media, project.settings, brief);
+        const graphicEnds = graphicEndsBeforeCut(tl, project.media, project.settings, known);
         const graphicReturnHolds = graphicHoldsDuringReturn(tl, project.media, project.settings);
         const unread = [...new Set([...framed.unread, ...cuts?.unread ?? []])];
         return { version: tl.version, findings: pictureFindings(tl, brief, framed.framed, framed.words, returns, graphicEnds, graphicReturnHolds, motions), ...(unread.length && { unread }) };

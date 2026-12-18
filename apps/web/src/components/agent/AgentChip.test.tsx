@@ -875,6 +875,29 @@ it("reflects each selected model's actual available efforts and speeds in the tu
   }
 });
 
+it("saves the effort the slider is let go on, also after a drag away and back to where it began", async () => {
+  const host = modelHost(["gpt-6.1-sol"]);
+  const levels = ["low", "medium", "high"];
+  host.agents[0]!.modelOptions = { "gpt-6.1-sol": { efforts: levels.map(id => ({ id })), speeds: [] } };
+  const { container, root } = setupModelRefresh(host);
+  document.body.append(container);
+  onTestFinished(() => container.remove());
+  await act(async () => root.render(<MemoryRouter><AgentChip /></MemoryRouter>));
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!.click());
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label^="Tune"]')!.click());
+  const track = container.querySelector<HTMLElement>('[role="radiogroup"][aria-label="Effort"] > div')!;
+  vi.spyOn(track, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 226, 22));
+  const at = (type: string, target: EventTarget, level: string) => act(async () => {
+    target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 1, clientX: 13 + levels.indexOf(level) * 100 }));
+  });
+  await at("pointerdown", track, "high");
+  await at("pointermove", window, "low");
+  expect(useUiStore.getState().agent?.effort).toBe("low");
+  await at("pointermove", window, "high");
+  await at("pointerup", window, "high");
+  expect(useUiStore.getState().agent?.effort).toBe("high");
+});
+
 it("keeps keyboard focus on the dock's button while the tuning drawer opens and folds", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const oldHosts = useHostsStore.getState();

@@ -155,7 +155,12 @@ function send(preview: IndexedPreview, request: Request, signal: AbortSignal, re
   };
   return new Response(new ReadableStream<Uint8Array>({
     start(controller) {
-      abort = () => { finish(); controller.error(signal.reason); };
+      abort = () => {
+        finish();
+        // A player that leaves ends the page. The web server would print a failure.
+        if (request.signal.aborted) controller.close();
+        else controller.error(signal.reason);
+      };
       signal.addEventListener("abort", abort, { once: true });
       controller.enqueue(init.slice());
     },

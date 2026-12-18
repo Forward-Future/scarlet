@@ -1,6 +1,6 @@
 import type { TimeRange } from "./schemaBase.js";
 import type { MediaClip, Timeline, Track } from "./timelineSchema.js";
-import { clipDuration, mainFootage } from "./time.js";
+import { clipDuration, mainFootage, onFrame } from "./time.js";
 
 /** Footage shorter than this between two cuts plays as a flash, not as something seen or heard: about three frames. */
 export const CUT_SLIVER_SECONDS = 0.1;
@@ -147,4 +147,19 @@ export function snapRangeToCutJoins(
   }
 
   return { range: { start, end }, snapped };
+}
+
+/**
+ * A removal of `range` as `aligned` puts it on frames, except that an edge on a join, or rounded inward past one, is on
+ * that join. A join can sit between two frames, as a first cut lays its pieces end to end, and what was left between it
+ * and the frame played as a flash of the piece taken out. A join only a rounding off a frame is that frame, which keeps
+ * later clips on theirs.
+ */
+export function stopAtCutJoins(range: TimeRange, aligned: TimeRange, joins: readonly number[], fps: number): TimeRange {
+  const start = joins.find(j => j >= range.start - 1e-6 && j < Math.max(aligned.start, range.start + 1e-6));
+  const end = joins.findLast(j => j <= range.end + 1e-6 && j > Math.min(aligned.end, range.end - 1e-6));
+  return {
+    start: start === undefined ? aligned.start : onFrame(start, fps, 1e-4),
+    end: end === undefined ? aligned.end : onFrame(end, fps, 1e-4),
+  };
 }

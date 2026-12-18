@@ -72,7 +72,11 @@ const LAST: readonly Rule[] = [
     /network|connection (?:refused|reset|closed|error|lost|timed out)|could(?:n['’]t| not) (?:connect|reach)|failed to connect/,
     /stream disconnected|error sending request|\bdns\b|tls handshake|certificate|\boffline\b|internet connection/,
   ].map(re => re.source).join("|"), "i")],
-  ["provider_error", /overloaded|high traffic|internal server error|service unavailable|bad gateway|(?:gateway|request) time-?out|\bapi error\b|\b(?:408|500|502|503|504|529)\b/i],
+  ["provider_error", new RegExp([
+    /overloaded|high traffic|internal server error|service unavailable|bad gateway|(?:gateway|request) time-?out|\bapi error\b|\b(?:408|500|502|503|504|529)\b/,
+    // Codex's messages open with these. Further in, the words can be a title's or a request's.
+    /^selected model is at capacity|^we['’]re currently experiencing high demand/,
+  ].map(re => re.source).join("|"), "i")],
   ["crashed", new RegExp([
     /exited with (?:code|signal)|exit code|exited unexpectedly|ended without|ended with stopreason|returned no result/,
     /\bkilled\b|\bsignal\b|SIG(?:KILL|SEGV|ABRT|TERM|BUS|ILL)\b|panick?ed|crash|stopped (?:taking input|before it answered)|device lost/,

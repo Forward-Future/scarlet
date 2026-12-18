@@ -60,6 +60,28 @@ it("keeps overlapping words whose midpoints land inside a retimed clip", () => {
   expect(row?.label).toBe("Cut “long answer”");
 });
 
+it("names a cut by the words that play there when its clip changes speed", () => {
+  // The recording's first two seconds at 1x, then 2x: its third second plays from 2 to 2.5 s, and its fourth to 3 s.
+  const faster = { tracks: [{ kind: "video", clips: [{ kind: "media", enabled: true, mediaId: "m1", sourceIn: 0, sourceOut: 6, timelineIn: 0,
+    speedKeyframes: [{ time: 0, speed: 1, ease: "hold" }, { time: 2, speed: 2, ease: "hold" }] }] }] } as unknown as Timeline;
+  expect(nameCutRowsByWords(ctx, "prj_faster", [edit("Cut", 2.5, 3.5)], () => faster)[0]!.label).toBe("Cut “is fast and it”");
+});
+
+it("names a cut by what is heard there: not by silent B-roll laid over it, and a clip played backwards by the words it plays", () => {
+  const tour = { ...transcript, id: "tour", segments: [{ start: 0, end: 6, text: "",
+    words: "welcome to the old studio tour with bob and his lamp".split(" ").map((text, i) => ({ text, start: i / 2 + 0.1, end: i / 2 + 0.5 })) }] };
+  const live = { ...ctx, repos: { projects: { listMedia: () => [{ id: "m1", transcriptId: "tr_1" }, { id: "roll", transcriptId: "tour" }] },
+    transcripts: { get: (id: string) => id === "tour" ? tour : transcript } } } as unknown as Ctx;
+  const talk = before.tracks[0]!;
+  const roll = (clip: object, track: object = {}) => ({ tracks: [talk, { kind: "video", clips: [{ ...talk.clips[0]!, mediaId: "roll", sourceOut: 6, ...clip }], ...track }] }) as unknown as Timeline;
+  const named = (timeline: Timeline, project: string) => nameCutRowsByWords(live, project, [edit("Cut", 0.95, 2.4), edit("Shortened a pause", 1.95, 2)], () => timeline).map(e => e.label);
+  expect(named(roll({ volume: 0 }), "prj_silent_clip")).toEqual(["Cut “the model the”", "Shortened the pause after “the model”"]);
+  expect(named(roll({ volume: 1 }, { muted: true }), "prj_muted_track")).toEqual(["Cut “the model the”", "Shortened the pause after “the model”"]);
+  expect(named(roll({ freezeFrame: true }), "prj_held")).toEqual(["Cut “the model the”", "Shortened the pause after “the model”"]);
+  const backwards = { tracks: [{ ...talk, clips: [{ ...talk.clips[0]!, sourceOut: 6, reverse: true }] }] } as unknown as Timeline;
+  expect(named(backwards, "prj_backwards")).toEqual(["Cut “it and fast”", "Shortened the pause after “it and”"]);
+});
+
 it("names a cut by the transcript's words as they are now, once a transcript still being aligned has its words placed", async () => {
   const directory = mkdtempSync(join(tmpdir(), "scarlet-cut-rows-"));
   const workspace = createApp({ dataDir: directory, skillsSeedDir: join(directory, "empty-seed"), env: {}, log: () => {} });

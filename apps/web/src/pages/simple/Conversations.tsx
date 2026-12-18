@@ -7,6 +7,7 @@ import { useUiStore } from "../../stores/ui";
 import { Icon } from "../../components/ui/primitives";
 import { createdMixesForRun, createdMixKey, createdMixSummary, type CreatedMixContext, type ResolvedCreatedMix } from "../../lib/createdMixes";
 import { clock, parseTimestamp } from "../../lib/format";
+import { isComposing } from "../../lib/hotkeys";
 import { isDialoguePass, waitsToPlay } from "../../lib/passCalls";
 import { aboutOne, aimOf, requestRoots, threadRuns, type Run } from "../../lib/requestRuns";
 import { originalReviewRef } from "../../lib/editReviews";
@@ -130,6 +131,13 @@ function targetsRow(thread: Thread, row: UnifiedRailRow, edits: ReturnType<typeo
   return !!target?.edit || (!!cut && target?.changeId === cut.changeId && target.call === cut.index);
 }
 
+/**
+ * A request about one cut or edit is that row while the row says Scarlet is on it. The edit can leave the video
+ * meanwhile, and a rejected edit or a call decided earlier only has a row in Done.
+ */
+const hasRow = (thread: Thread, task: Task, rows: readonly UnifiedRailRow[]) => rows.some(row => row.threadIds.includes(thread.id)
+  && (row.workingTaskIds?.includes(task.id) || (row.pending && targetsRow(thread, row, rowEdits(thread, row), task.context))));
+
 function rowChanges(row: UnifiedRailRow, edits: ReturnType<typeof rowEdits>) {
   const ids = edits.flatMap(e => [e, ...e.previous, ...e.joined ?? []].map(ref => ref.changeId));
   if (row.conversationCut) ids.push(row.conversationCut.changeId);
@@ -185,9 +193,12 @@ export function rowConversation(thread: Thread, row: UnifiedRailRow, questions: 
   return { row, edit, edits, taskIds, originalIds, draft: draft ?? rowDraft(thread, row, edits), thread: { ...thread, tasks, question, title } };
 }
 
+const aboutEdit = (row: UnifiedRailRow) => !!(row.members.length || row.editRef || row.conversationCut);
+
 // Select the draft once on opening. An unsent revision in the edit card belongs
 // to this conversation only when it points at this particular edit or cut.
-function draftForRow(projectId: string, thread: Thread, row: UnifiedRailRow) {
+// `ownRow`: a row with no edit yet still opens the whole conversation.
+function draftForRow(projectId: string, thread: Thread, row: UnifiedRailRow, ownRow: boolean) {
   const edits = rowEdits(thread, row);
   const draft = rowDraft(thread, row, edits);
   const ui = useUiStore.getState();
@@ -195,14 +206,23 @@ function draftForRow(projectId: string, thread: Thread, row: UnifiedRailRow) {
     const key = JSON.stringify([projectId, id]);
     return ui.draftOwner === key ? ui : ui.savedDrafts[key];
   };
-  if (read(draft)?.agentDraft.trim()) return draft;
+  const box = read(draft);
+  if (box?.agentDraft.trim()) return draft;
   const card = read(thread.id);
   const aim = card?.agentContext;
-  return card?.agentDraft.trim() && aim && aim !== "whole" && targetsRow(thread, row, edits, aim) ? thread.id : draft;
+  if (card?.agentDraft.trim() && aim && aim !== "whole" && targetsRow(thread, row, edits, aim)) return thread.id;
+  if (box?.replyQuote) return draft;
+  // A request writes in the whole conversation's box until it has made an edit. A message left unsent there is found
+  // from each edit once those are the only way in.
+  const whole = "conversation/" + thread.id;
+  const left = read(whole);
+  return !aboutEdit(row) || (!ownRow && (left?.agentDraft.trim() || left?.replyQuote)) ? whole : draft;
 }
 
 export function useConversations(scope: readonly [string, ...unknown[]], threads: readonly Thread[],
-  sections: RailDisplayView["sections"], threadsByRun: ReadonlyMap<string, Thread>, questions: readonly Task[]) {
+  sections: RailDisplayView["sections"], threadsByRun: ReadonlyMap<string, Thread>, questions: readonly Task[],
+  /** The proposal being applied, by id. */
+  applying?: string) {
   const key = draftStorageKey("scarlet.conversations." + JSON.stringify(scope));
   const [saved, save] = useState<{ key: string; receipts: Receipts }>(() => ({ key, receipts: loadReceipts(key) }));
   const [selection, setSelection] = useState<{ id: string; row?: UnifiedRailRow; draft?: string; original?: boolean }>();
@@ -215,9 +235,10 @@ export function useConversations(scope: readonly [string, ...unknown[]], threads
     (row.section === "working" && row.workingRunId ? threadsByRun.get(row.workingRunId) : undefined)
       ?? byId.get(row.nests.find(n => n.interruption)?.interruption?.threadId ?? row.threadId), [byId, threadsByRun]);
   const [projectId] = scope;
+  const hasOwnRow = useRef<(thread: Thread) => boolean>(() => false);
   const select = useCallback((id?: string, row?: UnifiedRailRow, resumeFollowUp = false) => {
     const thread = id && byId.get(id);
-    const draft = thread && row ? draftForRow(projectId, thread, row) : undefined;
+    const draft = thread && row ? draftForRow(projectId, thread, row, hasOwnRow.current(thread)) : undefined;
     // A question may have arrived while Scarlet was closed. Bring back an unfinished follow-up
     // in its own box before the question can take it, just as when it arrives while typing.
     if (thread && resumeFollowUp) useUiStore.getState().openDraft(projectId, draft ?? "conversation/" + thread.id);
@@ -234,8 +255,12 @@ export function useConversations(scope: readonly [string, ...unknown[]], threads
       linked.add(thread.id);
       if (edit.section === "you" && edit.isCall && edit.needs) reviewCalls.add(thread.id);
     }
+    // Once its last call is made a pass is on its way into the video, and its request has nothing new to decide. If it
+    // can't go in, the request is back, and leads to why.
+    const going = applying && threads.find(t => t.changes.some(c => c.id === applying));
+    if (going) reviewCalls.add(going.id);
     return { linked, reviewCalls };
-  }, [sections, threadForRow]);
+  }, [sections, threadForRow, threads, applying]);
   const allTasks = useProjectStore(s => s.current?.tasks);
   // Every streamed event replaces the project's map, and this hook redraws the whole workspace, with each row of its
   // column. Only an event that made a mix says anything here.
@@ -252,10 +277,16 @@ export function useConversations(scope: readonly [string, ...unknown[]], threads
   }), [mixesMade, allTasks, branches, activeBranch, editingPaused]); // eslint-disable-line react-hooks/exhaustive-deps
   const rows = useMemo(() => saved.key === key ? threads.flatMap<ConversationRow>(thread => {
     const row = conversationRow(thread, saved.receipts[thread.id], reviewCalls.has(thread.id), mixCtx);
+    // Left without a row, Scarlet's work on it was in no list and Working read 0. An answer still to read keeps its own.
+    if (thread.active && requestTargetKey(thread.active, thread.changes) && !hasRow(thread, thread.active, Object.values(sections).flat()))
+      return [...row ? [row] : [], { thread, section: "working" }];
     if (row) return [row];
     if (linked.has(thread.id)) return [];
     return [{ thread, section: thread.status === "working" ? "working" : "done" }];
-  }).sort((a, b) => b.thread.updatedAt.localeCompare(a.thread.updatedAt)) : [], [key, threads, saved, linked, reviewCalls, mixCtx]);
+  }).sort((a, b) => b.thread.updatedAt.localeCompare(a.thread.updatedAt)) : [], [key, threads, saved, sections, linked, reviewCalls, mixCtx]);
+  hasOwnRow.current = thread => !!conversationRow(thread, saved.receipts[thread.id], reviewCalls.has(thread.id), mixCtx)
+    || (linked.has(thread.id) && rows.some(row => row.thread.id === thread.id))
+    || sections.working.some(row => !aboutEdit(row) && threadForRow(row)?.id === thread.id);
   const selectedThread = selection && saved.key === key ? byId.get(selection.id) : undefined;
   const focus = useMemo(() => {
     const picked = selection?.row;
@@ -481,7 +512,7 @@ export function ConversationPanel({ thread, close, finish, cancelReword, yieldEs
   useEffect(() => {
     if (!ownsEscape) return;
     const escape = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.isComposing || e.defaultPrevented || useUiStore.getState().speaking ||
+      if (e.key !== "Escape" || isComposing(e) || e.defaultPrevented || useUiStore.getState().speaking ||
         document.querySelector('dialog[open], [role="dialog"], [role="menu"], [data-escape-owner]:not(#conversation-panel), [data-shortcut-overlay], .composer-skill-pick, .composer-input [aria-expanded="true"]')) return;
       e.preventDefault();
       e.stopImmediatePropagation();

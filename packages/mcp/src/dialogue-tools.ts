@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod/v3";
 import {
   CAMERA_MOTION_GAP_SECONDS,
+  cutAnchorOn,
   cutScope,
   DEFAULT_RESULT_CHARS,
   JOIN_WORD_SECONDS,
@@ -37,6 +38,7 @@ import {
   dialogueJoinWords,
   DIP_DBFS,
   joinAudio,
+  type JoinCheck,
 } from "./dialogue-join.js";
 import { PAUSE_FLOOR_SECONDS, shortPiecesInPart } from "./dialogue-leftovers.js";
 import { deliverWav, listening } from "./inspection-tools.js";
@@ -69,7 +71,7 @@ import {
 import type { MediaSession } from "./media-session.js";
 import type { SessionErrorHelpers } from "./media-state.js";
 import type { PerceptionApi, ProposePipeline } from "./propose-pipeline.js";
-import { sourceToTimeline } from "./timeline-perception.js";
+import { callStopped, refuseStopped } from "./stopped-calls.js";
 import {
   describeError,
   json,
@@ -78,7 +80,7 @@ import {
   type ToolRegistrar,
 } from "./tool-result.js";
 import { JoinChecks } from "./join-checks.js";
-import { createDialoguePartLeftovers, spanOf } from "./dialogue-part-leftovers.js";
+import { createDialoguePartLeftovers, heardInPart, spanOf } from "./dialogue-part-leftovers.js";
 import { createDialogueRepeatCheck } from "./dialogue-repeat-check.js";
 import { createDialogueScanReader } from "./dialogue-scan-reader.js";
 import { fitRepeatPage, receiptChanges, receiptGate, receiptOnFrames } from "./dialogue-receipt.js";
@@ -119,7 +121,7 @@ export function registerDialogueTools(deps: DialogueToolsDeps) {
     dialogueOperation, readPassage, postEvent, prepareReview, writeArtifact, getPerception,
   } = deps;
   const {
-    getProject, peekTimeline, moveBase, cutAnchor, transcriptWords,
+    getProject, peekTimeline, aboutToSave, cutAnchor, transcriptWords,
     gapSounds, measureAround, joinPages, measureTimeline,
     planSources,
   } = session;
@@ -222,7 +224,8 @@ With \`cuts\`, \`joins\` come back in order, and a range that can't be checked c
           const range = { start: resolved.start, end: resolved.end };
           // Edges placed beside the named words stand as placed, here as in dialogue_apply_cuts.
           const pages = joinPages();
-          const checked = "dips" in resolved && !resolved.problems.length
+          // The range returned is the checked one, so what it would clip as given isn't.
+          const { clipsAsGiven: _clips, ...checked }: JoinCheck = "dips" in resolved && !resolved.problems.length
             ? { ...range, status: "unchanged" as const, reason: resolved.dips.length ? resolved.dips.join(" ") : "Scarlet placed both edges in the measured silence beside the words." }
             : checkDialogueJoin(tl, project, range, pages, "spoken" in resolved ? resolved.spoken : undefined, pace, "air" in resolved ? resolved.air : undefined);
           const played = frameAligned(checked, project.settings.fps);
@@ -390,6 +393,8 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
       plan.kept.push(...retainedRepeats.map(({ start, end }) => ({ start, end })));
       const all = plan.decisions;
       await postEvent({ type: "log", text: "Applying the dialogue cuts", data: { kind: "editor_progress" } });
+      refuseStopped();
+      const movedOn = aboutToSave(tl);
       // Stretches without words, pauses and doubled words this part still plays and leaves undecided, read on the version
       // it was planned on while the engine saves it: the save changes neither that version nor the transcripts.
       const leftBehind = together(
@@ -419,13 +424,12 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
         const read = scanReader.readThrough(mediaId), here = reach.get(mediaId);
         await postEvent({ type: "log", text: "", data: { kind: "pass_progress", mediaId, through: here !== undefined && here >= read - 60 ? Math.max(read, to) : to } });
       }
-      moveBase(undefined);
+      movedOn();
       for (const c of result.changes) await postEvent({ type: "change", text: c.description,
         data: { changeId: c.id, toVersion: c.toVersion, state: c.state } });
       // Applied cuts move the edit forward. A part that only stages cuts leaves it where it was.
       const { head, changes: savedChanges, onFrames, ...saved } = result;
       const reported = { changes: receiptChanges(savedChanges), ...saved, ...(onFrames && { onFrames: receiptOnFrames(onFrames, framesExplained) }) };
-      if (onFrames) framesExplained = true;
       const continueFrom = head ?? result.changes.find(c => c.intent !== "suggestion")?.toVersion ?? tl.version;
       const decided = [...all, ...plan.kept, ...(result.editorDecided ?? [])];
       // Applied cuts are already absent on `continueFrom`; passing only kept/staged/editor-decided ranges lets
@@ -435,6 +439,18 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
       const pauses = (only && only !== "pause" ? [] : left.pauses.filter(p => !undecided.some(u => u.mediaId === p.mediaId && u.source.start < p.source.end && u.source.end > p.source.start)))
         .filter(p => fresh("pause", p.mediaId, p.source.start, p.seconds));
       const repeats = (only && only !== "retake" && only !== "filler" ? [] : left.repeats).filter(r => fresh("repeat", r.mediaId, r.source));
+      const part = scope ?? spanOf(decided);
+      const removed = result.changes.some(c => c.intent !== "suggestion" && c.state === "approved")
+        ? all.reduce((n, d) => d.review ? n : n + Math.max(0, Math.min(d.end, part.end) - Math.max(d.start, part.start)), 0) : 0;
+      // The part's stretch on the version it continues on. Cuts staged with earlier parts can go in with this save and
+      // move it, so its ends are looked up there. Where one isn't found, its own cuts closed up that much of it.
+      let stretch: TimeRange | undefined;
+      const partOn = (after: Timeline): TimeRange => stretch ??= (() => {
+        try {
+          const { time: start = part.start, end = part.end } = cutAnchorOn({ time: part.start, end: part.end }, after, tl);
+          return { start, end };
+        } catch { return { start: part.start, end: Math.max(part.start, part.end - removed) }; }
+      })();
       // The lists read at once: each lists its own kind of thing once per pass (`listed`), and they share one read of the
       // version the pass continues on (`timelineAt`).
       const [quiet, { kept, keptPauses, repeatedWords, unexplainedSound }, [heardNotInTranscript, shortPieces, audioRecheck]] = await together(
@@ -446,38 +462,36 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
           const sounding = only && only !== "retake" && only !== "filler" ? [] : (await Promise.all([...new Set(left.gaps.map(g => g.mediaId))].map(async mediaId => {
             const mine = left.gaps.filter(g => g.mediaId === mediaId);
             const read = await gapSounds(mediaId, mine.map(g => g.source)).catch(withoutOnce(`failed to read the levels between the words ${mediaId} still plays`, [] as Array<GapSound | undefined>));
-            return mine.flatMap((g, i) => read[i]?.runs.length ? [{ mediaId, source: read[i]!.runs[0]!, seconds: read[i]!.seconds, after: g.after, before: g.before }] : []);
+            return mine.flatMap((g, i) => {
+              const run = read[i]?.runs[0];
+              return run ? [{ mediaId, start: g.start + run.start - g.source.start, source: run, seconds: read[i]!.seconds, after: g.after, before: g.before }] : [];
+            });
           }))).flat().filter(s => fresh("sound", s.mediaId, s.source.start));
           return await (async () => {
-            const kept = await placeSilences(undecided, continueFrom, tl);
+            const kept = await placeSilences(undecided, continueFrom, tl, partOn);
             const after = pauses.length || repeats.length || sounding.length ? await timelineAt(continueFrom, tl) : tl;
-            const placed = <T extends { mediaId: string }>(items: T[], source: (item: T) => number) => items.flatMap(item => {
-              const at = sourceToTimeline(after, item.mediaId, source(item)).find(p => p.audible)?.time;
+            const placed = <T extends { mediaId: string; start: number }>(items: T[], source: (item: T) => number) => items.flatMap(item => {
+              const at = heardInPart(after, tl, item, source(item), partOn(after));
               return at === undefined ? [] : [{ at, item }];
             });
             return { kept,
               // The longest thirty, in playback order.
               keptPauses: placed(pauses, p => p.source.start).sort((a, b) => b.item.seconds - a.item.seconds).slice(0, 30).sort((a, b) => a.at - b.at)
-                .map(({ at, item: { source, ...p } }) => candidate({ at, ...p }, "pause", p.mediaId, source.start, p.seconds)),
-              repeatedWords: placed(repeats, r => r.source).slice(0, 30).map(({ at, item: { source, atJoin, ...r } }) => candidate({ at, ...r, ...(atJoin && { atJoin }) }, "repeat", r.mediaId, source)),
+                .map(({ at, item: { source, start: _start, ...p } }) => candidate({ at, ...p }, "pause", p.mediaId, source.start, p.seconds)),
+              repeatedWords: placed(repeats, r => r.source).slice(0, 30).map(({ at, item: { source, start: _start, atJoin, ...r } }) => candidate({ at, ...r, ...(atJoin && { atJoin }) }, "repeat", r.mediaId, source)),
               unexplainedSound: placed(sounding, s => s.source.start).sort((a, b) => b.item.seconds - a.item.seconds).slice(0, 30).sort((a, b) => a.at - b.at)
-                .map(({ at, item: { source, ...s } }) => candidate({ at, ...s, sourceSeconds: [source.start, source.end] }, "sound", s.mediaId, source.start)),
+                .map(({ at, item: { source, start: _start, ...s } }) => candidate({ at, ...s, sourceSeconds: [source.start, source.end] }, "sound", s.mediaId, source.start)),
             };
           })().catch(without(`failed to place the kept silences on ${continueFrom}`, { kept: [], keptPauses: [], repeatedWords: [], unexplainedSound: [] }));
         },
         async () => {
-          const part = scope ?? spanOf(decided);
-          // The part's stretch on the version it continues on: its applied cuts closed up that much of it.
-          const removed = result.changes.some(c => c.intent !== "suggestion" && c.state === "approved")
-            ? all.reduce((n, d) => d.review ? n : n + Math.max(0, Math.min(d.end, part.end) - Math.max(d.start, part.start)), 0) : 0;
-          const partAfter = { start: part.start, end: Math.max(part.start, part.end - removed) };
           // Words the scan read in what this part still plays that the transcript has no word for. A false start the
           // transcript tidied away has no index to cut it by and is in none of the lists above: a pass left “And it just
           // feel, uh” playing before “It just feels like”, and “a conscious conscientious objector”, having cut by a
           // transcript that read “And it just feels like” and “a conscientious objector” (2026-11-19).
           const heard = only && only !== "retake" && only !== "filler" ? [] : await (async () => {
             const after = await timelineAt(continueFrom, tl);
-            const found = await getPerception().heardOnlyOn(after, partAfter);
+            const found = await getPerception().heardOnlyOn(after, partOn(after));
             return found.filter(h => fresh("heard", h.mediaId, h.source.start)).slice(0, 30)
               .map(h => candidate({ at: h.start, seconds: round2(h.end - h.start), text: h.text, context: h.context,
                 mediaId: h.mediaId, sourceSeconds: [h.source.start, h.source.end] }, "heard", h.mediaId, h.source.start));
@@ -489,7 +503,8 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
             if (!decided.length) return [];
             const after = await timelineAt(continueFrom, tl);
             const under = piecesAsked() ?? SHORT_PIECE_SECONDS;
-            const margin = { start: Math.max(0, partAfter.start - under), end: partAfter.end + under };
+            const { start, end } = partOn(after);
+            const margin = { start: Math.max(0, start - under), end: end + under };
             return shortPiecesInPart(after, margin, left.transcripts, under)
               .filter(p => fresh("shortPiece", p.mediaId, p.source.start)).slice(0, 30)
               .map(({ source, ...p }) => candidate(p, "shortPiece", p.mediaId, source.start));
@@ -522,7 +537,7 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
         ...(recheckOut ? { audioRecheck: recheckOut } : {}),
         gate,
         ...(plan.unreadJoinAudio && { unreadJoinAudio: plan.unreadJoinAudio }),
-        ...(keptOut.length && { keptSilences: keptOut }),
+        ...(keptOut.length && { keptSilences: keptOut.map(c => c.item) }),
         ...(pausesOut.length && { keptPauses: pausesOut.map(c => c.item) }),
         ...(repeatsOut.length && { repeatedWords: repeatsOut.map(c => c.item) }),
         ...(shortOut.length && { shortPieces: shortOut.map(c => c.item) }),
@@ -573,8 +588,12 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
           if (JSON.stringify(receipt).length <= maxChars) break;
         }
       }
-      for (const list of [pausesOut, repeatsOut, shortOut, soundOut, heardOut, quietOut]) {
-        for (const entry of list) listed.add(entry.key);
+      // Nobody hears what a stopped call answers, so the next save says it again.
+      if (!callStopped()) {
+        if (onFrames) framesExplained = true;
+        for (const list of [keptOut, pausesOut, repeatsOut, shortOut, soundOut, heardOut, quietOut]) {
+          for (const entry of list) listed.add(entry.key);
+        }
       }
       return json(receipt);
     });

@@ -120,6 +120,34 @@ extern "C" int whisper_scarlet_reset_state(struct whisper_context * ctx) {
 `);
 }
 
+/**
+ * Windows gives a program its arguments in the computer's code page, while whisper.cpp reads the model's path as UTF-8
+ * and crashes on anything else: with the library in C:\Users\José, nothing was ever transcribed. This manifest makes
+ * the program's own code page UTF-8, so every path and prompt arrives as Scarlet sent it. CMake puts a .manifest source
+ * into the program it builds. Windows 10 before version 1903 ignores it. whisper.cpp also turns the path into Windows'
+ * 16-bit letters one for one, and crashes on an emoji or a rare Japanese name, which takes two.
+ */
+function takeUtf8Arguments(source) {
+  writeFileSync(join(source, "examples/cli/utf8.manifest"), `\
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application>
+    <windowsSettings>
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+    </windowsSettings>
+  </application>
+</assembly>
+`);
+  const lists = join(source, "examples/cli/CMakeLists.txt");
+  const [before, after, ...more] = readFileSync(lists, "utf8").split("add_executable(${TARGET} cli.cpp)");
+  if (after === undefined || more.length) throw new Error("whisper.cpp patch: examples/cli/CMakeLists.txt builds whisper-cli another way");
+  writeFileSync(lists, `${before}add_executable(\${TARGET} cli.cpp utf8.manifest)${after}`);
+  const model = join(source, "src/whisper.cpp");
+  const parts = readFileSync(model, "utf8").split("std::codecvt_utf8<wchar_t>");
+  if (parts.length !== 3) throw new Error("whisper.cpp patch: src/whisper.cpp opens a model another way");
+  writeFileSync(model, parts.join("std::codecvt_utf8_utf16<wchar_t>"));
+}
+
 const gpuRequired = !!process.env.GITHUB_ACTIONS;
 const verified = ({ output, key = recipe }) => {
   const receipt = output + ".sha256";
@@ -176,6 +204,7 @@ if (pending.length) {
     await downloadVerifiedFile(`https://codeload.github.com/ggml-org/whisper.cpp/tar.gz/${revision}`, archive, sourceHash, { label: "[whisper]" });
     execFileSync(windows ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar", ["-xzf", archive, "-C", work]);
     addServeMode(join(work, `whisper.cpp-${revision}`));
+    if (windows) takeUtf8Arguments(join(work, `whisper.cpp-${revision}`));
     const cmake = process.env.CMAKE_COMMAND || "cmake";
     for (const [index, variant] of pending.entries()) {
       const { name, output, flags, key = recipe } = variant;
@@ -198,6 +227,16 @@ if (pending.length) {
           // The engine keeps a whisper-cli running with --serve (whisper-serve.h): this one must know the option.
           if (spawnSync(output, ["--serve", "-m", join(work, "no-model.bin")], { input: "", encoding: "utf8" }).stderr?.includes("unknown argument")) {
             throw new Error("The whisper-cli just built has no --serve.");
+          }
+        }
+        // takeUtf8Arguments: only a whisper-cli that opened this file can say it is no model. Both Windows builds have
+        // the same source, and this one starts on every PC. Checked where the released installers are built: a
+        // developer's older Windows 10 ignores the manifest and must keep building.
+        if (windows && name === "CPU" && process.env.GITHUB_ACTIONS) {
+          const model = join(work, "José 田中 🎬.bin");
+          writeFileSync(model, "not a model");
+          if (!spawnSync(output, ["--serve", "-m", model], { input: "", encoding: "utf8" }).stderr?.includes("bad magic")) {
+            throw new Error("The whisper-cli just built can't open a model whose path has an accented or non-Latin letter or an emoji.");
           }
         }
         writeFileSync(output + ".sha256", `${key} ${sha(readFileSync(output))}`);

@@ -12,10 +12,11 @@ import { isPlaybackWindow, mergeRanges, planPlaybackSegments, planSegments, sour
 import type { Clip, Project, Timeline, TimeRange } from "@scarlet/timeline";
 import { hdrEncoder } from "./hdrExport.js";
 import { joinMovies } from "./joinMovies.js";
-import { hardwareEncoderFailure, withRenderEncoder, type VideoEncoder } from "./encoder.js";
+import { hardwareEncoderGaveUp, withRenderEncoder, type VideoEncoder } from "./encoder.js";
 import { hasVisibleCaptions } from "./captionCues.js";
 import { captionRendererKind } from "./chromeCaptions.js";
 import { FfmpegError, LOCAL_MEDIA_INPUT, failureReason, logElapsed, logRender, requireDrawtext, resolveFfprobe, runCapture, runFfmpeg, runFields, spawnObserver } from "./exec.js";
+import { removeTemporary } from "./heldFile.js";
 import { copyOriginalPicture, wholeOriginalPicture } from "./pictureCopy.js";
 import { deliveryRuns, nativeMovie, nativePictureKey, nativeUhdDelivery, pictureConcurrency } from "./nativeMovie.js";
 import { sectionClock } from "./masterSound.js";
@@ -28,6 +29,7 @@ import {
   MOTION_TRANSFORM_REVISION,
   PROXY_CLOCK_REVISION,
   RENDER_REVISION,
+  RUN_SECONDS,
   SMOOTH_TRANSFORM_REVISION,
   TRANSITION_RENDER_REVISION,
   captionFonts,
@@ -50,6 +52,7 @@ import {
   withTempDir,
 } from "./segmentUtils.js";
 import { planTransitions } from "./transitions.js";
+import { packFiles, transitionPackStamps, webmAlphaPacks } from "./webmAlpha.js";
 
 export type { PreviousMix } from "./segmentKey.js";
 
@@ -202,7 +205,6 @@ async function writeSegment(project: Project, timeline: Timeline, segment: Segme
 
 /** Bounds for one multi-part encode: decoders opened together and work lost to a cancellation. */
 const RUN_PARTS = 8;
-const RUN_SECONDS = 40;
 const RUN_MEDIA_CLIPS = 6;
 
 type PendingSegment = readonly [SegmentInfo, number];
@@ -256,7 +258,7 @@ async function writeRun(project: Project, timeline: Timeline, segments: SegmentI
     }
     return result.warnings;
   } finally {
-    await Promise.all(temps.map(temp => fs.rm(temp, { force: true })));
+    await Promise.all(temps.map(removeTemporary));
   }
 }
 
@@ -368,7 +370,10 @@ export async function renderPlaybackSegment(project: Project, timeline: Timeline
   const transitions = planTransitions(pictureTimeline(project, timeline), media, project.settings.fps);
   const [part] = segmentTimelines(transitions.timeline, [section]);
   const captionRenderer = captionRendererKind({ captionRenderer: opts.captionRenderer, chromePath: opts.chromePath });
-  const seg = segmentInfo(project, part!, section, cacheDir, { quality, height: size.height, encoder, pictureOnly: true, allowProxy: !!opts.pictureSource, captionRenderer }, opts.mediaRoot, media, transitions, opts.lutRoots, captionFonts(opts));
+  const moves = [...transitions.motions.values()].flat();
+  const webmPacks = webmAlphaPacks(moves, opts.mediaRoot, opts.transitionPacks), packs = transitionPackStamps(moves, opts.mediaRoot, opts.transitionPacks);
+  opts = { ...opts, transitionPacks: packFiles(packs) };
+  const seg = segmentInfo(project, part!, section, cacheDir, { quality, height: size.height, encoder, pictureOnly: true, allowProxy: !!opts.pictureSource, captionRenderer, webmPacks, packs }, opts.mediaRoot, media, transitions, opts.lutRoots, captionFonts(opts));
   seg.range = range;
   seg.cached = await fileHasContent(seg.file);
   if (!seg.cached && captionRenderer === "drawtext" && hasVisibleCaptions(part!, section, fps, sampleRate)) {
@@ -552,7 +557,7 @@ export async function renderFullCached(
           return retry;
         }
         if (!hdr.name.startsWith("hevc_") || options.signal?.aborted || !(error instanceof FfmpegError)) throw error;
-        if (exporting && !hardwareEncoderFailure(error, hdr.name)) throw error;
+        if (exporting && !hardwareEncoderGaveUp(error, hdr.name)) throw error;
         // Restart the whole export so cached sections from different encoders never share a file.
         const retry = await start({ ...options, hwaccel: "none" });
         retry.warnings.unshift(exporting ? "Hardware HDR export failed. Retried in software." : "Hardware HDR preview failed. Retried in software.");
@@ -603,9 +608,12 @@ async function renderSections(project: Project, timeline: Timeline, cacheDir: st
   await fs.mkdir(cacheDir, { recursive: true });
 
   const captionRenderer = captionRendererKind({ captionRenderer: opts.captionRenderer, chromePath: opts.chromePath });
-  const format = { quality, height: size.height, encoder: nativePictureKey(opts.videoEncoder.cacheKey, opts), pictureOnly: true, allowProxy: !exporting && !!opts.pictureSource, captionRenderer };
   const media = new Map(project.media.map(asset => [asset.id, asset]));
   const transitions = planTransitions(picture, media, project.settings.fps);
+  const moves = [...transitions.motions.values()].flat();
+  const webmPacks = webmAlphaPacks(moves, opts.mediaRoot, opts.transitionPacks), packs = transitionPackStamps(moves, opts.mediaRoot, opts.transitionPacks);
+  opts = { ...opts, transitionPacks: packFiles(packs) };
+  const format = { quality, height: size.height, encoder: nativePictureKey(opts.videoEncoder.cacheKey, opts), pictureOnly: true, allowProxy: !exporting && !!opts.pictureSource, captionRenderer, webmPacks, packs };
   const parts = segmentTimelines(transitions.timeline, ranges);
   const fonts = captionFonts(opts);
   const segments = ranges.map((range, i) => segmentInfo(project, parts[i]!, range, cacheDir, format, opts.mediaRoot, media, transitions, opts.lutRoots, fonts));

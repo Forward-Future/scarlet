@@ -112,6 +112,26 @@ static void exercise(NSString *path, double origin) {
     compare(3);
     assert(fast->startTime < .03);
 
+    // The reader fills the moment before a late first picture with a black one of its own.
+    for (id seek : { @YES, @NO }) {
+        SeekProbe *opening = create();
+        auto at = [&](int step) { return @{@"time": @0., @"sourceStart": @(origin), @"seek": seek, @"step": @(step)}; };
+        picture(opening, at(0), NO);
+        assert(fabs(opening.lastTime - origin) < 1e-7);
+        if (![seek boolValue]) continue;
+        auto expected = picture(opening, at(12), NO);
+        assert(fabs(opening.lastTime - origin - round(12 * 1001. / 30.) / 1000.) < 1e-7);
+        assert([expected isEqual:picture(create(), at(12), YES)]);
+    }
+
+    // Slow motion, and footage at a lower rate than the video, show one picture on several frames. It is in hand by then.
+    SeekProbe *slow = create();
+    auto named = [&](int n) { return @{@"time": @(origin + round(n * 1001. / 30.) / 1000.)}; };
+    for (int n = 40; n < 46; ++n) for (int times = 0; times < 3; ++times)
+        assert([picture(slow, named(n), YES) isEqual:picture(normal, layer(n - 1), NO)]);
+    assert(slow->seeks == 1);
+    assert([picture(slow, named(41), YES) isEqual:picture(normal, layer(40), NO)] && slow->seeks == 2);
+
     // An irregularly rounded PTS can be legal even if the nominal sample
     // rate puts it outside the trim. Compare both sides of the actual tick.
     for (BOOL indexed : { NO, YES }) {
@@ -157,10 +177,23 @@ static void exercise(NSString *path, double origin) {
     assert(nearest->startTime < .03);
 }
 
+// A clock can tick once a picture. A read from a little before one begins with it, as FFmpeg's does, and not a whole
+// picture early. So does one from its own time, which can be a hair under a whole tick.
+static void exerciseCoarse(NSString *path) {
+    SeekProbe *normal = [[SeekProbe alloc] initWithPath:path], *fast = [[SeekProbe alloc] initWithPath:path];
+    for (int n = 1; n < 70; ++n) for (double early : { .25, 0. }) for (int step : { 0, 12 }) {
+        NSDictionary *layer = @{@"time": @((n - early) / 30.), @"sourceStart": @0., @"seek": @YES, @"step": @(step)};
+        NSData *expected = picture(normal, layer, NO);
+        assert(fabs(normal.lastTime - (n + step) / 30.) < 1e-7);
+        assert([expected isEqual:picture(fast, layer, YES)] && fabs(fast.lastTime - normal.lastTime) < 1e-7);
+    }
+}
+
 int main(int argc, char **argv) {
-    assert(argc == 3);
+    assert(argc == 4);
     @autoreleasepool { exercise(@(argv[1]), 0.); }
     @autoreleasepool { exercise(@(argv[2]), .001); }
     @autoreleasepool { exercisePair(@(argv[1]), @(argv[2])); }
+    @autoreleasepool { exerciseCoarse(@(argv[3])); }
     puts("Indexed, sequential and concurrent reads returned matching NV12 pictures");
 }

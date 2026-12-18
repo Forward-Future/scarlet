@@ -14,7 +14,7 @@ import type { AgentAvailability, AgentId, AgentUsage, CreateTaskRequest, Subscri
 import { harnessOf, isExtraProvider, isSideCheck, ScarletApiError, ScarletClient } from "@scarlet/shared";
 import { privateDirectory } from "./private-files.js";
 import type { AgentConfig } from "./config.js";
-import { CLI_AGENTS, cliBinary, detect as detectAgents, findOnPath, runnerEnv } from "./detect.js";
+import { CLI_AGENTS, cliBinary, detect as detectAgents, runnerEnv } from "./detect.js";
 import type { CliAgent } from "./modelCatalog.js";
 import { parallelLimits } from "./providers.js";
 import { isQuotaEligible, probeSubscriptionQuota } from "./quota.js";
@@ -23,11 +23,11 @@ import { runAgent as defaultRunAgent } from "./runners/index.js";
 import { codexHomeDir } from "./runners/codex.js";
 import { geminiDir } from "./runners/geminiAcp.js";
 import { addUsage } from "./runners/usage.js";
-import { errMsg, mcpEnv, nodeExecutable, resolveMcpCliPath } from "./runners/spawn.js";
+import { errMsg, mcpEnv, nodeExecutable, resolveCli, resolveMcpCliPath } from "./runners/spawn.js";
 import { DEFAULT_STALL_MS, isAuthError, plainAuthError, type McpSpec, type RunAgentFn, type RunAgentResult, type RunPrompt, type RunnerEvent, type Workspace } from "./runners/types.js";
 import { promptTimeLimit, stalledReason, timedOutReason } from "./runLimits.js";
 import { claudeConfigDir, pruneTaskDirs, removeClaudeSessions, removeControlFiles, removeTokenFiles } from "./taskDirs.js";
-import { TaskCompletions, type Completion } from "./taskCompletions.js";
+import { isRetryableCompletionError, TaskCompletions, type Completion } from "./taskCompletions.js";
 import { createEventForwarder, createLiveUsageReporter, retryReport } from "./taskReports.js";
 import { clip, humanDuration, throttledLog } from "./logText.js";
 import { withWorkspaceTools } from "./workspaceTools.js";
@@ -59,6 +59,8 @@ export interface HostOptions {
   heartbeatTimeoutMs?: number;
   /** Seconds the server should hold an empty claim (long-poll). */
   claimWaitSeconds?: number;
+  /** How long a claim may take beyond that wait before the host asks again. `runOne` gives each request about its task as long. */
+  claimTimeoutMs?: number;
   /** Delay between empty claims when the server answers immediately. */
   idlePollMs?: number;
   /** Connect the WebSocket for wake-ups (default true). */
@@ -160,6 +162,10 @@ export class AgentHost {
     return this.opts.heartbeatMs ?? 30_000;
   }
 
+  private get claimTimeoutMs(): number {
+    return this.opts.claimTimeoutMs ?? 20_000;
+  }
+
   /** Register, start heartbeats, WS and the claim loop. Resolves when the loop ends (after stop()). */
   async start(): Promise<void> {
     this.stopped = false;
@@ -210,30 +216,60 @@ export class AgentHost {
    * Ask the engine for one request and run it here, as `start` runs each it claims: with the engine's prompt, in a
    * task folder, cleaned up and completed the same way (`scarlet-agent run`). The request waits its turn in the
    * project's queue, and another host may take it first: then this one follows it to its end. Resolves with the
-   * task as it ended, or as it waits for the editor's answer.
+   * task as it ended, or as it waits for the editor's answer. An engine that is away, as while it restarts, is asked
+   * again for up to `outageMs`: a run whose result never reached it would be taken as lost and done again.
    */
-  async runOne(projectId: string, request: CreateTaskRequest, signal: AbortSignal = new AbortController().signal, pollMs = 2000): Promise<Task> {
+  async runOne(projectId: string, request: CreateTaskRequest, signal: AbortSignal = new AbortController().signal, pollMs = 2000, outageMs = 5 * 60_000): Promise<Task> {
     this.agents = await this.detectAgents();
-    await this.register();
+    // Stopped while it was detecting or registering: nothing is asked for behind the stop.
+    signal.throwIfAborted();
+    await Promise.race([this.register(), aborted(signal, this)]);
+    signal.throwIfAborted();
     // The engine counts a host without heartbeats as gone, and hands its run on: a tool call longer than that
     // would leave this run's saves refused. `start` beats for its own runs; this one beats until it returns.
     const beating = setInterval(() => void this.heartbeat(), this.heartbeatMs);
     try {
-      return await this.followOne(projectId, request, signal, pollMs);
+      return await this.followOne(projectId, request, signal, pollMs, outageMs);
     } finally {
       clearInterval(beating);
     }
   }
 
-  private async followOne(projectId: string, request: CreateTaskRequest, signal: AbortSignal, pollMs: number): Promise<Task> {
+  private async followOne(projectId: string, request: CreateTaskRequest, signal: AbortSignal, pollMs: number, outageMs: number): Promise<Task> {
     const { task } = await this.client.createTask(projectId, request);
     this.log(`asked the engine for task ${task.id}`);
-    for (;;) {
+    // On a connection that has gone silent, a request would hold this command, and its stop, for minutes. Each closes its
+    // connection too: one left open goes silent when the network changes, and the run's first request or the cancel would
+    // be sent on it.
+    const limit = () => AbortSignal.timeout(this.claimTimeoutMs);
+    const untilStopped = () => AbortSignal.any([signal, limit()]);
+    const ask = <T>(method: string, path: string, until: AbortSignal, body?: unknown) =>
+      this.client.request<T>(method, path, body, { signal: until, headers: { connection: "close" } });
+    const read = (until: AbortSignal) => ask<{ task: Task }>("GET", `/tasks/${task.id}?events=none`, until);
+    let awaySince: number | undefined;
+    /** Whether to ask again after an error: the engine is away, and hasn't been for too long. */
+    const mayComeBack = (err: unknown) => {
+      if (!isRetryableCompletionError(err)) return false;
+      awaySince ??= performance.now();
+      if (performance.now() - awaySince >= outageMs) return false;
+      this.throttled(`task:${task.id}:away`, `task ${task.id}: ${errMsg(err)}; asking the engine again`);
+      return true;
+    };
+    for (let first = true; ; first = false) {
       if (signal.aborted) break;
       let claimed: Task | null = null;
       try {
-        claimed = (await this.client.request<{ task: Task | null }>("POST", `/hosts/${this.config.hostId}/claim?wait=0`, { taskId: task.id, agents: [task.agent] }))?.task ?? null;
+        // Once it is back, an engine that froze grants a claim this host has long given up, and nobody runs what it granted.
+        // So after each pause it has to answer this before it is sent one.
+        if (!first) await read(untilStopped());
+        claimed = (await ask<{ task: Task | null }>("POST", `/hosts/${this.config.hostId}/claim?wait=0`, untilStopped(), { taskId: task.id, agents: [task.agent] }))?.task ?? null;
+        awaySince = undefined;
       } catch (err) {
+        if (signal.aborted) break;
+        if (mayComeBack(err)) {
+          await delay(pollMs, undefined, { signal }).catch(() => undefined);
+          continue;
+        }
         if (!(err instanceof ScarletApiError) || err.status !== 409) throw err;
         if (err.code === "agent_unavailable") {
           // A one-shot request this host cannot run should not start unexpectedly after the command has exited.
@@ -272,14 +308,19 @@ export class AgentHost {
     for (;;) {
       if (signal.aborted) {
         try {
-          return (await this.client.cancelTask(task.id)).task;
+          return (await ask<{ task: Task }>("POST", `/tasks/${task.id}/cancel`, limit())).task;
         } catch (err) {
           this.log(`could not cancel task ${task.id}: ${errMsg(err)}`);
-          return (await this.client.task(task.id, "none").catch(() => ({ task }))).task;
+          return (await read(limit()).catch(() => ({ task }))).task;
         }
       }
-      const { task: now } = await this.client.task(task.id, "none");
-      if (!["queued", "claimed", "running"].includes(now.state)) return now;
+      try {
+        const { task: now } = await read(untilStopped());
+        awaySince = undefined;
+        if (!["queued", "claimed", "running"].includes(now.state)) return now;
+      } catch (err) {
+        if (!signal.aborted && !mayComeBack(err)) throw err;
+      }
       await delay(pollMs, undefined, { signal }).catch(() => undefined);
     }
   }
@@ -397,7 +438,7 @@ export class AgentHost {
       const outcomes: string[] = [];
       // Publish each provider's quota as soon as its own probe resolves instead of blocking on slower CLIs.
       await Promise.all(targets.map(async (agent) => {
-        const file = this.opts.probeQuota ? cliBinary(agent.id) : await findOnPath(cliBinary(agent.id), env);
+        const file = this.opts.probeQuota ? cliBinary(agent.id) : await resolveCli(cliBinary(agent.id), undefined, env).catch(() => null);
         if (!file) {
           outcomes.push(`${agent.id}=not_found`);
           return;
@@ -462,8 +503,8 @@ export class AgentHost {
   private async probeClaudeUsage(agent: AgentAvailability): Promise<SubscriptionQuota | undefined> {
     try {
       const env = runnerEnv("claude", [agent], this.env);
-      const file = this.opts.probeQuota ? "claude" : await findOnPath("claude", env);
-      if (!file || this.stopped) return;
+      const file = this.opts.probeQuota ? "claude" : await resolveCli("claude", undefined, env);
+      if (this.stopped) return;
       return await (this.opts.probeQuota ?? probeSubscriptionQuota)("claude", file, env);
     } catch {
       // No confirmation. Keep the sign-in prompt for the original failure.
@@ -605,12 +646,13 @@ export class AgentHost {
       let task: Task | null = null;
       try {
         // `wait` makes the server hold the request until a task is queued (long-poll);
-        // `agents` restricts the claim to runtimes that are idle here.
+        // `agents` restricts the claim to runtimes that are idle here. A claim that hangs is given up after its wait,
+        // as a heartbeat is: else this host would show as online and take nothing for minutes.
         const res = await this.client.request<{ task: Task | null }>(
           "POST",
           `/hosts/${this.config.hostId}/claim?wait=${wait}`,
           { agents: idle, checkAgents: checkIdle, linkedModels: true },
-          { signal: this.stopController.signal },
+          { signal: AbortSignal.any([this.stopController.signal, AbortSignal.timeout(wait * 1000 + this.claimTimeoutMs)]) },
         );
         task = res?.task ?? null;
       } catch (err) {

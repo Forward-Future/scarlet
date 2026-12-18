@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -109,6 +109,25 @@ it("waits for a CrisperWhisper runtime under repair and discovers it when setup 
   expect(await status()).toMatchObject({ active: "crisperwhisper", fallback: false });
   await save({ transcription: { localModel: "custom" } });
   expect(await status()).toMatchObject({ state: "missing", selected: "custom" });
+});
+
+it("counts a CrisperWhisper repair that was cut off as not installed until setup runs again", async () => {
+  const base = join(dataDir, "models", "crisperwhisper");
+  const python = join(base, "venv", ...(process.platform === "win32" ? ["Scripts", "python.exe"] : ["bin", "python"]));
+  for (const file of [python, join(base, "crisper_cli.py"), join(base, "model", "model.safetensors")]) {
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, "fixture", { mode: 0o700 });
+  }
+  // Scarlet quit while the packages downloaded: the new environment has its Python and nothing the model needs.
+  const building = join(base, ".building-venv");
+  await writeFile(building, "");
+  const stopped = new Date(Date.now() - 3 * 60 * 60 * 1000);
+  await utimes(building, stopped, stopped);
+  app.ctx.whisperCli = process.execPath;
+  await save({ transcription: { localModel: "crisperwhisper" } });
+  expect(await status()).toMatchObject({ selected: "crisperwhisper", active: "whispercpp", fallback: true, reason: expect.stringContaining("not installed") });
+  await rm(building);
+  expect(await status()).toEqual({ state: "ready", selected: "crisperwhisper", active: "crisperwhisper", fallback: false });
 });
 
 it("revokes queued local work after the model changes, including changes made by another engine", async () => {

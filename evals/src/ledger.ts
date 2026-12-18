@@ -215,7 +215,7 @@ const fmt = (t: number) => t.toFixed(2);
  * is one of the model's requests placed by today's code, so an edge or an applied cut is checked in every part that
  * makes one there, and what the edit plays in the part that decides it.
  */
-export function judge(expect: Expect, parts: readonly ReplayResult[], evidence: ReadonlyMap<string, MediaEvidence>): { ok: boolean; detail: string } {
+export function judge(expect: Expect, parts: readonly ReplayResult[], evidence: ReadonlyMap<string, MediaEvidence>, skipped: PartsResult["skipped"] = []): { ok: boolean; detail: string } {
   if ("plays" in expect) {
     const part = partAt(parts, expect);
     if (!part) {
@@ -245,6 +245,12 @@ export function judge(expect: Expect, parts: readonly ReplayResult[], evidence: 
   }
   const spot = expect.notApplied;
   const taken = parts.flatMap(p => (p.left.removed[spot.mediaId] ?? []).filter(r => overlap(r, spot) > 0.02));
+  // A plan the case stores no timeline for was never replayed, so it can be the one that cuts here. One the planner
+  // refuses was replayed, and takes nothing.
+  const replayed = parts.some(p => touches(p, spot) || p.cuts.some(c => c.mediaId === spot.mediaId && overlap(c.replay, spot) > 0));
+  if (!taken.length && !replayed && skipped.length) {
+    throw new Error(`can't be checked: the case stores no timeline for ${skipped.map(s => `${s.version} (${s.cuts} removals)`).join(", ")}`);
+  }
   return taken.length
     ? { ok: false, detail: `applied without the editor: ${[...new Set(taken.map(r => `${fmt(r.start)}–${fmt(r.end)}`))].join(", ")}` }
     : { ok: true, detail: "nothing applied there" };
@@ -298,6 +304,7 @@ function runCommand(c: CommandCheck): CommandResult {
   return { verdict: "pass", detail: "passed" };
 }
 
+/** Runs each entry's check. A retired entry is history, not a check: it neither passes nor fails. */
 export async function runChecks(entries: readonly Entry[], log: (line: string) => void = () => {}): Promise<{ results: EntryResult[]; passes: Record<string, PassTotals> }> {
   const replays = new Map<string, Promise<{ parts: PartsResult; evidence: ReadonlyMap<string, MediaEvidence> }>>();
   const replayOf = (id: string) => {
@@ -306,6 +313,7 @@ export async function runChecks(entries: readonly Entry[], log: (line: string) =
   };
   const results: EntryResult[] = [];
   for (const e of entries) {
+    if (e.status === "retired") continue;
     const started = Date.now();
     let verdict: Verdict, detail: string;
     let diagnostic: CommandResult | undefined;
@@ -313,7 +321,7 @@ export async function runChecks(entries: readonly Entry[], log: (line: string) =
       const c = e.check;
       if (c.kind === "replay") {
         const { parts, evidence } = await replayOf(c.case);
-        const judged = c.expect.map(x => judge(x, parts.parts, evidence));
+        const judged = c.expect.map(x => judge(x, parts.parts, evidence, parts.skipped));
         verdict = judged.every(j => j.ok) ? "pass" : "fail";
         detail = judged.map(j => j.detail).join("; ");
       } else if (c.kind === "command") {

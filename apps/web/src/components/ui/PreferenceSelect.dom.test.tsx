@@ -57,6 +57,21 @@ it("doesn't open its list for a key the page has already acted on", async () => 
   expect(trigger.getAttribute("aria-expanded")).toBe("true");
 });
 
+it.each(["Enter", "Escape"])("leaves %s to the suggestions of a Japanese, Chinese or Korean keyboard while the filter is typed", async key => {
+  const onChange = vi.fn();
+  await act(async () => root.render(<PreferenceSelect label="Folder" searchable options={[{ value: "a", label: "取材 A" }, { value: "b", label: "取材 B" }]} value="b" onChange={onChange} />));
+  const field = el.querySelector<HTMLInputElement>("input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "取材");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(field.getAttribute("aria-expanded")).toBe("true");
+  // WebKit sends the key that ends a composition with isComposing false and this key code.
+  await act(async () => { field.dispatchEvent(new KeyboardEvent("keydown", { key, keyCode: 229, bubbles: true, cancelable: true })); });
+  expect({ text: field.value, open: field.getAttribute("aria-expanded") }).toEqual({ text: "取材", open: "true" });
+  expect(onChange).not.toHaveBeenCalled();
+});
+
 it("tells its owner each time the list is put away from the field, whether or not the choice changed", async () => {
   const onChange = vi.fn(), onClose = vi.fn();
   await act(async () => root.render(<PreferenceSelect label="Speed" options={speeds} value={1} onChange={onChange} onClose={onClose} />));

@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
-use tauri_plugin_dialog::{DialogExt, FilePath};
+use tauri::{AppHandle, State, Wry};
+use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, FilePath};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::config::{EditorModelSelection, ShortcutSettings};
@@ -57,9 +57,7 @@ pub async fn save_provider_settings(state: State<'_, AppState>, request: tauri::
     let patch = SettingsPatch::from_args(args)?;
     {
         let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
-        let mut settings = state.paths.provider_settings();
-        patch.apply(&mut settings);
-        state.paths.save_provider_settings(&settings).map_err(|e| {
+        state.paths.change_provider_settings(|settings| patch.apply(settings)).map_err(|e| {
             log::warn!("{} settings could not be saved: {e:#}", crate::host::providers::label(&patch.provider));
             format!("Could not save the settings: {e:#}")
         })?;
@@ -250,6 +248,21 @@ fn media_filters(mac: bool) -> &'static [(&'static str, &'static [&'static str])
     ]
 }
 
+/// Adds a filter to a file dialog. The dialog on Linux compares extensions letter for letter and a camera writes
+/// C0001.MP4, so there each letter stands for both: "[mM][pP]4".
+pub(crate) fn add_filter(dialog: FileDialogBuilder<Wry>, name: &str, extensions: &[&str]) -> FileDialogBuilder<Wry> {
+    let extensions = dialog_extensions(extensions, cfg!(target_os = "linux"));
+    dialog.add_filter(name, &extensions.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+fn dialog_extensions(extensions: &[&str], linux: bool) -> Vec<String> {
+    let either_case = |c: char| match c {
+        'a'..='z' if linux => format!("[{c}{}]", c.to_ascii_uppercase()),
+        _ => c.to_string(),
+    };
+    extensions.iter().map(|extension| extension.chars().map(either_case).collect()).collect()
+}
+
 /// Native multi-select for media import. Returns absolute paths; the UI then
 /// asks the engine to import them by path.
 #[tauri::command]
@@ -257,7 +270,7 @@ pub async fn pick_files(app: AppHandle) -> Result<Vec<String>, String> {
     let (tx, rx) = tokio::sync::oneshot::channel::<Option<Vec<FilePath>>>();
     let mut picker = app.dialog().file().set_title("Add files");
     for (name, extensions) in media_filters(cfg!(target_os = "macos")) {
-        picker = picker.add_filter(*name, extensions);
+        picker = add_filter(picker, name, extensions);
     }
     picker.pick_files(move |paths| {
         let _ = tx.send(paths);
@@ -458,6 +471,12 @@ mod tests {
         filters.is_empty() || filters.iter().any(|(_, extensions)| extensions.iter().any(|allowed| allowed.to_lowercase() == ext))
     }
 
+    /// Whether the dialog on Linux shows the file under a filter. rfd gives GTK the pattern "*." and each extension, and
+    /// GTK matches the name letter for letter, where [mM] is either letter and * is anything.
+    fn gtk_shows(extensions: &[String], name: &str) -> bool {
+        extensions.iter().any(|e| regex::Regex::new(&format!(r"^.*\.{}$", e.replace('*', ".*"))).unwrap().is_match(name))
+    }
+
     #[test]
     fn add_files_takes_every_file_a_drop_takes() {
         // Camera and broadcast footage, audio and stills the engine reads, and that a drop on the window takes.
@@ -473,5 +492,11 @@ mod tests {
             assert!(panel_takes(&others[..1], name), "Media hides {name}");
         }
         assert!(others.iter().any(|(name, extensions)| *name == "All files" && *extensions == ["*"]));
+        // A camera writes its extensions in capitals, and the dialog on Linux compares them letter for letter.
+        let media = dialog_extensions(others[0].1, true);
+        for name in footage.iter().chain(&["C0001.MP4", "GX010012.MP4", "IMG_0042.MOV", "00012.MTS", "DSC01234.JPG", "ZOOM0001.WAV", "Final cut.Mp4"]) {
+            assert!(gtk_shows(&media, name), "Media hides {name} on Linux");
+        }
+        assert_eq!(dialog_extensions(&["mp4", "*"], false), ["mp4", "*"], "Windows ignores case by itself");
     }
 }

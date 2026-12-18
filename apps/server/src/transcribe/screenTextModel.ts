@@ -3,7 +3,7 @@
  * 2.0), through ONNX Runtime in the audio helper (audioWorker.ts), which already keeps models loaded between
  * requests. On a 4K screen recording read at 1920 wide (2026-11-13, M-series CPU, eight threads), finding the lines
  * of a frame took about 0.11 s and reading 90-150 of them 1.1-1.6 s; the PP-OCRv5 server finder found the same lines
- * fifteen times slower. A line whose pixels are the same as in the frame before is not read again.
+ * fifteen times slower. A line whose pixels are still those it was read from is not read again.
  */
 import { readFile } from "node:fs/promises";
 import { iou } from "./faceModel.js";
@@ -124,13 +124,24 @@ function boxDifference(a: Buffer, b: Buffer, width: number, box: readonly number
 }
 
 /**
- * The frame read last, at each size, with its lines. A line in about the same box whose pixels have hardly changed
- * since is the same line, and its reading stands: compressed video never repeats a line's pixels exactly, so this is
- * what spares a still screen around a moving chart. A frame of another recording at the same size just doesn't match.
+ * The lines of the frame read last, at each size, each in the box it was read in, and the pixels they were read from. A
+ * line in about the same box whose ends haven't moved and whose pixels have hardly changed since is the same line, and
+ * its reading stands: compressed video never repeats a line's pixels exactly, so this is what spares a still screen
+ * around a moving chart. Held against the frame before instead, a change that comes a little at a time never adds up.
+ * A frame of another recording at the same size just doesn't match.
  */
 const lastFrames = new Map<string, { rgb: Buffer; lines: ScreenLine[] }>();
-/** Mean grey difference under which a line's pixels count as unchanged: well under what one changed letter makes. */
+/** Mean grey difference under which a line's pixels count as unchanged: on a short line, well under what one changed letter makes. */
 const SAME_PIXELS = 2.5;
+/**
+ * How far the end of a line moves, in pixels, before the line is read again. A letter or two typed on a long line are
+ * lost in the mean of all of it, but move its end. A mouse pointer resting on it mostly moves that by 3 at most, which
+ * is as well: the reader takes a pointer for a letter, and the line would keep that reading. Looking for any small
+ * change along the line got 20 more of 124 such lines wrong, and for one in its last letters 6 more (2026-12-15).
+ * The same goes for a start that comes out further left: first words a panel was over, or a digit put in front. What
+ * is new there lies outside the box the line was read in, so its pixels don't show it.
+ */
+const END_MOVED = 4;
 
 /** Lines already read, by fingerprint. Kept for the helper's life, newest last. */
 const lineMemory = new Map<string, { text: string; confidence: number }>();
@@ -162,12 +173,16 @@ export async function runScreenTextWorker(frames: string, width: number, height:
     const lines: ScreenLine[] = [];
     const unread: UnreadLine[] = [];
     const before = lastFrames.get(`${width}x${height}`);
+    const asRead = Buffer.from(before?.rgb ?? rgb);
     for (const box of boxes) {
       const same = before?.lines.find(l => iou(l.box, box) >= 0.7);
-      if (same && boxDifference(before!.rgb, rgb, width, box) < SAME_PIXELS) {
-        lines.push({ text: same.text, confidence: same.confidence, box });
+      if (same && same.box[0] - box[0] < END_MOVED && Math.abs(same.box[2] - box[2]) < END_MOVED &&
+          boxDifference(before!.rgb, rgb, width, same.box) < SAME_PIXELS) {
+        lines.push(same);
         continue;
       }
+      const [x0, y0, x1, y1] = box;
+      for (let y = y0; y < y1; y++) rgb.copy(asRead, (y * width + x0) * 3, (y * width + x0) * 3, (y * width + x1) * 3);
       const key = fingerprint(rgb, width, box);
       const known = lineMemory.get(key);
       if (known) {
@@ -206,7 +221,7 @@ export async function runScreenTextWorker(frames: string, width: number, height:
       });
     }
     out.push(lines);
-    lastFrames.set(`${width}x${height}`, { rgb: Buffer.from(rgb), lines });
+    lastFrames.set(`${width}x${height}`, { rgb: asRead, lines });
   }
   return out;
 }

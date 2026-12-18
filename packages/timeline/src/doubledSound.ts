@@ -2,6 +2,7 @@ import type { TimeRange } from "./schemaBase.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import type { MediaClip, Timeline } from "./timelineSchema.js";
 import { carriesAudio, clipEnd, findClipLocation, sourceToTimeline, timelineToSource } from "./time.js";
+import { plays } from "./audible.js";
 
 /** Two audible clips playing the same moment of the same recording at once, which the mix sums. */
 export interface DoubledSound {
@@ -47,13 +48,13 @@ interface Heard { clip: MediaClip; start: number; end: number; source: TimeRange
 interface Pair { mediaId: string; a: Heard; b: Heard; overlap: TimeRange; source: TimeRange }
 interface Layering { heard: Map<string, Heard[]>; pairs: Pair[] }
 
-/** The clips the renderer mixes: enabled media with sound, at a volume above zero, on an unmuted video or audio track. */
+/** The clips the renderer mixes: media with sound that is heard (`plays`), so no held frame, on an unmuted video or audio track. */
 function heardClips(timeline: Timeline, media: ReadonlyMap<string, Audio>): Map<string, Heard[]> {
   const byMedia = new Map<string, Heard[]>();
   for (const track of timeline.tracks) {
     if (track.kind === "caption" || track.muted) continue;
     for (const clip of track.clips) {
-      if (clip.kind !== "media" || clip.enabled === false || !(clip.volume > 0)) continue;
+      if (clip.kind !== "media" || !plays(track, clip)) continue;
       const asset = media.get(clip.mediaId);
       if (!asset || !carriesAudio(asset)) continue;
       const heard = byMedia.get(clip.mediaId) ?? [];
@@ -132,14 +133,14 @@ function playedAt(heard: readonly Heard[], pairs: readonly Pair[], at: number) {
 
 interface Stretch { start: number; end: number; before: number; after: number; copies: Heard[] }
 
-/** Whether `next` has `clip` as `before` had it: same place, same piece of the same recording, same volume. */
+/** Whether `next` has `clip` as `before` had it: same place, same piece of the same recording, playing or held, same volume. */
 function unchanged(before: Timeline | null, next: Timeline, clip: MediaClip): boolean {
   const was = before && findClipLocation(before, clip.id), now = findClipLocation(next, clip.id);
   if (!was || !now || was.track.id !== now.track.id || was.clip.kind !== "media") return false;
   const c = was.clip;
   return c.mediaId === clip.mediaId && c.sourceIn === clip.sourceIn && c.sourceOut === clip.sourceOut &&
     c.timelineIn === clip.timelineIn && (c.speed ?? 1) === (clip.speed ?? 1) && c.volume === clip.volume &&
-    (c.enabled !== false) === (clip.enabled !== false);
+    (c.enabled !== false) === (clip.enabled !== false) && !!c.freezeFrame === !!clip.freezeFrame;
 }
 
 /**

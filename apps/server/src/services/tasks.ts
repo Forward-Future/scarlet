@@ -12,6 +12,7 @@ import {
   isProjectEditTask,
   isSkillEdit,
   isStyleGuideEdit,
+  limitSparesModel,
   planText,
   PROJECT_EDIT_TASK_KINDS,
   questionChoicesOf,
@@ -51,6 +52,7 @@ import { notify } from "./notify.js";
 import { splitPromptSuggestion, wantsPromptSuggestion } from "./promptSuggestion.js";
 import { restoreUnreplacedProposal } from "./revisionState.js";
 import { runAttemptIds, runRoot } from "./runAttempts.js";
+import { beingCopied } from "./storage.js";
 import { isEditReply } from "./editConversation.js";
 import { followUpInstruction, loadPromptSnapshot } from "./taskPrompts.js";
 
@@ -110,6 +112,18 @@ export const ASSISTANT_UNAVAILABLE_REASONS: ReadonlySet<string> = new Set([
 
 const CLI_AGENT_IDS: ReadonlySet<string> = new Set(["claude", "codex", "gemini", "opencode"]);
 const HOST_ONLINE_MS = 90_000;
+/** How long a helper's failure stands while its host goes on offering it: long enough for a limit by the minute to pass. */
+const HELPER_RETRY_MS = 5 * 60_000;
+
+/**
+ * Whether a helper whose last check failed, and which a host offers now, may be tried once more. A failed sign-in takes
+ * it off offer there and then (completeTask), so one on offer again has been signed in to since. A limit, or a CLI that
+ * won't start, leaves it on offer, so that failure stands for a few minutes.
+ */
+export function mayTryHelperAgain(failed: Task): boolean {
+  if (failed.hostId && CLI_AGENT_IDS.has(failed.agent) && taskFailureReason(failed) === "agent_not_signed_in") return true;
+  return Date.now() - Date.parse(failed.finishedAt ?? "") >= HELPER_RETRY_MS;
+}
 
 /** Requests that can edit a project's video. */
 export const PROJECT_EDIT_KINDS = `(${PROJECT_EDIT_TASK_KINDS.map(kind => `'${kind}'`).join(",")})`;
@@ -212,6 +226,7 @@ export function createTask(
     state?: Task["state"];
     resumeRootId?: string;
     reconnects?: number;
+    resumedByScarlet?: boolean;
     resumesAfterProjectStop?: boolean;
     stagedCutRevision?: boolean;
     cutConflict?: Task["cutConflict"];
@@ -239,6 +254,7 @@ export function createTask(
     instruction: input.instruction,
     resumeRootId: input.resumeRootId,
     reconnects: input.reconnects,
+    resumedByScarlet: input.resumedByScarlet,
     resumesAfterProjectStop: input.resumesAfterProjectStop,
     stagedCutRevision: input.stagedCutRevision ?? (selected && selected.projectId === input.projectId
       ? stagesCut(input.kind, selected) : undefined),
@@ -443,45 +459,49 @@ export function areaCheckSaved(ctx: Ctx, task: Task): boolean {
     .get(check.mediaId, check.at, task.id);
 }
 
-// A queue of short edits can run through every request in seconds when the model fails on launch.
+// A queue of short edits can run through every request in seconds when the model fails on launch. Once its limit is
+// reached they fail one by one too, but the coding tool takes several seconds to start and be told, so time says nothing.
 // Hold only waiting work for this selection. Existing claims can still finish, and Resume keeps queue order.
 const FAST_FAILURE_MS = 2_000;
 const FAILURE_WINDOW_MS = 10_000;
+const WORKER_FAILURE_WINDOW_MS = 30 * 60_000;
 const FAILURE_COUNT = 3;
 
-function fastEditFailure(task: Task): boolean {
-  return task.state === "failed" && !task.interrupted && !!task.startedAt && !task.changeIds.length
-    && (task.workedMs ?? Infinity) <= FAST_FAILURE_MS;
-}
+const savedNothing = (task: Task) => task.state === "failed" && !task.interrupted && !!task.startedAt && !task.changeIds.length;
+const reachedLimit = (task: Task) => savedNothing(task) && taskFailureReason(task) === "rate_limited";
+const fastEditFailure = (task: Task) => savedNothing(task) && (task.workedMs ?? Infinity) <= FAST_FAILURE_MS;
 
 // A hung or crashed worker may have run for minutes before failing. Protect the rest of
 // the queue only after consecutive failures of the same kind without saved edits.
 function workerFailure(task: Task) {
-  if (task.state !== "failed" || task.interrupted || !task.startedAt || task.changeIds.length) return;
+  if (!savedNothing(task)) return;
   const reason = taskFailureReason(task);
   if (reason === "timeout" || reason === "crashed" || reason === "agent_not_signed_in") return reason;
 }
 
 function holdFailingQueue(ctx: Ctx, task: Task) {
   if (!isProjectEditTask(task)) return;
+  const limited = reachedLimit(task);
   const failure = workerFailure(task);
-  if (!failure && !fastEditFailure(task)) return;
+  if (!limited && !failure && !fastEditFailure(task)) return;
   const selection = `project_id = ? AND agent = ? AND kind IN ${PROJECT_EDIT_KINDS} AND json_extract(json, '$.model') IS ?`;
   const args = [task.projectId, task.agent, task.model];
   const waiting = ctx.repos.tasks.select(`state = 'queued' AND ${selection}
     AND json_extract(json, '$.startedAt') IS NULL AND json_extract(json, '$.heldAfterFailures') IS NULL`, args);
   if (!waiting.length) return;
   // Completion and the hold share the claim lock. Read finish order, since parallel requests can end out of order.
-  const windowMs = failure ? 30 * 60_000 : FAILURE_WINDOW_MS;
-  const since = new Date(Date.parse(task.finishedAt!) - windowMs).toISOString();
   const recent = ctx.repos.tasks.select(`state IN ('failed', 'done', 'cancelled') AND ${selection}
-    AND json_extract(json, '$.finishedAt') >= ?`, [...args, since],
+    AND json_extract(json, '$.finishedAt') IS NOT NULL`, args,
     `json_extract(json, '$.finishedAt') DESC, rowid DESC LIMIT ${FAILURE_COUNT}`);
   if (recent.length !== FAILURE_COUNT) return;
-  const rapid = recent.every(t => fastEditFailure(t) && Date.parse(t.finishedAt!) >= Date.parse(task.finishedAt!) - FAILURE_WINDOW_MS);
-  if (!rapid && !(failure && recent.every(t => workerFailure(t) === failure))) return;
+  const within = (t: Task, ms: number) => Date.parse(t.finishedAt!) >= Date.parse(task.finishedAt!) - ms;
+  const rapid = (t: Task) => fastEditFailure(t) && within(t, FAILURE_WINDOW_MS);
+  // A limit reached before counts however long ago, but only towards another: it says nothing about a failure on launch.
+  const reason = recent.every(t => (limited && reachedLimit(t)) || rapid(t)) ? limited ? "rate_limited" : "rapid_failures"
+    : failure && recent.every(t => workerFailure(t) === failure && within(t, WORKER_FAILURE_WINDOW_MS)) ? failure : undefined;
+  if (!reason) return;
   for (const queued of waiting) saveTask(ctx, { ...queued, heldAfterFailures: true });
-  ctx.db.afterCommit(() => ctx.log(`[task] queue_paused project=${logId(task.projectId)} reason=${rapid ? "rapid_failures" : failure} count=${waiting.length}`));
+  ctx.db.afterCommit(() => ctx.log(`[task] queue_paused project=${logId(task.projectId)} reason=${reason} count=${waiting.length}`));
 }
 
 export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, deferredSuggestion?: string, prepared?: ReviewProjection): Task {
@@ -518,7 +538,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   if (task.kind === "skill_from_change" && body.state === "done" && !task.resultSkillId) {
     body = { state: "failed", error: "The requested skill was not saved. Request it again from the approved change." };
   }
-  const changeIds = [...new Set([...task.changeIds, ...(body.changeIds ?? [])])];
+  let changeIds = [...new Set([...task.changeIds, ...(body.changeIds ?? [])])];
   const own = () => changeIds.flatMap(id => {
     const change = ctx.repos.changes.get(id);
     return change?.taskId === task.id && change.projectId === task.projectId ? [change] : [];
@@ -531,6 +551,8 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
     for (const change of own()) applyChoicesWhenDone(ctx, change);
     // A pass with calls still waiting puts the cuts it settled into the video as it finishes, so the video is the edit as it will be.
     for (const change of own()) applySettledCuts(ctx, change);
+    // Those cuts, and the review they leave, are new changes of this request. They joined its row, which is written again below.
+    changeIds = [...new Set([...changeIds, ...(ctx.repos.tasks.get(task.id)?.changeIds ?? [])])];
     const applied = retireStaleSaves(ctx, task);
     instructionChanges = applied.filter(c => c.cutReasons?.some(cut => cut.kind === "coaching")).map(c => c.id);
     // A run resumed after a quit may finish without saving another part. Its earlier attempts' pass still applies.
@@ -612,6 +634,9 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
       const queuedChecks = ctx.repos.tasks.select("kind = 'learning_check' AND state = 'queued' AND agent = ?", [saved.agent]);
       for (const check of queuedChecks) {
         if (reason === "model_unavailable" && saved.model && check.model && check.model !== saved.model) continue;
+        if (limitSparesModel(saved, check.model)) continue;
+        // Changed now, it would spoil a backup or a move of its project. The queue hands it out after that (claimNext).
+        if (beingCopied(ctx, check.projectId)) continue;
         cancelTask(ctx, check);
       }
     }

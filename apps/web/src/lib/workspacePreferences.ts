@@ -12,7 +12,7 @@ const exact = new Set([
   "signInLater", "simpleTranscriptWidth", "skillSuggestionsDismissed", "speedUpRate",
 ]);
 const scoped = [
-  "conversations.", "doneOpen.v1/", "export.v1/", "learnMessage.v1/", "linkedExport.",
+  "conversations.", "doneOpen.v1/", "export.v1/", "learningRule.v1/", "learnMessage.v1/", "linkedExport.",
   "need-numbers.v1/", "openLists.v1:", "skillDraft.v1/", "skillMessage.v1/",
   "styleMessage.v1/", "timelineZoom.v1/", "versionPlaces.v1/", "youtubeDraft.v1/",
 ];

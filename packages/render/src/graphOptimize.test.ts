@@ -14,15 +14,15 @@ let dir: string;
 const fps = 29.970052;
 const range = snapRange({ start: 0, end: 1 }, fps);
 const project = createProject("Layered recording", { width: 64, height: 36, fps, aspect: "custom" });
-const file = (id: string) => path.join(dir, id + ".mkv");
+const file = (id: string) => path.join(dir, id + (id === "short" ? ".flv" : ".mkv"));
 const ffmpeg = async (...args: string[]) => (await runCapture(resolveFfmpeg(), ["-v", "error", ...args])).stdout;
 
 beforeAll(async () => {
   dir = await fs.mkdtemp(path.join(os.tmpdir(), "scarlet covers "));
-  for (const id of ["under", "over", "short"]) {
-    // In the short recording only sound lasts all three seconds. The container length cannot prove coverage.
+  for (const id of ["under", "over", "short", "still"]) {
+    // In the last two recordings only sound lasts all three seconds. The container length cannot prove coverage.
     const source = id === "under" ? "color=c=blue:" : "testsrc2=";
-    await ffmpeg("-f", "lavfi", "-i", `${source}s=64x36:r=30:d=${id === "short" ? 0.4 : 3}`, "-f", "lavfi", "-i", "sine=d=3:r=48000",
+    await ffmpeg("-f", "lavfi", "-i", `${source}s=64x36:r=30:d=${id === "short" || id === "still" ? 0.4 : 3}`, "-f", "lavfi", "-i", `sine=d=3:r=${id === "short" ? 44100 : 48000}`,
       "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", file(id));
     const probe = await probeMedia(file(id));
     expect(probe.videoDuration).toBeUndefined();
@@ -242,6 +242,20 @@ it("matches the full graph across a fractional join between two independently ch
   try {
     expect(fast.inputs).toEqual([file("over"), file("over")]);
     const expected = await ffmpeg(...full.args, ...raw);
+    expect((await ffmpeg(...fast.args, ...raw)).equals(expected)).toBe(true);
+    expect(await fast.coversComplete!()).toBe(true);
+  } finally { await full.cleanup(); await fast.cleanup(); }
+});
+
+it("covers what is under a recorder's last picture for as long as its file lasts", async () => {
+  // Matroska doesn't say whether the screen stood still after it.
+  const timeline = edit({ mediaId: "still" });
+  const full = await graph(timeline, { verifyCoverEdges: false });
+  const fast = await graph(timeline);
+  try {
+    expect([full.inputs, fast.inputs]).toEqual([[file("under"), file("still")], [file("still")]]);
+    const expected = await ffmpeg(...full.args, ...raw);
+    expect(expected.length).toBe(30 * 64 * 36 * 1.5);
     expect((await ffmpeg(...fast.args, ...raw)).equals(expected)).toBe(true);
     expect(await fast.coversComplete!()).toBe(true);
   } finally { await full.cleanup(); await fast.cleanup(); }

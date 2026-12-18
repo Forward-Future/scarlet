@@ -7,13 +7,15 @@ import { relTime } from "../lib/format";
 import { isActiveTask } from "../lib/taskRun";
 import { useFileDropTarget } from "../lib/uiHooks";
 import { useLearnStore } from "../stores/learn";
+import { useStyleGuidesStore } from "../stores/styleGuides";
 import { Dropdown, MenuItem } from "../components/shell/WorkspaceNavigation";
 import { ConfirmDialog, EmptyState, ErrorState, Icon, Loading } from "../components/ui/primitives";
 
-function sessionSummary(session: LearnSession): string {
+/** `style` is what the style it saved is called now, once the styles are read: the editor can rename it. */
+function sessionSummary(session: LearnSession, style = session.name): string {
   const bits: string[] = [];
   if (session.videos.length) bits.push(`${session.videos.length} ${session.videos.length === 1 ? "video" : "videos"}`);
-  if (session.savedAt && session.name) bits.push(`Saved as @${session.name}`);
+  if (session.savedAt && session.name) bits.push(`Saved as @${style}`);
   else if (session.styleDraft.preview || session.skillDraft.instructions.trim()) bits.push("Draft ready");
   bits.push(relTime(session.updatedAt));
   return bits.join(" · ");
@@ -63,6 +65,7 @@ export function LearnPage() {
   const status = useLearnStore(s => s.status);
   const error = useLearnStore(s => s.error);
   const load = useLearnStore(s => s.load);
+  const styleGuides = useStyleGuidesStore(s => s.styleGuides);
 
   useEffect(() => {
     if (status === "idle") void load();
@@ -137,7 +140,7 @@ export function LearnPage() {
                       <p className="style-guide-desc">
                         {session.styleDraft.description || session.skillDraft.description || "Drop videos or paste a link to study."}
                       </p>
-                      <div className="style-guide-card-meta">{sessionSummary(session)}</div>
+                      <div className="style-guide-card-meta">{sessionSummary(session, styleGuides.find(style => style.id === session.styleGuideId)?.name)}</div>
                     </div>
                   </Link>
                   <LearnCardActions session={session} />

@@ -1,7 +1,7 @@
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { ELEVENLABS_RETRY_RECORDING, LIVE_DICTATION_PATH, LIVE_DICTATION_RECORD_AGAIN, agentTarget, expectedQuestionOf, inspectSelectedModels,
-  type PictureMarks, type SelectedModelIssue, type Task, type TaskAttachment } from "@scarlet/shared";
+  ownWordsEnd, withReplyQuote, type PictureMarks, type SelectedModelIssue, type Task, type TaskAttachment } from "@scarlet/shared";
 import { canStartCutReview, cutSummary, type Note, type Project } from "@scarlet/timeline";
 import { recordEditReview, requestPosition } from "../../lib/editReviews";
 import { recordUndo } from "../../lib/undo";
@@ -23,6 +23,7 @@ import { useMediaDragStore } from "../../stores/mediaDrag";
 import { usePictureMarksStore, type MarkedFrame } from "../../stores/pictureMarks";
 import { reopenMarkedFrame } from "../player/PictureMarks";
 import { blurOnPointerClick, isComposing, matchesClearRangeKey } from "../../lib/hotkeys";
+import { pressesLetter } from "../../lib/keyLayout";
 import { clock, clockRange, playbackClock, preciseRange } from "../../lib/format";
 import type { RecorderResult } from "../../lib/recorder";
 import { useSpeech } from "../../lib/speech";
@@ -32,7 +33,7 @@ import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
 import { commandSkillIds, enabledSkills, useSkillsStore, type SkillCommand } from "../../stores/skills";
 import { commandStyleGuideIds } from "../../stores/styleGuides";
-import { draftInserter, editTargetAt, markedRangeOf, momentPicker, pointOf, spliceDraft, useUiStore, withMarkedRange, type AgentContext } from "../../stores/ui";
+import { draftInserter, editTargetAt, markedRangeOf, momentPicker, outgoing, pointOf, spliceDraft, useUiStore, withMarkedRange, type AgentContext } from "../../stores/ui";
 import { Icon, Spinner, InlineError } from "../ui/primitives";
 import { AgentChip, CONNECTING_REASON, runChoiceDiffers, useAgentAvailability, useModelsConnecting } from "./AgentChip";
 import { modelIssueSummary, modelRequestError, modelSelectionKey } from "./modelWarnings";
@@ -46,11 +47,16 @@ import { AttachedFiles, NO_FILES, NO_MEDIA_IDS, sendMarks } from "./ComposerAtta
 import { ComposerHintGlow } from "./ComposerHintGlow";
 import { QuestionText, type QuestionTimeline } from "./QuestionText";
 import { SuggestedSkills } from "./SuggestedSkills";
-import { ReplyQuote, withReplyQuote } from "./ReplyQuote";
+import { ReplyQuote } from "./ReplyQuote";
 import { suggestedSkills } from "./skillSuggestions";
 
 const timestampLabel = (time: number) => playbackClock(time).replace(/\.000$/, "");
 const lowerFirst = (text: string) => `${text.charAt(0).toLowerCase()}${text.slice(1)}`;
+/** Puts the caret after the editor's own words, not in a quote under them. */
+const caretAfterWords = (field: HTMLTextAreaElement) => {
+  const end = ownWordsEnd(field.value);
+  field.setSelectionRange(end, end);
+};
 /** The agent, model, effort and speed a note or a revision is given to: the run choice the box is set to. */
 const assignment = (run: NonNullable<ReturnType<typeof useAgentAvailability>["effective"]>) =>
   ({ assignTo: agentTarget(run.agent, run.model), effort: run.effort, serviceTier: run.serviceTier });
@@ -239,8 +245,8 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     ? localHost.requestLimitsReached?.[effective.agent] : undefined;
   const [busy, setBusy] = useState(false);
   const voiceAnchor = useRef<AgentContext | null | undefined>(undefined);
-  // The time put in the box as a dictation began, for the moment on screen: what was said goes after it.
-  const spokenAt = useRef<string | undefined>(undefined);
+  // The time put in the box as a dictation began, for the moment on screen, and the draft it went in: what was said goes after it.
+  const spokenAt = useRef<{ time: string; owner: string | null }>(undefined);
   // Dictated words that just landed in the box: the cursor goes after them once the box shows them.
   const caretToEnd = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -281,7 +287,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
       const field = inputRef.current;
       if (document.activeElement !== field) {
         field.focus();
-        field.setSelectionRange(field.value.length, field.value.length);
+        caretAfterWords(field);
       }
       arrivedByKey.current = true;
       useUiStore.setState({ composerFocus: 0 });
@@ -298,7 +304,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     const input = inputRef.current;
     if (!rewording || !input) return;
     input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
+    caretAfterWords(input);
   }, [rewording?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const value = rewording ? rewording.text : draft;
   // The queued request a recording was begun for. What is said belongs to the box as it was when the microphone opened.
@@ -411,11 +417,12 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
       : undefined;
     const guides = styleGuideIds?.length ? { styleGuideIds } : undefined;
     if (question) {
-      // An answer about an edit says which, by its time and name: "Edit at 0:08 · Sponsor transition — …".
+      // An answer about an edit says which, by its time and name: "Edit at 0:08 · Sponsor transition — …". A marked
+      // stretch whose times are in the words already is said once, unless it is on a source file to name.
       const answer = anchor?.editIndex !== undefined ? `${[`Edit at ${clock(anchor.time)}`, anchor.label].filter(Boolean).join(" · ")} — ${text}`
-        : anchor ? `At ${anchor.markedRange || anchor.end !== undefined ? clockRange(anchor.time, anchor.end ?? anchor.time) : clock(anchor.time)}${sourceName ? ` in ${sourceName}` : ""} — ${text}` : text;
+        : anchor && !(rangeInWords && text.includes(markedWords) && !anchor.changeId && !sourceName) ? `At ${anchor.markedRange || anchor.end !== undefined ? clockRange(anchor.time, anchor.end ?? anchor.time) : clock(anchor.time)}${sourceName ? ` in ${sourceName}` : ""} — ${text}` : text;
       const runWith = effective && runChoiceDiffers(question, effective) ? effective : undefined;
-      await answerTask(question.id, answer, skillIds, runWith, { ...carried, expectedQuestion });
+      await answerTask(question.id, answer, skillIds, runWith, { ...carried, ...guides, expectedQuestion });
       return true;
     }
     if (!effective) throw new Error(unavailableReason);
@@ -473,10 +480,10 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     const stagedMediaIds = (useAttachmentsStore.getState().mediaByProject?.[draftKey] ?? []).filter(id => currentMedia.some(m => m.id === id));
     const staged = useAttachmentsStore.getState().byProject[draftKey] ?? [];
     if (!staged.length && !drawing && !stagedMediaIds.length) {
-      return { files: undefined, drawn: undefined, mediaIds: undefined, done: () => {} };
+      return { files: undefined, drawn: undefined, mediaIds: undefined, named: [], done: () => {} };
     }
     const adding = staged.filter(a => a.state === "adding").map(a => a.key);
-    const ready = await useAttachmentsStore.getState().settled(draftKey);
+    const ready = await useAttachmentsStore.getState().settled(draftKey, true);
     // A file the message waited for that couldn't be added stops the send: the words stay in the box, and its row too.
     const failed = useAttachmentsStore.getState().byProject[draftKey]?.find(a => a.state === "failed" && adding.includes(a.key));
     if (failed) throw new Error(failed.error ?? "Couldn’t add it");
@@ -485,7 +492,8 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     if (files.length + (drawing ? 1 : 0) > MAX_ATTACHMENTS) throw new Error(`A message can carry ${MAX_ATTACHMENTS} files, the marked frame included. Remove one.`);
     const drawn = drawing && await sendMarks(project.id, drawing);
     if (drawn) files.push(drawn.attachment);
-    return { files: files.length ? files : undefined, drawn: drawn?.marks, mediaIds: stagedMediaIds.length ? stagedMediaIds : undefined, done: (carried: boolean) => {
+    return { files: files.length ? files : undefined, drawn: drawn?.marks, mediaIds: stagedMediaIds.length ? stagedMediaIds : undefined,
+      named: ready.flatMap(a => a.mention ?? []), done: (carried: boolean) => {
       if (!carried) return;
       useAttachmentsStore.getState().sent(project.id, staged.map(a => a.key), stagedMediaIds, draftKey);
       // Marks changed while the message went out stay for the next one.
@@ -537,6 +545,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     setRefused(false);
     setHelperBlocked(false);
     setBusy(true);
+    if (owner) outgoing.set(owner, context);
     if (question) onSendingAnswer?.(question.id);
     const revision = !question && !noteMode && !fromNote && replying && !conversation && displayAnchor?.changeId;
     if (revision) onSendingRevision?.(displayAnchor);
@@ -547,11 +556,11 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
         notes.onSaved?.(note, text);
       } else {
         // Capture the files at Send, even if looking up a command or finishing an upload takes a while.
-        const [skillIds, styleGuideIds, { files, drawn, mediaIds, done }] = await Promise.all([
+        const [skillIds, styleGuideIds, { files, drawn, mediaIds, named, done }] = await Promise.all([
           commandSkillIds(draft), commandStyleGuideIds(draft), filesFor(),
         ]);
         // Only the editor’s words choose skills, styles and timestamps. Quoted words are context.
-        done(await send(withReplyQuote(text, replyQuote), displayAnchor, skillIds, files, drawn, styleGuideIds, mediaIds, opts));
+        done(await send(withReplyQuote([text, ...named].join(" "), replyQuote), displayAnchor, skillIds, files, drawn, styleGuideIds, mediaIds, opts));
       }
       clearSentDraft(owner, { agentDraft: draft, agentContext: context, replyQuote });
       if (boxIsFree()) onSent?.();
@@ -561,6 +570,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
       showSendFailure(e);
       throw e;
     } finally {
+      if (owner) outgoing.delete(owner);
       if (question) onSendingAnswer?.();
       if (revision) onSendingRevision?.();
       setBusy(false);
@@ -568,7 +578,8 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   };
 
   // One of the answers Scarlet offered, pressed over the box (`askPanel`): it goes as that answer typed and sent would,
-  // with any files waiting for the message. Words being written in the box stay there.
+  // with any files waiting for the message and the stretch marked for it. Words being written in the box stay there, and
+  // so does a stretch marked for them.
   const submitChoice = async (choice: string) => {
     const ignored = !question ? "no-question" : busy ? "still-sending" : speech.busy ? "listening" : undefined;
     if (ignored) return requestLog("send-ignored", { how: "choice", reason: ignored });
@@ -576,15 +587,23 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     requestLog("send", sendFields("choice", choice.length));
     setError("");
     setBusy(true);
+    if (owner) outgoing.set(owner, context);
+    if (question) onSendingAnswer?.(question.id);
     try {
-      const { files, drawn, mediaIds, done } = await filesFor();
-      done(await send(choice, displayAnchor, undefined, files, drawn, undefined, mediaIds));
+      // The words are Scarlet's: a slash in them that names no skill doesn't hold the answer back.
+      const [skillIds, styleGuideIds, { files, drawn, mediaIds, named, done }] = await Promise.all([
+        commandSkillIds(choice).catch(() => undefined), commandStyleGuideIds(choice), filesFor(),
+      ]);
+      done(await send([choice, ...named].join(" "), displayAnchor, skillIds, files, drawn, styleGuideIds, mediaIds));
+      if (!replyQuote && (!draft.trim() || (rangeInWords && draft.trim() === markedWords))) clearSentDraft(owner, { agentDraft: draft, agentContext: context });
       if (boxIsFree()) onSent?.();
     } catch (e) {
       requestLog("send-failed", { how: "choice", ...failure(e) }, "warn");
       showSendFailure(e);
       throw e;
     } finally {
+      if (owner) outgoing.delete(owner);
+      if (question) onSendingAnswer?.();
       setBusy(false);
     }
   };
@@ -602,7 +621,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     const anchor = voiceAnchor.current === undefined ? displayAnchor : voiceAnchor.current;
     // A dictation begun with nothing in the box starts at the moment on screen (`spokenAt`). Said with a time of its
     // own, that time is the one meant and the moment's comes out; said without one, it reads "At 2:05, cut this".
-    const spoken = spokenAt.current;
+    const spoken = spokenAt.current?.time;
     spokenAt.current = undefined;
     const box = useUiStore.getState();
     const original = box.draftOwner === owner ? box : owner ? box.savedDrafts[owner] : undefined;
@@ -642,10 +661,42 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   // which would drop the recording, or put the rest of what is said into whatever the box is aimed at then.
   const [recording, setRecording] = useState(false);
   const [micState, setMicState] = useState<MicActivityState>("idle");
-  const [heard, setHeard] = useState(false);
+  const [heard, showHeard] = useState(false);
   const setSpeaking = useUiStore(s => s.setSpeaking);
   useEffect(() => setSpeaking(recording || heard), [recording, heard, setSpeaking]);
   useEffect(() => () => setSpeaking(false), [setSpeaking]);
+  // A dictation that came to nothing leaves its draft as it was: the time it put there comes out, and what that time
+  // aimed the message at. Left in, it would go before the next dictation and keep that one at the old moment. Says
+  // whether it emptied the box on the page.
+  const takeOutSpokenTime = () => {
+    const put = spokenAt.current;
+    spokenAt.current = undefined;
+    if (!put) return false;
+    const box = useUiStore.getState();
+    const left = box.draftOwner === put.owner ? box : put.owner ? box.savedDrafts[put.owner] : undefined;
+    if (left?.agentDraft.trim() !== put.time) return false;
+    const aim = left.agentContext;
+    return dictate(put.owner, "", aim && aim !== "whole" && aim.fromMessage ? null : aim, true);
+  };
+  // One that Retry can still write down keeps its time until that clip is let go of: by the next recording, which takes
+  // the time out itself before it puts its own in, or with this box.
+  useEffect(() => {
+    if (!recording && !heard && !speech.canRetry) takeOutSpokenTime();
+  }, [recording, heard]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A box left at Transcribing… keeps it for the words, which still land in that draft, and takes it out if none came.
+  // Both are refs because the answer can come just as the box goes.
+  const writing = useRef(false);
+  const gone = useRef(false);
+  const leaveBox = () => { if (gone.current && !writing.current) takeOutSpokenTime(); };
+  useEffect(() => {
+    gone.current = false;
+    return () => { gone.current = true; leaveBox(); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const setHeard = (on: boolean) => {
+    showHeard(on);
+    writing.current = on;
+    leaveBox();
+  };
   // Never write microphone audio to disk. A live recording or a clip still available for Retry
   // needs a decision from the editor. A transcription already in progress can finish into its draft.
   useLayoutEffect(() => {
@@ -659,7 +710,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     if (covered || !caretToEnd.current || !field) return;
     caretToEnd.current = false;
     field.focus();
-    field.setSelectionRange(field.value.length, field.value.length);
+    caretAfterWords(field);
   }, [covered, value]);
   const onVoice = async (r: RecorderResult) => {
     setError("");
@@ -712,9 +763,11 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   const tag = rewording ? undefined : targetTag;
   // A stretch marked on the timeline's ruler rides with the message in the words themselves, so the line over the box
   // doesn't say it again. Words chosen in the transcript ("Ask about this") for a new edit show the Range tag so the
-  // box names them and can take them off.
+  // box names them and can take them off. So do words chosen for the edit of an open conversation, whose box has no
+  // tag naming that edit.
   const marked = rewording ? undefined : markedRangeOf(context);
-  const chosenRange = !rewording && !marked && context && context !== "whole" && !context.changeId && context.end !== undefined
+  const wordsInEdit = conversation && context && context !== "whole" && !!context.changeId && context.clipIds.length > 0;
+  const chosenRange = !rewording && !marked && context && context !== "whole" && (!context.changeId || wordsInEdit) && context.end !== undefined
     ? { start: context.time, end: context.end } : undefined;
   const shownRange = chosenRange;
   const markedWords = marked ? marked.display?.words ?? preciseRange(marked.start, marked.end) : "";
@@ -737,7 +790,8 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   /** Takes the marked or transcript range off the message, and says what the box was aimed at and what that leaves. */
   const takeOffRange = () => {
     const was = context && context !== "whole" ? context : undefined;
-    const left = withMarkedRange(context, undefined);
+    // Without those words the message is about the whole of its conversation's edit again.
+    const left = wordsInEdit && !marked ? null : withMarkedRange(context, undefined);
     setContext(left, was?.changeId ? was : undefined);
     return was && { was, left };
   };
@@ -1021,7 +1075,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
         </div>
       )}
       {!footerAim && aimLine}
-      {(attached.length > 0 || attachedMedia.length > 0 || markedFrame) && <AttachedFiles projectId={project.id} files={attached} media={attachedMedia}
+      {!rewording && (attached.length > 0 || attachedMedia.length > 0 || markedFrame) && <AttachedFiles projectId={project.id} files={attached} media={attachedMedia}
         onRemove={key => { detach(draftKey, key); inputRef.current?.focus(); }}
         onRemoveMedia={id => { detachMedia(draftKey, id); inputRef.current?.focus(); }}
         marked={markedFrame} onOpenMarked={frame => {
@@ -1052,7 +1106,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
           // "Answer" and "Reply", and the question over the box, come off as their own × takes them off.
           if (aimItem) aimItem.onClear(); else if (marked?.fromComposer) rangeTakenOff.current = takeOffRange(); else takeOffTarget();
         }
-        if (e.key.toLowerCase() === "z" && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && emptyBox && !rewording && (restoreRange() || onRestoreTarget?.())) {
+        if (pressesLetter(e, "Z") && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && emptyBox && !rewording && (restoreRange() || onRestoreTarget?.())) {
           e.preventDefault();
         }
       }}
@@ -1113,17 +1167,17 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
             speech.clearRetry();
             rangeTakenOff.current = undefined;
             voiceReword.current = rewording ? rewordSession : undefined;
-            spokenAt.current = undefined;
+            const cleared = takeOutSpokenTime();
             // Said with nothing in the box and nothing picked, a message is about the moment on screen: its time goes in
             // the words first, as N puts it, so the editor needn't say it (2026-12-08: the spoken time was the part
             // dictation most often missed). Not at the very start of the video, where nothing has been picked yet.
             const box = useUiStore.getState();
-            if (!rewording && !noteMode && !replying && !box.agentContext && !displayAnchor && !box.agentDraft.trim() && inputClock
+            if (!rewording && !noteMode && !replying && !box.agentContext && !selectedEdit && !box.agentDraft.trim() && inputClock
               && usePlayerStore.getState().time >= 0.5 && momentPicker.pick?.()) {
               const put = useUiStore.getState().agentDraft.trim();
-              if (put) spokenAt.current = put;
+              if (put) spokenAt.current = { time: put, owner };
             }
-            if (!voiceReword.current) voiceAnchor.current = captureTarget();
+            if (!voiceReword.current) voiceAnchor.current = cleared ? null : captureTarget();
             // Pause active playback so speaker audio doesn't bleed into the mic, and pre-warm local Whisper while speaking.
             if (usePlayerStore.getState().playing) player.pause();
             void api.warmSpeech?.()?.catch(() => {});

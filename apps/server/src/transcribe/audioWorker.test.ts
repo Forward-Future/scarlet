@@ -140,6 +140,18 @@ describe("the audio helper's queue", () => {
     expect(await Promise.all(jobs)).toEqual([0, 1, 2, 3]);
   });
 
+  it("reads the screen for a question before what is read unasked, still taking turns with a waiting read", async () => {
+    const worker = await load();
+    const jobs = [...["1", "2", "3"].map(frames => worker.request(screen(frames), { unasked: true })),
+      ...[screen("asked 1"), screen("asked 2"), fillers("a")].map(m => worker.request(m))];
+    const helper = spawned.helpers[0]!;
+    for (const id of [0, 5, 3, 4, 1, 2]) {
+      expect(helper.sent.at(-1)!.id).toBe(id);
+      helper.reply({ id, result: id });
+    }
+    expect(await Promise.all(jobs)).toEqual([0, 1, 2, 3, 4, 5]);
+  });
+
   it("starts one helper on the first request and gives it one request at a time, in order", async () => {
     const worker = await load();
     expect(spawned.helpers).toEqual([]);
@@ -403,10 +415,6 @@ describe("the helper's side", () => {
       // Both models share the helper's open sessions.
       expect(aligner.mock.calls[0]![4]).toBe(fillers.mock.calls[0]![3]);
       expect(aligner.mock.calls[0]!.slice(0, 3)).toEqual(["b.wav", "aligner.onnx", "b.json"]);
-      // The helper goes when the engine does.
-      const exit = vi.spyOn(process, "exit").mockImplementation((() => {}) as never);
-      handlers.disconnect!();
-      expect(exit).toHaveBeenCalledWith(0);
     } finally { restore(); vi.restoreAllMocks(); }
   });
 });

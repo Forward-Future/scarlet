@@ -83,4 +83,4 @@ it("stops for a cancelled preview instead of starting FFmpeg", async () => {
   const before = spawnStats.ffmpeg, reason = new Error("The editor moved on.");
   await expect(assembleSegments(files, path.join(dir, "cancelled-out.mp4"), { completedAudio: audio, joinHere: true, signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
   expect(spawnStats.ffmpeg).toBe(before);
-}, 60_000);
+});

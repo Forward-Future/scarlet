@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build take-listening trials from original recordings and their source-word evidence."""
 import argparse
+from collections import defaultdict
 import hashlib
 import json
 from pathlib import Path
@@ -15,13 +16,17 @@ from score_audio_reference import validated_transcript_stream
 
 def scarlet(operation, payload):
     result = subprocess.run(["node", "--import", "tsx", str(EVALS / "src/takePairEvidence.ts"), operation],
-                            input=json.dumps(payload), cwd=REPO, text=True, stdout=subprocess.PIPE, check=True)
+                            input=json.dumps(payload), cwd=REPO, encoding="utf-8", stdout=subprocess.PIPE, check=True)
     if result.stdout:
         return json.loads(result.stdout)
 
 
 def word_text(words, start, stop):
     return " ".join(word["text"] for word in words[start:stop])
+
+
+def token(text):
+    return "".join(ch for ch in text.lower() if ch.isalnum())
 
 
 def excerpt(words, duration, start, last, stop, case):
@@ -67,10 +72,20 @@ def prepare_episode(case, split, source, evidence_file, stage):
     source_digest = sha(source)
     stream = validated_transcript_stream(evidence, source_digest)
     repeats = scarlet("repeats", words)
-    starts = {word["start"]: i for i, word in enumerate(words)}
-    ends = {word["end"]: i for i, word in enumerate(words)}
-    pairs = {(starts[r["first"]["start"]], ends[r["first"]["end"]], starts[r["next"]["start"]], ends[r["next"]["end"]])
-             for r in repeats}
+    starts, ends = defaultdict(list), defaultdict(list)
+    for i, word in enumerate(words):
+        starts[word["start"]].append(i)
+        ends[word["end"]].append(i)
+
+    def span(saying, phrase, after=0):
+        # Words can share a start or an end. The saying is the fewest of them that read as the phrase.
+        spans = [(i, j) for i in starts[saying["start"]] for j in ends[saying["end"]] if after <= i <= j]
+        return min(spans, key=lambda s: (token(word_text(words, s[0], s[1] + 1)) != token(phrase), s[1] - s[0]))
+
+    pairs = set()
+    for r in repeats:
+        a, end1 = span(r["first"], r["phrase"])
+        pairs.add((a, end1, *span(r["next"], r["phrase"], end1 + 1)))
     trials = [make_trial(case, split, words, duration, *pair) for pair in sorted(pairs)]
     windows = {w["path"]: w for trial in trials for w in trial["windows"]}
     if windows:

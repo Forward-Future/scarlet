@@ -12,7 +12,7 @@ it("delivers a plain shot directly and recomposites when its decoded frame clock
   try {
     const source = join(dir, "clip.mp4"), fps = 30000 / 1001;
     await ffmpeg.runCapture(ffmpeg.resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30000/1001:d=2",
-      "-c:v", "libx264", "-g", "30", "-pix_fmt", "yuv420p", source]);
+      "-vf", "format=yuv420p,setparams=range=tv:colorspace=bt709", "-c:v", "libx264", "-g", "30", source]);
     const probe = await probeMedia(source);
     const project = createProject("Direct", { width: 320, height: 180, fps });
     project.media.push({ id: "cam", name: "clip", kind: "video", path: source, ...probeToAssetFields(probe), previewClock: probe.previewClock });
@@ -36,10 +36,16 @@ it("delivers a plain shot directly and recomposites when its decoded frame clock
       const direct = await renderRange(project, timeline, range, output, options);
       expect(direct.args).toContain("-hwaccel_output_format");
       expect(direct.args).not.toContain("[vout]");
+      // It joins sections the graph drew. Where this FFmpeg has them name their colour, it names the same.
+      const named = await ffmpeg.agreesColor();
+      const label = async () => (await ffmpeg.runCapture(ffmpeg.resolveFfprobe(), ["-v", "error", "-show_entries",
+        "stream=color_range,color_space,color_transfer,color_primaries", "-of", "csv=p=0", output])).stdout.toString().trim();
+      if (named) expect(await label()).toBe("tv,bt709,bt709,bt709");
       const frames = async () => (await ffmpeg.runCapture(ffmpeg.resolveFfmpeg(), ["-v", "error", "-i", output, "-f", "framemd5", "-"])).stdout;
       const expected = await frames();
       const baseline = await renderRange(project, timeline, range, output, { ...options, softwareDecode: true });
       expect(baseline.args).toContain("[vout]");
+      if (named) expect(await label()).toBe("tv,bt709,bt709,bt709");
       expect(await frames()).toEqual(expected);
       const native = worker.getMockImplementation()!;
       worker.mockImplementation(async (args, opts) => {

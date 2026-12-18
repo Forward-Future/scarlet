@@ -3,7 +3,7 @@
  * timelineOut, written to the millisecond. Cue text is the clip's plain text;
  * karaoke word spans and caption style (including uppercase) are left out.
  */
-import type { Timeline, Track } from "./timelineSchema.js";
+import type { CaptionWord, Clip, Timeline, Track } from "./timelineSchema.js";
 
 export type CaptionExportFormat = "srt" | "vtt";
 
@@ -150,4 +150,62 @@ export function timelineToVtt(timeline: Timeline, opts: CaptionExportOptions = {
 
 export function toCaptions(timeline: Timeline, format: CaptionExportFormat, opts: CaptionExportOptions = {}): string {
   return format === "srt" ? timelineToSrt(timeline, opts) : timelineToVtt(timeline, opts);
+}
+
+/** A caption with nothing to read. All it could show is its empty box. */
+export function isBlankCaption(clip: Clip): boolean {
+  return clip.kind === "caption" && !clip.text.trim();
+}
+
+/** Scripts written without spaces between words. Each character is a piece of its own there. */
+const UNSPACED = String.raw`\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}`;
+const PIECES = new RegExp(String.raw`\s*(?:[${UNSPACED}]\p{M}*|[^\s${UNSPACED}]+)`, "gu");
+// What is written up against each other: their characters, full-width marks, and the ー of "コーヒー", which has no script of its own.
+const TOUCHING = String.raw`[${UNSPACED}ー\u3000-\u303F\uFF01-\uFF60]`;
+const ENDS_UNSPACED = new RegExp(String.raw`${TOUCHING}\p{P}*$`, "u"), STARTS_UNSPACED = new RegExp(String.raw`^\p{P}*${TOUCHING}`, "u");
+
+/** What is written between two words: a space, or nothing where both are in scripts written without them. */
+export function wordSpace(before: string, after: string): string {
+  return ENDS_UNSPACED.test(before) && STARTS_UNSPACED.test(after) ? "" : " ";
+}
+
+/**
+ * What stays of a caption's text when only some of the words that time it are still heard. The text is what's on screen,
+ * and may have been corrected, broken into lines or had an "um" left out. So it isn't written again from the words: it is
+ * lined up with them by the most the two share in order, and loses only what stands for a word that went.
+ */
+export function captionTextFor(text: string, words: readonly CaptionWord[], heard: (word: CaptionWord) => boolean): string {
+  const pieces = (s: string) => (s.match(PIECES) ?? []).map(piece => ({ piece, plain: piece.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "") }));
+  const shown = pieces(text);
+  const said = words.flatMap(word => pieces(word.text).map(p => ({ ...p, heard: heard(word) })));
+  // A word said twice and shown once is the one still heard, so that one counts for a little more.
+  const shared = (i: number, j: number) => shown[i]!.plain && shown[i]!.plain === said[j]!.plain ? said.length + (said[j]!.heard ? 2 : 1) : 0;
+  // The most the rest of both share, filled from the end so the walk below goes forward.
+  const best = Array.from({ length: shown.length + 1 }, () => new Array<number>(said.length + 1).fill(0));
+  for (let i = shown.length - 1; i >= 0; i--) for (let j = said.length - 1; j >= 0; j--) {
+    const both = shared(i, j);
+    best[i]![j] = Math.max(best[i + 1]![j]!, best[i]![j + 1]!, both && both + best[i + 1]![j + 1]!);
+  }
+  const kept: string[] = [];
+  let i = 0, j = 0, i0 = 0, j0 = 0;
+  // Between two shared words, what's shown stands for what was said there. If nothing was, it goes with the word before it.
+  const between = (i1: number, j1: number) => {
+    const a = i1 - i0, b = j1 - j0;
+    for (let k = 0; k < a; k++) {
+      const [from, to] = b ? [j0 + Math.floor(k * b / a), j0 + Math.ceil((k + 1) * b / a)] : [Math.max(0, j0 - 1), Math.max(1, j0)];
+      if (said.slice(from, to).some(w => w.heard)) kept.push(shown[i0 + k]!.piece);
+    }
+  };
+  while (i < shown.length && j < said.length) {
+    const both = shared(i, j);
+    if (both && best[i]![j] === both + best[i + 1]![j + 1]!) {
+      between(i, j);
+      if (said[j]!.heard) kept.push(shown[i]!.piece);
+      i0 = ++i;
+      j0 = ++j;
+    } else if (best[i]![j] === best[i]![j + 1]) j++;
+    else i++;
+  }
+  between(shown.length, said.length);
+  return kept.join("").trim();
 }

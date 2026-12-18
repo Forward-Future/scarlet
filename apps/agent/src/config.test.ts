@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { homedir, hostname, tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { configPath, loadConfig, requireConfig, sameServer, saveConfig, scarletHome, workRoot } from "./config.js";
+import { configPath, loadConfig, requireConfig, sameServer, saveConfig, saveHostId, scarletHome, workRoot } from "./config.js";
 import { main } from "./cli.js";
 import { windowsAclShell } from "./private-files.js";
 
@@ -99,6 +99,26 @@ describe("config", () => {
     await saveConfig({ server: "http://localhost:4000", token: "file-token", hostId: "h1", stallMinutes: 5 }, env);
     expect(await loadConfig(env)).toEqual({ server: "http://localhost:4000", token: "file-token", hostId: "h1", stallMinutes: 5 });
     expect(await loadConfig({ ...env, SCARLET_TOKEN: "env-token" })).toMatchObject({ token: "env-token", hostId: "h1" });
+  }, configFileTimeout);
+
+  it("saves a new host id beside the file's own settings, never with an address or token from the environment", async () => {
+    const env = await home();
+    const paired = { server: "http://localhost:4000", token: "file-token", hostId: "h1", stallMinutes: 5 };
+    await saveConfig(paired, env);
+    const launched = async (over: NodeJS.ProcessEnv) => ({ ...requireConfig(await loadConfig({ ...env, ...over })), hostId: "h2" });
+    await saveHostId(await launched({ SCARLET_SERVER: "http://localhost:4001", SCARLET_TOKEN: "env-token" }), env);
+    expect(await loadConfig(env)).toEqual(paired);
+    await saveHostId(await launched({ SCARLET_SERVER: "http://localhost:4000/", SCARLET_TOKEN: "env-token" }), env);
+    expect(await loadConfig(env)).toEqual({ ...paired, hostId: "h2", name: hostname() });
+  }, configFileTimeout);
+
+  it("pairs with the first engine it is launched with when none is saved yet", async () => {
+    const env = await home();
+    // A token by itself belongs to no engine, so it doesn't go with this one.
+    await saveConfig({ token: "leftover-token", stallMinutes: 5 }, env);
+    const launched = requireConfig(await loadConfig({ ...env, SCARLET_SERVER: "http://localhost:4000", SCARLET_TOKEN: "env-token" }));
+    await saveHostId({ ...launched, hostId: "h1" }, env);
+    expect(await loadConfig(env)).toEqual({ server: "http://localhost:4000", token: "env-token", hostId: "h1", name: hostname(), stallMinutes: 5 });
   }, configFileTimeout);
 
   it("closes a config file others could read as it loads it", async () => {

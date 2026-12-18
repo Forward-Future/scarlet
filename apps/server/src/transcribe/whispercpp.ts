@@ -3,6 +3,7 @@ import { copyFile, open, readFile, rm } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { join, win32 } from "node:path";
 import { z } from "zod/v3";
+import { removeTemporary } from "@scarlet/render";
 import { normalizeTranscriptToken } from "@scarlet/shared";
 import { newId, type TranscriptSegment, type TranscriptWord } from "@scarlet/timeline";
 import { extractWav, FfmpegError, run } from "../render/ffmpeg.js";
@@ -14,7 +15,7 @@ import { clip } from "../logText.js";
 import { crisperWorker } from "./crisperWorker.js";
 import { dictationPrompt } from "./dictationHints.js";
 import { whisperWorker } from "./whisperWorker.js";
-import { SEAM_CONTEXT, savedWindows } from "./seams.js";
+import { LANGUAGE_SECONDS, SEAM_CONTEXT, savedWindows, segmentsWithin, speechStart } from "./seams.js";
 import type { TranscribeInput, TranscribeResult, TranscriptionProvider } from "./index.js";
 
 const offsets = z.object({ from: z.number().finite(), to: z.number().finite() });
@@ -90,9 +91,13 @@ function oneShotArgs(args: string[], wav: string, base: string, language: string
   return args;
 }
 
+/** whisper-cli's options for the helper, after the model's. A reading goes only to a helper started with the same ones in the same order. */
+const helperArgs = (args: string[]) => ["--serve", ...args, "-ojf", "-np", "-t", String(whisperThreads())];
+
 /**
- * Whether the helper gets this request exactly as a run would get it in its arguments. On Windows whisper-cli reads its
- * arguments in the system's code page, and a request's text arrives as UTF-8, so text outside ASCII goes to a run.
+ * Whether the helper gets this request exactly as a run would get it in its arguments. A request's text arrives as
+ * UTF-8. So do the arguments of the Windows whisper-cli (takeUtf8Arguments in build-whisper.mjs), except on Windows 10
+ * before version 1903, where they come in the system's code page. So on Windows text outside ASCII goes to a run.
  */
 export function helperCanRead(wav: string, base: string, language: string, prompt?: string, platform: string = process.platform) {
   return platform !== "win32" || /^[\x20-\x7e]*$/.test(wav + base + language + (prompt ?? ""));
@@ -177,15 +182,15 @@ export class WhisperCppProvider implements TranscriptionProvider {
     const model = this.opts.warmModel ? await this.opts.warmModel(useGpu)
       : typeof this.opts.model === "string" ? this.opts.model : undefined;
     if (!model || signal?.aborted) return;
-    const args = ["--serve", "-m", model, "-ojf", "-np", "-t", String(whisperThreads())];
+    const args = ["-m", model];
     if (this.usesMetal() && failedGpu.has(binary)) args.push("--no-gpu");
     const cudaDevice = await this.cudaDevice(binary);
-    if (!signal?.aborted) whisperWorker.warm({ binary, args, cudaDevice, log: this.opts.log });
+    if (!signal?.aborted) whisperWorker.warm({ binary, args: helperArgs(args), cudaDevice, log: this.opts.log });
   }
 
   async transcribe(input: TranscribeInput): Promise<TranscribeResult> {
     if (input.dialogueWindow) {
-      return this.transcribeWav(input.path, input.tmpDir, input.signal, input.language, input.dialogueWindow.prompt);
+      return this.transcribeWav(input.path, input.tmpDir, input.signal, input.language, input.dialogueWindow.prompt, undefined, undefined, input.onHold);
     }
     const started = performance.now();
     // A dictation is read with an example of how its times are written (dictationHints.ts).
@@ -198,7 +203,7 @@ export class WhisperCppProvider implements TranscriptionProvider {
         wav = input.keepWavAt;
       }
       const decoded = performance.now();
-      const { result, build } = await this.recognize(wav, input.tmpDir, input.signal, input.language, prompt, input.onProgress, input.dictation);
+      const { result, build } = await this.recognize(wav, input.tmpDir, input.signal, input.language, prompt, input.onProgress, input.dictation, input.onHold);
       return { ...result, timing: { decodeMs: decoded - started, recognizeMs: performance.now() - decoded, ...(build && { build }) } };
     }
     const wav = input.keepWavAt ?? join(input.tmpDir, newId("wcpp") + ".wav");
@@ -210,9 +215,9 @@ export class WhisperCppProvider implements TranscriptionProvider {
       });
       if (input.checkpoint) return await this.transcribeChunks(wav, input, input.checkpoint);
       const decoded = performance.now();
-      const { result, build } = await this.recognize(wav, input.tmpDir, input.signal, input.language, prompt, input.onProgress, input.dictation);
+      const { result, build } = await this.recognize(wav, input.tmpDir, input.signal, input.language, prompt, input.onProgress, input.dictation, input.onHold);
       return { ...result, timing: { decodeMs: decoded - started, recognizeMs: performance.now() - decoded, ...(build && { build }) } };
-    } finally { if (!input.keepWavAt) await rm(wav, { force: true }); }
+    } finally { if (!input.keepWavAt) await removeTemporary(wav); }
   }
 
   private async transcribeChunks(wav: string, input: TranscribeInput, checkpoint: NonNullable<TranscribeInput["checkpoint"]>): Promise<TranscribeResult> {
@@ -234,43 +239,63 @@ export class WhisperCppProvider implements TranscriptionProvider {
     const windows = savedWindows(checkpoint.through, (through, segments) => {
       checkpoint.save(through, { language: result.language, modelLabel: result.modelLabel, segments }, through / duration);
       result.segments.push(...segments);
-    });
+    }, checkpoint.result.segments);
+    /** What Whisper writes for [start, end), on the original recording's clock. */
+    const read = async (start: number, end: number, language?: string, onRead?: (fraction: number) => void) => {
+      const whole = start === 0 && end === duration;
+      if (!whole) await audio.writeWindow(part, start, end);
+      const chunk = await this.transcribeWav(whole ? wav : part, input.tmpDir, input.signal, language, undefined, onRead, undefined, input.onHold);
+      input.signal?.throwIfAborted();
+      // Whisper's 10 ms times can round past the last sample of a window. Keep its words inside the
+      // audio it heard and place them on the original recording's clock.
+      const at = (seconds: number) => Math.min(end, Math.max(start, start + seconds));
+      return { ...chunk, segments: whole ? chunk.segments : chunk.segments.map(s => ({ ...s, start: at(s.start), end: at(s.end),
+        words: s.words.map(w => ({ ...w, start: at(w.start), end: at(w.end) })) })) };
+    };
+    let guess: string | undefined;
     try {
       for (let from = checkpoint.through; from < duration;) {
         input.signal?.throwIfAborted();
         const seam = await chunkEnd(audio, from, duration, this.opts.crisperScript ? CRISPER_CHUNK_SECONDS : CHUNK_SECONDS);
         const readFrom = Math.max(0, from - SEAM_CONTEXT), readTo = Math.min(duration, seam + SEAM_CONTEXT);
-        const whole = readFrom === 0 && readTo === duration;
         // How far this window's words are saved once it is read: the last SEAM_CONTEXT waits for the next window.
         const reach = seam >= duration ? seam : Math.max(from, seam - SEAM_CONTEXT);
-        if (!whole) await audio.writeWindow(part, readFrom, readTo);
         const language = selectedLanguage && selectedLanguage !== "auto" ? selectedLanguage : result.language;
-        const chunk = await this.transcribeWav(whole ? wav : part, input.tmpDir, input.signal, language, undefined,
-          onProgress && (fraction => onProgress((from + (reach - from) * fraction) / duration)));
-        input.signal?.throwIfAborted();
-        // Whisper's 10 ms times can round past the last sample of a window. Keep its words inside the
-        // audio it heard and place them on the original recording's clock.
-        const at = (seconds: number) => Math.min(readTo, Math.max(readFrom, readFrom + seconds));
-        const segments = whole ? chunk.segments : chunk.segments.map(s => ({ ...s, start: at(s.start), end: at(s.end),
-          words: s.words.map(w => ({ ...w, start: at(w.start), end: at(w.end) })) }));
-        result.language ??= chunk.language;
+        const chunk = await read(readFrom, readTo, language, onProgress && (fraction => onProgress((from + (reach - from) * fraction) / duration)));
+        let { segments } = chunk;
+        // Every later window is written in the language settled here. Named over music or silence it is a guess, so the
+        // next window is asked again, and only the last one settles for it.
+        guess ??= chunk.language;
+        const speech = speechStart(segments);
+        if (language || speech < readFrom + LANGUAGE_SECONDS) result.language ??= chunk.language;
+        else if (chunk.language && speech < readTo) {
+          // Words said later in this window are written in the guess too. Ask again where they start: if Whisper hears
+          // another language there, it reads them again in it.
+          const spoken = (await read(speech - 1, Math.min(duration, speech - 1 + LANGUAGE_SECONDS))).language;
+          if (spoken && spoken !== chunk.language) {
+            const start = speech - SEAM_CONTEXT;
+            segments = [...segmentsWithin(segments, -Infinity, start), ...(await read(start, readTo, spoken)).segments];
+          }
+          guess = spoken ?? guess;
+        }
+        if (seam >= duration) result.language ??= guess;
         result.modelLabel ??= chunk.modelLabel;
         const saved = windows.add(segments, from, seam, seam >= duration);
         onProgress?.(saved / duration);
         from = seam;
       }
       return result;
-    } finally { await rm(part, { force: true }); }
+    } finally { await removeTemporary(part); }
   }
 
   async transcribeWav(wav: string, tmpDir: string, signal?: AbortSignal, language?: string, prompt?: string, onProgress?: (fraction: number) => void,
-    dictation?: boolean) {
-    return (await this.recognize(wav, tmpDir, signal, language, prompt, onProgress, dictation)).result;
+    dictation?: boolean, onHold?: TranscribeInput["onHold"]) {
+    return (await this.recognize(wav, tmpDir, signal, language, prompt, onProgress, dictation, onHold)).result;
   }
 
   /** The words of one WAV, and which of the bundled builds read it where there is a GPU one. */
   private async recognize(wav: string, tmpDir: string, signal?: AbortSignal, language?: string, prompt?: string, onProgress?: (fraction: number) => void,
-    dictation?: boolean):
+    dictation?: boolean, onHold?: TranscribeInput["onHold"]):
   Promise<{ result: TranscribeResult; build?: "GPU" | "CPU" }> {
     // whisper-cli's WAV loader (miniaudio) exits with code 11 on a valid 0-sample WAV.
     if (await isEmptyWav(wav)) {
@@ -284,12 +309,12 @@ export class WhisperCppProvider implements TranscriptionProvider {
     // otherwise the smaller one, which the CPU reads in a quarter of the time. The larger one isn't fetched for it.
     if (dictation && !candidates.length) {
       const quick = await this.opts.dictationModel?.(signal);
-      if (quick) return { result: await this.runWhisper(this.opts.binary, quick, wav, tmpDir, signal, language, prompt, onProgress), ...(gpu && { build: "CPU" as const }) };
+      if (quick) return { result: await this.runWhisper(this.opts.binary, quick, wav, tmpDir, signal, language, prompt, onProgress, onHold), ...(gpu && { build: "CPU" as const }) };
       // The large model, while it keeps up here: how long it took decides whether it reads the next one.
       if (this.opts.onLargeDictation) {
         const model = typeof this.opts.model === "function" ? await this.opts.model(signal) : this.opts.model;
         const started = performance.now();
-        const result = await this.runWhisper(this.opts.binary, model, wav, tmpDir, signal, language, prompt, onProgress);
+        const result = await this.runWhisper(this.opts.binary, model, wav, tmpDir, signal, language, prompt, onProgress, onHold);
         this.opts.onLargeDictation(performance.now() - started);
         return { result, ...(gpu && { build: "CPU" as const }) };
       }
@@ -301,7 +326,7 @@ export class WhisperCppProvider implements TranscriptionProvider {
     const failed: string[] = [];
     for (const binary of candidates) {
       try {
-        const result = await this.runWhisper(binary, model, wav, tmpDir, signal, language, prompt, onProgress);
+        const result = await this.runWhisper(binary, model, wav, tmpDir, signal, language, prompt, onProgress, onHold);
         signal?.throwIfAborted();
         for (const file of failed) failedGpu.add(file);
         return { result, build: "GPU" };
@@ -311,7 +336,7 @@ export class WhisperCppProvider implements TranscriptionProvider {
         this.opts.log?.(`[whisper] GPU transcription failed. Trying the next build: ${(error as Error).message}`);
       }
     }
-    const result = await this.runWhisper(this.opts.binary, model, wav, tmpDir, signal, language, prompt, onProgress);
+    const result = await this.runWhisper(this.opts.binary, model, wav, tmpDir, signal, language, prompt, onProgress, onHold);
     signal?.throwIfAborted();
     for (const file of failed) failedGpu.add(file);
     if (failed.length) this.opts.log?.("[whisper] That run finished on the CPU build, so transcription uses the CPU until Scarlet restarts.");
@@ -325,10 +350,10 @@ export class WhisperCppProvider implements TranscriptionProvider {
   }
 
   private async runWhisper(binary: string, model: string | undefined, wav: string, tmpDir: string, signal?: AbortSignal, language?: string, prompt?: string,
-    onProgress?: (fraction: number) => void) {
+    onProgress?: (fraction: number) => void, onHold?: TranscribeInput["onHold"]) {
     const portable = binary === this.opts.binary ? this.opts.portableBinary : undefined;
     const read = (fallback: boolean) => this.readOnDevice(fallback && portable ? portable : binary, fallback && !portable,
-      model, wav, tmpDir, signal, language, prompt, onProgress);
+      model, wav, tmpDir, signal, language, prompt, onProgress, onHold);
     if (!portable && !this.usesMetal()) return read(false);
     const failed = portable ? failedOptimized : failedGpu;
     if (failed.has(binary)) return read(true);
@@ -352,12 +377,21 @@ export class WhisperCppProvider implements TranscriptionProvider {
   }
 
   private async readOnDevice(binary: string, cpu: boolean, model: string | undefined, wav: string, tmpDir: string, signal?: AbortSignal, language?: string,
-    prompt?: string, onProgress?: (fraction: number) => void) {
+    prompt?: string, onProgress?: (fraction: number) => void, onHold?: TranscribeInput["onHold"]) {
     const base = join(tmpDir, newId("wcpp"));
+    let waiting = false;
+    const hold = (now: boolean) => {
+      if (now === waiting) return;
+      waiting = now;
+      onHold?.(now ? "memory" : undefined);
+    };
     try {
       const onStderrLine = (line: string) => {
-        if (this.opts.crisperScript && CRISPER_NOTE.test(line)) this.opts.log?.(`[transcribe] ${line}`);
+        const note = !!this.opts.crisperScript && CRISPER_NOTE.test(line);
+        if (note) this.opts.log?.(`[transcribe] ${line}`);
         const percent = /progress\s*=\s*(\d+)%/.exec(line)?.[1];
+        // The adapter says nothing more until it has the memory.
+        if (note || percent) hold(line.includes("waiting for memory"));
         if (percent) onProgress?.(Math.min(1, Number(percent) / 100));
       };
       this.opts.beforeRun?.();
@@ -386,7 +420,7 @@ export class WhisperCppProvider implements TranscriptionProvider {
       if (this.opts.serve && !script && !oneShotHelpers.has(binary) && helperCanRead(wav, base, selected, prompt)) {
         try {
           // The options a run of its own gets: the ones every reading shares start the helper, the rest go in the request.
-          await whisperWorker.transcribe({ binary, cudaDevice, args: ["--serve", ...args, "-ojf", "-np", "-t", String(whisperThreads())], wav, out: base,
+          await whisperWorker.transcribe({ binary, cudaDevice, args: helperArgs(args), wav, out: base,
             language: selected, prompt: prompt ?? "", maxContext: prompt ? -1 : 0, progress: !!onProgress, signal, onStderrLine, log: this.opts.log });
           return await this.readRun(base);
         } catch (error) {
@@ -421,7 +455,10 @@ export class WhisperCppProvider implements TranscriptionProvider {
         this.opts.log?.("[whisper] That run finished, so this whisper-cli starts once for each reading until Scarlet restarts.");
       }
       return result;
-    } finally { await rm(base + ".json", { force: true }); }
+    } finally {
+      hold(false);
+      await removeTemporary(base + ".json");
+    }
   }
 
   private async readRun(base: string) {

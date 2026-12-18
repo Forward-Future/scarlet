@@ -1,12 +1,12 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { startAppLog, stopAppLog } from "./appLog";
 import { editKey, keepEdits, notYetKept, reviewKey, syncServerUnkept, unkeepEdits, useKeepState } from "./keptEdits";
 import { useReviewed } from "../components/review/threadEditState";
 import { api } from "./client";
 import { flushSaves } from "./pendingSaves";
 import type { Thread } from "@scarlet/shared";
-import { act } from "react";
+import { act, useMemo } from "react";
 import { createRoot } from "react-dom/client";
 
 beforeEach(() => {
@@ -75,7 +75,9 @@ it("keeps an edit for the session when storage refuses the write, even with an o
   keepEdits("prj", "full", [{ changeId: "chg", spot: 0 }]);
   const lines: string[] = [];
   startAppLog(batch => lines.push(...batch));
-  vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw new DOMException("details", "QuotaExceededError"); });
+  const full = vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw new DOMException("details", "QuotaExceededError"); });
+  // Restoring every mock leaves this one in place, and the tests after this one need storage that works.
+  onTestFinished(() => { full.mockRestore(); });
   keepEdits("prj", "full", [{ changeId: "chg", spot: 1 }]);
   const kept = readKept("prj", "full");
   expect([...kept].sort()).toEqual(["chg/0", "chg/1"]);
@@ -156,6 +158,22 @@ it("prunes localStorage when the server unkeeps an edit and does not re-send the
   expect(api.keepEdits).not.toHaveBeenCalled();
 });
 
+it("follows the engine once it has recorded a Keep: one Scarlet took back while the window was away waits again, and isn't sent back", async () => {
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+  const recorded = (...spots: number[]) => [{ id: "chg", kept: spots.map(spot => ({ spot, threadId: "away", at: "2026-12-01T00:00:00Z" })) }] as unknown as Thread["changes"];
+  keepEdits("prj", "away", [0, 1, 2].map(spot => ({ changeId: "chg", spot })));
+  // The last one hasn't reached the engine.
+  expect([...readKept("prj", "away", recorded(0, 1))].sort()).toEqual(["chg/0", "chg/1", "chg/2"]);
+  await settle();
+  vi.mocked(api.keepEdits).mockClear();
+  // Scarlet puts the first one back for review with another project open, or the connection lost: no live update says so.
+  window.dispatchEvent(new Event("scarlet:reconnected"));
+  const kept = [...readKept("prj", "away", recorded(1))].sort();
+  await settle();
+  expect({ kept, sent: vi.mocked(api.keepEdits).mock.calls.map(([, body]) => body.edits) })
+    .toEqual({ kept: ["chg/1", "chg/2"], sent: [[{ changeId: "chg", spot: 2 }]] });
+});
+
 it("retries an editor Keep after reconnect even when the engine already has a tool Keep", async () => {
   const threadId = "retry-human-keep";
   const recorded = [{ id: "chg", kept: [{ spot: 7, threadId, at: "2026-12-01T00:00:00Z", automatic: true }] }] as unknown as Thread["changes"];
@@ -181,6 +199,68 @@ it("persists a failed Unkeep and retries it automatically when Scarlet reconnect
   window.dispatchEvent(new Event("scarlet:reconnected"));
   readKept("prj", "retry-unkeep", recorded);
   await vi.waitFor(() => expect(unkeepMock).toHaveBeenCalledTimes(2));
+});
+
+it("keeps the undo of a Keep whose record hasn't come yet when the connection drops, and sends it once Scarlet reconnects", async () => {
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+  const edit = { changeId: "chg", spot: 0 };
+  const stored = () => localStorage.getItem("scarlet.unkept-edits.v1/prj/early-undo");
+  const recorded = [{ id: "chg", kept: [{ spot: 0, threadId: "early-undo", at: "2026-12-01T00:00:00Z" }] }] as unknown as Thread["changes"];
+  const undo = vi.mocked(api.unkeepEdits).mockRejectedValue(new Error("offline"));
+  keepEdits("prj", "early-undo", [edit]);
+  unkeepEdits("prj", "early-undo", [edit]);
+  // The list draws again without the Keep's record. That isn't the engine letting go of it: its answer was lost.
+  expect(readKept("prj", "early-undo").size).toBe(0);
+  await settle();
+  expect(readKept("prj", "early-undo", recorded).size).toBe(0);
+  await settle();
+  expect(stored()).toBe('["chg/0"]');
+  undo.mockReset().mockResolvedValue(undefined);
+  window.dispatchEvent(new Event("scarlet:reconnected"));
+  expect(readKept("prj", "early-undo", recorded).size).toBe(0);
+  await vi.waitFor(() => expect(stored()).toBeNull());
+  expect(undo).toHaveBeenCalledExactlyOnceWith("prj", { threadId: "early-undo", edits: [edit] });
+
+  // Kept again before the undo got through, it stays kept and nothing takes it back.
+  undo.mockReset().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);
+  keepEdits("prj", "early-undo", [edit]);
+  unkeepEdits("prj", "early-undo", [edit]);
+  await settle();
+  keepEdits("prj", "early-undo", [edit]);
+  window.dispatchEvent(new Event("scarlet:reconnected"));
+  expect([...readKept("prj", "early-undo", recorded)]).toEqual(["chg/0"]);
+  await settle();
+  expect([undo.mock.calls.length, stored()]).toEqual([1, null]);
+});
+
+it("counts a Keep made elsewhere after an undo, whichever of the engine's two answers to the undo came first", async () => {
+  let value: ReadonlySet<string> = new Set();
+  function Probe({ id, changes }: { id: string; changes: Thread["changes"] }) {
+    const thread = useMemo(() => ({ id, changes }) as unknown as Thread, [id, changes]);
+    value = useKeepState("prj", thread).kept;
+    return null;
+  }
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  // The last one is from before Scarlet restarted: stored, it is sent again as its request opens.
+  for (const [id, newsFirst, stored] of [["undone", true, false], ["undone", false, false], ["restarted", false, true]] as const) {
+    const recorded = [{ id: "chg", kept: [{ spot: 0, threadId: id, at: "2026-12-01T00:00:00Z" }] }] as unknown as Thread["changes"];
+    if (stored) localStorage.setItem(`scarlet.unkept-edits.v1/prj/${id}`, '["chg/0"]');
+    let answer!: () => void;
+    vi.mocked(api.unkeepEdits).mockImplementationOnce(() => new Promise<void>(resolve => { answer = resolve; }));
+    const root = createRoot(document.createElement("div"));
+    const news = (changes: Thread["changes"]) => act(async () => root.render(<Probe id={id} changes={changes} />));
+    const reply = () => act(async () => answer());
+    await news(recorded);
+    if (!stored) {
+      expect([...value]).toEqual(["chg/0"]);
+      await act(async () => unkeepEdits("prj", id, [{ changeId: "chg", spot: 0 }]));
+    }
+    expect([...value]).toEqual([]);
+    if (newsFirst) { await news([]); await reply(); } else { await reply(); expect([...value]).toEqual([]); await news([]); }
+    await news([...recorded]);
+    expect([...value]).toEqual(["chg/0"]);
+    await act(async () => root.unmount());
+  }
 });
 
 it("waits for both Keep and an immediate undo before closing, even when they queue behind each other", async () => {

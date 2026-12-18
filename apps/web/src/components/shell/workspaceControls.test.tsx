@@ -315,7 +315,7 @@ it("sends only the name for a rename and includes format for a frame rate or asp
     tasks: db.tasks, taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
   }, updateProject });
   useUiStore.setState({ projectSettingsOpen: true });
-  await mount(<ProjectSettingsDrawer onDeleted={vi.fn()} />);
+  await mount(<ProjectSettingsDrawer />);
   // The project's model is picked in the chat header.
   expect([...el.querySelectorAll(".label")].map(label => label.textContent)).toEqual(["Name", "Frame rate", "Aspect", "Resolution"]);
   // The name is the one field in view: the format matches the footage, so it is folded behind More options, which
@@ -349,6 +349,43 @@ it("sends only the name for a rename and includes format for a frame rate or asp
   expect(useUiStore.getState().projectSettingsOpen).toBe(false);
 });
 
+it("keeps the name a project was given elsewhere while its settings are open, until the editor types one", async () => {
+  const db = buildDb();
+  const project = db.projects.find(p => p.id === PRJ)!;
+  const updateProject = vi.fn().mockResolvedValue(undefined);
+  useProjectStore.setState({ current: {
+    id: PRJ, project, timeline: db.timelines[project.head!]!,
+    media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
+    tasks: db.tasks, taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
+  }, updateProject });
+  const renamed = (name: string) => act(async () => {
+    useProjectStore.setState(s => ({ current: { ...s.current!, project: { ...project, name } } }));
+  });
+  const save = () => act(async () => { el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  const name = () => el.querySelector<HTMLInputElement>("#ps-name")!;
+  useUiStore.setState({ projectSettingsOpen: true });
+  await mount(<ProjectSettingsDrawer />);
+  await renamed("Interview with Ada");
+  await selectOption(el.querySelector("#ps-fps")!, "24 fps");
+  await save();
+  expect(updateProject).toHaveBeenLastCalledWith({ name: "Interview with Ada", settings: { fps: 24 } });
+
+  await act(() => { useUiStore.setState({ projectSettingsOpen: true }); });
+  await renamed("Interview with Grace");
+  expect(name().value).toBe("Interview with Grace");
+  // Nothing was typed, so quitting has nothing to warn about.
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
+  await act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name(), "Ada, part one");
+    name().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await renamed("Interview with Lin");
+  expect(name().value).toBe("Ada, part one");
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+  await save();
+  expect(updateProject).toHaveBeenLastCalledWith({ name: "Ada, part one" });
+});
+
 it("keeps a 4K project's resolution class when switching aspect and lets you choose resolution tiers", async () => {
   const db = buildDb();
   const base = db.projects.find(p => p.id === PRJ)!;
@@ -360,7 +397,7 @@ it("keeps a 4K project's resolution class when switching aspect and lets you cho
     tasks: db.tasks, taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
   }, updateProject });
   useUiStore.setState({ projectSettingsOpen: true });
-  await mount(<ProjectSettingsDrawer onDeleted={vi.fn()} />);
+  await mount(<ProjectSettingsDrawer />);
 
   expect(el.querySelector("#ps-aspect")!.textContent).toBe("16:9 landscape");
   expect(el.querySelector("#ps-resolution")!.textContent).toBe("4K · 3840×2160");
@@ -403,7 +440,7 @@ it("lets a 1080p project switch up to 4K or down to 720p via the Resolution pick
     tasks: db.tasks, taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
   }, updateProject });
   useUiStore.setState({ projectSettingsOpen: true });
-  await mount(<ProjectSettingsDrawer onDeleted={vi.fn()} />);
+  await mount(<ProjectSettingsDrawer />);
 
   await selectOption(el.querySelector("#ps-resolution")!, /^4K · 3840×2160$/);
   expect(el.textContent).toContain("Scarlet prepares the video again the next time it plays.");
@@ -431,7 +468,7 @@ it("keeps an existing custom-aspect project as-is without showing Resolution unt
     tasks: db.tasks, taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
   }, updateProject });
   useUiStore.setState({ projectSettingsOpen: true });
-  await mount(<ProjectSettingsDrawer onDeleted={vi.fn()} />);
+  await mount(<ProjectSettingsDrawer />);
 
   expect(el.querySelector("#ps-aspect")!.textContent).toBe("Custom · 2560×1080");
   expect(el.querySelector("#ps-resolution")).toBeNull();
@@ -451,7 +488,7 @@ it("lists a project matched to NTSC footage at its own rate once, in place of th
     tasks: db.tasks, taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
   } });
   useUiStore.setState({ projectSettingsOpen: true });
-  await mount(<ProjectSettingsDrawer onDeleted={vi.fn()} />);
+  await mount(<ProjectSettingsDrawer />);
   const trigger = el.querySelector<HTMLElement>("#ps-fps")!;
   const options = await openOptions(trigger);
   const twins = options.filter(o => o.textContent === "29.97 fps");
@@ -471,7 +508,7 @@ it("takes a rate picked while the first clip's format lands as the footage's rat
   };
   useProjectStore.setState({ current: data });
   useUiStore.setState({ projectSettingsOpen: true });
-  await mount(<ProjectSettingsDrawer onDeleted={vi.fn()} />);
+  await mount(<ProjectSettingsDrawer />);
   const trigger = el.querySelector<HTMLElement>("#ps-fps")!;
   await click((await openOptions(trigger)).find(o => o.textContent === "29.97 fps")!);
   // The first clip matches the project to its 29.97 footage while the drawer is still open.
@@ -489,7 +526,7 @@ it("keeps what was typed in Project settings, with the reason, when the save fai
   } });
   vi.spyOn(api, "updateProject").mockRejectedValue(new Error("Engine disconnected"));
   useUiStore.setState({ projectSettingsOpen: true });
-  await mount(<ProjectSettingsDrawer onDeleted={vi.fn()} />);
+  await mount(<ProjectSettingsDrawer />);
   const name = el.querySelector<HTMLInputElement>("#ps-name")!;
   await act(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "Renamed cut");
@@ -516,7 +553,7 @@ it("keeps Project settings open until its save settles, so a failed save is said
   let fail!: (error: Error) => void;
   vi.spyOn(api, "updateProject").mockReturnValue(new Promise((_, reject) => { fail = reject; }));
   useUiStore.setState({ projectSettingsOpen: true });
-  await mount(<ProjectSettingsDrawer onDeleted={vi.fn()} />);
+  await mount(<ProjectSettingsDrawer />);
   const name = el.querySelector<HTMLInputElement>("#ps-name")!;
   await act(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "Renamed cut");

@@ -1,4 +1,5 @@
 import { fullRenderContext, ScarletApiError, type Render, type RenderRequest } from "@scarlet/shared";
+import { snapToFrame, timelineDuration } from "@scarlet/timeline";
 import { create } from "zustand";
 import { cachedComputer, deviceCall } from "./linkedDevices";
 import { exportDownload, lastLinkedExport, rememberLinkedExport, type ExportDownload, type LinkedVideo } from "./exportDownload";
@@ -28,6 +29,8 @@ export interface ExportJob {
   reused?: Render["reused"];
   /** Estimated seconds remaining to finish encoding uncached picture sections, once the pace is known. */
   remainingSeconds?: number;
+  /** The finished export this one began after. Cancelling brings back this very result, so it doesn't pass for a new file. */
+  before?: ExportResult;
   cancel(): void;
 }
 
@@ -50,6 +53,12 @@ interface SavedFile {
   context: string;
   device?: string;
   download?: ExportDownload;
+  /** The mix a video is of. Not known for one an earlier Scarlet saved, or one picked up after a restart. */
+  mix?: string;
+  /** It holds only part of the video, so it doesn't make the video exported. */
+  part?: true;
+  /** A project's mixes share one result. Beside its last video stand the last of each other mix, and of the whole video when this is a part. Newest first. */
+  others?: SavedFile[];
 }
 
 /**
@@ -77,8 +86,35 @@ export function videoExport(state: ExportState | undefined): SavedFile | undefin
   if (state?.phase === "failed") return state.video;
   if (state?.phase !== "done") return undefined;
   if (state.sidecar) return state.video;
-  const { path, context, device, download } = state;
-  return { path, context, ...(device && { device }), ...(download && { download }) };
+  const { path, context, mix, part, others, device, download } = state;
+  return { path, context, mix, part, others, ...(device && { device }), ...(download && { download }) };
+}
+
+/** The project's video files that are still their mix's last, the newest first. */
+export function videoExports(state: ExportState | undefined): SavedFile[] {
+  const last = videoExport(state);
+  return last ? [last, ...last.others ?? []] : [];
+}
+
+/** What a saved video is of. */
+type Subject = Pick<SavedFile, "context" | "mix" | "part">;
+
+/** Without the project, as after a restart, nothing says how long the video is: a range counts as a part of it. */
+function subjectOf({ range }: ExportFile["video"], context: string, data?: ProjectData): Subject {
+  if (!data) return { context, part: range && true };
+  const { project: { branchId, branch, settings }, timeline } = data;
+  const whole = !range || (!!timeline && range.start <= 0 && range.end >= snapToFrame(timelineDuration(timeline), settings.fps));
+  return { context, mix: branchId ?? branch ?? "main", part: whole ? undefined : true };
+}
+
+/**
+ * What stays beside a video just saved. It takes the place of its own mix's last one, or of one of the same video whose
+ * mix isn't known, but a part never takes the whole video's.
+ */
+function staysBeside<T extends Subject & { others?: T[] }>({ context, mix, part }: Subject, last: T | undefined): T[] {
+  return (last ? [last, ...last.others ?? []] : [])
+    .filter(file => (part && !file.part) || (file.mix !== mix && (file.mix || file.context !== context)))
+    .map(file => ({ ...file, others: undefined }));
 }
 
 // Keep a requested export alive if the editor opens a different project during the render.
@@ -89,15 +125,16 @@ export function exportJobKey(projectId: string, device = activeDevice) {
   return device ? JSON.stringify([device, projectId]) : projectId;
 }
 
-function linkedResult(host: string, video: LinkedVideo, path = video.name): ExportResult {
-  return { phase: "done", path, context: video.context,
+function linkedFile(host: string, video: LinkedVideo, path = video.name): SavedFile {
+  const { context, mix, part, others } = video;
+  return { path, context, mix, part, others: others?.map(other => linkedFile(host, other)),
     device: cachedComputer(host).name, download: exportDownload(host, video) };
 }
 
-function previousLinkedResult(host: string, projectId: string) {
+function previousLinkedResult(host: string, projectId: string): ExportResult | undefined {
   if (!host) return;
   const video = lastLinkedExport(host, projectId);
-  if (video) return linkedResult(host, video);
+  if (video) return { phase: "done", ...linkedFile(host, video) };
 }
 
 export function restoreLinkedExport(projectId: string) {
@@ -158,7 +195,8 @@ export async function resumeExports() {
   const pending = pendingExports();
   for (const saved of pending) {
     const { projectId, request, settings } = saved;
-    if (saved.mode === "cancelled") continue;
+    // One its computer accepted comes with what that computer owes, below.
+    if (saved.mode === "cancelled" || saved.mode === "accepted") continue;
     const current = useExports.getState().jobs[exportJobKey(projectId, saved.device)];
     if (current && "cancel" in current) continue;
     const { owner: _owner, version, export: destination, ...video } = request;
@@ -171,20 +209,59 @@ export async function resumeExports() {
     if (saved.mode === "cancelled" && saved.device !== activeDevice) void releaseCancelled(saved);
   }
   const sourceDevice = activeDevice;
+  // The window can come to another computer's project, or to Projects, with nothing but what is saved. An export under
+  // way on this computer, or on one that accepted it, is still finished from there.
+  const others = new Set(["", ...pending.filter(p => p.mode === "accepted").map(p => p.device)]);
+  for (const device of others) if (device !== sourceDevice) void resumeElsewhere(device);
   const { renders } = await api.exports();
   for (const saved of pending) {
     if (saved.mode === "cancelled" && saved.device === sourceDevice) await releaseCancelled(saved, renders);
   }
+  pickUp(renders, sourceDevice, pending);
+}
+
+/** Computers being asked, from another one's page or Projects, for the exports they owe. */
+const asking = new Set<string>();
+
+async function resumeElsewhere(device: string) {
+  if (asking.has(device)) return;
+  asking.add(device);
+  try {
+    for (let delay = 1500; ; delay = Math.min(delay * 2, 60_000)) {
+      const pending = pendingExports();
+      let renders: Render[];
+      try {
+        ({ renders } = await clientForDevice(device).exports());
+      } catch (error) {
+        if (!connectionLost(error, device)) return;
+        // Projects hears that a linked computer is back as a change of computers.
+        await waitForReconnect(new AbortController().signal, delay, "scarlet:device-change");
+        continue;
+      }
+      pickUp(renders, device, pending);
+      return;
+    }
+  } finally { asking.delete(device); }
+}
+
+/** Follow what a computer owes. `pending` was read before it was asked. */
+function pickUp(renders: Render[], device: string, pending: PendingExport[]) {
+  for (const saved of pending) {
+    // Settled from another window.
+    if (saved.mode === "accepted" && saved.device === device && !matchingExport(renders, saved)) forgetExport(saved.request.owner);
+  }
   for (const render of renders) {
     const kept = render.export;
     // Only an export under way stands in the way. One shown as failed may still be owed by the engine: it is picked up.
-    const shown = useExports.getState().jobs[exportJobKey(render.projectId, sourceDevice)];
-    if (!kept || pending.some(p => p.device === sourceDevice && p.request.owner === kept.owner) || (shown && "cancel" in shown)) continue;
+    const shown = useExports.getState().jobs[exportJobKey(render.projectId, device)];
+    if (!kept || pending.some(p => p.mode !== "accepted" && p.device === device && p.request.owner === kept.owner) || (shown && "cancel" in shown)) continue;
+    // Only its own project says why it stopped.
+    if (device !== activeDevice && (render.state === "failed" || render.state === "cancelled")) continue;
     const video: ExportFile["video"] = { kind: render.kind, quality: render.quality ?? "delivery" };
     if (render.range) video.range = render.range;
     if (render.exportOptions) video.exportOptions = render.exportOptions;
     const context = fullRenderContext({ id: render.projectId, head: render.version, settings: render.projectSettings! });
-    void run(render.projectId, { name: kept.name, format: "mp4", video, ...(kept.onHost && {onHost:true}) }, context, render.version, undefined, render, undefined, sourceDevice);
+    void run(render.projectId, { name: kept.name, format: "mp4", video, ...(kept.onHost && {onHost:true}) }, context, render.version, undefined, render, undefined, device);
   }
 }
 
@@ -213,6 +290,9 @@ async function run(projectId: string, file: ExportFile, context: string, version
   // The video's own export before this one: a file that isn't the video, or an export that stops, leaves it standing.
   const exported = videoExport(prior);
   const otherFiles = prior?.otherFiles;
+  const before: ExportResult | undefined = prior?.phase === "done" ? prior
+    : exported && { phase: "done", ...exported, ...(otherFiles && { otherFiles }) };
+  const subject = subjectOf(file.video, context, project);
   let linkedVideo: LinkedVideo | undefined;
   const route = exportRoute(file.format);
   let result: ExportResult | undefined;
@@ -221,13 +301,14 @@ async function run(projectId: string, file: ExportFile, context: string, version
   const wait = new AbortController();
   let cancelled = false;
   let keepPending = false;
+  let unseen = false;
   let unrecorded = false;
   const owner = restored?.request.owner ?? resumed?.export?.owner ?? crypto.randomUUID();
   let ownedId = restored?.renderId ?? resumed?.id;
   let pending = restored;
   const onHost = !!device && file.format === "mp4" && file.onHost;
   let job: ExportJob = { file, context, version, device, projectSettings: restored?.settings ?? resumed?.projectSettings ?? project?.project.settings,
-    phase: restored ? "interrupted" : resumed ? "rendering" : "choosing", progress: restored?.progress ?? resumed?.progress ?? 0, reused: resumed?.reused, remainingSeconds: resumed?.remainingSeconds, cancel };
+    phase: restored ? "interrupted" : resumed ? "rendering" : "choosing", progress: restored?.progress ?? resumed?.progress ?? 0, reused: resumed?.reused, remainingSeconds: resumed?.remainingSeconds, before, cancel };
 
   function update(change: Partial<ExportJob>) {
     job = { ...job, ...change };
@@ -242,9 +323,8 @@ async function run(projectId: string, file: ExportFile, context: string, version
           : otherFiles;
         return { jobs: { ...s.jobs, [key]: saved ? { ...outcome, otherFiles: saved } : outcome } };
       }
-      if (prior?.phase === "done") return { jobs: { ...s.jobs, [key]: prior } };
-      // An export given up after one that stopped leaves the video's own export, if it had one, as it was.
-      if (exported) return { jobs: { ...s.jobs, [key]: { phase: "done", ...exported, ...(otherFiles && { otherFiles }) } } };
+      // An export given up, also after one that stopped, leaves the video's own export, if it had one, as it was.
+      if (before) return { jobs: { ...s.jobs, [key]: before } };
       const jobs = { ...s.jobs };
       delete jobs[key];
       return { jobs };
@@ -386,11 +466,11 @@ async function run(projectId: string, file: ExportFile, context: string, version
         forgetExport(owner);
         return;
       }
-      // Remember the computer as well as the job while an approved retry runs.
-      // The editor may reopen Scarlet on a different computer's project.
+      // Remember the computer as well as the job while it runs. The editor may go back to Projects
+      // or reopen Scarlet on a different computer's project.
       pending.renderId = id;
       if (pending.mode === "automatic") rememberExport(pending);
-      else if (device) forgetExport(owner);
+      else if (device) rememberExport({ ...pending, mode: "accepted" });
       update({ phase: "rendering", waiting: true, resume: undefined });
       for (;;) {
         if (cancelled) return;
@@ -444,7 +524,7 @@ async function run(projectId: string, file: ExportFile, context: string, version
         if (onHost) {
           const response = await deviceCall<{ path: string; downloadId?: string }>(`/exports/${device}`, "POST", { renderId: ownedId, owner });
           saved = response.path;
-          linkedVideo = { name: fileBaseName(saved), context: job.context, renderId: ownedId!, downloadId: response.downloadId };
+          linkedVideo = { name: fileBaseName(saved), ...subject, renderId: ownedId!, downloadId: response.downloadId };
         } else {
           saved = await desktop.finishVideoExport(ticket, url());
         }
@@ -478,9 +558,10 @@ async function run(projectId: string, file: ExportFile, context: string, version
       }
     }
     ticket = null;
-    if (linkedVideo) result = linkedResult(device, linkedVideo, saved);
-    else if (file.format === "mp4") result = { phase: "done", path: saved, context: job.context };
-    else result = { phase: "done", path: saved, context: job.context,
+    if (file.format === "mp4") {
+      const others = staysBeside(subject, exported);
+      result = { phase: "done", ...(linkedVideo ? linkedFile(device, linkedVideo, saved) : { path: saved, ...subject }), ...(others.length > 0 && { others }) };
+    } else result = { phase: "done", path: saved, context: job.context,
       sidecar: file.format === "otio" ? "timeline" : "captions", ...(exported && { video: exported }) };
   } catch (err) {
     const message = errorMessage(err);
@@ -503,11 +584,13 @@ async function run(projectId: string, file: ExportFile, context: string, version
       // The sheet shows the editor the reason as it came. A report of it goes to someone else, so it carries this one.
       result = { phase: "failed", error: message, reported: error, file, context: job.context,
         ...(pending?.mode === "automatic" && { recoveryFailed: true }), ...(exported && { video: exported }) };
+      // Nothing on this page says why it stopped. Left saved, it is picked up again once the window is on its computer, and stops there.
+      unseen = device !== activeDevice && !result.recoveryFailed && !unrecorded;
       if (error.length > 300) error = `${error.slice(0, 299)}…`;
       appLog("error", "export", { phase: job.phase, format: file.format, resumed: resumed ? true : undefined, error }, { level: "warn" });
     }
   } finally {
-    if (pending && !cancelled) forgetExport(owner);
+    if (pending && !cancelled && !unseen) forgetExport(owner);
     if (handoffStaging) await deviceCall("/handoffs/"+handoffStaging,"DELETE").catch(()=>{});
     if (result?.phase === "done") {
       recordCheckpoint({ event: "export.saved", route });
@@ -517,13 +600,17 @@ async function run(projectId: string, file: ExportFile, context: string, version
     }
     finish(result);
     if (result?.phase === "done") {
-      if (device && file.format === "mp4") rememberLinkedExport(device, projectId, linkedVideo);
+      if (device && file.format === "mp4") {
+        const beside = staysBeside(subject, lastLinkedExport(device, projectId));
+        const [last, ...others] = linkedVideo ? [linkedVideo, ...beside] : beside;
+        rememberLinkedExport(device, projectId, last && { ...last, others });
+      }
       const { path, device: computerName, download } = result;
       useUiStore.getState().showExportNotice({ path, format: file.format, context: job.context, projectId, ...(computerName && { device: computerName, download }) });
       if (file.format === "mp4") useUiStore.getState().offerExportStar();
     }
     // Tell the engine the export is settled. If it can't hear, leave the destination for the next launch to finish.
-    if (!keepPending) {
+    if (!keepPending && !unseen) {
       const released = !ownedId || cancelled || await engine().releaseRender(ownedId, owner).then(() => true, () => false);
       if (released || unrecorded) await discard();
     }

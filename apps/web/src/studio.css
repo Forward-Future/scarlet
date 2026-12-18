@@ -2628,6 +2628,8 @@
 }
 .sg-ab-stage {
   position: relative;
+  /* A transition's blur is a share of the picture, whatever size that is here. */
+  container-type: inline-size;
   width: 100%;
   aspect-ratio: 16 / 9;
   border-radius: 10px;

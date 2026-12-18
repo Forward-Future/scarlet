@@ -325,6 +325,9 @@ pub(crate) fn safe_error_code(detail: &str) -> Option<String> {
         ("ENOSPC", "ENOSPC"),
         ("NO SPACE LEFT", "out-of-disk"),
         ("DISK FULL", "out-of-disk"),
+        ("DISK IS FULL", "out-of-disk"),
+        ("OUT OF DISK SPACE", "out-of-disk"),
+        ("ENOUGH FREE DISK SPACE", "out-of-disk"),
         ("ENOENT", "ENOENT"),
         ("NO SUCH FILE", "ENOENT"),
         ("EACCES", "EACCES"),
@@ -861,7 +864,7 @@ mod tests {
         for line in raw.lines() {
             let safe = support_log(&format!("{line}\n"));
             // `[date][time][LEVEL] [component] rest`
-            let Some(body) = safe.trim_end().splitn(2, "] ").nth(1) else { continue };
+            let Some((_, body)) = safe.trim_end().split_once("] ") else { continue };
             let rest = body.trim();
             let end = if rest.starts_with("[ui] [") { rest[5..].find(']').map(|i| i + 6) } else { rest.find(']').map(|i| i + 1) };
             let Some(end) = end else { continue };
@@ -870,7 +873,7 @@ mod tests {
             entry.0 += 1;
             if kept.trim().is_empty() {
                 entry.1 += 1;
-                entry.2.push(line.splitn(2, "] ").nth(1).unwrap_or(line).chars().take(190).collect());
+                entry.2.push(line.split_once("] ").map_or(line, |(_, rest)| rest).chars().take(190).collect());
             }
         }
         for (tag, (total, empty, examples)) in &seen {
@@ -882,7 +885,7 @@ mod tests {
                 shapes.entry(words.join(" ")).or_insert((0, example.clone())).0 += 1;
             }
             let mut ranked: Vec<_> = shapes.into_values().collect();
-            ranked.sort_by(|a, b| b.0.cmp(&a.0));
+            ranked.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
             for (count, example) in ranked.into_iter().take(14) { println!("   {count:>4}x {example}"); }
         }
     }
@@ -946,6 +949,7 @@ mod tests {
             "[engine] [render] rnd_123456789abc failed: ffmpeg exited with code 1: No space left on device at C:\\Users\\ana\\export.mp4",
             "[engine] [render] rnd_123456789abc failed: ffmpeg exited with code 234: C:\\Users\\ana\\clip.mp4: Invalid data found when processing input",
             "[engine] [error] POST /api/projects/prj_123456789abc/rejected-edits: SqliteError: SQLITE_BUSY: database is locked",
+            "[engine] [error] out of disk space for an unhandled rejection: Error: database or disk is full",
             "[engine] Error: ERR_DLOPEN_FAILED C:\\Users\\ana\\better_sqlite3.node",
             "[engine]     at Object.<anonymous> (C:\\Users\\ana\\secret\\cli.js:12:3)",
             "preparing the Scarlet workspace: could not restrict workspace permissions: 拒绝访问。 (os error 5)",
@@ -967,6 +971,7 @@ mod tests {
             "[render] rnd_123456789abc failed code=out-of-disk",
             "[render] rnd_123456789abc failed code=media-unreadable",
             "[error] POST path=/api/projects/prj_123456789abc/rejected-edits code=SQLITE_BUSY",
+            "[error] code=out-of-disk",
             "[engine] code=ERR_DLOPEN_FAILED",
             "[INFO] [engine]\n",
             "[desktop] workspace-prepare-failed code=os_error_5",
@@ -983,6 +988,18 @@ mod tests {
         }
         for private in ["private", "ana", "export.mp4", "clip.mp4", "secret", "拒绝访问", "better_sqlite3"] {
             assert!(!safe.contains(private), "leaked {private:?} in:\n{safe}");
+        }
+    }
+
+    #[test]
+    fn says_a_disk_was_full_in_the_engines_words_as_in_the_systems() {
+        for line in [
+            "out of disk space for an uncaught error: Error: The picture could not be written",
+            "HttpError: There isn’t enough free disk space to finish this.",
+            "SqliteError: database or disk is full",
+            "write failed: No space left on device",
+        ] {
+            assert_eq!(safe_error_code(line).as_deref(), Some("out-of-disk"), "{line}");
         }
     }
 

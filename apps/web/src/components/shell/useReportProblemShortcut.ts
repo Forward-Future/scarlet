@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { desktop, isDesktop } from "../../lib/desktop";
+import { pressesLetter } from "../../lib/keyLayout";
 import { useProblemReport } from "../../lib/problemReportStore";
 
 /** The Help menu and shortcut also work before the editor and its configurable shortcuts load. */
@@ -9,7 +10,7 @@ export function useReportProblemShortcut() {
     const show = () => useProblemReport.getState().show();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.ctrlKey === event.metaKey || !event.shiftKey || event.altKey || event.isComposing
-        || event.key.toUpperCase() !== "B") return;
+        || !pressesLetter(event, "B")) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       if (!event.repeat) show();

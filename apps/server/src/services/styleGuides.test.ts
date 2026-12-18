@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createProject, type Project } from "@scarlet/timeline";
 import { StyleGuideColorLook, StyleGuideRecord, type Skill, type Task, type User } from "@scarlet/shared";
@@ -47,6 +48,7 @@ vi.mock("@scarlet/render", async importOriginal => ({
 }));
 
 const PNG = Buffer.from("89504e470d0a1a0a", "hex");
+const LUT = ["LUT_3D_SIZE 2", ...Array.from({ length: 8 }, (_, i) => `${i & 1} ${(i >> 1) & 1} ${(i >> 2) & 1}`)].join("\n");
 const drawn = (over: Record<string, unknown> = {}) => ({ png: PNG, missingFonts: [], installedFonts: [], problems: [], ...over });
 
 const editor = { id: "usr_1", name: "Editor" } as User;
@@ -147,6 +149,16 @@ describe("style guide files", () => {
     expect(ctx().repos.styleGuides.get(g.id)!.assets).toEqual([]);
   });
 
+  it("says what is wrong with a LUT file that holds none, and leaves nothing behind", async () => {
+    const g = guide("lut-files");
+    await expect(addAsset(g.id, "brand.cube", "<!doctype html>\n<title>Not found</title>\n")).rejects.toMatchObject({ status: 400, code: "bad_lut" });
+    await expect(addAsset(g.id, "brand.3dl", "0 512 1023\n0 0 0\n")).rejects.toMatchObject({ status: 400, code: "bad_lut", message: expect.stringContaining("cube of rows") });
+    expect(readdirSync(ctx().paths.styleGuideAssets(g.id))).toEqual([]);
+    expect(ctx().repos.styleGuides.get(g.id)!.assets).toEqual([]);
+    // A layout FFmpeg can't read by itself is still a LUT.
+    expect((await addAsset(g.id, "film.cube", LUT.replace("\n", "\nLUT_3D_INPUT_RANGE 0.0 1.0\n"))).asset.name).toBe("film.cube");
+  });
+
   it("names the type from the file when the upload says only octet-stream, and keeps a given type", async () => {
     const g = guide("typed-files");
     const { asset: svg } = await addAsset(g.id, "logo.svg", "<svg/>", "application/octet-stream");
@@ -198,7 +210,7 @@ describe("style guide files", () => {
   it("removes a file with the sounds that play it, unpairs their transitions, and clears a LUT it was", async () => {
     const g = guide("cleanup");
     const { asset: audio } = await addAsset(g.id, "swoosh.wav", "");
-    const { asset: lut } = await addAsset(g.id, "Warm.cube", "LUT_3D_SIZE 2");
+    const { asset: lut } = await addAsset(g.id, "Warm.cube", LUT);
     const current = updateStyleGuide(ctx(), null, ctx().repos.styleGuides.get(g.id)!, {
       sounds: [
         { id: "sfx_file", name: "Swoosh", source: "asset", assetId: audio.id, volumeDb: -12, usageRule: "" },
@@ -360,6 +372,27 @@ describe("a style guide's live preview", () => {
     expect(leftovers(g.id)).toEqual([]);
   });
 
+  it("gives Chrome a scan and a phone's photo as pictures it can read, in the preview and in a design's thumbnail", async () => {
+    const g = guide("scans");
+    const links = [];
+    for (const name of ["scan.tif", "IMG_0412.HEIC", "logo.svg"]) {
+      const { asset } = await addAsset(g.id, name, `the file ${name}`);
+      links.push(`<img src="${join(ctx().paths.styleGuideAssets(g.id), asset.id, name)}">`);
+    }
+    frames.mockImplementation(async (_path, _t, opts) => opts.format === "png" ? PNG : Buffer.from("JPEG"));
+    const onThePage: unknown[] = [];
+    still.fn.mockImplementation(async ({ htmlFile }: { htmlFile: string }) => {
+      const folder = join(dirname(htmlFile), "linked");
+      onThePage.push(Object.fromEntries(readdirSync(folder).map(name => [name.slice(9), readFileSync(join(folder, name))])));
+      return drawn();
+    });
+    await renderStyleGuidePreview(ctx(), g.id, { html: links.join("") });
+    updateStyleGuide(ctx(), null, ctx().repos.styleGuides.get(g.id)!, { graphics: [{ id: "gfx_card", name: "Card", kind: "graphic", editableText: true, usageRule: "", html: links.join("") }] });
+    await styleGuideGraphicThumbnail(ctx(), g.id, "gfx_card");
+    const readable = { "scan.tif": PNG, "IMG_0412.HEIC": PNG, "logo.svg": Buffer.from("the file logo.svg") };
+    expect(onThePage).toEqual([readable, readable]);
+  });
+
   it("cleans up its working folder when drawing fails", async () => {
     const g = guide("fails");
     still.fn.mockRejectedValueOnce(new Error("Chrome crashed"));
@@ -471,7 +504,7 @@ describe("which style guides a request uses", () => {
 
   it("gives a guide's sounds as linear levels and its LUT's file and path", async () => {
     const g = guide("graded", { isDefault: true });
-    const { asset: lut } = await addAsset(g.id, "Grade.cube", "LUT_3D_SIZE 2");
+    const { asset: lut } = await addAsset(g.id, "Grade.cube", LUT);
     updateStyleGuide(ctx(), null, ctx().repos.styleGuides.get(g.id)!, {
       captionStyle: { fontFamily: "Inter" },
       sounds: [{ id: "sfx_1", name: "Pop", source: "builtin", builtInId: "subtle-pop", volumeDb: 0, usageRule: "" }],
@@ -531,7 +564,7 @@ describe("importing a style definition file", () => {
   it("updates a guide in place, keeping sounds and LUTs whose files it already has and sections the file leaves out", async () => {
     const g = guide("in-place", { instructions: "KEEP", captionStyle: { fontFamily: "Inter" } });
     const { asset: audio } = await addAsset(g.id, "hit.wav", "");
-    const { asset: lut } = await addAsset(g.id, "Look.cube", "LUT");
+    const { asset: lut } = await addAsset(g.id, "Look.cube", LUT);
     const file = JSON.stringify({
       name: "ignored-rename",
       captionStyle: null,
@@ -570,7 +603,7 @@ describe("importing a style definition file", () => {
     });
     const { asset: logo } = await addAsset(original.id, "logo.png", PNG);
     const { asset: audio } = await addAsset(original.id, "whoosh.wav", "RIFFDATA");
-    const { asset: lut } = await addAsset(original.id, "Warm.cube", "TITLE Warm");
+    const { asset: lut } = await addAsset(original.id, "Warm.cube", LUT);
     updateStyleGuide(ctx(), editor, ctx().repos.styleGuides.get(original.id)!, {
       sounds: [{ id: "sfx_custom", name: "Whoosh", source: "asset", assetId: audio.id, volumeDb: -12, usageRule: "Openers" }],
       transitions: [{ id: "tr_1", name: "Push", type: "push", duration: 0.4, direction: "left", soundId: "sfx_custom", usageRule: "Chapters", isDefault: true }],
@@ -631,6 +664,18 @@ describe("importing a style definition file", () => {
     expect(imported!.preview).toBeUndefined();
     expect(existsSync(styleGuidePreviewImagePath(ctx(), imported!.id))).toBe(false);
   });
+
+  it.each([
+    ["one file as big as an export can hold", ["logo.bin"], 3_250_000],
+    ["more than 32 files", Array.from({ length: 33 }, (_, i) => `icon-${i}.txt`), 16],
+  ])("imports every file of a style exported with %s", async (_, names, size) => {
+    const { id } = guide("exported");
+    for (const name of names) await addAsset(id, name, Buffer.alloc(size, name));
+    const exported = await exportStyleGuideDefinition(ctx(), id);
+    expect(exported.assets).toHaveLength(names.length);
+    const result = await importStyleGuideDefinition(ctx(), editor, JSON.stringify(exported), "exported.style.json");
+    expect(result.imported && result.styleGuide.assets.map(a => [a.name, a.size])).toEqual(names.map(name => [name, size]));
+  });
 });
 
 describe("reusable style guide graphics, sting transitions, and media import", () => {
@@ -651,7 +696,7 @@ describe("reusable style guide graphics, sting transitions, and media import", (
     const { asset: bugAsset } = await addAsset(g.id, "ff-bug.png", PNG);
     const { asset: introAsset } = await addAsset(g.id, "intro.mp4", Buffer.from("INTRO-MP4-BYTES"));
     const { asset: svgAsset } = await addAsset(g.id, "logo.svg", "<svg/>");
-    const { asset: lutAsset } = await addAsset(g.id, "look.cube", "TITLE Look");
+    const { asset: lutAsset } = await addAsset(g.id, "look.cube", LUT);
 
     const updated = updateStyleGuide(ctx(), editor, ctx().repos.styleGuides.get(g.id)!, {
       graphics: [
@@ -728,6 +773,23 @@ describe("reusable style guide graphics, sting transitions, and media import", (
     expect(afterHybridAssetDel.graphics).toEqual([expect.objectContaining({ id: "gfx_hybrid", assetId: undefined, html: "<div>Hi</div>" })]);
   });
 
+  it("draws a phone photo's thumbnail once more, since an earlier version could have drawn one corner of it", async () => {
+    const g = createStyleGuide(ctx(), editor, { name: "photo-kit" });
+    const { asset: photo } = await addAsset(g.id, "Studio.HEIC", Buffer.from("HEIC-DATA"));
+    const { asset: sting } = await addAsset(g.id, "sting.mov", Buffer.from("MOV-DATA"));
+    updateStyleGuide(ctx(), editor, ctx().repos.styleGuides.get(g.id)!, {
+      graphics: [
+        { id: "gfx_photo", name: "Studio", kind: "graphic", assetId: photo.id, editableText: false, usageRule: "" },
+        { id: "gfx_sting", name: "Logo sting", kind: "sting", assetId: sting.id, editableText: false, usageRule: "" },
+      ],
+    });
+    for (const asset of [photo, sting]) writeFileSync(join(ctx().paths.styleGuideAssets(g.id), asset.id, ".thumb.jpg"), "EARLIER");
+    frames.mockResolvedValue(Buffer.from("WHOLE"));
+    const shown = async (id: string) => readFileSync((await styleGuideGraphicThumbnail(ctx(), g.id, id)).path).toString();
+    expect([await shown("gfx_photo"), await shown("gfx_photo"), await shown("gfx_sting")]).toEqual(["WHOLE", "WHOLE", "EARLIER"]);
+    expect(frames).toHaveBeenCalledTimes(1);
+  });
+
   it("serves PNG, cached video frame, and rendered HTML thumbnails for graphics and round-trips graphics in export/import", async () => {
     const g = createStyleGuide(ctx(), editor, { name: "thumb-kit" });
     const { asset: bugAsset } = await addAsset(g.id, "bug.png", PNG);
@@ -777,5 +839,27 @@ describe("reusable style guide graphics, sting transitions, and media import", (
     expect(copySting.assetId).not.toBe(stingAsset.id);
     expect(copy!.graphics.find(x => x.id === "gfx_lt")?.html).toBe("<div>Speaker</div>");
     expect(copy!.transitions).toEqual([expect.objectContaining({ type: "sting", graphicId: "gfx_sting", isDefault: true })]);
+  });
+
+  it("draws a graphic's thumbnail again when an earlier version drew it without the style's own file it links", async () => {
+    const { id } = guide("synced");
+    const { asset } = await addAsset(id, "logo.png", PNG);
+    // It came from another computer, and links its logo where that one keeps it.
+    const html = { linked: `<img src="/Users/studio/Scarlet/style-guides/${id}/assets/${asset.id}/logo.png">`, plain: "<h1>Acme</h1>" };
+    updateStyleGuide(ctx(), editor, ctx().repos.styleGuides.get(id)!, {
+      graphics: (["linked", "plain"] as const).map(name => ({ id: `gfx_${name}`, name, kind: "graphic", html: html[name], editableText: false, usageRule: "" })),
+    });
+    const folder = ctx().paths.styleGuideGraphics(id);
+    mkdirSync(folder, { recursive: true });
+    for (const [name, page] of Object.entries(html)) {
+      const digest = createHash("sha256").update(`1920x1080\0${page}`).digest("hex").slice(0, 16);
+      writeFileSync(join(folder, `gfx_${name}-${digest}.png`), "drawn by an earlier version");
+    }
+    const pages: string[] = [];
+    still.fn.mockImplementation(async ({ htmlFile }: { htmlFile: string }) => { pages.push(readFileSync(htmlFile, "utf8")); return drawn(); });
+    for (let i = 0; i < 2; i++) expect(readFileSync((await styleGuideGraphicThumbnail(ctx(), id, "gfx_linked")).path)).toEqual(PNG);
+    expect(pages).toEqual([expect.stringMatching(/^<img src="linked\/[0-9a-f]{8}-logo\.png">$/)]);
+    // One that links no file keeps the picture it has.
+    expect(readFileSync((await styleGuideGraphicThumbnail(ctx(), id, "gfx_plain")).path, "utf8")).toBe("drawn by an earlier version");
   });
 });

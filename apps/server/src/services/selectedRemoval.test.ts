@@ -12,3 +12,13 @@ it("accepts a ripple inside the selection that crosses a split between two touch
   expect(rippleOutsideSelection(timeline, [{ op: "rippleDelete", start: 3, end: 6 }], allowed)).toMatchObject({ start: 3, end: 6 });
   expect(rippleOutsideSelection(timeline, [{ op: "rippleDelete", start: 12, end: 16 }], allowed)).toMatchObject({ start: 12, end: 16 });
 });
+
+it("keeps empty time before a mark kept to the millisecond when the whole mark is taken out first, on its frames", () => {
+  const timeline = emptyTimeline("prj_test");
+  timeline.tracks[0]!.clips = [makeMediaClip("med_a", 0, 8, 2)];
+  // Frames 122 to 211, a hair wider than the mark.
+  const mark = { start: 4.067, end: 7.033 }, whole = { op: "rippleDelete" as const, start: 122 / 30, end: 211 / 30 }, before = { start: 1.2, end: 1.8 };
+
+  expect(rippleOutsideSelection(timeline, [whole], [mark])).toBeUndefined();
+  expect(rippleOutsideSelection(timeline, [whole, { op: "rippleDelete", ...before }], [mark])).toMatchObject(before);
+});

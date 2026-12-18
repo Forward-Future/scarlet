@@ -148,6 +148,8 @@ const NOT_FEATURES = new Set([
   // Local imports record media.added. Keep permission choices and grant revocations private.
   "POST /projects/:x/media/find-local", "POST /projects/:x/media/import-match",
   "POST /projects/:x/media/import-local", "POST /media-import-access/requests/:x", "DELETE /media-import-access/grants/:x",
+  // Cancelling a web download takes back an import that is already counted.
+  "DELETE /projects/:x/media/import/:x",
   // Looking up voice and dictionary options only reads the catalog.
   "POST /narration/options", "POST /projects/:x/narration/options",
   "POST /media/expand-paths", "POST /kits/inspect", "POST /projects/:x/media/import-frame", "POST /projects/:x/media/:x/prepare",

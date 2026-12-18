@@ -984,6 +984,33 @@ it("gives a stalled seam priority even when the clock is still on the previous f
   } finally { stream.dispose(); }
 });
 
+it.each([20, 150])("plays the section that is in before it stops for a missing neighbor, refused after %s ms", async refusedAfter => {
+  const fixture = mediaFixture();
+  const { video, buffer, offsets } = fixture;
+  Object.defineProperty(buffer, "buffered", { get: () => ({ length: offsets.length, start: (i: number) => offsets[i]!, end: (i: number) => offsets[i]! + 4 }) });
+  // Chrome takes a moment to say it can play a section it already holds whole.
+  const state = vi.spyOn(video, "readyState", "get").mockReturnValue(1);
+  const fail = vi.fn();
+  const stream = openCutStream(video, [{ start: 0, end: 4 }, { start: 4, end: 8 }], 0, async range => {
+    if (!range.start) return new ArrayBuffer(1);
+    await new Promise(resolve => setTimeout(resolve, refusedAfter));
+    throw new Error("missing");
+  }, fail);
+  try {
+    fixture.media.dispatchEvent(new Event("sourceopen"));
+    await vi.advanceTimersByTimeAsync(refusedAfter * 2 + 1);
+    expect(fail).not.toHaveBeenCalled();
+    state.mockReturnValue(4);
+    for (const at of [1, 2, 3.2]) {
+      expect(fail).not.toHaveBeenCalled();
+      video.currentTime = at;
+      video.dispatchEvent(new Event("timeupdate"));
+      await vi.advanceTimersByTimeAsync(refusedAfter + 1);
+    }
+    expect(fail).toHaveBeenCalledTimes(1);
+  } finally { stream.dispose(); }
+});
+
 it("accounts for playback speed and retries a failed neighbor before the clock runs out", async () => {
   const fixture = mediaFixture();
   const { video } = fixture;

@@ -4,25 +4,44 @@ import type { ExactRate, HandoffSource } from "./handoff.js";
 import { firstIndexBy } from "./intervals.js";
 import type { Project } from "./projectSchema.js";
 import { clipDuration } from "./time.js";
-import type { ColorClip, MediaClip, Transform } from "./timelineSchema.js";
+import type { ColorClip, MediaClip, Transform, TransformKeyframe } from "./timelineSchema.js";
 
 type Pose = Pick<Transform, "x" | "y" | "scale" | "rotation">;
+export type PoseKey = Pose & Pick<TransformKeyframe, "time" | "ease">;
 
 const finite = (n: number | undefined, fallback: number) => n !== undefined && Number.isFinite(n) ? n : fallback;
 const numberText = (n: number, min: number, max: number) => String(Number(Math.max(min, Math.min(max, finite(n, 0))).toFixed(8)));
 
-/** The renderer holds the first and last pose. A trim can leave a key outside either edge of the clip. */
-function motionSamples(clip: MediaClip | ColorClip, fps: number, span: number) {
+/** A clip's pose, or a key's. A partial transform uses the clip's base for omitted properties. */
+export function poseOf(clip: MediaClip | ColorClip, tf?: Partial<Pose>): Pose {
   const base = clip.transform;
-  const pose = (tf?: Partial<Pose>): Pose => ({
+  return {
     x: finite(tf?.x, finite(base?.x, 0)), y: finite(tf?.y, finite(base?.y, 0)),
     scale: finite(tf?.scale, finite(base?.scale, 1)), rotation: finite(tf?.rotation, finite(base?.rotation, 0)),
-  });
-  // A pure mask key doesn't interrupt a zoom. A partial transform uses the clip's base for omitted properties.
-  if (clip.kind === "color") return [{ frame: 0, pose: pose() }];
-  const keys = (clip.keyframes ?? []).filter(k => Number.isFinite(k.time) && (!k.mask || Object.keys(k.transform).length))
-    .map(k => ({ time: k.time, ease: k.ease, ...pose(k.transform) })).sort((a, b) => a.time - b.time);
-  if (keys.length < 2) return [{ frame: 0, pose: keys[0] ?? pose() }];
+  };
+}
+
+/** A clip's move as whole poses, in time order. A pure mask key doesn't interrupt a zoom. */
+export function poseKeys(clip: MediaClip | ColorClip): PoseKey[] {
+  if (clip.kind === "color") return [];
+  return (clip.keyframes ?? []).filter(k => Number.isFinite(k.time) && (!k.mask || Object.keys(k.transform).length))
+    .map(k => ({ time: k.time, ease: k.ease, ...poseOf(clip, k.transform) })).sort((a, b) => a.time - b.time);
+}
+
+/** Where a move has got to at a time on the clip. The renderer holds the first and last pose. */
+export function poseAt(keys: readonly PoseKey[], time: number): Pose {
+  const next = firstIndexBy(keys, k => k.time > time);
+  if (next === 0 || next === keys.length) return next ? keys.at(-1)! : keys[0]!;
+  const a = keys[next - 1]!, b = keys[next]!;
+  const progress = eased(a.ease, (time - a.time) / (b.time - a.time));
+  const at = (p: keyof Pose) => a[p] + (b[p] - a[p]) * progress;
+  return { x: at("x"), y: at("y"), rotation: at("rotation"), scale: at("scale") };
+}
+
+/** A trim can leave a key outside either edge of the clip. */
+function motionSamples(clip: MediaClip | ColorClip, fps: number, span: number) {
+  const keys = poseKeys(clip);
+  if (keys.length < 2) return [{ frame: 0, pose: keys[0] ?? poseOf(clip) }];
 
   const duration = clipDuration(clip);
   const frameAt = (time: number) => time >= duration ? span : Math.min(span, Math.round(time * fps));
@@ -46,14 +65,7 @@ function motionSamples(clip: MediaClip | ColorClip, fps: number, span: number) {
     }
     times.set(frame, time);
   }
-  return [...times].map(([frame, time]) => {
-    const next = firstIndexBy(keys, k => k.time > time);
-    if (next === 0 || next === keys.length) return { frame, pose: next ? keys.at(-1)! : keys[0]! };
-    const a = keys[next - 1]!, b = keys[next]!;
-    const progress = eased(a.ease, (time - a.time) / (b.time - a.time));
-    const at = (p: keyof Pose) => a[p] + (b[p] - a[p]) * progress;
-    return { frame, pose: { x: at("x"), y: at("y"), rotation: at("rotation"), scale: at("scale") } };
-  });
+  return [...times].map(([frame, time]) => ({ frame, pose: poseAt(keys, time) }));
 }
 
 /** One key on each side of a linear fade. Where fades overlap the two ramps multiply. */

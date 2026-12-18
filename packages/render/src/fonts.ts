@@ -1,7 +1,7 @@
 /**
  * Font file lookup for drawtext. ffmpeg builds on Windows commonly ship
  * without a working fontconfig, so `font=Family` fails; passing an explicit
- * `fontfile=` always works. We index the OS font directories once and match
+ * `fontfile=` always works. We index the OS font directories and match
  * the requested family by filename, falling back to a sans-serif that exists.
  */
 import fs from "node:fs";
@@ -56,7 +56,13 @@ const WIDE_FALLBACKS = [
   "tahoma.ttf",
 ];
 
-function defaultFontDirs(): string[] {
+interface FontDir {
+  dir: string;
+  /** When a folder of the computer's own last changed. The other folders are listed each time. */
+  changed?: number;
+}
+
+function defaultFontDirs(): FontDir[] {
   const home = os.homedir();
   const dirs: string[] = [];
   if (process.platform === "win32") {
@@ -67,24 +73,26 @@ function defaultFontDirs(): string[] {
   } else {
     dirs.push("/usr/share/fonts", "/usr/local/share/fonts", path.join(home, ".fonts"), path.join(home, ".local/share/fonts"));
   }
-  return dirs.filter((d) => {
+  return dirs.flatMap((d) => {
     try {
-      return fs.statSync(d).isDirectory();
+      const info = fs.statSync(d);
+      return info.isDirectory() ? [{ dir: path.resolve(d), changed: info.mtimeMs }] : [];
     } catch {
-      return false;
+      return [];
     }
   });
 }
 
-const indexCache = new Map<string, Map<string, string>>();
+const indexCache = new Map<string, { index: Map<string, string>; changed: number; listed: number }>();
+
+/** How often a font that isn't found has the computer's folders listed again: one added to a folder inside them doesn't change their own time. */
+const LIST_AGAIN_MS = 5_000;
 
 /** Lower-cased basename → full path for every font file under `dir` (4 levels deep, covering style guide asset dirs). */
-function indexDir(dir: string, cache = true, exts: ReadonlySet<string> = FONT_EXTS): Map<string, string> {
+function indexDir(dir: string, changed?: number, exts: ReadonlySet<string> = FONT_EXTS, missing = false): Map<string, string> {
   const cacheKey = exts === FONT_EXTS ? dir : `${dir}\0web`;
-  if (cache) {
-    const cached = indexCache.get(cacheKey);
-    if (cached) return cached;
-  }
+  const cached = indexCache.get(cacheKey);
+  if (cached && cached.changed === changed && !(missing && performance.now() - cached.listed >= LIST_AGAIN_MS)) return cached.index;
   const index = new Map<string, string>();
   const walk = (d: string, depth: number) => {
     let entries: fs.Dirent[];
@@ -104,13 +112,13 @@ function indexDir(dir: string, cache = true, exts: ReadonlySet<string> = FONT_EX
     }
   };
   walk(dir, 0);
-  if (cache) indexCache.set(cacheKey, index);
+  if (changed !== undefined) indexCache.set(cacheKey, { index, changed, listed: performance.now() });
   return index;
 }
 
-function lookup(dirs: Array<{ dir: string; cache: boolean }>, names: string[], exts: ReadonlySet<string> = FONT_EXTS): string | undefined {
-  for (const { dir, cache } of dirs) {
-    const index = indexDir(dir, cache, exts);
+function lookup(dirs: FontDir[], names: string[], exts: ReadonlySet<string> = FONT_EXTS, missing = false): string | undefined {
+  for (const { dir, changed } of dirs) {
+    const index = indexDir(dir, changed, exts, missing);
     for (const n of names) {
       const hit = index.get(n);
       if (hit) {
@@ -119,7 +127,7 @@ function lookup(dirs: Array<{ dir: string; cache: boolean }>, names: string[], e
       }
     }
   }
-  return undefined;
+  return missing ? undefined : lookup(dirs.filter(d => d.changed !== undefined), names, exts, true);
 }
 
 export type CaptionFontWeight = "normal" | "medium" | "semibold" | "bold" | "black";
@@ -189,17 +197,17 @@ export function resolveFontFile(
 ): ResolvedFont | undefined {
   if (opts.fontFile) return { file: opts.fontFile, exact: true };
   // Custom directories (style guide assets, project attachments) can gain new fonts at runtime, so scan them fresh.
-  const customDirs = (opts.fontDirs ?? []).map(dir => ({ dir: path.resolve(dir), cache: false }));
-  const osDirs = defaultFontDirs().map(dir => ({ dir: path.resolve(dir), cache: true }));
-  const dirs = [...customDirs, ...osDirs];
+  const customDirs: FontDir[] = (opts.fontDirs ?? []).map(dir => ({ dir: path.resolve(dir) }));
+  const dirs = [...customDirs, ...defaultFontDirs()];
   // Timeline font paths may only select files in configured font directories.
   if (FONT_EXTS.has(path.extname(family).toLowerCase())) {
     for (const { dir } of dirs) {
       const file = fileInDirectory(dir, family);
       if (file) return { file, exact: true };
     }
-    // Allow matching a bare filename (e.g. "Montserrat-Bold.ttf") inside configured font dirs.
-    const byName = lookup(dirs, [path.basename(family).toLowerCase()]);
+    // Allow matching a bare filename (e.g. "Montserrat-Bold.ttf") inside configured font dirs. A style's font can be
+    // named by its path on another computer, with either slash.
+    const byName = lookup(dirs, [path.win32.basename(family).toLowerCase()]);
     if (byName) return { file: byName, exact: true };
   }
   const exact = lookup(dirs, candidates(family, weight));
@@ -207,6 +215,17 @@ export function resolveFontFile(
   // A Latin fallback has no CJK or Thai glyphs, and drawtext can't borrow them from another font: they'd be boxes.
   const fallback = (wideScript && lookup(dirs, WIDE_FALLBACKS)) || lookup(dirs, FALLBACKS);
   return fallback ? { file: fallback, exact: false } : undefined;
+}
+
+/**
+ * This computer's own font files for `family`, of any weight. Chrome draws a weight that has no file of its own from
+ * these: from another weight's, or from one file for them all (`Inter-VariableFont_opsz,wght.ttf`).
+ */
+export function familyFiles(family: string, weight?: CaptionFontWeight): string[] {
+  const names = [family.trim(), inferredWeight(family, weight).stem].map(name => name.toLowerCase())
+    .flatMap(name => [name, name.replace(/\s+/g, ""), name.replace(/\s+/g, "-")]);
+  return defaultFontDirs().flatMap(({ dir, changed }) => [...indexDir(dir, changed)].flatMap(([file, full]) =>
+    names.some(name => file.startsWith(name) && !/[\p{L}\p{N}]/u.test(file.charAt(name.length))) ? [full] : [])).sort();
 }
 
 const WEB_CANDIDATE_EXTS = [".woff2", ".woff", ".ttf", ".otf", ".ttc"] as const;
@@ -222,7 +241,7 @@ export function resolveWebFontFile(
   weight?: CaptionFontWeight,
 ): string | undefined {
   if (opts.fontFile) return opts.fontFile;
-  const customDirs = (opts.fontDirs ?? []).map(dir => ({ dir: path.resolve(dir), cache: false }));
+  const customDirs = (opts.fontDirs ?? []).map(dir => ({ dir: path.resolve(dir) }));
   if (!customDirs.length) return undefined;
   const ext = path.extname(family).toLowerCase();
   if (WEB_FONT_EXTS.has(ext)) {
@@ -230,7 +249,7 @@ export function resolveWebFontFile(
       const file = fileInDirectory(dir, family);
       if (file) return file;
     }
-    const byName = lookup(customDirs, [path.basename(family).toLowerCase()], WEB_FONT_EXTS);
+    const byName = lookup(customDirs, [path.win32.basename(family).toLowerCase()], WEB_FONT_EXTS);
     if (byName) return byName;
   }
   return lookup(customDirs, candidates(family, weight, WEB_CANDIDATE_EXTS), WEB_FONT_EXTS);

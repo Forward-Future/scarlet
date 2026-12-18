@@ -1,6 +1,6 @@
 import {
-  activityFilter, buildFilterGraph, contactSheet, fileInDirectoryAsync, packSheet, timelinePreviewDecoder, renderTimelineFrame,
-  resolveFfmpeg, runCapture, sampleTimes, sheetScale, snapRange, type GraphOptions,
+  activityFilter, buildFilterGraph, contactSheet, fileInDirectoryAsync, loggedPictureTimes, packSheet, timelinePreviewDecoder, renderTimelineFrame,
+  resolveFfmpeg, ROUNDED_TIME_SLACK, runCapture, sampleTimes, sheetScale, snapRange, type GraphOptions,
 } from "@scarlet/render";
 import type { InspectionWindow } from "@scarlet/shared";
 import { timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
@@ -27,8 +27,9 @@ async function readBlock(project: Project, timeline: Timeline, mediaRoot: string
     : "scale=160:-2,select='gt(scene,0.22)',metadata=print:key=lavfi.scene_score";
   const select = samples.map(i => `eq(n,${i - origin})`).join("+");
   const pixels = activity || samples.length > 0;
+  // A sheet is a JPEG, read as BT.601, and these samples go into it as they are (`packSheet`).
   const pictureFilter = pixels
-    ? `split[measure][tiles];[measure]${measure},nullsink;[tiles]${select ? `select='${select}',` : ""}${sheetScale},pad=320:180:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p`
+    ? `split[measure][tiles];[measure]${measure},nullsink;[tiles]${select ? `select='${select}',` : ""}${sheetScale}:out_color_matrix=bt601:flags=bicubic+accurate_rnd+full_chroma_int,pad=320:180:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p`
     : measure;
   const graph = await buildFilterGraph(project, timeline, { start: origin / fps, end: end / fps }, {
     ...inputs, mediaRoot, signal, pictureOnly: true, pictureFilter, height, width: project.settings.width * height / project.settings.height,
@@ -39,8 +40,7 @@ async function readBlock(project: Project, timeline: Timeline, mediaRoot: string
     const { stdout, stderr } = await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-nostats", ...graph.args, ...output],
       { signal, maxStdout: bytes + frameBytes });
     if (pixels && stdout.length !== bytes) throw new Error("Incomplete inspection pictures.");
-    const metadata = /\[Parsed_metadata_[^\]]+\]\s+frame:\s*\d+\s+pts:\s*-?\d+\s+pts_time:\s*([-+.\deE]+)/g;
-    const changes = Array.from(stderr.matchAll(metadata), m => origin + Math.round(Number(m[1]) * fps))
+    const changes = loggedPictureTimes(stderr, "metadata").map(at => origin + Math.round(at * fps))
       .filter(frame => frame >= first && frame < end);
     return { first: origin, changes, pixels: pixels ? stdout : undefined, samples };
   } finally { await graph.cleanup(); }
@@ -135,7 +135,7 @@ export function inspectionPictures(ctx: Ctx) {
         const relativeFocus = focus === undefined ? undefined : focus - range.start;
         const times = sampleTimes((end - first) / fps, fps, count, detected, relativeFocus);
         // Match the first displayed frame at or after each requested sample.
-        const frames = times.map(t => Math.min(end - 1, first + Math.max(0, Math.ceil(t * fps - 1e-6))));
+        const frames = times.map(t => Math.min(end - 1, first + Math.max(0, Math.ceil((t - ROUNDED_TIME_SLACK) * fps - 1e-6))));
         return [...new Set(frames)];
       }
       function collect(block: Block) {

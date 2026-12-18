@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { isComposing } from "../../lib/hotkeys";
+import { pressesLetter } from "../../lib/keyLayout";
 import { Icon } from "../ui/primitives";
 
 interface SkillMatch { start: number; end: number }
@@ -123,7 +124,7 @@ export function useSkillFind({ text, readOnly, onChange, scope, editor }: {
     function shortcut(event: KeyboardEvent) {
       const owner = scope.current;
       if (!owner || event.defaultPrevented || isComposing(event) || event.altKey || event.shiftKey) return;
-      const find = event.key.toLowerCase() === "f" && event.metaKey !== event.ctrlKey;
+      const find = pressesLetter(event, "F") && event.metaKey !== event.ctrlKey;
       const escape = open && event.key === "Escape" && !event.metaKey && !event.ctrlKey;
       if (!find && !escape) return;
       if ([...document.querySelectorAll('dialog[open], [role="menu"], [data-shortcut-overlay]')]

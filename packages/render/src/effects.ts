@@ -6,12 +6,13 @@
 import { roundedCornersFilter } from "./alpha.js";
 import { escapeFilterPath } from "./filterPath.js";
 export { escapeFilterPath } from "./filterPath.js";
-import { fileInDirectory } from "./assetPath.js";
+import { fileInDirectory, missingInDirectory } from "./assetPath.js";
 import type { Effect } from "@scarlet/timeline";
 import { fnum } from "./exec.js";
 import { gradeFilter, type GradeClock } from "./grade.js";
 import { voiceModelFile } from "./voiceModel.js";
 import { logConversionFromParams, logLutFile, type LogConversion } from "./logConversion.js";
+import { drawableLut } from "./lutFile.js";
 
 export type EffectKind = "video" | "audio";
 
@@ -22,8 +23,8 @@ export interface EffectContext {
   tempDir?: string;
   /** Playback clock for masks placed on the original recording. */
   gradeClock?: GradeClock;
-  /** Preserve the camera's original YUV samples outside a local grade, including superwhites. */
-  sourceYuv?: boolean;
+  /** Preserve the camera's original YUV samples outside a local grade, including superwhites. The layout they are stored in, if known. */
+  sourceYuv?: boolean | string;
   /** Optional extra trusted directories (such as library-wide style guides) where `.cube`/`.3dl` LUTs may live. */
   lutRoots?: readonly string[];
   /** Optional allocator for unique FFmpeg pad prefixes when an effect builds an internal split/overlay branch. */
@@ -32,6 +33,10 @@ export interface EffectContext {
   sampleRate?: number;
   /** Successive pictures have the same alpha, so a region can reuse its rounded edge. */
   constantAlpha?: boolean;
+  /** A photo: it takes the video's colours after its effects. */
+  still?: boolean;
+  /** An HDR picture that stays HDR, in ten bits, with no transparency of its own: on that, FFmpeg can lay a region right only in eight. */
+  tenBit?: boolean;
   warn: (message: string) => void;
 }
 
@@ -225,9 +230,11 @@ interface NormalizedBox {
 
 /**
  * Parse a region box from `{ left, top, right, bottom }`, `{ x, y, width, height }`, or `{ box: [l, t, r, b] }`.
- * Accepts 0..1 fractions (preferred) and automatically scales 0..100 percent values when any coordinate > 1.
+ * Accepts 0..1 fractions (preferred) and automatically scales 0..100 percent values when any coordinate is over
+ * `fractionsTo`, what two fractions can add up to (`x + width`): a region that ends a little past the picture's edge
+ * ends at the edge.
  */
-function parseRegionBox(p: Record<string, unknown>): NormalizedBox | undefined {
+function parseRegionBox(p: Record<string, unknown>, fractionsTo = 2): NormalizedBox | undefined {
   let left: number | undefined;
   let top: number | undefined;
   let right: number | undefined;
@@ -252,13 +259,23 @@ function parseRegionBox(p: Record<string, unknown>): NormalizedBox | undefined {
   }
   if (left === undefined || top === undefined || right === undefined || bottom === undefined) return undefined;
   const maxVal = Math.max(Math.abs(left), Math.abs(top), Math.abs(right), Math.abs(bottom));
-  const scale = maxVal > 1 && maxVal <= 100 ? 1 / 100 : 1;
+  const scale = maxVal > fractionsTo && maxVal <= fractionsTo * 100 ? 1 / 100 : 1;
   const l = clamp(left * scale, 0, 0.99);
   const t = clamp(top * scale, 0, 0.99);
   const r = clamp(right * scale, 0, 1);
   const b = clamp(bottom * scale, 0, 1);
   if (r - l < 0.005 || b - t < 0.005) return undefined;
   return { left: l, top: t, right: r, bottom: b };
+}
+
+/**
+ * Whether any enabled effect has a region that was drawn wrong in sections cached before it was fixed: one that ends
+ * past the picture's edge was read at a hundredth of its size, or as the last corner. Cache keys say so, which sets
+ * those sections apart from the ones cached then.
+ */
+export function hasRevisedRegion(effects: readonly Effect[] | undefined): boolean {
+  return (effects ?? []).some(e => e.enabled !== false && (e.type === "spotBlur" || e.type === "pixelate") &&
+    JSON.stringify(parseRegionBox(e.params ?? {})) !== JSON.stringify(parseRegionBox(e.params ?? {}, 1)));
 }
 
 function buildRegionCensor(
@@ -268,33 +285,39 @@ function buildRegionCensor(
   ctx: EffectContext,
 ): string {
   const tag = ctx.nextLabel!("sb");
-  const cw = box.right - box.left;
-  const ch = box.bottom - box.top;
   const bxCrop = `trunc(iw*${fnum(box.left)}/2)*2`;
   const byCrop = `trunc(ih*${fnum(box.top)}/2)*2`;
-  const bwCrop = `max(2,min(iw-${bxCrop},trunc(iw*${fnum(cw)}/2)*2))`;
-  const bhCrop = `max(2,min(ih-${byCrop},trunc(ih*${fnum(ch)}/2)*2))`;
+  // Where it ends is rounded as where it starts is. Rounding its size as well left the last two columns or rows of the
+  // picture sharp under a region that ends at the picture's edge.
+  // There, an odd one takes the last of them too, which `exact` keeps.
+  const bwCrop = box.right === 1 ? `iw-${bxCrop}` : `max(2,trunc(iw*${fnum(box.right)}/2)*2-${bxCrop})`;
+  const bhCrop = box.bottom === 1 ? `ih-${byCrop}` : `max(2,trunc(ih*${fnum(box.bottom)}/2)*2-${byCrop})`;
   const ox = `trunc(W*${fnum(box.left)}/2)*2`;
   const oy = `trunc(H*${fnum(box.top)}/2)*2`;
   const cr = clamp(pick(p, ["cornerRadius", "radius"], 0), 0, 0.5);
-  const roundSuffix = cr > 0 ? `,format=yuva420p,${roundedCornersFilter(cr, ctx.constantAlpha ? tag + "round" : undefined)}` : "";
+  const round = cr > 0 ? `,format=yuva420p${ctx.tenBit ? "10le" : ""},${roundedCornersFilter(cr, ctx.constantAlpha ? tag + "round" : undefined, ctx.tenBit)}` : "";
+  // Left to itself, FFmpeg lays the region back in 8-bit 4:2:0. That takes the finer steps of the whole HDR picture, and
+  // halves a photo's colours before they are converted, which roughens its coloured edges. Only the region is drawn that way.
+  const photo = ctx.still && !ctx.tenBit;
+  const start = photo ? ",scale=iw:ih,format=yuva420p" : "";
+  const layout = ctx.tenBit ? ":format=yuv420p10" : photo ? ":format=yuv444" : "";
   if (mode === "pixelate") {
     const block = Math.round(clamp(pick(p, ["blockSize", "size", "amount", "strength"], 16), 2, 128));
     return [
       `split[${tag}a][${tag}b]`,
-      `[${tag}b]crop=w='${bwCrop}':h='${bhCrop}':x='${bxCrop}':y='${byCrop}',split[${tag}p][${tag}r]`,
+      `[${tag}b]crop=w='${bwCrop}':h='${bhCrop}':x='${bxCrop}':y='${byCrop}':exact=1${start},split[${tag}p][${tag}r]`,
       `[${tag}p]scale=w='max(2,trunc(iw/${block}))':h='max(2,trunc(ih/${block}))':flags=area[${tag}s]`,
       `[${tag}s][${tag}r]scale2ref=w=iw:h=ih:flags=neighbor[${tag}px][${tag}d]`,
       `[${tag}d]nullsink`,
-      `[${tag}px]setsar=1${roundSuffix}[${tag}c]`,
-      `[${tag}a][${tag}c]overlay=x='${ox}':y='${oy}'`,
+      `[${tag}px]setsar=1${round}[${tag}c]`,
+      `[${tag}a][${tag}c]overlay=x='${ox}':y='${oy}'${layout}`,
     ].join(";");
   }
   const sigma = clamp(pick(p, ["sigma", "strength", "amount"], 20), 0.5, 256);
   return [
     `split[${tag}a][${tag}b]`,
-    `[${tag}b]crop=w='${bwCrop}':h='${bhCrop}':x='${bxCrop}':y='${byCrop}',gblur=sigma=${fnum(sigma)}:steps=2${roundSuffix}[${tag}c]`,
-    `[${tag}a][${tag}c]overlay=x='${ox}':y='${oy}'`,
+    `[${tag}b]crop=w='${bwCrop}':h='${bhCrop}':x='${bxCrop}':y='${byCrop}':exact=1${start},gblur=sigma=${fnum(sigma)}:steps=2${round}[${tag}c]`,
+    `[${tag}a][${tag}c]overlay=x='${ox}':y='${oy}'${layout}`,
   ].join(";");
 }
 
@@ -395,6 +418,39 @@ export function resolveLutFile(file: string, mediaRoot: string, lutRoots?: reado
     if (inRoot && LUT_EXTENSION.test(inRoot)) return inRoot;
   }
   return undefined;
+}
+
+/** The file a `lut` effect names. */
+export function lutName(params: Record<string, unknown>): string | undefined {
+  return typeof params.file === "string" ? params.file : typeof params.path === "string" ? params.path : undefined;
+}
+
+/**
+ * The file FFmpeg draws a `lut` effect from. Null, with a warning, for one that was deleted or holds no LUT: its clip
+ * plays without it. Undefined for a name that leaves the trusted folders, which is refused.
+ */
+function lutToDraw(name: string, { mediaRoot, lutRoots = [], warn }: EffectContext): string | null | undefined {
+  const file = resolveLutFile(name, mediaRoot, lutRoots);
+  if (file) {
+    const drawn = drawableLut(file);
+    if (!drawn) warn("lut effect whose file holds no LUT ignored");
+    return drawn ?? null;
+  }
+  const missing = [mediaRoot, ...lutRoots].map(root => missingInDirectory(root, name));
+  if (!missing.includes(true) || missing.includes(false)) return undefined;
+  warn("lut effect whose file was deleted ignored");
+  return null;
+}
+
+/**
+ * A clip's effects without the LUTs it plays without (`lutToDraw`), so nothing else about its picture counts on them:
+ * Log footage whose camera LUT was deleted is converted as footage without one is.
+ */
+export function playedEffects(effects: Effect[], ctx: EffectContext): Effect[] {
+  return effects.filter(e => {
+    const name = e.type === "lut" && e.enabled !== false ? lutName(e.params) : undefined;
+    return !name || lutToDraw(name, ctx) !== null;
+  });
 }
 
 function exposureFilter(exposure: number, black = 0): string | undefined {
@@ -543,7 +599,7 @@ const lutInterpolations = new Set(["nearest", "trilinear", "tetrahedral", "pyram
 
 /** lut { file } (.cube/.3dl, relative to mediaRoot or a trusted style guide root), { interp } optional */
 registerStaticVideo("lut", (p, ctx) => {
-  const file = typeof p.file === "string" ? p.file : typeof p.path === "string" ? p.path : undefined;
+  const file = lutName(p);
   if (!file) {
     ctx.warn('lut effect without a "file" parameter ignored');
     return undefined;
@@ -552,7 +608,8 @@ registerStaticVideo("lut", (p, ctx) => {
   if (mode !== undefined && !(typeof mode === "string" && lutInterpolations.has(mode))) {
     throw new Error("Invalid LUT interpolation");
   }
-  const abs = resolveLutFile(file, ctx.mediaRoot, ctx.lutRoots);
+  const abs = lutToDraw(file, ctx);
+  if (abs === null) return undefined;
   if (!abs) throw new Error("LUT file must be a file inside the project media or style guides directory");
   const interp = mode === undefined ? "" : `:interp=${mode}`;
   return `lut3d=file=${escapeFilterPath(abs)}${interp}`;

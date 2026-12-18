@@ -114,6 +114,35 @@ describe("reading the finished edit back", () => {
     expect(unreadPlaybackReason(capped.unread)).toMatch(/time cap/);
   });
 
+  it("asks for a recording's language by Whisper's code for it, and leaves unread only the joins of one it can't read", async () => {
+    const { app } = setupApp();
+    const { ctx } = app;
+    const project = ctx.repos.projects.insert(createProject("ReadBackLanguage"));
+    ctx.paths.ensureProject(project.id);
+    // Three letters from a cloud transcription, the two or three it is saved with now, or Whisper's own. It has none for Irish.
+    const codes = { deu: "de", fil: "tl", jav: "jw", jv: "jw", yue: "yue", tl: "tl", jw: "jw" };
+    const joins = [...Object.keys(codes), "gle", "ga"].map((language, i): [ReadBackSide, ReadBackSide] => {
+      writeSilentWav(join(ctx.paths.media(project.id), `${language}.wav`), 12);
+      ctx.repos.projects.putMedia(project.id, { id: language, name: `${language}.wav`, path: `${language}.wav`, kind: "audio", hasAudio: true, duration: 12, hash: `h-readback-${language}` }, "ready");
+      ctx.repos.transcripts.put({ id: `trs_${language}`, projectId: project.id, mediaId: language, language, segments: [] });
+      return [{ mediaId: language, clipId: "c1", trackId: "a1", timelineStart: i * 10, timelineEnd: i * 10 + 4, source: { start: 0, end: 4 } },
+        { mediaId: language, clipId: "c2", trackId: "a1", timelineStart: i * 10 + 4, timelineEnd: i * 10 + 8, source: { start: 6, end: 10 } }];
+    });
+    const asked = new Set<string | undefined>();
+    const provider: TranscriptionProvider = { name: "whispercpp", localModel: "whispercpp", modelLabel: "test-language-model",
+      async transcribe({ language }) {
+        // whisper-cli refuses any other code.
+        if (!language || !Object.values(codes).includes(language)) throw new Error(`unknown language ${language}`);
+        asked.add(language);
+        return { segments: [] };
+      } };
+    const { read, unread } = await readBackJoins(ctx, ctx.repos.projects.get(project.id)!, joins, [], new AbortController().signal, { provider });
+    expect([...asked].sort()).toEqual(["de", "jw", "tl", "yue"]);
+    expect(read).toBe(7);
+    expect(unread.map(join => join.at)).toEqual([74, 84]);
+    expect(unreadPlaybackReason(unread)).toBe("2 joins are in a language the local model doesn't read.");
+  });
+
   it("confirms multi-join batch mismatches solo to drop Whisper hallucination loops while keeping real mismatches", async () => {
     const { app } = setupApp();
     const { ctx } = app;

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -229,4 +229,66 @@ it("reads a held picture of a graphic once, and makes the same small copy as rea
     vi.restoreAllMocks();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+it("keeps what a recording shows after a long still part, in a file that promises every picture", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-still-copy-"));
+  try {
+    // Nothing is written from 10 to 75 s, so one of the parts it is copied in holds no picture.
+    const file = join(dir, "screen.mkv"), copy = join(dir, "copy.mp4");
+    await exec.runCapture(exec.resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x36:r=10:d=90", "-vf", "select='not(between(t,10.01,74.99))'",
+      "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", file]);
+    expect((await probe.probeMedia(file)).previewClock?.frameRate).toBe("10/1");
+    await makeProxy(file, copy, { height: 36, checkpointDir: join(dir, "parts"), hwaccel: "none" });
+    const times = async (path: string) => (await exec.runCapture(exec.resolveFfprobe(), ["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0", path]))
+      .stdout.toString().split(/\s+/).filter(Boolean).map(parseFloat).sort((a, b) => a - b);
+    const source = await times(file);
+    expect(source.at(-1)).toBeCloseTo(89.9, 2);
+    expect(await times(copy)).toEqual(source.map(time => expect.closeTo(time, 2)));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it.each([
+  // An FFmpeg older than 7.0 names no colours of its own, so there such a copy goes on.
+  ...(await exec.agreesColor() ? [["starts a half-made copy over when its parts don't name the colours it now does", [], "blue"]] : []),
+  ["goes on with a half-made copy whose parts name the colours it does", ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"], "red"],
+])("%s", async (_, named, first) => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-half-made-"));
+  try {
+    // A blue recording in HD, and a red first part in the folder an earlier version saved it to.
+    const file = join(dir, "camera.mp4"), parts = join(dir, "parts"), copy = join(dir, "copy.mp4");
+    const film = (color: string, size: string, seconds: number, out: string) => exec.runCapture(exec.resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", `color=${color}:s=${size}:r=5:d=${seconds}`,
+      ...(named.length ? ["-vf", "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709"] : []), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", ...named, out]);
+    await film("blue", "1280x720", 35, file);
+    await mkdir(join(parts, "libx264-90"), { recursive: true });
+    await film("red", "160x90", 30, join(parts, "libx264-90", "0.mp4"));
+    await makeProxy(file, copy, { height: 90, checkpointDir: parts, hwaccel: "none" });
+    const { stdout: names } = await exec.runCapture(exec.resolveFfprobe(), ["-v", "error", "-select_streams", "v:0", "-show_entries", "frame=color_space", "-of", "csv=p=0", copy]);
+    const each = names.toString().split(/[\s,]+/).filter(Boolean);
+    expect(each).toHaveLength(175);
+    expect([...new Set(each)]).toEqual(["bt709"]);
+    const { stdout: [r, , b] } = await exec.runCapture(exec.resolveFfmpeg(), ["-v", "error", "-i", copy, "-frames:v", "1", "-vf", "scale=1:1,format=rgb24", "-f", "rawvideo", "-"]);
+    expect(r! > b! ? "red" : "blue").toBe(first);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("opens a short copy on the picture on screen, with its sound in step", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-short-copy-"));
+  try {
+    // Red, then blue with a click at 6 s. One recording writes no picture from 1 s until then. The other is a stream, read from its next key picture on.
+    for (const [name, pictures] of [["still.mp4", "select='not(between(t,1.001,5.999))'"], ["still.mkv", "select='not(between(t,1.001,5.999))'"], ["camera.ts", "null"]] as const) {
+      const file = join(dir, name), copy = join(dir, name + "-copy.mp4");
+      await exec.runCapture(exec.resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=red:s=64x36:r=30:d=8", "-f", "lavfi", "-i", "aevalsrc='if(between(t,6,6.05),0.8*sin(2*PI*1000*t),0)':s=48000:d=8",
+        "-vf", `drawbox=color=blue:t=fill:enable='gte(t,5.999)',${pictures}`, "-fps_mode", "passthrough", "-force_key_frames", "6", "-g", "300", "-sc_threshold", "0",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", file]);
+      await makeProxy(file, copy, { height: 36, range: { start: 3, end: 7 }, hwaccel: "none" });
+      const { stdout } = await exec.runCapture(exec.resolveFfmpeg(), ["-v", "error", "-i", copy, "-an", "-vf", "fps=10:start_time=0,scale=1:1,format=rgb24", "-f", "rawvideo", "-"]);
+      expect(Array.from({ length: stdout.length / 3 }, (_, i) => stdout[i * 3]! > 128 ? "r" : stdout[i * 3 + 2]! > 128 ? "b" : ".").join(""), name).toBe("r".repeat(30) + "b".repeat(10));
+      const click = async (path: string) => {
+        const { stdout: sound } = await exec.runCapture(exec.resolveFfmpeg(), ["-v", "error", "-i", path, "-vn", "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", "48000", "-f", "s16le", "-"]);
+        return Array.from({ length: sound.length / 2 }, (_, i) => Math.abs(sound.readInt16LE(i * 2))).findIndex(level => level > 6000) / 48000;
+      };
+      expect(await click(copy) + 3, name).toBeCloseTo(await click(file), 2);
+    }
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });

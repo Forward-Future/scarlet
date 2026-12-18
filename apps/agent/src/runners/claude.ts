@@ -1,10 +1,11 @@
 /** Claude receives the opening message on stdin. A side check can call only Scarlet MCP tools; a request has its shell, file and web tools too. */
-import { mkdir, stat } from "node:fs/promises";
+import { mkdir, open, readdir, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { writePrivateFile } from "../private-files.js";
+import { claudeConfigDir, claudeProjectDirs } from "../taskDirs.js";
 import { briefInput, COMPACTED, COMPACTING, COMPACTION_ENDED, CONTROL_DIR, DEFAULT_STALL_MS, isAuthError, isQuestionTool, nextPlanEvent, prettyToolName, questionText, refreshPromptWithoutShell, toolCallTarget, workspaceEnv, type RunAgentOptions, type RunAgentResult, type RunnerEvent } from "./types.js";
-import { earlyResult, exitError, jsonLine, resolveCli, runnerLog, spawnLines, tailSummary } from "./spawn.js";
-import { addUsage, claudeUsage, createUsageReporter, usageWithModel } from "./usage.js";
+import { asRecord, earlyResult, errMsg, exitError, jsonLine, resolveCli, runnerLog, spawnLines, tailSummary } from "./spawn.js";
+import { addUsage, claudeUsage, claudeUsageSinceLastResult, createUsageReporter, usageWithModel } from "./usage.js";
 import { reportSteps, stepsReport, stepTokensFromUsage, type StepsReport } from "./usageSteps.js";
 import type { AgentUsage, PlanStep } from "@scarlet/shared";
 
@@ -118,6 +119,8 @@ export interface ClaudeParseState {
   texts: string[];
   result?: string;
   resultIsError?: boolean;
+  /** A good result is in and no turn has begun since: the CLI only waits for a command it left running. */
+  answered?: boolean;
   pendingQuestion?: { id: string; text: string; tool: string };
   question?: string;
   questionPosted: boolean;
@@ -129,12 +132,16 @@ export interface ClaudeParseState {
   /** The CLI opened a session. A resume that finds none fails before this. */
   started?: boolean;
   model?: string;
-  /** Totals from the result line (whole session). */
+  /** What the result lines so far add up to. */
   usage?: AgentUsage;
-  /** Per API message, by message id, for a run stopped before its result line. */
+  /** How many of the messages, in `messageOrder`, those lines cover. */
+  counted: number;
+  /** Per API message, by message id, for what no result line covers. */
   messageUsage: Record<string, AgentUsage>;
   /** Chronological order of API message ids observed, for per-step cache-miss analysis. */
   messageOrder: string[];
+  /** The messages of helpers, by id: their tokens are the run's, their steps aren't. */
+  helperMessages: Set<string>;
   /** The agent's own plan, when the CLI was launched with its to-do tools. */
   plan: ClaudePlanState;
   /** Whether Claude Code is currently compacting the session's context. */
@@ -145,7 +152,7 @@ export interface ClaudeParseState {
 }
 
 export function newClaudeState(): ClaudeParseState {
-  return { texts: [], questionPosted: false, shouldStop: false, messageUsage: {}, messageOrder: [], plan: { steps: [], calls: {} } };
+  return { texts: [], questionPosted: false, shouldStop: false, counted: 0, messageUsage: {}, messageOrder: [], helperMessages: new Set(), plan: { steps: [], calls: {} } };
 }
 
 type ContentBlock =
@@ -161,7 +168,10 @@ export function parseClaudeLine(line: string, st: ClaudeParseState): RunnerEvent
   if (!msg) return [{ type: "log", text: line }];
   const events: RunnerEvent[] = [];
   const type = msg.type as string | undefined;
-  if ((type === "system" && msg.subtype === "init") || type === "assistant" || type === "user") st.started = true;
+  if ((type === "system" && msg.subtype === "init") || type === "assistant" || type === "user") {
+    st.started = true;
+    st.answered = false;
+  }
 
   if (type === "system") {
     if (msg.subtype === "init") {
@@ -211,11 +221,13 @@ export function parseClaudeLine(line: string, st: ClaudeParseState): RunnerEvent
     const message = msg.message as { id?: unknown; model?: unknown; usage?: unknown; content?: ContentBlock[] | string } | undefined;
     const content = message?.content;
     if (type === "assistant" && typeof message?.id === "string") {
-      // One API message can arrive as several lines; the last carries its final count.
+      // One API message can arrive as several lines, each with the count it began with. The final one is only in a
+      // result line and in the session Claude Code saves (`takeFinalCounts`).
       const usage = claudeUsage(message.usage, typeof message.model === "string" ? message.model : st.model);
       if (usage) {
         if (!(message.id in st.messageUsage)) st.messageOrder.push(message.id);
         st.messageUsage[message.id] = usage;
+        if (typeof msg.parent_tool_use_id === "string") st.helperMessages.add(message.id);
       }
     }
     if (typeof content === "string") {
@@ -283,7 +295,18 @@ export function parseClaudeLine(line: string, st: ClaudeParseState): RunnerEvent
     const detail = Array.isArray(msg.errors) ? msg.errors.find((error) => typeof error === "string" && error.length > 0) : undefined;
     st.result = result || (isError ? String(detail ?? msg.subtype ?? "error") : "");
     st.resultIsError = isError;
-    st.usage = claudeUsage(msg.usage, st.model) ?? st.usage;
+    st.answered = !isError;
+    // One line ends each turn, and a command or a helper that ends in the background starts another.
+    const since = claudeUsageSinceLastResult(msg.model_usage_since_last_result, st.model);
+    const usage = claudeUsage(msg.usage, st.model);
+    if (since) {
+      st.usage = addUsage(st.usage, since);
+      st.counted = st.messageOrder.length;
+    } else if (usage) {
+      // An older Claude Code gives the turn's own count, and the last line stands for the run.
+      st.usage = usage;
+      st.counted = Infinity;
+    }
     events.push({
       type: isError ? "error" : "result",
       text: st.result || (isError ? "Claude Code ended with an error" : "done"),
@@ -302,15 +325,43 @@ export function parseClaudeLine(line: string, st: ClaudeParseState): RunnerEvent
   return events;
 }
 
-/** The run's usage: the result totals, else the sum of the messages seen before the process stopped. */
+/** The run's usage: what its result lines add up to, and the messages seen since the last one. */
 export function claudeRunUsage(st: ClaudeParseState, model?: string): AgentUsage | undefined {
-  const usage = st.usage ?? Object.values(st.messageUsage).reduce<AgentUsage | undefined>(addUsage, undefined);
-  return usageWithModel(usage, model);
+  return usageWithModel(st.messageOrder.slice(st.counted).map((id) => st.messageUsage[id]).reduce(addUsage, st.usage), model);
 }
 
-/** Per-step context and cache-miss summary from Claude's chronological API messages. */
+/**
+ * Give the messages no result line covers the counts they ended with. A run stopped for its question or by the editor
+ * prints no result line, but Claude Code saves each message as it ended: the run's own in its session, and each
+ * helper's in a file beside it. A message that isn't there keeps the count it was printed with.
+ */
+async function takeFinalCounts(st: ClaudeParseState, opts: RunAgentOptions): Promise<void> {
+  const uncounted = new Set(st.messageOrder.slice(st.counted));
+  const session = st.sessionId ?? opts.resumeSession;
+  const cwd = uncounted.size && session ? await realpath(opts.cwd).catch(() => undefined) : undefined;
+  if (!cwd) return;
+  for (const dir of await claudeProjectDirs(cwd, claudeConfigDir(opts.env))) {
+    const helpers = join(dir, session!, "subagents");
+    const names = (await readdir(helpers).catch(() => [] as string[])).filter((name) => name.endsWith(".jsonl"));
+    for (const path of [join(dir, `${session}.jsonl`), ...names.map((name) => join(helpers, name))]) {
+      const file = await open(path).catch(() => undefined);
+      if (!file) continue;
+      for await (const line of file.readLines()) {
+        // The other lines can hold whole pictures.
+        const saved = line.includes('"assistant"') ? jsonLine(line) : undefined;
+        const message = saved?.type === "assistant" ? asRecord(saved.message) : undefined;
+        if (typeof message?.id !== "string" || !uncounted.has(message.id)) continue;
+        const seen = st.messageUsage[message.id]!;
+        const ended = claudeUsage(message.usage, seen.model);
+        if (ended && ended.outputTokens > seen.outputTokens) st.messageUsage[message.id] = ended;
+      }
+    }
+  }
+}
+
+/** Per-step context and cache-miss summary from Claude's chronological API messages, helpers' left out. */
 export function claudeStepsReport(st: ClaudeParseState): StepsReport | undefined {
-  const steps = st.messageOrder.flatMap((id, idx) => {
+  const steps = st.messageOrder.filter((id) => !st.helperMessages.has(id)).flatMap((id, idx) => {
     const u = st.messageUsage[id];
     return u ? [stepTokensFromUsage(u, idx + 1)] : [];
   });
@@ -530,6 +581,7 @@ export async function runClaude(opts: RunAgentOptions): Promise<RunAgentResult> 
       signal: runOpts.signal,
       timeoutMs: runOpts.timeoutMs,
       stallMs: runOpts.stallMs ?? DEFAULT_STALL_MS,
+      answered: () => st.answered === true,
       log: runOpts.log,
       task: runOpts.task,
       onLine: (line) => {
@@ -551,6 +603,9 @@ export async function runClaude(opts: RunAgentOptions): Promise<RunAgentResult> 
     });
     const outcome = await handle.done;
     if (notJson) runLog(`wrote ${notJson} output line${notJson === 1 ? "" : "s"} that weren't JSON`);
+    await takeFinalCounts(st, runOpts).catch((err) => runLog(`could not read the session it saved: ${errMsg(err)}`));
+    // Whichever limit ended that wait, the request was done.
+    if (st.answered) outcome.timedOut = outcome.stalled = false;
     const session = { sessionId: st.sessionId ?? (st.started ? runOpts.resumeSession : undefined), usage: claudeRunUsage(st, runOpts.model) };
     const early = earlyResult(st, outcome, session);
     if (early) {

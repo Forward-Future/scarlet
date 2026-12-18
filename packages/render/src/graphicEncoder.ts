@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { open, rm, stat, type FileHandle } from "node:fs/promises";
-import { basename } from "node:path";
-import { FFMPEG_BASE_ARGS, failureReason, fnum, logRender, resolveFfmpeg } from "./exec.js";
+import { open, stat, type FileHandle } from "node:fs/promises";
+import { FFMPEG_BASE_ARGS, fnum, resolveFfmpeg } from "./exec.js";
+import { removeTemporary } from "./heldFile.js";
 import { embedPngText } from "./pngMeta.js";
 
 interface EncodingOptions {
@@ -110,7 +110,7 @@ export class FrameEncoder {
     this.kill();
     await this.finished.catch(() => undefined);
     this.opts.signal?.removeEventListener("abort", this.kill);
-    if (typeof this.output === "string") await rm(this.output, { force: true });
+    if (typeof this.output === "string") await removeTemporary(this.output);
   }
 
   async close(): Promise<void> {
@@ -356,7 +356,6 @@ export class PictureMovie {
     await Promise.all(this.encoders.map(e => e.ffmpeg.abort()));
     await this.saved;
     await this.file.close();
-    await rm(this.scratch, { force: true, maxRetries: 5, retryDelay: 100 })
-      .catch((error: unknown) => logRender(() => `[graphics] couldn't remove ${basename(this.scratch)}: ${(error as NodeJS.ErrnoException).code ?? failureReason(error)}`));
+    await removeTemporary(this.scratch);
   }
 }

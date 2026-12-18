@@ -34,3 +34,26 @@ it("leaves a tuned task for the online host that offers both its options", async
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+it("runs a tuned task as it was sent on a host that couldn't read its model list, unless another online host offers its options", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "scarlet-routing-"));
+  const { ctx } = createApp({ dataDir, env: {}, log: () => {} });
+  try {
+    // How the desktop app registers when the assistant's list couldn't be read as Scarlet started.
+    const host: AgentHost = { id: "host", name: "Test", userId: "user", platform: "test", online: true, agents: [{ id: "codex", installed: true, loggedIn: true }] };
+    const input = (name: string) => ({ projectId: ctx.repos.projects.insert(createProject(name)).id, kind: "edit", agent: "codex", model: "sample", effort: "high",
+      instruction: "Edit", createdBy: { type: "scarlet", name: "Scarlet" } }) as const;
+    const alone = createTask(ctx, input("Alone"));
+    expect(claimTask(ctx, host)).toMatchObject({ id: alone.id, effort: "high" });
+    // A list that was read and lacks the model is another matter: this host can't run it.
+    const elsewhere = createTask(ctx, input("Elsewhere"));
+    expect(claimTask(ctx, { ...host, agents: [{ ...host.agents[0]!, models: ["another"], modelOptions: {} }] })).toBeNull();
+    ctx.repos.hosts.put({ ...host, id: "listed", name: "Listed", lastSeenAt: new Date().toISOString(),
+      agents: [{ ...host.agents[0]!, models: ["sample"], modelOptions: { sample: { efforts: [{ id: "high" }], speeds: [] } } }] });
+    expect(claimTask(ctx, host)).toBeNull();
+    expect(ctx.repos.tasks.get(elsewhere.id)?.state).toBe("queued");
+  } finally {
+    await ctx.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});

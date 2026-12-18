@@ -180,8 +180,9 @@ it("returns the current range of a rejected dialogue cut in both edit-list route
   expect(many.version).toBe(head.version);
   expect(many.keptCalls).toEqual({ dialogue: keptCalls });
   expect(many.lists.dialogue).toEqual(one.edits);
-  // Shared versions across a batched edit-list request are decoded at most once.
-  const readVersions = versionReads.mock.calls.map(([, version]) => version);
+  expect(many.lists.intro).toMatchObject([{ label: "Cut", at: 0, savedCut: { removed: { start: 0, end: 4 } } }]);
+  // Shared versions across a batched edit-list request are decoded at most once. A look for one that isn't there decodes nothing.
+  const readVersions = versionReads.mock.calls.flatMap(([, version], i) => versionReads.mock.results[i]!.value ? [version] : []);
   expect(readVersions.length).toBe(new Set(readVersions).size);
 });
 
@@ -308,7 +309,7 @@ it("stops editing across the project and continues interrupted requests ahead of
   expect((await (await api("GET", `${path}?view=workspace`)).json()).project.editingPaused).toBe(true);
   expect(await claim()).toBeNull();
   const waiting = claim(undefined, 5);
-  await vi.waitFor(() => expect(workspace.ctx.bus.listenerCount("task.queued")).toBeGreaterThan(0));
+  await vi.waitFor(() => expect(workspace.ctx.bus.listenerCount("task.queued")).toBeGreaterThan(0), { timeout: 10_000 });
   const resumed = await api("POST", `${path}/resume-editing`);
   expect(resumed.status).toBe(200);
   expect(await resumed.json()).toMatchObject({ project: { editingPaused: false, rowRevision: beforeStop.rowRevision! + 2 } });

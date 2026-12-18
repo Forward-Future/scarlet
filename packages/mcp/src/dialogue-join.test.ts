@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { createProject, emptyTimeline, makeMediaClip, type MediaAsset } from "@scarlet/timeline";
+import { createProject, emptyTimeline, makeMediaClip, type AudioTrackSelection, type MediaAsset, type TimeRange } from "@scarlet/timeline";
 import { AIR_AFTER_SPEECH, AIR_BEFORE_SPEECH, checkDialogueJoin, checkResumeQuote, clipEdgeSound, edgeOnFrame, quietFrameNote, soundBesideEdge, splitLeave, joinAudio, joinEvidence, padEdge, pauseCutRange, wordCutRange, type JoinPage } from "./dialogue-join.js";
 
 // The stock guide states the pace a join leaves, and a pass that reads it sends that pace with its cuts. When the
@@ -172,6 +172,48 @@ describe("native retake boundaries", () => {
     expect(fixed.reason).toMatch(/finish.*next/);
     expect(checkDialogueJoin(tl,p,{start:fixed.start,end:fixed.end},[page]).status).toBe("unchanged");
   });
+  it("says which words the edges cut into as given, when it has somewhere else to put them", () => {
+    const { p, tl } = fixture();
+    const clips = (range: { start: number; end: number }, pages = [page]) => checkDialogueJoin(tl, p, range, pages).clipsAsGiven;
+    // Moved, neither edge is in sound. A cut that keeps them as given plays part of each word.
+    expect(checkDialogueJoin(tl, p, { start: 1.15, end: 3.6 }, [page])).not.toHaveProperty("inWord");
+    expect(clips({ start: 1.15, end: 3.6 })).toEqual(["“finish”", "“next”"]);
+    expect(clips({ start: 1.15, end: 2.8 })).toEqual(["“finish”"]);
+    // Two frames inside a word are as much of it lost when the pause is a snap away.
+    expect(checkDialogueJoin(tl, p, { start: 1.6, end: 3.47 }, [page])).toMatchObject({ status: "snapped", clipsAsGiven: ["“next”"] });
+    // Within a frame of its word's start, in quiet, or moved back over a breath the transcript has no word for: nothing is cut into.
+    const breath = { ...page, edges: joinEvidence(words, { from: 0, to: 5, speechActivity: [...voice.slice(0, 2), { start: 3.1, end: 3.94 }],
+      peaks: levels.map((l, i) => i >= 155 && i < 170 ? .12 : l), rms: levels.map((l, i) => i >= 155 && i < 170 ? .12 : l) }) };
+    for (const range of [{ start: 1.85, end: 2.8 }, { start: 1.7, end: 2.8 }, { start: 1.6, end: 3.43 }]) expect(clips(range)).toBeUndefined();
+    expect(checkDialogueJoin(tl, p, { start: 1.6, end: 3.35 }, [breath]).reason).toMatch(/end moved 0\.\d\d s earlier into the pause\./);
+    expect(clips({ start: 1.6, end: 3.35 }, [breath])).toBeUndefined();
+    // Words said straight through. A save rounds an edge up to a frame into the words that go: that much of one is no
+    // clipped word, and more is.
+    const through = [{ start: 1, end: 1.38, text: "finish" }, { start: 1.38, end: 1.7, text: "first" }, { start: 3.4, end: 3.86, text: "next" }];
+    const talk = [{ start: .98, end: 1.72 }, { start: 3.4, end: 3.94 }];
+    const rms = Array.from({ length: 250 }, (_, i) => talk.some(v => v.start <= i / 50 && i / 50 < v.end) ? .12 : .001);
+    const run: JoinPage = { mediaId: "mic", start: 0, end: 5, edges: joinEvidence(through, { from: 0, to: 5, peaks: rms, rms, speechActivity: talk }) };
+    expect(checkDialogueJoin(tl, p, { start: 1.42, end: 2.8 }, [run])).toMatchObject({ status: "adjusted", reason: expect.stringContaining("to preserve “first”") });
+    expect(clips({ start: 1.42, end: 2.8 }, [run])).toBeUndefined();
+    expect(clips({ start: 1.5, end: 2.8 }, [run])).toEqual(["“first”"]);
+  });
+  it("says a word is cut into beside a low point as given, and that an edge on the low point cuts into none", () => {
+    const { p, tl } = fixture();
+    // “this game let me”, said in one breath, then a pause and “next”: the level falls between “game” and “let” at
+    // 1.49–1.52 s, and the transcript ends “game” at 1.56 s.
+    const said = [{ start: 1, end: 1.3, text: "this" }, { start: 1.3, end: 1.56, text: "game" }, { start: 1.56, end: 1.7, text: "let" }, { start: 1.7, end: 1.9, text: "me" },
+      { start: 3.6, end: 3.9, text: "next" }];
+    const talk = [{ start: 1, end: 1.9 }, { start: 3.6, end: 3.9 }];
+    const rms = Array.from({ length: 500 }, (_, i) => i >= 149 && i <= 151 ? .001 : talk.some(v => v.start <= i / 100 && i / 100 < v.end) ? .12 : .001);
+    const breath: JoinPage = { mediaId: "mic", start: 0, end: 5, edges: joinEvidence(said, { from: 0, to: 5, peaks: rms, rms, speechActivity: talk }) };
+    const check = (start: number) => checkDialogueJoin(tl, p, { start, end: 3.5 }, [breath]);
+    // Left inside “game” or inside “let”, the cut takes the end of the one or plays the start of the other.
+    for (const [start, word] of [[1.45, "“game”"], [1.62, "“let”"]] as const) {
+      expect(check(start), `${start} s`).toMatchObject({ status: "snapped", clipsAsGiven: [word] });
+      expect(checkDialogueJoin(tl, p, { start: check(start).start, end: 3.5 }, [breath]).clipsAsGiven).toBeUndefined();
+    }
+    expect(check(1.5).clipsAsGiven).toBeUndefined();
+  });
   it("maps source evidence through offset and speed and ignores muted scratch sound", () => {
     const { p, tl } = fixture();
     tl.tracks[1]!.clips = [makeMediaClip("mic", 1, 4, 6, { speed: 2 })];
@@ -194,10 +236,10 @@ describe("native retake boundaries", () => {
     expect(checkDialogueJoin(tl,p,{start:1.15,end:1.3},[page])).toMatchObject({ status: "review", start: 1.15, end: 1.3, inWord: ["start", "end"] });
     expect(checkDialogueJoin(tl,p,{start:0,end:5},[]).status).toBe("unchanged");
   });
-  it("places an edge under a second recording that is silent there and has no words, and not under one that sounds", () => {
+  it("places an edge under a second recording that has no words where the mic alone puts it, silent there or sounding", () => {
     const { p, tl } = fixture();
-    const second = (level: number): JoinPage => ({ mediaId: "guest", start: 0, end: 5, edges: joinEvidence([], {
-      from: 0, to: 5, peaks: Array<number>(250).fill(level), rms: Array<number>(250).fill(level), speechActivity: [] }) });
+    const second = (level: number, speechActivity: typeof voice = []): JoinPage => ({ mediaId: "guest", start: 0, end: 5, edges: joinEvidence([], {
+      from: 0, to: 5, peaks: Array<number>(250).fill(level), rms: Array<number>(250).fill(level), speechActivity }) });
     // The mic alone: a start 50 ms into “first” snaps onto the pause before it, a retake cut inside two words is narrowed, quiet edges stay.
     const ranges = [{ start: 1.85, end: 2.8 }, { start: 1.15, end: 3.6 }, { start: 1.7, end: 2.8 }];
     const alone = ranges.map(range => checkDialogueJoin(tl, p, range, [page]));
@@ -206,13 +248,26 @@ describe("native retake boundaries", () => {
     // Every edge lands where the mic alone puts it.
     tl.tracks[0]!.clips = [makeMediaClip("guest", 0, 5, 0)];
     expect(ranges.map(range => checkDialogueJoin(tl, p, range, [page, second(.001)]))).toEqual(alone);
-    // A music bed sounds at the edge and has no words to say what a move would cross: there is still nothing to act on.
-    expect(checkDialogueJoin(tl, p, ranges[0]!, [page, second(.12)])).toMatchObject({ ...ranges[0], status: "review", unmeasured: true });
+    // A music bed sounds at every edge and has no words to say what a move would cross. The mic has them, and its words
+    // are the ones an edge left as given would clip. So does a second mic that hears the voice and has no transcript.
+    const unplaced = "The scan lacks the voice activity or word timings to place this edge.";
+    for (const heard of [[], voice]) {
+      const under = ranges.map(range => checkDialogueJoin(tl, p, range, [page, second(.12, heard)]));
+      expect(under.map(r => [r.start, r.end])).toEqual(alone.map(r => [r.start, r.end]));
+      expect(under[1]).toEqual(alone[1]);
+      // Where the mic is quiet only the music sounds. Nothing can place an edge there, and it holds back none the mic places.
+      expect(under[0]).toMatchObject({ status: "snapped", reason: `${alone[0]!.reason} ${unplaced} The end stays as given.` });
+      expect(under[2]).toMatchObject({ status: "review", reason: unplaced, unmeasured: true });
+    }
+    // An edge the mic itself leaves in doubt still waits.
+    const doubt = { ...page.edges!, quiet: [{ start: 3.94, end: 5 }], valleys: [{ start: 1.45, end: 1.53 }] };
+    expect(checkDialogueJoin(tl, p, { start: 1.15, end: 4.4 }, [{ ...page, edges: doubt }, second(.12)])).toMatchObject({ status: "partial",
+      reason: expect.stringMatching(/voice activity continues/iu) });
     // One recording is judged as before: its edge on sound, with no voice activity or no words read, stays unmeasured.
     tl.tracks[0]!.clips = [];
     for (const edges of [{ ...page.edges!, voice: [] }, { ...page.edges!, words: [] }]) {
       expect(checkDialogueJoin(tl, p, ranges[1]!, [{ ...page, edges }])).toMatchObject({ ...ranges[1], status: "review", unmeasured: true,
-        reason: expect.stringContaining("The scan lacks the voice activity or word timings to place this edge.") });
+        reason: expect.stringContaining(unplaced) });
     }
   });
   it("preserves a repairable edge when the opposite one remains uncertain, and flags speech-detector disagreement", () => {
@@ -857,6 +912,96 @@ describe("native retake boundaries", () => {
   });
 });
 
+// A recording is read on the audio track chosen for it. A clip can play another (`audioTrack`, as the camera sync sets), and
+// was judged by the one that was read: under a guest's microphone, quiet to cut wherever the host's was.
+describe("a clip that plays another audio track than its recording is read on", () => {
+  type Track = AudioTrackSelection | undefined;
+  const pause = { start: 2.5, end: 3.2 };
+  /** What the check says of `range` where the mic's clip plays `plays`, its recording has `tracks` tracks and is read on `read`. */
+  const check = (plays: Track, read: Track, tracks = 2, range: TimeRange = pause) => {
+    const { p, tl } = fixture();
+    Object.assign(p.media[0]!, { audioTrack: read, ...(tracks > 1 && { audioStreams: Array.from({ length: tracks }, (_, index) => ({ index })) }) });
+    tl.tracks[1]!.clips = [makeMediaClip("mic", 0, 5, 0, { audioTrack: plays })];
+    return { p, tl, join: checkDialogueJoin(tl, p, range, [page]) };
+  };
+
+  it.each<[Track, Track]>([[1, undefined], ["all", undefined], [0, 1], ["all", 1]])("measures nothing where it plays %j and %j was read", (plays, read) => {
+    const { p, tl, join } = check(plays, read);
+    expect(join).toMatchObject({ ...pause, status: "review", unmeasured: true });
+    expect(join.reason).toContain(`This version plays audioTrack ${JSON.stringify(plays)} of mic here, and its words and quiet are read from audioTrack ${read ?? 0}`);
+    expect(joinAudio(tl, p, pause, [page])).toEqual([]);
+    // Every track together still plays the words that were read.
+    expect(checkResumeQuote(tl, p, pause.end, [page], "next")).toBe(plays === "all" ? "matches" : "unverified");
+  });
+
+  it.each<[Track, Track, number?]>([[undefined, undefined], [undefined, 1], [undefined, "all"], [0, undefined], [1, 1], ["all", "all"],
+    // The mix has every track in it, a file with one track plays it whichever is asked for, and a number past the last is the last.
+    [0, "all"], [1, "all"], ["all", undefined, 1], [5, 1]])("measures it as before where it plays %j and %j was read", (plays, read, tracks) => {
+    const { p, tl } = fixture();
+    for (const range of [pause, { start: 1.4, end: 2.8 }, { start: 2.5, end: 3.6 }])
+      expect(check(plays, read, tracks, range).join).toEqual(checkDialogueJoin(tl, p, range, [page]));
+  });
+
+  it("says how to have it read, and what to do where the file has one track after all", () => {
+    expect(check(1, undefined).join.reason).toContain('choose 1 or "all" for the recording (media_manage set_audio_track)');
+    expect(check(1, undefined).join.reason).not.toContain("updateClip");
+    expect(check("all", undefined).join.reason).toContain('says whether someone else is talking at this edge. To have it read, choose "all" for the recording');
+    // A file with one track is stored without a list of them. No other can be chosen for it, and the video plays the one it has.
+    expect(check(1, undefined, 1).join.reason).toContain("If its file has one audio track, that one plays here and no other can be chosen: set this clip's audioTrack to 0 instead (timeline_propose updateClip).");
+    const { p, tl } = fixture();
+    expect(check(0, undefined, 1).join).toEqual(checkDialogueJoin(tl, p, pause, [page]));
+  });
+
+  it("goes by the microphone that was read where a guest's that wasn't plays too, and says so", () => {
+    const { p, tl } = fixture(), silence = Array<number>(250).fill(.001);
+    const alone = (range: TimeRange) => checkDialogueJoin(tl, p, range, [page]);
+    // Inside “next”, and a few frames inside the tail of “finish”: held, and placed, as with nobody else there.
+    const ranges = [{ start: 2.5, end: 3.6 }, { start: 1.4, end: 2.8 }], before = ranges.map(alone);
+    Object.assign(p.media[1]!, { audioStreams: [{ index: 0 }, { index: 1 }] });
+    tl.tracks[0]!.clips = [makeMediaClip("guest", 0, 5, 0, { audioTrack: 1 })];
+    // The guest's own track 0 is the host again from across the room, or nothing at all.
+    const pages = [page, { mediaId: "guest", start: 0, end: 5, edges: joinEvidence([], { from: 0, to: 5, peaks: silence, rms: silence, speechActivity: [] }) }];
+    ranges.forEach((range, i) => {
+      const { reason, ...placed } = before[i]!, join = checkDialogueJoin(tl, p, range, pages);
+      expect(join).toMatchObject(placed);
+      expect(join.reason).toContain("This version plays audioTrack 1 of guest here");
+      expect(join.unmeasured).toBeUndefined();
+    });
+    // Where the host is quiet nothing says the guest is, so an edge is not moved through that quiet for its pause either.
+    const quiet = checkDialogueJoin(tl, p, pause, pages, undefined, undefined, { after: .1, before: .05, unasked: true });
+    expect(quiet).toMatchObject({ ...pause, status: "review", unmeasured: true });
+  });
+
+  it("holds or moves an edge inside a word of the track that was read where every track plays, whatever the others hold", () => {
+    // Inside “next”, a few frames inside the tail of “finish”, inside “first” and inside “next”, and through words said in one breath.
+    for (const range of [{ start: 2.5, end: 3.6 }, { start: 1.4, end: 2.8 }, { start: 1.9, end: 3.6 }]) {
+      const { reason, ...alone } = check(undefined, undefined, 2, range).join, { join } = check("all", undefined, 2, range);
+      expect(join).toMatchObject(alone);
+      expect(join.reason).toContain('This version plays audioTrack "all" of mic here');
+      expect(join.unmeasured).toBeUndefined();
+    }
+    const said = ["this", "game", "let", "me", "throw", "them"].map((text, i) => ({ text, start: 1 + i * .5, end: 1.5 + i * .5 }));
+    const rms = Array.from({ length: 250 }, (_, i) => i >= 50 && i < 200 ? .12 : .001), talk = [{ start: 1, end: 4 }];
+    const breath: JoinPage = { mediaId: "mic", start: 0, end: 5, edges: joinEvidence(said, { from: 0, to: 5, peaks: rms, rms, speechActivity: talk }) };
+    const { p, tl } = check("all", undefined);
+    expect(checkDialogueJoin(tl, p, { start: 1.75, end: 3.25 }, [breath])).toMatchObject({ status: "review", inSound: ["start", "end"], inWord: ["start", "end"] });
+  });
+
+  it("moves an edge out of a word no further than the quiet beside it where a track nobody read plays too", () => {
+    const { p, tl } = fixture(), range = { start: 3.43, end: 4.5 };
+    // Just inside “next”: with nobody else there the start goes back through the pause before it, and takes most of it out.
+    const alone = checkDialogueJoin(tl, p, range, [page]);
+    expect(alone.start).toBeLessThan(3);
+    Object.assign(p.media[1]!, { audioStreams: [{ index: 0 }, { index: 1 }] });
+    tl.tracks[0]!.clips = [makeMediaClip("guest", 0, 5, 0, { audioTrack: 1 })];
+    for (const join of [checkDialogueJoin(tl, p, range, [page]), check("all", undefined, 2, range).join]) {
+      expect(join.start).toBeLessThan(3.4);
+      expect(join.start).toBeGreaterThan(3.3);
+      expect(join.reason).toContain("so nothing measured says whether");
+    }
+  });
+});
+
 describe("noisy rooms with room tone above -40 dBFS", () => {
   it("places pause cuts, inter-word dips, and edge-sound checks relative to a -34 dBFS room floor", () => {
     // Simulated noisy room (HVAC / street rumble at -34 dBFS, RMS ~0.02, peaks ~0.07) with clear speech at -16 dBFS.
@@ -976,13 +1121,13 @@ describe("a restart that begins on the word the first take broke off after", () 
     // “… a time where would everything. Where you would …”: no pause before the retake. “everything” ends soft, under
     // speaking level, after the dip of its “th” at 2.12 s, and runs into the second “where”, which sounds from 2.40 s.
     // A range that ends in that dip leaves “-thing” playing before the retake.
-    const runsIn = (): JoinPage => {
+    const runsIn = (again = 2.34): JoinPage => {
       const quietBefore = page();
       const levels = quietBefore.edges!.levels!;
       const db = levels.db.map((v, i) => i >= 82 && i < 106 ? -34 : i === 106 || i === 107 ? -57 : i >= 108 && i < 120 ? [-44, -43, -45, -48, -49, -48, -48, -46, -47, -46, -45, -43][i - 108]! : v);
       const rms = db.map(v => 10 ** (v / 20));
       const said = [...quietBefore.edges!.words.filter(w => w.start < 1.6).map(({ start, end, text }) => ({ start, end, text })),
-        { start: 1.62, end: 2.34, text: "everything." }, { start: 2.34, end: 2.54, text: "where" }, { start: 2.54, end: 2.7, text: "you" }, { start: 2.8, end: 3.3, text: "would" }];
+        { start: 1.62, end: again, text: "everything." }, { start: again, end: 2.54, text: "where" }, { start: 2.54, end: 2.7, text: "you" }, { start: 2.8, end: 3.3, text: "would" }];
       return { mediaId: "mic", start: 0, end: 5, edges: joinEvidence(said, { from: 0, to: 5, peaks: rms, rms, speechActivity: [{ start: .4, end: 3.3 }] }) };
     };
     const held = checkDialogueJoin(tl, p, { start: 1.22, end: 2.13 }, [runsIn()]);
@@ -995,6 +1140,18 @@ describe("a restart that begins on the word the first take broke off after", () 
     const placed = checkDialogueJoin(tl, p, { start: 36 / 30, end: 2.13 }, [runsIn()]);
     expect(placed).toMatchObject({ status: "review", sameWord: "where", start: expect.closeTo(36 / 30, 5), end: expect.closeTo(70 / 30, 5) });
     expect(placed.reason).toContain("so the cut ends where that “where” begins. No kept word is cut as measured.");
+    // A cut that keeps the end it was given plays the end of “everything” before the retake. One that ends there doesn't.
+    expect(placed.clipsAsGiven).toEqual(["“everything”"]);
+    const there = checkDialogueJoin(tl, p, { start: 36 / 30, end: 70 / 30 }, [runsIn()]);
+    expect(there).toMatchObject({ sameWord: "where", end: expect.closeTo(70 / 30, 5) });
+    expect(there.clipsAsGiven).toBeUndefined();
+    // A save puts an end on a frame, up to one earlier. An end that needs no move as given cuts into nothing there either.
+    p.settings.fps = 25;
+    const near = checkDialogueJoin(tl, p, { start: 1.2, end: 2.305 }, [runsIn(2.36)]);
+    expect(near).toMatchObject({ sameWord: "where", end: 2.305 });
+    expect(checkDialogueJoin(tl, p, { start: 1.2, end: 57 / 25 }, [runsIn(2.36)])).toMatchObject({ sameWord: "where", end: expect.closeTo(59 / 25, 5) });
+    for (const end of [2.305, 57 / 25]) expect(checkDialogueJoin(tl, p, { start: 1.2, end }, [runsIn(2.36)]).clipsAsGiven, `${end} s`).toBeUndefined();
+    p.settings.fps = 30;
     // A retake that starts out of a pause keeps the end its range has, in that pause.
     expect(checkDialogueJoin(tl, p, { start: 1.22, end: 2.34 }, [page()]).sameWordJoin).toMatchObject({ end: 2.34 });
     expect(checkDialogueJoin(tl, p, { start: 1.22, end: 2.34 }, [page()]).sameWordJoin!.endMoved).toBeUndefined();

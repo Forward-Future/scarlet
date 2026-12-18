@@ -10,6 +10,7 @@ import * as desktopModule from "../lib/desktop";
 import { desktop } from "../lib/desktop";
 import * as linkedDevices from "../lib/linkedDevices";
 import { dropTargets } from "../lib/dropTargets";
+import { keepEdits } from "../lib/keptEdits";
 import { pendingImports } from "../lib/pendingImports";
 import * as upload from "../lib/upload";
 import { createProject } from "@scarlet/timeline";
@@ -22,6 +23,7 @@ import { loadTabs, projectTab, saveTabs } from "../stores/projectTabs";
 import { useUiStore } from "../stores/ui";
 import { ProjectsPage } from "./ProjectsPage";
 import { UploadList, useUploader } from "../components/media/UploadDropzone";
+import { announceTrashed, useTrashUndo } from "../components/shell/TrashUndo";
 
 it.each(["empty", "populated", "tab"])("can start a project from the %s library and creates it only on submit", async (library) => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -183,6 +185,47 @@ it("expands a folder dropped onto Projects or New project into its video files, 
     await act(async () => { dropTargets.get(modalZone)!.drop(["D:\\Matt B\\b-roll"]); });
     expect(chosen()).toEqual(["intro.mp4", "main.mov", "extra.mp4"]);
     expect(expand).toHaveBeenCalledTimes(3);
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
+    useProjectStore.setState(previous, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("says which folder dropped onto Projects or New project held more than was added", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const previous = useProjectStore.getState();
+  useProjectStore.setState({ list: [], listStatus: "ready", createProject: vi.fn(), loadList: vi.fn() });
+  vi.spyOn(api, "trash").mockResolvedValue({ projects: [] });
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: buildDb().settings });
+  const limited = (name: string, files: string[] = []) => ({ files, folders: 1, emptyFolders: [], limitedFolders: [{ path: "/" + name, name }] });
+  vi.spyOn(api, "expandMediaPaths")
+    .mockResolvedValueOnce(limited("Archive"))
+    .mockResolvedValueOnce(limited("Card A", ["/Card A/C0001.mp4"]))
+    .mockResolvedValueOnce({ ...limited("Card B", ["/Card B/C0002.mp4"]), folders: 2, emptyFolders: [{ path: "/docs", name: "docs" }] });
+  const leftOut = (name: string) => `Some files in “${name}” may have been left out. Scarlet can only add so much at once.`;
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const drop = (zone: string, ...paths: string[]) => act(async () => { dropTargets.get(container.querySelector(zone)!)!.drop(paths); });
+  const chosen = () => [...container.querySelectorAll('[aria-label="Selected files"] li')].map(li => li.textContent);
+  const alerts = () => [...container.querySelectorAll('[role="alert"]')].map(a => a.textContent);
+  try {
+    await act(async () => root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>));
+    // Nothing to add turned up before the search stopped.
+    await drop("[data-file-drop]", "/Archive");
+    expect(container.querySelector("dialog[open]")).toBeNull();
+    expect(alerts()).toEqual([leftOut("Archive")]);
+
+    await drop("[data-file-drop]", "/Card A");
+    expect(chosen()).toEqual(["C0001.mp4"]);
+    expect(alerts()).toEqual([leftOut("Card A")]);
+
+    await drop("dialog [data-file-drop]", "/Card B", "/docs");
+    expect(chosen()).toEqual(["C0001.mp4", "C0002.mp4"]);
+    expect(alerts()).toEqual([`No supported files found in “docs”. ${leftOut("Card B")}`]);
   } finally {
     await act(() => root.unmount());
     container.remove();
@@ -429,6 +472,70 @@ it("manages a project from either library layout", async () => {
   }
 });
 
+it.each(["Undo", "Restore"])("lists a project taken back from Trash with %s at once, though the library was being read just then", async how => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const previous = useProjectStore.getState();
+  const db = buildDb();
+  const kept = { ...db.summaries[PRJ]!, name: "Interview", poster: null }, gone = { ...kept, id: "prj_weekly", name: "Weekly show" };
+  const inTrash = { id: gone.id, name: gone.name, deletedAt: new Date().toISOString(), purgeAt: new Date().toISOString() };
+  let restored = false;
+  const projects = vi.spyOn(api, "projects").mockImplementation(async () => ({ projects: restored ? [gone, kept] : [kept] }));
+  vi.spyOn(api, "trash").mockImplementation(async () => ({ projects: restored ? [] : [inTrash] }));
+  vi.spyOn(api, "restoreProject").mockImplementation(async () => { restored = true; return { project: gone } as never; });
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings });
+  useProjectStore.setState({ list: [kept], listStatus: "ready" });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const tap = (button: Element | null | undefined) => act(async () => (button as HTMLButtonElement).click());
+  try {
+    await act(async () => root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>));
+    if (how === "Undo") await act(async () => announceTrashed([gone]));
+    else await tap(container.querySelector(".library-heading .library-trash-button"));
+    // The ten-second read asks before the project is taken back, and is answered after.
+    let answer!: (library: { projects: ProjectSummary[] }) => void;
+    projects.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    void useProjectStore.getState().loadList();
+    await tap([...container.querySelectorAll("button")].find(b => b.textContent?.trim() === how));
+    await act(async () => answer({ projects: [kept] }));
+    expect([...container.querySelectorAll(".project-caption h2")].map(h => h.textContent).sort()).toEqual(["Interview", "Weekly show"]);
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
+    useTrashUndo.setState({ last: null });
+    useProjectStore.setState(previous, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("reads the library again once a Keep just made is saved, though it was being read from before", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const previous = useProjectStore.getState();
+  const db = buildDb();
+  const waiting = { ...db.summaries[PRJ]!, poster: null, pendingChanges: 1 }, settled = { ...waiting, pendingChanges: 0 };
+  let saved!: () => void, answer!: (library: { projects: ProjectSummary[] }) => void;
+  vi.spyOn(api, "keepEdits").mockReturnValue(new Promise(resolve => { saved = () => resolve({} as never); }));
+  vi.spyOn(api, "projects").mockResolvedValue({ projects: [settled] }).mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+  vi.spyOn(api, "trash").mockResolvedValue({ projects: [] });
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings });
+  useProjectStore.setState({ list: [waiting], listStatus: "ready" });
+  const root = createRoot(document.createElement("div"));
+  try {
+    keepEdits(PRJ, "asked", [{ changeId: "chg_1", spot: 0 }]);
+    await act(async () => root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>));
+    await act(async () => saved());
+    await act(async () => answer({ projects: [waiting] }));
+    expect(useProjectStore.getState().list).toEqual([settled]);
+  } finally {
+    await act(() => root.unmount());
+    localStorage.removeItem(`scarlet.kept-edits.v1/${PRJ}/asked`);
+    useProjectStore.setState(previous, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("selects visible projects across layouts and retries only failed bulk actions", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const previous = useProjectStore.getState();
@@ -518,6 +625,11 @@ it("selects visible projects across layouts and retries only failed bulk actions
     await click(button("Archived"));
     expect(selected()).toEqual([]);
     await shortcut("a", { ctrlKey: true });
+    expect(selected()).toEqual(["project-select-A", "project-select-C", "project-select-E"]);
+    // A Russian keyboard types ф on the same key.
+    await shortcut("Escape");
+    expect(selected()).toEqual([]);
+    await shortcut("ф", { code: "KeyA", ctrlKey: true });
     expect(selected()).toEqual(["project-select-A", "project-select-C", "project-select-E"]);
     await click(check("Select E"));
     await click(button("Unarchive"));
@@ -892,6 +1004,48 @@ it("offers Try a sample project on an empty library, opens it on success, and re
     await act(() => root.unmount());
     container.remove();
     useProjectStore.setState(previous, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps an opening backup's progress and Cancel when the empty library gets its first project, then opens the copy", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const previous = useProjectStore.getState();
+  const db = buildDb();
+  let copy: unknown = { copied: 12, total: 4096 };
+  vi.spyOn(client, "localRequest").mockImplementation(async (method, path) => (path === "/projects/restore" ? { jobId: "restore" }
+    : method === "GET" && path === "/project-backups/restore" ? copy : {}) as never);
+  vi.spyOn(desktop, "pickFolder").mockResolvedValue("/Volumes/T9/Interview");
+  vi.spyOn(api, "trash").mockResolvedValue({ projects: [] });
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings });
+  useProjectStore.setState({ list: [], listStatus: "ready", loadList: vi.fn() });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const button = (text: string) => [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === text);
+  const progress = () => container.querySelector<HTMLProgressElement>("dialog[open] progress")?.value;
+  try {
+    await act(async () => root.render(<MemoryRouter><Routes>
+      <Route path="/" element={<ProjectsPage />} /><Route path="/p/:id" element={<p>Restored copy</p>} />
+    </Routes></MemoryRouter>));
+    await act(async () => button("Open backup")!.click());
+    await act(async () => button("Open copy")!.click());
+    expect(progress()).toBe(12);
+    // The engine lists the copy just before it says the copy is done, and another computer's projects can arrive at any time.
+    await act(async () => useProjectStore.setState({ list: [{ ...db.summaries[PRJ]!, poster: null }] }));
+    expect(container.querySelector(".library-first-edit")).toBeNull();
+    expect(progress()).toBe(12);
+    expect(button("Cancel")).toBeTruthy();
+    copy = { result: { projectId: "prj_copy", name: "Interview" } };
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(container.textContent).toBe("Restored copy");
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
+    useProjectStore.setState(previous, true);
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }

@@ -27,6 +27,9 @@ pub(super) const OFFLINE_SETTLE_DELAY: Duration = Duration::from_millis(500);
 const CONNECTIVITY_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Maximum retries after the first startup failure (3 total startup attempts within the budget).
 pub(super) const MAX_STARTUP_OFFLINE_RETRIES: u32 = 2;
+/// How long `agy` may take to open a session. The slowest start seen took a little over 15 s. One that hangs, on the
+/// keychain or the network, keeps every other Gemini run waiting for its turn.
+pub(super) const START_LIMIT: Duration = Duration::from_secs(90);
 /// Google's OAuth token endpoint host that `agy` contacts when refreshing credentials.
 const GEMINI_AUTH_HOST: &str = "oauth2.googleapis.com:443";
 /// Maximum trailing bytes to inspect per `agy` log file.
@@ -38,6 +41,9 @@ pub(super) const GEMINI_OFFLINE_ERROR: &str =
     "Couldn’t reach Gemini: check your internet connection, then try again.";
 pub(super) const GEMINI_NOT_SIGNED_IN_ERROR: &str =
     "Not signed in to Gemini. Sign in to Gemini in Settings, then try again.";
+/// The engine tries an edit again by itself when its model couldn’t be reached, and it tells by these words.
+pub(super) const GEMINI_SLOW_START_ERROR: &str =
+    "Couldn’t reach Gemini: it took too long to start. Try again.";
 
 pub(super) type ConnectivityProbe =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
@@ -48,6 +54,7 @@ pub(super) struct StartupRetryPolicy {
     pub poll_interval: Duration,
     pub settle_delay: Duration,
     pub max_retries: u32,
+    pub start_limit: Duration,
     pub probe: ConnectivityProbe,
 }
 
@@ -58,6 +65,7 @@ impl Default for StartupRetryPolicy {
             poll_interval: OFFLINE_POLL_INTERVAL,
             settle_delay: OFFLINE_SETTLE_DELAY,
             max_retries: MAX_STARTUP_OFFLINE_RETRIES,
+            start_limit: START_LIMIT,
             probe: Arc::new(|| Box::pin(default_connectivity_probe())),
         }
     }

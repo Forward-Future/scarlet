@@ -22,7 +22,10 @@ try {
     ], { stdio: "inherit" });
     return file;
   });
-  execFileSync(test, files, { stdio: "inherit" });
+  const coarse = join(scratch, "fixture-coarse.mp4");
+  execFileSync(process.env.SCARLET_FFMPEG ?? "ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x96:r=30", "-frames:v", "84", "-an",
+    "-threads", "1", "-c:v", "libx264", "-preset", "ultrafast", "-g", "12", "-bf", "0", "-video_track_timescale", "30", coarse], { stdio: "inherit" });
+  execFileSync(test, [...files, coarse], { stdio: "inherit" });
 } finally {
   rmSync(scratch, { force: true, recursive: true });
 }

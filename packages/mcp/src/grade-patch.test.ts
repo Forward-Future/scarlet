@@ -62,7 +62,7 @@ function tools(tl = episode()) {
       cutsRead: vi.fn(), briefOn: vi.fn(), insetLooks: vi.fn(), presetInsetOver: vi.fn(), presetInsetText: vi.fn(),
     },
   });
-  return { session, propose, read: handlers.get("timeline_get")!, save: handlers.get("timeline_propose")! };
+  return { session, propose, read: handlers.get("timeline_get")!, at: handlers.get("timeline_at")!, save: handlers.get("timeline_propose")! };
 }
 
 describe("the pictures a grade applies to", () => {
@@ -92,6 +92,18 @@ describe("the pictures a grade applies to", () => {
       ],
       sources: [main, inset],
     });
+  });
+
+  it("names the shot a frame shows, though its saved start is a rounding error after that frame", async () => {
+    const tl = emptyTimeline("prj"), frame = 533 / (30_000 / 1001), start = 17.784433333333336;
+    tl.version = "cut_1";
+    tl.tracks[0]!.clips = [makeMediaClip("cool", 0, start, 0, { id: "before" }), makeMediaClip("warm", 20, 24, start, { id: "after" })];
+    const { at, sources } = colorCoverage(tl, [532 / (30_000 / 1001), frame]);
+    expect(at.map(row => row.layers.map(layer => layer.clipId))).toEqual([["before"], ["after"]]);
+    expect(at[1]!.time).toBe(frame);
+    expect(sources.map(s => s.mediaId)).toEqual(["cool", "warm"]);
+    const found = JSON.parse((await tools(tl).at({ time: frame })).content[0]!.text!);
+    expect(found.clips).toEqual([expect.objectContaining({ clipId: "after", sourceTime: 20 })]);
   });
 
   it("limits a source to one track and honors explicitly chosen video clips in order", () => {

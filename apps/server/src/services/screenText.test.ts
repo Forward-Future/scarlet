@@ -1,8 +1,15 @@
-import { describe, expect, it } from "vitest";
-import { findBoxes, letterClasses, lineBatches, readLetters, type ScreenLine } from "../transcribe/screenTextModel.js";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import type { Ctx } from "../context.js";
+import { ffmpeg } from "../render/ffmpeg.js";
+import { audioWorker } from "../transcribe/audioWorker.js";
+import { LocalWhisperModel } from "../transcribe/localModel.js";
+import { findBoxes, letterClasses, lineBatches, readLetters, SCREEN_TEXT_MODELS, type ScreenLine } from "../transcribe/screenTextModel.js";
 import { iou } from "../transcribe/faceModel.js";
-import { joinSpans, pictureChanged, sameLine, screenTextMatches, spansFromFrames, type ScreenTextSpan } from "./screenText.js";
-import { pictureGrid } from "./pictureReading.js";
+import { cachedScreenTextAt, joinSpans, pictureChanged, sameLine, screenText, screenTextMatches, spansFromFrames, type ScreenTextSpan } from "./screenText.js";
+import { pictureGrid, readingIdentity, type VideoMedia } from "./pictureReading.js";
 
 const line = (text: string, box: ScreenLine["box"], confidence = 0.95): ScreenLine => ({ text, confidence, box });
 
@@ -130,6 +137,42 @@ describe("turning readings into spans", () => {
     expect(screenTextMatches("Size weight", "rate")).toBe(false);
     expect(screenTextMatches("anything", "  ")).toBe(false);
   });
+});
+
+it("goes on answering from what version 3 read of a recording", async () => {
+  const root = mkdtempSync(join(tmpdir(), "scarlet-screen-text-"));
+  try {
+    const media = { id: "med_1", projectId: "prj_1", kind: "video", path: "clip.mp4", duration: 50, hash: "h1" } as VideoMedia;
+    const span: ScreenTextSpan = { start: 4, end: 50, text: "Write a short product announcement", confidence: 0.97, box: [0.1, 0.1, 0.5, 0.12] };
+    mkdirSync(join(root, "waveforms"));
+    writeFileSync(join(root, "clip.mp4"), "a video that is not decoded");
+    writeFileSync(join(root, "waveforms", "med_1.screen-text.json"), JSON.stringify({
+      identity: readingIdentity(3, media, Object.values(SCREEN_TEXT_MODELS).map(m => m.sha256), 1, 60), chunks: { 0: [span] } }));
+    const ctx = { paths: { root, waveforms: () => join(root, "waveforms"), media: () => root }, track: <T>(p: Promise<T>) => p, log: () => {},
+      projectSignal: () => new AbortController().signal, mediaSignal: () => AbortSignal.abort() } as unknown as Ctx;
+    expect(await screenText(ctx, media, {}, { query: "announcement", waitMs: 0 })).toMatchObject({ done: true, spans: [span] });
+    expect(await cachedScreenTextAt(ctx, "prj_1", media, 10)).toEqual([span]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+it("lets the reader know which frames nobody asked about, so that they wait behind those of a question", async () => {
+  const root = mkdtempSync(join(tmpdir(), "scarlet-screen-text-"));
+  const model = vi.spyOn(LocalWhisperModel.prototype, "get").mockResolvedValue("model");
+  const reader = vi.spyOn(audioWorker, "request").mockResolvedValue([]);
+  try {
+    // Two windows of a still picture, one frame to read in each.
+    await ffmpeg(["-f", "lavfi", "-i", "color=black:s=64x36:r=1:d=70", "-c:v", "libx264", "-y", join(root, "clip.mp4")]);
+    const media = { id: "med_1", projectId: "prj_1", kind: "video", path: "clip.mp4", duration: 70, hash: "h1", width: 64, height: 36 } as VideoMedia;
+    const ctx = { paths: { root, tmp: join(root, "tmp"), waveforms: () => join(root, "waveforms"), media: () => root }, track: <T>(p: Promise<T>) => p, log: () => {},
+      settings: () => ({ render: { hwaccel: "none" } }), projectSignal: () => new AbortController().signal, mediaSignal: () => new AbortController().signal } as unknown as Ctx;
+    expect(await screenText(ctx, media, { from: 62, to: 66 })).toMatchObject({ done: true });
+    await vi.waitFor(() => expect(reader).toHaveBeenCalledTimes(2), { timeout: 20_000 });
+    expect(reader.mock.calls.map(([, options]) => options?.unasked)).toEqual([false, true]);
+  } finally {
+    model.mockRestore();
+    reader.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 describe("reading a frame", () => {

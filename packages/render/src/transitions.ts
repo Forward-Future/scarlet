@@ -9,6 +9,7 @@
  */
 import { planTransitions, type TransitionMotion } from "@scarlet/timeline";
 import { fnum } from "./exec.js";
+import { FRAME_SLACK } from "./graphTransform.js";
 
 export { planTransitions };
 export type { TransitionMotion };
@@ -63,10 +64,20 @@ function midRamp(m: TransitionMotion, a: number, b: number, tVar: "t" | "T" = "T
   return cubic(u);
 }
 
-/** Timeline enable guard so heavy filters only run inside the transition span. */
-function activeWindow(m: TransitionMotion): string {
-  return `enable='between(t,${fnum(m.start)},${fnum(m.end)})'`;
-}
+/**
+ * The transition's span on the output clock, for a timeline guard so heavy filters only run inside it: the same frames as
+ * its layers show on (`overlayWindow`). A matte still up on the frame after let the background through where it never opened.
+ */
+const spanOf = (m: TransitionMotion, lead = FRAME_SLACK) => `between(t,${fnum(m.start - lead)},${fnum(m.end - 2 * FRAME_SLACK)})`;
+const activeWindow = (m: TransitionMotion) => `enable='${spanOf(m)}'`;
+
+/**
+ * The span on a layer, whose pictures keep their own times. The first is put where the transition starts, rounded down to
+ * a tick of its recording's clock (a 600th of a second on a phone), so it can come before the start as written, and for
+ * that one frame the next picture showed whole. The arriving picture has none before its transition: its guard opens early.
+ */
+const layerSpan = (m: TransitionMotion) => spanOf(m, m.role === "in" ? 1 : FRAME_SLACK);
+const layerWindow = (m: TransitionMotion) => `enable='${layerSpan(m)}'`;
 
 /**
  * Safe fade wrapper that works even when a transition started before the current section (`m.start < 0`): the fade
@@ -98,9 +109,12 @@ export function applyLayerMotions(
   nextLabel: (prefix: string) => string,
   lines: string[],
   lumaMaskFor?: (m: TransitionMotion) => string | undefined,
+  tenBit = false,
 ): string {
   if (!motions.length) return inLabel;
   let cur = inLabel;
+  // An HDR picture keeps its ten bits: in eight, a sky shows bands from the join to the end of its section.
+  const layerFormat = tenBit ? "format=yuva444p10le" : "format=yuva444p";
 
   const pipe = (filters: string[]) => {
     if (!filters.length) return;
@@ -116,9 +130,9 @@ export function applyLayerMotions(
     const bdLbl = nextLabel("tbd");
     const out = nextLabel("tmb");
     const w = bell(m, "T", squared);
-    lines.push(`${cur}format=yuva444p,split=2${sLbl}${bLbl}`);
-    lines.push(`${bLbl}gblur=sigma=${fnum(sigmaX)}:sigmaV=${fnum(sigmaY)}:steps=2:${activeWindow(m)}${bdLbl}`);
-    lines.push(`${sLbl}${bdLbl}blend=all_expr='A*(1-${w})+B*${w}':${activeWindow(m)}${out}`);
+    lines.push(`${cur}${layerFormat},split=2${sLbl}${bLbl}`);
+    lines.push(`${bLbl}gblur=sigma=${fnum(sigmaX)}:sigmaV=${fnum(sigmaY)}:steps=2:${layerWindow(m)}${bdLbl}`);
+    lines.push(`${sLbl}${bdLbl}blend=all_expr='A*(1-${w})+B*${w}':${layerWindow(m)}${out}`);
     cur = out;
   };
 
@@ -128,8 +142,8 @@ export function applyLayerMotions(
    */
   const animateAlpha = (m: TransitionMotion, alphaExpr01: string) => {
     pipe([
-      "format=yuva444p",
-      `geq=lum='p(X,Y)':cb='p(X,Y)':cr='p(X,Y)':a='alpha(X,Y)*clip(${alphaExpr01},0,1)':${activeWindow(m)}`,
+      layerFormat,
+      `geq=lum='p(X,Y)':cb='p(X,Y)':cr='p(X,Y)':a='alpha(X,Y)*clip(${alphaExpr01},0,1)':${layerWindow(m)}`,
     ]);
   };
 
@@ -141,7 +155,7 @@ export function applyLayerMotions(
    */
   const grownInMotion = (m: TransitionMotion, factor: (p: string) => string, fit: (late: TransitionMotion, grownBy: (side: string) => string) => string) => {
     const late = { ...m, start: m.start + SIZE_CLOCK, end: m.end + SIZE_CLOCK };
-    const f = `if(between(t,${fnum(late.start)},${fnum(late.end)}),${factor(progress(late, "t"))},1)`;
+    const f = `if(${layerSpan(late)},${factor(progress(late, "t"))},1)`;
     // By a multiple of four, so half of it is a whole chroma sample and the middle stays where it was.
     const grownBy = (side: string) => `trunc(${side}*(${f}-1)/4)*4`;
     pipe([
@@ -174,8 +188,8 @@ export function applyLayerMotions(
         // Subtle 18% depth dim as the incoming clip glides over the held outgoing clip.
         const e = cubic(progress(m, "T"));
         pipe([
-          "format=yuva444p",
-          `geq=lum='p(X,Y)*(1-0.18*${e})':cb='p(X,Y)':cr='p(X,Y)':a='alpha(X,Y)':${activeWindow(m)}`,
+          layerFormat,
+          `geq=lum='p(X,Y)*(1-0.18*${e})':cb='p(X,Y)':cr='p(X,Y)':a='alpha(X,Y)':${layerWindow(m)}`,
         ]);
       }
       continue;
@@ -211,8 +225,8 @@ export function applyLayerMotions(
           const mx = `clip(if(lt(${ux},0),-${ux},if(gte(${ux},W),2*W-2-${ux},${ux})),0,W-1)`;
           const my = `clip(if(lt(${uy},0),-${uy},if(gte(${uy},H),2*H-2-${uy},${uy})),0,H-1)`;
           pipe([
-            "format=yuva444p",
-            `geq=lum='p(${mx},${my})':cb='p(${mx},${my})':cr='p(${mx},${my})':a='alpha(${mx},${my})':${activeWindow(m)}`,
+            layerFormat,
+            `geq=lum='p(${mx},${my})':cb='p(${mx},${my})':cr='p(${mx},${my})':a='alpha(${mx},${my})':${layerWindow(m)}`,
           ]);
         } else {
           // Zoom-in (1.0 -> 1.48) via bicubic scale + center crop: zero black edges.
@@ -236,7 +250,7 @@ export function applyLayerMotions(
       grownInMotion(m, p => `(1+0.38*sin(PI*${p}))`, late => {
         const eq = quintic(progress(late, "t"));
         const angle = m.role === "out" ? `(${dirSign * 0.38}*${eq})` : `(${-dirSign * 0.38}*(1-${eq}))`;
-        return `rotate=a='${angle}':ow=iw:oh=ih:bilinear=1:${activeWindow(late)}`;
+        return `rotate=a='${angle}':ow=iw:oh=ih:bilinear=1:${layerWindow(late)}`;
       });
       blendGaussian(m, sigma, sigma, true);
       if (m.role === "in") animateAlpha(m, midRamp(m, 0.36, 0.64, "T"));
@@ -283,13 +297,21 @@ export function applyLayerMotions(
           const under = nextLabel("tpu");
           const matte = nextLabel("tpm");
           const out = nextLabel("tpa");
-          lines.push(`${cur}format=yuva444p,split=2${base}${own}`);
           // The matte is made at the frame's size and the layer is the size its clip shows it: a clip shown smaller
           // or punched in takes the matte across its own picture. Two sizes would stop the render.
-          lines.push(`${lumaMask}${base}scale2ref=w=iw:h=ih:flags=bicubic${sized}${under}`);
-          lines.push(`${own}alphaextract${ownAlpha}`);
-          lines.push(`${ownAlpha}${sized}blend=all_mode=multiply:${activeWindow(m)}${matte}`);
-          lines.push(`${under}${matte}alphamerge=${activeWindow(m)}${out}`);
+          const fit = `${lumaMask}${base}scale2ref=w=iw:h=ih:flags=bicubic${sized}${under}`;
+          if (tenBit) {
+            // alphaextract and alphamerge are eight-bit, so the planes go apart and together again (`repeatCoverageAlpha`).
+            const u = nextLabel("tpc"), v = nextLabel("tpd"), deep = nextLabel("tpg");
+            lines.push(`${cur}${layerFormat},extractplanes=y+u+v+a${base}${u}${v}${ownAlpha}`, fit, `${sized}format=gray10le${deep}`);
+            lines.push(`${ownAlpha}${deep}blend=all_mode=multiply:${layerWindow(m)}${matte}`);
+            lines.push(`${under}${u}${v}${matte}mergeplanes=0x00102030:yuva444p10le${out}`);
+          } else {
+            lines.push(`${cur}${layerFormat},split=2${base}${own}`, fit);
+            lines.push(`${own}alphaextract${ownAlpha}`);
+            lines.push(`${ownAlpha}${sized}blend=all_mode=multiply:${layerWindow(m)}${matte}`);
+            lines.push(`${under}${matte}alphamerge=${layerWindow(m)}${out}`);
+          }
           cur = out;
         } else if (m.packMode === "alpha") {
           // Cut hidden cleanly behind opaque midpoint of transparent swipe.
@@ -318,8 +340,16 @@ export function applyJoinOverlays(
   nextLabel: (prefix: string) => string,
   lines: string[],
   packOverlayFor?: (m: TransitionMotion) => { label: string; mode: "alpha" | "screen" } | undefined,
+  tenBit = false,
+  named = true,
 ): string {
   let stack = stackLabel;
+  const rgb = tenBit ? "format=gbrp10le" : "format=gbrp";
+  // Out of RGB in the stack's own matrix. Left open, FFmpeg takes the pack file's: BT.601 for one that names none.
+  const yuv = tenBit ? "scale=out_color_matrix=bt2020:out_range=tv,format=yuv420p10le"
+    : (named ? "scale=out_color_matrix=bt709:out_range=tv," : "") + "format=yuv420p";
+  /** A brightness from 0 to 255, as geq takes it at this depth. */
+  const level = (value: number) => fnum(tenBit ? value * 1023 / 255 : value);
   for (const m of joins) {
     if (m.type === "light") {
       // Sweeping warm golden-amber organic light leak composited in true planar RGB (gbrp) with screen blend.
@@ -332,11 +362,11 @@ export function applyJoinOverlays(
       const b = bell(m, "T", false);
       const cx = `(0.18+0.64*${e})`;
       const dist = `(pow(X/W-${cx},2)+pow(Y/H-0.44,2))`;
-      lines.push(`${stack}format=gbrp,split=2${base}${src}`);
+      lines.push(`${stack}${rgb},split=2${base}${src}`);
       lines.push(
-        `${src}geq=r='clip(255*${b}*exp(-3.6*${dist}),0,255)':g='clip(204*${b}*exp(-4.6*${dist}),0,255)':b='clip(118*${b}*exp(-6.8*${dist}),0,255)':${activeWindow(m)}${glow}`,
+        `${src}geq=r='clip(${level(255)}*${b}*exp(-3.6*${dist}),0,${level(255)})':g='clip(${level(204)}*${b}*exp(-4.6*${dist}),0,${level(255)})':b='clip(${level(118)}*${b}*exp(-6.8*${dist}),0,${level(255)})':${activeWindow(m)}${glow}`,
       );
-      lines.push(`${base}${glow}blend=all_mode=screen:${activeWindow(m)},format=yuv420p${out}`);
+      lines.push(`${base}${glow}blend=all_mode=screen:${activeWindow(m)},${yuv}${out}`);
       stack = out;
       continue;
     }
@@ -354,11 +384,11 @@ export function applyJoinOverlays(
       const u = `(X/W+0.22*(Y/H-0.5)-${sweep})`;
       const core = `exp(-26*pow(${u},2))`;
       const halo = `exp(-7*pow(${u},2))`;
-      lines.push(`${stack}format=gbrp,split=2${base}${src}`);
+      lines.push(`${stack}${rgb},split=2${base}${src}`);
       lines.push(
-        `${src}geq=r='clip(255*${b}*(0.92*${halo}+0.35*${core}),0,255)':g='clip(255*${b}*(0.42*${halo}+0.58*${core}),0,255)':b='clip(255*${b}*(0.10*${halo}+0.42*${core}),0,255)':${activeWindow(m)}${flare}`,
+        `${src}geq=r='clip(${level(255)}*${b}*(0.92*${halo}+0.35*${core}),0,${level(255)})':g='clip(${level(255)}*${b}*(0.42*${halo}+0.58*${core}),0,${level(255)})':b='clip(${level(255)}*${b}*(0.10*${halo}+0.42*${core}),0,${level(255)})':${activeWindow(m)}${flare}`,
       );
-      lines.push(`${base}${flare}blend=all_mode=screen:${activeWindow(m)},format=yuv420p${out}`);
+      lines.push(`${base}${flare}blend=all_mode=screen:${activeWindow(m)},${yuv}${out}`);
       stack = out;
       continue;
     }
@@ -368,13 +398,13 @@ export function applyJoinOverlays(
       if (!pack) continue;
       if (pack.mode === "alpha") {
         const out = nextLabel("po");
-        lines.push(`${stack}${pack.label}overlay=x=0:y=0:eof_action=pass:${activeWindow(m)}${out}`);
+        lines.push(`${stack}${pack.label}overlay=x=0:y=0:eof_action=pass:${activeWindow(m)}${tenBit ? ":format=yuv420p10" : ""}${out}`);
         stack = out;
       } else {
         const base = nextLabel("psb");
         const out = nextLabel("pso");
-        lines.push(`${stack}format=gbrp${base}`);
-        lines.push(`${base}${pack.label}blend=all_mode=screen:shortest=0:eof_action=pass:${activeWindow(m)},format=yuv420p${out}`);
+        lines.push(`${stack}${rgb}${base}`);
+        lines.push(`${base}${pack.label}blend=all_mode=screen:shortest=0:eof_action=pass:${activeWindow(m)},${yuv}${out}`);
         stack = out;
       }
       continue;

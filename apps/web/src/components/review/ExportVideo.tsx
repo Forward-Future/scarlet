@@ -6,7 +6,7 @@ import { macHdrMbps, captionExportHasCues, captionTracks, handoffAudioTracks, ha
 import { activeDevice, IS_MOCK } from "../../lib/client";
 import { readChoice, rememberChoice } from "../../lib/localChoice";
 import { recordCheckpoint } from "../../lib/usageCheckpoints";
-import { exportCounting, exportFailureSeen, exportJobKey, exportFile, exportRoute, PICTURE_DONE, useExports, videoExport, type ExportFile, type ExportJob } from "../../lib/exportJobs";
+import { exportCounting, exportFailureSeen, exportJobKey, exportFile, exportRoute, PICTURE_DONE, useExports, videoExports, type ExportFile, type ExportJob, type ExportState } from "../../lib/exportJobs";
 import { clock, fmtBytes, lengthLabel, pct, playbackClock, remainingTimeLabel } from "../../lib/format";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
@@ -154,17 +154,18 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
   const previous = busy?.file ?? (job?.phase === "failed" && job.context === context ? job.file : undefined);
   const completed = job?.phase === "done" ? job : undefined;
 
-  // Close the sheet as soon as an export finishes while it is open. Re-opening Export later, or cancelling a new save
-  // dialog that restores the previous done result, keeps the sheet open so its last exported file remains reachable.
-  const seenDone = useRef(completed);
+  // Close the sheet as soon as an export finishes while it is open. Re-opening Export later, or cancelling an export,
+  // which restores the previous done result, keeps the sheet open so its last exported file remains reachable.
+  const seenDone = useRef<ExportState | undefined>(completed);
   const closeRef = useRef(closeSheet);
   closeRef.current = closeSheet;
   useEffect(() => {
-    if (completed && completed !== seenDone.current) {
+    if (busy) seenDone.current = busy.before;
+    else if (completed && completed !== seenDone.current) {
       seenDone.current = completed;
       closeRef.current();
     }
-  }, [completed]);
+  }, [busy, completed]);
 
   const uploading = useYouTubeStore(s => !activeDevice && isYouTubeUploadActive(s.uploads[current.id]?.phase));
   const [selectedTab, setTab] = useState<ExportTab>(() => {
@@ -176,7 +177,10 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
   const tab = !busy && uploading ? "youtube" : selectedTab;
   useEffect(() => { if (!busy && uploading) setTab("youtube"); }, [busy, uploading]);
   const isYouTube = tab === "youtube";
-  const exported = tab === "video" ? videoExport(job)
+  // This mix's last video file, also one of an earlier version. One whose mix isn't known shows in each of them.
+  const mix = project.branchId ?? project.branch ?? "main";
+  const videos = videoExports(job);
+  const exported = tab === "video" ? videos.find(file => file.context === context) ?? videos.find(file => !file.mix || file.mix === mix)
     : !isYouTube && job && "otherFiles" in job ? job.otherFiles?.[tab] : undefined;
   const exportedCurrentEdit = exported?.context === context;
   // Reopening to check an active job is not another decision to export. Explicit dismissal is distinct

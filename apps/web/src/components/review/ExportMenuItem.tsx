@@ -1,5 +1,5 @@
 import { fullRenderContext } from "@scarlet/shared";
-import { exportCounting, exportJobKey, useExports, videoExport } from "../../lib/exportJobs";
+import { exportCounting, exportJobKey, useExports, videoExports } from "../../lib/exportJobs";
 import { fileBaseName, pct, remainingTimeLabel } from "../../lib/format";
 import { useProjectStore } from "../../stores/project";
 import { MenuItem } from "../shell/WorkspaceNavigation";
@@ -37,8 +37,8 @@ export function useExportStatus(): { status?: string; description?: string; file
     const remaining = progress !== undefined && job.remainingSeconds !== undefined ? remainingTimeLabel(job.remainingSeconds) : "";
     return { status, description: remaining ? `${status} · ${remaining}` : status, running: true, busy: true, progress };
   }
-  const video = videoExport(job);
-  return video && video.context === context ? { status: "Exported", file: fileBaseName(video.path) } : {};
+  const video = videoExports(job).find(file => file.context === context && !file.part);
+  return video ? { status: "Exported", file: fileBaseName(video.path) } : {};
 }
 
 /**

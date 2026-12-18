@@ -26,6 +26,8 @@ pub struct UnderWay {
     pub queued: u32,
     #[serde(default)]
     pub exports: u32,
+    #[serde(default)]
+    pub sends: u32,
 }
 
 /// Why Scarlet is closing: the editor quit, or pressed Restart to update, after which it opens again by itself.
@@ -46,6 +48,8 @@ pub fn warning(work: &UnderWay, leaving: Leaving) -> Option<String> {
         name(work.edits, "the edit Scarlet is working on", "the {n} edits Scarlet is working on"),
         name(work.queued, "an edit waiting its turn", "{n} edits waiting their turn"),
         name(work.exports, "an export", "{n} exports"),
+        // Each send can hold several files.
+        (work.sends > 0).then(|| "the files being sent to another computer".to_string()),
     ]
     .into_iter()
     .flatten()
@@ -55,8 +59,9 @@ pub fn warning(work: &UnderWay, leaving: Leaving) -> Option<String> {
         [one] => one.clone(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     };
-    // A run cut short by a quit resumes at the next launch, a queued edit starts then, and an export renders again.
-    let carry_on = if work.edits + work.queued + work.exports == 1 { "It carries on" } else { "They carry on" };
+    // A run cut short by a quit resumes at the next launch, a queued edit starts then, an export renders again, and
+    // files go on from the last byte that arrived.
+    let carry_on = if work.edits + work.queued + work.exports == 1 && work.sends == 0 { "It carries on" } else { "They carry on" };
     Some(match leaving {
         Leaving::Quit => format!("Quitting stops {list}. {carry_on} when you open Scarlet again."),
         Leaving::Restart => format!("Restarting stops {list}. {carry_on} when Scarlet reopens."),
@@ -152,7 +157,7 @@ pub async fn confirm_if_busy(app: &AppHandle, leaving: Leaving) -> bool {
         _ => None,
     };
     let running_here = state.host.status().await.running.len();
-    let changing_library = crate::storage::is_changing_library();
+    let changing_library = crate::storage::is_changing_library(&state.library);
     let Some(asked) = quit_warning(&what_would_stop(said, running_here), changing_library, leaving) else {
         log::info!("{doing} at once: nothing under way");
         return true;
@@ -235,14 +240,14 @@ mod tests {
 
     #[test]
     fn names_what_quitting_would_stop() {
-        let asks = |edits, queued, exports| warning(&UnderWay { edits, queued, exports }, Leaving::Quit);
+        let asks = |edits, queued, exports| warning(&UnderWay { edits, queued, exports, sends: 0 }, Leaving::Quit);
         assert_eq!(asks(0, 0, 0), None);
         assert_eq!(asks(1, 0, 0).as_deref(), Some("Quitting stops the edit Scarlet is working on. It carries on when you open Scarlet again."));
         assert_eq!(asks(1, 2, 0).as_deref(), Some("Quitting stops the edit Scarlet is working on and 2 edits waiting their turn. They carry on when you open Scarlet again."));
         assert_eq!(asks(2, 1, 1).as_deref(), Some("Quitting stops the 2 edits Scarlet is working on, an edit waiting its turn and an export. They carry on when you open Scarlet again."));
         assert_eq!(asks(0, 0, 3).as_deref(), Some("Quitting stops 3 exports. They carry on when you open Scarlet again."));
         // Restart to update opens Scarlet again by itself, and says so in its own words.
-        let restart = |edits, queued| warning(&UnderWay { edits, queued, exports: 0 }, Leaving::Restart);
+        let restart = |edits, queued| warning(&UnderWay { edits, queued, ..Default::default() }, Leaving::Restart);
         assert_eq!(restart(0, 0), None);
         assert_eq!(restart(1, 0).as_deref(), Some("Restarting stops the edit Scarlet is working on. It carries on when Scarlet reopens."));
         assert_eq!(restart(1, 2).as_deref(), Some("Restarting stops the edit Scarlet is working on and 2 edits waiting their turn. They carry on when Scarlet reopens."));
@@ -256,7 +261,7 @@ mod tests {
         })
         .await;
         let said = under_way(&busy.url, "sct_t").await;
-        assert_eq!(said, Some(UnderWay { edits: 1, queued: 0, exports: 1 }));
+        assert_eq!(said, Some(UnderWay { edits: 1, queued: 0, exports: 1, sends: 0 }));
         assert_eq!(warning(&what_would_stop(said, 1), Leaving::Quit).as_deref(), Some("Quitting stops the edit Scarlet is working on and an export. They carry on when you open Scarlet again."));
         // The engine's word stands over the host's: nothing under way, so Scarlet quits at once.
         let idle = fake::engine(|_, _| (200, r#"{"edits":0,"queued":0,"exports":0}"#.into())).await;
@@ -279,8 +284,17 @@ mod tests {
         assert!(quit_msg.contains("library folder") && quit_msg.contains("Quitting"));
         let restart_msg = quit_warning(&idle, true, Leaving::Restart).unwrap();
         assert!(restart_msg.contains("library folder") && restart_msg.contains("Restarting"));
-        let busy = UnderWay { edits: 1, queued: 0, exports: 0 };
+        let busy = UnderWay { edits: 1, ..Default::default() };
         let combined = quit_warning(&busy, true, Leaving::Quit).unwrap();
         assert!(combined.contains("library folder") && combined.contains("edit Scarlet is working on"));
+    }
+
+    #[tokio::test]
+    async fn asks_before_it_stops_files_on_their_way_to_another_computer() {
+        let sending = fake::engine(|_, _| (200, r#"{"edits":0,"queued":0,"exports":0,"sends":1}"#.into())).await;
+        let said = under_way(&sending.url, "sct_t").await;
+        assert_eq!(warning(&what_would_stop(said, 0), Leaving::Quit).as_deref(), Some("Quitting stops the files being sent to another computer. They carry on when you open Scarlet again."));
+        let editing = UnderWay { edits: 1, sends: 2, ..Default::default() };
+        assert_eq!(warning(&editing, Leaving::Restart).as_deref(), Some("Restarting stops the edit Scarlet is working on and the files being sent to another computer. They carry on when Scarlet reopens."));
     }
 }

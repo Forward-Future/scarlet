@@ -1,6 +1,6 @@
 import { open } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { FfmpegError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, fnum, logReason, logRender, runFfmpeg, type RunFfmpegOptions } from "./exec.js";
+import { FfmpegError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, agreesColor, fnum, logReason, logRender, runFfmpeg, type RunFfmpegOptions } from "./exec.js";
 import type { FilterGraph } from "./graph.js";
 import { avcConfigurationArgs, sameAvcConfiguration } from "./avcConfiguration.js";
 
@@ -46,7 +46,9 @@ export async function encodeDirectPicture(graph: FilterGraph, device: NonNullabl
     ...LOCAL_MEDIA_INPUT, "-i", picture.file, "-map", "0:v:0", "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1",
     // Recheck the canvas whenever the decoder changes format, including immediately after a seek.
     // setsar only updates frame metadata. An invalid ratio rejects the fast path without downloading GPU frames.
-    "-vf", `setsar='if(eq(w,${graph.width})*eq(h,${graph.height}),sar,-1)'`,
+    // Naming the colour changes no picture either. This section joins ones the graph drew, which name all of it when they can.
+    "-vf", `setsar='if(eq(w,${graph.width})*eq(h,${graph.height}),sar,-1)'` +
+      (await agreesColor(execution.ffmpegPath) ? ",setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709" : ""),
     "-stats_enc_pre:v", stats, "-stats_enc_pre_fmt:v", "{ni} {ptsi} {tbi}", ...outputArgs, output,
     ...avcConfigurationArgs(configuration)];
   try {
@@ -54,6 +56,8 @@ export async function encodeDirectPicture(graph: FilterGraph, device: NonNullabl
   } catch (error) {
     // The encoder may accept regular frames but reject this decoder or surface format.
     if (execution.signal?.aborted || !(error instanceof FfmpegError) || !error.started) throw error;
+    // Where the usual run reads on the chip too, it would only wait for it again. An NVIDIA export doesn't, and keeps its encoder.
+    if (error.stuck && graph.args.includes("-hwaccel")) throw error;
     logRender(() => `[render] the ${device.decoder} picture couldn't go straight to the encoder, so it was rendered the usual way: ${logReason(error)}`);
     return;
   }

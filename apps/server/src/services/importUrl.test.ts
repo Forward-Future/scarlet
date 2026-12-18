@@ -30,6 +30,22 @@ it("pins the validated address on a public HTTPS download", async () => {
   expect(lookup).toHaveBeenCalledTimes(1);
 });
 
+it("connects by every address it checked, so a computer with a broken IPv6 still gets the file", async () => {
+  const addresses = [{ family: 6, address: "2606:2800:220:1:248:1893:25c8:1946" }, { family: 4, address: "93.184.216.34" }];
+  vi.mocked(lookup).mockResolvedValue(addresses);
+  const res = Object.assign(new EventEmitter(), { statusCode: 200, headers: {}, destroy: vi.fn() });
+  let asked: { family?: number; timeout?: number } = {}, given: unknown;
+  vi.mocked(get).mockImplementationOnce(((_url: URL, opts: typeof asked & { lookup: Function }, cb: (r: unknown) => void) => {
+    asked = opts;
+    opts.lookup("media.example", { all: true }, (_err: unknown, all: unknown) => { given = all; });
+    cb(res);
+    return Object.assign(new EventEmitter(), { setTimeout: vi.fn() });
+  }) as unknown as typeof get);
+  await downloadImport(new URL("https://media.example/file"));
+  // One family asked for would leave Node the first address alone. The time to connect counts against the limit too.
+  expect([given, asked.family, asked.timeout]).toEqual([addresses, undefined, 30_000]);
+});
+
 it("checks redirects and mixed DNS answers before opening another connection", async () => {
   vi.mocked(lookup).mockResolvedValueOnce([{ family: 4, address: "93.184.216.34" }])
     .mockResolvedValueOnce([{ family: 4, address: "93.184.216.34" }, { family: 6, address: "::1" }]);
@@ -71,7 +87,7 @@ it("refuses an address on this machine or a private network, by name or by numbe
 it("refuses an answer that isn't a file: an error, or a web page", async () => {
   publicHost();
   const notMedia = [400, "download_failed", "URL did not return a media file"];
-  for (const [status, type] of [[404, "video/mp4"], [500, "application/json"], [403, "video/mp4"], [200, "text/html; charset=utf-8"], [304, "video/mp4"]] as const) {
+  for (const [status, type] of [[404, "video/mp4"], [410, "application/json"], [403, "video/mp4"], [200, "text/html; charset=utf-8"], [304, "video/mp4"]] as const) {
     const res = publicResponse(status, { "content-type": type });
     expect([status, type, await refusal("https://media.example/file")]).toEqual([status, type, notMedia]);
     expect(res.destroy).toHaveBeenCalledOnce();
@@ -82,6 +98,15 @@ it("refuses an answer that isn't a file: an error, or a web page", async () => {
   // A file with no declared type is still a file.
   const untyped = publicResponse(206, {});
   expect(await downloadImport(new URL("https://media.example/file"))).toBe(untyped as unknown as IncomingMessage);
+});
+
+it("passes on that a server is only busy, so the download can be tried again", async () => {
+  publicHost();
+  for (const status of [408, 429, 500, 503]) {
+    const res = publicResponse(status, { "content-type": "application/json" });
+    expect(await refusal("https://media.example/file")).toEqual([status, "download_failed", "URL did not return a media file"]);
+    expect(res.destroy).toHaveBeenCalledOnce();
+  }
 });
 
 it("follows five redirects, relative ones too, and gives up on the sixth", async () => {
@@ -128,7 +153,7 @@ it("gives up on a server that accepts the connection and then says nothing for h
 
 it("downloads over plain HTTP from a public address given as a number, pinned to that number", async () => {
   const res = Object.assign(new EventEmitter(), { statusCode: 200, headers: { "content-type": "audio/wav" }, destroy: vi.fn() });
-  let pinned: unknown[] = [], options: { family?: number; agent?: unknown; signal?: AbortSignal } = {};
+  let pinned: unknown[] = [], options: { agent?: unknown; signal?: AbortSignal } = {};
   vi.mocked(plainGet).mockImplementationOnce(((_url: URL, opts: typeof options & { lookup: Function }, cb: (r: unknown) => void) => {
     options = opts;
     opts.lookup("ignored.example", {}, (...answer: unknown[]) => { pinned = answer; });
@@ -139,7 +164,7 @@ it("downloads over plain HTTP from a public address given as a number, pinned to
   expect(await downloadImport(new URL("http://93.184.216.34/voice.wav"), signal)).toBe(res as unknown as IncomingMessage);
   expect(pinned).toEqual([null, "93.184.216.34", 4]);
   // Its own connection, so a kept-alive socket to another address is never reused, and the import's cancel reaches it.
-  expect(options).toMatchObject({ family: 4, agent: false, signal });
+  expect(options).toMatchObject({ agent: false, signal });
   expect(lookup).not.toHaveBeenCalled();
   expect(get).not.toHaveBeenCalled();
 });

@@ -1,7 +1,6 @@
 import { betterVideoFormat, hasInitialTimeline, ProjectSettings, videoFormat, type MediaAsset, type Project } from "@scarlet/timeline";
 import { useProjectStore } from "../stores/project";
-import { api, engineUnavailable, errorMessage } from "./client";
-import { projectDevice } from "./deviceScope";
+import { activeDevice, api, clientForDevice, engineUnavailable, errorMessage } from "./client";
 import { trackSave } from "./pendingSaves";
 import { clearSetsFormat, pendingImports } from "./pendingImports";
 
@@ -18,10 +17,10 @@ export interface FormatMatch {
   settle(): Promise<void>;
 }
 
-function matcher(project: Snapshot, quiet: boolean): FormatMatch {
+function matcher(project: Snapshot, quiet: boolean, computer = activeDevice): FormatMatch {
   let best: Format | undefined;
   // The last file can arrive while a tab shows another computer's project. The format is still this one's.
-  const client = api, computer = projectDevice();
+  const client = computer === activeDevice ? api : clientForDevice(computer);
   const add = (media: MediaAsset) => {
     const format = videoFormat(media);
     if (format && (!best || betterVideoFormat(best, format))) best = format;
@@ -50,7 +49,7 @@ function matcher(project: Snapshot, quiet: boolean): FormatMatch {
  * recording's own), and the larger size of the same shape. The engine sets it only while the project is still as
  * `project` shows it, so an edit or a format the editor chose in the meantime stands.
  */
-export const matchFirstClip = (project: Snapshot) => matcher(project, false);
+export const matchFirstClip = (project: Snapshot, computer?: string) => matcher(project, false, computer);
 
 /** Whether a project is still as every project starts: no edit, and the format every project starts with. */
 function isNew(project: Snapshot) {
@@ -63,9 +62,9 @@ function isNew(project: Snapshot) {
  * from its screen or its card. That holds while the project is still new and has no video yet. When files already setting
  * its format are waiting, the match is theirs, so later files leave it to them.
  */
-export function matchAddedClip(project: Snapshot, hasVideo: boolean) {
-  if (hasVideo || !isNew(project) || pendingImports(project.id).some(i => i.setsFormat)) return;
-  return matchFirstClip(project);
+export function matchAddedClip(project: Snapshot, hasVideo: boolean, computer?: string) {
+  if (hasVideo || !isNew(project) || pendingImports(project.id, computer).some(i => i.setsFormat)) return;
+  return matchFirstClip(project, computer);
 }
 
 /**

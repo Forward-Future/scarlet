@@ -6,7 +6,7 @@ import type { AppEnv } from "../auth.js";
 import { PEER_HEADER } from "../devices/origin.js";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
-import { approveChange, refreshEmptyLeftOut, changeDiff, flagEdit, keepEdits, keptEdits, unkeepEdits, saveCutAssessments, saveCutChoices, prepareCutReview, proposeChange, scheduleSpotCheck, submitDialogueCuts, rejectChange, reopenChange, reviseChange, reviseStagedCut, withSpotCapability } from "../services/changes.js";
+import { approveChange, refreshEmptyLeftOut, changeDiff, flagEdit, keepEdits, keptEdits, unkeepEdits, saveCutAssessments, saveCutChoices, prepareCutReview, proposeChange, scheduleSpotCheck, submitDialogueCuts, rejectChange, reopenChange, reviseChange, reviseStagedCut, withCallSources, withSpotCapability } from "../services/changes.js";
 import { jsonBody, requireProjectHeader, requireScoped, TIMELINE_JSON_BYTES } from "./util.js";
 import { requestAttempt, requireProjectEditAttempt } from "../services/taskAttempt.js";
 import { startDecisionCheck } from "../services/learnings.js";
@@ -16,7 +16,12 @@ import { branchForTask, branchHead } from "../services/branches.js";
 export function changeRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
 
-  const requireChange = (changeId: string, projectId?: string) => requireScoped(ctx.repos.changes, "change", changeId, projectId);
+  const requireChange = (changeId: string, projectId?: string) => {
+    const change = requireScoped(ctx.repos.changes, "change", changeId, projectId);
+    // A project moved to another computer leaves its old copy in Trash. A window still open on it decides nothing there.
+    requireProjectHeader(ctx, change.projectId);
+    return change;
+  };
 
   /**
    * The edit with the spots that can be approved on their own. When they can't be checked, the saved edit as it is.
@@ -144,11 +149,12 @@ export function changeRoutes(ctx: Ctx) {
   r.on("POST", ["/changes/:changeId/cut-assessments", "/projects/:projectId/changes/:changeId/cut-assessments"], async c => {
     const body = await jsonBody(c, z.object({ fromVersion: z.string(), toVersion: z.string(),
       assessments: z.array(CutAssessment.omit({ provisional: true, askOrder: true, revised: true }).extend({ amend: z.boolean().optional() })).min(1).max(500) }));
-    return c.json(ctx.db.transaction(() => {
-      const change = requireChange(c.req.param("changeId"), c.req.param("projectId"));
+    const requested = () => requireChange(c.req.param("changeId"), c.req.param("projectId"));
+    return c.json(await withCallSources(ctx, requested(), ctx.db.transaction(() => {
+      const change = requested();
       const task = requireProjectEditAttempt(ctx, requestAttempt(c.req.raw), change.projectId);
       return saveCutAssessments(ctx, change, task && requestOf(ctx, task), body);
-    }, "immediate")());
+    }, "immediate")));
   });
 
   r.on("PUT", ["/changes/:changeId/cut-choices", "/projects/:projectId/changes/:changeId/cut-choices"], async c => {

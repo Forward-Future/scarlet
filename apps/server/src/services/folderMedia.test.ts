@@ -10,6 +10,19 @@ import type { RenderAdapter } from "../render/adapter.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
 import { expandMediaPaths } from "./folderMedia.js";
 
+// macOS lists the names on an exFAT or FAT drive, such as a camera card, with their accents apart. The real path has them joined.
+const card = vi.hoisted(() => ({ path: "" }));
+vi.mock("node:fs/promises", async real => {
+  const fs = await real<typeof import("node:fs/promises")>();
+  return { ...fs, async readdir(...args: Parameters<typeof fs.readdir>) {
+    const entries = await fs.readdir(...args);
+    if (card.path && String(args[0]).startsWith(card.path)) {
+      for (const entry of entries as unknown as { name: string }[]) entry.name = entry.name.normalize("NFD");
+    }
+    return entries;
+  } };
+});
+
 let directory: string;
 
 beforeEach(() => {
@@ -17,6 +30,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  card.path = "";
   rmSync(directory, { recursive: true, force: true });
   vi.restoreAllMocks();
 });
@@ -115,6 +129,16 @@ it("follows valid symlinks without duplicating targets or looping on symlink cyc
   expect(result.files).toEqual([clipA, join(raw, "linked-b.mov")]);
 });
 
+it.skipIf(process.platform !== "darwin")("adds sounds, pictures and notes whose accents the drive lists its own way, but not through a link", async () => {
+  card.path = join(directory, "Carte");
+  const summer = join(card.path, "Été"), listed = (...path: string[]) => join(card.path, ...path.map(name => name.normalize("NFD")));
+  mkdirSync(summer, { recursive: true });
+  for (const file of [join(card.path, "Voix André.wav"), join(summer, "Idées.txt"), join(summer, "Plage.jpg"), join(directory, "Privé.wav")]) writeFileSync(file, "m");
+  symlinkSync(join(directory, "Privé.wav"), join(card.path, "Privé.wav"));
+  expect((await expandMediaPaths([card.path])).files)
+    .toEqual([listed("Voix André.wav"), listed("Été", "Idées.txt"), listed("Été", "Plage.jpg")]);
+});
+
 it("does not report folders after the video cap as empty", async () => {
   const first = join(directory, "first");
   const second = join(directory, "second");
@@ -127,6 +151,59 @@ it("does not report folders after the video cap as empty", async () => {
   const result = await expandMediaPaths([first, second], { maxVideos: 2 });
   expect(result.files).toEqual([join(first, "a.mp4"), join(first, "b.mp4")]);
   expect(result.emptyFolders).toEqual([]);
+});
+
+it("finds the videos after more pictures than one drop adds, and names the folder it left some out of", async () => {
+  const shoot = join(directory, "Shoot");
+  const audio = join(directory, "Audio");
+  mkdirSync(join(shoot, "A timelapse"), { recursive: true });
+  mkdirSync(join(shoot, "B interview"));
+  mkdirSync(audio);
+  for (const name of ["1.jpg", "2.jpg", "3.jpg"]) writeFileSync(join(shoot, "A timelapse", name), "p");
+  writeFileSync(join(shoot, "B interview", "interview.mp4"), "v");
+  writeFileSync(join(audio, "notes.xyz"), "nothing to add");
+
+  const result = await expandMediaPaths([audio, shoot], { maxVideos: 2 });
+  expect(result.files).toEqual([
+    join(shoot, "A timelapse", "1.jpg"),
+    join(shoot, "A timelapse", "2.jpg"),
+    join(shoot, "B interview", "interview.mp4"),
+  ]);
+  expect(result.limitedFolders).toEqual([{ path: shoot, name: "Shoot" }]);
+  expect(result.emptyFolders).toEqual([{ path: audio, name: "Audio" }]);
+});
+
+it("names a folder with more in it, or folders deeper in it, than a search goes through", async () => {
+  const crowded = join(directory, "Crowded");
+  const deep = join(directory, "Deep");
+  const small = join(directory, "Small");
+  mkdirSync(crowded);
+  mkdirSync(join(deep, "one", "two"), { recursive: true });
+  mkdirSync(small);
+  for (const name of ["a.txt~", "b.txt~", "c.mp4"]) writeFileSync(join(crowded, name), "v");
+  writeFileSync(join(deep, "one", "two", "take.mp4"), "v");
+  writeFileSync(join(small, "take.mp4"), "v");
+
+  expect(await expandMediaPaths([crowded], { maxEntries: 2 })).toEqual({
+    files: [], folders: 1, emptyFolders: [], limitedFolders: [{ path: crowded, name: "Crowded" }],
+  });
+  expect(await expandMediaPaths([deep, small], { maxDepth: 1 })).toMatchObject({
+    files: [join(small, "take.mp4")], emptyFolders: [], limitedFolders: [{ path: deep, name: "Deep" }],
+  });
+  expect(await expandMediaPaths([crowded, deep, small])).not.toHaveProperty("limitedFolders");
+});
+
+it("leaves a dropped folder its full room beside files dropped with it", async () => {
+  const raw = join(directory, "raw");
+  mkdirSync(raw);
+  writeFileSync(join(raw, "a.mp4"), "a");
+  writeFileSync(join(raw, "b.mp4"), "b");
+  const loose = ["1.mp4", "2.mp4"].map(name => join(directory, name));
+  for (const file of loose) writeFileSync(file, "v");
+
+  const result = await expandMediaPaths([...loose, raw], { maxVideos: 2 });
+  expect(result.files).toEqual([...loose, join(raw, "a.mp4"), join(raw, "b.mp4")]);
+  expect(result).not.toHaveProperty("limitedFolders");
 });
 
 it("logs what a search of dropped folders found by counts alone, never the folders' names", async () => {

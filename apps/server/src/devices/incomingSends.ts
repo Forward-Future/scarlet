@@ -209,7 +209,8 @@ export class IncomingSends {
       const current = this.active.get(id)!;
       if (current.peer !== peer) throw forbidden("That transfer belongs to another computer.");
       if (current.kind === "write" || (current.kind === "complete" && abortComplete)) {
-        current.controller.abort();
+        // Told this, a sender that is still waiting opens the transfer again. One that cancelled no longer listens.
+        current.controller.abort(new HttpError(409, "transfer_missing", "The staged transfer was reset."));
       }
       await new Promise<void>((resolve, reject) => {
         if (waitSignal.aborted) { reject(waitSignal.reason); return; }
@@ -456,7 +457,8 @@ export class IncomingSends {
           linkedCopy = true;
         } catch (err) {
           const code = (err as NodeJS.ErrnoException).code;
-          if (code === "EPERM" || code === "ENOTSUP" || code === "EXDEV" || code === "ENOSYS") {
+          // Windows answers EISDIR where a filesystem has no hard links.
+          if (code === "EPERM" || code === "ENOTSUP" || code === "EXDEV" || code === "ENOSYS" || code === "EISDIR") {
             await rename(file, staged);
           } else {
             throw err;
@@ -468,7 +470,7 @@ export class IncomingSends {
           const media = await askedFrom(true, () => ingestMedia(
             this.ctx,
             project,
-            { type: "upload", path: staged, hash, importId: id },
+            { type: "upload", path: staged, hash, importId: id, ...(linkedCopy && { otherName: file }) },
             {
               name: existing.name,
               transcription,

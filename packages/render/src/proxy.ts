@@ -3,20 +3,24 @@
  * want to look at frames without pulling the original.
  */
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { previewPixelHeight, type AudioTrackSelection } from "@scarlet/timeline";
 import { audioMapArgs } from "./audioTrack.js";
-import { FfmpegError, LOCAL_MEDIA_INPUT, even, failureReason, logRender, resolveFfprobe, runCapture, runFfmpeg, threadedAvcPreview, withStreamInfoFallback, type RunFfmpegOptions } from "./exec.js";
+import { FfmpegError, LOCAL_MEDIA_INPUT, agreesColor, even, failureReason, logRender, resolveFfprobe, runCapture, runFfmpeg, threadedAvcPreview, withStreamInfoFallback, type RunFfmpegOptions } from "./exec.js";
+import { removeTemporary, renameWithRetry } from "./heldFile.js";
 import { renderBatch } from "./segmentUtils.js";
 import { seekInput } from "./matroskaSeek.js";
-import { CUDA_FRAMES_INPUT, PRORES_INPUT, VIDEOTOOLBOX_INPUT } from "./mediaInput.js";
+import { CUDA_FRAMES_INPUT, PRORES_INPUT, VIDEOTOOLBOX_INPUT, webmAlphaInput } from "./mediaInput.js";
 import { cudaDecodes, cudaFailedOn } from "./cudaDecode.js";
 import { platformDecodeArgs, platformDecoder, platformDecoderFailed, type PlatformDecoder } from "./platformDecode.js";
-import { probeMedia, storedAsShown, type FfprobeOutput, type ProbeResult } from "./probe.js";
-import { toneMapFilters } from "./hdr.js";
-import { yuvInputFilters } from "./logConversion.js";
+import { NO_INDEX, OWN_CLOCK, PICTURE_EDGE, declaredRate, fromMoment, heldFrames, isSetRate, onScreenSeek, opensWithin, promisesRate, standsStill } from "./pictureSeek.js";
+import { probeMedia, storedAsShown, unnamedMatrix, type FfprobeOutput, type ProbeResult } from "./probe.js";
+import { toneMapFilters, type PictureColor } from "./hdr.js";
+import { logConversionFilters } from "./effects.js";
+import { yuvInputFilters, type LogConversion } from "./logConversion.js";
 import { PROXY_AUDIO_BITRATE, resolveEncoding, softwareEncoder, type HwAccel, type VideoEncoder } from "./encoder.js";
+import { chipWatch } from "./chipWatch.js";
 
 const encodeWithSeek = (args: string[], opts: RunFfmpegOptions) =>
   withStreamInfoFallback(args, opts.signal, input => runFfmpeg(input, opts));
@@ -39,6 +43,11 @@ export interface ProxyOptions {
   audioTrack?: AudioTrackSelection;
   /** Hardware acceleration policy. Default "none" (libx264). */
   hwaccel?: HwAccel;
+  /**
+   * Turn camera Log footage into ordinary colour, for a copy that is played as it is. A video's own preview copy keeps
+   * its Log picture, which the video's graph converts.
+   */
+  log?: LogConversion;
   /** Keep an alpha channel in a lightweight ProRes 4444 `.mov` preview copy instead of H.264 `.mp4`. */
   preserveAlpha?: boolean;
   onProgress?: (fraction: number) => void;
@@ -87,15 +96,24 @@ function proxySize(probe: ProbeResult, height: number) {
   return { width: even((probe.width * h) / probe.height), height: h };
 }
 
-function videoArgs(probe: ProbeResult, height: number, encoding: VideoEncoder, opts: ProxyOptions, hardwareDecode: boolean, toneMap: string[], chip?: PlatformDecoder): {
+/**
+ * The label of a copy in BT.709. Chromium takes a picture under 720 lines for BT.601 unless its matrix, primaries and
+ * transfer are all named, and a recording may leave out any of them. What it does name, the copy keeps.
+ */
+const bt709Label = (color?: PictureColor) =>
+  `setparams=colorspace=bt709${color?.primaries ? "" : ":color_primaries=bt709"}${color?.transfer ? "" : ":color_trc=bt709"}`;
+
+function videoArgs(probe: ProbeResult, height: number, encoding: VideoEncoder, opts: ProxyOptions, hardwareDecode: boolean, toneMap: string[], agreed: boolean, chip?: PlatformDecoder): {
   input: string[]; output: string[];
   /** Input arguments for a second, hardware-decoded lane beside the CPU's, when parts can be made side by side. */
   hardwareLane?: string[];
 } {
   const encoder = encoding.name;
   const scale = `w=-2:h='2*trunc(min(${height},ih)/2)'`;
+  const stream = (probe.raw as FfprobeOutput | undefined)?.streams?.find(s => s.codec_type === "video" && !s.disposition?.attached_pic);
+  const label = agreed && !toneMap.length && (stream?.color_space === "bt709" || unnamedMatrix(probe) === "bt709") ? [bt709Label(probe.color)] : [];
   // An HDR picture is made small first and then tone-mapped to SDR, so the tone-mapping works on the preview's pixels.
-  const picture = [...yuvInputFilters(probe), `scale=${scale}`, ...toneMap].join(",");
+  const picture = [...yuvInputFilters(probe), `scale=${scale}`, ...toneMap, ...label].join(",");
   // Every half second is a keyframe so a seek decodes at most 15 pictures.
   const keyframes = ["-force_key_frames", "expr:gte(t,n_forced*0.5)"];
   // Older FFmpeg MP4 defaults duplicate the first picture to fill an audio lead.
@@ -118,7 +136,7 @@ function videoArgs(probe: ProbeResult, height: number, encoding: VideoEncoder, o
   // Keep 4K pictures on the GPU from decode to encode; only the small proxy is written out.
   if (hardwareDecode && encoder === "h264_nvenc" && nativeCodec && upright && !probe.hasAlpha && !toneMap.length && cudaDecodes(probe)) {
     return { input: [...CUDA_FRAMES_INPUT],
-      output: ["-vf", `scale_cuda=${scale}:format=yuv420p:interp_algo=bicubic`, ...encode] };
+      output: ["-vf", [`scale_cuda=${scale}:format=yuv420p:interp_algo=bicubic`, ...label].join(","), ...encode] };
   }
   const threaded = opts.hwaccel === "auto" && threadedAvcPreview && probe.videoCodec === "h264";
   const appleDecode = hardwareDecode && encoder === "h264_videotoolbox" && nativeCodec;
@@ -176,6 +194,8 @@ export async function makeProxy(input: string, output: string, opts: ProxyOption
 }
 
 async function encodeProxy(input: string, output: string, opts: ProxyOptions, hardwareDecode: boolean): Promise<ProxyResult> {
+  // The chip got stuck a moment ago. Read on the CPU from the start, as `renderRange` does.
+  if (performance.now() < chipWatch.restUntil) hardwareDecode = false;
   const probe = await probeMedia(input, { ffprobePath: opts.ffprobePath, signal: opts.signal });
   const height = Math.max(2, Math.round(opts.height ?? previewPixelHeight(probe)));
   const hasVideo = probe.hasVideo && !probe.isStillImage;
@@ -190,11 +210,18 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
   const encoder = alphaProxy ? "prores_ks" : encoding!.name;
   const chip = !alphaProxy && hasVideo && hardwareDecode && encoder !== "libx264" && probe.videoCodec === "hevc" && opts.hwaccel !== "none"
     ? await platformDecoder(opts.ffmpegPath) : undefined;
+  // An FFmpeg from before 7.0 draws a recording's values as they are stored, whatever it names, so there its copy keeps them.
+  const agreed = await agreesColor(opts.ffmpegPath);
+  // FFmpeg turns RGB into BT.601 by itself, and says nothing of it.
+  const fromRgb = agreed && !probe.color?.hdr && /rgb|bgr|gbr|pal8/.test(probe.pixFmt ?? "")
+    ? ["format=gbrp", "scale=out_color_matrix=bt709:out_range=tv", "format=yuv420p", bt709Label(probe.color)] : [];
   const video = alphaProxy
     ? {
-        input: probe.videoCodec === "prores" ? [...PRORES_INPUT] : [],
+        input: probe.videoCodec === "prores" ? [...PRORES_INPUT] : await webmAlphaInput(probe, opts.ffmpegPath, warning => warnings.push(warning)),
         output: [
-          "-vf", [...yuvInputFilters(probe), `scale=w=-2:h='2*trunc(min(${height},ih)/2)':flags=bicubic,format=yuva444p10le,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709`].join(","),
+          // As a graphic of Scarlet's own: BT.709, whatever the file is in.
+          "-vf", [...yuvInputFilters(probe), ...(agreed && unnamedMatrix(probe) === "bt709" ? ["setparams=colorspace=bt709"] : []), ...(agreed && probe.pixFmt === "pal8" ? ["format=rgba"] : []),
+            `scale=w=-2:h='2*trunc(min(${height},ih)/2)':flags=bicubic${agreed ? ":out_color_matrix=bt709:out_range=tv" : ""},format=yuva444p10le,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709`].join(","),
           "-c:v", "prores_ks", "-thread_type:v", "slice", "-profile:v", "4444", "-qscale:v", "13", "-pix_fmt", "yuva444p10le", "-alpha_bits", "8", "-vendor", "apl0",
           "-fps_mode:v", "passthrough",
           ...(probe.videoTimeBase ? ["-enc_time_base:v", probe.videoTimeBase] : []),
@@ -202,7 +229,7 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
         ],
       }
     : hasVideo
-      ? videoArgs(probe, height, encoding!, opts, hardwareDecode, await toneMapFilters(probe.color?.hdr, opts.ffmpegPath, probe.color?.sdrLook), chip)
+      ? videoArgs(probe, height, encoding!, opts, hardwareDecode, [...await toneMapFilters(probe.color?.hdr, opts.ffmpegPath, probe.color?.sdrLook), ...logConversionFilters(opts.log), ...fromRgb], agreed, chip)
       : undefined;
 
   // A transparent copy is always decoded on the CPU, so there `hardwareDecode` is false only once this has failed.
@@ -236,11 +263,15 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
 
   const pictureDuration = probe.videoDuration ?? probe.duration;
   // Phone recordings whose frame rate drifts a little are saved in parts too, so a restart keeps them; only the
-  // scrub previews need a steady rate to map a part's pictures back to source frames, and they check for it.
-  if (!alphaProxy && opts.checkpointDir && !opts.range && video && encoding && pictureDuration > 30 && probe.fps > 0 && probe.videoStartPts === 0 && probe.videoStart === 0) {
+  // scrub previews need a steady rate to map a part's pictures back to source frames, and they check for it. Without an
+  // index, a part would begin at the next key picture.
+  if (!alphaProxy && opts.checkpointDir && !opts.range && !NO_INDEX.test(input) && video && encoding && pictureDuration > 30 && probe.fps > 0 && probe.videoStartPts === 0 && probe.videoStart === 0) {
     // Align each boundary to a picture frame. Encode audio from the original once
     // so independent AAC encodes cannot introduce gaps at those boundaries.
-    const dir = join(opts.checkpointDir, encoding.cacheKey + "-" + height);
+    // An earlier version's parts of a recording that names no colours don't name any either. Where a file starts to, FFmpeg
+    // starts its clocks again, so parts of both kinds would throw the picture out of step. Those are made again.
+    const named = fromRgb.length || (agreed && !probe.color?.hdr && !opts.log && unnamedMatrix(probe) === "bt709") ? "-bt709" : "";
+    const dir = join(opts.checkpointDir, encoding.cacheKey + named + "-" + height);
     await mkdir(dir, { recursive: true });
     const span = checkpointSpan(probe.fps);
     // The final pass copies the parts and the sound into one file, so it keeps a share of the bar.
@@ -280,13 +311,14 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
         });
         if (published.has(part.index)) return;
         published.add(part.index);
-        await rename(temp, part.path);
+        // Only a stop of the whole copy ends the wait: the other lane counts on this part now.
+        await renameWithRetry(temp, part.path, opts.signal);
         making.delete(part.index);
         finished += part.end - part.start;
         report();
       } finally {
         // A cancelled encode can reject immediately on retry. Clean up before creating that promise.
-        await rm(temp, { force: true });
+        await removeTemporary(temp);
       }
     }
     // The CPU makes parts from the front, the hardware lane from the back, until they meet.
@@ -363,7 +395,7 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
       for (const part of all) {
         opts.signal?.throwIfAborted();
         // A VFR screen capture may hold a picture for this entire part. An empty MP4 stops concat at that point.
-        if (probe.previewClock || (await probeMedia(part.path, { ffprobePath: opts.ffprobePath, signal: opts.signal })).hasVideo) parts.push(part);
+        if ((probe.previewClock && !promisesRate(input)) || (await probeMedia(part.path, { ffprobePath: opts.ffprobePath, signal: opts.signal })).hasVideo) parts.push(part);
       }
       const manifest = join(dir, randomUUID() + ".ffconcat");
       try {
@@ -378,7 +410,7 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
         await runFfmpeg(["-y", "-f", "concat", "-safe", "1", "-i", manifest, ...audio,
           "-c:v", "copy", "-movflags", "+faststart", output], { signal: opts.signal, ffmpegPath: opts.ffmpegPath,
           onProgress: opts.onProgress && (t => opts.onProgress!(PARTS + (1 - PARTS) * Math.min(1, t / Math.max(probe.duration, pictureDuration)))) });
-      } finally { await rm(manifest, { force: true }); }
+      } finally { await removeTemporary(manifest); }
     } finally { await sound?.stop(); }
     // The engine logs every finished proxy; this says only what it can't, that an earlier run's parts were reused.
     const kept = all.length - todo.length;
@@ -386,13 +418,25 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
     return { output, duration: probe.duration, hasVideo, hasAudio: probe.hasAudio, encoder, warnings };
   }
   const args = ["-y", ...(video?.input ?? [])];
-  if (opts.range) args.push("-ss", String(opts.range.start));
-  args.push(...await seekInput(input, opts.range?.start ?? 0, opts));
+  const uneven = !!opts.range && await standsStill(probe, opts.range, opts), first = probe.videoStart ?? 0;
+  // A short copy opens on the picture on screen at its start, which these files don't give a seek there. Its sound is read apart.
+  const apart = !!opts.range && !!video && (uneven || NO_INDEX.test(input)) && (first <= PICTURE_EDGE || opts.range.start >= first);
+  if (apart) {
+    // An average says nothing of how close the pictures come.
+    const { start, end } = opts.range!, at = Math.max(start, first), told = Math.max(probe.fps, declaredRate(probe)), rate = isSetRate(told) ? Math.min(60, told) : 60;
+    const { from, lead } = await onScreenSeek(input, at, opts), moment = lead + start - at;
+    video.output[1] = [...(uneven ? heldFrames(moment, end - start, rate, Math.ceil((end - start) * rate), opensWithin(declaredRate(probe))) : fromMoment(moment, end - start)), video.output[1]].join(",");
+    args.push(...OWN_CLOCK, ...(from > 0 ? ["-noaccurate_seek", "-ss", String(from)] : []), ...await seekInput(input, from, opts));
+  }
+  if (!apart || probe.hasAudio) {
+    if (opts.range) args.push("-ss", String(opts.range.start));
+    args.push(...await seekInput(input, opts.range?.start ?? 0, opts));
+  }
   if (opts.range) args.push("-t", String(opts.range.end - opts.range.start));
   if (video) args.push("-map", "0:v:0", ...video.output);
   else args.push("-vn");
   if (probe.hasAudio) {
-    args.push(...audioMapArgs({ audioTrack: opts.audioTrack, audioStreamCount: probe.audioStreams?.length }, { channelLayout: "stereo", label: "pa" }), ...PROXY_AUDIO);
+    args.push(...audioMapArgs({ audioTrack: opts.audioTrack, audioStreamCount: probe.audioStreams?.length }, { channelLayout: "stereo", label: "pa", input: apart ? 1 : 0 }), ...PROXY_AUDIO);
   } else {
     args.push("-an");
   }
@@ -430,7 +474,7 @@ function encodeSound(input: string, file: string, heard: { audioTrack?: AudioTra
     async stop() {
       stopped.abort();
       await job.catch(() => {});
-      await rm(file, { force: true });
+      await removeTemporary(file);
     },
   };
 }

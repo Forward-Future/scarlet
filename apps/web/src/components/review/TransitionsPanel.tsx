@@ -1,8 +1,9 @@
 import { PageCovered } from "../../lib/pageVisibility";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { BUILTIN_TRANSITIONS, type BuiltinTransitionInfo, type TransitionCategory } from "@scarlet/timeline";
-import { isLutFileName, type SavedLut, type TransitionPack } from "@scarlet/shared";
-import { activeDevice, api, errorMessage } from "../../lib/client";
+import { isLutFileName, type SavedLut, type SharedLibraryKind, type TransitionPack } from "@scarlet/shared";
+import { activeDevice, api, errorMessage, localApi } from "../../lib/client";
+import { fileBaseName } from "../../lib/fileName";
 import { isComposing } from "../../lib/hotkeys";
 import { describeLibrarySync } from "../../lib/librarySync";
 import { useDeviceList } from "../../lib/linkedDevices";
@@ -36,6 +37,8 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
   const [filter, setFilter] = useState<Filter>("all");
   const [packs, setPacks] = useState<TransitionPack[]>([]);
   const [loading, setLoading] = useState(true);
+  const [readFailed, setReadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState("");
   // The pack the editor pressed × on, until they say whether it goes: every project shares it.
@@ -46,7 +49,7 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
   const luts = useLutsStore(s => s.luts);
   const lutStatus = useLutsStore(s => s.status);
   const loadLuts = useLutsStore(s => s.load);
-  const { view: devices } = useDeviceList();
+  const { view: devices, refresh: checkSync } = useDeviceList();
   useEffect(() => { if (lutStatus === "idle") void loadLuts(); }, [lutStatus, loadLuts]);
   // The desktop app hands a dropped file to the drop zone under the pointer, by its path: the panel is one, so a
   // file dropped on it becomes a pack here and not footage in the project or a file on the next message.
@@ -63,13 +66,25 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
   useEffect(() => {
     let live = true;
     setLoading(true);
+    setReadFailed(false);
     api.transitions().then(res => {
       if (live) { setPacks(res.packs); setLoading(false); }
     }).catch(err => {
-      if (live) { setError(errorMessage(err)); setLoading(false); }
+      if (live) { setError(errorMessage(err)); setReadFailed(true); setLoading(false); }
     });
     return () => { live = false; };
-  }, []);
+  }, [attempt]);
+
+  // A linked project's packs and pictures come from its computer, which has what is imported or deleted here once the two
+  // have synced. They are asked for again then.
+  const there = (kind: SharedLibraryKind, itemId?: string) => !!activeDevice
+    && describeLibrarySync({ devices, kinds: [kind], itemId, peerId: activeDevice })?.state === "synced";
+  const packsThere = there("transition");
+  const packsWereThere = useRef(packsThere);
+  useEffect(() => {
+    if (packsThere && !packsWereThere.current) api.transitions().then(res => setPacks(res.packs), () => {});
+    packsWereThere.current = packsThere;
+  }, [packsThere]);
 
   useEffect(() => {
     panel.current?.focus();
@@ -171,29 +186,36 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
     if (!list.length) return;
     setImporting(true);
     setError("");
-    try {
-      for (const file of list) {
-        if (isLutFileName("path" in file ? file.path : file.name)) {
+    // The files that failed, by what was wrong. A downloaded pack can hold its read-me: the files after it still come in.
+    const failed = new Map<string, string[]>();
+    for (const file of list) {
+      const name = "path" in file ? file.path : file.name;
+      try {
+        if (isLutFileName(name)) {
           await useLutsStore.getState().add(file);
+          checkSync(); // Now, or a quick sync could start and end between two looks.
           if (filter !== "all") setFilter("luts");
           continue;
         }
-        const { pack } = await api.importTransitionPack(file);
+        // Saved on this computer, which shares it: the link to another one only reads its packs.
+        const { pack } = await localApi().importTransitionPack(file);
+        checkSync();
         // Listed as it lands: a file after it that fails leaves this one saved on the engine.
         setPacks(prev => [pack, ...prev.filter(p => p.id !== pack.id)]);
         if (filter !== "all") setFilter("packs");
+      } catch (err) {
+        const why = errorMessage(err);
+        failed.set(why, [...failed.get(why) ?? [], fileBaseName(name)]);
       }
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setImporting(false);
-      if (fileInput.current) fileInput.current.value = "";
     }
+    if (failed.size) setError([...failed].map(([why, names]) => list.length > 1 ? `${names.join(", ")}: ${why}` : why).join(" "));
+    setImporting(false);
+    if (fileInput.current) fileInput.current.value = "";
   }
 
   async function removePack(pack: TransitionPack) {
     setError("");
-    await api.deleteTransitionPack(pack.id);
+    await localApi().deleteTransitionPack(pack.id);
     setPacks(prev => prev.filter(p => p.id !== pack.id));
   }
 
@@ -304,6 +326,7 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
                 <PackTile
                   key={pack.id}
                   pack={pack}
+                  there={there("transition", pack.id)}
                   onPick={() => pickTransition(pack.name, true)}
                   onDelete={() => setRemoving(pack)}
                 />
@@ -312,7 +335,10 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
           </div>
         )}
 
-        {filter === "packs" && !loading && packs.length === 0 && (
+        {filter === "packs" && readFailed && !packs.length && <div className="tx-wait" role="alert">
+          Couldn’t load packs. <button type="button" className="simple-link" onClick={() => { setError(""); setAttempt(n => n + 1); }}>Retry</button>
+        </div>}
+        {filter === "packs" && !loading && !readFailed && packs.length === 0 && (
           <div className="tx-empty">
             <p className="tx-empty-title">No custom packs yet.</p>
             <p className="tx-empty-copy">
@@ -334,6 +360,7 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
                   key={lut.id}
                   lut={lut}
                   frame={frames.look && !brokenFrames ? interactiveFrameUrl(api.frameUrl(frames.look.mediaId, frames.look.t, 320, lut.path)) : undefined}
+                  there={there("lut", lut.id)}
                   onPick={() => pickLut(lut)}
                   onDelete={() => setRemovingLut(lut)}
                 />
@@ -404,13 +431,22 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
   );
 }
 
+/** The address of a picture that failed to load, until the project's computer has the file (`there`). */
+function useMissing(there: boolean) {
+  const [missing, setMissing] = useState<string>();
+  useEffect(() => { if (there) setMissing(undefined); }, [there]);
+  return [missing, setMissing] as const;
+}
+
 /** A saved LUT, on a frame of the project's own footage with the LUT drawn on it. */
-function LutTile({ lut, frame, onPick, onDelete }: { lut: SavedLut; frame?: string; onPick(): void; onDelete(): void }) {
+function LutTile({ lut, frame, there, onPick, onDelete }: { lut: SavedLut; frame?: string; there: boolean; onPick(): void; onDelete(): void }) {
+  const [missing, setMissing] = useMissing(there);
   return (
     <div className="tx-pack-wrap">
       <button type="button" className="tx-tile" data-tx="lut" title={`${lut.name} (${lut.fileName})`} onClick={onPick}>
         <span className="tx-stage tx-stage-pack" aria-hidden="true">
-          {frame ? <img className="tx-video" src={frame} alt="" draggable={false} /> : <span className="tx-fallback tx-fallback-a" />}
+          {frame && frame !== missing ? <img className="tx-video" src={frame} alt="" draggable={false} onError={() => setMissing(frame)} />
+            : <span className="tx-fallback tx-fallback-a" />}
           <span className="tx-mode-badge">LUT</span>
         </span>
         <span className="tx-meta">
@@ -470,15 +506,18 @@ function BuiltinTile({
 
 function PackTile({
   pack,
+  there,
   onPick,
   onDelete,
 }: {
   pack: TransitionPack;
+  there: boolean;
   onPick(): void;
   onDelete(): void;
 }) {
   const video = useRef<HTMLVideoElement>(null);
   const src = api.transitionPackMediaUrl(pack.id);
+  const [missing, setMissing] = useMissing(there);
 
   function start() {
     const el = video.current;
@@ -508,7 +547,7 @@ function PackTile({
         onClick={onPick}
       >
         <span className="tx-stage tx-stage-pack" aria-hidden="true">
-          <video
+          {src !== missing && <video
             ref={video}
             className="tx-video"
             src={src}
@@ -520,7 +559,8 @@ function PackTile({
               const el = e.currentTarget;
               try { el.currentTime = Math.min((el.duration || pack.duration) * 0.45, Math.max(0, (el.duration || pack.duration) - 0.05)); } catch { /* ignore */ }
             }}
-          />
+            onError={() => setMissing(src)}
+          />}
           <span className="tx-mode-badge">{MODE_LABEL[pack.mode]}</span>
         </span>
         <span className="tx-meta">

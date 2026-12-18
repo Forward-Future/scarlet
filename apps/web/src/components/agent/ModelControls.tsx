@@ -48,6 +48,9 @@ export function EffortSlider({ options, value, visualId, onChange }: {
 }) {
   const trackRef = useRef<HTMLDivElement>(null);
   const draggedRef = useRef(false);
+  // A drag outlasts the render it began in, whose handler would drop a return to the first level as no change.
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
   const [dragRatio, setDragRatio] = useState<number | null>(null);
   const activeIndex = options.findIndex(o => o.id === value);
   const visualIndex = activeIndex >= 0 ? activeIndex : options.findIndex(o => o.id === visualId);
@@ -97,7 +100,7 @@ export function EffortSlider({ options, value, visualId, onChange }: {
     const picked = options[Math.round(pos * (options.length - 1))];
     if (picked && picked.id !== lastPicked.current) {
       lastPicked.current = picked.id;
-      onChange(picked.id);
+      onChangeRef.current(picked.id);
     }
   }
 

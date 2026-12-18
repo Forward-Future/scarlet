@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { AgentHost } from "@scarlet/shared";
 import * as client from "../lib/client";
 import { api } from "../lib/client";
@@ -123,6 +123,17 @@ it("refreshes remote models from the remote computer without re-scanning this co
   expect(localScan).not.toHaveBeenCalled();
   expect(read).toHaveBeenCalledTimes(1);
   expect(useHostsStore.getState().hosts).toEqual([readyHost]);
+});
+
+it.each(["this computer", "a linked computer"])("refreshes the plan limits of the computer the project is on: %s", async where => {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  const linked = where === "a linked computer";
+  if (linked) vi.spyOn(client, "activeDevice", "get").mockReturnValue("2f1b15a7-5282-4989-9b16-2fb18f7114c5");
+  const here = vi.spyOn(desktop, "hostRefreshQuota").mockResolvedValue(null as never);
+  const there = vi.spyOn(api, "refreshHostQuota").mockResolvedValue({ ok: true });
+  await useHostsStore.getState().refreshQuota({ force: true });
+  expect([here.mock.calls, there.mock.calls]).toEqual(linked ? [[], [[true]]] : [[[true]], []]);
 });
 
 it("waits for refreshed helper choices and ignores older settings that arrive after the refresh", async () => {

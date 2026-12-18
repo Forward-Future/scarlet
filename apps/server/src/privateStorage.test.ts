@@ -86,3 +86,24 @@ it("only retries Windows owner repair for checked, single-link library entries",
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("repairs the owners in a library of thousands of files", async () => {
+  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  const dir = mkdtempSync(join(tmpdir(), "scarlet-repair-"));
+  try {
+    const file = join(dir, "footage.txt");
+    writeFileSync(file, "fixture");
+    const encoded = Buffer.from(file, "utf16le").toString("base64");
+    const files = Math.ceil(2 ** 20 / encoded.length);
+    const run = vi.mocked(execFileSync);
+    run.mockClear();
+    // Node reads the list from a real process, so its own limit on what one may print applies.
+    run.mockImplementationOnce((_file, _args, options) => actual.execFileSync(process.execPath,
+      ["-e", `process.stdout.write(${JSON.stringify(encoded + "\r\n")}.repeat(${files})); process.exitCode = 86`], options));
+    restrictWindowsAccess(dir, "Directory");
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.lastCall?.[2]?.input).toBe((encoded + "\n").repeat(files));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

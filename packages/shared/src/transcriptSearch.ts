@@ -53,8 +53,9 @@ export const SEARCH_CONTEXT_WORDS_MOST = 30;
 
 /** Case/punctuation-insensitive phrase search over word timings. */
 export function indexTranscriptWords(words: TranscriptWord[]) {
-  const normalized = words.map(w => normalizeTranscriptToken(w.text));
-  return (query: string, contextWords = 6): TranscriptMatch[] => findPhrase(words, normalized, query, contextWords);
+  // A dash can stand between two words as a word of its own. A phrase is said across it.
+  const said = words.map((w, at) => ({ at, text: normalizeTranscriptToken(w.text) })).filter(w => w.text);
+  return (query: string, contextWords = 6): TranscriptMatch[] => findPhrase(words, said, query, contextWords);
 }
 
 export function searchTranscript(words: TranscriptWord[], query: string, contextWords = 6): TranscriptMatch[] {
@@ -75,23 +76,24 @@ function buildTranscriptMatch(words: TranscriptWord[], startIndex: number, lengt
   };
 }
 
-function findPhrase(words: TranscriptWord[], norm: string[], query: string, contextWords: number): TranscriptMatch[] {
+function findPhrase(words: TranscriptWord[], said: { at: number; text: string }[], query: string, contextWords: number): TranscriptMatch[] {
   const q = query
     .split(/\s+/)
     .map(normalizeTranscriptToken)
     .filter(Boolean);
   if (!q.length) return [];
   const out: TranscriptMatch[] = [];
-  for (let i = 0; i + q.length <= norm.length; i++) {
+  for (let i = 0; i + q.length <= said.length; i++) {
     let ok = true;
     for (let j = 0; j < q.length; j++) {
-      if (norm[i + j] !== q[j]) {
+      if (said[i + j]!.text !== q[j]) {
         ok = false;
         break;
       }
     }
     if (!ok) continue;
-    out.push(buildTranscriptMatch(words, i, q.length, contextWords));
+    const first = said[i]!.at;
+    out.push(buildTranscriptMatch(words, first, said[i + q.length - 1]!.at + 1 - first, contextWords));
   }
   return out;
 }

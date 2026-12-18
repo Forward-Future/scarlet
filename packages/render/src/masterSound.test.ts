@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { createProject, emptyTimeline, makeMediaClip, type Effect, type Project, type Timeline } from "@scarlet/timeline";
+import { createProject, emptyTimeline, makeMediaClip, sourceOffsetAt, speedRampSlices, type Effect, type MediaClip, type Project, type Timeline } from "@scarlet/timeline";
 import * as ffmpeg from "./exec.js";
 import { runCapture, resolveFfmpeg, resolveFfprobe } from "./exec.js";
 import { loudnessReady, renderProgramAudio, renderSectionSound, resolveLoudness, SECTION_MIXERS } from "./programAudio.js";
@@ -270,7 +270,7 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     expect(section.length).toBe(2 * SR);
     expect(level(section, SR / 10, SR / 2)).toBeGreaterThan(-10);
     expect(level(section, SR, 2 * SR)).toBeGreaterThan(-35);
-  }, 60_000);
+  });
 
   it("auditions the exact preview samples across a cut with frame rounding and compressor pre-roll, without video", async () => {
     const timeline = withMaster([{ type: "compressor", params: { thresholdDb: -30, ratio: 8, attack: 10, release: 1500 }, enabled: true }]);
@@ -304,7 +304,94 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     const { worst, error } = await compare("compressor", timeline, 3, 5);
     expect(worst).toBeLessThan(0.25);
     expect(error).toBeLessThan(-30);
-  }, 60_000);
+  });
+
+  it("leaves a mix over full scale to the limiter on the whole mix in an export of many clips", async () => {
+    const timeline = withMaster([{ type: "limiter", params: { limitDb: -1 }, enabled: true }]);
+    // The tone reaches 2.4 times full scale. The silent clips make the export join sections mixed on their own.
+    timeline.tracks[1]!.clips = [makeMediaClip("tone", 0, 6, 0, { volume: 3 })];
+    timeline.tracks[0]!.clips = Array.from({ length: 17 }, (_, i) => makeMediaClip("tone", 0, 0.1, i / 4, { volume: 0.000001 }));
+    const { worst, error } = await compare("over-full-scale", timeline, 1, 2);
+    expect(worst).toBeLessThan(0.25);
+    expect(error).toBeLessThan(-30);
+  });
+
+  /** A tone that never changes, long enough for several sections. */
+  async function steadySound(): Promise<Project> {
+    const file = path.join(dir, "steady.wav");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", `aevalsrc='0.5*sin(2*PI*313*t)':s=${SR}:d=40`, file]);
+    return { ...project, media: [{ id: "steady", kind: "audio", name: "steady.wav", path: file, hash: "steady", duration: 40, hasAudio: true }] };
+  }
+  const slowCompressor: Effect = { type: "compressor", params: { thresholdDb: -60, ratio: 1.01, attack: 1, release: 3000 }, enabled: true };
+
+  it.each<[string, Partial<MediaClip>, number, Effect[]?]>([
+    ["at 1.25x", { speed: 1.25 }, 26],
+    ["backwards at 1.25x", { speed: 1.25, reverse: true }, 26],
+    ["through a speed ramp", { speedKeyframes: [{ time: 0, speed: 1, ease: "linear" }, { time: 26, speed: 1.5, ease: "linear" }] }, 26],
+    // The compressor in the last section hears back to the clip's start, and the one in the first only its own part.
+    ["at 1.25x with a slow compressor", { speed: 1.25, effects: [slowCompressor] }, 6],
+    // On the whole mix, it has the last section mixed from the clip's start too.
+    ["at 1.25x under a slow compressor", { speed: 1.25 }, 6, [slowCompressor]],
+  ])("plays sound %s through the player's sections and the export's without a click", async (name, patch, seconds, audioEffects) => {
+    const steady = await steadySound();
+    const timeline: Timeline = { ...emptyTimeline(steady.id), audioEffects };
+    timeline.tracks[1]!.clips = [makeMediaClip("steady", 0.1, 0.1 + seconds * 1.25, 0, patch)];
+    // The tone itself bends by 0.001 at most from one sample to the next, and a click by a tenth or more.
+    const expectSmooth = (s: Float32Array, where: string) => {
+      let bend = 0, at = 0;
+      for (let i = SR / 10; i < (seconds - 0.1) * SR; i++) {
+        const b = Math.abs(s[i + 1]! - 2 * s[i]! + s[i - 1]!);
+        if (b > bend) { bend = b; at = i / SR; }
+      }
+      expect(bend, `${where} at ${at} s`).toBeLessThan(0.01);
+    };
+    const cache = path.join(dir, `cache-${name.replace(/\W+/g, "-")}`);
+    await fs.mkdir(cache);
+    const played = new Float32Array(seconds * SR);
+    for (let start = 0; start < seconds; start += 4) {
+      played.set(await samples(await renderSectionSound(steady, timeline, { start, end: Math.min(seconds, start + 4) }, cache, { mediaRoot: dir })), start * SR);
+    }
+    expectSmooth(played, "player");
+    timeline.tracks[0]!.clips = Array.from({ length: 17 }, (_, i) => makeMediaClip("steady", 0, 0.1, i, { volume: 0.000001 }));
+    expectSmooth(await samples(await renderProgramAudio(steady, timeline, cache, { mediaRoot: dir })), "export");
+  }, 120_000);
+
+  it("makes the last section of a sped-up clip under a slow compressor again, now that the one before it is stretched in blocks", async () => {
+    const steady = await steadySound();
+    const cache = await fs.mkdtemp(path.join(dir, "joined-name-"));
+    const name = async (speed: number) => {
+      const timeline: Timeline = { ...emptyTimeline(steady.id), audioEffects: [slowCompressor] };
+      timeline.tracks[1]!.clips = [makeMediaClip("steady", 0.1, 0.1 + 6 * speed, 0, { speed })];
+      return path.basename(await renderSectionSound(steady, timeline, { start: 4, end: 6 }, cache, { mediaRoot: dir }));
+    };
+    // The names both had before. The compressor hears back to the start of the clip, which is whole in what is mixed.
+    expect(await name(1)).toBe("section-9f9661c83258d2506e95d92685bc3516ba4545343bbf52f89b7e4cff9ab8d62e.m4a");
+    expect(await name(1.25)).not.toBe("section-4097d188bef696f53702d874884926a368ff6987f59cc80bb820307a958cd28c.m4a");
+  });
+
+  it("gives a section of a speed ramp one name only for the same sound, wherever its clip ends", async () => {
+    const steady = await steadySound();
+    const section = async (keys: [time: number, speed: number][], seconds: number, start: number, end: number) => {
+      const ramp = { speed: 1, speedKeyframes: keys.map(([time, speed]) => ({ time, speed, ease: "linear" as const })) };
+      const timeline = emptyTimeline(steady.id);
+      timeline.tracks[1]!.clips = [makeMediaClip("steady", 1, 1 + sourceOffsetAt(ramp, seconds), 0, ramp)];
+      const cache = await fs.mkdtemp(path.join(dir, "ramp-names-"));
+      const file = await renderSectionSound(steady, timeline, { start, end }, cache, { mediaRoot: dir });
+      return { name: path.basename(file), sound: await samples(file), speed: speedRampSlices(ramp, 0, seconds).at(-1)!.speed };
+    };
+    // The speed after the ramp is worked out from the clip's length, and comes out at 1 or a hair to either side of it.
+    const [exact, over, under] = [await section([[0, 1.4], [3, 1]], 14, 8, 12), await section([[0, 1.4], [3, 1]], 15.5, 8, 12), await section([[0, 1.4], [3, 1]], 15.7, 8, 12)];
+    expect(exact!.speed).toBe(1);
+    expect(over!.speed).toBeGreaterThan(1);
+    expect(under!.speed).toBeLessThan(1);
+    for (const other of [over!, under!]) {
+      expect(other.name).toBe(exact!.name);
+      expect(other.sound.reduce((worst, s, i) => Math.max(worst, Math.abs(s - exact!.sound[i]!)), 0)).toBeLessThan(0.001);
+    }
+    // A clip that ends inside its ramp has the ramp's steps counted to its end. This one ends as far on as a section hears.
+    const bend: [number, number][] = [[2, 1], [4, 1.7], [7, 1]];
+    expect((await section(bend, 6.5, 3, 4.5)).name).not.toBe((await section(bend, 15, 3, 4.5)).name);
+  });
 
   it.each(["clip", "track"] as const)("keeps a %s compressor's release across playback and partial export boundaries", async scope => {
     const effects: Effect[] = [{ type: "compressor", params: { thresholdDb: -30, ratio: 8, attack: 10, release: 1500 }, enabled: true }];
@@ -319,7 +406,7 @@ describe("the whole mix's sound effects in the player and in the export", () => 
       mediaRoot: dir, exportRange: { start: 3, end: 5 },
     }));
     expect(level(partial, 0, SR / 50)).toBeCloseTo(level(exported, 3 * SR, 3 * SR + SR / 50), 0);
-  }, 60_000);
+  });
 
   it("carries a clip compressor across an internal export join and trims a partial mix to the requested samples", async () => {
     const timeline = withMaster([{ type: "limiter", params: { limitDb: -1 }, enabled: true }]);
@@ -345,7 +432,7 @@ describe("the whole mix's sound effects in the player and in the export", () => 
       expect(Math.abs(partialLevel - level(excerpt, offset, offset + SR / 50))).toBeLessThan(0.25);
       expect(Math.abs(partialLevel - expected)).toBeLessThan(offset === 0 ? 0.5 : 0.25);
     }
-  }, 60_000);
+  });
 
   it("keeps the previous clip's effect on a standalone range without extending its output", async () => {
     const timeline = withMaster([{ type: "compressor", params: { thresholdDb: -30, ratio: 8, release: 1500 }, enabled: true }]);
@@ -374,7 +461,7 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     expect(error).toBeLessThan(-30);
     // One gain for the whole video: the loud part sits at the target, and the quiet part stays as far below it.
     expect(level(exported, 0.5 * SR, 2.5 * SR) - level(exported, 3.5 * SR, 5.5 * SR)).toBeCloseTo(20 * Math.log10(0.8 / 0.05), 0);
-  }, 60_000);
+  });
 
   it("plays before measurement, then reuses the picture with the exact export gain", async () => {
     const timeline = withMaster([{ type: "loudnorm", params: { i: -25, tp: -1 }, enabled: true }]);
@@ -411,7 +498,7 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     expect(result.rendered).toBe(0);
     expect(level(await samples(review), SR, 2 * SR)).toBeCloseTo(level(first, SR, 2 * SR), 1);
     expect((await fs.readdir(cache)).filter(name => name.includes(".mp4.flac-"))).toHaveLength(2);
-  }, 60_000);
+  });
 
   it("uses only audible preview copies in the section and keeps the original catalog for a retry", async () => {
     const source = project.media[0]!;
@@ -462,7 +549,7 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     expect(await loudnessReady(project, timeline, cache)).toBe(true);
     track.clips = [makeMediaClip("tone", 0, 5, 0, { effects: [effect] })];
     expect(await loudnessReady(project, timeline, cache)).toBe(false);
-  }, 60_000);
+  });
 
   it("resumes a partial cache in clip order and checks nested gains again after a source changes", async () => {
     const cache = path.join(dir, "partial-levels");
@@ -514,6 +601,24 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     } finally { run.mockRestore(); }
   });
 
+  it("plays a video of many clips at the level its finished sections were made at, and measures it again for an export", async () => {
+    const timeline = withMaster([{ type: "loudnorm", params: { i: -14 }, enabled: true }]);
+    timeline.tracks[1]!.clips = Array.from({ length: 17 }, (_, i) => makeMediaClip("tone", 0, 1, i));
+    const kept = { ...project, media: project.media.map(asset => ({ ...asset, hash: "tone" })) };
+    const cache = await fs.mkdtemp(path.join(dir, "kept-level-"));
+    expect(await loudnessReady(kept, timeline, cache)).toBe(false);
+    // The name it had while a peak over full scale was still cut flat before it was measured, which read too low. The tone is at -5.6.
+    await fs.writeFile(path.join(cache, "loudness-9d0b51f3aaedbb50ad151abe6de83e1f3a48dff0e57d055c2c70f2766fb33f33.json"), JSON.stringify({ lufs: -12 }));
+    expect(await loudnessReady(kept, timeline, cache)).toBe(true);
+    const played = await samples(await renderSectionSound(kept, timeline, { start: 4, end: 8 }, cache, { mediaRoot: dir }));
+    const preview = await samples(await renderProgramAudio(kept, timeline, cache, { mediaRoot: dir, exportRange: { start: 4, end: 8 } }));
+    expect(level(preview, SR, 3 * SR) - level(played, SR, 3 * SR)).toBeCloseTo(0, 0);
+    const exported = await samples(await renderProgramAudio(kept, timeline, cache, { mediaRoot: dir, quality: "delivery" }));
+    expect(level(played, SR, 3 * SR) - level(exported, 5 * SR, 7 * SR)).toBeCloseTo(12 - 5.6, 0);
+    // The export's own level doesn't take its place.
+    expect((await resolveLoudness(kept, timeline, cache, { mediaRoot: dir })).audioEffects![0]!.params.measured).toBe(-12);
+  });
+
   it("keeps the whole length of a long video's sound with its loudness set", async () => {
     // Seventeen clips: the program is mixed in sections and joined before the effects on the whole mix.
     const timeline = emptyTimeline(project.id);
@@ -522,7 +627,7 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     await fs.mkdir(cache, { recursive: true });
     const file = await renderProgramAudio(project, { ...timeline, audioEffects: [{ type: "loudnorm", params: {}, enabled: true }] }, cache, { mediaRoot: dir });
     expect((await samples(file)).length / SR).toBeCloseTo(5.1, 1);
-  }, 60_000);
+  });
 
   it("measures track-level loudnorm once across the track without master audioEffects", async () => {
     const timeline = emptyTimeline(project.id);
@@ -542,7 +647,7 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     await fs.mkdir(cache, { recursive: true });
     const quiet = await samples(await renderProgramAudio(project, lowered, cache, { mediaRoot: dir }));
     expect(level(exported, 0.5 * SR, 2.5 * SR) - level(quiet, 0.5 * SR, 2.5 * SR)).toBeCloseTo(12, 0);
-  }, 60_000);
+  });
 
   it("measures clip-level loudnorm across the full clip even when playback slices its quiet half", async () => {
     const timeline = emptyTimeline(project.id);
@@ -553,7 +658,32 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     expect(worst).toBeLessThan(0.25);
     expect(error).toBeLessThan(-30);
     expect(level(exported, 0.5 * SR, 2.5 * SR) - level(exported, 3.5 * SR, 5.5 * SR)).toBeCloseTo(20 * Math.log10(0.8 / 0.05), 0);
-  }, 60_000);
+  });
+
+  it("levels a piece shorter than the loudness meter's window as the pieces around it", async () => {
+    const effects: Effect[] = [{ type: "loudnorm", params: { i: -20 }, enabled: true }];
+    const timeline = emptyTimeline(project.id);
+    timeline.tracks[1]!.clips = [makeMediaClip("tone", 3, 5, 0, { effects }), makeMediaClip("tone", 5, 5.3, 2, { effects }),
+      makeMediaClip("tone", 3, 5, 2.3, { effects })];
+    const { worst, exported } = await compare("short-piece", timeline, 0, 4);
+    expect(worst).toBeLessThan(0.25);
+    expect(level(exported, 2.125 * SR, 2.25 * SR) - level(exported, SR, 1.5 * SR)).toBeCloseTo(0, 0);
+  });
+
+  it("leaves a sliver of the room between levelled pieces as quiet beside them as it was recorded", async () => {
+    const file = path.join(dir, "speech-and-room.wav");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i",
+      `aevalsrc='if(between(t,3,4.5),0.001,0.15)*sin(2*PI*300*t)':s=${SR}:d=8`, file]);
+    const spoken: Project = { ...project, media: [{ id: "spoken", kind: "audio", name: "speech.wav", path: file, duration: 8, hasAudio: true }] };
+    const effects: Effect[] = [{ type: "loudnorm", params: { i: -14 }, enabled: true }];
+    const timeline = emptyTimeline(spoken.id);
+    timeline.tracks[1]!.clips = [makeMediaClip("spoken", 1, 3, 0, { effects }), makeMediaClip("spoken", 3.6, 3.9, 2, { effects }),
+      makeMediaClip("spoken", 5, 7, 2.3, { effects })];
+    const cache = await fs.mkdtemp(path.join(dir, "room-sliver-"));
+    const exported = await samples(await renderProgramAudio(spoken, timeline, cache, { mediaRoot: dir }));
+    // 43.5 dB apart in the recording. The sliver is measured with 3 s of it, and half of those are the pause.
+    expect(level(exported, SR, 1.5 * SR) - level(exported, 2.0625 * SR, 2.25 * SR)).toBeGreaterThan(41);
+  });
 
   it("hands off a continuous 24-bit WAV with the same master loudness as a video with many cuts", async () => {
     const timeline = withMaster([
@@ -574,7 +704,7 @@ describe("the whole mix's sound effects in the player and in the export", () => 
       const a = Math.round(start * SR), b = a + SR / 5;
       expect(Math.abs(level(pcm, a, b) - level(aac, a, b))).toBeLessThan(0.25);
     }
-  }, 60_000);
+  });
 
   it("does not blast quiet crossfade slivers at jump-cut segment boundaries with track loudnorm", async () => {
     // Each 1 s clip has -60 dB room-tone noise on its first/last 0.12 s and a -16 dB speech-level tone in the middle.
@@ -624,7 +754,7 @@ describe("the whole mix's sound effects in the player and in the export", () => 
       if (level(span, i, i + win) > -50) worst = Math.max(worst, Math.abs(level(section, i, i + win) - level(span, i, i + win)));
     }
     expect(worst).toBeLessThan(0.25);
-  }, 60_000);
+  });
 
   it("resolves track loudnorm before master loudnorm so playback and export agree", async () => {
     const timeline = emptyTimeline(project.id);
@@ -635,7 +765,7 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     expect(worst).toBeLessThan(0.25);
     expect(error).toBeLessThan(-30);
     expect(level(exported, 0.5 * SR, 2.5 * SR) - level(exported, 3.5 * SR, 5.5 * SR)).toBeCloseTo(20 * Math.log10(0.8 / 0.05), 0);
-  }, 60_000);
+  });
 
   it("applies standalone highpass, lowpass, and compressor attackMs/releaseMs without unknown-effect warnings", async () => {
     // Low 40 Hz rumble mixed with 440 Hz tone; highpass=80 Hz removes the rumble while keeping 440 Hz.
@@ -659,7 +789,7 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     const orig = await samples(rumble);
     // 2-pole Butterworth highpass at 80 Hz attenuates 40 Hz by ~12 dB.
     expect(level(orig, SR / 4, SR) - level(filtered, SR / 4, SR)).toBeGreaterThan(10);
-  }, 30_000);
+  });
 
   it("estimates track-level loudnorm before background measurement so temporary playback stays at target loudness", async () => {
     const timeline = emptyTimeline(project.id);
@@ -684,7 +814,7 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     expect(await loudnessReady(project, timeline, cache)).toBe(true);
     const measured = await samples(await renderSectionSound(project, timeline, { start: 12, end: 15 }, cache, { mediaRoot: dir, temporaryLevels: false }));
     expect(Math.abs(level(measured, SR / 2, 2.5 * SR) - level(lateTemp, SR / 2, 2.5 * SR))).toBeLessThan(1);
-  }, 60_000);
+  });
 
   it("estimates narrowed clip-level loudnorm during temporary playback without measuring un-narrowed clips", async () => {
     const timeline = emptyTimeline(project.id);
@@ -700,5 +830,5 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     const narrowed = await resolveLoudness(project, timeline, cache, { mediaRoot: dir, temporaryLevels: true }, { start: 0, end: 2 });
     const narrowedMeasured = narrowed.tracks[1]!.clips[0]?.kind === "media" ? narrowed.tracks[1]!.clips[0].effects[0]?.params.measured : undefined;
     expect(narrowedMeasured).toBeGreaterThan(-70);
-  }, 60_000);
+  });
 });

@@ -168,6 +168,9 @@ it("dismisses a suggestion before closing the conversation and accepts a new one
   expect(document.activeElement).toBe(field());
   expect(field()?.placeholder).not.toBe(suggestion);
   expect(await press("Tab")).toBe(false);
+  // Esc that only puts away an input method's suggestions leaves the conversation open.
+  await press("Escape", { keyCode: 229 });
+  expect(close).not.toHaveBeenCalled();
   await press("Escape");
   expect(close).toHaveBeenCalledOnce();
   await act(() => root.render(null));

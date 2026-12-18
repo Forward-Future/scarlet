@@ -2,8 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import type { Engine } from "../src/engine.ts";
 import { appSupportDir, REPO_ROOT } from "../src/paths.ts";
-import { assemblyOps, checkLibraryDir, findRecording, recordings } from "../src/store.ts";
+import { assemblyOps, checkLibraryDir, findRecording, recordings, waitForTranscripts } from "../src/store.ts";
 
 const made: string[] = [];
 afterEach(() => { for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -55,5 +56,19 @@ describe("eval video store", () => {
     expect(both.ops[0]).toMatchObject({ trackId: "v1", clip: { mediaId: "med_scr", volume: 0 } });
     expect(both.ops[2]).toMatchObject({ trackId: "v2", clip: { mediaId: "med_cam", volume: 1, transform: { scale: 0.25 } } });
     expect(() => assemblyOps([screen])).toThrow(/needs a camera/);
+  });
+
+  it("waits for the words of a recording with sound, and not of a silent one, which nothing transcribes", async () => {
+    const projects = [{ projectId: "prj", media: [{ id: "med_cam", name: "raw camera.mp4", role: "camera" as const }, { id: "med_scr", name: "raw screen.mp4", role: "screen" as const }] }];
+    const engine = (screen: { status: string; hasAudio?: boolean }) => ({
+      media: async () => [{ id: "med_cam", status: "ready", hasAudio: true }, { id: "med_scr", ...screen }],
+      tasks: async () => [{ kind: "transcribe", state: "done", context: { mediaId: "med_cam" } }],
+      transcript: async (id: string) => id === "med_cam" ? { segments: [] } : undefined,
+    }) as unknown as Engine;
+    // No time left: a wait that would go on throws at once.
+    const wait = (screen: Parameters<typeof engine>[0]) => waitForTranscripts(engine(screen), projects, -1);
+    expect(await wait({ status: "ready", hasAudio: false })).toEqual(["raw screen.mp4"]);
+    await expect(wait({ status: "ready", hasAudio: true })).rejects.toThrow("still running");
+    await expect(wait({ status: "ingesting" })).rejects.toThrow("still running");
   });
 });

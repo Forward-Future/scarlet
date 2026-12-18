@@ -1,5 +1,5 @@
 import { canHear, heldForFiles, isAsideTask, mapSpotAcrossTimelines, modelInputModalities, PROJECT_EDIT_TASK_KINDS, queueBlocker, SIDE_CHECK_KINDS, supportedOptions, taskCapabilities, type AgentHost, type QueueChange, type Task, type TaskKind } from "@scarlet/shared";
-import { filesOnTheWay } from "./filesOnTheWay.js";
+import { awaitingVideoFormat, filesOnTheWay, matchArrivedFormat } from "./filesOnTheWay.js";
 import type { Change, Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
@@ -8,6 +8,7 @@ import { logId, since, throttledLog } from "../logText.js";
 import { startLayerChecks } from "./layerCheck.js";
 import { effectiveRenderLimits } from "./machine.js";
 import { hostsWithOnline } from "./modelValidation.js";
+import { beingCopied } from "./storage.js";
 import { appendTaskEvent, editsDialogue, FINISHED_TASK, pausedWork, saveTask } from "./tasks.js";
 
 const queueLogs = new WeakMap<Ctx, ReturnType<typeof throttledLog>>();
@@ -35,9 +36,14 @@ function claimTuning(ctx: Ctx, host: AgentHost, task: Task): Tuning | undefined 
     return (!effort || !!options?.efforts.some(o => o.id === effort)) && (!serviceTier || !!options?.speeds.some(o => o.id === serviceTier));
   };
   if (offers(host)) return {};
-  const options = usableAgent(host, task)?.options;
-  if (!options || hostsWithOnline(ctx).some(h => h.online && h.id !== host.id && offers(h))) return undefined;
-  const tuning = supportedOptions([options], effort, serviceTier);
+  if (hostsWithOnline(ctx).some(h => h.online && h.id !== host.id && offers(h))) return undefined;
+  const usable = usableAgent(host, task);
+  if (!usable) return undefined;
+  // No list at all is one that couldn't be read, as when Scarlet starts on a busy computer. It says nothing about the
+  // model, so the request runs as it was sent, as one without an effort or speed does.
+  if (!usable.agent.models && !usable.agent.modelOptions) return {};
+  if (!usable.options) return undefined;
+  const tuning = supportedOptions([usable.options], effort, serviceTier);
   return { ...tuning, ...(serviceTier && !tuning.serviceTier && { fast: undefined }) };
 }
 
@@ -189,6 +195,11 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
       logBlocked(row, "learning_check_running");
       continue;
     }
+    // One that waits holds up no backup or move, and what it writes would spoil the one under way: it starts after that.
+    if (row.kind === "learning_check" && beingCopied(ctx, row.project_id)) {
+      logBlocked(row, "project_copy");
+      continue;
+    }
     // A host that can't run the request never reads the project's queue for it.
     const task = ctx.repos.tasks.parse(row.json);
     // A signed-in provider here has first refusal, even if another computer asks first.
@@ -220,6 +231,8 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
         if (blocker.reason !== "review") takingTurns.add(queue);
         continue;
       }
+      // Files it doesn't wait for are still on their way: it works in the format of the videos that are in.
+      if (awaitingVideoFormat(ctx, row.project_id)) matchArrivedFormat(ctx, row.project_id);
     }
     const createdAt = task.createdAt ?? row.created_at;
     const seenAt = now();

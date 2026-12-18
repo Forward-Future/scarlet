@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 from compare import encoded, private_path, sha
-from prepare_take_pairs import check_distinct_recordings
+from prepare_take_pairs import check_distinct_recordings, token
 from score_audio_reference import occurrence_evidence, validated_transcript_stream
 from take_listening import write_new
 
@@ -26,10 +26,6 @@ def occurrence_state(evidence, length, *, strict):
 
 PERFORMANCES = {("kept", "cut"): "first", ("cut", "kept"): "second",
                 ("kept", "kept"): "both", ("cut", "cut"): "neither"}
-
-
-def token(text):
-    return "".join(ch for ch in text.lower() if ch.isalnum())
 
 
 def label_trial(trial, words, kept, cut, *, complete_map):

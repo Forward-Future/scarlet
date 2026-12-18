@@ -156,25 +156,27 @@ export function MicButton({
       heldRef.current = true;
       onStart?.();
       void rec.start(() => heldRef.current && useUiStore.getState().voiceHold);
-    } else if ((!hold || !followHold || disabled) && heldRef.current) {
+    } else if ((!hold || !followHold) && heldRef.current) {
+      // Letting go ends a hold. The button going off doesn't, as when the model drops out: what is being said still counts.
       heldRef.current = false;
-      rec.stop(!followHold || disabled);
+      rec.stop(!followHold);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [covered, hold, followHold, disabled]);
 
   useEffect(() => {
-    const cancelHold = () => {
+    // The key-up goes to whatever took over the window, so leaving lets go of the key: what was said stays for review.
+    const endHold = () => {
       if (!heldRef.current) return;
       heldRef.current = false;
-      stop(true);
+      stop();
       useUiStore.getState().setVoiceHold(false);
     };
-    const onVisibility = () => { if (document.hidden) cancelHold(); };
-    window.addEventListener("blur", cancelHold);
+    const onVisibility = () => { if (document.hidden) endHold(); };
+    window.addEventListener("blur", endHold);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      window.removeEventListener("blur", cancelHold);
+      window.removeEventListener("blur", endHold);
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [stop]);

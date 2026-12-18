@@ -275,6 +275,54 @@ function readUnplayed(before: Timeline, after: Timeline, fps: number): TimeRange
 }
 
 /**
+ * What an earlier version, `was`, plays between the two shots that meet at `join` on `head`: each stretch of `footage`, a
+ * passage of `original`, with where it starts on `was` (`from`). Only between them, since an opening can play the same words
+ * as the passage a cut took out. `other` says that something `original` doesn't play was between them too.
+ */
+export function playedAtJoin(head: Timeline, join: number, was: Timeline, original: Timeline, footage: TimeRange, fps = 30):
+  { stretches: Array<TimeRange & { from: number }>; other: boolean } {
+  const halfFrame = 0.5 / fps;
+  const straight = (tl: Timeline): Timeline => ({ ...tl, tracks: straightenJoinFades(tl, fps) });
+  const meets = (t: number) => Math.abs(t - join) <= halfFrame;
+  // The shots at the join and the tracks they are on: a screen recording can play straight through it.
+  const beside = { ...head, tracks: straightenJoinFades(head, fps).map(track => ({ ...track,
+    clips: track.clips.filter(c => c.kind === "media" && (meets(c.timelineIn) || meets(clipEnd(c)))) })).filter(track => track.clips.length) };
+  const shots = beside.tracks.flatMap(track => track.clips), on = new Set(beside.tracks.map(track => track.id));
+  const ends = shots.map(clipEnd).filter(meets), starts = shots.map(c => c.timelineIn).filter(meets);
+  const earlier = straight(was), total = timelineDuration(earlier), there = makeTimeMap(beside, earlier, fps);
+  const before = ends.length ? there(Math.min(...ends, ...starts), "left") : 0;
+  const after = starts.length ? there(Math.max(...ends, ...starts), "right") : total;
+  // Where one of them came in later, what was between them can be anywhere.
+  const known = before !== null && after !== null && after > before - halfFrame;
+  const [first, last] = known ? [before, after] : [0, total];
+  const stretches: Array<TimeRange & { from: number }> = [];
+  let other = false;
+  if (last - first <= halfFrame) return { stretches, other };
+  const same = { ...earlier, tracks: earlier.tracks.filter(track => on.has(track.id)) }, whole = straight(original);
+  const back = makeTimeMap(same, whole, fps);
+  const recorded = (tl: Timeline, t: number) =>
+    tl.tracks.some(track => track.clips.some(c => c.kind === "media" && c.enabled !== false && c.timelineIn < t && clipEnd(c) > t));
+  const inside = same.tracks.flatMap(track => track.clips.flatMap(c => c.kind === "media" ? [c.timelineIn, clipEnd(c)] : []))
+    .filter(t => t > first && t < last);
+  const edges = [first, ...inside.sort((a, b) => a - b), last];
+  for (const [i, edge] of edges.slice(0, -1).entries()) {
+    const length = edges[i + 1]! - edge;
+    if (length <= halfFrame) continue;
+    const a = back(edge, "right"), b = back(edge + length, "left");
+    // A map runs straight on over a stretch with no recording in it, such as a plain colour put in since.
+    if (a === null || b === null || Math.abs(b - a - length) > 1 / fps || recorded(same, edge + length / 2) !== recorded(whole, a + length / 2)) {
+      other ||= known;
+      continue;
+    }
+    const start = Math.max(a, footage.start), end = Math.min(b, footage.end), from = edge + start - a, prior = stretches.at(-1);
+    if (end - start <= halfFrame) continue;
+    if (prior && Math.abs(prior.end - start) <= halfFrame && Math.abs(prior.from + start - prior.start - from) <= halfFrame) prior.end = end;
+    else stretches.push({ start, end, from });
+  }
+  return { stretches, other };
+}
+
+/**
  * Each stretch of `before` that `after` no longer plays, in `before`'s clock, with the time on `after` where its two
  * sides now join. It reads the two versions alone, for a change that saved the video and not the steps that made it.
  * Read the other way round, it is the footage `after` put back.
@@ -382,6 +430,7 @@ function indexPlayed(a: Timeline) {
   return {
     sync: pictureSyncOffsets(a),
     at: clips.map(list => intervalCandidates(list, x => x.clip.timelineIn - REBASE_EPS, x => clipEnd(x.clip) + REBASE_EPS)),
+    own: clips.map(list => new Map(list.map(x => [x.clip.id, x.clip]))),
     starts: all.map(x => x.clip.timelineIn).sort((x, y) => x - y),
     ends: all.map(x => clipEnd(x.clip)).sort((x, y) => x - y),
   };
@@ -414,6 +463,13 @@ function playedFrom(a: Timeline) {
       }
       return playing;
     }),
+    /** The footage a clip plays, by its name, on the clock of its sound. */
+    footage: (k: number, id: string) => {
+      const { sync, own } = index();
+      const clip = own[k]!.get(id);
+      const off = clip && k === 0 ? sync.get(clip) ?? 0 : 0;
+      return clip && { mediaId: clip.mediaId, start: clip.sourceIn - off, end: clip.sourceOut - off };
+    },
     /** The last clip end by `t`, and the next clip start from it. */
     around: (t: number) => once(known?.edges, t, (): Edges => {
       const { starts, ends } = index();
@@ -438,6 +494,11 @@ export function sourceTimeMap(a: Timeline, b: Timeline, fps: number): TimeMap {
   const halfFrame = 0.5 / fps;
   const from = playedFrom(a);
   const { sync: syncB, clips: toClips } = playedAt(b, fps);
+  /** Whether a clip both versions have played this footage on `a` itself: a shot or a sound used twice isn't where its other use went. */
+  const claimed = (k: number, x: MediaClip, y: MediaClip, s: number) => {
+    const was = y.id === x.id ? undefined : from.footage(k, y.id);
+    return was?.mediaId === y.mediaId && s > was.start && s < was.end;
+  };
 
   const find = ({ k, x, s }: Playing, t: number, side: Side): number | null => {
     let best: { score: number[]; t: number } | null = null;
@@ -461,6 +522,10 @@ export function sourceTimeMap(a: Timeline, b: Timeline, fps: number): TimeMap {
       // On a reversed shot the footage to the right runs toward earlier source times.
       const towardLaterSource = x.clip.reverse ? side === "left" : side === "right";
       if (towardLaterSource ? s >= yOut - REBASE_EPS : s <= yIn + REBASE_EPS) continue;
+      // Both at the moment itself and half a frame to that side: edges can be that far off, and between frames the next
+      // piece can be that close.
+      const to = towardLaterSource ? 1 : -1;
+      if (claimed(k, x.clip, y.clip, s + to * REBASE_EPS) && claimed(k, x.clip, y.clip, s + to * halfFrame)) continue;
       const at = sourceToTimeline(y.clip, Math.min(Math.max(s + off, y.clip.sourceIn), y.clip.sourceOut));
       const inside = s > yIn + REBASE_EPS && s < yOut - REBASE_EPS ? 0 : 1;
       const score = [y.clip.id === x.clip.id ? 0 : 1, y.track.id === x.track.id ? 0 : 1, inside, Math.abs(at - t)];

@@ -4,7 +4,9 @@ import { emptyTimeline, makeMediaClip } from "./builders.js";
 import { clipEnd, sourceAt, timelineDuration } from "./time.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import type { Clip, Timeline } from "./timelineSchema.js";
-import { audioCrossfadeOps, crossfadeJoins, replayJoinFades, rippleJoins } from "./joinCrossfade.js";
+import { audioCrossfadeOps, crossfadeJoins, followJoinFades, replayJoinFades, rippleJoins } from "./joinCrossfade.js";
+import { planApply } from "./rebase.js";
+import { changedSpots } from "./changedSpots.js";
 
 const EPS = 1e-6;
 
@@ -317,4 +319,22 @@ it.each(["video", "audio"] as const)("preserves source sync through reversed and
   expect(sound.timelineIn).toBeCloseTo(0.96, 9);
   expect(clipEnd(sound)).toBeCloseTo(2.04, 9);
   for (const at of [1, 1.25, 1.7, 2]) expect(sourceAt(sound, at)).toBeCloseTo(sourceAt(b, at), 9);
+});
+
+it.each([[[0], [10]], [[1], [40]], [[0, 1], [10, 38]]])("moves the crossfades of the cuts that went in, %j, with them", (spots, onItsOwn) => {
+  const from = emptyTimeline("project");
+  from.tracks[0]!.clips = [makeMediaClip("camera", 0, 60, 0)];
+  const ops = [{ op: "rippleDelete" as const, start: 40, end: 41 }, { op: "rippleDelete" as const, start: 10, end: 12 }];
+  const to = applyOps(from, ops), changeRanges = changedSpots(from, to, { fps: 30 }).map(s => s.before);
+  expect(changeRanges).toHaveLength(2);
+  const fades = [{ at: 10, trackId: "v1" }, { at: 38, trackId: "v1", duration: 0.1 }];
+  // On the video they were made on, and on one that was cut by 5 s between them since.
+  for (const [head, moved] of [[from, 0], [applyOps(from, [{ op: "rippleDelete", start: 20, end: 25 }]), 5]] as const) {
+    const placed: Parameters<typeof planApply>[2] = [];
+    const plan = planApply({ from, to, head, ops, spots, changeRanges, fps: 30 }, [1, 0], placed);
+    if (moved || spots.length === 1) expect(plan.kind).toBe(spots.length === 1 ? "partial" : "rebased");
+    else { expect(plan.kind).toBe("fast-forward"); continue; }
+    expect(followJoinFades(fades, ops, placed, i => spots.includes(1 - i))).toEqual(
+      fades.filter((_, i) => spots.includes(i)).map((f, i) => ({ ...f, at: onItsOwn[i]! - (onItsOwn[i]! > 20 ? moved : 0) })));
+  }
 });

@@ -12,6 +12,7 @@ import {
   editVersion,
   filterBranchReview,
   finishReview,
+  heldForFiles,
   IN_PROGRESS_STATES,
   isAddRequest,
   isHandOff,
@@ -34,6 +35,7 @@ import {
   type EditActionRequest,
   type EditActionResponse,
   type EditRef,
+  type FilesOnTheWay,
   type Task,
   type TaskAttempt,
   type Thread,
@@ -50,8 +52,9 @@ import {
 import { mergeRanges, type Change, type MediaAsset, type Note, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
-import { requireProjectEditAttempt } from "./taskAttempt.js";
+import { requireDecisionAttempt } from "./taskAttempt.js";
 import { listBranches, resolveBranchHeader } from "./branches.js";
+import { filesOnTheWay } from "./filesOnTheWay.js";
 import {
   approveChange,
   keepEdits,
@@ -185,7 +188,9 @@ function* branchSteps(
   const projectedRows = opts.countsOnly && headTl && scoped.changes.length
     ? yield* summaryProjection(ctx, snap, headTl, fps, scoped.changes, threads)
     : undefined;
-  const nextQueuedId = opts.countsOnly ? undefined : queueOrder(scoped.tasks, scoped.changes)[0]?.id;
+  // As the window names it: nothing starts next while editing is paused or that request is on hold.
+  const next = opts.countsOnly || project.editingPaused ? undefined : queueOrder(scoped.tasks, scoped.changes, mapSpotAcrossTimelines(readVersion, fps))[0];
+  const nextQueuedId = next?.heldAfterFailures ? undefined : next?.id;
   const changesById = new Map(scoped.changes.map(c => [c.id, c]));
   const counts = emptyCounts();
   const items: WorkspaceEditItem[] = [];
@@ -203,9 +208,11 @@ function* branchSteps(
   };
 
   for (const thread of threads) {
+    // The requests whose question is on the row of the edit or call it is about.
+    const askedOnRow = new Set<string>();
+
     // 1. Open dialogue pass (staged calls)
     const pass = thread.changes.findLast(c => openDialogueReview(c, scoped.tasks));
-    let passQuestionAttached = false;
     if (pass) {
       const cuts = mergeRanges((pass.cutReasons ?? []).map(({ start, end }) => ({ start, end })));
       const over = passRunOver(pass, scoped.changes, scoped.tasks);
@@ -235,7 +242,7 @@ function* branchSteps(
           if (pending.state === "waiting_for_user") {
             section = "needs_review";
             status = "needs_answer";
-            if (pending.id === thread.question?.id) passQuestionAttached = true;
+            askedOnRow.add(pending.id);
           } else if (pending.state === "queued") {
             section = "working";
             status = pending.id === nextQueuedId ? "up_next" : "queued";
@@ -319,7 +326,6 @@ function* branchSteps(
     }
 
     // 3. Applied & rejected edits on the working cut
-    let editQuestionAttached = false;
     const hasApplied = thread.changes.some(c => c.state === "approved") || Boolean(thread.flagged?.length);
     if (hasApplied) {
       let edits: ThreadEdit[];
@@ -374,7 +380,7 @@ function* branchSteps(
           if (pendingTask.state === "waiting_for_user") {
             section = "needs_review";
             status = "needs_answer";
-            if (pendingTask.id === thread.question?.id) editQuestionAttached = true;
+            askedOnRow.add(pendingTask.id);
           } else if (pendingTask.state === "queued") {
             section = "working";
             status = pendingTask.id === nextQueuedId ? "up_next" : "queued";
@@ -441,22 +447,23 @@ function* branchSteps(
       }
     }
 
-    // 4. Whole-video waiting question (not already attached to a specific edit or staged call)
-    if (thread.question && !passQuestionAttached && !editQuestionAttached) {
+    // 4. Whole-video waiting questions (not already attached to a specific edit or staged call)
+    for (const task of thread.tasks) {
+      if (task.state !== "waiting_for_user" || !task.question || askedOnRow.has(task.id)) continue;
       emit({
         section: "needs_review",
         itemType: "question",
         branch: branchInfo.name,
         threadId: thread.id,
         threadTitle: thread.title,
-        taskId: thread.question.id,
+        taskId: task.id,
         label: thread.title,
         kind: "question",
-        ...(thread.question.context.time !== undefined && { at: thread.question.context.time }),
+        ...(task.context.time !== undefined && { at: task.context.time }),
         status: "needs_answer",
-        question: thread.question.question ?? undefined,
-        ...(thread.question.questionChoices?.length && { questionChoices: thread.question.questionChoices }),
-        createdAt: thread.question.createdAt,
+        question: task.question,
+        ...(task.questionChoices?.length && { questionChoices: task.questionChoices }),
+        createdAt: task.createdAt,
         updatedAt: thread.updatedAt,
       });
     }
@@ -493,6 +500,7 @@ function buildTaskItems(
   tasks: readonly Task[],
   changes: readonly Change[],
   editingPaused: boolean,
+  files: readonly FilesOnTheWay[],
 ): WorkspaceTaskItem[] {
   const mapSpot = mapSpotAcrossTimelines(snap.readVersion, snap.project.settings.fps);
   const waits = queueWaits(tasks, changes, mapSpot);
@@ -522,12 +530,18 @@ function buildTaskItems(
       } else if (wait?.kind === "review") {
         waitReason = "review";
         waitDetail = `Waiting for dialogue-pass calls on change ${wait.change.id}.`;
+      } else if (t.retryAfter && Date.parse(t.retryAfter) > Date.now()) {
+        waitReason = "reconnecting";
+        waitDetail = `The connection to its model dropped. Scarlet tries again at ${t.retryAfter}.`;
+      } else if (heldForFiles(t, files).length) {
+        waitReason = "files";
+        waitDetail = "Waiting for the files the editor chose to arrive.";
       }
     } else if (taskNeedsTranscripts(t)) {
       waitReason = "needs_transcripts";
       waitDetail = `Waiting for transcripts of ${t.needsTranscripts!.length} file(s).`;
     }
-    const canStartNow = t.state === "queued" && !t.heldAfterFailures && wait?.kind === "review" && !t.startsBeforeCalls;
+    const canStartNow = waitReason === "files" || (t.state === "queued" && !t.heldAfterFailures && wait?.kind === "review" && !t.startsBeforeCalls);
     const target = (t.context.changeId || t.context.editIndex !== undefined || t.context.cutIndex !== undefined || t.context.time !== undefined || t.context.mediaId)
       ? {
           ...(t.context.changeId && { changeId: t.context.changeId }),
@@ -774,6 +788,7 @@ export function* workspaceStateSteps(
   let tasksOut: WorkspaceTaskItem[] | undefined;
   let handOffsOut: WorkspaceTaskItem[] | undefined;
   if (!opts.summaryOnly && (include.has("tasks") || include.has("handOffs"))) {
+    const files = filesOnTheWay(ctx, projectId);
     const visibleMainTasks = snap.allTasks.filter(
       t => !["skill_edit", "style_guide_edit", "learn_from_video", "learning_check", "area_check", "listen_check", "image_generate", "instruction_check", "watch_review_check", "layer_check", "batch_summary", "hand_off", "broll_make"].includes(t.kind),
     );
@@ -781,7 +796,7 @@ export function* workspaceStateSteps(
       ? visibleMainTasks
       : visibleMainTasks.filter(t => t.kind === "transcribe" || (t.context.branch ?? "main") === requestedBranch);
     if (include.has("tasks")) {
-      let built = buildTaskItems(snap, branchFilteredTasks, snap.allChanges, Boolean(snap.project.editingPaused));
+      let built = buildTaskItems(snap, branchFilteredTasks, snap.allChanges, Boolean(snap.project.editingPaused), files);
       if (opts.taskState) {
         built = built.filter(t => t.state === opts.taskState);
       }
@@ -793,7 +808,7 @@ export function* workspaceStateSteps(
       const filteredHelpers = allMixes
         ? sideHelpers
         : sideHelpers.filter(t => (t.context.branch ?? "main") === requestedBranch);
-      let builtHelpers = buildTaskItems(snap, filteredHelpers, snap.allChanges, Boolean(snap.project.editingPaused));
+      let builtHelpers = buildTaskItems(snap, filteredHelpers, snap.allChanges, Boolean(snap.project.editingPaused), files);
       if (opts.taskState) {
         builtHelpers = builtHelpers.filter(t => t.state === opts.taskState);
       }
@@ -861,7 +876,7 @@ export async function performEditAction(
     await withSpotCapability(ctx, change);
   }
   return ctx.db.transaction(() => {
-    requireProjectEditAttempt(ctx, opts.attempt, projectId);
+    requireDecisionAttempt(ctx, opts.attempt, projectId);
     return applyEditAction(ctx, user, projectId, body, opts.callerBranch);
   }, "immediate")();
 }

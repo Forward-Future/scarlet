@@ -126,6 +126,8 @@ export function restrictWindowsAccess(path: string, kind: "File" | "Directory", 
       execFileSync(shell.executable, ["-NoProfile", "-NonInteractive", "-Command", command], {
         env: { ...shell.env, SCARLET_PRIVATE_PATH: path, SCARLET_REFUSE_DACL_CHANGE: refuseChange ?? "", SCARLET_REPAIR_OWNERS: input ? "1" : "" },
         windowsHide: true, stdio: "pipe", input,
+        // The first pass names every file to repair. A large library's list is longer than the 1 MB Node reads by default.
+        maxBuffer: Infinity,
       });
       return;
     } catch (error) {

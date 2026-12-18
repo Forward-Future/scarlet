@@ -65,8 +65,9 @@ Every entry reported from 2026-11-21 names its `class`: the family and its count
 that lets most of the family through, not just the one the reported spot went through, and fix a finder the engine
 and the evals share (`findRestarts`) in both, or say why not. `ledger.ts check` prints every family's rate in his edits
 now beside the last recorded run and each entry's count when it was reported, and `--record` keeps it on the
-scoreboard: a family whose rate never falls after fixes to it is being fixed one spot at a time. A kind of mistake that
-keeps coming back as `none` is a sweep to write.
+scoreboard: a family whose rate never falls after fixes to it is being fixed one spot at a time. Counts made before
+2026-12-17 took in projects in the trash and left out a passage's second playing, so judge a family from the first
+count recorded after that. A kind of mistake that keeps coming back as `none` is a sweep to write.
 
 Run the new entry on the current code before you fix anything: it should fail. An entry that passes on the code that
 made the mistake doesn't check it.
@@ -124,7 +125,7 @@ behind high editorial averages).
 | Cut count | Editorial match | as many cuts as the editor made |
 | Space at a cut | Editorial match | at cuts both made, the pause is within 0.1 s of the editor's |
 | No restarts left in | Editorial match | no more restarts or doubled words play than in the editor's cut |
-| Known mistakes | Editorial match | every spot that went wrong before comes out right, or is asked about |
+| Known mistakes | Editorial match | every spot that went wrong before plays the expected words |
 
 **Watchability scores only what the editor's ears confirmed.** In a listening check of 40 flagged spots (2026-11-20,
 `calibration/2026-11-20/results.md` in the eval data), 2 of 12 joins flagged as landing inside a word and 2 of 12 runs cut
@@ -146,7 +147,7 @@ Words the published video plays where its matcher found no recording are left un
 say the editor cut them. All automated counts are flags rather than confirmed defects until someone listens:
 `calibrate.ts` (see `README.md`) builds the listening sheet that says how many of each are real.
 
-Every scored pass records two separate playable cuts under rubric `dialogue-playable-v5`:
+Every scored pass records two separate playable cuts under rubric `dialogue-playable-v6`:
 - `recommended` (default): what plays after accepting Scarlet's recommended staged cuts.
 - `automatic`: what plays from applied cuts alone, without accepting any staged proposals.
 
@@ -176,7 +177,9 @@ skill, the prompt, a tool's description or what a tool returns. The standard run
 has a published video, using Gemini 4 Neon at medium effort (`gemini:gemini-4-neon:medium`, the default for evals and
 benchmarks since 2026-11-22), with the change, against the latest recorded run of main on the same recordings
 (`history.md` names it and the library to run in,
-built from the eval videos with `store.ts`, never the editor's own Scarlet). Run main again only when it has moved since. Report the card, what
+built from the eval videos with `store.ts`, never the editor's own Scarlet). Run main again only when it has moved since.
+It counts as moved for runs recorded before 2026-12-17: those were graded without the cuts that went in as a pass
+finished with a call still waiting, so main scores too low, and regrading can't add them. Report the card, what
 moved outside the spread and what the run cost. A larger run needs the editor's yes first. A change that alters only
 placement or the transcript is judged by the ledger and replays, and by a scorecard when a replay can't show it.
 
@@ -192,8 +195,11 @@ Reading it:
   a better model, so holding steady is the result it needs. A recording with one pass gives no ±: run at least two.
 - **The rules don't change under a comparison.** Both sides must be scored under the same rubric. When the rules
   change, bump `RUBRIC` in `score.ts`, extend `regrade.ts` to rebuild what changed, and regrade the saved runs the
-  comparison needs, rather than running passes again.
+  comparison needs, rather than running passes again. Since v6, what a pass flagged for the editor is read from what
+  Scarlet saved, however it was flagged. A saved evaluation doesn't hold that, so a run regraded from an older rubric
+  keeps the flags it was scored with. `rescore.ts` reads them again from the library.
 - **Recordings count once each.** A side's figure is the mean over recordings of the mean over that recording's passes.
+  Side by side, a figure is averaged over the recordings every side has it for.
   With fewer than three recordings the card describes those videos more than the cutting: add a case for every
   recording the editor supplies with its published video (`dataset.ts build … --published-media`, see `README.md`).
 - **Everything is on the scale of the editor's cut, never the raw recording's.** Most of what comes out of a recording

@@ -148,7 +148,7 @@ function toolWords(name: string, raw: unknown, callTime?: CallTime): string | un
     case "transcript_search": return "Searching the transcript";
     case "transcript_fix": return "Correcting the transcript";
     case "media_frame": return `Looking at the picture${span(input, "t")}`;
-    case "timeline_frame": return "Looking at the edit";
+    case "timeline_frame": return "Looking at the video";
     case "screen_text": return `Reading the text on screen${span(input, "from", "to")}`;
     case "screen_motion": return `Watching where the screen changes${span(input, "from", "to")}`;
     case "screen_reading": return `Finding where the screen is read aloud${span(input, "from", "to")}`;

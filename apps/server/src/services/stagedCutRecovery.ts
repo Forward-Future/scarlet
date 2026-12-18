@@ -1,12 +1,40 @@
 import { applyReviewRemovals, makeStagedCutMapper, timelineDuration, type Change, type CutReview, type Project,
-  type StagedCutMapping, type Timeline, type TimeRange } from "@scarlet/timeline";
+  type SoundSpeaks, type StagedCutMapping, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
-import type { StagedCutRevision, Task } from "@scarlet/shared";
+import { spokenText } from "../transcribe/index.js";
+import { normalizeTranscriptToken, type StagedCutRevision, type Task } from "@scarlet/shared";
 import { resolveTimeline } from "./timeline.js";
+import { linkedTranscript } from "./transcriptReader.js";
+
+/** A word a transcription service timed itself can sit a few tenths of a second off. */
+const WORD_SLACK = 0.5;
+
+/** Brackets name a sound, "(upbeat music)", but also speech the transcript couldn't write down, "[speaking in foreign language]". */
+const UNWRITTEN_SPEECH = /[[(*][^\])*]*(?:speak|(?<!no )speech|talk|voice|language|inaudible|indistinct|unintelligible)/i;
+const hasWords = (text: string) => UNWRITTEN_SPEECH.test(text) || !!normalizeTranscriptToken(spokenText([{ text }]).replace(/\([^)]*\)/g, ""));
+
+/**
+ * Whether a sound laid over a waiting cut since has words where it plays. The cut would take them out too, and nobody has
+ * heard that. A song's finished transcript holds none, or only names the music ("[Music]", "(upbeat music)"), and a style's
+ * own sound, such as a swoosh, is never transcribed. Any other recording without a finished transcript may hold some.
+ */
+function spokenIn(ctx: Ctx, projectId: string): SoundSpeaks {
+  const words = new Map<string, readonly TimeRange[] | undefined>();
+  return (mediaId, { start, end }) => {
+    if (!words.has(mediaId)) {
+      const media = ctx.repos.projects.getMedia(mediaId);
+      const transcript = linkedTranscript(ctx, projectId, mediaId, media?.transcriptId);
+      words.set(mediaId, transcript && !transcript.aligning
+        ? transcript.segments.filter(s => hasWords(s.text)).flatMap(s => s.words.length ? s.words : s)
+        : !transcript && media?.provenance?.name === "style-guide-sfx" ? [] : undefined);
+    }
+    return words.get(mediaId)?.some(w => w.start < end + WORD_SLACK && w.end > start - WORD_SLACK) ?? true;
+  };
+}
 
 /** The pass keeps its original slots. An individually reinspected slot can refer to a newer recording or take. */
-export function currentCutRanges(ctx: Ctx, project: Omit<Project, "media">, change: Change, review: CutReview, head: Timeline) {
+export function currentCutRanges(ctx: Ctx, project: Omit<Project, "media">, change: Change, review: CutReview, head: Timeline, speaks = spokenIn(ctx, project.id)) {
   const mappers = new Map<string, ReturnType<typeof makeStagedCutMapper>>();
   const overrides = new Map(change.cutEdits?.map(e => [e.index, e]));
   return (index: number, replacement?: { version: string; range: TimeRange }): StagedCutMapping => {
@@ -18,7 +46,7 @@ export function currentCutRanges(ctx: Ctx, project: Omit<Project, "media">, chan
     let map = mappers.get(version);
     if (!map) {
       const from = version === change.fromVersion ? review.original : resolveTimeline(ctx, project, version);
-      map = makeStagedCutMapper(from, head, project.settings.fps);
+      map = makeStagedCutMapper(from, head, project.settings.fps, speaks);
       mappers.set(version, map);
     }
     return map(range);
@@ -73,13 +101,13 @@ export function placeRevision(ctx: Ctx, project: Omit<Project, "media">, change:
     if (located && !answered && (requested.range.start < located.start - 1e-6 || requested.range.end > located.end + 1e-6)) {
       // A new trim may extend into adjacent words. Prove their source still leads into this call,
       // even when a replacement take inside the call itself has no match on the original version.
-      const source = previous ? resolveTimeline(ctx, project, previous.version) : review.original;
-      const original = previous?.range ?? old;
-      const back = makeStagedCutMapper(head, source, project.settings.fps);
-      const left = requested.range.start < located.start - 1e-6 ? back({ start: requested.range.start, end: located.start }) : undefined;
-      const right = requested.range.end > located.end + 1e-6 ? back({ start: located.end, end: requested.range.end }) : undefined;
-      if (left && (left.kind !== "exact" || Math.abs(left.range.end - original.start) > gap) ||
-          right && (right.kind !== "exact" || Math.abs(right.range.start - original.end) > gap))
+      const version = previous?.version ?? change.fromVersion, original = previous?.range ?? old;
+      const beside = (start: number, end: number) => current(index, { version, range: { start, end } });
+      const lead = located.start - requested.range.start, trail = requested.range.end - located.end;
+      const left = lead > 1e-6 ? beside(original.start - lead, original.start) : undefined;
+      const right = trail > 1e-6 ? beside(original.end, original.end + trail) : undefined;
+      if (left && (left.kind !== "exact" || Math.abs(left.range.end - located.start) > gap) ||
+          right && (right.kind !== "exact" || Math.abs(right.range.start - located.end) > gap))
         return { conflict: { kind: "conflict", reason: "The revised trim would include another changed passage.", range: located } };
     }
     for (const [i] of review.cuts.entries()) {

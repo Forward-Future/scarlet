@@ -243,8 +243,8 @@ export function replayJoinFades(timeline: Timeline, fades: readonly JoinFade[], 
   return crossfadeJoins(timeline, undefined, [], duration, { only: fades }).timeline;
 }
 
-/** Where ripple removals, applied in order, leave joins on the timeline they produce. */
-export function rippleJoins(ops: ReadonlyArray<Record<string, unknown>>): number[] {
+/** Where each ripple removal's join is on the timeline they all produce, in the order they are applied. */
+export function eachRippleJoin(ops: ReadonlyArray<Record<string, unknown>>): number[] {
   let joins: number[] = [];
   for (const op of ops) {
     if (!isGlobalRippleDelete(op)) continue;
@@ -252,5 +252,21 @@ export function rippleJoins(ops: ReadonlyArray<Record<string, unknown>>): number
     joins = joins.map(j => j >= end ? j - (end - start) : j > start ? start : j);
     joins.push(start);
   }
-  return joins.sort((a, b) => a - b).filter((j, i, all) => i === 0 || j - all[i - 1]! > EPS);
+  return joins;
+}
+
+/**
+ * Crossfades recorded on the joins `ops` made, each on the join its removal made where the ops that went in (`include`)
+ * were replayed, as `placed`. Looked for by its footage, that join can be another place the footage plays.
+ */
+export function followJoinFades(fades: readonly JoinFade[], ops: ReadonlyArray<Record<string, unknown>>,
+  placed: ReadonlyArray<Record<string, unknown>>, include: (i: number) => boolean = () => true): JoinFade[] {
+  const went = ops.flatMap((op, i) => isGlobalRippleDelete(op) ? [include(i)] : []);
+  const joins = eachRippleJoin(ops).filter((_, i) => went[i]), there = eachRippleJoin(placed);
+  return fades.flatMap(f => there.filter((_, i) => Math.abs(joins[i]! - f.at) <= EPS).map(at => ({ ...f, at })));
+}
+
+/** Where ripple removals, applied in order, leave joins on the timeline they produce. */
+export function rippleJoins(ops: ReadonlyArray<Record<string, unknown>>): number[] {
+  return eachRippleJoin(ops).sort((a, b) => a - b).filter((j, i, all) => i === 0 || j - all[i - 1]! > EPS);
 }

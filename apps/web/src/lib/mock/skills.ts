@@ -1,4 +1,4 @@
-import { AGENT_LABEL, ScarletApiError, isSkillEdit, ReviseLearningRequest, type ApproveLearningRequest, type EditSkillRequest, type Learning, type Skill, type UpsertSkillRequest } from "@scarlet/shared";
+import { AGENT_LABEL, ScarletApiError, isSkillEdit, ReviseLearningRequest, type ApproveLearningRequest, type EditSkillRequest, type Learning, type Skill, type UpdateSkillRequest, type UpsertSkillRequest } from "@scarlet/shared";
 import { newId } from "@scarlet/timeline";
 import { withEditorRequest, withLearning } from "./skillText";
 import type { MockStore } from "./store";
@@ -48,10 +48,11 @@ export function editSkill(store: MockStore, skillId: string, body: EditSkillRequ
   return { task: { ...task } };
 }
 
-export function updateSkill(store: MockStore, skillId: string, body: Partial<UpsertSkillRequest>) {
+export function updateSkill(store: MockStore, skillId: string, { baseVersion, ...body }: UpdateSkillRequest) {
   const skill = store.skillById(skillId);
   if (store.db.skills.some(s => s.name === body.name && s.id !== skillId)) throw new ScarletApiError(409, "skill_exists", "A skill with that name already exists");
   const contentChanged = body.content !== undefined && body.content !== skill.content;
+  if (contentChanged && baseVersion !== undefined && baseVersion !== skill.version) throw new ScarletApiError(409, "skill_changed", "This skill was saved again since.");
   const onlyFavoriteChanged = body.favorite !== undefined
     && (body.name === undefined || body.name === skill.name)
     && (body.description === undefined || body.description === skill.description)

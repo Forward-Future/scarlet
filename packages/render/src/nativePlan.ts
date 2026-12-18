@@ -1,17 +1,18 @@
 /** One picture plan shared by the Metal and Direct3D renderers. No audio, file encoding or cache policy here. */
-import { eased, parseColor, pictureOrder, planTransitions, type Effect, type MediaAsset, type MediaClip, type Project,
+import { eased, mediaSourceWindow, parseColor, pictureOrder, planTransitions, type Effect, type MediaAsset, type MediaClip, type Project,
   type Timeline, type TransformKeyframe, type TransitionMotion } from "@scarlet/timeline";
 import { resolveMediaFileAsync } from "./assetPath.js";
 import { hasVisibleCaptions } from "./captionCues.js";
 import { effectKind, hasSdrGrade } from "./effects.js";
 import { even, fnum } from "./exec.js";
 import type { GraphOptions } from "./graph.js";
-import { coverScale, overlayWindow, sectionPictureClock } from "./graphOptimize.js";
-import { clipPlacement, colorToRgba, fillsFrames, fittedLayerSize, hasAnimatedCrop, holdsFrame, pictureEase, previewCopyHeight, proxyHeightForClip,
-  resolveTransform, roundedCanvasAspect, smoothWorkingSize, usesCanvasStage, wholeFrameShift, type AnimatedTransform,
+import { overlayWindow, sectionPictureClock } from "./graphOptimize.js";
+import { COARSE_TICK, FRAME_SLACK, clipPlacement, colorToRgba, endsAtCut, fillsFrames, fittedLayerSize, hasAnimatedCrop, holdsFrame, pictureEase, previewCopyHeight, proxyHeightForClip,
+  resolveTransform, roundedCanvasAspect, smoothWorkingSize, stopsShort, usesCanvasStage, wholeFrameShift, type AnimatedTransform,
   type FrameAspect } from "./graphTransform.js";
+import { ROUNDED, beatOf, counted, earlyEnd, exactRate, hair, hasSteadyRate, isUneven, nearsEnd, pictureAt, pictureFrom, pictureOn, sameRate } from "./pictureSeek.js";
 import { hexDump, isStillAsset, parseRate, plainStill, probeMedia, sampleAspectRatio, singleLayerHevc, storedAsShown,
-  type FfprobeOutput, type ProbeResult } from "./probe.js";
+  unnamedMatrix, type FfprobeOutput, type ProbeResult } from "./probe.js";
 
 export interface NativeLayer {
   tenBit?: true;
@@ -56,7 +57,7 @@ export interface NativePlanOptions extends Pick<GraphOptions, "mediaRoot" | "pic
   outputHdr?: "hlg" | "pq";
   /** A paused seek uses the source picture on screen at start. A playback section starts a new decode there. */
   singleFrame?: boolean;
-  /** A picture for a model to check, in the colors FFmpeg gives one: they depend on which recordings are in the picture. */
+  /** A picture for a model to check: drawn from every source pixel, by workers of its own (`renderNativeFrames`). */
   check?: boolean;
   /** The first unsupported feature in this section. Never include media or project identifiers. */
   onFallback?: (reason: string) => void;
@@ -135,8 +136,8 @@ function layout(tf: AnimatedTransform, clip: MediaClip, source: ProbeResult, W: 
       y += (1 - scale) * .5 * H / working.height;
     }
     for (const motion of moves) {
-      if (time < motion.start || time >= motion.end) continue;
-      const progress = eased("easeInOut", (time - motion.start) / (motion.end - motion.start));
+      if (time < motion.start - FRAME_SLACK || time >= motion.end) continue;
+      const progress = eased("easeInOut", Math.max(0, time - motion.start) / (motion.end - motion.start));
       if (motion.type === "dissolve" && motion.role === "in") opacity *= progress;
       if (motion.type === "push") {
         const distance = (motion.role === "in" ? 1 : 0) - progress;
@@ -203,7 +204,7 @@ async function picture(asset: MediaAsset, clip: MediaClip, opts: NativePlanOptio
     if (tenBit) {
       if (stream.color_space !== "bt2020nc" || stream.color_primaries !== "bt2020" || source.videoCodec !== "hevc" ||
           stream.color_transfer !== (opts.outputHdr === "hlg" ? "arib-std-b67" : "smpte2084")) return;
-    } else if ((stream.color_space && stream.color_space !== "bt709") ||
+    } else if ((stream.color_space && stream.color_space !== "bt709") || unnamedMatrix(source, asset) === "bt601" ||
         source.color?.primaries || source.color?.transfer || source.color?.gamut) return;
     if (!proRes) {
       if (source.hasAlpha || source.pixFmt !== (tenBit ? "yuv420p10le" : "yuv420p")) return;
@@ -212,7 +213,7 @@ async function picture(asset: MediaAsset, clip: MediaClip, opts: NativePlanOptio
       } else if (source.videoCodec !== "h264") return;
     }
     // A step counts source pictures, so don't guess their timing across variable-rate recordings.
-    if (Math.abs(parseRate(stream.r_frame_rate) - source.fps) >= .001) return;
+    if (isUneven(source)) return;
     if (!storedAsShown(source) || sampleAspectRatio(source) !== 1 || source.videoStart === undefined || source.videoStart < 0 ||
         source.videoStartPts === undefined || !(source.fps > 0 && source.fps < 500) || !source.videoTimeBase ||
         Math.abs(source.videoStart - source.videoStartPts * parseRate(source.videoTimeBase)) > 1e-6) return;
@@ -247,6 +248,12 @@ export function gradedCameraCut(project: Project, timeline: Timeline, range: { s
     }
   }
   return graded;
+}
+
+/** What the file of a recording says, or undefined where it can't be read. A preview copy is drawn without it. */
+async function recordingOf(asset: MediaAsset, opts: NativePlanOptions): Promise<ProbeResult | undefined> {
+  const file = await resolveMediaFileAsync(opts.mediaRoot, asset, opts.signal);
+  return file ? probeMedia(file, { signal: opts.signal, imported: asset }).catch(() => { opts.signal?.throwIfAborted(); return undefined; }) : undefined;
 }
 
 /** Return nothing for the whole request when even one visible frame needs the reference compositor. */
@@ -291,7 +298,8 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
       if (!asset) return fallback("missing asset");
       if (asset.kind === "audio" || clip.opacity === 0) continue;
       const still = isStillAsset(asset), held = still || !!clip.freezeFrame;
-      if (!holdsFrame(p, fps, held)) continue;
+      const atCut = held && endsAtCut(clip, plan.timeline.tracks, fps);
+      if (!holdsFrame(p, fps, held && !atCut)) continue;
       if (clip.reverse || clip.speedKeyframes?.length) return fallback("reverse or speed ramp");
       if (clip.blendMode && clip.blendMode !== "normal") return fallback("blend mode");
       const effect = clip.effects.find(changesPicture) ?? track.effects?.find(changesPicture);
@@ -307,45 +315,70 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
       // A push moves the cropped canvas after an animated transform. Moving the underlying
       // image instead would reveal pixels that were clipped out of the shot.
       if (usesCanvasStage(tf) && moves.some(m => m.type === "push")) return fallback("transition");
-      const rate = asset.fps ?? fps;
+      // Its pictures are counted as the graph counts them. A last one that stays up for longer than the others is left to it.
+      const moving = asset.kind === "video" && !still, steady = hasSteadyRate(asset);
+      const recording = moving && !steady ? await recordingOf(asset, opts) : undefined;
+      const { asset: timed, own: fileRate, end: lastTurn = Infinity } = await counted(asset, recording, fps, opts);
+      if (mediaSourceWindow(clip, p.local0, p.vis).end > lastTurn + ROUNDED) return fallback("source ends during playback");
+      const rate = timed.fps ?? fps, own = fileRate ?? rate, pace = exactRate(rate, fps);
+      const firstPicture = timed.previewClock?.videoStart ?? recording?.videoStart ?? 0;
       const t = still ? 0 : clip.sourceIn + (held ? 0 : p.local0 * clip.speed);
       const hold = !single && !held && asset.kind === "graphic" && p.vis >= 4 / fps - 1e-8 &&
         asset.graphic?.holds?.some(h => h.end - h.start >= 4 / rate &&
           t >= (h.start <= 1e-6 ? 0 : h.start + 1 / rate + 1e-6) &&
           t + p.vis * clip.speed <= (asset.duration && h.end >= asset.duration - .5 / rate ? h.end + 1e-6 : h.end - 1 / rate - 1e-6));
-      const clock = single || held || hold ? undefined : sectionPictureClock(clip, asset, p, fps, track.effects);
-      const sourceAt = (origin: number) => single ? origin + Math.floor(Math.max(0, t - origin) * rate + 1e-7) / rate
+      const clock = single || held || hold ? undefined : sectionPictureClock(clip, timed, p, fps, track.effects);
+      const sourceAt = (origin: number) => single ? origin + pictureOn(t, origin, rate) / rate
         : clock ? clock.start / rate : t;
-      let from = sourceAt(asset.previewClock?.videoStart ?? 0);
+      let from = sourceAt(firstPicture);
       const duration = held || hold ? Math.max(.5, 4 / rate) : clock ? (clock.end + 1 - clock.start) / rate : p.vis * clip.speed;
-      let input = await picture(asset, clip, opts, from, duration, single);
+      // Where the file has the first picture at or after a moment.
+      const inFile = (seconds: number, early?: number) => pictureAt(pictureFrom(seconds, firstPicture, rate), rate, own, firstPicture, early);
+      const [begin, length] = own === rate ? [from, duration] : [inFile(from, 0), inFile(from + duration, 0) - inFile(from, 0)];
+      let input = await picture(asset, clip, opts, begin, length, single);
       // A preview copy can end early. Its missing pictures say nothing about the original.
       const through = single || held || hold ? from : Math.min(clip.sourceOut, t + p.vis * clip.speed);
       if (input?.proxy && (from - input.offset >= input.end || through - input.offset > input.end + 1e-6)) {
-        input = await picture(asset, clip, { ...opts, pictureSource: undefined }, from, duration, single);
+        input = await picture(asset, clip, { ...opts, pictureSource: undefined }, begin, length, single);
       }
       if (!input) return fallback("source unavailable or unsupported");
       const { source, offset } = input;
+      // A file can round its pictures' times, and a read from the moment of one can then begin with the next. So its
+      // moments are a little before the pictures they are for. So are those of a clip that was cut a hair after one.
+      const beat = moving && (steady || fileRate) ? await beatOf(asset.path, source, own, opts) : undefined;
+      const counting = !clock && !single && !held && !hold;
+      const onBeat = !!beat && (beat.rounded || own !== rate || pictureFrom(from, firstPicture, rate) < (from - firstPicture) * rate - 1e-4 || (clip.speed !== 1 && counting));
       // An edit can outlast the file's picture track. A read starting past EOF
       // contributes no layer, including when it would have covered the canvas.
+      // One that ends just before the sound keeps its last picture until then.
       if (from - offset >= input.end) {
-        if (!single && !held && !hold && source.previewClock?.startPts === 0 && source.videoFrameCount &&
+        const kept = asset.kind === "video" && nearsEnd(asset, { end: through }) && earlyEnd(asset, source) !== undefined;
+        if (!single && !held && !hold && !kept && source.previewClock?.startPts === 0 && source.videoFrameCount &&
             Math.abs(input.end * source.fps - source.videoFrameCount) <= .001 && from - offset > input.end + 1e-6) continue;
         return fallback("source ends during playback");
       }
-      if (!clock && !held && !hold && source.videoCodec === "h264" && source.width === width && source.height === height)
-        hasAvcSource = true;
+      const copyable = !held && !hold && source.videoCodec === "h264" && source.width === width && source.height === height;
+      // At nearly the project's rate, as 29.97 is in a project at 30, a plain clip has long runs of pictures that follow
+      // each other too. Only those named by their first can be copied. The helper counts on from it at the file's average
+      // rate, so that has to be the one they come at.
+      const counts = copyable && clock?.origin !== undefined && Math.abs(own / fps - 1) < 0.01 && sameRate(own, asset.fps ?? own);
+      let opening: number | undefined;
+      if (copyable && (!clock || counts)) hasAvcSource = true;
       // A translucent logo casts its own silhouette, not a rounded-rectangle shadow.
       if (source.hasAlpha && (base.shadow || (base.borderWidth && base.cornerRadius))) return fallback("alpha styling");
       const origin = source.videoStart ?? 0;
       if (origin) {
-        if (t < origin || offset || clock) return fallback("source start");
-        from = sourceAt(origin);
+        // Up to a millisecond late, it was counted as on time (`counted`).
+        const late = origin > ROUNDED;
+        if (offset || (late && (t < origin || clock))) return fallback("source start");
+        if (late) from = sourceAt(origin);
       }
       const draw = layout(tf, clip, source, width, height, aspect);
       if (!draw) return fallback("empty crop");
       const tick = parseRate(source.videoTimeBase);
-      const seek = still ? 0 : Math.round(precision(Math.max(0, from - offset)) / tick) * tick;
+      const read = (seconds: number) => Math.max(0, onBeat ? inFile(seconds) - offset : seconds - offset);
+      const coarse = counting && tick * fps > COARSE_TICK;
+      const seek = still ? 0 : onBeat ? read(from) : (coarse ? Math.ceil(read(from) / tick - 0.5 - 1e-4) : Math.round(precision(read(from)) / tick)) * tick;
       // A generated animation can end just before the edit. An ordinary
       // overlay passes through to the layer below at EOF. Do this before
       // marking coverage, even for opaque graphics. Compare source ticks
@@ -359,11 +392,12 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
       const looped = held || hold;
       const shift = looped ? Math.round(precision(p.pos) * fps)
         : usesCanvasStage(tf) ? Math.floor(p.pos * fps + .001)
-        : fillsFrames(clip, asset, fps) ? wholeFrameShift(clip, asset, p, fps) ?? p.pos * fps
+        : fillsFrames(clip, timed, fps) ? wholeFrameShift(clip, timed, p, fps) ?? p.pos * fps
         : Math.round(p.pos * fps);
       // A recorded hold represents the same pictures as normal decoding through
-      // the last visible tick. Only stills and explicit freezes round their duration.
-      const end = held ? Math.min(last, shift + Math.round(precision(p.vis) * fps)) : last;
+      // the last visible tick. Only stills and explicit freezes round their duration,
+      // unless that would stop them short.
+      const end = held && !stopsShort(p, fps, atCut) ? Math.min(last, shift + Math.round(precision(p.vis) * fps)) : last;
       for (let i = first; i < end; i++) {
         if (covered[i]) continue;
         const elapsed = Math.max(0, i - shift) / fps;
@@ -381,41 +415,50 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
           // shifts to find the source tick, then respect the trim on both sides.
           let index: number;
           if (clock.origin !== undefined) {
-            index = clock.origin + Math.ceil((i - clock.shift + .5) * rate / fps - 1e-7) - 1;
+            index = clock.origin + Math.ceil((i - clock.shift + .5) * pace / fps - 1e-7) - 1;
           } else {
             const phase = clock.clipOffset !== undefined
               ? clock.clipOffset + clock.segmentShift : clock.graphicOffset ?? clock.offset;
-            index = Math.ceil(((i + .5) / fps - phase) * clip.speed * rate - 1e-7) - 1;
+            // The graph gives every picture 5 µs, so that one half way between two ticks goes to the later.
+            index = Math.ceil(((i + .5) / fps - phase - 5e-6) * clip.speed * pace - 1e-7) - 1;
           }
           const sourceFrame = Math.max(clock.minStart ?? clock.origin ?? clock.start, Math.min(index, clock.end - 1));
-          layer.time = Math.max(0, sourceFrame / rate - offset);
+          layer.time = Math.max(0, (onBeat ? pictureAt(sourceFrame, rate, own, firstPicture, 0) : sourceFrame / rate) - offset);
+          if (origin) layer.sourceStart = origin;
           // A read spanning EOF can need a final repeated picture for the fps filter.
           // Let that filter resolve its phase before starting any native work.
           if (layer.time >= input.end) return fallback("source ends during playback");
+          if (counts) {
+            opening ??= sourceFrame;
+            layer.seek = true;
+            layer.time = Math.max(0, pictureAt(opening, rate, own, firstPicture) - offset);
+            layer.step = sourceFrame - opening;
+          }
         } else if (!still) {
           layer.time = seek;
           if (origin) layer.sourceStart = origin;
           layer.seek = true;
           // Anchor once, then advance in source pictures. At a fractional local start,
           // moving to clip time and back in whole ticks can skip a frame and duplicate the last.
-          layer.step = looped || single ? 0 : Math.max(0, Math.ceil((i - shift + .5) * clip.speed * rate / fps - 1e-7) - 1);
+          layer.step = looped || single ? 0 : Math.max(0, Math.ceil((i - shift + .5) * clip.speed * pace / fps - 1e-7) - 1);
           if (layer.step >= available) {
-            if (asset.kind === "graphic") continue;
-            return fallback("source ends during playback");
+            // A graphic that outlasts its file uncovers what is below it. One that doesn't keeps its last picture up to the cut.
+            const outlasts = asset.duration !== undefined && clip.sourceOut > asset.duration + 1e-6;
+            if (asset.kind === "graphic" && outlasts) continue;
+            if (asset.kind !== "graphic" || !available || clip.sourceOut - offset > input.end + 1e-6) return fallback("source ends during playback");
+            layer.step = available - 1;
           }
           // Even at a constant rate, a camera or animated overlay can have
           // rounded timestamps. Check the actual sample against the clip trim.
           if (!single && !held) {
-            layer.sourceIn = Math.max(0, clip.sourceIn - offset);
-            layer.sourceOut = clip.sourceOut - offset;
+            layer.sourceIn = read(clip.sourceIn);
+            // The graph lets a cut a hair after a picture end before it, on a clock of one or two ticks a picture.
+            layer.sourceOut = read(clip.sourceOut) - (!onBeat && tick * fps > COARSE_TICK ? hair(0, 1 / tick) * tick : 0);
           }
           if (layer.step > 4096) return fallback("source step limit");
         }
         if (frames[i]!.length >= 64) return fallback("layer limit");
         frames[i]!.push(layer);
-        // FFmpeg leaves out what a photo hides only while the photo is plain and stays put. Under one that moves, the
-        // recording is still in the picture, and a check of it has the colors of both.
-        if (opts.check && still && coverScale(clip, p, track.effects) === undefined) continue;
         if (!source.hasAlpha && layer.opacity === 1 && !layer.radius && layer.x <= 0 && layer.y <= 0 &&
             layer.x + layer.w >= width && layer.y + layer.h >= height) covered[i] = 1;
       }

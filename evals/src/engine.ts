@@ -18,6 +18,8 @@ export interface TaskRecord extends TaskLike {
   changeIds: string[];
   question?: string | null;
   createdBy?: { type: string; name: string };
+  /** The task that goes on with this one's run, which was cut short. */
+  retryTaskId?: string;
 }
 
 class EngineError extends Error {
@@ -46,10 +48,11 @@ export class Engine {
     return engine;
   }
 
-  async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     const res = await fetch(this.url + "/api" + path, {
       method,
       redirect: "error",
+      signal,
       headers: { Authorization: `Bearer ${this.token}`, ...(body !== undefined && { "Content-Type": "application/json" }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -78,7 +81,7 @@ export class Engine {
     return this.get<{ timeline: Timeline }>(`/projects/${enc(projectId)}/timeline?version=${enc(version)}`).then(r => r.timeline);
   }
   branches(projectId: string) { return this.get<{ branches: Array<{ name: string; head: string }> }>(`/projects/${enc(projectId)}/branches`).then(r => r.branches); }
-  task(taskId: string) { return this.get<{ task: TaskRecord; events: EventLike[] }>(`/tasks/${enc(taskId)}`); }
+  task(taskId: string, signal?: AbortSignal) { return this.request<{ task: TaskRecord; events: EventLike[] }>("GET", `/tasks/${enc(taskId)}`, undefined, signal); }
   /** Token totals for one task (every run, including pauses for questions). Null on engines without usage tracking. */
   /** The task's token counts and the engine's cost estimate (`estimatedApiCostUsd`, null with `unpricedModels` when a model has no price). */
   async taskUsage(projectId: string, taskId: string): Promise<Record<string, unknown> | null> {
@@ -132,7 +135,7 @@ export class Engine {
   createTask(projectId: string, body: Record<string, unknown>) {
     return this.post<{ task: TaskRecord }>(`/projects/${enc(projectId)}/tasks`, body).then(r => r.task);
   }
-  cancelTask(taskId: string) { return this.post<{ task: TaskRecord }>(`/tasks/${enc(taskId)}/cancel`); }
+  cancelTask(taskId: string, signal?: AbortSignal) { return this.request<{ task: TaskRecord }>("POST", `/tasks/${enc(taskId)}/cancel`, {}, signal); }
 }
 
 /** The engine's /review-decisions export (apps/server/src/routes/evalExport.ts), also computed locally for older engines. */

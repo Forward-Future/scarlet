@@ -9,7 +9,8 @@ import { accessToken } from "../auth.js";
 import { Db, migrate, openDb } from "../db.js";
 import { createRepos } from "../repo/index.js";
 import { createTask, saveTask } from "./tasks.js";
-import { transcriptReader } from "./transcriptReader.js";
+import { fixTranscriptWords } from "./transcriptFix.js";
+import { linkedTranscript, transcriptLanguage, transcriptReader } from "./transcriptReader.js";
 
 it("installs read indexes on a populated library and keeps cached words current across rollback and id reuse", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-transcript-index-"));
@@ -127,5 +128,25 @@ it("keeps a long recording's transcript read, rather than reading it whole again
     const first = read();
     expect(first?.segments).toHaveLength(2000);
     expect(read()).toBe(first);
+  } finally { await ctx.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+it("reads the words as they are now for a check that holds its recording as it was before they were fixed", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-transcript-fixed-"));
+  const { ctx } = createApp({ dataDir: dir, env: {}, log() {} });
+  try {
+    const project = ctx.repos.projects.insert(createProject("Interview"));
+    ctx.repos.transcripts.put({ id: "heard", mediaId: "mic", projectId: project.id, language: "de", segments: [
+      { id: "s", start: 0, end: 1, text: "Scarlett", words: [{ text: "Scarlett", start: 0, end: 1 }] },
+    ] });
+    // A closing check runs for minutes with the project it read as it began.
+    const began = { ...ctx.repos.projects.putMedia(project.id, { id: "mic", path: "mic.wav", kind: "audio", name: "Mic", transcriptId: "heard" }, "ready"), projectId: project.id };
+    const reader = transcriptReader(ctx);
+    expect(reader.read(began, null, null, false)?.segments[0]?.text).toBe("Scarlett");
+    fixTranscriptWords(ctx, project.id, { find: "Scarlett", replace: "Scarlet" });
+    expect(ctx.repos.transcripts.get("heard")).toBeNull();
+    expect(reader.read(began, null, null, false)?.segments[0]?.text).toBe("Scarlet");
+    expect(linkedTranscript(ctx, project.id, "mic", began.transcriptId)?.segments[0]?.text).toBe("Scarlet");
+    expect(transcriptLanguage(ctx, project.id, began)).toBe("de");
   } finally { await ctx.close(); await rm(dir, { recursive: true, force: true }); }
 });

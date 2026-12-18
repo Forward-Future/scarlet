@@ -266,6 +266,115 @@ it.each([true, false])("keeps the chosen computer when retrying a failed linked 
   expect(useExports.getState().jobs[exportJobKey(PRJ, studio)]).toMatchObject({ phase: "done", path: onHost ? "/Movies/Scarlet Exports/Final (2).mp4" : "/local/Cut.mp4" });
 });
 
+/** The sheet beside its row in the menu: `save` exports from it under a name, all of the video or from one time to another. */
+async function exporting() {
+  let name = "", count = 0;
+  vi.spyOn(desktop, "chooseVideoExport").mockImplementation(async () => ({ ticket: 7, path: `/Movies/${name}` }));
+  vi.spyOn(desktop, "keepVideoExport").mockResolvedValue();
+  vi.spyOn(desktop, "discardVideoExport").mockResolvedValue();
+  vi.spyOn(desktop, "finishVideoExport").mockImplementation(async () => `/Movies/${name}`);
+  vi.spyOn(linkedDevices, "deviceCall").mockImplementation(async () => ({ path: `/Movies/Scarlet Exports/${name}` }));
+  vi.spyOn(api, "releaseRender").mockResolvedValue();
+  vi.spyOn(api, "requestRender").mockImplementation(async (projectId, { version, kind, quality, range }) => ({ render: {
+    ...buildDb().renders[0]!, id: `rnd_${++count}`, projectId, version: version!, kind: kind!, quality: quality!, range: range ?? null, state: "done", progress: 1 } }));
+  await act(async () => root.render(<>
+    <ExportMenuItem ready onOpen={() => {}} close={() => {}} />
+    <ExportSheet hasCut onClose={() => {}} />
+  </>));
+  return {
+    async save(as: string, ...range: [start: string, end: string] | []) {
+      name = as;
+      await act(async () => button(range.length ? "Custom" : "Whole video")!.click());
+      for (const [i, id] of ["#export-start", "#export-end"].entries()) {
+        const field = container.querySelector<HTMLInputElement>(id);
+        if (field) await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, range[i]);
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+      }
+      await submit();
+    },
+    open: (mix: ProjectData) => act(async () => useProjectStore.setState({ current: mix })),
+    row: () => container.querySelector('[role="menuitem"]')!.getAttribute("title"),
+    last: () => container.querySelector('[aria-label="Last export"] .export-result')?.textContent,
+  };
+}
+const mixOf = (branch: string): ProjectData => ({ ...data, project: { ...data.project, branch, branchId: `mix_${branch}`, head: `ver_${branch}` }, timeline: { ...data.timeline!, version: `ver_${branch}` } });
+
+it("doesn't take a few seconds of the video for its export", async () => {
+  const { save, row, last } = await exporting();
+  await save("Teaser.mp4", "0:01", "0:05");
+  expect(vi.mocked(api.requestRender).mock.calls[0]![1].range).toEqual({ start: 1, end: 5 });
+  expect(row()).toBe("Not exported since your last edit");
+  expect(last()).toContain("Teaser.mp4");
+  await save("Interview.mp4");
+  expect(row()).toBe("Exported · Interview.mp4");
+  // A part saved after the whole video leaves that exported.
+  await save("Second teaser.mp4", "0:01", "0:05");
+  expect(row()).toBe("Exported · Interview.mp4");
+  expect(last()).toContain("Second teaser.mp4");
+  // A range picked over the whole video leaves nothing out.
+  await save("All of it.mp4", "0:00", playbackClock(snapToFrame(timelineDuration(data.timeline!), data.project.settings.fps)));
+  expect(row()).toBe("Exported · All of it.mp4");
+});
+
+it("keeps each mix's last export when another mix is exported", async () => {
+  const { save, open, row, last } = await exporting();
+  const short = mixOf("Short");
+  await save("Main.mp4");
+  await open(short);
+  await save("Short.mp4");
+  await open(data);
+  expect(row()).toBe("Exported · Main.mp4");
+  expect(last()).toContain("Main.mp4");
+  expect(last()).not.toContain("Earlier version");
+  await open(mixOf("Square"));
+  expect(row()).toBe("Not exported since your last edit");
+  expect(last()).toBeUndefined();
+
+  // Captions, an export that stops and one that is given up leave every mix's file where it was.
+  await open(data);
+  await act(async () => exportFile(data, { name: "Main.srt", format: "srt", video: { kind: "full", quality: "delivery" } }));
+  vi.mocked(desktop.finishVideoExport).mockRejectedValueOnce(new Error("Disk full"));
+  await save("Stopped.mp4");
+  expect(container.textContent).toContain("Disk full");
+  vi.mocked(desktop.chooseVideoExport).mockResolvedValueOnce(null);
+  await save("Given up.mp4");
+  expect(row()).toBe("Exported · Main.mp4");
+  await open(short);
+  expect(row()).toBe("Exported · Short.mp4");
+  expect(last()).toContain("Short.mp4");
+});
+
+it("remembers each mix's export on the linked computer when the window loads again", async () => {
+  linkedProject();
+  const { save, open, row, last } = await exporting();
+  const reload = () => act(async () => { useExports.setState({ jobs: {} }); restoreLinkedExport(PRJ); });
+  const short = mixOf("Short");
+  // What an earlier Scarlet remembered: the last file alone.
+  localStorage.setItem(`scarlet.linkedExport.${studio}.${PRJ}`, JSON.stringify({ renderId: "rnd_before", name: "Before.mp4", context: fullRenderContext(data.project) }));
+  await reload();
+  expect(row()).toBe("Exported · Before.mp4");
+  await save("Main.mp4");
+  await open(short);
+  await save("Short.mp4");
+  await save("Teaser.mp4", "0:01", "0:05");
+  await reload();
+  expect(row()).toBe("Exported · Short.mp4");
+  expect(last()).toContain("Teaser.mp4");
+  await open(data);
+  expect(row()).toBe("Exported · Main.mp4");
+  expect(last()).toContain("Main.mp4");
+  // Its next one goes to a folder on this device, which isn't remembered: the older file is no longer Main's last.
+  await selectOption(picker(), /This device/);
+  await save("Here.mp4");
+  expect(row()).toBe("Exported · Here.mp4");
+  await reload();
+  expect(row()).toBe("Not exported since your last edit");
+  await open(short);
+  expect(row()).toBe("Exported · Short.mp4");
+});
+
 it("keeps cancelling the system dialog separate from dismissing the sheet", async () => {
   vi.spyOn(desktop, "chooseVideoExport").mockResolvedValue(null);
   await act(async () => root.render(<ExportSheet hasCut onClose={() => {}} />));

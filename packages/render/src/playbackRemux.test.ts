@@ -113,7 +113,7 @@ it("keeps a section's copy with the whole mix's sound apart from the one made be
   expect(await sections(cache)).toEqual([section]);
   expect(await copies()).toHaveLength(2);
   expect((await fs.readFile(path.join(dir, "loud-a.mp4"))).equals(await fs.readFile(path.join(dir, "loud-b.mp4")))).toBe(false);
-}, 60_000);
+});
 
 it("reuses a picture made by playback while a full preview waits to start its next batch", async () => {
   const cache = path.join(dir, "yielding-preview");
@@ -134,7 +134,7 @@ it("reuses a picture made by playback while a full preview waits to start its ne
   expect(full.segments.map(s => s.cached)).toEqual([false, true]);
   const frames = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", full.output, "-map", "0:v", "-f", "framemd5", "-"]);
   expect(frames.stdout.toString().split("\n").filter(line => line.startsWith("0,"))).toHaveLength(240);
-}, 60_000);
+});
 
 it("shares the picture between a full preview and playback, even after a level change", async () => {
   const cache = path.join(dir, "picture-only");
@@ -166,7 +166,7 @@ it("shares the picture between a full preview and playback, even after a level c
   expect(quieter.reused).toBe(full.segments.length);
   expect(quieter.rendered).toBe(0);
   expect((await level(quieter.output)) / (await level(full.output))).toBeCloseTo(0.25, 2);
-}, 60_000);
+});
 
 it("assembles a cached preview without starting FFmpeg or encoding the picture or sound again", async () => {
   const cache = path.join(dir, "cached-preview");
@@ -208,7 +208,7 @@ it("reuses the remaining delivery pictures after trimming the beginning and matc
     "-v", "error", "-i", file, "-map", "0:v", "-map", "0:a", "-f", "streamhash", "-hash", "sha256", "-",
   ])).stdout.toString();
   expect(await decoded(after.output)).toBe(await decoded(fresh.output));
-}, 60_000);
+});
 
 it("reports missing sound even when the picture and mix are rendered separately", async () => {
   const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 1 }]);

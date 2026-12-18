@@ -3,6 +3,7 @@ import type { PictureMark, PictureMarkKind } from "@scarlet/shared";
 import { appLog } from "../../lib/appLog";
 import { clock } from "../../lib/format";
 import { blurOnPointerClick, isInEditableElement } from "../../lib/hotkeys";
+import { pressesLetter } from "../../lib/keyLayout";
 import { PageCovered } from "../../lib/pageVisibility";
 import { player } from "../../lib/player";
 import { draftPartKey } from "../../stores/draftParts";
@@ -164,7 +165,7 @@ export function PictureMarks({ projectId, version, mediaId, fps }: { projectId: 
           usePictureMarksStore.getState().stop("key");
           did = "stop";
         } else return;
-      } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
+      } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && pressesLetter(e, "Z")) {
         const store = usePictureMarksStore.getState();
         // While marking, ⌘Z is always the marks': with none left to take back it does nothing, rather than undo an edit.
         if (marking) store.undo(draftKey);

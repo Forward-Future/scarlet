@@ -4,17 +4,18 @@
  * in/out points and absolute sequence boundaries, even when the two frame rates differ.
  */
 import { plays } from "./audible.js";
-import { exactRate, PREMIERE_CHANNEL_LIMIT, type ExactRate, type HandoffSource } from "./handoff.js";
+import { exactRate, holdsInFootage, PREMIERE_CHANNEL_LIMIT, type ExactRate, type HandoffSource } from "./handoff.js";
 import { trackLayers } from "./otio.js";
 import { premiereFade, premiereMotion } from "./premiereMotion.js";
 import type { Project } from "./projectSchema.js";
+import { wholeFrame } from "./rational.js";
 import { clipDuration, clipEnd, timelineDuration } from "./time.js";
 import type { ColorClip, MediaClip, Timeline } from "./timelineSchema.js";
 import { levelLines, volumeCurve } from "./volume.js";
 
 const xml = (text: string) => text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "")
   .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const frames = (seconds: number, rate: ExactRate) => Math.round(seconds * rate.num / rate.den);
+const frames = (seconds: number, rate: ExactRate) => wholeFrame(seconds * rate.num / rate.den);
 const rateXml = (rate: ExactRate) => `<rate><timebase>${Math.round(rate.num / rate.den)}</timebase><ntsc>${rate.den === 1001 ? "TRUE" : "FALSE"}</ntsc></rate>`;
 const raster = (width: number, height: number, rate: ExactRate) =>
   `<samplecharacteristics>${rateXml(rate)}<width>${width}</width><height>${height}</height><anamorphic>FALSE</anamorphic><pixelaspectratio>square</pixelaspectratio><fielddominance>none</fielddominance></samplecharacteristics>`;
@@ -25,7 +26,9 @@ type Cut = {
   start: number; end: number; from: number; to: number;
   group: Item[];
 };
-type Item = { cut: Cut; id: string; kind: "video" | "audio"; track: number; index: number; channel: number; pair?: number };
+/** `half`: which channel of a stereo stream this is. `mono`: the stream's only one. */
+type Channel = { pair?: number; half?: number; mono?: boolean };
+type Item = { cut: Cut; id: string; kind: "video" | "audio"; track: number; index: number; channel: number } & Channel;
 
 function links(group: Item[]) {
   if (group.length < 2) return "";
@@ -120,7 +123,7 @@ export function toPremiereXml(project: Project, timeline: Timeline, sources: Map
       `<media>${picture}${audio}</media></file>`;
   };
 
-  for (const track of timeline.tracks) {
+  for (const track of holdsInFootage(project, timeline, sources, freezes).tracks) {
     if (track.kind === "caption") continue;
     for (const lane of trackLayers(track.clips, false, track.kind === "audio")) {
       const visual = video.length, audible = audio.length;
@@ -140,9 +143,9 @@ export function toPremiereXml(project: Project, timeline: Timeline, sources: Map
         const from = length ? Math.min(requested, length - span) : requested;
         const cut: Cut = { source, clip: media, color: clip.kind === "color" ? clip : undefined,
           rate: sourceRate, start, end, from, to: from + span, group: [] };
-        const add = (kind: Item["kind"], row: number, channel: number, pair?: number) => {
+        const add = (kind: Item["kind"], row: number, channel: number, stream?: Channel) => {
           const items = ((kind === "video" ? video : audio)[row] ??= []);
-          const item = { cut, id: `clipitem-${next++}`, kind, track: row + 1, index: items.length + 1, channel, pair };
+          const item = { cut, id: `clipitem-${next++}`, kind, track: row + 1, index: items.length + 1, channel, ...stream };
           items.push(item);
           cut.group.push(item);
         };
@@ -157,7 +160,9 @@ export function toPremiereXml(project: Project, timeline: Timeline, sources: Map
         for (const [index, count] of counts.entries()) {
           if (selected === "all" || index === Math.min(selected, counts.length - 1)) {
             const stereo = count === 2 ? ++pair : undefined;
-            for (let c = 0; c < count && row - audible < PREMIERE_CHANNEL_LIMIT; c++) add("audio", row++, channel + c, stereo);
+            for (let c = 0; c < count && row - audible < PREMIERE_CHANNEL_LIMIT; c++) {
+              add("audio", row++, channel + c, { pair: stereo, half: stereo && c, mono: count === 1 });
+            }
           }
           channel += count;
         }
@@ -176,17 +181,18 @@ export function toPremiereXml(project: Project, timeline: Timeline, sources: Map
       const picture = byStart.get(start);
       const cut: Cut = { start, end, from: start, to: end, rate, source: processed,
         group: picture?.end === end ? picture.group : [] };
+      const stereo = processed.audioChannels === 2;
       for (let c = 0; c < processed.audioChannels!; c++) {
         const row = audio[c] ??= [];
         const item: Item = { id: `clipitem-${next++}`, cut, kind: "audio", track: c + 1,
-          channel: c + 1, index: row.length + 1, pair: processed.audioChannels === 2 ? 1 : undefined };
+          channel: c + 1, index: row.length + 1, pair: stereo ? 1 : undefined, half: stereo ? c : undefined, mono: !stereo };
         row.push(item);
         cut.group.push(item);
       }
     }
   } else linkDialogue(pictures, dialogue, rate);
 
-  function clipXml(item: Item) {
+  function clipXml(item: Item, stereoTrack: boolean) {
     const cut = item.cut;
     const { clip, source, start, end, from, to } = cut;
     const duration = Math.max(to, frames(source.duration / (clip?.speed ?? 1), cut.rate));
@@ -195,26 +201,29 @@ export function toPremiereXml(project: Project, timeline: Timeline, sources: Map
       `<name>speed</name><value>${clip.speed * 100}</value></parameter></effect></filter>` : "";
     const fx = item.kind === "video" ? premiereMotion(clip ?? cut.color!, source, project.settings, from, cut.rate, to)
       : clip ? audioLevels(clip, cut) : "";
-    return `<clipitem id="${item.id}"><name>${xml(clip?.label || source.fileName)}</name><enabled>TRUE</enabled>` +
+    const type = item.mono ? "mono" : stereoTrack ? "stereo" : undefined;
+    return `<clipitem id="${item.id}"${type ? ` premiereChannelType="${type}"` : ""}><name>${xml(clip?.label || source.fileName)}</name><enabled>TRUE</enabled>` +
       `<duration>${duration}</duration>${rateXml(cut.rate)}<start>${start}</start><end>${end}</end><in>${from}</in><out>${to}</out>` +
       (source.still ? "<stillframe>TRUE</stillframe>" : "") + fileXml(cut) +
       (item.kind === "audio" ? `<sourcetrack><mediatype>audio</mediatype><trackindex>${item.channel}</trackindex></sourcetrack>` : "") +
       speed + fx + links(cut.group) + "</clipitem>";
   }
+  // Premiere writes a stereo track as two, a channel each, marks both and the sequence, and reads the two as one. A mono
+  // clip can sit on the first. Two tracks that hold halves of different pairs can't be one, so they stay as they are.
+  const left = (row?: Item[]) => !!row?.some(item => item.half === 0) && !row.some(item => item.half === 1);
+  const right = (row?: Item[]) => !!row?.length && row.every(item => item.half === 1);
+  const stereoAt = (rows: Item[][], i: number) => left(rows[i]) && right(rows[i + 1]);
   const tracks = (rows: Item[][]) => rows.map((row, i) => {
-    // Premiere writes one XML row per channel and uses the exploded indices to reassemble a stereo track.
-    const pairIndex = (item: Item) => item.cut.group.filter(other => other.pair === item.pair).indexOf(item);
-    const side = row[0]?.pair ? pairIndex(row[0]) : -1;
-    const other = rows[side === 0 ? i + 1 : i - 1];
-    const stereo = side >= 0 && other?.length === row.length && row.every((item, j) =>
-      item.pair && pairIndex(item) === side && other[j]?.cut === item.cut && other[j]?.pair === item.pair);
-    const attrs = stereo ? ` currentExplodedTrackIndex="${side}" totalExplodedTrackCount="2" premiereTrackType="Stereo"` : "";
-    return `<track${attrs}>${row.map(clipXml).join("\n")}</track>`;
+    const half = stereoAt(rows, i) ? 0 : stereoAt(rows, i - 1) ? 1 : undefined;
+    const clips = row.map(item => clipXml(item, half !== undefined)).join("\n");
+    return half === undefined ? `<track>${clips}</track>` :
+      `<track currentExplodedTrackIndex="${half}" totalExplodedTrackCount="2" premiereTrackType="Stereo">${clips}<outputchannelindex>${half + 1}</outputchannelindex></track>`;
   }).join("\n");
   const markers = timeline.markers.map(mark => `<marker><name>${xml(mark.text || "Marker")}</name>` +
     `<in>${frames(mark.time, rate)}</in><out>${mark.end === undefined ? -1 : frames(mark.end, rate)}</out></marker>`).join("");
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n<xmeml version="5"><sequence id="sequence-1">` +
+  const exploded = audio.some((_, i) => stereoAt(audio, i));
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n<xmeml version="5"><sequence id="sequence-1"${exploded ? ' explodedTracks="true"' : ""}>` +
     `<name>${xml(project.name)} — ${xml(timeline.name)}</name><duration>${Math.max(1, frames(timelineDuration(timeline), rate))}</duration>${rateXml(rate)}` +
     `<media><video><format>${raster(width, height, rate)}</format>${tracks(video)}</video>` +
-    `<audio><format>${sound(sampleRate)}</format>${tracks(audio)}</audio></media>${markers}</sequence></xmeml>\n`;
+    `<audio><numOutputChannels>2</numOutputChannels><format>${sound(sampleRate)}</format>${tracks(audio)}</audio></media>${markers}</sequence></xmeml>\n`;
 }

@@ -7,6 +7,7 @@
 import type { TimeRange } from "@scarlet/timeline";
 import { FFMPEG_QUIET_ARGS, SOURCE_AUDIO_CLOCK, logReason, logRender, resolveFfmpeg, runCapture } from "./exec.js";
 import { rangeInput } from "./mediaInput.js";
+import { sampledInput } from "./pictureSeek.js";
 import { audioMapArgs, type HeardAudio } from "./audioTrack.js";
 
 /** The mouth's area of the frame: [left, top, right, bottom] as fractions. */
@@ -151,8 +152,9 @@ async function mouthSignals(file: string, range: TimeRange, opts: {
   const h = even(Math.min(height - top, (Math.min(1, box[3]) - Math.max(0, box[1])) * height));
   // The mouth is a few hundred pixels: decoded frames come back to memory either way, so CUDA doesn't keep them.
   const hardware = opts.decoder ? ["-hwaccel", opts.decoder] : [];
-  const { stdout } = await runCapture(resolveFfmpeg(), [...FFMPEG_QUIET_ARGS, "-loglevel", "error", ...hardware, ...rangeInput(file, range),
-    "-map", "0:v:0", "-an", "-vf", `fps=${fps},crop=${w}:${h}:${left}:${top},scale=${MOUTH_W}:${MOUTH_H}:flags=area,format=gray`,
+  const { input, sample } = await sampledInput(file, range, fps, { signal: opts.signal });
+  const { stdout } = await runCapture(resolveFfmpeg(), [...FFMPEG_QUIET_ARGS, "-loglevel", "error", ...hardware, ...input,
+    "-map", "0:v:0", "-an", "-vf", `${sample},crop=${w}:${h}:${left}:${top},scale=${MOUTH_W}:${MOUTH_H}:flags=area,format=gray`,
     "-f", "rawvideo", "-"], { signal: opts.signal, maxStderr: 64 * 1024 });
   const size = MOUTH_W * MOUTH_H, count = Math.floor(stdout.length / size);
   const motion = new Float32Array(count);
@@ -217,7 +219,10 @@ export async function lipSyncStretch(file: string, range: TimeRange, opts: {
     logRender(() => `[media] lip-sync: the ${opts.decoder} decoder couldn't read the mouth, so it was read on the CPU: ${logReason(error)}`, `lip-sync-decoder:${opts.decoder}`);
     signals = await mouthSignals(file, range, { ...opts, decoder: undefined });
   }
-  const loudness = await frameLoudness(file, range, { fps: opts.fps, frames: signals.motion.length, audio: opts.audio, signal: opts.signal });
-  const curve = lipSyncCurve(signals.motion, signals.aperture, loudness, opts.fps, Math.max(1, Math.round(opts.maxShift * opts.fps)));
-  return { ...curvePeak(curve, opts.fps, Math.min(signals.motion.length, loudness.length)), curve: curve.map(n => Math.round(n * 1e4) / 1e4), usableSpeech: hasUsableSpeech(loudness) };
+  // A frame's loudness is heard from it to the next, so the mouth is read over the same time: how it changes on the way there, and how open it is on average.
+  const motion = signals.motion.subarray(1);
+  const aperture = Float32Array.from(motion, (_, f) => (signals.aperture[f]! + signals.aperture[f + 1]!) / 2);
+  const loudness = await frameLoudness(file, range, { fps: opts.fps, frames: motion.length, audio: opts.audio, signal: opts.signal });
+  const curve = lipSyncCurve(motion, aperture, loudness, opts.fps, Math.max(1, Math.round(opts.maxShift * opts.fps)));
+  return { ...curvePeak(curve, opts.fps, motion.length), curve: curve.map(n => Math.round(n * 1e4) / 1e4), usableSpeech: hasUsableSpeech(loudness) };
 }

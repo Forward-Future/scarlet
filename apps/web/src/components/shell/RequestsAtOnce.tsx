@@ -45,7 +45,7 @@ export function RequestsAtOnceSettings() {
       <SectionTitle>Requests at once</SectionTitle>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
         <div className="min-w-0">
-          <label className="block text-[13px] font-medium text-fg" htmlFor="requests-at-once">Per assistant</label>
+          <label className="block text-[13px] font-medium text-fg" htmlFor="requests-at-once">Per provider</label>
           <p className="mt-0.5 text-[12px] text-muted">
             How many requests Claude Code, Codex or Gemini works on at the same time, across your projects. Requests about
             the same part of a video still take turns. <strong className="font-bold">More at once uses your plan’s limits faster.</strong>

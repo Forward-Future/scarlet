@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import fs, { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -19,7 +19,7 @@ vi.mock("@scarlet/render", async actual => {
   const render = await actual<typeof import("@scarlet/render")>();
   return { ...render, hashFile: (...args: Parameters<typeof render.hashFile>) => { hashing.count++; return render.hashFile(...args); } };
 });
-import { BUNDLED_WHISPER_CPP, LocalWhisperModel, bundledWhisperCli, bundledWhisperGpus, bundledWhisperModel, devWhisperCli, parseRetryAfterMs, renameWithRetry, supportsWhisperArm, supportsWhisperAvx2 } from "./localModel.js";
+import { BUNDLED_WHISPER_CPP, LocalWhisperModel, bundledWhisperCli, bundledWhisperGpus, bundledWhisperModel, devWhisperCli, parseRetryAfterMs, supportsWhisperArm, supportsWhisperAvx2 } from "./localModel.js";
 
 const bytes = Buffer.from("test model");
 const model = { name: "test.bin", url: "https://example.invalid/test.bin", size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
@@ -269,23 +269,25 @@ it("retries transient HTTP 5xx, network drops, truncated streams, and stalls aut
     })))
     .mockResolvedValueOnce(new Response(bytes));
   vi.stubGlobal("fetch", stalledFetch);
-  const stallCache = new LocalWhisperModel(dir, model, log, { maxAttempts: 2, retryDelayMs: 0, stallTimeoutMs: 40 });
-  expect(await readFile(await stallCache.get(signal))).toEqual(bytes);
-  expect(stalledFetch).toHaveBeenCalledTimes(2);
+  const stallCache = new LocalWhisperModel(dir, model, log, { maxAttempts: 2, retryDelayMs: 0, stallTimeoutMs: 1_000 });
+  // Time passes only until the second try, so a busy computer can't make that one look stalled too.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const download = stallCache.get(signal);
+    await vi.waitUntil(() => stalledFetch.mock.calls.length === 2, { timeout: 10_000, interval: 20 });
+    expect(await readFile(await download)).toEqual(bytes);
+    expect(stalledFetch).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
 });
 
 it("retries renaming a finished partial file on transient Windows file locks", async () => {
-  let calls = 0;
-  const flakyRename = vi.fn(async () => {
-    calls++;
-    if (calls < 3) {
-      const err = new Error("busy") as NodeJS.ErrnoException;
-      err.code = calls === 1 ? "EPERM" : "EBUSY";
-      throw err;
-    }
-  });
-  await renameWithRetry("a.part", "a.bin", signal, { retries: 4, delayMs: 0, renameFn: flakyRename as unknown as typeof import("node:fs/promises").rename });
-  expect(flakyRename).toHaveBeenCalledTimes(3);
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(bytes)));
+  const rename = vi.spyOn(fs, "rename");
+  for (const code of ["EPERM", "EBUSY"]) rename.mockRejectedValueOnce(Object.assign(new Error("busy"), { code }));
+  const cache = new LocalWhisperModel(dir, model, log, { maxAttempts: 1, renameRetries: 4, renameDelayMs: 0 });
+  expect(await readFile(await cache.get(signal))).toEqual(bytes);
+  expect(rename).toHaveBeenCalledTimes(3);
+  rename.mockRestore();
 });
 
 it("removes the partial file of a download that fails on its first bytes, before the file has been created", async () => {

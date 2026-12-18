@@ -8,9 +8,10 @@ import type { VideoEncoder } from "./encoder.js";
 import type { RenderOptions } from "./render.js";
 import { isMovingAsset, probeMedia } from "./probe.js";
 
-// Earlier HDR pictures could pass masks and rounded corners through an 8-bit alpha merge (v2), and drew an HDR clip's
-// grade or look on its HDR values rather than on the SDR picture it was made on (v3).
-const HDR_PICTURE_REVISION = "-v3";
+// Earlier HDR pictures could pass masks and rounded corners through an 8-bit alpha merge (v2), drew an HDR clip's grade
+// or look on its HDR values rather than on the SDR picture it was made on (v3), and lost their finer shades around a
+// transition, under a blended layer and in a clip with a shadow or a blurred region (v4).
+const HDR_PICTURE_REVISION = "-v4";
 
 interface MacExport {
   width: number;

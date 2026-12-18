@@ -46,7 +46,7 @@ static id<MTLTexture> texture(CVMetalTextureCacheRef cache, CVPixelBufferRef pix
     CMSampleBufferRef sample;
     CVPixelBufferRef image;
     struct stat stamp;
-    double lastPTS, rate, anchor, firstPTS;
+    double lastPTS, rate, anchor, firstPTS, opening;
     NSInteger index;
     BOOL anchored;
     BOOL alpha;
@@ -117,6 +117,8 @@ static CVPixelBufferRef newSurface(size_t width, size_t height) {
             @"A movie with auxiliary alpha needs the compatibility renderer");
     rate = track.nominalFrameRate;
     require(rate > 0 && rate < 500, @"Unsupported frame rate");
+    AVAssetTrackSegment *lead = track.segments.firstObject;
+    opening = lead.empty ? CMTimeGetSeconds(CMTimeRangeGetEnd(lead.timeMapping.target)) : 0.;
     return self;
 }
 - (BOOL)matches:(NSString *)path {
@@ -154,8 +156,12 @@ static CVPixelBufferRef newSurface(size_t width, size_t height) {
     if (image) return image;
     const double half = 0.5 / rate;
     require(step >= 0 && step <= 4096, @"Invalid sample step");
-    const double threshold = seek ? CMTimeGetSeconds(CMTimeMakeWithSeconds(seconds, track.naturalTimeScale)) : seconds - half;
-    bool continuing = seek && anchored && anchor == seconds && index <= step && lastPTS < end;
+    // A movie's first picture can come later than the movie does. The reader puts a black one of its own before it.
+    const double threshold = fmax(opening, seek ? nearestTick(seconds, track.naturalTimeScale) : seconds - half);
+    // Slow motion, and footage at a lower rate than the video, show one picture on several frames. The second time it is
+    // in hand: opening the file again for it made such a section slower to draw than to play.
+    const bool again = !seek && !anchored && sample && anchor == seconds && index == step;
+    bool continuing = again || (seek && anchored && anchor == seconds && index <= step && lastPTS < end);
     // Read one extra sample before a random target. A time-range start can
     // truncate a sample's presentation time, so never use it as a seek match.
     if (!continuing) {
@@ -178,6 +184,7 @@ static CVPixelBufferRef newSurface(size_t width, size_t height) {
                                         : reader.status == AVAssetReaderStatusCompleted)) {
             if (next) CFRelease(next);
             anchored = NO;
+            anchor = NAN;
             output = nil;
             require(sample && lastPTS >= begin && lastPTS < end && end - lastPTS <= 1.5 / rate + .001,
                     @"No picture inside source trim");
@@ -395,13 +402,6 @@ fragment float4 picture(Vertex in [[stage_in]], constant Params &p [[buffer(0)]]
         // Normal CDF approximation for the soft edge of a rounded rectangle.
         float opacity = (1. - color.a) * p.shadow.w * p.style.x / (1. + exp(1.702 * sd));
         color += float4(planar ? videoCode(p.tint.rgb,1.) : p.tint.rgb, 1) * opacity;
-    }
-    if (p.check.y > 0) {
-        // FFmpeg's check pictures hold 709 samples in a JPEG, which is read as 601: orange 255/107/26 shows as 241/98/32.
-        // A model compares them with these, so these come out the same.
-        float y = dot(color.rgb,float3(.2126,.7152,.0722));
-        float2 rb = color.rb - y;
-        color.rgb = y + float3(.8903*rb.x, -.4535*rb.x - .1855*rb.y, .9549*rb.y);
     }
     return color;
 }
@@ -849,12 +849,8 @@ static void writeNV12(CVPixelBufferRef pixels, size_t width, size_t height) {
         @try {
             NSMutableDictionary *seen = layers.count > 1 ? [NSMutableDictionary new] : nil;
             NSUInteger slot = 0;
-            // A recording's samples are the ones that show shifted in a check, with everything laid over it. A picture
-            // under every recording and drawn graphic keeps its own colors.
-            bool shifted = false;
             for (NSDictionary *layer in layers) {
                 NSString *file = layer[@"path"];
-                shifted |= check && !isImage(file);
                 NSInteger occurrence = [seen[file] integerValue];
                 seen[file] = @(occurrence + 1);
                 CVPixelBufferRef pixels = first ? (__bridge CVPixelBufferRef)first[slot++] :
@@ -879,7 +875,7 @@ static void writeNV12(CVPixelBufferRef pixels, size_t width, size_t height) {
                     {[border[0] floatValue], [border[1] floatValue], [border[2] floatValue], [border[3] floatValue]},
                     {[shadow[0] floatValue], [shadow[1] floatValue], [shadow[2] floatValue], [shadow[3] floatValue]},
                     {[shadow[4] floatValue], [shadow[5] floatValue], [shadow[6] floatValue], colorMode},
-                    {check, (float)shifted, 0, 0}
+                    {check, 0, 0, 0}
                 };
                 [encoder setVertexBytes:&params length:sizeof(params) atIndex:0];
                 [encoder setFragmentBytes:&params length:sizeof(params) atIndex:0];

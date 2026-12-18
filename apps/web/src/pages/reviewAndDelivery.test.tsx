@@ -132,7 +132,7 @@ it("shows the loading ripple until the audible clips in this window have their m
   await draw(true);
   expect(ripple()).toBeTruthy();
   expect(container.querySelector("path")).toBeNull();
-  expect(api.waveform).toHaveBeenLastCalledWith(video.id, 0, 10, 1000);
+  expect(api.waveform).toHaveBeenLastCalledWith(video.id, 0, 10, 1000, false, false, { audioTrack: 0 });
   await draw(true, true);
   expect(ripple()).toBeNull();
   await draw(false);
@@ -1780,6 +1780,37 @@ it("keeps Export open when an export fails, the save dialog is cancelled, or a r
   expect(onClose).not.toHaveBeenCalled();
   expect(container.textContent).toContain("prior.mp4");
   expect(discard).toHaveBeenCalled();
+});
+
+it.each(["an export it was reopened on", "the save dialog of a retry", "a retry"])("keeps Export open when cancelling %s gives the earlier export back, and closes for the next file saved", async cancelled => {
+  const choose = vi.spyOn(desktop, "chooseVideoExport").mockResolvedValue({ ticket: 12, path: "/chosen/next.mp4" });
+  const save = vi.spyOn(desktop, "finishVideoExport").mockResolvedValue("/chosen/next.mp4");
+  vi.spyOn(desktop, "discardVideoExport").mockResolvedValue();
+  const render: Render = { ...data.renders[0]!, id: "next", version: data.project.head!, kind: "full", quality: "delivery", range: null, state: "running", progress: 0.25 };
+  const request = vi.spyOn(api, "requestRender").mockResolvedValue({ render });
+  const onClose = vi.fn();
+  const reopen = async () => { await show(null); await show(<ExportSheet hasCut onClose={onClose} />); };
+  useExports.setState({ jobs: { [PRJ]: { phase: "done", path: "/chosen/prior.mp4", context: fullRenderContext(data.project) } } });
+  await reopen();
+  if (cancelled === "an export it was reopened on") {
+    await click(exportButton()!);
+    await reopen();
+  } else {
+    request.mockResolvedValueOnce({ render: { ...render, state: "done" } });
+    save.mockRejectedValueOnce(new Error("Disk full"));
+    await click(exportButton()!);
+    expect(container.textContent).toContain("Disk full");
+    if (cancelled === "the save dialog of a retry") choose.mockResolvedValueOnce(null);
+    await click(button("Retry")!);
+  }
+  if (cancelled !== "the save dialog of a retry") await click(button("Cancel export")!);
+  expect(onClose).not.toHaveBeenCalled();
+  expect(container.textContent).toContain("prior.mp4");
+
+  await click(exportButton()!);
+  await reopen();
+  await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, renders: [{ ...render, state: "done" }] } })));
+  expect(onClose).toHaveBeenCalledTimes(1);
 });
 
 it("switches between Video, Captions, Timeline, and YouTube tabs with click or arrow keys", async () => {

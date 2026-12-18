@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as machine from "./machine.js";
-import { createProject, emptyTimeline } from "@scarlet/timeline";
+import { createProject, emptyTimeline, timelineFromKeepRanges } from "@scarlet/timeline";
 import type { AgentAvailability, AgentHost, Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import type { Ctx } from "../context.js";
@@ -401,6 +401,48 @@ describe("watching", () => {
   });
 });
 
+// A length read off a rounded figure overshoots by a hair, and the clip made of such a stretch stops where the footage does.
+describe.each([["watch", "edit"], ["watch", "recording"], ["listen", "edit"], ["listen", "recording"]] as const)("a %s of the end of the %s", (how, which) => {
+  // 371 frames at 30 fps, which no decimal writes in full.
+  const length = 371 / 30;
+  function ending() {
+    const task = request();
+    const host = hostWith([{ id: task.agent, installed: true }, { id: "gemini", installed: true }]);
+    ctx.repos.projects.putMedia(task.projectId, { id: "take", name: "take", path: "take.mp4", kind: "video", duration: length, fps: 30, hasAudio: true }, "ready");
+    const { version } = storeVersion(ctx, task.projectId, timelineFromKeepRanges(task.projectId, "take", [{ start: 0, end: length }]), { parent: null });
+    claimTask(ctx, host, task.id);
+    const target = which === "edit" ? { version } : { mediaId: "take" };
+    return { target, run: (to: number, from = 8) => (how === "watch" ? watchFor : listenFor)(ctx, task.id, { ...target, from, to, question: "How does it end?" }, 0) };
+  }
+  const checks = () => ctx.repos.tasks.select("kind = 'listen_check'");
+
+  it("is answered once, however far past the end it was asked to go", async () => {
+    const { target, run } = ending();
+    await run(12.37);
+    const [check] = checks();
+    deliver(check!, { ...target, from: 8, to: length, audio: true, video: how === "watch" });
+    completeTask(ctx, ctx.repos.tasks.get(check!.id)!, { state: "done", summary: (how === "watch" ? "SEEN" : "HEARD") + "\nIt ends on the logo." });
+    for (const to of [12.37, 13, length]) expect(await run(to)).toMatchObject({ answer: "It ends on the logo." });
+    expect(checks()).toHaveLength(1);
+  });
+
+  it("sends the helper to a time the footage reaches, and leaves a stretch before the end as asked", async () => {
+    const { run } = ending();
+    for (const to of [length, 12.3]) await run(to);
+    const told = checks().map(check => Number(/`to` ([\d.]+)/.exec(taskPrompt(ctx, check, { workDir: "/tmp/run" }).instruction)![1]));
+    expect(Math.max(...told)).toBeLessThanOrEqual(length);
+    // Its last frame is in the stretch.
+    expect(Math.max(...told)).toBeGreaterThan(370 / 30);
+    expect(told).toContain(12.3);
+  });
+
+  it("is refused where nothing is left to play, before a helper starts", async () => {
+    const { run } = ending();
+    for (const from of [length, 14]) await expect(run(15, from)).rejects.toThrow(`is 12.37 s long: choose a stretch that starts before it ends.`);
+    expect(checks()).toHaveLength(0);
+  });
+});
+
 // A run closed with nothing to say ("Done.") or a helper that couldn't open the file heard nothing: neither is handed
 // back as an answer, nor kept for the next ask (2026-11-30).
 it("hands back no answer for a reply that heard nothing, and listens again on the next ask", async () => {
@@ -576,6 +618,74 @@ it("marks the host's assistant signed out immediately when a task fails with a s
   expect(ctx.repos.hosts.get(host.id)?.agents.find(a => a.id === "gemini")?.loggedIn).toBe(false);
   expect(hostUpdates.at(-1)?.agents.find(a => a.id === "gemini")?.loggedIn).toBe(false);
   expect(listenerFor(ctx, claude)).toBeUndefined();
+});
+
+describe("a helper that comes back while the request still works", () => {
+  const agents: AgentAvailability[] = [{ id: "claude", installed: true },
+    { id: "gemini", installed: true, loggedIn: true, model: "gemini-4-neon", models: ["gemini-4-neon"] }];
+  const watchAsk = { mediaId: "cam", from: 1, to: 5, question: "What happens?" };
+  const checks = () => ctx.repos.tasks.select("kind = 'listen_check'", [], "created_at ASC, rowid ASC");
+  function working() {
+    const claude = request("claude");
+    ctx.repos.projects.putMedia(claude.projectId, { id: "cam", name: "Camera", path: "cam.mp4", kind: "video", duration: 60, hasAudio: true }, "ready");
+    expect(claimTask(ctx, hostWith(agents), claude.id)?.state).toBe("claimed");
+    return claude;
+  }
+  /** The host starts the check waiting longest and its CLI answers with `error`. */
+  function failNext(error: string) {
+    const check = claimTask(ctx, hostWith(agents), undefined, [], undefined, ["gemini"])!;
+    return completeTask(ctx, ctx.repos.tasks.get(check.id)!, { state: "failed", error });
+  }
+
+  it("listens and watches again once the editor has signed in, and tries once when the sign-in still fails", async () => {
+    const signIn = "Not signed in to Gemini. Sign in to Gemini in Settings, then try again.";
+    const claude = working();
+    await listenFor(ctx, claude.id, ask, 0);
+    failNext(signIn);
+    const signedOut = { state: "unavailable", reason: "Gemini is signed out, so Hearing isn’t available." };
+    expect(await listenFor(ctx, claude.id, ask, 0)).toEqual(signedOut);
+    expect(checks()).toHaveLength(1);
+
+    // The editor signs in, and the host says so.
+    hostWith(agents);
+    expect(await listenFor(ctx, claude.id, ask, 0)).toMatchObject({ state: "listening" });
+    const behind = watchFor(ctx, claude.id, watchAsk, 5_000);
+    expect(checks()).toHaveLength(3);
+    failNext(signIn);
+    // The check waiting behind that one is told why it was stopped.
+    expect(await behind).toEqual({ state: "unavailable", reason: signIn });
+    expect(await listenFor(ctx, claude.id, ask, 0)).toEqual(signedOut);
+    expect(await watchFor(ctx, claude.id, watchAsk, 0)).toMatchObject({ state: "unavailable" });
+    expect(checks()).toHaveLength(3);
+
+    // Stopped, signed in and resumed, the request's next attempt isn't held to that failure either.
+    cancelTask(ctx, ctx.repos.tasks.get(claude.id)!);
+    const resumed = createTask(ctx, { projectId: claude.projectId, kind: "edit", agent: "claude", instruction: claude.instruction, createdBy: by, resumeRootId: claude.id });
+    expect(claimTask(ctx, hostWith(agents), resumed.id)?.state).toBe("claimed");
+    expect(await listenFor(ctx, resumed.id, ask, 0)).toMatchObject({ state: "listening" });
+    expect(checks()).toHaveLength(4);
+
+    // Stopped by the editor while that check waits, it isn't told of the old failure, and nor is the editor.
+    const stopped = listenFor(ctx, resumed.id, ask, 5_000);
+    cancelTask(ctx, ctx.repos.tasks.get(resumed.id)!);
+    expect(await stopped).toMatchObject({ state: "failed", error: "The listening was stopped." });
+    expect(ctx.repos.taskEvents.list(resumed.id, "conversation").filter(e => e.data?.warning)).toEqual([]);
+  });
+
+  it.each(["Rate limit exceeded (429)", "gemini CLI not found on PATH"])("asks a helper that is offered all along again a few minutes after “%s”, not at each call", async error => {
+    const claude = working();
+    await listenFor(ctx, claude.id, ask, 0);
+    let failed = failNext(error);
+    for (let tries = 1; tries <= 2; tries++) {
+      expect(await listenFor(ctx, claude.id, ask, 0)).toEqual({ state: "unavailable", reason: error });
+      expect(await watchFor(ctx, claude.id, watchAsk, 0)).toEqual({ state: "unavailable", reason: error });
+      expect(checks()).toHaveLength(tries);
+      ctx.repos.tasks.put({ ...failed, finishedAt: new Date(Date.now() - 10 * 60_000).toISOString() });
+      expect(await listenFor(ctx, claude.id, ask, 0)).toMatchObject({ state: "listening" });
+      expect(checks()).toHaveLength(tries + 1);
+      failed = failNext(error);
+    }
+  });
 });
 
 it("still retries transient listen failures like crashes", async () => {

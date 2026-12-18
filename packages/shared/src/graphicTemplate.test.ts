@@ -209,6 +209,22 @@ describe("graphicTemplate", () => {
     expect(filled.html).toContain('const x="{{Ignored}}";');
   });
 
+  it("says which placeholders the page still shows, and not the ones a page keeps to itself", () => {
+    const left = (page: string, fields: Record<string, string> = {}, replacements: Array<{ find: string; replace: string }> = []) =>
+      instantiateGraphicTemplate(page, { fields, replacements }).unfilled;
+    const card = "<h1>{{headline}}</h1><p>{{ kicker }} <b>{{kicker}}</b></p>";
+    expect(left(card)).toEqual(["headline", "kicker"]);
+    expect(left(card, { headline: "Type {{name}} here" })).toEqual(["kicker"]);
+    expect(left(card, { headline: "Prices fell", kicker: "" })).toEqual([]);
+    expect(left("<p>{{kicker}}</p>", {}, [{ find: "{{kicker}}", replace: "Now" }])).toEqual([]);
+    for (const kept of ['<a hidden href="{{image2}}">{{link}}</a>', '<i data-stats="{{stats}}"></i>', '<div style="display:none"><p>{{note}}</p></div>',
+      "<title>{{name}}</title>", "<!-- {{aside}} -->", "<style>/* {{ink}} */</style>"]) expect(left(card + kept, { headline: "Prices fell", kicker: "" })).toEqual([]);
+    // Its script takes out the words nothing filled.
+    for (const look of ['p.textContent.includes("{{")', "/\\{\\{/.test(p.textContent)"]) {
+      expect(left(`${card}<script>for (const p of document.querySelectorAll("p")) if (${look}) p.remove();</script>`)).toEqual([]);
+    }
+  });
+
   it("only replaces copy in saved designs, even when the same text occurs in the animation and markup", () => {
     const page = '<style>.Blue { color: blue }</style><p class="Blue">Blue</p><p>Blue</p><script>move(Blue)</script>';
     const result = instantiateGraphicTemplate(page, {
@@ -223,6 +239,12 @@ describe("graphicTemplate", () => {
     expect(result.html).toBe(page.replace(">Blue<", ">&lt;b&gt;Red&lt;/b&gt;<"));
     // A custom page can still be revised, including its script.
     expect(instantiateGraphicTemplate(page, { replacements: [{ find: "move(Blue)", replace: "stop()" }] }).html).toContain("<script>stop()</script>");
+  });
+
+  it.each(["&#9999999999;", "&#xFFFFFFF;", "&#xD800;", "&#0;"])("reads a character code no character has (%s) as a page shows it", code => {
+    const page = `<h1 data-slot="headline">Prices ${code} up &#65;</h1>`;
+    expect(extractGraphicSlots(page)).toEqual([expect.objectContaining({ name: "headline", sample: "Prices \uFFFD up A" })]);
+    expect(instantiateGraphicTemplate(page, { fields: { headline: "Prices fell" } }).html).toBe('<h1 data-slot="headline">Prices fell</h1>');
   });
 
   it("flags unknown non-empty fields and unmatched replacements while ignoring empty absent optional fields", () => {

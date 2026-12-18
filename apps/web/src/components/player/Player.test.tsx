@@ -123,6 +123,14 @@ it("plays a clip's prepared preview from where the editor was, and offers to try
   expect(video()?.getAttribute("src")).toBe(api.mediaFileUrl(clip.id, true));
 });
 
+it("opens a clip's prepared preview at the shuttle's speed when the shuttle was started before it loaded", async () => {
+  await show({ source: prepared() });
+  await act(async () => { player.shuttleForward(); player.shuttleForward(); });
+  Object.defineProperty(video()!, "duration", { configurable: true, value: 20 });
+  await act(async () => { video()!.dispatchEvent(new Event("loadedmetadata")); });
+  expect([usePlayerStore.getState().shuttleRate, video()!.playbackRate]).toEqual([2, 2]);
+});
+
 it("starts on a clip's original file when the browser can play it, and hands over to the preview when it turns out it can't", async () => {
   vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue("probably");
   // Still being prepared, so the original is all there is to play.

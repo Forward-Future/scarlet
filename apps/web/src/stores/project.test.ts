@@ -1909,6 +1909,27 @@ it("reads the open project again by itself when reading it anew failed with noth
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it("keeps a tab the editor came back to on screen when reading it fails, and reads it again by itself", async () => {
+  vi.useFakeTimers();
+  const { project, current } = open();
+  const { snapshot } = answering(project);
+  await initial.load("prj_other", 0, {});
+  snapshot.mockRejectedValueOnce(new Error("engine away"));
+  await initial.load(PRJ, 0, { workspace: current });
+  expect(useProjectStore.getState()).toMatchObject({ status: "error", error: "engine away", current: { id: PRJ } });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(useProjectStore.getState()).toMatchObject({ status: "ready", error: null, current: { id: PRJ } });
+  expect(vi.getTimerCount()).toBe(0);
+
+  // One deleted meanwhile isn't kept: its tab closes.
+  const { ScarletApiError } = await import("@scarlet/shared");
+  await initial.load("prj_other", 0, {});
+  snapshot.mockRejectedValueOnce(new ScarletApiError(404, "not_found", `project ${PRJ} not found`));
+  vi.spyOn(api, "trash").mockResolvedValue({ projects: [] });
+  await initial.load(PRJ, 0, { workspace: current });
+  expect(useProjectStore.getState()).toMatchObject({ status: "error", missingProjectId: PRJ, current: null });
+});
+
 it("keeps one try at reading the project again waiting at most, and drops it when anything else reads the project, another opens or it closes", async () => {
   vi.useFakeTimers();
   const { project } = open();

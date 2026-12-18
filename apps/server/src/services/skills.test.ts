@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createProject } from "@scarlet/timeline";
-import { skillGuides, skillOperation, skillRuns, type Skill } from "@scarlet/shared";
+import { keepEndings, skillGuides, skillOperation, skillRuns, type Skill } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { BUNDLED_SKILLS } from "../bundledSkills.js";
@@ -208,6 +208,16 @@ describe("the skills Scarlet comes with", () => {
     const skill = createSkill(ctx, editor, { name: "first-cut-dialogue", content: shipped });
     const changed = updateSkill(ctx, editor, skill, { content: next });
     updateSkill(ctx, editor, changed, { content: shipped });
+    expect(skillHistory(ctx, skill.id).map(v => v.note)).toEqual(["First version", "Changed when to use it and the opening", "Restored v1"]);
+  });
+
+  it("says what a version changed by its words, not its line endings", () => {
+    const ctx = app.ctx, windows = (all: string) => all.replace(/\n/g, "\r\n");
+    // An earlier Scarlet wrote a requested revision's instructions with plain newlines, under the header as it was.
+    const mixed = next.replace(/^---[^]*?\n---\n/, windows) + "\n## Pauses\n\nKeep a beat.\n";
+    const skill = createSkill(ctx, editor, { name: "first-cut-dialogue", content: windows(shipped + "\n## Pauses\n\nKeep a beat.\n") });
+    const changed = updateSkill(ctx, editor, skill, { content: mixed });
+    updateSkill(ctx, editor, changed, { content: keepEndings(mixed, skill.content) });
     expect(skillHistory(ctx, skill.id).map(v => v.note)).toEqual(["First version", "Changed when to use it and the opening", "Restored v1"]);
   });
 
@@ -635,6 +645,23 @@ describe("the skills Scarlet comes with", () => {
     expect(copy().content).toContain("My own cards.");
   });
 
+  it("gives a skill its header's whole summary where an earlier Scarlet stored the first line or the escape codes, and counts no edit", async () => {
+    const stored = (name: string, lines: string, description: string) => app.ctx.repos.skills.put({
+      ...createSkill(app.ctx, editor, { name, scope: "team", content: `---\nname: ${name}\n${lines}\n---\n\nCut.\n` }), description, updatedAt: "2026-11-01T00:00:00.000Z" });
+    const folded = stored("folded", "description: >-\n  Cut tight,\n  keep the laughs.", ">-");
+    const long = stored("long", "description: Cut tight,\n  keep the laughs.", "Cut tight,");
+    const quoted = stored("quoted", 'description: "Cut to \\"the point\\""', 'Cut to \\"the point\\"');
+    // One the editor wrote for the list alone is theirs.
+    const own = stored("own", "description: >-\n  Cut tight,\n  keep the laughs.", "My summary");
+    await upgrade();
+    expect([folded, long, quoted, own].map(skill => app.ctx.repos.skills.get(skill.id))).toEqual([
+      { ...folded, description: "Cut tight, keep the laughs." },
+      { ...long, description: "Cut tight, keep the laughs." },
+      { ...quoted, description: 'Cut to "the point"' },
+      own,
+    ]);
+  });
+
   it("makes a stock skill edited under an earlier build the editor's own, and keeps unedited ones current", async () => {
     await app.ctx.close();
     const path = join(dataDir, "scarlet.db");
@@ -713,6 +740,31 @@ describe("a stock skill the editor deleted", () => {
     await app.ctx.close();
     launch();
     expect(named("hook")).toMatchObject({ source: "bundled", bundledName: "hook" });
+    // The renamed one is that stock skill still, so no second copy of it comes back under its old name.
+    expect(named("clips")).toBeUndefined();
+    expect(named("my-clips")).toMatchObject({ id: clips.id, bundledName: "clips" });
+    // A library an earlier Scarlet brought it back to keeps both.
+    createSkill(app.ctx, null, { name: "clips", content: clips.content, scope: "team" }, { source: "bundled" });
+    await app.ctx.close();
+    launch();
+    expect([named("clips"), named("my-clips")]).toMatchObject([{ bundledName: "clips" }, { id: clips.id }]);
+  });
+
+  it("still brings a stock skill the editor renamed to the workflows that call it by its first name", async () => {
+    const stock = named("motion-graphics")!, workflow = named("talking-head")!;
+    const called = () => assistantSkills(app.ctx.repos.skills.select(), [workflow.id], true).map(s => s.id);
+    const before = called();
+    expect(before).toContain(stock.id);
+    updateSkill(app.ctx, editor, stock, { name: "my-graphics", content: `${stock.content}\nMy cards stay up for 3 s.\n` });
+    await app.ctx.close();
+    launch();
+    expect(called()).toEqual(before);
+    const project = app.ctx.repos.projects.insert(createProject("Demo"));
+    const task = createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Edit my video.",
+      context: { skillIds: [workflow.id] }, createdBy: { type: "human", name: "Editor" } });
+    const prompt = taskPrompt(app.ctx, task).systemPrompt;
+    expect(prompt).toContain("My cards stay up for 3 s.");
+    expect(prompt).toMatch(/This builds on [^\n]*, my-graphics \(called motion-graphics here\)/);
   });
 });
 

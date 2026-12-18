@@ -66,7 +66,8 @@ export function soundPictureGraph(opts: SoundPictureOptions): { graph: string; l
   const chains: string[] = heard.mode === "mix" ? [audioMixStreamsFilter(0, heard.count, { outLabel: "heard", prefix: "heard_" })] : [], draw: string[] = [];
   const layout: SoundPictureLayout = { width: W, height, pixelsPerSecond: Math.round(pps * 100) / 100, rows: [] };
   const taps = 2 + (cut ? pieces.length : 0);
-  chains.push(`[${stream}]${SOURCE_AUDIO_CLOCK},aresample=16000,aformat=sample_fmts=fltp:channel_layouts=mono,asplit=${taps}${Array.from({ length: taps }, (_, i) => `[a${i}]`).join("")}`);
+  // Sound that stops before the passage does is filled out with silence, or it would be drawn stretched over the whole row.
+  chains.push(`[${stream}]${SOURCE_AUDIO_CLOCK},aresample=16000,aformat=sample_fmts=fltp:channel_layouts=mono,apad=whole_dur=${seconds.toFixed(4)},atrim=duration=${seconds.toFixed(4)},asplit=${taps}${Array.from({ length: taps }, (_, i) => `[a${i}]`).join("")}`);
   const pictures = (wave: string, spectrum: string, width: number, row: number) => {
     chains.push(`[${wave}]showwavespic=s=${width}x${WAVE}:colors=0xe8e8e8:scale=sqrt[w${row}]`, `[${spectrum}]showspectrumpic=s=${width}x${SPECTRUM}:legend=0:scale=log:color=intensity[s${row}]`);
   };

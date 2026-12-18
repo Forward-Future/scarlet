@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { create } from "zustand";
 import { serverInstallCommand, type LinkedComputer } from "@scarlet/shared";
 import { trackSave } from "../../lib/pendingSaves";
 import { desktop } from "../../lib/desktop";
@@ -8,6 +9,15 @@ import { deviceCall } from "../../lib/linkedDevices";
 import { ConfirmDialog, Icon, InlineError, Modal, Spinner, Toggle } from "../ui/primitives";
 
 type Candidate = { id: string; name: string; ip: string; online: boolean };
+
+// A server can take half an hour to build. The editor may close the setup, or leave the page, and come back meanwhile, so
+// each time it opens it says how far that is or how it went.
+const useSetup = create<{
+  /** The computer it is being built on, while it is: its ID, or an empty one for an SSH destination. */
+  installing?: string;
+  result?: { id: string; name: string; authURL?: string };
+  error?: string;
+}>(() => ({}));
 
 export function ServerSetupModal({ open, onClose, connected, peers, account }: {
   open: boolean;
@@ -19,7 +29,8 @@ export function ServerSetupModal({ open, onClose, connected, peers, account }: {
   const [list, setList] = useState<Candidate[]>();
   const [notice, setNotice] = useState("");
   const [users, setUsers] = useState<Record<string, string>>({});
-  const [installing, setInstalling] = useState("");
+  const { installing, result, error } = useSetup();
+  const busy = installing !== undefined;
   const userFor = (id: string) => users[id] ?? account?.split("@")[0] ?? "";
   useEffect(() => {
     setList(undefined);
@@ -42,36 +53,33 @@ export function ServerSetupModal({ open, onClose, connected, peers, account }: {
 
   const installCommand = serverInstallCommand(__SCARLET_VERSION__);
   const [host, setHost] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ id: string; name: string; authURL?: string }>();
-  const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!open) {
-      setCopied(false);
-      setError("");
-    }
-  }, [open]);
 
   const linked = peers.find(p => p.managedServer && p.online && p.id === result?.id);
+  const done = !open && !!linked;
+  // Once it is connected, the list says so.
+  useEffect(() => { if (done) useSetup.setState({ result: undefined }); }, [done]);
+
+  function close() {
+    setCopied(false);
+    useSetup.setState({ error: undefined });
+    onClose();
+  }
 
   async function install(candidate?: Candidate) {
-    setInstalling(candidate?.id ?? "");
-    setBusy(true);
-    setError("");
-    setResult(undefined);
+    useSetup.setState({ installing: candidate?.id ?? "", result: undefined, error: undefined });
     try {
       const reply = await deviceCall<{ id: string; name: string; authURL?: string }>("/install-server", "POST", candidate
         ? { id: candidate.id, ip: candidate.ip, user: userFor(candidate.id).trim() } : { host: host.trim() });
-      setResult(reply);
+      useSetup.setState({ result: reply });
       if (reply.authURL) await desktop.openUrl(reply.authURL);
       window.dispatchEvent(new Event("scarlet:device-change"));
-    } catch (e) { setError(errorMessage(e)); }
-    finally { setBusy(false); }
+    } catch (e) { useSetup.setState({ error: errorMessage(e) }); }
+    finally { useSetup.setState({ installing: undefined }); }
   }
 
   return (
-    <Modal open={open} onClose={() => { if (!busy) onClose(); }} title="Set up Scarlet Server" width={520} focusSelf>
+    <Modal open={open} onClose={close} title="Set up Scarlet Server" width={520} focusSelf>
       <div className="linked-server-modal-body">
         <p className="text-[12.5px] text-muted">
           Keep projects on a Mac or Ubuntu computer and let it render without a display.
@@ -158,7 +166,7 @@ export function ServerSetupModal({ open, onClose, connected, peers, account }: {
                   value={host}
                   maxLength={254}
                   disabled={busy}
-                  onChange={e => { setHost(e.target.value); setError(""); setResult(undefined); }}
+                  onChange={e => { setHost(e.target.value); useSetup.setState({ result: undefined, error: undefined }); }}
                 />
                 <button
                   type="button"
@@ -182,7 +190,7 @@ export function ServerSetupModal({ open, onClose, connected, peers, account }: {
                   className="btn-ghost shrink-0 text-[12px] min-h-7 py-1 px-2.5"
                   onClick={async () => {
                     try { await navigator.clipboard.writeText(installCommand); setCopied(true); }
-                    catch { setError("Select the command above to copy it."); }
+                    catch { useSetup.setState({ error: "Select the command above to copy it." }); }
                   }}
                 >
                   {copied ? "Copied" : "Copy"}

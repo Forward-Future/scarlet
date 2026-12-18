@@ -419,7 +419,10 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
     window.addEventListener("blur", off);
     return () => { window.removeEventListener("keydown", key); window.removeEventListener("keyup", key); window.removeEventListener("blur", off); };
   }, [!!onAddTime, markTimeRange]); // eslint-disable-line react-hooks/exhaustive-deps
+  // With the modifier held, the card shows the pointer's own time over a marker too: the one a press adds.
   const addNote = markHeld && onAddTime && <span className="simple-timeline-add">Click to add this time · drag for a range</span>;
+  // Held, the modifier marks over a cut or an edit too, as the note says: the press is left for the timeline.
+  const marksAnywhere = (e: PointerEvent<HTMLElement>) => !!onAddTime && !!onRange && holdsModifier(e, markTimeRange);
   // A click on another cut's footage opens its edit, whichever side plays (the editor asked for it on 2026-11-30: a press
   // on a cut should pick it). Skipped footage no edit is known for can be heard: a press hands it to the caller.
   const { ref: gapRef, point: setHotGap } = useHighlights(slider);
@@ -439,7 +442,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
       className={`simple-timeline-gap${gap.call ? " is-call" : ""}${skipped ? " is-skipped" : ""}${clickable && !skipped ? " is-clickable" : ""}`}
       style={{ left: `${left}%`, width: `${right - left}%` }}
       onPointerDown={hears ? e => {
-        if (e.button !== 0 || !e.isPrimary || drag.current) return;
+        if (e.button !== 0 || !e.isPrimary || drag.current || marksAnywhere(e)) return;
         // This side would land past the gap, so a click goes to the caller instead of starting a scrub.
         e.stopPropagation();
         onGap!(gap, pressedTimeIn(e.clientX, gap));
@@ -450,7 +453,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
       } : undefined}>
       {label && <span className="simple-timeline-gap-label">{label}</span>}
     </span>;
-  })}</>, [gaps, from, span, width, onGap, gapRef]); // eslint-disable-line react-hooks/exhaustive-deps
+  })}</>, [gaps, from, span, width, onGap, gapRef, markTimeRange, !!onAddTime, !!onRange]); // eslint-disable-line react-hooks/exhaustive-deps
   // Hovering reaches a marker from further away than a press does, so a press beside one still scrubs.
   // A pill opens into its edits: a press zooms to its run, where each has its own dot, and opens nothing. Zoomed in
   // as far as the timeline goes, it opens its first. A marker of one edit opens it.
@@ -482,6 +485,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
       return;
     }
     setHotMark();
+    if (marksAnywhere(e)) return;
     e.stopPropagation();
     open();
   };
@@ -625,7 +629,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
   const sliderClass = `timeline-slider${waveZoomActive ? " is-wave-zoom" : ""}${picking ? " is-picking-range" : ""}`;
 
   return <div ref={panel} className="timeline-panel" onKeyDown={e => handleZoomKey(e.nativeEvent)}>
-    <div ref={track} className={marking.marking || cutTrim.active ? "timeline-track is-marking" : "timeline-track"}><ScrubPreview suspended={!!lens || picking} start={from} duration={span} pictureAspect={pictureAspect} frameAt={frameAt} hoverVideo={hoverVideo} note={markNote || addNote || undefined} pin={waiting?.time} displayClock={displayClock}
+    <div ref={track} className={marking.marking || cutTrim.active ? "timeline-track is-marking" : "timeline-track"}><ScrubPreview suspended={!!lens || picking} start={from} duration={span} pictureAspect={pictureAspect} frameAt={frameAt} hoverVideo={hoverVideo} note={addNote || markNote || undefined} pin={addNote ? undefined : waiting?.time} displayClock={displayClock}
       dragHint={fps > 0 && Number.isFinite(fps) ? <><span aria-hidden="true">↑</span> Drag up for frame by frame</> : undefined}>
     <TimelineSlider ref={slider} className={sliderClass} playhead={playhead} start={start} end={end} from={from} span={span}
       width={width} zoomSpace={zoomSpace} drag={drag} skippedRanges={skippedRanges} selection={!picking && range?.fromComposer ? range : undefined} loupe={!!lens} fps={fps} displayClock={displayClock} selectPosition={selectPosition} tabIndex={total ? 0 : -1} aria-disabled={!total}
@@ -646,7 +650,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
         const ruler = e.currentTarget.querySelector<HTMLElement>(".timeline-lanes")?.offsetTop ?? 0;
         const onRuler = !!(e.target as Element).closest(".timeline-range-zone") || (ruler > 0 && box.height > 0 && e.clientY - box.top < ruler);
         // A plain drag on the playhead scrubs, even where it overlaps the ruler. The modifier still marks anywhere.
-        const addTime = onAddTime && holdsModifier(e, markTimeRange);
+        const addTime = marksAnywhere(e);
         if (onRange && (addTime || (onRuler && !grabsPlayhead(e.currentTarget, e.clientX, e.clientY)))
             && marking.begin(e, addTime ? "addTime" : "seek")) return;
         const hitGap = !onRuler && interactiveGaps.length
@@ -731,7 +735,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
           <span aria-hidden="true" className={`simple-timeline-band${highlight?.tone ? ` is-${highlight.tone}` : ""}${highlight?.undecided ? " is-proposed" : ""}${onBand && !highlight?.leaving ? " is-live" : ""}${aimLit ? " is-lit" : ""}${highlight?.leaving ? " is-leaving" : ""}${cutTrim.active ? " is-trimming" : ""}`} style={{ left: `${Math.min(100, Math.max(0, percent(activeBand.start)))}%`,
             width: `${Math.max(0, Math.min(100, percent(activeBand.end)) - Math.max(0, percent(activeBand.start)))}%` }}
             onPointerDown={onBand ? e => {
-              if (e.button !== 0 || !e.isPrimary || drag.current) return;
+              if (e.button !== 0 || !e.isPrimary || drag.current || marksAnywhere(e)) return;
               // The playing side steps over this footage, so a click goes to the caller instead of starting a scrub.
               e.stopPropagation();
               onBand(pressedTimeIn(e.clientX, activeBand));

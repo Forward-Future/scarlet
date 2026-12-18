@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { fileInDirectoryAsync, logConversionOf, resolveMediaFileAsync } from "@scarlet/render";
+import { fileInDirectoryAsync, logConversionOf, renameWithRetry, resolveMediaFileAsync } from "@scarlet/render";
 import {
+  cutText,
   inspectSelectedModels,
   isHandOff,
   isProjectEditTask,
@@ -24,7 +25,7 @@ import { inspectImageBytes } from "./imageInspect.js";
 import { helperUsed, mediaHelperFor, sameHelper } from "./helperModels.js";
 import { computerNameForModelStatus, hostsWithOnline, recordHelperUnavailable } from "./modelValidation.js";
 import { runAttemptIds, runRoot } from "./runAttempts.js";
-import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, cancelTask, createTask } from "./tasks.js";
+import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, cancelTask, createTask, mayTryHelperAgain } from "./tasks.js";
 
 const SAFE_ID = /^[a-zA-Z0-9_-]+$/;
 export const MAX_REFERENCE_IMAGES = 4;
@@ -68,7 +69,9 @@ function imageGeneratorUnavailableReason(ctx: Ctx, asker: Task): string {
   return "No image-generation helper is signed in on this computer.";
 }
 
-function unavailableFromPriorFailure(ctx: Ctx, asker: Task, helper: Listener, fallback: string): string | undefined {
+/** As in listening.ts: before a new job, a failure holds until the helper may be tried again, and one from before a
+ * `stopped` job isn't why it stopped. */
+function unavailableFromPriorFailure(ctx: Ctx, asker: Task, helper: Listener, fallback: string, stopped?: Task): string | undefined {
   const attempts = runAttemptIds(asker.projectId, runRoot(asker));
   const recent = ctx.repos.tasks.select(
     `project_id = ? AND kind = 'image_generate' AND json_extract(json, '$.context.checksTaskId') IN (${attempts.sql}) AND agent = ? AND state IN ('done', 'failed')`,
@@ -80,6 +83,7 @@ function unavailableFromPriorFailure(ctx: Ctx, asker: Task, helper: Listener, fa
   const reason = taskFailureReason(latest);
   if (!ASSISTANT_UNAVAILABLE_REASONS.has(reason)) return undefined;
   if (reason === "model_unavailable" && latest.model && helper.model && latest.model !== helper.model) return undefined;
+  if (stopped ? latest.finishedAt! < stopped.createdAt! : mayTryHelperAgain(latest)) return undefined;
   return latest.error?.trim() || fallback;
 }
 
@@ -154,7 +158,8 @@ async function resolveReferenceBytes(
     }
   }
   const still = media.kind === "image";
-  const t = still ? 0 : Math.max(0, ref.t ?? 0);
+  // A time past the end takes the last frame, as the frame route does, rather than finding none.
+  const t = still ? 0 : Math.min(Math.max(0, ref.t ?? 0), media.duration || Infinity);
   const log = still ? undefined : logConversionOf(media.color);
   const extracted = await ctx.render.extractFrame(file, t, {
     width: Math.min(2048, media.width || 1920),
@@ -291,7 +296,7 @@ export async function generateImageFor(
         model: generator.model,
         effort: generator.effort,
         serviceTier: generator.serviceTier,
-        instruction: `Generate image: ${prompt.slice(0, 120)}`,
+        instruction: `Generate image: ${cutText(prompt, 120)}`,
         context: {
           checksTaskId: asker.id,
           ...mixOf(asker),
@@ -320,7 +325,7 @@ export async function generateImageFor(
     const current = ctx.repos.tasks.get(jobTask.id);
     if (!current || current.state === "cancelled") {
       if (generator) {
-        const blocked = unavailableFromPriorFailure(ctx, asker, generator, "The image-generation helper isn't available right now.");
+        const blocked = unavailableFromPriorFailure(ctx, asker, generator, "The image-generation helper isn't available right now.", jobTask);
         if (blocked) {
           recordHelperUnavailable(ctx, asker, "imageGeneration", blocked);
           return { state: "unavailable", reason: blocked };
@@ -402,7 +407,7 @@ export async function submitGeneratedImage(
   const outputFile = `output${info.ext}`;
   const tmpOut = join(dir, `.${outputFile}.${process.pid}.${Date.now()}.tmp`);
   await writeFile(tmpOut, bytes, { mode: 0o600 });
-  await rename(tmpOut, join(dir, outputFile));
+  await renameWithRetry(tmpOut, join(dir, outputFile));
 
   const cleanNote = typeof note === "string" && note.trim() ? note.trim().slice(0, 600) : undefined;
   const meta: StoredResultMeta = {
@@ -417,7 +422,7 @@ export async function submitGeneratedImage(
   };
   const tmpMeta = join(dir, `.result.${process.pid}.${Date.now()}.tmp`);
   await writeFile(tmpMeta, JSON.stringify(meta), { mode: 0o600 });
-  await rename(tmpMeta, join(dir, "result.json"));
+  await renameWithRetry(tmpMeta, join(dir, "result.json"));
   const { outputFile: _outputFile, ...publicMeta } = meta;
   return publicMeta;
 }

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 import * as exec from "./exec.js";
 import { resolveFfmpeg, runCapture, spawnStats } from "./exec.js";
-import { UNLABELLED_SHEET, audition, contactSheet, packSheet, pictureActivity, qualityEvents, reviewWindow, sampleTimes, screenFrames } from "./inspection.js";
+import { UNLABELLED_SHEET, audition, contactSheet, packSheet, pictureActivity, qualityEvents, reviewWindow, sampleTimes, screenFrames, watchClip } from "./inspection.js";
 import { soundPicture } from "./soundPicture.js";
 import { extractFrame } from "./frame.js";
 import { forgetCudaFormats, isStoredAsShown, storedAsShown } from "./probe.js";
@@ -27,6 +27,32 @@ it("selects the same original VFR frames and preserves their labels when reusing
       expect(spawnStats.ffmpeg - decodes).toBe(2);
       expect(retained.timestamps.length).toBeGreaterThan(2);
       expect(retained).toEqual(original);
+    }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("draws HD footage in its own colours on every kind of sheet, whether the file names them or not", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-sheet-colour-"));
+  try {
+    for (const label of ["bt709", "unknown"]) {
+      const file = join(dir, `${label}.mkv`), green = [69, 204, 43];
+      // A frame a second, for more than the two minutes a sheet is read through for.
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=0x45cc2b:s=1280x720:r=1:d=130,format=gbrp," +
+        `scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=tv:colorspace=${label}`, "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono:d=130",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "8", "-threads", "2", "-c:a", "pcm_s16le", file]);
+      const opts = { origin: 0, fps: 1, count: 3 }, range = { start: 0, end: 10 };
+      const sheets = {
+        "read through": await contactSheet(file, range, { ...opts, mode: "uniform" }),
+        "a long window": await contactSheet(file, { start: 0, end: 130 }, { ...opts, mode: "uniform" }),
+        "its pictures kept": await contactSheet(file, range, { ...opts, mode: "activity", sourceWidth: 1280 }),
+        "a review": await reviewWindow(file, range, { ...opts, tempDir: dir }),
+      };
+      for (const [name, { jpeg }] of Object.entries(sheets)) {
+        const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "image2pipe", "-c:v", "mjpeg", "-i", "pipe:0",
+          "-vf", "crop=2:2:160:90", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"], { stdin: Buffer.from(jpeg, "base64") });
+        const got = [...stdout.subarray(0, 3)];
+        expect(Math.max(...got.map((v, i) => Math.abs(v - green[i]!))), `${label}, ${name}: ${got}`).toBeLessThanOrEqual(6);
+      }
     }
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
@@ -139,6 +165,111 @@ it("goes straight to each evenly spaced frame of a long window, on the clock the
     // A read of each target and one to lay out the sheet.
     expect(spawnStats.ffmpeg - decodes).toBe(8);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("reads what is on screen while a recording stands still, and at any moment of a file without an index", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-still-reads-"));
+  try {
+    const seen = (rgb: Buffer) => rgb[0]! > 128 ? "r" : rgb[2]! > 128 ? "b" : ".";
+    /** The colour of each picture of a movie or a sheet's first, `fps` a second. */
+    const colours = async (input: string[], stdin?: Buffer, filter = "") => {
+      const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", ...input, "-an", "-vf", filter + "scale=1:1,format=rgb24", "-f", "rawvideo", "-"], { stdin });
+      return Array.from({ length: stdout.length / 3 }, (_, i) => seen(stdout.subarray(i * 3))).join("");
+    };
+    // Red, then blue with a click at 6 s. One recording writes no picture from 1 s until then, nor from 7 s on. The other
+    // is a stream, read from its next key picture on.
+    for (const [name, pictures] of [["still.mp4", "select='not(between(t,1.001,5.999)+gt(t,7.001))'"], ["camera.ts", "null"]] as const) {
+      const file = join(dir, name), window = { start: 3, end: 7 }, sheet = { origin: 10, fps: 30, count: 4 };
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=red:s=320x180:r=30:d=9", "-f", "lavfi", "-i", "aevalsrc='if(between(t,6,6.05),0.8*sin(2*PI*1000*t),0)':s=48000:d=9",
+        "-vf", `drawbox=color=blue:t=fill:enable='gte(t,5.999)',${pictures}`, "-fps_mode", "passthrough", "-force_key_frames", "6", "-g", "300", "-sc_threshold", "0",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", file]);
+      const frames = async (range: { start: number; end: number }) => {
+        const all: string[] = [];
+        await screenFrames(file, range, { fps: 2, width: 32, height: 18 }, (_, rgb) => { all.push(seen(rgb)); });
+        return all.join("");
+      };
+      expect(await frames(window), name).toBe("rrrrrrbb");
+      expect(await pictureActivity(file, window, { origin: 0, fps: 30 }), name).toMatchObject({ changedFrames: 1, lastChangeAt: expect.closeTo(6, 1) });
+      const { mp4 } = await watchClip(file, window, { origin: 3, clock: "source", tempDir: dir }), clip = join(dir, "watch.mp4");
+      await writeFile(clip, mp4);
+      expect(await colours(["-i", clip], undefined, "crop=40:40:200:120,"), name).toBe("r".repeat(15) + "b".repeat(5));
+      const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", clip, "-vn", "-ac", "1", "-ar", "48000", "-f", "s16le", "-"]);
+      expect(Array.from({ length: stdout.length / 2 }, (_, i) => Math.abs(stdout.readInt16LE(i * 2))).findIndex(level => level > 6000) / 48000, name).toBeCloseTo(3, 1);
+      if (name === "camera.ts") {
+        const { timestamps } = await contactSheet(file, { start: 3, end: 5 }, { ...sheet, mode: "uniform" });
+        expect(timestamps).toEqual([0, 2 / 3, 4 / 3, 2 - 1 / 30].map(t => expect.closeTo(13 + t, 1)));
+        continue;
+      }
+      // No picture starts in these windows, the second at the recording's end. The one on screen is there all the same.
+      for (const [start, end, colour] of [[3, 5, "r"], [8, 9, "b"]] as const) {
+        expect(await frames({ start, end })).toBe(colour.repeat(2 * (end - start)));
+        for (const mode of ["uniform", "activity", "scene"] as const) {
+          const { timestamps, columns, changedFrames, jpeg } = await contactSheet(file, { start, end }, { ...sheet, mode });
+          expect({ timestamps, columns, changedFrames }).toEqual({ timestamps: [10 + start], columns: 1, changedFrames: mode === "activity" ? 0 : undefined });
+          expect(await colours(["-f", "mjpeg", "-i", "pipe:0"], Buffer.from(jpeg, "base64"), "crop=40:40:140:60,")).toBe(colour);
+        }
+      }
+      // One that a picture does start in begins with it, as it always has.
+      expect((await contactSheet(file, window, { ...sheet, mode: "uniform" })).timestamps[0]).toBeCloseTo(16, 2);
+    }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("goes straight to each frame of a long window in a file without an index", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-long-stream-"));
+  try {
+    // A key picture every 10 s.
+    const file = join(dir, "camera.mts");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=130", "-g", "100", "-keyint_min", "100", "-sc_threshold", "0",
+      "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", file]);
+    const { timestamps } = await contactSheet(file, { start: 3, end: 127 }, { origin: 0, fps: 10, count: 5, mode: "uniform" });
+    expect(timestamps).toEqual([0, 30.975, 61.95, 92.925, 123.9].map(t => expect.closeTo(3 + Math.ceil(t * 10 - 0.02) / 10, 1)));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+// The tools write a cut's time to the millisecond, and Matroska stores its pictures' own times so: the time asked for
+// can be a hair later than the picture it means.
+it("shows the pictures right before and at a point of interest whose time is rounded", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-rounded-sheet-"));
+  try {
+    for (const name of ["cut.mp4", "cut.mkv"]) {
+      const file = join(dir, name);
+      // Red for 74 pictures, up to the cut at 2.466667 s, then blue.
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=blue:s=160x90:r=30:d=125", "-vf", "drawbox=color=red:t=fill:enable='lt(n,74)'",
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-threads", "1", file]);
+      // A short window is read through, and one over two minutes goes straight to each of its pictures.
+      for (const range of [{ start: 1.467, end: 3.467 }, { start: 1.467, end: 124 }]) {
+        const { timestamps } = await contactSheet(file, range, { origin: 0, fps: 30, count: 6, mode: "uniform", focus: 2.467 });
+        expect(timestamps, `${name} to ${range.end}`).toEqual(expect.arrayContaining([expect.closeTo(73 / 30, 2), expect.closeTo(74 / 30, 2)]));
+      }
+    }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+// FFmpeg writes one line in several pieces, and another thread's words can land between them.
+it("reads a picture's time where other words run into it", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-run-on-"));
+  const capture = exec.runCapture;
+  let runOn = false;
+  const spy = vi.spyOn(exec, "runCapture").mockImplementation(async (bin, args, opts) => {
+    const result = await capture(bin, args, opts);
+    return runOn ? { ...result, stderr: result.stderr.replace(/\[Parsed_showinfo[^\]]*\] (?=n:)/g, "[Parsed_freezedetect_3 @ 0x1] freeze_s").replace(/^frame:/gm, "[h264 @ 0x1] $&") } : result;
+  });
+  try {
+    const file = join(dir, "moving.mp4");
+    await capture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=black:s=320x180:r=25:d=2", "-f", "lavfi", "-i", "anullsrc", "-vf",
+      "drawbox=x=100:y=60:w=60:h=60:color=white:t=fill:enable='between(n,20,22)',negate=enable='gte(n,35)'", "-c:v", "libx264", "-threads", "1", "-t", "2", file]);
+    const range = { start: 0, end: 2 }, opts = { origin: 0, fps: 25, count: 6 };
+    const read = () => Promise.all([contactSheet(file, range, { ...opts, mode: "activity" }), contactSheet(file, range, { ...opts, mode: "scene" }),
+      reviewWindow(file, range, { ...opts, tempDir: dir })]);
+    const expected = await read();
+    expect(expected[0].changedFrames).toBe(3);
+    runOn = true;
+    expect(await read()).toEqual(expected);
+  } finally {
+    spy.mockRestore();
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 it("spreads a sheet's frames evenly, and around scene changes and a point of interest when it has them", () => {

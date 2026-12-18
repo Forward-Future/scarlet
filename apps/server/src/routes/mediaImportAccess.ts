@@ -136,7 +136,7 @@ export function mediaImportAccessRoutes(ctx: Ctx) {
     // With no desktop app there is nobody to ask: the folder the operator started the engine with is the approval.
     if (ctx.options.headless) {
       const identity = await headlessImportFile(ctx.options.headless, path);
-      return checkedFile(path, identity, () => {
+      return checkedFile(identity, () => {
         if (signal.aborted) throw new HttpError(408, "import_cancelled", "The import was cancelled.");
       });
     }
@@ -146,7 +146,7 @@ export function mediaImportAccessRoutes(ctx: Ctx) {
     const answer = permission ? "folder" : await ask({ projectId: project.id, projectName: project.name, folder, files: [basename(path)], relink }, signal);
     if (answer === "deny" || signal.aborted) throw forbidden("Import not approved. Ask the editor to allow the file or its folder in Scarlet and retry.");
     // No disk probes before consent. Validate every file, including repeats, before returning a cached result.
-    const { importId, info } = await fileIdentity(path);
+    const identity = await fileIdentity(path);
     if (answer === "folder" && !permission && !signal.aborted) {
       requireProjectHeader(ctx, project.id);
       ctx.db.prepare("INSERT OR IGNORE INTO media_import_grants(id, project_id, folder) VALUES (?, ?, ?)").run(randomUUID(), project.id, folder);
@@ -157,7 +157,7 @@ export function mediaImportAccessRoutes(ctx: Ctx) {
       if (signal.aborted) throw new HttpError(408, "import_cancelled", "The import was cancelled.");
       if (answer === "folder" && (!permission || grant() !== permission)) throw forbidden("Folder access revoked.");
     };
-    return checkedFile(path, { importId, info }, check);
+    return checkedFile(identity, check);
   }
 
   function chatRequest(c: Context<AppEnv>, projectId: string) {
@@ -209,7 +209,7 @@ export function mediaImportAccessRoutes(ctx: Ctx) {
       throw forbidden("This file changed after the search. Find it again before importing.");
     }
     await access(source.path, constants.R_OK).catch(() => { throw forbidden("Scarlet cannot read the selected file. Check its permissions."); });
-    const file = checkedFile(source.path, identity, () => { matches.lookup(check(), matchId); });
+    const file = checkedFile(identity, () => { matches.lookup(check(), matchId); });
     const result = await importApprovedMedia(ctx, project, file, c.var.user.id,
       { by: "human", name: c.var.user.name, taskId: task.id, createdAt: now() }).catch(error => {
         // Copy and decoder errors can include the source or private library path.

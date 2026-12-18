@@ -6,7 +6,7 @@ import type { MarkedRange } from "../../stores/ui";
 import { useRangePicker } from "../../stores/rangePicker";
 import { resetShortcutsStore, useShortcutsStore } from "../../stores/shortcuts";
 import { TimelineScrubber } from "./TimelineScrubber";
-import { HOLD_MS, LOUPE_PICTURES, LOUPE_PX_PER_FRAME, orderedRange, rangeEdges, snapTime } from "./TimelineRange";
+import { HOLD_MS, LOUPE_PICTURES, LOUPE_PX_PER_FRAME, orderedRange, RangeLoupe, rangeEdges, snapTime } from "./TimelineRange";
 import { useEditCardShortcuts, useOutsideClearMarkedRange } from "../../pages/simple/workspaceHooks";
 
 /** The timeline by itself, a thousand pixels wide over 3000 seconds: three seconds a pixel. */
@@ -515,6 +515,20 @@ it("scales the magnified strip cleanly on narrower timelines so both sides stay 
   }
 });
 
+it.each([
+  ["30", 30], ["29.97", 30000 / 1001], ["23.976", 24000 / 1001], ["59.94", 60000 / 1001],
+] as const)("puts the close-up's tall tick on the first frame of its second at %s fps, however far in", async (_name, fps) => {
+  // The tall ticks in the strip round a frame, each with its time.
+  const seconds = async (frame: number) => {
+    await act(async () => root.render(<RangeLoupe time={frame / fps} at={50} fps={fps} last={1e6} pictureAspect={16 / 9} />));
+    return [...container.querySelectorAll<HTMLElement>(".timeline-range-loupe-tick.is-second")]
+      .map(tick => [Number(tick.parentElement!.dataset.frame), tick.nextElementSibling?.textContent]);
+  };
+  expect(await seconds(0)).toEqual([[0, "0:00"]]);
+  const tenMinutes = Math.ceil(600 * fps);
+  expect(await seconds(tenMinutes)).toEqual([[tenMinutes, "10:00"]]);
+});
+
 it("uses the chosen modifier on a focused range end without changing plain arrows or accepting extra modifiers", async () => {
   useShortcutsStore.getState().setBinding("nudgeEdge", "Alt");
   await show({ start: 300, end: 450 });
@@ -558,6 +572,68 @@ it("uses the remapped modifier for times and ranges across the timeline while th
     expect(marked).toHaveBeenCalledWith({ start: 300, end: 360 });
     marked.mockClear();
   }
+});
+
+it.each([
+  ["an open cut's band", ".simple-timeline-band", 450],
+  ["footage this side skips", ".simple-timeline-gap:not(.is-call)", 210],
+  ["a waiting call's footage", ".simple-timeline-gap.is-call", 610],
+  ["an edit's tick", ".simple-timeline-hover", 800],
+] as const)("adds a time or marks a range from a modified press on %s, which a plain press still plays or opens", async (_name, part, x) => {
+  const addTime = vi.fn(), opened = vi.fn();
+  await act(async () => root.render(
+    <TimelineScrubber start={0} duration={3000} playhead={100} frameAt={() => undefined} onSeek={t => seeks.push(t)} onSelectTime={t => picks.push(t)}
+      onAddTime={addTime} onRange={marked} onBand={opened} onGap={opened} fps={30}
+      highlight={{ view: { start: 1200, end: 1500 }, band: { start: 1200, end: 1500 }, keepView: true }}
+      gaps={[{ ...gap, skipped: true }, { ...gap, start: 1800, end: 1860, skipped: true, call: true, open: opened }]}
+      marks={[{ time: 2400, title: "Captions", open: opened }]} />));
+  const down = (keys: PointerEventInit = {}) => act(async () => {
+    container.querySelector(part)!.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, button: 0, isPrimary: true, clientX: x, bubbles: true, ...keys }));
+  });
+  await down({ shiftKey: true });
+  await release(x);
+  expect(addTime).toHaveBeenCalledExactlyOnceWith(x * 3);
+  await down({ shiftKey: true });
+  await move(x + 90);
+  await release(x + 90);
+  expect(marked).toHaveBeenCalledExactlyOnceWith({ start: x * 3, end: (x + 90) * 3 });
+  // A modifier chosen since the timeline was drawn takes over.
+  await act(async () => useShortcutsStore.getState().setBinding("markTimeRange", "Alt"));
+  await down({ altKey: true });
+  await release(x);
+  expect(addTime).toHaveBeenCalledTimes(2);
+  expect(opened).not.toHaveBeenCalled();
+  await down();
+  await release(x);
+  expect(opened).toHaveBeenCalledOnce();
+  expect(addTime).toHaveBeenCalledTimes(2);
+  expect(picks).toEqual([]);
+});
+
+it("shows the time a press adds, not the edit's own, over an amber tick while the modifier is held", async () => {
+  const addTime = vi.fn(), opened = vi.fn();
+  await act(async () => root.render(
+    <TimelineScrubber start={0} duration={3000} playhead={100} frameAt={() => undefined} onSeek={t => seeks.push(t)}
+      onAddTime={addTime} onRange={marked} fps={30} marks={[{ time: 2400, title: "Captions", state: "check", need: "Check this caption", open: opened }]} />));
+  const tick = container.querySelector(".simple-timeline-hover")!;
+  const send = async (target: EventTarget, e: Event) => {
+    await act(async () => { target.dispatchEvent(e); });
+    // The card is painted on the next frame.
+    await act(async () => { await new Promise(requestAnimationFrame); });
+  };
+  const card = () => [".scrub-preview-time", ".simple-timeline-need, .simple-timeline-add"].map(part => container.querySelector(part)?.textContent);
+  // Three pixels from the tick, nine seconds after the edit.
+  await send(tick, event("pointermove", 803));
+  expect(card()).toEqual(["40:00.000", "Check this caption"]);
+  await send(window, new KeyboardEvent("keydown", { key: "Shift", shiftKey: true }));
+  expect(card()).toEqual(["40:09.000", "Click to add this time · drag for a range"]);
+  await send(tick, new PointerEvent("pointerdown", { pointerId: 1, button: 0, isPrimary: true, clientX: 803, bubbles: true, shiftKey: true }));
+  await release(803);
+  expect(addTime).toHaveBeenCalledExactlyOnceWith(2409);
+  expect(opened).not.toHaveBeenCalled();
+  await send(window, new KeyboardEvent("keyup", { key: "Shift" }));
+  await send(tick, event("pointermove", 803));
+  expect(card()).toEqual(["40:00.000", "Check this caption"]);
 });
 
 it("keeps a handle nudge from also clearing a range or switching edits with an overlapping shortcut", async () => {

@@ -19,7 +19,6 @@ import { saveVersionPlace } from "../../stores/versionPlaces";
 import { rememberPlace, rememberProject } from "../../lib/updatePlace";
 import { resumeImports } from "../media/UploadDropzone";
 import { usePlayerStore } from "../../stores/player";
-import { closeTrashedTab, tabKey } from "../../stores/projectTabs";
 import { useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { DialogSurface, EmptyState, ErrorState, InlineError, Loading, Modal } from "../ui/primitives";
@@ -72,7 +71,7 @@ function TrashedProjectView({ project }: { project: TrashedProject }) {
       }
     }
     const store = useProjectStore.getState();
-    void store.loadList();
+    void store.libraryChanged();
     if (store.trashedProject?.id === project.id) await store.load(project.id);
   }
 
@@ -89,10 +88,14 @@ function TrashedProjectView({ project }: { project: TrashedProject }) {
   );
 }
 
-/** A 404 from a reachable remote computer means the project itself is gone, not a connection drop. */
+/**
+ * What waiting for the other computer can end: no answer from it, or the link's own word for why there is none. It also
+ * turns this one away for a moment while its link starts. Anything else is its answer about the project, which is gone
+ * from there or can't be read, and shows as it does for a project here.
+ */
 function isRemoteConnectivityError(errorStatus: number | null, errorCode: string | null, error: string | null): boolean {
-  if ((errorStatus === 404 || errorCode === "not_found") && !/Linked computer/i.test(error ?? "")) return false;
-  return true;
+  return errorStatus === null || errorStatus === 403 || (errorStatus >= 502 && errorStatus <= 504)
+    || ["devices_off", "linked_device", "unlinked"].includes(errorCode ?? "") || /Linked computer/i.test(error ?? "");
 }
 
 function useRemoteReconnect(args: {
@@ -114,8 +117,11 @@ function useRemoteReconnect(args: {
   const [feedback, setFeedback] = useState("");
   const reloadRef = useRef(reload);
   reloadRef.current = reload;
+  /** How many times in a row the other computer has turned this one away. */
+  const refusals = useRef(0);
 
   useEffect(() => {
+    refusals.current = 0;
     setStatus("connecting");
     setHostName(deviceId ? deviceName(deviceId) : "");
     setLastSeen(undefined);
@@ -174,6 +180,7 @@ function useRemoteReconnect(args: {
   // Whenever the initial remote load fails due to connectivity, inspect device link state and keep retrying cleanly.
   useEffect(() => {
     if (!active || !deviceId || loadStatus !== "error") return;
+    refusals.current = errorStatus === 403 ? refusals.current + 1 : 0;
     let live = true;
     let timer: number | undefined;
     let tries = 0;
@@ -210,6 +217,8 @@ function useRemoteReconnect(args: {
         if (!live) return;
         const { online, nextDelayMs } = applyView(view);
         if (online) {
+          // It is there and still turns this computer away: this one was removed on it.
+          if (refusals.current > 1) setStatus("removed");
           if (wasNotOnline) {
             reconnectRealtime();
             void reloadRef.current();
@@ -545,10 +554,7 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
           <SkillCreator onReturnToEdit={backToEdit} />
         </DialogSurface>
       </Suspense>}
-      <ProjectSettingsDrawer onDeleted={() => {
-        closeTrashedTab(tabKey(id, activeDevice));
-        if (!tabbed) void navigate("/");
-      }} />
+      <ProjectSettingsDrawer />
       <Modal
         open={!remoteDevice && !!setup}
         onClose={closeSetup}

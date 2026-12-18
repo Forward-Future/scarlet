@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { desktop } from "../lib/desktop";
+import { pressesLetter } from "../lib/keyLayout";
 import { flushSaves } from "../lib/pendingSaves";
 import {
   bindingTokens,
@@ -17,6 +18,7 @@ import {
   matchesZoomShortcut,
   resetShortcutsStore,
   restoreShortcuts,
+  SHORTCUT_ACTIONS,
   SHORTCUT_PRESETS,
   timelineZoomWheelHint,
   useShortcutsStore,
@@ -292,6 +294,154 @@ it("reads macOS Option dead keys (⌥E, ⌥U, ⌥I, ⌥N, ⌥`) from the key pre
   expect(eventToBinding({ key: "Dead", code: "KeyE", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false })).toBeNull();
 });
 
+/** A key as the keyboard in use reports it: what it types, the key's place, and what is held with it. */
+const pressed = (key: string, code: string, held: { metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean } = {}) =>
+  ({ key, code, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...held });
+/** Every action a press answers to. The marking tools have a scope of their own, so D is both Done and Draw. */
+const answers = (press: ReturnType<typeof pressed>) => SHORTCUT_ACTIONS.filter(a => matchesShortcut(press, a.id)).map(a => a.id);
+
+it("runs each default key from the same place on a keyboard that types another alphabet", () => {
+  const letters = [..."KRXADNVML"];
+  for (const [keyboard, types] of [["Russian", "лкчфвтмьд"], ["Greek", "κρχαδνωμλ"], ["Hebrew", "לרסשגמהצך"], ["Arabic", "نقطشيردوم"]] as const) {
+    letters.forEach((letter, i) => {
+      const latin = answers(pressed(letter.toLowerCase(), `Key${letter}`));
+      expect(latin).not.toEqual([]);
+      expect([keyboard, letter, answers(pressed([...types][i]!, `Key${letter}`))]).toEqual([keyboard, letter, latin]);
+    });
+  }
+  // With Shift, and with Ctrl as Windows and Linux report it while a message is typed. A Mac gives Latin letters with ⌘.
+  expect(answers(pressed("Д", "KeyL", { shiftKey: true }))).toEqual(["speedDown"]);
+  expect(answers(pressed("о", "KeyJ", { ctrlKey: true }))).toEqual(["chatBack"]);
+  expect(answers(pressed("л", "KeyK", { ctrlKey: true }))).toEqual(["chatPause"]);
+  // A vowel sign has a key of its own in Hindi, and one Arabic key types two letters.
+  expect(answers(pressed("ी", "KeyR"))).toEqual(["revise"]);
+  expect(answers(pressed("لا", "KeyB"))).toEqual(["markBox"]);
+  // Hold to talk ends when its key is let go.
+  expect(matchesShortcutRelease({ key: "м", code: "KeyV", altKey: false }, "voiceHold")).toBe(true);
+
+  useShortcutsStore.getState().setPreset("jkl");
+  expect([["о", "KeyJ"], ["л", "KeyK"], ["д", "KeyL"]].flatMap(([key, code]) => answers(pressed(key!, code!)))).toEqual(["shuttleBack", "shuttleStop", "shuttleForward"]);
+});
+
+it("goes by the letter a Latin keyboard types, wherever that key sits", () => {
+  const store = useShortcutsStore.getState();
+  store.setBinding("keep", "Q");
+  store.setBinding("revise", "W");
+  store.setBinding("reject", "Z");
+  store.setBinding("aimChat", "Y");
+  for (const [keyboard, key, code, action] of [
+    ["French", "a", "KeyQ", ["applySuggestion"]], ["French", "q", "KeyA", ["keep"]],
+    ["French", "z", "KeyW", ["reject"]], ["French", "w", "KeyZ", ["revise"]], ["French", ",", "KeyM", []],
+    ["German", "z", "KeyY", ["reject"]], ["German", "y", "KeyZ", ["aimChat"]], ["German with AltGr", "µ", "KeyM", []],
+    ["Dvorak", "k", "KeyV", []], ["Dvorak", "v", "Period", ["voiceHold"]], ["Dvorak", "m", "KeyM", ["markFrame"]], ["Dvorak", ";", "KeyZ", []],
+  ] as const) expect([keyboard, key, answers(pressed(key, code))]).toEqual([keyboard, key, action]);
+  // Letting go of the key where a Latin keyboard has another letter isn't letting go of the shortcut.
+  expect(matchesShortcutRelease({ key: "k", code: "KeyV", altKey: false }, "voiceHold")).toBe(false);
+});
+
+it("reads the letter of a fixed shortcut the same way", () => {
+  const report = pressed("И", "KeyB", { ctrlKey: true, shiftKey: true });
+  expect(pressesLetter(report, "B")).toBe(true);
+  expect(pressesLetter(pressed("y", "KeyZ", { ctrlKey: true }), "Z")).toBe(false); // German
+  // ⌘⌥Z on a US Mac types a Greek letter too.
+  expect(pressesLetter(pressed("Ω", "KeyZ", { metaKey: true, altKey: true }), "Z")).toBe(false);
+  // Recorded for something else as it is typed, the key does only that.
+  useShortcutsStore.getState().setBinding("keep", "Mod+Shift+И");
+  expect(pressesLetter(report, "B")).toBe(false);
+  expect(answers(report)).toEqual(["keep"]);
+});
+
+it("takes a digit from a keyboard that needs Shift to type it, and only that digit", () => {
+  const zero = pressed("0", "Digit0", { shiftKey: true });
+  expect(answers(zero)).toEqual(["zoomFit"]);
+  expect(matchesZoomShortcut(zero, "zoomFit")).toBe(true);
+  // The same key without Shift types à there, and ) is what Shift types on a US keyboard.
+  expect(answers(pressed("à", "Digit0"))).toEqual([]);
+  expect(answers(pressed(")", "Digit0", { shiftKey: true }))).toEqual([]);
+  // A US Mac reports the digit with ⌘ held and on the number pad as well, and Shift is part of the shortcut there.
+  for (const [held, spelled, without] of [
+    [pressed("5", "Digit5", { metaKey: true, shiftKey: true }), "Mod+Shift+5", "Mod+5"],
+    [pressed("5", "Numpad5", { shiftKey: true }), "Shift+5", "5"],
+  ] as const) expect([eventToBinding(held), matchesBinding(held, spelled), matchesBinding(held, without)]).toEqual([spelled, true, false]);
+
+  // Shift can come up first, and the key then reports what it types without it.
+  const store = useShortcutsStore.getState();
+  store.setBinding("voiceHold", "5");
+  expect(matchesShortcutRelease({ key: "(", code: "Digit5", altKey: false }, "voiceHold")).toBe(true);
+
+  // A shortcut already saved with that Shift keeps the key to itself.
+  store.setBinding("keep", "Shift+0");
+  expect(answers(zero)).toEqual(["keep"]);
+  expect(answers(pressed("0", "Digit0"))).toEqual(["zoomFit"]);
+});
+
+it("takes a symbol from a Mac keyboard that needs Option to type it", () => {
+  const computer = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+  try {
+    const german = pressed("\\", "Digit7", { altKey: true, shiftKey: true });
+    expect(answers(german)).toEqual(["compare"]);
+    expect(answers(pressed("\\", "IntlBackslash", { altKey: true }))).toEqual(["compare"]); // Spanish
+    // Shift alone or ⌘ as well is another shortcut, and so is what Option types on a US keyboard.
+    expect(answers(pressed("\\", "Backslash", { shiftKey: true }))).toEqual([]);
+    expect(answers({ ...german, metaKey: true })).toEqual([]);
+    expect(answers(pressed("«", "Backslash", { altKey: true }))).toEqual([]);
+    expect(answers(pressed("≈", "KeyX", { altKey: true }))).toEqual(["clearRange"]);
+
+    const store = useShortcutsStore.getState();
+    store.setPreset("jkl");
+    expect(answers(pressed("[", "Digit5", { altKey: true }))).toEqual(["speedDown"]);
+    // Held to talk, the symbol ends with the Option that typed it.
+    store.setBinding("voiceHold", "\\");
+    expect(matchesShortcutRelease({ key: "Alt", code: "AltLeft", altKey: false }, "voiceHold")).toBe(true);
+    // A shortcut saved with those keys keeps them to itself.
+    store.setBinding("keep", "Alt+Shift+7");
+    expect(answers(german)).toEqual(["keep"]);
+
+    computer.mockReturnValue("Windows NT 10.0");
+    store.resetAll();
+    expect(answers(german)).toEqual([]);
+  } finally {
+    computer.mockRestore();
+  }
+});
+
+it("says which action has a symbol when a press that types it with Option is recorded for another", () => {
+  const computer = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+  try {
+    const recorded = eventToBinding(pressed("\\", "Digit7", { altKey: true, shiftKey: true })); // German
+    expect(recorded).toBe("\\");
+    expect(validateBinding(useShortcutsStore.getState().bindings, "markFrame", recorded!, true).conflictId).toBe("compare");
+    // One that no action has goes by its keys, as every other press with Option does.
+    expect(eventToBinding(pressed("{", "Digit8", { altKey: true }))).toBe("Alt+8");
+  } finally {
+    computer.mockRestore();
+  }
+});
+
+it("takes \\, [ and ] by their place on a keyboard that types another alphabet there", () => {
+  // A Mac's Russian keyboard types \ only with ⌘ held.
+  expect(answers(pressed("ё", "Backslash"))).toEqual(["compare"]);
+  expect(eventToBinding(pressed("ё", "Backslash"))).toBe("\\");
+  const store = useShortcutsStore.getState();
+  store.setPreset("jkl");
+  expect(answers(pressed("х", "BracketLeft"))).toEqual(["speedDown"]);
+  expect(answers(pressed("ъ", "BracketRight"))).toEqual(["speedUp"]);
+  // German goes by what it types.
+  expect(answers(pressed("ü", "BracketLeft"))).toEqual([]);
+  store.setBinding("keep", "Х");
+  expect(answers(pressed("х", "BracketLeft"))).toEqual(["keep"]);
+});
+
+it("gives the key that a swap frees to one action, also where an earlier version left two on one key", () => {
+  const { bindings } = restart({ preset: "default", overrides: { keep: null, applySuggestion: "K", speedUp: "K" } });
+  const freed = bindings.reject;
+  useShortcutsStore.getState().swapBindings("reject", validateBinding(bindings, "reject", "K", true).conflictId!, "K");
+  const after = useShortcutsStore.getState().bindings;
+  expect(after.reject).toBe("K");
+  expect([after.applySuggestion, after.speedUp].filter(key => key === freed)).toHaveLength(1);
+  expect([after.applySuggestion, after.speedUp]).toContain(null);
+});
+
 it("sends an action displaced by a single-row reset back to its own default when that key is free", () => {
   const store = useShortcutsStore.getState();
   store.setPreset("jkl");
@@ -308,6 +458,54 @@ it("sends an action displaced by a single-row reset back to its own default when
   store.setBinding("reject", "R");
   store.resetOne("keep");
   expect(useShortcutsStore.getState().bindings).toMatchObject({ keep: "A", revise: null, reject: "R" });
+});
+
+it("names and changes both actions that share a key when it goes to another", () => {
+  const store = useShortcutsStore.getState();
+  const bindings = () => useShortcutsStore.getState().bindings;
+  // Apply is set to K beside Keep, and Faster playback then takes K from both.
+  store.setBinding("applySuggestion", "K");
+  const taken = validateBinding(bindings(), "speedUp", "K", true);
+  expect(taken.error).toBe("K is currently used by “Keep the edit or call on screen” and “Apply the suggestion on screen”.");
+  store.replaceBinding("speedUp", taken.conflictId!, "K");
+  // Saved as changes, so Settings offers to reset each of the three.
+  expect(useShortcutsStore.getState().overrides).toEqual({ speedUp: "K", keep: null, applySuggestion: null });
+
+  // J/K/L has both on A. A swap gives both the M that Mark the current frame leaves, and resetting any of the three undoes it.
+  for (const id of ["markFrame", "keep", "applySuggestion"] as const) {
+    store.setPreset("jkl");
+    store.swapBindings("markFrame", validateBinding(bindings(), "markFrame", "A", true).conflictId!, "A");
+    expect(bindings()).toMatchObject({ markFrame: "A", keep: "M", applySuggestion: "M" });
+    store.resetOne(id);
+    expect([id, useShortcutsStore.getState().overrides]).toEqual([id, {}]);
+  }
+
+  // Revise reset to an R that both have since been given: each goes back to its own default.
+  store.setPreset("default");
+  store.setBinding("revise", "Q");
+  store.setBinding("keep", "R");
+  store.setBinding("applySuggestion", "R");
+  store.resetOne("revise");
+  expect(bindings()).toMatchObject({ revise: "R", keep: "K", applySuggestion: "A" });
+});
+
+it("leaves a shared key with the action that stays on it when the other one swaps", () => {
+  const store = useShortcutsStore.getState();
+  const bindings = () => useShortcutsStore.getState().bindings;
+  // Keep moves to Revise's R. Revise can't have the A that Apply still uses on the same card.
+  store.setPreset("jkl");
+  store.swapBindings("keep", "revise", "R");
+  expect(bindings()).toMatchObject({ keep: "R", applySuggestion: "A", revise: null });
+
+  store.setPreset("default");
+  store.setBinding("applySuggestion", "K");
+  store.swapBindings("keep", "revise", "R");
+  expect(bindings()).toMatchObject({ keep: "R", applySuggestion: "K", revise: null });
+
+  // Done can share with Keep, so it does take the A that Apply leaves.
+  store.setPreset("jkl");
+  store.swapBindings("applySuggestion", "markDone", "D");
+  expect(bindings()).toMatchObject({ applySuggestion: "D", markDone: "A", keep: "A" });
 });
 
 it("manages timeline scroll & wheel zoom mappings with conflict-free switching and persistence", () => {
@@ -394,6 +592,28 @@ const restart = (saved: unknown) => {
   restoreShortcuts(saved as Parameters<typeof restoreShortcuts>[0]);
   return useShortcutsStore.getState();
 };
+
+it("keeps a shortcut recorded with a letter of another alphabet, and shows it as recorded", () => {
+  const { bindings } = restart({ preset: "default", overrides: { keep: "К", markFrame: "Mod+Я" } });
+  expect(formatBinding(bindings.keep, false)).toBe("К");
+  // К is on the R key: it stays Keep's alone, and Revise has its R from a keyboard that types one.
+  expect(answers(pressed("к", "KeyR"))).toEqual(["keep"]);
+  expect(answers(pressed("r", "KeyR"))).toEqual(["revise"]);
+  expect(answers(pressed("я", "KeyZ", { ctrlKey: true }))).toEqual(["markFrame"]);
+  // Pressed again in Settings it is the same shortcut, so the question can say who has it.
+  expect(eventToBinding(pressed("к", "KeyR"))).toBe("К");
+  expect(validateBinding(bindings, "revise", "К", false).conflictId).toBe("keep");
+});
+
+it("records the Latin letter of a key that types another alphabet, so it works on every keyboard", () => {
+  expect(eventToBinding(pressed("л", "KeyK"))).toBe("K");
+  expect(eventToBinding(pressed("Д", "KeyL", { shiftKey: true }))).toBe("Shift+L");
+  expect(eventToBinding(pressed("a", "KeyQ"))).toBe("A");
+  expect(eventToBinding(pressed("0", "Digit0", { shiftKey: true }))).toBe("0");
+  // Ctrl+Я is undo on that keyboard, and stays locked as Ctrl+Z.
+  const undo = eventToBinding(pressed("я", "KeyZ", { ctrlKey: true }))!;
+  expect(validateBinding(useShortcutsStore.getState().bindings, "keep", undo, false).error).toBe("Ctrl+Z is a fixed system key and can’t be reassigned.");
+});
 
 it("saves the current keys and scrolling as a preset, switches away and back, and updates it", () => {
   const s = useShortcutsStore.getState();

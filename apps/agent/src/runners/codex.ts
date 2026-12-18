@@ -11,7 +11,7 @@
 import { copyFile, link, lstat, mkdir, open, readFile, realpath, rm, stat, symlink } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { hasApiKey, stripVars } from "../detect.js";
 import { privateDirectory, writePrivateFile } from "../private-files.js";
 import { DEFAULT_STALL_MS, refreshPromptWithoutShell, workspaceEnv, type CodexFallbackReason, type RunAgentOptions, type RunAgentResult } from "./types.js";
@@ -56,11 +56,12 @@ export function buildCodexCommand(
 function codexExecutable(bin: string): string | undefined {
   // Seatbelt must be able to re-execute Codex while loading AGENTS.md. Launch the
   // real file: granting its target alone does not permit a Homebrew symlink.
+  // A link from mise or Volta leads to that program itself, which runs the tool it is started under the name of.
   let executable: string | undefined;
   if (process.platform === "darwin") {
     try { executable = realpathSync(bin); } catch { /* Keep normal missing-CLI reporting. */ }
   }
-  return executable;
+  return executable && /^codex/i.test(basename(executable)) ? executable : undefined;
 }
 
 /** Codex features a side check runs without. A request's agent keeps its shell and its look at pictures it made. */

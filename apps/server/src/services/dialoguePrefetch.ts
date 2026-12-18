@@ -57,7 +57,7 @@ export function scanAheadOfPasses(ctx: Ctx, projectId: string): void {
     for (const media of recordings) await detector.scanAhead(projectId, media);
   })().catch(err => {
     if (!ctx.mediaSignal(projectId).aborted) ctx.log(`[dialogue-scan] ${projectId}: reading ahead of any pass stopped: ${(err as Error).message}`);
-  }), projectId);
+  }), projectId, "unasked");
 }
 
 /**

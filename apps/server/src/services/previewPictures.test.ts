@@ -1,9 +1,10 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { extractFrame, makeProxy, probeMedia, probeToAssetFields, resolveFfmpeg, runCapture } from "@scarlet/render";
+import { sha256, type MediaAsset } from "@scarlet/timeline";
 import { previewIdentity, previewPictures, previewSound, sourceCheckpointDir } from "./previewPictures.js";
 
 it("uses aligned stereo sound from a seekable screen preview and rejects a copy without sound", async () => {
@@ -27,7 +28,7 @@ it("uses aligned stereo sound from a seekable screen preview and rejects a copy 
     await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-i", file, "-an", "-c:v", "copy", proxy]);
     expect(await resolve(asset)).toBeUndefined();
   } finally { await rm(root, { recursive: true, force: true }); }
-}, 30_000);
+});
 
 it("uses complete, frame-aligned source checkpoints before the full proxy is available", async () => {
   const root = await mkdtemp(join(tmpdir(), "scarlet-early-proxy-"));
@@ -141,4 +142,76 @@ it("uses a lightweight ProRes 4444 .mov preview copy for transparent moving grap
     expect(await previewPictures(media, {})(asset, 0.2, 0.8, 360)).toEqual({ file: proxy, start: 0 });
     expect(await resolve(asset, 0.2, 0.8, 361)).toBeUndefined();
   } finally { await rm(root, { recursive: true, force: true }); }
-}, 30_000);
+});
+
+it("makes an imported see-through file's preview copy again, once made solid or in other colours, and keeps every other file's", async () => {
+  const root = await mkdtemp(join(tmpdir(), "scarlet-webm-alpha-proxy-"));
+  try {
+    const media = join(root, "media"), proxies = join(root, "proxies");
+    await mkdir(media);
+    await mkdir(proxies);
+    /** Whether a copy made under the name an earlier build gave it is still the file's copy. */
+    const kept = async (path: string, hasAlpha: boolean, graphic?: MediaAsset["graphic"]) => {
+      await writeFile(join(media, path), path);
+      const { size, mtimeMs, ctimeMs } = await stat(join(media, path));
+      const name = sha256("proxy-clock-v2:" + sha256(JSON.stringify(["card", path, JSON.stringify([size, mtimeMs, ctimeMs])])));
+      const copy = join(proxies, `cached-${name}${hasAlpha ? ".mov" : ".mp4"}`);
+      await writeFile(copy, "copy");
+      const asset = { id: "card", path, name: "Card", kind: hasAlpha ? "graphic" as const : "video" as const, duration: 2, fps: 30, width: 96, height: 54, hasAlpha, graphic,
+        previewClock: { frameRate: "30/1", startPts: 0, videoStart: 0 } };
+      return (await previewPictures(media)(asset, 0, 1, 54))?.file === copy;
+    };
+    // A graphic Scarlet drew was always in the colours its copy says.
+    const drawn = { source: "graphics/gfx_card/index.html" };
+    expect([await kept("card.webm", true), await kept("card.mov", true), await kept("drawn.mov", true, drawn), await kept("screen.webm", false)]).toEqual([false, false, true, true]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("makes the copy of a long screen recording again, which could stop at its first still part, and keeps every other file's", async () => {
+  const root = await mkdtemp(join(tmpdir(), "scarlet-browser-proxy-"));
+  try {
+    const media = join(root, "media");
+    await mkdir(media);
+    /** Whether a copy keeps the name that an earlier build gave it. A browser's recording says no rate, or the thousand milliseconds of its
+     * clock. One that was copied into Matroska says the average. */
+    const kept = async (path: string, frameRate: string, duration: number) => {
+      await writeFile(join(media, path), path);
+      const { size, mtimeMs, ctimeMs } = await stat(join(media, path));
+      const { local } = await previewIdentity(media, { id: "screen", path, name: "Screen", kind: "video", duration, fps: 30, width: 96, height: 54, hasAlpha: false,
+        previewClock: { frameRate, startPts: 0, videoStart: 0 } });
+      return local === sha256("proxy-clock-v2:" + sha256(JSON.stringify(["screen", path, JSON.stringify([size, mtimeMs, ctimeMs])])));
+    };
+    expect([await kept("a.webm", "0/0", 90), await kept("b.webm", "1000/1", 90), await kept("b.mkv", "91/8", 90)]).toEqual([false, false, false]);
+    expect([await kept("a.webm", "0/0", 20), await kept("c.webm", "30/1", 90), await kept("c.mkv", "19001/317", 90), await kept("d.mp4", "91/8", 90)]).toEqual([true, true, true, true]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("doesn't show a stream's whole copy once a long still part was closed up in it, unless its sound was closed up too", async () => {
+  const root = await mkdtemp(join(tmpdir(), "scarlet-stream-proxy-"));
+  try {
+    const media = join(root, "media"), proxies = join(root, "proxies");
+    await mkdir(media);
+    await mkdir(proxies);
+    const camera = (path: string, seconds: number, ...args: string[]) => runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", `testsrc2=s=96x54:r=30:d=${seconds}`,
+      "-f", "lavfi", "-i", `sine=d=${seconds}:r=48000`, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", ...args, join(media, path)]);
+    const pause = (until: number) => ["-vf", `select='not(between(t,2.001,${until}-0.001))'`, "-fps_mode", "passthrough"];
+    await camera("camera.ts", 16);
+    await camera("paused.ts", 16, ...pause(8));
+    await camera("long.ts", 16, ...pause(14));
+    await camera("silent.ts", 16, ...pause(14), "-an");
+    // The signal was gone for twelve seconds.
+    await camera("lost.ts", 8);
+    await camera("back.ts", 3, "-output_ts_offset", "20");
+    await appendFile(join(media, "lost.ts"), await readFile(join(media, "back.ts")));
+    /** Whether the timeline shows the whole copy of a stream. */
+    const used = async (path: string) => {
+      const probe = await probeMedia(join(media, path));
+      const asset = { id: path, path, name: "Camera", kind: "video" as const, ...probeToAssetFields(probe), previewClock: probe.previewClock };
+      await makeProxy(join(media, path), join(proxies, `cached-${(await previewIdentity(media, asset)).local}.mp4`), { height: 54 });
+      return !!await previewPictures(media)(asset, 1, 2, 54);
+    };
+    expect([await used("camera.ts"), await used("paused.ts"), await used("lost.ts")]).toEqual([true, true, true]);
+    // Their pictures from after the still part would come twelve seconds early.
+    expect([await used("long.ts"), await used("silent.ts")]).toEqual([false, false]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

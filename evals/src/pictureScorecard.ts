@@ -16,8 +16,8 @@
  *   tsx evals/src/pictureScorecard.ts --project <name or id> [--db <scarlet.db>]      (the project's video as it is now)
  *   tsx evals/src/pictureScorecard.ts --timeline <timeline.json>[,...]
  *
- * Marks are looked for in <eval data>/talked-about/<screen recording>.json. A trial is scored from the timeline it
- * applied, which run.ts saves beside its evaluation.json.
+ * Marks are looked for in <eval data>/talked-about/<screen recording>.json. A trial is scored from the cut it left,
+ * which run.ts saves beside its evaluation.json as applied-timeline.json.
  */
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -28,8 +28,9 @@ import { pictureAt, shownAt } from "./layout.ts";
 import { defaultLibrary } from "./leftovers.ts";
 import { dataDir, fileComponent, readJson } from "./paths.ts";
 import { layoutOf, type Layout, type Placement } from "./picture.ts";
-import { acrossCases, compareFigure, eligibleTrials, rateScore, standardError, stat, type Stat } from "./scorecard.ts";
+import { acrossCases, compareFigure, eligibleTrials, ON_SHARED, onShared, rateScore, standardError, stat, type Stat } from "./scorecard.ts";
 import type { Box, TalkedFile } from "./talkedAbout.ts";
+import { clipLength } from "./timeline.ts";
 
 /** A layout shown for less than this between two others is a flash. */
 export const FLASH_SECONDS = 1.5;
@@ -151,9 +152,9 @@ export function flashes(tl: Timeline, camera: string) {
   return runs.filter((r, i) => i > 0 && i < runs.length - 1 && r.seconds < FLASH_SECONDS - 1e-6 && runs[i - 1]!.layout !== r.layout && runs[i + 1]!.layout !== r.layout);
 }
 
-/** One cut's figures. Without marks for its screen recording only No flash shots has one. */
-export function pictureFactors(tl: Timeline, camera: string, marks?: TalkedFile): PictureFactors & { sentences: SentenceCheck[] } {
-  const seconds = timelineDuration(tl), found = flashes(tl, camera);
+/** One cut's figures. Without marks for its screen recording only No flash shots has one, and none where nothing says which recording is the presenter's. */
+export function pictureFactors(tl: Timeline, camera: string | undefined, marks?: TalkedFile): PictureFactors & { sentences: SentenceCheck[] } {
+  const seconds = timelineDuration(tl), found = camera ? flashes(tl, camera) : [];
   const checks = marks ? checkSentences(tl, marks) : [];
   const on = checks.filter(c => !c.off), offAt = checks.filter(c => c.off).slice(0, 3).map(c => clock(c.at)).join(", ");
   const avg = (f: (c: SentenceCheck) => number) => on.reduce((a, c) => a + f(c), 0) / on.length;
@@ -172,10 +173,11 @@ export function pictureFactors(tl: Timeline, camera: string, marks?: TalkedFile)
     keptOff: !marks ? { pct: null, detail: "no marks for this screen recording" } : !hidden.length ? { pct: null, detail: "no sentence marked \"don't show the screen\" plays" }
       : { pct: r1(100 * (hidden.length - leaked.length) / hidden.length), detail: `${hidden.length - leaked.length} of ${hidden.length} sentences marked "don't show the screen" keep it off` +
         (leaked.length ? ` (shown at ${leaked.slice(0, 3).map(h => clock(h.at)).join(", ")})` : "") },
-    noFlashes: seconds > 0
-      ? { pct: rateScore(found.length, seconds, FLASH_HALF_LIFE), detail: `${found.length} flash shots (${r1(found.length / (seconds / 600))}/10 min)` +
-        (found.length ? `, first at ${found.slice(0, 3).map(f => clock(f.start)).join(", ")}` : "") }
-      : { pct: null, detail: "an empty cut" },
+    noFlashes: seconds <= 0 ? { pct: null, detail: "an empty cut" }
+      // Without the presenter's recording every layout reads the same, and any cut would score 100%.
+      : !camera ? { pct: null, detail: "no recording on screen is heard for most of the cut, so nothing says which is the presenter's" }
+      : { pct: rateScore(found.length, seconds, FLASH_HALF_LIFE), detail: `${found.length} flash shots (${r1(found.length / (seconds / 600))}/10 min)` +
+        (found.length ? `, first at ${found.slice(0, 3).map(f => clock(f.start)).join(", ")}` : "") },
   };
 }
 
@@ -201,6 +203,12 @@ export interface PictureCard {
 const mean = (values: number[]) => values.length ? r1(values.reduce((a, b) => a + b, 0) / values.length) : null;
 const overallOf = (pcts: Array<number | null>) => mean(pcts.filter((p): p is number => p !== null));
 
+/** A side's figures over its recordings. */
+function averages(byCase: PictureCard["byCase"]): Pick<PictureCard, "factors" | "overall" | "measured"> {
+  const factors = Object.fromEntries(PICTURE_FACTORS.map(f => [f.id, acrossCases(Object.values(byCase).map(c => c[f.id]))])) as Record<PictureFactorId, Stat | null>;
+  return { factors, overall: overallOf(PICTURE_FACTORS.map(f => factors[f.id]?.mean ?? null)), measured: PICTURE_FACTORS.filter(f => factors[f.id]).length };
+}
+
 export function pictureCard(label: string, trials: readonly PictureTrial[]): PictureCard {
   const groups = new Map<string, PictureTrial[]>();
   for (const t of trials) groups.set(t.caseId, [...groups.get(t.caseId) ?? [], t]);
@@ -209,9 +217,7 @@ export function pictureCard(label: string, trials: readonly PictureTrial[]): Pic
     byCase[id] = Object.fromEntries(PICTURE_FACTORS.map(f => [f.id, ts.every(t => t.factors[f.id].pct !== null) ? stat(ts.map(t => t.factors[f.id].pct!)) : null])) as Record<PictureFactorId, Stat | null>;
     overallByCase[id] = stat(ts.flatMap(t => { const o = overallOf(PICTURE_FACTORS.map(f => t.factors[f.id].pct)); return o === null ? [] : [o]; }));
   }
-  const factors = Object.fromEntries(PICTURE_FACTORS.map(f => [f.id, acrossCases(Object.values(byCase).map(c => c[f.id]))])) as Record<PictureFactorId, Stat | null>;
-  return { label, trials: trials.length, cases: [...groups.keys()], factors, byCase, overallByCase,
-    overall: overallOf(PICTURE_FACTORS.map(f => factors[f.id]?.mean ?? null)), measured: PICTURE_FACTORS.filter(f => factors[f.id]).length };
+  return { label, trials: trials.length, cases: [...groups.keys()], byCase, overallByCase, ...averages(byCase) };
 }
 
 const cell = (value: number | null, perCase: Record<string, Stat | null>) => {
@@ -220,7 +226,9 @@ const cell = (value: number | null, perCase: Record<string, Stat | null>) => {
   return `${value}%${se === null ? "" : ` ±${r1(2 * se)}`}`;
 };
 
-export function pictureMarkdown(cards: readonly PictureCard[], details?: PictureFactors): string {
+export function pictureMarkdown(sides: readonly PictureCard[], details?: PictureFactors): string {
+  const byCase = onShared(sides.map(c => c.byCase));
+  const cards = sides.map((c, i): PictureCard => ({ ...c, byCase: byCase[i]!, ...averages(byCase[i]!) }));
   const two = cards.length === 2;
   const lines = ["# Picture scorecard", "", cards.map(c => `**${c.label}**: ${c.trials} cut${c.trials === 1 ? "" : "s"} of ${c.cases.join(", ")}`).join(" · "), "",
     `| Factor | ${cards.map(c => c.label).join(" | ")} |${two ? " Change |" : ""} 100% means |`, `|---|${cards.map(() => "---").join("|")}|${two ? "---|" : ""}---|`];
@@ -234,6 +242,7 @@ export function pictureMarkdown(cards: readonly PictureCard[], details?: Picture
   for (const f of PICTURE_FACTORS) {
     row(f.label, cards.map(c => c.factors[f.id]?.mean ?? null), cards.map(c => Object.fromEntries(Object.entries(c.byCase).map(([id, s]) => [id, s[f.id]]))), f.means);
   }
+  if (cards.length > 1) lines.push("", ON_SHARED);
   if (!cards.some(c => Object.values(c.overallByCase).some(s => (s?.n ?? 0) > 1))) lines.push("", "No ±: it needs two cuts or more of a recording.");
   if (details) lines.push("", "## What each figure is made of", "", ...PICTURE_FACTORS.map(f => `- **${f.label}:** ${details[f.id].detail}.`));
   return lines.join("\n") + "\n";
@@ -256,17 +265,28 @@ function marksIn(tl: Timeline): TalkedFile | undefined {
   return all.find(m => ids.has(m.camera) && ids.has(m.screen)) ?? all.find(m => ids.has(m.camera));
 }
 
-/** The presenter's recording of a cut: its marks' camera, or the recording its sound mostly plays. */
-function cameraOf(tl: Timeline, marks?: TalkedFile): string {
+/**
+ * The presenter's recording of a cut: its marks' camera, the only recording on screen, or the one on screen its sound
+ * mostly plays. Undefined when what is heard is never on screen, such as a separate microphone.
+ */
+function cameraOf(tl: Timeline, marks?: TalkedFile): string | undefined {
   if (marks) return marks.camera;
-  const seconds = new Map<string, number>();
-  for (const t of tl.tracks) if (t.kind === "audio") for (const c of t.clips) if ("mediaId" in c && typeof c.mediaId === "string") {
-    seconds.set(c.mediaId, (seconds.get(c.mediaId) ?? 0) + (c.sourceOut - c.sourceIn));
-  }
-  return [...seconds].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+  const clips = tl.tracks.flatMap(track => track.clips.flatMap(clip => clip.kind === "media" && clip.enabled !== false ? [{ track, clip }] : []));
+  const shown = new Set(clips.filter(({ track, clip }) => track.kind === "video" && !track.hidden && clip.opacity !== 0).map(({ clip }) => clip.mediaId));
+  if (shown.size < 2) return [...shown][0];
+  const heardLongest = (kind: "audio" | "video") => {
+    const seconds = new Map<string, number>();
+    for (const { track, clip } of clips) if (track.kind === kind && !track.muted && clip.volume !== 0 && shown.has(clip.mediaId)) {
+      seconds.set(clip.mediaId, (seconds.get(clip.mediaId) ?? 0) + clipLength(clip));
+    }
+    return [...seconds].sort((a, b) => b[1] - a[1])[0];
+  };
+  // A photo or a screen recording with nothing to hear keeps its volume up too, so a picture's own sound counts last, and only for most of the cut.
+  const [onSoundTrack] = heardLongest("audio") ?? [], [inPicture, seconds = 0] = heardLongest("video") ?? [];
+  return onSoundTrack ?? (seconds >= timelineDuration(tl) / 2 ? inPicture : undefined);
 }
 
-function scoreTimeline(caseId: string, tl: Timeline): PictureTrial & { sentences: SentenceCheck[] } {
+export function scoreTimeline(caseId: string, tl: Timeline): PictureTrial & { sentences: SentenceCheck[] } {
   const marks = marksIn(tl);
   const { sentences, ...factors } = pictureFactors(tl, cameraOf(tl, marks), marks);
   return { caseId, factors, sentences };

@@ -91,7 +91,7 @@ it("interleaves handed-off activity and collapses repeated actions without listi
   expect(progress.stages[0]!.milestones.map(m => m.text)).toEqual(["Lining up the recordings"]);
   expect(progress.stages[1]!.milestones).toEqual([]);
   expect(progress.stages[2]!.milestones.map(m => [m.text, m.count])).toEqual([
-    ["Looking at the edit", 2],
+    ["Looking at the video", 2],
   ]);
   expect(progress.parentFinishing).toBe(false);
 });

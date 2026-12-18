@@ -7,14 +7,19 @@ mod plan;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::BufRead;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use super::runner::{cut_short, exit_error, report_usage, write_files, RunOptions};
+use serde_json::Value;
+
+use super::runner::{cut_short, exit_error, parse_json_object, report_usage, write_files, RunOptions};
 use super::spawn::spawn_lines;
-use super::usage::{add_usage, AgentUsage};
+use super::usage::{add_usage, claude_usage, AgentUsage};
 use super::usage_steps::{report_steps, steps_report, StepTokens, StepsReport};
 use super::types::{tail_summary, RunResult, CONTROL_DIR};
+use super::workspace::{claude_config_dir, claude_project_dir, real_path};
 use command::{build_claude_command, can_run_bare, strip_compat_flag, unsupported_compat_flag, with_tool_timeout, COMPAT_FLAGS};
 use events::parse_claude_line;
 use plan::ClaudePlan;
@@ -42,6 +47,8 @@ pub struct ClaudeState {
     pub texts: Vec<String>,
     pub result: Option<String>,
     pub result_is_error: bool,
+    /// A good result is in and no turn has begun since: the CLI only waits for a command it left running.
+    pub answered: bool,
     /// A question call waiting for its result: its tool use id, the tool's name and the words it asks.
     pub pending_question: Option<(String, String, String)>,
     pub question: Option<String>,
@@ -54,18 +61,22 @@ pub struct ClaudeState {
     /// The CLI opened a session. A resume that finds none fails before this.
     pub started: bool,
     pub model: Option<String>,
-    /// Totals from the result line (whole session).
+    /// What the result lines so far add up to.
     pub usage: Option<AgentUsage>,
-    /// Per API message, by message id, for a run stopped before its result line.
+    /// How many of the messages, in `message_order`, those lines cover.
+    pub counted: usize,
+    /// Per API message, by message id, for what no result line covers.
     pub message_usage: BTreeMap<String, AgentUsage>,
     /// Chronological order of API message ids observed, for per-step cache-miss analysis.
     pub message_order: Vec<String>,
+    /// The messages of helpers, by id: their tokens are the run's, their steps aren't.
+    pub helper_messages: HashSet<String>,
     /// The agent's own plan, when the CLI was launched with its to-do tools.
     pub plan: ClaudePlan,
     /// Whether Claude Code is currently compacting the session's context.
     pub compacting: bool,
     /// Helper calls of a type Scarlet doesn't give, by tool use id; one that runs stops the run (`STRAY_HELPER`).
-    pub stray_helpers: std::collections::HashSet<String>,
+    pub stray_helpers: HashSet<String>,
     pub stray_helper_ran: bool,
 }
 
@@ -74,18 +85,43 @@ const MCP_FAILED: &str = "Scarlet's MCP server failed to start, so Claude Code h
 /// Why a run that started a helper Scarlet doesn't give has failed.
 pub(crate) const STRAY_HELPER: &str = "Claude Code started a helper Scarlet doesn't give, which could change the edit, so Scarlet stopped the run.";
 
-/// The run's usage: the result totals, else the sum of the messages seen before the process stopped.
+/// The run's usage: what its result lines add up to, and the messages seen since the last one.
 pub fn claude_run_usage(st: &ClaudeState, model: Option<&str>) -> Option<AgentUsage> {
-    st.usage.clone()
-        .or_else(|| st.message_usage.values().cloned().fold(None, |sum, u| add_usage(sum, Some(u))))
+    st.message_order.iter().skip(st.counted)
+        .map(|id| st.message_usage.get(id).cloned())
+        .fold(st.usage.clone(), add_usage)
         .map(|u| u.or_model(model))
 }
 
-/// Per-step context and cache-miss summary from Claude's chronological API messages.
+/// Give the messages no result line covers the counts they ended with. A run stopped for its question or by the editor
+/// prints no result line, but Claude Code saves each message as it ended: the run's own in its session, and each
+/// helper's in a file beside it. A message that isn't there keeps the count it was printed with.
+fn take_final_counts(st: &mut ClaudeState, opts: &RunOptions) {
+    let open: HashSet<&str> = st.message_order.iter().skip(st.counted).map(String::as_str).collect();
+    let Some(session) = st.session_id.as_ref().or(opts.resume_session.as_ref()).filter(|_| !open.is_empty()) else { return };
+    let Some(dir) = claude_config_dir(&opts.env, &crate::util::home_dir()).zip(real_path(&opts.cwd)).and_then(|(claude, cwd)| claude_project_dir(&cwd, &claude)) else { return };
+    let helpers = std::fs::read_dir(dir.join(session).join("subagents")).into_iter().flatten().flatten().map(|entry| entry.path());
+    for path in std::iter::once(dir.join(format!("{session}.jsonl"))).chain(helpers.filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))) {
+        let Ok(file) = std::fs::File::open(path) else { continue };
+        for line in std::io::BufReader::new(file).split(b'\n').map_while(Result::ok) {
+            // The other lines can hold whole pictures.
+            let Some(saved) = std::str::from_utf8(&line).ok().filter(|line| line.contains("\"assistant\"")).and_then(parse_json_object) else { continue };
+            let message = saved.get("message").filter(|_| saved.get("type").and_then(Value::as_str) == Some("assistant"));
+            let id = message.and_then(|m| m.get("id")).and_then(Value::as_str).filter(|id| open.contains(id));
+            let Some(seen) = id.and_then(|id| st.message_usage.get_mut(id)) else { continue };
+            if let Some(ended) = claude_usage(message.and_then(|m| m.get("usage")), seen.model.as_deref()).filter(|ended| ended.output_tokens > seen.output_tokens) {
+                *seen = ended;
+            }
+        }
+    }
+}
+
+/// Per-step context and cache-miss summary from Claude's chronological API messages, helpers' left out.
 pub fn claude_steps_report(st: &ClaudeState) -> Option<StepsReport> {
     let steps: Vec<StepTokens> = st
         .message_order
         .iter()
+        .filter(|id| !st.helper_messages.contains(*id))
         .enumerate()
         .filter_map(|(idx, id)| st.message_usage.get(id).map(|u| StepTokens::from_usage(u, Some((idx + 1) as u64))))
         .collect();
@@ -153,6 +189,8 @@ pub async fn run_claude(mut opts: RunOptions) -> RunResult {
         let mut sent_usage = None;
         let model = opts.model.clone();
         let resuming = opts.resume_session.is_some();
+        let mut spawn = opts.spawn_options(cmd.stdin.clone());
+        let answered = spawn.answered.clone();
         let handler = Box::new(move |line: &str| -> bool {
             let mut s = st2.lock().unwrap();
             for ev in parse_claude_line(line, &mut s) {
@@ -163,10 +201,10 @@ pub async fn run_claude(mut opts: RunOptions) -> RunResult {
                 on_event(ev);
             }
             report_usage(&on_usage, &mut sent_usage, claude_run_usage(&s, model.as_deref()));
+            answered.store(s.answered, Ordering::Relaxed);
             // The question is posted, or there are no tools: stop the agent instead of letting it ramble.
             std::mem::take(&mut s.should_stop)
         });
-        let mut spawn = opts.spawn_options(cmd.stdin.clone());
         spawn.env = with_tool_timeout(&opts.env);
         if opts.extended_cache_ttl
             && opts.agent == "claude"
@@ -175,12 +213,17 @@ pub async fn run_claude(mut opts: RunOptions) -> RunResult {
         {
             spawn.env.insert("ENABLE_PROMPT_CACHING_1H".into(), "1".into());
         }
-        let outcome = match spawn_lines(&cmd.file, &cmd.args, spawn, handler).await {
+        let mut outcome = match spawn_lines(&cmd.file, &cmd.args, spawn, handler).await {
             Ok(o) => o,
             Err(e) => return RunResult::failed(format!("{e:#}")),
         };
 
-        let s = st.lock().unwrap().clone();
+        let mut s = st.lock().unwrap().clone();
+        take_final_counts(&mut s, &opts);
+        if s.answered {
+            // Whichever limit ended that wait, the request was done.
+            (outcome.timed_out, outcome.stalled) = (false, false);
+        }
         let session = RunResult {
             session_id: s.session_id.clone().or_else(|| opts.resume_session.clone().filter(|_| s.started)),
             usage: claude_run_usage(&s, opts.model.as_deref()),

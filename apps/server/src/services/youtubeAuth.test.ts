@@ -11,6 +11,7 @@ import {
   getValidYouTubeAccessToken,
   getYouTubeStatus,
   markYouTubeNeedsReconnect,
+  YOUTUBE_SCOPES,
 } from "./youtubeAuth.js";
 
 const blockedRemovals = vi.hoisted(() => new Set<string>());
@@ -72,7 +73,7 @@ function google(overrides: { token?: Reply; channels?: Reply; revoke?: Reply } =
       if (overrides.token) return overrides.token(call);
       return call.form.get("grant_type") === "refresh_token"
         ? json(200, { access_token: "ya29.refreshed", expires_in: 3600 })
-        : json(200, { access_token: "ya29.first", refresh_token: "1//refresh-one", expires_in: 3600, scope: "s" });
+        : json(200, { access_token: "ya29.first", refresh_token: "1//refresh-one", expires_in: 3600, scope: YOUTUBE_SCOPES.join(" ") });
     }
     if (call.url.pathname === "/youtube/v3/channels") return overrides.channels ? overrides.channels(call) : channelReply();
     if (call.url.pathname === "/revoke") return overrides.revoke ? overrides.revoke(call) : new Response(null, { status: 200 });
@@ -410,6 +411,35 @@ it("explains when the channel can't be read or the account has no channel", asyn
       error: "This Google account doesn’t have a YouTube channel yet. Create one on YouTube, then connect again.",
     });
   }
+  expect(existsSync(app.ctx.paths.youtubeAuth)).toBe(false);
+});
+
+it.each<[string, Reply, string]>([
+  ["the daily quota is used up", () => json(403, { error: { message: "You have exceeded your quota.", errors: [{ reason: "quotaExceeded" }] } }),
+    "YouTube’s daily upload limit was reached. Try again tomorrow or upload directly in YouTube Studio."],
+  ["YouTube has a temporary error", () => json(503, {}), "YouTube had a temporary error. Try again in a moment."],
+  ["the editor's own Google app has no YouTube API", () => json(403, { error: { message: "private-project", errors: [{ reason: "accessNotConfigured" }] } }),
+    "The YouTube Data API isn’t turned on for this Google app. Turn it on in Google Cloud, then try again."],
+  ["YouTube can't be reached", () => { throw new TypeError("fetch failed: secret-host"); }, "Couldn’t reach YouTube. Check your internet connection and try again."],
+])("says why sign-in couldn't read the channel when %s", async (_, channels, message) => {
+  const app = makeApp();
+  reply = google({ channels });
+  const { redirectUri, state } = await startSignIn(app);
+  const res = await callback(redirectUri, `code=c&state=${state}`);
+  expect(res.html).toContain(message);
+  expect(getYouTubeStatus(app.ctx)).toMatchObject({ state: "error", error: message });
+  expect(existsSync(app.ctx.paths.youtubeAuth)).toBe(false);
+});
+
+it.each([["viewing", YOUTUBE_SCOPES[1]], ["uploading", YOUTUBE_SCOPES[0]]])("asks for both boxes when Google was only allowed %s", async (_, scope) => {
+  const app = makeApp();
+  reply = google({ token: () => json(200, { access_token: "ya29.first", refresh_token: "1//refresh-one", expires_in: 3600, scope }) });
+  const { redirectUri, state } = await startSignIn(app);
+  const res = await callback(redirectUri, `code=c&state=${state}`);
+  const message = "Scarlet needs both YouTube permissions. Connect again and tick both boxes on Google’s page.";
+  expect(res.html).toContain(message);
+  expect(getYouTubeStatus(app.ctx)).toMatchObject({ state: "error", error: message });
+  expect(calls.map(c => c.url.pathname)).toEqual(["/token"]);
   expect(existsSync(app.ctx.paths.youtubeAuth)).toBe(false);
 });
 

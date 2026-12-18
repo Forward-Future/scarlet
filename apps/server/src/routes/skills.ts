@@ -1,13 +1,12 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod/v3";
-import { AgentId, ApproveLearningRequest, ClarifyLearningRequest, EditSkillRequest, ReviseLearningRequest, SettleSkillConflictRequest, SkillTextEditRequest, SkillSlug, SuggestLearningRequest, TaskSkillDraft, UpsertSkillRequest, savedLearningIds, skillEditTarget, skillTaskTarget, type Learning, type Skill } from "@scarlet/shared";
+import { AgentId, ApproveLearningRequest, ClarifyLearningRequest, EditSkillRequest, ReviseLearningRequest, SettleSkillConflictRequest, SkillTextEditRequest, SkillSlug, SuggestLearningRequest, TaskSkillDraft, UpdateSkillRequest, UpsertSkillRequest, keepEndings, savedLearningIds, skillEditTarget, skillTaskTarget, type Learning, type Skill } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
-import { editSkillText } from "../services/skillTextEdits.js";
-import { linkedDevices } from "../devices/links.js";
+import { editSkillText, requireVersion } from "../services/skillTextEdits.js";
 import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
 import { conflict, forbidden, notFound } from "../errors.js";
-import { assistantSkills, taskSkills, createSkill, deleteSkill, latestSkillEdit, reviseSkillContent, saveSkillText, skillEdits, settleConflict, skillHistory, updateSkill } from "../services/skills.js";
+import { assistantSkills, taskSkills, createSkill, deleteSkill, latestSkillEdit, reviseSkillContent, skillEdits, settleConflict, skillHistory, updateSkill } from "../services/skills.js";
 import { createTask, FINISHED_TASK, saveTask } from "../services/tasks.js";
 import { approveLearning, clarifyLearning, declineLearning, openLearnings, requireApprovedLearningEdit, reviseLearning, suggestLearning } from "../services/learnings.js";
 import { actorFor, agentName, logActivity, quote } from "../services/activity.js";
@@ -45,9 +44,16 @@ export function skillRoutes(ctx: Ctx) {
 
   r.put("/skills/:skillId", async (c) => {
     requireSkill(c.req.param("skillId"));
-    const body = await jsonBody(c, UpsertSkillRequest.partial());
+    const { baseVersion, ...body } = await jsonBody(c, UpdateSkillRequest);
     // Reread after the body arrives: an overlapping save would otherwise be overwritten and reuse its version number.
-    return c.json({ skill: ctx.db.transaction(() => updateSkill(ctx, c.var.user, requireSkill(c.req.param("skillId")), body), "immediate")() });
+    const skill = ctx.db.transaction(() => {
+      const current = requireSkill(c.req.param("skillId"));
+      const content = body.content && keepEndings(current.content, body.content);
+      // A save sent again after its answer was lost finds its own text there.
+      if (content !== undefined && content !== current.content) requireVersion(current, baseVersion);
+      return updateSkill(ctx, c.var.user, current, { ...body, content });
+    }, "immediate")();
+    return c.json({ skill });
   });
 
   r.patch("/skills/:skillId", async (c) => {
@@ -56,7 +62,7 @@ export function skillRoutes(ctx: Ctx) {
     const skill = ctx.db.transaction(() => {
       const current = requireSkill(c.req.param("skillId"));
       const content = editSkillText(current, body);
-      return content === current.content ? current : saveSkillText(ctx, c.var.user, current, content);
+      return content === current.content ? current : updateSkill(ctx, c.var.user, current, { content });
     }, "immediate")();
     return c.json({ skill });
   });
@@ -69,7 +75,6 @@ export function skillRoutes(ctx: Ctx) {
   r.delete("/skills/:skillId", (c) => {
     // The activity entry and the rows go together, so a failed removal doesn't log a deletion.
     ctx.db.transaction(() => deleteSkill(ctx, requireSkill(c.req.param("skillId")), c.var.user), "immediate")();
-    linkedDevices(ctx)?.library.notifyLocalChange();
     return c.json({});
   });
 
@@ -131,7 +136,7 @@ export function skillRoutes(ctx: Ctx) {
     const skill = ctx.db.transaction(() => {
       const { task, skill } = requireEdit(c, body);
       // The model supplies prose. Scarlet owns the name, the rest of the header and the version history.
-      const content = reviseSkillContent(skill, body);
+      const content = keepEndings(skill.content, reviseSkillContent(skill, body));
       // A lost response may be sent again.
       if (task.resultSkillId && skill.content === content) return skill;
       let carried: string[] | undefined;

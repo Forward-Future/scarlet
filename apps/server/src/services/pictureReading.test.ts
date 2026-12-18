@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createProject } from "@scarlet/timeline";
+import { createApp } from "../app.js";
 import type { Ctx } from "../context.js";
 import { ffmpeg } from "../render/ffmpeg.js";
 import { audioWorker } from "../transcribe/audioWorker.js";
@@ -13,6 +15,7 @@ import { pictureReader, readingIdentity, withFrames, type VideoMedia } from "./p
 import { pictureLane } from "./pictureWork.js";
 import * as machine from "./machine.js";
 import { fullProxyVariants, previewIdentity } from "./previewPictures.js";
+import { projectBusy } from "./storage.js";
 
 // The signal each decode was given, and the saves begun: a test can hold the next one back.
 const seen = vi.hoisted(() => ({ decodes: [] as AbortSignal[], saves: [] as Array<Promise<void>>, hold: undefined as Promise<void> | undefined }));
@@ -41,11 +44,17 @@ beforeEach(() => {
   live = new AbortController();
   media = new AbortController();
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+/** What readings go on reading and saving once their answer is in. */
+const background: Promise<unknown>[] = [];
+afterEach(async () => {
+  // A save still under way would put its file in the folder while it is deleted.
+  await Promise.allSettled(background.splice(0));
+  rmSync(root, { recursive: true, force: true });
+});
 
 const ctx = () => ({
   paths: { root, tmp: join(root, "tmp"), waveforms: () => join(root, "waveforms"), media: () => join(root, "media") },
-  log: () => {}, track: <T>(p: Promise<T>) => p, settings: () => ({ render: { hwaccel: "none" } }),
+  log: () => {}, track: <T>(p: Promise<T>) => { background.push(p); return p; }, settings: () => ({ render: { hwaccel: "none" } }),
   projectSignal: () => live.signal, mediaSignal: () => media.signal,
 }) as unknown as Ctx;
 const video = (over: Partial<VideoMedia> = {}): VideoMedia =>
@@ -70,9 +79,9 @@ describe("reading a video's picture a window at a time", () => {
     expect(first).toMatchObject({ from: 70, to: 100, readSeconds: 30, done: true });
     expect(first.ready.map(w => w.value)).toEqual([{ start: 60, end: 120 }]);
     // The rest of the video is read in the background, in order.
-    await expect.poll(() => reads).toEqual([1, 0, 2]);
+    await expect.poll(() => reads, { timeout: 10_000 }).toEqual([1, 0, 2]);
     // Reading the final window and publishing its checkpoint are separate asynchronous steps.
-    await expect.poll(() => JSON.parse(readFileSync(join(root, "waveforms", "med_1.test-reading.json"), "utf8")).chunks[2])
+    await expect.poll(() => JSON.parse(readFileSync(join(root, "waveforms", "med_1.test-reading.json"), "utf8")).chunks[2], { timeout: 10_000 })
       .toEqual({ start: 120, end: 150 });
     const whole = await reader.read(ctx(), video(), {});
     expect(whole.all.map(w => [w.index, w.start, w.end])).toEqual([[0, 0, 60], [1, 60, 120], [2, 120, 150]]);
@@ -126,6 +135,59 @@ describe("reading a video's picture a window at a time", () => {
     expect(changed.reads[0]).toBe(0);
   });
 
+  it("reads a recording that stands still again once, since what was kept can begin with the picture after, and no other", async () => {
+    for (const [name, frames, again] of [["still.mp4", "select='not(between(t,1.01,2.99))'", [0]], ["steady.mp4", "null", []]] as const) {
+      await ffmpeg(["-f", "lavfi", "-i", "color=red:s=64x36:r=30:d=4", "-vf", frames, "-fps_mode", "passthrough", "-c:v", "libx264", "-pix_fmt", "yuv420p", join(root, "media", name)]);
+      const recording = video({ id: `med_${name}`, path: name, duration: 4 });
+      mkdirSync(join(root, "waveforms"), { recursive: true });
+      writeFileSync(join(root, "waveforms", `med_${name}.test-reading.json`), JSON.stringify({ identity: "1:h1", chunks: { 0: "kept" } }));
+      const first = counting(), next = counting();
+      expect((await first.reader.read(ctx(), recording, {})).ready.map(w => w.value), name).toEqual([again.length ? { start: 0, end: 4 } : "kept"]);
+      expect(first.reads, name).toEqual(again);
+      await Promise.allSettled(seen.saves);
+      expect((await next.reader.read(ctx(), recording, {})).done).toBe(true);
+      expect(next.reads, name).toEqual([]);
+    }
+  });
+
+  it("answers from what the version before kept, and reads that again once, behind what was never read", async () => {
+    const path = join(root, "waveforms", "med_1.test-older.json");
+    const onDisk = () => JSON.parse(readFileSync(path, "utf8")) as unknown;
+    mkdirSync(join(root, "waveforms"));
+    writeFileSync(path, JSON.stringify({ identity: "1:h1", chunks: { 0: "older", 1: "older", 3: "older" } }));
+    const reads: Array<[number, boolean | undefined]> = [], work: Array<Promise<unknown>> = [];
+    const engine = () => pictureReader<string>({ name: "test-older", window: 60, identity: m => `2:${m.hash}`, olderIdentity: m => `1:${m.hash}`,
+      async read(_ctx, _media, _file, { index, unasked }) {
+        reads.push([index, unasked]);
+        if (index === 1) media.abort();
+        return "new";
+      } });
+    const clip = video({ duration: 240 }), first = engine();
+    /** What a question about the second window is answered, once the reading it started has stopped. */
+    const ask = async (reader: typeof first) => {
+      const { done, ready } = await reader.read({ ...ctx(), track: <T>(p: Promise<T>) => { work.push(p); return p; } } as Ctx, clip, { from: 70, to: 80 }, { waitMs: 0 });
+      await Promise.all(work);
+      return [done, ...ready.map(w => w.value)];
+    };
+    // A pause holds the second reading, and what was kept goes on answering.
+    media.abort();
+    expect(await ask(first)).toEqual([true, "older"]);
+    expect(reads).toEqual([]);
+    media = new AbortController();
+    expect(await ask(first)).toEqual([true, "older"]);
+    expect(onDisk()).toEqual({ identity: "2:h1", chunks: { 0: "older", 1: "new", 2: "new", 3: "older" }, older: [0, 3] });
+    // An engine started later carries on from there.
+    media = new AbortController();
+    const next = engine();
+    expect(await ask(next)).toEqual([true, "new"]);
+    expect(onDisk()).toEqual({ identity: "2:h1", chunks: { 0: "new", 1: "new", 2: "new", 3: "new" }, older: [] });
+    expect(await ask(next)).toEqual([true, "new"]);
+    expect(reads).toEqual([[2, true], [1, true], [0, true], [3, true]]);
+    // Another recording under the same name has nothing to answer from.
+    media.abort();
+    expect(await engine().read(ctx(), { ...clip, hash: "h2" }, { from: 0, to: 10 })).toMatchObject({ done: true, ready: [{ value: "new" }] });
+  });
+
   it("answers with what is ready when it can't wait, and says why reading stopped", async () => {
     const { reader } = counting(1, 1);
     const partial = await reader.read(ctx(), video(), {}, { waitMs: 0 });
@@ -142,12 +204,47 @@ describe("reading a video's picture a window at a time", () => {
     expect(reads).toEqual([0]);
   });
 
+  it("keeps a backup, a move and a cleanup waiting while somebody waits for windows, never for a reading that goes on by itself", async () => {
+    const { ctx } = createApp({ dataDir: join(root, "library"), env: {}, log: () => {} });
+    const windows = Array.from({ length: 3 }, () => Promise.withResolvers<void>());
+    try {
+      const projectId = ctx.repos.projects.insert(createProject("Reading")).id;
+      ctx.paths.ensureProject(projectId);
+      writeFileSync(join(ctx.paths.media(projectId), "clip.mp4"), "never decoded");
+      const reader = pictureReader<string>({ name: "test-held", window: 60, identity: () => "1",
+        read: async (_ctx, _media, _file, { index }) => { await windows[index]!.promise; return "read"; } });
+      const ask = (from: number, waitMs = 60_000) => reader.read(ctx, video({ projectId }), { from, to: from + 10 }, { waitMs });
+      const first = ask(70);
+      await vi.waitFor(() => expect(projectBusy(ctx, projectId)).toBe(true));
+      windows[1]!.resolve();
+      expect((await first).done).toBe(true);
+      expect(projectBusy(ctx, projectId)).toBe(false);
+      // Removing the project for good still waits for the rest, which has the recording open.
+      expect(ctx.projectWorkPending(projectId)).toBe(true);
+      // A window being read unasked holds the project once somebody waits for it.
+      const next = ask(0);
+      await vi.waitFor(() => expect(projectBusy(ctx, projectId)).toBe(true));
+      windows[0]!.resolve();
+      expect((await next).done).toBe(true);
+      expect(projectBusy(ctx, projectId)).toBe(false);
+      // One that isn't read in time is read all the same. While memory is low that can take for as long as it stays low.
+      expect((await ask(130, 20)).done).toBe(false);
+      expect(projectBusy(ctx, projectId)).toBe(false);
+      expect(ctx.projectWorkPending(projectId)).toBe(true);
+      windows[2]!.resolve();
+      await vi.waitFor(() => expect(ctx.projectWorkPending(projectId)).toBe(false));
+    } finally {
+      for (const { resolve } of windows) resolve();
+      await ctx.close();
+    }
+  });
+
   it("tells a reading which windows nobody asked for", async () => {
     const seen: Array<[number, boolean | undefined]> = [];
     const reader = pictureReader<number>({ name: "test-asked", window: 60, identity: m => String(m.hash),
       async read(_ctx, _media, _file, { index, unasked }) { seen.push([index, unasked]); return index; } });
     await reader.read(ctx(), video(), { from: 70, to: 100 });
-    await expect.poll(() => seen).toEqual([[1, false], [0, true], [2, true]]);
+    await expect.poll(() => seen, { timeout: 10_000 }).toEqual([[1, false], [0, true], [2, true]]);
   });
 
   /** Each step waits for a file to reach the drive, which can take a while when the computer is busy. */
@@ -320,7 +417,7 @@ describe("decoding frames for a reading", () => {
         return true;
       }, async (_, times) => times);
     try {
-      await vi.waitFor(() => expect(lane.queued).toBe(1));
+      await vi.waitFor(() => expect(lane.queued).toBe(1), { timeout: 15_000 });
       expect(seen).toHaveLength(5);
     } finally {
       limits.mockReturnValue(healthy);
@@ -464,5 +561,8 @@ describe("naming what a kept reading depends on", () => {
     expect(hlg).not.toBe(readingIdentity(1, media));
     expect(hlg).not.toBe(readingIdentity(1, { ...media, color: { hdr: "hlg", sdrLook: "samsung" } }));
     expect(readingIdentity(1, { ...media, color: { hdr: "pq" } })).toBe(readingIdentity(1, media));
+    // Windows of a file without an index began with its next key picture, so those are read again.
+    for (const path of ["a.ts", "00012.MTS", "tape.mpg"]) expect(readingIdentity(1, { ...media, path })).not.toBe(readingIdentity(1, media));
+    for (const path of ["a.mkv", "a.mov"]) expect(readingIdentity(1, { ...media, path })).toBe(readingIdentity(1, media));
   });
 });

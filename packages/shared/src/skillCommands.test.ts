@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Skill } from "./skills.js";
 import type { Task } from "./tasks.js";
 import {
-  BUILT_IN_COMMANDS, builtInCommand, commandGuides, dialogueCommand, dialogueShortcut, skillCommands, skillExtends, skillOperation, skillRuns,
+  BUILT_IN_COMMANDS, builtInCommand, calledSkill, commandGuides, dialogueCommand, dialogueShortcut, skillCommands, skillExtends, skillOperation, skillRuns,
   taskDialogueOperation, taskRunKind,
 } from "./skillCommands.js";
 
@@ -76,6 +76,22 @@ describe("commandGuides", () => {
   });
 });
 
+describe("calledSkill", () => {
+  it("finds the enabled skill of that name, else the stock one the editor gave another name", () => {
+    const mine = skill("my-hook", "", { bundledName: "hook" }), stock = skill("hook", "", { bundledName: "hook" });
+    expect(calledSkill("my-hook", [mine])).toBe(mine);
+    expect(calledSkill("hook", [mine])).toBe(mine);
+    expect(calledSkill("hook", [mine, stock])).toBe(stock);
+    // Switching off the stock one an earlier Scarlet brought back leaves the call to the editor's own.
+    expect(calledSkill("hook", [mine, { ...stock, enabled: false }])).toBe(mine);
+    expect(calledSkill("hook", [{ ...mine, enabled: false }])).toBeUndefined();
+  });
+
+  it("leaves a built-in command to the skills whose header runs it", () => {
+    expect(calledSkill("dialogue-pass", [skill("my-pass", "", { bundledName: "dialogue-pass" })])).toBeUndefined();
+  });
+});
+
 describe("skillExtends", () => {
   it("collects the header's extends and the guides called in the text, once each, in order", () => {
     const content = header("name: mine\nextends: base, /other", "Run /dialogue-pass first, then (/base) again.\nAlso /trail");
@@ -103,6 +119,12 @@ describe("skillOperation", () => {
     const middle = skill("middle", header("extends: base"));
     const top = skill("top", "Like /middle but tighter.");
     expect(skillOperation(top, [base, middle, top])).toBe("first-cut");
+  });
+
+  it("follows a stock guide the editor renamed, which the skill still calls by its first name", () => {
+    const base = skill("my-base", header("runs: dialogue-pass"), { bundledName: "base" });
+    const s = skill("mine", "Like /base but tighter.");
+    expect(skillOperation(s, [base, s])).toBe("first-cut");
   });
 
   it("starts a built-in command the skill calls in its text", () => {

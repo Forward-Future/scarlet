@@ -1,5 +1,9 @@
 const timestamp = /^(\d+):([0-5]\d):([0-5]\d)[,.](\d{3})$/;
 const cueSettings = /^(?:\s+(?:X1|X2|Y1|Y2):\d+)+$/i;
+/** A block that is a cue's number and times, or its times alone. */
+const wordless = /^(?:(\d+)[ \t]*\n)?[^>\n]*-->.*$/;
+/** A line of times, even with a broken arrow or no end. */
+const timesLine = /-->|^[ \t]*\d+:\d\d:\d\d[,.]\d/m;
 
 function seconds(text: string): number {
   const parts = timestamp.exec(text);
@@ -9,7 +13,14 @@ function seconds(text: string): number {
 
 /** Validate the whole file before proposing a timeline change. */
 export function parseSubRip(source: string) {
-  const blocks = source.trim().replace(/\r\n?/g, "\n").split(/\n[ \t]*\n+/);
+  const blocks: string[] = [];
+  for (const block of source.trim().replace(/\r\n?/g, "\n").split(/\n(?:[ \t]*\n)+/)) {
+    // YouTube's own captions have a blank line between a cue's times and its words. A line of times or the next number
+    // is another cue, even one too broken to read: taken for words, it would show on the video.
+    const bare = wordless.exec(blocks.at(-1) ?? "");
+    if (bare && !timesLine.test(block) && Number(block.split("\n", 1)[0]) !== Number(bare[1]) + 1) blocks.push(`${blocks.pop()}\n${block}`);
+    else blocks.push(block);
+  }
   return blocks.map((block, index) => {
     const lines = block.split("\n");
     if (/^\d+$/.test(lines[0]!.trim())) lines.shift();

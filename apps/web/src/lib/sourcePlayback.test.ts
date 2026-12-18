@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import { startAppLog, stopAppLog } from "./appLog";
+import { player } from "./player";
 import { openSourcePlayback } from "./sourcePlayback";
+import { usePlayerStore } from "../stores/player";
 
 function open(previewOnly = false) {
   const video = document.createElement("video");
@@ -205,5 +207,49 @@ it("says playback carries on when a prepared section ends with another after it,
   session.seek(65); event("loadedmetadata");
   ended = true; event("ended");
   expect(heard).toEqual([true, false]);
+  session.dispose();
+});
+
+it("never says paused between two prepared sections, so a finished copy that takes over there plays on", () => {
+  const { video, session, event } = open(true);
+  const ended = vi.spyOn(video, "ended", "get").mockReturnValue(false);
+  player.attach(video, session);
+  const said: boolean[] = [];
+  const off = usePlayerStore.subscribe((now, was) => { if (now.playing !== was.playing) said.push(now.playing); });
+  try {
+    player.play(); event("play"); event("loadedmetadata"); event("playing");
+    // The section plays out as in a browser: paused and ended at once, then `pause`, then `ended`.
+    video.pause(); ended.mockReturnValue(true);
+    event("pause"); event("ended");
+    expect(video.getAttribute("src")).toBe("/chunk/6");
+    expect(video.paused).toBe(false);
+    ended.mockReturnValue(false);
+    event("play"); event("loadedmetadata"); event("playing");
+    expect(said).toEqual([true]);
+    // The editor's own pause is still one, also on a section's last frame.
+    ended.mockReturnValue(true);
+    player.pause(); event("pause");
+    expect(said).toEqual([true, false]);
+  } finally { off(); player.detach(); session.dispose(); }
+});
+
+it.each([
+  ["an HDR recording's section can't be made", true],
+  ["neither an original nor its section can be read", false],
+])("pauses the video when %s, so one press tries again", async (_why, previewOnly) => {
+  vi.useFakeTimers();
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 503 })));
+  const { video, session, event, onState } = open(previewOnly);
+  session.prepare(); await video.play();
+  if (!previewOnly) {
+    // The original stutters, and its section can't be made: it plays on until it can't be read either.
+    event("waiting");
+    await vi.advanceTimersByTimeAsync(1500);
+  }
+  expect(video.paused).toBe(false);
+  // A source that fails leaves the element playing in WebKit, and says nothing of a pause.
+  event("error");
+  expect(onState).toHaveBeenLastCalledWith("failed");
+  expect(video.paused).toBe(true);
   session.dispose();
 });

@@ -110,7 +110,7 @@ export const Player = memo(function Player({ source, autoPlaySource, cut, hidden
             const v = e.currentTarget;
             const saved = usePlayerStore.getState();
             v.currentTime = Math.min(saved.time, Number.isFinite(v.duration) ? v.duration : saved.time);
-            v.playbackRate = saved.rate;
+            v.playbackRate = saved.shuttleRate > 0 ? saved.shuttleRate : saved.rate;
             if (resume.current && active && !hidden) void v.play().catch(error => logPlayRefusal(v, "monitor-resume", error));
             resume.current = false;
           }} />

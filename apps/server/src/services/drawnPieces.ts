@@ -110,7 +110,8 @@ export class DrawnPieces {
         this.aheadOf.delete(`${entry.group}:${entry.index}`);
         entry.drop();
       }
-      void Promise.allSettled(gone.pieces.values()).then(() => rm(gone.dir, { recursive: true, force: true }));
+      // A folder that can't be removed (Windows refuses while anything holds a file in it) stays until Scarlet next starts.
+      void Promise.allSettled(gone.pieces.values()).then(() => rm(gone.dir, { recursive: true, force: true })).catch(() => {});
     }
   }
 

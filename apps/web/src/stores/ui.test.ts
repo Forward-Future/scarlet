@@ -101,3 +101,12 @@ it("puts words into a message where the cursor is, with a space either side, and
   expect(spliceDraft("loud 0:04 – 0:10 ", 0, "", "0:04 – 0:10").text).toBe("loud ");
   expect(spliceDraft("loud", 2, "", "0:04 – 0:10")).toEqual({ text: "loud", caret: 2 });
 });
+
+it("picks the shot the frame shows, though its saved start is a rounding error after that frame", async () => {
+  const { editTargetAt } = await import("./ui");
+  const { emptyTimeline, makeMediaClip } = await import("@scarlet/timeline");
+  const timeline = emptyTimeline("prj"), frame = 533 / (30_000 / 1001), start = 17.784433333333336;
+  timeline.tracks[0]!.clips = [makeMediaClip("cam", 0, start, 0, { id: "before" }), makeMediaClip("cam", 20, 24, start, { id: "after" })];
+  expect(editTargetAt(frame, "v1", timeline)).toMatchObject({ time: frame, clipIds: ["after"] });
+  expect(editTargetAt(532 / (30_000 / 1001), "v1", timeline).clipIds).toEqual(["before"]);
+});

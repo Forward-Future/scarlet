@@ -7,6 +7,7 @@
 import { z } from "zod/v3";
 import {
   DEFAULT_RESULT_CHARS,
+  markedStretches,
   selectedRange,
   type AgentCapabilities,
   type ScarletClient,
@@ -48,6 +49,8 @@ import { json, noteUnmeasured, type ToolRegistrar } from "./tool-result.js";
 const TURNS_PER_PAGE = 150;
 /** Maximum recording duration read in one envelope pass for scratch/mic level analysis (3 hours). */
 const MAX_ENVELOPE_SECONDS = 3 * 3600;
+const FRAMING_LEFT_OFF_NEXT = "Each camera in framingLeftOff is framed on its angle track to fill only part of the video, as a picture over another or beside one is, so the clips in clipIds show its whole picture instead. If they should keep that framing, give it to them with updateClip.";
+const COLOR_LEFT_OFF_NEXT = "Each camera in colorLeftOff had the color in effects on its nearest clip on the program track, and its angle track doesn't have it, so the clips in clipIds came in without it. If they should look the same, give them those effects with updateClip.";
 
 export interface MulticamToolsDeps {
   tool: ToolRegistrar;
@@ -65,7 +68,7 @@ type SyncMeasurement =
   | { kind: "reference"; offset: 0; speed: 1 }
   | { kind: "explicit"; offset: number; speed: number }
   | { kind: "constant"; offset: number; speed: 1; matchedWindows?: number; syncedVia?: string }
-  | { kind: "drift"; offset: number; speed: number; msPerMinute: number; syncedVia?: string }
+  | { kind: "drift"; offset: number; speed: number; msPerMinute: number; matchedWindows?: number; syncedVia?: string }
   | { kind: "steps"; segments: SyncSegment[]; parts: Array<{ from: number; to: number; offset: number; points: number }> }
   | { kind: "unclear"; reason: string };
 
@@ -101,6 +104,23 @@ function measureEnvelopePair(reference: Float64Array, secondary: Float64Array, s
     return { kind: "steps", segments: stepSegments(fit.parts, secondaryDuration), parts: fit.parts };
   }
   return { kind: "unclear", reason: fit.reason };
+}
+
+/**
+ * Where a recording measured against `base` sits on the clock `base` is placed on. In step with one that drifts, it
+ * drifts as that one does.
+ */
+function placedFrom(base: { offset: number; speed: number }, measured: SyncMeasurement): SyncMeasurement {
+  const onClock = (offset: number) => round3(base.offset + offset / base.speed);
+  if (measured.kind === "steps") {
+    return { kind: "steps", segments: measured.segments.map(s => ({ ...s, offset: onClock(s.offset), speed: base.speed })),
+      parts: measured.parts.map(p => ({ ...p, offset: onClock(p.offset) })) };
+  }
+  if (measured.kind !== "constant" && measured.kind !== "drift") return measured;
+  const offset = onClock(measured.offset);
+  if (base.speed === 1) return { ...measured, offset };
+  const speed = Math.round(base.speed * measured.speed * 1e6) / 1e6;
+  return { ...measured, kind: "drift", offset, speed, msPerMinute: Math.round((1 / speed - 1) * 60_000 * 10) / 10 };
 }
 
 export function registerMulticamTools(deps: MulticamToolsDeps) {
@@ -230,6 +250,10 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
       const measurements = new Map<string, SyncMeasurement>();
       measurements.set(refId, { kind: "reference", offset: 0, speed: 1 });
 
+      // Where the reference itself was put, when the offsets given are counted from another recording.
+      const givenRef = allItems.find(({ item }) => item.mediaId === refId)?.item;
+      const placedRef = { offset: givenRef?.offset ?? 0, speed: givenRef?.speed ?? 1 };
+
       // Pass 1: apply explicit offsets and measure remaining recordings directly against `refId`.
       for (const { item } of allItems) {
         if (item.offset !== undefined) {
@@ -239,7 +263,7 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
         if (item.mediaId === refId) continue;
         const asset = assets.get(item.mediaId)!;
         const measured = measureEnvelopePair(envelopes.get(refId) ?? new Float64Array(), envelopes.get(item.mediaId) ?? new Float64Array(), asset.duration!);
-        measurements.set(item.mediaId, measured);
+        measurements.set(item.mediaId, placedFrom(placedRef, measured));
       }
 
       // Pass 2: transitive hub fallback for isolated microphones or recordings that share audio
@@ -257,39 +281,10 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
           const secEnv = envelopes.get(item.mediaId);
           if (!secEnv?.length) continue;
           const asset = assets.get(item.mediaId)!;
-          const driftMsPerMinute = (speed: number) => Math.round((1 / speed - 1) * 60_000 * 10) / 10;
           for (const [hubId, hub] of hubs) {
-            const rel = measureEnvelopePair(envelopes.get(hubId)!, secEnv, asset.duration!);
-            if (rel.kind === "constant") {
-              const offset = round3(hub.offset + rel.offset / hub.speed);
-              const speed = Math.round(hub.speed * 1e6) / 1e6;
-              measurements.set(item.mediaId, speed === 1
-                ? {
-                    kind: "constant",
-                    offset,
-                    speed: 1,
-                    ...(rel.matchedWindows !== undefined && { matchedWindows: rel.matchedWindows }),
-                    syncedVia: hubId,
-                  }
-                : {
-                    kind: "drift",
-                    offset,
-                    speed,
-                    msPerMinute: driftMsPerMinute(speed),
-                    syncedVia: hubId,
-                  });
-              progressed = true;
-              break;
-            }
-            if (rel.kind === "drift") {
-              const speed = Math.round(hub.speed * rel.speed * 1e6) / 1e6;
-              measurements.set(item.mediaId, {
-                kind: "drift",
-                offset: round3(hub.offset + rel.offset / hub.speed),
-                speed,
-                msPerMinute: hub.speed === 1 ? rel.msPerMinute : driftMsPerMinute(speed),
-                syncedVia: hubId,
-              });
+            const rel = placedFrom(hub, measureEnvelopePair(envelopes.get(hubId)!, secEnv, asset.duration!));
+            if (rel.kind === "constant" || rel.kind === "drift") {
+              measurements.set(item.mediaId, { ...rel, syncedVia: hubId });
               progressed = true;
               break;
             }
@@ -533,9 +528,12 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
       // Page turns cleanly within `resultChars`.
       const budget = caps.resultChars ?? DEFAULT_RESULT_CHARS;
       const pageAll = turnData.turns.slice(offset, offset + TURNS_PER_PAGE);
-      const buildResponse = (turnLimit: number) => {
+      const buildResponse = (turnLimit: number, crosstalkLimit = Infinity) => {
         const shown = pageAll.slice(0, turnLimit);
         const left = turnData.turns.length - offset - shown.length;
+        // A page has the crosstalk that starts from its first turn up to the next page's first.
+        const start = offset ? pageAll[0]?.from ?? Infinity : 0, end = left > 0 ? turnData.turns[offset + shown.length]!.from : Infinity;
+        const crosstalk = turnData.crosstalk.filter(c => c.from >= start && c.from < end);
         return {
           version: tl.version,
           duration,
@@ -546,7 +544,7 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
           speakers: turnData.speakers,
           turnCount: turnData.turns.length,
           turns: shown,
-          ...(turnData.crosstalk.length && { crosstalk: turnData.crosstalk.slice(0, 60) }),
+          ...(crosstalk.length && { crosstalk: crosstalk.slice(0, crosstalkLimit), ...(crosstalk.length > crosstalkLimit && { crosstalkMore: crosstalk.length - crosstalkLimit }) }),
           ...(syncPairs.length && { sync: { pairs: syncPairs, ...(syncText && { summary: syncText }) } }),
           ...(readingNotes.length && { reading: readingNotes }),
           ...(left > 0 && { next: `Call again with offset=${offset + shown.length} for the next ${Math.min(TURNS_PER_PAGE, left)} turn(s).` }),
@@ -554,7 +552,9 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
       };
       let count = pageAll.length;
       while (count > 5 && JSON.stringify(buildResponse(count)).length > budget) count = Math.floor(count * 0.75);
-      return json(buildResponse(count));
+      // A few long turns can still hold too much crosstalk, when only the microphones heard it.
+      const page = buildResponse(count);
+      return json(JSON.stringify(page).length > budget ? buildResponse(count, 60) : page);
     },
   );
 
@@ -564,7 +564,7 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
   tool(
     "timeline_switch_cameras",
     "Switch the active camera angle over timeline ranges without touching audio or sync. " +
-      "Each switch pulls the exact synced, drift-compensated footage (including any internal dialogue cuts) from that camera's synced angle track on the current version, snaps edges within half a frame of an existing cut (or onto project frames), and refuses any stretch where the chosen camera has no footage instead of leaving black gaps. " +
+      "Each switch pulls the exact synced, drift-compensated footage (including any internal dialogue cuts) from that camera's synced angle track on the current version, puts an edge within about three frames of an existing cut onto it where those frames would be left as a flash (inside the marked stretch, when there is one) and other edges on project frames, and refuses any stretch where the chosen camera has no footage instead of leaving black gaps. " +
       "Because audio runs continuously on dedicated audio tracks underneath, placing a switch slightly before or after a speaker turn naturally creates an L-cut or J-cut without touching audio. " +
       "Re-calling this tool on any stretch cleanly switches that stretch to another angle non-destructively.",
     {
@@ -589,7 +589,8 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
       const before = fromVersion ? await peekTimeline(fromVersion) : await baseTimeline();
       if (before.version === "draft") throw new Error("There is no saved timeline to switch cameras on yet. Sync cameras first with timeline_sync_multicam.");
 
-      const { ops, report } = switchCameraOps(before, project.media, project.settings.fps, switches, { programTrackId });
+      const within = selectedRange(task?.context) ? markedStretches(before, await session.cutAnchor(before)) : undefined;
+      const { ops, report } = switchCameraOps(before, project.media, project.settings.fps, switches, { programTrackId, canvas: project.settings, within });
       const names = new Map(project.media.map(m => [m.id, m.name]));
 
       // Auto-populate individual review spots for each switch when the caller didn't supply explicit `timelineEdits`
@@ -618,7 +619,7 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
         ...saved,
         content: [
           ...saved.content,
-          { type: "text", text: JSON.stringify(report) },
+          { type: "text", text: JSON.stringify({ ...report, ...(report.framingLeftOff && { framingLeftOffNext: FRAMING_LEFT_OFF_NEXT }), ...(report.colorLeftOff && { colorLeftOffNext: COLOR_LEFT_OFF_NEXT }) }) },
         ],
       };
     },

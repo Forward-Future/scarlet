@@ -51,6 +51,7 @@ import { registerPerception } from "./perception-tools.js";
 import { pickLatestProject, resolveProjectSelection, sortProjectsNewestFirst } from "./project-selection.js";
 import { createProposePipeline } from "./propose-pipeline.js";
 import type { StagedReviewState } from "./staged-review.js";
+import { createStoppedCalls, currentCall, type ToolCall } from "./stopped-calls.js";
 import { registerTimelineTools } from "./timeline-tools.js";
 import {
   describeError,
@@ -148,6 +149,8 @@ const PASS_WIDE_TOOLS: ReadonlySet<string> = new Set(["timeline_propose", "timel
 
 /** Workspace controls a hand-off doesn't get: it does one piece of a request's work and reads the workspace only. */
 const NOT_FOR_HAND_OFFS: ReadonlySet<string> = new Set(["edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "learning_manage", "skill_manage", "style_guide_manage", "settings_update", "export_manage"]);
+/** What records the editor's own decisions about earlier edits. A final review's repair saves its fix as an edit instead. */
+const NOT_FOR_REPAIRS: ReadonlySet<string> = new Set(["edit_manage", "version_restore"]);
 
 /** When the tool call under way has to have answered by, in ms since the epoch: its harness's tool wait from when it began. */
 const callDeadline = new AsyncLocalStorage<number>();
@@ -295,6 +298,8 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
   const artifactDir = () => ctx.workDir ?? (tempDir ??= mkdtemp(join(tmpdir(), "scarlet-mcp-")));
   /** Files `export_otio` wrote in the session's own temporary folder. The editor was given their paths, so they outlast the session. */
   const keptExports = new Set<string>();
+  /** The version of each skill this session read or saved, by id. Skills are the library's, so it holds from one project to the next. */
+  const skillVersions = new Map<string, number>();
   const writeFile = async (path: string, data: Uint8Array) => writeArtifact(await artifactDir(), path, data);
 
   /**
@@ -314,6 +319,8 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     if (ctx.task?.context.evidenceOnly && !EVIDENCE_TOOLS.has(name)) return false;
     if (name === "source_audio" && !listening(caps, true)) return false;
     if (name === "playback_confirm" && (!ctx.taskId || !(listening(caps, true) || watching(caps, true)))) return false;
+    // The engine keeps a doubt about an edit, and a check of its repeats, under the request that made it.
+    if ((name === "edit_flag" || name === "dialogue_check_repeats") && !ctx.taskId) return false;
     if (name === "watch_video" && !watching(caps, true) && !(caps.sampledVision && ctx.task?.context.watchCheck)) return false;
     if (ctx.task?.kind === "image_generate") return IMAGE_GENERATE_TOOLS.has(name);
     if (IMAGE_GENERATE_TOOLS.has(name)) return false;
@@ -345,6 +352,8 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     // Nor does it manage the editor's workspace: reviews, mixes, history, the queue, settings, skills or exports are the
     // request's and the editor's to change, and pausing editing from a hand-off would stop the request it works for.
     if (ctx.task?.kind === "hand_off" && NOT_FOR_HAND_OFFS.has(name)) return false;
+    // Nobody asks a final review's repair to undo an edit: what the editor kept, turned down or went back from stays so.
+    if (ctx.task?.context.reviewRepair && NOT_FOR_REPAIRS.has(name)) return false;
     if (name === "version_create" && ctx.task?.context.spawnedFromTaskId) return false;
     return true;
   }
@@ -446,6 +455,8 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       if (refusal) await postEvent({ type: "log", text: refusal.text, data: { kind: "tool_refused", tool: `scarlet.${name}`, ...refusal.data } });
     }
 
+    const stoppedCalls = createStoppedCalls({ client, projectId, session });
+
     // The calls of each tool under way. A harness can send several calls at once, as a save and the next read.
     const running = new Map<McpToolName, Set<Promise<unknown>>>();
     const handlers = new Map<McpToolName, ToolHandler>();
@@ -464,9 +475,11 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       handlers.set(name, async (args, signal) => {
         const calls = running.get(name) ?? new Set<Promise<unknown>>();
         running.set(name, calls);
+        let result: ToolResult | undefined;
         let finish!: () => void;
-        const call = new Promise<void>(resolve => { finish = resolve; });
-        calls.add(call);
+        const call: ToolCall = { stop: signal, answer: new Promise(resolve => { finish = () => resolve(result); }) };
+        calls.add(call.answer);
+        stoppedCalls.watch(name, args, call);
         const began = performance.now();
         const deadline = Date.now() + toolWait(caps, 0) * 1000;
         // The editor's Keeps are asked for as the call begins, beside its work, and added once it is done. keptLine
@@ -476,7 +489,6 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
           const missed = new Map<string, string>();
           const diagnostic = { misses: new Set<string>(), preparing: false };
           let outcome: ToolOutcome;
-          let result: ToolResult;
           try {
             if (NOT_FOR_LOCAL_PAUSES.has(name) && await localPausesMode())
               throw new Error("This request only tightens local pauses. Save classified pauses with dialogue_apply_cuts.");
@@ -484,11 +496,12 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
               const selected = await revision.useStagedCut();
               if (selected) throw selected;
             }
-            const run = () => handler(args as z.infer<z.ZodObject<Shape>>, signal);
             const branch = namedMix && typeof args.branch === "string" ? args.branch : undefined;
             if (branch && args.version && args.version !== "head") throw new Error("Give branch or version, not both.");
-            result = await callDeadline.run(deadline, () => toolDiagnostics.run(diagnostic, () => unmeasured.run(missed,
-              () => session.withWordChecks(() => branch ? session.onMix(branch, run) : run()))));
+            const answer = async () => await stoppedCalls.answerFor(name, args)
+              ?? await callDeadline.run(deadline, () => toolDiagnostics.run(diagnostic, () => unmeasured.run(missed,
+                () => session.withWordChecks(() => handler(args as z.infer<z.ZodObject<Shape>>, signal)))));
+            result = await currentCall.run(call, () => branch ? session.onMix(branch, answer) : answer());
             outcome = result.isError ? "failed" : diagnostic.preparing ? "preparing" : "ok";
           } catch (err) {
             outcome = err instanceof MediaPreparing ? "preparing" : "failed";
@@ -504,7 +517,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
           await reportResult(name, outcome, began, misses, result);
           return result;
         } finally {
-          calls.delete(call);
+          calls.delete(call.answer);
           finish();
         }
       });
@@ -613,13 +626,13 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     registerExportAndTaskTools({
       standalone: allowProjectSwitch,
       tool, client, projectId, taskId: ctx.taskId, startedAt, task: ctx.task,
-      agent: ctx.agent, getHeader: session.getHeader, artifactDir, postEvent, taskModels: ctx.taskModels, waitLeft,
+      agent: ctx.agent, getHeader: session.getHeader, artifactDir, postEvent, taskModels: ctx.taskModels, waitLeft, skillVersions,
       exported: path => { if (!ctx.workDir) keptExports.add(path); },
     });
 
     registerWorkspaceTools({
       standalone: allowProjectSwitch,
-      tool, client, projectId, taskId: ctx.taskId, task: ctx.task, caps, session, artifactDir, postEvent,
+      tool, client, projectId, taskId: ctx.taskId, task: ctx.task, caps, session, artifactDir, postEvent, skillVersions,
       exported: path => { if (!ctx.workDir) keptExports.add(path); },
     });
 

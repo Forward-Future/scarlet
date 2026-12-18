@@ -1,5 +1,5 @@
 import type { RetakeGroup } from "@scarlet/shared";
-import { sourceToTimeline, type MediaAsset, type TimeRange, type Timeline } from "@scarlet/timeline";
+import { clipEnd, mediaSourceWindow, sourceToTimeline, type MediaAsset, type TimeRange, type Timeline } from "@scarlet/timeline";
 import { mediaClipsFor, speechAssets } from "../../lib/transcriptMap";
 
 interface CutSource extends TimeRange { mediaId: string }
@@ -15,12 +15,10 @@ export function cutSource(timeline: Timeline, media: MediaAsset[], cut: TimeRang
   let best: { overlap: number; source: CutSource } | undefined;
   for (const { clip } of mediaClipsFor(timeline)) {
     if (!speech.has(clip.mediaId)) continue;
-    const speed = clip.speed ?? 1;
-    const clipEnd = clip.timelineIn + (clip.sourceOut - clip.sourceIn) / speed;
-    const start = Math.max(cut.start, clip.timelineIn), end = Math.min(cut.end, clipEnd);
+    const start = Math.max(cut.start, clip.timelineIn), end = Math.min(cut.end, clipEnd(clip));
     if (end - start <= (best?.overlap ?? 0)) continue;
-    best = { overlap: end - start, source: { mediaId: clip.mediaId,
-      start: clip.sourceIn + (start - clip.timelineIn) * speed, end: clip.sourceIn + (end - clip.timelineIn) * speed } };
+    const removed = mediaSourceWindow(clip, start - clip.timelineIn, end - start);
+    best = { overlap: end - start, source: { mediaId: clip.mediaId, start: removed.start, end: removed.end } };
   }
   return best?.source;
 }
@@ -36,6 +34,8 @@ export function otherTakes(groups: RetakeGroup[], source: CutSource, timeline: T
   const clips = mediaClipsFor(timeline, source.mediaId).map(({ clip }) => clip);
   return group.takes.filter(t => !covered(t) && !(t.end > source.start && t.start < source.end)).map(t => {
     const clip = clips.find(c => t.start >= c.sourceIn - 1e-6 && t.start < c.sourceOut);
-    return { start: t.start, end: t.end, text: t.text, ...(clip && { at: sourceToTimeline(clip, t.start) }) };
+    // Backwards, a take starts playing from its end.
+    const from = clip?.reverse ? Math.min(t.end, clip.sourceOut) : t.start;
+    return { start: t.start, end: t.end, text: t.text, ...(clip && { at: sourceToTimeline(clip, from) }) };
   });
 }

@@ -60,3 +60,18 @@ export function acquireGeminiAuthGate(signal?: AbortSignal): Promise<(() => void
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
+
+/** How long a check of the sign-in, the models or the limits waits for its turn at the gate. */
+const CHECK_WAIT_MS = 15_000;
+
+/**
+ * A check's turn at the gate, or undefined when it doesn't come in time: a Gemini run stuck on its start may cost what is
+ * known of Gemini, not of the other assistants, which are checked with it.
+ */
+export async function geminiAuthTurn(): Promise<(() => void) | undefined> {
+  const late = new AbortController();
+  const timer = setTimeout(() => late.abort(), CHECK_WAIT_MS);
+  const turn = await acquireGeminiAuthGate(late.signal);
+  clearTimeout(timer);
+  return turn === "cancelled" ? undefined : turn;
+}

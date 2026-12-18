@@ -2,6 +2,10 @@
 #import <AVFoundation/AVFoundation.h>
 #include <cmath>
 
+// A source time on the track's clock: its nearest tick, where FFmpeg starts too. A clock can tick once a picture, and the
+// tick below a moment just before one is then the picture before it. `CMTimeMakeWithSeconds` takes the one below.
+static double nearestTick(double seconds, CMTimeScale scale) { return std::round(seconds * scale) / scale; }
+
 // Match FrameSource's anchored seek: the first PTS at or after the rounded
 // source time, then a count of actual pictures, never an estimated duration.
 struct SamplePosition {
@@ -30,7 +34,7 @@ struct SamplePosition {
         offset = origin - CMTimeGetSeconds(zero.presentationTimeStamp);
         if (!(fabs(offset) < 1e-7 || fabs(offset - origin) < 1e-7) ||
             !(fabs(origin - [layer[@"sourceStart"] doubleValue]) <= 1e-6)) return false;
-        const double threshold = CMTimeGetSeconds(CMTimeMakeWithSeconds(seconds, track.naturalTimeScale));
+        const double threshold = nearestTick(seconds, track.naturalTimeScale);
         cursor = [track makeSampleCursorWithPresentationTimeStamp:
             CMTimeMakeWithSeconds(threshold - offset, track.naturalTimeScale)];
         if (!cursor || (time() < threshold - 1e-7 && [cursor stepInPresentationOrderByCount:1] != 1)) return false;

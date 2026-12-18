@@ -25,7 +25,7 @@ import type { Range } from "./intervals.ts";
 import { checkedPath, readJson, writeJson, writeText } from "./paths.ts";
 import { unmatchedPassages } from "./published.ts";
 import type { TrialRow } from "./report.ts";
-import { card, eligibleTrials, scorecardMarkdown } from "./scorecard.ts";
+import { card, cardsMarkdown, eligibleTrials } from "./scorecard.ts";
 import { askedOf, RUBRIC, type OperatingPoint } from "./score.ts";
 import { keptSource } from "./timeline.ts";
 
@@ -35,8 +35,11 @@ const USAGE = `Usage:
 Rescores a saved run's trials under the current rules (${RUBRIC}) without an engine or model tokens, and writes the
 regraded run and its scorecard to <new dir>. The saved run is left as it was.`;
 
-/** Older rubrics regrade reads. Each only added readings of the same runs, so all reproduce the same figures once those are set aside. */
-const PREVIOUS = ["dialogue-playable-v2", "dialogue-playable-v3", "dialogue-playable-v4"];
+/**
+ * Older rubrics regrade reads. Each only added readings of the same runs, so all reproduce the same figures once those are
+ * set aside. A run saved before v6 keeps the flags it was scored with: its evaluation doesn't hold the changes they are read from.
+ */
+const PREVIOUS = ["dialogue-playable-v2", "dialogue-playable-v3", "dialogue-playable-v4", "dialogue-playable-v5"];
 const POINTS: OperatingPoint[] = ["automatic", "recommended"];
 
 /** Where a trial's case lives: beside the run, or under the data roots given. */
@@ -121,7 +124,7 @@ export function regradeRun(run: string, output: string, roots: readonly string[]
   }
   writeJson(join(output, "trials.json"), rows, output);
   const cards = [...byConfig].map(([config, trials]) => card(config, trials));
-  writeText(join(output, "scorecard.md"), scorecardMarkdown(cards), output);
+  writeText(join(output, "scorecard.md"), cardsMarkdown(cards), output);
   return { trials: entries.length, configs: [...byConfig.keys()], scorecard: join(output, "scorecard.md") };
 }
 

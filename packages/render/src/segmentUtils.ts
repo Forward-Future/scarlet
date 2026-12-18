@@ -9,6 +9,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { clipRange, firstIndex } from "@scarlet/timeline";
 import type { Timeline, TimeRange } from "@scarlet/timeline";
+import { isHeldFile, removeTemporary } from "./heldFile.js";
 
 /** Preserve compositing order while visiting each clip only in segments it intersects. */
 export function segmentTimelines(timeline: Timeline, ranges: TimeRange[]): Timeline[] {
@@ -62,7 +63,7 @@ export async function publishRenderFile(temp: string, file: string, kind: "cache
       return;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
-      const locked = code === "EPERM" || code === "EACCES" || code === "EBUSY";
+      const locked = isHeldFile(err);
       // The staging scope removes our temporary file when another writer won.
       if (kind === "cache" && (locked || code === "EEXIST") && await fileHasContent(file)) return;
       const wait = [50, 150, 350][attempt];
@@ -78,7 +79,7 @@ export async function withStagedFile<T>(target: string, suffix: string, work: (t
   try {
     return await work(temp);
   } finally {
-    await fs.rm(temp, { force: true });
+    await removeTemporary(temp);
   }
 }
 
@@ -88,7 +89,7 @@ export async function withTempDir<T>(parent: string | undefined, prefix: string,
   try {
     return await work(dir);
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await removeTemporary(dir);
   }
 }
 

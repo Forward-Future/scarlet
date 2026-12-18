@@ -65,6 +65,35 @@ it.each(["linked", "library"] as const)("sets aside and restores %s media withou
   expect(readFileSync(path, "utf8")).toBe("original");
 });
 
+const place = (id: string, timelineIn: number) => ({ op: "addClip", trackId: "v1",
+  clip: { id: "clip_" + id, kind: "media", mediaId: id, timelineIn, sourceIn: 0, sourceOut: 4 } });
+const save = (...ops: object[]) => call("POST", "/changes", { description: "Placed footage", ops, autoApprove: true, skipRender: true });
+
+it("refuses an edit that places a removed file until it is restored", async () => {
+  for (const id of ["talk", "extra"]) app.ctx.repos.projects.putMedia(project, { id, kind: "video", name: id + ".mov", path: id + ".mov", duration: 8 }, "ready");
+  expect((await save(place("talk", 0))).status).toBe(201);
+  expect((await change("extra", "remove", { name: "extra.mov" })).status).toBe(200);
+  const { head } = app.ctx.repos.projects.header(project)!;
+  const refused = await save(place("extra", 4));
+  expect(refused.status).toBe(400);
+  expect(await refused.json()).toMatchObject({ error: { code: "media_removed", message: "This file was removed. Restore it in Media to use it again." } });
+  expect(app.ctx.repos.projects.header(project)!.head).toBe(head);
+  // An id that was never a file here still reads as unknown.
+  expect(await (await save(place("nowhere", 4))).json()).toMatchObject({ error: { code: "unknown_media" } });
+  expect((await change("extra", "restore")).status).toBe(200);
+  expect((await save(place("extra", 4))).status).toBe(201);
+});
+
+it("goes on editing a video that already plays a removed file", async () => {
+  const { ctx } = app;
+  for (const id of ["talk", "extra"]) ctx.repos.projects.putMedia(project, { id, kind: "video", name: id + ".mov", path: id + ".mov", duration: 8 }, "ready");
+  expect((await save(place("talk", 0), place("extra", 4))).status).toBe(201);
+  // As a save made before removed files were refused could leave it.
+  ctx.db.prepare("UPDATE media SET removed_at = ? WHERE id = 'extra'").run(new Date().toISOString());
+  expect((await save({ op: "updateClip", clipId: "clip_talk", patch: { volume: 0.5 } })).status).toBe(201);
+  expect((await save({ op: "splitClip", clipId: "clip_extra", at: 6, newClipId: "rest" })).status).toBe(201);
+});
+
 it("keeps footage used by the timeline and refuses untrusted folder changes", async () => {
   const { ctx } = app;
   ctx.repos.projects.putMedia(project, { id: "used", kind: "video", name: "take.mov", path: "take.mov" }, "ready");

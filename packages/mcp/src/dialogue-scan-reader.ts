@@ -24,7 +24,7 @@ import {
 } from "@scarlet/timeline";
 import { dbfs, firstCutEvidence, firstCutPauses } from "./analysis.js";
 import { matchFillers, type DialogueEvidence } from "./dialogue-decisions.js";
-import { dialogueAudioStream } from "./dialogue-join.js";
+import { audioTrackOf, dialogueAudioStream } from "./dialogue-join.js";
 import { dialogueScanPage } from "./dialogue-plan.js";
 import { acousticRetakeContinuations, type AcousticRetakePage } from "./dialogue-retake-join.js";
 import { acousticRepeatedTakes, findRepeatedTakes } from "./dialogue-retakes.js";
@@ -82,8 +82,10 @@ export function createDialogueScanReader(deps: DialogueScanReaderDeps) {
   /** Dialogue analysis requests that failed in a row, per recording, and the last reason. */
   const dialogueFailures = new Map<string, { count: number; error: string }>();
 
-  function detectWindow(mediaId: string, from: number, to: number) {
-    const key = JSON.stringify([mediaId, from, to]);
+  /** A page still being read is of the audio track chosen when it was asked for. */
+  const detectionKey = (asset: MediaAsset, from: number, to: number) => JSON.stringify([asset.id, audioTrackOf(asset), from, to]);
+  function detectWindow(asset: MediaAsset, from: number, to: number) {
+    const mediaId = asset.id, key = detectionKey(asset, from, to);
     let job = pendingDetections.get(key);
     if (!job) {
       job = client.dialogueDetections(projectId, { mediaId, from, to, taskId, startedAt: taskStartedAt })
@@ -175,7 +177,7 @@ export function createDialogueScanReader(deps: DialogueScanReaderDeps) {
   async function readDialoguePage(asset: MediaAsset, from: number, end: number, saved: Map<number, number>, background: boolean) {
     const mediaId = asset.id, to = Math.min(end, from + 60);
     const failed = dialogueFailures.get(mediaId);
-    if (failed && failed.count >= DIALOGUE_FAILURE_LIMIT && !pendingDetections.has(JSON.stringify([mediaId, from, to]))) {
+    if (failed && failed.count >= DIALOGUE_FAILURE_LIMIT && !pendingDetections.has(detectionKey(asset, from, to))) {
       const transcript = await transcriptState(mediaId);
       if (transcript && !transcript.ready) {
         // The run now waits on the transcript. If it ends first, Scarlet records that it ended without it.
@@ -191,7 +193,7 @@ export function createDialogueScanReader(deps: DialogueScanReaderDeps) {
     try {
       // Allow local inference, a first page's speaker analysis included, to finish within what is left of the MCP call,
       // a margin below the harness's tool deadline (toolWaitSeconds), so a waiting page costs no extra turns.
-      const job = detectWindow(mediaId, from, to);
+      const job = detectWindow(asset, from, to);
       const ready = await raceTimeout(job, wait, "pending" as const);
       if (ready === "pending") {
         waitingOn("dialogue", mediaId, job);
@@ -248,7 +250,8 @@ export function createDialogueScanReader(deps: DialogueScanReaderDeps) {
       return inside.length ? [inside[0]!, inside.at(-1)!] as [number, number] : undefined;
     };
     const room = levelProfile({ from: wf.from, to: wf.to, rms: wf.rms ?? [] }, transcript ? transcript.segments.flatMap(s => s.words) : null).roomToneDbfs;
-    const scan = detections && dialogueScanPage(mediaId, from, to, audioStream ?? 0, detections.segments, wf);
+    const audioTrack = audioTrackOf(asset);
+    const scan = detections && { ...dialogueScanPage(mediaId, from, to, audioStream ?? 0, detections.segments, wf), audioTrack };
     const pauses = firstCutPauses(transcript, wf, scan?.edges);
     if (scan) {
       const index = evidence.scans.findIndex(s => s.mediaId === mediaId && s.start === from && s.end === to);
@@ -267,7 +270,7 @@ export function createDialogueScanReader(deps: DialogueScanReaderDeps) {
     const acousticTakes = acousticRepeatedTakes(wordRuns, from);
     const takes = acousticRetakeContinuations(wordRuns, acousticTakes);
     const pageKey = JSON.stringify([mediaId, from, to, audioStream]);
-    if (takes.length) acousticRetakePages.set(pageKey, { mediaId, audioStream, takes });
+    if (takes.length) acousticRetakePages.set(pageKey, { mediaId, audioStream, audioTrack, takes });
     else acousticRetakePages.delete(pageKey);
     return { mediaId, from, to, ...(room !== undefined && { roomToneDbfs: room }), ...observed,
       // Each lookup scans the whole recording's transcript.
@@ -289,6 +292,7 @@ export function createDialogueScanReader(deps: DialogueScanReaderDeps) {
   const scanBatches = new Map<string, DialogueScanBatch>();
   async function scan({ mediaId, from, until, noCutsReadyThrough }: { mediaId: string; from: number; until?: number; noCutsReadyThrough?: number }) {
     const { media } = await client.media(projectId);
+    session.dropOtherTracks(media);
     const asset = media.find(m => m.id === mediaId);
     // A video not read yet isn't known to be silent: the line after says to check its import.
     if (!asset || !carriesAudio(asset)) throw new Error("Choose a source with audio from this project.");

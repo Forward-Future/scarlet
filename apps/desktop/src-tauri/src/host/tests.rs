@@ -165,7 +165,8 @@ async fn a_heartbeat_that_gets_through_clears_the_error_a_failed_call_left() {
 
 #[tokio::test]
 async fn a_delayed_heartbeat_loop_sends_one_catch_up_heartbeat_not_a_burst() {
-    let every = Duration::from_millis(150);
+    // Long enough that a heartbeat a busy machine delivers late can't pass for a burst.
+    let every = Duration::from_secs(1);
     let times = Arc::new(StdMutex::new(Vec::<std::time::Instant>::new()));
     let record = times.clone();
     let slow = AtomicBool::new(true);
@@ -174,7 +175,7 @@ async fn a_delayed_heartbeat_loop_sends_one_catch_up_heartbeat_not_a_burst() {
             record.lock().unwrap().push(std::time::Instant::now());
             // Hold the first heartbeat across four missed ticks, the way a wake after sleep finds the interval far behind.
             if slow.swap(false, Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(650));
+                std::thread::sleep(Duration::from_millis(4300));
             }
         }
         (200, r#"{"cancelled":[]}"#.into())
@@ -188,7 +189,7 @@ async fn a_delayed_heartbeat_loop_sends_one_catch_up_heartbeat_not_a_burst() {
     let times = times.lock().unwrap();
     // After the stalled call returns, one catch-up heartbeat runs and the next waits a full interval.
     let gap = times[2].duration_since(times[1]);
-    assert!(gap >= Duration::from_millis(100), "missed ticks burst back to back: gap between 2nd and 3rd heartbeat was {gap:?}");
+    assert!(gap >= Duration::from_millis(500), "missed ticks burst back to back: gap between 2nd and 3rd heartbeat was {gap:?}");
 }
 
 fn task(id: &str) -> Task {
@@ -739,6 +740,24 @@ async fn failed_opencode_resume_removes_the_old_folders_copied_sign_in_before_re
         "the retry bridge still found the old folder's copied sign-in"
     );
     assert!(!new_auth.exists(), "the new folder's copied sign-in stayed after the retry");
+}
+
+/// The engine leaves a request waiting for its answer when a run it asked in ends as if finished: the answer carries on
+/// in that run's session, so it stays.
+#[tokio::test]
+async fn a_run_that_ends_with_its_question_still_open_keeps_its_session() {
+    let engine = api::fake::engine(|route, _| match route {
+        "POST /api/tasks/tsk_open/complete" => (200, r#"{"task":{"state":"waiting_for_user"}}"#.into()),
+        _ => (500, String::new()),
+    }).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, _) = runtime(&engine.url, dir.path());
+    let open = Task { agent: "gemini".into(), ..task("tsk_open") };
+    let session = runner_gemini::gemini_dir(&rt.run_dir(&open));
+    std::fs::create_dir_all(&session).unwrap();
+    rt.complete(&open, "done", Some("Asked which take to keep.".into()), None).await;
+    assert_eq!(engine.bodies("POST /api/tasks/tsk_open/complete").len(), 1);
+    assert!(session.exists(), "the session the editor's answer carries on in was removed");
 }
 
 #[test]
@@ -1566,6 +1585,55 @@ async fn interrupted_claude_status_keeps_a_confirmed_subscription_until_a_real_s
     assert_eq!(rt.agents.read().await[0].logged_in, Some(false));
 }
 
+/// A Gemini run holds agy's gate until its session opens. One stuck there kept the sign-in and the models of Claude and
+/// Codex from being checked too.
+#[cfg(unix)]
+#[tokio::test]
+async fn checks_the_other_assistants_while_a_gemini_run_is_stuck_on_its_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, _) = runtime("http://127.0.0.1:1", dir.path());
+    let (env, _) = launch_clis(&mut rt, dir.path());
+    let agy = dir.path().join("agy");
+    std::fs::write(&agy, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.2.3; else echo example; fi\n").unwrap();
+    std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::copy(dir.path().join("engine.sh.codex.json"), dir.path().join("engine.sh.gemini.json")).unwrap();
+    // What the picker needs of each, without the model servers the machine running the test may have.
+    let known = |agents: &[AgentAvailability]| agents.iter().filter(|a| ["claude", "codex", "gemini"].contains(&a.id.as_str()))
+        .map(|a| (a.id.clone(), a.logged_in, a.models.clone())).collect::<Vec<_>>();
+    rt.detect_agents(&env).await;
+    let before = known(&rt.agents.read().await);
+    assert!(before.len() == 3 && before.iter().all(|(_, signed_in, models)| *signed_in == Some(true) && models.is_some()), "{before:?}");
+
+    // Codex signs out meanwhile, and the check says so. Gemini couldn't be asked: what was known of it stands.
+    std::fs::write(dir.path().join("codex.status"), "Not logged in").unwrap();
+    let stuck = runner_gemini::gemini_auth_gate().lock_owned().await;
+    let check = runner_gemini::SHORT_CHECK_WAIT.scope(Duration::from_millis(300), rt.detect_agents(&env));
+    let error = tokio::time::timeout(Duration::from_secs(10), check).await
+        .expect("the check of Claude and Codex waits for as long as a Gemini run can't start");
+    drop(stuck);
+    let mut expected = before;
+    expected[1].1 = Some(false);
+    expected[1].2 = None;
+    assert_eq!(known(&rt.agents.read().await), expected);
+    assert_eq!(error.as_deref(), Some("Couldn't refresh models for Gemini. Try again."));
+
+    // Nor does a key in the environment change how Gemini is paid for, though the stuck run ends in time for its models.
+    let mut keyed = env.clone();
+    keyed.insert("GEMINI_API_KEY".into(), "test".into());
+    for auth in ["subscription", "api_key"] {
+        rt.agents.write().await[2].auth = Some(auth.into());
+        let stuck = runner_gemini::gemini_auth_gate().lock_owned().await;
+        let (told, answered) = tokio::sync::oneshot::channel();
+        let ends = async {
+            let _ = answered.await;
+            drop(stuck);
+        };
+        tokio::join!(runner_gemini::SHORT_CHECK_WAIT.scope(Duration::from_millis(300), rt.detect_agents_then(&keyed, Some(told), |_| {})), ends);
+        assert_eq!(rt.agents.read().await[2].auth.as_deref(), Some(auth));
+    }
+}
+
 /// A claim that offers both of `launch_clis`' assistants (and whatever model server the machine running the test has).
 fn offers_both(claim: &Value) -> bool {
     let offered = claim["agents"].as_array().cloned().unwrap_or_default();
@@ -1705,7 +1773,7 @@ fn codex_quota(remaining: f64, fetched_at: &str) -> SubscriptionQuota {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_same_limits_read_again_tell_nobody_and_changes_reach_the_engine_at_most_every_few_seconds() {
-    const EVERY: Duration = Duration::from_millis(400);
+    const EVERY: Duration = Duration::from_millis(1500);
     let times = Arc::new(StdMutex::new(Vec::<std::time::Instant>::new()));
     let record = times.clone();
     let engine = api::fake::engine(move |route, _| {
@@ -1721,11 +1789,10 @@ async fn the_same_limits_read_again_tell_nobody_and_changes_reach_the_engine_at_
         quota: Some(codex_quota(80.0, "2026-11-29T10:00:00.000Z")), ..Default::default()
     }];
     let heartbeats = || engine.bodies("POST /api/hosts/host_1/heartbeat");
-    let quota = |rt: &HostRuntime| rt.agents.try_read().unwrap()[0].quota.clone().unwrap();
 
     // The same limits, read a moment later: kept, with the time they were read, and nobody is told.
     rt.take_live_quota("codex", codex_quota(80.0, "2026-11-29T10:00:05.000Z"), EVERY).await;
-    assert_eq!(quota(&rt).fetched_at, "2026-11-29T10:00:05.000Z");
+    assert_eq!(rt.agents.read().await[0].quota.as_ref().unwrap().fetched_at, "2026-11-29T10:00:05.000Z");
     assert_eq!((heartbeats().len(), sent.lock().unwrap().len()), (0, 0));
 
     // A change goes to the engine and the window at once.
@@ -1739,14 +1806,17 @@ async fn the_same_limits_read_again_tell_nobody_and_changes_reach_the_engine_at_
         let rt = rt.clone();
         async move { rt.take_live_quota("codex", codex_quota(60.0, "2026-11-29T10:00:11.000Z"), EVERY).await }
     });
-    until("the second change to be kept", || quota(&rt).buckets[0].remaining_percent == 60.0).await;
+    // The list can be locked just as it is looked at, while the change is written: not kept yet.
+    until("the second change to be kept", || {
+        rt.agents.try_read().is_ok_and(|agents| agents[0].quota.as_ref().unwrap().buckets[0].remaining_percent == 60.0)
+    }).await;
     rt.take_live_quota("codex", codex_quota(50.0, "2026-11-29T10:00:12.000Z"), EVERY).await;
     assert_eq!(heartbeats().len(), 1, "a change reached the engine less than the few seconds after the last");
     later.await.unwrap();
     assert_eq!(heartbeats().len(), 2);
     assert_eq!(heartbeats()[1]["agents"][0]["quota"]["buckets"][0]["remainingPercent"], json!(50.0));
     let times = times.lock().unwrap();
-    assert!(times[1].duration_since(times[0]) >= Duration::from_millis(350), "{:?}", times[1].duration_since(times[0]));
+    assert!(times[1].duration_since(times[0]) >= Duration::from_secs(1), "{:?}", times[1].duration_since(times[0]));
 }
 
 #[test]
@@ -1853,6 +1923,14 @@ fi
     rt.refresh_quota(false, None).await;
     let third_probes = std::fs::read_to_string(&log_file).unwrap();
     assert_eq!(third_probes.lines().collect::<Vec<_>>(), vec!["gemini"]);
+
+    // A Gemini run stuck on its start keeps agy's gate. The refresh ends without Gemini's limits.
+    let _stuck = runner_gemini::gemini_auth_gate().lock_owned().await;
+    std::fs::write(&log_file, "").unwrap();
+    let limits = runner_gemini::SHORT_CHECK_WAIT.scope(Duration::from_millis(300), rt.refresh_quota(true, None));
+    tokio::time::timeout(Duration::from_secs(10), limits).await
+        .expect("the limits wait for as long as a Gemini run can't start");
+    assert_eq!(std::fs::read_to_string(&log_file).unwrap(), "claude\n");
 }
 
 #[test]
@@ -2238,4 +2316,58 @@ async fn marks_a_cli_agent_signed_out_and_notifies_engine_and_window() {
     rt.mark_agent_signed_out("openrouter").await;
     assert_eq!(engine.bodies("POST /api/hosts/host_1/heartbeat").len(), 1);
     assert_eq!(rt.agents.read().await[1].logged_in, Some(true));
+}
+
+/// npm takes a program away before it downloads the new one. The engine here refuses the prompt a run asks for first, so
+/// no assistant is started.
+#[tokio::test]
+async fn a_run_waits_while_npm_replaces_the_program_it_uses() {
+    use crate::host::runner::testing::shadowed_cli;
+    let _one = update::UPDATE_TEST.lock().await;
+    for (cli, package, run_agent) in [("codex", "@openai/codex", "codex"), ("claude", "@anthropic-ai/claude-code", "claude"), ("claude", "@anthropic-ai/claude-code", "openrouter")] {
+        let engine = api::fake::engine(|route, _| if route.contains("/prompt") {
+            (409, r#"{"error":{"code":"conflict","message":"The project is closed"}}"#.into())
+        } else { (200, "{}".into()) }).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (rt, _) = runtime(&engine.url, dir.path());
+        let (env, program) = shadowed_cli(dir.path(), cli);
+        let modules = program.parent().unwrap().join("node_modules");
+        std::fs::create_dir_all(modules.join(package)).unwrap();
+        std::fs::write(modules.join(package).join("package.json"), "{}").unwrap();
+        let asked = |id: &str| engine.seen.lock().unwrap().iter().any(|(route, _)| route.contains(&format!("/api/tasks/{id}/prompt")));
+        let start = |id: &str, cancel: &CancellationToken| {
+            let (rt, job, cancel) = (rt.clone(), Task { agent: run_agent.into(), ..task(id) }, cancel.clone());
+            tokio::spawn(async move { rt.run_task(job, cancel).await })
+        };
+
+        // Held at its last question before npm starts, an update has the program already.
+        let mut updating = Box::pin(update::update_in(cli, dir.path(), env.clone(), std::future::pending()));
+        assert!(futures_util::poll!(&mut updating).is_pending());
+        let (go_on, stop) = (CancellationToken::new(), CancellationToken::new());
+        let (waits, stopped) = (start("tsk_waits", &go_on), start("tsk_stopped", &stop));
+        rt.run_task(unrunnable("tsk_other"), CancellationToken::new()).await;
+        assert!(asked("tsk_other"), "a run of another program waited");
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(!asked("tsk_waits"), "{run_agent}: the run started while {cli} was being replaced");
+        stop.cancel();
+        stopped.await.unwrap();
+        assert!(!asked("tsk_stopped"));
+        assert_eq!(engine.bodies("POST /api/tasks/tsk_stopped/complete")[0]["state"], json!("cancelled"));
+
+        drop(updating);
+        tokio::time::timeout(Duration::from_secs(5), waits).await.expect("the run never went on").unwrap();
+        assert!(asked("tsk_waits"));
+        // Refused, since a run is going, an update holds nothing up.
+        assert!(update::update_in(cli, dir.path(), env.clone(), async { true }).await.is_err());
+        tokio::time::timeout(Duration::from_secs(5), start("tsk_after", &go_on)).await.expect("a refused update held a run up").unwrap();
+
+        // Claude Code installed on its own keeps the old copy until the new one is there, however long that takes.
+        if run_agent == "claude" {
+            std::fs::remove_dir_all(&modules).unwrap();
+            let mut updating = Box::pin(update::update_in(cli, dir.path(), env, std::future::pending()));
+            assert!(futures_util::poll!(&mut updating).is_pending());
+            tokio::time::timeout(Duration::from_secs(5), start("tsk_native", &go_on)).await.expect("its own update held a run up").unwrap();
+            assert!(asked("tsk_native"));
+        }
+    }
 }

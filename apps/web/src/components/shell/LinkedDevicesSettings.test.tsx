@@ -35,6 +35,7 @@ vi.mock("../../lib/linkedDevices", () => ({
 }));
 vi.mock("../../lib/desktop", () => ({ isDesktop: () => true, desktop: { openUrl: async (url: string) => { state.opened.push(url); }, stayAwakeRefresh: async () => { state.awakeAsked++; } } }));
 const { LinkedDevicesSettings } = await import("./LinkedDevicesSettings");
+const { deviceCall } = await import("../../lib/linkedDevices");
 
 let el: HTMLDivElement;
 let root: Root;
@@ -75,6 +76,22 @@ describe("LinkedDevicesSettings", () => {
     expect(button("Sign in")).toBeUndefined();
     await act(async () => button("Cancel")!.click());
     expect(state.calls).toEqual(["POST /sign-out"]);
+  });
+
+  it.each(["starting", "signingIn"] as const)("says Sign out, not Cancel, while computers are linked and this one's link is %s", async link => {
+    // Signing out forgets them and their projects, which is more than Cancel beside a wait says.
+    await show({ state: link, device, peers: [{ ...studio, online: false, projects: 3 }] });
+    expect(button("Cancel")).toBeUndefined();
+    await act(async () => button("Sign out")!.click());
+    expect(state.calls).toEqual(["POST /sign-out"]);
+    // Computers approved by hand can't be listed until the link is back, and are forgotten all the same.
+    await show({ state: link, device, peers: [], unlistedPeers: true });
+    expect(button("Cancel")).toBeUndefined();
+    expect(button("Sign out")).toBeDefined();
+    // With none linked there is only the sign-in to call off.
+    await show({ state: link, device, peers: [] });
+    expect(button("Cancel")).toBeDefined();
+    expect(button("Sign out")).toBeUndefined();
   });
 
   it("lists this computer, says what to do next, and lists the others with live connected/offline status", async () => {
@@ -305,6 +322,43 @@ describe("LinkedDevicesSettings", () => {
     expect(text()).toContain("2 projects");
     expect(el.querySelector(".linked-setting-row .text-warn")?.textContent).toBe("Gemini signed out");
   });
+
+  it("asks a linked computer about its sign-ins again on return to the window and every half minute, but not while hidden or once left", async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const signedIn = (loggedIn: boolean) => {
+      state.peerHosts[studio.id] = [{ id: "hst_studio", name: "Mac Studio", platform: "darwin", online: true, agents: [{ id: "gemini", installed: true, loggedIn, models: [] }] }];
+    };
+    const note = () => el.querySelector(".linked-setting-row .text-warn")?.textContent;
+    const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    try {
+      signedIn(false);
+      await show({ state: "on", account: "you@gmail.com", device, peers: [{ ...studio, online: true }] });
+      expect(note()).toBe("Gemini signed out");
+      signedIn(true);
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      expect(note()).toBeUndefined();
+      signedIn(false);
+      await wait(30_000);
+      expect(note()).toBe("Gemini signed out");
+      signedIn(true);
+      hidden.mockReturnValue(true);
+      readHosts.mockClear();
+      await wait(60_000);
+      expect(readHosts).not.toHaveBeenCalled();
+      hidden.mockReturnValue(false);
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      expect(note()).toBeUndefined();
+      await act(async () => root.render(null));
+      readHosts.mockClear();
+      window.dispatchEvent(new Event("focus"));
+      await wait(60_000);
+      expect(readHosts).not.toHaveBeenCalled();
+    } finally {
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });
 
 it("keeps a cold computer list visible and offers a retry on failure", async () => {
@@ -353,4 +407,86 @@ it("installs with the chosen SSH host in manual setup, opens sign-in and manages
   expect(document.body.textContent).toContain("2 renders");
   await act(async () => button("Restart server")!.click());
   expect(state.bodies).not.toContainEqual({ action: "restart" });
+});
+
+it("keeps a server's dialog open while it restarts, and closed once the editor closes it", async () => {
+  const office = { ...studio, name: "Office", online: true, managedServer: true };
+  const dialog = () => document.querySelector("dialog");
+  await show({ state: "on", device, peers: [office] });
+  await act(async () => button("Manage")!.click());
+  await show({ state: "on", device, peers: [{ ...office, online: false, status: "reconnecting" }] });
+  expect(dialog()?.textContent).toContain("Office");
+  await show({ state: "on", device, peers: [{ ...office, online: false, status: "offline" }] });
+  expect(dialog()?.textContent).toContain("Office");
+  await act(async () => dialog()!.querySelector<HTMLButtonElement>("[data-close]")!.click());
+  await show({ state: "on", device, peers: [office] });
+  expect(dialog()).toBeNull();
+});
+
+describe("a server that takes half an hour to build", () => {
+  const dialog = () => document.querySelector("dialog");
+  const press = (name: string) => act(async () => document.querySelector<HTMLButtonElement>(`dialog [aria-label="${name}"]`)!.click());
+  const installs = () => vi.mocked(deviceCall).mock.calls.filter(([path]) => path === "/install-server").length;
+  const chooseHost = (name: string) => act(async () => {
+    const host = document.querySelector<HTMLInputElement>("#server-ssh")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(host, name);
+    host.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  /** Starts one from the open page, closes the setup, and answers how to end it. */
+  async function building() {
+    let end = { with: (_: { id: string; name: string }) => {}, for: (_: Error) => {} };
+    await show({ state: "on", device, peers: [] });
+    await act(async () => button("Add server")!.click());
+    await chooseHost("user@office");
+    vi.mocked(deviceCall).mockImplementationOnce(() => new Promise((resolve, reject) => { end = { with: resolve, for: reject }; }));
+    await press("Install on server");
+    await press("Close");
+    return end;
+  }
+  /** To another page of Settings, or a project, and back to Add server. */
+  async function leaveAndReturn(meanwhile = async () => {}, peers: LinkedDevicesView["peers"] = []) {
+    await act(async () => root.unmount());
+    await act(meanwhile);
+    root = createRoot(el);
+    await show({ state: "on", device, peers });
+    await act(async () => button("Add server")!.click());
+  }
+  beforeEach(() => { vi.mocked(deviceCall).mockClear(); });
+
+  it("lets the editor close the setup, and says how it went when it is opened again", async () => {
+    const end = await building();
+    expect(dialog()).toBeNull();
+    await act(async () => button("Add server")!.click());
+    expect(dialog()!.textContent).toContain("Building Scarlet Server on the other computer.");
+    await press("Close");
+    await act(async () => end.with({ id: studio.id, name: "Office" }));
+    await act(async () => button("Add server")!.click());
+    expect(dialog()!.textContent).toContain("Office is installed.");
+    // Once it is connected it is in the list, and the setup is ready for the next one.
+    await show({ state: "on", device, peers: [{ ...studio, name: "Office", online: true, managedServer: true }] });
+    expect(dialog()!.textContent).toContain("Office is connected.");
+    await press("Close");
+    await act(async () => button("Add server")!.click());
+    expect(dialog()!.textContent).not.toContain("Office is");
+  });
+
+  it("still says so after the editor was on another page, and doesn't start a second one", async () => {
+    const end = await building();
+    await leaveAndReturn();
+    expect(dialog()!.textContent).toContain("Building Scarlet Server on the other computer.");
+    await chooseHost("user@office");
+    await press("Install on server");
+    expect(installs()).toBe(1);
+    await act(async () => end.for(new Error("Couldn’t connect.")));
+    await press("Close");
+  });
+
+  it("says what went wrong while the editor was on another page, until the setup is closed", async () => {
+    const end = await building();
+    await leaveAndReturn(async () => end.for(new Error("Couldn’t connect.")));
+    expect(dialog()!.textContent).toContain("Couldn’t connect.");
+    await press("Close");
+    await act(async () => button("Add server")!.click());
+    expect(dialog()!.textContent).not.toContain("Couldn’t connect.");
+  });
 });

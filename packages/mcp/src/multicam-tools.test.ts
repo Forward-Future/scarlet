@@ -3,8 +3,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { ScarletClient } from "@scarlet/shared";
-import { applyOps, clipEnd, type MediaClip, type Timeline, type Transcript } from "@scarlet/timeline";
+import { ScarletClient, Task } from "@scarlet/shared";
+import { applyOps, clipEnd, emptyTimeline, makeMediaClip, sourceAt, type MediaClip, type Timeline, type Transcript } from "@scarlet/timeline";
 import { syncRate } from "./audio-sync.js";
 import { createScarletMcpServer, type ScarletMcpContext } from "./server.js";
 import { makeState, startMockServer, type MockServer } from "./mock-server.js";
@@ -283,8 +283,163 @@ describe("multi-cam MCP tools (timeline_sync_multicam, multicam_analyze, timelin
       // Sync verification after switching + dialogue cuts stays 100% clean!
       const recheck = jsonPart(await ok(c, "multicam_analyze", { includeMouthActivity: false }), "sync");
       expect(recheck.sync.pairs.every((p: { outOfLine: unknown[] }) => p.outOfLine.length === 0)).toBe(true);
+
+      // 5. A dialogue cut through a picture held on one angle leaves nothing out of line either.
+      const angle = mock.state.timeline!.tracks.find(t => t.id !== "v1" && t.clips.some(cl => cl.kind === "media" && cl.mediaId === "cam_host"))!;
+      const playing = angle.clips.find(cl => cl.timelineIn <= 60 && clipEnd(cl) >= 70)!;
+      mock.state.timeline = { ...applyOps(mock.state.timeline!, [
+        { op: "splitClip", clipId: playing.id, at: 60, newClipId: "held" }, { op: "splitClip", clipId: "held", at: 70, newClipId: "on" },
+        { op: "updateClip", clipId: "held", patch: { freezeFrame: true } }, { op: "rippleDelete", start: 63, end: 65 },
+      ]), version: "v_held" };
+      const held = jsonPart(await ok(c, "multicam_analyze", { version: "v_held", includeMouthActivity: false }), "sync");
+      expect(held.sync.pairs.flatMap((p: { outOfLine: unknown[] }) => p.outOfLine)).toEqual([]);
     } finally {
       await c.close();
+    }
+  });
+
+  it("keeps a microphone in step with the drifting room camera it was matched through", async () => {
+    // Four minutes in turns of ten seconds. The host's mic and the guest's share no sound; the room camera hears both.
+    const talk = envelope(11, 240 * syncRate);
+    const hostTurn = (i: number) => Math.floor(i / (10 * syncRate)) % 2 === 0;
+    // The camera started 3 s after the host's mic, and its clock drifts from it by 48 ms a minute.
+    const onHostClock = (i: number) => Math.round(i * 1.0008) + 3 * syncRate;
+    const guestHeard = (i: number) => hostTurn(onHostClock(i)) ? 0.001 : talk[onHostClock(i)]!;
+    const recordings: Record<string, number[]> = {
+      mic_host: talk.map((level, i) => hostTurn(i) ? level : 0.001),
+      cam_room: Array.from({ length: 236 * syncRate }, (_, i) => talk[onHostClock(i)]! * 0.7),
+      // The guest's mic started 2 s after the camera and runs on its clock. The backup, 1 s after it, loses 30 ms a minute on that clock.
+      mic_guest: Array.from({ length: 234 * syncRate }, (_, i) => guestHeard(i + 2 * syncRate)),
+      mic_backup: Array.from({ length: 234 * syncRate }, (_, i) => guestHeard(Math.round(i * 0.9995) + syncRate)),
+    };
+    mock.state.project.media = Object.entries(recordings).map(([id, levels]) => ({
+      id, kind: id === "cam_room" ? "video" : "audio", name: id, path: id, duration: levels.length / syncRate, hasAudio: true,
+    }));
+    mock.state.waveform = (mediaId, from, to, points) => {
+      const start = Math.round(from * syncRate);
+      return { mediaId, from, to, peaks: recordings[mediaId]!.slice(start, start + points) };
+    };
+    const c = await connect({ taskId: "tsk_drift" });
+    try {
+      // The camera's clock as Scarlet measures it, and as the model gives it from audio_sync.
+      for (const given of [{}, { offset: 3, speed: 0.9992 }]) {
+        const { measurements } = jsonPart(await ok(c, "timeline_sync_multicam", {
+          intent: "requested",
+          referenceId: "mic_host",
+          cameras: [{ mediaId: "cam_room", ...given }],
+          audio: [{ mediaId: "mic_host" }, { mediaId: "mic_guest" }, { mediaId: "mic_backup" }],
+          description: "Sync the room camera and the microphones",
+          reason: "Line up the talk before cutting it.",
+        }), "measurements");
+        expect(measurements.cam_room.speed).toBeCloseTo(1 / 1.0008, 4);
+        expect(measurements.mic_guest).toMatchObject({ kind: "drift", speed: measurements.cam_room.speed, syncedVia: "cam_room" });
+        // The passages its match with the camera rests on, as for a microphone in step with every clock.
+        expect(measurements.mic_guest.matchedWindows).toBeGreaterThanOrEqual(2);
+        // How far each drifts is against the host's mic, the clock they are all placed on.
+        expect(Math.abs(measurements.mic_guest.msPerMinute - 48)).toBeLessThan(3);
+        expect(measurements.mic_backup).toMatchObject({ kind: "drift", syncedVia: "cam_room" });
+        expect(Math.abs(measurements.mic_backup.msPerMinute - 18)).toBeLessThan(3);
+
+        // 200 s in, each microphone plays the moment the camera shows.
+        const playing = (mediaId: string) => sourceAt(mock.state.timeline!.tracks.flatMap(t => t.clips as MediaClip[]).find(cl => cl.mediaId === mediaId)!, 200);
+        expect(Math.abs(playing("mic_guest") + 2 - playing("cam_room"))).toBeLessThan(0.03);
+        expect(Math.abs(playing("mic_backup") * 0.9995 + 1 - playing("cam_room"))).toBeLessThan(0.03);
+      }
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("keeps a measured camera in step with a reference that was given an offset of its own", async () => {
+    const c = await connect({ taskId: "tsk_given" });
+    try {
+      // The microphone hears the whole room. The guest's camera started with it and lost a second of its recording 45 s in.
+      const { waveform } = mock.state, heard: Record<string, number[]> = { mic_host: wideRoom,
+        cam_guest: Array.from({ length: 115 * syncRate }, (_, i) => wideRoom[i + (i < 45 * syncRate ? 0 : syncRate)]! * 0.45) };
+      mock.state.waveform = (mediaId, from, to, points) => {
+        const start = Math.round(from * syncRate);
+        return heard[mediaId] ? { mediaId, from, to, peaks: heard[mediaId]!.slice(start, start + points) } : waveform!(mediaId, from, to, points);
+      };
+      // Times counted from the overhead camera, which started 3 s before the microphone the rest are measured against.
+      for (const speed of [undefined, 0.9992]) {
+        const { referenceId, measurements } = jsonPart(await ok(c, "timeline_sync_multicam", {
+          intent: "requested",
+          cameras: [{ mediaId: "cam_silent", offset: 0 }, { mediaId: "cam_host" }, { mediaId: "cam_guest" }],
+          audio: [{ mediaId: "mic_host", offset: 3, ...(speed && { speed }) }],
+          description: "Sync the cameras and the microphone",
+          reason: "Line up the talk before cutting it.",
+        }), "measurements");
+        expect(referenceId).toBe("mic_host");
+        expect(measurements.mic_host).toEqual({ kind: "explicit", offset: 3, speed: speed ?? 1 });
+        const playing = (mediaId: string, at: number) =>
+          sourceAt(mock.state.timeline!.tracks.flatMap(t => t.clips as MediaClip[]).find(cl => cl.mediaId === mediaId && cl.timelineIn <= at && at < clipEnd(cl))!, at);
+        // The host's camera started 2 s after the microphone.
+        expect(Math.abs(playing("cam_host", 90) + 2 - playing("mic_host", 90))).toBeLessThan(0.03);
+        expect(measurements.cam_guest.kind).toBe("steps");
+        expect(Math.abs(playing("cam_guest", 20) - playing("mic_host", 20))).toBeLessThan(0.03);
+        expect(Math.abs(playing("cam_guest", 100) + 1 - playing("mic_host", 100))).toBeLessThan(0.03);
+      }
+    } finally {
+      await c.close();
+    }
+  });
+
+  /** The camera and both microphones side by side for `seconds`, with the words each recording has. */
+  function layTalk(seconds: number, words: Record<string, Array<{ text: string; start: number; end: number; speaker?: string }>>) {
+    mock.state.project.media = mock.state.project.media.map(m => ({ ...m, duration: seconds }));
+    mock.state.transcripts = Object.fromEntries(Object.entries(words).map(([mediaId, said]) =>
+      [mediaId, { id: `t_${mediaId}`, mediaId, segments: [{ id: "s", start: 0, end: seconds, text: "", words: said }] } as Transcript]));
+    const tl = emptyTimeline("prj_test");
+    tl.version = "v_talk";
+    tl.tracks[0]!.clips = [makeMediaClip("cam_wide", 0, seconds, 0, { volume: 0 })];
+    tl.tracks[1]!.clips = [makeMediaClip("mic_host", 0, seconds, 0)];
+    tl.tracks.push({ id: "a2", kind: "audio", name: "Guest mic", muted: false, hidden: false, clips: [makeMediaClip("mic_guest", 0, seconds, 0)] });
+    mock.state.timeline = tl;
+  }
+
+  it.each([40_000, 9_000])("gives each stretch of crosstalk once, with the page of turns it falls in, in results of %i characters", async resultChars => {
+    // A hundred exchanges of ten seconds. The guest starts each answer half a second before the host is done.
+    const said = (text: string, from: number, count: number) => Array.from({ length: 100 }, (_, i) =>
+      Array.from({ length: count }, (_, k) => ({ text, start: i * 10 + from + k / 2, end: i * 10 + from + (k + 1) / 2 }))).flat();
+    layTalk(1000, { mic_host: said("question", 0, 12), mic_guest: said("answer", 5.5, 7) });
+    mock.state.waveform = (mediaId, from, to, points) => ({ mediaId, from, to, peaks: Array(points).fill(0.001) });
+    const c = await connect({ capabilities: { images: true, audio: false, files: false, plan: false, resultChars } });
+    try {
+      const turns: unknown[] = [], crosstalk: Array<{ from: number; to: number }> = [];
+      let offset: number | undefined = 0;
+      for (let page = 0; offset !== undefined && page < 50; page++) {
+        const res = await ok(c, "multicam_analyze", { offset, includeMouthActivity: false });
+        expect(textOf(res).length).toBeLessThanOrEqual(resultChars);
+        const read = jsonPart(res, "turns");
+        turns.push(...read.turns);
+        crosstalk.push(...read.crosstalk);
+        const next = /offset=(\d+)/.exec(read.next ?? "");
+        offset = next ? Number(next[1]) : undefined;
+      }
+      expect(turns).toHaveLength(200);
+      expect(crosstalk.map(x => x.from)).toEqual(Array.from({ length: 100 }, (_, i) => i * 10 + 5.5));
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("counts the crosstalk that a few long turns have no room for", async () => {
+    // The transcript has four turns of 100 s with nobody talking over anybody. The microphones hear both people for a second in every three.
+    layTalk(400, { mic_host: Array.from({ length: 800 }, (_, i) => ({ text: "word", start: i / 2, end: (i + 1) / 2, speaker: i % 400 < 200 ? "Host" : "Guest" })) });
+    mock.state.waveform = (mediaId, from, to, points) => ({ mediaId, from, to, peaks: Array.from({ length: points }, (_, i) => (from + (i + .5) * (to - from) / points) % 3 < 1 ? 0.2 : 0.001) });
+    const roomy = await connect(), tight = await connect({ capabilities: { images: true, audio: false, files: false, plan: false, resultChars: 9_000 } });
+    try {
+      const all = jsonPart(await ok(roomy, "multicam_analyze", { includeMouthActivity: false }), "turns");
+      expect(all.turns).toHaveLength(4);
+      expect(all.crosstalk).toHaveLength(134);
+      expect(all.crosstalkMore).toBeUndefined();
+      const res = await ok(tight, "multicam_analyze", { includeMouthActivity: false });
+      expect(textOf(res).length).toBeLessThanOrEqual(9_000);
+      const some = jsonPart(res, "turns");
+      expect(some.crosstalk).toEqual(all.crosstalk.slice(0, 60));
+      expect(some.crosstalkMore).toBe(74);
+    } finally {
+      await Promise.all([roomy.close(), tight.close()]);
     }
   });
 
@@ -371,6 +526,75 @@ describe("multi-cam MCP tools (timeline_sync_multicam, multicam_analyze, timelin
       delete signals.ref_only;
       delete signals.drifting_hub;
       delete signals.mic_guest_drifted;
+      await c.close();
+    }
+  });
+
+  it("shows a camera from the lower half of a vertical video full frame once it is switched to", async () => {
+    const c = await connect({ taskId: "tsk_vertical" });
+    const { settings } = mock.state.project;
+    try {
+      mock.state.project.settings = { ...settings, width: 1080, height: 1920, aspect: "9:16" };
+      await ok(c, "timeline_sync_multicam", { intent: "requested", cameras: [{ mediaId: "cam_wide", offset: 0 }, { mediaId: "cam_host", offset: 0 }],
+        description: "Sync cameras", reason: "Both cameras were rolling." });
+      const angle = mock.state.timeline!.tracks.find(t => t.id === "mc_2")!.clips[0] as MediaClip;
+      angle.effects = [{ type: "color", params: { saturation: 1.3 }, enabled: true }];
+      angle.transform = { x: 0, y: 0.25, scale: 1.6, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 };
+      const switched = await ok(c, "timeline_switch_cameras", { intent: "requested", switches: [{ from: 10, to: 20, mediaId: "cam_host" }], reason: "The host answers." });
+      const shown = mock.state.timeline!.tracks.find(t => t.id === "v1")!.clips[1] as MediaClip;
+      expect(shown).toMatchObject({ mediaId: "cam_host", timelineIn: 10, effects: angle.effects });
+      expect(shown).not.toHaveProperty("transform");
+      const report = jsonPart(switched, "switchesApplied");
+      expect(report.framingLeftOff).toEqual([{ mediaId: "cam_host", clipIds: [shown.id], framing: { transform: { y: 0.25, scale: 1.6 } } }]);
+      expect(report.framingLeftOffNext).toContain("updateClip");
+      expect(Object.keys(report).filter(key => key.startsWith("color"))).toEqual([]);
+    } finally {
+      mock.state.project.settings = settings;
+      await c.close();
+    }
+  });
+
+  it("starts and ends a switch inside the marked stretch, on a cut there and not on one just outside it", async () => {
+    const c = await connect({ taskId: "tsk_sync" });
+    await ok(c, "timeline_sync_multicam", { intent: "requested", cameras: [{ mediaId: "cam_wide", offset: 0 }, { mediaId: "cam_host", offset: 0 }],
+      description: "Sync cameras", reason: "Both cameras were rolling." });
+    await c.close();
+    const tight = applyOps(mock.state.timeline!, [{ op: "rippleDelete", start: 20, end: 23 }, { op: "rippleDelete", start: 30, end: 33 }]);
+    const marked = async (time: number, end: number, from = 20.07, to = 29.93) => {
+      mock.state.timeline = tight;
+      const task = Task.parse({ id: "tsk_marked", state: "running", projectId: "prj_test", agent: "claude", hostId: "host_a", kind: "edit",
+        createdBy: { type: "human", name: "Editor" }, instruction: "Show the host here", context: { version: tight.version, time, end } });
+      const run = await connect({ taskId: task.id, task });
+      try {
+        await ok(run, "timeline_switch_cameras", { intent: "requested", switches: [{ from, to, mediaId: "cam_host" }], reason: "The host answers." });
+        const program = mock.state.timeline!.tracks.find(t => t.id === "v1")!.clips as MediaClip[];
+        return program.filter(clip => clip.mediaId === "cam_host").map(clip => [clip.timelineIn, clipEnd(clip)].map(t => Math.round(t * 30)));
+      } finally {
+        await run.close();
+      }
+    };
+    expect(await marked(20.067, 29.933)).toEqual([[602, 898]]);
+    expect(await marked(20, 30)).toEqual([[600, 900]]);
+    // Words chosen in the transcript start and end between two frames.
+    expect(await marked(12.0137, 18.0211, 12.01, 18.02)).toEqual([[361, 540]]);
+  });
+
+  it("says when a camera came back without the color its clips on the program track have, and nothing new otherwise", async () => {
+    const c = await connect({ taskId: "tsk_color" });
+    try {
+      await ok(c, "timeline_sync_multicam", { intent: "requested", cameras: [{ mediaId: "cam_wide", offset: 0 }, { mediaId: "cam_host", offset: 0 }],
+        description: "Sync cameras", reason: "Both cameras were rolling." });
+      const switchTo = async (mediaId: string) =>
+        jsonPart(await ok(c, "timeline_switch_cameras", { intent: "requested", switches: [{ from: 10, to: 20, mediaId }], reason: "The room listens." }), "switchesApplied");
+      const program = () => mock.state.timeline!.tracks.find(t => t.id === "v1")!.clips as MediaClip[];
+      const effects = [{ type: "color", params: { saturation: 0.4 }, enabled: true }];
+      program()[0]!.effects = effects;
+      expect(Object.keys(await switchTo("cam_host"))).toEqual(["programTrackId", "switchesApplied", "clipsAdded", "camerasUsed", "snapped", "detachedAudio", "hiddenAngleTracks"]);
+      const back = await switchTo("cam_wide");
+      expect(back.colorLeftOff).toEqual([{ mediaId: "cam_wide", clipIds: [program()[1]!.id], effects: [{ type: "color", params: { saturation: 0.4 } }] }]);
+      expect(back.colorLeftOffNext).toContain("updateClip");
+      expect(program().map(clip => clip.effects.length)).toEqual([1, 0, 1]);
+    } finally {
       await c.close();
     }
   });

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { callNumbers, taskNeedsTranscripts, type SpeakerProgress, type Task, type TaskEvent } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
@@ -6,6 +6,7 @@ import { useHostsStore } from "../../stores/hosts";
 import { useProjectStore } from "../../stores/project";
 import { stagedCuts } from "../../lib/threads";
 import { blurOnPointerClick } from "../../lib/hotkeys";
+import { reconnectingUntil } from "../../lib/requestRuns";
 import { requestProgress, stageActivity, type HandOffProgressInput, type ProgressMilestone, type ProgressStageEntry, type RequestProgress } from "../../lib/requestStages";
 import { runProgress } from "../../lib/runProgress";
 import { runNow, STARTING, waitingOnHandOff } from "../../lib/runNow";
@@ -329,8 +330,10 @@ function ProgressStages({ progress, words, controls, beforeLive, history = false
   const [expanded, setExpanded] = useState(history);
   const [openStages, setOpenStages] = useState<Record<string, boolean>>({});
   const stages = progress.stages;
-  const earlier = history ? 0 : Math.max(0, stages.length - VISIBLE_STAGES);
-  const visible = expanded || history ? stages : stages.slice(-VISIBLE_STAGES);
+  // Work handed off early can still be running after several later stages are done: only what has ended folds away.
+  const latest = stages.filter((stage, i) => i >= stages.length - VISIBLE_STAGES || stage.state === "working");
+  const earlier = history ? 0 : stages.length - latest.length;
+  const visible = expanded || history ? stages : latest;
   const primaryActive = visible.findLast(s => s.state === "working");
   const toggleStage = (key: string) => setOpenStages(prev => ({ ...prev, [key]: !prev[key] }));
   const rows = visible.map(item => {
@@ -431,7 +434,15 @@ function WaitingRun({ task, events, attempts, changes, showStages, onExpandHisto
   // A request in line again says Queued, the word its cut's card and the queue use, or Paused while it waits for Resume.
   // One the editor holds back says so, as the queue does of the request that's next: it won't start by itself.
   const waitsOnEditor = waiting && !paused ? held : undefined;
-  const reconnecting = waiting && !!task.retryAfter;
+  // Once its wait to try again is over it is only in line, and says so even when nothing else redraws the chat.
+  const [now, setNow] = useState(() => Date.now());
+  const until = reconnectingUntil(task);
+  const reconnecting = waiting && now < until;
+  useEffect(() => {
+    if (!reconnecting) return;
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.max(0, until - Date.now()) + 50);
+    return () => window.clearTimeout(timer);
+  }, [reconnecting, until]);
   const label = waiting ? paused ? "Paused" : waitsOnEditor?.words ?? (reconnecting ? "Connection lost. Trying again…" : "Queued") : "Needs your answer";
   // A question's steps open from its line. A question under a heading has no such line: the heading's dot says it, and
   // the question is on top of the message box. Nor has a paused request: its heading says Paused.

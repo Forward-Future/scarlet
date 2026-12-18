@@ -55,6 +55,7 @@ export async function addBackupAssets(ctx: Ctx, manifest: Manifest, files: Snaps
     for (const row of manifest.rows.timeline_versions ?? []) yield JSON.parse(String(row.json));
   }
   const { luts, packs, fonts } = dependencies(savedTimelines());
+  const listed = new Map(files.map(f => [f.name.normalize("NFC"), f]));
   const copied = new Set(files.map(f => f.name));
   const add = async (name: string, file: string) => {
     if (copied.has(name)) return;
@@ -65,6 +66,12 @@ export async function addBackupAssets(ctx: Ctx, manifest: Manifest, files: Snaps
   };
   for (const name of luts) {
     if (copied.has("media/" + name)) continue;
+    // A Mac can list the accents of the project's own copy apart from their letters. It goes by the name the edits have.
+    const own = listed.get(("media/" + name).normalize("NFC"));
+    if (own && !luts.has(own.name.slice("media/".length))) {
+      own.name = "media/" + name;
+      continue;
+    }
     const file = resolveLutFile(name, ctx.paths.media(manifest.project), ctx.paths.lutRoots);
     if (!file) throw missingLut();
     await add("media/" + name, file);

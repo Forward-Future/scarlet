@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import * as timeline from "@scarlet/timeline";
-import { adjustCut, Change, cutAdjustBounds, emptyTimeline, leftOutJoins, makeMediaClip, makeTrack, timelineDuration, timelineFromKeepRanges } from "@scarlet/timeline";
+import { adjustCut, adjustEdit, applyOps, Change, cutAdjustBounds, emptyTimeline, leftOutJoins, makeMediaClip, makeTrack, timelineDuration, timelineFromKeepRanges, type Timeline, type TimelineOp } from "@scarlet/timeline";
 import { buildThreads, type Thread } from "./threads.js";
 import { Task } from "./tasks.js";
-import { changeRemovals, editRevisionCount, editVersion, filterSupersededEdits, matchesEdit, namedTimelineEdits, REVISED_CHECK, threadEditList } from "./threadEdits.js";
+import { changeRemovals, editRevisionCount, editVersion, filterSupersededEdits, matchesEdit, namedTimelineEdits, REJECT_MESSAGE, REVISED_CHECK, threadEditList, unlistedTodoMarkers, unlistedTodos } from "./threadEdits.js";
 import { threadTimeline } from "./threadTimeline.js";
 
 const head = { ...timelineFromKeepRanges("project", "interview", [{ start: 0, end: 3468 }]), version: "v2" };
@@ -418,6 +418,9 @@ describe("reviewing one thread on the working interview timeline", () => {
       ["Cut", "cut", 160, { start: 200, end: 201 }, undefined],
       ["Cut", "cut", 259, { start: 300, end: 320 }, undefined]]);
     expect(edits[2]!.summary).toBe("Cut the note about the sound. Cut “Don’t show this yet”.");
+    // So it is where the first was named by the moment itself: the piece placed up to there is the video, not an edit beside the cut.
+    const [handoff, ...rest] = pass.timelineEdits;
+    expect(threadTimeline(thread([{ ...pass, timelineEdits: [{ ...handoff!, range: { start: 90, end: 90 } }, ...rest] }]), built, [{ version: "v1", parent: null }], v => versions[v], 30)).toEqual(edits);
     expect(edits.every(e => !e.beforeCut || e.beforeCut.version === "full")).toBe(true);
     expect(new Set(edits.map(e => e.spot)).size).toBe(edits.length);
     // The figures add up: what the cuts say came out is the recording played in full, less the video.
@@ -425,6 +428,56 @@ describe("reviewing one thread on the working interview timeline", () => {
     expect(out).toBeCloseTo(timelineDuration(full) - timelineDuration(built));
     // Before the engine has read it, the change lists what Scarlet named, as it did.
     expect(threadTimeline(thread([{ ...pass, leftOut: undefined }]), built, [{ version: "v1", parent: null }], v => versions[v], 30)).toHaveLength(3);
+  });
+
+  describe("a save that cut footage out and did something else at that join", () => {
+    const base = { ...timelineFromKeepRanges("project", "interview", [{ start: 0, end: 90 }]), version: "v0" }, take = base.tracks[0]!.clips[0]!.id;
+    base.tracks.push({ ...makeTrack("video", "Street", "over"), clips: [] }, { ...makeTrack("audio", "Music", "music"), clips: [] }, { ...makeTrack("caption", "Titles", "titles"), clips: [] });
+    /** The footage from 20 to 25 taken out in one step, or by removing it and moving up what follows. The four seconds after it are a clip of their own. */
+    const cuts: Array<[string, TimelineOp[]]> = [
+      ["in one step", [{ op: "splitClip", clipId: take, at: 25, newClipId: "next" }, { op: "splitClip", clipId: "next", at: 29, newClipId: "rest" }, { op: "rippleDelete", start: 20, end: 25 }]],
+      ["step by step", [{ op: "splitClip", clipId: take, at: 20, newClipId: "aside" }, { op: "splitClip", clipId: "aside", at: 25, newClipId: "next" }, { op: "splitClip", clipId: "next", at: 29, newClipId: "rest" },
+        { op: "removeClip", clipId: "aside" }, { op: "moveClip", clipId: "next", timelineIn: 20 }, { op: "moveClip", clipId: "rest", timelineIn: 24 }]],
+    ];
+    const aside = ["Cut the aside", 20] as const, taken = ["cut", { start: 20, end: 25 }];
+    const set = (patch: object): TimelineOp => ({ op: "updateClip", clipId: "next", patch });
+    const lay = (trackId: string, start: number, end: number): TimelineOp => ({ op: "addClip", trackId, clip: trackId === "titles"
+      ? { id: "laid", kind: "caption", enabled: true, text: "Title", timelineIn: start, timelineOut: end } : makeMediaClip(trackId, 5, 5 + end - start, start, { id: "laid" }) });
+    /** What the list says of a save made of `ops`, with those edits named: the kind of each, and the footage it took out. */
+    const rows = (...save: Parameters<typeof list>) => Object.fromEntries(list(...save).map(e => [e.label, [e.kind, e.beforeCut?.removed]]));
+    const list = (ops: TimelineOp[], ...named: Array<readonly [string, number, number?]>) => {
+      const next = { ...applyOps(base, ops), version: "v1" }, found = leftOutJoins(base, next)!, versions: Record<string, Timeline> = { v0: base, v1: next, full: { ...found.original, version: "full" } };
+      const save = { ...change, fromVersion: "v0", ops, leftOut: { version: "full", joins: found.joins }, timelineEdits: named.map(([label, start, end = start]) => ({ label, range: { start, end }, summary: `${label}.` })) };
+      return threadTimeline(thread([save]), next, [{ version: "v0", parent: null }, { version: "v1", parent: "v0" }], v => versions[v], 30);
+    };
+
+    describe.each(cuts)("made %s", (_, cut) => {
+      it.each<[string, TimelineOp[], readonly [string, number, number], string]>([
+        ["a zoom from there on", [set({ transform: { scale: 1.3 } })], ["Punch in", 20, 24], "zoom"],
+        ["a level from there on", [set({ volume: 0.5 })], ["Lower the voice", 20, 24], "audio"],
+        ["a grade from there on", [set({ effects: [{ type: "colorGrade", params: {} }] })], ["Warm it up", 20, 24], "overlay"],
+        ["B-roll from there on", [lay("over", 20, 24)], ["B-roll", 20, 24], "overlay"],
+        ["B-roll up to there", [lay("over", 16, 20)], ["B-roll", 16, 20], "overlay"],
+        ["B-roll across it", [lay("over", 18, 22)], ["B-roll", 18, 22], "overlay"],
+        ["a sound from there on", [lay("music", 20, 21)], ["Whoosh", 20, 21], "audio"],
+        ["a sound across it", [lay("music", 19.5, 20.5)], ["Whoosh", 19.5, 20.5], "audio"],
+        ["a title from there on", [lay("titles", 20, 23)], ["Title", 20, 23], "text"],
+        ["a zoom and a title in one", [set({ transform: { scale: 1.3 } }), lay("titles", 20, 24)], ["Punch-in + Title", 20, 24], "other"],
+      ])("lists %s as an edit of its own, whichever was named first", (_, ops, other, kind) => {
+        const listed = { "Cut the aside": taken, [other[0]]: [kind, undefined] };
+        expect(rows([...cut, ...ops], aside, other)).toEqual(listed);
+        expect(rows([...cut, ...ops], other, aside)).toEqual(listed);
+      });
+
+      it("lists one edit for two things cut there, and for a cut and a zoom under one name", () => {
+        const zoom = set({ transform: { scale: 1.3 } });
+        expect(rows(cut, aside, ["Cut the cough", 20])).toEqual({ "Cut the aside": taken });
+        expect(rows([...cut, zoom], aside, ["Cut the cough", 20], ["Punch in", 20, 24])).toEqual({ "Cut the aside": taken, "Punch in": ["zoom", undefined] });
+        expect(list([...cut, zoom], aside, ["Cut the cough", 20], ["Punch in", 20, 24]).map(e => e.summary)).toEqual(["Cut the aside. Cut the cough.", "Punch in."]);
+        expect(rows([...cut, lay("over", 50, 54)], aside, ["Tighten the answer", 18, 22], ["B-roll", 50, 54])).toEqual({ "Cut the aside": taken, "B-roll": ["overlay", undefined] });
+        expect(rows([...cut, zoom], ["Cut the aside and punch in", 19, 21])).toEqual({ "Cut the aside and punch in": taken });
+      });
+    });
   });
 
   it("lists every stretch a whole first cut left out of the recording as a cut, the talk before the first line too", () => {
@@ -553,6 +606,198 @@ describe("reviewing one thread on the working interview timeline", () => {
     expect(amounts({ ...pieces, timelineEdits: [{ label: "Kept the answers", range: { start: 0, end: 20 } }] }, withFull)).toEqual(both);
     // A first cut saved over a video already there, which the engine reads nothing for.
     expect(amounts({ ...save, firstCut: true, leftOut: { joins: [] } })).toEqual(both);
+  });
+
+  type Piece = [recording: string, from: number, to: number, reverse?: boolean];
+  const talk = "interview", went: Piece[] = [[talk, 0, 20], ["screen", 5, 11], [talk, 20, 60]], skipped: Piece[] = [[talk, 0, 20], ["screen", 5, 11], [talk, 26, 60]];
+  const handOver: Piece[] = [[talk, 0, 20], ["screen", 0, 20]];
+  const teaser: Piece[] = [[talk, 100, 120], [talk, 20, 60]], earlierTake: Piece[] = [[talk, 40, 60], [talk, 20, 26], [talk, 70, 100]];
+  const backwards: Piece[] = [[talk, 0, 20], [talk, 20, 26, true], [talk, 26, 60]], elsewhere: Piece[] = [[talk, 0, 20], [talk, 120, 126, true], [talk, 26, 60]];
+  const placed = (version: string, pieces: Piece[]) => {
+    const video = { ...emptyTimeline("project"), version };
+    let at = 0;
+    video.tracks[0]!.clips = pieces.map(([recording, from, to, reverse], i) => {
+      const clip = makeMediaClip(recording, from, to, at, { id: "abc"[i]!, ...(reverse && { reverse }) });
+      at += to - from;
+      return clip;
+    });
+    return video;
+  };
+  it.each<[string, Piece[], [number, number][]]>([
+    ["a shot of another recording and some of the talk around it", went, [[18, 28], [18, 26], [20, 28]]],
+    ["a shot of another recording where the talk skipped as long", skipped, [[18, 28], [18, 26], [20, 28]]],
+    ["the end of a teaser and the start of the talk", teaser, [[18, 22], [18, 28]]],
+    ["part of a take laid between later ones", earlierTake, [[18, 22], [24, 28], [18, 28]]],
+    ["part of a passage that plays backwards", backwards, [[22, 24], [20, 23], [23, 26], [18, 22], [24, 28], [18, 28]]],
+    ["part of a passage from elsewhere that plays backwards", elsewhere, [[22, 24], [20, 23], [23, 26], [18, 22], [24, 28], [18, 28]]],
+  ])("lists the whole of a cut that took %s, at the join it left", (_, pieces, cuts) => {
+    const before = placed("v1", pieces);
+    for (const [start, end] of cuts) {
+      const after = { ...applyOps(before, [{ op: "rippleDelete", start, end }]), version: "v2" };
+      const save = { ...change, fromVersion: "v1", toVersion: "v2", timelineEdits: [{ label: "Cut", range: { start, end: start } }] };
+      expect(threadTimeline(thread([save]), after, links, () => before, 30).map(e => [e.at, e.beforeCut?.removed]), `${start} to ${end}`).toEqual([[start, { start, end }]]);
+    }
+  });
+
+  /** The list after these cuts, each a save of its own made on the video the one before left: the same whether its step or the whole video was saved. */
+  const afterCuts = (pieces: Piece[], ...cuts: [start: number, end: number][]) => cutsOf(placed("v0", pieces), ...cuts);
+  const cutsOf = (first: Timeline, ...cuts: [start: number, end: number][]) => {
+    const versions = [first];
+    const saves = cuts.map(([start, end], i) => {
+      versions.push({ ...applyOps(versions[i]!, [{ op: "rippleDelete", start, end }]), version: `v${i + 1}` });
+      return { ...change, id: `cut ${i + 1}`, fromVersion: `v${i}`, toVersion: `v${i + 1}`, createdAt: `2026-01-01T00:0${i}:00Z`, ops: [{ op: "rippleDelete" as const, start, end }], timelineEdits: [{ label: `Cut ${i + 1}`, range: { start, end: start } }] };
+    });
+    const lineage = versions.map(({ version }, i) => ({ version, parent: i ? `v${i - 1}` : null }));
+    const rows = (changes: Change[]) => threadTimeline(thread(changes), versions.at(-1)!, lineage, version => versions.find(v => v.version === version), 30)
+      .map(e => [e.changeId, e.at, e.beforeCut?.version, e.beforeCut?.removed]);
+    const listed = rows(saves);
+    expect(rows(saves.map(({ ops: _ops, ...whole }) => whole))).toEqual(listed);
+    return listed;
+  };
+  it("lists two cuts at one join as one where the picture shows some of what they took again later and the sound doesn't", () => {
+    const start = placed("v0", [[talk, 0, 60], [talk, 21, 22]]);
+    start.tracks.push({ ...makeTrack("audio", "Voice", "voice"), clips: [makeMediaClip(talk, 0, 60, 0, { id: "voice" })] });
+    expect(cutsOf(start, [20, 24], [20, 22])).toEqual([["cut 1", 20, "v0", { start: 20, end: 26 }]]);
+  });
+  it("lists the whole of a cut between two shots that play backwards, the second from where the first one opened", () => {
+    const pieces: Piece[] = [[talk, 104, 113, true], [talk, 113, 122, true]];
+    expect(afterCuts(pieces, [7, 10])).toEqual([["cut 1", 7, "v0", { start: 7, end: 10 }]]);
+  });
+  it("lists a cut where one recording gives way to another at that join, though the opening leaves the same footage out", () => {
+    expect(afterCuts([[talk, 50, 70], [talk, 0, 20], ["screen", 0, 15]], [38, 41])).toEqual([["cut 1", 38, "v0", { start: 38, end: 41 }]]);
+  });
+  it("lists a cut of a take from between two shots that run on into each other at that place, though the opening leaves the same footage out", () => {
+    expect(afterCuts([[talk, 40, 60], [talk, 10, 16], [talk, 60, 100]], [20, 26])).toEqual([["cut 1", 20, "v0", { start: 20, end: 26 }]]);
+  });
+  it("lists the whole of a cut of the opening or the end that took all of one recording's shot and some of another's", () => {
+    expect(afterCuts(handOver, [0, 22])).toEqual([["cut 1", 0, "v0", { start: 0, end: 22 }]]);
+    expect(afterCuts(handOver, [18, 40])).toEqual([["cut 1", 18, "v0", { start: 18, end: 40 }]]);
+  });
+  it.each<[string, Piece[], [number, number][], number, number]>([
+    ["the shot after it plays", [[talk, 0, 20], [talk, 100, 120, true]], [[22, 26], [18, 22]], 18, 26],
+    ["the shot before it plays", [[talk, 100, 120, true], [talk, 20, 40]], [[14, 18], [12, 18]], 12, 22],
+    ["both shots beside it play", [[talk, 104, 113, true], [talk, 113, 122, true]], [[8, 12], [7, 9]], 7, 13],
+    ["both shots beside it play, with some of the second one left between them at first,", [[talk, 104, 113, true], [talk, 113, 122, true]], [[9.5, 12], [7, 10]], 7, 12.5],
+  ])("lists two cuts at one join as one where %s backwards", (_, pieces, cuts, start, end) => {
+    expect(afterCuts(pieces, ...cuts)).toEqual([["cut 1", start, "v0", { start, end }]]);
+  });
+  it("lists the whole of a cut where the second shot plays the last second of the first one again", () => {
+    expect(afterCuts([[talk, 60, 80], [talk, 79, 100]], [17, 23])).toEqual([["cut 1", 17, "v0", { start: 17, end: 23 }]]);
+  });
+  it("lists two cuts at one join as one where each took from one of the two shots, a teaser and the talk", () => {
+    expect(afterCuts(teaser, [18, 20], [18, 21])).toEqual([["cut 1", 18, "v0", { start: 18, end: 23 }]]);
+    expect(afterCuts(teaser, [20, 23], [18, 20])).toEqual([["cut 1", 18, "v0", { start: 18, end: 23 }]]);
+  });
+  it.each<[string, Piece[], [number, number][], number, { start: number; end: number }]>([
+    ["opening", [[talk, 120, 128], [talk, 20, 40]], [[7, 9], [0, 6], [0, 8]], 0, { start: 0, end: 16 }],
+    ["end", handOver, [[16, 24], [26, 32], [14, 26]], 14, { start: 14, end: 40 }],
+  ])("lists cuts that met at the %s of the video as one with all they took, though what now plays there doesn't run on into what one of them took", (_, pieces, cuts, at, removed) => {
+    expect(afterCuts(pieces, ...cuts)).toEqual([["cut 1", at, "v0", removed]]);
+  });
+  /** The rows of conversation "a" after these saves of two conversations: footage taken out, or shots laid in at a time. */
+  const afterSaves = (pieces: Piece[], ...saves: Array<["a" | "b", { cut: [number, number] } | { at: number; lay: Piece[] } | { whole: Piece[] }]>) => {
+    const versions = [placed("v0", pieces)], changes = saves.map(([threadId, save], i) => {
+      const before = versions[i]!, length = "lay" in save ? save.lay.reduce((sum, [, from, to]) => sum + to - from, 0) : 0;
+      const after = "whole" in save ? placed("", save.whole)
+        : applyOps(before, ["cut" in save ? { op: "rippleDelete", start: save.cut[0], end: save.cut[1] } : { op: "rippleInsertGap", at: save.at, duration: length }]);
+      if ("lay" in save) {
+        let at = save.at;
+        for (const [n, [media, from, to, reverse]] of save.lay.entries()) after.tracks[0]!.clips.push(makeMediaClip(media, from, to, (at += to - from) - (to - from), { id: `laid ${i} ${n}`, ...(reverse && { reverse }) }));
+        after.tracks[0]!.clips.sort((x, y) => x.timelineIn - y.timelineIn);
+      }
+      versions.push({ ...after, version: `v${i + 1}` });
+      return { ...change, id: `save ${i + 1}`, threadId, fromVersion: `v${i}`, toVersion: `v${i + 1}`, createdAt: `2026-01-01T00:0${i}:00Z`,
+        timelineEdits: [{ label: `Edit ${i + 1}`, range: "cut" in save ? { start: save.cut[0], end: save.cut[0] } : "at" in save ? { start: save.at, end: save.at + length } : { start: 0, end: timelineDuration(after) } }] };
+    });
+    const lineage = versions.map(({ version }, i) => ({ version, parent: i ? `v${i - 1}` : null }));
+    const round = (t: number) => Math.round(t * 1000) / 1000;
+    return threadTimeline(thread(changes.filter(save => save.threadId === "a")), versions.at(-1)!, lineage, version => versions.find(v => v.version === version), 30, undefined, changes)
+      .flatMap(e => e.beforeCut ? [[e.changeId, round(e.at!), e.beforeCut.version, [round(e.beforeCut.removed.start), round(e.beforeCut.removed.end)]]] : []);
+  };
+  it("lists what is still out of a cut at the join that skips it when another conversation puts its middle back with another recording after it", () => {
+    // 12 to 15 of the talk plays again, and the screen recording runs from there to where the talk goes on at 16.
+    expect(afterSaves([[talk, 0, 40]], ["a", { cut: [10, 16] }], ["b", { at: 10, lay: [[talk, 12, 15], ["screen", 0, 5]] }])).toEqual([["save 1", 10, "v0", [10, 12]]]);
+  });
+  it.each([1, 2])("lists the whole of a cut where one recording gives way to another when a conversation lays %i more of either one's shots in at that join", shots => {
+    const more = (recording: string) => ([[recording, 100, 105], [recording, 150, 155]] satisfies Piece[]).slice(0, shots);
+    expect(afterSaves(handOver, ["a", { cut: [18, 22] }], ["b", { at: 18, lay: more(talk) }])).toEqual([["save 1", 18, "v0", [18, 22]]]);
+    expect(afterSaves(handOver, ["a", { cut: [18, 22] }], ["b", { at: 18, lay: more("screen") }])).toEqual([["save 1", 18 + shots * 5, "v0", [18, 22]]]);
+  });
+  it.each<[string, Piece[]]>([["", []], [" and lays a shot of a third one in after it", [["street", 0, 5]]], [" and lays more of the second one in after it", [["screen", 100, 105]]]])(
+    "lists only what is still out of a cut where one recording gives way to another once another conversation puts its start back%s", (_, more) => {
+      expect(afterSaves(handOver, ["a", { cut: [18, 22] }], ["b", { at: 18, lay: [[talk, 18, 19], ...more] }])).toEqual([["save 1", 19 + more.length * 5, "v0", [19, 22]]]);
+    });
+  it("keeps a cut that another conversation's later one swallowed while its own has one at that join", () => {
+    expect(afterSaves(teaser, ["a", { cut: [17, 19] }], ["b", { cut: [16, 19] }], ["a", { cut: [15, 17.5] }]))
+      .toEqual(expect.arrayContaining([["save 1", 15, "v0", [17, 19]], ["save 3", 15, "v2", [15, 17.5]]]));
+  });
+  it("leaves a cut at a shot it still sits beside when one of another recording is laid in at its join, though the opening leaves the same footage out", () => {
+    const [row] = afterSaves([[talk, 50, 70], [talk, 0, 20], [talk, 100, 120]], ["a", { cut: [38, 42] }], ["a", { at: 38, lay: [["screen", 0, 5]] }]);
+    expect(row).toEqual(["save 1", expect.toSatisfy((at: number) => at === 38 || at === 43), "v0", [38, 42]]);
+  });
+  it("leaves a cut with the others at its join when a shot put back since stands between that join and a later cut's", () => {
+    expect(afterSaves([[talk, 25, 40], [talk, 42, 61]], ["a", { cut: [13.6, 17.6] }], ["a", { cut: [11.5, 18.5] }], ["a", { cut: [11.2, 12.2] }],
+      ["a", { at: 11.2, lay: [[talk, 36.2, 41.2]] }], ["a", { cut: [7.7, 14.7] }]))
+      .toEqual([["save 5", 7.7, "v4", [7.7, 14.7]], ["save 1", 9.2, "v0", [15, 23.2]]]);
+  });
+  it("lists cuts that met at the end of the video as one with all they took, though one was made while what plays there now was out", () => {
+    expect(afterSaves([[talk, 126, 138], [talk, 70, 78]], ["a", { cut: [7, 10] }], ["a", { cut: [11.5, 17] }], ["a", { at: 7, lay: [[talk, 133, 136]] }], ["a", { cut: [8, 14.5] }]))
+      .toEqual([["save 1", 8, "v0", [8, 20]]]);
+  });
+  it("leaves a cut at the shot before it when a shot laid in there loses its end to the next cut", () => {
+    expect(afterSaves([[talk, 0, 40]], ["a", { cut: [10, 16] }], ["a", { at: 10, lay: [["street", 0, 5]] }], ["a", { cut: [13, 17] }]))
+      .toEqual([["save 1", 10, "v0", [10, 16]], ["save 3", 13, "v2", [13, 17]]]);
+  });
+  it("keeps a cut that lost the footage on both sides of it to later cuts where its own conversation's is", () => {
+    const rows = afterSaves([[talk, 119, 146]], ["a", { cut: [106 / 30, 256 / 30] }], ["a", { at: 106 / 30, lay: [["street", 511, 517]] }], ["b", { cut: [232 / 30, 292 / 30] }], ["a", { cut: [2.7, 3.7] }]);
+    expect(rows.map(([id, at]) => [id, at])).toEqual(expect.arrayContaining([["save 1", 2.7], ["save 4", 2.7]]));
+  });
+  it("keeps two cuts at one join together when a shot after them moves to the front", () => {
+    expect(afterSaves([[talk, 0, 60]], ["a", { cut: [24, 26] }], ["a", { cut: [22, 28] }], ["b", { whole: [[talk, 40, 60], [talk, 0, 22], [talk, 30, 40]] }]))
+      .toEqual([["save 1", 42, "v0", [22, 30]]]);
+  });
+  it("lists a cut at the join that still skips its footage when some of it plays again in a longer shot before that join", () => {
+    expect(afterSaves([[talk, 6, 17], [talk, 21, 29], [talk, 37, 51]], ["a", { cut: [16.1, 21.1] }], ["a", { cut: [8.2, 16.1] }],
+      ["b", { at: 8.2, lay: [[talk, 17.9, 35.6]] }], ["b", { cut: [25, 31] }]))
+      .toEqual([["save 2", 8.2, "v1", [8.2, 11]], ["save 1", 25, "v0", [19, 21.1]]]);
+  });
+  it("keeps both cuts of a conversation listed where the later one took in both sides of the first and another conversation lays a shot in there", () => {
+    expect(afterSaves(handOver, ["a", { cut: [18, 22] }], ["a", { cut: [16, 20] }], ["b", { at: 16, lay: [["street", 0, 3]] }]))
+      .toEqual(expect.arrayContaining([["save 1", 19, "v0", [18, 22]], ["save 2", 19, "v1", [16, 20]]]));
+  });
+  it("leaves a cut of the opening or the end where it was when its footage plays again elsewhere", () => {
+    expect(afterSaves([[talk, 0, 20], ["screen", 0, 10]], ["a", { cut: [0, 6] }], ["b", { at: 14, lay: [[talk, 0, 8]] }])).toEqual([["save 1", 0, "v0", [0, 6]]]);
+    expect(afterSaves([["screen", 0, 10], [talk, 0, 20]], ["a", { cut: [24, 30] }], ["b", { at: 10, lay: [[talk, 12, 20]] }])).toEqual([["save 1", 32, "v0", [24, 30]]]);
+  });
+  it("lists two cuts at the join after a teaser as one, of all that is out there, though the talk plays the teaser again", () => {
+    expect(afterCuts([[talk, 100, 110], [talk, 20, 140]], [9, 12], [8, 10])).toEqual([["cut 1", 8, "v0", { start: 8, end: 13 }]]);
+    expect(afterCuts([[talk, 100, 110], [talk, 20, 140]], [10, 12], [8, 10])).toEqual([["cut 1", 8, "v0", { start: 8, end: 12 }]]);
+  });
+  it("lists two cuts at one join as one though the later one also took footage put back since, which the earlier one's version never played", () => {
+    expect(afterSaves([[talk, 35, 66]], ["b", { cut: [10, 18] }], ["a", { cut: [5, 11] }], ["a", { at: 5, lay: [[talk, 40, 52]] }], ["a", { cut: [14, 20] }]))
+      .toEqual([["save 2", 14, "v1", [10, 14]]]);
+  });
+  it("lists cuts of the opening of a shot that plays backwards as one", () => {
+    expect(afterCuts([[talk, 0, 40, true]], [0, 4], [0, 4])).toEqual([["cut 1", 0, "v0", { start: 0, end: 8 }]]);
+  });
+  it("no longer lists a cut in a shot that plays backwards once another conversation has put its footage back", () => {
+    expect(afterSaves([[talk, 0, 40, true]], ["a", { cut: [10, 14] }], ["b", { at: 10, lay: [[talk, 26, 30, true]] }], ["a", { cut: [0, 5] }])).toEqual([["save 3", 0, "v2", [0, 5]]]);
+  });
+  it("lists only the later of two cuts that took the same footage when all the first one took had been put back in between", () => {
+    expect(afterSaves([[talk, 35, 66]], ["b", { cut: [10, 18] }], ["a", { cut: [5, 11] }], ["a", { at: 5, lay: [[talk, 40, 54]] }], ["a", { cut: [14, 22] }]))
+      .toEqual([["save 4", 14, "v3", [14, 22]]]);
+  });
+  it("keeps a cut listed where one recording gives way to another when the next one takes in both sides of its join", () => {
+    const rows = afterCuts([[talk, 0, 20], ["screen", 0, 10]], [18, 22], [17, 19]);
+    expect(rows).toHaveLength(2);
+    expect(rows).toEqual(expect.arrayContaining([["cut 1", 17, "v0", { start: 18, end: 22 }], ["cut 2", 17, "v1", { start: 17, end: 19 }]]));
+  });
+  it.each<[string, Piece[], [number, number], number]>([
+    ["took a shot of another recording", skipped, [18, 28], 29],
+    ["ran from a teaser into the talk", teaser, [18, 22], 23],
+    ["ran into a passage that plays backwards", backwards, [18, 22], 23],
+  ])("lists two cuts at one join as one, of all that is out there, where the first %s", (_, pieces, first, end) => {
+    expect(afterCuts(pieces, first, [17, 19])).toEqual([["cut 1", 17, "v0", { start: 17, end }]]);
   });
 
   it("leaves out the calls the editor skipped when a pass was applied onto an edit that had moved", () => {
@@ -871,6 +1116,29 @@ describe("a doubt a later request raises about an edit already in the video", ()
     expect(undone.filter(e => e.elsewhere).map(e => [e.changeId, e.check])).toEqual([["pass", flags[0]!.check]]);
   });
 
+  it("stops asking about the edit in every request that doubted it once it is rejected in any of them, until that is undone", () => {
+    const doubted = { ...pass, flags: [...flags, { ...flags[0]!, taskId: "sound-run", check: "The overlap clicks" }] };
+    const back = { ...change, id: "back", fromVersion: "v1", toVersion: "v2", createdAt: "2026-01-03T00:00:00Z",
+      timelineEdits: [{ label: "Carry the quotation into the reaction", range: { start: 724, end: 728 }, replaces: { changeId: "pass", spot: 1 } }] };
+    // What each request says of the edit: what it asks about it, or that it was rejected.
+    const says = (rejection: Change, working = head, history: typeof links = links) => {
+      const changes = [doubted, rejection];
+      const asked = Task.parse({ ...run("reject-run", "sound"), context: { threadId: "sound", message: REJECT_MESSAGE, changeId: "pass", editIndex: 1 } });
+      const threads = buildThreads({ changes, notes: [], tasks: [run("cutting", "dialogue"), run("framing-run", "framing"), run("sound-run", "sound"), asked] });
+      return Object.fromEntries(["dialogue", "framing", "sound"].map(id => [id,
+        threadTimeline(threads.find(t => t.id === id)!, working, history, () => earlier, 30, undefined, changes)
+          .filter(e => e.label === "Carry the quotation into the reaction").map(e => e.rejected ? "Rejected" : e.check)]));
+    };
+    // The engine's own put-back, from the request that made the edit and from one that doubted it.
+    expect(says({ ...back, threadId: "dialogue", rejects: true })).toEqual({ dialogue: ["Rejected"], framing: [], sound: [] });
+    expect(says({ ...back, threadId: "sound", rejects: true })).toEqual({ dialogue: [], framing: [], sound: ["Rejected"] });
+    // One Scarlet made because the editor pressed Reject.
+    expect(says({ ...back, threadId: "sound", taskId: "reject-run" })).toEqual({ dialogue: [], framing: [], sound: ["Rejected"] });
+    // Undone, the edit is in the video again and each doubt is asked again as it was.
+    expect(says({ ...back, threadId: "dialogue", rejects: true }, { ...head, version: "undo" }, [...links, { version: "undo", parent: "v2", revertsVersion: "v2" }]))
+      .toEqual({ dialogue: [undefined], framing: ["Black gap and overlapping lines"], sound: ["The overlap clicks"] });
+  });
+
   it("tells an edit that only left a marker for the editor from one that changed the video", () => {
     // Asked on camera to put comparison footage on screen, Scarlet had none and marked the spots instead (Nov 16 2026).
     const marks = { ...change, id: "marks", fromVersion: "v1", toVersion: "v2", ops: [
@@ -1149,6 +1417,36 @@ describe("a doubt a later request raises about an edit already in the video", ()
     expect(threadEditList(thread([first, swapped]), media)).toMatchObject([
       { changeId: "chg_2", label: "Short graphic", previous: [{ changeId: "chg_1", spot: 0 }] },
     ]);
+  });
+
+  it("keeps what an edit is called when the editor drags its start, which moves its level or motion keys as well", () => {
+    const media = [{ id: "song", kind: "audio" as const, duration: 60 }, { id: "plant", kind: "video" as const, duration: 60 }];
+    const keys = (levels: [number, number][]) => levels.map(([time, db]) => ({ time, db, ease: "linear" as const }));
+    // Music that goes quiet once under a line, and B-roll that pushes in slowly.
+    const song = makeMediaClip("song", 10, 30, 20, { id: "song", volumeKeyframes: keys([[0, 0], [4, 0], [4.3, -18], [8, -18], [8.5, 0]]) });
+    const plant = makeMediaClip("plant", 10, 16, 60, { id: "plant", keyframes: [{ time: 0, transform: { scale: 1 }, ease: "linear" }, { time: 6, transform: { scale: 1.1 }, ease: "linear" }] });
+    const v1 = { ...earlier, version: "v1", tracks: [...earlier.tracks, makeTrack("audio", "Music", "music"), makeTrack("video", "B-roll", "broll")] };
+    const steps: TimelineOp[] = [{ op: "addClip", trackId: "music", clip: song }, { op: "addClip", trackId: "broll", clip: plant }];
+    const laid = { ...change, fromVersion: "v1", toVersion: "v2", ops: steps, timelineEdits: [
+      { label: "Music", kind: "audio" as const, range: { start: 20, end: 40 } }, { label: "The plant", kind: "broll" as const, range: { start: 60, end: 66 } }] };
+    let now = { ...applyOps(v1, steps), version: "v2" };
+    const versions = [v1, now], changes: Change[] = [laid];
+    const list = () => threadTimeline(thread(changes), now, versions.map((v, i) => ({ version: v.version, parent: versions[i - 1]?.version ?? null })),
+      id => versions.find(v => v.version === id), 30, media, changes);
+    /** The editor drags the start of the edit at `spot` a second in, and the drag is saved as the engine saves it. */
+    const drag = (spot: number) => {
+      const edit = list()[spot]!, { start, end } = edit.range;
+      const moved = adjustEdit(now, edit.range, { start: start + 1, end }, 30, media, { kind: edit.kind, clipIds: [spot ? "plant" : "song"] })!;
+      const version = `v${versions.length + 1}`;
+      changes.push({ ...change, id: `drag-${version}`, taskId: undefined, author: { type: "human", name: "Editor" }, fromVersion: now.version, toVersion: version, appliedVersion: version,
+        createdAt: `2026-01-0${versions.length + 1}T00:00:00Z`, ops: moved.ops, timelineEdits: [{ label: edit.label, range: moved.range, replaces: { changeId: edit.changeId, spot: edit.spot } }] });
+      versions.push(now = { ...moved.timeline, version });
+    };
+    expect(list()).toMatchObject([{ kind: "audio", range: { start: 20, end: 40 } }, { kind: "broll", range: { start: 60, end: 66 } }]);
+    for (const spot of [0, 1]) drag(spot);
+    expect(list()).toMatchObject([{ kind: "audio", range: { start: 21, end: 40 } }, { kind: "broll", range: { start: 61, end: 66 } }]);
+    for (const spot of [0, 1]) drag(spot);
+    expect(list()).toMatchObject([{ kind: "audio", range: { start: 22, end: 40 } }, { kind: "broll", range: { start: 62, end: 66 } }]);
   });
 
   it("keeps sub-range edits on longer clips scoped and does not resurrect edits whose original range was cut away", () => {
@@ -1824,6 +2122,55 @@ describe("a doubt a later request raises about an edit already in the video", ()
     const afterResolve = threadTimeline(thread([mixed]), v3, tree, read, 30, undefined, [mixed, resolveChange]);
     expect(afterResolve).toHaveLength(1);
     expect(afterResolve[0]).toMatchObject({ changeId: "chg_sponsor", spot: 0, label: "Placed sponsor segue" });
+  });
+
+  it("reads a to-do an earlier Scarlet saved with B-roll under one name the way its row does, and asks about what is added for it", () => {
+    const before = { ...emptyTimeline("project"), version: "v1" };
+    before.tracks[0]!.clips = [makeMediaClip("cam", 0, 60, 0, { id: "take" })];
+    before.tracks.push(makeTrack("video", "B-roll", "broll"));
+    const roll = (id: string, at: number): TimelineOp => ({ op: "addClip", trackId: "broll", clip: makeMediaClip(id, 0, 5, at, { id }) });
+    const both: TimelineOp[] = [roll("street", 10), { op: "addMarker", marker: { id: "plant", time: 30, kind: "todo", text: "Show the plant", resolved: false } }];
+    const after = { ...applyOps(before, both), version: "v2" };
+    const saved = Change.parse({ ...change, id: "both", fromVersion: "v1", toVersion: "v2", ops: both, timelineEdits: [{ label: "The street", range: { start: 10, end: 15 } }] });
+    const fill: TimelineOp[] = [roll("plant", 30), { op: "updateMarker", markerId: "plant", patch: { resolved: true } }], filled = { ...applyOps(after, fill), version: "v3" };
+    const added = Change.parse({ ...change, id: "added", fromVersion: "v2", toVersion: "v3", createdAt: "2026-01-02T00:00:00Z", ops: fill,
+      timelineEdits: [{ label: "The plant", range: { start: 30, end: 35 }, replaces: { changeId: "both", spot: 1 } }] });
+    const all: Record<string, Timeline | undefined> = { v1: before, v2: after, v3: filled }, read = (version: string) => all[version];
+    const tree = [...links, { version: "v3", parent: "v2" }];
+    const rows = (head: Timeline, ...changes: Change[]) => threadTimeline(thread(changes), head, tree, read, 30, undefined, changes).map(e => [e.label, e.spot, e.marker, e.check]);
+    expect(rows(after, saved)).toEqual([["The street", 0, undefined, undefined], ["Show the plant", 1, true, "Show the plant"]]);
+    expect(unlistedTodos(saved, read, 30).map(t => [t.id, t.spot])).toEqual([["plant", 1]]);
+    expect(rows(filled, saved, added)).toEqual([["The street", 0, undefined, undefined], ["The plant", 0, undefined, REVISED_CHECK]]);
+  });
+
+  it("numbers a to-do saved with a cut the save named nothing for as its row is numbered", () => {
+    const before = emptyTimeline("project");
+    before.version = "v1";
+    before.tracks[0]!.clips = [makeMediaClip("cam", 0, 60, 0, { id: "take" })];
+    before.tracks.push(makeTrack("video", "B-roll", "broll"));
+    const steps: TimelineOp[] = [{ op: "splitClip", clipId: "take", at: 10, newClipId: "middle" }, { op: "splitClip", clipId: "middle", at: 20, newClipId: "end" }];
+    const trims: TimelineOp[][] = [[{ op: "updateClip", clipId: "middle", patch: { sourceIn: 13, timelineIn: 10 } }, { op: "moveClip", clipId: "end", timelineIn: 17 }],
+      [{ op: "updateClip", clipId: "end", patch: { sourceIn: 22, timelineIn: 17 } }]];
+    const marks: TimelineOp[] = [["plant", 30], ["shop", 40]].map(([id, time]) => ({ op: "addMarker", marker: { id: String(id), time: Number(time), kind: "todo", text: `Show the ${id}`, resolved: false } }));
+    const roll: TimelineOp = { op: "addClip", trackId: "broll", clip: makeMediaClip("roll", 0, 4, 8, { id: "roll" }) };
+    const named = (...at: number[]) => at.map(start => ({ label: "Pause", range: { start, end: start } }));
+    const rows = (ops: TimelineOp[], timelineEdits?: Change["timelineEdits"]) => {
+      const after = { ...applyOps(before, ops), version: "v2" }, left = leftOutJoins(before, after);
+      const saved = Change.parse({ ...change, fromVersion: "v1", toVersion: "v2", ops, timelineEdits, ranges: timeline.diffTimelines(before, after, 30).ranges,
+        ...(left && { leftOut: { version: "whole", joins: left.joins } }) });
+      const all: Record<string, typeof before | undefined> = { v1: before, v2: after, whole: left?.original };
+      const list = threadTimeline(thread([saved]), after, links, v => all[v], 30, undefined, [saved]);
+      return { list: list.flatMap(e => e.marker ? [e.spot] : []), engine: unlistedTodoMarkers(saved).map(t => t.spot) };
+    };
+    expect(rows([...steps, ...trims[0]!, marks[0]!])).toEqual({ list: [1], engine: [1] });
+    expect(rows([...steps, ...trims.flat(), ...marks])).toEqual({ list: [2, 3], engine: [2, 3] });
+    expect(rows([{ op: "rippleDelete", start: 10, end: 13 }, marks[0]!])).toEqual({ list: [1], engine: [1] });
+    // A cut that no row of the save's own shows has a row to itself, before the to-do's.
+    expect(rows([...steps, ...trims.flat(), marks[0]!], named(10))).toEqual({ list: [2], engine: [2] });
+    expect(rows([...steps, ...trims.flat(), marks[0]!], [{ label: "Pause", range: { start: 9, end: 11 } }])).toEqual({ list: [2], engine: [2] });
+    // B-roll over a cut that was named by its moment has a row too.
+    expect(rows([...steps, ...trims.flat(), roll, marks[0]!], [...named(10), { label: "B-roll", range: { start: 8, end: 12 } }])).toEqual({ list: [3], engine: [3] });
+    expect(rows([...steps, ...trims[0]!, roll, marks[0]!])).toEqual({ list: [2], engine: [2] });
   });
 
   it("keeps the source of a later linked save on its own span", () => {

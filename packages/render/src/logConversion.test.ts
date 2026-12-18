@@ -1,7 +1,9 @@
+import fs, { readdirSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { CONVERTED_LOG_CURVES, createProject, timelineFromKeepRanges } from "@scarlet/timeline";
 import {
   clipLogConversion, displaySignal, gamutToRec709, LOG_C3_TRANSPORT, LOG_CURVES, logConversionFromParams, logConversionOf, logInputFilters, logLutFile, logLutText,
@@ -9,7 +11,7 @@ import {
 } from "./logConversion.js";
 import { cameraColor, cameraXmlColor } from "./cameraMeta.js";
 import { lutProblem } from "./lutFile.js";
-import { buildFilterGraph, effectFilters, extractFrame, probeMedia, probeToAssetFields, renderTimelineFrameFFmpeg, resolveFfmpeg, runCapture, screenFrames, segmentKey } from "./index.js";
+import { buildFilterGraph, effectFilters, extractFrame, lutFileStamps, probeMedia, probeToAssetFields, renderTimelineFrameFFmpeg, resolveFfmpeg, runCapture, screenFrames, segmentKey } from "./index.js";
 
 let dir: string;
 beforeAll(async () => {
@@ -100,6 +102,27 @@ describe("the conversion LUT", () => {
     expect(lutProblem(text, ".cube")).toBeUndefined();
   });
 
+  it("is there to read though a scanner on Windows holds it for a moment, and leaves no half of itself when it can't be saved", () => {
+    const { platform } = process, folder = join(dir, "held-luts");
+    const held = () => { throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" }); };
+    Object.defineProperty(process, "platform", { value: "win32" });
+    const publish = vi.spyOn(fs, "renameSync").mockImplementationOnce(held);
+    syncBuiltinESMExports();
+    setLogLutDirectory(folder);
+    try {
+      const file = logLutFile({ curve: "slog3", gamut: "sgamut3cine" });
+      expect(readdirSync(folder)).toEqual([file.slice(folder.length + 1)]);
+      publish.mockImplementation(held);
+      expect(() => logLutFile({ curve: "vlog", gamut: "vgamut" })).toThrow("EPERM");
+      expect(readdirSync(folder)).toEqual([file.slice(folder.length + 1)]);
+    } finally {
+      setLogLutDirectory(join(dir, "luts"));
+      publish.mockRestore();
+      syncBuiltinESMExports();
+      Object.defineProperty(process, "platform", { value: platform });
+    }
+  });
+
   it("brings a flat S-Log3 picture's grey, black and white back to normal levels", async () => {
     const [filter] = effectFilters([{ type: "fromLog", params: { curve: "S-Log3" }, enabled: true }], "video", { mediaRoot: dir, warn: () => {} });
     // Full-range grey levels in, as the 8-bit RGB a Log picture's black (code 95), grey (420) and 90% white (598) are.
@@ -134,7 +157,7 @@ describe("a camera's own metadata", () => {
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=gray:s=64x36:r=25:d=0.2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-y", movie]);
     const plain = await probeMedia(movie);
     expect(plain.color).toBeUndefined();
-    expect(probeToAssetFields(plain).color).toEqual({ read: 3 });
+    expect(probeToAssetFields(plain).color).toEqual({ read: 4 });
 
     // The card's description beside the clip.
     await writeFile(join(dir, "C0001M01.XML"), xml);
@@ -150,7 +173,7 @@ describe("a camera's own metadata", () => {
     await writeFile(inside, Buffer.concat([await readFile(movie), box, body]));
     const probed = await probeMedia(inside);
     expect(probed.color).toMatchObject({ log: "S-Log3", gamut: "S-Gamut3.Cine" });
-    expect(probeToAssetFields(probed).color).toMatchObject({ log: "S-Log3", gamut: "S-Gamut3.Cine", read: 3 });
+    expect(probeToAssetFields(probed).color).toMatchObject({ log: "S-Log3", gamut: "S-Gamut3.Cine", read: 4 });
   });
 });
 
@@ -169,6 +192,8 @@ describe("Log footage in the edit", () => {
     const raw = await extractFrame(file, .3, { format: "png", width: 80 });
     const normal = await extractFrame(file, .3, { format: "png", width: 80, log });
     expect(raw.equals(normal)).toBe(false);
+    // One of HD size is read as BT.709 first, and a newer FFmpeg then refuses it in other words.
+    expect((await extractFrame(file, .3, { format: "png", width: 80, recording: { width: 1280, height: 720 } })).readUInt32BE(16)).toBe(80);
     const native = await extractFrame(file, .3, { format: "png", native: true, log });
     expect(native.readUInt32BE(16)).toBe(160);
     const count = await screenFrames(file, { start: 0, end: .5 }, { fps: 6, width: 64, height: 32, log }, () => {});
@@ -185,7 +210,7 @@ describe("Log footage in the edit", () => {
     const graded = await render();
     expect(graded.readUInt32BE(16)).toBe(80);
     expect(graded.equals(converted)).toBe(false);
-  }, 20_000);
+  });
 
   it("keeps a valid ProRes transport matrix even when the clip requests a LogC3 conversion", async () => {
     const file = join(dir, "valid-matrix.mov");
@@ -211,7 +236,7 @@ describe("Log footage in the edit", () => {
       expect(built.graph).toContain("logc3-awg3");
       expect(built.graph).not.toContain(LOG_C3_TRANSPORT);
     } finally { await built.cleanup(); }
-  }, 20_000);
+  });
 
   it("is converted first, once, and set apart in the cache by how it is converted", async () => {
     const file = join(dir, "cam.mkv");
@@ -245,5 +270,22 @@ describe("Log footage in the edit", () => {
     await sdrGraph.cleanup();
     expect(sdrGraph.graph).not.toContain("lut3d=");
     expect(segmentKey(sdr, timeline, range, "delivery")).toBe(segmentKey({ ...project, media: [unnamed] }, timeline, range, "delivery"));
-  }, 60_000);
+
+    // A camera's own LUT converts its footage instead. Deleted, it leaves the clip as if it never had one.
+    const camera = structuredClone(timeline);
+    for (const track of camera.tracks) for (const clip of track.clips) if (clip.kind === "media") clip.effects = [{ type: "lut", params: { file: "sony.cube" }, enabled: true }];
+    const drawn = async () => {
+      const built = await buildFilterGraph(project, camera, range, { mediaRoot: dir });
+      await built.cleanup();
+      const key = (p: typeof project) => segmentKey(p, camera, range, { quality: "delivery", luts: lutFileStamps(camera, dir) });
+      return { luts: built.graph.match(/lut3d=file=[^:,]*/g), warnings: built.warnings, keyedByCurve: key(project) !== key(sdr) };
+    };
+    await writeFile(join(dir, "sony.cube"), logLutText({ curve: "slog3", gamut: "sgamut3cine" }));
+    expect(await drawn()).toEqual({ luts: [expect.stringContaining("sony.cube")], warnings: [], keyedByCurve: false });
+    await rm(join(dir, "sony.cube"));
+    expect(await drawn()).toEqual({ luts: [expect.stringContaining("slog3-sgamut3cine")], warnings: [expect.stringContaining("deleted")], keyedByCurve: true });
+    // A file that holds no LUT is left out the same way.
+    await writeFile(join(dir, "sony.cube"), "LUT_3D_SIZE 2\n");
+    expect(await drawn()).toEqual({ luts: [expect.stringContaining("slog3-sgamut3cine")], warnings: [expect.stringContaining("holds no LUT")], keyedByCurve: true });
+  });
 });

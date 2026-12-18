@@ -108,6 +108,65 @@ fn a_call_through_tool_call_reads_as_the_tool_it_calls() {
     assert!(st.question.is_none() && !st.should_stop && !st.question_posted);
 }
 
+/// A call through agy's own dispatcher reads as the Scarlet tool it calls, and a question asked through it is the
+/// editor's as any other is, whether its words come with the call or with an update to it.
+#[test]
+fn a_call_through_agys_own_dispatcher_reads_as_the_scarlet_tool_it_calls() {
+    let through = |tool: &str, arguments: Value, server: &str| json!({ "ServerName": server, "ToolName": tool, "Arguments": arguments });
+    let update = |u: Value| json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g1","update":u}}).to_string();
+    let call = |id: &str, input: Option<&Value>| {
+        let mut u = json!({"sessionUpdate":"tool_call","toolCallId":id,"name":"call_mcp_tool","kind":"execute"});
+        if let Some(input) = input {
+            u["rawInput"] = input.clone();
+        }
+        update(u)
+    };
+    let ended = |id: &str, end: Value| {
+        let mut u = json!({"sessionUpdate":"tool_call_update","toolCallId":id});
+        u.as_object_mut().unwrap().extend(end.as_object().unwrap().clone());
+        update(u)
+    };
+    let mut st = GeminiState::default();
+    let evs = feed(
+        &[
+            &call("c1", Some(&through("transcript_get", json!({"mediaId":"m1"}), "scarlet"))),
+            &ended("c1", json!({"status":"failed","rawOutput":"no such media"})),
+            &call("c2", Some(&through("tool_call", json!({"name":"mix_list","arguments":{"versionId":"v1"}}), "scarlet"))),
+            // The MCP server refuses a question asked through its own tool_call, so that one was never asked.
+            &call("c3", Some(&through("tool_call", json!({"name":"task_question","arguments":{"text":"Which take?"}}), "scarlet"))),
+            &ended("c3", json!({"status":"completed","rawOutput":{"isError":true}})),
+            &call("c4", Some(&through("search", json!({"q":"x"}), "other"))),
+        ],
+        &mut st,
+    );
+    let tools: Vec<&Value> = evs.iter().filter(|e| e.kind == "tool").map(|e| &e.data.as_ref().unwrap()["tool"]).collect();
+    assert_eq!(tools, ["scarlet.transcript_get", "scarlet.mix_list", "scarlet.tool_call", "call_mcp_tool"]);
+    assert_eq!(evs[0], RunnerEvent::with("tool", r#"scarlet.transcript_get {"mediaId":"m1"}"#, json!({"tool":"scarlet.transcript_get","input":{"mediaId":"m1"},"toolId":"c1"})));
+    assert!(evs[1].text.starts_with("scarlet.transcript_get failed: "), "{:?}", evs[1]);
+    assert_eq!(evs.len(), 5);
+    assert!(st.question.is_none() && !st.should_stop && !st.question_posted);
+
+    let ask = through("task_question", json!({"text":"9:16 or 16:9?"}), "scarlet");
+    let posted = |input: Option<&Value>| {
+        let mut end = json!({"status":"completed","rawOutput":"Question posted"});
+        if let Some(input) = input {
+            end["rawInput"] = input.clone();
+        }
+        ended("q1", end)
+    };
+    for lines in [
+        vec![call("q1", Some(&ask)), posted(None)],
+        // The words can come with an update, on a call sent without them, still in the dispatcher's wrapper.
+        vec![call("q1", None), ended("q1", json!({"status":"in_progress","rawInput":ask})), posted(None)],
+        vec![call("q1", Some(&through("task_question", json!({}), "scarlet"))), posted(Some(&ask))],
+    ] {
+        let mut st = GeminiState::default();
+        let evs = feed(&lines.iter().map(String::as_str).collect::<Vec<_>>(), &mut st);
+        assert_eq!(evs.last(), Some(&RunnerEvent::with("question", "9:16 or 16:9?", json!({"tool":"scarlet.task_question","toolId":"q1"}))), "{lines:?}");
+        assert!(st.question_posted && st.should_stop, "{lines:?}");
+    }
+}
+
 #[test]
 fn maps_plan_updates_and_tool_failures() {
     let mut st = GeminiState::default();
@@ -427,6 +486,106 @@ done
     let res = run_gemini(opts).await;
     assert!(res.ok && res.question.is_none() && !res.question_posted, "{res:?}");
     assert_eq!(res.summary, "Kept both takes.");
+}
+
+/// A run with a stand-in agy whose one turn sends these updates and then ends as finished: its result and its events.
+#[cfg(unix)]
+async fn run_saying(updates: &[Value]) -> (RunResult, Vec<RunnerEvent>) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let said = dir.path().join("updates.jsonl");
+    let lines: String = updates.iter()
+        .map(|update| format!("{}\n", json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "update": update } })))
+        .collect();
+    std::fs::write(&said, lines).unwrap();
+    let script = dir.path().join("fake-agy");
+    std::fs::write(&script, format!(r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"agentCapabilities":{{"_meta":{{"antigravity":{{"systemPrompt":{{"append":true}}}}}}}}}}}}' ;;
+    *'"method":"session/new"'*) echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s-1"}}}}' ;;
+    *'"method":"session/prompt"'*)
+      cat '{}'
+      echo '{{"jsonrpc":"2.0","id":3,"result":{{"stopReason":"end_turn"}}}}'
+      ;;
+  esac
+done
+"#, said.display())).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (opts, events) = crate::host::runner::testing::options("gemini", &task_dir(&dir), Some(script.to_string_lossy().into_owned()));
+    let res = run_gemini(opts).await;
+    let events = events.lock().unwrap().clone();
+    (res, events)
+}
+
+#[cfg(unix)]
+fn say(text: &str) -> Value {
+    json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } })
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stops_on_a_question_asked_through_agys_own_dispatcher_and_names_the_session_to_carry_on_in() {
+    let (res, events) = run_saying(&[
+        json!({ "sessionUpdate": "tool_call", "toolCallId": "c1", "name": "call_mcp_tool", "kind": "execute",
+            "rawInput": { "ServerName": "scarlet", "ToolName": "task_question", "Arguments": { "text": "9:16 or 16:9?" } } }),
+        json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "rawOutput": "Question posted" }),
+    ]).await;
+    assert!(res.ok, "{res:?}");
+    assert_eq!((res.question.as_deref(), res.question_posted, res.session_id.as_deref()), (Some("9:16 or 16:9?"), true, Some("s-1")));
+    assert!(!events.iter().any(|e| e.kind == "tool"), "{events:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fails_a_turn_agy_ended_on_an_error_of_its_own_which_it_reports_as_finished() {
+    let lost = "\n⚠ There was a network issue connecting to the server, please try again.\n";
+    let (res, events) = run_saying(&[say("Designing the graphic."), say(lost)]).await;
+    assert!(!res.ok, "{res:?}");
+    assert_eq!(res.summary, "Designing the graphic.");
+    assert_eq!(res.error.as_deref(), Some("There was a network issue connecting to the server, please try again."));
+    assert!(!events.iter().any(|e| e.kind == "result"), "{events:?}");
+
+    // One Gemini got past, and a warning in its own words, aren't how the turn ended.
+    let (res, events) = run_saying(&[say(lost), say("Added the chart.")]).await;
+    assert!(res.ok, "{res:?}");
+    assert_eq!(res.summary, "Added the chart.");
+    assert!(events.iter().any(|e| e.kind == "log" && e.text.starts_with("There was a network issue")), "{events:?}");
+    let (res, _) = run_saying(&[say("Added it.\n⚠ Check the date.\n")]).await;
+    assert!(res.ok, "{res:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fails_on_a_rejected_request_even_when_agy_splits_the_warning_or_leaves_out_its_newlines() {
+    let error = "INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+    let warning = format!("⚠ {error}");
+    for chunks in [
+        vec![warning.clone()],
+        warning.chars().map(String::from).collect(),
+        ["  \r\n⚠\u{FE0F} INVA", "LID_ARGUMENT (code 400): ", "Request contains an invalid argument.\r\n"].map(String::from).to_vec(),
+        vec![format!("\n{warning}\n"), " \n".into()],
+    ] {
+        let (res, events) = run_saying(&chunks.iter().map(|chunk| say(chunk)).collect::<Vec<_>>()).await;
+        assert!(!res.ok, "{chunks:?}: {res:?}");
+        assert_eq!((res.summary.as_str(), res.error.as_deref()), ("", Some(error)), "{chunks:?}");
+        assert!(!events.iter().any(|e| e.kind == "result"), "{chunks:?}");
+    }
+
+    let (res, _) = run_saying(&[
+        say("Added a graphic."),
+        json!({ "sessionUpdate": "tool_call", "name": "read_file", "toolCallId": "check" }),
+        say(&warning),
+        json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "\n" } }),
+    ]).await;
+    assert_eq!((res.ok, res.summary.as_str(), res.error.as_deref()), (false, "Added a graphic.", Some(error)));
+
+    let (res, _) = run_saying(&[say("⚠ "), say(error), say("Added the chart.")]).await;
+    assert_eq!((res.ok, res.summary.as_str()), (true, "Added the chart."), "{res:?}");
+    for message in ["⚠ Check the date.".to_string(), format!("The provider said: {warning}"), format!("{warning}\nI fixed the input.")] {
+        let (res, _) = run_saying(&[say(&message)]).await;
+        assert_eq!((res.ok, res.summary.as_str()), (true, message.as_str()), "{res:?}");
+    }
 }
 
 #[cfg(unix)]
@@ -1106,6 +1265,7 @@ done
             let n = probes_clone.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move { n >= 1 })
         }),
+        ..Default::default()
     };
 
     let (opts, events) = crate::host::runner::testing::options("gemini", &cwd, Some(script.to_string_lossy().into_owned()));
@@ -1152,6 +1312,7 @@ done
         settle_delay: Duration::from_millis(0),
         max_retries: 2,
         probe: Arc::new(|| Box::pin(async { false })),
+        ..Default::default()
     };
     let (opts, events) = crate::host::runner::testing::options("gemini", &task_dir(&dir), Some(script.to_string_lossy().into_owned()));
     let res = run_gemini_with(opts, offline_policy).await;
@@ -1171,6 +1332,7 @@ done
             probes_clone.fetch_add(1, Ordering::SeqCst);
             Box::pin(async { true })
         }),
+        ..Default::default()
     };
     let (opts, events) = crate::host::runner::testing::options("gemini", &task_dir(&dir), Some(script.to_string_lossy().into_owned()));
     let res = run_gemini_with(opts, online_policy).await;
@@ -1186,6 +1348,7 @@ done
         settle_delay: Duration::from_millis(0),
         max_retries: 2,
         probe: Arc::new(|| Box::pin(async { false })),
+        ..Default::default()
     };
     let (mut opts, _) = crate::host::runner::testing::options("gemini", &task_dir(&dir), Some(script.to_string_lossy().into_owned()));
     let cancel = opts.cancel.clone();
@@ -1258,6 +1421,7 @@ done
             let n = probes_clone.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move { n >= 1 })
         }),
+        ..Default::default()
     };
     let (mut opts, _) = crate::host::runner::testing::options("gemini", &cwd, Some(script.to_string_lossy().into_owned()));
     opts.resume_session = Some("s-prev".into());
@@ -1523,9 +1687,9 @@ done
     opts1.env.insert("TEST_RUN_ID".into(), "1".into());
     let h1 = tokio::spawn(run_gemini(opts1));
 
-    // Wait until run 1 is inside session/new holding the startup gate.
+    // Wait until run 1 is inside session/new holding the startup gate, which it queues for behind the other tests' runs.
     let wait_start = Instant::now();
-    while !in_startup.exists() && wait_start.elapsed() < Duration::from_secs(3) {
+    while !in_startup.exists() && wait_start.elapsed() < Duration::from_secs(30) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(in_startup.exists(), "run 1 never reached session/new");
@@ -1550,6 +1714,58 @@ done
     std::fs::write(&release, "").unwrap();
     let res1 = h1.await.unwrap();
     assert!(res1.ok, "run 1 failed: {:?}", res1.error);
+}
+
+/// agy can hang while it opens a session, waiting on the keychain or the network. It held the gate until the ten-minute
+/// stall limit, and every other Gemini run waited behind it.
+#[cfg(unix)]
+#[tokio::test]
+async fn ends_a_start_that_never_opens_its_session_and_lets_the_next_run_in() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let hangs = dir.path().join("hangs");
+    let script = dir.path().join("fake-agy-hangs");
+    // It never answers the run that carries on in a session. A new one works.
+    std::fs::write(&script, format!(r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  case "$line" in
+    *'"method":"initialize"'*) echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"agentCapabilities":{{"_meta":{{"antigravity":{{"systemPrompt":{{"append":true}}}}}}}}}}}}' ;;
+    *'"method":"session/resume"'*) : > '{}' ;;
+    *'"method":"session/new"'*) echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s-1"}}}}' ;;
+    *'"method":"session/prompt"'*) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}" ;;
+  esac
+done
+"#, hangs.display())).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |task: &str, resume: Option<&str>| {
+        let task = dir.path().join(task);
+        std::fs::create_dir_all(&task).unwrap();
+        let (mut opts, events) = crate::host::runner::testing::options("gemini", &task, Some(script.to_string_lossy().into_owned()));
+        opts.resume_session = resume.map(String::from);
+        // Long enough for the stand-in to start and ask for its session on a busy machine.
+        let policy = StartupRetryPolicy { start_limit: Duration::from_secs(3), ..Default::default() };
+        (tokio::spawn(run_gemini_with(opts, policy)), events)
+    };
+
+    let (first, events) = run("task1", Some("s-prev"));
+    let asked = Instant::now();
+    while !hangs.exists() && asked.elapsed() < Duration::from_secs(30) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(hangs.exists(), "the first run never asked for its session");
+    let (second, _) = run("task2", None);
+    // It queues behind the other tests' runs too.
+    let second = tokio::time::timeout(Duration::from_secs(60), second).await
+        .expect("another request waits for as long as the first can't start").unwrap();
+    assert!(second.ok, "{second:?}");
+
+    // It says why, in words the engine reads as a model that couldn't be reached. Its session isn't given up as lost.
+    let first = first.await.unwrap();
+    assert_eq!((first.ok, first.aborted, first.timed_out, first.resume_failed), (false, false, false, false), "{first:?}");
+    assert_eq!(first.error.as_deref(), Some(GEMINI_SLOW_START_ERROR));
+    assert!(events.lock().unwrap().iter().any(|e| e.kind == "error" && e.text == GEMINI_SLOW_START_ERROR));
 }
 
 #[cfg(unix)]

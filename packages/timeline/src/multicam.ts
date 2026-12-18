@@ -18,12 +18,13 @@
  *   never interrupt, clip, or double sound.
  */
 import { detachedAudioClip, makeMediaClip, makeTrack } from "./builders.js";
+import { cutSliverLimit } from "./cutJoins.js";
 import { newId, sameJson } from "./ids.js";
 import { applyOps, splitClip, trimHead, trimTail, type TimelineOp } from "./ops.js";
 import { plays } from "./audible.js";
 import type { AudioTrackSelection, MediaAsset } from "./mediaSchema.js";
 import type { TimeRange } from "./schemaBase.js";
-import { Timeline as TimelineSchema, type MediaClip, type Timeline, type Track } from "./timelineSchema.js";
+import { Timeline as TimelineSchema, Transform, type Clip, type Effect, type MediaClip, type Timeline, type Track } from "./timelineSchema.js";
 import { carriesAudio, clipEnd, snapToFrame, sourceAt, timelineDuration, uniqueId } from "./time.js";
 
 const EPS = 1e-6;
@@ -43,6 +44,87 @@ const look = (clip: MediaClip) => ({ ...clip, id: "", label: "", timelineIn: 0, 
  */
 const playsStraight = (clip: MediaClip) => !clip.freezeFrame && !clip.reverse && !clip.speedKeyframes?.length &&
   !clip.keyframes?.length && !clip.volumeKeyframes?.length;
+
+/** Whether one clip's picture goes on in the next: the same footage from the same second, looking the same. */
+const goesOn = (a: Clip, b: Clip) => a.kind === "media" && b.kind === "media" && a.mediaId === b.mediaId &&
+  Math.abs(b.timelineIn - clipEnd(a)) <= MEET && Math.abs(sourceAt(b, b.timelineIn) - sourceAt(a, clipEnd(a))) < 0.01 && sameJson(look(a), look(b));
+
+/** The effects that set a clip's color: the grades and looks, and Log brought back to normal color. */
+const COLOR_EFFECTS: ReadonlySet<string> = new Set(["brightness", "contrast", "saturation", "exposure", "whiteBalance", "shadowsHighlights", "colorBalance", "color", "lut", "fromLog"]);
+const colorOf = (clip: MediaClip) => clip.effects.filter(e => e.enabled !== false && COLOR_EFFECTS.has(e.type)).map(({ type, params }) => ({ type, params }));
+
+/** How a clip's picture sits on the video. */
+type Framing = Pick<MediaClip, "transform" | "keyframes" | "mask">;
+
+/**
+ * A piece's framing over its own stretch. Cut from a longer clip it keeps all of that clip's keyframes. The ones it plays
+ * are the last before it, those inside it and the one it is still moving to at its end. Where they are all the same, it
+ * holds that one pose.
+ */
+function framingOver(piece: MediaClip): Framing {
+  const { transform, mask } = piece, end = clipEnd(piece) - piece.timelineIn - EPS;
+  const keys = [...piece.keyframes ?? []].sort((a, b) => a.time - b.time), start = Math.max(0, keys.findLastIndex(k => k.time <= EPS));
+  if (!keys.length || keys.some(k => k.mask)) return { transform, keyframes: piece.keyframes, mask };
+  const keyframes = keys.filter((k, i) => i === start || (i > start && (k.time < end || (keys[i - 1]!.time < end && keys[i - 1]!.ease !== "hold"))));
+  const pose = keyframes[0]!.transform;
+  return keyframes.every(k => sameJson(k.transform, pose)) ? { transform: Transform.parse({ ...transform, ...pose }), mask } : { transform, keyframes, mask };
+}
+
+const quarterTurn = (rotation: number) => Math.abs(rotation) % 180 === 90;
+/**
+ * The shares of the video's width and height a picture takes once it is fitted to it, and then turned a quarter or not:
+ * its height runs across the video then. Both shapes are width over height.
+ */
+const fitted = (picture: number, video: number, turned: boolean) => {
+  const across = Math.min(1, picture / video), down = Math.min(1, video / picture);
+  return turned ? { across: down / video, down: across * video } : { across, down };
+};
+
+/**
+ * Whether a camera's framing suits it alone on screen. Drawn smaller, moved to a side further than it reaches past the
+ * edges, cut down to half its picture or less, or cut to a shape, it was made to sit over another picture or beside
+ * one. `camera` and `video` are their shapes, width over height.
+ */
+function framedAlone({ transform, keyframes = [], mask }: Framing, camera: number, video: number): boolean {
+  if (mask || keyframes.some(k => k.mask)) return false;
+  const poses = keyframes.length ? keyframes.map(k => ({ ...transform, ...k.transform })) : [transform];
+  return poses.every(pose => {
+    const { x, y, scale, rotation, cropLeft, cropRight, cropTop, cropBottom } = Transform.parse(pose ?? {});
+    const cropped = camera * Math.max(0.01, 1 - cropLeft - cropRight) / Math.max(0.01, 1 - cropTop - cropBottom);
+    const turned = quarterTurn(rotation), drawn = fitted(cropped, video, turned), across = scale * drawn.across, down = scale * drawn.down;
+    // The camera's whole picture the same way up, as large as it fits.
+    const whole = fitted(turned ? 1 / camera : camera, video, false);
+    return Math.max(across, down) > 0.99 && across > whole.across / 2 + 0.01 && down > whole.down / 2 + 0.01 &&
+      Math.abs(x) <= Math.max(0, across - whole.across) / 2 + 0.004 && Math.abs(y) <= Math.max(0, down - whole.down) / 2 + 0.004;
+  });
+}
+
+/**
+ * The stretch of a camera's angle clip to show on Program. Cut from the clip itself, it keeps the camera's color,
+ * framing, speed and direction. Its sound, the fades and transition at its ends and the way it was laid over another
+ * picture stay behind.
+ */
+function anglePiece(angle: MediaClip, from: number, to: number): MediaClip {
+  const piece: MediaClip = { ...structuredClone(trimHead(trimTail(angle, to), from)),
+    opacity: 1, volume: 0, audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0 };
+  for (const key of ["volumeKeyframes", "splitEdit", "transitionIn", "pictureLayer", "blendMode"] as const) delete piece[key];
+  return piece;
+}
+
+/** A camera's framing as its angle has it, without the values that change nothing. */
+export type CameraFraming = Omit<Framing, "transform"> & { transform?: Partial<Transform> };
+
+/** Show a camera's whole picture in place of its framing. One filmed on its side or upside down stays turned. */
+function showWhole(piece: MediaClip, { transform, keyframes, mask }: Framing, camera: number, video: number): CameraFraming {
+  for (const key of ["transform", "keyframes", "mask"] as const) delete piece[key];
+  const rotation = keyframes?.[0]?.transform.rotation ?? transform?.rotation ?? 0;
+  if (rotation % 90 === 0 && rotation % 360 !== 0) {
+    const { across, down } = fitted(camera, video, quarterTurn(rotation));
+    piece.transform = Transform.parse({ rotation, scale: 1 / Math.max(across, down) });
+  }
+  const set = Object.entries(transform ?? {}).filter(([key, value]) => value && !(key === "scale" && value === 1));
+  return { ...(set.length && { transform: Object.fromEntries(set) }), ...(keyframes?.length && { keyframes }), ...(mask && { mask }) };
+}
 
 export interface SyncSegment {
   /** Source start in this recording (seconds; defaults to 0). */
@@ -412,6 +494,10 @@ export interface CameraSwitchInput {
 export interface SwitchCameraOptions {
   /** Video track to switch angles on. Defaults to the first visible video track. */
   programTrackId?: string;
+  /** The video's size, to tell a camera framed for the whole of it from one framed for a part. */
+  canvas?: { width: number; height: number };
+  /** The stretches the request may change. An edge asked for inside them stays there. Absent: the whole video. */
+  within?: readonly TimeRange[];
 }
 
 export interface SnappedEdge {
@@ -431,6 +517,10 @@ export interface SwitchCameraResult {
     snapped: SnappedEdge[];
     detachedAudio: string[];
     hiddenAngleTracks: string[];
+    /** Cameras whose framing on their angle was made to sit over another picture or beside one, and the new clips on Program without it. */
+    framingLeftOff?: Array<{ mediaId: string; clipIds: string[]; framing: CameraFraming }>;
+    /** Cameras whose nearest clip on Program had color their angle doesn't, and the new clips there without it. */
+    colorLeftOff?: Array<{ mediaId: string; clipIds: string[]; effects: Array<Pick<Effect, "type" | "params">> }>;
   };
 }
 
@@ -457,13 +547,16 @@ export function findAngleSourceTrack(timeline: Timeline, mediaId: string, progra
  *   their audio is first detached onto a dedicated dialogue track and muted on Program so
  *   switching angles never drops audio or introduces doubled sound.
  * - Synced angle clips are sliced directly from each camera's reference track at the exact
- *   timeline positions, preserving drift-compensated speeds and every dialogue cut (`rippleDelete`).
+ *   timeline positions, preserving the camera's look, drift-compensated speeds and every dialogue
+ *   cut (`rippleDelete`).
  * - Refuses switches where the chosen camera has no synced footage covering `[from, to]`,
- *   reporting that camera's available timeline coverage instead of leaving black gaps.
+ *   reporting that camera's available timeline coverage instead of leaving black gaps. One up to
+ *   a frame short is fitted, so no frame its footage can fill is left without a picture.
+ * - Names each camera shown without the framing its angle has, or without the color its clip on Program had.
  */
 export function switchCameraOps(
   timeline: Timeline,
-  media: readonly Pick<MediaAsset, "id" | "kind" | "name" | "hasAudio">[],
+  media: readonly Pick<MediaAsset, "id" | "kind" | "name" | "hasAudio" | "duration" | "width" | "height">[],
   fps: number,
   switches: readonly CameraSwitchInput[],
   opts: SwitchCameraOptions = {},
@@ -489,18 +582,43 @@ export function switchCameraOps(
     }
   }
   const halfFrame = 0.5 / Math.max(1, fps);
-  const snapEdge = (t: number) => {
-    let nearest: number | undefined;
-    let bestDist = halfFrame + 1e-6;
-    for (const edge of existingEdges) {
-      const dist = Math.abs(edge - t);
-      if (dist < bestDist) { bestDist = dist; nearest = edge; }
-    }
-    return nearest !== undefined ? nearest : snapToFrame(t, fps);
+  // One a few frames from where the picture changes, on Program or in a chosen camera, left those frames as a flash
+  // between the two. It goes onto that change too, unless the switch itself lasts only a few frames.
+  const flash = cutSliverLimit(fps);
+  const brief = switches.filter(sw => sw.to - sw.from <= 3 * flash);
+  const changesIn = (clips: readonly Clip[], ends: boolean) => {
+    const shown = clips.filter(c => c.kind !== "caption" && c.enabled !== false).sort((a, b) => a.timelineIn - b.timelineIn);
+    return shown.flatMap((c, i) => {
+      const next = shown[i + 1];
+      if (next && Math.abs(next.timelineIn - clipEnd(c)) <= MEET) return goesOn(c, next) ? [] : [next.timelineIn];
+      return ends ? [clipEnd(c), ...(next ? [next.timelineIn] : [])] : [];
+    }).concat(ends && shown[0] ? [shown[0].timelineIn] : []);
+  };
+  const inReach = (t: number) => !brief.some(sw => t >= sw.from - flash && t <= sw.to + flash);
+  const onProgram = changesIn(program.clips, true).filter(inReach);
+  const ofCamera = new Map([...new Set(switches.map(sw => sw.mediaId))].map(id => [id,
+    changesIn(findAngleSourceTrack(timeline, id, program.id)?.clips.filter(c => c.kind === "media" && c.mediaId === id) ?? [], false).filter(inReach)]));
+  // They are a flash only if the picture that shows over them once the switches are in, the camera switched to there or
+  // else Program, changes there itself. A change under a switch is gone with it, so moving a switch by a frame leaves none.
+  const leftOver = (change: number, t: number) => {
+    const middle = (change + t) / 2, over = switches.find(sw => sw.from < middle && middle < sw.to);
+    return (over ? ofCamera.get(over.mediaId)! : onProgram).find(c => Math.abs(c - change) <= MEET);
+  };
+  const snapEdge = (t: number, inward: 1 | -1) => {
+    let nearest = Infinity;
+    for (const edge of existingEdges) if (Math.abs(edge - t) < Math.abs(nearest - t)) nearest = edge;
+    // The stretch it was asked for in, whose times the request gives to the hundredth. The engine refuses a switch that
+    // takes more than half a millisecond from outside it.
+    const stretch = opts.within?.find(r => t >= r.start - 0.0051 && t <= r.end + 0.0051);
+    const allowed = (edge: number) => !stretch || (edge >= stretch.start - 5e-4 && edge <= stretch.end + 5e-4);
+    const change = leftOver(nearest, t);
+    if (change !== undefined && Math.abs(change - t) <= flash && allowed(change)) return change;
+    // Words, and a cut beside the marked stretch, can sit between two frames: the frame or cut nearest is then outside it.
+    const frame = snapToFrame(t, fps), placed = Math.abs(nearest - t) <= halfFrame + 1e-6 ? nearest : frame;
+    return [placed, frame, snapToFrame(frame + inward / fps, fps)].find(allowed) ?? placed;
   };
 
   // Validate and snap switch ranges.
-  const snapped: SnappedEdge[] = [];
   const normalized = switches.map((sw, index) => {
     const asset = assets.get(sw.mediaId);
     if (!asset) throw new Error(`switches[${index}]: media ${sw.mediaId} is not in this project.`);
@@ -509,17 +627,18 @@ export function switchCameraOps(
     if (sw.from < -EPS || sw.to > totalDur + halfFrame + EPS) {
       throw new Error(`switches[${index}]: range ${sw.from.toFixed(2)}–${sw.to.toFixed(2)} s falls outside timeline duration ${totalDur.toFixed(2)} s.`);
     }
-    const from = Math.max(0, Math.min(totalDur, snapEdge(sw.from)));
-    const to = Math.max(0, Math.min(totalDur, snapEdge(sw.to)));
+    const from = Math.max(0, Math.min(totalDur, snapEdge(sw.from, 1)));
+    const to = Math.max(0, Math.min(totalDur, snapEdge(sw.to, -1)));
     if (!(to > from + EPS)) throw new Error(`switches[${index}]: snapped range [${from.toFixed(3)}, ${to.toFixed(3)}] is empty.`);
-    if (Math.abs(from - sw.from) > 1e-4) snapped.push({ index, side: "from", asked: round3(sw.from), placed: round3(from) });
-    if (Math.abs(to - sw.to) > 1e-4) snapped.push({ index, side: "to", asked: round3(sw.to), placed: round3(to) });
     return { index, from, to, mediaId: sw.mediaId, label: sw.label };
   });
 
   const sorted = [...normalized].sort((a, b) => a.from - b.from || a.to - b.to);
   for (let i = 1; i < sorted.length; i++) {
     const prev = sorted[i - 1]!, cur = sorted[i]!;
+    // Two asked a few frames apart meet: a snapped edge goes no further than the other switch.
+    const end = switches[prev.index]!.to;
+    if (cur.from < prev.to && end <= switches[cur.index]!.from + EPS) prev.to = cur.from = Math.min(prev.to, Math.max(cur.from, snapToFrame(end, fps)));
     if (cur.from < prev.to - EPS) {
       throw new Error(`switches[${prev.index}] (${prev.from.toFixed(2)}–${prev.to.toFixed(2)} s) overlaps switches[${cur.index}] (${cur.from.toFixed(2)}–${cur.to.toFixed(2)} s). Provide non-overlapping switch ranges.`);
     }
@@ -638,8 +757,12 @@ export function switchCameraOps(
   // Validate coverage for every switch and slice the exact synced clips from each camera's track.
   const frameTolerance = 1 / Math.max(1, fps) + 1e-4;
   const newClipsPerSwitch: Array<{ sw: (typeof sorted)[number]; clips: MediaClip[] }> = [];
+  const framingOff = new Map<string, CameraFraming>();
+  const video = opts.canvas ? opts.canvas.width / opts.canvas.height : 16 / 9;
   for (const sw of sorted) {
     const srcClips = sourceClipsByMedia.get(sw.mediaId)!;
+    const { width, height, duration: recorded = Infinity } = assets.get(sw.mediaId)!;
+    const camera = width && height ? width / height : video;
     const sliced: MediaClip[] = [];
     for (const c of srcClips) {
       const cStart = c.timelineIn;
@@ -648,15 +771,10 @@ export function switchCameraOps(
       const lo = Math.max(sw.from, cStart);
       const hi = Math.min(sw.to, cEnd);
       if (hi - lo <= EPS) continue;
-      const speed = c.speed ?? 1;
-      const sIn = sourceAt(c, lo);
-      const sOut = sourceAt(c, hi);
-      sliced.push(makeMediaClip(sw.mediaId, sIn, sOut, lo, {
-        id: nextClipId(newId("clip")),
-        speed,
-        volume: 0,
-        ...(sw.label ? { label: sw.label } : c.label ? { label: c.label } : {}),
-      }));
+      const piece = { ...anglePiece(c, lo, hi), id: nextClipId(newId("clip")), ...(sw.label && { label: sw.label }) };
+      const framing = framingOver(piece);
+      if (!framedAlone(framing, camera, video)) framingOff.set(piece.id, showWhole(piece, framing, camera, video));
+      sliced.push(piece);
     }
     // Verify the chosen camera covers the entire requested switch range (within one frame).
     const covered: TimeRange[] = [];
@@ -671,12 +789,31 @@ export function switchCameraOps(
       if (r.start > cursor + frameTolerance) gaps.push({ start: round3(cursor), end: round3(r.start) });
       cursor = Math.max(cursor, r.end);
     }
-    if (sw.to > cursor + frameTolerance) gaps.push({ start: round3(cursor), end: round3(sw.to) });
+    if (sw.to > cursor + frameTolerance || !covered.length) gaps.push({ start: round3(cursor), end: round3(sw.to) });
     if (gaps.length) {
       const avail = srcClips.map(c => `${c.timelineIn.toFixed(2)}–${clipEnd(c).toFixed(2)} s`).join(", ");
       const missing = gaps.map(g => `${g.start.toFixed(2)}–${g.end.toFixed(2)} s`).join(", ");
       throw new Error(`switches[${sw.index}]: camera ${sw.mediaId} has no synced footage for ${missing} (available on this timeline: ${avail || "none"}). Choose an angle that covers that stretch.`);
     }
+    // The camera can still start late, stop early or step between its synced parts by up to a frame, and that frame would
+    // be black. A shot from before the switch point stays up until the camera starts, or one from after it is back once the
+    // camera stops. With no such shot, as at a cut or an end of the video, one frame of another would flash there, so the
+    // camera's own footage fills it, up to a frame out of step.
+    const staysUp = (at: number, from: number, to: number) =>
+      program.clips.some(c => c.enabled !== false && c.timelineIn < from + EPS && clipEnd(c) > to - EPS) &&
+      !sorted.some(other => other !== sw && [other.from, other.to].some(edge => Math.abs(edge - at) <= frameTolerance));
+    const first = sliced[0]!, last = sliced.at(-1)!;
+    if (first.timelineIn > sw.from + EPS) {
+      if (staysUp(sw.from, sw.from - frameTolerance, first.timelineIn)) sw.from = first.timelineIn;
+      else first.timelineIn = sw.from;
+    }
+    sliced.forEach((piece, i) => {
+      const hole = (sliced[i + 1]?.timelineIn ?? sw.to) - clipEnd(piece);
+      if (hole > EPS && !piece.speedKeyframes?.length) piece.sourceOut += Math.max(0, Math.min(recorded - piece.sourceOut, hole * piece.speed));
+    });
+    const early = sw.to - clipEnd(last);
+    if (early > EPS && staysUp(sw.to, clipEnd(last), sw.to + frameTolerance)) sw.to = clipEnd(last);
+    else if (early > EPS && !last.speedKeyframes?.length) last.sourceIn = Math.max(0, last.sourceIn - early * last.speed);
     newClipsPerSwitch.push({ sw, clips: sliced });
   }
 
@@ -696,7 +833,16 @@ export function switchCameraOps(
       const cEnd = clipEnd(clip);
       if (cEnd <= sw.from + EPS || cStart >= sw.to - EPS) {
         nextClips.push(clip);
-      } else if (cStart >= sw.from - EPS && cEnd <= sw.to + EPS) {
+        continue;
+      }
+      const headGoes = cStart >= sw.from - EPS, tailGoes = cEnd <= sw.to + EPS;
+      // A fade stays where it is in the video, on the shot that now starts or ends there.
+      if (clip.kind === "media") for (const piece of incoming) {
+        const length = clipEnd(piece) - piece.timelineIn;
+        if (headGoes && Math.abs(piece.timelineIn - cStart) <= frameTolerance) piece.videoFadeIn = Math.min(clip.videoFadeIn, length);
+        if (tailGoes && Math.abs(clipEnd(piece) - cEnd) <= frameTolerance) piece.videoFadeOut = Math.min(clip.videoFadeOut, length);
+      }
+      if (headGoes && tailGoes) {
         touchedOriginalIds.add(clip.id);
       } else if (cStart < sw.from - EPS && cEnd > sw.to + EPS) {
         touchedOriginalIds.add(clip.id);
@@ -704,13 +850,12 @@ export function switchCameraOps(
         const [, right] = splitClip(midAndRight, sw.to, nextClipId(`${clip.id}_t`));
         nextClips.push(left, right);
       } else if (cStart < sw.from - EPS) {
+        // Cut here too as a split is, so no fade or transition of its own plays at the new join.
         touchedOriginalIds.add(clip.id);
-        nextClips.push(trimTail(clip, sw.from));
+        nextClips.push(splitClip(clip, sw.from, clip.id)[0]);
       } else {
         touchedOriginalIds.add(clip.id);
-        const trimmed = trimHead(clip, sw.to);
-        if (trimmed.kind === "media") delete trimmed.transitionIn;
-        nextClips.push(trimmed);
+        nextClips.push(splitClip(clip, sw.to, clip.id)[1]);
       }
     }
     nextClips.push(...incoming);
@@ -765,6 +910,40 @@ export function switchCameraOps(
     }
   }
 
+  const snapped = normalized.flatMap(sw => (["from", "to"] as const).flatMap((side): SnappedEdge[] => {
+    const asked = switches[sw.index]![side], placed = sw[side];
+    return Math.abs(placed - asked) > 1e-4 ? [{ index: sw.index, side, asked: round3(asked), placed: round3(placed) }] : [];
+  }));
+
+  // A row a camera, or one for each way it was framed or graded. A piece joined onto the clip before it plays as part of that one.
+  const rows = <T extends object>(leftOff: (piece: MediaClip, clip: Clip) => T | undefined) => {
+    const found: Array<{ mediaId: string; clipIds: string[] } & T> = [];
+    for (const piece of newClipsPerSwitch.flatMap(s => s.clips)) {
+      const clip = coalesced.find(c => c.timelineIn < piece.timelineIn + EPS && clipEnd(c) > piece.timelineIn + EPS) ?? piece;
+      const what = leftOff(piece, clip);
+      if (!what) continue;
+      const row = found.find(r => sameJson({ ...r, clipIds: [] }, { mediaId: piece.mediaId, clipIds: [], ...what }));
+      if (!row) found.push({ mediaId: piece.mediaId, clipIds: [clip.id], ...what });
+      else if (!row.clipIds.includes(clip.id)) row.clipIds.push(clip.id);
+    }
+    return found;
+  };
+  const framingLeftOff = rows((piece, clip) => {
+    const framing = framingOff.get(piece.id), later = piece.timelineIn - clip.timelineIn;
+    return framing && { framing: { ...framing, ...(framing.keyframes && { keyframes: framing.keyframes.map(k => ({ ...k, time: k.time + later })) }) } };
+  });
+  const colorLeftOff = rows(piece => {
+    // Its clip on Program that shares the most of this stretch, or else the nearest.
+    let nearest: MediaClip | undefined, least = Infinity;
+    for (const c of program.clips) {
+      if (c.kind !== "media" || c.enabled === false || c.mediaId !== piece.mediaId) continue;
+      const apart = Math.max(c.timelineIn, piece.timelineIn) - Math.min(clipEnd(c), clipEnd(piece));
+      if (apart < least) { nearest = c; least = apart; }
+    }
+    const effects = nearest ? colorOf(nearest) : [];
+    return effects.length && !sameJson(effects, colorOf(piece)) ? { effects } : undefined;
+  });
+
   return {
     ops,
     report: {
@@ -775,6 +954,8 @@ export function switchCameraOps(
       snapped,
       detachedAudio,
       hiddenAngleTracks,
+      ...(framingLeftOff.length && { framingLeftOff }),
+      ...(colorLeftOff.length && { colorLeftOff }),
     },
   };
 }

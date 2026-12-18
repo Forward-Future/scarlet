@@ -161,6 +161,20 @@ it("installs what a plan needs and signs in with one press, and says when Node.j
   expect(steps().at(-1)).toEqual({ event: "onboarding.progress", step: "needs_node" });
 });
 
+it("still says it is installing to an editor who looked at a project meanwhile, and then signs in once", async () => {
+  vi.spyOn(desktop, "hostStatus").mockResolvedValue(localHost([agent("claude", { installed: false })]));
+  let finish!: (result: "installed") => void;
+  const install = vi.spyOn(desktop, "agentInstall").mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  const login = vi.spyOn(desktop, "agentLoginStart").mockResolvedValue({ agent: "claude", state: "waiting" } as never);
+  await show();
+  await act(async () => button("Sign in with Claude")!.click());
+  await act(async () => root.render(null));
+  await show();
+  expect(button("Installing Claude Code…")?.disabled).toBe(true);
+  await act(async () => finish("installed"));
+  expect([install, login].map(call => call.mock.calls)).toEqual([[["claude"]], [["claude"]]]);
+});
+
 function googleLogin(installed = true, acceptsCode = true) {
   let hostReport!: (host: HostStatus) => void;
   vi.mocked(desktop.onHostStatus).mockImplementation(async on => { hostReport = on; return () => {}; });

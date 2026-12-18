@@ -1,15 +1,26 @@
 // @vitest-environment happy-dom
-import { act } from "react";
-import { createRoot } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { ScarletClient } from "@scarlet/shared";
+import { act, StrictMode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { api } from "../../lib/client";
-import { desktop } from "../../lib/desktop";
-import { invalidateStorageScan } from "../../lib/storage";
+import { desktop, type EngineStatus } from "../../lib/desktop";
+import { buildDb } from "../../lib/mock/fixtures";
+import * as realtime from "../../lib/realtime";
+import { clearLibraryOutcome, invalidateStorageScan } from "../../lib/storage";
+import { rememberProject } from "../../lib/updatePlace";
+import { useAuthStore } from "../../stores/auth";
+import { useHostsStore } from "../../stores/hosts";
 import { useProjectStore } from "../../stores/project";
+import { useUiStore } from "../../stores/ui";
+import { AppShell } from "./AppShell";
 import { StorageSettings } from "./StorageSettings";
+import { useTrash } from "./TrashView";
 
 afterEach(() => {
   invalidateStorageScan();
+  clearLibraryOutcome();
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -208,4 +219,263 @@ it("lets the editor empty Trash with active jobs after showing a warning", async
     await act(async () => root.unmount());
     container.remove();
   }
+});
+
+// The page as the editor has it: in the whole window, which draws it again when the engine comes back on a new address.
+// Drawn in strict mode as main.tsx does, which undoes a page's first effects and does them again.
+describe("in the window", () => {
+  const GB = 1024 ** 3;
+  const user = { id: "local", name: "You", createdAt: "2026-11-10" } as never;
+  const row = { busy: false, missingSource: false, segments: ["a.mp4"], deletedAt: null };
+  const trashed = { id: "prj_draft", name: "Old draft", deletedAt: "2026-12-01T10:00:00.000Z", purgeAt: "2026-12-31T10:00:00.000Z" };
+  const full = "Couldn’t finish copying your library: No space left on device (os error 28)";
+  let host: HTMLElement;
+  let root: Root;
+  let router: ReturnType<typeof createMemoryRouter>;
+  let port = 41000;
+  let engine: EngineStatus;
+  let tell: (status: EngineStatus) => void;
+
+  const settle = () => act(async () => { await new Promise(r => setTimeout(r, 0)); });
+  const go = async (path: string) => { await act(async () => { await router.navigate(path); }); await settle(); };
+  const buttons = (label: string) => [...host.querySelectorAll("button")].filter(b => b.textContent?.trim() === label);
+  const press = async (label: string) => { await act(async () => buttons(label).at(-1)!.click()); await settle(); };
+  const question = () => host.querySelector("dialog[open]");
+  /** What the page itself says was done or went wrong, apart from a question over it. */
+  const said = () => [...host.querySelectorAll('[role="alert"], [role="status"]')].filter(e => !e.closest("dialog")).map(e => e.textContent);
+  const cleanups = () => ["Clear all", "Clear cache", "Empty Trash"].flatMap(buttons).map(b => b.disabled);
+  /** The desktop starts the engine on a new address each time. The window shows only the startup screen until it answers. */
+  const start = () => { engine = { state: "ready", url: `http://127.0.0.1:${++port}`, token: `sct_${port}`, error: null } as EngineStatus; };
+  const engineBack = async () => {
+    let answer!: () => void;
+    vi.mocked(ScarletClient.prototype.me).mockReturnValueOnce(new Promise(resolve => { answer = () => resolve({ user }); }));
+    start();
+    await act(async () => tell(engine));
+    expect(host.querySelector('section[aria-label="Storage"]')).toBeNull();
+    await act(async () => answer());
+    await settle();
+    expect(host.querySelector('section[aria-label="Storage"]')).not.toBeNull();
+  };
+  /** Projects stays open under Settings, with its own list of the Trash. */
+  function Projects() {
+    return <output>{useTrash({ active: true }).items.map(p => p.name).join(", ")}</output>;
+  }
+  const opened = vi.fn();
+  function Project() {
+    opened();
+    return null;
+  }
+
+  beforeEach(async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    vi.spyOn(realtime, "startRealtime").mockReturnValue(() => {});
+    vi.spyOn(realtime, "reconnectRealtime").mockReturnValue(undefined);
+    vi.spyOn(desktop, "log").mockResolvedValue(undefined);
+    vi.spyOn(desktop, "onEngineStatus").mockImplementation(async listener => { tell = listener; return () => {}; });
+    vi.spyOn(desktop, "engineStatus").mockImplementation(async () => engine);
+    vi.spyOn(desktop, "info").mockResolvedValue({ version: "0.1.4", platform: "macos", arch: "aarch64", dataDir: "/lib", defaultDataDir: "/lib", customDataDir: false, logDir: "/logs" });
+    vi.spyOn(desktop, "measureProjectStorage").mockImplementation(async projects => Object.fromEntries(projects.map(p => [p.id, { bytes: GB, files: 1, estimated: false }])));
+    vi.spyOn(desktop, "pickFolder").mockResolvedValue("/Volumes/Drive");
+    vi.spyOn(desktop, "inspectLibraryTarget").mockResolvedValue({ kind: "empty", targetPath: "/Volumes/Drive/Scarlet Library", libraryBytes: 40 * GB, targetFreeBytes: 500 * GB, enoughSpace: true });
+    vi.spyOn(ScarletClient.prototype, "me").mockResolvedValue({ user });
+    vi.spyOn(ScarletClient.prototype, "projects").mockResolvedValue({ projects: [] });
+    vi.spyOn(ScarletClient.prototype, "settings").mockResolvedValue({ settings: buildDb().settings });
+    vi.spyOn(ScarletClient.prototype, "storage").mockResolvedValue({ projects: [
+      { ...row, id: "prj_interview", name: "Interview" }, { ...row, id: "prj_podcast", name: "Podcast" }, { ...row, ...trashed, segments: [] },
+    ] });
+    vi.spyOn(ScarletClient.prototype, "trash").mockResolvedValue({ projects: [{ ...trashed, updatedAt: trashed.deletedAt }] });
+    useHostsStore.setState({ load: async () => {} });
+    useAuthStore.setState({ status: "idle" });
+    start();
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    router = createMemoryRouter([{ element: <AppShell />, children: [
+      { path: "/", element: <Projects /> },
+      { path: "/settings", element: <StorageSettings /> },
+      { path: "/p/:id", element: <Project /> },
+    ] }], { initialEntries: ["/settings"] });
+    await act(async () => root.render(<StrictMode><RouterProvider router={router} /></StrictMode>));
+    await settle();
+  });
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
+  it("leaves the cleanups it asks for usable when a drive is too small, and locks them while a scan has failed", async () => {
+    vi.mocked(desktop.inspectLibraryTarget).mockResolvedValue({ kind: "empty", targetPath: "/Volumes/Drive/Scarlet Library", libraryBytes: 40 * GB, targetFreeBytes: 8 * GB, enoughSpace: false });
+    await press("Change folder…");
+    expect(said()).toEqual([expect.stringContaining("Pick a drive with more space or clear cached files first.")]);
+    expect(cleanups()).toEqual([false, false, false, false]);
+    // The sizes on screen can't be trusted when they couldn't be read again, whatever is said about a folder since.
+    vi.mocked(ScarletClient.prototype.storage).mockRejectedValueOnce(new Error("Couldn’t read the library."));
+    await press("Rescan");
+    expect(said()).toEqual(["Couldn’t read the library."]);
+    await press("Change folder…");
+    expect(said()).toEqual(["Couldn’t read the library.", expect.stringContaining("Pick a drive with more space")]);
+    expect(cleanups()).toEqual([true, true, true, true]);
+    await press("Rescan");
+    expect(said()).toEqual([]);
+    expect(cleanups()).toEqual([false, false, false, false]);
+  });
+
+  it("still says why the library couldn't move once the engine is back, until the editor leaves the page", async () => {
+    const change = vi.spyOn(desktop, "changeLibraryLocation");
+    // The copy fails: the desktop starts the engine again in the background and answers at once.
+    change.mockRejectedValueOnce(full);
+    await press("Change folder…");
+    await press("Move library");
+    expect(question()?.textContent).toContain(full);
+    await engineBack();
+    expect(question()).toBeNull();
+    expect(said()).toEqual([full]);
+    expect(cleanups()).toEqual([false, false, false, false]);
+    await press("Rescan");
+    expect(said()).toEqual([]);
+
+    // The copy opens and then can't be kept: the answer comes between the engine's two returns.
+    const kept = "Couldn’t finish the move. Your original library was kept: scarlet.db changed while it was being copied.";
+    let fail!: (reason: string) => void;
+    change.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    await press("Change folder…");
+    await press("Move library");
+    await engineBack();
+    await act(async () => fail(kept));
+    await engineBack();
+    expect(said()).toEqual([kept]);
+
+    await go("/");
+    await go("/settings");
+    expect(said()).toEqual([]);
+  });
+
+  it("says it only once, though the editor leaves while the sizes are still being read", async () => {
+    vi.spyOn(desktop, "changeLibraryLocation").mockRejectedValueOnce(full);
+    await press("Change folder…");
+    await press("Move library");
+    vi.mocked(ScarletClient.prototype.storage).mockReturnValue(new Promise(() => {}));
+    await engineBack();
+    expect(buttons("Scanning…")).toHaveLength(1);
+    expect(said()).toEqual([full]);
+    await go("/");
+    await go("/settings");
+    expect(said()).toEqual([]);
+  });
+
+  it("says the library moved, though the page was drawn again before the desktop answered", async () => {
+    let answer!: (path: string) => void;
+    vi.spyOn(desktop, "changeLibraryLocation")
+      .mockRejectedValueOnce(full)
+      .mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    await press("Change folder…");
+    await press("Move library");
+    // Tried again from the same question, before the engine was back.
+    await press("Move library");
+    await engineBack();
+    expect(said()).toEqual([]);
+    await act(async () => answer("/Volumes/Drive/Scarlet Library"));
+    await settle();
+    expect(said()).toEqual(["Library moved to /Volumes/Drive/Scarlet Library."]);
+    await press("Change folder…");
+    expect(said()).toEqual([]);
+  });
+
+  /** The editor was in a project, which Back and the next start open again. */
+  const inProject = async () => {
+    onTestFinished(() => {
+      rememberProject(null);
+      useUiStore.setState({ settingsReturnTo: null });
+      useProjectStore.setState({ current: null, status: "idle" });
+    });
+    rememberProject("prj_interview");
+    useUiStore.setState({ settingsReturnTo: "/p/prj_interview?t=12" });
+    await act(async () => useProjectStore.setState({ current: { id: "prj_interview", project: { id: "prj_interview" } } as never, status: "ready" }));
+  };
+  const remembered = () => [localStorage.getItem("scarlet.lastProject"), useUiStore.getState().settingsReturnTo, useProjectStore.getState().current?.id];
+
+  it.each(["switch", "reset", "move"])("goes back to the project the editor came from only if this library has it (%s)", async how => {
+    vi.spyOn(desktop, "changeLibraryLocation").mockResolvedValue("/Volumes/Drive/Scarlet Library");
+    if (how === "switch") vi.mocked(desktop.inspectLibraryTarget).mockResolvedValue({ kind: "existing_library", targetPath: "/Volumes/Drive/Scarlet Library", libraryBytes: 40 * GB, targetFreeBytes: 500 * GB, enoughSpace: true });
+    if (how === "reset") {
+      vi.mocked(desktop.info).mockResolvedValue({ version: "0.1.4", platform: "macos", arch: "aarch64", dataDir: "/Volumes/Drive/Scarlet Library", defaultDataDir: "/lib", customDataDir: true, logDir: "/logs" });
+      await go("/");
+      await go("/settings");
+    }
+    await inProject();
+    await press(how === "reset" ? "Use default" : "Change folder…");
+    await press(how === "reset" ? "Use default" : how === "switch" ? "Switch library" : "Move library");
+    expect(desktop.changeLibraryLocation).toHaveBeenCalledExactlyOnceWith(how === "reset" ? "/lib" : "/Volumes/Drive/Scarlet Library", how);
+    expect(remembered()).toEqual(how === "move" ? ["prj_interview", "/p/prj_interview?t=12", "prj_interview"] : [null, null, undefined]);
+  });
+
+  /** The library's drive goes away under the window, and the start screen is asked for the default library. */
+  const askForDefault = async (address: string) => {
+    await inProject();
+    await go(address);
+    // The router here keeps an address of its own. The place the editor was at is read from the window's.
+    window.history.replaceState(null, "", address);
+    onTestFinished(() => window.history.replaceState(null, "", "/"));
+    engine = { state: "error", url: null, error: "Custom library folder unavailable: /Volumes/Drive/Scarlet Library." } as EngineStatus;
+    await act(async () => tell(engine));
+    let desktopSays!: { done(path: string): void; failed(reason: string): void };
+    const change = vi.spyOn(desktop, "changeLibraryLocation").mockReturnValue(new Promise((done, failed) => { desktopSays = { done, failed }; }));
+    await press("Use default library");
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(change).toHaveBeenCalledExactlyOnceWith("", "reset");
+    opened.mockClear();
+    return desktopSays;
+  };
+  const engineReady = async () => {
+    start();
+    await act(async () => tell(engine));
+    await settle();
+  };
+
+  it.each([["a project", "/p/prj_interview?t=12", "/"], ["Settings", "/settings", "/settings"]])(
+    "leaves the old library's project behind when the start screen, shown over %s, goes back to the default one", async (_page, address, after) => {
+      const { done } = await askForDefault(address);
+      // The engine is back in the default library before the desktop says so.
+      await engineReady();
+      await act(async () => done("/lib"));
+      await settle();
+      expect([router.state.location.pathname, opened.mock.calls.length]).toEqual([after, 0]);
+      expect(remembered()).toEqual([null, null, undefined]);
+    });
+
+  it("comes back to the project when the default library couldn't be opened and the old one can be again", async () => {
+    const { failed } = await askForDefault("/p/prj_interview?t=12");
+    await act(async () => failed("Couldn’t open the default library folder: Permission denied (os error 13)"));
+    await engineReady();
+    expect(router.state.location.pathname + router.state.location.search).toBe("/p/prj_interview?t=12");
+    expect(opened).toHaveBeenCalled();
+    expect(remembered()).toEqual(["prj_interview", "/p/prj_interview?t=12", "prj_interview"]);
+  });
+
+  it("keeps a refusal in the question it answers", async () => {
+    vi.spyOn(desktop, "changeLibraryLocation").mockRejectedValue("Scarlet is working on an edit right now. Wait for it to finish before changing the library folder.");
+    await press("Change folder…");
+    await press("Move library");
+    expect(question()?.textContent).toContain("Scarlet is working on an edit right now.");
+    expect(said()).toEqual([]);
+    await press("Cancel");
+    expect(said()).toEqual([]);
+  });
+
+  it("empties the Trash in the Projects page under Settings too", async () => {
+    await go("/");
+    await go("/settings");
+    const listed = () => host.querySelector("output")?.textContent;
+    expect(listed()).toBe("Old draft");
+    vi.spyOn(ScarletClient.prototype, "cleanStorage").mockImplementation(async () => {
+      vi.mocked(ScarletClient.prototype.storage).mockResolvedValue({ projects: [] });
+      vi.mocked(ScarletClient.prototype.trash).mockResolvedValue({ projects: [] });
+      return { projects: 1 };
+    });
+    await press("Empty Trash");
+    await press("Delete permanently");
+    expect(said()).toEqual(["Trash emptied."]);
+    expect(listed()).toBe("");
+  });
 });

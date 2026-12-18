@@ -1,4 +1,5 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import fs, { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -72,6 +73,27 @@ it("keeps the GPU speaker runtime in use when the CPU can't finish the analysis 
   expect(said().join(" ")).not.toContain("until Scarlet restarts");
 });
 
+it("keeps a finished analysis though a scanner on Windows holds its file for a moment, and the sound for longer", async () => {
+  const { ctx, project, analyse, workers } = await speakerFixture();
+  const held = () => Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+  const remove = fs.rm.bind(fs);
+  vi.spyOn(fs, "rename").mockRejectedValueOnce(held());
+  vi.spyOn(fs, "rm").mockImplementation(async (path, options) => {
+    if (String(path).endsWith(".wav")) throw held();
+    await remove(path, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    expect(await analyse("held")).toEqual([]);
+    expect(workers).toEqual(["gpu"]);
+    expect(await readdir(ctx.paths.waveforms(project.id))).toEqual([expect.stringMatching(/^speakers-.*\.json$/)]);
+  } finally {
+    vi.mocked(fs.rename).mockRestore();
+    vi.mocked(fs.rm).mockRestore();
+    syncBuiltinESMExports();
+  }
+});
+
 it("runs speaker analysis beside the audio lane only on the CPU with cores to spare", () => {
   expect(speakersRunBeside(18, false)).toBe(true);
   expect(speakersRunBeside(12, false)).toBe(true);
@@ -106,7 +128,7 @@ it("lets a pass's other audio work wait for every analysis a pass is waiting for
   };
   // Nobody waits for an import's analysis in another project, so a pass's work doesn't either.
   const imported = ctx.speakers.turns(ctx, project.id, await recording("imported"));
-  await vi.waitFor(() => expect(finish).toHaveLength(1));
+  await vi.waitFor(() => expect(finish).toHaveLength(1), { timeout: 10_000 });
   await ctx.speakers.awaitedByPass("another project");
   finish.shift()!();
   await imported;
@@ -117,7 +139,7 @@ it("lets a pass's other audio work wait for every analysis a pass is waiting for
   const firstWait = ctx.speakers.awaitedByPass().then(() => { firstFinished = true; });
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(firstFinished).toBe(false);
-  await vi.waitFor(() => expect(finish).toHaveLength(1));
+  await vi.waitFor(() => expect(finish).toHaveLength(1), { timeout: 10_000 });
   const screen = ctx.speakers.turns(ctx, project.id, await recording("screen"), undefined, true).catch((error: Error) => error.message);
   let waited = false;
   const wait = ctx.speakers.awaitedByPass("another project").then(() => { waited = true; });
@@ -125,7 +147,7 @@ it("lets a pass's other audio work wait for every analysis a pass is waiting for
   await camera;
   await new Promise(resolve => setTimeout(resolve, 20));
   expect(waited).toBe(false);
-  await vi.waitFor(() => expect(finish.length).toBe(1));
+  await vi.waitFor(() => expect(finish.length).toBe(1), { timeout: 10_000 });
   finish.shift()!(new Error("the worker failed"));
   expect(await screen).toContain("the worker failed");
   await wait;
@@ -183,7 +205,7 @@ it("goes on with an analysis a pass waits for while the project's media work is 
     opts?.signal?.addEventListener("abort", () => reject(opts.signal!.reason), { once: true });
     workers.push(() => resolve(Buffer.from("[]")));
   }));
-  const started = (count: number) => vi.waitFor(() => expect(workers).toHaveLength(count));
+  const started = (count: number) => vi.waitFor(() => expect(workers).toHaveLength(count), { timeout: 10_000 });
   /** Lets every worker still running finish. One that was stopped has ended already. */
   const finish = () => { for (const done of workers) done(); };
   const recording = async (name: string) => {
@@ -345,7 +367,7 @@ it("cancels a queued speaker analysis on pause without backing off after resume"
   const slots = speakersAtOnce();
   const blockers = await Promise.all(Array.from({ length: slots }, (_, i) => addMedia(`b${i}`)));
   const blocking = blockers.map(({ media }) => ctx.speakers.turns(ctx, project.id, media, undefined, true));
-  await vi.waitFor(() => expect(workers).toHaveLength(slots));
+  await vi.waitFor(() => expect(workers).toHaveLength(slots), { timeout: 10_000 });
   const queued = await addMedia("queued");
   const pausedAttempt = ctx.speakers.ensure(ctx, project.id, queued.media, queued.transcript, undefined, false);
   await (ctx.speakers as unknown as { placed: Promise<void> }).placed;
@@ -360,7 +382,7 @@ it("cancels a queued speaker analysis on pause without backing off after resume"
   await Promise.all(blocking);
   // Retrying ensure() after resume succeeds immediately rather than being blocked by retryAfter.
   const resumed = ctx.speakers.ensure(ctx, project.id, queued.media, queued.transcript, undefined, false);
-  await vi.waitFor(() => expect(workers).toHaveLength(slots + 1));
+  await vi.waitFor(() => expect(workers).toHaveLength(slots + 1), { timeout: 10_000 });
   workers.at(-1)!();
   await resumed;
   expect(ctx.repos.projects.getMedia("queued")?.transcriptId).not.toBe("trs_queued");

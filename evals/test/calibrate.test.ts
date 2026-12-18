@@ -1,5 +1,15 @@
-import { describe, expect, it } from "vitest";
-import { anchorWord, clockOf, endBetweenWords, playedAround, publishedAt, scoreAnswers, type Spot } from "../src/calibrate.ts";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { anchorWord, buildSheet, clockOf, endBetweenWords, playedAround, publishedAt, scoreAnswers, type Spot } from "../src/calibrate.ts";
+import { evidencePath, timelinePath } from "../src/case.ts";
+import { cutDetail } from "../src/cutDetail.ts";
+import { caseDir, readJson, writeJson } from "../src/paths.ts";
+import { RUBRIC, type Score } from "../src/score.ts";
+import { mistakes } from "../src/scorecard.ts";
+import { cut, media, recording } from "./fixtures.ts";
 
 describe("calibrate", () => {
   it("finds what a cut plays either side of a source second, across its joins", () => {
@@ -36,5 +46,35 @@ describe("calibrate", () => {
     expect(clockOf(scarlet, 5.5)).toBeCloseTo(4.4, 6);
     expect(endBetweenWords([{ start: 1, end: 3.5 }], words)).toEqual([{ start: 1, end: 3.88 }]);
     expect(endBetweenWords([{ start: 1, end: 3.9 }], words)).toEqual([{ start: 1, end: 3.9 }]);
+  });
+
+  it("asks about the lines the scorecard counts as cut, not one that still plays from its other take", () => {
+    const root = mkdtempSync(join(tmpdir(), "listening-sheet-"));
+    vi.stubEnv("SCARLET_EVAL_DATA", root);
+    try {
+      const said: Array<[number, string]> = [[0.5, "Good morning and thanks for joining us."], [4, "The garden needs water every single day."],
+        [8, "The garden needs water every single day."], [12, "Plant the seeds in early spring."], [16, "Never prune them in winter though."], [20, "See you all again next week."]];
+      const evidence = recording("mic", 24, said.flatMap(([at, line]) => line.split(" ").map((w, i): [string, number, number] => [w, at + i * 0.4, at + i * 0.4 + 0.35])));
+      // Scarlet kept the first saying of the garden line and the editor the second. Scarlet also cut a line said once.
+      const scarlet = [{ start: 0, end: 7.5 }, { start: 11.5, end: 15.5 }, { start: 19.5, end: 24 }], editor = [{ start: 0, end: 3.5 }, { start: 7.5, end: 24 }];
+      const dir = caseDir("garden"), source = cut("source", "mic", [[0, 24]]);
+      writeJson(join(dir, "case.json"), { schema: 1, id: "garden", suite: "regression", createdAt: "", projectId: source.projectId, fps: 30, sourceVersion: "source",
+        media: [media("mic", 24)], dialogueMedia: ["mic"], request: { instruction: "", skillIds: [], skillNames: [] },
+        reference: { label: "published", published: { rate: 1, finishedWords: 1, matchedWords: 1, addedPassages: 0, addedSeconds: 0, reordered: 0, kept: { mic: editor }, played: [], pieces: [] } } });
+      writeJson(timelinePath(dir, "source"), source);
+      writeJson(evidencePath(dir, "mic"), evidence);
+      mkdirSync(join(root, "media"));
+      execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=duration=24", "-c:a", "aac", join(root, "media", "mic.mp4")]);
+      const left = { seconds: 16, kept: { mic: scarlet }, edges: { total: 4, unknown: 0, clippedOnSound: 0 }, detail: cutDetail(evidence.words!, [{ start: 0, end: 24 }], scarlet, editor) };
+      const score = { rubric: RUBRIC, trace: { state: "done" }, versions: { source: "source" }, playable: { automatic: left, recommended: left } } as unknown as Score;
+      writeJson(join(root, "results", "garden", "evaluation.json"), { caseId: "garden", taskId: "task", score });
+      buildSheet([join(root, "results")], join(root, "sheet"), { roots: [root], perVideo: 5, seed: 1 });
+      const asked = readJson<Spot[]>(join(root, "sheet", "spots.json")).filter(s => s.kind === "wrong");
+      expect(asked.map(s => s.text)).toEqual(["Never prune them in winter though."]);
+      expect(asked).toHaveLength(mistakes(score)!.wronglyCut);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

@@ -1,7 +1,7 @@
 import { PageCovered } from "../../lib/pageVisibility";
 import { Fragment, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { mediaPlaying } from "../../lib/hotkeys";
+import { isComposing, mediaPlaying } from "../../lib/hotkeys";
 import { Icon } from "./primitives";
 
 /**
@@ -125,7 +125,7 @@ export function PreferenceSelect<const T extends string | number>({ id, label, o
   const shownIcon = valueIcon !== undefined ? valueIcon : current?.icon;
   const triggerClass = [compact ? "preference-select compact" : "preference-select", className].filter(Boolean).join(" ");
   function onKeyDown(e: KeyboardEvent) {
-    if (e.defaultPrevented || e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.defaultPrevented || isComposing(e) || e.metaKey || e.ctrlKey || e.altKey) return;
     if (searchable && (e.key === " " || e.key === "Home" || e.key === "End")) return;
     // While something plays, Space pauses it, as it does from any button that keeps focus.
     if (e.key === " " && !open && mediaPlaying()) return;

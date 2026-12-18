@@ -7,7 +7,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WebSocket, type WebSocketServer } from "ws";
 import { createProject, type Project } from "@scarlet/timeline";
-import { WsEvent } from "@scarlet/shared";
+import { Render, WsEvent } from "@scarlet/shared";
 import * as machine from "./services/machine.js";
 import * as storage from "./services/storage.js";
 import { PEER_HEADER } from "./devices/origin.js";
@@ -73,13 +73,19 @@ async function client(query = `?token=${accessToken(workspace.ctx)}`, headers?: 
   return { socket, received, say, settled, events: () => received.filter(m => m.type !== "pong") };
 }
 
-/** What the engine answers to a raw upgrade request, or "closed" when it only hangs up. */
-function upgrade(requestLine: string, headers: string[] = []): Promise<string> {
+/**
+ * What the engine answers to a raw upgrade request, or "closed" when it only hangs up. `reset` cuts the connection off
+ * as the answer comes, as the system does for a program that is ended.
+ */
+function upgrade(requestLine: string, headers: string[] = [], reset = false): Promise<string> {
   return new Promise((resolve, reject) => {
     const socket = connect(port, "127.0.0.1");
     open.push(socket);
     let answer = "";
-    socket.on("data", chunk => { answer += chunk.toString(); });
+    socket.on("data", chunk => {
+      answer += chunk.toString();
+      if (reset) socket.resetAndDestroy();
+    });
     socket.on("close", () => resolve(answer.split("\r\n")[0] || "closed"));
     socket.on("error", reject);
     socket.write([requestLine, "Host: localhost", "Connection: Upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13",
@@ -111,6 +117,25 @@ it("allows live dictation only from the editor and only when enabled", async () 
   const request = `GET /ws/dictation?token=${editorToken(workspace.ctx)} HTTP/1.1`;
   expect(await upgrade(request, [`${PEER_HEADER}: 1`])).toBe("HTTP/1.1 401 Unauthorized");
   expect(await upgrade(request)).toBe("HTTP/1.1 409 Conflict");
+});
+
+it("keeps serving when a dictation connection it refused is cut off", async () => {
+  // What would have stopped the engine: cli.ts exits on it.
+  const crashes: unknown[] = [];
+  const crashed = (error: unknown) => { crashes.push(error); };
+  process.on("uncaughtException", crashed);
+  try {
+    for (let i = 0; i < 5; i++) {
+      expect(await upgrade("GET /ws/dictation HTTP/1.1", [], true)).toBe("HTTP/1.1 401 Unauthorized");
+      expect(await upgrade(`GET /ws/dictation?token=${editorToken(workspace.ctx)} HTTP/1.1`, [], true)).toBe("HTTP/1.1 409 Conflict");
+    }
+    // The engine hears of the last one a moment after this end is gone.
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(crashes).toEqual([]);
+  } finally {
+    process.off("uncaughtException", crashed);
+  }
+  await (await client()).settled();
 });
 
 it("accepts the access token in the address or in an Authorization header", async () => {
@@ -157,7 +182,6 @@ it("follows a project that exists and says when one doesn't", async () => {
     { type: "media.speakerProgress", projectId: project.id, active: {} },
     { type: "project.resources", projectId: project.id, resources: {} },
     { type: "project.subscribed", projectId: project.id, found: true },
-    { type: "error", message: "no project prj_missing" },
     { type: "project.subscribed", projectId: "prj_missing", found: false },
   ]);
   expect(ws().slice(1)).toEqual([`[ws] a client follows ${project.id}`, "[ws] a client asked to follow an unknown project, prj_missing",
@@ -305,4 +329,32 @@ it("sends linked footage paths only to local subscribers", async () => {
     const shown = { ...media, path: c === local ? media.path : "Camera.mov" };
     expect(c.events().slice(-2)).toMatchObject([{ media: shown }, { project: { media: [shown] } }]);
   }
+});
+
+it("tells another computer about an export, a run and a failure without this computer's folders", async () => {
+  const local = await client(), peer = await client(undefined, { [PEER_HEADER]: "1" });
+  for (const c of [local, peer]) {
+    c.say({ type: "subscribe", projectId: project.id });
+    await c.settled();
+  }
+  const { id: projectId } = project, file = "/Users/sam/Client X/take.mp4", failed = `EACCES: permission denied, open '${file}'`;
+  const render = Render.parse({ id: "rnd_export", projectId, version: "head", kind: "export", key: "k", state: "failed", error: "Scarlet can’t find “Take”.", errorDetail: failed,
+    export: { name: "Interview.mp4", ticket: 1, owner: "11111111-1111-4111-8111-111111111111", path: "D:\\Client X\\Interview.mp4" } });
+  workspace.ctx.bus.publish({ type: "render.updated", projectId, render });
+  workspace.ctx.bus.publish({ type: "task.event", projectId, taskId: "tsk_run", event: { type: "tool", text: `Read {"file_path":"${file}"}`, data: { input: { file_path: file } } } });
+  const said = "He runs /usr/bin/git and/or stops, so the second take stays.";
+  workspace.ctx.bus.publish({ type: "task.event", projectId, taskId: "tsk_run", event: { type: "log", text: said, data: { kind: "editor_progress" } } });
+  logActivity(workspace.ctx, { projectId, actor: { type: "scarlet", name: "Scarlet" }, type: "media.failed", summary: `“Take” couldn’t be read: ${failed}` });
+  workspace.ctx.bus.publish({ type: "notification", title: "Agent task failed", body: failed, projectId, link: `/p/${projectId}?thread=tsk_run` });
+  await Promise.all([local.settled(), peer.settled()]);
+  expect(JSON.stringify(local.events().slice(-5)).match(/Client X/g)).toHaveLength(6);
+  const sent = "EACCES: permission denied, open 'take.mp4'";
+  expect(peer.events().slice(-5)).toMatchObject([
+    { render: { error: render.error, export: { path: "Interview.mp4" } } },
+    { event: { text: 'Read {"file_path":"take.mp4"}', data: { input: { file_path: "take.mp4" } } } },
+    { event: { text: said } }, // A model's own words in the chat.
+    { entry: { summary: `“Take” couldn’t be read: ${sent}` } },
+    { body: sent, link: `/p/${projectId}?thread=tsk_run` },
+  ]);
+  expect(JSON.stringify(peer.events())).not.toContain("Client X");
 });

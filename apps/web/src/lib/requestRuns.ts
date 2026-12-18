@@ -60,6 +60,14 @@ export function requestRoots(tasks: readonly Task[]) {
  * editor answered its question or Scarlet reopened, has its place in the conversation and keeps it.
  */
 export const waitingToStart = (task: Task) => task.state === "queued" && !task.startedAt;
+/** How long a request nothing holds back reads "Starting…" before it says it waits for an agent to be free. */
+export const STARTING_MS = 15_000;
+/**
+ * Until when a request that lost its connection says so: while it waits to try again, and as long as a free agent may
+ * take to pick it up. The engine keeps the time on it until then, so after that it only waits its turn.
+ */
+export const reconnectingUntil = (task: Task) => Date.parse(task.retryAfter ?? "") + STARTING_MS;
+
 /** The notes without what those requests said: a revision's words are saved as a note, which would stay as a message with nothing under it. */
 export function notesStillAsked<N extends { id: string }>(notes: N[], tasks: readonly Task[]): N[] {
   const again = laterAttempts(tasks);

@@ -14,7 +14,9 @@ import type { Ctx } from "../context.js";
 import { pictureGrid, pictureReader, r3, readingFrameSize, readingIdentity, withFrames, type ReadingTurn, type VideoMedia } from "./pictureReading.js";
 
 /** Bump when the reading changes: the sampling, the grid or how changes become areas. Kept readings are read again. */
-const MOTION_VERSION = 2;
+const MOTION_VERSION = 3;
+/** The version before missed a change in the first quarter second of a minute and nothing else, so what it read still answers. */
+const OLDER_VERSION = 2;
 /** Seconds of a recording read and kept together. */
 const MOTION_WINDOW = 60;
 /** Frames a second compared: a pointer or a scroll moves between two of them. */
@@ -97,9 +99,10 @@ export function changedAreas(changed: Uint8Array, cols = COLS, rows = ROWS): Mot
     .map(({ box, cells }) => [...box.map(r3), r3(cells / (cols * rows))] as MotionSecond["areas"][number]);
 }
 
-function identity(media: MediaAsset) {
-  return readingIdentity(MOTION_VERSION, media, MOTION_FPS, MOTION_SIDE, COLS, ROWS, CHANGED, MOTION_WINDOW);
+function identity(media: MediaAsset, version = MOTION_VERSION) {
+  return readingIdentity(version, media, MOTION_FPS, MOTION_SIDE, COLS, ROWS, CHANGED, MOTION_WINDOW);
 }
+const olderIdentity = (media: MediaAsset) => identity(media, OLDER_VERSION);
 
 const bitsDiffer = (a: Uint8Array, b: Uint8Array) => { let n = 0; for (let i = 0; i < a.length; i++) { let x = a[i]! ^ b[i]!; while (x) { n += x & 1; x >>= 1; } } return n; };
 
@@ -110,7 +113,9 @@ async function readWindow(ctx: Ctx, media: VideoMedia, file: string, { start, en
   let last: Float32Array | undefined;
   const detail: DetailFrame[] = [];
   let detailKept: Uint8Array | undefined, detailSecond = -Infinity;
-  await withFrames(ctx, media, file, "screen-motion", { start, end, fps: MOTION_FPS, width, height, signal, fromCopy: true, background: unasked, turn }, (at, rgb) => {
+  // One frame more than the window, to compare its last with: the next window's first has none before it.
+  const to = Math.min(media.duration ?? end, end + 1 / MOTION_FPS);
+  await withFrames(ctx, media, file, "screen-motion", { start, end: to, fps: MOTION_FPS, width, height, signal, fromCopy: true, background: unasked, turn }, (at, rgb) => {
     // Every pixel: a pointer-sized change has to register.
     const now = pictureGrid(rgb, width, height, COLS, ROWS, 1);
     if (last) {
@@ -121,7 +126,7 @@ async function readWindow(ctx: Ctx, media: VideoMedia, file: string, { start, en
     }
     last = now;
     // Once a second, the first frame of it: kept when it differs from the detail kept last.
-    if (Math.floor(at + 1e-6) > detailSecond) {
+    if (at < end && Math.floor(at + 1e-6) > detailSecond) {
       detailSecond = Math.floor(at + 1e-6);
       const cells = detailCells(rgb, width, height);
       if (!detailKept || bitsDiffer(cells, detailKept) >= DETAIL_CHANGED * COLS * ROWS) {
@@ -134,7 +139,7 @@ async function readWindow(ctx: Ctx, media: VideoMedia, file: string, { start, en
   return { seconds: [...seconds].sort((a, b) => a[0] - b[0]).map(([at, cells]) => ({ at, areas: changedAreas(cells) })), detail };
 }
 
-const reading = pictureReader<MotionWindow>({ name: "screen-motion", window: MOTION_WINDOW, identity, read: readWindow });
+const reading = pictureReader<MotionWindow>({ name: "screen-motion", window: MOTION_WINDOW, identity, olderIdentity, read: readWindow });
 
 export interface ScreenMotionResult {
   mediaId: string;

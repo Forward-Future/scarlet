@@ -68,6 +68,13 @@ function queueDecisionPlayback(ctx: Ctx, change: Change, review: CutReview, inde
   return requestCutPlaybackFile(ctx, project, after.version, range, owner);
 }
 
+/**
+ * Runs `fn`, which can queue the media of a call, with that media's source files looked up first (`withSources`): one on
+ * a drive that's asleep would hold the engine. A call plays the proposal, or its own cut on the video as it is now.
+ */
+export const withCallSources = <T>(ctx: Ctx, change: Change, fn: () => T) =>
+  ctx.renders.withSources(change.projectId, ["head", change.toVersion], fn);
+
 /** Hold `owner`'s claim on a queued file until it is ready, then let it go: the finished file stays for the player. */
 function releaseWhenReady(ctx: Ctx, change: Change, render: Render, owner: string, done?: () => void) {
   if (render.state === "done") {
@@ -113,10 +120,11 @@ const nextCalls = new WeakMap<Ctx, Map<string, { index: number; renderId: string
  */
 export function prepareNextDecision(ctx: Ctx, changeId: string, decided?: number) {
   ctx.db.afterCommit(() => {
-    const projectId = ctx.repos.changes.get(changeId)?.projectId;
-    if (!projectId) return;
+    const pass = ctx.repos.changes.get(changeId);
+    if (!pass) return;
+    const { projectId } = pass;
     // After the decision's own answer has gone out: the editor waits on that, not on this.
-    void ctx.track(new Promise<void>(resolve => setImmediate(resolve)).then(() => ctx.db.transaction(() => {
+    void ctx.track(new Promise<void>(resolve => setImmediate(resolve)).then(() => withCallSources(ctx, pass, ctx.db.transaction(() => {
       const byPass = nextCalls.get(ctx) ?? new Map<string, { index: number; renderId: string; owner: string }>();
       nextCalls.set(ctx, byPass);
       const change = ctx.repos.changes.get(changeId);
@@ -145,7 +153,7 @@ export function prepareNextDecision(ctx: Ctx, changeId: string, decided?: number
       byPass.set(changeId, entry);
       ctx.db.afterCommit(() => ctx.log(`[review] next_call change=${logId(changeId)} project=${logId(projectId)} cut=${index} render=${logId(render.id)} state=${render.state}`));
       releaseWhenReady(ctx, change, render, owner, () => { if (byPass.get(changeId) === entry) byPass.delete(changeId); });
-    }, "immediate")()), projectId).catch(error => ctx.log(`[review] Could not prepare the next call of ${changeId}: ${errorMessage(error)}`));
+    }, "immediate"))), projectId).catch(error => ctx.log(`[review] Could not prepare the next call of ${changeId}: ${errorMessage(error)}`));
   });
 }
 
@@ -516,11 +524,14 @@ export function recheckApprovedCut(
     summary: former?.summary ?? proposed?.summary,
     reason: former?.reason ?? proposed?.reason ?? "No note was saved for this cut." }];
   const checked = { ...change, cutChoices: choices.filter(c => c.index !== index), cutAssessments: assessments.sort((a, b) => a.index - b.index) };
+  // What the recheck saves is the editor's call again only if this one was.
+  const call = choices.find(c => c.index === index);
   const prior = change.taskId ? ctx.repos.tasks.get(change.taskId) : undefined;
   const task = createTask(ctx, { projectId: project.id, kind: "revise", agent: prior?.agent ?? ctx.settings().defaultAgent,
     model: prior?.model, effort: prior?.effort, serviceTier: prior?.serviceTier, createdBy: { type: "scarlet", name: "Scarlet" },
     context: { changeId: change.id, threadId: threadOfChange(ctx, change), cutIndex: index, version: head, time: range?.start, end: range?.end,
-      noteIds: change.noteIds, message: "Recheck this cut" }, cutConflict: { version: head, range, approved: true },
+      noteIds: change.noteIds, message: "Recheck this cut" },
+    cutConflict: { version: head, range, approved: true, ...(!call && { unasked: true as const }), ...(call?.automatic && { automatic: true as const }) },
     instruction: `The editor approved this cut. The passage changed before it could apply. Recheck the current footage and preserve the intended edit. ${reason}` +
       cutRevisionReference(change, { cutIndex: index, time: removed.start, end: removed.end, clipIds: [] }) });
   ctx.db.afterCommit(() => ctx.log(`[review] ${change.id}: approved cut ${index} moved on ${head} before it could apply, so ${task.id} rechecks it: ${clip(reason)}`));

@@ -11,7 +11,7 @@ it("keeps the export canvas when the source changes dimensions halfway through a
   try {
     const ffmpeg = resolveFfmpeg(), fps = 5;
     const picture = async (size: string) => (await runCapture(ffmpeg, ["-v", "error", "-f", "lavfi", "-i",
-      `testsrc2=s=${size}:r=${fps}:d=1`, "-c:v", "libx264", "-bf", "0", "-threads", "1", "-f", "h264", "pipe:1"])).stdout;
+      `testsrc2=s=${size}:r=${fps}:d=1,setparams=range=tv:colorspace=bt709`, "-c:v", "libx264", "-bf", "0", "-threads", "1", "-f", "h264", "pipe:1"])).stdout;
     const source = join(dir, "changing.mp4");
     await runCapture(ffmpeg, ["-v", "error", "-r", String(fps), "-f", "h264", "-i", "pipe:0", "-c:v", "copy", source],
       { stdin: Buffer.concat([await picture("320x180"), await picture("256x144")]) });

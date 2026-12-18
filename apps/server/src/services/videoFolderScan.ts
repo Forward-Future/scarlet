@@ -6,6 +6,7 @@ const IGNORED_DIRS = new Set([
   "__macosx",
   "$recycle.bin",
   "system volume information",
+  "lost+found",
   "node_modules",
   ".git",
   ".trash",
@@ -43,10 +44,20 @@ export function samePathKey(p: string, platform: NodeJS.Platform = process.platf
   return platform === "darwin" || platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
+/**
+ * One spelling of a path, only to compare it with another. On an exFAT or FAT drive macOS lists a name with its accents
+ * apart, and gives the real path of the same file with them joined. Elsewhere those are two names. macOS also has a second
+ * path for everything on its data volume, and a real path can be either one.
+ */
+export function oneSpelling(path: string): string {
+  return process.platform === "darwin" ? path.normalize("NFC").replace(/^\/System\/Volumes\/Data(?=\/)/, "") : path;
+}
+
 /** Enabling a parent folder must not include Scarlet’s private library through a directory or file link.
  * A folder explicitly chosen inside the library remains available. All paths are canonical. */
 export function insidePrivateLibrary(root: string, library: string, candidate: string): boolean {
-  return isInsideDir(library, candidate) && !isInsideDir(library, root);
+  const inLibrary = (path: string) => isInsideDir(oneSpelling(library), oneSpelling(path));
+  return inLibrary(candidate) && !inLibrary(root);
 }
 
 interface FolderFile {
@@ -59,23 +70,24 @@ interface FolderFile {
  * Walk one enabled folder, yielding its files before its subfolders. The picker
  * stops after enough videos, while transfer matching also needs audio and images.
  * Keep the entry name for display even when it links to a differently named file.
+ * `onError` also says whether it was something inside the folder rather than the folder itself.
  */
-export function scanVideoFolder(root: string, library: string, signal?: AbortSignal, onError?: (error: unknown) => void): AsyncGenerator<FolderFile> {
+export function scanVideoFolder(root: string, library: string, signal?: AbortSignal, onError?: (error: unknown, inside: boolean) => void): AsyncGenerator<FolderFile> {
   const visited = new Set<string>();
   const allowed = (path: string) => isInsideDir(root, path) && !insidePrivateLibrary(root, library, path);
-  const skipped = (error: unknown) => { onError?.(error); return null; };
+  const skipped = (inside: boolean) => (error: unknown) => { onError?.(error, inside); return null; };
   let scanned = 0;
 
   async function* walk(dir: string, depth: number): AsyncGenerator<FolderFile> {
     signal?.throwIfAborted();
     if (depth > MAX_DEPTH || scanned >= MAX_ENTRIES_PER_FOLDER) return;
-    const current = await realpath(dir).catch(skipped);
+    const current = await realpath(dir).catch(skipped(depth > 0));
     if (!current || !allowed(current)) return;
     const key = samePathKey(current);
     if (visited.has(key)) return;
     visited.add(key);
 
-    const entries = await readdir(current, { withFileTypes: true }).catch(skipped);
+    const entries = await readdir(current, { withFileTypes: true }).catch(skipped(depth > 0));
     if (!entries) return;
     const subdirs: string[] = [];
     for (const entry of entries) {
@@ -85,11 +97,11 @@ export function scanVideoFolder(root: string, library: string, signal?: AbortSig
       if (entry.name.startsWith(".")) continue;
       const full = join(current, entry.name);
       const linked = entry.isSymbolicLink();
-      const target = linked ? await realpath(full).catch(skipped) : full;
+      const target = linked ? await realpath(full).catch(skipped(true)) : full;
       if (!target || (linked && !allowed(target))) continue;
 
       // Ordinary directories need no stat. Resolve links before deciding whether to descend.
-      const info = linked || entry.isFile() ? await stat(target).catch(skipped) : null;
+      const info = linked || entry.isFile() ? await stat(target).catch(skipped(true)) : null;
       if (entry.isDirectory() || (linked && info?.isDirectory())) {
         if (visibleVideoDirectory(entry.name)) subdirs.push(target);
       } else if (info?.isFile()) {

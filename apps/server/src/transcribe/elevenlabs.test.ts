@@ -137,6 +137,16 @@ describe("ElevenLabs transcription", () => {
     ]);
   });
 
+  it("saves the language by the two-letter code the local tools know it by, where it has one", async () => {
+    vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_src, out) => wav(out));
+    const saved: Record<string, string | undefined> = {};
+    for (const code of ["deu", "jpn", "spa", "fil"]) {
+      endpoint({ language_code: code, language_probability: 1, text: "", words: [] });
+      saved[code] = (await provider().transcribe({ path: "interview.mp4", tmpDir: dir })).language;
+    }
+    expect(saved).toEqual({ deu: "de", jpn: "ja", spa: "es", fil: "fil" });
+  });
+
   it("keeps sound tags and ignores returned speaker information when labeling is off", async () => {
     const requests = endpoint({
       language_code: "eng", language_probability: 1, text: "Hello. (laughs) Hi.",
@@ -386,7 +396,7 @@ describe("ElevenLabs transcription", () => {
     expect(ctx.repos.projects.getMedia(asset.id)?.transcriptId).toBeTruthy();
     expect(ctx.repos.projects.getMedia(queued.id)?.transcriptId).toBeTruthy();
     expect(upload).toHaveBeenCalledTimes(2);
-  }, 30_000);
+  });
 
   it("holds a delayed import for explicit Retry when its authorized workspace changes during preparation", async () => {
     const { ctx, credential } = await configuredRecording();
@@ -421,7 +431,7 @@ describe("ElevenLabs transcription", () => {
     await startTranscription(ctx, project.id, queued).done;
     expect(upload).toHaveBeenCalledOnce();
     expect(ctx.repos.projects.getMedia(queued.id)?.transcriptId).toBeTruthy();
-  }, 30_000);
+  });
 
   it.each(["pause", "lost worker", "cancellation"])("waits for the editor after a %s between upload and the first saved result", async stop => {
     const { ctx, project, asset } = await batchRecording();

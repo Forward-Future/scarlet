@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { ATTEMPT_HEADER, TASK_HEADER, type WsEvent } from "@scarlet/shared";
-import { applyOps, createProject, timelineFromKeepRanges, type Change, type Project, type Timeline } from "@scarlet/timeline";
+import { applyOps, createProject, makeMediaClip, makeTrack, timelineFromKeepRanges, type Change, type Project, type Timeline } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { MAX_SPAWNED_VERSIONS } from "../services/branches.js";
@@ -48,6 +48,23 @@ function twoVersions() {
     { parent: first.version, changeId: "chg_pass", description: "Trimmed a pause" });
   ctx.repos.projects.update(project.id, { head: cut.version });
   return { first, cut };
+}
+
+/** The camera take covered by back-to-back B-roll, each shot its own edit. The edits column lists them as one row. */
+function brollSection(count: number) {
+  const { ctx } = workspace;
+  ctx.repos.projects.putMedia(project.id, { id: "street", name: "street.mov", kind: "video", path: "street.mov", duration: 60 }, "ready");
+  const first = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 60 }]), { parent: null });
+  const shots = Array.from({ length: count }, (_, i) => ({ label: `Street ${i + 1}`, range: { start: i, end: i + 1 } }));
+  const ops = [{ op: "addTrack" as const, track: makeTrack("video", "B-roll", "broll") },
+    ...shots.map(({ range }, i) => ({ op: "addClip" as const, trackId: "broll", clip: makeMediaClip("street", 0, 1, range.start, { id: `shot_${i}` }) }))];
+  const covered = storeVersion(ctx, project.id, applyOps(first, ops), { parent: first.version, changeId: "chg_broll" });
+  const at = new Date().toISOString();
+  ctx.repos.changes.put({ id: "chg_broll", projectId: project.id, description: "Covered the talk with B-roll", author: { type: "agent", id: "codex", name: "codex" }, state: "approved",
+    threadId: "thread", noteIds: [], renders: [], ranges: [], fromVersion: first.version, toVersion: covered.version, appliedOnto: first.version, appliedVersion: covered.version, ops,
+    timelineEdits: shots, createdAt: at, updatedAt: at });
+  ctx.repos.projects.update(project.id, { head: covered.version });
+  return shots.map((shot, spot) => ({ changeId: "chg_broll", spot, ...shot }));
 }
 
 it("starts a project with no edit on an empty timeline, and reads a version by its name", async () => {
@@ -336,7 +353,7 @@ it("refuses a Reject that names no edit, an empty label, a range that runs backw
   expect(await reject([{ ...edit, range: { start: 11, end: 8 } }])).toMatchObject({ status: 400 });
   expect(await reject([{ ...edit, spot: 1.5 }])).toMatchObject({ status: 400 });
   expect(await reject([{ ...edit, at: 10, before: { version: "v", removed: { start: 10, end: 10 } } }])).toMatchObject({ status: 400 });
-  expect(await reject(Array.from({ length: 33 }, (_, spot) => ({ ...edit, spot })))).toMatchObject({ status: 400 });
+  expect(await reject(Array.from({ length: 501 }, (_, spot) => ({ ...edit, spot })))).toMatchObject({ status: 400 });
   // Well formed, but for a change it doesn't know: Scarlet is asked instead.
   expect(await reject([edit])).toMatchObject({ status: 409, code: "needs_scarlet" });
   expect(await api("POST", path("/rejected-edits"), { expectedHead: "v_old", branch: "main", threadId: "thread", edits: [edit] })).toMatchObject({ status: 409, code: "cut_changed" });
@@ -357,6 +374,21 @@ it("takes out a request whose only edit is rejected", async () => {
   expect(rejected.status).toBe(200);
   expect(rejected.json.change).toMatchObject({ rejects: true, description: "Rejected · Title" });
   expect(ctx.repos.versions.get(project.id, head())!.timeline.markers).toEqual([]);
+});
+
+it("takes a whole B-roll section out in one Reject, however many shots it has", async () => {
+  const edits = brollSection(33);
+  const rejected = await api("POST", path("/rejected-edits"), { expectedHead: head(), branch: "main", threadId: "thread", edits });
+  expect(rejected).toMatchObject({ status: 200, json: { change: { rejects: true } } });
+  expect(workspace.ctx.repos.versions.get(project.id, head())!.timeline.tracks.find(t => t.id === "broll")?.clips ?? []).toEqual([]);
+});
+
+it("takes a message about a B-roll section that names all of its shots", async () => {
+  const [first, ...others] = brollSection(60);
+  const momentEdits = others.map(({ changeId, spot, label }) => ({ changeId, spot, label }));
+  const sent = await api("POST", path("/tasks"), { agent: "claude", instruction: "Use warmer shots here",
+    context: { branch: "main", version: head(), threadId: "thread", changeId: first!.changeId, editIndex: first!.spot, time: 0, end: 60, momentEdits } });
+  expect(sent).toMatchObject({ status: 201, json: { task: { context: { momentEdits } } } });
 });
 
 it("adjusts an applied cut's edges, and refuses a cut with no footage before or edges that run backwards", async () => {
@@ -464,6 +496,23 @@ it("lists the handoff folder for the version and logs the export", async () => {
   expect(res.status).toBe(200);
   expect(res.json.files.map((f: { path: string }) => f.path)).toEqual(expect.arrayContaining(["Weekly interview.otio", "Read me.txt", "Media/interview.mov"]));
   expect(activity("export.completed")[0]).toMatchObject({ data: { format: "folder", version: head(), duration: 58 } });
+});
+
+it("makes no mix for a run given a skill that isn't there or is turned off, and lets a /word in its brief be no skill", async () => {
+  const { ctx } = workspace;
+  twoVersions();
+  const skill = (name: string, enabled: boolean) => createSkill(ctx, null, { name, enabled, scope: "team", content: "Caption it." });
+  const captions = skill("add-captions", true);
+  skill("old-look", false);
+  const make = (task: object) => api("POST", path("/branches"), { name: "Clip 1", switch: false, task });
+  const refused = await make({ instruction: "Caption the hook.", skills: ["Add-Captions", "add-captoins", "old-look"] });
+  expect(refused).toMatchObject({ status: 400, code: "unknown_skill" });
+  expect(refused.json.error.message).toContain('"add-captoins" or "old-look"');
+  expect((await api("GET", path("/branches"))).json.branches.map((b: { name: string }) => b.name)).toEqual(["main"]);
+  expect(ctx.repos.tasks.select("project_id = ?", [project.id])).toEqual([]);
+  const made = await make({ instruction: "Caption the hook, and end on a card for /pricing.", skills: ["Add-Captions"] });
+  expect(made.status).toBe(201);
+  expect(made.json.task.context.skillIds).toEqual([captions.id]);
 });
 
 it("creates background versions without switching main, isolates spawned edits to each version, and enforces guardrails", async () => {

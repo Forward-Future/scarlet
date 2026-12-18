@@ -3,6 +3,7 @@ import type { StyleGuideGraphic, StyleGuideRecord, StyleGuideSound, StyleGuideTr
 import { ConfirmDialog, Icon, InlineError, type IconName } from "../../components/ui/primitives";
 import { errorMessage } from "../../lib/client";
 import { computerApi } from "../../lib/computerApi";
+import { isComposing } from "../../lib/hotkeys";
 import { ColorLookPreview, colorLookReadouts } from "./ColorLookPreview";
 import { GRAPHIC_KIND_LABEL, GraphicPreview, isVideoGraphic } from "./GraphicPreview";
 import { PreviewBackdropBar } from "./PreviewBackdropBar";
@@ -363,13 +364,23 @@ export function StyleStage({
     await onSave({ transitions: next });
   });
 
+  /** Whether what's left of the style uses a file. A graphic's page links it by its path, which has the file's id in it. */
+  const fileInUse = (assetId: string, graphicsLeft: readonly StyleGuideGraphic[], soundsLeft: readonly StyleGuideSound[]) =>
+    graphicsLeft.some(g => g.assetId === assetId || g.html?.includes(assetId))
+    || soundsLeft.some(s => s.source === "asset" && s.assetId === assetId)
+    || look?.lutAssetId === assetId
+    || !!look?.references?.some(ref => ref.assetId === assetId);
+
   const isOwnedGraphicFile = (item: StyleGuideGraphic) => Boolean(
     item.assetId
     && !item.html?.trim()
-    && !graphicItems.some(g => g.id !== item.id && g.assetId === item.assetId)
-    && !sounds.some(s => s.source === "asset" && s.assetId === item.assetId)
-    && look?.lutAssetId !== item.assetId
-    && !look?.references?.some(ref => ref.assetId === item.assetId),
+    && !fileInUse(item.assetId, graphicItems.filter(g => g.id !== item.id), sounds),
+  );
+
+  const isOwnedSoundFile = (item: StyleGuideSound) => Boolean(
+    item.source === "asset"
+    && item.assetId
+    && !fileInUse(item.assetId, graphicItems, sounds.filter(s => s.id !== item.id)),
   );
 
   const removeGraphic = (item: StyleGuideGraphic) => save(async () => {
@@ -407,7 +418,7 @@ export function StyleStage({
 
   const removeSound = (sound: StyleGuideSound) => save(async () => {
     if (player.playingId === sound.id) player.stop();
-    if (sound.source === "asset" && sound.assetId) {
+    if (isOwnedSoundFile(sound) && sound.assetId) {
       const res = await computerApi().deleteStyleGuideAsset(guide!.id, sound.assetId);
       onGuideUpdated(res.styleGuide);
       return;
@@ -633,7 +644,10 @@ export function StyleStage({
   const removalBody = (() => {
     if (!removal) return "";
     if (removal.kind === "sound") {
-      return "Scarlet deletes this style's copy of this file. This cannot be undone.";
+      const lead = isOwnedSoundFile(removal.item)
+        ? "Scarlet deletes this style's copy of this file."
+        : "Scarlet takes this sound out of this style.";
+      return `${lead} This cannot be undone.`;
     }
     if (removal.kind === "graphic") {
       const affected = transitions.filter(t => t.graphicId === removal.item.id);
@@ -714,7 +728,7 @@ export function StyleStage({
               spellCheck={false}
               onChange={e => setQuery(e.target.value)}
               onKeyDown={e => {
-                if (e.key === "Escape" && query) {
+                if (e.key === "Escape" && query && !isComposing(e)) {
                   e.stopPropagation();
                   setQuery("");
                 }

@@ -104,6 +104,23 @@ it("refuses to apply an edit that was rejected in words the editor reads, not th
   expect([refused.status, (await refused.json()).error]).toEqual([409, { code: "invalid_state", message: "This edit was already rejected." }]);
 });
 
+it("refuses to reject, reopen or call an edit from a window left open on a project that is in Trash", async () => {
+  const { ctx } = workspace;
+  const { change } = await (await api("POST", `/projects/${project.id}/changes`, { description: "Add label", ops: marker })).json() as { change: Change };
+  // The project was moved to another computer, which decides its edits from then on.
+  expect((await api("DELETE", `/projects/${project.id}`)).status).toBe(200);
+  const gone = { code: "not_found", message: `project ${project.id} not found` };
+  const refused = async (response: Promise<Response>) => { const r = await response; return [r.status, (await r.json()).error]; };
+  expect(await refused(api("POST", `/changes/${change.id}/reject`, {}))).toEqual([404, gone]);
+  expect(await refused(api("PUT", `/changes/${change.id}/cut-choices`, { fromVersion: change.fromVersion, toVersion: change.toVersion, choices: [] }))).toEqual([404, gone]);
+  expect(ctx.repos.changes.get(change.id)?.state).toBe("ready");
+  ctx.repos.projects.restore(project.id);
+  expect((await api("POST", `/changes/${change.id}/reject`, {})).status).toBe(200);
+  ctx.repos.projects.softDelete(project.id);
+  expect(await refused(api("POST", `/changes/${change.id}/reopen`))).toEqual([404, gone]);
+  expect(ctx.repos.changes.get(change.id)?.state).toBe("rejected");
+});
+
 /** A reframe in four places: too large to check for separable spots while it is proposed, so the engine's worker does. */
 function fourPlaces() {
   const { ctx } = workspace;
@@ -293,6 +310,32 @@ it("fills the to-do an Add asked for with the first edit that changes the video,
     timelineEdits: [{ label: "Title", range: { start: 3, end: 5 } }] }).change;
   expect(title.timelineEdits?.[0]?.replaces).toBeUndefined();
   expect(markers(title.toVersion)).toEqual([["t1", false], ["t2", true]]);
+});
+
+it("fills a to-do that an earlier Scarlet saved with B-roll under the B-roll's name, and ticks it off", async () => {
+  const { ctx } = workspace;
+  const editor = { type: "human", name: "Editor" } as const;
+  const plan = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/b-roll", createdBy: editor });
+  ctx.repos.tasks.put({ ...plan, state: "running", startedAt: new Date().toISOString() });
+  ctx.repos.projects.putMedia(project.id, { id: "mic", name: "Mic", path: "mic.wav", kind: "audio", duration: 60, hasAudio: true }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "gfx", name: "Grids", path: "grids.mp4", kind: "video", duration: 5, hasAudio: false }, "ready");
+  const clip = (id: string, timelineIn: number) => ({ op: "addClip" as const, trackId: "g1", clip: { id, kind: "media" as const, mediaId: "gfx", timelineIn, sourceIn: 0, sourceOut: 4 } });
+  proposeChange(ctx, localUser(ctx), project.id, { autoApprove: true, description: "Assemble",
+    ops: [{ op: "addClip", trackId: "a1", clip: { id: "raw", kind: "media", mediaId: "mic", timelineIn: 0, sourceIn: 0, sourceOut: 60 } },
+      { op: "addTrack", track: { id: "g1", kind: "video", name: "Graphics", muted: false, hidden: false, clips: [] } }] });
+  const { change: saved } = proposeChange(ctx, localUser(ctx), project.id, { taskId: plan.id, intent: "requested", description: "Laid one, marked one",
+    ops: [clip("checkout", 4), { op: "addMarker", marker: { id: "t2", time: 30, kind: "todo", text: "Show a Sudoku grid." } }],
+    timelineEdits: [{ label: "Checkout", range: { start: 4, end: 8 } }] });
+  ctx.repos.changes.put({ ...saved, timelineEdits: saved.timelineEdits!.slice(0, 1) });
+  ctx.repos.tasks.put({ ...ctx.repos.tasks.get(plan.id)!, state: "done" });
+  const add = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", createdBy: editor,
+    instruction: "The editor asked you to add what this to-do asks for: “Show a Sudoku grid.”.",
+    context: { changeId: saved.id, editIndex: 1, time: 28.5, end: 31.5, threadId: plan.id, message: ADD_MESSAGE } });
+  ctx.repos.tasks.put({ ...add, state: "running", startedAt: new Date().toISOString() });
+  const { change } = proposeChange(ctx, localUser(ctx), project.id, { taskId: add.id, intent: "requested", description: "Added the Sudoku grids",
+    ops: [clip("sudoku", 29)], timelineEdits: [{ label: "Sudoku grids", range: { start: 29, end: 33 } }] });
+  expect(change.timelineEdits?.[0]).toMatchObject({ label: "Sudoku grids", replaces: { changeId: saved.id, spot: 1 } });
+  expect(resolveTimeline(ctx, ctx.repos.projects.header(project.id)!, change.toVersion).markers.map(m => [m.id, m.resolved])).toEqual([["t2", true]]);
 });
 
 it("fills a to-do an Add asked for when the save takes the to-do's marker off itself", async () => {

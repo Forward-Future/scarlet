@@ -227,6 +227,13 @@ export function registerLearnTools(deps: LearnToolsDeps) {
     );
   }
 
+  /** Where a passage as cut ends: the engine stops one 120 s in, and the video may end before that. */
+  const passageEnd = async (sid: string, videoId: string, from: number, to: number) => {
+    const { learnSession } = await client.learnSession(sid);
+    const duration = learnSession.videos.find(v => v.id === videoId)?.duration;
+    return Math.min(to, from + 120, duration ? Math.max(from, duration) : Infinity);
+  };
+
   // Video clip extraction: offered to learn_from_video runs whose harness can open local video files, AND to watch helpers.
   if ((target && caps.videoFiles && caps.files) || watchLearnSessionId) {
     const sid = target?.learnSessionId ?? watchLearnSessionId!;
@@ -256,12 +263,14 @@ export function registerLearnTools(deps: LearnToolsDeps) {
         }
         const url = client.learnVideoClipUrl(sid, videoId, from, to, { ...(slow && { slow }) });
         const bytes = await fetchBytes(fetchImpl, url);
-        const fileName = `learn-${videoId}-${Math.round(from)}-${Math.round(to)}${slow && slow > 1 ? `-${slow}x` : ""}.mp4`;
+        const end = await passageEnd(sid, videoId, from, to);
+        const fileName = `learn-${videoId}-${from.toFixed(2)}-${end.toFixed(2)}${slow && slow > 1 ? `-${slow}x` : ""}.mp4`;
         const path = await writeArtifact(fileName, bytes);
-        // Reference extraction caps the returned clip at 120 seconds, even for a longer request.
+        // Reference extraction caps the returned clip at 120 seconds, even for a longer request. A helper is held to the
+        // passage it was asked for, so one that runs past the end of the video still counts as given in full.
         if (bytes.length) await deps.helperDelivery({ learnSessionId: sid, learnVideoId: videoId, from, to: Math.min(to, from + 120),
           slow, audio: canHear(caps) && (slow ?? 1) === 1, video: true });
-        return json({ path, videoId, from, to, ...(slow && { slow }), bytes: bytes.byteLength });
+        return json({ path, videoId, from, to: end, ...(slow && { slow }), bytes: bytes.byteLength });
       },
     );
   }
@@ -280,19 +289,20 @@ export function registerLearnTools(deps: LearnToolsDeps) {
       async ({ videoId, from, to }) => {
         const url = client.learnVideoAudioUrl(sid, videoId, from, to);
         const bytes = await fetchBytes(fetchImpl, url);
-        const fileName = `learn-${videoId}-${Math.round(from)}-${Math.round(to)}.wav`;
+        const end = await passageEnd(sid, videoId, from, to);
+        const fileName = `learn-${videoId}-${from.toFixed(2)}-${end.toFixed(2)}.wav`;
         const path = caps.audio ? undefined : await writeArtifact(fileName, bytes);
         if (bytes.length) await deps.helperDelivery({ learnSessionId: sid, learnVideoId: videoId, from, to: Math.min(to, from + 120),
           audio: true, video: false });
         if (!path) {
           return {
             content: [
-              { type: "text", text: JSON.stringify({ videoId, from, to, bytes: bytes.byteLength }) },
+              { type: "text", text: JSON.stringify({ videoId, from, to: end, bytes: bytes.byteLength }) },
               { type: "audio", data: bytes.toString("base64"), mimeType: "audio/wav" },
             ],
           };
         }
-        return json({ path, videoId, from, to, bytes: bytes.byteLength });
+        return json({ path, videoId, from, to: end, bytes: bytes.byteLength });
       },
     );
   }

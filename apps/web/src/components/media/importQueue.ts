@@ -4,13 +4,13 @@ import { create } from "zustand";
 import { importLinkFilename, ScarletApiError, type ProjectSummary } from "@scarlet/shared";
 import { isProjectReference, type MediaAsset } from "@scarlet/timeline";
 import { appLog } from "../../lib/appLog";
-import { activeDevice, api, engineUnavailable, errorMessage } from "../../lib/client";
-import { expandDroppedPaths } from "../../lib/expandMediaPaths";
+import { activeDevice, api, clientForDevice, engineUnavailable, errorMessage, localRequest } from "../../lib/client";
+import { expandDroppedPaths, limitedFolderMessage } from "../../lib/expandMediaPaths";
 import { canResumeFirstClip, matchAddedClip, resumeFirstClip, type FormatMatch } from "../../lib/firstClipFormat";
-import { projectDevice } from "../../lib/deviceScope";
 import { fileBaseName } from "../../lib/format";
 import { changeFileSend } from "../../lib/linkedDevices";
-import { addPendingImports, isLink, markImportStarted, pendingImports, projectsWithPendingImports, removePendingImport, removePendingImports, retryInterruptedImport, type PendingImport } from "../../lib/pendingImports";
+import { addPendingImports, isLink, linkedDestinations, markImportStarted, pendingImports, projectsWithPendingImports, removePendingImport, removePendingImports, retryInterruptedImport, type PendingImport } from "../../lib/pendingImports";
+import { projectNotFound, refusedFiles } from "../../lib/requestError";
 import { importLocalFile } from "../../lib/upload";
 import { addProjectReferences } from "../../pages/projectReferencesApi";
 import { useProjectStore } from "../../stores/project";
@@ -58,29 +58,45 @@ const queues = new Map<string, Promise<void>>();
 const disconnected = new Map<string, number>();
 /** Imports this session is already working through, so reopening a project doesn't queue them twice. */
 const queued = new Set<string>();
-const queueKey = (projectId: string, source: string) => JSON.stringify([projectId, source]);
+// A copy of a project can have the same id on another computer, so both go by the computer as well.
+const importKey = (projectId: string, device = activeDevice) => device ? JSON.stringify([device, projectId]) : projectId;
+const queueKey = (projectId: string, source: string, device = activeDevice) => JSON.stringify([device, projectId, source]);
+const engineOf = (device: string) => device === activeDevice ? api : clientForDevice(device);
+/**
+ * Files that couldn't be added while the window was on another computer, where nothing can show why. They stay saved,
+ * and are tried again once it is back on the computer whose project they are for.
+ */
+const unseen = new Set<string>();
+const leftAlone = (key: string, device: string) => queued.has(key) || (device !== activeDevice && unseen.has(key));
+/** Take a file on, unless this session is at it already. */
+function reserve(key: string, device: string) {
+  if (leftAlone(key, device)) return false;
+  queued.add(key);
+  unseen.delete(key);
+  return true;
+}
 
-function update(projectId: string, change: (state: ProjectImports) => Partial<ProjectImports>) {
+function update(key: string, change: (state: ProjectImports) => Partial<ProjectImports>) {
   useImports.setState(state => {
-    const previous = state[projectId] ?? empty;
+    const previous = state[key] ?? empty;
     const project = { ...previous, ...change(previous) };
     // The file being added counts every import waiting behind it, also a link or files added after it began: until
     // their turn that count is the only place Media shows them.
     if (project.localImport) project.localImport = { ...project.localImport, position: project.ended + 1, total: project.ended + project.pending };
     const next = { ...state };
-    if (project.pending || project.items.length) next[projectId] = project;
-    else delete next[projectId];
+    if (project.pending || project.items.length) next[key] = project;
+    else delete next[key];
     return next;
   }, true);
 }
 
-function dismiss(projectId: string, id: number) {
-  update(projectId, state => ({ items: state.items.filter(item => item.id !== id) }));
+function dismiss(key: string, id: number) {
+  update(key, state => ({ items: state.items.filter(item => item.id !== id) }));
 }
 
-function reportErrors(projectId: string, entries: Array<{ name: string; error: string }>) {
+function reportErrors(key: string, entries: Array<{ name: string; error: string }>) {
   if (!entries.length) return;
-  update(projectId, state => ({
+  update(key, state => ({
     items: [...state.items, ...entries.map(({ name, error }) => ({ id: seq++, name, error }))],
   }));
 }
@@ -91,27 +107,30 @@ function reportErrors(projectId: string, entries: Array<{ name: string; error: s
  * fresh project — the same path as creating a project on another computer or dropping onto its card.
  */
 async function sendRemotePaths(projectId: string, destination: string, paths: string[]) {
-  const sending = (source: string) => queueKey(projectId, destination + "/" + source);
-  // Its project can come back on screen, and resume what is still saved, before the engine has answered.
-  const unique = [...new Set(paths)].filter(source => !queued.has(sending(source)));
+  const project = importKey(projectId, destination);
+  // They stay saved until the engine answers, and a reconnect or a fresh read of the project carries on with what is saved.
+  const unique = [...new Set(paths)].filter(source => reserve(queueKey(projectId, source, destination), destination));
   if (!unique.length) return;
-  for (const source of unique) queued.add(sending(source));
-  const computer = projectDevice();
-  addPendingImports(projectId, unique, false, destination, undefined, computer);
+  const saved = addPendingImports(projectId, unique, false, destination);
   appLog("import", "remote-send", { project: projectId, count: unique.length, links: unique.filter(isLink).length });
-  update(projectId, state => ({ pending: state.pending + unique.length }));
+  update(project, state => ({ pending: state.pending + unique.length }));
+  let refused = new Set<string>();
   try {
-    await changeFileSend("POST", "", { destination, projectId, sources: unique });
-    removePendingImports(projectId, unique, undefined, computer);
+    await changeFileSend("POST", "", { destination, projectId, sources: unique, importIds: unique.map(source => saved.get(source)!.importId) });
+    removePendingImports(projectId, unique, { device: destination });
   } catch (error) {
-    if (!engineUnavailable(error)) {
-      removePendingImports(projectId, unique, undefined, computer);
-      reportErrors(projectId, [{ name: unique.length === 1 ? filename(unique[0]!) : `${unique.length} files`, error: errorMessage(error) }]);
-    }
+    if (engineUnavailable(error)) return;
+    refused = refusedFiles(error, unique);
+    if (destination === activeDevice) {
+      removePendingImports(projectId, refused, { device: destination });
+      reportErrors(project, [{ name: refused.size === 1 ? filename([...refused][0]!) : `${refused.size} files`, error: errorMessage(error) }]);
+    } else for (const source of refused) unseen.add(queueKey(projectId, source, destination));
   } finally {
-    for (const source of unique) queued.delete(sending(source));
-    update(projectId, state => ({ pending: Math.max(0, state.pending - unique.length) }));
+    for (const source of unique) queued.delete(queueKey(projectId, source, destination));
+    update(project, state => ({ pending: Math.max(0, state.pending - unique.length) }));
   }
+  // The engine takes none of them while one can't be read. The others are handed over again without it.
+  if (refused.size) await sendRemotePaths(projectId, destination, unique.filter(source => !refused.has(source)));
 }
 
 /**
@@ -120,66 +139,74 @@ async function sendRemotePaths(projectId: string, destination: string, paths: st
  * waits for all of them: a file stays saved after it arrives until the format is set, and one kept for another try
  * after the engine went away holds the format until a resume brings it in.
  */
-export function enqueueImports(projectId: string, sources: string[], matchFormat?: FormatMatch, folders: Record<string, string> = {}) {
+export function enqueueImports(projectId: string, sources: string[], matchFormat?: FormatMatch, folders: Record<string, string> = {}, device = activeDevice) {
   if (!sources.length) return Promise.resolve();
+  const project = importKey(projectId, device);
   const reference = (source: string) => !isLink(source) && isProjectReference(source);
-  if (activeDevice) {
+  if (device) {
     const docs = sources.filter(reference);
-    if (docs.length) reportErrors(projectId, docs.map(path => ({ name: filename(path), error: "Add reference files on the computer that holds the project." })));
-    return sendRemotePaths(projectId, activeDevice, sources.filter(source => !reference(source)));
+    if (docs.length) reportErrors(project, docs.map(path => ({ name: filename(path), error: "Add reference files on the computer that holds the project." })));
+    return sendRemotePaths(projectId, device, sources.filter(source => !reference(source)));
   }
+  // Asked as each file ends: a tab can take the window to another computer and back while they wait.
+  const onScreen = () => device === activeDevice;
   const arrived = new Set<string>(), retrying: string[] = [];
-  sources = sources.filter(source => {
-    const key = queueKey(projectId, source);
-    if (queued.has(key)) return false;
-    queued.add(key);
-    return true;
-  });
-  if (!sources.length) return queues.get(projectId) ?? Promise.resolve();
-  // Files by path are remembered until each is in the project, so a quit picks up where it stopped. They stay on this
-  // computer's list: a tab can show another computer's project before their turn comes.
-  const here = "";
+  sources = sources.filter(source => reserve(queueKey(projectId, source, device), device));
+  if (!sources.length) return queues.get(project) ?? Promise.resolve();
+  // Files by path are remembered until each is in the project, so a quit picks up where it stopped.
   const destinations = { ...folders };
-  for (const entry of pendingImports(projectId, here)) if (entry.folder) destinations[entry.source] = entry.folder;
+  for (const entry of pendingImports(projectId, device)) if (entry.folder) destinations[entry.source] = entry.folder;
   rememberMediaFolders(projectId, destinations);
-  addPendingImports(projectId, sources, !!matchFormat, undefined, destinations, here);
+  const saved = addPendingImports(projectId, sources, !!matchFormat, undefined, destinations);
   appLog("import", "queued", { project: projectId, count: sources.length, links: sources.filter(isLink).length, first: !!matchFormat });
-  update(projectId, state => ({ pending: state.pending + sources.length }));
+  update(project, state => ({ pending: state.pending + sources.length }));
   // Reserve the batch before waiting so a project reopen or a second drop cannot enqueue it twice.
   const footage = sources.filter(source => !reference(source));
   const ready = footage.length ? requireVideoTools() : Promise.resolve(true);
   const remaining = [...sources.filter(reference), ...footage];
-  const job = (queues.get(projectId) ?? Promise.resolve()).then(async () => {
+  const job = (queues.get(project) ?? Promise.resolve()).then(async () => {
     const proceed = await ready;
     while (remaining.length) {
       const source = remaining.shift()!;
       const id = seq++;
       const name = filename(source);
       const download = isLink(source) ? new AbortController() : undefined;
-      let keepPending = proceed && disconnected.has(projectId);
+      let keepPending = proceed && disconnected.has(project);
+      let failedUnseen = false;
       let expandedCount = 0;
       let wasDirectory = false;
+      const fail = (error: string) => {
+        if (onScreen()) reportErrors(project, [{ name, error }]);
+        else {
+          failedUnseen = true;
+          unseen.add(queueKey(projectId, source, device));
+        }
+      };
       try {
         if (!proceed || keepPending) continue;
         // The engine leaves the format to the batch's match, or to another batch's still waiting.
-        const deferFormat = !!matchFormat || pendingImports(projectId, here).some(i => i.setsFormat);
+        const deferFormat = !!matchFormat || pendingImports(projectId, device).some(i => i.setsFormat);
         const current: LocalImport = { projectId, name, path: source, position: 1, total: 1 };
         if (download) current.cancelDownload = () => {
-          removePendingImport(projectId, source, here);
+          removePendingImport(projectId, source, device);
           download.abort();
+          // A download the engine took up again after a restart doesn't end with this window's request.
+          void localRequest("DELETE", `/projects/${encodeURIComponent(projectId)}/media/import/${importId}`).catch(() => {});
         };
-        update(projectId, () => ({ localImport: current }));
+        update(project, () => ({ localImport: current }));
         const folder = destinations[source];
         if (reference(source)) {
           await addProjectReferences(projectId, [source], folder ?? "");
           continue;
         }
-        const importId = markImportStarted(projectId, source, here);
-        const media = await importLocalFile(projectId, source, checked => update(projectId, () => ({ localImport: { ...current, checked } })), importId, deferFormat, download?.signal, ...(folder ? [folder] : []));
-        if (download) update(projectId, state => ({ localImport: state.localImport && {
+        // Not read from the list again: another window may have finished the file and taken it off.
+        const { importId } = saved.get(source)!;
+        markImportStarted(projectId, source, device);
+        const media = await importLocalFile(projectId, source, checked => update(project, () => ({ localImport: { ...current, checked } })), importId, deferFormat, download?.signal, ...(folder ? [folder] : []));
+        if (download) update(project, state => ({ localImport: state.localImport && {
           ...state.localImport, checked: 1, cancelDownload: undefined,
         } }));
-        useProjectStore.getState().upsertMedia(projectId, media);
+        if (onScreen()) useProjectStore.getState().upsertMedia(projectId, media);
         matchFormat?.add(media);
         if (matchFormat) arrived.add(source);
       } catch (error) {
@@ -189,42 +216,38 @@ export function enqueueImports(projectId: string, sources: string[], matchFormat
           wasDirectory = true;
           try {
             const expanded = await expandDroppedPaths([source]);
-            const fresh = expanded.files.filter(file => {
-              if (file === source) return false;
-              const key = queueKey(projectId, file);
-              if (queued.has(key)) return false;
-              queued.add(key);
-              return true;
-            });
+            const fresh = expanded.files.filter(file => file !== source && reserve(queueKey(projectId, file, device), device));
             if (fresh.length) {
               for (const file of fresh) {
                 destinations[file] = [destinations[source], expanded.fileFolders?.[file]].filter(Boolean).join("/");
               }
-              addPendingImports(projectId, fresh, !!matchFormat, undefined, destinations, here);
+              for (const [file, entry] of addPendingImports(projectId, fresh, !!matchFormat, undefined, destinations)) saved.set(file, entry);
               remaining.unshift(...fresh);
               expandedCount = fresh.length;
             } else if (expanded.emptyFolders.length) {
-              reportErrors(projectId, [{ name, error: `No supported files found in “${name}”.` }]);
+              fail(`No supported files found in “${name}”.`);
             } else if (expanded.folders === 0) {
-              reportErrors(projectId, [{ name, error: errorMessage(error) }]);
+              fail(errorMessage(error));
             }
+            // What the folder did give is on its way, so it isn't kept for another try as a failed one is.
+            if (onScreen()) reportErrors(project, expanded.limitedFolders.map(folder => ({ name: folder.name, error: limitedFolderMessage([folder]) })));
           } catch (expandError) {
-            reportErrors(projectId, [{ name, error: errorMessage(expandError) }]);
+            fail(errorMessage(expandError));
           }
           continue;
         }
         if (engineUnavailable(error)) {
-          disconnected.set(projectId, id);
-          keepPending = retryInterruptedImport(projectId, source, here);
+          disconnected.set(project, id);
+          keepPending = retryInterruptedImport(projectId, source, device);
         }
         if (keepPending) continue;
-        if (!(error instanceof DOMException && error.name === "AbortError")) reportErrors(projectId, [{ name, error: errorMessage(error) }]);
+        if (!(error instanceof DOMException && error.name === "AbortError")) fail(errorMessage(error));
       } finally {
         if (keepPending) retrying.push(source);
         // A first file that arrived stays saved until the format is set, so a quit before then still sets it.
-        else if (!arrived.has(source)) removePendingImport(projectId, source, here);
-        queued.delete(queueKey(projectId, source));
-        update(projectId, state => {
+        else if (!failedUnseen && !arrived.has(source)) removePendingImport(projectId, source, device);
+        queued.delete(queueKey(projectId, source, device));
+        update(project, state => {
           const nextPending = state.pending - 1 + expandedCount;
           return {
             pending: nextPending,
@@ -239,18 +262,18 @@ export function enqueueImports(projectId: string, sources: string[], matchFormat
     try {
       await matchFormat.settle();
     } catch (error) {
-      if (engineUnavailable(error) || pendingImports(projectId, here).some(i => i.setsFormat)) {
+      if (engineUnavailable(error) || pendingImports(projectId, device).some(i => i.setsFormat)) {
         keepArrived = true;
       } else {
-        reportErrors(projectId, [{ name: "Project format", error: errorMessage(error) }]);
+        reportErrors(project, [{ name: "Project format", error: errorMessage(error) }]);
       }
     } finally {
-      if (!keepArrived) removePendingImports(projectId, arrived, { keepUnsettledFormat: true }, here);
+      if (!keepArrived) removePendingImports(projectId, arrived, { device, keepUnsettledFormat: true });
     }
   }).finally(() => {
-    if (queues.get(projectId) === job) queues.delete(projectId);
+    if (queues.get(project) === job) queues.delete(project);
   });
-  queues.set(projectId, job);
+  queues.set(project, job);
   return job;
 }
 
@@ -259,20 +282,20 @@ export function enqueueImports(projectId: string, sources: string[], matchFormat
  * project just before the quit isn't added twice. A new project's first files still give it its format, so they
  * wait, still saved, until it is on screen to show whether it is still new.
  */
-export function resumeImports(projectId: string, media: readonly MediaAsset[]) {
-  disconnected.delete(projectId);
+export function resumeImports(projectId: string, media: readonly MediaAsset[], device = activeDevice) {
+  const project = importKey(projectId, device);
+  disconnected.delete(project);
   // The read can come from the new engine before the old import rejects, or from the old engine
   // before it goes away. Only spend the retry once the engine answers after the failure.
-  const running = queues.get(projectId);
-  const computer = projectDevice();
+  const running = queues.get(project);
   if (running) void running.then(async () => {
-    const interrupted = disconnected.get(projectId);
-    // A tab on another computer took over: what is left stays saved until the project opens again.
-    if (interrupted === undefined || computer !== projectDevice()) return;
-    const snapshot = await api.media(projectId).catch(() => undefined);
-    if (snapshot && computer === projectDevice() && disconnected.get(projectId) === interrupted) return resumeImports(projectId, snapshot.media);
+    const interrupted = disconnected.get(project);
+    if (interrupted === undefined) return;
+    const snapshot = await engineOf(device).media(projectId).catch(() => undefined);
+    if (snapshot && disconnected.get(project) === interrupted) return resumeImports(projectId, snapshot.media, device);
   });
-  const waiting = pendingImports(projectId).filter(i => !queued.has(queueKey(projectId, i.source)) && (!i.setsFormat || canResumeFirstClip(projectId)));
+  const waiting = pendingImports(projectId, device).filter(i => !leftAlone(queueKey(projectId, i.source, device), device) &&
+    (!i.setsFormat || (device === activeDevice && canResumeFirstClip(projectId))));
   // Only a file whose copy had begun can already be in the project. One still waiting its turn is imported, also when
   // a file of the same name from another folder arrived meanwhile.
   const added = (i: PendingImport) => {
@@ -297,33 +320,52 @@ export function resumeImports(projectId: string, media: readonly MediaAsset[]) {
       // It is in the project and counts with the rest. It stays saved until the format is set: a second quit can
       // interrupt that last step even when the file itself has arrived.
       matchFormat.add(asset);
-      queued.add(queueKey(projectId, entry.source));
+      queued.add(queueKey(projectId, entry.source, device));
       arrivedFirst.push(entry.source);
     } else {
       completed.push(entry.source);
     }
   }
-  removePendingImports(projectId, completed);
+  removePendingImports(projectId, completed, { device });
   // Only a project's first files set its format. They were chosen before anything added later, so the saved order holds.
   if (waiting.length) appLog("import", "resume", { project: projectId, count: waiting.length, first: first.length,
     replay: first.length + later.length, matched: waiting.length - first.length - later.length, legacy });
   // With every first file already in, the format is set now; otherwise once the rest arrive.
-  const firstJob = first.length || !matchFormat ? enqueueImports(projectId, first, matchFormat) : matchFormat.settle();
+  const firstJob = first.length || !matchFormat ? enqueueImports(projectId, first, matchFormat, {}, device) : matchFormat.settle();
   jobs.push(firstJob.finally(() => {
-    removePendingImports(projectId, arrivedFirst, { keepUnsettledFormat: true }, computer);
-    for (const source of arrivedFirst) queued.delete(queueKey(projectId, source));
-  }), enqueueImports(projectId, later));
+    removePendingImports(projectId, arrivedFirst, { device, keepUnsettledFormat: true });
+    for (const source of arrivedFirst) queued.delete(queueKey(projectId, source, device));
+  }), enqueueImports(projectId, later, undefined, {}, device));
   return Promise.all(jobs).then(() => undefined);
+}
+
+/** How long the Trash keeps a project. */
+const TRASH_MS = 30 * 86_400_000;
+
+/**
+ * Let go of files waiting for a project that is gone for good, which every start would ask for again. One that can't be
+ * found may still come back: from the Trash, or with its own library while the editor has another one open. So the Trash
+ * has to answer without it, and the files to have waited longer than the Trash keeps a project.
+ */
+async function forgetImports(projectId: string, device: string) {
+  const old = pendingImports(projectId, device).filter(i => !i.destination && Date.now() - Date.parse(i.at) > TRASH_MS);
+  const trash = old.length ? await engineOf(device).trash().catch(() => undefined) : undefined;
+  if (!trash || trash.projects.some(p => p.id === projectId)) return;
+  removePendingImports(projectId, old.map(i => i.source), { device });
 }
 
 /**
  * Carry on the imports of every project, not only the one on screen: files dropped on a project's card, or left
  * copying when the editor moved to another project, would otherwise wait until that project happened to be opened.
+ * This computer's go on while another's project is open, and files for another one are handed over from anywhere.
  */
 export async function resumeAllImports() {
-  const computer = projectDevice();
-  for (const projectId of projectsWithPendingImports()) {
-    const entries = pendingImports(projectId);
+  for (const device of new Set([activeDevice, "", ...linkedDestinations()])) await resumeFor(device);
+}
+
+async function resumeFor(device: string) {
+  for (const projectId of projectsWithPendingImports(device)) {
+    const entries = pendingImports(projectId, device);
     const byDest = new Map<string, string[]>();
     let hasLocal = false;
     for (const entry of entries) {
@@ -337,17 +379,19 @@ export async function resumeAllImports() {
     }
     for (const [destination, sources] of byDest) {
       void sendRemotePaths(projectId, destination, sources);
+      // An older Scarlet saved them with this computer's own while Settings was open. They are with the others now.
+      if (destination !== device) removePendingImports(projectId, sources, { device });
     }
-    if (!hasLocal) continue;
+    if (!hasLocal || (device && device !== activeDevice)) continue;
     // A project in the Trash can't be read. Its files wait, still saved, for it to be put back and opened.
-    const read = await api.media(projectId).catch(() => undefined);
-    if (computer !== projectDevice()) return;
-    if (read) void resumeImports(projectId, read.media);
+    const read = await engineOf(device).media(projectId).catch((error: unknown) => ({ missing: projectNotFound(error, projectId) }));
+    if ("media" in read) void resumeImports(projectId, read.media, device);
+    else if (read.missing) await forgetImports(projectId, device);
   }
 }
 
 export function useImportCount(projectId: string) {
-  return useImports(state => state[projectId]?.pending ?? 0);
+  return useImports(state => state[importKey(projectId)]?.pending ?? 0);
 }
 
 /**
@@ -355,29 +399,33 @@ export function useImportCount(projectId: string) {
  * project do. The project on screen is read from the store; a card passes its summary.
  */
 export function useUploader(projectId: string, summary?: ProjectSummary) {
-  const { items, localImport } = useImports(state => state[projectId] ?? empty);
-  // Read as the files are added, so the match sees the project as it is then.
-  const matchFormat = () => {
-    const current = useProjectStore.getState().current;
-    if (current?.id === projectId) return matchAddedClip(current.project, current.media.some(m => m.kind === "video"));
-    // The poster is the project's first video. Older engines leave it out, so then any file counts.
-    if (summary) return matchAddedClip(summary, summary.poster === undefined ? summary.mediaCount > 0 : !!summary.poster);
-  };
+  const { items, localImport } = useImports(state => state[importKey(projectId)] ?? empty);
   return {
     items, localImport,
     startPaths: async (paths: string[], opts?: { expand?: boolean; folder?: string }) => {
       if (!paths.length) return;
+      // A tab can take the window to another project, or another computer's, while a folder is being read.
+      const device = activeDevice, project = importKey(projectId, device), dropped = useProjectStore.getState().current;
+      // Read as the files are added, so the match sees the project as it is then, or as it was when the editor left it.
+      const matchFormat = () => {
+        const shown = device === activeDevice ? useProjectStore.getState().current : null;
+        const current = shown?.id === projectId ? shown : dropped;
+        if (current?.id === projectId) return matchAddedClip(current.project, current.media.some(m => m.kind === "video"), device);
+        // The poster is the project's first video. Older engines leave it out, so then any file counts.
+        if (summary) return matchAddedClip(summary, summary.poster === undefined ? summary.mediaCount > 0 : !!summary.poster, device);
+      };
       const place = (files: string[], nested?: Record<string, string>) => Object.fromEntries(files.map(file =>
         [file, [opts?.folder, nested?.[file]].filter(Boolean).join("/")]));
-      if (opts?.expand === false) return enqueueImports(projectId, paths, matchFormat(), place(paths));
+      if (opts?.expand === false) return enqueueImports(projectId, paths, matchFormat(), place(paths), device);
       try {
-        const { files, emptyFolders, fileFolders } = await expandDroppedPaths(paths);
-        reportErrors(projectId, emptyFolders.map(folder => ({ name: folder.name, error: `No supported files found in “${folder.name}”.` })));
-        if (files.length) await enqueueImports(projectId, files, matchFormat(), place(files, fileFolders));
+        const { files, emptyFolders, limitedFolders, fileFolders } = await expandDroppedPaths(paths);
+        reportErrors(project, emptyFolders.map(folder => ({ name: folder.name, error: `No supported files found in “${folder.name}”.` })));
+        reportErrors(project, limitedFolders.map(folder => ({ name: folder.name, error: limitedFolderMessage([folder]) })));
+        if (files.length) await enqueueImports(projectId, files, matchFormat(), place(files, fileFolders), device);
       } catch (error) {
-        reportErrors(projectId, [{ name: filename(paths[0]!), error: errorMessage(error) }]);
+        reportErrors(project, [{ name: filename(paths[0]!), error: errorMessage(error) }]);
       }
     },
-    dismiss: (id: number) => dismiss(projectId, id),
+    dismiss: (id: number) => dismiss(importKey(projectId), id),
   };
 }

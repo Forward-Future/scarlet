@@ -29,6 +29,7 @@
  *   POST   /projects/:id/media      multipart (file, kind?, provenance?) → { media: MediaAsset }   (ingest: probe, hash, proxy, waveform, transcript; MediaAsset.status tracks progress)
  *   POST   /media/expand-paths      { paths }            → ExpandMediaPathsResponse   (expand dropped folders into their media and reference files; files and URLs pass through)
  *   POST   /projects/:id/media/import { path | url }     → { media: MediaAsset }      (server-side path or Drive/HTTP URL)
+ *   DELETE /projects/:id/media/import/:importId          → {}                 (cancel a download, also one the engine resumed by itself)
  *   GET    /projects/:id/media                           → { media: MediaAsset[] }
  *   DELETE /projects/:id/media/:mediaId                  → {}                 (a file Scarlet couldn't read; 409 when a version of the video uses it, a request is at work in the project, or the file was read)
  *   GET    /media/:mediaId/file                          → bytes (range requests)
@@ -83,7 +84,7 @@
  *   POST   /tasks/:taskId/answer    { text, attachments?, pictureMarks? } → { task: Task } (human answers an agent question; files sent with it are kept with the request)
  *   GET    /projects/:id/usage?by=thread|task|agent|model|day → UsageResponse  (agent token usage, newest group first)
  *   GET    /usage?by=project|thread|task|agent|model|day    → UsageResponse  (all projects, including trashed ones not yet removed)
- *   GET    /under-way                                    → { edits, queued, exports }  (what quitting would stop, in every project)
+ *   GET    /under-way                                    → { edits, queued, exports, sends }  (what quitting would stop, in every project)
  *
  *  Agent hosts (called by apps/agent with an agent token)
  *   POST   /hosts/register          RegisterHostRequest  → { host: AgentHost }
@@ -112,7 +113,7 @@
  *
  *   POST   /skills                  UpsertSkillRequest   → { skill: Skill }
  *   GET    /skills/:skillId                              → { skill: Skill, versions: SkillVersion[], edits: Task[] }   (edits: the requests to revise it, in the order asked)
- *   PUT    /skills/:skillId         UpsertSkillRequest   → { skill: Skill }
+ *   PUT    /skills/:skillId         UpdateSkillRequest   → { skill: Skill }
  *   DELETE /skills/:skillId                              → {}
  *   POST   /projects/:id/tasks/:taskId/skill { changeId, hostId, description, instructions } → { skill: Skill } (active skill-from-change task only)
  *   POST   /skills/from-change      { changeId, name }   → { task: Task }     (ask an agent to draft a skill from an approved change)
@@ -300,6 +301,8 @@ export interface ExpandMediaPathsResponse {
   files: string[];
   folders: number;
   emptyFolders: Array<{ path: string; name: string }>;
+  /** Dropped folders with more in them than one drop searches or adds. Left out when there are none. */
+  limitedFolders?: Array<{ path: string; name: string }>;
 }
 
 /** The folder for finishing the edit in DaVinci Resolve, Final Cut Pro or Premiere Pro, and the bytes of footage it copies. */
@@ -579,6 +582,8 @@ export interface WatchedFolder {
   name: string;
   folder?: string;
   error?: string;
+  /** Files the error is about when it is a full disk. The others still come in. */
+  waitingForSpace?: string[];
   results: WatchedFileResult[];
 }
 

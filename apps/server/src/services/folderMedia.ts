@@ -4,6 +4,7 @@ import { dirname, extname, isAbsolute, join, relative, sep } from "node:path";
 import { MediaFolderPath, isProjectReference } from "@scarlet/timeline";
 import type { ExpandMediaPathsResponse } from "@scarlet/shared";
 import { humanDuration } from "../logText.js";
+import { oneSpelling } from "./videoFolderScan.js";
 
 /**
  * Unambiguous video file extensions discovered inside dropped folders.
@@ -25,6 +26,7 @@ export const otherMedia = new Set([
 const IGNORED_DIRS = new Set(["__macosx", "$recycle.bin", "system volume information"]);
 const MAX_DEPTH = 16;
 const MAX_ENTRIES = 20_000;
+/** How many videos the folders of one drop add, and how many other files beside them. */
 const MAX_VIDEOS = 1000;
 const MPEG_TS_SYNC = 0x47;
 const MPEG_TS_STRIDES = [
@@ -79,6 +81,7 @@ export async function isVideoFile(filePath: string, onError?: (error: unknown) =
  * - Folders are searched recursively for media and reference files (skipping hidden files, AppleDouble `._*` forks, OS junk, and symlink cycles).
  * - Directly dropped files (any format) and http(s) URLs pass through unchanged.
  * - Dropped folders that contain no supported files are reported in `emptyFolders`.
+ * - Dropped folders that hold more than is searched or added are reported in `limitedFolders`.
  */
 export async function expandMediaPaths(
   paths: readonly string[],
@@ -90,11 +93,13 @@ export async function expandMediaPaths(
   const log = opts.log ?? (() => {});
   const began = performance.now();
   let unreadable = 0;
-  let limited = false;
   const files: string[] = [];
+  // Counted apart, so a card's photos never take the places of the videos after them.
+  const places = { videos: maxVideos, others: maxVideos };
   const fileFolders: Record<string, string> = {};
   const seenFiles = new Set<string>();
   const emptyFolders: Array<{ path: string; name: string }> = [];
+  const limitedFolders: Array<{ path: string; name: string }> = [];
   let folders = 0;
   let scannedEntries = 0;
 
@@ -126,8 +131,7 @@ export async function expandMediaPaths(
 
     const walk = async (dir: string, depth: number): Promise<void> => {
       opts.signal?.throwIfAborted();
-      if (depth > maxDepth) return;
-      if (scannedEntries >= maxEntries || files.length >= maxVideos) {
+      if (depth > maxDepth || scannedEntries >= maxEntries) {
         hitLimit = true;
         return;
       }
@@ -150,7 +154,7 @@ export async function expandMediaPaths(
 
       for (const entry of entries) {
         opts.signal?.throwIfAborted();
-        if (scannedEntries >= maxEntries || files.length >= maxVideos) {
+        if (scannedEntries >= maxEntries) {
           hitLimit = true;
           break;
         }
@@ -175,20 +179,22 @@ export async function expandMediaPaths(
 
       for (const file of fileEntries) {
         opts.signal?.throwIfAborted();
-        if (files.length >= maxVideos) {
-          hitLimit = true;
-          break;
-        }
         const extension = extname(file).toLowerCase();
         const video = await isVideoFile(file);
         if (video || otherMedia.has(extension) || isProjectReference(file)) {
+          const kind = video ? "videos" : "others";
+          if (!places[kind]) {
+            hitLimit = true;
+            continue;
+          }
           // Existing video imports support linked clips. New file types must stay inside the chosen tree.
           if (!video) {
             const target = await realpath(file).catch(() => undefined);
-            if (!target || relative(root, target) !== relative(input, file)) continue;
+            if (!target || oneSpelling(relative(root, target)) !== oneSpelling(relative(input, file))) continue;
           }
           foundInFolder++;
           if (await addFile(file)) {
+            places[kind]--;
             const folder = [rootName, ...relative(input, dirname(file)).split(sep)].filter(Boolean).join("/");
             const parsed = MediaFolderPath.safeParse(folder);
             if (parsed.success) fileFolders[file] = parsed.data;
@@ -197,7 +203,7 @@ export async function expandMediaPaths(
       }
 
       for (const sub of dirEntries) {
-        if (scannedEntries >= maxEntries || files.length >= maxVideos) {
+        if (scannedEntries >= maxEntries) {
           hitLimit = true;
           break;
         }
@@ -206,15 +212,13 @@ export async function expandMediaPaths(
     };
 
     await walk(input, 0);
-    if (hitLimit) limited = true;
-    if (foundInFolder === 0 && !hitLimit) {
-      emptyFolders.push({ path: input, name: pathBaseName(input) });
-    }
+    if (hitLimit) limitedFolders.push({ path: input, name: pathBaseName(input) });
+    else if (foundInFolder === 0) emptyFolders.push({ path: input, name: pathBaseName(input) });
   }
 
   // Counts only: the folders' and files' names are the editor's.
   if (folders) {
-    log(`[media] dropped folders searched in ${humanDuration(performance.now() - began)}: ${folders} folders, ${scannedEntries} entries, ${files.length} files, ${emptyFolders.length} without supported files${unreadable ? `, ${unreadable} couldn't be listed` : ""}${limited ? ", stopped at the limit" : ""}`);
+    log(`[media] dropped folders searched in ${humanDuration(performance.now() - began)}: ${folders} folders, ${scannedEntries} entries, ${files.length} files, ${emptyFolders.length} without supported files${unreadable ? `, ${unreadable} couldn't be listed` : ""}${limitedFolders.length ? ", stopped at the limit" : ""}`);
   }
-  return { files, folders, emptyFolders, ...(Object.keys(fileFolders).length && { fileFolders }) };
+  return { files, folders, emptyFolders, ...(limitedFolders.length && { limitedFolders }), ...(Object.keys(fileFolders).length && { fileFolders }) };
 }

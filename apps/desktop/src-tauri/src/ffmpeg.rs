@@ -2,6 +2,7 @@
 //! Public installers do not bundle FFmpeg; instead Scarlet downloads the same pinned upstream archives
 //! used by `scripts/Install-Scarlet-FFmpeg-macOS.sh` and `scripts/fetch-ffmpeg.mjs` into `~/.local/bin`.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -10,7 +11,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
 use crate::host::spawn::find_on_path;
-use crate::util::child_env;
+use crate::util::{child_env, env_get, env_remove_ci};
 
 #[derive(Debug, Clone, Copy)]
 struct PinnedArchive {
@@ -91,21 +92,28 @@ fn is_usable_file(path: &Path) -> bool {
     true
 }
 
+/// The variables that name a copy of `tool`, in the order the engine reads them.
+fn named_by(tool: &str) -> &'static [&'static str] {
+    match tool {
+        "ffmpeg" => &["SCARLET_FFMPEG", "FFMPEG_PATH"],
+        "ffprobe" => &["SCARLET_FFPROBE", "FFPROBE_PATH"],
+        _ => &[],
+    }
+}
+
+/// Whether a copy named in the environment, often for another program, is too old and passed over for the one Install
+/// FFmpeg supplies. On Linux the editor installs FFmpeg, and the copy they name is the one that counts.
+fn gives_way(tool: &str, named: &Path) -> bool {
+    platform_archives().is_some() && !new_enough(tool, named)
+}
+
 pub fn find_tool(tool: &str, home: &Path, resources: Option<&Path>) -> Option<PathBuf> {
     let file = exe_name(tool);
     // 1. Explicit environment override
-    let env_keys = match tool {
-        "ffmpeg" => ["SCARLET_FFMPEG", "FFMPEG_PATH"],
-        "ffprobe" => ["SCARLET_FFPROBE", "FFPROBE_PATH"],
-        _ => ["", ""],
-    };
-    for key in env_keys {
-        if key.is_empty() {
-            continue;
-        }
+    for key in named_by(tool) {
         if let Ok(val) = std::env::var(key) {
             let p = PathBuf::from(val);
-            if is_usable_file(&p) {
+            if is_usable_file(&p) && !gives_way(tool, &p) {
                 return Some(p);
             }
         }
@@ -127,9 +135,52 @@ pub fn find_tool(tool: &str, home: &Path, resources: Option<&Path>) -> Option<Pa
     }
     // 4. Anything already installed on the user's augmented PATH
     let env = child_env(home);
+    if cfg!(windows) {
+        return best_on_path(tool, env_get(&env, "PATH")?);
+    }
     find_on_path(tool, &env)
         .map(PathBuf::from)
         .filter(|p| is_usable_file(p))
+}
+
+/// The copy the engine picks from a Windows PATH: the first that is new enough, or the first of all when none is.
+/// Another program can have left an old one there, ahead of the editor's own.
+fn best_on_path(tool: &str, path: &str) -> Option<PathBuf> {
+    let copies: Vec<_> = std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(exe_name(tool)))
+        .filter(|copy| is_usable_file(copy))
+        .collect();
+    // With only one there is nothing to choose, and no need to run it.
+    let newer = if copies.len() > 1 { copies.iter().find(|copy| new_enough(tool, copy)) } else { None };
+    newer.or(copies.first()).cloned()
+}
+
+/// Have the engine look last for a named copy that gives way. It keeps to one it is told of, and would never take the copy
+/// `find_tool` does, or one installed while it runs. At the end of its PATH the old one still runs where there is no
+/// other, and is found again once the editor updates it.
+pub async fn look_last_for_old_copies(env: &mut HashMap<String, String>) {
+    let named: Vec<_> = ["ffmpeg", "ffprobe"].into_iter()
+        .flat_map(|tool| named_by(tool).iter().map(move |key| (tool, *key)))
+        .filter_map(|(tool, key)| Some((tool, key, PathBuf::from(env_get(env, key)?))))
+        .collect();
+    if named.is_empty() {
+        return;
+    }
+    let check = tokio::task::spawn_blocking(move || {
+        named.into_iter().filter(|(tool, _, path)| is_usable_file(path) && gives_way(tool, path)).collect::<Vec<_>>()
+    });
+    // A copy that never answers must not keep Scarlet from starting.
+    let Ok(Ok(old)) = tokio::time::timeout(Duration::from_secs(15), check).await else { return };
+    for (tool, key, path) in old {
+        log::warn!("{tool} at {}, named by {key}, is too old; the engine looks for another first", path.display());
+        env_remove_ci(env, &[key]);
+        let Some(dir) = path.parent().filter(|dir| dir.is_absolute()) else { continue };
+        if let Some((_, on_path)) = env.iter_mut().find(|(name, _)| name.eq_ignore_ascii_case("PATH")) {
+            on_path.push(if cfg!(windows) { ';' } else { ':' });
+            on_path.push_str(&dir.to_string_lossy());
+        }
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -147,6 +198,14 @@ pub struct FfmpegStatus {
 /// missing, so Install FFmpeg shows and puts a working pair in `~/.local/bin`, which the engine looks in first.
 fn opens_local_media(path: &Path) -> bool {
     accepts_options(path, &["-protocol_whitelist", "file", "-format_whitelist", "mov,mp4"])
+}
+
+/// Whether a copy accepts the options the engine gives it. FFmpeg from before 5.1 (2022) rejects those of previews and exports.
+fn new_enough(tool: &str, path: &Path) -> bool {
+    if tool == "ffprobe" {
+        return opens_local_media(path);
+    }
+    accepts_options(path, &["-movie_timescale", "48000", "-fps_mode:v", "passthrough"])
 }
 
 // Options before -version are parsed without opening a file or starting an encode.
@@ -173,10 +232,12 @@ pub fn status(home: &Path, resources: Option<&Path>) -> FfmpegStatus {
 
 fn check_tools(ffmpeg: Option<&Path>, found: Option<&Path>, linux: bool) -> FfmpegStatus {
     // Ubuntu 22.04's FFprobe opens files, but its FFmpeg rejects options needed by
-    // previews and exports. Check the actual executable, including user overrides.
-    let incompatible = linux && ffmpeg.is_some_and(|path| {
-        !accepts_options(path, &["-movie_timescale", "48000", "-fps_mode:v", "passthrough"])
-    });
+    // previews and exports, as any from before 5.1 (2022) does. Check the actual
+    // executable, including user overrides.
+    let old_ffmpeg = ffmpeg.filter(|path| !new_enough("ffmpeg", path));
+    if let Some(old) = old_ffmpeg {
+        log::warn!("FFmpeg at {} is too old for previews and exports", old.display());
+    }
     // The engine looks beside the FFmpeg it uses first, and passes over an FFprobe that is too old.
     let ffprobe_works = found.is_some_and(opens_local_media)
         || ffmpeg.and_then(Path::parent)
@@ -188,9 +249,10 @@ fn check_tools(ffmpeg: Option<&Path>, found: Option<&Path>, linux: bool) -> Ffmp
         }
     }
     FfmpegStatus {
-        installed: ffmpeg.is_some() && !incompatible && ffprobe_works,
+        installed: ffmpeg.is_some() && old_ffmpeg.is_none() && ffprobe_works,
         can_install: platform_archives().is_some(),
-        incompatible,
+        // Its words are about Ubuntu. Elsewhere such a copy counts as missing, so Install FFmpeg shows.
+        incompatible: linux && old_ffmpeg.is_some(),
     }
 }
 
@@ -775,7 +837,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn linux_checks_both_preview_and_export_options_even_when_ffprobe_works() {
+    fn checks_both_preview_and_export_options_even_when_ffprobe_works() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let ffmpeg = dir.path().join("ffmpeg");
@@ -790,12 +852,113 @@ mod tests {
             write(&ffmpeg, &format!("#!/bin/sh\ncase \"$*\" in *-{option}*) exit 1;; esac\nexit 0\n"));
             let result = check(true);
             assert!(!result.installed && result.incompatible, "unsupported -{option}");
-            assert!(check(false).installed, "other platforms retain the existing setup check");
+            // The words about Ubuntu are Linux's. Elsewhere such a copy is missing, and Install FFmpeg shows.
+            let result = check(false);
+            assert!(!result.installed && !result.incompatible, "unsupported -{option}");
         }
         write(&ffmpeg, "#!/bin/sh\nexit 0\n");
-        assert!(check(true).installed, "recheck after updating FFmpeg");
+        assert!(check(true).installed && check(false).installed, "recheck after updating FFmpeg");
         let missing = check_tools(None, Some(&ffprobe), true);
         assert!(!missing.installed && !missing.incompatible);
+    }
+
+    #[cfg(unix)]
+    fn write_tool(path: &Path, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("#!/bin/sh\n{script}\nexit 0\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Refuses what the engine asks of FFmpeg and of FFprobe.
+    #[cfg(unix)]
+    const TOO_OLD: &str = "case \"$*\" in *-movie_timescale*|*-protocol_whitelist*) exit 1;; esac";
+
+    /// Set for another program, a variable can name a copy older than Scarlet needs.
+    #[cfg(unix)]
+    #[test]
+    fn a_named_copy_that_is_too_old_gives_way_to_the_one_install_ffmpeg_supplies() {
+        const HOME: &str = "SCARLET_TEST_NAMED_FFMPEG";
+        let Some(home) = std::env::var_os(HOME).map(PathBuf::from) else {
+            // Run again in a process of its own, with the variables set.
+            let name = concat!(module_path!(), "::a_named_copy_that_is_too_old_gives_way_to_the_one_install_ffmpeg_supplies");
+            let home = tempfile::tempdir().unwrap();
+            let named = |tool: &str| home.path().join("another program").join(tool);
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([name.split_once("::").unwrap().1, "--exact", "--nocapture"])
+                .env(HOME, home.path()).env("FFMPEG_PATH", named("ffmpeg")).env("FFPROBE_PATH", named("ffprobe"))
+                .env_remove("SCARLET_FFMPEG").env_remove("SCARLET_FFPROBE")
+                .output().unwrap();
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && text.contains("1 passed"), "{text}");
+            return;
+        };
+        for tool in ["ffmpeg", "ffprobe"] {
+            write_tool(&home.join("another program").join(tool), TOO_OLD);
+            // All that is left once Install FFmpeg is done.
+            write_tool(&install_dir(&home).join(tool), "");
+        }
+        let found = status(&home, None);
+        if cfg!(target_os = "linux") {
+            // There the editor installs FFmpeg, and the one they name is used and judged.
+            assert!(!found.installed && found.incompatible);
+            return;
+        }
+        assert!(found.installed, "Install FFmpeg can never put this right");
+        for tool in ["ffmpeg", "ffprobe"] {
+            assert_eq!(find_tool(tool, &home, None), Some(install_dir(&home).join(tool)));
+            // One that is new enough comes first, as ever.
+            let named = home.join("another program").join(tool);
+            write_tool(&named, "");
+            assert_eq!(find_tool(tool, &home, None), Some(named));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_engine_looks_last_for_a_named_copy_that_gives_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = |path: &str| dir.path().join(path).to_string_lossy().into_owned();
+        write_tool(&dir.path().join("old/ffmpeg"), TOO_OLD);
+        write_tool(&dir.path().join("older/ffprobe"), TOO_OLD);
+        write_tool(&dir.path().join("new/ffmpeg"), "");
+        let given = HashMap::from([
+            ("SCARLET_FFMPEG".to_string(), named("old/ffmpeg")), ("FFMPEG_PATH".into(), named("new/ffmpeg")),
+            ("SCARLET_FFPROBE".into(), named("gone/ffprobe")), ("FFPROBE_PATH".into(), named("older/ffprobe")),
+            ("PATH".into(), "/usr/bin".into()),
+        ]);
+        let mut env = given.clone();
+        look_last_for_old_copies(&mut env).await;
+        let mut expected = given;
+        if !cfg!(target_os = "linux") {
+            expected.retain(|key, _| key != "SCARLET_FFMPEG" && key != "FFPROBE_PATH");
+            expected.insert("PATH".into(), format!("/usr/bin:{}:{}", named("old"), named("older")));
+        }
+        assert_eq!(env, expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_old_copy_first_on_a_windows_path_gives_way_to_a_newer_one_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = |name: &str| dir.path().join(name);
+        std::fs::create_dir(folder("empty")).unwrap();
+        for tool in ["ffmpeg", "ffprobe"] {
+            // A development build has one like this beside it.
+            std::fs::write(folder("empty").join(tool), b"").unwrap();
+            for old in ["old", "older"] {
+                write_tool(&folder(old).join(tool), TOO_OLD);
+            }
+            write_tool(&folder("new").join(tool), "");
+        }
+        for tool in ["ffmpeg", "ffprobe"] {
+            let on = |folders: &[&str]| best_on_path(tool, std::env::join_paths(folders.iter().map(|name| folder(name))).unwrap().to_str().unwrap());
+            assert_eq!(on(&["empty", "old", "older", "new"]), Some(folder("new").join(tool)));
+            // With nothing newer it is the first, and `check_tools` says that it is too old.
+            assert_eq!(on(&["empty", "old", "older"]), Some(folder("old").join(tool)));
+            assert_eq!(on(&["old"]), Some(folder("old").join(tool)));
+            assert_eq!(on(&["empty", "nothing"]), None);
+        }
     }
 
     #[tokio::test]

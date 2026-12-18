@@ -6,7 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
-import { type AddressInfo } from "node:net";
+import { type AddressInfo, type Socket } from "node:net";
 import { ScarletApiError, ScarletClient, type Task, type TaskEvent } from "@scarlet/shared";
 import * as mock from "@scarlet/mcp/mock";
 import { AgentHost, type HostOptions } from "./host.js";
@@ -37,6 +37,8 @@ const task: Task = {
 interface Srv {
   server: Awaited<ReturnType<typeof mock.startMockServer>>;
   events: EventEmitter;
+  /** The connections its requests came in on. */
+  connections: Set<Socket>;
   taskEvents: TaskEvent[];
   completes: unknown[];
   claims: unknown[];
@@ -70,8 +72,9 @@ async function startServer(questionFailures = 0): Promise<Srv> {
   state.skills = [
     { id: "s1", name: "first-cut-dialogue", description: "First cut", content: "---\nname: first-cut-dialogue\n---\n# First cut\nDo it.", scope: "team", ownerId: null, projectId: null, agents: [], enabled: true, version: 1 },
   ];
-  const srv: Srv = { server: null!, events: new EventEmitter(), taskEvents: [], completes: [], claims: [], queue: [{ ...task }], prompts: [], questions: [], failNext: {}, taskState: "running" };
+  const srv: Srv = { server: null!, events: new EventEmitter(), connections: new Set(), taskEvents: [], completes: [], claims: [], queue: [{ ...task }], prompts: [], questions: [], failNext: {}, taskState: "running" };
   state.extra = (req, res) => {
+    if (res.socket) srv.connections.add(res.socket);
     const send = (status: number, body: unknown) => {
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(body));
@@ -81,7 +84,7 @@ async function startServer(questionFailures = 0): Promise<Srv> {
       const status = srv.failNext[route];
       if (!status) return false;
       delete srv.failNext[route];
-      return send(status, { error: { code: status === 404 ? "not_found" : "unavailable", message: `${route} refused` } });
+      return send(status, { error: { code: { 404: "not_found", 409: "not_queued" }[status] ?? "unavailable", message: `${route} refused` } });
     };
     if (req.method === "POST" && req.path === "/hosts/register") {
       return send(200, { host: { id: "host_1", userId: "u1", name: (req.body as { name: string }).name, platform: "test", agents: (req.body as { agents: unknown }).agents, online: true } });
@@ -124,6 +127,7 @@ async function startServer(questionFailures = 0): Promise<Srv> {
       };
       return srv.eventGate ? srv.eventGate(req.body as TaskEvent).then(store) : store();
     }
+    if (req.method === "POST" && req.path === "/tasks/task_1/cancel") return send(200, { task: { ...task, state: "cancelled" } });
     if (req.method === "POST" && req.path === "/tasks/task_1/question") {
       if (questionFailures-- > 0) return send(503, { error: { message: "temporarily unavailable" } });
       const body = req.body as { text: string; sessionId?: string | null };
@@ -217,7 +221,7 @@ it("records the engine's resulting state and a question that no longer pauses th
   expect(lines).toContainEqual(expect.stringMatching(new RegExp(`^task ${task.id}: \\w+ ended \\(exit code none\\) after \\d+m?s; 0 tool calls, 0 errors$`)));
   expect(requests.filter(path => path.endsWith("/complete"))).toHaveLength(2);
   expect(lines.join("\n")).not.toContain("Private");
-}, 30_000);
+});
 
 it("stays stopped when it is stopped while it is still starting", async () => {
   const sent: string[] = [];
@@ -249,6 +253,21 @@ it("stays stopped when it is stopped while it is still starting", async () => {
   await delay(80);
   // Nothing goes on behind the quit: no registration, no heartbeat, no claim.
   expect(sent).toEqual([]);
+});
+
+it.each(["detecting", "registering"])("asks for nothing when a one-shot is stopped while it is still %s", async (at) => {
+  const srv = await startServer();
+  const stop = new AbortController();
+  const { host, client } = makeHost(srv, async () => ({ ok: true, summary: "" }), undefined, {
+    detect: async () => {
+      if (at === "detecting") stop.abort();
+      return [{ id: "claude", installed: true, loggedIn: true, version: "2.1.0", models: ["opus"] }];
+    },
+  });
+  // An engine that never answers doesn't hold the stop.
+  if (at === "registering") client.registerHost = () => { stop.abort(); return new Promise(() => undefined); };
+  await expect(host.runOne("prj_test", { kind: "edit", agent: "claude", instruction: task.instruction }, stop.signal)).rejects.toThrow("aborted");
+  expect(srv.server.requests).toEqual([]);
 });
 
 it("names a run started with runOne in its heartbeats, and stops it when a heartbeat's reply says it was cancelled", async () => {
@@ -673,6 +692,21 @@ describe("AgentHost", { timeout: 30_000 }, () => {
       expect(await sessions()).toContain(basename(session));
       expect((await readdir(dirname(cwd))).includes(basename(codexHomeDir(cwd)))).toBe(true);
     }
+  });
+
+  it("keeps the session of a run that ends with its question still open", async ({ signal }) => {
+    const home = await claudeHome();
+    const srv = await startServer();
+    // The runner took the run for finished. The engine has its question, and answers that it still waits for the editor.
+    srv.onComplete = () => ({ task: { ...task, state: "waiting_for_user", question: "9:16 or 16:9?" } });
+    let session = "";
+    const { host } = makeHost(srv, async (opts) => {
+      session = await claudeRunFiles(opts.cwd, home);
+      return { ok: true, summary: "Asked." };
+    });
+    await startHostAndWait(host, once(srv.events, "complete", { signal }));
+    await vi.waitFor(() => expect(host.runningTaskIds).toEqual([]), { timeout: 5_000 });
+    expect(await readdir(join(home, ".claude", "projects"))).toContain(basename(session));
   });
 
   it("hands the runner the engine's words for a refused tool", async ({ signal }) => {
@@ -1370,6 +1404,44 @@ it("gives up a heartbeat that hangs, so the next one still reaches the engine", 
   }
 });
 
+it("gives up a claim that hangs once its wait is over, so the next one still reaches the engine", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const lines: string[] = [];
+  let claims = 0;
+  let heldMs = 0;
+  const client = new ScarletClient({
+    baseUrl: "https://fixture.test",
+    fetch: async (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (pathname.endsWith("/hosts/register")) return Response.json({ host: { id: "host_1", userId: "u1", name: "one", platform: "test", agents: [], online: true } });
+      if (!pathname.endsWith("/claim") || ++claims > 1) return Response.json({ task: null });
+      // A half-open connection: no answer ever comes, until the request is given up.
+      const asked = performance.now();
+      return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => {
+        heldMs = performance.now() - asked;
+        reject(init.signal!.reason);
+      }, { once: true }));
+    },
+  });
+  const host = new AgentHost({
+    client, config: { server: "https://fixture.test", token: "fixture" }, workRoot, mcpCliPath: "fixture-mcp",
+    runner: async () => ({ ok: true, summary: "" }), ws: false, claimWaitSeconds: 0.2, claimTimeoutMs: 40, log: line => lines.push(line),
+    detect: async () => [{ id: "claude", installed: true, loggedIn: true, version: "2.1.0", models: ["opus"] }],
+  });
+  const started = host.start();
+  try {
+    await vi.waitFor(() => expect(lines).toContainEqual(expect.stringMatching(/^claim failed: /)), { timeout: 2000 });
+    // The engine may answer an empty claim only when its wait ends.
+    expect(heldMs).toBeGreaterThanOrEqual(200);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(claims).toBeGreaterThanOrEqual(2);
+  } finally {
+    await host.stop();
+    await started;
+  }
+});
+
 it("publishes each provider's quota as soon as its probe finishes and retries failed or reset-elapsed providers", async () => {
   const srv = await startServer();
   srv.queue.length = 0;
@@ -1463,6 +1535,136 @@ it.each(["agent_unavailable", "not_queued"])("settles a one-shot task after a %s
     await expect(result).resolves.toMatchObject({ state: "cancelled" });
     expect(cancellations).toEqual([""]);
   }
+});
+
+describe("a one-shot request whose engine goes away", () => {
+  const request = { kind: "edit", agent: "claude", instruction: task.instruction } as const;
+
+  /**
+   * A host whose connection fails for each request `down` picks, as one to an engine that restarts does. A "silent" one
+   * never answers, as a half-open connection does: the request ends only when the host gives it up. One picked with a
+   * promise reaches the engine once that resolves, given up or not, as it does an engine that froze.
+   */
+  function hostWith(srv: Srv, down: (route: string) => boolean | "silent" | Promise<void>, options: Partial<HostOptions> = {}) {
+    const failed: string[] = [];
+    const client = new ScarletClient({ baseUrl: srv.server.url, token: "agent-token", fetch: async (input, init) => {
+      const route = `${init?.method} ${new URL(String(input)).pathname}`;
+      const how = down(route);
+      // One that is answered is never given up here, however slow the computer.
+      if (!how) return fetch(input, { ...init, signal: undefined });
+      failed.push(route);
+      if (how === true) throw new TypeError("fetch failed");
+      return new Promise<Response>((resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+        if (how !== "silent") void how.then(() => fetch(input, { ...init, signal: undefined })).then(resolve, reject);
+      });
+    } });
+    const runner = vi.fn(async () => ({ ok: true, summary: "Done" }));
+    return { ...makeHost(srv, runner, undefined, { client, heartbeatMs: 20, ...options }), runner, failed };
+  }
+
+  it("keeps waiting its turn through one short outage after another", async () => {
+    const srv = await startServer();
+    srv.taskState = "done";
+    const waiting = srv.queue.splice(0);
+    srv.events.on("claim", () => { if (srv.claims.length === 5) srv.queue = waiting; });
+    let asked = 0;
+    const { host, runner, failed } = hostWith(srv, route => route.endsWith("/claim") && asked++ % 2 === 0);
+    // Together they last longer than one may.
+    expect(await host.runOne("prj_test", request, undefined, 10, 30)).toMatchObject({ state: "done" });
+    expect(failed).toHaveLength(5);
+    expect(runner).toHaveBeenCalledOnce();
+  });
+
+  it("stays until the engine has a finished run's result, so the request isn't done a second time", async () => {
+    const srv = await startServer();
+    srv.events.on("complete", () => { srv.taskState = "done"; });
+    // Away from the end of the run until its result, and then its state, were asked for in vain.
+    const { host, runner, failed } = hostWith(srv, () => runner.mock.calls.length > 0
+      && !(failed.filter(route => route.endsWith("/complete")).length >= 3 && failed.at(-1)!.startsWith("GET ")));
+    expect(await host.runOne("prj_test", request, undefined, 10)).toMatchObject({ state: "done" });
+    expect(srv.completes).toEqual([expect.objectContaining({ state: "done", summary: "Done" })]);
+    expect(runner).toHaveBeenCalledOnce();
+  });
+
+  it("gives up on an engine that stays away, and at once on one that refuses", async () => {
+    const srv = await startServer();
+    const { host, failed } = hostWith(srv, route => route.endsWith("/claim"));
+    await expect(host.runOne("prj_test", request, undefined, 10, 50)).rejects.toThrow("fetch failed");
+    expect(failed.length).toBeGreaterThan(1);
+    srv.failNext.claim = 404;
+    await expect(makeHost(srv, async () => ({ ok: true, summary: "" })).host.runOne("prj_test", request)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("gives up a claim, or a reading of how its run ended, that hangs, and asks again", async () => {
+    const srv = await startServer();
+    srv.events.on("complete", () => { srv.taskState = "done"; });
+    // The first of each.
+    const { host, runner, failed } = hostWith(srv, route => !failed.includes(route)
+      && (route.endsWith("/claim") || (srv.completes.length > 0 && route.startsWith("GET "))) && "silent", { claimTimeoutMs: 40 });
+    expect(await host.runOne("prj_test", request, undefined, 10)).toMatchObject({ state: "done" });
+    expect(failed).toEqual(["POST /api/hosts/host_1/claim", "GET /api/tasks/task_1"]);
+    expect(runner).toHaveBeenCalledOnce();
+  });
+
+  it("still gets its turn from an engine that froze as it came", async () => {
+    const srv = await startServer();
+    srv.events.on("complete", () => { srv.taskState = "done"; });
+    const turn = srv.queue.splice(0);
+    let frozen = true;
+    let wake!: () => void;
+    const awake = new Promise<void>(resolve => { wake = resolve; });
+    const stop = new AbortController();
+    onTestFinished(() => stop.abort());
+    const { host, runner, failed } = hostWith(srv, route => frozen && srv.claims.length > 0 && !route.endsWith("/heartbeat") && awake, { claimTimeoutMs: 40 });
+    const ended = host.runOne("prj_test", request, stop.signal, 10);
+    await vi.waitFor(() => expect(failed.length).toBeGreaterThan(1), { timeout: 5_000 });
+    // It grants the first claim it finds waiting, though the host may have given that one up.
+    srv.queue = turn;
+    frozen = false;
+    wake();
+    await vi.waitFor(() => expect(runner).toHaveBeenCalledOnce(), { timeout: 5_000 });
+    expect(await ended).toMatchObject({ state: "done" });
+  });
+
+  it("leaves no connection open while it waits, to go silent when the network changes", async () => {
+    const srv = await startServer();
+    srv.queue.length = 0;
+    const stop = new AbortController();
+    onTestFinished(() => stop.abort());
+    const { host } = makeHost(srv, async () => ({ ok: true, summary: "" }));
+    const ended = host.runOne("prj_test", request, stop.signal, 200);
+    await vi.waitFor(() => expect(srv.claims.length).toBeGreaterThan(1), { timeout: 5_000 });
+    await vi.waitFor(() => expect([...srv.connections].filter(connection => !connection.destroyed).length).toBe(0), { timeout: 3_000, interval: 10 });
+    stop.abort();
+    expect(await ended).toMatchObject({ state: "cancelled" });
+  });
+
+  it.each([
+    ["its claim", "/claim"],
+    ["its reading of another host's run", "/tasks/task_1"],
+  ])("cancels at once when it is stopped while %s hangs", async (_, silent) => {
+    const srv = await startServer();
+    if (silent !== "/claim") srv.failNext.claim = 409;
+    const stop = new AbortController();
+    const { host, failed } = hostWith(srv, route => route.endsWith(silent) && "silent");
+    const ended = host.runOne("prj_test", request, stop.signal, 10);
+    await vi.waitFor(() => expect(failed).toHaveLength(1), { timeout: 5_000 });
+    stop.abort();
+    await vi.waitFor(() => expect(srv.server.requests.map(r => r.path)).toContain("/tasks/task_1/cancel"), { timeout: 5_000 });
+    expect(await ended).toMatchObject({ state: "cancelled" });
+  });
+
+  it("ends when it is stopped, though nothing answers its cancel either", async () => {
+    const srv = await startServer();
+    const stop = new AbortController();
+    const { host, failed } = hostWith(srv, route => /\/(claim|cancel|task_1)$/.test(route) && "silent", { claimTimeoutMs: 40 });
+    const ended = host.runOne("prj_test", request, stop.signal, 10);
+    await vi.waitFor(() => expect(failed).toContain("POST /api/hosts/host_1/claim"), { timeout: 5_000 });
+    stop.abort();
+    await vi.waitFor(() => expect(failed.slice(-2)).toEqual(["POST /api/tasks/task_1/cancel", "GET /api/tasks/task_1"]), { timeout: 5_000 });
+    expect(await ended).toMatchObject({ id: task.id, state: "queued" });
+  });
 });
 
 it("logs and falls back to the task state if cancelling fails after an abort", async () => {
@@ -1559,7 +1761,7 @@ it("shares only an in-flight Claude check and lets one request cancel without st
   expect(srv.completes[1]).toMatchObject({ state: "failed", summary: "Saved one cut.", error: "Claude couldn’t finish this request. Try again." });
   await host.runTask(task, new AbortController().signal);
   expect(probeQuota).toHaveBeenCalledTimes(2);
-}, 30_000);
+});
 
 it("rewrites auth failures into a plain sign-in prompt and immediately marks the agent signed out", async ({ signal }) => {
   const srv = await startServer();
@@ -1702,4 +1904,4 @@ it("retries undelivered completions with backoff after transient outages and inc
   await startHostAndWait(host, donePromise);
   expect(completeAttempts).toBe(4);
   expect(receivedBody).toMatchObject({ state: "done", summary: "Finished cut.", sessionId: "sess_retry_1" });
-}, 15_000);
+});

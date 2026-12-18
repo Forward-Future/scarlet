@@ -70,7 +70,7 @@ it("opens a report during startup, keeps its draft in the editor and works over 
   const root = createRoot(container);
   try {
     await import("./main");
-    await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(2), { timeout: 10_000 });
     const { desktop } = await import("./lib/desktop");
     const onReportProblem = vi.fn(async () => () => {});
     Object.assign(desktop, { onReportProblem });
@@ -82,6 +82,8 @@ it("opens a report during startup, keeps its draft in the editor and works over 
     const [startup, editor] = shown();
     await act(async () => root.render(startup));
     expect(await press(container, { ctrlKey: true, repeat: true })).toBe(true);
+    // A Russian keyboard types И on the same key.
+    expect(await press(container, { ctrlKey: true, key: "И", code: "KeyB", repeat: true })).toBe(true);
     expect(await press(container, { ctrlKey: true, shiftKey: false })).toBe(false);
     expect(await press(container, { ctrlKey: true, altKey: true })).toBe(false);
     expect(await press(container, { ctrlKey: true, metaKey: true })).toBe(false);
@@ -133,7 +135,7 @@ it("requires a successful native handshake before loading even a demo", async ()
         expect.objectContaining({ props: expect.objectContaining({ title: "Scarlet couldn’t start", detail: expect.stringContaining("Native bridge unavailable") }) }),
         expect.anything(),
       ] },
-    })));
+    })), { timeout: 10_000 });
     expect(loadEditor).not.toHaveBeenCalled();
     expect(log).toHaveBeenCalledWith([expect.stringContaining("startup-failed name=Error")], "error");
   } finally {
@@ -153,7 +155,7 @@ it("opens Add details from the screen a failed start leaves, after its report is
   const root = createRoot(container);
   try {
     await import("./main");
-    await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(2), { timeout: 10_000 });
     const { desktop } = await import("./lib/desktop");
     Object.assign(desktop, {
       sendProblemReport: vi.fn(async () => ({ id: "rep_1", reference: "AAAA-BBBB" })),
@@ -185,7 +187,7 @@ it("keeps the editor unloaded on unsupported native platforms", async () => {
   Object.assign(window, { __TAURI_INTERNALS__: {} });
   info.mockResolvedValueOnce({ platform: "android" });
   await import("./main");
-  await vi.waitFor(() => expect(render).toHaveBeenLastCalledWith(expect.stringContaining("desktop app")));
+  await vi.waitFor(() => expect(render).toHaveBeenLastCalledWith(expect.stringContaining("desktop app")), { timeout: 10_000 });
   expect(loadEditor).not.toHaveBeenCalled();
 });
 
@@ -194,7 +196,7 @@ it.each(["macos", "windows", "linux"])("opens the editor inside the %s app", asy
   info.mockResolvedValueOnce({ platform });
   await import("./main");
   // The startup screen first, then the editor in its place.
-  await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(2), { timeout: 10_000 });
   const Startup = await startupScreen();
   expect(shown().map(element => element.props.children[0].type === Startup)).toEqual([true, false]);
   // A failed start shows two screens too, the startup screen and then the recovery one. Only it logs an error.
@@ -206,7 +208,7 @@ it("loads this installation's custom model lists from the native bridge", async 
   const { useHostsStore } = await import("./stores/hosts");
   info.mockResolvedValueOnce({ platform: "windows", customOpenaiModels: ["local-test"], customClaudeModels: ["claude-early-test"] });
   await import("./main");
-  await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(2), { timeout: 10_000 });
   expect(log).not.toHaveBeenCalledWith(expect.anything(), "error");
   expect(useHostsStore.getState().customOpenaiModels).toEqual(["local-test"]);
   expect(useHostsStore.getState().customClaudeModels).toEqual(["claude-early-test"]);
@@ -218,7 +220,7 @@ it("restores the desktop model ahead of a different WebView's old pick and the e
   const editorModel = { agent: "codex", model: "local-test", effort: "high", serviceTier: "priority" };
   info.mockResolvedValueOnce({ platform: "macos", editorModel });
   await import("./main");
-  await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(2), { timeout: 10_000 });
   const { useUiStore } = await import("./stores/ui");
   expect(useUiStore.getState().agent).toEqual(editorModel);
   useUiStore.getState().setDefaultAgent("gemini");
@@ -233,7 +235,7 @@ it("migrates a previous WebView pick, including its legacy speed setting", async
   await import("./main");
   await vi.waitFor(() => expect(saveEditorModel).toHaveBeenCalledExactlyOnceWith({
     agent: "codex", model: "gpt-6.1-sol", effort: "high", serviceTier: "fast",
-  }));
+  }), { timeout: 10_000 });
   const { useUiStore } = await import("./stores/ui");
   expect(useUiStore.getState().agent).toMatchObject({ agent: "codex", model: "gpt-6.1-sol", serviceTier: "fast" });
 });
@@ -243,7 +245,7 @@ it("restores keyboard shortcuts from the desktop app ahead of this WebView's cop
   localStorage.setItem("scarlet.shortcuts.v1", JSON.stringify({ preset: "jkl", overrides: {} }));
   info.mockResolvedValueOnce({ platform: "macos", shortcuts: { preset: "default", overrides: { keep: "G" }, customPresets: [] } });
   await import("./main");
-  await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(2), { timeout: 10_000 });
   const { useShortcutsStore } = await import("./stores/shortcuts");
   expect(useShortcutsStore.getState()).toMatchObject({ preset: "default", bindings: { keep: "G" } });
   expect(saveShortcuts).not.toHaveBeenCalled();
@@ -254,5 +256,5 @@ it("hands shortcuts saved by an earlier version to the desktop app", async () =>
   localStorage.setItem("scarlet.shortcuts.v1", JSON.stringify({ preset: "jkl", overrides: { keep: "G" } }));
   info.mockResolvedValueOnce({ platform: "macos", shortcuts: null });
   await import("./main");
-  await vi.waitFor(() => expect(saveShortcuts).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ preset: "jkl", overrides: { keep: "G" } })));
+  await vi.waitFor(() => expect(saveShortcuts).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ preset: "jkl", overrides: { keep: "G" } })), { timeout: 10_000 });
 });

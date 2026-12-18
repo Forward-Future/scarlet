@@ -21,11 +21,11 @@ import { Engine, type TaskRecord } from "./engine.ts";
 import { fetchWords } from "./evidence.ts";
 import { publishedGradingInputs } from "./gradingEvidence.ts";
 import type { EventLike } from "./metrics.ts";
-import { evaluateCaseOrigin, evaluateTask } from "./evaluate.ts";
+import { evaluateCaseOrigin, evaluateTask, type Evaluation } from "./evaluate.ts";
 import { DEFAULT_EDGE_OPTIONS, KEPT_SIDE_EDGE_OPTIONS } from "./metrics.ts";
 import { checkedPath, dataDir, fileComponent, readJson, REPO_ROOT, resultsDir, timestamp, writeJson, writeText } from "./paths.ts";
 import { evaluationMarkdown, runMarkdown, type TrialRow } from "./report.ts";
-import { card, configSlug as slug, eligibleTrials, readTrial, scorecardMarkdown } from "./scorecard.ts";
+import { card, cardsMarkdown, configSlug as slug, eligibleTrials, readTrial } from "./scorecard.ts";
 
 export const DEFAULT_CONFIG = "gemini:gemini-4-neon:medium";
 
@@ -36,7 +36,8 @@ const USAGE = `Usage:
   run.ts --summarize <run dir>
 
 --configs defaults to ${DEFAULT_CONFIG}.
-A case with no published video attached scores only 2 of the scorecard's 15 lines, so --yes refuses it unless
+A case with no published video attached scores only 2 of the scorecard's 15 lines, and one with a recording its
+published video plays nothing of leaves the mistakes and the Overall blank, so --yes refuses both unless
 --partial-score says that is what you want.
 
 Results go to $SCARLET_EVAL_DATA/results (default: Scarlet's application support folder /evals).`;
@@ -50,13 +51,17 @@ interface AgentConfig { agent: string; model?: string; effort?: string; serviceT
 
 /**
  * Why a case's trials would come back with a mostly empty scorecard, or nothing when they won't. The scorecard reads a
- * cut against the published video matched to the recordings (`reference.published`); an audio map or an editor's
- * version alone feed other figures, not the card.
+ * cut against the published video matched to the recordings (`reference.published`), every one heard in the case; an
+ * audio map or an editor's version alone feed other figures, not the card.
  */
-export function scorecardGap(file: Pick<CaseFile, "id" | "reference">): string | undefined {
-  if (file.reference?.published) return undefined;
-  return `Case ${file.id} has no published video attached, so its scorecard would fill only 2 of 15 lines (mid-word cuts and restarts left in). ` +
+export function scorecardGap(file: Pick<CaseFile, "id" | "media" | "dialogueMedia" | "reference">): string | undefined {
+  const published = file.reference?.published;
+  if (!published) return `Case ${file.id} has no published video attached, so its scorecard would fill only 2 of 15 lines (mid-word cuts and restarts left in). ` +
     "Attach one with dataset.ts build … --published-media (see evals/README.md), or pass --partial-score to spend the tokens anyway.";
+  const unplayed = file.dialogueMedia.filter(id => !published.kept[id]).map(id => file.media.find(m => m.id === id)?.name ?? id);
+  if (!unplayed.length) return undefined;
+  return `Case ${file.id} has a recording its published video plays nothing of (${unplayed.join(", ")}), so its scorecard would leave the mistakes, cut decisions, take choice, pauses and Overall blank. ` +
+    "Build the case from a version that leaves it out or mutes it (see evals/README.md), or pass --partial-score to spend the tokens anyway.";
 }
 
 async function transcriptSnapshot(engine: Engine, loaded: LoadedCase) {
@@ -143,24 +148,44 @@ export function selectTrialSkills(skills: Awaited<ReturnType<Engine["skills"]>>,
 
 const ACTIVE = new Set(["queued", "claimed", "running", "waiting_for_user"]);
 
-async function waitForTask(engine: Engine, taskId: string, timeoutMs: number, log: (s: string) => void): Promise<TaskRecord> {
+/**
+ * How many status checks in a row the engine may miss before a trial gives up on its task: a minute of them while it is
+ * down, and over five when it takes each one and never answers.
+ */
+const MISSED_CHECKS = 6;
+
+export async function waitForTask(engine: Engine, taskId: string, timeoutMs: number, log: (s: string) => void): Promise<TaskRecord> {
   const deadline = Date.now() + timeoutMs;
-  let last = "";
+  let last = "", missed = 0;
+  // Left to itself a request waits five minutes for its answer.
+  const limit = () => AbortSignal.timeout(45_000);
+  const read = () => engine.task(taskId, limit()).then(r => r.task);
+  // A stall or a dropped connection says nothing about the task, which runs on and is paid for.
+  const check = () => read().catch((err: Error) => { log(`  ${taskId}: no answer (${err.message})`); return undefined; });
   for (;;) {
-    const { task } = await engine.task(taskId);
-    if (task.state !== last) log(`  ${taskId}: ${task.state}`);
-    last = task.state;
-    if (!ACTIVE.has(task.state)) return task;
-    if (task.state === "waiting_for_user" || Date.now() > deadline) {
-      // A question is a failure for an unattended first cut; record it and stop the run.
-      log(`  ${taskId}: ${task.state === "waiting_for_user" ? `asked “${String(task.question ?? "").slice(0, 120)}”` : "timed out"}; cancelling`);
-      await engine.cancelTask(taskId).catch(() => undefined);
+    const task = await check();
+    missed = task ? 0 : missed + 1;
+    if (task && task.state !== last) log(`  ${taskId}: ${task.state}`);
+    last = task?.state ?? last;
+    if (task && !ACTIVE.has(task.state) && !task.retryTaskId) return task;
+    // A question is a failure for an unattended first cut; record it and stop the run. So is a run cut short, by its
+    // model's connection or an engine that restarted: Scarlet goes on with it by itself as another task, which isn't this trial.
+    const why = task?.retryTaskId ? `cut short, and Scarlet goes on with it as ${task.retryTaskId}`
+      : task?.state === "waiting_for_user" ? `asked “${String(task.question ?? "").slice(0, 120)}”`
+      : missed >= MISSED_CHECKS ? "the engine stopped answering"
+      : Date.now() > deadline ? "timed out" : undefined;
+    if (why) {
+      log(`  ${taskId}: ${why}; cancelling`);
+      let cancelled = false;
       for (let i = 0; i < 30; i++) {
-        const { task: t } = await engine.task(taskId);
-        if (!ACTIVE.has(t.state)) return t;
+        // Sent until the engine takes it, which stops the task Scarlet goes on with too: a run left going keeps costing
+        // tokens and holds up every later trial.
+        cancelled ||= await engine.cancelTask(taskId, limit()).then(() => true, () => false);
+        const t = cancelled ? await check() : undefined;
+        if (t && !ACTIVE.has(t.state)) return t;
         await delay(2000);
       }
-      return (await engine.task(taskId)).task;
+      return read();
     }
     await delay(10_000);
   }
@@ -204,7 +229,10 @@ export function reportPublishedWords(inputs: NonNullable<ReturnType<typeof publi
       editorEdgePlaysRemovedSpeech: published.editorEdges.playsRemovedSpeech ?? null, editorEdgeDropsKeptSpeech: published.editorEdges.dropsKeptSpeech ?? null }) });
 }
 
-async function runTrial(engine: Engine, loaded: LoadedCase, config: AgentConfig, trial: number, runId: string, dir: string, timeoutMs: number, selection: SkillSelection): Promise<TrialRow> {
+/** The version a pass left playing. The cuts it settled as it finished come after the last part it applied. */
+const leftVersion = ({ score: { versions } }: Evaluation) => versions.final ?? versions.applied;
+
+export async function runTrial(engine: Engine, loaded: LoadedCase, config: AgentConfig, trial: number, runId: string, dir: string, timeoutMs: number, selection: SkillSelection): Promise<TrialRow> {
   const grading = publishedGradingInputs(loaded);
   const caseId = loaded.file.id, projectId = loaded.file.projectId;
   const row: TrialRow = { caseId, config: configLabel(config), trial, state: "not started" };
@@ -247,11 +275,11 @@ async function runTrial(engine: Engine, loaded: LoadedCase, config: AgentConfig,
     writeJson(join(dir, "transcripts.json"), transcripts);
     const evaluation = await evaluateTask(engine, task.id, { loaded });
     // The cut the trial left, so its picture can be scored later (pictureScorecard.ts) once the trial's library is gone.
-    const applied = await engine.timeline(projectId, evaluation.score.versions.applied);
-    writeJson(join(dir, "applied-timeline.json"), applied);
+    const left = await engine.timeline(projectId, leftVersion(evaluation));
+    writeJson(join(dir, "applied-timeline.json"), left);
     if (grading) {
-      await reportEntrances(loaded, applied, dir, evaluation.score.headline);
-      reportPublishedWords(grading, loaded, applied, dir, evaluation.score.headline);
+      await reportEntrances(loaded, left, dir, evaluation.score.headline);
+      reportPublishedWords(grading, loaded, left, dir, evaluation.score.headline);
     }
     writeJson(join(dir, "evaluation.json"), evaluation);
     writeText(join(dir, "summary.md"), evaluationMarkdown(evaluation));
@@ -263,7 +291,7 @@ async function runTrial(engine: Engine, loaded: LoadedCase, config: AgentConfig,
   return row;
 }
 
-function summarize(runDir: string, title: string): TrialRow[] {
+export function summarize(runDir: string, title: string): TrialRow[] {
   const rows = readJson<TrialRow[]>(checkedPath(runDir, join(runDir, "trials.json")));
   writeText(join(runDir, "summary.md"), runMarkdown(title, rows), runDir);
   // The same trials as percentages, a card for each configuration. A run with nothing scored has none.
@@ -273,8 +301,9 @@ function summarize(runDir: string, title: string): TrialRow[] {
     return trials.length ? [card(config, trials)] : [];
   });
   if (cards.length) {
-    writeText(join(runDir, "scorecard.md"), scorecardMarkdown(cards), runDir);
-    console.log(scorecardMarkdown(cards));
+    const text = cardsMarkdown(cards);
+    writeText(join(runDir, "scorecard.md"), text, runDir);
+    console.log(text);
   }
   return rows;
 }
@@ -315,7 +344,7 @@ async function runCli(argv = process.argv.slice(2)) {
       });
     const dir = join(resultsDir(), "tasks", fileComponent(evaluation.taskId), timestamp() + (values["kept-side"] ? "-kept-side" : ""));
     if (loaded && (grading || existsSync(checkedPath(dataDir(), join(dataDir(), "pictures.json"))))) {
-      const version = evaluation.score.versions.applied;
+      const version = leftVersion(evaluation);
       const tl = loaded.timeline(version) ?? await engine?.timeline(loaded.file.projectId, version);
       if (!tl) throw new Error("The evaluated timeline is absent from the frozen case.");
       await reportEntrances(loaded, tl, dir, evaluation.score.headline);

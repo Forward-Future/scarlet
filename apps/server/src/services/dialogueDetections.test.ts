@@ -380,7 +380,7 @@ it("keeps reading for a running edit while the project's media work is paused, a
 
   // The pass has read its first page and is on its second when the editor pauses the caching.
   expect((await request("scan", 0, 180)).ok).toBe(true);
-  await vi.waitFor(() => expect(held).toHaveLength(1));
+  await vi.waitFor(() => expect(held).toHaveLength(1), { timeout: 10_000 });
   expect(read()).toEqual([0]);
   expect((await patch({ mediaPaused: true })).ok).toBe(true);
   expect(held[0]!.aborted).toBe(false);

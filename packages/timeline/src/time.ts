@@ -199,6 +199,14 @@ export function clipsAt(timeline: Timeline, t: number): Array<{ track: Track; cl
   return out;
 }
 
+/**
+ * The clips in the picture of the frame at `t`. The renderer shows a clip from 1 ms before its start, so one whose saved
+ * start came out a rounding error after its first frame is in that frame's picture.
+ */
+export function clipsShownAt(timeline: Timeline, t: number): Array<{ track: Track; clip: Clip }> {
+  return clipsAt(timeline, t + 0.001);
+}
+
 /** Whole seconds as hours, minutes and seconds. */
 function hms(whole: number): { h: number; m: number; s: number } {
   const t = Math.max(0, Math.floor(whole));
@@ -373,10 +381,10 @@ export function filmstripBatches(frames: number[], fps: number) {
 /** How near a frame an edge counts as on it, in seconds. */
 const FRAME_SLACK = 0.001;
 
-/** A time within a millisecond of a frame is that frame. Any other time is returned as it is. */
-export function onFrame(t: number, fps: number): number {
+/** A time within `slack` of a frame, a millisecond unless given, is that frame. Any other time is returned as it is. */
+export function onFrame(t: number, fps: number, slack = FRAME_SLACK): number {
   const frame = Math.round(t * fps) / fps;
-  return Math.abs(frame - t) <= FRAME_SLACK ? frame : t;
+  return Math.abs(frame - t) <= slack ? frame : t;
 }
 
 /**
@@ -392,7 +400,20 @@ export function frameAligned<R extends { start: number; end: number }>(r: R, fps
   return near.end > near.start ? near : { start: r.start, end: r.end };
 }
 
-/** Align a validated removal while keeping the selection edges and each explicitly retained interval intact. */
+/** How near a frame or a join a removal's limit counts as on it, in seconds, as one printed to four decimals or kept to the millisecond is. */
+export const LIMIT_SLACK = 0.00049;
+
+/** The frame a limit is on, or the next one `inward` of it. Kept to the millisecond, a frame's time at 29.97 fps can be half of one off, just past the slack. */
+function limitFrame(t: number, fps: number, inward: (frames: number) => number): number {
+  const near = snapToFrame(t, fps), off = Math.abs(near - t);
+  return off <= LIMIT_SLACK || (off < 0.00051 && Math.round(t * 1000) / 1000 === t) ? near : inward(t * fps) / fps;
+}
+
+/**
+ * Align a validated removal while keeping the selection edges and each explicitly retained interval intact. Those reach
+ * an agent rounded as the removal's own edges do, and one read as exact left a frame of a whole piece behind: 37.8667 s,
+ * printed for frame 1,136, sent the start to frame 1,137.
+ */
 export function frameAlignedRemoval(r: TimeRange, fps: number, scope?: TimeRange, kept: readonly TimeRange[] = []): TimeRange {
   const aligned = frameAligned(r, fps);
   let from = scope?.start ?? 0, to = scope?.end ?? Infinity;
@@ -400,8 +421,8 @@ export function frameAlignedRemoval(r: TimeRange, fps: number, scope?: TimeRange
     if (k.end <= r.start) from = Math.max(from, k.end);
     if (k.start >= r.end) to = Math.min(to, k.start);
   }
-  const start = aligned.start < from ? Math.ceil(from * fps) / fps : aligned.start;
-  const end = aligned.end > to ? Math.floor(to * fps) / fps : aligned.end;
+  const start = aligned.start < from ? limitFrame(from, fps, Math.ceil) : aligned.start;
+  const end = aligned.end > to ? limitFrame(to, fps, Math.floor) : aligned.end;
   // A sub-frame request may have no pair of frame edges inside its limits.
   return end > start ? { start, end } : { start: r.start, end: r.end };
 }

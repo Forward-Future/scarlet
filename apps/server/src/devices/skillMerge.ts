@@ -1,4 +1,4 @@
-import { mergeText, type Skill, type SkillConflict, type SkillVersion } from "@scarlet/shared";
+import { followsHeader, mergeText, type Skill, type SkillConflict, type SkillVersion } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { deleteSkill, outOfBoxSkill, parseFrontmatter, updateSkill } from "../services/skills.js";
 
@@ -18,8 +18,9 @@ export function mergeSkills(newer: SkillCopy, older: SkillCopy): Omit<SkillCopy,
     ?? older.versions.findLast(v => newer.versions.some(n => n.content === v.content));
   // Revisions are timed when a computer next looks, so whose words are in force goes by when each was saved.
   const [last, before] = (newer.skill.updatedAt ?? "") >= (older.skill.updatedAt ?? "") ? [newer, older] : [older, newer];
-  const merged = last.skill.content === before.skill.content ? { text: last.skill.content, other: last.skill.content }
-    : mergeText(shared?.content, last.skill.content, before.skill.content);
+  const ours = last.skill.content, theirs = before.skill.content;
+  // An edit only the other one made is taken as it is, line endings too.
+  const merged = ours === theirs || ours === shared?.content ? { text: theirs, other: theirs } : mergeText(shared?.content, ours, theirs);
 
   const versions = [...newer.versions];
   const add = (v: SkillVersion) => versions.push({ ...v, version: (versions.at(-1)?.version ?? 0) + 1 });
@@ -35,12 +36,11 @@ export function mergeSkills(newer: SkillCopy, older: SkillCopy): Omit<SkillCopy,
     .filter((c, i, all) => all.findIndex(o => o.createdAt === c.createdAt) === i && open(newer, c) && open(older, c));
   if (asks) conflicts.push({ computer: before.computer, content: merged.other, createdAt });
 
-  const fromText = newer.skill.description === parseFrontmatter(newer.skill.content).description;
   return {
     versions,
     skill: { ...newer.skill, content: merged.text, version: versions.at(-1)!.version, updatedAt: last.skill.updatedAt, conflicts: conflicts.length ? conflicts : undefined,
       bundledName: newer.skill.bundledName ?? older.skill.bundledName,
-      description: fromText ? parseFrontmatter(merged.text).description ?? newer.skill.description : newer.skill.description },
+      description: followsHeader(newer.skill) ? parseFrontmatter(merged.text).description ?? newer.skill.description : newer.skill.description },
   };
 }
 

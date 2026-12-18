@@ -21,7 +21,7 @@ import { pathToFileURL } from "node:url";
 import { parseColor } from "@scarlet/timeline";
 import type { CaptionClip, CaptionStyle, CaptionWord, ProjectSettings, TimeRange } from "@scarlet/timeline";
 import { Browser, ChromeNotFound, evaluate, findChrome, openPage, within, type CdpPage } from "./chromeCdp.js";
-import { AbortError } from "./exec.js";
+import { AbortError, fnum } from "./exec.js";
 import { resolveWebFontFile, type FontOptions } from "./fonts.js";
 import { captionCues, captionPixels, NEEDS_WIDE_FONT, type CaptionRange } from "./captionCues.js";
 import { FRAME_SLACK, type Placement } from "./graphTransform.js";
@@ -37,6 +37,8 @@ const BROWSER_IDLE_MS = 20_000;
 const MAX_POOLED_TABS = 4;
 /** Hold previous highlighted word across micro-pauses up to this duration (seconds) to avoid flicker. */
 const WORD_GAP_HOLD_S = 0.15;
+/** Letters read from right to left. */
+const RIGHT_TO_LEFT = /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Adlam}]/u;
 /** How long Chrome has to answer one request while it draws captions. A Chrome that has stalled never answers. */
 const CAPTION_CALL_MS = 120_000;
 const didNotAnswer = (ms: number) => `Chrome didn't answer within ${Math.round(ms / 1000)} s while it drew the captions.`;
@@ -81,6 +83,19 @@ export function captionRendererKind(opts?: {
   } catch {
     return opts?.captionRenderer === "chrome" ? "chrome" : "drawtext";
   }
+}
+
+/**
+ * What Chrome used to draw wrong of a caption. Saying so in the picture cache's key sets just its sections apart from
+ * the ones cached then, and leaves every other caption's as they were.
+ */
+export function captionFixes(clip: CaptionClip, highlightColor: string | undefined) {
+  return {
+    // Every line ran from the left, whatever its letters.
+    ...(RIGHT_TO_LEFT.test(clip.text) ? { ownDirection: true } : {}),
+    // Text without spaces, or edited since it was said, could light up as one piece or for the wrong word.
+    ...(highlightColor && clip.words?.length && clip.words.length !== clip.text.match(/\S+/g)?.length ? { wordsMatched: true } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -176,6 +191,38 @@ function normalizeToken(s: string): string {
   return s.toLowerCase().replace(/^[^\p{L}\p{N}\p{Extended_Pictographic}]+|[^\p{L}\p{N}\p{Extended_Pictographic}]+$/gu, "");
 }
 
+/** The word a contraction starts with, as "it" of "it's". */
+const stem = (word: string) => word.split(/['’]/)[0];
+
+/**
+ * Cut a piece of text that holds several of the words said (from `said[next]` on) where each begins, as in Chinese and
+ * Japanese, which are written without spaces. Letters between two of them go with a word left out there, or else with
+ * the one before. Undefined unless two words said one after the other stand so in the text.
+ */
+function cutWords(text: string, said: readonly string[], next: number): AlignedCaptionToken[] | undefined {
+  const lower = text.toLowerCase();
+  if (lower.length !== text.length) return undefined;
+  const cuts: Array<{ at: number; wordIndex: number }> = [];
+  let together = false;
+  for (let from = 0; ;) {
+    // Of the next few words, the one that comes first in the rest of the text. Of two that begin there, the longer.
+    let at = -1, wordIndex = -1;
+    for (let j = next; j < Math.min(said.length, next + 4); j++) {
+      const found = said[j] ? lower.indexOf(said[j]!, from) : -1;
+      if (found >= 0 && (at < 0 || found < at || (found === at && said[j]!.length > said[wordIndex]!.length))) [at, wordIndex] = [found, j];
+    }
+    if (at < 0) break;
+    const between = text.slice(from, at).search(/[\p{L}\p{N}\p{Extended_Pictographic}]/u);
+    if (between >= 0 && wordIndex > next) cuts.push({ at: from + between, wordIndex: next });
+    if (between < 0 && wordIndex === next && cuts.length) together = true;
+    cuts.push({ at, wordIndex });
+    from = at + said[wordIndex]!.length;
+    next = wordIndex + 1;
+  }
+  if (!together) return undefined;
+  return cuts.map(({ at, wordIndex }, i) => ({ text: text.slice(i ? at : 0, cuts[i + 1]?.at), isSpace: false, wordIndex }));
+}
+
 /** Split caption text preserving exact whitespace/newlines and align word tokens to `clip.words`. */
 export function alignCaptionWords(text: string, words?: readonly CaptionWord[]): AlignedCaptionToken[] {
   const rawParts = text.split(/(\s+)/).filter(part => part.length > 0);
@@ -192,19 +239,26 @@ export function alignCaptionWords(text: string, words?: readonly CaptionWord[]):
     nonSpaces.forEach((tok, i) => { tok.wordIndex = i; });
     return tokens;
   }
+  // The text was edited since it was said. A piece goes with the next word that is the same, or else that shares letters with it.
+  const said = words.map(word => normalizeToken(word.text));
   let cursor = 0;
   for (const tok of nonSpaces) {
     if (cursor >= words.length) break;
     const target = normalizeToken(tok.text);
     if (!target) continue;
-    const limit = Math.min(words.length, cursor + 4);
-    for (let j = cursor; j < limit; j++) {
-      const candidate = normalizeToken(words[j]!.text);
-      if (candidate === target || (candidate && target && (candidate.includes(target) || target.includes(candidate)))) {
-        tok.wordIndex = j;
-        cursor = j + 1;
-        break;
-      }
+    const next = said.slice(cursor, cursor + 4);
+    // A contraction counts as the word it starts with: "it" goes with "it's" rather than with an "it" said later.
+    let found = next.findIndex(word => word === target || stem(word) === target || word === stem(target));
+    const cut = next[found] === target ? undefined : cutWords(tok.text, said, cursor);
+    if (cut) {
+      tokens.splice(tokens.indexOf(tok), 1, ...cut);
+      cursor = cut.at(-1)!.wordIndex + 1;
+      continue;
+    }
+    if (found < 0) found = next.findIndex(word => word && (word.includes(target) || target.includes(word)));
+    if (found >= 0) {
+      tok.wordIndex = cursor + found;
+      cursor += found + 1;
     }
   }
   return tokens;
@@ -414,6 +468,17 @@ const CAPTION_HOST_HTML = `<!doctype html>
     display: inline-block;
     transform-origin: center 65%;
   }
+  .cw-lit, .over {
+    visibility: hidden;
+  }
+  .over {
+    position: absolute;
+    inset: 0;
+    padding: inherit;
+  }
+  .over .cw-lit {
+    visibility: visible;
+  }
   .cw-pill {
     display: inline;
     -webkit-box-decoration-break: clone;
@@ -530,9 +595,19 @@ const CAPTION_HOST_HTML = `<!doctype html>
     }
 
     pill.textContent = "";
+    // Each line runs its own way, so a translation under a Hebrew line still reads from the left.
+    const newLine = () => {
+      const line = document.createElement("div");
+      line.dir = spec.lineDirections[pill.childElementCount];
+      return pill.appendChild(line);
+    };
+    let line = spec.lineDirections ? newLine() : pill;
     for (const tok of spec.tokens) {
       if (tok.isSpace) {
-        pill.appendChild(document.createTextNode(tok.text));
+        for (const space of spec.lineDirections ? tok.text.split(/(?<=\\n)/) : [tok.text]) {
+          line.appendChild(document.createTextNode(space));
+          if (spec.lineDirections && space.endsWith("\\n")) line = newLine();
+        }
         continue;
       }
       const span = document.createElement("span");
@@ -549,9 +624,9 @@ const CAPTION_HOST_HTML = `<!doctype html>
           span.style.padding = Math.max(1, Math.round(spec.fontSizePx * 0.04)) + "px " + Math.max(3, Math.round(spec.fontSizePx * 0.16)) + "px";
           span.style.margin = "0 " + (-Math.round(spec.fontSizePx * 0.05)) + "px";
         } else if (spec.highlightStyle === "pop") {
-          span.className = "cw-pop";
+          span.className = spec.lineDirections ? "cw-lit" : "cw-pop";
           span.style.color = spec.highlightCss;
-          span.style.transform = "scale(" + spec.wordScale + ")";
+          if (!spec.lineDirections) span.style.transform = "scale(" + spec.wordScale + ")";
           if (!spec.outlinePx) span.style.textShadow = "0 0 " + Math.round(spec.fontSizePx * 0.26) + "px " + spec.highlightGlowCss + (spec.textShadow ? ", " + spec.textShadow : "");
         } else {
           span.className = "cw";
@@ -561,11 +636,24 @@ const CAPTION_HOST_HTML = `<!doctype html>
       } else {
         span.className = "cw";
       }
-      pill.appendChild(span);
+      line.appendChild(span);
     }
 
     await document.fonts.ready;
     const rect = pill.getBoundingClientRect();
+    const lit = pill.querySelector(".cw-lit");
+    if (lit) {
+      // In a box of its own a word can lose its place in a line read from the right, so this one grows in a copy of the caption laid over it.
+      const over = document.createElement("div");
+      over.className = "over";
+      over.append(...[...pill.children].map(line => line.cloneNode(true)));
+      pill.appendChild(over);
+      const word = lit.getBoundingClientRect(), box = over.getBoundingClientRect();
+      // From the same point as .cw-pop: 65% down a line of 1.28 em.
+      over.style.transformOrigin = ((word.left + word.right) / 2 - box.left) / spec.scale + "px "
+        + (((word.top + word.bottom) / 2 - box.top) / spec.scale + 0.15 * 1.28 * spec.fontSizePx) + "px";
+      over.style.transform = "scale(" + spec.wordScale + ")";
+    }
     const drawPad = Math.ceil(Math.max(12, spec.fontSizePx * 0.55 + spec.outlinePx * 2.5));
     const drawBox = clampBox(rect, drawPad, W, H, false);
     const pillBox = clampBox(rect, 0, W, H, true);
@@ -647,7 +735,7 @@ async function acquireBrowser(chromePath: string, signal?: AbortSignal): Promise
   let launching = browserLaunching.get(chromePath);
   if (!launching) {
     launching = (async () => {
-      const hostDir = await fs.mkdtemp(path.join(os.tmpdir(), "scarlet-cap-host-"));
+      const hostDir = await fs.mkdtemp(path.join(os.tmpdir(), `scarlet-cap-host-${process.pid}-`));
       const hostFile = path.join(hostDir, "caption-host.html");
       try {
         await fs.writeFile(hostFile, CAPTION_HOST_HTML, "utf8");
@@ -794,6 +882,8 @@ export interface CaptionBlurEntry {
   sigma: number;
   start: number;
   end: number;
+  /** When its caption is less than opaque, and how opaque: the glass comes and goes with it. */
+  fades: Array<Pick<CaptionVisualState, "start" | "end" | "opacity">>;
 }
 
 export interface CaptionConcatTrack {
@@ -919,6 +1009,18 @@ export function collectVisibleCaptions(opts: Pick<ChromeCaptionOptions, "timelin
   return out;
 }
 
+/**
+ * Which way each line of a caption runs, when it has letters read from the right. Captions are cut every few words, so
+ * such a line can begin with an English name: from the right when at least half its words are read so, or else as its first letter is.
+ */
+function lineDirections(text: string): Array<"rtl" | "auto"> | undefined {
+  if (!RIGHT_TO_LEFT.test(text)) return undefined;
+  return text.split("\n").map(line => {
+    const words = line.split(/\s+/).filter(word => /\p{L}/u.test(word));
+    return words.length && words.filter(word => RIGHT_TO_LEFT.test(word)).length >= words.length / 2 ? "rtl" : "auto";
+  });
+}
+
 function buildRenderSpec(item: VisibleCaption, state: CaptionVisualState, W: number, H: number, settings: ProjectSettings, maskOnly: boolean) {
   const { style } = item;
   const { fontSizePx, outlinePx } = captionPixels(style, H, settings.height);
@@ -954,6 +1056,7 @@ function buildRenderSpec(item: VisibleCaption, state: CaptionVisualState, W: num
     maxWidth: style.maxWidth,
     uppercase: style.uppercase,
     breakLongWords: NEEDS_WIDE_FONT.test(item.clip.text) || /\S{16,}/u.test(item.clip.text),
+    lineDirections: lineDirections(item.clip.text),
     highlightCss: item.highlight?.css ?? null,
     highlightGlowCss: item.highlight?.glowCss ?? null,
     highlightPillTextCss: item.highlight?.isLight ? "#0B0F19" : "#FFFFFF",
@@ -1026,9 +1129,10 @@ export async function renderChromeCaptions(opts: ChromeCaptionOptions): Promise<
       const maskSpec = buildRenderSpec(item, { ...refState, opacity: 1, translateYEm: 0, scale: 1 }, W, H, settings, true);
       const maskKey = createHash("sha256").update(JSON.stringify(maskSpec)).digest("hex");
       const sigma = Math.max(0.5, Number(((glassBlur * H) / 1080).toFixed(2)));
+      const glass = { sigma, start: item.placement.pos, end: item.placement.pos + item.placement.vis, fades: item.states.filter(state => state.opacity < 1) };
       const cachedMask = maskByHash.get(maskKey);
       if (cachedMask) {
-        blurs.push({ maskFile: cachedMask.file, box: cachedMask.box, sigma, start: item.placement.pos, end: item.placement.pos + item.placement.vis });
+        blurs.push({ maskFile: cachedMask.file, box: cachedMask.box, ...glass });
         return;
       }
       const maskLayout = await answered(evaluate<{ drawBox: PixelBox | null; pillBox: PixelBox | null }>(
@@ -1045,7 +1149,7 @@ export async function renderChromeCaptions(opts: ChromeCaptionOptions): Promise<
       const maskFile = path.join(tmp, `caption-mask-${fileIndex++}.png`);
       await fs.writeFile(maskFile, Buffer.from(maskData, "base64"));
       maskByHash.set(maskKey, { file: maskFile, box: maskLayout.pillBox });
-      blurs.push({ maskFile, box: maskLayout.pillBox, sigma, start: item.placement.pos, end: item.placement.pos + item.placement.vis });
+      blurs.push({ maskFile, box: maskLayout.pillBox, ...glass });
     };
 
     if (!useConcat) {
@@ -1152,12 +1256,14 @@ export async function renderChromeCaptions(opts: ChromeCaptionOptions): Promise<
         else entries.push({ file, frames: 1 });
       }
       const lines = ["ffconcat version 1.0"];
+      // FFmpeg reads a picture at 25 fps unless told otherwise, and rounds each entry's start to that.
+      const picture = (file: string) => lines.push(`file '${escapeConcatPath(file)}'`, `option framerate ${fnum(fps)}`);
       for (const entry of entries) {
-        lines.push(`file '${escapeConcatPath(entry.file)}'`);
+        picture(entry.file);
         lines.push(`duration ${(entry.frames / fps).toFixed(9)}`);
       }
       // FFmpeg's concat demuxer requires repeating the final entry so its duration is held.
-      lines.push(`file '${escapeConcatPath(entries[entries.length - 1]!.file)}'`);
+      picture(entries[entries.length - 1]!.file);
       const concatFile = path.join(tmp, `captions-track-${trackIdx}.ffconcat`);
       await fs.writeFile(concatFile, lines.join("\n") + "\n", "utf8");
       concatTracks.push({ concatFile, x: box.x, y: box.y });

@@ -1,9 +1,9 @@
 import { z } from "zod/v3";
 import {
+  applyWordFix,
   DEFAULT_RESULT_CHARS,
   fuzzySearchTranscript,
   indexTranscriptWords,
-  normalizeTranscriptToken,
   ScarletApiError,
   SEARCH_CONTEXT_WORDS_MOST,
   type AgentCapabilities,
@@ -278,10 +278,18 @@ export function registerMediaReadTools(deps: MediaReadToolsDeps) {
         const words = await cacheTranscriptWords(r.mediaId, await getTranscript(r.mediaId, { granularity: "word" }, false));
         showWords(r.mediaId, words);
       }));
-      const wanted = find.split(/\s+/).map(normalizeTranscriptToken).filter(Boolean).join(" ");
       const timeline = await session.headTimelineOrNull().catch(withoutOnce("failed to read the timeline to count the captions that still read it", null));
-      const captions = (timeline?.tracks ?? []).flatMap(t => t.clips).filter(c => c.kind === "caption" &&
-        ` ${c.text.split(/\s+/).map(normalizeTranscriptToken).filter(Boolean).join(" ")} `.includes(` ${wanted} `)).length;
+      // A caption still reads it while the fix would change it. One that already has the capitals asked for reads the
+      // same with case aside, and was counted for good. Captions are read in order, as a transcript's lines are.
+      const captions = (timeline?.tracks ?? []).reduce((count, { clips }) => {
+        let at = 0;
+        const lines = clips.filter(c => c.kind === "caption").sort((a, b) => a.timelineIn - b.timelineIn).map(c => {
+          const start = at, words = c.text.split(/\s+/).filter(Boolean).map(text => ({ text, start: at++, end: at }));
+          return { id: c.id, text: c.text, start, end: at, words };
+        });
+        const { transcript } = applyWordFix({ id: "captions", mediaId: "captions", segments: lines }, { find, replace });
+        return count + transcript.segments.filter((line, i) => line !== lines[i]).length;
+      }, 0);
       const total = changed.reduce((n, r) => n + ("count" in r ? r.count : 0), 0);
       return json({
         find, replace, places: total,

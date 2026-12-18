@@ -10,14 +10,16 @@ import {
   type Task,
   type TaskEvent,
 } from "@scarlet/shared";
-import { CutAssessment, cutSliverLimit, snapRangeToCutJoins, timelineCutJoins, timelineDuration, type Author, type Change } from "@scarlet/timeline";
+import { CutAssessment, cutSliverLimit, isPublishedCall, snapRangeToCutJoins, timelineCutJoins, timelineDuration, type Author, type Change } from "@scarlet/timeline";
 import { round2, round3 } from "./analysis.js";
 import {
   checkDialogueJoin,
   checkKeptWords,
   dialogueJoinChecker,
   dialogueJoinWords,
+  edgesAsGiven,
   quietFrameNote,
+  type JoinCheck,
 } from "./dialogue-join.js";
 import { cutReading, joinPlays, NOTE_QUOTE_REACH, quotesAwayFromCut, timelineWordsNear } from "./dialogue-plan.js";
 import { inspectDialogueSuggestion, MAX_WHOLE_PICTURE_SHEETS, type DialogueInspection } from "./dialogue-review.js";
@@ -30,7 +32,8 @@ import { resolveOutgoingPause } from "./outgoing-pause.js";
 import { thousandthsText } from "./dialogue-receipt.js";
 import type { PerceptionApi } from "./propose-pipeline.js";
 import { Lanes, ReviewInspections, urgencyRank, type InspectionRequest } from "./review-prep.js";
-import { describeError, json, noteEvidenceMiss, unavailable, type ToolRegistrar, type ToolResult } from "./tool-result.js";
+import { refuseStopped } from "./stopped-calls.js";
+import { describeError, json, noteEvidenceMiss, notePreparing, unavailable, type ToolRegistrar, type ToolResult } from "./tool-result.js";
 
 /** Cuts dialogue_review_inspect returns in one result: each brings its words, levels and pictures. */
 const INSPECT_AT_ONCE = 4;
@@ -88,6 +91,24 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
     });
   }
 
+  /** The join of a moved cut as `version` plays it, or nothing while its sound is still being made. It waits as long as a comparison does. */
+  async function movedJoin(version: string, at: number): Promise<ToolResult["content"] | undefined> {
+    const request = { version, from: Math.max(0, at - 1.5), to: at + 1.5 };
+    const deadline = Date.now() + 10_000;
+    let sound = await client.editAudio(projectId, request);
+    while (sound.state === "preparing" && Date.now() < deadline) {
+      if (await rendersDone(sound.renderIds, (deadline - Date.now()) / 1000)) sound = await client.editAudio(projectId, request);
+    }
+    if (sound.state === "preparing") {
+      notePreparing();
+      return undefined;
+    }
+    const { wav, from, to } = sound, heard = { label: "After", version, range: { start: from, end: to } };
+    const delivered = await deliverWav(listen!, wav, `listen/review-${version}-after-${from.toFixed(2)}-${to.toFixed(2)}.wav`, heard,
+      "Open this WAV file with your own file viewer to hear the rendered join as the viewer will hear it.", writeArtifact);
+    return listen!.by === "file" ? delivered : [{ type: "text", text: JSON.stringify(heard) }, ...delivered];
+  }
+
   async function computeInspection(change: Change, { index, audio, wholePicture }: InspectionRequest, priority: () => number): Promise<DialogueInspection> {
     const [{ review }, { media }] = await Promise.all([client.cutReview(change.id), client.media(projectId)]);
     if (!review) throw new Error("No reviewable cuts.");
@@ -127,11 +148,24 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
     if (noJoin) result.content.push({ type: "text", text: JSON.stringify({ joinAudit: noJoin }) });
     result.receipt.joinAudit = audits.length > 0 && audits.every(a => a.levels) ? audits.map(a => a.verdict).join("; ") : undefined;
     result.receipt.noJoin = noJoin;
+    // The comparison below draws the proposal's own versions. A moved cut's join plays on the version it was moved on.
+    if (audio && playback) {
+      let why = "it is still being made";
+      const heard = await movedJoin(playback.previewVersion, playback.range.start).catch(err => {
+        noteEvidenceMiss("join audio");
+        why = describeError(err);
+        return undefined;
+      });
+      result.receipt.heardJoin = !!heard;
+      result.content.push(...heard ?? [{ type: "text" as const, text: `The sound of the moved cut's join isn't ready (${why}). Inspecting this index again retries it.` }]);
+    }
     const removed = cut.removed;
     const repaired = !playback && change.cutReasons?.some(r => r.originalRange && r.start >= removed.start - .00001 && r.start < removed.end);
     if (repaired || (!playback && audio)) {
       let compared = false;
       if (audio || caps.images) {
+        // Until the comparison is there, its join wasn't heard.
+        if (audio) result.receipt.heardJoin = false;
         const comparison = await inspect(() => client.reviewCut(projectId, { changeId: change.id, index, edge: "start", handles: 1.5,
           includeAudio: audio }), windows => {
             const after = windows.find(w => w.id === change.toVersion && w.label === "After");
@@ -230,7 +264,8 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
         const result = await job;
         // An honest receipt: every view arrived, the join was measured or there is none, and a hearing model got the join audio.
         const { receipt } = result;
-        const inspected = receipt.complete && !!(receipt.joinAudit || receipt.noJoin) && receipt.heardJoin !== false;
+        const read = receipt.complete && !!(receipt.joinAudit || receipt.noJoin);
+        const inspected = read && receipt.heardJoin !== false;
         const windows = result.receipt.picture;
         const whole = result.wholeSheets <= MAX_WHOLE_PICTURE_SHEETS;
         const footer: ToolResult["content"][number] = { type: "text", text: JSON.stringify({ complete: inspected, additionalActivityWindows: windows,
@@ -243,7 +278,8 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
         if (delivered.length > 0 && textChars + cutChars + reserve > maxChars) break;
         reviews.consume(change, req, job);
         const edit = change.cutEdits?.find(e => e.index === i);
-        if (edit && inspected) revision.readPassage(edit.version, edit.range);
+        // A move there needs its words read, not its join heard, which may take another call.
+        if (edit && read) revision.readPassage(edit.version, edit.range);
         const key = JSON.stringify([changeId, change.fromVersion, change.toVersion, i]);
         if (inspected) inspections.add(key); else inspections.delete(key);
         content.push(...parts, footer);
@@ -280,56 +316,64 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
           throw new Error("Choose a staged pause from this request.");
       }
       if (change.projectId !== projectId) throw new Error(`Change ${changeId} belongs to another project.`);
+      // A cut moved on a newer version (cutEdits) is judged where it is now, on that version. Judged at its old place, the
+      // edge the move took out of a word refused the save again (2026-11-30), and a note on what it takes out now was
+      // reported as quoting words it leaves alone.
+      const placed = assessments.map(a => {
+        const edit = change.cutEdits?.find(e => e.index === a.index);
+        return { a, version: edit?.version ?? fromVersion, range: edit ? edit.range : { start: a.start, end: a.end } };
+      });
       // A call's note is the editor's only account of it, so it should be about that cut: a note that quotes words the
       // cut neither removes nor plays beside is reported with what the cut does (quotesAwayFromCut), and the call saves.
       // Whether the note is about another cut or quotes the line on purpose is the model's to say. Until 2026-11-30 such
       // a note refused the whole save; one note had described a restart four seconds on.
-      const asks = assessments.filter(a => a.verdict === "ask" && a.reason && quotesAwayFromCut(a.reason, [], a).length);
+      const asks = placed.filter(({ a, range }) => a.verdict === "ask" && a.reason && quotesAwayFromCut(a.reason, [], range).length);
       let noteQuotesAway: Array<{ index: number; quotes: string[]; removes: string; plays: string }> = [];
       if (asks.length) {
-        const [tl, { project }] = await Promise.all([peekTimeline(fromVersion), getProject()]);
+        const { project } = await getProject();
+        const timelines = new Map(await Promise.all([...new Set(asks.map(p => p.version))].map(async version => [version, await peekTimeline(version)] as const)));
         const words = (mediaId: string) => transcriptWords(mediaId, false).catch(withoutOnce(`failed to read the words of ${mediaId} near a call's note`, null));
-        noteQuotesAway = (await Promise.all(asks.map(async a => {
-          const near = await timelineWordsNear(tl, project, a, words, NOTE_QUOTE_REACH + 15);
-          const quotes = quotesAwayFromCut(a.reason, near, a);
+        noteQuotesAway = (await Promise.all(asks.map(async ({ a, version, range }) => {
+          const tl = timelines.get(version)!;
+          const near = await timelineWordsNear(tl, project, range, words, NOTE_QUOTE_REACH + 15);
+          const quotes = quotesAwayFromCut(a.reason, near, range);
           if (!quotes.length) return undefined;
-          const removes = near.filter(h => h.at > a.start && h.at < a.end).map(h => h.text).join(" ");
-          return { index: a.index, quotes, removes, plays: await joinPlays(tl, project, a, words) };
+          const removes = near.filter(h => h.at > range.start && h.at < range.end).map(h => h.text).join(" ");
+          return { index: a.index, quotes, removes, plays: await joinPlays(tl, project, range, words) };
         }))).filter(line => line !== undefined);
       }
       // A clipped word is not a creative call, and cutting there plays it clipped: a staged cut whose edge is inside a word
       // that sounds there is moved or kept, never asked about or cut as placed (his rule, 2026-11-16). Only that cut is
       // left out; the rest of the save goes in (rule 13).
-      const toCheck = assessments.filter(a => a.verdict === "ask" || a.verdict === "cut");
+      const toCheck = placed.filter(({ a }) => a.verdict === "ask" || a.verdict === "cut");
       // A cut recorded on a same-word join, with what was measured there. Such a cut used to be refused, the join the
       // editor's to hear (his rule, 2026-11-17). Since 2026-11-21 the model decides, and the default is in the skill;
       // the measurement goes back with the save.
       let sameWordJoins: Array<{ index: number; reason: string }> = [];
       let clipped: Array<{ index: number; why: string }> = [];
       if (toCheck.length) {
-        // A cut moved on a newer version (cutEdits) is judged where it is now, on that version: judged at its old place,
-        // the edge the move took out of a word refused the save again (2026-11-30).
         const { project } = await getProject();
-        const placed = toCheck.map(a => {
-          const edit = change.cutEdits?.find(e => e.index === a.index);
-          return { a, version: edit?.version ?? fromVersion, range: edit ? edit.range : { start: a.start, end: a.end } };
-        });
-        const joins: Array<{ a: typeof toCheck[number]; join: ReturnType<ReturnType<typeof dialogueJoinChecker>> }> = [];
-        for (const version of new Set(placed.map(p => p.version))) {
-          const here = placed.filter(p => p.version === version);
+        const joins: Array<{ a: typeof assessments[number]; join: JoinCheck }> = [];
+        for (const version of new Set(toCheck.map(p => p.version))) {
+          const here = toCheck.filter(p => p.version === version);
           const tl = await peekTimeline(version);
           await measureTimeline(tl, here.flatMap(p => [p.range.start, p.range.end])).catch(withoutOnce("failed to measure the joins of the reviewed cuts", undefined));
           const check = dialogueJoinChecker(tl, project, joinPages());
           for (const p of here) joins.push({ a: p.a, join: check(p.range) });
         }
-        clipped = joins.flatMap(({ a, join }) => join.inWord?.length ? [{ index: a.index, why: `Cut ${a.index} (${a.verdict}): ${join.reason}` }] : []);
-        sameWordJoins = joins.flatMap(({ a, join }) => join.sameWord && a.verdict === "cut" ? [{ index: a.index, reason: join.reason ?? "" }] : []);
+        // A pause the edge could move to doesn't move it: the cut goes in where it is. A call the editor already has keeps
+        // its place, so a save there only changes its note, which may be to say the join clips a word.
+        const withEditor = new Set(change.cutAssessments?.filter(c => isPublishedCall(c) || c.askOrder !== undefined).map(c => c.index));
+        clipped = joins.flatMap(({ a, join }) => join.inWord?.length || (join.clipsAsGiven && !withEditor.has(a.index))
+          ? [{ index: a.index, why: `Cut ${a.index} (${a.verdict}): ${edgesAsGiven(join)}` }] : []);
+        sameWordJoins = joins.flatMap(({ a, join }) => join.sameWord && a.verdict === "cut" ? [{ index: a.index, reason: edgesAsGiven(join) }] : []);
       }
       const inWordNext = "A cut with an edge inside a word that sounds there can't be asked about or made as placed. Move it with dialogue_revise_cut, onto the quiet or low point named or to the boundary of the words, then record cut or ask on it as moved; replace it via dialogue_apply_cuts using clean word boundaries (fromWord/toWord or removeRepeat); or record keep only if the passage itself should stay in the video.";
       const saving = assessments.filter(a => !clipped.some(c => c.index === a.index));
       if (!saving.length) throw new Error(`${clipped.map(c => c.why).join(" ")} Nothing was saved. ${inWordNext}`);
       const recorded = saving.map(a => ({ ...a,
         inspected: inspections.has(JSON.stringify([changeId, fromVersion, toVersion, a.index])) }));
+      refuseStopped();
       const result = await client.assessCuts(changeId, fromVersion, toVersion, recorded);
       await postEvent({ type: "log", text: `Saved recommendations for ${result.assessed} of ${result.total} suggested cuts.`,
         data: { kind: "editor_progress", reviewCounter: `cuts/${changeId}/${toVersion}`, count: result.assessed } });
@@ -472,11 +516,13 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
         const range = met.range;
         const onQuietFrame = join?.status === "unchanged" ? quietFrameNote(move, baseRange) : undefined;
         const sliverNote = met.snapped.map(s => `The ${s.side} met the join at ${round2(s.to)} s: the ${s.gapMs} ms between would have played as a flash between two cuts.`).join(" ");
-        const audioNote = [join?.status === "unchanged" ? onQuietFrame : join?.reason, sliverNote].filter(Boolean).join(" ") || undefined;
+        const measured = join?.status === "unchanged" ? onQuietFrame : join?.status === "snapped" ? join.reason : join && edgesAsGiven(join);
+        const audioNote = [measured, sliverNote].filter(Boolean).join(" ") || undefined;
         let savedRange = range;
         let savedAudioNote = audioNote;
         let savedIndex = move.index;
         try {
+          refuseStopped();
           let saved;
           try {
             saved = await client.reviseStagedCut(current, move.index, { ...savedRange, version, crossfadeFrames, ...(pause && { requireCurrentCut: true }), keep: move.keep, reason: move.reason, summary: move.summary, taskId,
@@ -484,7 +530,7 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
           } catch (err) {
             if (!reviewCuts && met.snapped.length && err instanceof ScarletApiError && err.code === "invalid_cuts") {
               savedRange = baseRange;
-              savedAudioNote = (join?.status === "unchanged" ? onQuietFrame : join?.reason) || undefined;
+              savedAudioNote = measured || undefined;
               saved = await client.reviseStagedCut(current, move.index, { ...savedRange, version, crossfadeFrames, ...(pause && { requireCurrentCut: true }), keep: move.keep, reason: move.reason, summary: move.summary, taskId,
                 author, noteIds: noteIds ?? task?.context.noteIds });
             } else throw err;
@@ -519,7 +565,7 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
         }
         current = carried ? changeId : revised.id;
         if (revision.conflictAt(changeId, move.index)) revision.cutConflict = undefined;
-        const settled = !join || join.status === "unchanged" || join.status === "snapped" || !!join.sameWord;
+        const settled = !join || join.status === "unchanged" || join.status === "snapped" || (!!join.sameWord && !join.clipsAsGiven);
         // The words either side of the new join, so the move can be judged from its result without reading the passage again.
         const nearbyWords = move.keep ? undefined : dialogueJoinWords(tl, project, savedRange, joinPages());
         const heard = move.keep ? undefined : await cutReading(tl, project, savedRange, mediaId => transcriptWords(mediaId, false).catch(withoutOnce(`failed to read the words of ${mediaId} beside a moved cut`, null)));

@@ -179,12 +179,6 @@ export async function runCodexServer(opts: RunAgentOptions, env: NodeJS.ProcessE
           if (item.type === "plan" && text) planText = text;
         }
         emit({ type: method.replace("/", "."), item: serverItem(item) });
-        if (state.shouldStop) {
-          state.shouldStop = false;
-          // Codex can publish a final count while finishing the interrupted turn.
-          interrupt();
-          stopTimer ??= setTimeout(handle.kill, SERVER_STOP_GRACE_MS).unref();
-        }
         break;
       }
       case "turn/plan/updated": {
@@ -198,7 +192,8 @@ export async function runCodexServer(opts: RunAgentOptions, env: NodeJS.ProcessE
       }
       case "error": {
         const text = serverError(params.error) ?? "Codex reported an error";
-        if (params.willRetry === true) {
+        // Trying again never gets past a rejected sign-in.
+        if (params.willRetry === true && !isAuthError(text)) {
           state.retryNotice = text;
           opts.onEvent({ type: "log", text, data: { kind: "connection" } });
         } else emit({ type: "error", message: text });
@@ -207,15 +202,23 @@ export async function runCodexServer(opts: RunAgentOptions, env: NodeJS.ProcessE
       case "turn/completed": {
         const turn = asRecord(params.turn);
         if (!turn || turnId !== turn.id) break;
+        // Scarlet stopped it, for a question or for the failure already told.
+        const stopped = state.question || (turn.status === "interrupted" && state.failed);
         if (turn.status === "completed") {
           state.lastMessage = finalMessage ?? state.lastMessage ?? planText;
           emit({ type: "turn.completed" });
-        } else if (!state.question) {
+        } else if (!stopped) {
           emit({ type: "turn.failed", error: { message: serverError(turn.error) ?? state.failed ?? `Codex turn ${turn.status ?? "failed"}` } });
         }
         complete();
         break;
       }
+    }
+    if (state.shouldStop) {
+      state.shouldStop = false;
+      // Codex can publish a final count while finishing the interrupted turn.
+      interrupt();
+      stopTimer ??= setTimeout(handle.kill, SERVER_STOP_GRACE_MS).unref();
     }
   };
 
@@ -247,6 +250,9 @@ export async function runCodexServer(opts: RunAgentOptions, env: NodeJS.ProcessE
         }
         const params = asRecord(message.params);
         if (method === "account/rateLimits/updated" && params) {
+          // Another model's own limit isn't the one shown.
+          const limit = string(asRecord(params.rateLimits)?.limitId);
+          if (limit !== undefined && limit !== "codex") return;
           const quota = parseCodexQuota(params);
           if (quota) opts.onQuota?.(quota);
           return;

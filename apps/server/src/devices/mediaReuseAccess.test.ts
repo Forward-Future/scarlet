@@ -86,7 +86,7 @@ it("falls back to upload without late ingestion when the optional folder lookup 
   }
   await new Promise(resolve => setImmediate(resolve));
   expect(ctx.repos.projects.listMedia(project.id)).toEqual([]);
-}, 5_000);
+});
 
 it("cancels a stalled matching request instead of signaling that upload should start", async () => {
   const controller = new AbortController();
@@ -95,7 +95,7 @@ it("cancels a stalled matching request instead of signaling that upload should s
     return new Promise(() => {});
   });
   await expect(findLocalMatches(app.ctx, [await senderQuery()], controller.signal)).rejects.toMatchObject({ name: "AbortError" });
-}, 2_000);
+});
 
 it("does not commit to a blocked Movies file even with both fingerprints cached and a matching stat", async () => {
   const { ctx } = app;
@@ -113,4 +113,4 @@ it("does not commit to a blocked Movies file even with both fingerprints cached 
   locked.gate = Promise.withResolvers<void>();
   const [match] = await findLocalMatches(ctx, [await senderQuery()]);
   expect(match).toMatchObject({ status: "matched", path: realpathSync.native(join(extra, "take.mp4")), sha256 });
-}, 5_000);
+});

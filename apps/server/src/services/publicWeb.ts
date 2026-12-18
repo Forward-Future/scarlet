@@ -1,7 +1,9 @@
+import type { LookupAddress } from "node:dns";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
-import { resolvePublicHost } from "@scarlet/render";
+import { pinnedTo, resolvePublicHost } from "@scarlet/render";
 import { badRequest, HttpError } from "../errors.js";
+import { errorMessage } from "../util.js";
 
 /** User-Agent sent on Scarlet's outbound public-web API and media fetches (required by Wikimedia). */
 export const SCARLET_WEB_USER_AGENT = "Scarlet/1.0 (https://github.com/Forward-Future/scarlet)";
@@ -61,15 +63,15 @@ export async function fetchPublic(rawUrl: string, opts: PublicFetchOptions = {})
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
       throw badRequest("bad_url", "Only public web addresses (http or https) can be fetched.");
     }
-    let peer: { address: string; family: 4 | 6 };
+    let peers: LookupAddress[];
     try {
-      peer = await resolvePublicHost(parsed.hostname, opts.signal);
+      peers = await resolvePublicHost(parsed.hostname, opts.signal);
     } catch (error) {
       if (opts.signal?.aborted) throw error;
       throw badRequest("bad_url", error instanceof Error ? error.message : "Only public pages on the web can be reached.");
     }
 
-    const res = await requestPinned(parsed, peer, {
+    const res = await requestPinned(parsed, peers, {
       headers: {
         "User-Agent": SCARLET_WEB_USER_AGENT,
         ...(opts.headers ?? {}),
@@ -104,7 +106,7 @@ export async function fetchPublic(rawUrl: string, opts: PublicFetchOptions = {})
 
 function requestPinned(
   url: URL,
-  peer: { address: string; family: 4 | 6 },
+  peers: LookupAddress[],
   opts: { headers: Record<string, string>; timeoutMs: number; maxBytes: number; signal?: AbortSignal },
 ): Promise<{ status: number; contentType: string; location?: string; body: Buffer }> {
   return new Promise((resolve, reject) => {
@@ -127,22 +129,17 @@ function requestPinned(
       method: "GET",
       headers: opts.headers,
       agent: false,
-      // Pin the underlying socket to the verified public IP while preserving TLS SNI and certificate hostname checks.
-      lookup: (_host, lookupOpts, cb) => {
-        if (typeof lookupOpts === "object" && lookupOpts && "all" in lookupOpts && lookupOpts.all) {
-          (cb as (err: null, addrs: Array<{ address: string; family: number }>) => void)(null, [
-            { address: peer.address, family: peer.family },
-          ]);
-        } else {
-          cb(null, peer.address, peer.family);
-        }
-      },
+      // Pin the underlying socket to the verified public IPs while preserving TLS SNI and certificate hostname checks.
+      ...pinnedTo(peers),
+      // Counts the time to connect too. The limit set below starts after that.
+      timeout: opts.timeoutMs,
     }, (res: IncomingMessage) => {
       const status = res.statusCode ?? 502;
       const contentType = String(res.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
       const location = typeof res.headers.location === "string" ? res.headers.location : undefined;
       if (isRedirect(status) && location) {
-        res.resume();
+        // Only the address matters here. A page read on to its end could go on for good.
+        res.destroy();
         finish(undefined, { status, contentType, location, body: Buffer.alloc(0) });
         return;
       }
@@ -182,7 +179,7 @@ function requestPinned(
       finish(new HttpError(502, "web_fetch_failed", "That web request timed out."));
     });
     req.on("error", (err) => {
-      finish(opts.signal?.aborted ? opts.signal.reason : new HttpError(502, "web_fetch_failed", `Couldn't reach that web address: ${err.message}`));
+      finish(opts.signal?.aborted ? opts.signal.reason : new HttpError(502, "web_fetch_failed", `Couldn't reach that web address: ${errorMessage(err)}`));
     });
     req.end();
   });

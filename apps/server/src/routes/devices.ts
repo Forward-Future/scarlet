@@ -173,9 +173,12 @@ export function deviceRoutes(ctx: Ctx, access: MediaAccess) {
     return c.json({ sends: [...links.sends.list(), ...incoming] });
   });
   r.post("/sends", async c => {
-    const { destination, projectId, sources } = await jsonBody(c, z.object({ destination: DeviceId, projectId: Id, sources: z.array(z.string().min(1)).min(1).max(10_000) }));
+    const { destination, projectId, sources, importIds } = await jsonBody(c, z.object({
+      destination: DeviceId, projectId: Id, sources: z.array(z.string().min(1)).min(1).max(10_000),
+      importIds: z.array(z.string().uuid()).max(10_000).optional(),
+    }));
     const links = devices(ctx);
-    if (c.var.editor) return c.json(await links.sends.start(destination, projectId, sources, "editor"), 202);
+    if (c.var.editor) return c.json(await links.sends.start(destination, projectId, sources, "editor", importIds), 202);
     if (sources.every(isLink)) return c.json(await links.sends.start(destination, projectId, sources, new Map()), 202);
     requireLocalTool(c);
     const normalized = sources.map(source => isLink(source) ? source : localPath(source));

@@ -1,6 +1,8 @@
-import { copyFile, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import fs, { copyFile, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import timers from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import * as ffmpeg from "../render/ffmpeg.js";
 import { FfmpegError } from "../render/ffmpeg.js";
@@ -138,6 +140,42 @@ it("reads with the CrisperWhisper worker and logs its device, fallback, quiet an
       wav: "sample.wav", language: "en", progress: false }]);
     expect(run).not.toHaveBeenCalled();
     expect(await readdir(dir)).toEqual([]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("says while the CrisperWhisper worker waits for memory, for a whole recording and for a stretch of one", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-crisper-hold-"));
+  try {
+    const waiting = "crisperwhisper waiting for memory (slots=2/2, headroom=16.0 GiB, needed=20.0 GiB)", claimed = "crisperwhisper memory slot claimed after 4.2 s";
+    let lines: string[] = [];
+    const seen: unknown[] = [];
+    const worker = vi.spyOn(crisperWorker, "transcribe").mockImplementation(async request => {
+      for (const line of lines) { seen.push(line); request.onStderrLine?.(line); }
+      await writeFile(request.out + ".json", JSON.stringify({ result: { language: "en" }, transcription: [] }));
+    });
+    vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, path) => writeFile(path, clockWav(2)));
+    const provider = new WhisperCppProvider({ binary: "python", model: "model.safetensors", crisperScript: "crisper_cli.py" });
+    const onHold = (blockedBy?: string) => { seen.push([blockedBy]); };
+    const whole = () => provider.transcribe({ path: "talk.mov", tmpDir: dir, checkpoint: { through: 0, result: { segments: [] }, save() {} }, onHold });
+    const stretch = () => provider.transcribe({ path: "window.wav", tmpDir: dir, dialogueWindow: {}, onHold });
+    const read = async (reading: () => Promise<unknown>, ...said: string[]) => {
+      seen.length = 0;
+      lines = said;
+      await reading();
+      return [...seen];
+    };
+    for (const reading of [whole, stretch]) {
+      expect(await read(reading, waiting, claimed, "progress = 40%")).toEqual([waiting, ["memory"], claimed, [undefined], "progress = 40%"]);
+      expect(await read(reading, "crisperwhisper device = mps", "progress = 40%")).toEqual(["crisperwhisper device = mps", "progress = 40%"]);
+      // The first adapters didn't say when they had the memory. The next thing they say ends the wait, or the reading's end does.
+      expect(await read(reading, "local transcription waiting for memory", "a library's warning", "crisperwhisper device = mps"))
+        .toEqual(["local transcription waiting for memory", ["memory"], "a library's warning", "crisperwhisper device = mps", [undefined]]);
+      expect(await read(reading, waiting)).toEqual([waiting, ["memory"], [undefined]]);
+    }
+    worker.mockImplementation(async request => { request.onStderrLine?.(waiting); throw new Error("stopped"); });
+    seen.length = 0;
+    await expect(stretch()).rejects.toThrow("stopped");
+    expect(seen).toEqual([["memory"], [undefined]]);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -372,6 +410,30 @@ it("decodes a recording's audio for whisper, keeps the decode only where the cal
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+it("gives the words of a recording, or what stopped it, though another program on Windows holds its files", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-whisper-"));
+  vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_input, output) => { await writeFile(output, "wav"); });
+  const run = vi.spyOn(ffmpeg, "run").mockImplementation(async (_bin, args) => {
+    await writeFile(args[args.indexOf("-of") + 1] + ".json", JSON.stringify({ result: { language: "en" }, transcription: [] }));
+    return Buffer.alloc(0);
+  });
+  const remove = vi.spyOn(fs, "rm").mockRejectedValue(Object.assign(new Error("EBUSY: resource busy or locked, unlink"), { code: "EBUSY" }));
+  // The waits for it to let go.
+  const wait = vi.spyOn(timers, "setTimeout").mockResolvedValue(undefined);
+  syncBuiltinESMExports();
+  try {
+    const whisper = new WhisperCppProvider({ binary: "whisper-cli", model: "model.bin" });
+    expect(await whisper.transcribe({ path: "talk.mov", tmpDir: dir })).toMatchObject({ language: "en", segments: [] });
+    run.mockRejectedValue(new Error("whisper-cli exited with code 3"));
+    await expect(whisper.transcribe({ path: "talk.mov", tmpDir: dir })).rejects.toThrow("exited with code 3");
+  } finally {
+    remove.mockRestore();
+    wait.mockRestore();
+    syncBuiltinESMExports();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 it("counts the bundled whisper as a GPU build only on Apple silicon", () => {
   expect(bundledWhisperOnGpu("darwin", "arm64")).toBe(true);
   expect(bundledWhisperOnGpu("darwin", "x64")).toBe(false);
@@ -494,6 +556,96 @@ it("reads each window on past both of its seams and hands over at a word both re
     extract.mockImplementation(async (_file, target) => copyFile(short, target));
     const unsplit = await whisper.transcribe({ ...input, path: short, checkpoint: { through: 0, result: { segments: [] }, save } });
     expect(unsplit.segments.at(-1)!.end).toBeCloseTo(9.997, 2);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("carries on after a quit from the last word it saved, also when it now hears that word a little later", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-whisper-carry-on-"));
+  try {
+    // The first window ends in the pause, so its words are saved up to 114.5 s, just after the middle of the 114th.
+    const seconds = 300, wav = clockWav(seconds, [[122.4, 123]]);
+    vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, path) => writeFile(path, wav));
+    const whisper = new WhisperCppProvider({ binary: "custom-adapter", language: "en" });
+    let late = 0;
+    vi.spyOn(whisper, "transcribeWav").mockImplementation(async path => {
+      const { segments } = await windowReading(path, seconds);
+      return { segments: segments.map(s => ({ ...s, words: s.words.map(w => ({ ...w, start: w.start + late, end: w.end + late })) })) };
+    });
+    const input = { path: "interview.mov", tmpDir: dir, duration: seconds };
+    const quit = new AbortController();
+    let saved!: { through: number; result: TranscribeResult };
+    await expect(whisper.transcribe({ ...input, signal: quit.signal, checkpoint: { through: 0, result: { segments: [] },
+      save(through, result) { saved = { through, result }; quit.abort(new Error("quit")); } } })).rejects.toThrow("quit");
+    expect(saved.through).toBeCloseTo(114.5);
+    // Read again from 8 s before, every word comes 0.3 s later, so the middle of the last one saved is past 114.5 s.
+    late = 0.3;
+    const resumed = await whisper.transcribe({ ...input, checkpoint: { ...saved, save() {} } });
+    expect(resumed.segments.flatMap(s => s.words.map(w => w.text))).toEqual(Array.from({ length: seconds }, (_, s) => `w${s}`).slice(1));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("asks for the language again until somebody speaks where Whisper names it, so an opening of music doesn't set it", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-whisper-language-"));
+  try {
+    const seconds = 380, wav = clockWav(seconds);
+    vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, path) => writeFile(path, wav));
+    const whisper = new WhisperCppProvider({ binary: "custom-adapter", language: "auto" });
+    const read = vi.spyOn(whisper, "transcribeWav");
+    const line = (text: string, start: number, words = text.split(" ")) => ({ id: newId("seg"), start, end: start + 1, text,
+      words: words.map((w, i) => ({ text: w, start: start + i / 2, end: start + i / 2 + 0.4 })) });
+    const transcribe = async (...readings: TranscribeResult[]) => {
+      const saved: Array<string | undefined> = [];
+      read.mockReset().mockImplementation(async () => readings.length > 1 ? readings.shift()! : readings[0]!);
+      const result = await whisper.transcribe({ path: "talk.mov", tmpDir: dir, duration: seconds,
+        checkpoint: { through: 0, result: { segments: [] }, save: (_through, chunk) => saved.push(chunk.language) } });
+      return { asked: read.mock.calls.map(args => args[3]), language: result.language, saved: saved.at(-1) };
+    };
+    // Two minutes of music, which Whisper calls English, and then somebody speaks German.
+    const music = { language: "en", segments: [line("[Music]", 0, [])] };
+    const speech = { language: "de", segments: [line("Hallo zusammen", 12)] };
+    expect(await transcribe(music, speech)).toEqual({ asked: [undefined, undefined, "de", "de"], language: "de", saved: "de" });
+    // The same where it writes over the music a line it often writes where nobody speaks.
+    const thanks = { language: "en", segments: [line("Thank you.", 0.57), line("Thank you.", 30.57), line("♪ music ♪", 60)] };
+    expect(await transcribe(thanks, speech)).toEqual({ asked: [undefined, undefined, "de", "de"], language: "de", saved: "de" });
+    // Nobody speaks in any window: what Whisper named first stands, and is saved with the words.
+    expect(await transcribe({ language: "en", segments: [] }, { language: "nn", segments: [] }))
+      .toEqual({ asked: [undefined, undefined, undefined, undefined], language: "en", saved: "en" });
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("reads words that start late in a window again in the language people speak there, unless it was named right", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-whisper-late-"));
+  try {
+    // Music, which Whisper calls English, and a word a second from `from` on. It names the language from the first 30 s
+    // it is given, and writes in the language it is asked for, but for one name.
+    let talk = { seconds: 380, spoken: "de", from: 50 }, asked: Array<string | undefined> = [];
+    const written = (language: string, second: number) => second === 122 ? "Anna" : `${language} w${second}`;
+    vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, path) => writeFile(path, clockWav(talk.seconds)));
+    const whisper = new WhisperCppProvider({ binary: "custom-adapter", language: "auto" });
+    vi.spyOn(whisper, "transcribeWav").mockImplementation(async (path, _tmp, _signal, language) => {
+      asked.push(language);
+      const { length, segments } = await windowReading(path, talk.seconds);
+      const words = segments[0]!.words.filter(w => Number(w.text.slice(1)) >= talk.from);
+      const named = language ?? (words.some(w => w.start < 30) ? talk.spoken : "en");
+      return { language: named, segments: words.length ? [{ id: newId("seg"), start: words[0]!.start, end: length, text: words.map(w => w.text).join(" "),
+        words: words.map(w => ({ ...w, text: written(named, Number(w.text.slice(1))) })) }] : [] };
+    });
+    const transcribe = async (seconds: number, spoken: string, from = 50) => {
+      talk = { seconds, spoken, from };
+      asked = [];
+      const { language, segments } = await whisper.transcribe({ path: "talk.mov", tmpDir: dir, duration: seconds,
+        checkpoint: { through: 0, result: { segments: [] }, save() {} } });
+      return { language, asked, words: segments.flatMap(s => s.words.map(w => w.text)) };
+    };
+    const said = (language: string, seconds: number, from = 50) => Array.from({ length: seconds - from }, (_, s) => written(language, s + from));
+    // Asked where the words start, Whisper says German, so they are read again in it. The next window settles the language.
+    expect(await transcribe(380, "de")).toEqual({ language: "de", asked: [undefined, undefined, "de", undefined, "de", "de"], words: said("de", 380) });
+    // The same where they start after the window's end, at 116.1 s, in the seconds it is read on past it.
+    expect(await transcribe(380, "de", 120)).toEqual({ language: "de", asked: [undefined, undefined, "de", undefined, "de", "de"], words: said("de", 380, 120) });
+    // Named right, the words stay as they were read: Whisper is only asked.
+    expect(await transcribe(380, "en")).toEqual({ language: "en", asked: [undefined, undefined, undefined, "en", "en"], words: said("en", 380) });
+    // A recording read in one window has no next one: the language where its words start is its language.
+    expect(await transcribe(100, "de")).toEqual({ language: "de", asked: [undefined, undefined, "de"], words: said("de", 100) });
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

@@ -48,6 +48,8 @@ export type UndoStep = {
   /** The edit the card went on from (Reject edit moves on as Keep does), opened again once it is taken back. */
   threadId?: string;
   edit?: EditRef & { single?: boolean };
+  /** As on a Keep: the card came from a red mark, which picks one decision of its row. */
+  reviewBar?: { part?: TimeRange };
 } | {
   /** Keep or Reject on a call of a pass that waits on the editor. */
   kind: "call";
@@ -355,7 +357,7 @@ export async function undoLast(projectId: string, project: { changes: readonly C
       const prior = project.changes.find(c => c.id === step.replacedId);
       if (prior?.state === "rejected") await api.reopenChange(prior.id);
     }
-    else if (step.version) await revert(step.version);
+    else if (step.version) await takeOut(step.version, revert);
     else if (step.taskId && await undoRevision(step, project, revert, options) === "mix-changed") {
       // Cancellation was sent, but we can only undo its saves back on the original mix.
       appLog("action", "undo-skipped", { project: projectId, reason: "mix-changed" });
@@ -370,10 +372,11 @@ export async function undoLast(projectId: string, project: { changes: readonly C
     return step;
   } catch (error) {
     appLog("action", "undo-failed", { project: projectId, kind: step.kind, name: errorName(error) }, { level: "warn" });
-    // Keep the step on the stack if the engine dropped out mid-undo so pressing ⌘Z once Scarlet is back still works.
+    // Keep the step on the stack if the engine dropped out mid-undo, or another edit landed first, so pressing ⌘Z again
+    // still takes it back.
     // Permanent refusals drop the step so the next ⌘Z moves on to the step before it.
     const transient = error instanceof UndoReadError || error instanceof TypeError
-      || (error instanceof ScarletApiError && (error.status === 502 || error.status === 503 || error.status === 504));
+      || (error instanceof ScarletApiError && (error.status === 502 || error.status === 503 || error.status === 504 || error.code === "cut_changed"));
     useUndoStore.setState(s => ({
       steps: transient ? s.steps : s.steps.filter(other => other.id !== step.id),
       notice: s.notice?.id === noticeId ? undefined : s.notice,
@@ -386,6 +389,15 @@ export async function undoLast(projectId: string, project: { changes: readonly C
 
 class UndoReadError extends Error {
   constructor() { super("Scarlet couldn’t confirm all the saved edits. Try Undo again."); }
+}
+
+/** Take a version out of the video. One an earlier ⌘Z already took out, before its answer was lost, needs nothing more. */
+async function takeOut(version: string, revert: (version: string) => Promise<void>) {
+  try {
+    await revert(version);
+  } catch (error) {
+    if (!(error instanceof ScarletApiError && error.code === "revert_conflict" && error.message.includes("already been undone"))) throw error;
+  }
 }
 
 function revisionAttempts(taskId: string, tasks: readonly Task[], through?: string) {
@@ -473,7 +485,7 @@ async function undoRevision(step: Extract<UndoStep, { kind: "revision" }>, proje
   for (const change of made) {
     if (change.state === "approved") {
       try {
-        await revert(change.appliedVersion ?? change.toVersion);
+        await takeOut(change.appliedVersion ?? change.toVersion, revert);
       } catch (error) {
         // Only a confirmed conflict leaves this save intact. A lost response is ambiguous.
         if (cancelled && error instanceof ScarletApiError && error.code === "revert_conflict" && error.message.endsWith("The edit is unchanged.")) {

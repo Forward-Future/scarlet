@@ -19,6 +19,7 @@ import { DatabaseSync } from "node:sqlite";
 import { closesSentence, joinFragment, movedJoinFragment, type SaidWord } from "../../packages/shared/src/joinFragments.ts";
 import { findRestarts } from "../../packages/shared/src/restarts.ts";
 import { normalizeTranscriptToken } from "../../packages/shared/src/transcriptSearch.ts";
+import { isMain } from "./args.ts";
 import { appSupportDir } from "./paths.ts";
 
 /** The kinds of mistake a sweep can count, each with what it flags. */
@@ -61,23 +62,27 @@ interface PlacedClip extends Clip { track: number; end: number; piece: number }
 /**
  * The sounding dialogue pieces of an edit in playback order, and the words each plays (a word whose middle it plays).
  * A video clip's own sound counts where it plays: an interview's clips carry their dialogue in the picture's clip, with
- * nothing on a sound track, and read as edits with no dialogue (2026-11-30).
+ * nothing on a sound track, and read as edits with no dialogue (2026-11-30). A camera and a microphone playing one
+ * recording together say each word once; a passage played again later, such as one that also opens the video, is said again.
  */
 function pieces(tracks: { kind?: string; muted?: boolean; clips: Clip[] }[], words: Map<string, Word[]>) {
   const clips: PlacedClip[] = tracks.filter(t => (t.kind === "audio" || t.kind === "video") && !t.muted)
     .flatMap((t, track) => t.clips.filter(c => c.enabled !== false && c.volume !== 0 && c.mediaId && words.has(c.mediaId))
       .map(c => ({ ...c, track, end: c.timelineIn + (c.sourceOut - c.sourceIn) / (c.speed ?? 1), piece: 0 })))
     .sort((a, b) => a.timelineIn - b.timelineIn);
-  const said: Played[] = [], seen = new Set<string>();
+  const said: Played[] = [], playings = new Map<string, Played[]>();
   clips.forEach((c, piece) => {
     c.piece = piece;
     const speed = c.speed ?? 1;
     for (const w of words.get(c.mediaId!)!) {
       const middle = (w.start + w.end) / 2, key = `${c.mediaId}:${w.start}`;
-      if (middle < c.sourceIn || middle >= c.sourceOut || seen.has(key)) continue;
-      seen.add(key);
-      said.push({ text: w.text, start: c.timelineIn + (w.start - c.sourceIn) / speed, end: c.timelineIn + (w.end - c.sourceIn) / speed,
-        source: w.start, sourceEnd: w.end, mediaId: c.mediaId!, piece });
+      if (middle < c.sourceIn || middle >= c.sourceOut) continue;
+      const word: Played = { text: w.text, start: c.timelineIn + (w.start - c.sourceIn) / speed, end: c.timelineIn + (w.end - c.sourceIn) / speed,
+        source: w.start, sourceEnd: w.end, mediaId: c.mediaId!, piece };
+      const before = playings.get(key) ?? [];
+      if (before.some(p => p.start < word.end && word.start < p.end)) continue;
+      playings.set(key, [...before, word]);
+      said.push(word);
     }
   });
   return { clips, said: said.sort((a, b) => a.start - b.start) };
@@ -187,7 +192,7 @@ export const defaultLibrary = () => join(appSupportDir(), "data", "scarlet.db");
  * project's long edit went unread.
  */
 function edits(db: DatabaseSync): { id: string; name: string; head: string }[] {
-  const projects = db.prepare("select id, name, branch, head from projects").all() as { id: string; name: string; branch: string | null; head: string | null }[];
+  const projects = db.prepare("select id, name, branch, head from projects where deleted_at is null").all() as { id: string; name: string; branch: string | null; head: string | null }[];
   const mixes = db.prepare("select name, head from cut_branches where project_id = ? order by rowid");
   return projects.flatMap(p => {
     const all = [{ name: p.branch ?? "main", head: p.head }, ...(mixes.all(p.id) as { name: string; head: string | null }[]).filter(m => m.name !== p.branch)];
@@ -236,7 +241,7 @@ export function sweepLibrary(dbPath = defaultLibrary()): SweepTotals | undefined
 const clock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
 const arg = (name: string) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : undefined; };
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   const family = arg("family") as Family | undefined;
   if (family && !(family in FAMILIES)) throw new Error(`No family ${family}: ${Object.keys(FAMILIES).join(", ")}`);
   const projects = leftovers(arg("db") ?? defaultLibrary(), arg("project"));

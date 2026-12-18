@@ -11,8 +11,15 @@ import { sweepLeftovers } from "./leftovers.js";
 import { seedSkills } from "./skills.js";
 
 let sandbox: string;
-beforeEach(() => { sandbox = mkdtempSync(join(tmpdir(), "scarlet-storage-privacy-")); });
-afterEach(() => { rmSync(sandbox, { recursive: true, force: true }); });
+beforeEach(() => {
+  sandbox = mkdtempSync(join(tmpdir(), "scarlet-storage-privacy-"));
+  // The clean-up counts what an engine on this computer left in the system's temporary folder too.
+  for (const name of ["TMPDIR", "TEMP"]) vi.stubEnv(name, sandbox);
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(sandbox, { recursive: true, force: true });
+});
 
 describe("private files at engine startup", () => {
   const platform = process.platform;
@@ -219,7 +226,8 @@ it.skipIf(process.platform === "win32")("sweeps ordinary temporary files and ski
   const working = ["recording_0123456789ab.wav", "chunk_0123456789ab.wav", "speech_0123456789ab.webm",
     "wcpp_0123456789ab.wav", "wcpp_0123456789ab.json", `${uuid}.wav`, `recording-${uuid}.wav`];
   const unrelated = ["my-recording.wav", "recording_backup.wav", "first-draft.json"];
-  working.push(`review-${uuid}.jpg`, `review-${uuid}.pcm`, `screen-text-${uuid}.rgb`, `faces-${uuid}.rgb`);
+  working.push(`review-${uuid}.jpg`, `review-${uuid}.pcm`, `watch-${uuid}.mp4`, `screen-text-${uuid}.rgb`, `faces-${uuid}.rgb`);
+  working.push("dict_0123456789ab.wav", "trim_0123456789ab.wav", "ending_0123456789ab.wav", `read-back-${uuid}.wav`, `narration-${uuid}.wav`);
   for (const name of [...working, ...unrelated]) writeFileSync(join(paths.tmp, name), "fixture");
   // Crashed graphic render work folder with an unfinished movie inside.
   const crashedGraphic = join(paths.tmp, `graphic-${uuid}`);
@@ -232,17 +240,18 @@ it.skipIf(process.platform === "win32")("sweeps ordinary temporary files and ski
   mkdirSync(crashedPreview);
   writeFileSync(join(crashedPreview, "indexed.mp4"), "unfinished");
   // What a killed engine leaves outside the temporary folder: a model's download, the joined parts of an export, a
-  // full source cache's part, a screen-text or face save and a voice note's recording that never became a note.
+  // full source cache's part, and a screen-text or face save.
   mkdirSync(join(paths.root, "models"), { recursive: true });
   mkdirSync(join(paths.waveforms("prj_sample"), "..", "renders"), { recursive: true });
   mkdirSync(paths.notes("prj_sample"));
   const elsewhere = [join(paths.root, "models", `ggml-large.bin.${uuid}.part`), join(paths.renders("prj_sample"), `rnd_1.mp4.${uuid}.assembly.mp4`),
-    join(paths.waveforms("prj_sample"), `med_1.screen-text.json.${uuid}.tmp`), join(paths.waveforms("prj_sample"), `med_1.faces.json.${uuid}.tmp`),
-    join(paths.notes("prj_sample"), "note_abc123.webm")];
-  // A section's playback copy cut off while it was written. The finished copy beside the section stays.
+    join(paths.waveforms("prj_sample"), `med_1.screen-text.json.${uuid}.tmp`), join(paths.waveforms("prj_sample"), `med_1.faces.json.${uuid}.tmp`)];
+  // A section's playback copy cut off while it was written. The finished copy beside the section stays, and so do voice
+  // recordings no note names: the notes can be from a library backup older than they are.
   const section = join(paths.segments("prj_sample"), "a".repeat(64) + ".mp4.flac-192000.mp4");
   elsewhere.push(`${section}.${uuid}.part.mp4`);
-  const stays = [join(paths.root, "models", "ggml-large.bin"), join(paths.renders("prj_sample"), "rnd_1.mp4"), join(paths.notes("prj_sample"), "voice.webm"), section];
+  const stays = [join(paths.root, "models", "ggml-large.bin"), join(paths.renders("prj_sample"), "rnd_1.mp4"), join(paths.notes("prj_sample"), "voice.webm"),
+    join(paths.notes("prj_sample"), "note_abc123.webm"), section];
   for (const file of [...elsewhere, ...stays]) writeFileSync(file, "fixture");
   rmSync(paths.proxies("prj_sample"), { recursive: true });
   symlinkSync(outside, paths.proxies("prj_sample"), "dir");
@@ -268,20 +277,69 @@ it.skipIf(process.platform === "win32")("sweeps ordinary temporary files and ski
   expect(() => paths.ensureRoot()).toThrow();
 });
 
+it("removes the folders a killed engine was working in, and none that can hold the only copy", async () => {
+  const paths = new Paths(join(sandbox, "library"));
+  paths.ensureRoot();
+  mkdirSync(paths.styleGuidesLibrary, { recursive: true });
+  const uuid = "01234567-89ab-4cde-8012-3456789abcde";
+  const folder = (...path: string[]) => {
+    const dir = join(...path);
+    mkdirSync(dir);
+    writeFileSync(join(dir, "file"), "fixture");
+    return dir;
+  };
+  const left = [...["learn-clip", "learn-audio", "learn-thumb", "kit"].map(work => folder(paths.tmp, `${work}-${uuid}`)),
+    folder(paths.tmp, "linked-asset-aB3xY9"), folder(paths.styleGuidesLibrary, `.learn-${uuid}`), folder(paths.root, ".elevenlabs-sign-in-aB3xY9")];
+  // A style's own files wait in these two while another computer's copy, or the one before a kit, takes their place.
+  const stays = [folder(paths.tmp, `linked-asset-aB3xY9-old-${uuid}`), folder(paths.tmp, uuid), folder(paths.styleGuidesLibrary, "sg_0123456789ab")];
+  const ctx = { paths, db: { prepare: () => ({ get: () => undefined }) }, log: () => {}, shutdown: new AbortController().signal } as unknown as Ctx;
+  await sweepLeftovers(ctx);
+  expect([...left, ...stays].filter(dir => !existsSync(dir))).toEqual([]);
+  await sweepLeftovers(ctx, Date.now() + 2 * 86_400_000);
+  expect(left.filter(dir => existsSync(dir))).toEqual([]);
+  expect(stays.filter(dir => !existsSync(dir))).toEqual([]);
+});
+
 it("keeps an original just copied in with its source's old times while its import is still being added", async () => {
   const paths = new Paths(join(sandbox, "library"));
   paths.ensureRoot();
   paths.ensureProject("prj_sample");
-  const copy = join(paths.media("prj_sample"), "med_abc123.mov");
-  writeFileSync(copy, "fixture");
+  const copy = join(paths.media("prj_sample"), ".med_abc123.mov.part"), whole = join(paths.media("prj_sample"), "med_abc124.mov");
   // The copy keeps the recording's times, a month old, and its row isn't written yet.
   const monthAgo = (Date.now() - 30 * 86_400_000) / 1000;
-  utimesSync(copy, monthAgo, monthAgo);
+  for (const file of [copy, whole]) {
+    writeFileSync(file, "fixture");
+    utimesSync(file, monthAgo, monthAgo);
+  }
   const ctx = { paths, db: { prepare: () => ({ get: () => undefined }) }, log: () => {}, shutdown: new AbortController().signal } as unknown as Ctx;
+  expect(await sweepLeftovers(ctx)).toBe(0);
+  expect(existsSync(copy)).toBe(true);
+  // One that got its name is whole, and nothing says its import never finished.
+  expect(await sweepLeftovers(ctx, Date.now() + 2 * 86_400_000)).toBe(1);
+  expect(existsSync(whole)).toBe(true);
+  expect(existsSync(copy)).toBe(false);
+});
+
+it("removes the model copy a stopped CrisperWhisper setup left, and nothing that is installed beside it", async () => {
+  const paths = new Paths(join(sandbox, "library"));
+  paths.ensureRoot();
+  const setup = join(paths.root, "models", "crisperwhisper");
+  const copy = join(setup, ".setup-k3v9x2ab");
+  const installed = [join(setup, "model"), join(setup, "venv"), join(setup, ".previous-venv")];
+  for (const folder of [join(copy, "model"), ...installed]) {
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "fixture"), "fixture");
+  }
+  const files = [join(setup, ".setup.lock"), join(setup, ".building-venv"), join(setup, "crisper_cli.py")];
+  for (const file of files) writeFileSync(file, "fixture");
+  const ctx = { paths, db: { prepare: () => ({ get: () => undefined }) }, log: () => {}, shutdown: new AbortController().signal } as unknown as Ctx;
+  // A setup under way is still copying into its own.
   expect(await sweepLeftovers(ctx)).toBe(0);
   expect(existsSync(copy)).toBe(true);
   expect(await sweepLeftovers(ctx, Date.now() + 2 * 86_400_000)).toBe(1);
   expect(existsSync(copy)).toBe(false);
+  for (const folder of installed) expect(existsSync(join(folder, "fixture"))).toBe(true);
+  for (const file of files) expect(existsSync(file)).toBe(true);
 });
 
 it("keeps tracked resumable linked transfers for a week and sweeps untracked device-sends orphans after a day", async () => {

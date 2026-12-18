@@ -34,6 +34,13 @@ describe("a failed request's reason", () => {
     ["rate limited", "rate_limited"],
     ["Gemini session/prompt failed: [429] RESOURCE_EXHAUSTED: Quota exceeded for quota metric", "rate_limited"],
     ["Credit balance is too low", "rate_limited"],
+    // The limit that ran out is named: one model's, or what the account may spend.
+    ["You've hit your Opus limit · resets 10:35pm (America/Los_Angeles)", "rate_limited"],
+    ["You've hit your individual spend limit · ask your admin to raise it at https://claude.ai/admin-settings/usage", "rate_limited"],
+    ["You've hit your org's monthly spend limit · ask your admin to raise it at https://claude.ai/admin-settings/usage", "rate_limited"],
+    ["You've hit your team's pooled group budget · ask your admin to raise it at https://claude.ai/admin-settings/usage", "rate_limited"],
+    ["You hit your spend cap set in your workspace. Increase your spend cap to continue.", "rate_limited"],
+    ["You hit your spend cap set by the owner of your workspace. Ask an owner to increase your spend cap to continue.", "rate_limited"],
     ["There's an issue with the selected model (claude-opus-9). It may not exist or you may not have access to it.", "model_unavailable"],
     ["The 'gpt-9-codex' model is not supported when using Codex with a ChatGPT account.", "model_unavailable"],
     ["Gemini session/new failed: models/gemini-9 is not found for API version v1beta", "model_unavailable"],
@@ -43,6 +50,11 @@ describe("a failed request's reason", () => {
     ["unexpected status 408 Request Timeout", "provider_error"],
     ["API Error: Request timed out.", "provider_error"],
     ["Our servers are experiencing high traffic right now, please try again in a minute.", "provider_error"],
+    ["Selected model is at capacity. Please try a different model.", "provider_error"],
+    ["We’re currently experiencing high demand, which may cause temporary errors.", "provider_error"],
+    // It names the usage limit only to say it isn't the one, and can end on the provider's own words about a limit.
+    ["API Error: Server is temporarily limiting requests (not your usage limit) · Error", "provider_error"],
+    ["API Error: Server is temporarily limiting requests (not your usage limit) · Number of concurrent connections has exceeded your rate limit", "provider_error"],
     // The provider answered, and refused the request as sent: it would refuse it the same way again.
     ["API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 215204 tokens > 200000 maximum\"},\"request_id\":\"req_011CVx3Lw4\"}", "request_rejected"],
     ["claude exited with code 1: API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.41.content.1.image.source.base64: image exceeds 5 MB maximum: 7340032 bytes > 5242880 bytes\"}}", "request_rejected"],
@@ -55,6 +67,7 @@ describe("a failed request's reason", () => {
     ["API Error: Connection error.", "network"],
     ["getaddrinfo ENOTFOUND api.anthropic.com", "network"],
     ["Couldn’t reach Gemini: check your internet connection, then try again.", "network"],
+    ["Couldn’t reach Gemini: it took too long to start. Try again.", "network"],
     ["timed out after 45 minutes, the limit for one agent run", "timeout"],
     ["stalled: the agent wrote nothing for 10 minutes", "timeout"],
     ["claude exited with code 137", "crashed"],
@@ -66,6 +79,12 @@ describe("a failed request's reason", () => {
     ["Could not deliver the editor question: engine returned 409", "other"],
     ["The requested skill was not saved. Request it again from the approved change.", "other"],
     ["Scarlet could not finish the cut using your answer. Your answer is saved.", "other"],
+    // The editor's own words in a title or a request, and a tool's, say these things too.
+    ["The title “You've hit your Opus limit” runs past the edge of the frame.", "other"],
+    ["Couldn’t place “We’re currently experiencing high demand” over the speaker.", "other"],
+    ["Couldn’t fit “You've hit your team's pooled group budget” over the speaker.", "other"],
+    ["Couldn’t make the drums hit your ears at the limit you asked for.", "other"],
+    ["The folder for finished videos is at capacity.", "other"],
   ])("%s → %s", (error, reason) => {
     expect(agentTask(error)).toBe(reason);
   });

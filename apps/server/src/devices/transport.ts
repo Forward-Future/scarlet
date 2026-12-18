@@ -7,6 +7,10 @@ import { HttpError } from "../errors.js";
 
 /** Where every Scarlet listens inside the editor's Tailscale account (scarlet-net). */
 export const LINK_PORT = 43872;
+/** How long the Scarlet that answers has been running, in ms. */
+export const UPTIME_HEADER = "x-scarlet-uptime";
+/** The connection led to a Scarlet that has stopped since. Another one runs there now. */
+export class EarlierRun extends Error {}
 export const DeviceId = z.string().uuid();
 /** What two Scarlets tell each other when they first meet in the account. */
 export const Hello = z.object({ managedServer: z.boolean().optional(), id: DeviceId, name: z.string().trim().min(1).max(100),
@@ -58,7 +62,7 @@ export class PeerAgent extends HttpAgent {
 
 function toWebResponse(response: IncomingMessage, method?: string): Response {
   const headers = new Headers();
-  for (const name of ["content-type","content-length","content-range","accept-ranges","content-disposition","cache-control","etag","last-modified","x-scarlet-next-start","x-scarlet-playback-deferred"]) {
+  for (const name of ["content-type","content-length","content-range","accept-ranges","content-disposition","cache-control","etag","last-modified","x-scarlet-next-start","x-scarlet-playback-deferred","x-scarlet-progressive","x-scarlet-playback-windows",UPTIME_HEADER]) {
     const v = response.headers[name];
     if (typeof v === "string") headers.set(name, v);
   }
@@ -103,7 +107,8 @@ export async function sendOverAgent(agent: HttpAgent, path: string, init: Reques
     req.on("error", err => {
       if (settled) return;
       settled = true;
-      if (req.reusedSocket && replayable && !init.signal?.aborted) {
+      // One that crashed may have done what it was asked, so only its caller can ask again.
+      if (req.reusedSocket && replayable && !init.signal?.aborted && !(err instanceof EarlierRun)) {
         resolve({ retry: true });
         return;
       }

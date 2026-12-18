@@ -216,6 +216,61 @@ pub(super) fn set_frames_env(env: &mut HashMap<String, String>, bin_dir: &Path, 
     }
 }
 
+/// Where the system keeps the editor's own folders, by the names the engine is given them under.
+#[cfg(not(windows))]
+pub(super) fn user_folders() -> [(&'static str, Option<PathBuf>); 6] {
+    [
+        ("DESKTOP", dirs::desktop_dir()), ("DOWNLOADS", dirs::download_dir()), ("VIDEOS", dirs::video_dir()),
+        ("DOCUMENTS", dirs::document_dir()), ("PICTURES", dirs::picture_dir()), ("MUSIC", dirs::audio_dir()),
+    ]
+}
+
+/// The same, without the check `dirs` has Windows make that each folder is there. With a folder on a computer that is off, that
+/// check holds up every engine start. One on a drive that is connected later would be left out. The engine copes with a folder
+/// it can't reach.
+#[cfg(windows)]
+pub(super) fn user_folders() -> [(&'static str, Option<PathBuf>); 6] {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{
+        FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos,
+        SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY,
+    };
+    [
+        ("DESKTOP", FOLDERID_Desktop), ("DOWNLOADS", FOLDERID_Downloads), ("VIDEOS", FOLDERID_Videos),
+        ("DOCUMENTS", FOLDERID_Documents), ("PICTURES", FOLDERID_Pictures), ("MUSIC", FOLDERID_Music),
+    ]
+    .map(|(name, id)| {
+        let mut path = std::ptr::null_mut();
+        // SAFETY: Windows points `path` at text of its own that ends in a zero, or leaves it null. The text is copied before it
+        // is freed, which is due after a failure too and does nothing for null.
+        let folder = unsafe {
+            let found = SHGetKnownFolderPath(&id, KF_FLAG_DONT_VERIFY as u32, std::ptr::null_mut(), &mut path) == 0;
+            let folder = (found && !path.is_null()).then(|| {
+                let length = (0..).take_while(|&i| *path.add(i) != 0).count();
+                PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(path, length)))
+            });
+            CoTaskMemFree(path.cast());
+            folder
+        };
+        (name, folder)
+    })
+}
+
+/// Tells the engine where the system keeps the editor's own folders. Windows can have the Desktop in OneDrive or Videos
+/// on another drive, and Linux names them in the editor's language. On a Mac they are always in the home folder under
+/// their English names, where the engine looks without being told.
+pub(super) fn set_folder_env(env: &mut HashMap<String, String>, os: &str, folders: &[(&str, Option<PathBuf>)]) {
+    if os == "macos" {
+        return;
+    }
+    for (name, folder) in folders {
+        if let Some(folder) = folder.as_deref().and_then(Path::to_str) {
+            env.insert(format!("SCARLET_FOLDER_{name}"), folder.into());
+        }
+    }
+}
+
 fn has_bundled_whisper(bin_dir: &Path) -> bool {
     let name = if cfg!(windows) { "whisper-cli.exe" } else { "whisper-cli" };
     let candidates = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
@@ -482,6 +537,41 @@ mod tests {
         // In development the message says how to get an engine.
         let error = select_engine(&home, true, None, None, &cli).unwrap_err().to_string();
         assert!(error.contains("pnpm build"), "{error}");
+    }
+
+    #[test]
+    fn the_engine_is_told_where_windows_and_linux_keep_the_editors_folders() {
+        let mut folders = vec![
+            ("DESKTOP", Some(PathBuf::from("/home/alex/Schreibtisch"))),
+            ("VIDEOS", Some(PathBuf::from("/mnt/drive/Videos"))),
+            ("MUSIC", None),
+        ];
+        #[cfg(unix)]
+        folders.push(("PICTURES", Some(PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(b"/home/alex/\xff".to_vec())))));
+        for os in ["windows", "linux"] {
+            let mut env = HashMap::new();
+            set_folder_env(&mut env, os, &folders);
+            assert_eq!(env, HashMap::from([
+                ("SCARLET_FOLDER_DESKTOP".to_string(), "/home/alex/Schreibtisch".to_string()),
+                ("SCARLET_FOLDER_VIDEOS".to_string(), "/mnt/drive/Videos".to_string()),
+            ]));
+        }
+        let mut env = HashMap::new();
+        set_folder_env(&mut env, "macos", &folders);
+        assert!(env.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_says_where_each_folder_is_whether_or_not_it_is_there() {
+        let checked = [
+            dirs::desktop_dir(), dirs::download_dir(), dirs::video_dir(), dirs::document_dir(), dirs::picture_dir(), dirs::audio_dir(),
+        ];
+        for ((name, folder), checked) in user_folders().into_iter().zip(checked) {
+            assert!(folder.as_ref().is_some_and(|folder| folder.is_absolute()), "{name}: {folder:?}");
+            // A folder that is there has to be the one Windows gives after checking it.
+            assert_eq!(checked.as_ref().or(folder.as_ref()), folder.as_ref(), "{name}");
+        }
     }
 
     #[test]

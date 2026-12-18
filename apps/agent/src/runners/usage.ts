@@ -57,14 +57,32 @@ export function createUsageReporter(
 
 /** Claude Code `usage` (result or per-message): input already excludes the cache. */
 export function claudeUsage(raw: unknown, model?: string): AgentUsage | undefined {
+  return normalizeClaudeUsage(raw, model, ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]);
+}
+
+/**
+ * Claude Code `model_usage_since_last_result`: what each model used since the result line before, helpers included,
+ * added up. An older one doesn't say.
+ */
+export function claudeUsageSinceLastResult(raw: unknown, model?: string): AgentUsage | undefined {
+  const models = asRecord(raw);
+  if (!models) return undefined;
+  if (!Object.keys(models).length) return emptyUsage(model);
+  return Object.values(models)
+    .map((used) => normalizeClaudeUsage(used, model, ["inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"]))
+    .reduce(addUsage, undefined);
+}
+
+function normalizeClaudeUsage(raw: unknown, model: string | undefined, keys: [input: string, output: string, read: string, written: string]): AgentUsage | undefined {
   const u = asRecord(raw);
-  if (!has(u, "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")) return undefined;
+  if (!has(u, ...keys)) return undefined;
+  const [input, output, read, written] = keys;
   return {
     ...emptyUsage(model),
-    inputTokens: tokenCount(u!.input_tokens),
-    outputTokens: tokenCount(u!.output_tokens),
-    cacheReadTokens: tokenCount(u!.cache_read_input_tokens),
-    cacheWriteTokens: tokenCount(u!.cache_creation_input_tokens),
+    inputTokens: tokenCount(u![input]),
+    outputTokens: tokenCount(u![output]),
+    cacheReadTokens: tokenCount(u![read]),
+    cacheWriteTokens: tokenCount(u![written]),
   };
 }
 

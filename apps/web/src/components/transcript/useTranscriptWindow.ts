@@ -10,9 +10,9 @@ type Page = { data?: Transcript; error?: string; done: Promise<void> };
 
 /**
  * Pages of finished transcripts already read. A chunk's key names its transcript, and a transcript that has been
- * aligned never changes under its ID, so neither do its pages. The Transcript column is mounted again for each new
- * working cut, and without these it read the whole transcript again every time: 60 requests for an hour of footage,
- * on every edit Scarlet saved while the column was open.
+ * aligned never changes under its ID, so neither do its pages. The Transcript column is mounted again each time it is
+ * opened and for each version of the video, and without these it read the whole transcript again every time: 60
+ * requests for an hour of footage.
  */
 const readPages = new Map<string, Transcript>();
 /** About four hours of footage. */
@@ -95,6 +95,16 @@ function loadPages(chunks: Chunk[], cache: Map<string, Page>, audioSources: bool
   return reads;
 }
 
+/**
+ * `chunks`, or the list given last time while it names the same pages. A file being added gives the project a new list
+ * of files about once a second. The words were worked out anew for each, which took the Transcript back to the playhead.
+ */
+function useSamePages(chunks: Chunk[]) {
+  const held = useRef(chunks);
+  if (held.current.length !== chunks.length || chunks.some((chunk, i) => chunk.key !== held.current[i]!.key)) held.current = chunks;
+  return held.current;
+}
+
 /** The transcript of `range`, read in pages with the page either side of it read ahead. */
 export function useTranscriptWindow(source: MediaAsset | undefined, timeline: Timeline | null, media: MediaAsset[], range: { start: number; end: number }, audioSources = false) {
   // A source with no sound has no transcript to show or to make, like a silent clip in the edit.
@@ -106,17 +116,17 @@ export function useTranscriptWindow(source: MediaAsset | undefined, timeline: Ti
   const from = range.start;
   // The range is clamped to the footage, so the whole of it can be asked for with an open end.
   const to = Math.min(range.end, end);
-  const visible = useMemo(() => transcriptChunks(source, assets, clips, from, to), [source, assets, clips, from, to]);
-  const adjacent = useMemo(() => [
+  const visible = useSamePages(useMemo(() => transcriptChunks(source, assets, clips, from, to), [source, assets, clips, from, to]));
+  const adjacent = useSamePages(useMemo(() => [
     ...transcriptChunks(source, assets, clips, Math.max(0, from - SECONDS), from),
     ...transcriptChunks(source, assets, clips, to, Math.min(end, to + SECONDS)),
-  ], [source, assets, clips, from, to, end]);
+  ], [source, assets, clips, from, to, end]));
   const cache = useRef(new Map<string, Page>());
   const [revision, redraw] = useReducer(n => n + 1, 0);
   const [attempt, retry] = useReducer(n => n + 1, 0);
   const result = useMemo(() => {
     const transcripts = new Map<string, Transcript>();
-    const segments = new Map<string, Set<string>>();
+    const segments = new Map<string, Map<string, { chunk: Chunk; start: number; end: number }[]>>();
     let loading = false, error = "";
     for (const chunk of visible) {
       // A page read before this mount shows at once, with no "Loading transcript…" in between.
@@ -126,13 +136,16 @@ export function useTranscriptWindow(source: MediaAsset | undefined, timeline: Ti
       const t = page.data;
       if (!transcripts.has(t.mediaId)) {
         transcripts.set(t.mediaId, { ...t, segments: [] });
-        segments.set(t.mediaId, new Set());
+        segments.set(t.mediaId, new Map());
       }
       const seen = segments.get(t.mediaId)!;
       for (const segment of t.segments) {
-        if (seen.has(segment.id)) continue;
-        seen.add(segment.id);
-        transcripts.get(t.mediaId)!.segments.push(segment);
+        const { id, start, end } = segment, parts = seen.get(id) ?? [];
+        // A line that crosses a minute is on both its pages. Words placed between the two reads only ever widen it.
+        if (parts.some(p => p.chunk !== chunk && (p.start <= start && p.end >= end || p.start >= start && p.end <= end))) continue;
+        // Transcripts saved up to December 2026 can hold a line in two parts under one ID. The later part gets its own here.
+        seen.set(id, [...parts, { chunk, start, end }]);
+        transcripts.get(t.mediaId)!.segments.push(parts.length ? { ...segment, id: `${id}+${parts.length}` } : segment);
       }
     }
     for (const t of transcripts.values()) t.segments.sort((a, b) => a.start - b.start);

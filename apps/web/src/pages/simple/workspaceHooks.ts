@@ -11,6 +11,7 @@ import type { RailStore } from "./railStore";
 import { editKindWord } from "../../lib/editKind";
 import { distinctClock, parseTimestamp } from "../../lib/format";
 import { focusRingTakesEscape, ignorePageShortcut, isComposing, isEditableTarget, matchesClearRangeKey } from "../../lib/hotkeys";
+import { pressesLetter } from "../../lib/keyLayout";
 import { edgeNudgeFrames, matchesShortcut, useShortcutsStore } from "../../stores/shortcuts";
 import { editKey } from "../../lib/keptEdits";
 import { needNumbers } from "../../lib/needNumbers";
@@ -76,11 +77,13 @@ export function useCarryingFootage(projectId: string, working: Timeline | null |
 /**
  * An edit applied while the editor watches arrives on the timeline with a moment. One applied before the project opened
  * arrives quietly: a change counts as just applied when it was seen waiting first, or turned up applied once the
- * project's own changes were in.
+ * project's own changes were in. Each version of the video starts its own record, or opening another one would mark
+ * every edit it already had.
  */
-export function useLandingTracker(changes: readonly Change[], reviewStatus?: "loading" | "error") {
-  const landing = useRef<{ opened: number; states: Map<string, string>; at: Map<string, number> }>(undefined);
-  if (!reviewStatus) landing.current ??= { opened: Date.now(), states: new Map(changes.map(c => [c.id, c.state])), at: new Map() };
+export function useLandingTracker(changes: readonly Change[], reviewStatus: "loading" | "error" | undefined, version: string) {
+  const landing = useRef<{ version: string; opened: number; states: Map<string, string>; at: Map<string, number> }>(undefined);
+  if (landing.current?.version !== version) landing.current = undefined;
+  if (!reviewStatus) landing.current ??= { version, opened: Date.now(), states: new Map(changes.map(c => [c.id, c.state])), at: new Map() };
   if (landing.current) for (const change of changes) {
     const was = landing.current.states.get(change.id);
     if (change.state === "approved" && was !== "approved" && (was !== undefined || Date.now() - landing.current.opened > LANDING_SETTLES)
@@ -289,7 +292,7 @@ export function useUndoShortcut(workspaceActive: boolean, projectId: string, und
       else emptiedByHand.delete(field);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key.toLowerCase() !== "z" || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.defaultPrevented) return;
+      if (!pressesLetter(e, "Z") || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.defaultPrevented) return;
       // Full screen hides the edits column and timeline, so ⌘Z does not take a step back unseen.
       if (inFullScreen()) return;
       // Words being written keep their own ⌘Z. The message box, once empty, leaves it here when it had no tag to put back.

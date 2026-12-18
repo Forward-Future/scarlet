@@ -1,5 +1,5 @@
 /** Frame placement and style inheritance shared by both caption renderers and the picture cache. */
-import { CaptionStyle as CaptionStyleSchema, type CaptionStyle, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { CaptionStyle as CaptionStyleSchema, isBlankCaption, type CaptionStyle, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { clipPlacement, holdsFrame } from "./graphTransform.js";
 
 /** Scripts the fallback Latin fonts have no glyphs for. */
@@ -29,7 +29,7 @@ function* visibleClips({ timeline, range, fps, sampleRate }: CaptionRange) {
   for (const track of timeline.tracks) {
     if (track.kind !== "caption" || track.hidden) continue;
     for (const clip of track.clips) {
-      if (clip.kind !== "caption" || clip.enabled === false) continue;
+      if (clip.kind !== "caption" || clip.enabled === false || isBlankCaption(clip)) continue;
       const placement = clipPlacement(clip, range, 0.5 / sampleRate);
       if (placement && holdsFrame(placement, fps)) yield { trackIndex, track, clip, placement };
     }

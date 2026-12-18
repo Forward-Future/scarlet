@@ -11,6 +11,7 @@ import { ProjectSettingsDrawer } from "../components/shell/ProjectSettingsDrawer
 import { BUILTIN_STYLE_GUIDES } from "../lib/builtinStyleGuides";
 import { api } from "../lib/client";
 import { desktop } from "../lib/desktop";
+import { listenForFileDrops } from "../lib/dropTargets";
 import { buildDb, PRJ } from "../lib/mock/fixtures";
 import { useHostsStore } from "../stores/hosts";
 import { useProjectStore } from "../stores/project";
@@ -603,7 +604,7 @@ it("links to Styles from the Project settings drawer", async () => {
   document.body.append(el);
   const root = createRoot(el);
   const router = createMemoryRouter([
-    { path: "/", element: <ProjectSettingsDrawer onDeleted={vi.fn()} /> },
+    { path: "/", element: <ProjectSettingsDrawer /> },
     { path: "/settings/styles", element: <p>Styles Gallery</p> },
   ], { initialEntries: ["/"] });
 
@@ -623,6 +624,86 @@ it("links to Styles from the Project settings drawer", async () => {
     useProjectStore.setState(useProjectStore.getInitialState());
     useStyleGuidesStore.setState(useStyleGuidesStore.getInitialState());
     useUiStore.setState(useUiStore.getInitialState());
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("takes a file dropped on the gallery after it opened on Loading and then on an error", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  type Drop = Parameters<Parameters<typeof desktop.onDropFiles>[0]>[0];
+  let fire!: (event: Drop) => void;
+  vi.spyOn(desktop, "onDropFiles").mockImplementation(handler => { fire = handler; return Promise.resolve(() => {}); });
+  let fail!: (reason: Error) => void;
+  vi.spyOn(api, "styleGuides")
+    .mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }))
+    .mockResolvedValue({ styleGuides: [sampleGuide()] });
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const router = createMemoryRouter([
+    { path: "/settings/styles", element: <StyleGuidesPage /> },
+    { path: "/settings/styles/new", element: <p>New Style Page</p> },
+  ], { initialEntries: ["/settings/styles"] });
+  const stop = listenForFileDrops("macos");
+  const over = (type: "enter" | "over" | "drop") => act(async () => fire({ type, paths: ["/styles/brand.md"], position: { x: 10, y: 10 } } as Drop));
+
+  try {
+    await act(async () => root.render(<RouterProvider router={router} />));
+    expect(el.textContent).toContain("Loading styles…");
+    await act(async () => fail(new Error("Offline")));
+    expect(el.textContent).toContain("Couldn’t load styles");
+    await act(async () => [...el.querySelectorAll("button")].find(b => b.textContent === "Retry")!.click());
+
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(el.querySelector(".style-guide-entry"));
+    await over("enter");
+    await over("over");
+    expect(el.querySelector(".sg-drop-overlay")).not.toBeNull();
+    await over("drop");
+    expect(router.state.location).toMatchObject({ pathname: "/settings/styles/new", state: { initialFiles: [{ path: "/styles/brand.md" }] } });
+  } finally {
+    stop();
+    await act(async () => root.unmount());
+    el.remove();
+    router.dispose();
+    useStyleGuidesStore.setState(useStyleGuidesStore.getInitialState());
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(["adding a built-in style", "importing a style file", "reading a file that isn't a style"])("stays where the editor went while the gallery was %s", async what => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  useStyleGuidesStore.setState({ styleGuides: [], status: "ready", error: null });
+  let done!: () => void;
+  const waiting = new Promise<void>(resolve => { done = resolve; });
+  vi.spyOn(api, "createStyleGuide").mockImplementation(async () => { await waiting; return { styleGuide: sampleGuide() }; });
+  vi.spyOn(api, "importStyleGuideFile").mockImplementation(async () => {
+    await waiting;
+    return what.startsWith("importing") ? { imported: true, styleGuide: sampleGuide() } : { imported: false };
+  });
+  vi.spyOn(desktop, "pickFile").mockResolvedValue("/styles/brand.json");
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const router = createMemoryRouter([
+    { path: "/settings/styles", element: <StyleGuidesPage /> },
+    { path: "/settings/styles/:styleGuideId", element: <p>Editor</p> },
+    { path: "/p/:id", element: <p>Project</p> },
+  ], { initialEntries: ["/settings/styles"] });
+
+  try {
+    await act(async () => root.render(<RouterProvider router={router} />));
+    const button = [...el.querySelectorAll("button")].find(b => b.textContent?.includes(what.startsWith("adding") ? "@clean-captions" : "Import file"))!;
+    await act(async () => button.click());
+    await act(async () => router.navigate("/p/prj_1"));
+    await act(async () => done());
+    expect(router.state.location.pathname).toBe("/p/prj_1");
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    router.dispose();
+    useStyleGuidesStore.setState(useStyleGuidesStore.getInitialState());
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }

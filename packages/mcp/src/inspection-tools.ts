@@ -514,6 +514,12 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     await postEvent?.({ type: "log", text: line, data: { kind: "editor_progress", activity: line } }).catch(() => {});
   };
 
+  /** Among several asked at once, one that starts past the end says so in its place, and the others are answered. */
+  const pastTheEnd = ({ from, to }: { from: number; to: number }) => (err: unknown) => {
+    if (err instanceof ScarletApiError && err.code === "outside") return { from, to, error: err.message };
+    throw err;
+  };
+
   // A request whose model can't hear has another model listen for it, when one that can is signed in.
   // Keep the tool description static (never interpolate the live model name) so tool schemas stay prompt-cached.
   if (!listen && listener && taskId && task && (isProjectEditTask(task) || isHandOff(task))) tool("listen",
@@ -547,7 +553,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       };
       if (passages?.length) {
         const pinned = mediaId ? undefined : version && version !== "head" ? version : (await getHeader()).project.head ?? undefined;
-        const results = await Promise.all(passages.map(p => runOne(p, pinned)));
+        const results = await Promise.all(passages.map(p => runOne(p, pinned).catch(pastTheEnd(p))));
         const payload = json({ ...(mediaId ? { mediaId } : { version: pinned, ...await reviewVersion(pinned) }), results });
         return results.every(r => "unavailable" in r) ? { ...payload, isError: true } : payload;
       }
@@ -697,7 +703,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       };
       if (stretches?.length) {
         const pinned = mediaId ? undefined : version && version !== "head" ? version : (await getHeader()).project.head ?? undefined;
-        const results = await Promise.all(stretches.map(s => runOne(s, pinned)));
+        const results = await Promise.all(stretches.map(s => runOne(s, pinned).catch(pastTheEnd(s))));
         const payload = json({
           ...(mediaId ? { mediaId } : { version: pinned, ...await reviewVersion(pinned) }),
           results,
@@ -870,7 +876,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       if (!preview && task?.kind === "instruction_check") await postEvent({ type: "log", text: "",
         data: { kind: "instruction_evidence", version: pinned, times: pictures.map(p => p.time) } });
       const label = preview ? `Unsaved preview based on version ${pinned}` : `The edit (version ${pinned})`;
-      return { content: [{ type: "text" as const, text: `${label} at ${pictures.map(p => `${p.time.toFixed(3)} s`).join(", ")}, ${area ? `area [${area.join(", ")}] % of the frame, up to ` : "up to "}${width ?? 1280}px wide, in that order.` },
+      return { content: [{ type: "text" as const, text: `${label} at ${pictures.map(p => `${p.time.toFixed(3)} s${p.ends === undefined ? "" : ` (past the end at ${p.ends.toFixed(3)} s, so its last frame)`}`).join(", ")}, ${area ? `area [${area.join(", ")}] % of the frame, up to ` : "up to "}${width ?? 1280}px wide, in that order.` },
         ...pictures.map(p => ({ type: "image" as const, data: p.jpeg, mimeType: "image/jpeg" }))] };
     },
   );

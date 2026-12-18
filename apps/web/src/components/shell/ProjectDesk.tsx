@@ -206,6 +206,13 @@ function Projects({ tabbed }: { tabbed: boolean }) {
     if (!tabbed) {
       cache.retain([]);
       setSaved(undefined);
+      // The Grid on screen goes with the tabs: the project now opens in its full editor, and is there when they come back.
+      // One saved from the last session stays, since a choice that couldn't be read yet looks the same as off.
+      const left = latest.current;
+      if (left.grid || left.fromGrid) {
+        latest.current = { ...left, grid: false, fromGrid: false };
+        saveTabs(latest.current);
+      }
       return;
     }
     if (closing.current && closing.current !== key) closing.current = undefined;
@@ -434,7 +441,13 @@ function Projects({ tabbed }: { tabbed: boolean }) {
   }
 
   const onTrashed = useEffectEvent((event: Event) => {
-    const tab = latest.current.tabs.find(t => t.key === (event as CustomEvent<string>).detail);
+    const gone = (event as CustomEvent<string>).detail;
+    // Without tabs there is one editor. Behind Settings or Projects, the shell lets it go.
+    if (!tabbed) {
+      if (gone === key && !covered) void navigate("/", { replace: true, state: { closeProject: true } });
+      return;
+    }
+    const tab = latest.current.tabs.find(t => t.key === gone);
     if (!tab) return;
     // Projects already removed this tab from storage. Never navigate away from
     // the library to select its neighbor while the shell disposes this editor.
@@ -446,10 +459,9 @@ function Projects({ tabbed }: { tabbed: boolean }) {
     close(tab, true);
   });
   useLayoutEffect(() => {
-    if (!tabbed) return;
     window.addEventListener(PROJECT_TRASHED, onTrashed);
     return () => window.removeEventListener(PROJECT_TRASHED, onTrashed);
-  }, [tabbed]);
+  }, []);
 
   useLayoutEffect(() => {
     if (closeMissing) closeTrashedTab(key);

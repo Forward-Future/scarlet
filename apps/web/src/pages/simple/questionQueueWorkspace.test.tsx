@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fullRenderContext, Task } from "@scarlet/shared";
+import { applyOps, planCutReview } from "@scarlet/timeline";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { buildThreads } from "../../lib/threads";
 import { api } from "../../lib/client";
@@ -382,6 +383,62 @@ describe("Workspace incoming question queue", () => {
       { expectedQuestion: expect.objectContaining({ question: otherQuestion.question }) });
     expect(askText()).toBe("Trim before the breath?");
     expect(askCount()).toBeUndefined();
+  });
+
+  it.each(["an ordinary question", "a question about changed footage"])("answers %s on the open cut's card, with the words already written", async kind => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!, timeline = db.timelines[project.head!]!;
+    const cut = { start: 2, end: 3, reason: "A clean retake." };
+    const pass = { ...db.changes.find(c => c.id === "chg_ready")!, intent: "suggestion" as const, state: "revising" as const, taskId: "task_done",
+      cutReasons: [cut], cutAssessments: [{ index: 0, verdict: "ask" as const, ...cut }] };
+    const changes = db.changes.map(c => c.id === pass.id ? pass : c), done = db.tasks.filter(t => t.state === "done");
+    const threadId = buildThreads({ changes, tasks: done, notes: db.notes }).find(t => t.changes.some(c => c.id === pass.id))!.id;
+    // The editor sent the cut back, and Scarlet stopped to ask about it.
+    const asked = Task.parse({
+      id: "task_sent_back", projectId: PRJ, kind: "revise", agent: "claude", createdBy: { type: "human", name: "Editor" }, changeIds: [],
+      instruction: "Keep the first take.", state: "waiting_for_user", question: "Cut after the breath, or before it?",
+      context: { threadId, changeId: pass.id, cutIndex: 0, time: cut.start, end: cut.end, message: "Keep the first take." },
+      createdAt: "2026-12-01T10:00:00.000Z", startedAt: "2026-12-01T10:00:01.000Z",
+      ...(kind === "a question about changed footage" && { cutConflict: { version: project.head!, range: { start: 2, end: 3 } } }),
+    });
+    const data: ProjectData = {
+      id: PRJ, project, timeline, media: project.media, changes, notes: db.notes, renders: db.renders, tasks: [...done, asked],
+      taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    const answerTask = vi.fn().mockResolvedValue(undefined), revise = vi.fn().mockResolvedValue(undefined);
+    useHostsStore.setState({ hosts: db.hosts });
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined), answerTask, revise });
+    stubWorkspaceApi(db);
+    const ops = [{ op: "rippleDelete" as const, start: cut.start, end: cut.end }];
+    vi.spyOn(api, "cutReview").mockResolvedValue({ review: planCutReview(timeline, { ...applyOps(timeline, ops), version: pass.toVersion }, project.media, ops) });
+    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
+
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+    const askText = () => container.querySelector(".composer-ask-text")?.textContent ?? "";
+    const field = () => container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!;
+    const standing = () => container.querySelector('[aria-label="Call"] .edit-card-status.is-ask')!;
+
+    // Opened from its row, the cut's card says the question, and the box is on it.
+    await act(async () => container.querySelector<HTMLButtonElement>('[role="group"][aria-label="Needs review"] .is-asking')!.click());
+    await act(async () => {});
+    expect(container.querySelector('[aria-label="Call"] .edit-card-ask')?.textContent).toBe(`Scarlet asks ${asked.question}`);
+    expect(askText()).toContain(asked.question);
+
+    // Words written for something else come along when Needs your answer puts the box back on the question.
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-ask-clear")!.click());
+    await act(async () => useUiStore.getState().setAgentDraft("Before it, please."));
+    expect(askText()).toBe("");
+    expect(standing().tagName).toBe("BUTTON");
+    await act(async () => (standing() as HTMLButtonElement).click());
+    await act(async () => {});
+    expect([askText(), field().value]).toEqual([expect.stringContaining(asked.question!), "Before it, please."]);
+
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-send")!.click());
+    expect(answerTask).toHaveBeenCalledExactlyOnceWith(asked.id, "Before it, please.", undefined, expect.objectContaining({ agent: "claude" }),
+      { expectedQuestion: expect.objectContaining({ question: asked.question }) });
+    expect(revise).not.toHaveBeenCalled();
   });
 
   it("answers a waiting question when a time range is attached and stays pinned when questionAt arrives", async () => {

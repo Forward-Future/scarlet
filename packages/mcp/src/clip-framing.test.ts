@@ -228,6 +228,8 @@ describe("addedSounds", () => {
   it("says nothing for added pictures that play silent, have no sound, or play over nothing", () => {
     const silent = applyOps(before, [{ op: "addClip", trackId: "broll", clip: { id: "b", kind: "media", mediaId: "web", sourceIn: 0, sourceOut: 4, timelineIn: 6, volume: 0 } }]);
     expect(addedSounds(before, silent, media)).toEqual([]);
+    const held = applyOps(before, [{ op: "addClip", trackId: "broll", clip: { id: "b", kind: "media", mediaId: "web", sourceIn: 3, sourceOut: 5, timelineIn: 6, freezeFrame: true } }]);
+    expect(addedSounds(before, held, media)).toEqual([]);
     const mute = applyOps(before, [{ op: "addClip", trackId: "broll", clip: { id: "b", kind: "media", mediaId: "still", sourceIn: 0, sourceOut: 4, timelineIn: 6 } }]);
     expect(addedSounds(before, mute, media)).toEqual([]);
     const after = applyOps(before, [{ op: "addClip", trackId: "broll", clip: { id: "b", kind: "media", mediaId: "web", sourceIn: 0, sourceOut: 4, timelineIn: 25 } }]);

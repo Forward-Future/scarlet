@@ -197,6 +197,14 @@ it("refuses mouth activity for a recording being prepared or whose file is lost"
   expect(await post("/media/nothing/mouth-activity", { stretches })).toMatchObject({ status: 404, code: "not_found" });
 });
 
+it("stops reading a request that is over the engine's size limit", async () => {
+  const padding = "x".repeat(2 * 1024 * 1024);
+  for (const path of ["/media/clip/mouth-activity", "/media/clip/show-area", "/media/clip/show-area/ask", "/listen", "/watch", "/hand-off"]) {
+    expect(await post(path, { padding }), path).toMatchObject({ status: 413, code: "json_too_large" });
+    expect(await post(path, "not json"), path).toMatchObject({ status: 400, code: "bad_request" });
+  }
+});
+
 it("refuses mouth activity stretches that aren't a list of one to six ranges inside the limits", async () => {
   const refused = async (body: unknown) => { const res = await post("/media/clip/mouth-activity", body); return [res.status, res.code]; };
   expect(await refused("not json")).toEqual([400, "bad_request"]);

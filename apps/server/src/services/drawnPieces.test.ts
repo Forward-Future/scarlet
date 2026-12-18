@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -59,6 +59,23 @@ it("forgets a piece that failed, and removes the folder of a version let go", as
   expect(readFileSync(file, "utf8")).toBe("again");
   await pieces.get("v2", 0, async out => writeFileSync(out, "v2"));
   await vi.waitFor(() => expect(existsSync(dirname(file))).toBe(false));
+});
+
+it("carries on when the folder of a version let go can't be removed", async () => {
+  // Nobody waits for the removal, and the engine stops on a failure nobody catches.
+  const uncaught = vi.fn();
+  process.on("unhandledRejection", uncaught);
+  const pieces = new DrawnPieces(root, 2, 1);
+  const folder = dirname(await pieces.get("v1", 0, async out => writeFileSync(out, "v1")));
+  chmodSync(folder, 0o555);
+  try {
+    expect(readFileSync(await pieces.get("v2", 0, async out => writeFileSync(out, "v2")), "utf8")).toBe("v2");
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(uncaught).not.toHaveBeenCalled();
+  } finally {
+    process.off("unhandledRejection", uncaught);
+    if (existsSync(folder)) chmodSync(folder, 0o755);
+  }
 });
 
 // Four watches of four versions at once let the oldest version's folder go between its piece being drawn and FFmpeg

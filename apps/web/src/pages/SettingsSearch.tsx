@@ -6,6 +6,7 @@ import { Icon } from "../components/ui/primitives";
 import { IS_MOCK } from "../lib/client";
 import { isDesktop } from "../lib/desktop";
 import { isComposing } from "../lib/hotkeys";
+import { pressesLetter } from "../lib/keyLayout";
 import { AGENT_LABEL } from "../stores/hosts";
 import { GESTURE_KEYWORDS, isMacPlatform, SHORTCUT_ACTIONS, shortcutLabel, useShortcutsStore } from "../stores/shortcuts";
 import type { SettingsTab } from "./SettingsPage";
@@ -152,7 +153,7 @@ export function SettingsSearch({ tabs, options, children }: {
   useEffect(() => {
     const find = (event: KeyboardEvent) => {
       if (event.defaultPrevented || isComposing(event) || event.metaKey === event.ctrlKey || event.altKey || event.shiftKey ||
-          event.key.toLowerCase() !== "f" || document.querySelector('dialog[open], [role="dialog"], [role="menu"], [data-shortcut-overlay]')) return;
+          !pressesLetter(event, "F") || document.querySelector('dialog[open], [role="dialog"], [role="menu"], [data-shortcut-overlay]')) return;
       event.preventDefault();
       field.current?.focus();
       field.current?.select();

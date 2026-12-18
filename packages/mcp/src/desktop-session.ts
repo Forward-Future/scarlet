@@ -1,6 +1,6 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { ScarletClient } from "@scarlet/shared";
 
 export interface DesktopSession {
@@ -10,8 +10,8 @@ export interface DesktopSession {
 }
 
 export class DesktopSessionMissingError extends Error {
-  constructor(readonly sessionFile: string) {
-    super(`Scarlet desktop is not running (no session file at ${sessionFile}). Open Scarlet or pass --server URL.`);
+  constructor(readonly sessionFile: string, chosen = false) {
+    super(`Scarlet desktop is not running (no session file ${chosen ? "in the library folder chosen in Settings" : `at ${sessionFile}`}). Open Scarlet or pass --server URL.`);
     this.name = "DesktopSessionMissingError";
   }
 }
@@ -19,30 +19,53 @@ export class DesktopSessionMissingError extends Error {
 const SESSION_FILENAME = "desktop-session.json";
 const SENTINEL_BASE_URL = "http://127.0.0.1";
 
-/** Default data folder where the Scarlet desktop engine stores its library and desktop-session.json. */
-export function defaultScarletDataDir(
+/** The library folder chosen in Settings: `dataDir` in the app's desktop.json, read as the app reads it (`resolve_paths`). */
+function chosenDataDir(settings: string): string | undefined {
+  try {
+    const { dataDir } = JSON.parse(readFileSync(join(settings, "desktop.json"), "utf8").replace(/^\uFEFF/, "")) as { dataDir?: unknown };
+    const chosen = typeof dataDir === "string" ? dataDir.trim() : "";
+    return isAbsolute(chosen) ? chosen : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Where the library is. `chosen` is a folder picked in Settings, which no message names: a model reads them. */
+function findLibrary(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
   home: string = homedir(),
-): string {
-  if (env.SCARLET_DATA?.trim()) return resolve(env.SCARLET_DATA.trim());
+): { dataDir: string; chosen?: boolean } {
+  if (env.SCARLET_DATA?.trim()) return { dataDir: resolve(env.SCARLET_DATA.trim()) };
   const appSupport = env.SCARLET_APP_SUPPORT?.trim()
     || (platform === "darwin"
       ? join(home, "Library", "Application Support", "com.forwardfuture.scarlet")
       : platform === "win32"
         ? join(env.APPDATA?.trim() || join(home, "AppData", "Roaming"), "com.forwardfuture.scarlet")
         : join(env.XDG_DATA_HOME?.trim() || join(home, ".local", "share"), "com.forwardfuture.scarlet"));
-  return join(appSupport, "data");
+  // Linux keeps an app's settings apart from its data.
+  const settings = env.SCARLET_APP_SUPPORT?.trim() || platform === "darwin" || platform === "win32"
+    ? appSupport : join(env.XDG_CONFIG_HOME?.trim() || join(home, ".config"), "com.forwardfuture.scarlet");
+  const dataDir = chosenDataDir(settings);
+  return dataDir ? { dataDir, chosen: true } : { dataDir: join(appSupport, "data") };
+}
+
+/** Default data folder where the Scarlet desktop engine stores its library and desktop-session.json. */
+export function defaultScarletDataDir(...where: Parameters<typeof findLibrary>): string {
+  return findLibrary(...where).dataDir;
 }
 
 /** Read and validate Scarlet desktop's private session file (`<dataDir>/desktop-session.json`). */
-export function readDesktopSession(dataDir: string, platform: NodeJS.Platform = process.platform): DesktopSession {
+export function readDesktopSession(dataDir: string, platform: NodeJS.Platform = process.platform, chosen = false): DesktopSession {
   const sessionFile = join(dataDir, SESSION_FILENAME);
   let fd: number;
   try {
     fd = openSync(sessionFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") throw new DesktopSessionMissingError(sessionFile);
+    const { code } = err as NodeJS.ErrnoException;
+    if (code === "ENOENT") throw new DesktopSessionMissingError(sessionFile, chosen);
+    // The system's own words name the folder.
+    if (chosen) throw new Error(`Could not open Scarlet desktop's session file in the library folder chosen in Settings (${code}). Let this app read that folder or pass --server URL.`);
     throw err;
   }
   try {
@@ -75,8 +98,9 @@ export function readDesktopSession(dataDir: string, platform: NodeJS.Platform = 
   }
 }
 
+/** Ended by its caller, cancelled or out of the time it was given (`AbortSignal.timeout`), which says nothing of whether Scarlet is there. */
 function isAbortError(err: unknown): boolean {
-  return err instanceof Error && err.name === "AbortError";
+  return err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError");
 }
 
 function rewriteLoopbackUrl(input: Parameters<typeof fetch>[0], port: number): string {
@@ -105,17 +129,18 @@ export interface DesktopSessionConnection {
 /**
  * Create a ScarletClient that tracks the running Scarlet desktop engine via `desktop-session.json`.
  * If Scarlet restarts on a new loopback port/token while the MCP server stays open, the next call
- * re-reads the session file and reconnects automatically.
+ * re-reads the session file and reconnects automatically. Without a `dataDir` it looks for the library
+ * again then: the editor can move it while the server stays open.
  */
 export function createDesktopSessionClient(
-  dataDir: string,
+  dataDir?: string,
   fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
 ): DesktopSessionConnection {
-  const sessionFile = join(dataDir, SESSION_FILENAME);
   let active: DesktopSession | undefined;
 
   const refresh = (): DesktopSession => {
-    active = readDesktopSession(dataDir);
+    const library = dataDir ? { dataDir } : findLibrary();
+    active = readDesktopSession(library.dataDir, process.platform, library.chosen);
     return active;
   };
 
@@ -170,7 +195,7 @@ export function createDesktopSessionClient(
   return {
     client,
     fetch: sessionFetch,
-    sessionFile,
+    get sessionFile() { return join(dataDir ?? defaultScarletDataDir(), SESSION_FILENAME); },
     current: () => active,
     refresh,
   };

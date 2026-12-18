@@ -12,7 +12,7 @@ import {
   changedSpots, clipEnd, clipRange, mainFootage, makeTimeMap, meets, mergeRanges, rangesOverlap, sameJson, subtractRanges, unplayedRanges,
   type Clip, type Marker, type Timeline, type TimelineOp, type TimeRange, type Track,
 } from "@scarlet/timeline";
-import { fromLayer, layerDifferences, sameFootage, type LayerReading, type LibraryMedia, type PlayedLayer } from "./playedLayers.js";
+import { fromLayer, layerDifferences, readLayers, sameFootage, type LayerReading, type LibraryMedia, type PlayedLayer } from "./playedLayers.js";
 import { ripplesOutsideSelection } from "./selectedRemoval.js";
 
 const epsilon = 1e-6;
@@ -72,6 +72,17 @@ export function reportedPictures({ timeline, duration }: LayerReading, { moments
     const footage = isFootage(timeline, clip, library);
     return subtractRanges(marks ? intersect([range], marks) : [range], changed).map(range => ({ clips, range, footage }));
   }));
+}
+
+/**
+ * The pictures a passage the editor marked plays, which a request about it may change over their whole length as a repair
+ * may: graphics, stills and silent B-roll. B-roll that is heard says words outside the mark, so it is kept as the
+ * recording is.
+ */
+export function markedPictures(timeline: Timeline, marked: TimeRange[], library: LibraryMedia, fps: number): ReadonlySet<string> {
+  const reading = readLayers(timeline, library);
+  const heard = ({ clips, range }: ReportedPicture) => reading.layers(range.start).some(l => l.as === "sound" && clips.has(l.clip.id) && recordingOf(l.clip, library));
+  return new Set(reportedPictures(reading, { moments: marked, closed: [] }, library, fps).flatMap(p => p.footage || heard(p) ? [] : [...p.clips]));
 }
 
 /** What a save changes where it may not, on the clock of the version it is measured from. */
@@ -367,13 +378,20 @@ export function outsideRepair({ base, reach, before, after, decided, ops }: Repa
 
     const outside = (markers: Marker[], passages: TimeRange[]) => markers.filter(m => !passages.some(r =>
       r.start <= m.time + epsilon && m.time < r.end && (m.end ?? m.time) <= r.end + epsilon));
-    const placed = (m: Marker, by?: Alignment) => {
-      const on = (t: number) => +(by ? moved(by, { start: t, end: t }).start : t).toFixed(4);
-      return { ...m, time: on(m.time), ...(m.end !== undefined && { end: on(m.end) }) };
+    const openNow = reach.open.map(r => passage(now, r));
+    // A start or end in a passage follows the footage there, as a caption's does. Any other moves with its stretch.
+    const lands = (was: number | undefined, is: number | undefined, inside: (r: TimeRange, t: number) => boolean) => {
+      if (was === undefined || is === undefined) return was === is;
+      const at = open.findIndex(r => inside(r, was));
+      const { start, end } = at < 0 ? moved(save, { start: was, end: was }) : openNow[at]!;
+      return start - 1e-4 < is && is < end + 1e-4;
     };
-    const were = outside(before.timeline.markers, open).map(m => placed(m, save));
-    const are = outside(after.timeline.markers, reach.open.map(r => passage(now, r))).map(m => placed(m));
-    const changed = [...were.filter(m => !are.some(o => sameJson(o, m))), ...are.filter(m => !were.some(o => o.id === m.id))];
+    const placed = (was: Marker, is: Marker) => lands(was.time, is.time, (r, t) => r.start <= t + epsilon && t < r.end - epsilon)
+      && lands(was.end, is.end, (r, t) => r.start + epsilon < t && t <= r.end + epsilon);
+    const same = (was: Marker, is: Marker) => placed(was, is) && sameJson({ ...was, time: 0, end: 0 }, { ...is, time: 0, end: 0 });
+    const were = outside(before.timeline.markers, open), are = outside(after.timeline.markers, openNow);
+    const changed = [...were.filter(m => !are.some(o => same(m, o))),
+      ...are.filter(o => !before.timeline.markers.some(m => m.id === o.id && (were.includes(m) || placed(m, o))))];
     parts.push(...changed.map(m => `the marker “${m.text.slice(0, 60)}”`));
 
     if (!sameJson(wholeVideo(after.timeline), wholeVideo(before.timeline)) && !sameJson(wholeVideo(after.timeline), wholeVideo(base.timeline)))

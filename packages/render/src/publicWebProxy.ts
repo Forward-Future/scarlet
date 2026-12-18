@@ -3,10 +3,11 @@
  * verified public IP address. Used to isolate headless Chrome web captures and yt-dlp downloads from loopback,
  * RFC1918 LAN, Tailscale/CGNAT, link-local metadata, and DNS-rebinding attacks.
  */
+import type { LookupAddress } from "node:dns";
 import { lookup } from "node:dns/promises";
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
-import { BlockList, connect, isIP, type AddressInfo } from "node:net";
-import type { Duplex } from "node:stream";
+import { BlockList, connect, isIP, type AddressInfo, type LookupFunction } from "node:net";
+import { pipeline, type Duplex } from "node:stream";
 
 const NON_PUBLIC_V4 = new BlockList();
 for (const [net, bits] of [
@@ -75,13 +76,13 @@ async function lookupWithSignal(host: string, signal?: AbortSignal) {
 }
 
 /** Resolve `rawHost` and verify every returned address is globally routable on the public internet. */
-export async function resolvePublicHost(rawHost: string, signal?: AbortSignal): Promise<{ address: string; family: 4 | 6 }> {
+export async function resolvePublicHost(rawHost: string, signal?: AbortSignal): Promise<LookupAddress[]> {
   const host = rawHost.trim().replace(/^\[|\]$/g, "");
   if (isForbiddenHostname(host)) throw new Error("Only public pages on the web can be reached.");
   const literal = isIP(host);
   if (literal === 4 || literal === 6) {
     if (!isPublicIp(host)) throw new Error("Only public pages on the web can be reached.");
-    return { address: host, family: literal };
+    return [{ address: host, family: literal }];
   }
   const addresses = await lookupWithSignal(host, signal).catch(() => {
     throw new Error(`${host} doesn't resolve to an address.`);
@@ -89,8 +90,20 @@ export async function resolvePublicHost(rawHost: string, signal?: AbortSignal): 
   if (!addresses.length || addresses.some(a => !isPublicIp(a.address))) {
     throw new Error("Only public pages on the web can be reached.");
   }
-  const first = addresses[0]!;
-  return { address: first.address, family: first.family === 6 ? 6 : 4 };
+  return addresses;
+}
+
+/**
+ * Connection options that reach these addresses and no others: Node looks nothing up itself, and goes on to the next
+ * address when one can't be reached, as a site's IPv6 ones can't on some networks.
+ */
+export function pinnedTo(addresses: LookupAddress[]) {
+  // Answered a moment later, as the system would. With no way to the site a connection fails as soon as it has an
+  // address, and before it is fully set up nobody hears that failure, which stops the engine.
+  const lookup: LookupFunction = (_host, options, answer) => queueMicrotask(() =>
+    options.all ? answer(null, addresses) : answer(null, addresses[0]!.address, addresses[0]!.family));
+  // Left to itself, Node drops an address for good after a quarter of a second, too soon for a site far away.
+  return { lookup, autoSelectFamily: true, autoSelectFamilyAttemptTimeout: 2_000 };
 }
 
 /**
@@ -122,10 +135,13 @@ const HOP_BY_HOP = new Set([
 ]);
 
 function parseConnectTarget(authority: string): { host: string; port: number } | undefined {
-  let parsed: URL;
-  try { parsed = new URL(`http://${authority}`); } catch { return undefined; }
-  if (!parsed.hostname || !parsed.port) return undefined;
-  const port = Number(parsed.port);
+  let parsed: URL, port: number;
+  try {
+    parsed = new URL(`http://${authority}`);
+    // A web address leaves out the port its kind uses anyway, so an 80 only shows in a secure one.
+    port = Number(parsed.port || new URL(`https://${authority}`).port);
+  } catch { return undefined; }
+  if (!parsed.hostname) return undefined;
   if (!Number.isInteger(port) || port < 1 || port > 65535) return undefined;
   return { host: parsed.hostname.replace(/^\[|\]$/g, ""), port };
 }
@@ -155,8 +171,8 @@ export async function startPublicWebProxy(): Promise<PublicWebProxy> {
         res.end("Forbidden");
         return;
       }
-      let peer: { address: string; family: 4 | 6 };
-      try { peer = await resolvePublicHost(target.hostname); } catch {
+      let peers: LookupAddress[];
+      try { peers = await resolvePublicHost(target.hostname); } catch {
         res.writeHead(403, { connection: "close" });
         res.end("Forbidden");
         return;
@@ -167,22 +183,31 @@ export async function startPublicWebProxy(): Promise<PublicWebProxy> {
       }
       headers.host = target.host;
       const upstream = httpRequest({
-        host: peer.address,
+        host: target.hostname,
         port: target.port ? Number(target.port) : 80,
-        family: peer.family,
+        ...pinnedTo(peers),
+        // Counts the time to connect too. The limit set below starts after that.
+        timeout: 30_000,
         method: req.method,
         path: target.pathname + target.search,
         headers,
         agent: false,
       }, upstreamRes => {
-        res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
-        upstreamRes.pipe(res);
+        // A page can answer with a status that isn't one ("000"), which `writeHead` refuses. Nothing catches a throw
+        // from this callback, so it would stop the engine.
+        try { res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers); }
+        catch (error) { upstream.destroy(error as Error); return; }
+        // A page that stops halfway cuts the reader off too, so it fails instead of waiting for the rest.
+        pipeline(upstreamRes, res, () => undefined);
       });
       upstream.setTimeout(30_000, () => upstream.destroy(new Error("Upstream timed out")));
-      upstream.on("error", () => {
+      const failed = () => {
         if (!res.headersSent) { res.writeHead(502, { connection: "close" }); res.end("Bad gateway"); }
         else res.destroy();
-      });
+      };
+      upstream.on("error", failed);
+      // A page that switches to another protocol gives neither an answer nor an error.
+      upstream.on("upgrade", (_res, socket) => { socket.destroy(); failed(); });
       req.on("error", () => upstream.destroy());
       res.once("close", () => { if (!res.writableEnded) upstream.destroy(); });
       req.pipe(upstream);
@@ -205,13 +230,13 @@ export async function startPublicWebProxy(): Promise<PublicWebProxy> {
         clientSocket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
         return;
       }
-      let peer: { address: string; family: 4 | 6 };
-      try { peer = await resolvePublicHost(target.host); } catch {
+      let peers: LookupAddress[];
+      try { peers = await resolvePublicHost(target.host); } catch {
         clientSocket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
         return;
       }
       if (clientSocket.destroyed) return;
-      const upstream = connect({ host: peer.address, port: target.port, family: peer.family });
+      const upstream = connect({ host: target.host, port: target.port, ...pinnedTo(peers) });
       track(upstream);
       upstream.setTimeout(30_000, () => upstream.destroy());
       upstream.once("connect", () => {

@@ -6,10 +6,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
-import { basename, delimiter, dirname, extname, isAbsolute, join } from "node:path";
+import { basename, delimiter, dirname, extname, isAbsolute, join, normalize, sep } from "node:path";
 import { isSea } from "node:sea";
 import { fileURLToPath } from "node:url";
-import { findOnPath, needsCmdShell } from "../detect.js";
+import { copiesOnPath, needsCmdShell } from "../detect.js";
 import { clip, flagNames, humanDuration, stderrTail } from "../logText.js";
 import { forgetCli, KILL_AFTER_MS, killCliTree, noteCli, repeatStop, stopCliTree } from "../processTree.js";
 import type { RunAgentOptions, RunAgentResult } from "./types.js";
@@ -28,6 +28,11 @@ export interface SpawnLinesOptions {
   timeoutMs?: number;
   /** Stop the process once it has written nothing to stdout for this long. */
   stallMs?: number;
+  /**
+   * Whether the process has given its answer and only waits for what it left running: it may then stay silent for a
+   * fifth longer.
+   */
+  answered?: () => boolean;
   /** How long a stopped process has to finish before its group is killed. Default `KILL_AFTER_MS`. */
   killAfterMs?: number;
   /** How long the output has to finish once the CLI itself has ended. Default `DRAIN_AFTER_MS`. */
@@ -92,14 +97,54 @@ export function spawnSpec(file: string, args: string[]): { file: string; args: s
   return { file, args, verbatim: false };
 }
 
+/** The npm packages of each CLI. OpenCode's changed its name with version 2. */
+const NPM_PACKAGES: Record<string, string[]> = {
+  claude: ["@anthropic-ai/claude-code"], codex: ["@openai/codex"], gemini: ["@google/gemini-cli"], opencode: ["opencode-ai", "@opencode/cli"],
+};
+
+/**
+ * The folder one of `packages` is installed in, for the shim that launches it. npm keeps it beside its shim, in
+ * `node_modules`. pnpm keeps global packages under its home (`global\5\node_modules`) and Yarn under `Data\global`, and
+ * their shims name the path, so the shim is read for it. Only a folder holding the package's manifest is taken.
+ * Matches the desktop host.
+ */
+function packageRoot(shim: string, packages: string[]): string | undefined {
+  const dir = dirname(shim);
+  const installed = (modules: string) => packages.map((pkg) => join(modules, pkg)).filter((root) => existsSync(join(root, "package.json")));
+  const beside = installed(join(dir, "node_modules"));
+  if (beside.length === 1) return beside[0];
+  let text = "";
+  try {
+    text = readFileSync(shim, "utf8");
+  } catch {
+    /* no shim to read */
+  }
+  // Each quoted path in the shim, relative to the shim's folder (`%~dp0`, or npm's `%dp0%`) or in full. Some name the
+  // script, Yarn's names another shim in the `.bin` beside the package; either way a `node_modules` folder above it
+  // holds the package.
+  for (const quoted of text.split("\n").flatMap((line) => line.split('"').filter((_, i) => i % 2 === 1))) {
+    const named = quoted.replaceAll("\\", sep).replace(/^(?:%~dp0|%dp0%)/, () => dir + sep);
+    if (named.includes("%") || !isAbsolute(named)) continue;
+    const path = normalize(named);
+    for (let folder = path; dirname(folder) !== folder; folder = dirname(folder)) {
+      if (basename(folder).toLowerCase() !== "node_modules") continue;
+      const roots = installed(folder);
+      // With both of OpenCode's packages there, the one the shim names is the one it runs.
+      const root = roots.find((r) => path.startsWith(r + sep)) ?? roots[0];
+      if (root) return root;
+    }
+  }
+  return beside[0];
+}
+
 /** Resolve a Windows npm CLI shim without interpreting any task arguments in cmd.exe. */
 export function runnerSpec(file: string, args: string[], env: NodeJS.ProcessEnv): { file: string; args: string[]; verbatim: boolean } {
   if (!needsCmdShell(file)) return { file, args, verbatim: false };
   const name = basename(file, extname(file)).toLowerCase();
-  const packages: Record<string, string> = { claude: "@anthropic-ai/claude-code", codex: "@openai/codex", gemini: "@google/gemini-cli", opencode: "opencode-ai" };
-  const pkg = packages[name];
-  if (!pkg) throw new Error("Batch launchers are unsupported for agent tasks. Use the native or npm CLI.");
-  const root = join(dirname(file), "node_modules", pkg);
+  const packages = NPM_PACKAGES[name];
+  if (!packages) throw new Error("Batch launchers are unsupported for agent tasks. Use the native or npm CLI.");
+  const root = packageRoot(file, packages);
+  if (!root) throw new Error(`${file} runs no copy of ${packages.join(" or ")} Scarlet can find. Use the native or npm CLI.`);
   const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { bin: string | Record<string, string> };
   const entry = typeof manifest.bin === "string" ? manifest.bin : manifest.bin[name];
   if (!entry) throw new Error(`No npm entry point for ${name}`);
@@ -189,6 +234,7 @@ export function spawnLines(file: string, args: string[], opts: SpawnLinesOptions
   // would otherwise wake up stalled, or past its limit.
   let lastOutput = watchClock.now();
   let stalled = false;
+  let stallWindow = 0;
   let watchTimer: NodeJS.Timeout | undefined;
   let looked = lastOutput;
   let awake = 0;
@@ -206,7 +252,10 @@ export function spawnLines(file: string, args: string[], opts: SpawnLinesOptions
         timedOut = true;
         return stop();
       }
-      if (opts.stallMs && now - lastOutput >= opts.stallMs) {
+      // Claude Code waits ten minutes for a command it left running, as long as the usual stall window: that wait gets
+      // to end first.
+      stallWindow = (opts.stallMs ?? 0) * (opts.answered?.() ? 1.2 : 1);
+      if (stallWindow && now - lastOutput >= stallWindow) {
         stalled = timedOut = true;
         return stop();
       }
@@ -267,7 +316,7 @@ export function spawnLines(file: string, args: string[], opts: SpawnLinesOptions
     const said = tail ? `; stderr: ${tail}` : "";
     const how = o.signal ? ` (signal ${o.signal})` : "";
     if (spawnError !== undefined) log(`could not start ${name}: ${clip(spawnError)}`);
-    else if (o.stalled) log(`${who} wrote nothing for ${humanDuration(opts.stallMs ?? 0)} and was stopped after ${ran}${said}`);
+    else if (o.stalled) log(`${who} wrote nothing for ${humanDuration(stallWindow)} and was stopped after ${ran}${said}`);
     else if (o.timedOut) log(`${who} hit its ${humanDuration(opts.timeoutMs ?? 0)} run limit and was stopped after ${ran}${said}`);
     else if (o.aborted) log(`${who} was cancelled after ${ran}`);
     // `killed` here means Scarlet stopped it on purpose after a final line, such as a question.
@@ -320,12 +369,25 @@ export function spawnLines(file: string, args: string[], opts: SpawnLinesOptions
   return { child, done, kill };
 }
 
-/** Locate a CLI: explicit override, then PATH. */
+/**
+ * Locate a CLI: explicit override, then the first copy on PATH that Scarlet can launch. A Windows batch shim it can't
+ * see through to its program (`runnerSpec`) is passed over for the next copy, as on the desktop host. When it can
+ * launch none, the error says why the first was refused.
+ */
 export async function resolveCli(name: string, override?: string, env: NodeJS.ProcessEnv = process.env): Promise<string> {
   if (override) return override;
-  const p = await findOnPath(name, env);
-  if (!p) throw new Error(`${name} CLI not found on PATH`);
-  return p;
+  let refused: unknown;
+  for await (const file of copiesOnPath(name, env)) {
+    try {
+      // The shell script npm puts beside each shim.
+      if (process.platform === "win32" && !extname(file)) throw new Error(`Windows can’t start ${file}. Use the native or npm CLI.`);
+      runnerSpec(file, [], env);
+      return file;
+    } catch (err) {
+      refused ??= err;
+    }
+  }
+  throw refused ?? new Error(`${name} CLI not found on PATH`);
 }
 
 /** Absolute path of the Scarlet MCP stdio server (packages/mcp/dist/cli.js). */

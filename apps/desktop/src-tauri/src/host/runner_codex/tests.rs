@@ -122,6 +122,7 @@ fn carries_on_after_codex_recovers_from_a_dropped_stream() {
     let mut st = CodexState::default();
     let evs = feed(
         &[
+            r#"{"type":"error","message":"Reconnecting... waiting for network (Connection failed: error sending request)"}"#,
             &format!(r#"{{"type":"error","message":"Reconnecting... 2/5 ({drop})"}}"#),
             &format!(r#"{{"type":"item.completed","item":{{"id":"w","type":"error","message":"Falling back from WebSockets to HTTPS transport. {drop}"}}}}"#),
             r#"{"type":"item.completed","item":{"id":"m","type":"agent_message","text":"Saved all 119 recommendations."}}"#,
@@ -129,7 +130,7 @@ fn carries_on_after_codex_recovers_from_a_dropped_stream() {
         ],
         &mut st,
     );
-    assert_eq!(evs.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), vec!["log", "log", "log", "result"]);
+    assert_eq!(evs.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), vec!["log", "log", "log", "log", "result"]);
     assert!(st.failed.is_none());
     assert!(st.retry_notice.as_deref().unwrap().starts_with("Reconnecting... 2/5"));
     assert!(st.turn_completed);
@@ -183,6 +184,19 @@ fn grants_only_the_resolved_codex_executable() {
     let args = app_server_args(&opts, Some(&resolved));
     assert!(args.contains(&format!("permissions.scarlet.filesystem={{\":root\"=\"deny\",\":minimal\"=\"read\",\":workspace_roots\"={{\".\"=\"write\"}},{path}=\"read\"}}", path = toml_string(&resolved))));
     assert!(args.contains(&"project_doc_max_bytes=0".to_string()));
+}
+
+/// One program under the name of every tool it manages: started as itself, it doesn't know which to run.
+#[cfg(target_os = "macos")]
+#[test]
+fn starts_a_codex_from_mise_or_volta_by_its_own_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("codex");
+    std::fs::write(dir.path().join("volta-shim"), "fixture").unwrap();
+    std::os::unix::fs::symlink("volta-shim", &link).unwrap();
+    let cmd = build_codex_command(None, None, None, "SYS", "x", false, None, &mcp(), Path::new("/w"), link.to_str().unwrap(), Path::new("/w/.scarlet")).cmd;
+    assert_eq!(cmd.file, link.to_str().unwrap());
+    assert!(cmd.args.contains(&r#"permissions.scarlet.filesystem={":root"="deny",":minimal"="read",":workspace_roots"={"."="write"}}"#.to_string()));
 }
 
 #[test]
@@ -281,6 +295,19 @@ fn parses_live_codex_rate_limits_notification() {
     assert!(parsed.buckets[0].resets_at.as_deref().unwrap().ends_with(".000Z"));
     assert_eq!(parsed.buckets[1].label, "Weekly");
     assert_eq!(parsed.buckets[1].remaining_percent, 76.0);
+}
+
+/// An account can have a limit of its own for one model, and Codex sends notices of that one in any run.
+#[test]
+fn takes_live_limits_only_from_the_accounts_main_limit() {
+    let left = |id: Value| {
+        let params = json!({"rateLimits": {"limitId": id, "primary": {"usedPercent": 0, "windowDurationMins": 300}}});
+        parse_codex_rate_limits_notification(&params, "2026-11-22T00:00:00.000Z").map(|quota| quota.buckets[0].remaining_percent)
+    };
+    assert_eq!(left(json!("codex_sample")), None);
+    assert_eq!(left(json!("codex")), Some(100.0));
+    // An older Codex names none.
+    assert_eq!(left(Value::Null), Some(100.0));
 }
 
 #[cfg(unix)]
@@ -413,6 +440,43 @@ cat >/dev/null
         assert!(!denied.resume_failed && !denied.ok, "{denied:?}");
         assert!(denied.error.as_deref().unwrap().contains("401 Unauthorized"), "{denied:?}");
         std::fs::remove_dir_all(codex_home_dir(dir.path())).unwrap();
+    }
+
+    #[tokio::test]
+    async fn ends_on_the_first_rejected_sign_in_instead_of_waiting_out_the_retries() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let auth_home = tempfile::tempdir().unwrap();
+        std::fs::write(auth_home.path().join("auth.json"), "{}").unwrap();
+        let bin = dir.path().join("fake-app-server");
+        // App Server names the retry in `message` and the reason for it in `additionalDetails`.
+        std::fs::write(&bin, r#"#!/bin/sh
+set -eu
+test "$1" = app-server
+read -r request
+printf '%s\n' '{"id":1,"result":{}}'
+read -r request
+read -r request
+printf '%s\n' '{"id":2,"result":{"thread":{"id":"t1","ephemeral":false},"model":"m","approvalPolicy":"never","activePermissionProfile":{"id":"scarlet"}}}'
+read -r request
+printf '%s\n' '{"id":3,"result":{"turn":{"id":"turn1"}}}'
+printf '%s\n' '{"method":"error","params":{"threadId":"t1","turnId":"turn1","willRetry":true,"error":{"message":"Reconnecting... 1/5","additionalDetails":"unexpected status 401 Unauthorized: Incorrect API key provided"}}}'
+read -r request
+case "$request" in *'"method":"turn/interrupt"'*) ;; *) exit 4 ;; esac
+printf '%s\n' '{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"turn1","status":"interrupted"}}}'
+cat >/dev/null
+"#).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (mut opts, events) = options("codex", dir.path(), Some(bin.to_string_lossy().into_owned()));
+        opts.env.insert("CODEX_HOME".into(), auth_home.path().to_string_lossy().into_owned());
+        opts.timeout = Some(std::time::Duration::from_secs(10));
+        let run = run_codex(opts).await;
+        let _ = std::fs::remove_dir_all(codex_home_dir(dir.path()));
+        // The reason survives the interruption, so the editor is asked to sign in.
+        let reason = "Reconnecting... 1/5 (unexpected status 401 Unauthorized: Incorrect API key provided)";
+        assert_eq!((run.ok, run.timed_out, run.error.as_deref()), (false, false, Some(reason)));
+        let events = events.lock().unwrap();
+        assert_eq!(events.iter().filter(|e| e.kind == "error").map(|e| e.text.as_str()).collect::<Vec<_>>(), [reason]);
     }
 
     #[tokio::test]

@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { connectors, watchConnectorImports, type ConnectorImport } from "../../lib/connectors";
+import { desktop } from "../../lib/desktop";
 import { ConnectorProgress } from "./ConnectorProgress";
 
 const drive = vi.hoisted(() => ({ list: vi.fn(), change: vi.fn() }));
@@ -47,6 +48,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   el.remove();
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -91,6 +93,32 @@ it("retries the failed file locally without affecting the active download and re
   expect(el.textContent).toContain("Camera.mp4");
   expect(el.textContent).toContain("Screen.mp4");
   expect(el.querySelectorAll("progress")).toHaveLength(2);
+});
+
+it("offers a report after a minute with nothing new from a download, and at once when an import fails", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  const report = () => el.querySelector<HTMLButtonElement>('[data-log-control="report-problem"]');
+  await mount();
+  await advance(59_000);
+  expect(report()).toBeNull();
+  await advance(1_000);
+  expect(report()?.textContent).toBe("Report a problem");
+  jobs = [{ ...camera, received: camera.received + 1 }];
+  await advance(900);
+  expect(report()).toBeNull();
+  // Work that is waiting, or has nothing left to measure, stays quiet.
+  for (const still of [{ state: "paused" }, { state: "queued" }, { received: camera.size }] as const) {
+    jobs = [{ ...camera, ...still }];
+    await changed();
+    await advance(61_000);
+    expect(report()).toBeNull();
+  }
+  const send = vi.spyOn(desktop, "sendProblemReport").mockResolvedValue({ id: "rep", reference: "AAAA-BBBB" });
+  jobs = [{ ...camera, state: "failed", error: "Google Drive is busy. Try again in a little while." }];
+  await changed();
+  expect(report()?.textContent).toBe("Report this problem");
+  await act(async () => report()!.click());
+  expect(send.mock.calls[0]![0].about).toBe("Google Drive import failed: Google Drive is busy. Try again in a little while.");
 });
 
 it("shows newly queued files immediately and polls until the last one arrives", async () => {

@@ -5,7 +5,7 @@ import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useBlocker, useNavigate, useParams } from "react-router-dom";
-import { conflictPlace, expectedQuestionOf, textChanges, withOtherWording, type Skill, type SkillVersion, type Task } from "@scarlet/shared";
+import { conflictPlace, expectedQuestionOf, ScarletApiError, skillSummary, textChanges, withOtherWording, type Skill, type SkillVersion, type Task } from "@scarlet/shared";
 import { AgentChip, useAgentAvailability } from "../components/agent/AgentChip";
 import { errorMessage } from "../lib/client";
 import { computerApi } from "../lib/computerApi";
@@ -24,10 +24,16 @@ import { Said } from "../components/review/RunBundle";
 import { SkillCommandInput } from "../components/agent/SkillCommandInput";
 import { MarkedKeywords, SkillInstructions } from "../components/agent/SkillInstructions";
 import { normalizeSkillLines, revealSkillMatch, useSkillFind } from "../components/agent/SkillFind";
-import { pageOf, readDraft, readKept, writeDraft, type Draft } from "./skills/skillDrafts";
+import { draftSummary, pageOf, readDraft, readKept, writeDraft, type Draft, type SavedSkill } from "./skills/skillDrafts";
 import { changedIn, ChangedText, LATEST_VERSIONS, savedBy } from "./skills/SkillVersionDiff";
 // The conversation beside the skill is built from the pieces of a project's chat, and the page's plain text links are the chat's.
 import "../simple.css";
+
+/** A skill's header and instructions as the page edits them, with the name and summary it is listed under. */
+const partsOf = (skill: Skill) => {
+  const parsed = splitFrontmatter(skill.content);
+  return { ...parsed, frontmatter: { ...parsed.frontmatter, name: skill.name, description: skillSummary(skill) || parsed.frontmatter.description || "" } };
+};
 
 export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => void } = {}) {
   const { skillId } = useParams();
@@ -94,8 +100,9 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
   // Edits made on an earlier version than the one saved now: the skill was saved again after they were made, as when
   // a rule is approved in Learnings. They aren't put back over what was saved. They wait under a key of their own, and
   // a line over the instructions offers them, until the editor brings them back or discards them. Nothing else lets
-  // edits go: ones made meanwhile are kept beside them, and what is unsaved on the page when they are brought back
-  // waits in their place, offered by the same line. So several sets can wait, the latest first, and the line offers the first.
+  // edits go: ones made meanwhile are kept beside them, and what is unsaved on the page when they are brought back, when
+  // an earlier version is restored, or when a save finds the skill was saved again, waits the same way. So several sets
+  // can wait, the latest first, and the line offers the first.
   const keptKey = `${draftKey}/kept`;
   const [kept, setKept] = useState<Draft[]>([]);
   const keep = (waiting: Draft[]) => {
@@ -113,36 +120,43 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
   useEffect(() => {
     if (!dirty) return;
     // A change that was put back leaves nothing to keep.
-    writeDraft(draftKey, unsaved ? { name, description, body, enabled, version: savedVersion } : null);
+    writeDraft(draftKey, unsaved ? { name, description, body, enabled, version: savedVersion, whole: true } : null);
   }, [dirty, unsaved, name, description, body, enabled, draftKey, savedVersion]);
-  const applyDraft = (draft: Draft) => {
+  /** What is unsaved on the page waits with the others, for what is about to take its place there. */
+  const setAside = (waiting = kept) => keep(unsaved ? [{ name, description, body, enabled, version: savedVersion, whole: true }, ...waiting] : waiting);
+  // The same for a save that is refused, which finds the page with what was typed while it was on its way.
+  const setAsideNow = useRef(setAside);
+  setAsideNow.current = setAside;
+  const applyDraft = (draft: Draft, saved?: SavedSkill) => {
     setNameErr(null);
     setName(draft.name ?? "");
-    setDescription(draft.description ?? "");
+    setDescription(draftSummary(draft, saved));
     setBody(draft.body);
     setEnabled(draft.enabled !== false);
     setDirty(true);
   };
-  /** Puts unsaved edits back on the page, unless the skill as saved (`saved`, its version) has moved past them. */
-  const restoreDraft = (saved?: number) => {
+  /** Puts unsaved edits back on the page, unless the skill as `saved` has moved past them. */
+  const restoreDraft = (saved?: SavedSkill) => {
     let draft = readDraft(draftKey);
-    let waiting = saved === undefined ? [] : readKept(keptKey);
-    if (draft && saved !== undefined && draft.version !== undefined && draft.version < saved) {
+    let waiting = saved ? readKept(keptKey) : [];
+    if (draft && saved && draft.version !== undefined && draft.version < saved.skill.version) {
       waiting = [draft, ...waiting];
       writeDraft(keptKey, waiting);
       writeDraft(draftKey, null);
       draft = null;
     }
     setKept(waiting);
-    if (draft) applyDraft(draft);
+    if (draft) applyDraft(draft, saved);
     return !!draft;
   };
   const bringBack = () => {
     const [back, ...rest] = kept;
-    if (!back) return;
+    if (!back || !loaded) return;
     // They go on the page in place of what is there. Unsaved, that is set aside in their place, so the line still has a way back to it.
-    keep(unsaved ? [{ name, description, body, enabled, version: savedVersion }, ...rest] : rest);
-    applyDraft(back);
+    setAside(rest);
+    applyDraft(back, loaded);
+    // They were typed in this skill, so they go with its header and not with the one of a version restored since.
+    setOriginal(partsOf(loaded.skill));
     setViewVersion("current");
   };
   const discardKept = () => keep(kept.slice(1));
@@ -176,17 +190,16 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
   const show = (res: { skill: Skill; versions: SkillVersion[]; edits?: Task[] }) => {
     setLoaded(res);
     setEdits(res.edits ?? []);
-    const parsed = splitFrontmatter(res.skill.content);
-    setName(res.skill.name);
-    const description = res.skill.description || parsed.frontmatter.description || "";
+    const original = partsOf(res.skill);
+    const { name, description } = original.frontmatter;
+    setName(name);
     setDescription(description);
-    const original = { ...parsed, frontmatter: { ...parsed.frontmatter, name: res.skill.name, description } };
     setOriginal(original);
-    setBody(parsed.body);
+    setBody(original.body);
     setEnabled(res.skill.enabled);
     setFavorite(!!res.skill.favorite);
-    setSaved(pageOf(res.skill.name, description, parsed.body, res.skill.enabled, original));
-    if (!restoreDraft(res.skill.version)) setDirty(false);
+    setSaved(pageOf(name, description, original.body, res.skill.enabled, original));
+    if (!restoreDraft(res)) setDirty(false);
   };
   useLayoutEffect(() => {
     leavingAfterSave.current = false;
@@ -304,6 +317,21 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
     if (thread.current) thread.current.scrollTop = thread.current.scrollHeight;
   }, [latest, !!loaded]);
 
+  /** The skill was saved again since the page read it, as by a request in a chat. The page shows it so, and what was typed waits. */
+  const showNewer = async (skillId: string) => {
+    try {
+      const res = await computerApi().skill(skillId);
+      settle();
+      show(res);
+      setAsideNow.current();
+      useSkillsStore.getState().apply(res.skill);
+      setViewVersion("current");
+      blocker.reset?.();
+    } catch (e) {
+      setErr(errorMessage(e));
+    }
+  };
+
   const save = async (andLeave = false): Promise<boolean> => {
     const slug = slugify(name);
     if (!slug) {
@@ -331,10 +359,11 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
           else navigate(`/settings/skills/${s.id}`, { replace: true });
         }
       } else {
-        const s = await update(skillId, payload);
+        const s = await update(skillId, { ...payload, baseVersion: savedVersion });
         setLoaded((l) => (l ? { ...l, skill: s } : l));
         const res = await computerApi().skill(skillId);
-        setLoaded(res);
+        // The page holds what was just saved, whatever was saved after it.
+        setLoaded({ ...res, skill: s });
         // The name is saved as a slug ("My Skill" as my-skill). The field shows what was saved, unless it was typed in since.
         setName(typed => (slugify(typed) === slug ? res.skill.name : typed));
         setSaved(pageOf(res.skill.name, description, body, enabled, original));
@@ -345,7 +374,8 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
       if (andLeave && blocker.state === "blocked") blocker.proceed();
       return true;
     } catch (e) {
-      setErr(errorMessage(e));
+      if (skillId && e instanceof ScarletApiError && e.code === "skill_changed") await showNewer(skillId);
+      else setErr(errorMessage(e));
       return false;
     } finally {
       setBusy(false);
@@ -380,9 +410,8 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
     setFavBusy(true);
     setErr(null);
     try {
-      const s = await update(skillId, { favorite: next });
-      setLoaded((l) => (l ? { ...l, skill: s } : l));
-      setFavorite(!!s.favorite);
+      // The answer can be a later version than the one the page shows, which stays the one its text is saved from.
+      setFavorite(!!(await update(skillId, { favorite: next })).favorite);
     } catch (e) {
       setFavorite(!next);
       setErr(errorMessage(e));
@@ -409,6 +438,9 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
   };
 
   const restore = (v: SkillVersion) => {
+    // Only what was typed is set aside: a version restored before this one and left as it read is in the history.
+    const read = original && pageOf(name, original.frontmatter.description ?? "", original.body, enabled, original);
+    if (read !== pageOf(name, description, body, enabled, original)) setAside();
     const parsed = splitFrontmatter(v.content);
     setOriginal(parsed);
     setBody(parsed.body);
@@ -563,15 +595,19 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
                 ? pickedBefore && <button type="button" className="simple-link" disabled={working} onClick={() => restore(pickedBefore)}>Undo this change</button>
                 : <button type="button" className="simple-link" disabled={working} onClick={() => restore(picked)}>Restore v{picked.version}</button>}
               <button type="button" className="simple-link" onClick={() => setViewVersion("current")}>Done</button>
-            </> : conflict ? <span className="skill-kept" role="status">
-              <span className="skill-kept-text">Also changed {conflictPlace(conflict)}, in the same place.</span>
-              <button type="button" className="simple-link is-warn" onClick={() => setViewVersion("other")}>Compare</button>
-            </span> : kept[0] && loaded && <span className="skill-kept" role="status">
-              {/* Edits set aside when others were brought back were made on the version that is saved now. */}
-              <span className="skill-kept-text">{kept[0].version === loaded.skill.version ? "You have unsaved changes set aside." : `You have unsaved changes from before v${loaded.skill.version}.`}</span>
-              <button type="button" className="simple-link" disabled={working} onClick={bringBack}>Bring them back</button>
-              <button type="button" className="simple-link" onClick={discardKept}>Discard</button>
-            </span>}
+            </> : <>
+              {conflict && <span className="skill-kept" role="status">
+                <span className="skill-kept-text">Also changed {conflictPlace(conflict)}, in the same place.</span>
+                <button type="button" className="simple-link is-warn" onClick={() => setViewVersion("other")}>Compare</button>
+              </span>}
+              {/* A save can find both: a version that came with a question takes what was typed off the page. */}
+              {kept[0] && loaded && <span className="skill-kept" role="status">
+                {/* Edits set aside when others were brought back were made on the version that is saved now. */}
+                <span className="skill-kept-text">{kept[0].version === loaded.skill.version ? "You have unsaved changes set aside." : `You have unsaved changes from before v${loaded.skill.version}.`}</span>
+                <button type="button" className="simple-link" disabled={working} onClick={bringBack}>Bring them back</button>
+                <button type="button" className="simple-link" onClick={discardKept}>Discard</button>
+              </span>}
+            </>}
             {find.controls}
           </div>
           {isNew && <p id="skill-style-help" className="px-4 pt-3 text-[13px] leading-5 text-muted">

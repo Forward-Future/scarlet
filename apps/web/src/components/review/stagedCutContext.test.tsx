@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { emptyTimeline, makeMediaClip, type MediaAsset, type Timeline, type Transcript } from "@scarlet/timeline";
+import { emptyTimeline, makeMediaClip, type MediaAsset, type MediaClip, type Timeline, type Transcript } from "@scarlet/timeline";
 import { api } from "../../lib/client";
 import { forgetTranscriptPages } from "../transcript/useTranscriptWindow";
 import { CutWordsLine, EditPassage } from "./CutTranscript";
@@ -264,6 +264,19 @@ it("finds the other attempts at the line a cut removes and where each plays", ()
   expect(otherTakes(groups, cutSource(tl, [mic], { start: 6, end: 6.3 })!, tl)).toEqual([]);
   // Media without a transcript has no retakes to look up.
   expect(cutSource(tl, [{ ...mic, transcriptId: undefined }], { start: 5, end: 8 })).toBeUndefined();
+});
+
+it("looks up the words a cut takes out where the talk gathers speed or plays backwards, and where its other takes play", () => {
+  const playing = (clip: MediaClip): Timeline => { const tl = timeline(); tl.tracks[1]!.clips = [clip]; return tl; };
+  // From 1x to 3x over half a minute: 20 s in, 33.3 s of the recording have played.
+  const faster = playing(makeMediaClip("mic", 0, 60, 0, { speedKeyframes: [{ time: 0, speed: 1, ease: "linear" }, { time: 30, speed: 3, ease: "linear" }] }));
+  expect(cutSource(faster, [mic], { start: 20, end: 21 })).toEqual({ mediaId: "mic", start: expect.closeTo(33.33), end: expect.closeTo(35.7) });
+  // Backwards, 4 s in is 4 s before the clip's end in the recording.
+  const backwards = playing(makeMediaClip("mic", 10, 40, 0, { reverse: true }));
+  const source = cutSource(backwards, [mic], { start: 4, end: 6 })!;
+  expect(source).toEqual({ mediaId: "mic", start: 34, end: 36 });
+  const groups = [{ score: .9, takes: [{ start: 20, end: 23, text: "So we can begin." }, { start: 34, end: 36, text: "So we begin." }] }];
+  expect(otherTakes(groups, source, backwards)).toEqual([{ start: 20, end: 23, text: "So we can begin.", at: 17 }]);
 });
 
 it("lists other takes with timeline times from the engine's retake route", async () => {

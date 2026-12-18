@@ -372,6 +372,16 @@ it("takes out every line of a recording the aligner heard none of, however loud:
   expect(withoutUnheardSegments(hard, levelsOf(5, [[0, 5, -20]]), w => w.text === "no" || w.text === "es").dropped).toEqual([]);
 });
 
+it("keeps the last line of a recording whose earlier words were placed before a restart, though the aligner hears none of it", () => {
+  // Placed before Scarlet was closed, "hello" has no verdict any more: only the line that was left is judged.
+  const lines = [seg(["hello", 1, 2]), seg(["adiós", 3, 4])];
+  const levels = levelsOf(5, [[1, 2, -20], [3, 4, -20]]);
+  const heard = (w: { text: string }) => w.text === "adiós" ? false : undefined;
+  expect(withoutUnheardSegments(lines, levels, heard, true)).toEqual({ segments: lines, dropped: [] });
+  // Nothing was placed before: the one line judged is what the aligner heard of the recording.
+  expect(withoutUnheardSegments(lines, levels, heard).dropped).toEqual([lines[1]]);
+});
+
 it("takes out every line of a silent track, which has no level of its own to compare with", () => {
   const lines = [seg(["Thank", 0, 0], ["you.", 0, 0]), seg(["Thank", 30, 30], ["you.", 30, 30])];
   const { segments, dropped } = withoutUnheardSegments(lines, levelsOf(40, [], -91));

@@ -7,12 +7,15 @@ import { taskCapabilities, TaskPrompt } from "@scarlet/shared";
 import { ClipMask, createProject, emptyTimeline, makeMediaClip, makeTrack, Transform, type Timeline } from "@scarlet/timeline";
 import { createApp } from "../app.js";
 import type { Ctx } from "../context.js";
+import { snapshot } from "../devices/projectSnapshot.js";
 import * as machine from "./machine.js";
 import { openingPictures } from "./openingPictures.js";
+import { pictureLane } from "./pictureWork.js";
 import { createSkill, taskSkillContext, updateSkill } from "./skills.js";
 import * as sourceColor from "./sourceColor.js";
+import { projectBusy } from "./storage.js";
 import { hostTaskPrompt } from "./taskPrompts.js";
-import { createTask } from "./tasks.js";
+import { createTask, saveTask } from "./tasks.js";
 import { storeVersion } from "./timeline.js";
 
 let ctx: Ctx, dir: string, id: string, cut: Timeline;
@@ -76,6 +79,27 @@ it("continues with the ordinary prompt when the opening pictures miss their dead
   expect(prompt.promptJpeg).toBeUndefined();
   expect(prompt.instruction).toContain(task.instruction);
   expect(prompt.instruction).not.toContain("Opening picture sheet");
+});
+
+it("keeps no backup, move or cleanup waiting for colors an older recording's first request started reading while memory is low", async () => {
+  await rm(sourceColor.sourceColorPath(ctx, id, media.id));
+  ctx.repos.settings.update({ learningChecks: false });
+  const lane = pictureLane(ctx);
+  const capacity = { concurrency: 1, burst: 0, lowMemory: false };
+  const limits = vi.mocked(machine.effectiveRenderLimits);
+  limits.mockReturnValue({ ...capacity, lowMemory: true });
+  try {
+    const task = request();
+    expect((await hostTaskPrompt(ctx, task)).promptJpeg).toBeUndefined();
+    await vi.waitFor(() => expect(lane.queued).toBe(1), { timeout: 10_000 });
+    expect(projectBusy(ctx, id)).toBe(true); // The request itself is still in line.
+    saveTask(ctx, { ...task, state: "done" });
+    await expect(snapshot(ctx, id, "backup")).resolves.toBeDefined();
+    expect(projectBusy(ctx, id)).toBe(false);
+  } finally {
+    limits.mockReturnValue(capacity);
+    lane.memoryChanged(capacity);
+  }
 });
 
 it("leaves narrow tasks, reviews, disabled guides and masked, cropped, hidden or covered footage alone", async () => {

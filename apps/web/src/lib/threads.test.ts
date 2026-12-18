@@ -309,6 +309,9 @@ it("says why a run failed when its host or model gave a reason that reads, and n
   expect(said("Not signed in to Gemini. Sign in to Gemini in Settings, then try again."))
     .toBe("Not signed in to Gemini. Sign in to Gemini in Settings, then try again.");
   expect(said("HTTP 429")).toBe("This model has reached its usage limit.");
+  // A limit on what the account may spend is one too. Its sentence sends the editor to a web page, so it isn't shown.
+  expect(said("You've hit your org's monthly spend limit · ask your admin to raise it at https://claude.ai/admin-settings/usage"))
+    .toBe("This model has reached its usage limit.");
   expect(said('agent exited with code 1: {"status":401}')).toBe("Sign in again to use this model.");
   // With no readable sentence or recognized access problem, the heading stands alone.
   for (const error of [undefined, "claude exited with code 1", "render failed", "gemini exited with code 2: at run (/opt/agy/dist/cli.js:41:9)",

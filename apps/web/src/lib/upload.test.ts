@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import type { MediaAsset } from "@scarlet/timeline";
-import { api } from "./client";
+import { api, connectDesktopEngine, localApi } from "./client";
 import { canPlayOriginal, canPreviewMedia, isPreparingMedia, importLocalFile, reportImportCheck } from "./upload";
 
 const media = (extra: Partial<MediaAsset> = {}) => ({ id: "med_1", name: "A001.mov", kind: "video", duration: 12, ...extra }) as MediaAsset;
@@ -22,6 +22,21 @@ it("tracks a picked path through the engine and stops forwarding progress after 
   expect(importFile).toHaveBeenCalledExactlyOnceWith("prj_1", { path: "/clips/A001.mov", importId: "import-1", deferFormat: true });
   reportImportCheck("import-1", 1);
   expect(progress).toHaveBeenCalledExactlyOnceWith(0.4);
+});
+
+it("adds files to this computer's own project while one on another computer is open", async () => {
+  history.replaceState(null, "", "/p/prj_1?device=22222222-2222-4222-8222-222222222222");
+  connectDesktopEngine("http://127.0.0.1:4111", "token");
+  try {
+    const there = vi.spyOn(api, "importMedia");
+    const here = vi.spyOn(localApi(), "importMedia").mockResolvedValue({ media: media() });
+    await importLocalFile("prj_1", "/clips/A001.mov", vi.fn(), "import-1");
+    expect(here).toHaveBeenCalledExactlyOnceWith("prj_1", { path: "/clips/A001.mov", importId: "import-1" });
+    expect(there).not.toHaveBeenCalled();
+  } finally {
+    history.replaceState(null, "", "/");
+    connectDesktopEngine(window.location.origin, "");
+  }
 });
 
 it("passes a download link and cancellation signal to the engine, then stops forwarding progress on failure", async () => {

@@ -51,7 +51,7 @@ export function addedSounds(before: Timeline | null, after: Timeline, media: rea
   const existing = new Set(before?.tracks.flatMap(t => t.clips.map(c => c.id)) ?? []);
   const heard = new Set(media.filter(m => m.kind === "audio" || (m.kind === "video" && m.hasAudio !== false)).map(m => m.id));
   const audible = after.tracks.filter(t => t.kind !== "caption" && !t.muted).flatMap(t => t.clips
-    .filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false && (c.volume ?? 1) > 0 && heard.has(c.mediaId)).map(c => ({ track: t.id, clip: c })));
+    .filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false && !c.freezeFrame && (c.volume ?? 1) > 0 && heard.has(c.mediaId)).map(c => ({ track: t.id, clip: c })));
   const found: AddedSound[] = [];
   for (const { track, clip } of audible) {
     if (existing.has(clip.id) || after.tracks.find(t => t.id === track)?.kind !== "video") continue;

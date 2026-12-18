@@ -1,0 +1,21 @@
+## December 17, 2026
+
+- A cut that runs across two recordings, or through footage that plays backwards or more than once, is listed once, in the right place and with all it took, and rejecting it brings all of that back.
+- A cut at the very end of the video no longer goes missing from the list.
+- When a cut was made in more than one go, dragging its edge keeps it as one row with all it took. Once you reject it, a new cut in the same place is listed with everything it took itself.
+- When you ask Scarlet to make a cut longer or shorter, its row shows all the footage the two versions took, and rejecting it brings all of that back.
+- When two requests cut at the same place, each one’s row shows only what that request took.
+- When you send back a cut and the new version asks you something, the question reaches you even if you had already kept the cut beside it.
+- Cuts Scarlet made without naming them are listed too, each with the footage it took.
+- B-roll, a sound or a zoom that Scarlet made together with a cut, right where the footage came out, has a row of its own, so you can keep one and reject the other.
+- An edit’s details say only what that edit did, not what a shorter one inside it did as well.
+- A cut you approved no longer shows as Rejected in Done when Scarlet looks at it again and leaves it in or finds it already gone, and neither does a cut Scarlet decided by itself to leave in.
+- Making a J or L cut at an older cut no longer lists that cut again, and an adjusted cut stays out of the list when nothing about it changed.
+- Shortening only the music, B-roll or titles is listed as that, not as a cut.
+- A cut is named by the words you hear, not by words from silent B-roll laid over it, also where its clip changes speed or plays backwards.
+- A first cut that opens on a line from later in the recording lists the footage left out before that line once, not twice.
+- Your cuts go into the video once the last one is decided, also when you had just sent a message about one of them, and the count in Needs review drops with it.
+- Rejecting a run of B-roll that two requests made or flagged works as it does for any other run, and counts each shot once.
+- When Scarlet makes the same cuts again after you undid them, they go into the video.
+- Keep keeps a cut you opened from its grey gap on the timeline beside another cut, where it sometimes only closed the card, and undoing a Keep holds even if the connection drops before it is saved.
+- Music that gets quieter under speech, and B-roll that pushes in slowly, keep their name and their handles after you drag their start.

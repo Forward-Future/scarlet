@@ -7,7 +7,8 @@ import { useProjectStore } from "../../stores/project";
 import { closeTrashedTab, tabKey } from "../../stores/projectTabs";
 import { peerStatus } from "../../lib/deviceScope";
 import { changeFileSend, removeCachedProject } from "../../lib/linkedDevices";
-import { emptyFolderMessage, expandDroppedPaths } from "../../lib/expandMediaPaths";
+import { expandDroppedPaths, folderMessage, limitedFolderMessage } from "../../lib/expandMediaPaths";
+import { refusedFiles } from "../../lib/requestError";
 
 export type LibraryProject = ProjectSummary & { device?: DeviceIdentity; offline?: boolean; reconnecting?: boolean };
 export const libraryKey = (p: LibraryProject) => tabKey(p.id, p.device?.id);
@@ -61,11 +62,38 @@ export function projectComputers(view: LinkedDevicesView | null) {
   return { peerDevices, homes, here: view?.device, connecting };
 }
 
-/** Hand files to this computer's engine, which sends them to the other one while the window carries on. */
-export async function addDeviceFiles(device:string,project:string,paths:string[]) {
-  const { files, emptyFolders } = await expandDroppedPaths(paths);
-  if (!files.length && emptyFolders.length) throw new Error(emptyFolderMessage(emptyFolders));
+/** An id for each file this computer's engine hasn't answered for yet. */
+const handingOver = new Map<string, string>();
+
+/** The engine may have queued files whose answer got lost, so asking again sends the same ids, and no second copy. */
+async function handOver(device: string, project: string, sources: string[]) {
+  const keys = sources.map(source => JSON.stringify([device, project, source]));
+  for (const key of keys) if (!handingOver.has(key)) handingOver.set(key, crypto.randomUUID());
+  await changeFileSend("POST", "", { destination: device, projectId: project, sources, importIds: keys.map(key => handingOver.get(key)) });
+  for (const key of keys) handingOver.delete(key);
+}
+
+/**
+ * Hand files to this computer's engine, which sends them to the other one while the window carries on. It takes none
+ * while one can't be read: New project stays open for the editor to choose again, and a drop sends the others alone.
+ */
+export async function addDeviceFiles(device:string,project:string,paths:string[],sendOthers=false) {
+  const { files, emptyFolders, limitedFolders } = await expandDroppedPaths(paths);
+  const said = folderMessage({ emptyFolders, limitedFolders });
+  if (!files.length && said) throw new Error(said);
   const sources = files.filter(file => !isProjectReference(file));
-  if (sources.length) await changeFileSend("POST", "", { destination: device, projectId: project, sources });
-  return sources.length < files.length ? "Add reference files on the computer that holds the project." : "";
+  const unreadable: string[] = [];
+  for (let left = sources; left.length;) {
+    try {
+      await handOver(device, project, left);
+      break;
+    } catch (error) {
+      const refused = refusedFiles(error, left);
+      if (!sendOthers || refused.size === left.length) throw error;
+      unreadable.push(errorMessage(error));
+      left = left.filter(source => !refused.has(source));
+    }
+  }
+  const references = sources.length < files.length ? "Add reference files on the computer that holds the project." : "";
+  return [...unreadable, references, limitedFolderMessage(limitedFolders)].filter(Boolean).join(" ");
 }

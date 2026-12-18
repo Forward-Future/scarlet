@@ -1,7 +1,10 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Change } from "../../packages/timeline/src/index.ts";
 import type { ReviewChangeExport } from "../src/engine.ts";
-import { artifactsFromCase } from "../src/evaluate.ts";
+import { artifactsFromCase, evaluateCaseOrigin } from "../src/evaluate.ts";
 import { scoreRun } from "../src/score.ts";
 import { cut, lines, media } from "./fixtures.ts";
 
@@ -28,6 +31,179 @@ it("scores a task's final applied polish and excludes a staged version from befo
   expect(run.versions).toEqual({ source: "S", applied: "P", proposed: "P" });
   expect(run.parts!.map(c => c.id)).toEqual(["dialogue", "polish"]);
   expect(run.review).toBeUndefined();
+});
+
+const minute = (n: number) => new Date(Date.UTC(2026, 11, 15, 10, n)).toISOString();
+
+/** A finished run graded from what its case stored: the version it was asked on, what it saved, and what each version plays, in the order they were saved. */
+const graded = async (asked: string, changes: Change[], plays: Record<string, Array<[number, number]>>,
+  { calls = [], dir = "", savedAt = {} }: { calls?: Array<Record<string, unknown>>; dir?: string; savedAt?: Record<string, string> } = {}) => (await evaluateCaseOrigin({
+  dir, evidence: new Map([[MIC, lines(MIC, 10)]]), scans: () => undefined,
+  origin: () => ({ task: { id: "task", projectId: "prj_test", kind: "agent", state: "done", instruction: "", context: { version: asked }, changeIds: changes.map(c => c.id) },
+    events: calls.map(input => ({ type: "tool", text: "", data: { tool: "edit_flag", input } })), changes }),
+  file: { schema: 1, id: "case", suite: "capability", createdAt: "", projectId: "prj_test", fps: 30, media: [media(MIC)],
+    sourceVersion: asked, dialogueMedia: [MIC], request: { instruction: "", skillIds: [], skillNames: [] } },
+  timeline: version => {
+    if (!plays[version]) return undefined;
+    // The camera alone: every cut here goes through the whole video.
+    const { tracks: [, camera], ...video } = cut(version, MIC, plays[version]);
+    return { ...video, tracks: [camera!], createdAt: savedAt[version] ?? minute(Object.keys(plays).indexOf(version)) };
+  },
+})).score;
+
+describe("a pass on a video somebody else edits too", () => {
+  const saved = (c: Partial<Change>) => change({ taskId: "task", intent: "requested", state: "approved", ...c });
+  const why = (start: number, end: number) => [{ start, end, reason: "Earlier take." }];
+  // The editor asked on A. Another request took out the first line (B) before this one's turn.
+  const plays: Record<string, Array<[number, number]>> = { A: [[0, 20]], B: [[2, 20]], B1: [[2, 16], [18, 20]],
+    onB: [[2, 4], [6, 20]], onB1: [[2, 4], [6, 16], [18, 20]] };
+
+  it("is graded from the version it began on, not the one on screen when the editor asked", async () => {
+    const one = await graded("A", [saved({ id: "one", fromVersion: "B", toVersion: "onB", cutReasons: why(2, 4) })], plays);
+    expect(one).toMatchObject({ versions: { source: "B", applied: "onB" }, applied: { removal: { cuts: 1, seconds: 2 } } });
+    // Its own ordinary cut came before its first dialogue cut, and is its own as well.
+    const two = await graded("A", [saved({ id: "own", createdAt: "1", fromVersion: "B", toVersion: "B1" }),
+      saved({ id: "one", createdAt: "2", fromVersion: "B1", toVersion: "onB1", cutReasons: why(2, 4) })], plays);
+    expect(two).toMatchObject({ versions: { source: "B", applied: "onB1" }, applied: { removal: { seconds: 4 } } });
+  });
+
+  it("is graded from the version asked about when only its own cuts came before its first dialogue cut", async () => {
+    const one = saved({ id: "one", createdAt: "2", fromVersion: "B1", toVersion: "onB1", cutReasons: why(2, 4) });
+    const ordinary = await graded("B", [saved({ id: "own", createdAt: "1", fromVersion: "B", toVersion: "B1" }), one], plays);
+    expect(ordinary.versions).toMatchObject({ source: "B", applied: "onB1" });
+    // A cut it staged and then applied itself.
+    const staged = await graded("B", [saved({ id: "staged", createdAt: "1", intent: "suggestion", fromVersion: "B", toVersion: "B1", appliedOnto: "B", appliedVersion: "B1", cutReasons: why(14, 16) }), one], plays);
+    expect(staged.versions).toMatchObject({ source: "B", final: "onB1" });
+  });
+
+  it("keeps the part it saved after somebody else's cut, and answers only for its own", async () => {
+    // It took out line 2, the editor took out line 8, and it went on to take out line 5.
+    const score = await graded("A", [saved({ id: "one", createdAt: "1", fromVersion: "A", toVersion: "A1", cutReasons: why(4, 6) }),
+      saved({ id: "two", createdAt: "2", fromVersion: "E", toVersion: "F", cutReasons: why(8, 10) })],
+    { A: [[0, 20]], A1: [[0, 4], [6, 20]], E: [[0, 4], [6, 16], [18, 20]], F: [[0, 4], [6, 10], [12, 16], [18, 20]] });
+    expect(score).toMatchObject({ versions: { source: "A", applied: "F" }, applied: { removal: { cuts: 2, seconds: 4 } } });
+    expect(score.left.removed).toEqual({ [MIC]: [{ start: 4, end: 6 }, { start: 10, end: 12 }] });
+  });
+
+  // Each step takes a stretch of the recording out: a part the pass saves, a cut from its first part going in, staged
+  // or waiting there for the editor to approve every edit, or somebody else's edit.
+  type Step = [who: "part" | "staged" | "waited" | "theirs", start: number, end: number];
+  const run = (steps: Step[]) => {
+    const plays: Record<string, Array<[number, number]>> = { v0: [[0, 20]] }, changes: Change[] = [], savedAt: Record<string, string> = {};
+    const less = (version: string, start: number, end: number) => plays[version]!
+      .flatMap(([s, e]): Array<[number, number]> => [[s, Math.min(e, start)], [Math.max(s, end), e]]).filter(([s, e]) => e > s);
+    const cutOn = (version: string, start: number, end: number) => {
+      const at = plays[version]!.reduce((sum, [s, e]) => sum + Math.max(0, Math.min(e, start) - s), 0);
+      return { fromVersion: version, cutReasons: why(at, at + end - start), ops: [{ op: "rippleDelete", start: at, end: at + end - start }] };
+    };
+    steps.forEach(([who, start, end], i) => {
+      const from = `v${i}`, to = `v${i + 1}`;
+      plays[to] = less(from, start, end);
+      if (who === "part") changes.push(saved({ id: to, createdAt: minute(i + 1), ...cutOn(from, start, end), toVersion: to }));
+      if (who === "part" || who === "theirs") return;
+      // One that goes in before anything else keeps the version it was staged as, saved with that part.
+      const toVersion = from === "v1" ? to : `${to}-staged`;
+      changes.push(saved({ id: to, createdAt: minute(1), intent: who === "staged" ? "suggestion" : "requested", ...cutOn("v1", start, end), toVersion, appliedOnto: from, appliedVersion: to }));
+      plays[toVersion] = less("v1", start, end);
+      savedAt[toVersion] = minute(1);
+    });
+    return graded("v0", changes, plays, { savedAt });
+  };
+
+  it.each<[after: string, steps: Step[], own: Array<[number, number]>]>([
+    ["a staged cut that went in afterwards", [["part", 4, 6], ["theirs", 16, 18], ["staged", 10, 12]], [[4, 6], [10, 12]]],
+    ["a part, with a staged cut of its own gone in before", [["part", 4, 6], ["staged", 10, 12], ["theirs", 16, 18], ["part", 12, 14]], [[4, 6], [10, 14]]],
+    ["a staged cut and then a part", [["part", 4, 6], ["theirs", 16, 18], ["staged", 10, 12], ["part", 12, 14]], [[4, 6], [10, 14]]],
+    ["a part, and a cut staged before it that went in last", [["part", 4, 6], ["theirs", 16, 18], ["part", 12, 14], ["theirs", 0, 2], ["staged", 10, 12]], [[4, 6], [10, 14]]],
+    ["a part, and a cut saved before it that the editor approved last", [["part", 4, 6], ["theirs", 16, 18], ["part", 12, 14], ["theirs", 0, 2], ["waited", 10, 12]], [[4, 6], [10, 14]]],
+  ])("is graded as if nobody else had edited, going on with %s", async (_, steps, own) => {
+    const score = await run(steps), alone = await run(steps.filter(([who]) => who !== "theirs"));
+    expect(score.left.removed).toEqual({ [MIC]: own.map(([start, end]) => ({ start, end })) });
+    expect([score.left.removed, score.applied.removal]).toEqual([alone.left.removed, alone.applied.removal]);
+  });
+});
+
+describe("an edit the pass asks the editor to check", () => {
+  // The pass took out line 2, which the video needed.
+  const check = "Is line 2 needed?", at = (start: number, end: number, version = "A") => ({ version, range: { start, end } });
+  const flag = (location?: ReturnType<typeof at>, spot = 0) => ({ spot, check, taskId: "task", at: "2026-12-15T10:00:00.000Z", ...(location && { location }) });
+  const line2 = { start: 4, end: 6, plays: "Line 2." };
+  const outcome = async (saved: Partial<Change>, calls: Array<Record<string, unknown>> = [], moment = line2, later: Change[] = []) => {
+    const dir = mkdtempSync(join(tmpdir(), "flagged-"));
+    try {
+      writeFileSync(join(dir, "moments.json"), JSON.stringify({ schema: 1, moments: [{ id: "line", mediaId: MIC, ...moment }] }));
+      const score = await graded("S", [change({ id: "cuts", taskId: "task", intent: "requested", state: "approved", createdAt: minute(1), fromVersion: "S", toVersion: "A",
+        cutReasons: [{ start: 4, end: 6, reason: "Earlier take." }], ops: [{ op: "rippleDelete", start: 4, end: 6 }], ...saved }), ...later],
+      { S: [[0, 20]], A: [[0, 4], [6, 20]], B: [[0, 4], [6, 10], [12, 20]] }, { calls, dir });
+      return [score.moments![0]!.outcome, score.headline.flaggedForYou];
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  /** The same cut saved with the names the pass gave its edits. */
+  const named = (edit: Partial<NonNullable<Change["timelineEdits"]>[number]>, over: Partial<Change> = {}): Partial<Change> =>
+    ({ cutReasons: undefined, timelineEdits: [{ label: "Line 2", kind: "cut", range: { start: 4, end: 4 }, ...edit }], ...over });
+
+  it("is a question for the editor however the pass asked it", async () => {
+    expect(await outcome({})).toEqual(["wrong", 0]);
+    const built: Partial<Change> = { cutReasons: undefined, ops: undefined, firstCut: true, leftOut: { version: "S", joins: [{ at: 4, removed: { start: 4, end: 6 } }] } };
+    const asked: Record<string, unknown> = {
+      "a range and its version": await outcome({ flags: [flag(at(3.5, 4.5))] }, [{ check, ...at(3.5, 4.5) }]),
+      "a range on the version it last read": await outcome({ flags: [flag(at(3.5, 4.5))] }, [{ check, range: { start: 3.5, end: 4.5 } }]),
+      "one moment": await outcome({ flags: [flag(at(4, 4))] }, [{ check, ...at(4, 4) }]),
+      "the cut's change and place in it": await outcome({ flags: [flag()] }, [{ check, changeId: "cuts", spot: 0 }]),
+      "the cut as it was made": await outcome({ cutReasons: [{ start: 4, end: 6, reason: "Earlier take.", check }] }),
+      "Scarlet's own check of the finished video": await outcome({ flags: [flag(at(4, 4))] }),
+      "an ordinary cut as it was made": await outcome(named({ check })),
+      "an ordinary cut's place in its change": await outcome(named({}, { flags: [flag()] }), [{ check, changeId: "cuts", spot: 0 }]),
+      "an ordinary cut named with what is round it": await outcome(named({ check, range: { start: 3, end: 5 } })),
+      "an ordinary cut saved as a whole video": await outcome(named({ check }, { ops: undefined })),
+      "a cut the pass named no edit for as it built the video": await outcome({ ...built, flags: [flag()] }, [{ check, changeId: "cuts", spot: 0 }]),
+      "the same, after an edit it did name": await outcome({ ...named({ label: "Punch in", kind: "zoom", range: { start: 10, end: 12 } }), ...built, flags: [flag(undefined, 1)] }, [{ check, changeId: "cuts", spot: 1 }]),
+      // Two doubts about the one cut are one cut to look at.
+      "both": await outcome({ cutReasons: [{ start: 4, end: 6, reason: "Earlier take.", check }], flags: [flag(at(4, 4))] }, [{ check, ...at(4, 4) }]),
+    };
+    expect(asked).toEqual(Object.fromEntries(Object.keys(asked).map(way => [way, ["asked", 1]])));
+  });
+
+  it("asks about what each cut took out when one edit made several, and not about a line that stayed between them", async () => {
+    const both = named({ label: "Tightened the lines", range: { start: 2, end: 9 }, check }, { toVersion: "B", ops: [{ op: "rippleDelete", start: 10, end: 12 }, { op: "rippleDelete", start: 4, end: 6 }] });
+    expect(await outcome(both)).toEqual(["asked", 1]);
+    expect(await outcome(both, [], { start: 10, end: 12, plays: "Line 5." })).toEqual(["asked", 1]);
+    expect(await outcome(both, [], { start: 6, end: 10, plays: "Line 4." })).toEqual(["wrong", 1]);
+  });
+
+  it("doesn't ask about a line left in under it when the doubt is about its picture or music", async () => {
+    // Line 4 should have gone too: line 5 says it again.
+    const over = (kind: "reframe" | "audio" | "insert", edit: Partial<Change>, calls?: Array<Record<string, unknown>>, doubt?: string) =>
+      outcome(named({ label: "Over it all", kind, range: { start: 0, end: 18 }, check: doubt }, edit), calls, { start: 8, end: 12, plays: "Line 5." });
+    // It is one more thing to look at.
+    expect(await over("audio", {}, [], "Too loud?")).toEqual(["wrong", 1]);
+    expect(await over("reframe", {}, [], "Is the text big enough?")).toEqual(["wrong", 1]);
+    // Scarlet warns about a crop by itself, over the whole shot. The pass asked nothing.
+    const crop = { ...flag(at(0, 18)), check: "This crop shows too much. Check the edges." };
+    expect(await over("reframe", { flags: [crop] })).toEqual(["wrong", 0]);
+    expect(await over("insert", { flags: [crop] })).toEqual(["wrong", 0]);
+    // Unless the pass named that passage of it.
+    expect(await over("audio", { flags: [flag(at(6, 8))] }, [{ check, ...at(6, 8) }])).toEqual(["asked", 1]);
+  });
+
+  it("is one edit when the pass saves it again, with the doubt it has then", async () => {
+    const music = { label: "Music", kind: "audio" as const, range: { start: 0, end: 18 } };
+    const again = (doubt?: string) => [change({ id: "again", taskId: "task", intent: "requested", state: "approved", createdAt: minute(2), fromVersion: "A", toVersion: "B",
+      timelineEdits: [{ ...music, check: doubt, replaces: { changeId: "cuts", spot: 0 } }] })];
+    const first = named({ ...music, check: "Too loud?" });
+    expect(await outcome(first, [], line2, again("Still loud?"))).toEqual(["wrong", 1]);
+    expect(await outcome(first, [], line2, again())).toEqual(["wrong", 0]);
+  });
+
+  it("is no question once the pass took it back", async () => {
+    expect(await outcome({}, [{ check, ...at(3.5, 4.5) }, { withdraw: true, changeId: "cuts", spot: 0 }])).toEqual(["wrong", 0]);
+  });
+
+  it("reads a doubt about an earlier request's edit from the call, since that edit isn't the pass's own", async () => {
+    const call = { check, changeId: "earlier", spot: 3, ...at(3.5, 4.5, "S") };
+    expect(await outcome({}, [call])).toEqual(["asked", 1]);
+    expect(await outcome({}, [call, { withdraw: true, changeId: "earlier", spot: 3 }])).toEqual(["wrong", 0]);
+  });
 });
 
 describe("a plan given as words", () => {

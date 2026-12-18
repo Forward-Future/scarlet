@@ -103,7 +103,7 @@ export interface RequestStat {
   activeMs: number;
   /** Tokens of the request's own runs. */
   tokens: number;
-  /** Tokens of the checks it started (picture and learning checks). */
+  /** Tokens of the checks and hand-offs it started, and of the checks a hand-off started. */
   checkTokens: number;
   /** Minutes of footage a first cut worked through: the recordings its dialogue plays, each whole. */
   sourceMinutes?: number;
@@ -360,7 +360,9 @@ export function requestStats(project: ProjectData, todos: ReadonlySet<string> = 
     const saves = project.changes.filter(c => c.taskId && ids.has(c.taskId)).sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
     const firstEdit = saves.find(c => c.cutReasons?.length || c.timelineEdits?.length || c.appliedReview);
     const playable = saves.flatMap(c => c.firstDecisionPreview?.briefToPlayableMs ?? []);
-    const checks = all.filter(t => t.context.checksTaskId && ids.has(t.context.checksTaskId));
+    const asked = new Set(ids);
+    // Grows as it goes: a hand-off it started has checks of its own.
+    for (const id of asked) for (const t of all) if (t.context.checksTaskId === id) asked.add(t.id);
     const kind: RequestKind = root.context.dialogueOperation === "first-cut" ? "first cut" : isRejectRequest(root) ? "rejection"
       : todos.has(root.id) ? "to do" : aboutOne(root) ? "revision" : "edit";
     const footage = kind === "first cut" ? footageSeconds(project, saves.at(-1)?.toVersion) : 0;
@@ -371,7 +373,7 @@ export function requestStats(project: ProjectData, todos: ReadonlySet<string> = 
       doneMs: last.state === "done" ? ms(madeAt(root), last.finishedAt) : undefined,
       activeMs: run.reduce((n, t) => n + (t.workedMs ?? 0), 0),
       tokens: run.reduce((n, t) => n + (project.tokens.get(t.id) ?? 0), 0),
-      checkTokens: checks.reduce((n, t) => n + (project.tokens.get(t.id) ?? 0), 0),
+      checkTokens: [...asked].reduce((n, id) => n + (ids.has(id) ? 0 : project.tokens.get(id) ?? 0), 0),
       ...(footage > 0 && { sourceMinutes: footage / 60 }),
     };
   });
@@ -391,16 +393,29 @@ export const historyPath = () => join(dataDir(), "in-use", "history.json");
 /**
  * What the library holds now, with what an earlier run saved about projects the library no longer has. A project
  * still in the library is read afresh, so an edit since undone or a decision taken back leaves its figures too.
+ * A `copy` of the library can be older than what was saved, so a project in both keeps the later of the two.
  */
-export function merge(saved: History | undefined, now: History): History {
-  const live = new Set(now.projects.map(p => p.id));
-  const gone = <T extends { project: string }>(items: readonly T[] = []) => items.filter(i => !live.has(i.project));
+export function merge(saved: History | undefined, now: History, copy = false): History {
+  const fresh = new Set(now.projects.map(p => p.id).filter(id => !copy || !saved || !readLater(saved, now, id)));
+  const both = <T extends { project: string }>(before: readonly T[] = [], items: readonly T[]) =>
+    [...before.filter(i => !fresh.has(i.project)), ...items.filter(i => fresh.has(i.project))];
   return {
-    projects: [...gone((saved?.projects ?? []).map(p => ({ ...p, project: p.id }))).map(({ id, name }) => ({ id, name })), ...now.projects],
-    decisions: [...gone(saved?.decisions), ...now.decisions],
-    revisions: [...gone(saved?.revisions), ...now.revisions],
-    requests: [...gone(saved?.requests), ...now.requests],
+    projects: [...(saved?.projects ?? []).filter(p => !fresh.has(p.id)), ...now.projects.filter(p => fresh.has(p.id))],
+    decisions: both(saved?.decisions, now.decisions),
+    revisions: both(saved?.revisions, now.revisions),
+    requests: both(saved?.requests, now.requests),
   };
+}
+
+/** Whether `a` holds a later reading of a project than `b`: newer work, or the same work with less of it waiting for the editor. */
+function readLater(a: History, b: History, project: string): boolean {
+  const reading = (h: History) => {
+    const judged = [...h.decisions, ...h.revisions].filter(i => i.project === project);
+    return { last: [...judged, ...h.requests.filter(r => r.project === project)].reduce((last, i) => i.at > last ? i.at : last, ""),
+      waiting: judged.filter(i => i.outcome === "waiting").length };
+  };
+  const x = reading(a), y = reading(b);
+  return x.last > y.last || (x.last === y.last && x.waiting < y.waiting);
 }
 
 // -- the report ------------------------------------------------------------------------------------------------------
@@ -534,7 +549,8 @@ if (isMain(import.meta.url)) {
     // One project is a look at that project, not the record of the library.
     const saving = !values.project && (!values.db || values.save);
     const saved = existsSync(historyPath()) ? readJson<History>(historyPath()) : undefined;
-    const all = values.project ? now : merge(saved, now);
+    // Nor is another library, unless --save adds it to that record.
+    const all = values.project || (values.db && !values.save) ? now : merge(saved, now, !!values.db);
     if (saving) writeJson(historyPath(), all);
     const recent = <T extends { at: string }>(items: T[]) => items.filter(i => i.at >= since);
     const decisions = recent(all.decisions), revisions = recent(all.revisions), requests = recent(all.requests);

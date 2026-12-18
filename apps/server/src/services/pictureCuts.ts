@@ -13,7 +13,7 @@ import type { Ctx } from "../context.js";
 import { pictureReader, r3, readingIdentity, withFrames, type ReadingTurn, type VideoMedia } from "./pictureReading.js";
 
 /** Bump when the reading changes: the sampling, the grid or what counts as a cut. Kept readings are read again. */
-const CUTS_VERSION = 2;
+const CUTS_VERSION = 3;
 /** Seconds of a recording read and kept together. */
 const CUTS_WINDOW = 60;
 /** Frames a second compared, at most: every frame of most recordings. */
@@ -169,20 +169,48 @@ function identity(media: MediaAsset) {
   return readingIdentity(CUTS_VERSION, media, CUTS_FPS, CUT_COLS, CUT_ROWS, CHANGED, HOLD, LEAST, CUTS_WINDOW, SCENE_MAD, SCENE_SHARE, SCENE_RATIO, SCENE_MARGIN);
 }
 
+/**
+ * A window's frames in turns, `fps` a second up to `to`: the frame each turn shows last, and the second its picture came
+ * at. A turn that brings several frames gives the first of them that changed at least half as much as any other did.
+ */
+function inTurns(greys: readonly Float32Array[], seconds: readonly number[], steps: readonly number[], fps: number, to: number) {
+  const shown: Float32Array[] = [], times: number[] = [];
+  let next = 0;
+  for (let turn = 0; greys.length && seconds[0]! + turn / fps < to; turn++) {
+    // Past half way, where every other frame of a 60 fps recording would land now in this turn, now in the next.
+    const end = seconds[0]! + (turn + 0.55) / fps;
+    let came = next;
+    while (next < greys.length && seconds[next]! < end) next++;
+    const most = Math.max(...steps.slice(came, next));
+    while (came < next - 1 && steps[came]! < most / 2) came++;
+    shown.push(greys[next - 1]!);
+    times.push(seconds[Math.min(came, next - 1)]!);
+  }
+  return { shown, times };
+}
+
 /** Compare a window's frames one after another, with a few frames' margin either side, and keep its cuts. */
 async function readWindow(ctx: Ctx, media: VideoMedia, file: string, { start, end, unasked, turn }: { start: number; end: number; unasked?: boolean; turn?: ReadingTurn }, signal: AbortSignal): Promise<PictureCut[]> {
   const fps = Math.min(CUTS_FPS, media.fps ?? CUTS_FPS);
   const margin = (HOLD + 2) / fps;
   const from = Math.max(0, start - margin), to = Math.min(media.duration ?? end, end + margin);
-  const greys: Float32Array[] = [], times: number[] = [];
-  await withFrames(ctx, media, file, "picture-cuts", { start: from, end: to, fps, width: CUT_COLS, height: CUT_ROWS, signal, fromCopy: true, background: unasked, turn }, (at, rgb) => {
-    const grey = new Float32Array(CUT_COLS * CUT_ROWS);
-    for (let i = 0; i < grey.length; i++) grey[i] = (rgb[i * 3]! * 3 + rgb[i * 3 + 1]! * 6 + rgb[i * 3 + 2]!) / 10;
+  // Each frame's cells, how far they moved from the frame before, and the second it starts at. A cut is put on that
+  // second: a turn's own can be two frames before the new picture, and an insert that starts there flashes the old one.
+  const greys: Float32Array[] = [], steps: number[] = [], seconds: number[] = [];
+  const onSecond = (i: number, at: number) => { seconds[i] = at; };
+  await withFrames(ctx, media, file, "picture-cuts", { start: from, end: to, fps, width: CUT_COLS, height: CUT_ROWS, signal, fromCopy: true, background: unasked, turn, onSecond }, (_, rgb) => {
+    const grey = new Float32Array(CUT_COLS * CUT_ROWS), before = greys.at(-1);
+    let step = 0;
+    for (let i = 0; i < grey.length; i++) {
+      grey[i] = (rgb[i * 3]! * 3 + rgb[i * 3 + 1]! * 6 + rgb[i * 3 + 2]!) / 10;
+      if (before) step += Math.abs(grey[i]! - before[i]!);
+    }
     greys.push(grey);
-    times.push(at);
+    steps.push(step);
     return false;
   }, async () => undefined);
-  return (await cutsIn(greys, times, CUT_COLS, CUT_ROWS, signal)).filter(c => c.at >= start && c.at < end);
+  const { shown, times } = inTurns(greys, seconds, steps, fps, to);
+  return (await cutsIn(shown, times, CUT_COLS, CUT_ROWS, signal)).filter(c => c.at >= start && c.at < end);
 }
 
 const reading = pictureReader<PictureCut[]>({ name: "picture-cuts", window: CUTS_WINDOW, identity, read: readWindow });

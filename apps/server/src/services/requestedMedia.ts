@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { access, opendir, realpath, stat } from "node:fs/promises";
-import { extname, isAbsolute, join, normalize, parse, relative, sep } from "node:path";
-import { requestText, type Task } from "@scarlet/shared";
+import { basename, extname, isAbsolute, join, normalize, parse, relative, sep } from "node:path";
+import { ownWords, requestText, type Task } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { badRequest, forbidden, HttpError } from "../errors.js";
 import { VIDEO_EXTENSIONS, otherMedia } from "./folderMedia.js";
-import { resolveHomeDir } from "./videoFolders.js";
+import { statInTime } from "./videoFolderAccess.js";
+import { resolveHomeDir, userFoldersFor } from "./videoFolders.js";
 import { isInsideDir, samePathKey } from "./videoFolderScan.js";
 
 const supported = (ext: string) => VIDEO_EXTENSIONS.has(ext) || otherMedia.has(ext);
@@ -32,15 +33,28 @@ export function localMediaPath(input: string) {
   return path;
 }
 
+/** Whether the system found `path` where it says, with no link on the way. A Mac opens a file whatever the capitals or the
+ * accent form in its name, and Windows resolves a mapped drive to its share, so those differences alone are no link. */
+export async function direct(path: string, canonical: string) {
+  if (relative(path, canonical) === "") return true;
+  if (windows) {
+    const { root } = parse(path);
+    const drive = await realpath(root).catch(() => root);
+    return relative(join(drive, path.slice(root.length)), canonical) === "";
+  }
+  const key = (name: string) => name.normalize("NFC").toLowerCase();
+  return process.platform === "darwin" && relative(key(path), key(canonical)) === "";
+}
+
 // The same file can be stored as a private library copy. Use the importer's persistent retry key
 // so a repeat call or a simultaneous request in another engine gets the same media item.
 export async function fileIdentity(path: string) {
   const canonical = await realpath(path).catch(() => undefined);
   if (!canonical) throw badRequest("path_not_found", "Scarlet could not open the requested file. Check its location and permissions.");
-  if (relative(path, canonical) !== "") throw forbidden("Choose the original file directly. Links and redirected folders cannot grant access.");
+  if (!await direct(path, canonical)) throw forbidden("Choose the original file directly. Links and redirected folders cannot grant access.");
   const info = await stat(canonical).catch(() => undefined);
   if (!info?.isFile()) throw badRequest("invalid_media", "Choose a regular media file.");
-  return { importId: fileVersion(canonical, info), info };
+  return { importId: fileVersion(canonical, info), info, path: canonical };
 }
 
 export function fileVersion(canonical: string, info: Stats) {
@@ -57,7 +71,7 @@ const waveFormat = /^\.?wav(?:e)?(?: files?)?$/i;
 const homeFolders = ["Downloads", "Desktop", "Movies", "Videos", "Documents", "Pictures", "Music"];
 const words = (s: string) => s.normalize("NFC").toLowerCase().split(/[^\p{L}\p{N}\p{M}]+/u).filter(Boolean);
 
-const escapeLiteral = (text: string) => text.replace(/[.*+?^$()|[\]\\]/g, "\\$&");
+const escapeLiteral = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // A named file isn't permission to search for its extension, and a folder in a path isn't
 // permission to search its parent. Allow sentence punctuation after the name.
@@ -67,14 +81,17 @@ function mentioned(messages: string[], pattern: string, insensitive = true) {
   return messages.some(message => name.test(message));
 }
 
-// Never infer scope from the earlier chat, a skill, a model's question, or an attached document.
+// Never infer scope from the earlier chat, even quoted, a skill, a model's question, or an attached document.
 // This is a ceiling on what can be requested. The local editor still approves the exact search.
 export function requestedSearch(ctx: Ctx, task: Task, folder: string, terms: string[]) {
   const messages = [requestText(task), ...ctx.repos.taskEvents.list(task.id, "questionsAndAnswers")
-    .filter(e => e.type === "answer").map(e => e.text)];
+    .filter(e => e.type === "answer").map(e => e.text)].map(ownWords);
   const home = resolveHomeDir(ctx);
-  const alias = homeFolders.find(name => name.toLowerCase() === folder.toLowerCase());
-  const target = alias ? join(home, alias) : /^~[\\/]/.test(folder) ? join(home, folder.slice(2)) : folder;
+  // The system may keep one of these elsewhere or under its own name, such as Schreibtisch, and the editor can use either.
+  const folders = homeFolders.map(name => ({ name, path: userFoldersFor(name, home, ctx.options.env)[0]! }));
+  const asked = folder.toLowerCase();
+  const alias = folders.find(f => f.name.toLowerCase() === asked) ?? folders.find(f => basename(f.path).toLowerCase() === asked);
+  const target = alias ? alias.path : /^~[\\/]/.test(folder) ? join(home, folder.slice(2)) : folder;
   if (folder.split(/[\\/]/).some(part => part.startsWith(".")) || unsafeText.test(folder)) {
     throw badRequest("invalid_folder", "Choose a visible folder without parent references.");
   }
@@ -150,9 +167,10 @@ export function requestedMedia(ctx: Ctx) {
   async function find(task: Task, search: { folder: string; terms: string[] }, signal: AbortSignal, check: () => void) {
     const { folder, terms } = search;
     check();
-    const canonical = await realpath(folder).catch(() => undefined);
+    // The folder can be on a drive that doesn't answer, and the request would wait for it without end.
+    const canonical = await statInTime(folder, 10_000).then(() => realpath(folder)).catch(() => undefined);
     if (!canonical) throw badRequest("folder_unavailable", "Scarlet couldn’t open that folder. Check its location and permissions on this computer.");
-    if (relative(folder, canonical) !== "" || isInsideDir(samePathKey(await realpath(ctx.paths.root)), samePathKey(canonical))) {
+    if (!await direct(folder, canonical) || isInsideDir(samePathKey(await realpath(ctx.paths.root)), samePathKey(canonical))) {
       throw forbidden("Choose the original folder outside Scarlet’s library. Redirected folders cannot grant access.");
     }
     check();
@@ -168,9 +186,8 @@ export function requestedMedia(ctx: Ctx) {
         const hits = matchingTerms(name, terms);
         if (!hits.length) continue;
         if (matches.length >= 50) { limited = true; break; }
-        const path = join(canonical, name);
         try {
-          const { importId, info } = await fileIdentity(localMediaPath(path));
+          const { importId, info, path } = await fileIdentity(localMediaPath(join(folder, name)));
           if (info.nlink !== 1) continue;
           await access(path, constants.R_OK);
           const matchId = randomUUID();

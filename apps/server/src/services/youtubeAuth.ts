@@ -20,6 +20,7 @@ import { clip, throttledPerCtx } from "../logText.js";
 import { decryptPayload, readCredentialKey, readPrivateFile, removePrivateFiles, writeCredentials } from "./credentialFiles.js";
 import { callbackHtml, createOAuthChallenge, finishCallbackResponse, matchesOAuthState } from "./desktopOAuth.js";
 import { DEFAULT_YOUTUBE_CLIENT_ID, DEFAULT_YOUTUBE_CLIENT_SECRET } from "./youtubeClient.js";
+import { mapYouTubeApiError, parseGoogleError } from "./youtubeErrors.js";
 
 const storeFailures = throttledPerCtx();
 
@@ -433,6 +434,11 @@ async function handleOAuthCallback(
 
   try {
     const tokenRes = await exchangeCodeForTokens(ctx, session, code);
+    // Google has a box for each permission and lists the ones that were ticked. One reads the channel, the other uploads.
+    const granted = tokenRes.scope?.split(" ");
+    if (granted && !YOUTUBE_SCOPES.every(scope => granted.includes(scope))) {
+      throw new HttpError(403, "youtube_permission_missing", "Scarlet needs both YouTube permissions. Connect again and tick both boxes on Google’s page.");
+    }
     const channel = await fetchChannelInfo(ctx, tokenRes.accessToken);
     if (noLongerWaiting()) return;
     const current = readStore(ctx);
@@ -520,17 +526,26 @@ async function exchangeCodeForTokens(
 
 async function fetchChannelInfo(ctx: Ctx, accessToken: string): Promise<YouTubeChannel> {
   const apiBase = (ctx.options.youtube?.apiBaseUrl ?? DEFAULT_API_BASE).replace(/\/+$/, "");
+  const unreachable = () => new HttpError(503, "youtube_offline", "Couldn’t reach YouTube. Check your internet connection and try again.");
   const res = await fetchImpl(ctx)(`${apiBase}/youtube/v3/channels?part=snippet&mine=true`, {
     headers: { Authorization: `Bearer ${accessToken}` },
     signal: AbortSignal.any([AbortSignal.timeout(15_000), ctx.shutdown]),
-  });
+  }).catch(() => { throw unreachable(); });
   if (res.status === 401) {
     throw new HttpError(401, "youtube_reconnect_required", "Your YouTube sign-in expired or was revoked. Reconnect your account in Settings.");
   }
   if (!res.ok) {
+    const { code, message } = mapYouTubeApiError(res.status, await parseGoogleError(res));
+    if (code === "youtube_quota_exceeded" || code === "youtube_api_disabled") throw new HttpError(res.status, code, message);
+    // The usual words for this one speak of a video on its way.
+    if (code === "youtube_server_error") throw new HttpError(res.status, code, "YouTube had a temporary error. Try again in a moment.");
     throw new HttpError(502, "youtube_channel_lookup_failed", "Signed in to Google, but couldn’t read your YouTube channel.");
   }
-  const json = (await res.json().catch(() => ({}))) as {
+  const json = (await res.json().catch(error => {
+    // A reply cut off on its way says nothing about the channel.
+    if (!(error instanceof SyntaxError)) throw unreachable();
+    return {};
+  })) as {
     items?: Array<{
       id?: string;
       snippet?: {
@@ -704,12 +719,18 @@ export async function getValidYouTubeAccessToken(ctx: Ctx, opts: { forceRefresh?
 }
 
 /** Bind an upload to the channel selected before rendering, including across a token refresh. */
-export async function getYouTubeUploadToken(ctx: Ctx, channelId: string | undefined, forceRefresh = false): Promise<string> {
+export async function getYouTubeUploadToken(ctx: Ctx, channelId: string | undefined, forceRefresh = false, startedAgain = false): Promise<string> {
   const checkChannel = (token?: string) => {
     const current = readStore(ctx).tokens;
     if ((current && current.channel?.id !== channelId) || (token !== undefined && current?.accessToken !== token)) {
       throw new HttpError(409, "youtube_channel_changed", "Your YouTube sign-in changed. Check the channel and start the upload again.");
     }
+  };
+  // Another upload to this channel can renew the sign-in while YouTube answers here. This one then starts again with
+  // the new token, once.
+  const renewed = (token: string) => {
+    const current = readStore(ctx).tokens;
+    return !startedAgain && current?.channel?.id === channelId && current?.accessToken !== token;
   };
   checkChannel();
   const token = await getValidYouTubeAccessToken(ctx, { forceRefresh });
@@ -722,12 +743,14 @@ export async function getYouTubeUploadToken(ctx: Ctx, channelId: string | undefi
       channel = await fetchChannelInfo(ctx, token);
     } catch (error) {
       if (error instanceof HttpError && error.status === 401) {
+        if (renewed(token)) return getYouTubeUploadToken(ctx, channelId, false, true);
         checkChannel(token);
-        if (!forceRefresh) return getYouTubeUploadToken(ctx, channelId, true);
+        if (!forceRefresh) return getYouTubeUploadToken(ctx, channelId, true, startedAgain);
         markYouTubeNeedsReconnect(ctx, token);
       }
       throw error;
     }
+    if (renewed(token)) return getYouTubeUploadToken(ctx, channelId, false, true);
     checkChannel(token);
     if (channel.id !== channelId) {
       markYouTubeNeedsReconnect(ctx, token);

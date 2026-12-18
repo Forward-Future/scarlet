@@ -1,5 +1,6 @@
 import { rm } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
+import { removeWithRetry } from "@scarlet/render";
 import type { StorageSelection } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { syncLinkedMediaAllowlist } from "./mediaPath.js";
@@ -108,7 +109,7 @@ function finishPurges(ctx: Ctx, waitForWork?: Set<string>): Promise<void> {
     const job = (async () => {
       try {
         if (forced) await waitForProjectWorkToSettle(ctx, id);
-        await rm(folder, { recursive: true, force: true, ...(forced && { maxRetries: 5, retryDelay: 150 }) });
+        await (forced ? removeWithRetry(folder) : rm(folder, { recursive: true, force: true }));
         ctx.db.prepare("DELETE FROM storage_purges WHERE project_id=?").run(id);
         purged++;
       } catch (error) {

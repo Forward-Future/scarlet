@@ -1,5 +1,5 @@
 import { resolveLutFile } from "@scarlet/render";
-import { addedTodoMarkers, boundedRippleOps, classifyEdits, cutAnchorOn, cutScope, driftOp, editMarkerIds, reviewItemPath, rippleDrift, selectedRange, selectionPlacements, todoRowLabel, unlistedTodoMarkers, type ProposeChangeRequest, type User } from "@scarlet/shared";
+import { addedTodoMarkers, afterRemoval, boundedRippleOps, changeEdits, classifyEdits, cutAnchorOn, cutScope, driftOp, editMarkerIds, markedStretches, namesOnFrames, onLimits, reviewItemPath, rippleDrift, selectedRange, selectionPlacements, todoRowLabel, unlistedTodoMarkers, type ProposeChangeRequest, type User } from "@scarlet/shared";
 import {
   applyOpInPlace,
   applyOps,
@@ -20,6 +20,7 @@ import {
   OpError,
   pictureSyncOnly,
   snapRangeToCutJoins,
+  stopAtCutJoins,
   timelineCutJoins,
   timelineDuration,
   WritableTimeline,
@@ -36,7 +37,9 @@ import { errorMessage, round3 } from "../../util.js";
 import { authorName, logActivity, quote } from "../activity.js";
 import { notify } from "../notify.js";
 import { removalOutsideSelection, rippleOutsideSelection } from "../selectedRemoval.js";
-import { guardReviewRepair, requestedByEditor } from "../reviewRepair.js";
+import { guardReviewRepair, library, requestedByEditor } from "../reviewRepair.js";
+import { markedPictures } from "../repairReach.js";
+import { lutName, nameLuts } from "../luts.js";
 import { editsDialogue, FINISHED_TASK } from "../tasks.js";
 import { branchHead, ensureBranchHead, resolveBranchHeader } from "../branches.js";
 import { resolveTimeline, storeValidatedVersion } from "../timeline.js";
@@ -96,7 +99,7 @@ function assertLutsExist(ctx: Ctx, projectId: string, next: Timeline, base: Time
   const lutRoots = ctx.paths.lutRoots;
   const inheritedBroken = new Set<string>();
   for (const lut of enabledLutEffects(base)) {
-    if (lut.file && !resolveLutFile(lut.file, mediaRoot, lutRoots)) inheritedBroken.add(lut.file);
+    if (lut.file && !resolveLutFile(lut.file, mediaRoot, lutRoots)) inheritedBroken.add(lut.file).add(lutName(ctx, projectId, lut.file));
   }
   for (const lut of nextLuts) {
     if (lut.interp !== undefined) {
@@ -116,17 +119,20 @@ function assertLutsExist(ctx: Ctx, projectId: string, next: Timeline, base: Time
   }
 }
 
-function assertMediaExists(ctx: Ctx, timeline: Timeline) {
+function assertMediaExists(ctx: Ctx, timeline: Timeline, base: Timeline) {
   const clips = new Map<string, string>();
   for (const track of timeline.tracks) for (const clip of track.clips) {
     if (clip.kind === "media" && !clips.has(clip.mediaId)) clips.set(clip.mediaId, clip.id);
   }
   if (!clips.size) return;
-  const missing = ctx.db.prepare(`SELECT src.value AS id FROM json_each(?) src WHERE NOT EXISTS
-    (SELECT 1 FROM media WHERE id = src.value AND project_id = ?) ORDER BY src.key LIMIT 1`)
-    .get(JSON.stringify([...clips.keys()]), timeline.projectId) as { id: string } | undefined;
+  const gone = ctx.db.prepare(`SELECT src.value AS id, m.removed_at AS removed FROM json_each(?) src
+    LEFT JOIN media m ON m.id = src.value AND m.project_id = ? WHERE m.id IS NULL OR m.removed_at IS NOT NULL ORDER BY src.key`)
+    .all(JSON.stringify([...clips.keys()]), timeline.projectId) as { id: string; removed: string | null }[];
+  // A video that already plays a removed file can still be edited.
+  const missing = gone.find(m => !m.removed || !base.tracks.some(t => t.clips.some(c => c.kind === "media" && c.mediaId === m.id)));
   if (missing) {
     const clipId = clips.get(missing.id)!;
+    if (missing.removed) throw badRequest("media_removed", "This file was removed. Restore it in Media to use it again.", { clipId, mediaId: missing.id });
     throw badRequest("unknown_media", `clip ${clipId} references unknown media ${missing.id}`, { clipId, mediaId: missing.id });
   }
 }
@@ -137,7 +143,9 @@ export function proposeChange(ctx: Ctx, user: User, projectId: string, body: Pro
     checkAttempt?.();
     requireUnscopedEdit(ctx, body.taskId ? ctx.repos.tasks.get(body.taskId) : undefined);
     const withdrawn = withdrawable(ctx, projectId, body);
-    const aligned = opsOnWholeFrames(ctx, projectId, body);
+    const placed = opsOnWholeFrames(ctx, projectId, body);
+    const aligned = placed !== body && placed.ops && body.ops && body.timelineEdits
+      ? { ...placed, timelineEdits: namesOnFrames(body.timelineEdits, body.ops, placed.ops) } : placed;
     const result = persistProposal(ctx, user, projectId, aligned);
     for (const earlier of withdrawn) putAway(ctx, earlier, WITHDRAWN, result.change.id);
     // Inside a selected passage the engine places each removal itself, so the agent is told each one it moved.
@@ -251,26 +259,29 @@ function opsOnWholeFrames(ctx: Ctx, projectId: string, body: ProposeChangeReques
   // Each removal is written on the edit the earlier ones leave as asked. One that went onto frames took out a little
   // less, so a later one moves by that before it goes onto frames, or it lands early on the footage (rippleDrift).
   const drift = rippleDrift();
+  // The marked stretch as the removals so far leave it. The request tells it to the hundredth, so a removal of it in a
+  // save that does more than cut has edges a few milliseconds off it too. persistProposal refuses one it can't find.
+  let marks: TimeRange[] = [];
+  const removes = body.ops.some(op => op.op === "rippleDelete");
+  if (task && selectedRange(task.context) && removes) {
+    const from = resolveTimeline(ctx, project, version);
+    try { marks = markedStretches(from, cutAnchorOn(task.context, from, anchorOriginal(ctx, project, task.context, from))); } catch { /* as above */ }
+  }
   return { ...body, ops: body.ops.map((op, i) => {
     if (op.op === "rippleDelete" && typeof op.start === "number" && typeof op.end === "number") {
       duration ??= timelineDuration(cur ?? resolveTimeline(ctx, project, version));
-      const placed = drift.place(op);
-      const met = cur && placed.end > placed.start && !selectedRange(task?.context)
-        ? snapRangeToCutJoins(placed, timelineCutJoins(cur), sliver, { min: 0, max: Math.min(duration, timelineDuration(cur)) })
-        : { range: placed, snapped: [] };
-      const aligned = selectedRange(task?.context) ? frameAlignedRemoval(met.range, fps, met.range) : frameAligned(met.range, fps);
-      const startSnapped = met.snapped.some(s => s.side === "start");
-      const endSnapped = met.snapped.some(s => s.side === "end");
-      const removed = {
-        start: startSnapped ? onFrame(met.range.start, fps) : aligned.start,
-        end: met.range.end >= duration - 1e-6 ? met.range.end : (endSnapped ? onFrame(met.range.end, fps) : aligned.end),
-      };
+      const placed = marks.reduce(onLimits, drift.place(op)), joins = cur ? timelineCutJoins(cur) : [];
+      const met = cur && placed.end > placed.start
+        ? snapRangeToCutJoins(placed, joins, sliver, { min: 0, max: Math.min(duration, timelineDuration(cur)) }).range : placed;
+      const aligned = stopAtCutJoins(met, selectedRange(task?.context) ? frameAlignedRemoval(met, fps, met) : frameAligned(met, fps), joins, fps);
+      const removed = { start: aligned.start, end: met.end >= duration - 1e-6 ? met.end : aligned.end };
       const nextOp = { ...op, ...removed };
       if (cur && i + 1 < count) {
         try { cur = applyOpInPlace(cur, nextOp); } catch { cur = undefined; }
       }
       if (!op.trackIds) {
         drift.removed(op, removed);
+        marks = marks.map(m => afterRemoval(m, removed));
         const cut = Math.max(0, Math.min(duration, removed.end) - Math.min(duration, removed.start));
         duration = Math.max(0, duration - cut);
       }
@@ -293,11 +304,15 @@ function opsOnWholeFrames(ctx: Ctx, projectId: string, body: ProposeChangeReques
     // independently shifts the overlap away from audioFadeIn/audioFadeOut and throws sound slightly out of sync.
     const hasAudioFade = (o: Record<string, unknown>) =>
       (typeof o.audioFadeIn === "number" && o.audioFadeIn > 0) || (typeof o.audioFadeOut === "number" && o.audioFadeOut > 0);
-    if (op.op === "addClip" && op.clip && typeof op.clip === "object") {
-      const clip = op.clip as Record<string, unknown>;
+    const addedClip = <T extends object>(added: T): T => {
+      const clip = added as Record<string, unknown>;
       if (typeof clip.id === "string" && typeof clip.mediaId === "string") addedClipMedia.set(clip.id, clip.mediaId);
-      return hasAudioFade(clip) ? op : { ...op, clip: snapClipTimes(op.clip, clip.mediaId) };
-    }
+      return hasAudioFade(clip) ? added : snapClipTimes(added, clip.mediaId);
+    };
+    if (op.op === "addClip" && op.clip && typeof op.clip === "object") return { ...op, clip: addedClip(op.clip) };
+    // The clips a new track comes with go where the same clips added to it would. Without a removal in the save they
+    // are Scarlet's own, such as captions on their words or a camera's angle, which are placed exactly.
+    if (op.op === "addTrack" && removes) return { ...op, track: { ...op.track, clips: op.track.clips.map(addedClip) } };
     if (op.op === "updateClip" && op.patch && typeof op.patch === "object") {
       const patch = op.patch as Record<string, unknown>;
       if (hasAudioFade(patch)) return op;
@@ -327,6 +342,8 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
   const fromVersion = body.fromVersion ?? project.head;
   const base = resolveTimeline(ctx, project, fromVersion);
   if (body.framingReads?.length) checkFramingReads(ctx, project, base, body.framingReads);
+  // The model is given a style's files by their full path, which nothing but this library can follow.
+  body = { ...body, ops: nameLuts(ctx, projectId, body.ops), timeline: nameLuts(ctx, projectId, body.timeline) };
   if (!fold && !cutReasons) body = fillTodo(ctx, sourceTask, body, base);
   let next: Timeline;
 
@@ -342,15 +359,18 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
   } else {
     throw badRequest("missing_change", "provide `ops` or `timeline`");
   }
-  if (sourceTask?.context.reviewRepair) guardReviewRepair(ctx, sourceTask, base, next, body.ops);
-  assertMediaExists(ctx, next);
+  // The guard is for what the repairing model changes. A To do Scarlet leaves the editor (`fold`) changes nothing that plays.
+  if (sourceTask?.context.reviewRepair && !(fold && body.ops?.every(op => op.op === "addMarker"))) guardReviewRepair(ctx, sourceTask, base, next, body.ops);
+  assertMediaExists(ctx, next, base);
   assertLutsExist(ctx, project.id, next, base);
   if (!cutReasons && !fold && !body.range && sourceTask && selectedRange(sourceTask.context) && base.tracks.some(t => t.clips.length)) {
     const anchor = sourceTask.context;
     const original = anchorOriginal(ctx, project, anchor, base);
     try {
       const allowed = selectionPlacements(base, cutAnchorOn(anchor, base, original));
-      const outside = (body.ops && rippleOutsideSelection(base, body.ops, allowed)) ?? removalOutsideSelection(base, next, allowed);
+      // Marking part of a graphic asks about the graphic: half of it left beside its replacement shows two (2026-12-14).
+      const outside = (body.ops && rippleOutsideSelection(base, body.ops, allowed))
+        ?? removalOutsideSelection(base, next, allowed, markedPictures(base, allowed, library(ctx, project.id), project.settings.fps));
       if (outside) throw new Error(`The proposal removes footage at ${outside.start.toFixed(3)}–${outside.end.toFixed(3)} s outside the selected passage.`);
     } catch (error) {
       throw badRequest("cut_scope", errorMessage(error));
@@ -523,10 +543,14 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
       previous.cutReasons?.length ?? previous.ranges.length) : undefined;
     const count = previous && baseCount !== undefined ? baseCount + unlistedTodoMarkers(previous).length : baseCount;
     const key = JSON.stringify([replaces.changeId, replaces.spot]);
+    // The list goes on numbering past those: the footage a first cut left out, and the cuts a save of the whole video
+    // named nothing for.
+    const listed = (change: Change) => replaces.spot < (count ?? 0) || changeEdits(change, version => ctx.repos.versions.get(projectId, version)?.timeline,
+      project.settings.fps, id => ctx.repos.changes.get(id)).some(edit => edit.spot === replaces.spot);
     // Any approved edit in the same project can be revised by a later request (for example a follow-up in the chat
     // updating earlier B-roll To-dos or graphics); the replaced edit leaves its earlier request's list once applied.
     if (!previous || previous.projectId !== projectId || previous.state !== "approved" ||
-        replaces.spot >= (count ?? 0) || replacements.has(key)) {
+        !listed(previous) || replacements.has(key)) {
       throw badRequest("invalid_replacement", "Choose an individual approved edit in this project to revise.");
     }
     replacements.add(key);

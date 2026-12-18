@@ -1,4 +1,4 @@
-import { OpenBackup } from "./projects/ProjectBackup";
+import { useOpenBackup } from "./projects/ProjectBackup";
 import { requireVideoTools } from "../lib/videoTools";
 import { useDeviceList, useFileSends, useProjectMoves } from "../lib/linkedDevices";
 import { peerStatus } from "../lib/deviceScope";
@@ -14,9 +14,10 @@ import type { DeviceIdentity, FileSend, ProjectMove } from "@scarlet/shared";
 import { clientForDevice, errorMessage, IS_MOCK } from "../lib/client";
 import { isDesktop } from "../lib/desktop";
 import { recordOnboarding } from "../lib/onboarding";
-import { emptyFolderMessage, expandDroppedPaths } from "../lib/expandMediaPaths";
+import { expandDroppedPaths, folderMessage } from "../lib/expandMediaPaths";
 import { plural, relTime } from "../lib/format";
 import { isEditableTarget } from "../lib/hotkeys";
+import { pressesLetter } from "../lib/keyLayout";
 import { useProjectStore } from "../stores/project";
 import { hasPendingKeptEdits, whenKeptEditsSent } from "../lib/keptEdits";
 import { readChoice, rememberChoice } from "../lib/localChoice";
@@ -113,7 +114,7 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
       if (busy || e.defaultPrevented || e.altKey || e.shiftKey ||
         document.querySelector('dialog[open], [role="dialog"], [role="menu"], [data-shortcut-overlay]')) return;
       if (isEditableTarget(e.target) && !(e.target instanceof HTMLInputElement && e.target.type === "checkbox")) return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") {
+      if ((e.metaKey || e.ctrlKey) && pressesLetter(e, "A")) {
         e.preventDefault();
         selectVisible(true);
       } else if (e.key === "Escape" && count) {
@@ -241,7 +242,7 @@ export function ProjectsPage() {
       if (state !== "moving" && !listed.has(key)) setTrashMove(key);
     }
   }, [catalog, trashMoves]);
-  const refresh=useCallback(()=>{void useProjectStore.getState().loadList();refreshDevices();},[refreshDevices]);
+  const refresh=useCallback(()=>{void useProjectStore.getState().libraryChanged();refreshDevices();},[refreshDevices]);
   // Every computer that answers has its own Trash, holding the projects that lived on it.
   const trashComputers = useMemo<DeviceIdentity[]>(() => hasMultipleDevices
     ? peerDevices.filter(p => peerStatus(p) === "online").map(({ id, name, kind }) => ({ id, name, kind })) : [],
@@ -257,7 +258,7 @@ export function ProjectsPage() {
     // The first load doesn't wait for the window to show: a library opened behind another window is there when looked at.
     void loadList();
     // If the editor just clicked Keep/Unkeep before returning here, refresh once that write lands on the engine.
-    if (hasPendingKeptEdits()) void whenKeptEditsSent().then(() => { if (live) void loadList(); });
+    if (hasPendingKeptEdits()) void whenKeptEditsSent().then(() => { if (live) void useProjectStore.getState().libraryChanged(); });
     // The library can stay open while a background edit finishes.
     const timer = window.setInterval(refresh, 10_000);
     document.addEventListener("visibilitychange", refresh);
@@ -288,6 +289,7 @@ export function ProjectsPage() {
   const fromTab = useLocation().state?.newProject === true;
   const [createDialog, setCreateDialog] = useState<{ sources: string[]; fileFolders?: Record<string, string>; error?: string } | null>(fromTab ? { sources: [] } : null);
   const [dropError, setDropError] = useState("");
+  const backup = useOpenBackup();
   const { notice, local } = useImportTranscription();
   // Where the grid puts what the list has in its heading row: the box that selects every project beside the layout
   // switch, and what is selected over the title.
@@ -301,8 +303,8 @@ export function ProjectsPage() {
   const beginPaths = async (paths: string[]) => {
     setDropError("");
     try {
-      const { files, emptyFolders, fileFolders } = await expandDroppedPaths(paths);
-      const noticeError = emptyFolderMessage(emptyFolders);
+      const { files, emptyFolders, limitedFolders, fileFolders } = await expandDroppedPaths(paths);
+      const noticeError = folderMessage({ emptyFolders, limitedFolders });
       if (files.length) setCreateDialog({ sources: files, fileFolders, ...(noticeError && { error: noticeError }) });
       else if (noticeError) setDropError(noticeError);
     } catch (e) {
@@ -411,7 +413,7 @@ export function ProjectsPage() {
                   <Icon name="trash" size={15} />
                   {trash.items.length > 0 && <span className="library-trash-badge" aria-hidden="true">{trash.items.length > 99 ? "99+" : trash.items.length}</span>}
                 </button>}
-                {!signIn && !empty && <><OpenBackup compact />{newProject}</>}
+                {!signIn && !empty && <>{backup.button(true)}{newProject}</>}
                 <WindowActions />
               </div>
             </header>
@@ -469,7 +471,7 @@ export function ProjectsPage() {
                 {keys && <p className="first-signed-in">{keys}
                   {needsSignIn && <> · <button type="button" className="first-edit-link" onClick={() => askSignIn("first")}>Sign in</button> to use a subscription</>}</p>}
                 {needsSignIn && !keys && !hasModel && <p className="first-signed-in"><button type="button" className="first-edit-link" onClick={() => askSignIn("first")}>Sign in</button> to edit with Claude, ChatGPT or Google</p>}
-                <div className="first-edit-actions">{newProject}<OpenBackup compact={false} />{!ffmpegMissing && sampleProject}</div>
+                <div className="first-edit-actions">{newProject}{backup.button(false)}{!ffmpegMissing && sampleProject}</div>
                 {sampleError && <InlineError>{sampleError}</InlineError>}
               </section>
             ) : (
@@ -484,6 +486,7 @@ export function ProjectsPage() {
       {createDialog && (
         <NewProjectModal homes={homes} here={here} connecting={connecting} initialFiles={createDialog.sources} initialFolders={createDialog.fileFolders} initialError={createDialog.error} empty={empty} notice={notice} local={local} onClose={() => fromTab ? navigate(-1) : setCreateDialog(null)} />
       )}
+      {backup.dialog}
     </div>
   );
 }

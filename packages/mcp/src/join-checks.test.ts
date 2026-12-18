@@ -100,3 +100,70 @@ it("respects a tighter maxChars budget by shedding prose fields on unchanged joi
   expect(parsed.joins[1]).not.toHaveProperty("removes");
   expect(parsed.evidenceLeftOut).toEqual(expect.arrayContaining([1, 2]));
 });
+
+it("keeps to the limit when no join could be heard back, saying why once with the cuts it is about", async () => {
+  const checks = new JoinChecks(9_000);
+  const why = "m1: Transcription isn't available. The speech model stopped.";
+  const other = "m2: This recording has no sound to read.";
+  const cut = (i: number) => ({ start: i * 5 + .317, end: i * 5 + .983 });
+  const result = await checks.collect("unread", "v1", 100, async publish => {
+    for (let i = 0; i < 100; i++) publish(i, { originalRange: cut(i), status: "unchanged", ...cut(i), reason: "The recording is quiet at both boundaries.",
+      audio: [{ edge: "start", levels: "-60 -61 | -60" }], unreadJoinAudio: i === 7 ? [why, other] : [why] });
+  }, 5);
+  const said = (result.content[0] as { text: string }).text;
+  expect(said.length).toBeLessThanOrEqual(9_000);
+  const { joins, unreadJoinAudio } = JSON.parse(said);
+  expect(joins).toEqual(Array.from({ length: 100 }, (_, i) => expect.objectContaining({ status: "unchanged", ...cut(i) })));
+  expect(unreadJoinAudio).toEqual([{ reason: why, cuts: Array.from({ length: 100 }, (_, i) => i) }, { reason: other, cuts: [7] }]);
+  // A list that fits says it on each join, as it always did.
+  const few = await checks.collect("few", "v1", 2, async publish => {
+    for (let i = 0; i < 2; i++) publish(i, { status: "unchanged", ...cut(i), unreadJoinAudio: [why] });
+  }, 5);
+  expect(body(few)).toEqual({ version: "v1", joins: [0, 1].map(i => ({ status: "unchanged", ...cut(i), unreadJoinAudio: [why] })) });
+});
+
+it.each([50, 100])("keeps to the limit with every join when %i cuts each failed to be heard back for reasons of their own, and counts the reasons it leaves out", async count => {
+  const checks = new JoinChecks(9_000);
+  const cut = (i: number) => ({ start: i * 5 + .317, end: i * 5 + .983 });
+  // A speech run that leaves nothing behind names its own temporary file.
+  const why = (i: number) => [1, 2].map(side => `m1: ENOENT: no such file or directory, open '/tmp/speech/reading_${1000 + i}_${side}.json'`);
+  const read = (from: number) => checks.collect(`from ${from}`, "v1", count - from, async publish => {
+    for (let i = from; i < count; i++) publish(i - from, { originalRange: cut(i), status: "unchanged", ...cut(i), reason: "The recording is quiet at both boundaries.", unreadJoinAudio: why(i) });
+  }, 5);
+  const said = ((await read(0)).content[0] as { text: string }).text;
+  expect(said.length).toBeLessThanOrEqual(9_000);
+  const { joins, unreadJoinAudio, unreadJoinAudioLeftOut, evidenceLeftOut } = JSON.parse(said);
+  expect(joins).toEqual(Array.from({ length: count }, (_, i) => expect.objectContaining({ status: "unchanged", ...cut(i) })));
+  // The first reasons say what went wrong. The others are counted, and their cuts named, to be checked again.
+  const all = Array.from({ length: count }, (_, i) => why(i).map(reason => ({ reason, cuts: [i] }))).flat();
+  expect(unreadJoinAudio.length).toBeGreaterThan(1);
+  expect(unreadJoinAudio).toEqual(all.slice(0, unreadJoinAudio.length));
+  expect(unreadJoinAudioLeftOut).toBe(all.length - unreadJoinAudio.length);
+  expect(evidenceLeftOut).toEqual(expect.arrayContaining(all.slice(unreadJoinAudio.length).map(({ cuts }) => cuts[0])));
+  expect(body(await read(count - 2)).joins).toMatchObject([{ unreadJoinAudio: why(count - 2) }, { unreadJoinAudio: why(count - 1) }]);
+});
+
+it("keeps to the limit when every join has something to say", async () => {
+  const checks = new JoinChecks(9_000);
+  const cut = (i: number) => ({ start: i * 5 + .317, end: i * 5 + .983 });
+  const reason = "The start is in sound at -18 dBFS with no quiet or low point within 0.75 s.";
+  const error = "This range is not a nonempty range inside version v1 (0–500.00 s).";
+  const collect = async (key: string, reading: (i: number) => Record<string, unknown>) => {
+    const result = await checks.collect(key, "v1", 100, async publish => { for (let i = 0; i < 100; i++) publish(i, reading(i)); }, 5);
+    const text = (result.content[0] as { text: string }).text;
+    expect(text.length).toBeLessThanOrEqual(9_000);
+    return JSON.parse(text) as { joins: Array<Record<string, unknown>>; evidenceLeftOut: number[] };
+  };
+  const loud = await collect("loud", i => i % 20 ? { originalRange: cut(i), status: "review", ...cut(i), reason, inSound: ["start"], repeatAtJoin: { text: "and then" } } : { error });
+  expect(loud.joins).toHaveLength(100);
+  loud.joins.forEach((join, i) => expect(join).toMatchObject(i % 20 ? { status: "review", ...cut(i) } : { error }));
+  // The first ones keep what was measured. Each that lost some is named.
+  expect(loud.joins[1]).toMatchObject({ reason, inSound: ["start"], repeatAtJoin: { text: "and then" } });
+  expect(loud.joins[99]).toEqual({ status: "review", ...cut(99) });
+  expect(loud.evidenceLeftOut).toEqual(loud.joins.flatMap((join, i) => join.error || join.originalRange ? [] : [i]));
+  // Ranges that can't be checked have nothing but the reason: the list stops where they no longer fit, and names the rest.
+  const refused = await collect("refused", i => ({ error: `cuts[${i}]: ${error} ${error}` }));
+  expect(refused.joins.length).toBeGreaterThan(40);
+  expect(refused.joins.at(-1)).toEqual({ error: `cuts[${refused.joins.length - 1}]: ${error} ${error}` });
+  expect(refused.evidenceLeftOut).toEqual(Array.from({ length: 100 - refused.joins.length }, (_, k) => refused.joins.length + k));
+});

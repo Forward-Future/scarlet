@@ -23,6 +23,7 @@ export function useThreadTimeline(projectId: string, head: string | null, thread
   const listKey = useThreadEditKey(projectId, head, thread);
   const [result, setResult] = useState<{ key: string; edits?: ThreadEdit[]; rejected?: ThreadEdit[]; keptCalls?: KeptCallRanges; error?: string }>();
   const [attempt, setAttempt] = useState(0);
+  const early = useRef(false);
   // `single`: one edit of a moment, picked from under its row, and not the moment it is in.
   // `leaving`: the editor rejected it a moment ago. It stays on its card as it was while it leaves the timeline.
   // `paused`: opened while advancing after a revision submitted while paused — seek to it without auto-playing.
@@ -36,11 +37,14 @@ export function useThreadTimeline(projectId: string, head: string | null, thread
     let live = true;
     requestThreadEdits(key, projectId, thread.id, comparison).then(({ edits, version, keptCalls }) => {
       if (!live) return;
+      // An answer can outrun the news of the version it is for. The list on screen stays, and is read again with the news.
+      early.current = version !== head && version !== useProjectStore.getState().current?.project.head;
+      if (early.current) return;
       // While the video plays, the working cut on screen holds (`useShownCut`) and the engine answers for the newer one
       // waiting behind it, as when another request of this thread saves an edit. The list on screen stays, with the
       // open edit's card and its listen, until playback stops and the newer working cut comes up and is read. The open
       // edit's own revision is the exception: its card comes back on the new version as it lands.
-      if (version !== head && version === useProjectStore.getState().current?.project.head) {
+      if (version !== head) {
         const open = shownLast.current?.owner === owner ? shownLast.current.edit : undefined;
         const now = open && edits.find(e => !e.rejected && matchesEdit(e, open));
         if (open && now && (now.changeId !== open.changeId || now.spot !== open.spot)) takeUpLatest();
@@ -48,11 +52,16 @@ export function useThreadTimeline(projectId: string, head: string | null, thread
       }
       // An edit the editor rejected is no longer in the video: it has no dot, no number and no place among the edits to
       // step through. Its row in the chat's list still opens it, to show where it was.
-      setResult(version === head ? timelineList(key, edits, keptCalls)
-        : { key, error: "The project timeline has changed. Refresh the edit markers." });
+      setResult(timelineList(key, edits, keptCalls));
     }, error => { if (live) setResult({ key, error: errorMessage(error) }); });
     return () => { live = false; };
   }, [key, attempt]);
+  const latest = useProjectStore(s => s.current?.project.head);
+  useEffect(() => {
+    if (!early.current) return;
+    early.current = false;
+    setAttempt(n => n + 1);
+  }, [latest]);
   const current = key === result?.key ? result : undefined;
   // While the markers load again for a new working cut, the list that was showing stays: an open edit's card doesn't
   // blink out and come back, and its listen isn't played again. A list that failed to load shows nothing.
@@ -128,6 +137,8 @@ export function useThreadTimeline(projectId: string, head: string | null, thread
     moments, selectedMoment, single, threadId: thread?.id, request: picked?.request ?? 0, paused: !!picked?.paused,
     /** The edits are placed on the working cut that's showing, not the list of the one before it. */
     located: !!current?.edits,
+    /** What the editor opened is still what they picked, also while it has no card: its list can't be read, or lost it. */
+    picked: picked?.owner === owner,
     error: current?.error, loading: !!head && !!thread && !current,
     checkIndex: picked?.checkIndex,
     chooseCheck: (checkIndex: number) => setPicked(prev => prev && { ...prev, checkIndex, request: prev.request + 1, paused: false }),

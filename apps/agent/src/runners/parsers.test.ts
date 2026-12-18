@@ -9,6 +9,7 @@ import { acpMcpServer, buildGeminiCommand, geminiDir, isScarletMcpPermission, na
 import { quoteForCmd, spawnLines, spawnSpec } from "./spawn.js";
 import { briefInput, isQuestionTool, prettyToolName, workspaceEnv, type RunnerEvent } from "./types.js";
 import { holdQuestion, settleQuestion, type QuestionCallState } from "./questionCalls.js";
+import { EDITING_TOOL_GROUPS } from "@scarlet/shared";
 
 function feed<S>(lines: string[], st: S, parse: (l: string, s: S) => RunnerEvent[]): RunnerEvent[] {
   const out: RunnerEvent[] = [];
@@ -339,12 +340,13 @@ describe("codex exec --json parser", () => {
     const st = newCodexState();
     const drop = "stream disconnected before completion: websocket closed by server before response.completed";
     const evs = feed([
+      '{"type":"error","message":"Reconnecting... waiting for network (Connection failed: error sending request)"}',
       `{"type":"error","message":"Reconnecting... 2/5 (${drop})"}`,
       `{"type":"item.completed","item":{"id":"w","type":"error","message":"Falling back from WebSockets to HTTPS transport. ${drop}"}}`,
       '{"type":"item.completed","item":{"id":"m","type":"agent_message","text":"Saved all 119 recommendations."}}',
       '{"type":"turn.completed","usage":{}}',
     ], st, parseCodexLine);
-    expect(evs.map((e) => e.type)).toEqual(["log", "log", "log", "result"]);
+    expect(evs.map((e) => e.type)).toEqual(["log", "log", "log", "log", "result"]);
     expect(st.failed).toBeUndefined();
     expect(st.retryNotice).toContain("Reconnecting... 2/5");
     expect(st.turnCompleted).toBe(true);
@@ -418,6 +420,18 @@ describe("codex exec --json parser", () => {
       expect(cmd.args).not.toContain("danger-full-access");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+  // One program under the name of every tool it manages: started as itself, it doesn't know which to run.
+  it.skipIf(process.platform !== "darwin")("starts a Codex from mise or Volta by its own name", () => {
+    const dir = mkdtempSync(join(tmpdir(), "scarlet-codex-"));
+    try {
+      const link = join(dir, "codex");
+      writeFileSync(join(dir, "volta-shim"), "fixture");
+      symlinkSync("volta-shim", link);
+      const cmd = buildCodexCommand({ instruction: "x", systemPrompt: "SYS", mcp, cwd: "/w" }, link, "/w/.scarlet");
+      expect(cmd.file).toBe(link);
+      expect(cmd.args).toContain('permissions.scarlet.filesystem={":root"="deny",":minimal"="read",":workspace_roots"={"."="write"}}');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
   it("builds -c overrides as valid TOML", () => {
     expect(tomlString('a"b\\c')).toBe('"a\\"b\\\\c"');
     const cmd = buildCodexCommand({ instruction: "Cut it", systemPrompt: "SYS", mcp, cwd: "C:\\work\\t1", model: "gpt-5-codex" }, "codex.cmd", "C:\\work\\t1\\.scarlet");
@@ -476,6 +490,44 @@ describe("gemini ACP parser", () => {
     expect(st.questionPosted).toBe(true);
     expect(st.shouldStop).toBe(true);
     expect(st.lastMessage).toBe("Reading the transcript.");
+  });
+
+  it("reads a call through agy's own dispatcher as the Scarlet tool it calls, and finds a question asked through it", () => {
+    const through = (ToolName: string, Arguments: unknown, ServerName = "scarlet") => ({ ServerName, ToolName, Arguments });
+    const call = (toolCallId: string, rawInput?: unknown) => upd({ sessionUpdate: "tool_call", toolCallId, name: "call_mcp_tool", kind: "execute", rawInput });
+    const ended = (toolCallId: string, end: object) => upd({ sessionUpdate: "tool_call_update", toolCallId, ...end });
+    const st = newGeminiState();
+    const evs = feed([
+      call("c1", through("transcript_get", { mediaId: "m1" })),
+      ended("c1", { status: "failed", rawOutput: { error: "no such media" } }),
+      call("c2", through("tool_call", { name: "mix_list", arguments: { versionId: "v1" } })),
+      // The MCP server refuses a question asked through its own tool_call, so that one was never asked.
+      call("c3", through("tool_call", { name: "task_question", arguments: { text: "Which take?" } })),
+      ended("c3", { status: "completed", rawOutput: { isError: true } }),
+      call("c4", through("search", { q: "x" }, "other")),
+    ], st, parseGeminiLine);
+    expect(evs.map((e) => [e.type, e.text])).toEqual([
+      ["tool", 'scarlet.transcript_get {"mediaId":"m1"}'],
+      ["error", 'scarlet.transcript_get failed: {"error":"no such media"}'],
+      ["tool", 'scarlet.mix_list {"versionId":"v1"}'],
+      ["tool", 'scarlet.tool_call {"name":"task_question","arguments":{"text":"Which take?"}}'],
+      ["tool", 'call_mcp_tool {"ServerName":"other","ToolName":"search","Arguments":{"q":"x"}}'],
+    ]);
+    expect(evs[0]!.data).toEqual({ tool: "scarlet.transcript_get", input: { mediaId: "m1" }, toolId: "c1" });
+    expect(st).toMatchObject({ questionPosted: false, shouldStop: false });
+    expect(st.question).toBeUndefined();
+
+    const ask = through("task_question", { text: "9:16 or 16:9?" });
+    for (const lines of [
+      [call("q1", ask), ended("q1", { status: "completed", rawOutput: "Question posted" })],
+      // The words can come with an update, on a call sent without them, still in the dispatcher's wrapper.
+      [call("q1"), ended("q1", { status: "in_progress", rawInput: ask }), ended("q1", { status: "completed", rawOutput: "Question posted" })],
+      [call("q1", through("task_question", {})), ended("q1", { status: "completed", rawInput: ask, rawOutput: "Question posted" })],
+    ]) {
+      const asked = newGeminiState();
+      expect(feed(lines, asked, parseGeminiLine).at(-1)).toEqual({ type: "question", text: "9:16 or 16:9?", data: { tool: "scarlet.task_question", toolId: "q1" } });
+      expect(asked).toMatchObject({ question: "9:16 or 16:9?", questionPosted: true, shouldStop: true });
+    }
   });
 
   it("trims flushed assistant messages and keeps the latest one as lastMessage", () => {
@@ -537,6 +589,17 @@ describe("gemini ACP parser", () => {
       { args: { ...input, ServerName: "other" } }, { name: undefined, title: "call_mcp_tool" }]) {
       expect(isScarletMcpPermission({ toolCall: { ...call, ...change } })).toBe(false);
     }
+  });
+
+  it("knows every tool Scarlet offers, in every kind of session, and no other", () => {
+    const allowed = (ToolName: string) => {
+      const input = { ServerName: "scarlet", ToolName, Arguments: {} };
+      return isScarletMcpPermission({ toolCall: { name: "call_mcp_tool", kind: "execute", rawInput: input, args: input } });
+    };
+    // The MCP server adds tool_help and tool_call for a run with brief tools.
+    const offered = [...EDITING_TOOL_GROUPS.flatMap(group => [...group.tools] as string[]), "tool_help", "tool_call"];
+    expect(offered.filter(name => !allowed(name))).toEqual([]);
+    expect(["learn_session_delete", "run_command", "task_question/extra"].filter(allowed)).toEqual([]);
   });
 
   it("enforces Scarlet MCP-only permissions and builds the agy acp command", () => {
@@ -982,7 +1045,7 @@ it("lets a CLI that keeps talking run past the stall window, and stops one that 
   const quiet = await run("console.log('started');setTimeout(()=>{},30000)");
   expect(quiet).toMatchObject({ timedOut: true, stalled: true });
   expect(Date.now() - started).toBeLessThan(10_000);
-}, 30_000);
+});
 
 it("cancels the whole CLI process tree", async () => {
   const controller = new AbortController();
@@ -1016,7 +1079,7 @@ it("cancels the whole CLI process tree", async () => {
   } finally {
     clearTimeout(deadline);
   }
-}, 8000);
+});
 
 describe("resolveMcpCliPath", () => {
   it("finds packages/mcp/dist/cli.js through the ESM-only exports map", async () => {

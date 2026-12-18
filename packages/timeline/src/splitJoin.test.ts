@@ -149,6 +149,37 @@ describe("a splitJoin step in a proposal", () => {
     expect(expandSplitJoins(before, media, FPS, plain)).toEqual({ ops: plain, joins: [] });
   });
 
+  const plays = (tl: Timeline) => tl.tracks.map(t => t.clips.map(({ id: _id, ...clip }) => clip));
+  it.each<[string, TimelineOp[], number]>([
+    ["a removal", [{ op: "rippleDelete", start: 1, end: 2 }], 3],
+    ["two removals, last to first", [{ op: "rippleDelete", start: 2.4, end: 3 }, { op: "rippleDelete", start: 1, end: 1.4 }], 3],
+    ["two removals, first to last", [{ op: "rippleDelete", start: 1, end: 1.4 }, { op: "rippleDelete", start: 2, end: 2.6 }], 3],
+    ["a gap", [{ op: "rippleInsertGap", at: 1, duration: 1 }], 5],
+    ["a split that gives its new clip no id", [{ op: "splitClip", clipId: "ask", at: 1 }], 4],
+  ])("leads out of the last piece of a shot that %s in the same save divided", (_, steps, at) => {
+    const before = conversation(), alone = applyOps(before, steps);
+    const { ops, joins } = expandSplitJoins(before, media, FPS, [...steps, step("ask", "answer", { leads: 0.24 })]);
+    expect(joins[0]).toMatchObject({ rightClipId: "answer", shift: -0.24 });
+    close(joins[0]!.at, at);
+    expect(plays(applyOps(before, ops))).toEqual(plays(applyOps(alone, splitJoinOps(alone, media, FPS, [{ at, shift: -0.24 }]).ops)));
+  });
+
+  it("moves sound that already plays apart from a picture an earlier step divided, and names that shot as it was to refuse another", () => {
+    const before = applyOps(conversation(), splitJoinOps(conversation(), media, FPS, [{ at: 4, shift: -0.24 }]).ops);
+    const ripple: TimelineOp = { op: "rippleDelete", start: 1, end: 2 }, alone = applyOps(before, [ripple]);
+    const { ops } = expandSplitJoins(before, media, FPS, [ripple, step("ask", "answer", { trails: 0.4 })]);
+    expect(plays(applyOps(before, ops))).toEqual(plays(applyOps(alone, splitJoinOps(alone, media, FPS, [{ at: 3, shift: 0.4 }]).ops)));
+    expect(() => expandSplitJoins(before, media, FPS, [ripple, step("react", "answer", { leads: 0.2 })]))
+      .toThrow("ops[1] (splitJoin): react doesn't cut to answer: ask does, at 0:03.00.");
+  });
+
+  it("leads out of a piece that was given the id of the shot it was cut from", () => {
+    const before = conversation(), steps: TimelineOp[] = [{ op: "splitClip", clipId: "ask", at: 1, newClipId: "rest" }, { op: "removeClip", clipId: "ask" }, { op: "splitClip", clipId: "rest", at: 2, newClipId: "ask" }];
+    const alone = applyOps(before, steps), { ops } = expandSplitJoins(before, media, FPS, [...steps, step("ask", "answer", { leads: 0.24 })]);
+    expect(plays(applyOps(before, ops))).toEqual(plays(applyOps(alone, splitJoinOps(alone, media, FPS, [{ at: 4, shift: -0.24 }]).ops)));
+    expect(() => expandSplitJoins(before, media, FPS, [...steps, step("react", "answer", { leads: 0.24 })])).toThrow("ops[3] (splitJoin): react doesn't cut to answer");
+  });
+
   it("names the step it refuses: a join that isn't there, both ways at once, or no amount", () => {
     const tl = conversation();
     expect(() => expandSplitJoins(tl, media, FPS, [step("ask", "react", { leads: 0.2 })])).toThrow("ops[0] (splitJoin): ask doesn't cut to react: answer does, at 0:08.00.");

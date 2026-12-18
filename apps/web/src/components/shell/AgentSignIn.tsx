@@ -159,32 +159,38 @@ function GetNodeButton({ onError }: { onError(message: string): void }) {
   return <button type="button" className="underline" onClick={() => void desktop.openUrl("https://nodejs.org/en/download").catch(e => onError(errorMessage(e)))}>Get Node.js</button>;
 }
 
-function InstallAgent({ agent }: { agent: SignInAgent }) {
-  const [busy, setBusy] = useState(false);
-  const [needsNode, setNeedsNode] = useState(false);
-  const [error, setError] = useState("");
+type Install = { running?: boolean; needsNode?: boolean; error?: string };
 
-  const install = async () => {
-    setBusy(true);
-    setError("");
-    try {
-      setNeedsNode(await desktop.agentInstall(agent) === "needsNode");
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+// A download can take most of an hour on a slow connection. The editor may leave the page that started it, so every page
+// that offers this install shows how the one under way, or the last one, stands.
+const useInstalls = create<Partial<Record<SignInAgent, Install>>>(() => ({}));
+
+async function installAgent(agent: SignInAgent): Promise<Install> {
+  const report = (install: Install) => {
+    useInstalls.setState({ [agent]: install });
+    return install;
   };
+  report({ running: true });
+  try {
+    return report({ needsNode: await desktop.agentInstall(agent) === "needsNode" });
+  } catch (e) {
+    return report({ error: errorMessage(e) });
+  }
+}
+
+function InstallAgent({ agent }: { agent: SignInAgent }) {
+  const { running, needsNode, error } = useInstalls(s => s[agent]) ?? {};
+  const [linkError, setLinkError] = useState("");
 
   return (
     <div className="space-y-1 text-[12px] min-w-0 max-w-full">
       {needsNode && <p>Install Node.js LTS, then return here to finish.
-        {" "}<GetNodeButton onError={setError} />
+        {" "}<GetNodeButton onError={setLinkError} />
       </p>}
-      <button type="button" className="btn-ghost" disabled={busy} onClick={() => void install()}>
-        {busy ? <><Spinner className="size-3" /> Installing…</> : `Install ${AGENT_LABEL[agent]}`}
+      <button type="button" className="btn-ghost" disabled={running} onClick={() => { setLinkError(""); void installAgent(agent); }}>
+        {running ? <><Spinner className="size-3" /> Installing…</> : `Install ${AGENT_LABEL[agent]}`}
       </button>
-      <InlineError>{error}</InlineError>
+      <InlineError>{linkError || error}</InlineError>
     </div>
   );
 }
@@ -391,28 +397,20 @@ export function AgentSignIn({ agent, compact = false }: { agent: AgentAvailabili
 export function SignInWith({ agent, progress }: { agent: AgentAvailability; progress?: (step: OnboardingStep) => void }) {
   const id = agent.id as SignInAgent;
   const login = useAgentLogin(id, progress);
-  const [installing, setInstalling] = useState(false);
-  const [needsNode, setNeedsNode] = useState(false);
-  const [error, setError] = useState("");
+  const install = useInstalls(s => s[id]);
+  const installing = install?.running;
+  // Installed since, as from a terminal, what the last try here ran into no longer matters.
+  const { needsNode, error } = (!agent.installed && install) || {};
+  const [linkError, setLinkError] = useState("");
 
   const press = async () => {
-    setError("");
-    setNeedsNode(false);
+    setLinkError("");
     progress?.("sign_in_started");
     if (!agent.installed) {
-      setInstalling(true);
       progress?.("install_started");
-      try {
-        if (await desktop.agentInstall(id) === "needsNode") {
-          progress?.("needs_node");
-          return setNeedsNode(true);
-        }
-      } catch (e) {
-        progress?.("install_failed");
-        return setError(errorMessage(e));
-      } finally {
-        setInstalling(false);
-      }
+      const { needsNode, error } = await installAgent(id);
+      if (needsNode) return progress?.("needs_node");
+      if (error !== undefined) return progress?.("install_failed");
     }
     void login.start();
   };
@@ -424,9 +422,9 @@ export function SignInWith({ agent, progress }: { agent: AgentAvailability; prog
         {installing ? <><Spinner className="size-3" /> Installing {AGENT_LABEL[id]}…</> : SIGN_IN[id].button}
       </button>
       {needsNode && <p className="text-[12px] text-muted">{AGENT_LABEL[id]} needs Node.js. Install it, then press {SIGN_IN[id].button} again.
-        {" "}<GetNodeButton onError={setError} />
+        {" "}<GetNodeButton onError={setLinkError} />
       </p>}
-      <InlineError>{error || login.error}</InlineError>
+      <InlineError>{linkError || error || login.error}</InlineError>
     </div>
   );
 }

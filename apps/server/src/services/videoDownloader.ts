@@ -4,8 +4,11 @@
  * call fails Scarlet looks for a newer release, fetches it by the checksum its release page gives, runs the call again
  * with it and keeps it from then on. Nobody has to move the pin for the editor's downloads to work again.
  */
-import { access, chmod, constants, mkdir, readFile, writeFile } from "node:fs/promises";
+import { spawn, type ChildProcess } from "node:child_process";
+import { access, chmod, constants, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { removeTemporary } from "@scarlet/render";
 import { HttpError } from "../errors.js";
 import { FfmpegError, run, type RunOptions } from "../render/ffmpeg.js";
 import { LocalWhisperModel, type PinnedModel } from "../transcribe/localModel.js";
@@ -35,6 +38,47 @@ export const DOWNLOADERS: Record<string, DownloaderBuild> = {
 
 const runnable = (path: string) => access(path, constants.X_OK).then(() => true, () => false);
 
+/** How long yt-dlp has to end after each signal before the next one. */
+const NEXT_SIGNAL_MS = 1_000;
+
+/**
+ * Stop yt-dlp and what it started. Its file is a launcher: it unpacks the program, runs it, passes signals on to it and
+ * removes the unpacked files once it has ended. SIGKILL can't be passed on, so by itself it leaves the program at work.
+ * On the first SIGINT yt-dlp waits for its ffmpeg to finish, which lasts as long as a stalled connection does, and on
+ * the second it ends it. Windows has no signals to pass on: there `taskkill /T /F` ends them all at once.
+ */
+export function stopDownloader(child: ChildProcess, platform: NodeJS.Platform = process.platform): void {
+  // Whatever outlives the launcher holds the output open, and the stopped call would wait for it.
+  const letGo = () => { child.stdout?.destroy(); child.stderr?.destroy(); };
+  // The system may have given its process id to another program by now.
+  if (child.exitCode !== null || child.signalCode !== null) return letGo();
+  child.once("exit", letGo);
+  if (platform === "win32") {
+    const killer = spawn(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    // Where taskkill can't end them, the launcher at least ends. One that has ended already is left alone.
+    for (const done of ["error", "exit"]) killer.once(done, () => child.kill());
+    return;
+  }
+  const signals: NodeJS.Signals[] = ["SIGINT", "SIGINT", "SIGTERM", "SIGKILL"];
+  let later: NodeJS.Timeout | undefined;
+  const next = () => {
+    child.kill(signals.shift());
+    later = signals.length ? setTimeout(next, NEXT_SIGNAL_MS) : undefined;
+  };
+  child.once("exit", () => clearTimeout(later));
+  next();
+}
+
+/** One run of yt-dlp, with a temp folder of its own: one that is ended by force leaves the files it unpacked there. */
+async function start(bin: string, args: string[], opts: RunOptions): Promise<Buffer> {
+  const temp = await mkdtemp(join(tmpdir(), "scarlet-yt-dlp-"));
+  try {
+    return await run(bin, args, { ...opts, env: { ...(opts.env ?? process.env), TMPDIR: temp, TEMP: temp, TMP: temp }, stop: stopDownloader });
+  } finally {
+    await removeTemporary(temp);
+  }
+}
+
 interface Options {
   /** Where the copies are kept. */
   folder: string;
@@ -43,10 +87,22 @@ interface Options {
   /** A yt-dlp of the machine's own (`YT_DLP_PATH`): used as it is, and never replaced. */
   own?: string;
   log(message: string): void;
+  /** The engine closing, which ends the fetch of a newer build. A stopped call only stops waiting for it. */
+  shutdown?: AbortSignal;
   /** Where the newest release is described, and where its files may come from. The tests' own. */
   releases?: string;
   origin?: string;
   now?: () => number;
+}
+
+/** Wait for work that other calls wait for too: one that is stopped leaves, and the work goes on. */
+function whileWanted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const leave = () => reject(signal.reason);
+    if (signal.aborted) return leave();
+    signal.addEventListener("abort", leave, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", leave));
+  });
 }
 
 export class VideoDownloader {
@@ -110,29 +166,32 @@ export class VideoDownloader {
   update(signal: AbortSignal): Promise<boolean> {
     if (this.options.own || !this.options.pinned) return Promise.resolve(false);
     const now = (this.options.now ?? Date.now)();
-    if (this.updating) return this.updating;
+    if (this.updating) return whileWanted(this.updating, signal);
     if (now - this.checked < CHECK_EVERY_MS) return Promise.resolve(false);
     this.checked = now;
+    // Every later call needs the newer build too, and none of them looks for it again within the hour.
+    const stop = this.options.shutdown ?? new AbortController().signal;
     const updating = (async () => {
       const using = await this.current();
-      const res = await fetch(this.options.releases ?? RELEASES, { headers: { Accept: "application/vnd.github+json" }, signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]) });
+      const res = await fetch(this.options.releases ?? RELEASES, { headers: { Accept: "application/vnd.github+json" }, signal: AbortSignal.any([stop, AbortSignal.timeout(20_000)]) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const latest = await res.json() as { tag_name?: unknown; assets?: Array<Record<string, unknown>> };
       const found = latest.assets?.find(asset => asset.name === using.asset);
       const build = found && this.build(latest.tag_name, found);
       if (!build || build.version <= using.version) return false;
       this.options.log(`[tools] yt-dlp ${using.version} failed and ${build.version} is out: fetching it`);
-      await this.file(build, signal);
+      await this.file(build, stop);
       await mkdir(this.options.folder, { recursive: true });
       await writeFile(this.record, JSON.stringify(build));
       this.newer = Promise.resolve(build);
       this.options.log(`[tools] yt-dlp ${build.version} is in use`);
       return true;
     })().catch((error: Error) => {
-      if (!signal.aborted) this.options.log(`[tools] yt-dlp: couldn't move to a newer release: ${error.message}`);
+      if (!stop.aborted) this.options.log(`[tools] yt-dlp: couldn't move to a newer release: ${error.message}`);
       return false;
     }).finally(() => { if (this.updating === updating) this.updating = undefined; });
-    return this.updating = updating;
+    this.updating = updating;
+    return whileWanted(updating, signal);
   }
 
   /** Run yt-dlp. A call that fails is run once more when a newer yt-dlp could be had, or another call just fetched one. */
@@ -140,12 +199,12 @@ export class VideoDownloader {
     const signal = opts.signal ?? new AbortController().signal;
     const bin = await this.path(signal);
     try {
-      return await run(bin, args, opts);
+      return await start(bin, args, opts);
     } catch (error) {
       if (signal.aborted || !(error instanceof FfmpegError) || this.options.own) throw error;
       const updated = await this.update(signal) || await this.path(signal).then(now => now !== bin, () => false);
       if (!updated) throw error;
-      return run(await this.path(signal), args, opts);
+      return start(await this.path(signal), args, opts);
     }
   }
 }

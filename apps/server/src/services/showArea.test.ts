@@ -39,12 +39,17 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await workspace?.ctx.close(); if (directory) await rm(directory, { recursive: true, force: true }); });
 
+/** Starts a task with a worker behind it, as a claim does. The engine takes back a running task that has none. */
+function start(task: Task, startedAt = new Date().toISOString()): Task {
+  const { ctx } = workspace;
+  ctx.db.prepare("UPDATE tasks SET worker_seen_at = ? WHERE id = ?").run(new Date().toISOString(), task.id);
+  return ctx.repos.tasks.put({ ...task, state: "running", startedAt });
+}
+
 async function saveAnswer(media: VideoMedia, task: Task, area: number[]) {
   const { ctx } = workspace;
   const startedAt = task.startedAt ?? new Date().toISOString();
-  const running = ctx.repos.tasks.put({ ...task, state: "running", startedAt });
-  // As its worker would say. Every 30 s the engine takes back a run that no worker has spoken for.
-  ctx.db.prepare("UPDATE tasks SET worker_seen_at = ? WHERE id = ?").run(new Date().toISOString(), task.id);
+  const running = start(task, startedAt);
   const response = await workspace.app.request(`/api/projects/${projectId}/media/${media.id}/show-area?wait=0`, {
     method: "POST",
     headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json", [TASK_HEADER]: task.id, [ATTEMPT_HEADER]: startedAt },
@@ -132,7 +137,7 @@ it("answers an unset or single whole picture without scanning, then measures a c
   expect(mixed.areas[1]!.holds.at(-1)![1]).toBe(media.duration);
   await editShowAreas(ctx, media, { remove: [100, 800] });
   expect(await read()).toMatchObject({ done: true, areas: [], unset: [[0, media.duration]] });
-}, 90_000);
+});
 
 it("looks at one frame of a recording with no area before the rest, and stops once the whole picture may show", async () => {
   const { ctx } = workspace, camera = recordings.camera!;
@@ -153,7 +158,7 @@ it("looks at one frame of a recording with no area before the rest, and stops on
     expect((await askAreas(ctx, camera, { seconds: [1000], taskId: task.id, waitMs: 20_000, again: true })).asked).toBe(0);
     expect(answers.looked).toEqual([100, 700]);
   } finally { await answers.stop(); }
-}, 60_000);
+});
 
 it.each(["empty", "cancelled", "failed", "old area", "other writer", "wrong frame"])("does not count a check with no matching save (%s)", async reason => {
   const { ctx } = workspace;
@@ -169,7 +174,7 @@ it.each(["empty", "cancelled", "failed", "old area", "other writer", "wrong fram
     const result = askAreas(ctx, media, { seconds: reason === "old area" ? [10] : [10, 500], taskId, waitMs: 2000, again: reason === "old area" });
     await vi.advanceTimersByTimeAsync(1);
     const startedAt = new Date().toISOString();
-    const check = ctx.repos.tasks.put({ ...checks()[0]!, state: "running", startedAt });
+    const check = start(checks()[0]!, startedAt);
     if (reason === "other writer") await editShowAreas(ctx, media, existing);
     if (reason === "wrong frame") {
       await expect(editShowAreas(ctx, media, { set: [{ ...existing.set[0]!, at: 30 }] }, { taskId: check.id, startedAt })).rejects.toThrow(/10 s/);
@@ -194,7 +199,7 @@ it("lets a check correct a wrong save while keeping every other frame intact", a
   const at = 12.34, startedAt = new Date().toISOString();
   const check = createTask(ctx, { projectId, kind: "area_check", agent: "codex", instruction: "Check a frame",
     context: { areaCheck: { mediaId: media.id, at } }, createdBy: asker().createdBy });
-  const running = ctx.repos.tasks.put({ ...check, state: "running", startedAt });
+  const running = start(check, startedAt);
   const attempt = { taskId: check.id, startedAt }, box = { at, area: [0, 0, 1, 1] };
   await editShowAreas(ctx, media, { set: [{ ...box, at: 50 }] });
   await expect(editShowAreas(ctx, recordings.screen!, { set: [box] }, attempt)).rejects.toThrow(/12.34 s/);
@@ -219,13 +224,13 @@ it("keeps a check near the end of a recording inside the last playable fraction 
 it.each(["missing", "crash", "twice", "stopped", "superseded", "saved", "quota", "expired"])("recovers the first unanswered picture check at most once (%s)", async reason => {
   const { ctx } = workspace, media = { ...recordings.camera!, id: `recover-${reason}` };
   ctx.repos.projects.putMedia(projectId, media, "ready");
-  const task = ctx.repos.tasks.put({ ...asker(), state: "running", startedAt: new Date().toISOString() });
+  const task = start(asker());
   const checks = () => ctx.repos.tasks.select("kind = 'area_check' AND json_extract(json, '$.context.checksTaskId') = ?", [task.id], "rowid");
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   try {
     const result = askAreas(ctx, media, { seconds: [10, 400], taskId: task.id, waitMs: 60_000 });
     await vi.advanceTimersByTimeAsync(100);
-    const first = ctx.repos.tasks.put({ ...checks()[0]!, state: "running", startedAt: new Date().toISOString() });
+    const first = start(checks()[0]!);
     if (reason === "stopped") ctx.repos.tasks.put({ ...task, state: "cancelled" });
     if (reason === "superseded") ctx.repos.tasks.put({ ...task, startedAt: new Date().toISOString() });
     if (reason === "saved") await editShowAreas(ctx, media, { set: [{ at: 10, area: [0, 0, 1, 1] }] });
@@ -263,7 +268,7 @@ it("goes on to the other stretches of a recording whose first look found a windo
     expect(state.unset).toEqual([]);
     expect(state.areas.map(a => a.holds.length)).toEqual(state.areas.map(() => 1));
   } finally { await answers.stop(); }
-}, 60_000);
+});
 
 it.each([[20_000, 2], [8_000, 1]])("uses the time left in a %i ms ask for the first crop's edges", async (waitMs, asked) => {
   const { ctx } = workspace;
@@ -288,7 +293,7 @@ it.each([[20_000, 2], [8_000, 1]])("uses the time left in a %i ms ask for the fi
     const first = queued()[0]!;
     // Save directly to control when the first edge scan begins.
     const startedAt = new Date().toISOString();
-    const running = ctx.repos.tasks.put({ ...first, state: "running", startedAt });
+    const running = start(first, startedAt);
     await editShowAreas(ctx, media, { set: [{ at: 0, area: [0.1, 0.1, 0.9, 0.9] }] }, { taskId: first.id, startedAt });
     completeTask(ctx, running, { state: "done" });
     await vi.advanceTimersByTimeAsync(500);
@@ -327,4 +332,4 @@ it("starts no look when the asking model can't see images, says so, and still as
   } finally {
     for (const task of queued()) ctx.repos.tasks.put({ ...task, state: "cancelled", finishedAt: new Date().toISOString() });
   }
-}, 60_000);
+});

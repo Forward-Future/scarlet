@@ -6,7 +6,10 @@ import { createProject, timelineFromKeepRanges, type Change, type Project } from
 import { ATTEMPT_HEADER, TASK_HEADER, type Task, type TaskPrompt } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
+import { importNames, installRows, manifestForPeer, snapshot, type Manifest } from "../devices/projectSnapshot.js";
+import { projectBusy } from "./storage.js";
 import { appendTaskEvent, createTask, saveTask } from "./tasks.js";
+import { recoverTasks } from "./taskRecovery.js";
 import { storeVersion } from "./timeline.js";
 import * as machine from "./machine.js";
 
@@ -224,6 +227,124 @@ it("holds a request's read for a rule while editing is paused, and runs it on Re
   expect((await claim(check!.id))?.state).toBe("claimed");
 });
 
+it("holds no backup, move or cleanup for a read for a rule that is only waiting, and keeps it out of the copy", async () => {
+  const { ctx } = app;
+  ctx.paths.ensureProject(project.id);
+  const held = async () => {
+    expect(projectBusy(ctx, project.id)).toBe(true);
+    for (const purpose of ["backup", "move"] as const) await expect(snapshot(ctx, project.id, purpose)).rejects.toMatchObject({ code: "project_busy" });
+  };
+  const asked = await request("Always cut the ums");
+  // Scarlet was closed while it read. The read waits again as another run, on a model that may be signed out by then.
+  const cut = (await claim(checksOf(asked, "learning_check")[0]!.id))!;
+  await held();
+  await quit(cut);
+  const check = get(get(cut.id).retryTaskId!);
+  // The editor pauses editing: the request waits, and work of theirs that waits still holds the project.
+  await api("POST", `/projects/${project.id}/stop-editing`);
+  const waiting = get(get(asked.id).retryTaskId!);
+  await held();
+  await api("POST", `/tasks/${waiting.id}/cancel`);
+  expect([get(check.id).state, get(waiting.id).state]).toEqual(["queued", "cancelled"]);
+  for (const purpose of ["backup", "move"] as const) {
+    const { manifest } = await snapshot(ctx, project.id, purpose);
+    expect(manifest.rows.tasks!.map(row => row.id).sort()).toEqual([asked.id, cut.id, waiting.id].sort());
+    // Another library takes it, and reads nothing for a rule by itself.
+    const there = createApp({ dataDir: dataDir + "-" + purpose, env: {}, log: () => {} });
+    try {
+      const sent = JSON.parse(manifestForPeer(manifest)) as Manifest;
+      there.ctx.db.transaction(() => installRows(there.ctx, sent, importNames(there.ctx, sent)))();
+      recoverTasks(there.ctx, true);
+      expect(there.ctx.repos.tasks.count("state = 'queued'")).toBe(0);
+    } finally {
+      await there.ctx.close();
+      await rm(dataDir + "-" + purpose, { recursive: true, force: true });
+    }
+  }
+  expect(projectBusy(ctx, project.id)).toBe(false);
+  // It is still here, and runs on Resume. Then it is work under way.
+  await api("POST", `/projects/${project.id}/resume-editing`);
+  expect((await claim(check.id))?.state).toBe("claimed");
+  await held();
+});
+
+it("starts a waiting read for a rule only once the project has been copied, which what it writes would spoil", async () => {
+  const { ctx } = app;
+  const asked = await request("Always cut the ums");
+  await api("POST", `/tasks/${asked.id}/complete`, { state: "done", ifStartedAt: asked.startedAt });
+  const check = checksOf(asked, "learning_check")[0]!;
+  const copying = Promise.withResolvers<void>();
+  const copied = ctx.track(copying.promise, project.id, "backup");
+  try { expect(await claim(check.id)).toBeNull(); } finally { copying.resolve(); }
+  await copied;
+  // A move this computer still has to finish holds it as well, for as long as it takes.
+  ctx.db.exec("CREATE TABLE IF NOT EXISTS linked_outgoing (id TEXT PRIMARY KEY, project TEXT, peer TEXT, state TEXT, worker INTEGER)");
+  ctx.db.prepare("INSERT INTO linked_outgoing (id, project, peer, state) VALUES ('move', ?, 'laptop', 'copying')").run(project.id);
+  expect(await claim(check.id)).toBeNull();
+  ctx.db.prepare("DELETE FROM linked_outgoing").run();
+  expect((await claim(check.id))?.state).toBe("claimed");
+});
+
+it("leaves a waiting read for a rule as it is while the project is copied, also when its model fails a request of another project", async () => {
+  const { ctx } = app;
+  ctx.paths.ensureProject(project.id);
+  const asked = await request("Always cut the ums");
+  await api("POST", `/tasks/${asked.id}/complete`, { state: "done", ifStartedAt: asked.startedAt });
+  const check = checksOf(asked, "learning_check")[0]!;
+  const elsewhere = ctx.repos.projects.insert(createProject("Another video"));
+  const failElsewhere = async () => {
+    const task = createTask(ctx, { projectId: elsewhere.id, kind: "edit", agent: "claude", instruction: "Tighten the intro", createdBy: editor });
+    const { startedAt } = (await claim(task.id))!;
+    await api("POST", `/tasks/${task.id}/complete`, { state: "failed", error: "Rate limit exceeded (429)", ifStartedAt: startedAt });
+  };
+  // What a backup finds when it ends has to be what it found when it began.
+  const { revision } = await snapshot(ctx, project.id, "backup");
+  const copying = Promise.withResolvers<void>();
+  const copied = ctx.track(copying.promise, project.id, "backup");
+  try {
+    await failElsewhere();
+    expect(get(check.id).state).toBe("queued");
+    expect((await snapshot(ctx, project.id, "backup")).revision).toBe(revision);
+  } finally { copying.resolve(); }
+  await copied;
+  // So does a move.
+  ctx.db.exec("CREATE TABLE IF NOT EXISTS linked_outgoing (id TEXT PRIMARY KEY, project TEXT, peer TEXT, state TEXT, worker INTEGER)");
+  ctx.db.prepare("INSERT INTO linked_outgoing (id, project, peer, state) VALUES ('move', ?, 'laptop', 'copying')").run(project.id);
+  await failElsewhere();
+  expect(get(check.id).state).toBe("queued");
+  expect((await snapshot(ctx, project.id)).revision).toBe(revision);
+  ctx.db.prepare("DELETE FROM linked_outgoing").run();
+  // With nothing copying the project, it goes as the others do that would only fail the same way.
+  await failElsewhere();
+  expect(get(check.id).state).toBe("cancelled");
+});
+
+it("holds no backup or cleanup for the checks of a finished edit while editing is paused, and no move takes them away", async () => {
+  const { ctx } = app;
+  ctx.paths.ensureProject(project.id);
+  const edited = await request();
+  await api("POST", `/tasks/${edited.id}/complete`, { state: "done", ifStartedAt: edited.startedAt });
+  const checks = (["watch_review_check", "instruction_check"] as const).map(kind => createTask(ctx, { projectId: project.id, kind, agent: "claude",
+    instruction: "Check the finished edit", context: { checksTaskId: edited.id }, createdBy: scarlet }));
+  const refused = (purpose: "move" | "backup") => expect(snapshot(ctx, project.id, purpose)).rejects.toMatchObject({ code: "project_busy" });
+  const held = async () => {
+    expect(projectBusy(ctx, project.id)).toBe(true);
+    await refused("backup");
+    await refused("move");
+  };
+  // They can start at any moment.
+  await held();
+  await api("POST", `/projects/${project.id}/stop-editing`);
+  expect(await Promise.all(checks.map(check => claim(check.id)))).toEqual([null, null]);
+  expect(projectBusy(ctx, project.id)).toBe(false);
+  expect((await snapshot(ctx, project.id, "backup")).manifest.rows.tasks!.map(row => row.id)).toEqual([edited.id]);
+  // The project would leave without them.
+  await refused("move");
+  await api("POST", `/projects/${project.id}/resume-editing`);
+  expect((await claim(checks[0]!.id))?.state).toBe("claimed");
+  await held();
+});
+
 it("stops the read for a rule of words the editor took back, under way or not, and keeps it for a request they stopped", async () => {
   // Taken back with ⌘Z while it ran: the check reading it stops, and can offer nothing after.
   const withdrawn = await request("Always cut the ums");
@@ -392,6 +513,46 @@ it("carries a paused run on in its CLI session on the same model, and a run the 
   expect(get(gemini.id).sessionCarriesOn).toBe(true);
   expect(get(get(gemini.id).retryTaskId!).session).toEqual({ agent: "gemini", id: "session-4" });
   expect((await prompt(get(gemini.id).retryTaskId!)).resumeSession).toBe("session-4");
+});
+
+it("tells a run cut short just after the editor answered it that answer, until a session has opened with it", async () => {
+  app.ctx.repos.projects.putMedia(project.id, { id: "cam", name: "Camera", kind: "video", path: "cam.mov", duration: 30 }, "ready");
+  const log = (task: Task, text: string, data?: Record<string, unknown>) =>
+    api("POST", `/tasks/${task.id}/events`, { startedAt: task.startedAt, type: "log", text, ...(data && { data }) });
+  const pause = async () => {
+    await api("POST", `/projects/${project.id}/stop-editing`);
+    await api("POST", `/projects/${project.id}/resume-editing`);
+  };
+  const answer = 'The editor answered: "Never cut the sponsor read."\nProject media referenced with this answer: "Camera" (video, mediaId cam).';
+  for (const [stop, sessionId] of [[quit, "session-1"], [pause, "session-2"]] as const) {
+    const task = await request("Tighten the interview");
+    await log(task, "Session started", { kind: "init", sessionId });
+    // Refused, and still to do when the run stops.
+    await log(task, "Error: This edit takes away the footage of 3 staged cuts.", { kind: "tool_refused", tool: "scarlet.timeline_propose" });
+    await api("POST", `/tasks/${task.id}/question`, { startedAt: task.startedAt, text: "Cut the sponsor read at 0:10 too?" });
+    await api("POST", `/tasks/${task.id}/answer`, { text: "Never cut the sponsor read.", mediaIds: ["cam"] });
+    let run = (await claim(task.id))!;
+    expect((await prompt(run.id)).instruction).toBe(`${answer}\nContinue the task with that answer.`);
+    // Stopped before its session opens, and the attempt after it too: the session holds the question and no answer.
+    for (let i = 0; i < 2; i++) {
+      await log(run, "Starting the editing agent.");
+      await stop(run);
+      run = (await claim(get(run.id).retryTaskId!))!;
+      const told = await prompt(run.id);
+      expect(told.resumeSession).toBe(sessionId);
+      expect(told.instruction.split("\n\nSince you stopped:\n")[1]).toBe(`${answer}
+Not saved when it stopped (Scarlet refused these after its last saved change, so that work is still to do):
+- timeline_propose: This edit takes away the footage of 3 staged cuts.`);
+    }
+    // Once a session has opened with them, it holds them.
+    await log(run, "Session started", { kind: "init", sessionId });
+    await stop(run);
+    run = (await claim(get(run.id).retryTaskId!))!;
+    const told = await prompt(run.id);
+    expect(told.resumeSession).toBe(sessionId);
+    expect(told.instruction).not.toContain("Since you stopped");
+    await api("POST", `/tasks/${run.id}/cancel`);
+  }
 });
 
 it("tells a look at a frame nothing of the video's timeline or skills, and a request about one staged cut no whole diff", async () => {
@@ -600,6 +761,20 @@ it("cancels and suppresses learning checks when the chosen assistant is broken o
   expect(get(check2!.id).state).toBe("cancelled");
 });
 
+it.each([
+  ["one model's", "You've hit your Opus limit · resets 10:35pm (America/Los_Angeles)", ["queued", "queued", undefined]],
+  ["the account's", "You've hit your weekly limit · resets 10:35pm (America/Los_Angeles)", ["cancelled", undefined, undefined]],
+])("holds learning checks back only on the models that %s limit stops", async (_, error, left) => {
+  const ask = (model: string) => createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "claude", model, instruction: "Always keep captions small", createdBy: editor });
+  const reading = (task: Task) => checksOf(task, "learning_check")[0]?.state;
+  const [opus, other] = [ask("opus"), ask("sample")];
+  expect([opus, other].map(reading)).toEqual(["queued", "queued"]);
+  await end((await claim(opus.id))!, { state: "failed", error });
+  expect(reading(opus)).toBe("cancelled");
+  // The one that waited on the other model, then new requests on each.
+  expect([other, ask("sample"), ask("opus")].map(reading)).toEqual(left);
+});
+
 it("stops background work when OpenCode asks the editor to sign in again", async () => {
   hostId = (await api<{ host: { id: string } }>("POST", "/hosts/register", { name: "OpenCode host", platform: "test",
     agents: [{ id: "opencode", installed: true, loggedIn: true }] })).body.host.id;
@@ -636,6 +811,21 @@ it("does not give a waiting host another edit on a sign-in that failed during th
 /** The host's report that a run ended. */
 const end = (task: Task, body: object) => api<{ task: Task }>("POST", `/tasks/${task.id}/complete`, { ifStartedAt: task.startedAt, ...body });
 
+/** Fails each request as soon as it is claimed. The clock stands still meanwhile: a slow machine can take longer over
+ * one than an immediate failure may. */
+async function failAtOnce(tasks: Task[], error: string) {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    for (const task of tasks) {
+      const active = (await claim(task.id))!;
+      expect(active.state).toBe("claimed");
+      expect((await end(active, { state: "failed", error })).status).toBe(200);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 it("holds the remaining edits after a burst of immediate failures and resumes them on the chosen model", async () => {
   const queue = (n: number, agent: Task["agent"] = "claude", projectId = project.id) => createTask(app.ctx, {
     projectId, kind: "edit", agent, instruction: `Edit ${n}`, createdBy: editor, wordsRead: true,
@@ -643,11 +833,7 @@ it("holds the remaining edits after a burst of immediate failures and resumes th
   const edits = Array.from({ length: 6 }, (_, i) => queue(i));
   const otherModel = queue(8, "codex");
   const otherProject = queue(9, "claude", app.ctx.repos.projects.insert(createProject("Elsewhere")).id);
-  for (const task of edits.slice(0, 3)) {
-    const active = (await claim(task.id))!;
-    expect(active.state).toBe("claimed");
-    expect((await end(active, { state: "failed", error: "Couldn’t finish." })).status).toBe(200);
-  }
+  await failAtOnce(edits.slice(0, 3), "Couldn’t finish.");
   for (const task of edits.slice(3)) {
     expect(await claim(task.id)).toBeNull();
     expect(get(task.id)).toMatchObject({ state: "queued", heldAfterFailures: true, instruction: task.instruction, changeIds: [] });
@@ -673,7 +859,7 @@ it("keeps a hold across restart, leaves other model choices alone and resumes th
   });
   const edits = Array.from({ length: 4 }, () => queue("first"));
   const other = queue("second");
-  for (const edit of edits.slice(0, 3)) await end((await claim(edit.id))!, { state: "failed", error: "Couldn’t start." });
+  await failAtOnce(edits.slice(0, 3), "Couldn’t start.");
   const last = edits.at(-1)!;
   expect(get(other.id).heldAfterFailures).toBeUndefined();
   expect((await api("POST", `/tasks/${other.id}/cancel`)).status).toBe(200);
@@ -712,6 +898,47 @@ it("does not hold edits after unrelated failures, slow runs, saved work or a suc
     if (i === 6) saveTask(app.ctx, { ...active, changeIds: ["saved-change"] });
     await end(active, i === 9 ? { state: "done" } : { state: "failed", error: "Couldn’t finish." });
   }
+});
+
+it("holds the remaining edits after three in a row reach the plan's limit, however long each took to be told", async () => {
+  const queue = (n: number, agent: Task["agent"] = "claude") => createTask(app.ctx, {
+    projectId: project.id, kind: "edit", agent, instruction: `Edit ${n}`, createdBy: editor, wordsRead: true,
+  });
+  const edits = Array.from({ length: 5 }, (_, i) => queue(i));
+  const other = queue(9, "codex");
+  // The coding tool starts and connects Scarlet's tools before the provider turns it away.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    for (const task of edits.slice(0, 3)) {
+      const active = (await claim(task.id))!;
+      vi.advanceTimersByTime(6_000);
+      saveTask(app.ctx, { ...active, workedMs: 6_000 });
+      await end(active, { state: "failed", error: "You've hit your 5-hour limit · resets 3pm" });
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+  for (const task of edits.slice(3)) {
+    expect(await claim(task.id)).toBeNull();
+    expect(get(task.id)).toMatchObject({ state: "queued", heldAfterFailures: true });
+  }
+  expect(get(other.id).heldAfterFailures).toBeUndefined();
+});
+
+it.each([
+  ["quick failure", "reached the limit", "You've hit your 5-hour limit · resets 3pm", "Couldn’t start."],
+  ["crash", "crashed", "exited with code 1", "exited with code 1"],
+])("holds nothing after one %s, though the edits before it %s days ago", async (_now, _then, before, error) => {
+  const edits = Array.from({ length: 4 }, (_, i) => createTask(app.ctx, {
+    projectId: project.id, kind: "edit", agent: "claude", instruction: `Edit ${i}`, createdBy: editor, wordsRead: true,
+  }));
+  for (const task of edits.slice(0, 2)) {
+    await end((await claim(task.id))!, { state: "failed", error: before });
+    saveTask(app.ctx, { ...get(task.id), finishedAt: new Date(Date.now() - 5 * 86_400_000).toISOString() });
+  }
+  await end((await claim(edits[2]!.id))!, { state: "failed", error });
+  expect(get(edits[3]!.id).heldAfterFailures).toBeUndefined();
+  expect((await claim(edits[3]!.id))?.state).toBe("claimed");
 });
 
 it("resumes a limited request once on the chosen provider and carries its saved work forward", async () => {
@@ -847,6 +1074,25 @@ it("doesn't try again by itself a request its model's provider refused as sent, 
   expect(get(busy.retryTaskId!).retryAfter).toBeDefined();
 });
 
+it("tries a request again by itself when Codex or Claude Code says its model is too busy, and not one that reached a limit", async () => {
+  for (const [agent, error] of [
+    ["codex", "Selected model is at capacity. Please try a different model."],
+    ["codex", "We’re currently experiencing high demand, which may cause temporary errors."],
+    ["claude", "API Error: Server is temporarily limiting requests (not your usage limit) · Error"],
+  ] as const) {
+    const busy = (await end(await request("Tighten the intro", agent), { state: "failed", error })).body.task;
+    expect(busy).toMatchObject({ state: "failed", connectionLost: true, error });
+    const next = get(busy.retryTaskId!);
+    expect(next).toMatchObject({ state: "queued", reconnects: 1 });
+    expect(Date.parse(next.retryAfter!) - Date.now()).toBeLessThanOrEqual(10_000);
+    await api("POST", `/tasks/${next.id}/cancel`);
+  }
+  // A limit stands until it resets, so the request is left for the editor to give another model.
+  const limited = (await end(await request(), { state: "failed", error: "You've hit your Opus limit · resets 10:35pm (America/Los_Angeles)" })).body.task;
+  expect(limited.retryTaskId).toBeUndefined();
+  expect(limited.connectionLost).toBeUndefined();
+});
+
 it("tries a Gemini request again by itself when agy says its model couldn't be reached and the host reports the run failed", async () => {
   for (const error of ["Our servers are experiencing high traffic right now, please try again in a minute.", "Agent execution terminated due to error."]) {
     const ended = (await end(await request("Show the price dropping", "gemini"), { state: "failed", error })).body.task;
@@ -879,12 +1125,51 @@ it("stops the current automatic attempt even after it has reconnected more than 
   for (let drop = 0; drop < 2; drop++) {
     const ended = (await end(active, { state: "failed", error: "There was a network issue connecting to the server, please try again." })).body.task;
     const next = get(ended.retryTaskId!);
-    saveTask(app.ctx, { ...next, retryAfter: new Date(Date.now() - 1000).toISOString() });
+    // The first as a Scarlet that kept only the count saved it.
+    saveTask(app.ctx, { ...next, retryAfter: new Date(Date.now() - 1000).toISOString(), ...(!drop && { resumedByScarlet: undefined }) });
     active = (await claim(next.id))!;
     expect(active.state).toBe("claimed");
   }
   await api("POST", `/tasks/${first.id}/cancel`);
   expect(get(active.id).state).toBe("cancelled");
+});
+
+it("honors Stop sent just as Scarlet put a run back in line after a quit, a lost engine or a lost worker", async () => {
+  const lose = {
+    quit,
+    engineLost: (task: Task) => api("POST", `/tasks/${task.id}/complete`, { state: "cancelled", interrupted: true, engineLost: true, ifStartedAt: task.startedAt }),
+    workerLost: (task: Task) => {
+      app.ctx.db.prepare("UPDATE tasks SET worker_pid = NULL, worker_seen_at = ? WHERE id = ?").run(new Date(Date.now() - 120_000).toISOString(), task.id);
+      recoverTasks(app.ctx);
+    },
+  };
+  for (const [how, cut] of Object.entries(lose)) {
+    const first = await request();
+    await cut(first);
+    const next = get(get(first.id).retryTaskId!);
+    expect(next, how).toMatchObject({ state: "queued", resumeRootId: first.id });
+    // Removing a queue entry that already started must never stop a run.
+    await api("POST", `/tasks/${first.id}/cancel?queuedOnly=1`);
+    expect(get(next.id).state, how).toBe("queued");
+    expect((await api("POST", `/tasks/${first.id}/cancel`)).body, how).toMatchObject({ task: { id: next.id, state: "cancelled" } });
+  }
+  // The editor's own Resume after such a run is theirs: a Stop for the run before it leaves it alone.
+  const first = await request();
+  await quit(first);
+  const next = (await claim(get(first.id).retryTaskId!))!;
+  await end(next, { state: "failed", error: "Usage limit reached" });
+  const resumed = (await api<{ task: Task }>("POST", `/tasks/${next.id}/retry`, {})).body.task;
+  await api("POST", `/tasks/${first.id}/cancel`);
+  expect(get(resumed.id).state).toBe("queued");
+});
+
+it("carries an interrupted run on in the CLI session its closing report names, when the report of its start was lost", async () => {
+  const first = await request("Tighten the intro", "claude");
+  expect(get(first.id).session).toBeUndefined();
+  await api("POST", `/tasks/${first.id}/complete`, { state: "cancelled", interrupted: true, ifStartedAt: first.startedAt, sessionId: "session-1" });
+  expect(get(first.id)).toMatchObject({ state: "failed", interrupted: true, sessionCarriesOn: true });
+  const next = (await claim(get(first.id).retryTaskId!))!;
+  expect((await prompt(next.id)).resumeSession).toBe("session-1");
 });
 
 it("leaves a fresh retry alone if a late Stop arrives for an earlier run", async () => {

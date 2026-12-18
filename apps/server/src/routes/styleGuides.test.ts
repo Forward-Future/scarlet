@@ -1,13 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { findChrome, hasChrome } from "@scarlet/render";
+import { findChrome, hasChrome, resolveFfmpeg, runCapture } from "@scarlet/render";
 import { createProject, type MediaAsset, type Project } from "@scarlet/timeline";
 import { ATTEMPT_HEADER, TASK_HEADER, type StyleGuideAsset, type StyleGuideRecord, type Task, type TaskPrompt } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, editorToken } from "../auth.js";
-import { saveTask } from "../services/tasks.js";
+import { createTask, saveTask } from "../services/tasks.js";
 
 let directory: string;
 let workspace: ScarletApp;
@@ -99,6 +99,25 @@ describe("style guides CRUD & default semantics", () => {
     expect((await api("GET", `/style-guides/${first.id}`)).status).toBe(404);
     await vi.waitFor(() => expect(existsSync(workspace.ctx.paths.styleGuideDir(first.id))).toBe(false), { timeout: 2000, interval: 10 });
   });
+
+  it("refuses a save made on an older copy of a style, and takes one that doesn't say what it was made on", async () => {
+    // Every save here lands in the same millisecond.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { styleGuide } = await (await api("POST", "/style-guides", { name: "channel-brand", instructions: "Use blue." })).json() as { styleGuide: StyleGuideRecord };
+      const save = async (body: Record<string, unknown>) => {
+        const res = await api("PUT", `/style-guides/${styleGuide.id}`, body);
+        return { status: res.status, ...await res.json() as { styleGuide?: StyleGuideRecord; error?: { code: string } } };
+      };
+      expect(await save({ instructions: "Use green.", baseUpdatedAt: styleGuide.updatedAt })).toMatchObject({ status: 200, styleGuide: { instructions: "Use green." } });
+      expect(await save({ instructions: "Use red.", baseUpdatedAt: styleGuide.updatedAt })).toMatchObject({ status: 409, error: { code: "style_guide_changed" } });
+      expect(workspace.ctx.repos.styleGuides.get(styleGuide.id)?.instructions).toBe("Use green.");
+      // The style's page doesn't say, nor does an earlier version of the tools.
+      expect(await save({ description: "Green cards." })).toMatchObject({ status: 200, styleGuide: { description: "Green cards.", instructions: "Use green." } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("style guide assets", () => {
@@ -149,7 +168,7 @@ describe("style guide assets", () => {
     const created = (await (await api("POST", "/style-guides", { name: "brand-lut" })).json() as { styleGuide: StyleGuideRecord }).styleGuide;
     const looksDir = join(workspace.ctx.paths.media(project.id), "looks");
     mkdirSync(looksDir, { recursive: true });
-    writeFileSync(join(looksDir, "Warm-soft-0123456789.cube"), "TITLE \"Warm soft\"\nLUT_3D_SIZE 2\n");
+    writeFileSync(join(looksDir, "Warm-soft-0123456789.cube"), `TITLE "Warm soft"\nLUT_3D_SIZE 2\n${"0 0 0\n".repeat(8)}`);
     writeFileSync(join(looksDir, "notes.txt"), "not a lut");
 
     const res = await api("POST", `/style-guides/${created.id}/assets`, { projectId: project.id, lutFile: "looks/Warm-soft-0123456789.cube" });
@@ -701,6 +720,85 @@ describe("style guide transitions, sound effects, and camera color looks", () =>
     expect(readDoc.text).toContain("type: push");
   });
 
+  it("refuses a style file for a style Scarlet is updating, whose save would replace it", async () => {
+    const { styleGuide: guide } = await (await api("POST", "/style-guides", { name: "studio-kit", description: "Warm" })).json() as { styleGuide: StyleGuideRecord };
+    const importFile = (content: unknown) => {
+      const form = new FormData();
+      form.append("file", new Blob([JSON.stringify(content)], { type: "application/json" }), "studio.style.json");
+      return api("POST", `/style-guides/import-file?styleGuideId=${guide.id}`, form);
+    };
+    const saved = async () => (await (await api("GET", `/style-guides/${guide.id}`)).json() as { styleGuide: StyleGuideRecord }).styleGuide;
+    const before = await saved();
+    const started = await api("POST", `/style-guides/${guide.id}/edit`, { prompt: "Make it cooler.", agent: "claude" });
+    expect(started.status).toBe(201);
+    const { task } = await started.json() as { task: Task };
+
+    const refused = await importFile({ description: "From the file" });
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).error).toMatchObject({ code: "style_guide_edit_running", message: "Scarlet is already updating this style." });
+    expect(await saved()).toEqual(before);
+    // A JSON file that isn't a style file still goes to Scarlet in chat, as an answer it is waiting for.
+    expect(await (await importFile({ figmaTokens: { primary: "#111" } })).json()).toEqual({ imported: false });
+
+    saveTask(workspace.ctx, { ...workspace.ctx.repos.tasks.get(task.id)!, state: "done" });
+    expect((await importFile({ description: "From the file" })).status).toBe(200);
+    expect((await saved()).description).toBe("From the file");
+  });
+
+  it("keeps a style's picture and files when Scarlet starts updating it while a style file is being written", async () => {
+    const { styleGuide: guide } = await (await api("POST", "/style-guides", { name: "studio-kit" })).json() as { styleGuide: StyleGuideRecord };
+    const png = (height: number) => Buffer.from(`89504e470d0a1a0a0000000d4948445200000500${height.toString(16).padStart(8, "0")}0802000000`, "hex");
+    const importFile = (description: string, height: number) => {
+      const form = new FormData();
+      form.append("file", new Blob([JSON.stringify({
+        description,
+        assets: [{ name: `${description}.cube`, dataBase64: Buffer.from("TITLE Look").toString("base64") }],
+        preview: { pngBase64: png(height).toString("base64") },
+      })], { type: "application/json" }), "studio.style.json");
+      return api("POST", `/style-guides/import-file?styleGuideId=${guide.id}`, form);
+    };
+    const { paths, repos } = workspace.ctx;
+    const saved = async () => ({
+      style: repos.styleGuides.get(guide.id),
+      files: readdirSync(paths.styleGuideDir(guide.id), { recursive: true }).sort(),
+      picture: Buffer.from(await (await api("GET", `/style-guides/${guide.id}/preview`)).arrayBuffer()),
+    });
+    expect((await importFile("First", 720)).status).toBe(200);
+    const before = await saved();
+    expect(before.picture).toEqual(png(720));
+
+    // The second file's own files are in place and its picture is next.
+    vi.spyOn(paths, "styleGuidePreview").mockImplementationOnce(id => {
+      createTask(workspace.ctx, { projectId: project.id, kind: "style_guide_edit", agent: "claude", instruction: "Make it cooler.",
+        context: { styleGuideId: id }, createdBy: { type: "human", name: "Editor" } });
+      return paths.styleGuidePreview(id);
+    });
+    expect((await importFile("Second", 1080)).status).toBe(409);
+    expect(await saved()).toEqual(before);
+  });
+
+  it("makes and changes a style whose graphics hold more than a couple of megabytes", async () => {
+    // A picture embedded in each, as an imported style's own graphics have.
+    const graphics = Array.from({ length: 12 }, (_, i) => ({
+      id: `gfx_card_${i}`, name: `Card ${i}`, kind: "overlay", html: `<img src="data:image/png;base64,${"A".repeat(230 * 1024)}">`,
+    }));
+    const form = new FormData();
+    form.append("file", new Blob([JSON.stringify({ name: "photo-cards", graphics })], { type: "application/json" }), "photo-cards.style.json");
+    const imported = await api("POST", "/style-guides/import-file", form);
+    expect(imported.status).toBe(201);
+    const { styleGuide: guide } = await imported.json() as { styleGuide: StyleGuideRecord };
+    expect(guide.graphics).toHaveLength(12);
+
+    // Remove on the style's page sends every graphic that is left.
+    const removed = await api("PUT", `/style-guides/${guide.id}`, { graphics: guide.graphics.slice(1) });
+    expect(removed.status).toBe(200);
+    expect((await removed.json() as { styleGuide: StyleGuideRecord }).styleGuide.graphics.map(g => g.id)).toEqual(graphics.slice(1).map(g => g.id));
+
+    const made = await api("POST", "/style-guides", { name: "photo-cards-copy", graphics: guide.graphics });
+    expect(made.status).toBe(201);
+    expect((await made.json() as { styleGuide: StyleGuideRecord }).styleGuide.graphics).toHaveLength(12);
+  });
+
   it("exports a full .style.json via GET /style-guides/:id/export and restores preview and assets on import", async () => {
     const createRes = await api("POST", "/style-guides", {
       name: "exportable-kit",
@@ -710,8 +808,9 @@ describe("style guide transitions, sound effects, and camera color looks", () =>
     expect(createRes.status).toBe(201);
     const { styleGuide: created } = await createRes.json() as { styleGuide: StyleGuideRecord };
 
+    const lutText = `TITLE TestLUT\nLUT_3D_SIZE 2\n${"0 0 0\n".repeat(8)}`;
     const lutForm = new FormData();
-    lutForm.append("file", new Blob(["TITLE TestLUT\n"], { type: "text/plain" }), "Test.cube");
+    lutForm.append("file", new Blob([lutText], { type: "text/plain" }), "Test.cube");
     const lutUp = await api("POST", `/style-guides/${created.id}/assets`, lutForm);
     expect(lutUp.status).toBe(201);
     const { asset: lutAsset } = await lutUp.json() as { asset: StyleGuideAsset };
@@ -765,7 +864,7 @@ describe("style guide transitions, sound effects, and camera color looks", () =>
 
     const assetRes = await api("GET", `/style-guides/${imported.id}/assets/${imported.colorLook!.lutAssetId}`);
     expect(assetRes.status).toBe(200);
-    expect(await assetRes.text()).toBe("TITLE TestLUT\n");
+    expect(await assetRes.text()).toBe(lutText);
   });
 
   it("imports a style guide graphic into a project via /media/from-style-media and serves its thumbnail", async () => {
@@ -955,5 +1054,24 @@ describe("style guide transitions, sound effects, and camera color looks", () =>
     const { styleGuide: afterReset } = await delRes.json() as { styleGuide: StyleGuideRecord };
     expect(afterReset.previewBackdrop).toBeUndefined();
     expect((await api("GET", `/style-guides/${guide.id}/preview-backdrop`)).status).toBe(404);
+  });
+
+  it("plays camera Log footage behind a style in ordinary colour, as its still shows it", async () => {
+    const { styleGuide: guide } = await (await api("POST", "/style-guides", { name: "log-kit" })).json() as { styleGuide: StyleGuideRecord };
+    const file = join(directory, "slog.mov");
+    await runCapture(resolveFfmpeg(), ["-f", "lavfi", "-i", "color=c=0xC0C0C0:s=320x180:r=10:d=1", "-vf", "format=yuv420p", "-c:v", "libx264",
+      "-metadata", "com.sony.capture.gamma=s-log3-cine", "-movflags", "use_metadata_tags", file]);
+    const form = new FormData();
+    form.append("file", new Blob([readFileSync(file)], { type: "video/quicktime" }), "slog.mov");
+    const { styleGuide } = await (await api("POST", `/style-guides/${guide.id}/preview-backdrop`, form)).json() as { styleGuide: StyleGuideRecord };
+    expect(styleGuide.previewBackdrop).toMatchObject({ kind: "video" });
+    // The picture is grey: a hue would also tell how each reader turns a JPEG into colours.
+    const level = async (variant: string) => {
+      const shown = join(directory, variant);
+      writeFileSync(shown, Buffer.from(await (await api("GET", `/style-guides/${guide.id}/preview-backdrop?variant=${variant}`)).arrayBuffer()));
+      return (await runCapture(resolveFfmpeg(), ["-v", "error", "-i", shown, "-vf", "scale=1:1:flags=area,format=gray", "-frames:v", "1", "-f", "rawvideo", "pipe:1"])).stdout[0]!;
+    };
+    const still = await level("poster"), clip = await level("video");
+    expect(Math.abs(clip - still), `clip ${clip}, still ${still}`).toBeLessThanOrEqual(3);
   });
 });

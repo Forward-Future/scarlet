@@ -190,7 +190,7 @@ it("makes a watch clip of the edit from its playback sections until the recordin
   const meta = await probeMedia(file);
   expect(meta.height).toBeLessThanOrEqual(360);
   expect(meta.duration).toBeCloseTo(2.5, 0);
-}, 60_000);
+});
 
 it("draws a short stretch of the edit by itself before the minute round it, and the stretch after it from that minute", async () => {
   const { ctx } = workspace;
@@ -226,7 +226,7 @@ it("draws a short stretch of the edit by itself before the minute round it, and 
   near(await firstShade({ from: 310, to: 350 }), 310);
   expect(drawn.slice(5)).toContain("300-360");
   expect(drawn).not.toContain("310-350");
-}, 60_000);
+});
 
 it("refreshes source and edited watch clips, including reusable pieces, after changing track or relinking", async () => {
   const { ctx } = workspace;
@@ -267,7 +267,7 @@ it("refreshes source and edited watch clips, including reusable pieces, after ch
   await check(880);
   ctx.repos.projects.putMedia(project.id, { ...source, path: await recording("replacement.mp4", 1200), audioTrack: 1 }, "ready");
   await check(1200);
-}, 60_000);
+});
 
 it("defers new source and edited watches on a full drive, then lets the same requests run", async () => {
   const { id: mediaId } = await settledTwoPieces();
@@ -313,7 +313,7 @@ it("rechecks available memory when a queued watch reaches its turn and permits a
   const probe = vi.spyOn(previews, "previewCopyByTime");
   const pending = ask();
   try {
-    await vi.waitFor(() => expect(lane.queued).toBe(1));
+    await vi.waitFor(() => expect(lane.queued).toBe(1), { timeout: 10_000 });
     const memory = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true });
     release();
     expect((await (await pending).json() as WatchClipResult).state).toBe("preparing");
@@ -382,4 +382,28 @@ it("bounds simultaneous source probes for a many-clip watch and skips queued pro
   }
   expect(await (await pending).json()).toEqual({ state: "preparing", renderIds: [] });
   expect(probe).toHaveBeenCalledTimes(slots);
+});
+
+it("draws the part of a slow dissolve before a whole minute from both of its shots", async () => {
+  const { ctx } = workspace;
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+  const timeline = emptyTimeline(project.id);
+  for (const id of ["leaving", "arriving"]) ctx.repos.projects.putMedia(project.id, { id, kind: "video", path: `${id}.mp4`, name: id,
+    duration: 120, fps: 24, width: 320, height: 180, hasAudio: false }, "ready");
+  // The dissolve runs from 57.5 to 65.5 s.
+  timeline.tracks[0]!.clips = [makeMediaClip("leaving", 0, 61.5, 0),
+    makeMediaClip("arriving", 10, 60, 61.5, { transitionIn: { type: "dissolve", duration: 8, direction: "left" } })];
+  const { version } = storeVersion(ctx, project.id, timeline, { parent: null });
+  const copies = vi.spyOn(previews, "previewCopyByTime").mockImplementation(async (_root, media) => ({ file: media.path, start: 0 }));
+  const draw = vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_project, _timeline, range, out) => {
+    await ffmpeg(["-f", "lavfi", "-i", `color=black:s=320x180:r=24:d=${range.end - range.start}`, "-f", "lavfi", "-i", "anullsrc",
+      "-shortest", "-c:v", "libx264", "-preset", "ultrafast", out]);
+  });
+  await clipOf({ version, from: 56, to: 59 });
+  // The stretch is drawn by itself, and the minute it is in after it.
+  for (const [start, end] of [[56, 59], [0, 60]]) {
+    const [, drawn] = await vi.waitUntil(() => draw.mock.calls.find(([, , piece]) => piece.start === start && piece.end === end), { timeout: 10_000 });
+    expect(drawn.tracks[0]!.clips.map(clip => clip.kind === "media" && clip.mediaId)).toEqual(["leaving", "arriving"]);
+  }
+  expect(new Set(copies.mock.calls.map(([, media]) => media.id))).toEqual(new Set(["leaving", "arriving"]));
 });

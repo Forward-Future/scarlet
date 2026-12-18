@@ -95,4 +95,17 @@ describe("keptSilences", () => {
     expect(keptSilences(tl, words, [{ start: 10.4, end: 12 }], 2)[0]).toMatchObject({ start: 12, end: 18.2 });
     expect(keptSilences(tl, words, [{ start: 10.4, end: 12 }], 2)[0]).not.toHaveProperty("afterWord");
   });
+
+  it("names the recording whose words are either side, not a song that started earlier under it", () => {
+    const talk = makeMediaClip("cam", 100, 160, 5);
+    // One long song, and the same song in loops, whose seconds play more than once.
+    for (const song of [[makeMediaClip("song", 0, 65, 0)], [makeMediaClip("song", 0, 12, 0), makeMediaClip("song", 0, 53, 12)]]) {
+      const mixed = emptyTimeline("p");
+      mixed.tracks[0]!.clips = [talk];
+      mixed.tracks[1]!.clips = song;
+      const said = timelineWords(mixed, new Map([["cam", [word("note.", 109.6, 110), word("You", 118.2, 118.4)]]]));
+      expect(keptSilences(mixed, said, [])).toEqual([{ mediaId: "cam", source: { start: 110, end: 118.2 },
+        start: 15, end: 23.2, seconds: 8.2, after: "note.", before: "You", afterWord: 0 }]);
+    }
+  });
 });

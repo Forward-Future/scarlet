@@ -7,6 +7,7 @@ export * from "./timelineSchema.js";
 export * from "./projectSchema.js";
 export * from "./changeSchema.js";
 export * from "./time.js";
+export { SOUND_EFFECTS } from "./audible.js";
 export * from "./speedRamp.js";
 export { firstIndex, firstIndexBy, indexBySource, intervalCandidates } from "./intervals.js";
 export * from "./ids.js";
@@ -38,6 +39,7 @@ export * from "./handoff.js";
 export * from "./fcpxml.js";
 export * from "./premiere.js";
 export * from "./splitJoin.js";
+export { stepPieces } from "./stepPieces.js";
 export * from "./multicam.js";
 export * from "./ass.js";
 

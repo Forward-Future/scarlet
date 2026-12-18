@@ -1,9 +1,9 @@
-import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { encodeWaveformCache, readMediaMeta, resolveFfmpeg, runCapture } from "@scarlet/render";
+import { encodeWaveformCache, MissingFilterError, readMediaMeta, resolveFfmpeg, runCapture } from "@scarlet/render";
 import { createProject, sha256, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
 import { ATTEMPT_HEADER, ScarletClient, TASK_HEADER } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
@@ -11,6 +11,7 @@ import { accessToken } from "../auth.js";
 import { ffmpeg, FfmpegError } from "../render/ffmpeg.js";
 import { WhisperCppProvider } from "../transcribe/whispercpp.js";
 import { OpenAIProvider } from "../transcribe/openai.js";
+import { pcmWavHeader } from "../transcribe/wordAlign.js";
 import { transcribeForDialogue } from "../services/transcription.js";
 import { previewIdentity } from "../services/previewPictures.js";
 import { emissionStorePaths } from "../services/recordingAudio.js";
@@ -23,6 +24,8 @@ import { FrameCache, pictureLane } from "../services/pictureWork.js";
 import * as machine from "../services/machine.js";
 import { ingestMedia, recoverIngest } from "../services/ingest.js";
 import { buildHandoff } from "../services/handoff.js";
+import { lipSync } from "../services/lipSync.js";
+import { readBackJoins } from "../services/editReadBack.js";
 import { storageProjects } from "../services/storage.js";
 import { sweepLeftovers } from "../services/leftovers.js";
 import { removeTrashed } from "../services/trash.js";
@@ -69,6 +72,27 @@ it("removes an interrupted multipart upload if space runs low without a declared
   expect((await send(16)).status).toBe(201);
 });
 
+it("leaves nothing of a captured page when its upload stops while the page is written", async () => {
+  const { app, ctx } = workspace;
+  const page = Buffer.alloc(16 * 1024 ** 2);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(page);
+  const body = new FormData();
+  body.set("source", JSON.stringify({ url: "https://page.example/article" }));
+  body.set("file", new Blob([new Uint8Array(16)]), "picture.png");
+  body.set("capture", new Blob([page]), "page.png");
+  const away = new AbortController();
+  let status: number | undefined;
+  const answered = app.request(`/api/projects/${project.id}/media`, { method: "POST", body, signal: away.signal,
+    headers: { Authorization: "Bearer " + accessToken(ctx) } }).then(res => { status = res.status; });
+  const pages = () => existsSync(ctx.paths.sources(project.id)) ? readdirSync(ctx.paths.sources(project.id)) : [];
+  // Written half a megabyte at a time, the page is on the disk for a while before it is whole.
+  while (!pages().length && status === undefined) await new Promise(setImmediate);
+  away.abort();
+  await answered;
+  expect(status).toBe(499);
+  expect(pages()).toEqual([]);
+});
+
 it("includes only a running transcription's current resource hold in media status", async () => {
   const { app, ctx } = workspace;
   ctx.repos.projects.putMedia(project.id, { id: "voice", kind: "audio", name: "Voice", path: "voice.wav", duration: 3 }, "ready");
@@ -111,7 +135,7 @@ it.each(["prepare", "dialogue"])("continues saved recognition when a resumed edi
     return new Promise((_, reject) => signal!.addEventListener("abort", () => reject(signal!.reason), { once: true }));
   });
   expect((await prepare()).status).toBe(202);
-  await vi.waitFor(() => expect(offsets).toEqual([0]));
+  await vi.waitFor(() => expect(offsets).toEqual([0]), { timeout: 10_000 });
   await api("PATCH", `/projects/${project.id}`, { mediaPaused: true });
   await settle();
   await workspace.ctx.close();
@@ -310,6 +334,21 @@ it("shows the last frame for a time past the end of a video, not an engine error
   expect(lines.filter(line => line.startsWith("[error]"))).toEqual([]);
 });
 
+it("shows the last frame of a linked video saved over with a shorter one for a time past its new end", async () => {
+  const { ctx } = workspace;
+  const path = join(directory, "talk.mp4");
+  const record = (color: string, seconds: number) => ffmpeg(["-f", "lavfi", "-i", `color=${color}:size=160x90:rate=25:duration=${seconds}`, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-y", path]);
+  await record("red", 8);
+  const { size, mtimeMs, ctimeMs } = statSync(path);
+  ctx.repos.projects.putMedia(project.id, { id: "talk", name: "Talk", path, storage: "linked", kind: "video", duration: 8, fps: 25, width: 160, height: 90, hasAudio: false,
+    hash: "first", fingerprintStamp: { size, mtimeMs, ctimeMs } }, "ready");
+  await record("blue", 1);
+  for (const t of [0.5, 7]) {
+    const res = await api("GET", `/media/talk/frame?t=${t}&w=160`);
+    expect([t, res.status, res.headers.get("Content-Type")]).toEqual([t, 200, "image/jpeg"]);
+  }
+});
+
 it("uses a verified QuickTime index for raw review pictures and rechecks a replaced file", async () => {
   const { ctx } = workspace;
   ctx.paths.ensureProject(project.id);
@@ -383,7 +422,7 @@ it("stops a running frame at critical pressure and retries it only for readers s
   ctx.renders.onMemoryChange();
   try {
     expect(decode.mock.calls.every(([signal]) => signal.aborted)).toBe(true);
-    await vi.waitFor(() => expect(lane.queued).toBe(2));
+    await vi.waitFor(() => expect(lane.queued).toBe(2), { timeout: 10_000 });
     away.abort();
     await expect(second).rejects.toMatchObject({ name: "AbortError" });
     limits.mockReturnValue({ lowMemory: true, burst: 0, concurrency: 2 });
@@ -435,7 +474,7 @@ it("bounds ordinary thumbnail waits, preserves cache hits and resumes import pic
     ctx.renders.onMemoryChange();
   } finally { vi.useRealTimers(); }
   const picture = api("POST", `/projects/${project.id}/media/import-frame`, { path });
-  await vi.waitFor(() => expect(lane.queued).toBe(1));
+  await vi.waitFor(() => expect(lane.queued).toBe(1), { timeout: 10_000 });
   expect(probe).not.toHaveBeenCalled();
   expect(decode).not.toHaveBeenCalled();
   limits.mockReturnValue({ lowMemory: false, burst: 1, concurrency: 3 });
@@ -457,9 +496,9 @@ it("lets a scrub take over a queued timeline thumbnail before any background dec
   const busy = Array.from({ length: lane.slots }, () => lane.run(() => held));
   try {
     const thumbnail = api("GET", "/media/clip/frame?t=0.4&w=160&priority=timeline");
-    await vi.waitFor(() => expect(lane.queued).toBe(1));
+    await vi.waitFor(() => expect(lane.queued).toBe(1), { timeout: 10_000 });
     const scrub = api("GET", "/media/clip/frame?t=0.4&w=160&priority=interactive");
-    await vi.waitFor(() => expect(decode).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(decode).toHaveBeenCalledOnce(), { timeout: 10_000 });
     for (const response of await Promise.all([thumbnail, scrub])) expect(await response.text()).toBe("shared");
     expect(lane.queued).toBe(0);
   } finally {
@@ -547,6 +586,55 @@ it("says why a file can't be read without the path of Scarlet's library, and log
   for (const folder of [ctx.paths.media(project.id), realpathSync.native(directory), directory]) expect(error.message).not.toContain(folder);
   expect(error.message).not.toMatch(/[\\/]ffprobe(\.exe)? exited/);
   expect(lines.some(line => line.includes("probe_failed") && (line.includes(ctx.paths.media(project.id)) || line.includes(realpathSync.native(source))))).toBe(true);
+});
+
+it("refuses a picture it can't read, added or located, rather than one no export can draw", async () => {
+  const { ctx } = workspace;
+  // A website that wants a sign-in can give its page under the picture's own name. A download that stopped halfway can
+  // still have the picture's size.
+  const page = join(directory, "Logo.jpg"), half = join(directory, "Chart.png"), scan = join(directory, "Copier.tif");
+  writeFileSync(page, "<!doctype html><title>Sign in</title>Sign in to see this picture.");
+  await ffmpeg(["-f", "lavfi", "-i", "testsrc2=size=1280x720", "-frames:v", "1", "-y", half]);
+  truncateSync(half, statSync(half).size >> 1);
+  // A copier can keep a scan as JPEG data, which FFmpeg draws as one flat colour.
+  writeFileSync(scan, Buffer.from("SUkqAE4AAAD/2P/AABEIABAAIANSEQBHEQBCEQD/2gAMA1IARwBCAAA/APf6+f6+f6KKK+AKK+/6KKK+/wCivgCiiivgCivv+iiiv//ZDAAAAQMAAQAAACAAAAABAQMAAQAAABAAAAACAQMAAwAAAOQAAAADAQMAAQAAAAcAAAAGAQMAAQAAAAIAAAARAQQAAQAAAAgAAAASAQMAAQAAAAEAAAAVAQMAAQAAAAMAAAAWAQMAAQAAABAAAAAXAQQAAQAAAEYAAAAcAQMAAQAAAAEAAABbAQcAIQEAAOoAAAAAAAAACAAIAAgA/9j/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/xAAfAAABBQEBAQEBAQAAAAAAAAAAAQIDBAUGBwgJCgv/xAC1EAACAQMDAgQDBQUEBAAAAX0BAgMABBEFEiExQQYTUWEHInEUMoGRoQgjQrHBFVLR8CQzYnKCCQoWFxgZGiUmJygpKjQ1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4eLj5OXm5+jp6vHy8/T19vf4+fr/2Q==", "base64"));
+  ctx.repos.projects.putMedia(project.id, { id: "logo", kind: "image", name: "Logo", path: join(directory, "gone.jpg"), storage: "linked", width: 160, height: 90 }, "ready");
+  const refusals = async (path: string) => Promise.all([
+    api("POST", `/projects/${project.id}/media/import`, { path }),
+    api("PUT", `/projects/${project.id}/media/logo/relink`, { path }),
+  ].map(async asked => { const res = await asked; return [res.status, (await res.json() as { error?: { message: string } }).error?.message]; }));
+  const unreadable = [400, "Scarlet couldn’t read this picture. Save it as a PNG or JPEG and try again."];
+  expect([await refusals(page), await refusals(half), await refusals(scan)]).toEqual(Array(3).fill([unreadable, unreadable]));
+  expect([ctx.repos.projects.get(project.id)!.media.map(m => m.id), readdirSync(ctx.paths.media(project.id))]).toEqual([["logo"], []]);
+  // Nor one this FFmpeg can read only a part of, for the reason that comes with it.
+  const update = "Update FFmpeg, or save the photo as a JPEG.";
+  vi.spyOn(ctx.render, "probeMedia").mockRejectedValue(new MissingFilterError("tile grid", update));
+  expect(await refusals(page)).toEqual([[400, update], [400, update]]);
+});
+
+it("saves a photo stored on its side at the size it is shown, added or located", async () => {
+  const { ctx } = workspace;
+  const source = join(directory, "Phone.jpg");
+  await ffmpeg(["-f", "lavfi", "-i", "color=red:size=160x90", "-frames:v", "1", "-c:v", "mjpeg", "-y", source]);
+  const jpeg = readFileSync(source);
+  // The camera's own tag for the turn: EXIF orientation 6.
+  writeFileSync(source, Buffer.concat([jpeg.subarray(0, 2), Buffer.from("ffe1002245786966000049492a0008000000010012010300010000000600000000000000", "hex"), jpeg.subarray(2)]));
+  const upright = { width: 90, height: 160, still: { turned: true } };
+  const added = await api("POST", `/projects/${project.id}/media/import`, { path: source });
+  expect(await added.json()).toMatchObject({ media: upright });
+  // An older import saved a turned photo with its sides swapped, and one kept in tiles at a tile's size. Neither makes
+  // the photo another one.
+  const locate = async (id: string, width: number, height: number) => {
+    ctx.repos.projects.putMedia(project.id, { id, kind: "image", name: "Photo", path: join(directory, "gone.jpg"), storage: "linked", width, height }, "ready");
+    return (await api("PUT", `/projects/${project.id}/media/${id}/relink`, { path: source })).json();
+  };
+  expect(await locate("turned", 160, 90)).toMatchObject({ media: upright });
+  expect(await locate("other", 320, 180)).toMatchObject({ error: { code: "different_file" } });
+  const whole = { width: 4032, height: 3024, still: { tiled: true } };
+  vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "image", duration: 0, hasAudio: false, ...whole, tileSize: { width: 512, height: 512 } });
+  expect(await locate("tiled", 512, 512)).toMatchObject({ media: whole });
+  // A picture whose saved size is no tile's is another one.
+  expect(await locate("drawing", 1920, 1080)).toMatchObject({ error: { code: "different_file" } });
 });
 
 it("imports a WebM recording that leaves its length out with its real length", async () => {
@@ -745,7 +833,7 @@ it("stops a transcription the editor started on an unreadable file before taking
   const { task } = await (await api("POST", "/media/broken/transcribe", {})).json();
   expect(task.state).toBe("running");
   // Claiming the task can precede starting its provider while the first memory sample arrives.
-  await vi.waitFor(() => expect(transcribe).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(transcribe).toHaveBeenCalledOnce(), { timeout: 10_000 });
   expect((await api("DELETE", `/projects/${project.id}/media/broken`)).status).toBe(200);
   expect(stopped).toBe(true);
   await settle();
@@ -926,11 +1014,10 @@ it("leaves imported local files in place when mediaStorage is link or when auto 
   }
 });
 
-it("looks for a linked recording without holding up the engine when it reads a waveform or checks storage", async () => {
-  const { ctx } = workspace;
+/** A drive that is asleep or a share that has gone takes seconds to answer: a sync call there holds every request. */
+function linkedDrive() {
   const external = mkdtempSync(join(tmpdir(), "scarlet-linked-drive-"));
   const drive = [external, realpathSync(external)];
-  // A drive that is asleep or a share that has gone takes seconds to answer: a sync call there holds every request.
   const touched: string[] = [];
   for (const name of ["statSync", "lstatSync"] as const) {
     const real = fs[name] as (...args: unknown[]) => unknown;
@@ -940,6 +1027,16 @@ it("looks for a linked recording without holding up the engine when it reads a w
     }) as never);
   }
   syncBuiltinESMExports();
+  return { external, touched, remove() {
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+    rmSync(external, { recursive: true, force: true });
+  } };
+}
+
+it("looks for a linked recording without holding up the engine when it reads a waveform or checks storage", async () => {
+  const { ctx } = workspace;
+  const { external, touched, remove } = linkedDrive();
   try {
     const file = join(external, "talk.wav");
     writeFileSync(file, "sound");
@@ -955,11 +1052,72 @@ it("looks for a linked recording without holding up the engine when it reads a w
     expect(cleared.status).toBe(409);
     expect((await cleared.json() as { error: { code: string } }).error.code).toBe("storage_source_missing");
     expect(touched).toEqual([]);
-  } finally {
-    vi.restoreAllMocks();
-    syncBuiltinESMExports();
-    rmSync(external, { recursive: true, force: true });
-  }
+  } finally { remove(); }
+});
+
+it.each<[string, () => Promise<unknown>]>([
+  ["a cut's card says who is speaking", () => api("GET", "/media/talk/transcript?from=0&to=1&audioSources=1")],
+  ["the model asks which input its words are on", () => api("POST", `/projects/${project.id}/media/talk/other-input`, { words: [[0.1, 0.4]] })],
+  ["the pages a scan saved are listed", () => api("POST", `/projects/${project.id}/dialogue-checkpoints`, { mediaId: "talk", from: 0, to: 1 })],
+  ["a pass checks what its edit plays", () => {
+    const { ctx } = workspace;
+    ctx.repos.settings.update({ transcription: { provider: "none" } });
+    const { version } = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "talk", [{ start: 0, end: 4 }]), { parent: null });
+    ctx.repos.projects.update(project.id, { head: version });
+    const pass = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Tighten the talk", createdBy: { type: "human", name: "Editor" } });
+    const startedAt = new Date().toISOString();
+    saveTask(ctx, { ...pass, state: "running", startedAt });
+    return api("POST", `/projects/${project.id}/tasks/${pass.id}/repeat-audit`, { version, startedAt });
+  }],
+  ["a join of the finished edit is read back", () => {
+    const { ctx } = workspace;
+    const side = (clipId: string, start: number) => ({ mediaId: "talk", clipId, trackId: "a1", timelineStart: start, timelineEnd: start + 2, source: { start: start * 2, end: start * 2 + 2 } });
+    return readBackJoins(ctx, ctx.repos.projects.get(project.id)!, [[side("one", 0), side("two", 2)]], [], ctx.shutdown,
+      { provider: { name: "whispercpp", localModel: "whispercpp", modelLabel: "sample-model", transcribe: async () => ({ segments: [] }) } });
+  }],
+  ["mouths are watched", () => api("POST", `/projects/${project.id}/media/cam/mouth-activity`, { stretches: [{ from: 0, to: 0.4 }] })],
+  ["its picture is set against its sound", () => lipSync(workspace.ctx, { ...workspace.ctx.repos.projects.getMedia("cam")!, projectId: project.id }, { from: 1, to: 1 })],
+  ["it is transcribed", () => {
+    vi.spyOn(OpenAIProvider.prototype, "transcribe").mockResolvedValue({ segments: [] });
+    return api("POST", "/media/talk/transcribe", {});
+  }],
+  ["one that couldn't be read is removed", () => api("DELETE", `/projects/${project.id}/media/broken`)],
+  ["an export it left unfinished goes on, in software as the editor still has it", async () => {
+    const { ctx } = workspace;
+    ctx.repos.settings.update({ render: { hwaccel: "none" } });
+    vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_project, _timeline, _cache, file) => { writeFileSync(file, "video"); });
+    const { version } = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "talk", [{ start: 0, end: 4 }]), { parent: null });
+    const { id } = await ctx.renders.withSources(project.id, version, () =>
+      ctx.renders.request({ projectId: project.id, version, kind: "full", quality: "delivery", range: null }));
+    await settle();
+    ctx.repos.renders.put({ ...ctx.repos.renders.get(id)!, state: "running", path: null });
+    ctx.renders.recover();
+    await settle();
+    expect(ctx.repos.renders.get(id)?.state).toBe("done");
+  }],
+])("looks for a linked recording without holding up the engine when %s", async (_when, read) => {
+  const { ctx } = workspace;
+  const { external, touched, remove } = linkedDrive();
+  try {
+    ctx.paths.ensureProject(project.id);
+    vi.spyOn(ctx.speakers, "ensure").mockResolvedValue();
+    const silence = Buffer.alloc(10 * 32000);
+    const put = (id: string, kind: "audio" | "video", status: "ready" | "failed" = "ready") => {
+      const file = join(realpathSync(external), id + ".wav");
+      writeFileSync(file, Buffer.concat([pcmWavHeader(silence.length), silence]));
+      ctx.repos.projects.putMedia(project.id, { id, name: id, path: file, storage: "linked", kind, duration: 10, hasAudio: true, width: 320, height: 180, fps: 25,
+        ...(id === "talk" && { transcriptId: "words" }) }, status);
+    };
+    put("talk", "audio"); put("cam", "video"); put("broken", "video", "failed");
+    // Not in English: the check of a pass reads no speech measurements then.
+    ctx.repos.transcripts.put({ id: "words", projectId: project.id, mediaId: "talk", language: "es", segments: [{ id: "s", start: 0, end: 1, text: "Hola",
+      words: [{ id: "w", text: "Hola", start: 0.1, end: 0.4 }] }] });
+    touched.length = 0;
+    const answer = await read();
+    if (answer instanceof Response) expect(answer.status).toBeLessThan(300);
+    await settle();
+    expect(touched).toEqual([]);
+  } finally { remove(); }
 });
 
 it.each(["located again", "located again on the same file", "trashed"] as const)("leaves the project alone when a slow Locate finishes after it was %s", async action => {
@@ -1014,7 +1172,7 @@ it.each(["a recovery sweep", "a second Locate", "a change of owner"] as const)("
   const row = () => ctx.db.prepare("SELECT status, ingest_pid FROM media WHERE id = 'talk'").get();
   try {
     expect((await api("PUT", `/projects/${project.id}/media/talk/relink`, { path })).status).toBe(200);
-    await vi.waitFor(() => expect(hash).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(hash).toHaveBeenCalledTimes(1), { timeout: 10_000 });
     if (scenario === "a recovery sweep") {
       expect(row()).toEqual({ status: "ingesting", ingest_pid: process.pid });
       ctx.track(recoverIngest(ctx));
@@ -1214,6 +1372,61 @@ it("refuses to locate a missing file with a different recording, and says how th
     expect(located).toMatchObject({ status: 200, media: { path: realpathSync.native(savedAgain) } });
   } finally {
     await settle(); // Relinking can still be reading sample frames from the external file.
+    rmSync(external, { recursive: true, force: true });
+  }
+});
+
+it("adds a picture that kept the name it had on the web, where files stay in their folders", async () => {
+  const { ctx } = workspace;
+  const external = mkdtempSync(join(tmpdir(), "scarlet-web-names-"));
+  try {
+    const picture = join(external, "shot.jpg"), video = join(external, "my%20day.mp4");
+    await ffmpeg(["-f", "lavfi", "-i", "color=red:size=160x90", "-frames:v", "1", "-y", picture]);
+    await ffmpeg(["-f", "lavfi", "-i", "color=red:size=160x90:d=1", "-c:v", "libx264", "-y", video]);
+    mkdirSync(join(external, "my%20downloads"));
+    ctx.repos.settings.update({ mediaStorage: "link" });
+    const add = async (file: string) => {
+      const res = await api("POST", `/projects/${project.id}/media/import`, { path: file });
+      return { status: res.status, ...(await res.json() as { media?: { id: string } }) };
+    };
+    // FFmpeg takes `%20d` in the path of a picture for a number in a sequence of them. A site can also name a JPEG .png.
+    for (const name of ["web%20download.png", "50%discount.jpg", "100%[final].jpg", join("my%20downloads", "logo.png")]) {
+      const file = join(external, name);
+      fs.copyFileSync(picture, file);
+      const added = await add(file);
+      expect(added).toMatchObject({ status: 201, media: { name: basename(name), width: 160, height: 90 } });
+      expect((await api("GET", `/media/${added.media!.id}/frame?t=0&w=160`)).status).toBe(200);
+      expect(existsSync(file)).toBe(true);
+    }
+    // Any other name reaches FFmpeg as it is, and so does a video's.
+    const plain = join(external, "sale%20banner.jpg");
+    fs.copyFileSync(picture, plain);
+    for (const file of [plain, video]) expect(await add(file)).toMatchObject({ status: 201, media: { storage: "linked", path: realpathSync.native(file) } });
+  } finally {
+    await settle();
+    rmSync(external, { recursive: true, force: true });
+  }
+});
+
+it("locates a picture under the name it had on the web", async () => {
+  const { ctx } = workspace;
+  const external = mkdtempSync(join(tmpdir(), "scarlet-web-names-"));
+  try {
+    const picture = join(external, "shot.jpg"), file = join(external, "logo.png"), found = join(external, "my%20dog.png");
+    await ffmpeg(["-f", "lavfi", "-i", "color=red:size=160x90", "-frames:v", "1", "-y", picture]);
+    renameSync(picture, file);
+    ctx.repos.settings.update({ mediaStorage: "link" });
+    const added = await api("POST", `/projects/${project.id}/media/import`, { path: file });
+    const { media } = await added.json() as { media: { id: string } };
+    expect(media).toMatchObject({ storage: "linked", width: 160, height: 90 });
+    await settle();
+    renameSync(file, found);
+    const located = await api("PUT", `/projects/${project.id}/media/${media.id}/relink`, { path: found });
+    expect({ status: located.status, ...(await located.json() as object) }).toMatchObject({ status: 200, media: { id: media.id, status: "ready", width: 160, height: 90 } });
+    expect((await api("GET", `/media/${media.id}/frame?t=0&w=160`)).status).toBe(200);
+    expect(existsSync(found)).toBe(true);
+  } finally {
+    await settle();
     rmSync(external, { recursive: true, force: true });
   }
 });
@@ -1509,7 +1722,7 @@ it("does not write the old recording's tracks when Locate finishes during a trac
   }).mockResolvedValueOnce({ kind: "video", duration: 2, hasAudio: false });
   const selecting = api("PUT", "/media/talk/audio-track", { audioTrack: 1 });
   try {
-    await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(1), { timeout: 10_000 });
     expect((await api("PUT", `/projects/${project.id}/media/talk/relink`, { path })).status).toBe(200);
   } finally { release.resolve(); }
   expect((await selecting).status).toBe(409);

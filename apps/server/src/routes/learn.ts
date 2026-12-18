@@ -46,6 +46,7 @@ import {
 import { listenFor, watchFor } from "../services/listening.js";
 import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
 import { createTask, FINISHED_TASK, saveTask } from "../services/tasks.js";
+import { STYLE_GUIDE_JSON_BYTES } from "./styleGuides.js";
 import { jsonBody, multipartError, requireScoped } from "./util.js";
 
 export function learnRoutes(ctx: Ctx) {
@@ -74,7 +75,7 @@ export function learnRoutes(ctx: Ctx) {
   r.put("/learn/:learnId", async (c) => {
     const learnId = c.req.param("learnId");
     requireLearn(learnId);
-    const body = await jsonBody(c, UpdateLearnSessionRequest);
+    const body = await jsonBody(c, UpdateLearnSessionRequest, STYLE_GUIDE_JSON_BYTES);
     const learnSession = ctx.db.transaction(
       () => updateLearnSession(ctx, c.var.user, requireLearn(learnId), body),
       "immediate",

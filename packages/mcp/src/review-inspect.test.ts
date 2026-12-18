@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -212,4 +212,110 @@ it("writes original and rendered-join WAV files by default for audioFiles models
   const silent = await gemini.callTool({ name: "dialogue_review_inspect", arguments: { changeId: "pass", index: 2, includeAudio: false } }) as CallToolResult;
   expect(silent.isError).toBeFalsy();
   expect(texts(silent).some(t => typeof t.listen === "string")).toBe(false);
+});
+
+/** The pass read by a model that hears, with cut 3 as staged or moved on a newer version once the video changed. */
+async function hearingSession(onTestFinished: (done: () => void) => void, { moved = true, by = "file", sound, render = { state: "queued" } }: {
+  moved?: boolean; by?: "file" | "result"; sound: (body: { version: string; from: number; to: number }) => object; render?: object }) {
+  const workDir = mkdtempSync(join(tmpdir(), "scarlet-review-moved-"));
+  const changed = emptyTimeline("prj_test"), preview = emptyTimeline("prj_test");
+  changed.version = "v3";
+  changed.tracks[0]!.clips.push(makeMediaClip("m1", 20, 600, 0));
+  preview.version = "v4";
+  preview.tracks[0]!.clips.push(makeMediaClip("m1", 20, 400, 0), makeMediaClip("m1", 405, 600, 380));
+  const change = { id: "pass", projectId: "prj_test", intent: "suggestion", state: "ready", fromVersion: "v1", toVersion: "v2", description: "Review cuts",
+    ranges: removed, renders: [], ...(moved && { cutEdits: [{ index: 3, version: "v3", range: { start: 380, end: 385 }, previewVersion: "v4" }] }) };
+  const asked: Array<{ version: string; from: number; to: number }> = [];
+  const others = mock.state.extra!;
+  mock.state.extra = (req, res) => {
+    let result: unknown;
+    if (req.path === "/projects/prj_test/changes/pass") result = { change };
+    else if (req.path === "/projects/prj_test/changes/pass/staged-cuts/3") result = { change: { ...change, id: "pass-moved" } };
+    else if (req.path === "/projects/prj_test/timeline" && ["v3", "v4"].includes(req.query.get("version")!)) result = { timeline: req.query.get("version") === "v3" ? changed : preview };
+    else if (req.path === "/projects/prj_test/edit-audio") {
+      asked.push(req.body as typeof asked[number]);
+      result = sound(req.body as typeof asked[number]);
+    } else if (req.path === "/projects/prj_test/review-cut") result = sound({ version: "v2", from: 398.5, to: 401.5 });
+    // By default a render that never finishes, as while memory is low. Each look at it takes a minute off the wait.
+    else if (req.path === "/projects/prj_test/renders/sound") {
+      vi.setSystemTime(Date.now() + 60_000);
+      result = { render: { id: "sound", ...render } };
+    } else return others(req, res);
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify(result));
+    return true;
+  };
+  onTestFinished(() => {
+    mock.state.extra = others;
+    rmSync(workDir, { recursive: true, force: true });
+  });
+  const server = createScarletMcpServer(new ScarletClient({ baseUrl: mock.url, token: "tok" }), {
+    projectId: "prj_test", taskId: "review-task", taskStartedAt: "2026-04-01T12:00:00.000Z", agent: "gemini",
+    capabilities: { images: true, audio: by === "result", audioFiles: by === "file", files: true, plan: false },
+    workDir,
+    author: { type: "agent", id: "gemini", name: "gemini" },
+  });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await server.connect(a);
+  const model = new Client({ name: "test-hearing", version: "0" });
+  await model.connect(b);
+  sessions.push(model);
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const result = await model.callTool({ name, arguments: { changeId: "pass", ...args } }) as CallToolResult;
+    expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+    return result;
+  };
+  return { asked, call, look: () => call("dialogue_review_inspect", { index: 3, includeAudio: true }), savedAsInspected: async () => {
+    await call("dialogue_review_save", { fromVersion: "v1", toVersion: "v2",
+      assessments: [{ index: 3, ...(moved ? { start: 380, end: 385 } : removed[3]!), verdict: "cut", reason: "A clean restart." }] });
+    const saved = mock.requests.findLast(r => r.path.endsWith("/cut-assessments"));
+    return (saved?.body as { assessments: { inspected: boolean }[] }).assessments[0]!.inspected;
+  } };
+}
+const neverReady = (onTestFinished: (done: () => void) => void) => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  return ({ version }: { version: string }) => ({ state: "preparing", renderIds: ["sound"], version });
+};
+
+it.for(["file", "result"] as const)("gives a model that hears by %s the join of a cut moved on a newer version, as that version plays it", async (by, { onTestFinished }) => {
+  const { asked, look, savedAsInspected } = await hearingSession(onTestFinished, { by,
+    sound: ({ version, from, to }) => ({ state: "ready", wav: Buffer.from("RIFFmoved").toString("base64"), version, from, to }) });
+  const result = await look();
+  const items = texts(result), after = items.find(t => t.label === "After");
+  expect(after).toMatchObject({ version: "v4", range: { start: 378.5, end: 381.5 } });
+  if (by === "file") {
+    // Beside the passage it was cut from.
+    expect(items.some(t => t.kind === "original")).toBe(true);
+    expect(after!.how).toMatch(/rendered join/i);
+    expect(readFileSync(after!.listen as string, "utf8")).toBe("RIFFmoved");
+  } else {
+    const at = result.content.findIndex(c => c.type === "text" && c.text.includes('"label":"After"'));
+    expect(result.content[at + 1]).toEqual({ type: "audio", mimeType: "audio/wav", data: Buffer.from("RIFFmoved").toString("base64") });
+  }
+  expect(asked).toEqual([{ version: "v4", from: 378.5, to: 381.5 }]);
+  expect(items.at(-1)).toMatchObject({ complete: true });
+  expect(await savedAsInspected()).toBe(true);
+});
+
+it.for([
+  ["is still being made", { state: "queued" }, "it is still being made"],
+  ["couldn't be made", { state: "failed", error: "The recording is missing." }, "Error: The recording is missing."],
+] as const)("says when the sound of a moved cut's join %s, and doesn't count the cut as inspected", async ([, render, why], { onTestFinished }) => {
+  const { call, look, savedAsInspected } = await hearingSession(onTestFinished, { sound: neverReady(onTestFinished), render });
+  const said = (await look()).content.flatMap(c => c.type === "text" ? [c.text] : []);
+  expect(said).toContain(`The sound of the moved cut's join isn't ready (${why}). Inspecting this index again retries it.`);
+  expect(JSON.parse(said.at(-1)!)).toMatchObject({ complete: false });
+  // The rest came back all the same, and its words are read: the cut can still be moved there.
+  expect(said.some(t => t.includes('"kind":"original"'))).toBe(true);
+  expect(await savedAsInspected()).toBe(false);
+  await call("dialogue_revise_cut", { version: "v3", index: 3, start: 380.5, end: 385, reason: "Keeps the breath before it." });
+});
+
+it("doesn't count a cut as inspected while the comparison that plays its join is still being made", async ({ onTestFinished }) => {
+  const { look, savedAsInspected } = await hearingSession(onTestFinished, { moved: false, sound: neverReady(onTestFinished) });
+  const said = (await look()).content.flatMap(c => c.type === "text" ? [c.text] : []);
+  expect(said.join("\n")).toContain("Scarlet is preparing the inspection windows.");
+  expect(JSON.parse(said.at(-1)!)).toMatchObject({ complete: false });
+  expect(await savedAsInspected()).toBe(false);
 });

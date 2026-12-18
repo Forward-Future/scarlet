@@ -161,11 +161,12 @@ export function LinkedVideosModal({ devices, destination, client, project, proje
             setSelected(prev => prev.filter(item => item.importId !== video.importId));
           },
         });
-        if (matchFormat) await matchFormat.settle();
       }
       if (externalFiles.length) {
         await receiveLinkedVideos(projectId, externalFiles, id => setSelected(prev => prev.filter(video => video.device.id !== id)), destination?.id);
       }
+      // Asked for last: while videos are on their way, that computer waits to choose the best format of them all.
+      if (matchFormat) await matchFormat.settle();
       onClose();
     } catch (e) {
       if (importedAny && matchFormat) await matchFormat.settle().catch(() => {});

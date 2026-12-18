@@ -187,6 +187,48 @@ describe("YouTubeSettings", () => {
     expect(el.textContent).toContain("Not connected");
   });
 
+  it("leaves Enter on the own-app form's buttons to them, and saves on Enter in either field", async () => {
+    const own: YouTubeConnectionStatus = {
+      state: "disconnected", configured: true, configSource: "custom", hasCustomClientId: true, hasCustomClientSecret: true,
+    };
+    vi.spyOn(api, "youtubeStatus").mockResolvedValue({ status: own });
+    const saveConfig = vi.spyOn(api, "youtubeUpdateConfig").mockResolvedValue({ status: own });
+    const field = (label: string) => el.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+    // A press of Enter clicks the button it is on, unless something took the key first.
+    const enter = (target: HTMLElement, options?: KeyboardEventInit) => act(async () => {
+      const left = target.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...options }));
+      if (left && target instanceof HTMLButtonElement) target.click();
+    });
+    const openForm = () => act(async () => buttonByText("Your own Google app")!.click());
+
+    await mount();
+    await openForm();
+    await typeInto(field("Client ID"), "half-typed");
+    await enter(buttonByText("Remove saved client")!);
+    expect(saveConfig).not.toHaveBeenCalled();
+    const dialog = document.querySelector("dialog")!;
+    expect(dialog.textContent).toContain("Remove your Google app?");
+    await act(async () => [...dialog.querySelectorAll("button")].find(b => b.textContent === "Cancel")!.click());
+    await enter(buttonByText("Cancel")!);
+    expect(saveConfig).not.toHaveBeenCalled();
+    expect(el.querySelector("input")).toBeNull();
+
+    await openForm();
+    await typeInto(field("Client ID"), "first");
+    // While an input method composes, Enter commits its words.
+    await enter(field("Client ID"), { isComposing: true });
+    expect(saveConfig).not.toHaveBeenCalled();
+    await enter(field("Client ID"));
+    await openForm();
+    await typeInto(field("Client ID"), "second");
+    await typeInto(field("Client secret"), "secret");
+    await enter(field("Client secret"));
+    await openForm();
+    await typeInto(field("Client ID"), "third");
+    await enter(buttonByText("Save")!);
+    expect(saveConfig.mock.calls).toEqual([[{ clientId: "first" }], [{ clientId: "second", clientSecret: "secret" }], [{ clientId: "third" }]]);
+  });
+
   it("shows Reconnect when sign-in expired and supports cancelling an active OAuth flow", async () => {
     const expired: YouTubeConnectionStatus = {
       state: "error",

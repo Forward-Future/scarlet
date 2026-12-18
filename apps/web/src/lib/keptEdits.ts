@@ -248,7 +248,11 @@ function sendUnkeeps(projectId: string, threadId: string, edits: Array<{ changeI
     const remove = new Set(keys);
     const cur = readUnkept(projectId, threadId);
     const remaining = new Set([...cur].filter(k => !remove.has(k)));
-    if (remaining.size !== cur.size) storeUnkept(projectId, threadId, remaining);
+    if (remaining.size !== cur.size) {
+      storeUnkept(projectId, threadId, remaining);
+      // The engine's record may have let go before this answer came. From here on a Keep made elsewhere counts.
+      for (const listener of listeners) listener();
+    }
     for (const k of keys) {
       failedUnkeeps.delete(sessionKey(projectId, threadId, k));
     }
@@ -323,12 +327,13 @@ export function useKeepState(projectId: string, thread: Thread | undefined) {
   const engine = useMemo(() => {
     const keys = new Set(rawEngine);
     if (!threadId) return keys;
-    // A Keep taken back here counts no more, whatever the engine's record still says; once that lets go, it is forgotten.
+    // A Keep taken back here counts no more, whatever the engine's record still says. Once the engine has heard of it
+    // and that lets go, it is forgotten. Before then, a record that isn't here may only be late.
     for (const key of [...unkept]) {
       const [project, id, ...rest] = key.split("/");
       if (project !== projectId || id !== threadId) continue;
       const own = rest.join("/");
-      if (keys.has(own)) keys.delete(own); else unkept.delete(key);
+      if (keys.has(own)) keys.delete(own); else if (!pendingUnkept.has(own)) unkept.delete(key);
     }
     for (const own of pendingUnkept) {
       if (keys.has(own)) keys.delete(own);
@@ -344,18 +349,29 @@ export function useKeepState(projectId: string, thread: Thread | undefined) {
     for (const key of missing) sent.add(sessionKey(projectId, threadId, key));
     sendKeeps(projectId, threadId, parseReviewKeys(missing));
   }, [projectId, threadId, local, engine, automatic]);
-  // An Unkeep that didn't reach the engine before a disconnect or restart is retried until the engine drops it.
+  // Once the engine holds a Keep as the editor's own, its record is the one to follow. Stored here as well, one Scarlet
+  // takes back while this window isn't listening (another project open, a lost connection) would still count, and be sent on.
+  useEffect(() => {
+    if (!threadId) return;
+    const stored = read(projectId, threadId);
+    const waiting = new Set([...stored].filter(key => !engine.has(key) || automatic.has(key)));
+    if (waiting.size === stored.size) return;
+    storeSet(cache, storageKey(projectId, threadId), waiting);
+    for (const listener of listeners) listener();
+  }, [projectId, threadId, local, engine, automatic]);
+  // An Unkeep that didn't reach the engine before a disconnect or restart is retried until the engine takes it, also
+  // while the engine shows no such Keep: that one's answer may have been lost with the connection.
   useEffect(() => {
     if (!threadId || !pendingUnkept.size) return;
-    const stillOnEngine = [...pendingUnkept].filter(key => rawEngine.has(key));
-    if (stillOnEngine.length < pendingUnkept.size && thread) {
-      storeUnkept(projectId, threadId, new Set(stillOnEngine));
-    }
-    const unsent = stillOnEngine.filter(key => !unkeepSent.has(sessionKey(projectId, threadId, key)));
+    const unsent = [...pendingUnkept].filter(key => !unkeepSent.has(sessionKey(projectId, threadId, key)));
     if (!unsent.length) return;
-    for (const key of unsent) unkeepSent.add(sessionKey(projectId, threadId, key));
+    for (const key of unsent) {
+      // The answer can come before the engine's record lets go of the Keep, which stays taken back until then.
+      unkept.add(sessionKey(projectId, threadId, key));
+      unkeepSent.add(sessionKey(projectId, threadId, key));
+    }
     sendUnkeeps(projectId, threadId, parseReviewKeys(unsent), unsent);
-  }, [projectId, threadId, pendingUnkept, rawEngine, thread]);
+  }, [projectId, threadId, pendingUnkept, thread]);
   return useMemo(() => {
     const kept = engine.size ? new Set([...local, ...engine]) : local;
     // A programmatic Keep can finish work in the list. Only the editor clears red on the overview.

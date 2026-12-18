@@ -1,5 +1,5 @@
 import { cutText, mapSpotAcrossTimelines, namedTimelineEdits, requestText, reviewRepairRanges, selectedRange, type SpotRangeMapper, type Task } from "@scarlet/shared";
-import { appliedReviewChange, mergeRanges, sameJson, type Change, type Timeline, type TimelineOp, type TimeRange } from "@scarlet/timeline";
+import { appliedReviewChange, diffTimelines, mergeRanges, sameJson, type Change, type Timeline, type TimelineOp, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict, HttpError } from "../errors.js";
 import { assertSelectedModelsAvailable } from "./modelValidation.js";
@@ -14,7 +14,7 @@ export { REVIEW_HANDLE } from "@scarlet/shared";
 type ReviewRepair = NonNullable<Task["context"]["reviewRepair"]>;
 export type Repairs = ReviewRepair["findings"];
 
-const library = (ctx: Ctx, projectId: string): LibraryMedia => new Map(ctx.repos.projects.listMedia(projectId).map(m => [m.id, m]));
+export const library = (ctx: Ctx, projectId: string): LibraryMedia => new Map(ctx.repos.projects.listMedia(projectId).map(m => [m.id, m]));
 const frameRate = (ctx: Ctx, projectId: string) => ctx.repos.projects.header(projectId)?.settings.fps ?? 30;
 
 /** A repair may replace a reported picture over its whole length, so a request about any part of one takes turns with it. */
@@ -50,7 +50,9 @@ export function queueRepairs(ctx: Ctx, task: Task, check: Task, findings: Repair
   const waiting = existing.find(t => t.state === "queued" && !t.startedAt && !t.resumeRootId &&
     sameJson(t.context.reviewRepair?.pictureScope, pictureScope));
   if (waiting) {
-    const repair = { ...waiting.context.reviewRepair!, findings: [...waiting.context.reviewRepair!.findings, ...findings] };
+    const repair = { ...waiting.context.reviewRepair!, findings: [...waiting.context.reviewRepair!.findings, ...findings],
+      // Whichever check finished first, it answers to the one that looks at its pictures again.
+      ...(check.context.pictureReview && { reviewId: check.id, reviewWorkedMs: check.workedMs }) };
     saveTask(ctx, { ...waiting, context: { ...waiting.context, reviewRepair: { ...repair, pictures: picturesIn(ctx, task.projectId, repair) } } });
     return;
   }
@@ -151,14 +153,43 @@ type Keep = NonNullable<Change["kept"]>[number];
  * `range`, or to leave in footage a pass would have cut. */
 interface Decision { what: string; change: Change; spot?: number; shown?: Keep["place"]; range?: TimeRange; leftIn?: { version: string; range: TimeRange } }
 
-/** What the editor decided by hand: the edits they kept, what they rejected, adjusted or undid themself, and their
- * answers on a pass's cuts. What a tool decided for them decides nothing here. */
-function decidedByHand(ctx: Ctx, projectId: string): Decision[] {
+const worked = new WeakMap<Ctx, Map<string, unknown>>();
+
+/** Worked out from saved versions, which never change, and kept for the repair's next save: a long video has hundreds of these. */
+function once<T>(ctx: Ctx, key: readonly unknown[], work: () => T): T {
+  const known = worked.get(ctx) ?? new Map<string, unknown>(), name = JSON.stringify(key);
+  worked.set(ctx, known);
+  if (known.has(name)) return known.get(name) as T;
+  const found = work();
+  if (known.size >= 5000) known.clear();
+  if (found !== undefined) known.set(name, found);
+  return found;
+}
+
+/** Where a change of the editor's own changed the video. Footage they put back used to be saved as no change when it
+ * joined up with the shots beside it, though it always made the video longer. A rejection lists where that plays, and a
+ * cut whose start they dragged the join right after it. Anything else is compared again. */
+function changedByHand(ctx: Ctx, { projectId, ranges, appliedOnto: from, appliedVersion: to, rejects, timelineEdits }: Change): TimeRange[] {
+  if (ranges.length || !from || !to) return ranges;
+  const fps = frameRate(ctx, projectId), [was = 0, is = 0] = [from, to].map(version => ctx.repos.versions.duration(projectId, version)), longer = is - was;
+  if (longer < 0.001) return [];
+  const listed = (timelineEdits ?? []).map(({ range: { start, end } }) => ({ start: rejects ? start : start - longer, end })).filter(r => r.end > r.start);
+  // A single frame a drag put back can also be after the join.
+  if ((rejects || longer > 1.5 / fps) && Math.abs(listed.reduce((sum, r) => sum + r.end - r.start, 0) - longer) < 0.001) return listed;
+  return once(ctx, [projectId, from, to, fps], () => {
+    const [before, after] = [from, to].map(version => ctx.repos.versions.get(projectId, version)?.timeline);
+    return before && after && diffTimelines(before, after, fps).ranges;
+  }) ?? [];
+}
+
+/** What the editor decided by hand in the changes that count: the edits they kept, what they rejected, adjusted or undid
+ * themself, and their answers on a pass's cuts. What a tool decided for them decides nothing here. */
+function decidedByHand(ctx: Ctx, projectId: string, counts: (change: Change) => boolean): Decision[] {
   const changes = ctx.repos.changes.select(`project_id = ? AND (json_extract(json, '$.kept') IS NOT NULL OR
     json_extract(json, '$.cutChoices') IS NOT NULL OR (json_extract(json, '$.author.type') = 'human' AND json_extract(json, '$.taskId') IS NULL))`, [projectId]);
   return changes.flatMap((change): Decision[] => {
-    if (change.state !== "approved") return [];
-    if (change.author.type === "human" && !change.taskId) return change.ranges.map(range => ({ what: "the editor’s own change", change, range }));
+    if (change.state !== "approved" || !counts(change)) return [];
+    if (change.author.type === "human" && !change.taskId) return changedByHand(ctx, change).map(range => ({ what: "the editor’s own change", change, range }));
     // A pass times its cuts on the version it cut. For a first cut that is the one that plays all the footage.
     const version = change.firstCut ? change.appliedReview?.originalVersion : change.fromVersion;
     return [
@@ -175,7 +206,8 @@ function decidedByHand(ctx: Ctx, projectId: string): Decision[] {
 
 /** A finding on an edit the editor decided by hand is theirs to answer. */
 export function settledByEditor(ctx: Ctx, projectId: string, findings: Pick<Repairs[number], "changeId" | "spot">[]) {
-  const decided = findings.some(f => f.changeId !== undefined) ? decidedByHand(ctx, projectId) : [];
+  const named = new Set(findings.flatMap(f => f.changeId ?? []));
+  const decided = named.size ? decidedByHand(ctx, projectId, change => named.has(change.id)) : [];
   return (f: Pick<Repairs[number], "changeId" | "spot">) => decided.some(d => d.change.id === f.changeId && (d.range || d.spot === f.spot));
 }
 
@@ -210,13 +242,19 @@ function decidedNear(ctx: Ctx, projectId: string, base: LayerReading, written: L
     return versions.get(version);
   };
   const follow = mapSpotAcrossTimelines(version => read(version)?.timeline, fps);
-  const near = [...reach.open, ...reportedPictures(base, reach, media, fps).map(p => p.range)];
+  const passages = [...reach.open, ...reportedPictures(base, reach, media, fps).map(p => p.range)];
+  const near = (r: TimeRange) => passages.some(p => r.start <= p.end && p.start <= r.end);
   const line = lineOf(ctx, projectId, written.timeline.version);
-  return decidedByHand(ctx, projectId).filter(({ change }) => line.has(change.appliedVersion ?? change.toVersion)).flatMap(decision => {
-    const { what, shown } = decision, place = placeOf(decision, follow), on = place && read(place.to);
-    if (!on || place.range.end - place.range.start > on.duration / 2) return [];
-    const there = follow(place.range, place.to, base.timeline.version);
-    if (there && !near.some(r => there.start <= r.end && r.start <= there.end)) return [];
+  return decidedByHand(ctx, projectId, change => line.has(change.appliedVersion ?? change.toVersion)).flatMap(decision => {
+    const { what, shown } = decision, place = placeOf(decision, follow);
+    if (!place) return [];
+    // Where it is on the version the repair is measured from. A later save reads only what is near a passage again.
+    const found = once(ctx, [projectId, place.to, base.timeline.version, place.range.start, place.range.end, fps], () => {
+      const on = read(place.to);
+      return on && place.range.end - place.range.start <= on.duration / 2 && { there: follow(place.range, place.to, base.timeline.version) };
+    });
+    const on = found && (!found.there || near(found.there)) && read(place.to);
+    if (!on) return [];
     let made = leftIn(on, place.range);
     if (place.from) {
       const from = read(place.from), uncut = place.uncut ? read(place.uncut) : undefined, seen = shown && read(shown.version);

@@ -29,7 +29,7 @@ import { runAttemptIds } from "../runAttempts.js";
 import { requestedByEditor } from "../reviewRepair.js";
 import { currentCutRanges } from "../stagedCutRecovery.js";
 import { editsDialogue, FINISHED_TASK, saveTask } from "../tasks.js";
-import { resolveBranchHeader } from "../branches.js";
+import { branchHead, resolveBranchHeader } from "../branches.js";
 import { resolveTimeline } from "../timeline.js";
 import { linkedTranscript } from "../transcriptReader.js";
 import { CARRIED, EDITOR_ASKED_MEANWHILE, editorAskedSince, LEFT_OF_STAGED_CUT, putAway, saveChange } from "./common.js";
@@ -202,6 +202,32 @@ type DialogueCutsResult = {
   joinCrossfades?: JoinCrossfades;
 } & DialogueCutsAdjustments;
 
+/**
+ * Whether what a run saved with these cuts is no longer so. A request whose answer was lost is sent again as it was, and
+ * the save it made is the right answer. A run also sends the same cuts again to make them again, once they were undone or
+ * a later save of its own staged them with other edges. Answered with the old save, it read them as saved and nothing
+ * had changed.
+ */
+function goneSince(ctx: Ctx, saved: readonly Change[], task: Task | null | undefined, body: DialogueCutsRequest): boolean {
+  if (!task || FINISHED_TASK.has(task.state)) return false;
+  const applied = saved.find(c => c.intent === "requested");
+  if (applied) {
+    // One no longer approved waits for the editor, or they decided against it.
+    const head = applied.state === "approved" && branchHead(ctx, applied.projectId, task.context.branch);
+    if (!head) return false;
+    const { lineage, undone } = historyLineage(ctx.repos.versions.links(applied.projectId), head);
+    const version = applied.appliedVersion ?? applied.toVersion;
+    return !lineage.has(version) || undone.has(version);
+  }
+  const staged = saved[0]!;
+  let waits: Change | null = staged;
+  for (let hops = 0; waits?.state === "rejected" && waits.replacedBy && hops < 100; hops++) waits = ctx.repos.changes.get(waits.replacedBy);
+  // Read only on the version these cuts name, in a pass this run saved: what the editor moved or sent back is theirs.
+  if (waits?.state !== "ready" || waits.taskId !== task.id || waits.fromVersion !== body.fromVersion || staged.fromVersion !== body.fromVersion) return false;
+  const now = waits.cutReasons ?? [];
+  return !!staged.cutReasons?.some(r => body.cuts.some(c => overlaps(c, r)) && !now.some(w => covers(w, r) && covers(r, w)));
+}
+
 export function submitDialogueCuts(ctx: Ctx, user: User, projectId: string, body: DialogueCutsRequest, options: { fold?: boolean; checkAttempt?: () => void } = {}): DialogueCutsResult {
   try {
     return saveDialogueCuts(ctx, user, projectId, body, { ...options, settle: true });
@@ -229,11 +255,15 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
     if (local && body.cuts.some(cut => cut.kind !== "pause"))
       throw badRequest("local_pauses", "Only classified pause removals belong to this request.");
     const frames = body.crossfadeFrames ?? 0;
-    const token = createHash("sha256").update(JSON.stringify([projectId, user.id, taskId, fromVersion, [...body.cuts].sort((a, b) => a.start - b.start),
-      ...(body.range || body.kept?.length ? [body.range, body.kept] : []), ...(frames ? [{ crossfadeFrames: frames }] : [])])).digest("hex");
-    const ids = ["applied", "review"].map(s => `chg_${token}_${s}`);
-    const saved = ids.flatMap(id => ctx.repos.changes.get(id) ?? []);
-    if (saved.length) {
+    const write = [projectId, user.id, taskId, fromVersion, [...body.cuts].sort((a, b) => a.start - b.start),
+      ...(body.range || body.kept?.length ? [body.range, body.kept] : []), ...(frames ? [{ crossfadeFrames: frames }] : [])];
+    const idsFor = (attempt: number) => {
+      const token = createHash("sha256").update(JSON.stringify(attempt ? [...write, attempt] : write)).digest("hex");
+      return ["applied", "review"].map(s => `chg_${token}_${s}`);
+    };
+    let attempt = 0, ids = idsFor(attempt), saved: Change[] = [];
+    for (let prior; (prior = ids.flatMap(id => ctx.repos.changes.get(id) ?? [])).length; ids = idsFor(++attempt)) saved = prior;
+    if (saved.length && !goneSince(ctx, saved, sourceTask, body)) {
       // Older submissions used the same ID as a straight cut but read the overlap from Settings.
       // A stored receipt from that engine describes the fade those cuts actually made.
       const old = body.crossfadeFrames === undefined && saved.find(c => c.joinFades && !c.cutReasons?.some(r => r.crossfade !== undefined));

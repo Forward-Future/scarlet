@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch, Mock
@@ -88,6 +89,7 @@ class QueueTests(unittest.TestCase):
             head_sha=SHA,
             name="Tests",
             app=dict(id=17),
+            check_suite=dict(id=1),
             status="completed",
             conclusion="success",
         )
@@ -103,6 +105,37 @@ class QueueTests(unittest.TestCase):
                 total_count=1, check_runs=[dict(run, **changes)]
             )
             self.assertEqual(q.checks(SHA, [rule]), expected)
+
+    def test_checks_run_again_on_a_reopened_pr_replace_the_earlier_ones(self):
+        def suite(id, *runs, app=17):
+            return [dict(head_sha=SHA, name=name, app=dict(id=app), check_suite=dict(id=id),
+                         status="completed" if conclusion else "in_progress", conclusion=conclusion)
+                    for name, conclusion in runs]
+
+        good, bad, skipped = "success", "failure", "skipped"
+        rules = [dict(context=name, app_id=17) for name in ("Tests", "Windows")]
+        # Windows sums up its shards, so it isn't listed before they finish.
+        first = suite(10, ("Tests", good), ("Shard", good), ("Windows", good))
+        again = suite(12, ("Tests", good), ("Shard", good), ("Windows", good))
+        closed = suite(11, ("Tests", skipped), ("platforms", skipped))
+        self.api.side_effect = None
+        for runs, expected in [
+            (first + closed + again, "ready"),
+            (suite(10, ("Tests", bad), ("Shard", "cancelled"), ("Windows", bad)) + closed + again, "ready"),
+            (first + closed, "failed"),
+            (first + closed + suite(12, ("Tests", None), ("Shard", good), ("Windows", good)), "waiting"),
+            (first + closed + suite(12, ("Tests", bad), ("Shard", good), ("Windows", good)), "failed"),
+            (first + closed + suite(12, ("Tests", good), ("Shard", None)), "waiting"),
+            (first + closed + suite(12, ("Tests", good), ("Shard", bad)), "waiting"),
+            (first + closed + again + suite(12, ("Windows", bad)), "failed"),
+            # Another workflow or app on the commit has no say.
+            (first + suite(13, ("Rules", bad)), "ready"),
+            (first + suite(13, ("Tests", bad), app=3), "ready"),
+        ]:
+            for listed in runs, runs[::-1]:
+                with self.subTest([(r["check_suite"]["id"], r["name"], r["conclusion"]) for r in listed]):
+                    self.api.return_value = dict(total_count=len(listed), check_runs=listed)
+                    self.assertEqual(q.checks(SHA, rules), expected)
 
     def test_unresolved_review_blocks_without_branch_requirement(self):
         self.mock(
@@ -277,6 +310,66 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.merged, [])
         q.post.assert_not_called()
         self.assertNotIn("merge", q.landing_state()["1"])
+
+    def refuse(self, n, message, **reads):
+        """GitHub turns down merging one PR, which from then on reads as given."""
+        api = self.api.side_effect
+
+        def refused(path, method="GET", **data):
+            if path != f"pulls/{n}/merge":
+                return api(path, method, **data)
+            self.pulls[f"pulls/{n}"].update(reads)
+            # The real run() reports it, from what gh prints and its exit code.
+            q.run(sys.executable, "-c", "import sys; sys.exit(sys.argv[1])", f"gh: {message} (HTTP 405)")
+
+        self.api.side_effect = refused
+
+    def refusals(self, n):
+        return sum(c.args == (f"pulls/{n}/merge", "PUT") for c in self.api.call_args_list)
+
+    def test_conflict_left_by_another_landing_is_reported(self):
+        self.landing()
+        latest = {n: marker(n, sha) for n, sha in MEMBERS}
+        self.mock("status", lambda n, sha: latest[n])
+        q.post.side_effect = lambda n, sha, state, description, target=None: latest[n].update(
+            state=state, description=description)
+        # Landing #1 leaves #2 in conflict. GitHub still shows the base from its last push.
+        self.refuse(2, "Pull Request is not mergeable", mergeable=False, base=dict(ref="main", sha="old"))
+        q.landing_tick()
+        self.assertEqual(self.merged, [1])
+        self.assertEqual((latest[2]["state"], latest[2]["description"][:18]), ("error", "Conflict with main"))
+        self.assertIn("Landed #1", latest[1]["description"])
+        self.assertEqual(list(q.landing_state()), ["1"])
+
+    def test_only_a_conflict_is_reported_as_one(self):
+        conflict = "Pull Request is not mergeable"
+        for message, reads in [
+            ("Base branch was modified. Review and try the merge again.", dict(mergeable=False)),
+            ('Required status check "Check for release conflicts" is expected.', dict(mergeable=False)),
+            (conflict, dict(mergeable=None)),
+            (conflict, dict(mergeable=False, draft=True)),
+            (conflict, dict(mergeable=False, head=pr(OTHER)["head"])),
+            (conflict, "withdrawn"),
+        ]:
+            with self.subTest(message=message, reads=reads):
+                self.landing(MEMBERS[:1])
+                if reads == "withdrawn":
+                    reads = dict(mergeable=False)
+                    self.mock("status", lambda n, sha: None if self.refusals(1) else marker(n, sha))
+                self.api.reset_mock()
+                self.refuse(1, message, **reads)
+                q.landing_tick()
+                self.assertEqual(self.refusals(1), 1)
+                q.post.assert_not_called()
+
+    def test_refused_head_is_not_tried_on_every_poll(self):
+        self.landing()
+        self.refuse(1, 'Required status check "Tests" is expected.')
+        retry = {}
+        q.landing_tick(retry)
+        q.landing_tick(retry)
+        self.assertEqual(self.refusals(1), 1)
+        self.assertEqual(self.merged, [2])
 
     def test_lost_merge_response_resumes_without_a_second_put(self):
         self.landing(MEMBERS[:1])

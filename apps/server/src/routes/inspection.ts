@@ -3,7 +3,7 @@ import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
-import { audition, auditionEdit, auditionRange, soundPicture, contactSheet, cropPicture, renderTimelineFrame, renderTimelineFrameFFmpeg, renderTimelineFramesFFmpeg, timelineEdgeStrips, fileInDirectoryAsync, hasLoudnessEffects, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveLoudness, resolveMediaFileAsync, reviewWindow, segmentKey, snapRange, watchClip, WatchClipTooLargeError, type WatchClipOptions, type HeardAudio, type PictureActivity } from "@scarlet/render";
+import { audition, auditionEdit, auditionRange, soundPicture, contactSheet, cropPicture, renderTimelineFrame, renderTimelineFrameFFmpeg, renderTimelineFramesFFmpeg, timelineEdgeStrips, fileInDirectoryAsync, hasLoudnessEffects, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, removeTemporary, resolveLoudness, resolveMediaFileAsync, reviewWindow, segmentKey, snapRange, watchClip, WatchClipTooLargeError, type WatchClipOptions, type HeardAudio, type PictureActivity } from "@scarlet/render";
 import { AcousticWordsRequest, EditAudioRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, PictureInspectionRequest, TimelineEdgesRequest, SourceAudioRequest, WatchClipRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, SCENE_SHEET_SECONDS, type CutEvent, type EditAudioResult, type WatchClipResult, type InspectionResult, type InspectionWindow, type PictureActivityWindow, type TimelineEdgesResult } from "@scarlet/shared";
 import { applyOps, clipEnd, diffTimelines, timelineDuration, TimelineOp, type MediaAsset, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
@@ -184,7 +184,7 @@ export function inspectionRoutes(ctx: Ctx) {
         if (options.review) return lane.run(signal => reviewWindow(file, local, { ...sheetOptions, origin, tempDir: ctx.paths.tmp, audio: media && heardAudio(media), signal }), { signal: shared });
         // The copy's clock runs `start` seconds behind the source. Timestamps stay in source seconds.
         const fromCopy = picture && copy && await lane.run(signal => contactSheet(picture.file, { start: local.start - picture.start, end: local.end - picture.start },
-          { ...sheetOptions, origin: origin + picture.start, activityThreshold: PREVIEW_COPY_ACTIVITY_THRESHOLD, log, signal }), { signal: shared }).catch((err: Error) => {
+          { ...sheetOptions, origin: origin + picture.start, activityThreshold: PREVIEW_COPY_ACTIVITY_THRESHOLD, log, recording: media, signal }), { signal: shared }).catch((err: Error) => {
             shared.throwIfAborted();
             ctx.log(`[inspection] Reading ${plan.id} from its original: ${err.message}`);
             return undefined;
@@ -275,8 +275,9 @@ export function inspectionRoutes(ctx: Ctx) {
     const drawn = area ? Math.max(project.settings.width, project.settings.height) : body.width;
     const identity = reusable ? await ctx.renders.withSources(project.id, savedVersion,
       () => ctx.renders.inspectionKey(project, savedVersion)) : undefined;
+    const last = Math.max(0, Math.ceil(duration * fps - 1e-6) - 1);
     const pictures = await Promise.all(body.times.map(async asked => {
-      const frame = Math.min(Math.max(0, Math.ceil(duration * fps - 1e-6) - 1), Math.floor(asked * fps + 1e-6));
+      const wanted = Math.floor(asked * fps + 1e-6), frame = Math.min(last, wanted);
       const range = { start: frame / fps, end: (frame + 1) / fps };
       const lutRoots = ctx.paths.lutRoots;
       if (body.colorSamples) {
@@ -296,7 +297,7 @@ export function inspectionRoutes(ctx: Ctx) {
             return renderTimelineFrame(project, timeline, range, root, signal, drawn, { lutRoots, fontDirs, chromePath }); });
         return area ? cropPicture(whole, area, body.width, signal) : whole;
       }, { signal, composite: project.settings }), project.id);
-      return { time: asked, jpeg: picture.toString("base64") };
+      return { time: asked, ...(wanted > last && { ends: duration }), jpeg: picture.toString("base64") };
     }));
     return c.json({ pictures });
   });
@@ -306,7 +307,8 @@ export function inspectionRoutes(ctx: Ctx) {
   r.post("/projects/:id/timeline-edges", async c => {
     const body = await jsonBody(c, TimelineEdgesRequest);
     const id = c.req.param("id");
-    const project = resolveBranchProject(ctx, id, branchForAttempt(ctx, id, requestAttempt(c.req.raw)));
+    const attempt = requestAttempt(c.req.raw);
+    const project = resolveBranchProject(ctx, id, attempt ? branchForAttempt(ctx, id, attempt) : body.branch);
     const timeline = resolveTimeline(ctx, project, body.version);
     const { fps } = project.settings, duration = timelineDuration(timeline);
     const root = ctx.paths.media(project.id);
@@ -345,7 +347,7 @@ export function inspectionRoutes(ctx: Ctx) {
       const range = { start: from, end: to }, fps = media.fps || project.settings.fps;
       const [info, picture] = await Promise.all([stat(file), lane.run(active => sourcePicture(project, media, range, "activity", active), { signal })]);
       const copy = picture && await stat(picture.file).catch(() => undefined);
-      const key = JSON.stringify([project.id, mediaId, file, info.size, info.mtimeMs, picture?.file, picture?.start, copy?.mtimeMs, range, fps]);
+      const key = JSON.stringify([project.id, mediaId, file, info.size, info.ctimeMs, info.mtimeMs, picture?.file, picture?.start, copy?.mtimeMs, range, fps]);
       const result = await activity.get(key, demand => ctx.track((async () => {
         const shared = AbortSignal.any([projectSignal, demand]);
         // The copy's clock runs `start` seconds behind the source. Times stay in source seconds.
@@ -515,7 +517,7 @@ export function inspectionRoutes(ctx: Ctx) {
         heardAudioKey(heardAudio(media)), media.audioStreams?.length, media.color, sound]);
       return answer(`source:${source}`, range, { clock: "source", id: media.id, sound }, async signal => {
         const clipOf = (picture?: { file: string; start: number }) => encode(file, range,
-          { origin: body.from, clock: "source", audio: media.hasAudio !== false ? heardAudio(media) : false, slow, hdr: media.color?.hdr, sdrLook: media.color?.sdrLook, log: logConversionOf(media.color), picture, tempDir, signal });
+          { origin: body.from, clock: "source", audio: media.hasAudio !== false ? heardAudio(media) : false, slow, hdr: media.color?.hdr, sdrLook: media.color?.sdrLook, log: logConversionOf(media.color), picture, recording: media, tempDir, signal });
         checkRoom();
         // A short watch can fit inside one published checkpoint while the whole copy is still being made.
         // Only the picture comes from the copy. HDR needs the original picture for tone mapping.
@@ -550,10 +552,11 @@ export function inspectionRoutes(ctx: Ctx) {
       encode(file, { start: range.start - starts, end: range.end - starts }, { origin: body.from, clock: "edit", slow, tempDir, signal });
     if (fullFile && full) return answer(editCacheKey(full.previewContentKey ?? full.id), range, shown, fromFile(fullFile, full.range?.start ?? 0));
     const inputs = ctx.repos.projects.withMedia(project);
-    // Only the clips round a piece, and a second either side for a transition's other clip.
-    const windowOf = (piece: TimeRange): Timeline => ({ ...timeline, tracks: timeline.tracks.map(track =>
-      ({ ...track, clips: track.clips.filter(c => c.timelineIn < piece.end + 1 && clipEnd(c) > piece.start - 1) })) });
-    const plays = new Set(windowOf(snapped).tracks.flatMap(track => track.clips.flatMap(c => c.kind === "media" ? [c.mediaId] : [])));
+    // Only the clips round a piece, and as far either side as a transition plays from its join, for its other clip.
+    const reach = Math.max(1, ...timeline.tracks.flatMap(track => track.clips.flatMap(c => c.kind === "media" && c.transitionIn ? [c.transitionIn.duration / 2] : [])));
+    const windowOf = (from: Timeline, piece: TimeRange): Timeline => ({ ...from, tracks: from.tracks.map(track =>
+      ({ ...track, clips: track.clips.filter(c => c.timelineIn < piece.end + reach && clipEnd(c) > piece.start - reach) })) });
+    const plays = new Set(windowOf(timeline, snapped).tracks.flatMap(track => track.clips.flatMap(c => c.kind === "media" ? [c.mediaId] : [])));
     const videos = inputs.media.filter(m => m.kind === "video" && plays.has(m.id));
     // A recording's preview copy found by its times, as a source clip's is: a recording whose frame rate wanders, as a
     // phone's or a screen recorder's does, has a copy the playback render won't read frame for frame, and a model watching
@@ -603,9 +606,7 @@ export function inspectionRoutes(ctx: Ctx) {
     // Let those encoders yield just like the other background previews.
     const drawPiece = (piece: TimeRange) => (out: string) => editorFirst.run(() => true, async () => {
       checkRoom();
-      const source = await timelineForPieces();
-      const windowed: Timeline = { ...source, tracks: source.tracks.map(track =>
-        ({ ...track, clips: track.clips.filter(c => c.timelineIn < piece.end + 1 && clipEnd(c) > piece.start - 1) })) };
+      const windowed = windowOf(await timelineForPieces(), piece);
       return ctx.track(ctx.render.renderRange(inputs, windowed, piece, out, {
         mediaRoot: ctx.paths.media(project.id), lutRoots: ctx.paths.lutRoots, fontDirs: [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)],
         chromePath: ctx.options.env?.SCARLET_CHROME || undefined, quality: "preview", height: WATCH_EDIT_HEIGHT, hwaccel: ctx.settings().render.hwaccel, signal,
@@ -644,7 +645,7 @@ export function inspectionRoutes(ctx: Ctx) {
         await ffmpeg(["-f", "concat", "-safe", "0", "-i", list, "-c", "copy", "-y", whole], { signal });
         return await fromFile(whole, starts)(signal);
       } finally {
-        await rm(work, { recursive: true, force: true });
+        await removeTemporary(work);
       }
     }), false);
   });

@@ -3,10 +3,13 @@ import { usePopupState } from "../../lib/pageVisibility";
 import { isProjectEditTask } from "@scarlet/shared";
 import { sizeForShortSide, type ProjectSettings } from "@scarlet/timeline";
 import { errorMessage } from "../../lib/client";
+import { isComposing } from "../../lib/hotkeys";
 import { player } from "../../lib/player";
 import { isWorkingTask } from "../../lib/taskRun";
 import { StepMark } from "../review/RunBundle";
+import { draftOwnerKey } from "../../stores/draftParts";
 import { useProjectStore } from "../../stores/project";
+import { useUiStore } from "../../stores/ui";
 import { ConfirmDialog, Field, Icon, InlineError, Modal, Spinner } from "../ui/primitives";
 
 type PresetAspect = Exclude<ProjectSettings["aspect"], "custom">;
@@ -22,6 +25,15 @@ const SHAPES: Array<{ value: PresetAspect; title: string; subtitle: string; boxW
 export function versionDisplayName(name?: string | null): string {
   if (!name || name === "main") return "Main";
   return name;
+}
+
+/**
+ * Only the box for new edits stays when the open mix changes. A message being spoken in another box would go with it,
+ * so the press waits, as Back does.
+ */
+export function mixWaitsForVoice(projectId: string): boolean {
+  const { speaking, draftOwner } = useUiStore.getState();
+  return speaking && draftOwner !== draftOwnerKey(projectId);
 }
 
 /** Tiny proportional frame outline for an aspect ratio. */
@@ -119,7 +131,7 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || isComposing(e)) return;
       if (renaming) {
         e.stopPropagation();
         setRenaming(null);
@@ -162,7 +174,7 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
   const aspectTag = settings.aspect === "custom" ? `${settings.width}×${settings.height}` : settings.aspect;
 
   const handleSelect = async (name: string) => {
-    if (busy || name === activeName) {
+    if (busy || name === activeName || mixWaitsForVoice(project.id)) {
       setMenuOpen(false);
       return;
     }
@@ -352,6 +364,7 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
                               onClick={e => {
                                 e.stopPropagation();
                                 setMenuOpen(false);
+                                if (isActive && mixWaitsForVoice(project.id)) return;
                                 setDeleting({ name: item.name, branchId: item.branchId });
                               }}
                             >
@@ -374,7 +387,7 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
               disabled={busy}
               onClick={() => {
                 setMenuOpen(false);
-                setCreateOpen(true);
+                if (!mixWaitsForVoice(project.id)) setCreateOpen(true);
               }}
             >
               <Icon name="plus" size={13} />
@@ -402,9 +415,11 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
         danger
         onConfirm={async () => {
           if (!deleting) return;
-          player.pause();
+          // Another mix takes nothing on screen with it.
+          const open = deleting.name === activeName;
+          if (open) player.pause();
           await deleteBranch(deleting.name, deleting.branchId);
-          onSwitched?.();
+          if (open) onSwitched?.();
         }}
       />
     </>

@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
 
 use serde_json::{json, Value};
 
@@ -32,6 +33,8 @@ pub struct GeminiState {
     pub should_stop: bool,
     pub completed: bool,
     pub failed: Option<String>,
+    /// agy's own error, while nothing has come after it in the turn (`agy_error`).
+    pub(super) turn_error: Option<String>,
     pub model: Option<String>,
     pub session_id: Option<String>,
     /// Cumulative authoritative usage from completed `session/prompt` turns in this run.
@@ -74,6 +77,29 @@ fn content_text(content: Option<&Value>) -> String {
             }
         }
         _ => String::new(),
+    }
+}
+
+/// How agy reports an error that ended its turn, such as a lost connection: a message chunk of its own, in the model's
+/// place, and then `end_turn`, as if the turn had finished.
+fn agy_error(chunk: &str) -> Option<String> {
+    let error = chunk.strip_prefix("\n⚠ ")?.strip_suffix('\n')?.trim();
+    (!error.is_empty()).then(|| error.to_string())
+}
+
+/// This rejection can arrive without the usual wrapping newlines, or in pieces. Recognize only the complete,
+/// standalone provider message so a quoted error or an editor-facing warning stays prose.
+fn agy_invalid_argument(message: &str) -> Option<String> {
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^\s*⚠\u{FE0F}?\s+(INVALID_ARGUMENT\s+\(code 400\):\s+Request contains an invalid argument\.)\s*$").unwrap()
+    });
+    RE.captures(message).map(|found| found[1].to_string())
+}
+
+/// Gemini went on after an error of agy's, so it didn't end the turn. It stays in the run's history.
+fn pass_turn_error(st: &mut GeminiState, events: &mut Vec<RunnerEvent>) {
+    if let Some(error) = st.turn_error.take() {
+        events.push(RunnerEvent::new("log", error));
     }
 }
 
@@ -428,10 +454,18 @@ fn first<'a>(obj: &'a Value, keys: &[&str]) -> Option<&'a Value> {
     keys.iter().find_map(|k| obj.get(*k)).filter(|v| !v.is_null())
 }
 
-/// A call through `tool_call`, which the MCP server offers a Gemini run for the tools it doesn't list on their own, as
-/// the call it makes: the tool it names, with that tool's arguments, so the run's history says what Scarlet did. A
-/// question stays as it is: the server refuses one asked through `tool_call`, so it was never asked.
+/// A call through agy's own dispatcher (`call_mcp_tool`), or through `tool_call`, which the MCP server offers a Gemini
+/// run for the tools it doesn't list on their own, as the call it makes: the tool it names, with that tool's arguments,
+/// so the run's history says what Scarlet did and a question is known for one. A question asked through `tool_call`
+/// stays as it is: the server refuses it, so it was never asked.
 pub(super) fn through_tool_call(raw_name: String, input: Option<&Value>) -> (String, Option<Value>) {
+    let dispatched = input.filter(|sent| sent["ServerName"] == "scarlet").and_then(|sent| {
+        Some((format!("scarlet.{}", sent.get("ToolName")?.as_str()?), sent.get("Arguments").filter(|a| a.is_object())?))
+    });
+    let (raw_name, input) = match dispatched {
+        Some((name, arguments)) => (name, Some(arguments)),
+        None => (raw_name, input),
+    };
     match tool_call_target(&raw_name, input) {
         Some((tool, arguments)) => (format!("scarlet.{tool}"), Some(arguments)),
         None => (raw_name, input.cloned()),
@@ -516,17 +550,31 @@ pub fn parse_gemini_acp_update(update: &Value, st: &mut GeminiState) -> Vec<Runn
         "agent_message_chunk" => {
             flush_thought(st, &mut events);
             let text = content_text(update.get("content").or_else(|| update.get("text")));
-            if !text.is_empty() {
+            if text.is_empty() || (st.turn_error.is_some() && text.trim().is_empty()) {
+                return events;
+            }
+            pass_turn_error(st, &mut events);
+            if let Some(error) = agy_error(&text) {
+                flush_partial(st, &mut events);
+                st.turn_error = Some(error);
+            } else {
                 st.partial.push_str(&text);
+                if let Some(rejection) = agy_invalid_argument(&st.partial) {
+                    st.partial.clear();
+                    st.turn_error = Some(rejection);
+                }
             }
         }
         "agent_thought_chunk" => {
             let text = content_text(update.get("content").or_else(|| update.get("text")));
-            if !text.is_empty() {
-                st.thought.push_str(&text);
+            if text.is_empty() || (st.turn_error.is_some() && text.trim().is_empty()) {
+                return events;
             }
+            pass_turn_error(st, &mut events);
+            st.thought.push_str(&text);
         }
         "tool_call" => {
+            pass_turn_error(st, &mut events);
             flush_streams(st, &mut events);
             let (raw_name, input) = through_tool_call(extract_tool_name(update), first(update, &["rawInput", "parameters", "input", "arguments"]));
             let input = input.as_ref();
@@ -561,19 +609,16 @@ pub fn parse_gemini_acp_update(update: &Value, st: &mut GeminiState) -> Vec<Runn
             let id = non_empty_str(update.get("toolCallId"))
                 .or_else(|| non_empty_str(update.get("id")))
                 .map(String::from);
-            let raw_name = id
-                .as_ref()
-                .and_then(|cid| st.tool_names.get(cid).cloned())
-                .or_else(|| {
-                    non_empty_str(update.get("name"))
-                        .or_else(|| non_empty_str(update.get("toolName")))
-                        .or_else(|| non_empty_str(update.get("title")))
-                        .map(String::from)
-                });
-            let name = raw_name.as_deref().map(pretty_tool_name).unwrap_or_else(|| "tool".into());
+            let known = id.as_ref().and_then(|cid| st.tool_names.get(cid).cloned());
+            let (raw_name, input) = through_tool_call(known.unwrap_or_else(|| extract_tool_name(update)), first(update, &["rawInput", "parameters", "input", "arguments"]));
+            let input = input.as_ref();
+            // A call sent without its input says which tool it is for only now.
+            if let Some(known) = id.as_ref().and_then(|cid| st.tool_names.get_mut(cid)) {
+                known.clone_from(&raw_name);
+            }
+            let name = pretty_tool_name(&raw_name);
             let status = update.get("status").and_then(Value::as_str);
-            let input = first(update, &["rawInput", "parameters", "input", "arguments"]);
-            let is_question = (id.is_some() && st.pending_question_id == id) || is_question_tool(raw_name.as_deref());
+            let is_question = (id.is_some() && st.pending_question_id == id) || is_question_tool(Some(&raw_name));
             if is_question {
                 note_question(st, &id, input);
                 if matches!(status, Some("completed" | "failed" | "error")) {

@@ -5,7 +5,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join } from "node:path";
-import { ChromeNotFound, findChrome, logConversionOf, renderGraphicStill, resolveMediaFileAsync } from "@scarlet/render";
+import { ChromeNotFound, findChrome, logConversionOf, lutProblem, renderGraphicStill, resolveMediaFileAsync } from "@scarlet/render";
 import {
   dbToLinearGain,
   extractGraphicSlots,
@@ -47,10 +47,13 @@ import { clip, humanDuration, throttledPerCtx } from "../logText.js";
 import { errorMessage } from "../util.js";
 import { actorFor, authorName, logActivity, quote } from "./activity.js";
 import { ingestMedia } from "./ingest.js";
+import { MAX_LUT_BYTES } from "./luts.js";
 import { taskSkillContext } from "./skills.js";
+import { FINISHED_TASK } from "./tasks.js";
 import {
   adoptLinkedFiles,
   attachmentName,
+  convertUnreadablePictures,
   MAX_ATTACHMENT_BYTES,
   mimeFor,
   readFileDocument,
@@ -58,6 +61,7 @@ import {
   swapInFolder,
   type DocumentRead,
 } from "./graphics.js";
+import { eachText, localText, portableText, renameFiles } from "./styleFolder.js";
 
 const SAFE_ID = /^[a-zA-Z0-9_-]+$/;
 const PREVIEW_WIDTH = 1920;
@@ -118,7 +122,7 @@ export function createStyleGuide(
   ctx: Ctx,
   user: User | null,
   body: CreateStyleGuideRequest,
-  extra: { source?: string; assets?: StyleGuideAsset[] } = {},
+  extra: { id?: string; source?: string; assets?: StyleGuideAsset[] } = {},
 ): StyleGuideRecord {
   const dup = findDuplicateStyleGuide(ctx, body.name);
   if (dup) throw conflict("style_guide_exists", `A style named "@${body.name}" already exists.`, { styleGuideId: dup.id });
@@ -128,7 +132,7 @@ export function createStyleGuide(
   validateColorReferences(body.colorLook, assets);
   if (isDefault) clearOtherDefaults(ctx);
   const guide = StyleGuideRecord.parse({
-    id: newId("sg"),
+    id: extra.id ?? newId("sg"),
     name: body.name,
     description: body.description?.trim() ?? "",
     instructions: body.instructions ?? "",
@@ -193,6 +197,7 @@ export function updateStyleGuide(
   const nextGraphics = body.graphics !== undefined
     ? backfillGraphicsFromAssets(body.graphics, nextAssets)
     : existing.graphics;
+  const savedAt = now();
   const next = StyleGuideRecord.parse({
     ...existing,
     name: nextName,
@@ -207,7 +212,8 @@ export function updateStyleGuide(
     graphics: nextGraphics,
     sounds: body.sounds !== undefined ? body.sounds : existing.sounds,
     colorLook: nextColorLook,
-    updatedAt: now(),
+    // Always later than the copy it replaces, so a save made on that one is never taken for one made on this.
+    updatedAt: existing.updatedAt && existing.updatedAt >= savedAt ? new Date(Date.parse(existing.updatedAt) + 1).toISOString() : savedAt,
   });
   const saved = ctx.repos.styleGuides.put(next);
   ctx.bus.publish({ type: "style_guide.updated", styleGuide: saved });
@@ -278,6 +284,12 @@ export async function saveStyleGuideAsset(
       }
     }
     await writeFile(file, counted(), { flag: "wx", mode: 0o600, signal });
+    // A clip plays without a LUT that holds none, so it is said here, as for a LUT added to the library.
+    if (/\.(?:cube|3dl)$/i.test(file)) {
+      if (size > MAX_LUT_BYTES) throw new HttpError(413, "lut_too_large", `A LUT can be up to ${MAX_LUT_BYTES / 1024 / 1024} MB.`);
+      const problem = lutProblem(await readFile(file, "utf8"), extname(file));
+      if (problem) throw badRequest("bad_lut", problem);
+    }
   } catch (error) {
     await rm(folder, { recursive: true, force: true });
     throw error;
@@ -615,7 +627,7 @@ export async function importStyleGuideMediaToProject(
           media,
           name: graphic.name,
           graphicKind: graphic.kind,
-          duration: media.duration ?? graphic.duration ?? rendered.duration,
+          duration: media.duration || (graphic.duration ?? rendered.duration),
           width: media.width ?? graphic.width ?? rendered.width,
           height: media.height ?? graphic.height ?? rendered.height,
           hasAlpha: media.hasAlpha ?? graphic.hasAlpha,
@@ -725,7 +737,7 @@ const thumbnailRenders = new Map<string, Promise<string>>();
 /**
  * Return a thumbnail image on disk for a style guide's graphic row:
  * - web-safe raster images (PNG/JPEG/WebP/GIF) are served directly, preserving alpha;
- * - video / convertible image files extract and cache a `.thumb.jpg` inside the asset folder;
+ * - video / convertible image files extract and cache a `.thumb.jpg` (`.thumb-whole.jpg` for a phone's photo) inside the asset folder;
  * - HTML-backed graphics render and cache a transparent PNG via headless Chrome under `graphics/`.
  */
 export async function styleGuideGraphicThumbnail(
@@ -751,7 +763,8 @@ export async function styleGuideGraphicThumbnail(
       const isVideo = Boolean(mime?.startsWith("video/") || VIDEO_EXTENSION.test(found.asset.name));
       const isRaster = Boolean((mime?.startsWith("image/") && mime !== "image/svg+xml") || RASTER_IMAGE_EXTENSION.test(found.asset.name));
       if (isVideo || isRaster) {
-        const thumbPath = join(dirname(found.path), ".thumb.jpg");
+        // An earlier version could save one corner of a phone's photo as .thumb.jpg, so the whole one has another name.
+        const thumbPath = join(dirname(found.path), /\.(?:hei[cf]|avif)$/i.test(found.path) ? ".thumb-whole.jpg" : ".thumb.jpg");
         if ((await stat(thumbPath).catch(() => null))?.isFile()) {
           return { path: thumbPath, contentType: "image/jpeg" };
         }
@@ -790,8 +803,10 @@ export async function styleGuideGraphicThumbnail(
   if (graphic.html?.trim()) {
     const width = graphic.width ?? PREVIEW_WIDTH;
     const height = graphic.height ?? PREVIEW_HEIGHT;
+    // An earlier version drew a page from another computer without the style's files it links. Naming the picture without
+    // their folder leaves that one behind.
     const digest = createHash("sha256")
-      .update(`${width}x${height}\0${graphic.html}`)
+      .update(`${width}x${height}\0${portableText(ctx.paths.styleGuidesLibrary)(graphic.html)}`)
       .digest("hex")
       .slice(0, 16);
     const dir = ctx.paths.styleGuideGraphics(guideId);
@@ -807,6 +822,7 @@ export async function styleGuideGraphicThumbnail(
         await mkdir(staging, { recursive: true, mode: 0o700 });
         try {
           const html = await adoptLinkedFiles(graphic.html!, staging, [ctx.paths.styleGuidesLibrary]);
+          await convertUnreadablePictures(ctx, staging, signal);
           const page = join(staging, "index.html");
           await writeFile(page, html, "utf8");
           const at = graphic.duration ? Math.min(graphic.duration * 0.5, 1.5) : 0.5;
@@ -919,6 +935,7 @@ export async function renderStyleGuidePreview(
       await cp(prevLinked, join(staging, "linked"), { recursive: true });
     }
     const html = await adoptLinkedFiles(body.html, staging, [ctx.paths.styleGuidesLibrary]);
+    await convertUnreadablePictures(ctx, staging, signal);
     const page = join(staging, "index.html");
     await writeFile(page, html, "utf8");
 
@@ -1016,6 +1033,14 @@ export function latestStyleGuideEdit(ctx: Ctx, styleGuideId: string) {
     [styleGuideId],
     "created_at DESC, rowid DESC LIMIT 1",
   )[0];
+}
+
+/** Scarlet's update saves whole lists made from the style as it was when it began: another update, or a style file, would be lost under it. */
+export function requireNoStyleGuideEdit(ctx: Ctx, styleGuideId: string) {
+  const running = latestStyleGuideEdit(ctx, styleGuideId);
+  if (running && !FINISHED_TASK.has(running.state)) {
+    throw conflict("style_guide_edit_running", "Scarlet is already updating this style.");
+  }
 }
 
 /** Every request to design or revise this style guide in chat, oldest first. */
@@ -1202,7 +1227,8 @@ export async function exportStyleGuideDefinition(ctx: Ctx, guideId: string): Pro
   const guide = ctx.repos.styleGuides.get(guideId);
   if (!guide) throw notFound(`style guide ${guideId}`);
 
-  const def = serializeStyleGuideDefinition(guide);
+  const portable = portableText(ctx.paths.styleGuidesLibrary);
+  const def = serializeStyleGuideDefinition(eachText(guide, portable));
   let remaining = Math.max(0, MAX_STYLE_GUIDE_EXPORT_BYTES - Buffer.byteLength(JSON.stringify(def, null, 2), "utf8"));
   const take = (bytes: number): boolean => {
     if (bytes > remaining) return false;
@@ -1218,7 +1244,7 @@ export async function exportStyleGuideDefinition(ctx: Ctx, guideId: string): Pro
     const encoded = pngBuf.toString("base64");
     if (take(encoded.length + 64)) pngBase64 = encoded;
   }
-  const rawHtml = await readFile(join(previewDir, "index.html"), "utf8").catch(() => null);
+  const rawHtml = await readFile(join(previewDir, "index.html"), "utf8").then(portable).catch(() => null);
   let html: string | undefined;
   if (rawHtml && rawHtml.trim().length > 0 && take(Buffer.byteLength(rawHtml, "utf8") + 64)) {
     html = rawHtml;
@@ -1328,6 +1354,7 @@ export async function importStyleGuideDefinition(
     ctx.log(`[style-guides] the file isn't a style guide definition${existing ? ` for ${existing.id}` : ""}: it goes to Scarlet in chat`);
     return { imported: false };
   }
+  if (existing) requireNoStyleGuideEdit(ctx, existing.id);
 
   // Decode any bundled assets and remap old asset IDs to fresh local IDs.
   const decodedAssets: Array<{ oldId?: string; newId: string; name: string; mime?: string; data: Buffer }> = [];
@@ -1345,6 +1372,12 @@ export async function importStyleGuideDefinition(
       if (item.id && !assetIdMap.has(item.id)) assetIdMap.set(item.id, id);
     }
   }
+
+  // A graphic links the style's logo and the captions name its font where the maker has them. Point both at the files here.
+  const library = ctx.paths.styleGuidesLibrary, styleId = existing?.id ?? newId("sg");
+  const here = (text: string) => localText(library)(renameFiles(portableText(library)(text), styleId,
+    id => assetIdMap.get(id) ?? (existingAssetIds.has(id) ? id : undefined)));
+  Object.assign(parsed, eachText(parsed, here));
 
   // Remap graphic, sound and LUT asset references to the newly minted local asset IDs; drop refs whose bundled asset was invalid.
   let graphics = parsed.graphics;
@@ -1492,6 +1525,8 @@ export async function importStyleGuideDefinition(
         }
       }
       await mkdir(dirname(previewDir), { recursive: true, mode: 0o700 });
+      // An update may have begun while the files were being written: the style keeps its picture then, too.
+      if (existing) requireNoStyleGuideEdit(ctx, existing.id);
       await swapInFolder(staging, previewDir, line => ctx.log(`[style-guides] ${guideId} preview: ${line}`));
       swapped = true;
       return { updatedAt: now(), width: previewWidth, height: previewHeight };
@@ -1529,6 +1564,7 @@ export async function importStyleGuideDefinition(
       let styleGuide = ctx.db.transaction(() => {
         const current = ctx.repos.styleGuides.get(existing.id);
         if (!current) throw notFound(`style guide ${existing.id}`);
+        requireNoStyleGuideEdit(ctx, existing.id);
         return updateStyleGuide(ctx, user, current, {
           ...(parsed.description !== undefined && { description: parsed.description }),
           ...(parsed.instructions !== undefined && { instructions: parsed.instructions }),
@@ -1575,7 +1611,7 @@ export async function importStyleGuideDefinition(
         ...(decodedAssets.length === 0 && sounds !== undefined ? { sounds } : {}),
         ...(decodedAssets.length === 0 && colorLook ? { colorLook } : {}),
       },
-      { source: "import" },
+      { id: styleId, source: "import" },
     );
   }, "immediate")();
 
@@ -1859,6 +1895,7 @@ export async function setStyleGuidePreviewBackdrop(
           await ctx.render.makeProxy(sourcePath, clipPath, {
             height: Math.min(PREVIEW_BACKDROP_VIDEO_HEIGHT, Math.max(2, height)),
             range: { start: clipStart, end: clipEnd },
+            log,
             hwaccel: ctx.settings().render.hwaccel,
             signal,
           });

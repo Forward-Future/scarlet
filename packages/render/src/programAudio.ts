@@ -8,6 +8,7 @@ import { availableParallelism } from "node:os";
 import path from "node:path";
 import { clipEnd, firstIndex, planSegments, stableStringify, timelineDuration } from "@scarlet/timeline";
 import type { Clip, Effect, MediaAsset, MediaClip, Project, Timeline, TimeRange, Track } from "@scarlet/timeline";
+import { openedOnGap } from "./audioSeek.js";
 import { audioEffectDelay, effectFilters, hasRevisedSound } from "./effects.js";
 import { BEST_AUDIO_BITRATE, COMPRESSED_AUDIO_BITRATE, PROGRAM_AUDIO_BITRATE } from "./encoder.js";
 import { fnum, logRender, resolveFfprobe, runCapture, runFfmpeg, sampleCount, withStreamInfoFallback } from "./exec.js";
@@ -30,6 +31,7 @@ import {
 import type { RenderOptions } from "./render.js";
 import { shareAudio, type SharedAudio } from "./sharedAudio.js";
 import { DELIVERY_AUDIO_REVISION } from "./segmentKey.js";
+import { isStretched } from "./stretchedSound.js";
 import { concatFile, exportSegments, fileHasContent, publishRenderFile, renderBatch, segmentTimelines, withStagedFile, withTempDir } from "./segmentUtils.js";
 
 export interface ProgramAudioOptions extends RenderOptions {
@@ -45,14 +47,20 @@ export interface ProgramAudioOptions extends RenderOptions {
 // at a lossless section boundary, moving several packet timestamps one sample early.
 const sampleClock = "asettb=1/sr,asetpts=N";
 
+/** The lossless sections that effects on the whole mix still have to play are kept this many times quieter (24 dB), and
+ * raised again as they are joined. Whole-number samples would cut a peak over full scale flat before a limiter sees it. */
+const HEADROOM = 16;
+
 /**
  * The caches for the lossless sections and complete program are identified by their inputs. `trim` keeps `samples`
  * after `skip` of them, after the effects on the whole mix: the sound around a part they hear (`sectionMixSpan`).
  */
 function audioMixPlan(project: Project, timeline: Timeline, range: TimeRange, cacheDir: string, output: "mix" | "program" | "section",
-  media: Map<string, MediaAsset>, bitrate = PROGRAM_AUDIO_BITRATE, trim?: { skip: number; samples: number }, section?: SectionClock) {
+  media: Map<string, MediaAsset>, bitrate = PROGRAM_AUDIO_BITRATE, trim?: { skip: number; samples: number }, section?: SectionClock, headroom = false) {
   const { sampleRate, audioChannels } = project.settings;
-  const inputs = soundInputs(project, timeline, range, media, undefined, { clock: section });
+  const joined = output === "program" ? undefined
+    : trim ? { start: range.start + trim.skip / sampleRate, end: range.start + (trim.skip + trim.samples) / sampleRate } : range;
+  const inputs = soundInputs(project, timeline, range, media, undefined, { clock: section }, joined);
   const masterEffects = masterSoundEffects(timeline);
   const clock = masterEffects.length && delayedMixClock(timeline, range, media, section);
   const samples = section ? section.before + section.samples + section.after : sampleCount(range.start, range.end, sampleRate);
@@ -66,9 +74,10 @@ function audioMixPlan(project: Project, timeline: Timeline, range: TimeRange, ca
     ...(clock ? [clock] : []),
     ...(hasRevisedSound(masterEffects) ? ["revised-sound"] : []),
     ...(trim ? [{ trim }] : []),
+    ...(headroom ? [{ headroom: HEADROOM }] : []),
   ]));
   const file = path.join(cacheDir, output + "-" + key + ".m4a");
-  return { timeline, range, samples, codec, file, trim, output, section };
+  return { timeline, range, samples, codec, file, trim, output, section, joined, headroom };
 }
 
 /** The same mix before lossy encoding, with RF64 available for programs over 4 GiB. */
@@ -114,9 +123,9 @@ async function writeMix(project: Project, plan: ReturnType<typeof audioMixPlan>,
   return withStagedFile(file, "part" + path.extname(file), async temp => {
     const clock = plan.output === "program" ? sampleClock : "asetpts=N/SR/TB";
     const audioFilter = trim ? `atrim=start_sample=${trim.skip}:end_sample=${trim.skip + trim.samples},${clock}`
-      : plan.output === "program" ? sampleClock : undefined;
+      : plan.output === "program" ? sampleClock : plan.headroom ? `volume=${1 / HEADROOM}` : undefined;
     const graph = await buildFilterGraph(project, timeline, range, { ...opts, indexedInputs: opts.indexedInputs ?? true,
-      audioOnly: true, pictureOnly: false, audioSamples: samples, audioFilter, sectionClock: section });
+      audioOnly: true, pictureOnly: false, audioSamples: samples, audioJoined: plan.joined, audioFilter, sectionClock: section });
     try {
       const args = ["-y", ...graph.args, "-map_chapters", "-1", ...soundOutput(project, temp, codec)];
       await withStreamInfoFallback(args, opts.signal, actual => runFfmpeg(actual, { ffmpegPath: opts.ffmpegPath, signal: opts.signal }));
@@ -133,10 +142,21 @@ async function writeMix(project: Project, plan: ReturnType<typeof audioMixPlan>,
 const countClips = (timeline: Timeline) => timeline.tracks.reduce((n, track) => n + track.clips.length, 0);
 
 /**
- * A long video's sound in 10 s lossless sections, without the effects on the whole mix, from `mixed` (default the
- * whole video). `duration` is the whole timeline's, captions and pictures too.
+ * Whether the sound of a whole video changed where its sections meet, which its clips' own keys can't say: each is whole
+ * in the video, and only a section starts or ends inside it (`clipSoundRevision`, `HEADROOM`).
  */
-function sectionMixes(project: Project, audible: Timeline, duration: number, cacheDir: string, media: Map<string, MediaAsset>, mixed?: TimeRange) {
+export function joinedSoundRevised(timeline: Timeline, media: Map<string, MediaAsset>): boolean {
+  const audible = audibleTimeline(timeline, media);
+  return countClips(audible) > 16 && (masterSoundEffects(timeline).length > 0 || audible.tracks.some(track =>
+    track.clips.some(clip => clip.kind === "media" && (isStretched(clip) || openedOnGap(media.get(clip.mediaId))))));
+}
+
+/**
+ * A long video's sound in 10 s lossless sections, without the effects on the whole mix, from `mixed` (default the
+ * whole video). `duration` is the whole timeline's, captions and pictures too. With `headroom` the joined sections
+ * have to be raised again (`HEADROOM`).
+ */
+function sectionMixes(project: Project, audible: Timeline, duration: number, cacheDir: string, media: Map<string, MediaAsset>, headroom: boolean, mixed?: TimeRange) {
   const raw: Timeline = audible.audioEffects?.length ? { ...audible, audioEffects: undefined } : audible;
   // Use the planner's allowance for a nearby cut, with no extra source anchors.
   // If every section holds complete clips, a ripple can reuse their sound without
@@ -152,7 +172,7 @@ function sectionMixes(project: Project, audible: Timeline, duration: number, cac
   }));
   const ranges = exportSegments(wholeClips ? cuts : planSegments(project, raw, 10, duration), mixed);
   const parts = segmentTimelines(raw, ranges);
-  return ranges.map((range, i) => audioMixPlan(project, parts[i]!, range, cacheDir, "mix", media));
+  return ranges.map((range, i) => audioMixPlan(project, parts[i]!, range, cacheDir, "mix", media, undefined, undefined, undefined, headroom));
 }
 
 /**
@@ -227,7 +247,8 @@ export async function renderProgramAudio(project: Project, timeline: Timeline, c
   const trim = skip > 0 || through > end ? { skip, samples: end - start } : undefined;
   const mixed = trim ? { start: from / sampleRate, end: through / sampleRate } : opts.exportRange;
   // Resolve only active clips and tracks. Master loudness still measures the entire program.
-  const resolved = await resolveLoudness(project, timeline, cacheDir, opts, mixed);
+  const exporting = opts.quality === "delivery" || opts.exportHeight !== undefined;
+  const resolved = await applyLevels(project, timeline, cacheDir, mixed, opts, undefined, exporting);
   return withPreviewSound(project, resolved, mixed ?? whole, opts,
     inputs => mixProgram(inputs, resolved, cacheDir, opts, mixed ?? whole, trim));
 }
@@ -249,7 +270,8 @@ async function mixProgram(project: Project, timeline: Timeline, cacheDir: string
     return mixAudio(project, { ...plan, file: destination(plan.file) }, opts);
   }
   // Apply master bus effects once across the continuous concatenated soundtrack, never independently per 10 s segment.
-  const mixes = sectionMixes(project, audible, timelineDuration(timeline), cacheDir, media, mixed);
+  const headroom = masterEffects.length > 0;
+  const mixes = sectionMixes(project, audible, timelineDuration(timeline), cacheDir, media, headroom, mixed);
   const files = mixes.map(mix => mix.file);
   const key = hash("sha256", stableStringify([
     "delivery-aac-1", sampleRate, audioChannels, bitrate, files.map(f => path.basename(f)),
@@ -266,7 +288,7 @@ async function mixProgram(project: Project, timeline: Timeline, cacheDir: string
     await withTempDir(opts.tempDir, "scarlet-sound-", temp => withStagedFile(file, "part" + path.extname(file), async staged => {
       const list = path.join(temp, "sound.txt");
       await fs.writeFile(list, files.map(concatFile).join("\n") + "\n");
-      const chain = masterChain(masterEffects, project, opts);
+      const chain = [...(headroom ? [`volume=${HEADROOM}`] : []), ...masterChain(masterEffects, project, opts)];
       const totalSamples = mixes.reduce((n, m) => n + m.samples, 0);
       const afChain = chain.length || trim
         ? [
@@ -369,7 +391,7 @@ export async function loudnessReady(project: Project, timeline: Timeline, cacheD
 type LoudnessScopeKind = "clip" | "track" | "master";
 
 async function applyLevels(project: Project, timeline: Timeline, cacheDir: string, activeRange: TimeRange | undefined,
-  mode: RenderOptions | "check", catalog?: Map<string, MediaAsset>): Promise<Timeline> {
+  mode: RenderOptions | "check", catalog?: Map<string, MediaAsset>, exporting = false): Promise<Timeline> {
   const needsMaster = timeline.audioEffects?.some(isUnmeasuredLoudness) ?? false;
   const needsScoped = timeline.tracks.some(track =>
     track.kind !== "caption" && !track.muted && (
@@ -381,14 +403,13 @@ async function applyLevels(project: Project, timeline: Timeline, cacheDir: strin
   const media = catalog ?? new Map(project.media.map(asset => [asset.id, asset]));
   // All scopes in this pass use the same catalog. A different pass may have relinked a source.
   const cached = async (scope: Timeline, range: TimeRange | undefined) => {
-    const { file } = measurement(project, scope, cacheDir, media, range);
-    const value = await savedLevel(file);
+    const value = await keptLevel(measurement(project, scope, cacheDir, media, range), exporting);
     if (value === undefined) throw missingLevel;
     return value;
   };
   const read = async (scope: Timeline, range: TimeRange | undefined, kind: LoudnessScopeKind, narrowedClip: boolean) => {
     if (mode === "check") return cached(scope, range);
-    if (!mode.temporaryLevels) return measureLoudness(project, scope, cacheDir, mode, media, range);
+    if (!mode.temporaryLevels) return measureLoudness(project, scope, cacheDir, mode, media, range, exporting);
     // Every fragment uses the same opening sample for master and track loudness. Don't start
     // a separate temporary measurement for every clip across a whole track or video.
     if (kind === "clip" && !narrowedClip) return -70;
@@ -431,7 +452,7 @@ async function applyLevels(project: Project, timeline: Timeline, cacheDir: strin
             nextEffects.push(effect);
             continue;
           }
-          const scope = clipLoudnessScope(timeline, track, clip, [...nextEffects]);
+          const scope = clipLoudnessScope(timeline, track, clip, media, [...nextEffects]);
           const measured = scope ? await level(scope.timeline, scope.range, "clip", narrowedClip) : -70;
           nextEffects.push({ ...effect, params: { ...effect.params, measured } });
         }
@@ -495,11 +516,13 @@ function measurement(project: Project, timeline: Timeline, cacheDir: string, med
   const { sampleRate, audioChannels } = project.settings;
   const effects = masterSoundEffects(timeline);
   const clock = effects.length && delayedMixClock(audible, range, media);
+  const inSections = countClips(audible) > 16;
   // Measurements depend on the same sample placement and source decoding as the mix.
-  const key = hash("sha256", stableStringify([`loudness-mix-${DELIVERY_AUDIO_REVISION}`, countClips(audible) > 16, sampleRate, audioChannels, sampleCount(range.start, range.end, sampleRate),
+  const key = hash("sha256", stableStringify([`loudness-mix-${DELIVERY_AUDIO_REVISION}`, inSections, sampleRate, audioChannels, sampleCount(range.start, range.end, sampleRate),
     soundInputs(project, audible, range, media), effects, ...(clock ? [clock] : [])]));
-  const file = path.join(cacheDir, `loudness-${key}.json`);
-  return { file, audible, range, duration, effects };
+  const file = (name: string) => path.join(cacheDir, `loudness-${name}.json`);
+  return { file: file(inSections ? hash("sha256", stableStringify([key, { headroom: HEADROOM }])) : key), before: inSections ? file(key) : undefined,
+    audible, range, duration, effects };
 }
 
 async function savedLevel(file: string): Promise<number | undefined> {
@@ -507,10 +530,19 @@ async function savedLevel(file: string): Promise<number | undefined> {
   return typeof kept === "number" && Number.isFinite(kept) ? kept : undefined;
 }
 
+/**
+ * A level that is measured already. One from before there was `HEADROOM` is too low for a mix over full scale, so an
+ * export measures it again. The player and previews keep to it, since the sections finished then play at it.
+ */
+async function keptLevel({ file, before }: ReturnType<typeof measurement>, exporting: boolean): Promise<number | undefined> {
+  return (before && !exporting ? await savedLevel(before) : undefined) ?? savedLevel(file);
+}
+
 /** One measurement per mix, shared by background work and exports until the last caller leaves. */
-async function measureLoudness(project: Project, timeline: Timeline, cacheDir: string, opts: RenderOptions, media: Map<string, MediaAsset>, span?: TimeRange): Promise<number> {
-  const { file, audible, range, duration, effects } = measurement(project, timeline, cacheDir, media, span);
-  const kept = await savedLevel(file);
+async function measureLoudness(project: Project, timeline: Timeline, cacheDir: string, opts: RenderOptions, media: Map<string, MediaAsset>, span?: TimeRange, exporting = false): Promise<number> {
+  const mix = measurement(project, timeline, cacheDir, media, span);
+  const { file, audible, range, duration, effects } = mix;
+  const kept = await keptLevel(mix, exporting);
   if (kept !== undefined) return kept;
   return shareAudio(measuring, file, opts.signal, async signal => {
     await fs.mkdir(cacheDir, { recursive: true });
@@ -540,14 +572,14 @@ async function measure(project: Project, audible: Timeline, range: TimeRange, du
       await graph.cleanup();
     }
   } else {
-    // The sections the export joins, mixed once for both.
-    const mixes = sectionMixes(project, audible, duration, cacheDir, media);
+    // The sections the export joins before the loudness this measures, mixed once for both.
+    const mixes = sectionMixes(project, audible, duration, cacheDir, media, true);
     if (!mixes.length) return -70;
     await mixSections(project, mixes, opts);
     stderr = await withTempDir(opts.tempDir, "scarlet-loudness-", async temp => {
       const list = path.join(temp, "sound.txt");
       await fs.writeFile(list, mixes.map(mix => concatFile(mix.file)).join("\n") + "\n");
-      const chain = [...masterChain(effects, project, opts), `apad,atrim=end_sample=${samples},${sampleClock}`, ebur128];
+      const chain = [`volume=${HEADROOM}`, ...masterChain(effects, project, opts), `apad,atrim=end_sample=${samples},${sampleClock}`, ebur128];
       return (await runFfmpeg([...loud, "-xerror", "-f", "concat", "-safe", "0", "-i", list, "-map", "0:a:0", "-af", chain.join(","), "-f", "null", "-"],
         { ffmpegPath: opts.ffmpegPath, signal: opts.signal })).stderr;
     });

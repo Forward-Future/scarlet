@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DeviceIdentity, FolderVideoItem, LibraryMediaProject, LibraryMediaResponse, VideoDirectory } from "@scarlet/shared";
-import { ScarletApiError } from "@scarlet/shared/clientTransport";
+import { isMissingRouteError, ScarletApiError } from "@scarlet/shared/clientTransport";
 import type { MediaAsset, Project } from "@scarlet/timeline";
 import type { ScarletApi } from "../../lib/api";
 import { errorMessage } from "../../lib/client";
@@ -143,11 +143,10 @@ export function remoteLibraryError(error: unknown, deviceName: string): string {
     case "offline": return `Scarlet can’t reach ${deviceName}. Check its connection.`;
     case "slow": return `${deviceName} didn’t respond in time. Check its connection.`;
   }
-  const message = errorMessage(error);
-  if (/not found/i.test(message)) {
+  if (isMissingRouteError(error, message => message.startsWith("no route for "))) {
     return `Update Scarlet on ${deviceName} to see its videos here.`;
   }
-  return message;
+  return errorMessage(error);
 }
 
 /** The row already names the file and computer. Keep the full context for

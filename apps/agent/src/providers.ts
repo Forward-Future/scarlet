@@ -287,6 +287,7 @@ export function parallelLimits(agent: AgentId, maxParallel: number): { tasks: nu
 /** Routing and credentials for the previous endpoint, including arbitrary headers that may contain secrets. */
 const ROUTING_VARS = [
   "SCARLET_CUSTOM_API_KEY",
+  "OPENROUTER_API_KEY",
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
   "ANTHROPIC_BASE_URL",

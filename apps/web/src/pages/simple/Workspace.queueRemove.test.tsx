@@ -138,6 +138,74 @@ describe("the × on a queued request", () => {
     }
   });
 
+  /** One request of the editor's waiting behind the one Scarlet is on. Taken out, it is gone from the project before the engine's answer lands. */
+  async function showWaiting() {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const request = (id: string, state: "running" | "queued", words: string) => Task.parse({
+      id, projectId: PRJ, kind: "edit", agent: "claude", instruction: words, state, createdBy: { type: "human", name: "Editor" }, changeIds: [],
+      createdAt: "2026-12-03T10:01:00.000Z", context: { message: words }, startedAt: state === "running" ? "2026-12-03T10:01:05.000Z" : undefined,
+    });
+    useProjectStore.setState({ current: {
+      id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media, changes: [], notes: [], renders: db.renders,
+      tasks: [request("task_running", "running", "Add scrolling text"), request("task_typed", "queued", "Lower the music.")],
+      taskEvents: {}, versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    }, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
+    let land!: () => void;
+    const landed = new Promise<void>(resolve => { land = resolve; });
+    const becomes = (over: Partial<Task>) => useProjectStore.setState(({ current }) => ({ current: { ...current!,
+      tasks: current!.tasks.map(t => t.id === "task_typed" ? { ...t, ...over } : t) } }));
+    const cancelTask = vi.fn(async () => { becomes({ state: "cancelled" }); await landed; });
+    useProjectStore.setState({ cancelTask });
+    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
+    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+    const row = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')]
+      .find(li => li.textContent?.includes("Lower the music."))!;
+    const press = async (button: string, within: ParentNode = row) => {
+      await act(async () => within.querySelector<HTMLButtonElement>(button)!.click());
+      await act(async () => {});
+    };
+    return { press, cancelTask, becomes, answer: () => act(async () => land()),
+      box: () => container.querySelector<HTMLTextAreaElement>(".composer-input textarea")! };
+  }
+
+  it.each(["Remove in Working", "the × in its conversation"])("hands a waiting request's words to the box left on the page (%s)", async how => {
+    const { press, cancelTask, answer, box } = await showWaiting();
+    if (how === "Remove in Working") await press(".simple-stop");
+    else {
+      await press("button.simple-edit");
+      await press('[data-queued="task_typed"] .queue-remove', container);
+    }
+    expect(cancelTask).toHaveBeenCalledExactlyOnceWith("task_typed", true);
+    // The conversation held nothing but this request, so it closes as the request goes.
+    expect(container.querySelector('[data-queued="task_typed"]')).toBeNull();
+    await answer();
+    expect(box().value).toBe("Lower the music.");
+    expect(document.activeElement).toBe(box());
+    expect(useUiStore.getState().draftOwner).toBe(JSON.stringify([PRJ, null]));
+  });
+
+  it.each(["words typed since", "it had already begun"])("only removes a waiting request from Working (%s)", async why => {
+    const { press, cancelTask, becomes, answer, box } = await showWaiting();
+    // The page hadn't heard yet that Scarlet began this request, and finished it.
+    if (why === "it had already begun") cancelTask.mockImplementationOnce(async () => becomes({ state: "done", startedAt: "2026-12-03T10:02:00.000Z" }));
+    await press(".simple-stop");
+    expect(cancelTask).toHaveBeenCalledExactlyOnceWith("task_typed", true);
+    if (why === "words typed since") await act(async () => useUiStore.getState().setAgentDraft("Leave these words alone."));
+    await answer();
+    expect(box().value).toBe(why === "words typed since" ? "Leave these words alone." : "");
+    expect(useUiStore.getState().savedDrafts).toEqual({});
+  });
+
   it("lists every request in Working: the whole-video one at work, the ones waiting behind it in order, and one that has saved and carries on", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;

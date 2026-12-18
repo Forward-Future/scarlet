@@ -161,6 +161,25 @@ it("keeps the first AAC packet audible after an independent seek, even for a sho
   }
 });
 
+it.each([["mp3", "libmp3lame"], ["mp2", "mp2"], ["mp4", "libopus"]])("keeps the first packets audible after a seek into a 48 kHz %s from %s", async (ext, codec) => {
+  // These decoders build each packet on the ones before it too. The cut used to open on silence, or on a wrong wave.
+  const file = join(dir, `overlapped-${codec}.${ext}`), unread = join(dir, `unread-${codec}.${ext}`);
+  await runFfmpeg(["-f", "lavfi", "-i", "aevalsrc=0.3*sin(2*PI*(560*t+40*t*t)):s=48000:d=4", "-c:a", codec, "-b:a", "192k", file]);
+  const { read } = await decodedSection(file, 1);
+  const full = (await read(0)).samples;
+  for (const start of [12001, rate, rate + 321]) {
+    const tail = (await read(start)).samples;
+    expect(tail).toHaveLength(full.length - start);
+    let maxError = 0;
+    for (let i = 0; i < tail.length; i++) maxError = Math.max(maxError, Math.abs(tail[i]! - full[start + i]!));
+    expect(maxError, `sample ${start}`).toBeLessThan(0.01);
+  }
+  // A file no probe has read the headers of gets the same lead-in.
+  await copyFile(file, unread);
+  expect(await planAudioSeek(unread, first, 1.5, 0, {})).toEqual(await planAudioSeek(file, first, 1.5, 0, {}));
+  expect((await planAudioSeek(unread, first, 1.5, 0, {})).start).toBeLessThan(1.5);
+});
+
 it("anchors fractional source trims once and keeps opposite sides of half a sample in different caches", async () => {
   const file = join(dir, "rounded.mkv");
   // Both in-points print as 1.000010 in the graph. The second belongs to the next sample.
@@ -254,4 +273,4 @@ it.each(["camera.mp4", "trimmed.mp4", "rounded.mkv", "rounded.mp4"])("keeps ever
   const end = await decode(cut - 12000, 24000);
   expect(end.subarray(11990, 12000).some(x => x !== 0)).toBe(true);
   expect(end.subarray(12000).every(x => x === 0)).toBe(true);
-}, 60_000);
+});

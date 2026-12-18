@@ -8,7 +8,7 @@ import type { ReviewChangeExport } from "./engine.ts";
 import { subtract, type Range } from "./intervals.ts";
 import {
   DEFAULT_EDGE_OPTIONS, classifyEdges, compareToDecisions, compareToReference, cutEdges, joinEdges, pacing, planMetrics, removedSource,
-  summarizeEdges, summarizeRemoval, toolName, traceMetrics, round, type CutRecord, type EdgeOptions, type EdgeReport, type EdgeSummary,
+  summarizeEdges, summarizeRemoval, traceMetrics, round, type CutRecord, type EdgeOptions, type EdgeReport, type EdgeSummary,
   type EventLike, type Kept, type LabeledRange, type MediaEvidence, type PacingGap, type PacingRepeat, type PacingSummary, type PlanMetrics,
   type ReferenceComparison, type RemovalSummary, type SubmittedPlan, type TaskLike, type TraceMetrics, type Word, overlap,
 } from "./metrics.ts";
@@ -17,6 +17,9 @@ import { scoreMoments, type LeftEdit, type Moment, type MomentResult } from "./m
 import { comparePicture, summarizePicture, type PictureComparison, type PictureSample, type PictureSummary } from "./picture.ts";
 import { comparePublishedJoinSpacing, unmatchedPassages, type PublishedReference } from "./published.ts";
 import { dividedJoins, keptSource, playedWords, sourceSpan, sourceToTimeline, timelineRangeToSource, type DividedJoin, type MediaInfo, type SourceRange } from "./timeline.ts";
+
+/** An edit a pass asked the editor to check, by the places it asked about: the footage the edit cut or put in, and any passage the pass named. */
+export type Doubt = Array<{ version: string; range: Range }>;
 
 export interface ScoreInput {
   media: MediaInfo[];
@@ -38,6 +41,10 @@ export interface ScoreInput {
   plans?: Array<{ plan: SubmittedPlan; timeline: Timeline }>;
   /** Any version the run referred to, such as one it checked joins on. */
   timelineAt?: (version: string) => Timeline | undefined;
+  /** Somebody else's edit between two of its changes: the version the pass had left, and the one it went on from. */
+  between?: Array<{ left: Timeline; found: Timeline }>;
+  /** The edits the pass asked the editor to check. */
+  doubts?: Doubt[];
   evidence: ReadonlyMap<string, MediaEvidence>;
   reference?: { label: string; timeline?: Timeline; labels?: LabeledRange[]; published?: PublishedReference };
   task?: TaskLike;
@@ -96,8 +103,10 @@ interface PacingScore {
  * retake only when Scarlet's cut plays the line twice, and one Scarlet asked the editor about is left for their call.
  * v5: Watchability scores only what the editor's ears confirmed (retakes left in, stutter cuts); mid-word joins, a word
  * doubled at a join and half a sentence at one are counted until checked by ear; words the editor kept are Editorial match.
+ * v6: an edit the pass flagged for the editor counts however it was flagged, and not once the pass took the flag back.
+ * A saved evaluation doesn't hold what this is read from, so a regraded run keeps its older reading; rescore.ts reads it anew.
  */
-export const RUBRIC = "dialogue-playable-v5";
+export const RUBRIC = "dialogue-playable-v6";
 export type OperatingPoint = "automatic" | "recommended";
 interface Playable {
   seconds: number; kept: Record<string, Range[]>; edges: EdgeSummary; pacing: PacingSummary;
@@ -191,7 +200,16 @@ export const askedOf = (left: Pick<LeftEdit, "staged" | "flagged">, mediaId: str
 export function scoreRun(input: ScoreInput): Score {
   const opts = input.edgeOptions ?? DEFAULT_EDGE_OPTIONS;
   const { media, timelines, evidence } = input;
-  const kS = keptSource(timelines.source, media), kA = keptSource(timelines.applied, media), kR = keptSource(timelines.proposed, media);
+  const without = (kept: Kept, sources: readonly SourceRange[]) => {
+    const out = new Map(kept);
+    for (const s of sources) out.set(s.mediaId, subtract(out.get(s.mediaId) ?? [], [s]));
+    return out;
+  };
+  // What somebody else took out between two of its changes is no more the pass's doing than what was gone before it began.
+  const between = input.between ?? [];
+  const theirs = between.flatMap(({ left, found }) => [...removedSource(keptSource(left, media), keptSource(found, media))]
+    .flatMap(([mediaId, ranges]) => ranges.map(r => ({ ...r, mediaId }))));
+  const kS = without(keptSource(timelines.source, media), theirs), kA = keptSource(timelines.applied, media), kR = keptSource(timelines.proposed, media);
   const plans = input.plans ?? (input.plan ? [{ plan: input.plan, timeline: timelines.plan ?? timelines.source }] : []);
   // A range given as words names them by their index in the recording's transcript; the words say where it sits.
   const wordSpan = (c: SubmittedPlan["cuts"][number]): SourceRange[] => {
@@ -206,8 +224,10 @@ export function scoreRun(input: ScoreInput): Score {
     .flatMap(c => (c.fromWord === undefined && c.afterWord === undefined ? timelineRangeToSource(timeline, media, c) : wordSpan(c)).map(s => ({ ...s, kind: c.kind, decision: c.decision }))));
   const parts = input.appliedParts ?? (input.appliedChange ? [{ change: input.appliedChange, from: timelines.source }] : []);
 
+  // Of those edits, the applied version has the ones a part went on from.
+  const inApplied = between.filter(({ found }) => parts.some(p => (p.change.appliedOnto ?? p.change.fromVersion) === found.version));
   const applied = tier(timelines.applied.version, kS, kA, parts.flatMap(p => cutRecords(p.change, p.from, media, planSources)),
-    duration(timelines.source) - duration(timelines.applied), evidence, opts);
+    duration(timelines.source) - duration(timelines.applied) - inApplied.reduce((n, { left, found }) => n + duration(left) - duration(found), 0), evidence, opts);
 
   let review: ReviewTier | null = null;
   if (input.reviewChange) {
@@ -266,11 +286,6 @@ export function scoreRun(input: ScoreInput): Score {
   if (recommendedPacing) pacingScore.recommended = recommendedPacing;
 
   // The agent's own call, before the editor: what the task left, less the staged cuts it recommended cutting.
-  const without = (kept: Kept, sources: readonly SourceRange[]) => {
-    const out = new Map(kept);
-    for (const s of sources) out.set(s.mediaId, subtract(out.get(s.mediaId) ?? [], [s]));
-    return out;
-  };
   const kLeft = timelines.final ? keptSource(timelines.final, media) : kA;
   const recommended = picked === left ? kLeft : keptSource(picked, media);
   // Every staged item cut. Without later changes or staged cuts from other versions, the proposed version is exactly that.
@@ -311,15 +326,14 @@ export function scoreRun(input: ScoreInput): Score {
   const usage = trace?.usage as { totalTokens?: number; inputTokens?: number; outputTokens?: number } | undefined;
   const tokens = usage ? (usage.totalTokens ?? (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0)) || null : null;
   const ranges = (kept: ReadonlyMap<string, readonly Range[]>) => Object.fromEntries([...kept].map(([id, rs]) => [id, rs.map(r => ({ start: round(r.start, 3), end: round(r.end, 3) }))]));
-  // Edits the pass flagged for the editor with edit_flag: applied, but the editor is asked to check them, so a mistake
-  // under one reaches the editor as a staged cut does. Each flag names a timeline range on the version it was made on.
-  const flagged = (input.events ?? []).flatMap(e => {
-    const input_ = e.data?.input as { version?: string; range?: Range } | undefined;
-    if (e.type !== "tool" || toolName(String(e.data?.tool ?? "")) !== "edit_flag" || !input_?.version || !input_.range) return [];
-    const tl = timelineAt(input_.version);
-    return tl ? timelineRangeToSource(tl, media, input_.range).filter(r => r.end > r.start) : [];
+  // Edits the pass flagged for the editor: applied, but the editor is asked to check them, so a mistake under one
+  // reaches the editor as a staged cut does.
+  const doubts = input.doubts ?? [];
+  const flagged = doubts.flat().flatMap(({ version, range }) => {
+    const tl = timelineAt(version);
+    // A flag on a single moment, such as a join, is about the footage either side of it.
+    return tl ? timelineRangeToSource(tl, media, range.end > range.start ? range : { start: range.start - 0.05, end: range.end + 0.05 }) : [];
   }).map(s => ({ mediaId: s.mediaId, start: round(s.start, 3), end: round(s.end, 3) }));
-  const flags = (input.events ?? []).filter(e => e.type === "tool" && toolName(String(e.data?.tool ?? "")) === "edit_flag").length;
   const leftEdit: LeftEdit = { kept: ranges(kLeft), removed: ranges(removedSource(kS, kLeft)),
     staged: staged.flatMap(c => c.sources).map(s => ({ mediaId: s.mediaId, start: round(s.start, 3), end: round(s.end, 3) })),
     ...(flagged.length && { flagged }) };
@@ -358,8 +372,8 @@ export function scoreRun(input: ScoreInput): Score {
       needsYourCall: review || waiting.length ? (review?.ai.ask ?? 0) + waiting.reduce((n, w) => n + w.cuts.filter(c => c.assessment?.verdict === "ask").length, 0) : null,
       // Staged cuts on other versions than the scored review's, still waiting for the editor.
       stagedWaiting: waiting.reduce((n, w) => n + w.cuts.length, 0),
-      // Applied edits the pass flagged for the editor to check (edit_flag).
-      flaggedForYou: flags,
+      // Applied edits the pass flagged for the editor to check.
+      flaggedForYou: doubts.length,
       heldByScarlet: review?.heldByScarlet ?? null,
       // What the task left playing, with its own changes after its last dialogue part.
       gapsLeft: leftPacing.gaps.inside + leftPacing.gaps.atJoins,

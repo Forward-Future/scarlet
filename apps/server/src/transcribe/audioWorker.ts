@@ -30,13 +30,14 @@ type Reply = { id: number; result?: unknown; error?: string; progress?: number }
 /**
  * `worker`: the helper the job was sent to. `cancel`: stops listening to its signal, in the queue and then at work.
  * `background`: the request is background work's (editorFirst.ts), such as an import's word alignment.
+ * `unasked`: the frames are read ahead, with nobody waiting for them (pictureReading.ts).
  */
 type Job = { id: number; message: AudioRequest; signal?: AbortSignal; onProgress?: (done: number) => void;
-  resolve(value: unknown): void; reject(error: unknown): void; cancel?: () => void; worker?: ChildProcess; background?: StillBackground };
+  resolve(value: unknown): void; reject(error: unknown): void; cancel?: () => void; worker?: ChildProcess; background?: StillBackground; unasked?: boolean };
 
 const IDLE_MS = 30_000;
 let next = 0;
-type RequestOptions = { signal?: AbortSignal; onProgress?: (done: number) => void };
+type RequestOptions = { signal?: AbortSignal; onProgress?: (done: number) => void; unasked?: boolean };
 
 function helperQueue() {
   let child: ChildProcess | undefined;
@@ -113,7 +114,9 @@ function helperQueue() {
     clearTimeout(idle);
     // Screen batches can take many seconds each. Let one waiting read through between them.
     // Always return to the queue head afterwards, preserving screen order and preventing starvation.
-    const nextRead = afterScreen && queue[0]?.message.kind === "screenText" ? queue.findIndex(foregroundRead) : -1;
+    let nextRead = afterScreen && queue[0]?.message.kind === "screenText" ? queue.findIndex(foregroundRead) : -1;
+    // A question about one recording doesn't wait for what is read ahead of others.
+    if (nextRead < 0 && queue[0]?.unasked) nextRead = queue.findIndex(j => j.message.kind === "screenText" && !j.unasked);
     const job = nextRead > 0 ? queue.splice(nextRead, 1)[0] : queue.shift();
     if (!job) {
       if (child) hold(child, false);
@@ -167,7 +170,7 @@ function helperQueue() {
     if (signal?.aborted) return Promise.reject(signal.reason);
     return new Promise<T>((resolve, reject) => {
       const job: Job = { id: next++, message, signal, onProgress, resolve: resolve as (value: unknown) => void, reject,
-        background: editorFirst.current() };
+        background: editorFirst.current(), unasked: options.unasked };
       const dequeue = () => {
         const index = queue.indexOf(job);
         if (index < 0) return;
@@ -210,7 +213,9 @@ export function serveAudioWorker() {
   const ready = Promise.all([import("./uhm.js"), import("./wordAlign.js"), import("./screenTextModel.js"), import("./faceModel.js")]);
   let sessions: import("./uhm.js").Sessions | undefined;
   let chain: Promise<void> = Promise.resolve();
-  const send = (reply: Reply) => { if (process.connected) process.send!(reply); };
+  // The engine can go while a model holds this process, which then hears of it only after its next answer. The callback
+  // takes the refusal of that answer, and `disconnect` ends the helper.
+  const send = (reply: Reply) => { if (process.connected) process.send!(reply, () => {}); };
   process.on("message", (message: AudioRequest & { id: number }) => {
     chain = chain.then(async () => {
       try {
@@ -229,5 +234,7 @@ export function serveAudioWorker() {
       }
     });
   });
-  process.on("disconnect", () => process.exit(0));
+  // Killed, not exited: on macOS, ONNX Runtime 1.22 aborts a process that exits with it loaded, and the system kept a
+  // crash report each time the engine stopped before its helper had.
+  process.on("disconnect", () => process.kill(process.pid, "SIGKILL"));
 }

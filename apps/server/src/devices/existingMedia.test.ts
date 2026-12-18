@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createProject } from "@scarlet/timeline";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createApp } from "../app.js";
@@ -171,6 +171,22 @@ it("matches existing raw videos across active projects, trashed projects, Scarle
   ctx.repos.settings.update({ remoteVideoFolders: [] });
   const [afterDisable] = await findLocalMatches(ctx, [queries[2]!]);
   expect(afterDisable).toEqual({ status: "missing" });
+});
+
+it("looks up names in the system's own Videos folder and in the one it guessed before", async () => {
+  const { ctx } = workspace;
+  const guess = process.platform === "darwin" ? "Movies" : "Videos";
+  const system = join(homeDir, "Vidéos");
+  ctx.options.env![`SCARLET_FOLDER_${guess.toUpperCase()}`] = system;
+  const queries = [];
+  for (const [i, file] of [join(system, "cam A.mp4"), join(homeDir, guess, "cam B.mp4")].entries()) {
+    const bytes = makeLargeBytes(600 + i, 300_000 + i * 4);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, bytes);
+    const { size, quickHash } = await quickFingerprint(file);
+    queries.push({ size, quickHash, sha256: sha256Of(bytes), name: basename(file) });
+  }
+  expect((await findLocalMatches(ctx, queries)).map(match => match.status)).toEqual(["matched", "matched"]);
 });
 
 it("enforces privacy boundaries: ignores private library files, escaping symlinks, and path-traversal names", async () => {

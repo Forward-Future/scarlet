@@ -1,6 +1,6 @@
 import { toolAnnotations } from "@scarlet/mcp/annotations";
-import { DialogueScanPage, planText, taskPlan, type Task } from "@scarlet/shared";
-import { mergeRanges, type Change, type TimeRange } from "@scarlet/timeline";
+import { cutText, DialogueScanPage, planText, taskPlan, type Task, type TaskEvent } from "@scarlet/shared";
+import { mergeRanges, type Change, type Project, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { prepareCutReview } from "./changes.js";
 import { requestInstruction } from "./editConversation.js";
@@ -30,17 +30,47 @@ function unchecked(ctx: Ctx, change: Change): string {
   }
 }
 
-/** The edits an attempt tried to save after its last saved change and Scarlet refused, newest last, each said once. */
-function refusedSinceLastSave(ctx: Ctx, attempt: Task): string[] {
-  const events = ctx.repos.taskEvents.list(attempt.id);
+/**
+ * Where a run's session last opened, in the order things were logged. The host logs `init` as the harness takes an
+ * attempt's prompt, so one cut short before that heard nothing of it.
+ */
+function lastOpened(ctx: Ctx, attempts: Task[]): { taskId: string; place: number } | undefined {
+  return ctx.db.prepare(`SELECT task_id AS taskId, rowid AS place FROM task_events INDEXED BY task_events_task
+    WHERE task_id IN (SELECT value FROM json_each(?)) AND json_extract(json, '$.data.kind') = 'init' ORDER BY rowid DESC LIMIT 1`)
+    .get(JSON.stringify(attempts.map(t => t.id))) as { taskId: string; place: number } | undefined;
+}
+
+/** The editor's answer as the session that asked is told it, with the project media they named. */
+export function answerInstruction(project: Pick<Project, "media">, answer: Pick<TaskEvent, "text" | "data">): string {
+  const ids = Array.isArray(answer.data?.mediaIds) ? answer.data.mediaIds.filter((id): id is string => typeof id === "string") : [];
+  const media = ids.length
+    ? `\nProject media referenced with this answer: ${ids.map(id => {
+      const m = project.media.find(asset => asset.id === id);
+      return m ? `"${m.name}" (${m.kind}, mediaId ${m.id})` : `mediaId ${id}`;
+    }).join(", ")}.`
+    : "";
+  return `The editor answered: "${answer.text.trim()}"${media}`;
+}
+
+/** The editor's last answer, when the run was cut short before its session opened with it. */
+function unheardAnswer(ctx: Ctx, attempts: Task[]): string[] {
+  const last = attempts.flatMap(t => ctx.repos.taskEvents.list(t.id, "questionsAndAnswers")).at(-1);
+  if (last?.type !== "answer") return [];
+  const { place } = ctx.db.prepare("SELECT rowid AS place FROM task_events WHERE id = ?").get(last.id) as { place: number };
+  return place < (lastOpened(ctx, attempts)?.place ?? 0) ? [] : [answerInstruction(ctx.repos.projects.get(attempts[0]!.projectId)!, last)];
+}
+
+/** The edits a run tried to save after its last saved change and Scarlet refused, newest last, each said once. */
+function refusedSinceLastSave(ctx: Ctx, attempts: Task[]): string[] {
+  const events = attempts.flatMap(t => ctx.repos.taskEvents.list(t.id));
   const lastSave = events.findLastIndex(e => e.type === "change");
   const said = new Set<string>();
   for (const ev of events.slice(lastSave + 1)) {
     const tool = typeof ev.data?.tool === "string" ? ev.data.tool.replace(/^scarlet\./, "") : "";
     if (ev.type !== "log" || ev.data?.kind !== "tool_refused" || !tool || toolAnnotations(tool).readOnlyHint) continue;
-    const reason = ev.text.replace(/^Error:\s*/, "").replace(/\s+/g, " ").trim();
-    said.delete(`${tool}: ${reason.slice(0, 400)}`);
-    said.add(`${tool}: ${reason.slice(0, 400)}`);
+    const refusal = `${tool}: ${cutText(ev.text.replace(/^Error:\s*/, "").replace(/\s+/g, " ").trim(), 400)}`;
+    said.delete(refusal);
+    said.add(refusal);
   }
   return [...said].slice(-3);
 }
@@ -51,7 +81,9 @@ function refusedSinceLastSave(ctx: Ctx, attempt: Task): string[] {
  */
 function sessionLacks(ctx: Ctx, attempts: Task[]): string[] {
   const lines: string[] = [];
-  const unsaved = refusedSinceLastSave(ctx, attempts.at(-1)!);
+  // Those of the last attempt whose session opened: one cut short after it, before it opened, never heard of them.
+  const opened = lastOpened(ctx, attempts)?.taskId;
+  const unsaved = refusedSinceLastSave(ctx, attempts.slice(opened ? attempts.findIndex(t => t.id === opened) : -1));
   if (unsaved.length) {
     // A restart that lands just after a refused save leaves that work undone, and nothing in the saved changes says so
     // (2026-11-18: the framing of a demo's last four minutes was refused, then the app restarted to update).
@@ -99,14 +131,14 @@ function workRecapLines(ctx: Ctx, attempts: Task[], planTask: Task, events: Retu
 
 /**
  * What an attempt that carries on in its run's own harness session is told of the run so far: only what changed since
- * it stopped, which the session can't know. The session already holds the request, the questions and answers, its
- * progress, its plan and what it read; told them again, each resume paid for the whole recap once more. A fresh
- * session gets the full recap (`recoveryInstruction`). `current`: the attempt being told.
+ * it stopped, which the session can't know. The session already holds the request, the questions and the answers it
+ * heard, its progress, its plan and what it read; told them again, each resume paid for the whole recap once more. A
+ * fresh session gets the full recap (`recoveryInstruction`). `current`: the attempt being told.
  */
 export function sinceStoppedInstruction(ctx: Ctx, task: Task, rootId: string, current?: string): string {
   const run = runAttempts(task.projectId, rootId);
   const attempts = ctx.repos.tasks.select(run.where, run.params, "created_at, rowid").filter(t => t.id !== current);
-  const lines = [...transcriptsLacked(ctx, task), ...(attempts.length ? sessionLacks(ctx, attempts) : [])];
+  const lines = [...unheardAnswer(ctx, attempts), ...transcriptsLacked(ctx, task), ...(attempts.length ? sessionLacks(ctx, attempts) : [])];
   return lines.length ? ["Since you stopped:", ...lines].join("\n") : "";
 }
 

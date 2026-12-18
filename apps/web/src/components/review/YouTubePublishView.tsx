@@ -144,7 +144,8 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
   }, [local, status?.state, uploading, upload?.id, current.id, loadStatus, applyUpload, loadProjectUploads]);
 
   const connected = status?.state === "connected" && !status.needsReconnect;
-  const failed = upload?.phase === "failed";
+  // A project has one upload at a time, whichever of its mixes it was for. Its failure stays with that mix, also after a later edit.
+  const failed = upload?.phase === "failed" && (upload.context === context || upload.id === submittedId);
   const ready = local && hasCut && duration > 0 && !!version && connected && !uploading && !submitBusy
     && (!loadingChapters || manualDescription);
 
@@ -503,7 +504,7 @@ export function YouTubePublishView({
         <div className="space-y-1.5">
           <InlineError>{submitError || upload?.error}</InlineError>
           <div className="flex flex-wrap items-center gap-2">
-            {upload?.errorCode === "youtube_reconnect_required" && (
+            {failed && upload?.errorCode === "youtube_reconnect_required" && (
               <SettingsLinkButton className="btn-ghost text-[12px]" onBeforeNavigate={onClose}>
                 Reconnect in Settings
               </SettingsLinkButton>

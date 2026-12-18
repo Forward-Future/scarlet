@@ -1,6 +1,7 @@
 import { nativePreferenceWriter } from "../lib/pendingSaves";
 import { create } from "zustand";
 import { desktop, isDesktop, type SavedShortcuts } from "../lib/desktop";
+import { keepRecordedKeys, latinKey } from "../lib/keyLayout";
 import { bindingTokens, isMacPlatform, OPEN_SETTINGS_BINDING, parseBinding, REPORT_PROBLEM_BINDING } from "../lib/shortcutLabels";
 export { bindingTokens, isMacPlatform, OPEN_SETTINGS_BINDING, REPORT_PROBLEM_BINDING, shortKeyLabel } from "../lib/shortcutLabels";
 
@@ -505,8 +506,8 @@ export interface KeyEventLike {
   shiftKey: boolean;
 }
 
-/** Convert a KeyboardEvent into a canonical binding string, or null for modifier-only keys. */
-export function eventToBinding(e: KeyEventLike): string | null {
+/** The binding a press spells by what it types, or null for modifier-only keys. */
+function typedBinding(e: KeyEventLike): string | null {
   const main = eventMainKey(e);
   if (!main) return null;
   const mods: string[] = [];
@@ -516,12 +517,54 @@ export function eventToBinding(e: KeyEventLike): string | null {
   return [...mods, main].join("+");
 }
 
-/** True when `e` matches the canonical `binding`. */
+/** Whether an action was recorded with this press as it is typed ("К", or Shift+0 in French). The key is then its alone. */
+function isRecorded(e: KeyEventLike): boolean {
+  const typed = typedBinding(e);
+  return !!typed && Object.values(useShortcutsStore.getState().bindings).includes(typed);
+}
+keepRecordedKeys(isRecorded);
+
+/**
+ * The press as shortcuts are written, when the keyboard in use can't type its key that way: the Latin letter, bracket or
+ * backslash on a key of another alphabet, or a digit without the Shift that French needs for it. Null when it reads as typed.
+ */
+function byLayout(e: KeyEventLike): KeyEventLike | null {
+  const { metaKey, ctrlKey, altKey, shiftKey } = e;
+  // With Alt held, letters and digits already go by the key's place.
+  if (altKey) return null;
+  // On the number pad, and with ⌘ on a Mac, a key can report its digit either way: Shift is part of the shortcut there.
+  const digit = shiftKey && !metaKey && /^[0-9]$/.test(e.key) && !!e.code?.startsWith("Digit");
+  const key = digit ? e.key : latinKey(e);
+  if (!key || isRecorded(e)) return null;
+  return { key, metaKey, ctrlKey, altKey, shiftKey: shiftKey && !digit };
+}
+
+const SYMBOL = /^[\p{P}\p{S}]$/u;
+
+/** Whether Option is only there to type a symbol, as a German Mac needs it for \ (⌥⇧7). Elsewhere Alt makes another shortcut. */
+function typedWithOption(e: KeyEventLike): boolean {
+  return e.altKey && !e.metaKey && !e.ctrlKey && SYMBOL.test(e.key) && isMacPlatform() && !isRecorded(e);
+}
+
+/** Convert a KeyboardEvent into a canonical binding string, or null for modifier-only keys. */
+export function eventToBinding(e: KeyEventLike): string | null {
+  // An action's symbol typed with Option stays that symbol, so Settings can say which action has it.
+  if (typedWithOption(e) && Object.values(useShortcutsStore.getState().bindings).includes(e.key)) return e.key;
+  return typedBinding(byLayout(e) ?? e);
+}
+
+/** True when `e` matches the canonical `binding`, by what it types first and then by `byLayout`. */
 export function matchesBinding(
   e: KeyEventLike,
   binding: string | null | undefined,
 ): boolean {
   if (!binding) return false;
+  if (matchesTyped(e, binding)) return true;
+  const press = byLayout(e);
+  return press ? matchesTyped(press, binding) : e.key === binding && typedWithOption(e);
+}
+
+function matchesTyped(e: KeyEventLike, binding: string): boolean {
   const { mods, main } = parseBinding(binding);
   const wantMod = mods.includes("Mod");
   const wantAlt = mods.includes("Alt");
@@ -557,9 +600,11 @@ export function matchesShortcutRelease(
   if (!binding) return false;
   const { mods, main } = parseBinding(binding);
   if (e.key === "Meta" || e.key === "Control") return mods.includes("Mod");
-  if (e.key === "Alt") return mods.includes("Alt");
+  // On a Mac Option can be what types a symbol, as Shift is for others.
+  if (e.key === "Alt") return mods.includes("Alt") || (SYMBOL.test(main) && isMacPlatform());
   if (e.key === "Shift") return mods.includes("Shift") || SHIFT_IMPLICIT_SYMBOLS.has(main);
-  return eventMainKey(e) === main;
+  // A digit goes by its place too: in French the key reports another character once Shift is up.
+  return eventMainKey(e) === main || latinKey(e) === main || e.code === `Digit${main}`;
 }
 
 /** True when a workspace shortcut is currently assigned to `binding`. */
@@ -594,6 +639,17 @@ function actionsConflict(a: ShortcutAction, b: ShortcutAction): boolean {
   return !isKeepVsTodo;
 }
 
+/** Every action that has `binding` and can't share it with `id`. Keep can share its key, so there can be two. */
+function conflictingActions(bindings: BindingMap, id: ShortcutActionId, binding: string): ShortcutAction[] {
+  return SHORTCUT_ACTIONS.filter(other => actionsConflict(ACTION_BY_ID[id], other) && bindings[other.id] === binding);
+}
+
+/** The key `id` would leave for `other` in a swap. Null when it has none, or an action that `other` can't share with stays on it. */
+export function keyLeftFor(bindings: BindingMap, id: ShortcutActionId, other: ShortcutActionId): string | null {
+  const key = bindings[id];
+  return key && conflictingActions(bindings, other, key).every(a => a.id === id) ? key : null;
+}
+
 export interface BindingValidation {
   ok: boolean;
   conflictId?: ShortcutActionId;
@@ -624,16 +680,14 @@ export function validateBinding(
       error: `Shortcuts used while typing need ${mac ? "⌘ or ⌥" : "Ctrl or Alt"} so plain letters still type.`,
     };
   }
-  const conflict = SHORTCUT_ACTIONS.find(other =>
-    actionsConflict(action, other) &&
-    bindings[other.id] === binding,
-  );
-  if (conflict) {
+  const conflicts = conflictingActions(bindings, actionId, binding);
+  if (conflicts[0]) {
+    const { stepBackMs } = useShortcutsStore.getState();
     return {
       ok: false,
       // Sending has two choices. A swap could put a playback key on Send or make Enter start playback.
-      conflictId: conflict.id === "chatSend" || actionId === "chatSend" ? undefined : conflict.id,
-      error: `${formatBinding(binding, mac)} is currently used by “${shortcutLabel(conflict.id, useShortcutsStore.getState().stepBackMs)}”.`,
+      conflictId: conflicts[0].id === "chatSend" || actionId === "chatSend" ? undefined : conflicts[0].id,
+      error: `${formatBinding(binding, mac)} is currently used by ${conflicts.map(other => `“${shortcutLabel(other.id, stepBackMs)}”`).join(" and ")}.`,
     };
   }
   if (action.scope === "chat" && (binding === "Mod+ArrowLeft" || binding === "Mod+ArrowRight")) {
@@ -678,6 +732,17 @@ export const useShortcutsStore = create<ShortcutsState>((set, get) => {
     const { bindings } = base();
     commit({ stepBackMs, overrides: Object.fromEntries(Object.entries(overrides).filter(([id, key]) => key !== bindings[id as ShortcutActionId])) });
   };
+  /** Gives `id` a key that `otherId` has, and maybe one more action. In a swap they get the key `id` leaves, if they can. */
+  const take = (id: ShortcutActionId, otherId: ShortcutActionId, key: string, swap: boolean) => {
+    const { overrides, bindings } = get();
+    const next = { ...overrides, [id]: key };
+    for (const { id: other } of conflictingActions(bindings, id, key)) {
+      const left = swap ? keyLeftFor({ ...bindings, ...next, [id]: bindings[id] }, id, other) : null;
+      // One the editor never chose a key for gives its default up by itself, and has it again once it is free.
+      if (left || other === otherId || other in overrides) next[other] = left;
+    }
+    override(next);
+  };
   return {
     ...withBindings(loadLocal()),
     setPreset: (preset) => {
@@ -709,8 +774,8 @@ export const useShortcutsStore = create<ShortcutsState>((set, get) => {
     setStepBackMs: (ms) => {
       if (validStepBackMs(ms) && ms !== get().stepBackMs) commit({ stepBackMs: ms });
     },
-    swapBindings: (id, otherId, newBinding) => override({ ...get().overrides, [id]: newBinding, [otherId]: get().bindings[id] }),
-    replaceBinding: (id, otherId, newBinding) => override({ ...get().overrides, [id]: newBinding, [otherId]: null }),
+    swapBindings: (id, otherId, newBinding) => take(id, otherId, newBinding, true),
+    replaceBinding: (id, otherId, newBinding) => take(id, otherId, newBinding, false),
     setWheelZoom: (next) => {
       const { wheelZoom, wheelPan } = get();
       if (next === wheelZoom) return;
@@ -744,17 +809,19 @@ export const useShortcutsStore = create<ShortcutsState>((set, get) => {
       const next = { ...overrides };
       delete next[id];
       if (restored) {
-        const action = ACTION_BY_ID[id];
-        const conflict = SHORTCUT_ACTIONS.find(other =>
-          actionsConflict(action, other) && bindings[other.id] === restored,
-        );
-        if (conflict) {
-          // If resetting undoes a swap back to the other action's default, restore it cleanly. Otherwise it goes back to
-          // its own default when no other action has that key, and is unbound when one does, so no duplicate exists.
-          const own = saved[conflict.id];
-          const ownFree = !!own && own !== restored && !SHORTCUT_ACTIONS.some(other =>
-            other.id !== id && actionsConflict(conflict, other) && bindings[other.id] === own);
-          next[conflict.id] = bindings[id] === own || ownFree ? own : null;
+        const conflicts = conflictingActions(bindings, id, restored);
+        // If resetting undoes a swap back to another action's default, restore it cleanly: one that moved there with `id` goes too.
+        const along = conflicts.flatMap(({ id: other }) => {
+          const own = saved[other];
+          return own && own === bindings[id] ? conflictingActions(bindings, other, own).filter(a => a.id !== id) : [];
+        });
+        const now = { ...bindings, [id]: restored };
+        const displaced = [...conflicts, ...along];
+        for (const other of displaced) now[other.id] = null;
+        // Each goes back to its own default when no other action has that key, and is unbound when one does, so no duplicate exists.
+        for (const { id: other } of displaced) {
+          const own = saved[other];
+          now[other] = next[other] = own && !conflictingActions(now, other, own).length ? own : null;
         }
       }
       override(next, id === "stepBack" ? stepBackMs : get().stepBackMs);

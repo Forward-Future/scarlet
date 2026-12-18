@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Stats } from "node:fs";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isSea } from "node:sea";
 import { fileURLToPath } from "node:url";
-import { heardAudio, heardAudioKey, resolveMediaFileAsync, type HeardAudio } from "@scarlet/render";
+import { heardAudio, heardAudioKey, removeTemporary, renameWithRetry, resolveMediaFileAsync, type HeardAudio } from "@scarlet/render";
 import { SpeakerProgress } from "@scarlet/shared";
 import { newId, type MediaAsset, type Transcript } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -273,11 +273,11 @@ export class RecordingSpeakers {
         await mkdir(dir, { recursive: true });
         await writeFile(tmp, JSON.stringify(turns));
         signal.throwIfAborted();
-        await rename(tmp, saved);
+        await renameWithRetry(tmp, saved, signal);
         return turns;
       } finally {
         report(null);
-        await Promise.all([!reuse && rm(wav, { force: true }), rm(tmp, { force: true })]);
+        await Promise.all([!reuse && removeTemporary(wav), removeTemporary(tmp)]);
       }
     };
     const pauseAbort = new AbortController();

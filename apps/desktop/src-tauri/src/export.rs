@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
+use crate::commands::add_filter;
 use crate::AppState;
 use download::{is_retryable_download_failure, ENGINE_DOWNLOAD_IDLE_TIMEOUT};
 
@@ -311,18 +312,52 @@ impl ExportDestinations {
 }
 
 pub(crate) async fn pick_destination(app: &AppHandle, title: &str, file_name: &str) -> Result<Option<PathBuf>, String> {
+    settle_destination(file_name, cfg!(target_os = "linux"), |taken| show_save_dialog(app, title, file_name, taken)).await
+}
+
+/// Where the file goes, with its ending. The dialog's "Replace?" was about the name as typed, so when another file has
+/// the whole name, it opens again at that one and asks.
+async fn settle_destination<F>(suggested: &str, linux: bool, ask: impl Fn(Option<PathBuf>) -> F) -> Result<Option<PathBuf>, String>
+where F: std::future::Future<Output = Result<Option<PathBuf>, String>> {
+    let mut taken = None;
+    loop {
+        let Some(chosen) = ask(taken).await? else { return Ok(None) };
+        let Some(whole) = with_ending(&chosen, suggested, linux) else { return Ok(Some(chosen)) };
+        if whole.symlink_metadata().is_err() { return Ok(Some(whole)) }
+        taken = Some(whole);
+    }
+}
+
+/// The chosen file with the ending of the suggested name, or None when the dialog saw to it. The one on Linux gives the
+/// name as typed. So does every system's for a kind of file it isn't told about, a kit or a style.
+fn with_ending(chosen: &Path, suggested: &str, linux: bool) -> Option<PathBuf> {
+    let told: &[&str] = if linux { &[".mp4", ".zip", ".otio", ".srt", ".vtt"] } else { &[] };
+    let ending = [".scarlet-kit", ".style.json"].iter().chain(told).find(|ending| suggested.ends_with(**ending))?;
+    // Only what follows the last dot has to be there: a style is still one as "mine.json".
+    let there = chosen.extension().zip(Path::new(suggested).extension()).is_some_and(|(typed, kind)| typed.eq_ignore_ascii_case(kind));
+    if there { return None }
+    let mut name = chosen.file_name()?.to_os_string();
+    name.push(ending);
+    Some(chosen.with_file_name(name))
+}
+
+/// `taken`: the file already there under the name chosen last time, for the dialog to open at.
+async fn show_save_dialog(app: &AppHandle, title: &str, file_name: &str, taken: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
     let (tx, rx) = tokio::sync::oneshot::channel::<Option<FilePath>>();
     let mut picker = app.dialog().file().set_title(title).set_file_name(file_name);
+    if let Some((folder, name)) = taken.as_deref().and_then(|file| file.parent().zip(file.file_name())) {
+        picker = picker.set_directory(folder).set_file_name(name.to_string_lossy());
+    }
     if file_name.ends_with(".mp4") {
-        picker = picker.add_filter("MP4 video", &["mp4"]);
+        picker = add_filter(picker, "MP4 video", &["mp4"]);
     } else if file_name.ends_with(".zip") {
-        picker = picker.add_filter("Zip archive", &["zip"]);
+        picker = add_filter(picker, "Zip archive", &["zip"]);
     } else if file_name.ends_with(".otio") {
-        picker = picker.add_filter("OpenTimelineIO timeline", &["otio"]);
+        picker = add_filter(picker, "OpenTimelineIO timeline", &["otio"]);
     } else if file_name.ends_with(".srt") {
-        picker = picker.add_filter("SubRip captions", &["srt"]);
+        picker = add_filter(picker, "SubRip captions", &["srt"]);
     } else if file_name.ends_with(".vtt") {
-        picker = picker.add_filter("WebVTT captions", &["vtt"]);
+        picker = add_filter(picker, "WebVTT captions", &["vtt"]);
     }
     picker.save_file(move |p| { let _ = tx.send(p); });
     let picked = rx.await.map_err(|e| e.to_string())?;
@@ -454,12 +489,15 @@ async fn save_engine_file(
     }
     // On the disk before it takes the chosen name: after a power cut the file there is whole or isn't there, and an
     // export that isn't there is still owed and saved again at the next launch.
-    if let Err(e) = file.get_ref().sync_all().await {
+    if let Err(e) = close_on_drive(file).await {
         return (Err(e.to_string()), false);
     }
-    drop(file);
     transfer.stage = "publish";
-    match tempfile::TempPath::try_from_path(partial_path).and_then(|tp| tp.persist(path).map_err(|e| e.error)) {
+    let published = match tempfile::TempPath::try_from_path(partial_path) {
+        Ok(partial) => publish(partial, path).await,
+        Err(e) => Err(e),
+    };
+    match published {
         Ok(()) => (Ok(path.to_string_lossy().into_owned()), false),
         Err(e) => (Err(e.to_string()), false),
     }
@@ -480,6 +518,18 @@ fn export_temp_in(parent: &Path) -> io::Result<tempfile::NamedTempFile> {
     }
 }
 
+/// Put a written and flushed export on its drive, and close it.
+async fn close_on_drive(file: tokio::io::BufWriter<tokio::fs::File>) -> io::Result<()> {
+    let file = file.into_inner().into_std().await;
+    tauri::async_runtime::spawn_blocking(move || crate::util::flush_to_drive(&file)).await.map_err(io::Error::other)?
+}
+
+/// Give a finished export the chosen name. Off the runtime: while a virus scanner holds the file, this waits.
+async fn publish(finished: tempfile::TempPath, path: &Path) -> io::Result<()> {
+    let path = path.to_owned();
+    tauri::async_runtime::spawn_blocking(move || crate::util::persist_file(finished, &path)).await.map_err(io::Error::other)?
+}
+
 /// A fresh Get file choice has no background job to recover. Dropping the transfer removes its temporary file.
 pub(crate) async fn get_video_export(
     destinations: &ExportDestinations, ticket: u64, base: &str, url: &str, progress: impl FnMut(ExportCopyProgress),
@@ -494,8 +544,7 @@ pub(crate) async fn get_video_export(
         let mut transfer = ExportTransfer { request: uuid::Uuid::new_v4(), stage: "connect", status: 0, bytes: 0, render: None };
         transfer.copy_file(source, ENGINE_DOWNLOAD_IDLE_TIMEOUT, &mut file, progress).await?;
         file.flush().await.map_err(|e| e.to_string())?;
-        file.get_ref().sync_all().await.map_err(|e| e.to_string())?;
-        drop(file);
+        close_on_drive(file).await.map_err(|e| e.to_string())?;
         Ok::<_, String>(temp)
     };
     let copied = tokio::select! {
@@ -506,7 +555,7 @@ pub(crate) async fn get_video_export(
     if destinations.copies.lock().map_err(|_| "Export unavailable")?.remove(&ticket).is_none() {
         return Err("Copy cancelled".into());
     }
-    copied?.persist(&path).map_err(|e| e.error.to_string())?;
+    publish(copied?, &path).await.map_err(|e| e.to_string())?;
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -654,7 +703,7 @@ pub(crate) fn write_handoff_folder(dest: &Path, files: &[HandoffFile], library: 
         }
     }
     let staged = staging.keep();
-    fs::rename(&staged, dest).map_err(|e| {
+    crate::util::unless_held(|| fs::rename(&staged, dest)).map_err(|e| {
         // Left behind, the hidden half-built folder would sit beside the editor's files.
         if let Err(left) = fs::remove_dir_all(&staged) {
             log::warn!("[export] staging-cleanup outcome=failed code={}", left.raw_os_error().unwrap_or(0));
@@ -685,9 +734,9 @@ pub(crate) fn write_text_export(dest: &Path, text: &str) -> Result<(), String> {
     use std::io::Write;
     let parent = dest.parent().ok_or("Unsupported save destination")?;
     let mut temp = export_temp_in(parent).map_err(|e| format!("Could not write to the chosen folder ({})", e.kind()))?;
-    temp.write_all(text.as_bytes()).and_then(|()| temp.as_file().sync_all()).map_err(|e| format!("Could not write the file ({})", e.kind()))?;
-    temp.persist(dest).map_err(|e| format!("Could not save the file ({})", e.error.kind()))?;
-    Ok(())
+    temp.write_all(text.as_bytes()).and_then(|()| crate::util::flush_to_drive(temp.as_file())).map_err(|e| format!("Could not write the file ({})", e.kind()))?;
+    // Closed first: a WebDAV drive doesn't rename an open file.
+    crate::util::persist_file(temp.into_temp_path(), dest).map_err(|e| format!("Could not save the file ({})", e.kind()))
 }
 
 /// Save a file whose text the window made (a style guide's file) where the editor chose, then forget the destination.
@@ -724,6 +773,58 @@ mod tests {
         assert_eq!(mode("a.mp4"), mode("b.mp4"));
     }
 
+    /// As in util.rs: a terminal answers Apple's full flush as such a drive does.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn closes_a_copied_video_on_a_drive_without_apples_full_flush() {
+        let drive = OpenOptions::new().read(true).write(true).open("/dev/ptmx").unwrap();
+        close_on_drive(tokio::io::BufWriter::new(tokio::fs::File::from_std(drive))).await.unwrap();
+    }
+
+    /// Stands in for the Save dialog: each time it opens it gives the next name of `typed`, then a cancel. Gives where
+    /// the file goes, and the file each dialog opened at.
+    async fn choose(folder: &Path, suggested: &str, linux: bool, typed: &[&str]) -> (Option<String>, Vec<Option<String>>) {
+        let name = |path: PathBuf| path.strip_prefix(folder).unwrap().to_string_lossy().into_owned();
+        let opened = std::cell::RefCell::new(Vec::new());
+        let chosen = settle_destination(suggested, linux, |taken| {
+            let answer = typed.get(opened.borrow().len()).map(|typed| folder.join(typed));
+            opened.borrow_mut().push(taken.map(name));
+            std::future::ready(Ok(answer))
+        }).await.unwrap();
+        (chosen.map(name), opened.into_inner())
+    }
+
+    #[tokio::test]
+    async fn a_name_typed_without_its_ending_gets_it_and_never_another_files_place() {
+        let out = tempfile::tempdir().unwrap();
+        // The dialog on Linux gives the name as typed. An ending is kept in capitals too, and any other is part of the name.
+        for (suggested, typed, saved) in [("Trip.mp4", "final", "final.mp4"), ("Trip.mp4", "final.MP4", "final.MP4"), ("Trip.srt", "final.en", "final.en.srt"),
+            ("scarlet-logs-2026-11-06-1432.zip", "logs", "logs.zip"), ("Trip v1.2", "final", "final")] {
+            assert_eq!(choose(out.path(), suggested, true, &[typed]).await, (Some(saved.to_string()), vec![None]), "{typed} for {suggested}");
+        }
+        // It asked about replacing "final", not about the file with the whole name: it opens again at that one, and asks.
+        std::fs::write(out.path().join("final.mp4"), b"another video").unwrap();
+        let again = vec![None, Some("final.mp4".to_string())];
+        for (second, saved) in [(Some("final.mp4"), Some("final.mp4")), (Some("trip"), Some("trip.mp4")), (None, None)] {
+            let typed: Vec<&str> = ["final"].into_iter().chain(second).collect();
+            assert_eq!(choose(out.path(), "Trip.mp4", true, &typed).await, (saved.map(str::to_string), again.clone()), "then {second:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_kit_or_style_keeps_its_ending_on_every_system() {
+        let out = tempfile::tempdir().unwrap();
+        // On a Mac and on Linux the dialog selects a name up to its last dot: a style typed over there still ends in .json.
+        for linux in [false, true] {
+            for (suggested, typed, saved) in [("Sam.scarlet-kit", "mine", "mine.scarlet-kit"), ("Sam.scarlet-kit", "mine.scarlet-kit", "mine.scarlet-kit"),
+                ("Studio.style.json", "mine", "mine.style.json"), ("Studio.style.json", "mine.json", "mine.json")] {
+                assert_eq!(choose(out.path(), suggested, linux, &[typed]).await.0.as_deref(), Some(saved), "{typed} for {suggested}");
+            }
+        }
+        // Told what kind of file it saves, the dialog on Windows and on a Mac sees to the ending: what it gives is kept.
+        assert_eq!(choose(out.path(), "Trip.mp4", false, &["final.mov"]).await.0.as_deref(), Some("final.mov"));
+    }
+
     #[test]
     fn writes_a_text_export_whole_at_the_chosen_name() {
         let out = tempfile::tempdir().unwrap();
@@ -738,6 +839,59 @@ mod tests {
         // A folder that isn't there is refused with a reason that names no path.
         let missing = out.path().join("gone").join("a.style.json");
         assert_eq!(write_text_export(&missing, "{}").unwrap_err(), "Could not write to the chosen folder (entity not found)");
+    }
+
+    #[tokio::test]
+    async fn a_finished_file_takes_its_name_though_the_system_refuses_it_for_a_moment() {
+        use tokio::io::AsyncWriteExt;
+        let folder = tempfile::tempdir().unwrap();
+        let [style, video] = ["mine.style.json", "Cut.mp4"].map(|name| folder.path().join(name));
+        // As Windows does while a virus scanner reads the file. Here a folder has the name.
+        let refuse = |name: &Path| {
+            fs::create_dir(name).unwrap();
+            let name = name.to_owned();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                fs::remove_dir(name).unwrap();
+            })
+        };
+        let refused = refuse(&style);
+        let saved = write_text_export(&style, "{}");
+        refused.join().unwrap();
+
+        let destinations = ExportDestinations::default();
+        destinations.record_choice(1, video.clone()).unwrap();
+        let (url, server) = serve_export(6, |mut socket| async move { socket.write_all(b"copied").await.unwrap(); }).await;
+        let refused = refuse(&video);
+        let copied = get_video_export(&destinations, 1, &url, &url, |_| {}).await;
+        server.await.unwrap();
+        refused.join().unwrap();
+
+        assert_eq!((saved, copied), (Ok(()), Ok(video.to_string_lossy().into_owned())));
+        assert_eq!((fs::read(&style).unwrap(), fs::read(&video).unwrap()), (b"{}".to_vec(), b"copied".to_vec()));
+    }
+
+    #[test]
+    fn a_finished_folder_takes_its_name_though_the_system_refuses_it_for_a_moment() {
+        let (library, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let dest = out.path().join("Trip");
+        let files = [HandoffFile::Text { path: "notes.txt".into(), text: "x".repeat(20_000_000) }];
+        let watching = std::sync::Barrier::new(2);
+        let saved = std::thread::scope(|scope| {
+            // The name has to be free when the export starts, so it is taken once the folder is being written beside it.
+            scope.spawn(|| {
+                watching.wait();
+                while fs::read_dir(out.path()).unwrap().next().is_none() {}
+                if File::create_new(&dest).is_ok() {
+                    std::thread::sleep(Duration::from_millis(100));
+                    fs::remove_file(&dest).unwrap();
+                }
+            });
+            watching.wait();
+            write_handoff_folder(&dest, &files, library.path(), false)
+        });
+        assert_eq!(saved, Ok(()));
+        assert_eq!(fs::metadata(dest.join("notes.txt")).unwrap().len(), 20_000_000);
     }
 
     #[test]

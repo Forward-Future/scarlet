@@ -1,9 +1,12 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as mock from "@scarlet/mcp/mock";
 import { main, parseArgv } from "./cli.js";
+import { AgentHost } from "./host.js";
 import * as runners from "./runners/index.js";
 import { configPath, loadConfig, saveConfig } from "./config.js";
 
@@ -57,6 +60,7 @@ case "$*" in
   *)
     cat > /dev/null
     echo '{"type":"system","subtype":"init","session_id":"s1","mcp_servers":[{"name":"scarlet","status":"connected"}]}'
+    if [ "$FAKE_CLAUDE" = "works" ]; then echo $$ > "$HOME/model"; exec sleep 60; fi
     if [ "$FAKE_CLAUDE" = "fails" ]; then
       echo '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Rate limited"}'
     else
@@ -223,7 +227,7 @@ describe("scarlet-agent", { timeout: 30_000 }, () => {
             task = { ...task, state: "running", hostId: "host_2" };
             return send(409, { error: { code: "not_queued", message: "task is running" } });
           }
-          if (held-- > 0) return send(200, { task: null });
+          if (held-- > 0 || task?.state !== "queued") return send(200, { task: null });
           task = { ...task, state: "claimed", hostId: "host_1", startedAt: new Date().toISOString() };
           return send(200, { task });
         }
@@ -237,10 +241,14 @@ describe("scarlet-agent", { timeout: 30_000 }, () => {
           task = { ...task, state: body.state, summary: body.summary ?? null, ...(body.error ? { error: body.error } : {}) };
           return send(200, { task });
         }
+        if (req.method === "POST" && req.path === "/tasks/task_1/cancel") return send(200, { task: { ...task, state: "cancelled" } });
+        if (req.method === "POST" && req.path === "/hosts/host_1/heartbeat") return send(200, { cancelled: [] });
         return false;
       };
       const server = await mock.startMockServer(state);
       onTestFinished(() => server.close());
+      // The command ends without waiting for the usage check its run starts, which would still log as this file closes.
+      vi.spyOn(AgentHost.prototype, "refreshQuotas").mockResolvedValue();
       const dir = await home();
       await saveConfig({ server: server.url, token: "agent-token" }, { SCARLET_HOME: dir });
       await pathWith(FAKE_CLAUDE);
@@ -291,6 +299,68 @@ describe("scarlet-agent", { timeout: 30_000 }, () => {
       expect(launch).not.toHaveBeenCalled();
       expect(out().at(-1)).toBe("\nOK\nCut two pauses elsewhere.");
       expect(process.exitCode).toBe(0);
+    });
+
+    it("uses another engine's address and token from the environment for one launch, and leaves the saved pairing alone", async () => {
+      const { server, dir } = await engine();
+      const paired = { server: "http://localhost:4000", token: "paired-token", name: "edit-bay", hostId: "host_9", stallMinutes: 5 };
+      await saveConfig(paired, { SCARLET_HOME: dir });
+      vi.stubEnv("SCARLET_SERVER", server.url);
+      vi.stubEnv("SCARLET_TOKEN", "other-token");
+      const { out } = output();
+      await main(["run", "--project", "prj_test", "Make the first cut"]);
+      expect(out().at(-1)).toBe("\nOK\nProposed chg_1.");
+      expect(server.requests[0]).toMatchObject({ path: "/hosts/register", headers: { authorization: "Bearer other-token" } });
+      expect(JSON.parse(await readFile(configPath({ SCARLET_HOME: dir }), "utf8"))).toEqual(paired);
+    });
+
+    /**
+     * The command in a process of its own, with its model at work in another. `end` ends it as a closing terminal does:
+     * that refuses whatever is printed, and its signal comes twice, from the system and from the shell in it.
+     */
+    async function atWork(dir: string, args: string[]) {
+      const source = new URL("./cli.ts", import.meta.url);
+      const command = spawn(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e",
+        `import { main } from "${source.href}"; await main(${JSON.stringify(args)});`],
+      { env: { HOME: dir, SCARLET_HOME: dir, PATH: process.env.PATH, FAKE_CLAUDE: "works" } });
+      let model: number | undefined;
+      onTestFinished(() => {
+        command.kill("SIGKILL");
+        if (model) { try { process.kill(-model, "SIGKILL"); } catch { /* already stopped */ } }
+      });
+      const ended = once(command, "exit");
+      model = await vi.waitFor(async () => {
+        const pid = Number(await readFile(join(dir, "model"), "utf8"));
+        expect(pid).toBeGreaterThan(1);
+        return pid;
+      }, { timeout: 20_000 });
+      const stopped = () => vi.waitFor(() => expect(() => process.kill(model!, 0)).toThrow(), { timeout: 5_000 });
+      return {
+        async end(signal: NodeJS.Signals) {
+          command.stdout.destroy();
+          command.stderr.destroy();
+          command.kill(signal);
+          await stopped();
+          command.kill(signal);
+          return ended;
+        },
+      };
+    }
+
+    it.each(["SIGTERM", "SIGHUP"] as const)("stops its model and cancels the request when %s ends it, as Ctrl+C does", async (signal) => {
+      const { server, dir } = await engine();
+      const command = await atWork(dir, ["run", "--project", "prj_test", "Make the first cut"]);
+      await command.end(signal);
+      expect(server.requests.map((r) => r.path)).toContain("/tasks/task_1/cancel");
+    });
+
+    it("hands back what `start` runs when its terminal closes", async () => {
+      const { server, dir } = await engine();
+      await fetch(`${server.url}/api/projects/prj_test/tasks`, { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "edit", agent: "claude", instruction: "Make the first cut" }) });
+      const command = await atWork(dir, ["start"]);
+      expect(await command.end("SIGHUP")).toEqual([0, null]);
+      expect(server.requests.find((r) => r.path === "/tasks/task_1/complete")?.body).toMatchObject({ state: "cancelled", interrupted: true });
     });
 
     it("exits 1 with the agent's error when the run fails", async () => {

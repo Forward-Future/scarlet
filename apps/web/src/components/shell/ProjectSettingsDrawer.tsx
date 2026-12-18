@@ -3,8 +3,9 @@ import { useNavigate } from "react-router-dom";
 import { RESOLUTION_SHORT_SIDES, sizeForShortSide, type Project, type ProjectSettings } from "@scarlet/timeline";
 import { activeDevice, errorMessage } from "../../lib/client";
 import { useBeforeUnloadGuard } from "../../lib/uiHooks";
-import { useDeviceList } from "../../lib/linkedDevices";
+import { removeCachedProject, useDeviceList } from "../../lib/linkedDevices";
 import { useProjectStore } from "../../stores/project";
+import { closeTrashedTab, PROJECT_TRASHED, tabKey } from "../../stores/projectTabs";
 import { useStyleGuidesStore } from "../../stores/styleGuides";
 import { useUiStore } from "../../stores/ui";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
@@ -24,15 +25,15 @@ const fpsLabel = (fps: number) => `${Number(fps.toFixed(3))} fps`;
 const resolutionName = (shortSide: number) =>
   shortSide === 4320 ? "8K" : shortSide === 2160 ? "4K" : `${shortSide}p`;
 
-export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) {
+export function ProjectSettingsDrawer() {
   const open = useUiStore((s) => s.projectSettingsOpen);
   const project = useProjectStore(s => open ? s.current?.project : undefined);
   // A different project starts a fresh form. Updates to this one (even a failed save)
   // must leave the editor's draft and any error intact.
-  return project ? <OpenProjectSettings key={project.id} project={project} onDeleted={onDeleted} /> : null;
+  return project ? <OpenProjectSettings key={project.id} project={project} /> : null;
 }
 
-function OpenProjectSettings({ project, onDeleted }: { project: Project; onDeleted: () => void }) {
+function OpenProjectSettings({ project }: { project: Project }) {
   const navigate = useNavigate();
   const setOpen = useUiStore((s) => s.setProjectSettingsOpen);
   const branches = useProjectStore(s => s.current?.branches);
@@ -40,7 +41,10 @@ function OpenProjectSettings({ project, onDeleted }: { project: Project; onDelet
   const deleteProject = useProjectStore((s) => s.deleteProject);
   const styleGuides = useStyleGuidesStore((s) => s.styleGuides);
   const { view: devices } = useDeviceList();
-  const [name, setName] = useState(project.name);
+  // Unset until the editor types one: a name the project is given elsewhere while the drawer is open shows, and a Save
+  // that only changes the format doesn't put the old name back.
+  const [typedName, setName] = useState<string>();
+  const name = typedName ?? project.name;
   // Unset until the editor picks one: a format matched to the first clip while the drawer is open shows, and a Save
   // that only renames doesn't put the old format back.
   const [pickedFps, setFps] = useState<number>();
@@ -236,11 +240,20 @@ function OpenProjectSettings({ project, onDeleted }: { project: Project; onDelet
         confirmLabel="Move to Trash"
         danger
         onConfirm={async () => {
-          await deleteProject(project.id);
+          // The next tab can bring another computer to the window before this is done.
+          const device = activeDevice, tab = tabKey(project.id, device);
+          // The engine's news of it can come before the reply, and closes this editor. Leaving a project on another
+          // computer can load the window again too, so Projects is told at whichever comes first.
+          const replied = new AbortController();
+          const news = new Promise<void>(resolve => window.addEventListener(PROJECT_TRASHED, event => {
+            if ((event as CustomEvent<string>).detail === tab) resolve();
+          }, { signal: replied.signal }));
+          await Promise.race([deleteProject(project.id), news]).finally(() => replied.abort());
+          if (device) removeCachedProject(device, project.id);
           // Back at the library, the note there offers Undo.
-          announceProjectTrashed(project.id, project.name, activeDevice);
+          announceProjectTrashed(project.id, project.name, device);
           setOpen(false);
-          onDeleted();
+          closeTrashedTab(tab);
         }}
       />
     </Drawer>

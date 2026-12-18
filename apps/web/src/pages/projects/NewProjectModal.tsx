@@ -1,6 +1,6 @@
 import { requireVideoTools } from "../../lib/videoTools";
 import type { DeviceIdentity } from "@scarlet/shared";
-import { isProjectReference, type Project } from "@scarlet/timeline";
+import { isProjectReference, type MediaAsset, type Project } from "@scarlet/timeline";
 import { useBeforeUnloadGuard } from "../../lib/uiHooks";
 import { projectAddress } from "../../lib/deviceScope";
 import { addDeviceFiles } from "./deviceProjects";
@@ -14,7 +14,7 @@ import { desktop } from "../../lib/desktop";
 import { connectors, type ConnectorFile } from "../../lib/connectors";
 import { DrivePicker, useDriveImportAvailable } from "../../components/connectors/DrivePicker";
 import { GoogleDriveMark } from "../../components/connectors/DriveConnection";
-import { emptyFolderMessage, expandDroppedPaths } from "../../lib/expandMediaPaths";
+import { expandDroppedPaths, folderMessage } from "../../lib/expandMediaPaths";
 import { bestVideoFormat, matchFirstClip } from "../../lib/firstClipFormat";
 import { MEDIA_FORMAT_HINT } from "../../lib/upload";
 import { linkedProjectDefaults, useProjectStore } from "../../stores/project";
@@ -146,12 +146,12 @@ export function NewProjectModal({ initialFiles, initialFolders, initialError, em
     if (busyRef.current || !paths.length) return;
     setErr(null);
     try {
-      const { files: resolved, emptyFolders, fileFolders: folders } = await expandDroppedPaths(paths);
+      const { files: resolved, emptyFolders, limitedFolders, fileFolders: folders } = await expandDroppedPaths(paths);
       if (busyRef.current) return;
       Object.assign(fileFolders.current, folders);
       if (resolved.length) addFootage(resolved);
-      const emptyMsg = emptyFolderMessage(emptyFolders);
-      if (emptyMsg) setErr(emptyMsg);
+      const said = folderMessage({ emptyFolders, limitedFolders });
+      if (said) setErr(said);
     } catch (e) {
       if (!busyRef.current) setErr(errorMessage(e));
     }
@@ -179,7 +179,22 @@ export function NewProjectModal({ initialFiles, initialFolders, initialError, em
     // A later send may fail. Keep the accepted Drive batch out of retries.
     setDriveFiles([]);
   };
-  const deferredRemoteFormat = useRef(false);
+  // The videos that are in a project on the other computer and haven't set its format yet: another chosen here can still be the best.
+  const awaitingFormat = useRef(new Map<string, MediaAsset>());
+  const matchRemoteFormat = async (project: Project) => {
+    const best = bestVideoFormat([...awaitingFormat.current.values()]);
+    if (!best) return;
+    await remoteClient!.updateProject(project.id, {
+      settings: best,
+      expectedFormat: { settings: project.settings, head: project.head },
+    });
+    awaitingFormat.current.clear();
+  };
+  const close = () => {
+    // The project stays on that computer with the videos it has. They set its format though one after them couldn't be added.
+    if (startedProject && remoteClient) void matchRemoteFormat(startedProject).catch(() => {});
+    onClose();
+  };
   const create = async () => {
     if (busyRef.current || unavailable) return;
     busyRef.current = true;
@@ -211,19 +226,13 @@ export function NewProjectModal({ initialFiles, initialFolders, initialError, em
         setStartedProject(project);
         if (directFiles.length) {
           setVideoStep("adding");
-          const deferFormat = directFiles.length > 1;
-          if (deferFormat) deferredRemoteFormat.current = true;
-          const imported = await importRemoteVideos(remoteClient, project.id, directFiles, remoteDevice.name, { deferFormat });
+          // Every video chosen counts towards the format, so one already there doesn't set it before the others are in.
+          const deferFormat = awaitingFormat.current.size > 0 || remoteFiles.length + files.length + driveFiles.length > 1;
+          await importRemoteVideos(remoteClient, project.id, directFiles, remoteDevice.name, {
+            deferFormat, onImported: media => { if (deferFormat) awaitingFormat.current.set(media.id, media); },
+          });
           setVideoStep(undefined);
-          if (deferredRemoteFormat.current) {
-            const best = bestVideoFormat(imported);
-            if (best) {
-              await remoteClient.updateProject(project.id, {
-                settings: best,
-                expectedFormat: { settings: project.settings, head: project.head },
-              });
-            }
-          }
+          // The project has these videos now. Left in the form, they would have Linux ask whether to leave this page, and be asked for again after Stay.
           queued.current = true;
           setRemoteFiles(prev => prev.filter(video => video.device.id !== remoteDevice.id));
         }
@@ -235,8 +244,14 @@ export function NewProjectModal({ initialFiles, initialFolders, initialError, em
         }
         await queueDriveFiles(project);
         // Local files are sent in the background. Media shows how far they are, as it does for a project here.
-        if (files.length) await addDeviceFiles(remoteDevice.id, project.id, files);
-        window.location.assign(projectAddress(project.id, remoteDevice.id, files.length > 0 || directFiles.length > 0 || externalFiles.length > 0 || queued.current));
+        if (files.length) {
+          await addDeviceFiles(remoteDevice.id, project.id, files);
+          queued.current = true;
+          setFiles([]);
+        }
+        // Asked for last: while files are on their way, that computer waits to choose the best format of them all.
+        await matchRemoteFormat(project);
+        window.location.assign(projectAddress(project.id, remoteDevice.id, queued.current));
         return;
       }
       // Hold the selection here until this computer can read it. A blank project needs no video tools.
@@ -280,11 +295,11 @@ export function NewProjectModal({ initialFiles, initialFolders, initialError, em
     <Modal
       open
       width={remoteHome || browse || peers.length ? 500 : 440}
-      onClose={() => { if (!busy) onClose(); }}
+      onClose={() => { if (!busy) close(); }}
       title={activeDevice ? `New project on ${cachedComputer(activeDevice).name}` : "New project"}
       footer={
         <>
-          <button className="btn-ghost" disabled={busy} onClick={onClose}>Cancel</button>
+          <button className="btn-ghost" disabled={busy} onClick={close}>Cancel</button>
           <button type="submit" form="new-project" className="btn-primary" disabled={busy || !!unavailable}>
             {busy && <Spinner className="size-3" />} {submitLabel}
           </button>

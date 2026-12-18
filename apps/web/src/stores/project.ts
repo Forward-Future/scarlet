@@ -34,6 +34,7 @@ import { failure, requestLog } from "../lib/requestLog";
 import { createHeldProjectController, mergeSinceLoad, READ_AGAIN_AFTER_MS, reuseRows, sameVersion, upsert, upsertAnswered, upsertEditingTasks } from "./projectHelpers";
 import { mergeFullRenders, playbackOnLoad, playbackOnMediaUpdate, selectHeadRender, selectRender } from "./projectPlayback";
 import { moveUndoHistory } from "../lib/undo";
+import { rememberProject } from "../lib/updatePlace";
 import { beginBranchCreate, beginBranchDelete, beginBranchRename, clearVersionPlaces, deleteVersionPlace, renameVersionPlace } from "./versionPlaces";
 import { useUiStore } from "./ui";
 import { onlineAgents, useHostsStore, type OnlineAgent } from "./hosts";
@@ -93,6 +94,8 @@ interface ProjectState {
   listError: string | null;
   /** `retry` is the editor asking again after a failure, which shows as loading. A refresh never does. */
   loadList(retry?: boolean): Promise<void>;
+  /** Reads the list again after a change made elsewhere. An answer asked for before the change is left out. */
+  libraryChanged(): Promise<void>;
   createProject(body: { name: string; settings?: Partial<Project["settings"]> }): Promise<Project>;
   createSampleProject(): Promise<Project>;
   deleteProject(id: string): Promise<void>;
@@ -524,6 +527,10 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       listRequest = { client, job };
       return job;
     },
+    libraryChanged() {
+      listRevision++;
+      return get().loadList();
+    },
     async createProject(body) {
       const { project } = await trackSave(api.createProject({ ...body, ...newProjectDefaults() }));
       return addToLibrary(project, 0);
@@ -699,7 +706,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         const errorCode = err instanceof ScarletApiError ? err.code : null;
         const missingProjectId = trashedProject || projectNotFound(err, id) ? id : null;
         set({ status: "error", error: message, errorStatus, errorCode, trashedProject, missingProjectId,
-          current: missingProjectId || !same ? null : get().current });
+          current: missingProjectId || (!same && !restored) ? null : get().current });
         if (!trashedProject && get().current?.id === id) {
           replayPending();
           patch(id, d => ({ reviewStatus: d.reviewStatus ? "error" : undefined, reviewError: message }));
@@ -1258,3 +1265,10 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     },
   };
 });
+
+/** Another library doesn't have the project the editor was in: neither Back nor the next start opens it. */
+export function forgetOpenProject() {
+  rememberProject(null);
+  useUiStore.setState({ settingsReturnTo: null });
+  useProjectStore.setState({ current: null, status: "idle" });
+}

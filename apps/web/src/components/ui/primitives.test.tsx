@@ -198,3 +198,13 @@ it("prevents spinners from squishing and wraps long unbroken titles and errors c
   expect(el.querySelector('[role="status"]')?.className).toContain("shrink-0");
   expect(el.querySelector('[role="alert"]')?.className).toContain("[overflow-wrap:anywhere]");
 });
+
+it("keeps a drawer open when Esc only puts away an input method's suggestions", async () => {
+  const onClose = vi.fn();
+  await act(async () => root.render(<Drawer open modal={false} onClose={onClose} title="Media"><input aria-label="Search" /></Drawer>));
+  const esc = (keyCode?: number) => act(async () => { el.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode, bubbles: true, cancelable: true })); });
+  await esc(229);
+  expect(onClose).not.toHaveBeenCalled();
+  await esc();
+  expect(onClose).toHaveBeenCalledOnce();
+});

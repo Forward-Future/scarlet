@@ -57,9 +57,9 @@ beforeEach(async () => {
   await showMic(false);
 });
 
-const showMic = (covered: boolean, cancel?: () => void) => act(async () => root!.render(
+const showMic = (covered: boolean, cancel?: () => void, disabled = false) => act(async () => root!.render(
   <StrictMode><MemoryRouter><PageCovered.Provider value={covered}>
-    <ProjectLayout /><MicButton followHold onResult={result} transcribing={!!cancel} onCancelTranscribe={cancel} />
+    <ProjectLayout /><MicButton followHold onResult={result} transcribing={!!cancel} onCancelTranscribe={cancel} disabled={disabled} />
   </PageCovered.Provider></MemoryRouter></StrictMode>,
 ));
 
@@ -126,6 +126,23 @@ it("delivers one recording on release when permission arrives while held", async
   expect(stopTrack).toHaveBeenCalledOnce();
   expect(result).toHaveBeenCalledOnce();
   expect(result.mock.calls[0]![0]).toMatchObject({ seconds: 1, mimeType: "audio/webm" });
+});
+
+it("keeps recording a hold when the button goes off, delivers it on release and starts no other", async () => {
+  const now = vi.spyOn(performance, "now").mockReturnValue(1000);
+  await key("keydown");
+  await act(async () => { grant(stream); });
+  now.mockReturnValue(2000);
+  await showMic(false, undefined, true);
+  expect(stopTrack).not.toHaveBeenCalled();
+  now.mockReturnValue(3000);
+  await key("keyup");
+  expect(result).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ seconds: 2 }));
+  expect(stopTrack).toHaveBeenCalledOnce();
+  await key("keydown");
+  expect(container.querySelector<HTMLButtonElement>(".mic-ready")!.disabled).toBe(true);
+  await key("keyup");
+  expect(startRecording).toHaveBeenCalledOnce();
 });
 
 it("starts a hold again after the microphone was refused once", async () => {
@@ -615,6 +632,86 @@ it.each(["blur", "pagehide", "visibilitychange"])("cancels a click to start live
   expect(startStream).not.toHaveBeenCalled();
   expect(result).not.toHaveBeenCalled();
   expect(el.querySelector("button[aria-pressed=false]")).not.toBeNull();
+});
+
+it.each(["blur", "pagehide", "visibilitychange"])("stops live dictation at once on %s and keeps the words said by then for review", async event => {
+  const audio = audioThatHears(0.2);
+  const now = vi.spyOn(performance, "now").mockReturnValue(1000);
+  const transcribe = vi.spyOn(api, "speechToText");
+  const onText = vi.fn();
+  const write = vi.fn(), cancel = vi.fn(), finish = vi.fn().mockResolvedValue("Cut the part where I repeat myself.");
+  function LiveMic() {
+    const speech = useSpeech(onText, vi.fn());
+    return <MicButton startStream={() => ({ write, finish, cancel })} onResult={speech.handle} transcribing={speech.busy} onCancelTranscribe={speech.cancel} />;
+  }
+  const el = document.createElement("div");
+  await act(async () => root!.unmount());
+  root = createRoot(el);
+  await act(async () => root!.render(<LiveMic />));
+  await act(async () => el.querySelector<HTMLButtonElement>("button[aria-pressed]")!.click());
+  await act(async () => grant(stream));
+  audio.feed(new Float32Array(8000).fill(0.25));
+  now.mockReturnValue(5000);
+  // MediaRecorder delivers its final audio after the window has gone. Leaving is often several events in a row.
+  const device = recorders.at(-1)!;
+  const stopped = vi.spyOn(device, "stop").mockImplementationOnce(() => { device.state = "inactive"; });
+  const leave = () => act(async () => {
+    if (event === "visibilitychange") {
+      vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      document.dispatchEvent(new Event(event));
+    } else window.dispatchEvent(new Event(event));
+  });
+  await leave();
+  await leave();
+  expect(stopped).toHaveBeenCalledOnce();
+  // Nothing said from here on is heard.
+  audio.feed(new Float32Array(8000).fill(0.5));
+  expect(write).toHaveBeenCalledOnce();
+  await act(async () => device.stop());
+  expect(stopTrack).toHaveBeenCalledOnce();
+  expect(onText).toHaveBeenCalledExactlyOnceWith("Cut the part where I repeat myself.", expect.objectContaining({ seconds: 4 }));
+  expect(cancel).not.toHaveBeenCalled();
+  expect(transcribe).not.toHaveBeenCalled();
+  await leave();
+  expect(onText).toHaveBeenCalledOnce();
+  expect(el.querySelector("button[aria-pressed=false]")).not.toBeNull();
+});
+
+// Letting go of the key finishes the recording, and leaving the window lets go of it. Only Esc throws one away.
+it.each(["blur", "visibilitychange"])("keeps what was said while the talk key was held on %s", async event => {
+  const now = vi.spyOn(performance, "now").mockReturnValue(1000);
+  await key("keydown");
+  await act(async () => { grant(stream); });
+  now.mockReturnValue(3000);
+  await act(async () => {
+    if (event === "visibilitychange") {
+      vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      document.dispatchEvent(new Event(event));
+    } else window.dispatchEvent(new Event(event));
+  });
+  expect(useUiStore.getState().voiceHold).toBe(false);
+  expect(stopTrack).toHaveBeenCalledOnce();
+  expect(result).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ seconds: 2 }));
+});
+
+it("keeps live dictation held with the talk key when the window loses focus", async () => {
+  audioThatHears(0.2);
+  const now = vi.spyOn(performance, "now").mockReturnValue(1000);
+  const finish = vi.fn().mockResolvedValue("Half a sentence"), cancel = vi.fn();
+  await act(async () => root!.render(<StrictMode><MemoryRouter>
+    <ProjectLayout /><MicButton followHold startStream={() => ({ write: vi.fn(), finish, cancel })} onResult={result} />
+  </MemoryRouter></StrictMode>));
+  await key("keydown");
+  await act(async () => grant(stream));
+  now.mockReturnValue(5000);
+  const device = recorders.at(-1)!;
+  vi.spyOn(device, "stop").mockImplementationOnce(() => { device.state = "inactive"; });
+  await act(async () => { window.dispatchEvent(new Event("blur")); });
+  await act(async () => device.stop());
+  expect(useUiStore.getState().voiceHold).toBe(false);
+  expect(stopTrack).toHaveBeenCalledOnce();
+  expect(cancel).not.toHaveBeenCalled();
+  expect(result).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ seconds: 4 }));
 });
 
 it.each(["stop", "Escape", "Escape before stop completes"])("handles a live preview interruption followed by %s", async action => {

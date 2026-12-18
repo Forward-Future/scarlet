@@ -2,10 +2,10 @@ import { mediaOrganizationRoutes } from "./mediaOrganization.js";
 import { sourceEnergyReader, transcriptSourceReader } from "../services/sourceEnergy.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { MultipartParseError, parseMultipartRequest } from "@remix-run/multipart-parser/future";
-import { clipLogConversion, embedMediaMeta, openSeekableGraphic, packedGraphicPath, fileInDirectoryAsync, graphicFileStamp, indexedFrameInput, heardAudio, heardAudioKey, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
+import { clipLogConversion, embedMediaMeta, openSeekableGraphic, packedGraphicPath, fileInDirectoryAsync, graphicFileStamp, indexedFrameInput, heardAudio, heardAudioKey, isLinkedMedia, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, renameWithRetry, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import { MediaFolderPath, TranscriptionService, AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, WebSource } from "@scarlet/timeline";
@@ -28,14 +28,16 @@ import { publishMediaSelection } from "../services/audioTrackChange.js";
 import { sourceCacheStatuses, sourcePreviews, wantSourceProxy } from "../services/sourcePreviews.js";
 import { FrameCache, frameDecoder, frameGoesToGpu, framePriority, pictureLane, type PicturePriority } from "../services/pictureWork.js";
 import { previewPictures } from "../services/previewPictures.js";
+import { notePlayed } from "../services/playedFiles.js";
 import { expandMediaPaths } from "../services/folderMedia.js";
 import { findAttachment } from "../services/graphics.js";
 import { filesOnTheWay } from "../services/filesOnTheWay.js";
-import { activeImportMap, guardMediaUpload, importUrlRequest, ingestMedia, joinUrlImport, removeProjectMedia, writeHashedFile } from "../services/ingest.js";
+import { activeImportMap, cancelUrlImport, guardMediaUpload, importUrlRequest, ingestMedia, joinUrlImport, removeProjectMedia, writeHashedFile } from "../services/ingest.js";
 import { isEditorMedia } from "../services/libraryMedia.js";
 import { withFolderVideo } from "../services/videoFolders.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { annotateMissingMedia } from "../services/mediaPath.js";
+import { readStillsWhenSeen } from "../services/mediaStills.js";
 import { latestTranscription, settleAlignment, startTranscription, transcriptionHeld } from "../services/transcription.js";
 import { waveformPauses } from "../services/waveformPauses.js";
 import { getWaveform, readWaveformCache } from "../services/waveforms.js";
@@ -87,7 +89,13 @@ async function saveCapture(ctx: Ctx, projectId: string, part: AsyncIterable<Uint
   const folder = ctx.paths.sources(projectId);
   await mkdir(folder, { recursive: true, mode: 0o700 });
   const name = `${randomUUID()}.${type}`;
-  await writeFile(join(folder, name), data, { flag: "wx", signal });
+  const file = join(folder, name);
+  try { await writeFile(file, data, { flag: "wx", signal }); }
+  catch (error) {
+    // The upload doesn't know this name yet, so it can't clear what was written.
+    await rm(file, { force: true });
+    throw error;
+  }
   return `sources/${name}`;
 }
 
@@ -340,7 +348,7 @@ export function mediaRoutes(ctx: Ctx) {
       await mkdir(join(ctx.paths.media(project.id), folder), { recursive: true });
       const part = `${target}.${randomUUID()}.part`;
       await writeFile(part, text!);
-      await rename(part, target);
+      await renameWithRetry(part, target);
     }
     const params = { file, ...(body.lutPurpose && { look: body.lutPurpose === "look" }) };
     return c.json({ file, effect: { type: "lut", params, enabled: true } }, 201);
@@ -376,6 +384,8 @@ export function mediaRoutes(ctx: Ctx) {
     if (body.attachmentId) {
       const found = await findAttachment(ctx, project.id, body.attachmentId);
       if (!found) throw notFound("attachment");
+      // asset_add tells a LUT by its name, and knows the names of its own request's attachments only.
+      if (/\.(cube|3dl)$/i.test(found.attachment.name)) throw badRequest("lut_not_media", `“${found.attachment.name}” is a LUT, not footage. Add it with kind lut.`);
       sourcePath = found.path;
       sourceName = sourceName ?? found.attachment.name;
     } else if (body.mediaId) {
@@ -433,6 +443,12 @@ export function mediaRoutes(ctx: Ctx) {
     }
   });
 
+  r.delete("/projects/:id/media/import/:importId", c => {
+    if (c.var.standalone || requestAttempt(c.req.raw)) throw forbidden("Only the editor can cancel a download.");
+    cancelUrlImport(ctx, requireProjectHeader(ctx, c.req.param("id")).id, c.req.param("importId"));
+    return c.json({});
+  });
+
   r.get("/projects/:id/files-on-the-way", c => c.json({ files: filesOnTheWay(ctx, requireProjectHeader(ctx, c.req.param("id")).id) }));
 
   r.get("/projects/:id/media", async (c) => {
@@ -446,6 +462,7 @@ export function mediaRoutes(ctx: Ctx) {
       return [asset];
     });
     const media = await annotateMissingMedia(ctx, project.id, assets);
+    readStillsWhenSeen(ctx, project, media);
     if (!ids || c.req.query("transcriptions") !== "1") return c.json({ media });
     const transcriptions = Object.fromEntries(media.flatMap(item => {
       const task = latestTranscription(ctx, project.id, item.id);
@@ -529,6 +546,7 @@ export function mediaRoutes(ctx: Ctx) {
   });
 
   const servePreparedVideo = (req: Request, file: string, kind: string, start: string | undefined, fmp4: string | undefined) => {
+    notePlayed(ctx, file);
     if (fmp4 !== "1") return serveFile(req, file);
     if (kind !== "video") return new Response(null, { status: 415 });
     return serveFmp4Stream(req, file, { start: parseFmp4Start(start), audioCodec: "aac", signal: ctx.shutdown, log: ctx.log });
@@ -599,6 +617,7 @@ export function mediaRoutes(ctx: Ctx) {
       if (c.req.query("fmp4") === "1") return new Response(null, { status: 415 });
       try {
         const preview = await sourcePreviews.audioPreview(ctx, media, c.req.raw.signal);
+        notePlayed(ctx, preview);
         return serveFile(c.req.raw, preview, { contentType: "audio/mp4" });
       } catch (error) {
         if (c.req.raw.signal.aborted) return new Response(null, { status: 499 });
@@ -632,9 +651,14 @@ export function mediaRoutes(ctx: Ctx) {
     const media = requireMedia(ctx, c.req.param("mediaId"), c.req.param("projectId"));
     // The timeline's drawing never asks for voice activity. A read that does is a tool's, such as a running edit's
     // inspection of a cut, so a waveform it lacks is prepared for it while the project's media work is paused too.
+    const track = c.req.query("audioTrack");
+    if (track !== undefined && !/^(all|\d{1,3})$/.test(track)) throw badRequest("bad_audio_track", "audioTrack must be a track's number, counted from 0, or all.");
+    // A clip can play another track than the one picked for its recording in Media. One past the last plays the last.
+    const heard = track === undefined ? media
+      : { ...media, audioTrack: heardAudioKey(heardAudio({ ...media, audioTrack: track === "all" ? track : Number(track) })) ?? undefined };
     const cache = c.req.query("cachedOnly") === "1"
-      ? await readWaveformCache(ctx, media.projectId, media.id, media.status === "failed" ? undefined : media, media.audioTrack)
-      : await getWaveform(ctx, media, c.req.query("speechActivity") === "1");
+      ? await readWaveformCache(ctx, media.projectId, media.id, media.status === "failed" ? undefined : media, heard.audioTrack)
+      : await getWaveform(ctx, heard, c.req.query("speechActivity") === "1");
     if (!cache) throw notFound("waveform (media has no audio or is still ingesting)");
     const from = numberParam(c.req.query("from"), "from", 0);
     // Prefer exact container seconds only when they agree with the measured sound to one bucket.
@@ -663,7 +687,7 @@ export function mediaRoutes(ctx: Ctx) {
       const file = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
       if (!file) throw notFound("source file");
       const info = await stat(file);
-      const audio = heardAudio(media);
+      const audio = heardAudio(heard);
       const key = JSON.stringify(["vad", file, media.hash, info.size, info.ctimeMs, info.mtimeMs, from, speechTo, heardAudioKey(audio)]);
       // Up to a minute, read because someone asked: a running edit checks its joins with it while caching is paused too.
       const spans = await speech.get(key, () => ctx.track(recordingSpeechActivity(ctx, media.projectId, media.id, file, from, speechTo, ctx.projectSignal(media.projectId), audio), media.projectId));
@@ -744,7 +768,7 @@ export function mediaRoutes(ctx: Ctx) {
     // it is a still, as the render reads it; the frame reader goes by the file's name alone, and found nothing later
     // than 2 s into a still it didn't know the spelling of (.jfif, .heif).
     const still = isStillAsset(media);
-    const t = still ? 0 : media.duration && media.duration > 0 ? Math.min(requested, media.duration) : requested;
+    let t = still ? 0 : media.duration && media.duration > 0 ? Math.min(requested, media.duration) : requested;
     const rawW = c.req.query("w");
     const native = rawW === "source" || c.req.query("native") === "1";
     const w = native ? (media.width || 3840) : Math.min(8192, Math.max(16, numberParam(rawW, "w", 640)));
@@ -753,6 +777,10 @@ export function mediaRoutes(ctx: Ctx) {
     // A recording moved or deleted outside Scarlet is asked for with every scrub.
     const info = file ? await stat(file).catch(() => undefined) : undefined;
     if (!file || !info) throw notFound("source file");
+    // A linked video saved over with a shorter one ends before the length kept for it.
+    if (!still && isLinkedMedia(media) && media.fingerprintStamp && info.size !== media.fingerprintStamp.size) {
+      t = Math.min(t, (await ctx.render.probeMedia(file, c.req.raw.signal).catch(() => undefined))?.duration || t);
+    }
     const source = media.kind === "graphic" ? graphicFileStamp(file, media, info) ?? info : info;
     const preview = c.req.query("preview") === "1" && !native && format === "jpeg";
     // An agent's closer look: one area of the picture, in percent of it, and lines at round percents to name an area by.
@@ -762,14 +790,15 @@ export function mediaRoutes(ctx: Ctx) {
     const area = asked?.map(n => n / 100) as [number, number, number, number] | undefined;
     const grid = c.req.query("grid") === "1" && media.width && media.height ? { width: media.width, height: media.height } : undefined;
     // A file imported before Scarlet read colour has it read here: an HDR original's frame is tone-mapped to SDR, and a
-    // camera Log one's converted to ordinary colour, from the original or its preview copy, which is as shot.
+    // camera Log one's converted to ordinary colour, from the original or its preview copy, which is as shot. A still
+    // has neither.
     const priority = framePriority(c.req.query("priority"));
-    const color = media.color ?? (await pictureLane(ctx).run(signal => ctx.render.probeMedia(file, signal).catch(error => {
+    const color = media.color ?? (still ? undefined : (await pictureLane(ctx).run(signal => ctx.render.probeMedia(file, signal).catch(error => {
       signal.throwIfAborted();
       // Asked again with every scrub of an older import, so once a minute per file.
       frameFallback(`color/${media.id}`, `[media] color_probe_failed media=${logId(media.id)} project=${logId(media.projectId)}, frames shown without HDR tone mapping: ${clip((error as Error)?.message ?? String(error))}`);
       return undefined;
-    }), { signal: AbortSignal.any([c.req.raw.signal, ctx.projectSignal(media.projectId)]), priority, thumbnail: true }))?.color;
+    }), { signal: AbortSignal.any([c.req.raw.signal, ctx.projectSignal(media.projectId)]), priority, thumbnail: true }))?.color);
     const hdr = color?.hdr;
     const sdrLook = color?.sdrLook;
     // A LUT drawn on the frame, to see a look before it goes on the clips: the project's own, or one the editor saved
@@ -791,7 +820,7 @@ export function mediaRoutes(ctx: Ctx) {
         const minimumHeight = Math.ceil(w * media.height / media.width);
         const picture = await previewPictures(ctx.paths.media(media.projectId), { signal })(media, t, t + 1 / media.fps, minimumHeight);
         if (picture) {
-          try { return await ctx.render.extractFrame(picture.file, Math.max(0, t - picture.start), { width: w, signal, indexedMp4: true, fps: media.fps, log, lut }); }
+          try { return await ctx.render.extractFrame(picture.file, Math.max(0, t - picture.start), { width: w, signal, indexedMp4: true, fps: media.fps, log, lut, recording: media }); }
           catch (error) {
             signal.throwIfAborted();
             frameFallback(media.id, `[media] frame_fallback media=${logId(media.id)} project=${logId(media.projectId)} reason=cached_preview: ${clip((error as Error)?.message ?? String(error))}`);

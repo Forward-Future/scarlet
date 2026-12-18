@@ -14,7 +14,9 @@ import { SCREEN_TEXT_MODELS, type ScreenLine } from "../transcribe/screenTextMod
 import { pictureGrid, pictureReader, r3, readingFrameSize, readingIdentity, withFrames, type ReadingTurn, type VideoMedia } from "./pictureReading.js";
 
 /** Bump when the reading changes: the models, the sampling or how lines become spans. Kept readings are read again. */
-const SCREEN_TEXT_VERSION = 3;
+const SCREEN_TEXT_VERSION = 4;
+/** The version before missed the end of some long lines typed on screen and nothing else, so what it read still answers. */
+const OLDER_VERSION = 3;
 /** Seconds of a recording read and kept together. */
 const SCREEN_TEXT_CHUNK = 60;
 /** Frames a second looked at. Text shown for less than a second can be missed. */
@@ -164,10 +166,11 @@ function modelsFor(ctx: Ctx) {
   return list;
 }
 
-export function screenTextIdentity(media: MediaAsset) {
-  return readingIdentity(SCREEN_TEXT_VERSION, media, Object.values(SCREEN_TEXT_MODELS).map(m => m.sha256), SCREEN_TEXT_FPS, SCREEN_TEXT_CHUNK);
+export function screenTextIdentity(media: MediaAsset, version = SCREEN_TEXT_VERSION) {
+  return readingIdentity(version, media, Object.values(SCREEN_TEXT_MODELS).map(m => m.sha256), SCREEN_TEXT_FPS, SCREEN_TEXT_CHUNK);
 }
 const identity = screenTextIdentity;
+const olderIdentity = (media: MediaAsset) => screenTextIdentity(media, OLDER_VERSION);
 
 /**
  * Read one window of a recording: decode it in one pass, a frame a second, and hand the frames that changed to the
@@ -184,13 +187,13 @@ async function readWindow(ctx: Ctx, media: VideoMedia, file: string, { start, en
     last = grid;
     return true;
   }, async (frames, picked) => {
-    const lines = await audioWorker.request<ScreenLine[][]>({ kind: "screenText", frames, width, height, finder, reader, letters }, { signal });
+    const lines = await audioWorker.request<ScreenLine[][]>({ kind: "screenText", frames, width, height, finder, reader, letters }, { signal, unasked });
     return picked.map((at, i) => ({ at, lines: lines[i] ?? [] }));
   });
   return spansFromFrames(read.flat(), end, width, height);
 }
 
-const reading = pictureReader<ScreenTextSpan[]>({ name: "screen-text", window: SCREEN_TEXT_CHUNK, identity, read: readWindow });
+const reading = pictureReader<ScreenTextSpan[]>({ name: "screen-text", window: SCREEN_TEXT_CHUNK, identity, olderIdentity, read: readWindow });
 
 export interface ScreenTextResult {
   mediaId: string;
@@ -229,7 +232,7 @@ export async function cachedScreenTextAt(
   try {
     const raw = await readFile(file, "utf8");
     const parsed = JSON.parse(raw) as { identity?: string; chunks?: Record<string, ScreenTextSpan[]> };
-    if (!parsed || parsed.identity !== identity(media) || !parsed.chunks) return undefined;
+    if (!parsed || (parsed.identity !== identity(media) && parsed.identity !== olderIdentity(media)) || !parsed.chunks) return undefined;
     const idx = Math.max(0, Math.floor(t / SCREEN_TEXT_CHUNK));
     const chunk = parsed.chunks[String(idx)];
     if (!Array.isArray(chunk)) return undefined;

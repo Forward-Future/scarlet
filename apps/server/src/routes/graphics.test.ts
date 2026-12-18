@@ -1,13 +1,14 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { findChrome, hasChrome } from "@scarlet/render";
+import { findChrome, hasChrome, resolveFfmpeg, resolveMediaFileAsync } from "@scarlet/render";
 import { createProject, emptyTimeline, type Project } from "@scarlet/timeline";
 import type { GraphicRenderResponse, Task, TaskAttachment, TaskPrompt } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
-import { accessToken } from "../auth.js";
+import { accessToken, editorToken } from "../auth.js";
 import { appendTaskEvent, createTask, saveTask } from "../services/tasks.js";
 import { purgeTrash } from "../services/trash.js";
 import { storeVersion } from "../services/timeline.js";
@@ -95,6 +96,34 @@ describe("attachments", () => {
     const folderRes = await api("POST", `/projects/${project.id}/attachments`, { path: dir });
     expect(folderRes.status).toBe(400);
     expect(await folderRes.text()).toContain("Drop individual files rather than a folder.");
+  });
+
+  // Windows ignores a file mode of 0, and root reads through it, so neither can keep a file from being opened this way.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("refuses a file it can see but not open, and keeps the engine running", async () => {
+    const source = join(directory, "brief.md");
+    writeFileSync(source, "Teal is the one accent.");
+    chmodSync(source, 0);
+    // What would have stopped the engine: cli.ts exits on it.
+    const crashes: unknown[] = [];
+    const crashed = (error: unknown) => { crashes.push(error); };
+    process.on("uncaughtException", crashed);
+    try {
+      const answers: unknown[] = [];
+      for (const kind of ["attachments", "references"]) {
+        const res = await workspace.app.request(`/api/projects/${project.id}/${kind}`, { method: "POST", body: JSON.stringify({ path: source }),
+          headers: { Authorization: `Bearer ${editorToken(workspace.ctx)}`, "Content-Type": "application/json" } });
+        answers.push([kind, res.status, (await res.json() as { error: { message: string } }).error.message]);
+      }
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(crashes).toEqual([]);
+      expect(answers).toEqual(["attachments", "references"].map(kind => [kind, 400, "Scarlet can’t read this file. Check its permissions, and that it isn’t open in another app."]));
+    } finally {
+      process.off("uncaughtException", crashed);
+      chmodSync(source, 0o600);
+    }
+    // No empty attachment is left behind, and the file goes in once it can be read.
+    expect(readdirSync(workspace.ctx.paths.attachments(project.id))).toEqual([]);
+    expect((await api("POST", `/projects/${project.id}/attachments`, { path: source })).status).toBe(201);
   });
 
   it("recognizes audio and video attachments, probes them on read, and imports an attachment into project media", async () => {
@@ -275,6 +304,34 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(revised.body.problems.join(" ")).toMatch(/0.60 s · #footer: text extends/);
     expect(revised.body.problems.join(" ")).toContain("contrast 2.32:1");
   }, 30000);
+
+  it("keeps a stretched graphic's pace when its words or its length change", async () => {
+    // The dot crosses the page in half a second, as written.
+    const html = `<body style="margin:0;background:white"><p>Old words</p><div id="dot" style="position:absolute;top:100px;width:20px;height:20px;background:red"></div>
+      <script>window.scarletSeek = t => document.getElementById("dot").style.left = Math.min(300, t * 600) + "px"</script>`;
+    const first = await render({ duration: 0.5 }, html);
+    const stretched = await render({ basedOn: first.body.media!.id, retime: "stretch", duration: 2 });
+    expect(stretched.status, JSON.stringify(stretched.body)).toBe(201);
+    // Where the dot is a second in: halfway across once it is stretched to two seconds.
+    const dotAt = async ({ body }: Awaited<ReturnType<typeof render>>) => {
+      const file = await resolveMediaFileAsync(workspace.ctx.paths.media(project.id), workspace.ctx.repos.projects.getMedia(body.media!.id)!);
+      const row = execFileSync(resolveFfmpeg(), ["-v", "error", "-ss", "1", "-i", file!, "-frames:v", "1", "-vf", "crop=320:1:0:110,format=rgb24", "-f", "rawvideo", "-"]);
+      return Array.from({ length: 320 }, (_, x) => x).find(x => row[x * 3]! > 150 && row[x * 3 + 1]! < 100);
+    };
+    expect(await dotAt(stretched)).toBe(150);
+    const reworded = await render({ basedOn: stretched.body.media!.id, replacements: [{ find: "Old", replace: "New" }] });
+    expect(reworded.status, JSON.stringify(reworded.body)).toBe(201);
+    expect(await dotAt(reworded)).toBe(150);
+    expect(reworded.body.media!.graphic).toMatchObject({ animationSeconds: 0.5 });
+    // A second longer, it still takes two seconds to cross.
+    const longer = await render({ basedOn: reworded.body.media!.id, duration: 3, replacements: [{ find: "New", replace: "Newer" }] });
+    expect(longer.status, JSON.stringify(longer.body)).toBe(201);
+    expect(await dotAt(longer)).toBe(150);
+    // A page of its own has a clock of its own.
+    const rewritten = await render({ basedOn: longer.body.media!.id, duration: 2 }, html);
+    expect(rewritten.status, JSON.stringify(rewritten.body)).toBe(201);
+    expect(await dotAt(rewritten)).toBe(300);
+  }, 60000);
 
   it("reports separated punctuation in a mixed-direction line and collisions in a row", async () => {
     const result = await render({ duration: 1 }, `<body style="background:white">
