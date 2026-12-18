@@ -11,8 +11,8 @@ import { OpError } from "@scarlet/timeline";
 
 export type ToolResult = CallToolResult;
 
-/** Replacing a take by path is available only to standalone clients. */
-export type McpToolName = ScarletToolName | "media_replace";
+/** Replacing a take by path and checking exported files are available only to standalone clients. */
+export type McpToolName = ScarletToolName | "media_replace" | "export_report";
 
 export type ToolRegistrar = <Shape extends z.ZodRawShape>(
   name: McpToolName,
