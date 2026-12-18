@@ -1586,7 +1586,7 @@ it("starts a section from another computer as it renders", async () => {
     id: "camera", kind: "video", name: "Camera", path: "camera.mp4", duration: 8, hasAudio: true,
   }, "ready");
   const { version } = storeVersion(studio.ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 8 }]), { parent: null });
-  studio.ctx.repos.settings.update({ render: { hwaccel: "auto" } });
+  studio.ctx.repos.settings.update({ render: { engine: "scarlet", hwaccel: "auto" } });
   vi.stubEnv("SCARLET_NATIVE_FRAMES", process.execPath);
   let finish!: () => void;
   const rendered = new Promise<void>(resolve => { finish = resolve; });
