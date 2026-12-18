@@ -378,7 +378,7 @@ export async function renderPlaybackSegment(project: Project, timeline: Timeline
   }
   // A level or soundtrack change can reuse the picture, including one made by a full preview.
   const wasCached = seg.cached;
-  const live = !wasCached && opts.onPlaybackChunk && videoEncoder.name === "h264_videotoolbox"
+  const live = !wasCached && opts.onPlaybackChunk && ["h264_videotoolbox", "h264_nvenc"].includes(videoEncoder.name)
     ? new PlaybackMux(samples, opts, skip) : undefined;
   const sound = await renderWithSound(opts.signal, async signal => {
     warnings.push(...await fillSegment(project, part!, seg, {

@@ -22,7 +22,14 @@ try {
     ], { stdio: "inherit" });
     return file;
   });
-  execFileSync(test, files, { stdio: "inherit" });
+  // The pictures of a camera file are stored out of order, and its clock starts before the first one.
+  files.push(join(scratch, "reordered.mp4"));
+  execFileSync(process.env.SCARLET_FFMPEG ?? "ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x96:r=30", "-frames:v", "84", "-an",
+    "-threads", "1", "-c:v", "libx264", "-preset", "veryfast", "-g", "12", "-keyint_min", "12", "-sc_threshold", "0", "-bf", "3", files[2]], { stdio: "inherit" });
+  const images = Array.from({ length: 10 }, (_, i) => join(scratch, "image-" + i + ".png"));
+  images.forEach((file, i) => execFileSync(process.env.SCARLET_FFMPEG ?? "ffmpeg",
+    ["-v", "error", "-f", "lavfi", "-i", `color=c=0x${(20 + i * 20).toString(16)}4060@0.5:s=64x64,format=rgba`, "-frames:v", "1", file], { stdio: "inherit" }));
+  execFileSync(test, [...files, ...images], { stdio: "inherit" });
 } finally {
   rmSync(scratch, { force: true, recursive: true });
 }

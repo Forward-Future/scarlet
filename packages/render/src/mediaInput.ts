@@ -20,3 +20,24 @@ export const VIDEOTOOLBOX_INPUT = ["-hwaccel", "videotoolbox", "-threads:v", "2"
 export function rangeInput(file: string, range: TimeRange): string[] {
   return ["-ss", ffSeconds(range.start), "-t", String(range.end - range.start), ...LOCAL_MEDIA_INPUT, "-i", file];
 }
+
+/** One graph for a whole section, even if the recording changes its size on the way, as screen and call recordings do.
+ * FFmpeg otherwise starts its graph over with every clock at zero: pictures went missing, the next ones came early, and
+ * two too many made the rest of the movie run late against its sound. `knownSize` makes the graph fit for it. */
+export const KEPT_GRAPH_INPUT = ["-reinit_filter:v", "0"];
+
+/** Steps that take pictures of any size, one after another. */
+const ANY_SIZE = /^(trim|setpts|settb|setsar|setparams|fps|tpad|select|reverse|format)\b[^,;]*$/;
+const SCALE = /^scale=(?:[^,;']|'[^']*')*$/;
+
+/** A picture's steps, for a recording that may change its size: each picture is first brought to the size the section starts
+ * with. A plain one (`fit`) is fitted by its own shape instead, as it is in a section that starts with it. */
+export function knownSize(chain: string[], fit: boolean): string[] {
+  if (fit && chain.every(step => ANY_SIZE.test(step) || SCALE.test(step))) {
+    // Directly after another one, a scaler wouldn't notice a new size: the first has already noted it on the link they share.
+    return chain.flatMap((step, i) => !SCALE.test(step) ? step
+      : [step.includes("eval=") ? step : step + ":eval=frame", ...(SCALE.test(chain[i + 1] ?? "") ? ["null"] : [])]);
+  }
+  const first = chain.findIndex(step => !ANY_SIZE.test(step)), at = first < 0 ? chain.length : first;
+  return chain[at]?.startsWith("scale=") && !chain[at].includes("eval=frame") ? chain : [...chain.slice(0, at), "scale=iw:ih", ...chain.slice(at)];
+}

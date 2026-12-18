@@ -108,22 +108,22 @@ function format(stsd: Buffer) {
   return same;
 }
 
-function numbers(values: ArrayLike<number>) {
+export function numbers(values: ArrayLike<number>) {
   const data = Buffer.allocUnsafe(values.length * 4);
   for (let i = 0; i < values.length; i++) data.writeUInt32BE(values[i]!, i * 4);
   return data;
 }
 
-function box(type: string, ...parts: Buffer[]) {
+export function box(type: string, ...parts: Buffer[]) {
   const size = parts.reduce((sum, part) => sum + part.length, 8);
   return Buffer.concat([numbers([size]), Buffer.from(type, "latin1"), ...parts], size);
 }
 
 /** A table of 32-bit rows given as one flat list. */
-const table = (type: string, values: number[], width: number) => box(type, numbers([0, values.length / width]), numbers(values));
+export const table = (type: string, values: number[], width: number) => box(type, numbers([0, values.length / width]), numbers(values));
 
 /** Equal values in a row, as [how many, value] pairs. */
-function runLengths(values: ArrayLike<number>) {
+export function runLengths(values: ArrayLike<number>) {
   const runs: number[] = [];
   for (let i = 0; i < values.length; i++) {
     if (i && values[i] === values[i - 1]) runs[runs.length - 2]!++;
@@ -140,7 +140,7 @@ function having(header: Buffer, fields: Record<number, number>) {
 }
 
 /** The chunk tables of a track, from the packets in each chunk and where the chunk lies. */
-const chunkTables = (counts: number[], offsets: number[], from: number) => [
+export const chunkTables = (counts: number[], offsets: number[], from: number) => [
   table("stsc", counts.flatMap((count, i) => i && count === counts[i - 1] ? [] : [i + 1, count, 1]), 3),
   table("stco", offsets.map(offset => offset + from), 1),
 ];

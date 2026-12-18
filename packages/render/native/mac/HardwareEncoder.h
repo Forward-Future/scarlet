@@ -1,5 +1,7 @@
 // One hardware session can feed several independent cached sections. Send
 // ordered H.264 or HEVC access units to the existing muxer on the same picture clock.
+// Opening a session and encoding its first picture takes 40 ms for a preview and over 100 ms in 4K, against 2 to 20 for
+// any later picture. So it opens beside the first read, with a blank picture, and stays open for the next preview.
 #import <VideoToolbox/VideoToolbox.h>
 #include <map>
 #include <mutex>
@@ -8,10 +10,14 @@
 
 class HardwareEncoder {
     VTCompressionSessionRef session = nullptr;
+    NSDictionary *opened = nil;
+    dispatch_group_t opening = dispatch_group_create();
+    NSException *refused = nil;
+    size_t clock = 0; // Pictures this session was given before the present request.
     std::mutex gate;
     std::map<size_t, id> pending;
     size_t submitted = 0, written = 0;
-    bool failed = false, hevc = false;
+    bool failed = false, hevc = false, kept = false;
     bool copyMode = false, compatible = false, lastIDR = false;
     SmartCopy::Config target{};
     uint32_t copied = 0;
@@ -97,7 +103,7 @@ class HardwareEncoder {
             memcpy(bytes.data()+p, prefix, 4);
             p += 4+n;
         }
-        if (first && (hevc || !boundaries.empty())) require(idr, @"Missing IDR at section boundary");
+        if (first) require(idr, @"Missing IDR at section boundary");
         lastIDR=idr;
         uint32_t lengthOut = (uint32_t)bytes.size();
         writeBytes(&lengthOut, 4);
@@ -111,7 +117,7 @@ class HardwareEncoder {
     void receive(size_t frame, CMSampleBufferRef sample) {
         require(frame >= written && frame - written <= 16, @"Unexpected AVC frame number");
         require(CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(sample),
-                              CMTimeMultiply(duration, (int32_t)frame)) == 0, @"Incorrect AVC frame time");
+                              CMTimeMultiply(duration, (int32_t)(clock + frame))) == 0, @"Incorrect AVC frame time");
         if (frame != written || !pending.empty()) {
             const auto decode = CMSampleBufferGetDecodeTimeStamp(sample);
             require(!CMTIME_IS_VALID(decode) || !CMTimeCompare(decode, CMSampleBufferGetPresentationTimeStamp(sample)),
@@ -133,25 +139,48 @@ class HardwareEncoder {
             std::lock_guard<std::mutex> lock(writer.gate);
             if (writer.failed) return;
             if (status || !sample || (flags & kVTEncodeInfo_FrameDropped)) { writer.failed = true; return; }
-            @try { writer.receive(reinterpret_cast<uintptr_t>(frame), sample); }
+            if (frame == blank) return;
+            @try { writer.receive(reinterpret_cast<uintptr_t>(frame) - 1, sample); }
             @catch (NSException *error) {
                 fprintf(stderr, "%s\n", error.reason.UTF8String);
                 writer.failed = true;
             }
         }
     }
+    static constexpr void *blank = nullptr;
+    // A session can end while it waits for the next request, as when the Mac sleeps.
+    bool alive() const {
+        CFTypeRef waiting = nullptr;
+        const bool result = session && !VTSessionCopyProperty(session, kVTCompressionPropertyKey_NumberOfPendingFrames, nullptr, &waiting);
+        if (waiting) CFRelease(waiting);
+        return result;
+    }
+    void ready() {
+        dispatch_group_wait(opening, DISPATCH_TIME_FOREVER);
+        if (refused) @throw refused;
+    }
 public:
-    ~HardwareEncoder() {
+    ~HardwareEncoder() { close(); }
+    void close() {
+        dispatch_group_wait(opening, DISPATCH_TIME_FOREVER);
         if (session) {
             VTCompressionSessionInvalidate(session);
             CFRelease(session);
         }
+        session = nullptr;
+        opened = nil;
     }
     void start(int w, int h, NSDictionary *settings, NSUInteger count) {
         NSString *transfer = settings[@"transfer"];
         hevc = transfer != nil;
         if (hevc) require([transfer isEqual:@"hlg"] || [transfer isEqual:@"pq"], @"Invalid HDR transfer");
         copyMode = !hevc && settings[@"copy"] == (__bridge id)kCFBooleanTrue;
+        const size_t before = clock + submitted;
+        submitted = written = 0;
+        copied = 0;
+        compatible = lastIDR = false;
+        boundaries.clear();
+        headers.clear();
         NSArray *cuts = settings[@"boundaries"];
         require(!cuts || ([cuts isKindOfClass:NSArray.class] && cuts.count < count), @"Invalid AVC boundaries");
         if (copyMode || cuts.count) {
@@ -168,7 +197,25 @@ public:
         }
         int scale = [settings[@"scale"] intValue], ticks = [settings[@"ticks"] intValue];
         require(scale > 0 && ticks > 0, @"Invalid video clock");
+        // Waiting, a session holds 60 MB for a 540p preview and 800 MB in 4K, whose requests are few and long. HDR keeps to
+        // a bitrate, so every request needs a session of its own.
+        kept = !hevc && w * h <= 1920 * 1080;
+        NSMutableDictionary *wanted = [settings mutableCopy];
+        [wanted removeObjectsForKeys:@[@"boundaries", @"copy", @"planar"]];
+        wanted[@"size"] = @[@(w), @(h)];
+        if (alive() && [opened isEqual:wanted] && before < 1 << 30) { clock = before; return; }
+        close();
+        opened = wanted;
         duration = CMTimeMake(ticks, scale);
+        clock = !hevc; // The blank picture, which HDR's bitrate would count.
+        dispatch_group_async(opening, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            @try { this->open(w, h, settings); }
+            @catch (NSException *error) { this->refused = error; }
+        });
+    }
+private:
+    void open(int w, int h, NSDictionary *settings) {
+        NSString *transfer = settings[@"transfer"];
         NSDictionary *hardware = @{(id)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: @YES};
         NSDictionary *input = @{
             (id)kCVPixelBufferPixelFormatTypeKey: @(hevc ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
@@ -198,24 +245,40 @@ public:
                 ? (id)kCVImageBufferTransferFunction_ITU_R_2100_HLG : (id)kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ;
         } else {
             properties[(id)kVTCompressionPropertyKey_ProfileLevel] = (id)kVTProfileLevel_H264_High_AutoLevel;
-            properties[(id)kVTCompressionPropertyKey_ExpectedFrameRate] = @((double)scale/ticks);
+            properties[(id)kVTCompressionPropertyKey_ExpectedFrameRate] = @([settings[@"scale"] doubleValue]/[settings[@"ticks"] doubleValue]);
             properties[(id)kVTCompressionPropertyKey_Quality] = settings[@"quality"];
             properties[(id)kVTCompressionPropertyKey_YCbCrMatrix] = (id)kCVImageBufferYCbCrMatrix_ITU_R_709_2;
         }
         require(!VTSessionSetProperties(session, (__bridge CFDictionaryRef)properties) &&
                 !VTCompressionSessionPrepareToEncodeFrames(session), @"Cannot configure the video encoder");
+        if (hevc) return;
+        CVPixelBufferRef pixel = surfaceNow();
+        CVPixelBufferLockBaseAddress(pixel, 0);
+        for (size_t plane = 0; plane < 2; ++plane)
+            memset(CVPixelBufferGetBaseAddressOfPlane(pixel, plane), plane ? 128 : 16,
+                   CVPixelBufferGetBytesPerRowOfPlane(pixel, plane) * CVPixelBufferGetHeightOfPlane(pixel, plane));
+        CVPixelBufferUnlockBaseAddress(pixel, 0);
+        const auto status = VTCompressionSessionEncodeFrame(session, pixel, kCMTimeZero, duration, nullptr, blank, nullptr);
+        CVPixelBufferRelease(pixel);
+        require(!status, @"The video encoder refused a frame");
     }
-    CVPixelBufferRef surface() {
+    CVPixelBufferRef surfaceNow() {
         CVPixelBufferRef pixel = nullptr;
         auto pool = VTCompressionSessionGetPixelBufferPool(session);
         require(pool && !CVPixelBufferPoolCreatePixelBuffer(nullptr, pool, &pixel), @"No available encoder surface");
         return pixel;
     }
+public:
+    CVPixelBufferRef surface() {
+        ready();
+        return surfaceNow();
+    }
     void encode(CVPixelBufferRef pixel) {
-        auto pts = CMTimeMultiply(duration, (int32_t)submitted);
-        NSDictionary *options = boundary(submitted) ? @{(id)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES} : nil;
+        ready();
+        auto pts = CMTimeMultiply(duration, (int32_t)(clock + submitted));
+        NSDictionary *options = (clock && !submitted) || boundary(submitted) ? @{(id)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES} : nil;
         require(!VTCompressionSessionEncodeFrame(session, pixel, pts, duration, (__bridge CFDictionaryRef)options,
-                reinterpret_cast<void *>(submitted), nullptr),
+                reinterpret_cast<void *>(submitted + 1), nullptr),
                 @"The video encoder refused a frame");
         ++submitted;
     }
@@ -241,7 +304,10 @@ public:
         if (submitted < boundaries.size()) boundaries[submitted] = 1;
         return Insertion::Copied;
     }
+    // Between requests.
+    void rest() { if (!kept) close(); }
     void finish() {
+        ready();
         require(!VTCompressionSessionCompleteFrames(session, kCMTimeInvalid), @"Cannot drain the video encoder");
         std::lock_guard<std::mutex> lock(gate);
         require(!failed && pending.empty() && written == submitted, @"The video encoder dropped a frame");

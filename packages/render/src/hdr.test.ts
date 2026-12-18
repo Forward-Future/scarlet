@@ -5,8 +5,22 @@ import { describe, expect, it, vi } from "vitest";
 import * as exec from "./exec.js";
 import { createProject, makeMediaClip, timelineFromKeepRanges } from "@scarlet/timeline";
 import { convertTransfer } from "./hdrConversion.js";
-import { canZscale, pictureColorOf, toneMapChain } from "./hdr.js";
+import { canZscale, pictureColorOf, storedColors, toneMapChain } from "./hdr.js";
 import { buildFilterGraph, extractFrame, makeProxy, outputSize, renderFullCached, probeMedia, probeToAssetFields, renderRange, resolveFfmpeg, runCapture, segmentKey } from "./index.js";
+
+it("tells how an ordinary recording is stored, where that isn't the video's way", () => {
+  const recording = { pix_fmt: "yuv420p", color_range: "tv", color_space: "bt709" };
+  expect(storedColors(recording)).toEqual({});
+  expect(storedColors({ ...recording, color_range: undefined })).toEqual({});
+  expect(storedColors({ ...recording, color_range: "pc" })).toEqual({ range: "full" });
+  expect(storedColors({ pix_fmt: "yuvj420p", color_space: "bt470bg" })).toEqual({ range: "full", matrix: "bt470bg" });
+  expect(storedColors({ ...recording, color_space: "smpte170m" })).toEqual({ matrix: "smpte170m" });
+  expect(storedColors({ pix_fmt: "yuv420p10le" })).toEqual({ matrix: "unknown" });
+  // Pictures that aren't stored as brightness and colour.
+  expect(storedColors({ pix_fmt: "gbrp", color_range: "pc" })).toEqual({});
+  expect(storedColors({ pix_fmt: "rgb24" })).toEqual({});
+  expect(storedColors(undefined)).toEqual({});
+});
 
 describe("pictureColorOf", () => {
   it("reads HDR from the transfer tag", () => {
@@ -93,7 +107,7 @@ describe("HDR sources", () => {
       }
       const probe = await probeMedia(hlg);
       expect(probe.color).toMatchObject({ hdr: "hlg", primaries: "bt2020" });
-      expect(probeToAssetFields(await probeMedia(sdr)).color).toEqual({ read: 3 });
+      expect(probeToAssetFields(await probeMedia(sdr)).color).toEqual({ matrix: "unknown", read: 4 });
 
       const project = createProject("HDR", { width: 160, height: 90, fps: 10 });
       const asset = { id: "cam", name: "HLG", kind: "video" as const, path: hlg, ...probeToAssetFields(probe) };
@@ -109,10 +123,11 @@ describe("HDR sources", () => {
       plain.id = project.id;
       plain.media.push({ id: "cam", name: "SDR", kind: "video", path: sdr, ...probeToAssetFields(await probeMedia(sdr)) });
       const sdrGraph = await buildFilterGraph(plain, timeline, range, { mediaRoot: dir, quality: "delivery" });
-      expect(sdrGraph.graph).not.toMatch(/zscale|tonemap|colorspace=/);
+      expect(sdrGraph.graph).not.toMatch(/zscale|tonemap|bt2020/);
       await sdrGraph.cleanup();
+      // Nor are the sections of an ordinary recording made again when its colour is read.
       const { color: _color, ...uncoloured } = plain.media[0]!;
-      expect(segmentKey(plain, timeline, range, "delivery")).toBe(segmentKey({ ...plain, media: [uncoloured] }, timeline, range, "delivery"));
+      expect(segmentKey({ ...plain, media: [{ ...uncoloured, color: { read: 4 } }] }, timeline, range, "delivery")).toBe(segmentKey({ ...plain, media: [uncoloured] }, timeline, range, "delivery"));
       // An HDR source's sections are made again once its colour is known.
       const { color: _hdr, ...unread } = asset;
       expect(segmentKey(project, timeline, range, "delivery")).not.toBe(segmentKey({ ...project, media: [unread] }, timeline, range, "delivery"));

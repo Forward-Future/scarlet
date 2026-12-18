@@ -3,13 +3,13 @@ import type { MediaAsset } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { errorMessage } from "../util.js";
 
-// Revision 2 already read camera metadata. Only HLG needs a new probe to identify the phone.
-const CAMERA_READ = 2;
+// Revision 3 identified the phone of an HLG file. Revision 4 changed only what an ordinary recording says.
+const PHONE_READ = 3;
 
 function unread(color: MediaAsset["color"]): boolean {
   const read = color?.read ?? 0;
-  if (color?.hdr === "hlg") return read < COLOR_READ;
-  return !color?.hdr && !color?.log && read < CAMERA_READ;
+  if (color?.hdr === "hlg") return read < PHONE_READ;
+  return !color?.hdr && !color?.log && read < COLOR_READ;
 }
 
 /** Check older imports one at a time. Trashed and paused projects wait until they come back. */
@@ -20,7 +20,7 @@ export async function readMissingColors(ctx: Ctx, projectId?: string) {
       AND ((json_extract(m.json, '$.color.hdr') = 'hlg' AND COALESCE(json_extract(m.json, '$.color.read'), 0) < ?)
         OR (json_extract(m.json, '$.color.hdr') IS NULL AND json_extract(m.json, '$.color.log') IS NULL
           AND COALESCE(json_extract(m.json, '$.color.read'), 0) < ?)) ORDER BY m.created_at`)
-    .all(projectId ?? null, projectId ?? null, COLOR_READ, CAMERA_READ) as Array<{ id: string }>;
+    .all(projectId ?? null, projectId ?? null, PHONE_READ, COLOR_READ) as Array<{ id: string }>;
   for (const { id } of missing) {
     if (ctx.shutdown.aborted) return;
     const media = ctx.repos.projects.getMedia(id);

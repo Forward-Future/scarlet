@@ -28,9 +28,14 @@ export interface PictureColor {
   transfer?: string;
   /** Bits per sample, when above 8. */
   bitDepth?: number;
+  /** What an ordinary recording's samples stand for, when it isn't what the finished video's do (`storedColors`). */
+  range?: "full";
+  matrix?: string;
 }
 
 interface ColorStream {
+  color_range?: string;
+  color_space?: string;
   color_primaries?: string;
   color_transfer?: string;
   pix_fmt?: string;
@@ -91,6 +96,16 @@ export function pictureColorOf(stream: ColorStream | undefined, formatTags?: Rec
     ...(bits > 8 && { bitDepth: bits }),
   };
   return Object.keys(color).length ? color : undefined;
+}
+
+/** What a recording's samples stand for where it isn't what the video's do: full range, and another matrix ("unknown" when the file names none). */
+export function storedColors(stream: ColorStream | undefined): { range?: "full"; matrix?: string } {
+  if (!stream?.pix_fmt || !/^(yuv|nv|p[0-9]|[uy]yv|uyvy|vuy|v30|y2|xv|ayuv)/.test(stream.pix_fmt) || stream.color_space === "gbr") return {};
+  const matrix = !stream.color_space || /^(unspecified|reserved)$/.test(stream.color_space) ? "unknown" : stream.color_space;
+  return {
+    ...((stream.color_range === "pc" || stream.pix_fmt.startsWith("yuvj")) && { range: "full" as const }),
+    ...(matrix !== "bt709" && { matrix }),
+  };
 }
 
 /**

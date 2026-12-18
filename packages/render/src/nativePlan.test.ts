@@ -1,24 +1,32 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { applyOps, createProject, emptyTimeline, makeMediaClip, makeTrack, Transform, type MediaClip } from "@scarlet/timeline";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { resolveFfmpeg, runCapture } from "./exec.js";
+import { crc32, deflateSync } from "node:zlib";
+import { applyOps, ClipMask, createProject, emptyTimeline, makeMediaClip, makeTrack, planTransitions, Transform, TransformKeyframe, type MediaAsset, type MediaClip } from "@scarlet/timeline";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { resolveFfmpeg, resolveFfprobe, runCapture } from "./exec.js";
 import { buildFilterGraph } from "./graph.js";
 import { easeExpr, pictureEase } from "./graphTransform.js";
 import { nativePlan, type NativeLayer, type NativePlanOptions } from "./nativePlan.js";
+import { probeMedia } from "./probe.js";
+import { segmentInfo, segmentKey } from "./segmentKey.js";
 
 const width = 160, height = 90, fps = 30;
 let mediaRoot: string;
-const ff = async (...args: string[]) => (await runCapture(resolveFfmpeg(), ["-v", "error", ...args])).stdout;
+const ff = async (...args: string[]) => (await runCapture(resolveFfmpeg(), ["-v", "error", "-y", ...args])).stdout;
 beforeAll(async () => {
   mediaRoot = await mkdtemp(join(tmpdir(), "scarlet-native-plan-"));
   // Each frame's exact identity can be recovered from a single luma sample.
   await ff("-f", "lavfi", "-i", "nullsrc=s=160x90:r=30:d=5,geq=lum=40+N:cb=128:cr=128",
     "-c:v", "libx264", "-threads", "1", "-qp", "0", "-bf", "0", join(mediaRoot, "camera.mp4"));
   await ff("-i", join(mediaRoot, "camera.mp4"), "-frames:v", "1", "-update", "1", join(mediaRoot, "picture.png"));
+  await ff("-i", join(mediaRoot, "camera.mp4"), "-c", "copy", "-bsf:v",
+    "h264_metadata=colour_primaries=9:transfer_characteristics=18:matrix_coefficients=9", join(mediaRoot, "hlg.mp4"));
 });
 afterAll(async () => { await rm(mediaRoot, { recursive: true, force: true }); });
+afterEach(() => { vi.unstubAllGlobals(); });
+const on = (platform: string, arch = platform === "darwin" ? "arm64" : "x64") =>
+  vi.stubGlobal("process", Object.create(process, { platform: { value: platform }, arch: { value: arch } }));
 
 function fixture(...clips: MediaClip[]) {
   const project = createProject("Native", { width, height, fps });
@@ -28,11 +36,12 @@ function fixture(...clips: MediaClip[]) {
   timeline.tracks[0]!.clips = clips;
   const plan = (changes?: Partial<NativePlanOptions>) =>
     nativePlan(project, timeline, { width, height, start: 0, count: 1, format: "bgra", mediaRoot, ...changes });
-  const reference = async (start: number, count: number) => {
+  const reference = async (start: number, count: number, inputs?: Pick<NativePlanOptions, "pictureSource">) => {
     const graph = await buildFilterGraph(project, timeline, { start, end: start + count / project.settings.fps },
-      { mediaRoot, width, height, pictureOnly: true, singleFrame: count === 1 });
+      { mediaRoot, width, height, pictureOnly: true, singleFrame: count === 1, ...inputs });
     try {
-      const pixels = await ff(...graph.args, "-frames:v", String(count), "-pix_fmt", "yuv420p", "-f", "rawvideo", "-");
+      // FFmpeg 7.0 forgets the graph's rate, so it is named here as it is for every render.
+      const pixels = await ff(...graph.args, "-frames:v", String(count), "-r", String(project.settings.fps), "-pix_fmt", "yuv420p", "-f", "rawvideo", "-");
       expect(pixels.length).toBe(width * height * 1.5 * count);
       return Array.from({ length: count }, (_, i) => pixels[i * width * height * 1.5 + width * 45 + 80]! - 40);
     } finally { await graph.cleanup(); }
@@ -290,6 +299,13 @@ describe("native picture composition", () => {
     expect(layer.radius).toBeCloseTo(4.6);
   });
 
+  it("crops a photo at any pixel, however its file keeps its colors", async () => {
+    const { project, plan } = fixture(makeMediaClip("camera", 0, 1, 0, { transform: Transform.parse({ cropLeft: .17, cropBottom: .17 }) }));
+    await ff("-i", join(mediaRoot, "picture.png"), "-pix_fmt", "yuvj420p", "-frames:v", "1", "-update", "1", join(mediaRoot, "photo.jpg"));
+    Object.assign(project.media[0]!, { kind: "image", path: "photo.jpg", fps: undefined });
+    expect((await plan())!.frames[0]![0]).toMatchObject({ sx: 27 / 160, sy: 0, sw: 132 / 160, sh: 74 / 90 });
+  });
+
   it("draws the border outside and scales a custom shadow on the output canvas", async () => {
     const { plan } = fixture(makeMediaClip("camera", 0, 3, 0, {
       transform: Transform.parse({ scale: .5, cornerRadius: .08, borderWidth: 4, borderColor: "#ffffff26",
@@ -310,7 +326,7 @@ describe("native picture composition", () => {
     expect((await plan())!.frames[0]).toHaveLength(1);
     const onFallback = vi.fn();
     expect(await plan({ count: 31, onFallback })).toBeUndefined();
-    expect(onFallback).toHaveBeenCalledExactlyOnceWith("spotBlur");
+    expect(onFallback).toHaveBeenCalledExactlyOnceWith("blur effect");
     cover.opacity = .5;
     expect(await plan()).toBeUndefined();
     under.effects[0]!.enabled = false;
@@ -333,6 +349,7 @@ describe("native picture composition", () => {
   });
 
   it("draws a rectangular reveal and recognizes the overlap of a dissolve", async () => {
+    on("linux");
     const first = makeMediaClip("camera", 0, 1, 0);
     const second = makeMediaClip("camera", 2, 3, 1, { transitionIn: { type: "dissolve", duration: .4, direction: "left" } });
     const { plan } = fixture(first, second);
@@ -341,12 +358,14 @@ describe("native picture composition", () => {
     expect(layers[1]!.opacity).toBeCloseTo(.5);
     first.mask = { shape: "rect", x: .75, y: .5, width: .5, height: 1, invert: false, feather: 0 };
     expect((await plan())?.frames[0]?.[0]).toMatchObject({ x: 80, w: 80, sx: .5, sw: .5 });
+    // A soft or uneven edge is more than a crop.
     first.mask.feather = .1;
-    expect(await plan()).toBeUndefined();
+    expect((await plan())?.frames[0]?.[0]).toMatchObject({ x: 0, w: 160, mask: [120, 45, 40, 45, 0, 0, 9, 0] });
   });
 
-  it.each(["dip", "light", "burn", "pack", "wipe", "blur"] as const)(
-    "defers an active %s transition, including when its own clips are covered", async type => {
+  it.each([["pack", "linux", "x64"], ["pack", "darwin", "arm64"], ["dip", "darwin", "x64"], ["zoom", "darwin", "x64"]] as const)(
+    "defers an active %s transition on %s with an %s chip, including when its own clips are covered", async (type, platform, arch) => {
+      on(platform, arch);
       const first = makeMediaClip("camera", 0, 1, 0);
       const second = makeMediaClip("camera", 2, 3, 1, { transitionIn: {
         type, duration: .4, direction: "left", ...(type === "pack" && { packId: "sting", packMode: "alpha" as const }),
@@ -356,6 +375,150 @@ describe("native picture composition", () => {
       expect(await plan({ start: .4 })).toBeDefined();
       for (const start of [.9, 1.1]) expect(await plan({ start })).toBeUndefined();
     });
+
+  /** Two shots that fill a larger canvas, and what is drawn of them so far into a transition of half a second. */
+  function crossing(transition: Omit<NonNullable<MediaClip["transitionIn"]>, "duration">, changes: Partial<Pick<MediaClip, "transform" | "mask" | "keyframes">> = {}) {
+    on("linux");
+    const { plan, timeline } = fixture(makeMediaClip("camera", 0, 1, 0, changes), makeMediaClip("camera", 2, 4, 1, { ...changes, transitionIn: { ...transition, duration: .5 } }));
+    return { timeline, at: async (progress: number) => (await plan({ width: 640, height: 360, start: .75 + progress / 2, fps } as Partial<NativePlanOptions>))?.frames[0] };
+  }
+
+  it("dips to a color on either side of the cut, and darkens the picture a slide covers", async () => {
+    const white = crossing({ type: "dip", direction: "left", color: "#ffffff" });
+    const [leaving] = (await white.at(.2))!, [arriving] = (await white.at(.8))!;
+    expect(leaving).toMatchObject({ opacity: 1, fade: [expect.closeTo(.6, 4), expect.closeTo(.6, 4), 1, 1, 1] });
+    expect(arriving!.fade![0]).toBeCloseTo(.6, 4);
+    // FFmpeg takes a picture with transparency down to code zero, below video's black.
+    const [dark] = (await crossing({ type: "dip", direction: "left" }).at(.2))!;
+    expect(dark!.fade!.map(n => Math.round(16 + 219 * n)).slice(2)).toEqual([0, 0, 0]);
+    const [under, over] = (await crossing({ type: "slide", direction: "right" }).at(.5))!;
+    expect(under).toMatchObject({ x: 0, y: 0, fade: [expect.closeTo(.91, 5), 1, -16 / 219, -16 / 219, -16 / 219] });
+    expect(over).toMatchObject({ x: -320, y: 0 });
+    expect(over!.fade).toBeUndefined();
+  });
+
+  it("blurs what each side of a transition shows, by as much as FFmpeg blurs the finished picture", async () => {
+    // The camera is a quarter as wide as this canvas, so the blur is a quarter as wide on it.
+    const whip = (await crossing({ type: "whip", direction: "up" }).at(.5))!;
+    expect(whip.map(layer => [layer.x, layer.y])).toEqual([[0, -180], [0, 180]]);
+    for (const { blur } of whip) expect(blur).toEqual([[0, 0, 160, 90, .125, 14 / 4, 1, 2, expect.closeTo(1, 6), 0, 0]]);
+    const [out, into] = (await crossing({ type: "blur", direction: "left" }).at(.5))!;
+    expect([out!.opacity, into!.opacity]).toEqual([1, expect.closeTo(.5, 5)]);
+    expect(into!.blur).toEqual([[0, 0, 160, 90, 13 / 4, 13 / 4, 1, 2, expect.closeTo(1, 6), 0, 0]]);
+    // Nothing to blur on the first and the last picture.
+    expect((await crossing({ type: "blur", direction: "left" }).at(0))!.map(layer => layer.blur)).toEqual([undefined]);
+    // Only the middle of a picture that has grown is seen.
+    const [grown] = (await crossing({ type: "zoom", direction: "in" }).at(.6))!;
+    expect(grown!.w).toBe(640 + Math.trunc(640 * .48 * .6 ** 2.2 / 4) * 4);
+    expect(grown!.x).toBe((640 - grown!.w) / 2);
+    const [x, y, w, h, across] = grown!.blur![0]!;
+    expect([x % 2, y % 2, w % 2, h % 2]).toEqual([0, 0, 0, 0]);
+    expect([x, w]).toEqual([2 * Math.floor(-grown!.x * 160 / grown!.w / 2), 160 - 2 * x]);
+    expect(across).toBeCloseTo(10 * 160 / grown!.w);
+  });
+
+  it("surrounds a picture that shrinks with its mirror image, without a gap", async () => {
+    const drawn = (await crossing({ type: "zoom", direction: "out" }).at(.3))!, size = 1 - .3 * .3 ** 2;
+    expect(drawn).toHaveLength(9);
+    expect(new Set(drawn.map(layer => JSON.stringify([layer.path, layer.blur])))).toHaveLength(1);
+    for (const [px, py] of [[1, 1], [320, 2], [638, 359], [5, 180], [320, 180], [632, 180], [400, 356]] as const) {
+      const seen = drawn.filter(({ mask }) => Math.abs(px + .5 - mask![0]) < mask![2] && Math.abs(py + .5 - mask![1]) < mask![3]);
+      expect(seen, `${px}, ${py}`).toHaveLength(1);
+      const { x, y, w, h, flipX, flipY } = seen[0]!, u = (px + .5 - x) / w, v = (py + .5 - y) / h;
+      // Where FFmpeg takes this pixel from: shrunk about the middle, and mirrored on the first and last pixels.
+      const from = (at: number, side: number) => { const n = (at - side / 2) / size + side / 2; return (n < 0 ? -n : n > side - 1 ? 2 * side - 2 - n : n) + .5; };
+      expect((flipX ? 1 - u : u) * 640).toBeCloseTo(from(px, 640), 3);
+      expect((flipY ? 1 - v : v) * 360).toBeCloseTo(from(py, 360), 3);
+    }
+  });
+
+  it("fills the corners a spin uncovers with black, and reveals a wipe along a soft slanted edge", async () => {
+    const [spun] = (await crossing({ type: "spin", direction: "right" }).at(.4))!, eased = .4 ** 3 * (.4 * (6 * .4 - 15) + 10);
+    expect(spun).toMatchObject({ rotation: expect.closeTo(.38 * eased * 180 / Math.PI, 5), borderRGBA: [0, 0, 0, 1] });
+    expect(spun!.border).toBeGreaterThan(700);
+    for (const [direction, coordinate] of [["left", (x: number, y: number) => 1 - x + .14 * (y - .5)], ["right", (x: number, y: number) => x + .14 * (y - .5)],
+      ["up", (x: number, y: number) => 1 - y + .14 * (x - .5)], ["down", (x: number, y: number) => y + .14 * (x - .5)]] as const) {
+      const [, over] = (await crossing({ type: "wipe", direction }).at(.4))!, [mx, my, mw, , , degrees, feather] = over!.mask!, a = degrees * Math.PI / 180;
+      for (const [px, py] of [[100, 50], [320, 180], [380, 200], [260, 150], [330, 140], [600, 300]] as const) {
+        const along = (px + .5 - mx) * Math.cos(a) + (py + .5 - my) * Math.sin(a) - mw;
+        const seen = Math.max(0, Math.min(1, .5 - along / feather)), e = .4 * .4 * (3 - .8);
+        expect(seen, `${direction} at ${px}, ${py}`).toBeCloseTo(Math.max(0, Math.min(1, (e * 1.28 - .14 - coordinate(px / 640, py / 360)) / .07 + .5)), 3);
+      }
+    }
+  });
+
+  it("lays the glow of a light leak over its own track, under the ones above it, and only during the join", async () => {
+    const { timeline, at } = crossing({ type: "light", direction: "left" }), top = makeTrack("video", "Inset");
+    top.clips.push(makeMediaClip("camera", 0, 3, 0, { transform: Transform.parse({ scale: .3 }) }));
+    timeline.tracks.push(top);
+    const drawn = (await at(.5))!;
+    expect(drawn.map(layer => [layer.path.startsWith("data:image/png;base64,"), layer.blend, layer.w])).toEqual([[false, undefined, 640], [false, undefined, 640], [true, "screen", expect.closeTo(640 * 98 / 96)], [false, undefined, 192]]);
+    expect(drawn[1]!.opacity).toBeCloseTo(.5, 5);
+    expect((await at(-.2))!.map(layer => layer.blend)).toEqual([undefined, undefined]);
+    top.clips = [makeMediaClip("camera", 0, 3, 0)];
+    expect((await at(.5))!).toHaveLength(1);
+  });
+
+  it("leaves a transition to FFmpeg where that also blurs an edge inside the picture, or would cut it off twice", async () => {
+    const drawn = async (type: "blur" | "whip" | "wipe" | "dip" | "zoom", changes: Parameters<typeof crossing>[1]) => !!await crossing({ type, direction: "left" }, changes).at(.4);
+    const inset = { transform: Transform.parse({ scale: .5 }) }, shadow = { transform: Transform.parse({ scale: .5, shadow: true }) }, circle = { mask: ClipMask.parse({ shape: "circle" }) };
+    expect(await Promise.all([drawn("blur", inset), drawn("zoom", inset), drawn("dip", shadow), drawn("dip", circle), drawn("whip", { keyframes: [{ time: 0, transform: { scale: 1.1 } }, { time: 1, transform: { scale: 1.4 } }] as never })]))
+      .toEqual(Array(5).fill(true));
+    expect(await Promise.all([drawn("blur", shadow), drawn("zoom", { transform: Transform.parse({ cornerRadius: .2 }) }), drawn("whip", circle), drawn("wipe", circle),
+      drawn("blur", { keyframes: [{ time: 0, transform: { scale: .5 } }, { time: 1, transform: { scale: .6 } }] as never })])).toEqual(Array(5).fill(false));
+  });
+
+  it("draws plain colors as small pictures: as a clip with a place, a shape and a time, and as the background", async () => {
+    on("win32");
+    const { plan, timeline } = fixture(makeMediaClip("camera", 0, 3, 0, { transform: Transform.parse({ scale: .5 }) }));
+    timeline.background = "#336699";
+    const top = makeTrack("video", "Colors");
+    top.clips.push({ id: "sheet", kind: "color", color: "#ff000080", opacity: .5, timelineIn: 1, timelineOut: 2, transform: Transform.parse({ scale: .5, x: .25, cornerRadius: .1 }) } as never);
+    timeline.tracks.push(top);
+    const shown = (await plan({ start: 29 / fps, count: 32 }))!.frames;
+    expect(shown.map(layers => layers.length)).toEqual([2, ...Array(30).fill(3), 2]);
+    expect(shown[0]![0]).toMatchObject({ x: 0, y: 0, w: width, h: height, opacity: 1 });
+    expect(shown[1]![2]).toMatchObject({ x: 80, y: 22, w: 80, h: 44, opacity: expect.closeTo(.25, 2) });
+    expect(shown[1]![2]!.radius).toBeCloseTo(4.4);
+    const color = async (path: string) => {
+      await writeFile(join(mediaRoot, "sheet.png"), Buffer.from(path.slice(path.indexOf(",") + 1), "base64"));
+      return [...(await ff("-i", join(mediaRoot, "sheet.png"), "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-")).subarray(0, 3)];
+    };
+    expect([await color(shown[1]![0]!.path), await color(shown[1]![2]!.path)]).toEqual([[51, 102, 153], [255, 0, 0]]);
+    // An opaque sheet as large as the canvas hides everything under it.
+    top.clips = [{ id: "sheet", kind: "color", color: "white", opacity: 1, timelineIn: 0, timelineOut: 2 } as never];
+    expect((await plan())!.frames[0]).toHaveLength(1);
+    timeline.background = "nobody's color";
+    expect(await plan()).toBeUndefined();
+    timeline.background = "black";
+    expect(await plan({ outputHdr: "hlg" })).toBeUndefined();
+    on("darwin");
+    expect(await plan()).toBeDefined();
+  });
+
+  it("blurs and pixelates a clip in the pixels its file keeps, also when it keeps them on their side", async () => {
+    on("linux");
+    const clip = makeMediaClip("camera", 0, 3, 0), { project, plan } = fixture(clip);
+    const parts = async () => (await plan())?.frames[0]?.[0]?.blur;
+    clip.effects = [{ type: "blur", params: { sigma: 3 }, enabled: true }, { type: "pixelate", params: { left: .1, top: .2, right: .5, bottom: .9, blockSize: 7.6 }, enabled: true },
+      { type: "spotBlur", params: { box: [.5, .5, 1, 1], strength: 9, cornerRadius: .2 }, enabled: true }, { type: "blur", params: {}, enabled: false }];
+    expect(await parts()).toEqual([[0, 0, 160, 90, 3, 3, 2, 1, 1, 0, 0], [16, 18, 64, 62, 0, 0, 1, 0, 1, 0, 8], [80, 44, 80, 44, 9, 9, 2, 2, 1, expect.closeTo(8.8), 0]]);
+    expect((await plan())!.hasAvcSource).toBe(false); // Not a picture to copy.
+    await ff("-display_rotation", "-90", "-i", join(mediaRoot, "camera.mp4"), "-c", "copy", join(mediaRoot, "aside.mp4"));
+    Object.assign(project.media[0]!, { path: "aside.mp4", width: height, height: width });
+    clip.effects = [clip.effects[1]!];
+    const [[x, y, w, h]] = (await parts())! as [number[]];
+    // The top of the upright picture is the left of the stored one, seen from its right.
+    expect([x, y, w, h]).toEqual([32, 90 - 8 - 36, 112, 36]);
+    clip.effects = [{ type: "sharpen", params: { amount: 1 }, enabled: true }];
+    expect(await parts()).toBeUndefined();
+    clip.effects = [{ type: "blur", params: {}, enabled: true }];
+    expect(await plan({ outputHdr: "hlg" })).toBeUndefined();
+    on("darwin");
+    expect(await plan()).toBeDefined();
+    on("darwin", "x64");
+    expect(await plan()).toBeUndefined();
+  });
 
   it("checks photo orientation on the decoded image when the stream headers omit it", async () => {
     const { project, plan } = fixture(makeMediaClip("camera", 0, 1, 0));
@@ -367,7 +530,201 @@ describe("native picture composition", () => {
     // APP1 EXIF, little-endian TIFF with orientation 6 (90 degrees clockwise).
     const exif = Buffer.from("ffe1002245786966000049492a0008000000010012010300010000000600000000000000", "hex");
     await writeFile(join(mediaRoot, name), Buffer.concat([jpeg.subarray(0, 2), exif, jpeg.subarray(2)]));
+    // It stands 50 pixels wide in the middle of the canvas, from pixel 54, the nearest even one.
+    for (const platform of ["linux", "darwin"]) {
+      on(platform);
+      expect((await plan())!.frames[0]![0]).toMatchObject({ rotation: 90, w: 90, h: 50, x: 54 + 25 - 45, y: 45 - 25, sx: 0, sy: 0, sw: 1, sh: 1 });
+    }
+  });
+
+  it("draws a photo that comes with a color profile", async () => {
+    const { project, plan } = fixture(makeMediaClip("camera", 0, 1, 0));
+    const png = await readFile(join(mediaRoot, "picture.png")), profile = Buffer.concat([Buffer.from("iCCPscreen\0\0"), deflateSync(Buffer.alloc(128))]);
+    const size = Buffer.alloc(4), sum = Buffer.alloc(4), header = 8 + 25;
+    size.writeUInt32BE(profile.length - 4);
+    sum.writeUInt32BE(crc32(profile));
+    await writeFile(join(mediaRoot, "profile.png"), Buffer.concat([png.subarray(0, header), size, profile, sum, png.subarray(header)]));
+    Object.assign(project.media[0]!, { kind: "image", path: "profile.png", fps: undefined });
+    for (const platform of ["linux", "darwin"]) {
+      on(platform);
+      expect(await plan()).toBeDefined();
+    }
+  });
+
+  // Every sample says where in the upright picture it came from, so FFmpeg's own picture shows what the plan should have asked for.
+  describe("where a clip's picture lands", () => {
+    const upright = (x: number, y: number) => ({ luma: 100 + x / 2, blue: 113 + y / 3 });
+    beforeAll(async () => {
+      // Labelled as the colors it holds. Naming them for the encoder alone makes FFmpeg 9 convert the picture.
+      const source = ["-f", "lavfi", "-i", "nullsrc=s=160x90:r=30:d=1,format=yuv444p,geq=lum=100+X/2:cb=113+Y/3:cr=128,format=yuv420p," +
+        "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709", "-c:v", "libx264", "-qp", "0"];
+      await ff(...source, join(mediaRoot, "map-0.mp4"));
+      // The same picture, stored on its side or upside down as a phone does, with the turn that brings it upright.
+      for (const [turns, filter] of [[1, "transpose=cclock"], [2, "hflip,vflip"], [3, "transpose=clock"]] as const) {
+        await ff(...source, "-vf", filter, join(mediaRoot, "side.mp4"));
+        await ff("-display_rotation", String(-90 * turns), "-i", join(mediaRoot, "side.mp4"), "-c", "copy", join(mediaRoot, `map-${turns}.mp4`));
+      }
+    });
+
+    /** What the planned layer shows at a pixel of the canvas: a place in the upright picture, or nothing. */
+    function shown(layer: NativeLayer, turns: number, x: number, y: number) {
+      const back = (degrees: number, dx: number, dy: number) => {
+        const a = degrees * Math.PI / 180;
+        return [dx * Math.cos(a) + dy * Math.sin(a), dy * Math.cos(a) - dx * Math.sin(a)] as const;
+      };
+      if (layer.mask) {
+        const [mx, my, mw, mh, corner, degrees, , outside] = layer.mask, [dx, dy] = back(degrees, x + .5 - mx, y + .5 - my);
+        const ex = Math.abs(dx) - mw + corner, ey = Math.abs(dy) - mh + corner;
+        const inside = Math.hypot(Math.max(ex, 0), Math.max(ey, 0)) + Math.min(Math.max(ex, ey), 0) <= corner;
+        if (inside === !!outside) return;
+      }
+      const [dx, dy] = back(layer.rotation ?? 0, x + .5 - layer.x - layer.w / 2, y + .5 - layer.y - layer.h / 2);
+      let u = dx / layer.w + .5, v = dy / layer.h + .5;
+      if (u < 0 || v < 0 || u > 1 || v > 1) return;
+      if (layer.flipX) u = 1 - u;
+      if (layer.flipY) v = 1 - v;
+      u = layer.sx + layer.sw * u;
+      v = layer.sy + layer.sh * v;
+      const [a, b] = [[u, v], [1 - v, u], [1 - u, 1 - v], [v, 1 - u]][turns]!;
+      return upright(a! * 160, b! * 90);
+    }
+
+    const zoom = [{ time: 0, ease: "easeInOut", transform: { x: -.1, scale: .6, rotation: -20 } }, { time: 1, ease: "linear", transform: { x: .2, y: .1, scale: 1.4, rotation: 100 } }] as const;
+    const small = zoom.map(key => ({ ...key, transform: { ...key.transform, scale: key.transform.scale * .55 } }));
+    it.each([
+      ["as it is", {}],
+      ["cropped, mirrored and small", { transform: { cropLeft: .3, cropTop: .1, flipX: true, scale: .7, x: .1, y: -.05 } }],
+      ["turned by hand", { transform: { rotation: 33, scale: .9, cropRight: .25, flipY: true, x: -.07 } }],
+      ["a quarter turn and a border", { transform: { rotation: -90, borderWidth: 24, x: .1 } }],
+      ["moving and turning", { keyframes: [...zoom] }],
+      ["moving, with a border and a crop", { transform: { borderWidth: 36, cropBottom: .2, flipX: true }, keyframes: small }],
+      ["cropped more and more while it turns", { keyframes: zoom.map((key, i) => ({ ...key, transform: { ...key.transform, cropLeft: i * .8, cropTop: i * .6 } })) }],
+      ["behind a slanted wipe", { transform: { rotation: 15 }, mask: { shape: "linear", angle: 60, progress: .6 } }],
+      ["outside a circle", { mask: { shape: "circle", centerX: .4, radius: .35, invert: true } }],
+      ["in a rounded window that grows", { mask: { shape: "rect", cornerRadius: .4 }, keyframes: [{ time: 0, transform: {}, mask: { width: .1, height: .2 } }, { time: 1, transform: {}, mask: { width: .9, height: 1 } }] }],
+    ] as [string, Partial<MediaClip>][])("agrees with FFmpeg: %s", async (_, changes) => {
+      const clip = makeMediaClip("camera", 0, 1, 0);
+      const { project, timeline, plan } = fixture(clip);
+      if (changes.transform) clip.transform = Transform.parse(changes.transform);
+      if (changes.mask) clip.mask = ClipMask.parse(changes.mask);
+      if (changes.keyframes) clip.keyframes = changes.keyframes.map(key => TransformKeyframe.parse(key));
+      for (const turns of [0, 1, 2, 3]) {
+        Object.assign(project.media[0]!, { path: `map-${turns}.mp4`, duration: 1 });
+        const graph = await buildFilterGraph(project, timeline, { start: .5, end: .5 + 1 / fps }, { mediaRoot, width, height, pictureOnly: true });
+        const picture = await ff(...graph.args, "-frames:v", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-").finally(() => graph.cleanup());
+        on("linux");
+        const [layer] = (await plan({ start: .5, singleFrame: false }))!.frames[0]!;
+        vi.unstubAllGlobals();
+        let seen = 0, hidden = 0;
+        for (let y = 5; y < height; y += 8) for (let x = 4; x < width; x += 8) {
+          // Stay a few pixels from every edge, which both draw softly.
+          const around = [[0, 0], [-4, 0], [4, 0], [0, -4], [0, 4], [-3, -3], [3, 3], [-3, 3], [3, -3]].map(([dx, dy]) => shown(layer!, turns, x + dx!, y + dy!));
+          const luma = picture[y * width + x]!, blue = picture[width * height + (y >> 1) * width / 2 + (x >> 1)]!, at = `${turns} turns, pixel ${x}, ${y}`;
+          if (around.every(place => !place)) {
+            expect(luma, at).toBe(16);
+            hidden++;
+          } else if (around.every(place => place)) {
+            expect(Math.abs(luma - around[0]!.luma), at).toBeLessThan(2.5);
+            expect(Math.abs(blue - around[0]!.blue), at).toBeLessThan(2.5);
+            seen++;
+          }
+        }
+        expect(seen).toBeGreaterThan(20);
+        expect(seen + hidden).toBeGreaterThan(100);
+      }
+    });
+  });
+
+  it("crops a photo at any pixel, as FFmpeg does once the photo is in the video's colors", async () => {
+    on("linux");
+    const clip = makeMediaClip("camera", 0, 1, 0), { project, timeline, plan } = fixture(clip);
+    // One level brighter with every pixel to the right.
+    await ff("-f", "lavfi", "-i", "nullsrc=s=160x90,geq=lum=40+X:cb=128:cr=128,scale=out_range=pc,format=yuvj420p", "-frames:v", "1", "-q:v", "1", join(mediaRoot, "ramp.jpg"));
+    Object.assign(project.media[0]!, { kind: "image", path: "ramp.jpg", fps: undefined });
+    for (const left of [4, 5, 7]) {
+      clip.transform = Transform.parse({ cropLeft: left / 160, cropTop: 3 / 90 });
+      const [layer] = (await plan({ start: .5 }))!.frames[0]!;
+      const graph = await buildFilterGraph(project, timeline, { start: .5, end: .5 + 1 / fps }, { mediaRoot, width, height, pictureOnly: true });
+      const picture = await ff(...graph.args, "-frames:v", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-").finally(() => graph.cleanup());
+      const beside = Array.from({ length: 120 }, (_, i) => 20 + i).map(x => {
+        const place = 160 * (layer!.sx + layer!.sw * (x + .5 - layer!.x) / layer!.w) - .5;
+        return picture[45 * width + x]! - (40 + place);
+      });
+      expect(Math.abs(beside.reduce((sum, n) => sum + n, 0) / beside.length), `${left} pixels`).toBeLessThan(.3);
+    }
+  });
+
+  it("casts the shadow of a still layer the same way however it is turned, and turns that of a moving one", async () => {
+    on("linux");
+    const clip = makeMediaClip("camera", 0, 1, 0), { plan } = fixture(clip);
+    clip.transform = Transform.parse({ scale: .5, rotation: 90, borderWidth: 4, shadow: { offsetX: 30, offsetY: 0, blur: 12 } });
+    const draw = async () => (await plan({ width: 1920, height: 1080 }))!.frames[0]![0]!;
+    const still = await draw();
+    expect(still).toMatchObject({ rotation: 90, border: 4 });
+    expect(still.shadowStyle!.slice(0, 3)).toEqual([30, 0, 12]);
+    // Zoomed in on, its border and shadow grow with it.
+    clip.keyframes = [{ time: 0, ease: "linear", transform: { scale: .25 } }, { time: 1, ease: "linear", transform: { scale: .5 } }];
+    const moving = await draw();
+    expect(moving).toMatchObject({ rotation: 90, border: 2 });
+    for (const [i, value] of [0, 15, 6].entries()) expect(moving.shadowStyle![i]).toBeCloseTo(value);
+    // A moving crop is all FFmpeg draws of a clip.
+    clip.keyframes[1]!.transform.cropLeft = .5;
+    expect(await draw()).toMatchObject({ shadow: false });
+    expect(await draw()).not.toHaveProperty("border");
+  });
+
+  it("only takes a turned or masked layer for a cover when it hides the whole canvas", async () => {
+    on("linux");
+    const { plan, timeline } = fixture(makeMediaClip("camera", 0, 1, 0));
+    const over = makeMediaClip("camera", 1, 2, 0), top = makeTrack("video", "Top");
+    top.clips.push(over);
+    timeline.tracks.push(top);
+    const layers = async (transform: Partial<Transform>, mask?: Partial<ClipMask>) => {
+      over.transform = Transform.parse(transform);
+      over.mask = mask && ClipMask.parse(mask);
+      return (await plan())!.frames[0]!.length;
+    };
+    expect(await layers({ rotation: 180 })).toBe(1);
+    expect(await layers({ rotation: 90 })).toBe(2);
+    expect(await layers({ rotation: 90, scale: 1.8 })).toBe(1);
+    expect(await layers({ rotation: 45, scale: 5 })).toBe(2);
+    expect(await layers({}, { progress: 1 })).toBe(2);
+    // Nothing is left of it, or nothing is taken away.
+    expect(await layers({}, { shape: "circle", radius: 0 })).toBe(1);
+    expect((await plan())!.frames[0]![0]!.time).toBe(0);
+    expect(await layers({}, { shape: "circle", radius: 0, invert: true })).toBe(1);
+    expect((await plan())!.frames[0]![0]!.time).toBe(1);
+  });
+
+  it("leaves a recording that is stored mirrored to FFmpeg, and draws one that the editor mirrored", async () => {
+    const clip = makeMediaClip("camera", 0, 1, 0), { project, plan } = fixture(clip);
+    await ff("-display_hflip", "-i", join(mediaRoot, "camera.mp4"), "-c", "copy", join(mediaRoot, "mirrored.mp4"));
+    project.media[0]!.path = "mirrored.mp4";
     expect(await plan()).toBeUndefined();
+    project.media[0]!.path = "camera.mp4";
+    for (const transform of [{ rotation: 5 }, { flipX: true }, { flipY: true }]) {
+      clip.transform = Transform.parse(transform);
+      expect(await plan()).toBeDefined();
+    }
+  });
+
+  it("keeps a section with a shape the helper draws in a file of its own, and every other where it was", () => {
+    const moved = (changes: { transform?: Partial<Transform>; mask?: Partial<ClipMask>; keyframes?: MediaClip["keyframes"] }, transitionIn?: MediaClip["transitionIn"], asset: Partial<MediaAsset> = {}) => {
+      const { project, timeline } = fixture(makeMediaClip("camera", 0, 1, 0), makeMediaClip("camera", 2, 4, 1, { transitionIn, keyframes: changes.keyframes,
+        transform: Transform.parse(changes.transform ?? {}), mask: changes.mask && ClipMask.parse(changes.mask) }));
+      Object.assign(project.media[0]!, asset);
+      const media = new Map(project.media.map(asset => [asset.id, asset])), range = { start: 1, end: 2 }, planned = planTransitions(timeline, media, fps);
+      const format = { quality: "preview", encoder: "h264-native-sdr-v1", pictureOnly: true, captionRenderer: "chrome" } as const;
+      return segmentInfo(project, planned.timeline, range, mediaRoot, format, mediaRoot, media, planned).key !== segmentKey(project, timeline, range, format);
+    };
+    const zoom = [{ time: 0, transform: { scale: .5 } }, { time: 1, transform: { scale: .8 } }], push = { type: "push", duration: .4, direction: "left" } as const;
+    expect([moved({ transform: { rotation: 5 } }), moved({ transform: { flipY: true } }), moved({ mask: { shape: "circle" } }), moved({ keyframes: zoom }, push),
+      moved({ keyframes: [zoom[0]!, { time: 1, transform: { rotation: 90 } }] }), moved({ transform: { shadow: true }, keyframes: zoom })]).toEqual(Array(6).fill(true));
+    // The Mac's helper drew these before, but not their edges the way FFmpeg does.
+    expect([moved({ transform: { borderWidth: 4 } }), moved({ transform: { cornerRadius: .1 } }), moved({}, undefined, { hasAlpha: true })]).toEqual([true, true, true]);
+    // Nor a shadow, which showed through a card that was half faded.
+    expect(moved({ transform: { x: .1, shadow: true } })).toBe(true);
+    expect([moved({}), moved({ keyframes: zoom }), moved({}, push), moved({}, undefined, { hasAlpha: true, kind: "image", path: "picture.png" })]).toEqual(Array(4).fill(false));
   });
 
   it("rejects a non-709 picture matrix and a recording that lost its declared alpha", async () => {
@@ -393,8 +750,9 @@ describe("native picture composition", () => {
     expect(await plan()).toBeUndefined();
   });
 
-  // Only Metal decodes ProRes 4444. Some cameras' frames contradict the file's own colour (`repairYuvTags`), which the reference path repairs.
-  it.runIf(process.platform === "darwin")("leaves a ProRes file with contradictory frame tags to the reference path", async () => {
+  // Some cameras' frames contradict the file's own colour (`repairYuvTags`), which the reference path repairs.
+  it.each(["darwin", "win32", "linux"])("reads ProRes 4444 on %s, but not with contradictory frame tags", async platform => {
+    on(platform);
     const { project, plan } = fixture(makeMediaClip("camera", 0, 1, 0));
     const read = async (name: string, ...tags: string[]) => {
       await ff("-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1", "-pix_fmt", "yuv444p12le", "-c:v", "prores_ks", "-profile:v", "4444", ...tags, join(mediaRoot, name));
@@ -405,24 +763,161 @@ describe("native picture composition", () => {
     expect(await read("contradictory.mov", "-bsf:v", "prores_metadata=color_primaries=0:color_trc=0:colorspace=0")).toBeUndefined();
   });
 
+  it("without colour tables draws an HDR recording from its preview copy, which is ordinary video, and a Log recording not at all", async () => {
+    on("darwin", "x64");
+    const { project, plan } = fixture(makeMediaClip("camera", 0, 1, 0));
+    const asset = project.media[0]!, reasons: string[] = [];
+    // The recording itself, which the engine can't bring to ordinary colour, and its copy.
+    asset.path = "hlg.mp4";
+    asset.color = { hdr: "hlg", primaries: "bt2020", transfer: "arib-std-b67", bitDepth: 10 };
+    const pictureSource = async () => ({ file: join(mediaRoot, "camera.mp4"), start: 0 });
+    const ask = (changes?: Partial<NativePlanOptions>) => plan({ onFallback: reason => reasons.push(reason), ...changes });
+    expect((await ask({ pictureSource }))?.frames[0]?.[0]).toMatchObject({ path: join(mediaRoot, "camera.mp4"), opacity: 1 });
+    expect((await ask({ pictureSource }))?.frames[0]?.[0]).not.toHaveProperty("tenBit");
+    expect(await ask()).toBeUndefined();
+    expect(await ask({ pictureSource: async () => undefined })).toBeUndefined();
+    // In an HDR video a copy in ordinary colour would be the wrong picture.
+    expect(await ask({ pictureSource, outputHdr: "pq" })).toBeUndefined();
+    asset.color = { log: "slog3", bitDepth: 8 } as typeof asset.color;
+    expect(await ask({ pictureSource })).toBeUndefined();
+    expect(reasons).toEqual(Array(4).fill("HDR or log"));
+  });
+
+  describe("a recording whose pictures come at no even rate", () => {
+    /** A phone's clock: ticks early or late, and pictures that never came. The screen's: nothing new for most of a second. */
+    const clocks = { phone: "settb=1/600,setpts='floor((N+floor((N+11)/16))*20.4)+mod(N*7,3)'", screen: "settb=1/600,setpts='N*20+400*floor(N/9)'" };
+    const pictures: Record<string, { ticks: number[]; asset: Partial<MediaAsset> }> = {};
+    beforeAll(async () => {
+      const make = async (name: string, clock: keyof typeof clocks, shade = "40+N", ...options: string[]) => {
+        await ff("-f", "lavfi", "-i", `nullsrc=s=160x90:r=30:d=4,geq=lum=${shade}:cb=128:cr=128`, "-vf", clocks[clock], "-fps_mode", "passthrough",
+          "-enc_time_base", "1/600", "-video_track_timescale", "600", "-c:v", "libx264", "-qp", "0", "-g", "20", "-bf", "0", ...options, join(mediaRoot, name));
+      };
+      await make("phone.mov", "phone");
+      await make("reordered.mp4", "phone", "40+N", "-bf", "3", "-b_strategy", "0");
+      await make("screen.mp4", "screen");
+      await make("white.mov", "phone", "235");
+      // The sound starts first. A copy keeps each picture's time, on a clock of its own.
+      await ff("-f", "lavfi", "-i", "sine=d=4", "-itsoffset", "0.21", "-i", join(mediaRoot, "phone.mov"), "-map", "1:v", "-map", "0:a", "-c:v", "copy", join(mediaRoot, "late.mp4"));
+      await ff("-i", join(mediaRoot, "phone.mov"), "-vf", "scale=96:54", "-fps_mode", "passthrough", "-enc_time_base", "1/600", "-c:v", "libx264", "-qp", "0", join(mediaRoot, "copy.mp4"));
+      await ff("-i", join(mediaRoot, "phone.mov"), "-c", "copy", "-movflags", "frag_keyframe+empty_moov", join(mediaRoot, "fragments.mp4"));
+      for (const name of ["phone.mov", "reordered.mp4", "screen.mp4", "white.mov", "late.mp4", "copy.mp4"]) {
+        const probe = await probeMedia(join(mediaRoot, name)), [, scale] = probe.videoTimeBase!.split("/").map(Number);
+        const { stdout } = await runCapture(resolveFfprobe(), ["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts", "-of", "csv=p=0", join(mediaRoot, name)]);
+        pictures[name] = { ticks: stdout.toString().split("\n").filter(Boolean).map(line => parseInt(line) / scale!).sort((a, b) => a - b),
+          asset: { path: name, fps: probe.fps, duration: probe.videoStart! + probe.videoDuration!, previewClock: probe.previewClock } };
+      }
+    });
+    /** The pictures the plan asks for and the ones FFmpeg draws, over a section. */
+    const both = async (name: string, clip: Parameters<typeof makeMediaClip>[4] & { in: number; out: number; at?: number }, section: { start?: number; count: number; rate?: number }, inputs?: Pick<NativePlanOptions, "pictureSource">) => {
+      const { in: from, out, at = 0, ...changes } = clip, { project, plan, reference } = fixture(makeMediaClip("camera", from, out, at, changes));
+      project.settings.fps = section.rate ?? fps;
+      delete project.media[0]!.previewClock;
+      Object.assign(project.media[0]!, pictures[name]!.asset);
+      const start = (section.start ?? 0) / project.settings.fps, reasons: string[] = [];
+      const made = await plan({ start, count: section.count, onFallback: reason => reasons.push(reason), ...inputs });
+      expect(reasons).toEqual([]);
+      const layers = made!.frames.map(([layer]) => layer);
+      return { layers, ours: layers.map(layer => layer ? pictures[basename(layer.path)]!.ticks.findIndex(tick => Math.abs(tick - layer.time) < 1e-6) : -24), theirs: await reference(start, section.count, inputs) };
+    };
+
+    it.each([
+      ["at its own speed", "phone.mov", { in: .5137, out: 2.4 }, { count: 60 }],
+      ["with its pictures stored in another order", "reordered.mp4", { in: 1.0333, out: 2.6 }, { start: 11, count: 45 }],
+      ["slowed down", "phone.mov", { in: .7, out: 1.4, speed: .37 }, { start: 7, count: 55 }],
+      ["sped up, placed between two frames", "phone.mov", { in: .2, out: 3.9, speed: 1.9, at: .613 }, { start: 10, count: 70 }],
+      ["at the rate of a film", "phone.mov", { in: .41, out: 2.2, at: .1 }, { count: 45, rate: 24_000 / 1001 }],
+      ["on more frames than it has pictures", "reordered.mp4", { in: 1.21, out: 2, at: .05 }, { count: 52, rate: 60 }],
+      ["from the middle of a long gap", "screen.mp4", { in: .55, out: 3.3 }, { count: 90 }],
+      ["moving, over long gaps", "screen.mp4", { in: .3, out: 3, at: .21, keyframes: [{ time: 0, ease: "linear", transform: { scale: 1.1 } }, { time: 2, ease: "linear", transform: { scale: 1.3 } }] }, { count: 90 }],
+      ["when its sound starts first", "late.mp4", { in: .3, out: 2.4 }, { count: 63 }],
+    ] as const)("puts the picture on each frame that FFmpeg does: %s", async (_, name, clip, section) => {
+      const { ours, theirs } = await both(name, clip as Parameters<typeof both>[1], section);
+      expect(new Set(ours).size).toBeGreaterThan(8);
+      expect(ours).toEqual(theirs);
+    });
+
+    it("reads a preview copy by the copy's own clock", async () => {
+      const file = join(mediaRoot, "copy.mp4"), { layers, ours, theirs } = await both("phone.mov", { in: .5137, out: 2.4 }, { count: 60 }, { pictureSource: async () => ({ file, start: 0 }) });
+      expect(new Set(layers.flatMap(layer => layer ? basename(layer.path) : []))).toEqual(new Set(["copy.mp4"]));
+      expect(ours).toEqual(theirs);
+    });
+
+    it("shows the picture FFmpeg does in a paused preview and in a freeze frame", async () => {
+      for (const start of [3, 20, 44]) {
+        const { ours, theirs } = await both("phone.mov", { in: .5137, out: 2.4 }, { start, count: 1 });
+        expect(ours).toEqual(theirs);
+      }
+      const { ours, theirs } = await both("reordered.mp4", { in: 1.31, out: 1.9, freezeFrame: true }, { count: 12 });
+      expect(new Set(ours).size).toBe(1);
+      expect(ours).toEqual(theirs);
+    });
+
+    it.each([["still", {}], ["moving", { keyframes: [0, 1].map(time => ({ time, ease: "linear" as const, transform: { scale: 1 + time * .2 } })) }], ["frozen", { freezeFrame: true }]])(
+      "fades a %s layer on the clock FFmpeg fades it on", async (_, changes) => {
+        for (const section of [{ count: 40 }, { start: 5, count: 1 }]) {
+          const { layers, theirs } = await both("white.mov", { in: .62, out: 1.9, at: .03, videoFadeIn: .31, videoFadeOut: .47, ...changes }, section);
+          expect(layers.some(layer => layer && layer.opacity < 1)).toBe(true);
+          // White is 219 steps above black. The reference counts them from 40.
+          for (const [i, layer] of layers.entries()) expect(Math.abs((layer?.opacity ?? 0) * 219 - 24 - theirs[i]!), `frame ${i}`).toBeLessThanOrEqual(1.5);
+        }
+      });
+
+    it("leaves it to FFmpeg when only the pictures themselves know their times, or a finished layer lets go of its last one early", async () => {
+      const { project, plan } = fixture(makeMediaClip("camera", 0, 3, 0)), onFallback = vi.fn();
+      delete project.media[0]!.previewClock;
+      Object.assign(project.media[0]!, { path: "fragments.mp4", fps: pictures["phone.mov"]!.asset.fps });
+      expect(await plan({ count: 2, onFallback })).toBeUndefined();
+      Object.assign(project.media[0]!, pictures["screen.mp4"]!.asset);
+      const rounded = fixture(makeMediaClip("camera", 0, .9, 0, { transform: Transform.parse({ scale: .8, cornerRadius: .2 }) }));
+      rounded.project.media = project.media;
+      expect(await rounded.plan({ count: 27, onFallback })).toBeUndefined();
+      expect(onFallback.mock.calls).toEqual([["uneven frame rate"], ["uneven frame rate"]]);
+    });
+  });
+
+  it.each(["darwin", "win32", "linux"])("mixes a blended layer with what is under it on %s, starting on the very pixel FFmpeg does", async platform => {
+    on(platform);
+    const { plan, timeline } = fixture(makeMediaClip("camera", 0, 1, 0));
+    const over = makeMediaClip("camera", 1, 2, 0), top = makeTrack("video", "Light");
+    top.clips.push(over);
+    timeline.tracks.push(top);
+    for (const blendMode of ["screen", "multiply", "overlay", "add"] as const) {
+      over.blendMode = blendMode;
+      expect((await plan())?.frames[0]?.map(layer => layer.blend)).toEqual([undefined, blendMode]);
+    }
+    over.blendMode = "normal"; // As large as the canvas and opaque, it hides the camera.
+    expect((await plan())?.frames[0]?.map(layer => layer.blend)).toEqual([undefined]);
+    // FFmpeg starts an ordinary layer on a whole chroma sample, but mixes a blended one in RGB, which has none.
+    over.transform = Transform.parse({ scale: .5, x: .02 });
+    expect((await plan())?.frames[0]?.at(-1)?.x).toBe(42);
+    over.blendMode = "screen";
+    expect((await plan())?.frames[0]?.at(-1)).toMatchObject({ x: 43, blend: "screen" });
+    expect(await plan({ outputHdr: "hlg" })).toBeUndefined();
+    on("darwin", "x64"); // Apple's engine needs an Apple chip for it.
+    expect(await plan()).toBeUndefined();
+  });
+
   it("does not expose clipped pixels when a push moves an animated canvas", async () => {
+    on("linux");
     const first = makeMediaClip("camera", 0, 1, 0);
     const second = makeMediaClip("camera", 2, 3, 1, { transitionIn: { type: "push", duration: .4, direction: "left" } });
     const { plan } = fixture(first, second);
     expect((await plan({ start: 1 }))?.frames[0]?.map(l => l.x)).toEqual([-80, 80]);
     second.keyframes = [{ time: 0, transform: { scale: 1.2 } }, { time: 1, transform: { scale: 1.5 } }];
+    // Halfway, the zoomed shot is seen through the canvas as it lies then, with its left edge in the middle.
+    const [, zoomed] = (await plan({ start: 1 }))!.frames[0]!;
+    expect(zoomed!.x).toBeLessThan(70);
+    expect(zoomed!.mask).toEqual([160, 45, 80, 45, 0, 0, .001, 0]);
+    second.mask = { shape: "circle", invert: false, feather: 0 };
     expect(await plan({ start: 1 })).toBeUndefined();
   });
 
-  it("keeps an image on its first frame and never reads a rotated, graded or missing layer as ordinary SDR", async () => {
+  it("keeps an image on its first frame and never reads a graded or missing layer as ordinary SDR", async () => {
     const clip = makeMediaClip("camera", 0, 4, 0);
     const { project, plan, timeline } = fixture(clip);
     const asset = project.media[0]!;
     Object.assign(asset, { kind: "image", path: "picture.png", fps: undefined });
     expect((await plan({ start: 2, count: 4 }))?.frames.map(f => f[0]!.time)).toEqual([0, 0, 0, 0]);
-    clip.transform = Transform.parse({ rotation: 10 });
-    expect(await plan()).toBeUndefined();
-    clip.transform = undefined;
     asset.color = { log: "S-Log3" };
     expect(await plan()).toBeUndefined();
     asset.color = undefined;

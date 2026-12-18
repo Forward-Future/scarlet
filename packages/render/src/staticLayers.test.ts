@@ -118,10 +118,10 @@ it("keeps every 10-bit luma value while drawing opaque rounded corners once", as
 
 const REPEAT_ALPHA_RE = /split\[(\w+)a\]\[\1b\];\[\1b\]trim=end_frame=1,alphaextract,geq=lum='[^']+':i=nearest\[\1m\];\[\1a\]\[\1m\]alphamerge/;
 
-/** Reference graph with the colour layer drawn on every tick of the colour source. */
+/** Reference graph with the colour layer, and a canvas an older FFmpeg converts once, drawn on every tick of the colour source. */
 function perFrameColour(graph: string) {
-  const result = graph.replace("format=yuva420p,trim=end_frame=1,", "format=yuva420p,")
-    .replace(/,tpad=stop_mode=clone:stop=\d+,select='lt\(round\(t\*1000000\),\d+\)'/, "");
+  const result = graph.replace(/^(color=c=[^;]*?),trim=end_frame=1,/gm, "$1,")
+    .replace(/,tpad=stop_mode=clone:stop=\d+,select='lt\(round\(t\*1000000\),\d+\)'/g, "");
   expect(result).not.toContain("select='lt(round(t*1000000)");
   return result;
 }
@@ -260,7 +260,7 @@ it("holds a filtered colour to exactly the same last frame around fractional cut
     top.clips = [{ id: "tint", kind: "color", timelineIn, timelineOut: timelineIn + count / fps, enabled: true,
       color: "#ff0055", opacity: 0.65, transform: Transform.parse({ scale: 0.7, rotation: -5 }) }];
     const once = await render();
-    expect(once.graph).toMatch(/trim=end_frame=1,eq=.*rotate=.*tpad=stop_mode=clone/);
+    expect(once.graph).toMatch(/trim=end_frame=1,(scale=[^;]*?,)?eq=.*rotate=.*tpad=stop_mode=clone/);
     const reference = path.join(dir, "ref-colour.txt");
     await fs.writeFile(reference, perFrameColour(once.graph));
     expect(await frames(once.args)).toEqual(await frames(once.args.map(a => a === once.scriptPath ? reference : a)));

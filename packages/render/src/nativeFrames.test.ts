@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isSea } from "node:sea";
 import { join } from "node:path";
@@ -182,13 +182,300 @@ describe.skipIf(process.platform === "win32")("resident frame helper", () => {
     expect(await read(check)).toBe(101);
     expect(await read(check)).toBe(102);
     expect(await read(plan)).toBe(2);
-    // A seek is answered while as many checks as the picture lane allows are being drawn, and more are left to FFmpeg.
-    const busy = await Promise.allSettled([...Array.from({ length: 5 }, () => read({ ...check, fps: 1 })), read(plan)]);
-    expect(busy.at(-1)).toEqual({ status: "fulfilled", value: 3 });
-    const refused = busy.filter(r => r.status === "rejected");
-    expect(refused.length).toBeGreaterThan(0);
-    expect(refused.length).toBeLessThan(4);
-    for (const r of refused) expect(r.reason).toBeInstanceOf(UnsupportedPicture);
+    // A seek is answered while as many checks as the picture lane allows are being drawn, and more wait their turn.
+    let drawn = 0;
+    const checks = Array.from({ length: 5 }, () => read({ ...check, fps: 1 }).finally(() => { drawn++; }));
+    expect(await read(plan)).toBe(3);
+    expect(drawn).toBe(0);
+    await Promise.all(checks);
+  });
+
+  /** Pictures that take a while to draw and tell which process drew them. At one a second they never come. */
+  const slowly = (ms: number) => helper(`if (request.fps !== 1) setTimeout(() => { for (const _ of request.frames) {
+    const picture = Buffer.alloc(20);
+    picture.writeUInt32LE(16);
+    picture.writeUInt32LE(process.pid, 4);
+    process.stdout.write(picture);
+  } }, ${ms});`);
+  const drawnBy = async (job: Parameters<typeof renderFramePlan>[1], signal?: AbortSignal) => {
+    let pid = 0;
+    for await (const pixels of renderFramePlan(binary, job, signal)) pid = pixels.readUInt32LE();
+    return pid;
+  };
+
+  it("waits for a busy helper in the order requests came, and lets one leave the line", async () => {
+    await slowly(20);
+    // One of the two workers for seeks never finishes, so all the rest go through the other.
+    const stuck = drawnBy({ ...plan, fps: 1 }).catch(() => 0);
+    const order: number[] = [], leaving = new AbortController(), reason = new Error("moved on");
+    const jobs = Array.from({ length: 6 }, (_, i) => drawnBy(plan, i === 3 ? leaving.signal : undefined).then(pid => { order.push(i); return pid; }));
+    const left = expect(jobs[3]).rejects.toBe(reason);
+    leaving.abort(reason);
+    await left;
+    expect(order).toEqual([]);
+    const pids = await Promise.all(jobs.filter((_, i) => i !== 3));
+    expect(order).toEqual([0, 1, 2, 4, 5]);
+    expect(new Set(pids).size).toBe(1);
+    closeNativeFrames();
+    await stuck;
+  });
+
+  it("never keeps a seek or the player waiting for movies made in the background", async () => {
+    await slowly(0);
+    const movie = { ...plan, frames: [[], []] }, stop = new AbortController();
+    const background = Array.from({ length: 10 }, () => drawnBy({ ...movie, fps: 1 }, stop.signal).catch(error => error));
+    expect(await drawnBy(plan)).toBeGreaterThan(0);
+    expect(await drawnBy({ ...movie, editorWaiting: true })).toBeGreaterThan(0);
+    stop.abort("done");
+    expect(new Set(await Promise.all(background))).toEqual(new Set(["done"]));
+  });
+
+  it("leaves the editor's idle process to the next seek, whatever is made in the background", async () => {
+    await slowly(0);
+    const movie = { ...plan, frames: [[], []] }, seek = await drawnBy(plan);
+    expect(await drawnBy(movie)).not.toBe(seek);
+    expect(await drawnBy(plan)).toBe(seek);
+    // The player shows what was just looked at, so it does take that process, with its open movies.
+    expect(await drawnBy({ ...movie, editorWaiting: true })).toBe(seek);
+  });
+
+  it("finishes a picture nobody wants any more, so the next seek finds its process and open movies", async () => {
+    await slowly(60);
+    const pid = await drawnBy(plan), seek = new AbortController();
+    setTimeout(() => seek.abort("next"), 10);
+    await expect(drawnBy(plan, seek.signal)).rejects.toBe("next");
+    expect(await drawnBy(plan)).toBe(pid);
+  });
+
+  it.each([["win32", 32, 4], ["linux", 64, 4], ["linux", 4, 2]])("on %s with %i cores opens %i encoders for background movies and two for the player", async (platform, cores, movies) => {
+    vi.stubGlobal("process", Object.create(process, { platform: { value: platform } }));
+    vi.resetModules();
+    vi.doMock("node:os", async original => ({ ...await original<typeof import("node:os")>(), availableParallelism: () => cores, totalmem: () => 64 * 1024 ** 3 }));
+    const pc = await import("./nativeFrames.js"), log = join(folder, "started");
+    await writeFile(binary, `#!/bin/sh\necho x >> "${log}"\nexec sleep 60\n`, { mode: 0o755 });
+    const movie = { ...plan, frames: [[], []] };
+    const jobs = [...Array.from({ length: 10 }, () => movie), ...Array.from({ length: 5 }, () => ({ ...movie, editorWaiting: true }))]
+      .map(job => pc.renderFramePlan(binary, job).next().catch(error => error));
+    const started = async () => (await readFile(log, "utf8").catch(() => "")).split("\n").length - 1;
+    await vi.waitFor(async () => expect(await started()).toBe(movies + 2), { timeout: 4_000 });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(await started()).toBe(movies + 2);
+    pc.closeNativeFrames();
+    await Promise.all(jobs);
+    vi.doUnmock("node:os");
+  });
+
+  describe("on a graphics card with few encoder sessions", () => {
+    const encoder = { scale: 15360, ticks: 512, quality: 23, interval: 15, encoder: "nvidia" as const, preset: 2, lowLatency: true };
+    const movie = { ...plan, frames: [[], []], packing: "nv12" as const, avc: encoder }, played = { ...movie, editorWaiting: true };
+    let pc: typeof import("./nativeFrames.js");
+    beforeEach(async () => {
+      vi.stubGlobal("process", Object.create(process, { platform: { value: "linux" } }));
+      vi.resetModules();
+      vi.doMock("node:os", async original => ({ ...await original<typeof import("node:os")>(), availableParallelism: () => 64, totalmem: () => 64 * 1024 ** 3 }));
+      pc = await import("./nativeFrames.js");
+    });
+    afterEach(() => {
+      pc.closeNativeFrames();
+      vi.useRealTimers();
+      vi.doUnmock("node:os");
+    });
+    /**
+     * Helpers that share a driver with so many sessions. As the real ones, each keeps its session between movies, gives it
+     * up after a still, and says why it refuses a movie. A movie at 24 a second takes longer, and one at 1 never ends.
+     */
+    const driver = (sessions: number, refuses = "false") => helper(`
+      const fs = require("fs"), log = ${JSON.stringify(folder)} + "/started", slot = n => ${JSON.stringify(folder)} + "/session-" + n;
+      const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+      const take = n => { try { fs.writeFileSync(slot(n), String(process.pid), { flag: "wx" }); return true; } catch { return false; } };
+      const ended = n => { try { return !alive(+fs.readFileSync(slot(n), "utf8")); } catch { return false; } };
+      if (count === 1) fs.appendFileSync(log, process.pid + "\\n");
+      if (!request.avc) {
+        if (globalThis.mine !== undefined) fs.rmSync(slot(mine));
+        globalThis.mine = undefined;
+        const still = Buffer.alloc(20);
+        still.writeUInt32LE(16);
+        still.writeUInt32LE(process.pid, 4);
+        return process.stdout.write(still);
+      }
+      const started = fs.readFileSync(log, "utf8").split("\\n").indexOf(String(process.pid)) + 1;
+      if (globalThis.mine === undefined && !(${refuses})) for (let n = 0; n < ${sessions}; n++) {
+        if (ended(n)) fs.rmSync(slot(n), { force: true });
+        if (!take(n)) continue;
+        globalThis.mine = n;
+        break;
+      }
+      if (globalThis.mine === undefined) {
+        process.stdout.write(Buffer.alloc(4));
+        return setTimeout(() => process.stderr.write("Scarlet frames: every encoder session is taken\\n"), 20);
+      }
+      const packet = Buffer.from([13, 0, 0, 0, 0, 0, 0, 1, 0x65, 0, 0, 0, 0, 0, 0, 0, 0]);
+      packet.writeUInt32LE(process.pid, 9);
+      process.stdout.write(packet);
+      if (request.fps !== 1) setTimeout(() => process.stdout.write(Buffer.concat([packet, Buffer.alloc(4, 255)])), request.fps === 24 ? 250 : 10);
+    `);
+    /** The process that made a movie, or why none did. */
+    const madeBy = async (job: Parameters<typeof renderFramePlan>[1], signal?: AbortSignal) => {
+      let pid = 0, packets = 0;
+      try {
+        for await (const packet of pc.renderFramePlan(binary, job, signal)) {
+          pid = packet.readUInt32LE(job.avc ? 5 : 0);
+          packets++;
+        }
+      } catch (error) { return error instanceof Error ? error.message : error; }
+      expect(packets).toBe(job.frames.length);
+      return pid;
+    };
+    const started = async () => (await readFile(join(folder, "started"), "utf8")).trim().split("\n").map(Number);
+
+    it("makes a refused section on the next encoder that is done, and opens no more than there are for a while", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      await driver(2);
+      const made = await Promise.all(Array.from({ length: 9 }, () => madeBy(movie)));
+      expect(new Set(made).size).toBe(2);
+      expect(made.every(pid => typeof pid === "number")).toBe(true);
+      // Four tried at first. Whoever comes later goes to the two that have a session.
+      const four = await started();
+      expect(four).toHaveLength(4);
+      expect(new Set(await Promise.all(Array.from({ length: 5 }, () => madeBy(movie))))).toEqual(new Set(made));
+      expect(await started()).toEqual(four);
+      vi.setSystemTime(Date.now() + 10 * 60_000);
+      expect(new Set(await Promise.all(Array.from({ length: 5 }, () => madeBy(movie))))).toEqual(new Set(made));
+      expect((await started()).length).toBeGreaterThan(4);
+    });
+
+    it("tries a section again that was refused once, and leaves it to FFmpeg when none of the helpers has a session", async () => {
+      await driver(8, "started === 2");
+      const slow = madeBy({ ...movie, fps: 24 });
+      await vi.waitFor(async () => expect(await started()).toHaveLength(1));
+      expect(await madeBy(movie)).toBe(await slow);
+      expect(await started()).toHaveLength(2);
+      pc.closeNativeFrames();
+      await rm(join(folder, "started"));
+      await driver(0);
+      const refused = await Promise.all(Array.from({ length: 7 }, () => madeBy(movie)));
+      expect(refused).toEqual(Array(7).fill("every encoder session is taken"));
+      expect((await started()).length).toBeLessThanOrEqual(7);
+    });
+
+    it("takes the player's idle encoder only when no background movie has one, and serves the player first", async () => {
+      await driver(1);
+      const player = await madeBy(played);
+      expect(await madeBy(movie)).toBe(player);
+      const order: string[] = [], note = (name: string) => (pid: unknown) => { order.push(name); return pid; };
+      const jobs = [madeBy({ ...movie, fps: 24 }).then(note("first")), madeBy(movie).then(note("second"))];
+      await new Promise(resolve => setTimeout(resolve, 50));
+      jobs.push(madeBy(played).then(note("player")));
+      expect(await Promise.all(jobs)).toEqual([player, player, player]);
+      expect(order).toEqual(["first", "player", "second"]);
+    });
+
+    it("starts a new helper once one with a session has ended, and lets a waiting section be cancelled", async () => {
+      await driver(1);
+      const stop = new AbortController(), leave = new AbortController();
+      const endless = madeBy({ ...movie, fps: 1 }, stop.signal);
+      await vi.waitFor(async () => expect(await started()).toHaveLength(1));
+      const leaving = madeBy(movie, leave.signal), waiting = madeBy(movie);
+      await vi.waitFor(async () => expect(await started()).toHaveLength(3));
+      await new Promise(resolve => setTimeout(resolve, 100));
+      leave.abort("not needed");
+      expect(await leaving).toBe("not needed");
+      stop.abort("stopped");
+      expect(await endless).toBe("stopped");
+      expect(await waiting).toBe((await started()).at(-1));
+    });
+
+    it("knows that a helper which drew a still has let go of its session", async () => {
+      await driver(1);
+      const seek = await madeBy(played);
+      expect(await madeBy(plan)).toBe(seek);
+      const made = await madeBy(movie);
+      expect(made).not.toBe(seek);
+      expect(await madeBy(played)).toBe(made);
+    });
+  });
+
+  describe.each(["darwin", "linux"])("after a pause on %s", platform => {
+    const later = setTimeout, moment = () => new Promise(resolve => later(resolve, 150));
+    const movie = { ...plan, frames: [[], []] }, encoder = { scale: 15360, ticks: 512, quality: 23, interval: 15, encoder: "nvidia" as const, preset: 2, lowLatency: true };
+    let own: typeof import("./nativeFrames.js");
+    beforeEach(async () => {
+      vi.stubGlobal("process", Object.create(process, { platform: { value: platform } }));
+      vi.resetModules();
+      own = await import("./nativeFrames.js");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    });
+    afterEach(() => {
+      own.closeNativeFrames();
+      vi.useRealTimers();
+    });
+    /** Says which process drew a picture. Asked for nothing it closes what it has open and refuses, as the real ones do. */
+    const helpers = (refuses = 'process.stdout.write(Buffer.alloc(4)); setTimeout(() => process.stderr.write("No frames\\n"), 20);') => helper(`
+      if (!request.frames) { require("fs").appendFileSync(${JSON.stringify(folder)} + "/emptied", process.pid + "\\n"); ${refuses} return; }
+      const packet = Buffer.from([13, 0, 0, 0, 0, 0, 0, 1, 0x65, 0, 0, 0, 0, 0, 0, 0, 0]), picture = Buffer.alloc(20);
+      packet.writeUInt32LE(process.pid, 9);
+      picture.writeUInt32LE(16);
+      picture.writeUInt32LE(process.pid, 4);
+      for (const _ of request.frames) process.stdout.write(request.avc ? packet : picture);
+      if (request.avc) process.stdout.write(Buffer.alloc(4, 255));`);
+    const by = async (job: Parameters<typeof renderFramePlan>[1]) => {
+      let pid = 0;
+      for await (const pixels of own.renderFramePlan(binary, job)) pid = pixels.readUInt32LE(job.avc ? 5 : 0);
+      return pid;
+    };
+    const emptied = async () => (await readFile(join(folder, "emptied"), "utf8").catch(() => "")).split("\n").filter(Boolean).map(Number);
+    const alive = (pid: number) => { try { return process.kill(pid, 0); } catch { return false; } };
+
+    it("keeps the editor's last process for three minutes, and none of the others", async () => {
+      await helpers();
+      const seeks = await Promise.all([by(plan), by(plan)]), others = await Promise.all([by(movie), by({ ...plan, check: true })]);
+      expect(new Set([...seeks, ...others]).size).toBe(4);
+      vi.advanceTimersByTime(20_000);
+      await moment();
+      const [kept, ...rest] = [...seeks, ...others].filter(alive);
+      expect(rest).toEqual([]);
+      expect(seeks).toContain(kept);
+      // Where opening its movies again costs nothing, it gives their memory back.
+      expect(await emptied()).toEqual(platform === "darwin" ? [kept] : []);
+      vi.advanceTimersByTime(150_000);
+      expect(await by(plan)).toBe(kept);
+      vi.advanceTimersByTime(20_000);
+      await moment();
+      vi.advanceTimersByTime(160_000);
+      await moment();
+      expect(alive(kept!)).toBe(false);
+      expect(await by(plan)).not.toBe(kept);
+    });
+
+    it("gives back the player's encoder, and stops a process that doesn't answer", async () => {
+      await helpers();
+      const player = await by({ ...movie, packing: "nv12", avc: encoder, editorWaiting: true });
+      vi.advanceTimersByTime(20_000);
+      await moment();
+      expect(await emptied()).toEqual([player]);
+      expect(await by(plan)).toBe(player);
+      own.closeNativeFrames();
+      await rm(join(folder, "emptied"));
+      await helpers("");
+      const silent = await by({ ...movie, packing: "nv12", avc: encoder, editorWaiting: true });
+      vi.advanceTimersByTime(20_000);
+      await moment();
+      expect(await emptied()).toEqual([silent]);
+      expect(alive(silent)).toBe(true);
+      vi.advanceTimersByTime(2_000);
+      await moment();
+      expect(alive(silent)).toBe(false);
+      expect(await by(plan)).toBeGreaterThan(0);
+    });
+  });
+
+  it("lets everyone in line go when the helpers are closed", async () => {
+    await slowly(0);
+    const jobs = Array.from({ length: 4 }, () => drawnBy({ ...plan, fps: 1 }).catch(error => error));
+    closeNativeFrames();
+    const errors = await Promise.all(jobs);
+    expect(errors.every(error => error instanceof Error)).toBe(true);
+    expect(errors.filter(error => error instanceof UnsupportedPicture)).toHaveLength(2);
   });
 
   it("leaves a shared timestamp probe available when one requester cancels", async () => {
@@ -201,7 +488,7 @@ describe.skipIf(process.platform === "win32")("resident frame helper", () => {
     await expect(remaining).resolves.toBe(":prescale=1");
   });
 
-  it("cancels an outstanding read and releases the busy slot", async () => {
+  it("stops a picture that is stuck once nobody wants it, and releases the busy slot", async () => {
     await helper("if (request.fps === 30) process.stdout.write(Buffer.alloc(4));");
     const abort = new AbortController();
     const read = renderFramePlan(binary, { ...plan, fps: 25 }, abort.signal).next();

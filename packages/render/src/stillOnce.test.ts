@@ -65,7 +65,7 @@ it("reads a photo once and fits it once, drawing the same frames as a read and a
   const fades = makeMediaClip("photo", 0, 1.5, 0.4321, { id: "fades", videoFadeIn: 0.3, videoFadeOut: 0.4 });
   const result = await nowAndBefore(30000 / 1001, [fades], { start: 0, end: 2.1 });
   // The fit comes before the loop: the photo is scaled once.
-  expect(result.graph).toMatch(/\[0:v\]setsar=1,scale=.*loop=loop=-1/);
+  expect(result.graph).toMatch(/\[0:v\]scale=[^;]*,setsar=1,scale=.*loop=loop=-1/);
   expect(result.frames).toBe(Math.round(2.1 * 30000 / 1001));
   expect(result.now.equals(result.before)).toBe(true);
 });
@@ -106,13 +106,13 @@ it("filters a stationary photo once and keeps its fades on the clip clock", asyn
 it("keeps a still's changing effects and drop shadow on every frame, reading the file once", async () => {
   const grain = makeMediaClip("photo", 0, 1, 0, { id: "grain", effects: [{ id: "e", type: "grain", params: { amount: 0.3 } }] });
   const result = await nowAndBefore(30, [grain], { start: 0, end: 1 });
-  // Grain moves every frame, so the picture is repeated before it.
-  expect(result.graph).toMatch(/\[0:v\]loop=loop=-1.*noise=/);
+  // Grain moves every frame, so the picture is repeated before it. Only the way into the video's colours comes first.
+  expect(result.graph).toMatch(/\[0:v\]scale=[^;]*?,loop=loop=-1.*noise=/);
   expect(result.now.equals(result.before)).toBe(true);
   // A shadow is drawn on each frame as it was. (On a layer with see-through edges FFmpeg's shadow isn't the same twice.)
   const { project, timeline } = edit(30, [makeMediaClip("photo", 0, 1, 0, { id: "shadow", transform: { scale: 0.6, shadow: true } })]);
   const graph = await buildFilterGraph(project, timeline, { start: 0, end: 1 }, { mediaRoot: dir, pictureOnly: true });
-  try { expect(graph.graph).toMatch(/\[0:v\]loop=loop=-1.*gblur/); } finally { await graph.cleanup(); }
+  try { expect(graph.graph).toMatch(/\[0:v\]scale=[^;]*?,loop=loop=-1.*gblur/); } finally { await graph.cleanup(); }
 });
 
 it("decodes a moving transparent graphic once inside a recorded static hold, matching full-frame decode pixel for pixel", async () => {

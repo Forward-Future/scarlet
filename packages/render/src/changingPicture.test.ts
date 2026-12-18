@@ -2,9 +2,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { createProject, timelineFromKeepRanges } from "@scarlet/timeline";
+import { createProject, timelineFromKeepRanges, Transform } from "@scarlet/timeline";
 import * as ffmpegExec from "./exec.js";
-import { probeMedia, probeToAssetFields, renderFullCached, renderRange, resolveFfmpeg, resolveFfprobe, runCapture } from "./index.js";
+import { buildFilterGraph, probeMedia, probeToAssetFields, renderFullCached, renderRange, resolveFfmpeg, resolveFfprobe, runCapture } from "./index.js";
+
+const IDENTITY = Transform.parse({});
 
 it("keeps the export canvas when the source changes dimensions halfway through a constant-rate AVC stream", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-changing-avc-"));
@@ -54,3 +56,30 @@ it("keeps the export canvas when the source changes dimensions halfway through a
     } finally { worker.mockRestore(); }
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+it.each([["the same shape", "160x90", 0], ["another shape", "90x160", 1]])("goes on without losing, adding or moving a picture when a recording changes to %s inside a section", async (_, second, sides) => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-changing-inside-"));
+  try {
+    const fps = 25, ffmpeg = resolveFfmpeg();
+    // Picture n of the recording has brightness 40 + 4n. It changes its size after 25 pictures.
+    const part = async (size: string, from: number) => (await runCapture(ffmpeg, ["-v", "error", "-f", "lavfi", "-i",
+      `nullsrc=s=${size}:r=${fps}:d=1,format=yuv420p,geq=lum='40+4*(N+${from})':cb=128:cr=128`, "-c:v", "libx264", "-bf", "0", "-qp", "4", "-f", "h264", "pipe:1"])).stdout;
+    const source = join(dir, "resized.mp4");
+    await runCapture(ffmpeg, ["-v", "error", "-r", String(fps), "-f", "h264", "-i", "pipe:0", "-c:v", "copy", source], { stdin: Buffer.concat([await part("320x180", 0), await part(second, 25)]) });
+    for (const [width, height] of [[320, 180], [480, 270]] as const) for (const look of [{}, { effects: [{ type: "grade", params: { saturation: 0 }, enabled: true }] }, { transform: { ...IDENTITY, cropLeft: 0.25 } }]) {
+      const project = createProject("Resized window", { width, height, fps });
+      project.media.push({ id: "cam", name: "Recording", kind: "video", path: source, ...probeToAssetFields(await probeMedia(source)) });
+      const timeline = timelineFromKeepRanges(project.id, "cam", [{ start: 0, end: 2 }]);
+      Object.assign(timeline.tracks[0]!.clips[0]!, look);
+      const graph = await buildFilterGraph(project, timeline, { start: 0.4, end: 1.6 }, { mediaRoot: dir, pictureOnly: true });
+      try {
+        const { stdout } = await runCapture(ffmpeg, ["-v", "error", ...graph.args, "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"]);
+        const size = width * height * 1.5, at = (n: number, x: number) => stdout[n * size + (height / 2) * width + x]!;
+        const shown = Array.from({ length: stdout.length / size }, (_, n) => Math.round((at(n, width / 2) - 40) / 4));
+        expect([width, look, shown]).toEqual([width, look, Array.from({ length: 30 }, (_, n) => 10 + n)]);
+        // A plain picture is fitted by its own shape, as it is when a section starts with it.
+        if (sides && width !== 320 && !Object.keys(look).length) expect([at(14, 8) > 60, at(15, 8)]).toEqual([true, 16]);
+      } finally { await graph.cleanup(); }
+    }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}, 60_000);

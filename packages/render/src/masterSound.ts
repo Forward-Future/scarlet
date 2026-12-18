@@ -235,7 +235,8 @@ export function soundInputs(project: Project, timeline: Timeline, range: TimeRan
       videoStart: asset?.previewClock?.videoStart, volume: clip.volume, speed: clip.speed,
       ...(clip.reverse ? { reverse: true } : {}),
       ...(clip.speedKeyframes?.length ? { speedKeyframes: clip.speedKeyframes,
-        rampAudio: (!previousMix && usesRampAudio(clip)) || undefined,
+        // On an older FFmpeg, as Linux may have, the end of a ramp was silent: mixes made then aren't reused.
+        rampAudio: !previousMix && usesRampAudio(clip) ? (mix && process.platform === "linux" ? 2 : true) : undefined,
         localStart: previousMix !== 4 && p.local0 && clip.speedKeyframes.some((k, _, keys) => k.speed !== keys[0]!.speed) ? fnum(p.local0) : undefined,
         sourceDuration: fnum(win.duration) } : {}),
       ...(clock && sourceSample !== undefined ? { seek: fnum(sourceSample / sampleRate) } : { sourceSample, seek: fnum(win.start) }),

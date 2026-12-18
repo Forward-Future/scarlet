@@ -6,7 +6,7 @@ import { statSync } from "node:fs";
 import path from "node:path";
 import { mediaSourceWindow, pictureOrder, previewPixelHeight, sha256, SOURCE_PREVIEW_SECONDS, stableStringify } from "@scarlet/timeline";
 import type { Clip, MediaAsset, Project, Timeline, TimeRange, Track, TransitionPlan } from "@scarlet/timeline";
-import { audioEffectDelay, effectKind, hasPixelSizedEffect, hasRevisedSound, resolveLutFile } from "./effects.js";
+import { audioEffectDelay, effectKind, hasColorBalance, hasPixelSizedEffect, hasRevisedSound } from "./effects.js";
 import { captionCues } from "./captionCues.js";
 import { captionRendererKind } from "./chromeCaptions.js";
 import { resolveFontFile, resolveWebFontFile, type CaptionFontWeight, type FontOptions } from "./fonts.js";
@@ -17,6 +17,8 @@ import { clipLogConversion, LOG_CONVERSION_REVISION } from "./logConversion.js";
 import { fnum } from "./exec.js";
 import { FRAME_CLOCKED, clipPlacement, endsJustPastFrame, endsWithinFrameSlack, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, needsTrimTail, previewCopyHeight, proxyHeightForClip, usesExtendedMotion, videoClockStart, wholeFrameShift } from "./graphTransform.js";
 import { sectionPictureClock } from "./graphOptimize.js";
+import { lutStamp, usesLook } from "./nativeLooks.js";
+import { blackBackground, nativeBlend, nativeMoves, nativeShape } from "./nativePlan.js";
 import { isMovingAsset, isStillAsset } from "./probe.js";
 import { outputSize, type RenderQuality } from "./render.js";
 import { motionsIn, planTransitions, type TransitionMotion } from "./transitions.js";
@@ -30,6 +32,8 @@ export const TRANSITION_RENDER_REVISION = 3;
 export const SMOOTH_TRANSFORM_REVISION = 1;
 export const CAPTION_RENDER_REVISION = 1;
 export const MOTION_TRANSFORM_REVISION = 2;
+/** Captions, blend modes, color tables, shapes, transitions, plain colors and blurs drawn by the native worker. */
+const NATIVE_LAYERS_REVISION = "native-layers-1";
 
 export interface SegmentKeyOptions {
   quality: RenderQuality;
@@ -49,6 +53,8 @@ export interface SegmentKeyOptions {
   previousTrimTail?: boolean;
   /** Verify a queued job from before generated graphic holds covered their final tick. */
   previousGraphicHold?: boolean;
+  /** Verify a queued job from before every section left in the video's colours (`recordingColors`). */
+  previousColors?: boolean;
   /** A whole program is split into picture sections after this fingerprint is taken. */
   assembled?: boolean;
   /** Verify interrupted jobs from before ramp audio was aligned by sample. */
@@ -110,6 +116,8 @@ function mediaFingerprint(asset: MediaAsset | undefined, format: SegmentKeyOptio
     // An HDR source depends on the colour conversion revision. Absent for every other source, so their keys stay as they were.
     sdr: asset.color?.hdr ? toneMapRevision(asset.color.hdr) : undefined,
     sdrLook: asset.color?.hdr ? asset.color.sdrLook : undefined,
+    // A photo, and a recording that is stored in other colours than the video's, used to keep them in its section.
+    ...(!format.previousColors && !asset.color?.hdr && !asset.color?.log && (isStillAsset(asset) || asset.color?.range || asset.color?.matrix) && { videoColors: 1 }),
     // Recheck 12-bit ProRes frame tags even when a conversion LUT or a bypass handles the camera signal.
     ...(asset.color?.bitDepth === 12 && { yuv444Tags: 1 }),
   };
@@ -192,6 +200,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   // A track's blur, grain or sharpening was drawn on a preview's small copy of the footage, several times too strong.
   // Previews that may read a copy are set apart from the ones cached then; the footage itself is read for them now.
   const fullPicture = (format.allowProxy && track.kind === "video" && !track.hidden && hasPixelSizedEffect(track.effects)) || undefined;
+  const colorBalance = (!format.previousColors && track.kind === "video" && !track.hidden && hasColorBalance(mergedEffects)) || undefined;
   // Animated transforms render with subpixel `perspective` instead of integer `scale:eval=frame` + `overlay`.
   // Tagging only clips that actually animate invalidates previously cached shaky segments without disturbing others.
   // Clips using animated crop/rotation, masks, or extended easing use MOTION_TRANSFORM_REVISION so old cached renders never collide.
@@ -238,10 +247,10 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   // Camera Log footage converted to ordinary colour (`clipLogConversion`): the conversion and its maths' revision.
   // Absent for every other clip, so their keys stay as they were.
   const conversion = track.kind === "video" && !track.hidden && !!asset && isMovingAsset(asset) ? clipLogConversion(asset.color, mergedEffects) : undefined;
-  const fromLog = conversion && { ...conversion, revision: LOG_CONVERSION_REVISION };
+  const fromLog = conversion && { ...conversion, revision: format.previousColors ? 1 : LOG_CONVERSION_REVISION };
   if (!renderSourceHash(asset) || mergedEffects.some(effect => effect.enabled && effect.type === "lut")) {
     // Pending/legacy sources and external LUTs retain the old placement-sensitive identity.
-    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), pictureClock, frameFill, lastFrame, endSlack, trimTail, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
+    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), pictureClock, frameFill, lastFrame, endSlack, trimTail, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, colorBalance, frameClock, motion, smoothTransform, fromLog };
   }
   const { sourceIn, sourceOut: _out, ...input } = rest;
   const audioStart = rest.audioFadeIn || rest.audioFadeOut || rest.volumeKeyframes?.length ? p.local0 : 0;
@@ -255,7 +264,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   return { ...input, placement, media: mediaFingerprint(asset, format),
     seek: fnum(freeze ? sourceIn : win!.start), sourceDuration: fnum(freeze ? p.vis : win!.duration),
     videoStart: fnum(videoStart), audioStart: fnum(audioStart), rampStart, shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
-    pictureClock, videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, endSlack, trimTail, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
+    pictureClock, videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, endSlack, trimTail, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, colorBalance, frameClock, motion, smoothTransform, fromLog };
 }
 
 /** Fingerprint the rendered window independently of its absolute timeline position. */
@@ -305,6 +314,8 @@ function plannedSegmentKey(project: Project, timeline: Timeline, range: TimeRang
   const roundedCanvas = canvasSize.width * project.settings.height !== canvasSize.height * project.settings.width;
   return createHash("sha256").update(stableStringify({
     v: RENDER_REVISION,
+    // Linux uses the system's FFmpeg. Before version 7 that drew everything but untouched footage in Rec. 601.
+    ...(process.platform === "linux" && !o.previousColors && { videoColors: 1 }),
     ...(roundedCanvas ? { projectAspectFit: 1 } : {}),
     captions: hasVisibleCaption && useChromeCaptions ? CAPTION_RENDER_REVISION : undefined,
     transitions: !legacyTransitions && tracks.some(track => track.clips.some(clip => clip.motion)) ? TRANSITION_RENDER_REVISION : undefined,
@@ -362,11 +373,7 @@ export function lutFileStamps(timeline: Timeline, mediaRoot: string, lutRoots?: 
       collect(clip.effects);
     }
   }
-  return [...names].sort().map(name => {
-    const file = resolveLutFile(name, mediaRoot, lutRoots);
-    const info = file && statSync(file, { throwIfNoEntry: false });
-    return [name, info ? [file, info.size, info.mtimeMs, info.ctimeMs] : null];
-  });
+  return [...names].sort().map(name => [name, lutStamp(name, { mediaRoot, lutRoots }) ?? null]);
 }
 
 /** The font file a caption's style finds for each renderer, and its identity, looked up once for a plan's sections. */
@@ -415,6 +422,11 @@ export function captionFontStamps(faces: readonly CaptionFace[], renderer: "chro
   return [...stamps.keys()].sort().map(key => stamps.get(key));
 }
 
+const helperLayers = ({ tracks, background }: Timeline, range: TimeRange, media: Map<string, MediaAsset>, { motions }: TransitionPlan) =>
+  !blackBackground(background) || tracks.some(track => track.kind === "video" && !track.hidden && track.clips.some(clip => clip.enabled !== false &&
+    (clip.kind === "color" || nativeMoves(motionsIn(motions.get(clip.id), range.start, range.end)) || (clip.kind === "media" &&
+      (nativeBlend(clip) || nativeShape(clip, media.get(clip.mediaId), motions.get(clip.id)) || usesLook([...clip.effects, ...track.effects ?? []], media.get(clip.mediaId)))))));
+
 export function segmentInfo(project: Project, timeline: Timeline, range: TimeRange, cacheDir: string, format: SegmentKeyOptions,
   mediaRoot: string, media: Map<string, MediaAsset>, transitions: TransitionPlan, lutRoots?: readonly string[], fonts = captionFonts()): SegmentInfo {
   const luts = lutFileStamps(timeline, mediaRoot, lutRoots);
@@ -426,6 +438,10 @@ export function segmentInfo(project: Project, timeline: Timeline, range: TimeRan
     // Only a section with captions in a font file found: every other key stays as it was.
     const fontFiles = captionFontStamps(faces, captionRenderer, fonts);
     if (fontFiles.length) key = sha256(stableStringify([key, fontFiles]));
+    // The GPU helper rounds captions, blends, colors and edges its own way. Only sections it draws them in move to files of their own.
+    if (format.encoder?.includes("-native-sdr-") && ((captionRenderer === "chrome" && faces.length > 0) || helperLayers(timeline, range, media, transitions))) {
+      key = sha256(stableStringify([key, NATIVE_LAYERS_REVISION]));
+    }
     return { key, file: path.join(cacheDir, `${key}.mp4`) };
   };
   return { range, ...place(renderer), cached: false, ...(faces.length > 0 && renderer === "chrome" && { drawtext: place("drawtext") }) };

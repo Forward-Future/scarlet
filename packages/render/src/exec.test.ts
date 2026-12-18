@@ -164,7 +164,9 @@ describe("progress lines", () => {
     const times: number[] = [];
     await runFfmpeg(["-f", "lavfi", "-i", "color=c=black:s=16x16:r=10:d=1", "-f", "null", "-"], { onProgress: t => times.push(t) });
     expect(times.length).toBeGreaterThan(0);
-    expect(times.at(-1)).toBeCloseTo(1, 1);
+    // The end of the last picture, or its start before FFmpeg 7.
+    expect(times.at(-1)).toBeGreaterThanOrEqual(0.9);
+    expect(times.at(-1)).toBeLessThan(1.05);
     expect([...times].sort((a, b) => a - b)).toEqual(times);
   });
 });
@@ -226,8 +228,8 @@ describe("failures", () => {
   });
 
   it("names the cause of a refused encode, which ffmpeg writes first and follows with what came of it", async () => {
-    // The one-frame encoder test, at a size libx264 refuses.
-    const encode = () => runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=15x15:r=30",
+    // The one-frame encoder test, at a size libx264 refuses. (`color` makes an even picture of it before FFmpeg 7.)
+    const encode = () => runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=s=15x15:r=30",
       "-frames:v", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-f", "null", "-"]).catch(e => e);
     const refused = await encode();
     expect(refused).toBeInstanceOf(FfmpegError);

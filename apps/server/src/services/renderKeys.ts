@@ -418,7 +418,8 @@ function playbackSegmentKey(entry: RenderVersion, scope: RenderVersion | RenderW
 export type PreviousRenderRevision = PreviousMix | "before-frame-placement" | "before-overlay-end" | "before-native-pictures"
   | "other-renderer" | "before-ramp-audio" | "before-ramp-audio-other-renderer"
   | "before-trim-tail" | "before-trim-tail-other-renderer"
-  | "before-graphic-hold" | "before-graphic-hold-other-renderer";
+  | "before-graphic-hold" | "before-graphic-hold-other-renderer"
+  | "before-video-colors" | "before-video-colors-other-renderer";
 
 export function computeRenderContentKey(
   ctx: Ctx,
@@ -450,8 +451,10 @@ export function computeRenderContentKey(
   const encoder = hwaccel + hdr + (hdr && engine ? "-" + engine : "");
   // Either picture renderer may have been available when a job was queued.
   const otherRenderer = previousRevision === "other-renderer" || previousRevision === "before-ramp-audio-other-renderer" ||
-    previousRevision === "before-trim-tail-other-renderer" || previousRevision === "before-graphic-hold-other-renderer";
-  const beforeGraphicHold = (previousRevision !== undefined && previousRevision !== "other-renderer") || legacyTransitions;
+    previousRevision === "before-trim-tail-other-renderer" || previousRevision === "before-graphic-hold-other-renderer" ||
+    previousRevision === "before-video-colors-other-renderer";
+  const beforeColors = (previousRevision !== undefined && previousRevision !== "other-renderer") || legacyTransitions;
+  const beforeGraphicHold = beforeColors && previousRevision !== "before-video-colors" && previousRevision !== "before-video-colors-other-renderer";
   const beforeTrimTail = beforeGraphicHold && previousRevision !== "before-graphic-hold" && previousRevision !== "before-graphic-hold-other-renderer";
   const beforeRampAudio = beforeTrimTail && previousRevision !== "before-trim-tail" && previousRevision !== "before-trim-tail-other-renderer";
   const beforeNative = previousRevision !== undefined && beforeRampAudio && !otherRenderer && previousRevision !== "before-ramp-audio";
@@ -476,6 +479,7 @@ export function computeRenderContentKey(
     previousRampAudio: beforeRampAudio,
     previousTrimTail: beforeTrimTail,
     previousGraphicHold: beforeGraphicHold || input.audioOnly,
+    previousColors: beforeColors || input.audioOnly,
     ...(captions && { captionRenderer: captions.renderer }),
   };
   const root = ctx.paths.media(project.id);

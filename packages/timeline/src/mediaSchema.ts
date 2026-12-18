@@ -148,7 +148,8 @@ export const MediaAsset = z.object({
    * to SDR, a camera Log curve it names (converted to ordinary colour when Scarlet knows it), the camera's gamut when
    * its own metadata names it, and its colour tags when they aren't BT.709. `{}` for ordinary SDR. Absent on a file
    * imported before Scarlet read colour, until it is read. `read` is how it was read: 2 includes the camera's own
-   * metadata (a Sony camera's XML); absent, an older read, which is read again once.
+   * metadata (a Sony camera's XML), 4 an ordinary file's full range and its matrix when it isn't BT.709 ("unknown" when
+   * it names none); absent, an older read, which is read again once.
    */
   color: z.object({
     hdr: z.enum(["hlg", "pq"]).optional(),
@@ -160,6 +161,8 @@ export const MediaAsset = z.object({
     primaries: z.string().optional(),
     transfer: z.string().optional(),
     bitDepth: z.number().int().positive().optional(),
+    range: z.enum(["full"]).optional(),
+    matrix: z.string().optional(),
   }).optional(),
   /** Automatic transcription permitted at import, retained across interrupted preparation. */
   transcriptionOnImport: TranscriptionService.optional(),

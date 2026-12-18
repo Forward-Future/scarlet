@@ -1,17 +1,25 @@
 /** One picture plan shared by the Metal and Direct3D renderers. No audio, file encoding or cache policy here. */
-import { eased, parseColor, pictureOrder, planTransitions, type Effect, type MediaAsset, type MediaClip, type Project,
+import { parseColor, pictureOrder, planTransitions, type BlendMode, type ClipMask, type ColorClip, type Effect, type MediaAsset, type MediaClip, type Project,
   type Timeline, type TransformKeyframe, type TransitionMotion } from "@scarlet/timeline";
 import { resolveMediaFileAsync } from "./assetPath.js";
 import { hasVisibleCaptions } from "./captionCues.js";
-import { effectKind, hasSdrGrade } from "./effects.js";
+import type { SampleColor } from "./look.js";
+import type { CaptionPictures } from "./nativeCaptions.js";
+import { changesPicture, clipFilters, clipLook, nativeLooks } from "./nativeLooks.js";
+import { carried, glow, inTransition, plainPicture, turn, type LayerFrame, type StoredPicture } from "./nativeMotion.js";
+import { blurredParts, hasSdrGrade, isBlur, type BlurredPart } from "./effects.js";
 import { even, fnum } from "./exec.js";
 import type { GraphOptions } from "./graph.js";
 import { coverScale, overlayWindow, sectionPictureClock } from "./graphOptimize.js";
 import { clipPlacement, colorToRgba, fillsFrames, fittedLayerSize, hasAnimatedCrop, holdsFrame, pictureEase, previewCopyHeight, proxyHeightForClip,
-  resolveTransform, roundedCanvasAspect, smoothWorkingSize, usesCanvasStage, wholeFrameShift, type AnimatedTransform,
-  type FrameAspect } from "./graphTransform.js";
-import { hexDump, isStillAsset, parseRate, plainStill, probeMedia, sampleAspectRatio, singleLayerHevc, storedAsShown,
+  needsPerspectiveStage, resolveTransform, roundedCanvasAspect, smoothWorkingSize, usesCanvasStage, videoClockStart, wholeFrameShift, type Placement,
+  type AnimatedMask, type AnimatedTransform, type FrameAspect } from "./graphTransform.js";
+import { pictureTimes, shownPictures, type PictureTimes } from "./pictureTimes.js";
+import { motionsIn } from "./transitions.js";
+import { hexDump, isStillAsset, parseRate, probeMedia, quarterTurns, sampleAspectRatio, singleLayerHevc, stillNeeds,
   type FfprobeOutput, type ProbeResult } from "./probe.js";
+
+type LayerMask = [x: number, y: number, halfWidth: number, halfHeight: number, corner: number, degrees: number, feather: number, outside: 0 | 1];
 
 export interface NativeLayer {
   tenBit?: true;
@@ -28,7 +36,23 @@ export interface NativeLayer {
   /** Destination pixels, then source texture coordinates. Both origins are top left. */
   x: number; y: number; w: number; h: number;
   sx: number; sy: number; sw: number; sh: number;
+  /** Mirror what the source coordinates show, inside the same destination. */
+  flipX?: true;
+  flipY?: true;
+  /** Degrees clockwise about the middle of the destination, which is where the layer lies before that. */
+  rotation?: number;
+  /** A rounded rectangle of the canvas the finished layer is seen through: its middle, half its size, corner radius,
+   * degrees clockwise, how many pixels its edge fades over, and 1 to see what is outside it instead. */
+  mask?: LayerMask;
   opacity: number;
+  /** How its color, with its border and shadow, mixes with what is under it. */
+  blend?: Exclude<BlendMode, "normal">;
+  /** Parts of the file's picture to blur or cut into blocks, in its own pixels and in order, before anything else is done to it. */
+  blur?: BlurredPart[];
+  /** The file with the table its colors are looked up in next. */
+  look?: string;
+  /** The finished layer on its way to a color: how much of its brightness and of its own color is left, then straight RGB. */
+  fade?: [luma: number, color: number, r: number, g: number, b: number];
   radius: number;
   shadow: boolean;
   border?: number;
@@ -47,7 +71,7 @@ export interface NativeRequest {
   hasAvcSource?: boolean;
 }
 
-export interface NativePlanOptions extends Pick<GraphOptions, "mediaRoot" | "pictureSource" | "signal" | "transitions"> {
+export interface NativePlanOptions extends Pick<GraphOptions, "mediaRoot" | "lutRoots" | "ffmpegPath" | "pictureSource" | "signal" | "transitions"> {
   start: number;
   count: number;
   width: number;
@@ -58,14 +82,39 @@ export interface NativePlanOptions extends Pick<GraphOptions, "mediaRoot" | "pic
   singleFrame?: boolean;
   /** A picture for a model to check, in the colors FFmpeg gives one: they depend on which recordings are in the picture. */
   check?: boolean;
+  /** Draws a section's captions, once the rest of it can be drawn. Without it a captioned section is left to FFmpeg. */
+  captions?: CaptionPictures;
   /** The first unsupported feature in this section. Never include media or project identifiers. */
   onFallback?: (reason: string) => void;
 }
 
 const clamp = (x: number) => Math.max(0, Math.min(1, x));
+/** A clip's blend mode, where the engine mixes it in itself. */
+export const nativeBlend = ({ blendMode }: Pick<MediaClip | ColorClip, "blendMode">) => blendMode === "normal" || !nativeLooks() ? undefined : blendMode;
+/** Whether the engine draws a transition: any but an imported one. */
+const nativeMove = ({ type }: TransitionMotion) => type === "dissolve" || type === "push" || type === "wipe" || (type !== "pack" && nativeLooks());
+/** Whether the engine draws a clip's transitions which only FFmpeg could draw before. */
+export const nativeMoves = (moves: readonly TransitionMotion[]) => moves.some(m => m.type !== "dissolve" && m.type !== "push" && nativeMove(m));
+export const blackBackground = (background: string) => {
+  const { r, g, b, alpha } = colorToRgba(background, [-1, -1, -1]);
+  return !r && !g && !b && alpha === 1;
+};
+/**
+ * Whether the engine draws a clip's shape in a way of its own: turned, mirrored, masked, or moving with a push, which only FFmpeg could draw
+ * before, or with soft edges or a shadow, which the Mac's drew differently.
+ */
+export function nativeShape(clip: MediaClip, asset?: MediaAsset, moves: readonly TransitionMotion[] = []) {
+  const tf = resolveTransform(clip), { base } = tf;
+  return !!((asset?.hasAlpha && !isStillAsset(asset)) || base.borderWidth || base.cornerRadius || base.shadow || base.flipX || base.flipY || base.rotation || tf.rotation || tf.mask ||
+    (usesCanvasStage(tf) && moves.some(m => m.type === "push")));
+}
 const precision = (n: number) => Number(fnum(n));
-const overlayPixel = (n: number) => 2 * Math.floor(Math.trunc(n) / 2);
-const changesPicture = (effect: Effect) => effect.enabled !== false && effectKind(effect.type) !== "audio";
+/** FFmpeg's overlay starts a layer on a whole chroma sample. */
+export const overlayPixel = (n: number) => 2 * Math.floor(Math.trunc(n) / 2);
+/** The matrices a table can bring to Rec. 709, by ffprobe's names. Two of them are the same numbers. */
+const MATRICES: Record<string, SampleColor["matrix"]> = { bt709: "bt709", bt2020nc: "bt2020nc", smpte170m: "smpte170m", bt470bg: "smpte170m" };
+/** Whether a clip's colors may come from a table: a recording's, in an ordinary video, where the engine has them. */
+const takesTable = (asset: MediaAsset, opts: NativePlanOptions) => nativeLooks() && asset.kind === "video" && !opts.outputHdr;
 
 /** Compute the segment and eased progress once for all properties, including the mask. */
 function sampler(keys: TransformKeyframe[]) {
@@ -85,19 +134,54 @@ function sampler(keys: TransformKeyframe[]) {
   };
 }
 
+/** A clip's mask on the canvas, as `maskCoverageExpr` works it out: "all" or "nothing" when the clip is seen whole or not at all. */
+function maskWindow({ shape, invert }: AnimatedMask, field: (key: Exclude<keyof ClipMask, "shape" | "invert">, fallback: number) => number,
+  W: number, H: number): LayerMask | "all" | "nothing" {
+  const within = (n: number, most: number) => Math.min(most, Math.max(0, n));
+  const soft = within(field("feather", 0), .5), outside = invert ? 1 : 0, empty = invert ? "all" : "nothing";
+  if (shape === "linear") {
+    const degrees = field("angle", 0), [c, s] = turn(degrees);
+    // How far the canvas reaches along the wipe, and how far its edge has come.
+    const reach = .5 * W * Math.abs(c) + .5 * H * Math.abs(s), feather = Math.max(1, soft * 2 * reach);
+    const edge = clamp(field("progress", 1)) * (2 * reach + feather) - reach - .5 * feather;
+    // Everything on one side of a line is a rectangle whose other sides are far away.
+    const far = 4 * reach + 4;
+    return [.5 * W + c * (edge - far), .5 * H + s * (edge - far), far, far, 0, degrees, feather, outside];
+  }
+  if (shape === "circle") {
+    const corner = .5 * Math.hypot(W, H), feather = Math.max(1, soft * corner), radius = within(field("radius", 1), 2);
+    const size = radius * (corner + feather) - .5 * feather;
+    return radius ? [W * field("centerX", .5), H * field("centerY", .5), size, size, size, 0, feather, outside] : empty;
+  }
+  const w = .5 * W * within(field("width", 1), 2), h = .5 * H * within(field("height", 1), 2);
+  return w && h ? [W * field("x", .5), H * field("y", .5), w, h, Math.min(w, h) * 2 * within(field("cornerRadius", 0), .5), 0,
+    Math.max(1, soft * Math.min(W, H)), outside] : empty;
+}
+
+/** Whether an opaque layer hides everything under it. */
+function covers(layer: NativeLayer, width: number, height: number) {
+  const { x, y, w, h, rotation = 0 } = layer;
+  if (layer.opacity !== 1 || layer.blend || layer.radius || layer.mask || rotation % 90) return false;
+  const aside = rotation % 180 ? (w - h) / 2 : 0; // A quarter turn swaps the sides, about the same middle.
+  return x + aside <= 0 && y - aside <= 0 && x + w - aside >= width && y + h + aside >= height;
+}
+
 /** Trim without moving what remains (animated crop, or a rectangular mask in canvas coordinates). */
 function intersect(layer: NativeLayer, left: number, top: number, right: number, bottom: number) {
   const x = Math.max(left, layer.x), y = Math.max(top, layer.y);
   const w = Math.min(right, layer.x + layer.w) - x, h = Math.min(bottom, layer.y + layer.h) - y;
   if (w <= 0 || h <= 0) { layer.opacity = 0; return; }
-  layer.sx += layer.sw * ((x - layer.x) / layer.w);
-  layer.sy += layer.sh * ((y - layer.y) / layer.h);
+  // A mirrored picture loses the opposite side of its source.
+  layer.sx += layer.sw * (Math.max(0, layer.flipX ? layer.x + layer.w - x - w : x - layer.x) / layer.w);
+  layer.sy += layer.sh * (Math.max(0, layer.flipY ? layer.y + layer.h - y - h : y - layer.y) / layer.h);
   layer.sw = Math.min(1 - layer.sx, layer.sw * (w / layer.w));
   layer.sh = Math.min(1 - layer.sy, layer.sh * (h / layer.h));
   Object.assign(layer, { x, y, w, h });
 }
 
-function layout(tf: AnimatedTransform, clip: MediaClip, source: ProbeResult, W: number, H: number, aspect?: FrameAspect) {
+/** Where a clip's picture goes, for any time in the clip. `stored` is how many quarter turns clockwise bring the file's picture upright. */
+function layout(tf: AnimatedTransform, clip: Partial<Pick<MediaClip, "keyframes">> & Pick<MediaClip | ColorClip, "mask" | "blendMode">, source: Pick<ProbeResult, "path" | "width" | "height" | "pixFmt">,
+  stored: number, W: number, H: number, aspect?: FrameAspect) {
   const base = tf.base;
   const keys = [...clip.keyframes ?? []].sort((a, b) => a.time - b.time);
   const poseAt = sampler(keys.filter(k => !k.mask || Object.keys(k.transform).length));
@@ -106,7 +190,7 @@ function layout(tf: AnimatedTransform, clip: MediaClip, source: ProbeResult, W: 
   const smooth = usesCanvasStage(tf);
   const { width, height } = source;
   // The reference crop rounds the width and origin down to whole chroma samples before scaling.
-  const [dx, dy] = /420/.test(source.pixFmt ?? "") ? [2, 2] : /422/.test(source.pixFmt ?? "") ? [2, 1] : [1, 1];
+  const format = source.pixFmt ?? "", [dx, dy] = /420/.test(format) ? [2, 2] : /422/.test(format) ? [2, 1] : [1, 1];
   const crop = (n: number, v: number, d: number) => d * Math.floor(n * precision(v) / d);
   const iw = animatedCrop ? width : crop(width, Math.max(.01, 1 - base.cropLeft - base.cropRight), dx);
   const ih = animatedCrop ? height : crop(height, Math.max(.01, 1 - base.cropTop - base.cropBottom), dy);
@@ -114,68 +198,129 @@ function layout(tf: AnimatedTransform, clip: MediaClip, source: ProbeResult, W: 
   const sx = animatedCrop ? 0 : Math.min(width - iw, crop(width, base.cropLeft, dx)) / width;
   const sy = animatedCrop ? 0 : Math.min(height - ih, crop(height, base.cropTop, dy)) / height;
   const working = smooth ? smoothWorkingSize(W, H, tf.maxScale, { width: iw, height: ih }) : { width: W, height: H, sRel: 1 };
-  const border = base.borderWidth ? Math.max(1, Math.round(base.borderWidth * H / 1080)) : 0;
+  // FFmpeg draws the border and the shadow of a moving clip on its working canvas, before it moves. A moving crop has neither.
+  const border = base.borderWidth && !animatedCrop ? Math.max(1, Math.round(base.borderWidth * working.height / 1080)) : 0;
   const stroke = colorToRgba(base.borderColor ?? "#ffffff");
-  const shadow = typeof base.shadow === "object" ? base.shadow : undefined;
+  const shadow = animatedCrop || !base.shadow ? undefined : typeof base.shadow === "object" ? base.shadow : {};
   const tint = colorToRgba(shadow?.color ?? "#000000", [0, 0, 0]);
+  const cast = shadow && { x: Math.round((shadow.offsetX ?? 0) * working.height / 1080), y: Math.round((shadow.offsetY ?? 10) * working.height / 1080),
+    blur: Math.max(.5, (shadow.blur ?? 18) * working.height / 1080) };
+  const rim = border + (cast ? even(Math.max(4, Math.ceil(cast.blur * 3 + Math.max(Math.abs(cast.x), Math.abs(cast.y)) + 4))) : 0);
   const fitted = fittedLayerSize(iw, ih, working.width, working.height, smooth ? working.sRel : base.scale, aspect);
-  return (at: number, opacity: number, moves: TransitionMotion[], time: number): NativeLayer => {
+  // FFmpeg mixes a blended layer in RGB, which has no chroma samples to start on.
+  const blend = nativeBlend(clip), firstPixel = blend ? Math.trunc : overlayPixel;
+  /** The layer, carried across the canvas by its transitions, and the frame FFmpeg draws it into. */
+  return (at: number, opacity: number, way: { x: number; y: number }): { layer: NativeLayer; frame: LayerFrame } => {
     const pose = poseAt(at);
     const value = (key: keyof TransformKeyframe["transform"]) =>
       pose(k => k.transform[key] ?? base[key], base[key]);
-    const scale = smooth ? Math.max(.001, value("scale")) / working.sRel : 1;
-    const w = fitted.w * scale * W / working.width, h = fitted.h * scale * H / working.height;
-    let x = (W - w) / 2 + (smooth ? value("x") : precision(base.x)) * W;
-    let y = (H - h) / 2 + (smooth ? value("y") : precision(base.y)) * H;
-    // FFmpeg perspective maps integer pixel indices, while both GPUs interpolate
-    // from pixel centers. Convert the half-texel difference through the zoom and
-    // the intermediate working size before translating to output coordinates.
-    if (smooth) {
-      x += (1 - scale) * .5 * W / working.width;
-      y += (1 - scale) * .5 * H / working.height;
+    const scale = smooth ? Math.max(.001, value("scale")) / working.sRel : 1, zoom = scale * W / working.width;
+    const w = fitted.w * zoom, h = fitted.h * zoom;
+    const degrees = smooth ? value("rotation") : precision(base.rotation), [c, s] = turn(degrees);
+    let middleX = W / 2, middleY = H / 2, frame: LayerFrame = { x: 0, y: 0, w: W, h: H };
+    if (smooth && !needsPerspectiveStage(tf)) {
+      // Only a mask or a moving crop. FFmpeg's pad starts the layer on a whole chroma sample.
+      middleX += 2 * Math.trunc((W - w) / 4 - rim / 2) + w / 2 + rim - W / 2;
+      middleY += 2 * Math.trunc((H - h) / 4 - rim / 2) + h / 2 + rim - H / 2;
+    } else if (smooth) {
+      // FFmpeg perspective maps integer pixel indices, while the GPUs interpolate
+      // from pixel centers. Convert the half-texel difference through the zoom, the turn and
+      // the intermediate working size before translating to output coordinates.
+      middleX += value("x") * W + .5 * (W / working.width - zoom * (c - s));
+      middleY += value("y") * H + .5 * (W / working.width - zoom * (c + s));
+    } else {
+      // The reference overlay snaps the first pixel of everything it draws to chroma pixels: the border and shadow too,
+      // and the box around a layer that was turned.
+      const place = (across: number, along: number, canvas: number, offset: number) => {
+        const size = (degrees ? Math.round(Math.abs(across * c) + Math.abs(along * s)) : across) + 2 * (rim - border);
+        return [firstPixel((canvas - size) / 2 + offset), size] as const;
+      };
+      const outerW = w + 2 * border, outerH = h + 2 * border;
+      const [x, across] = place(outerW, outerH, W, precision(base.x) * W + way.x), [y, along] = place(outerH, outerW, H, precision(base.y) * H + way.y);
+      frame = { x, y, w: across, h: along };
+      middleX = x + across / 2;
+      middleY = y + along / 2;
     }
-    for (const motion of moves) {
-      if (time < motion.start || time >= motion.end) continue;
-      const progress = eased("easeInOut", (time - motion.start) / (motion.end - motion.start));
-      if (motion.type === "dissolve" && motion.role === "in") opacity *= progress;
-      if (motion.type === "push") {
-        const distance = (motion.role === "in" ? 1 : 0) - progress;
-        if (motion.direction === "left" || motion.direction === "right") x += (motion.direction === "left" ? 1 : -1) * W * distance;
-        else y += (motion.direction === "up" ? 1 : -1) * H * distance;
-      }
+    // FFmpeg puts the picture inside a border on a whole chroma sample, so an odd border leaves it off center.
+    if (border % 2) {
+      middleX -= zoom * (c - s);
+      middleY -= zoom * (c + s);
     }
-    // A border sits outside the image. The reference overlay snaps the outer origin to chroma pixels.
-    const layer: NativeLayer = { path: source.path, time: 0,
-      x: smooth ? x : overlayPixel(x - border) + border, y: smooth ? y : overlayPixel(y - border) + border,
-      w, h, sx, sy, sw: iw / width, sh: ih / height, opacity, radius: 0, shadow: !!base.shadow };
+    const x = middleX - w / 2, y = middleY - h / 2;
+    const layer: NativeLayer = { path: source.path, time: 0, x, y, w, h, sx, sy, sw: iw / width, sh: ih / height,
+      ...(base.flipX && { flipX: true }), ...(base.flipY && { flipY: true }), ...(degrees % 360 && { rotation: degrees }),
+      opacity, radius: 0, shadow: !!shadow };
+    if (blend) layer.blend = blend;
     if (border) {
-      layer.border = border;
+      layer.border = border * zoom;
       layer.borderRGBA = [stroke.r / 255, stroke.g / 255, stroke.b / 255, stroke.alpha];
     }
-    if (shadow) layer.shadowStyle = [Math.round((shadow.offsetX ?? 0) * H / 1080), Math.round((shadow.offsetY ?? 10) * H / 1080),
-      Math.max(.5, (shadow.blur ?? 18) * H / 1080), (shadow.opacity ?? .45) * tint.alpha, tint.r / 255, tint.g / 255, tint.b / 255];
-    if (animatedCrop) intersect(layer, x + w * clamp(value("cropLeft")), y + h * clamp(value("cropTop")),
-      x + w * (1 - clamp(value("cropRight"))), y + h * (1 - clamp(value("cropBottom"))));
-    layer.radius = (base.cornerRadius ?? 0) * Math.min(layer.w, layer.h);
-    if (clip.mask) {
-      const mask = maskAt(at);
-      const field = (key: "x" | "y" | "width" | "height", fallback: number) => {
-        const def = clip.mask![key] ?? fallback;
-        return mask(k => k.mask?.[key] ?? def, def);
-      };
-      const cx = field("x", .5) * W, cy = field("y", .5) * H;
-      const rx = clamp(field("width", 1) / 2) * W, ry = clamp(field("height", 1) / 2) * H;
-      intersect(layer, cx - rx, cy - ry, cx + rx, cy + ry);
+    if (cast) {
+      // A shadow falls the same way however a still layer is turned. One that moves was drawn before, and turns with it.
+      const [dx, dy] = smooth ? [cast.x * c - cast.y * s, cast.x * s + cast.y * c] : [cast.x, cast.y];
+      layer.shadowStyle = [dx * zoom, dy * zoom, cast.blur * zoom, (shadow!.opacity ?? .45) * tint.alpha, tint.r / 255, tint.g / 255, tint.b / 255];
     }
-    return layer;
+    if (animatedCrop) {
+      intersect(layer, x + w * clamp(value("cropLeft")), y + h * clamp(value("cropTop")),
+        x + w * (1 - clamp(value("cropRight"))), y + h * (1 - clamp(value("cropBottom"))));
+      // What is left still turns about the middle of the whole picture.
+      const dx = layer.x + layer.w / 2 - middleX, dy = layer.y + layer.h / 2 - middleY;
+      layer.x += dx * c - dy * s - dx;
+      layer.y += dx * s + dy * c - dy;
+    }
+    layer.radius = (base.cornerRadius ?? 0) * Math.min(layer.w, layer.h);
+    if (tf.mask) {
+      const mask = maskAt(at), given: Partial<ClipMask> = clip.mask ?? {}, circle = tf.mask.shape === "circle";
+      const seen = maskWindow(tf.mask, (key, fallback) => {
+        const base = given[key] ?? (key === "radius" ? given.progress : undefined) ?? fallback;
+        return mask(k => k.mask?.[key] ?? (key === "radius" && circle ? k.mask?.progress : undefined) ?? base, base);
+      }, W, H);
+      if (seen === "nothing") layer.opacity = 0;
+      else if (seen !== "all") {
+        const [mx, my, mw, mh, corner, , feather, outside] = seen, sides = [mx - mw, my - mh, mx + mw, my + mh] as const;
+        // Between whole pixels a sharp window is an ordinary crop, which leaves an untouched recording untouched.
+        if (tf.mask.shape === "rect" && !corner && !outside && feather === 1 && !layer.radius && !layer.rotation && !rim &&
+            sides.every(side => Math.abs(side - Math.round(side)) < 1e-6)) intersect(layer, ...sides);
+        else layer.mask = seen;
+      }
+    }
+    if (smooth && (way.x || way.y)) {
+      // The finished canvas is carried, with the layer and its mask on it.
+      const dx = firstPixel(way.x), dy = firstPixel(way.y);
+      layer.x += dx;
+      layer.y += dy;
+      if (layer.mask) layer.mask = layer.mask.with(0, layer.mask[0] + dx).with(1, layer.mask[1] + dy) as LayerMask;
+      frame = { x: dx, y: dy, w: W, h: H };
+    }
+    if (stored) {
+      // The same picture, from a file that keeps it on its side or upside down.
+      const { sx, sy, sw, sh, flipX, flipY } = layer;
+      Object.assign(layer, stored === 1 ? { sx: sy, sy: 1 - sx - sw } : stored === 3 ? { sx: 1 - sy - sh, sy: sx } : { sx: 1 - sx - sw, sy: 1 - sy - sh });
+      layer.rotation = degrees + stored * 90;
+      if (stored !== 2) {
+        const aside = (layer.w - layer.h) / 2;
+        Object.assign(layer, { x: layer.x + aside, y: layer.y - aside, w: layer.h, h: layer.w, sw: sh, sh: sw });
+        delete layer.flipX;
+        delete layer.flipY;
+        if (flipY) layer.flipX = true;
+        if (flipX) layer.flipY = true;
+      }
+    }
+    return { layer, frame };
   };
 }
 
-async function picture(asset: MediaAsset, clip: MediaClip, opts: NativePlanOptions, from: number, duration: number, single: boolean) {
+/** A clip's blur effects in the pixels of its file, which can keep the picture on its side or upside down. */
+function storedParts(effects: readonly Effect[], { width, height }: ProbeResult, stored: number) {
+  return blurredParts(effects, width!, height!)?.map(([x, y, w, h, ...rest]): BlurredPart => stored === 1 ? [y, width! - x - w, h, w, ...rest]
+    : stored === 2 ? [width! - x - w, height! - y - h, w, h, ...rest] : stored === 3 ? [height! - y - h, x, h, w, ...rest] : [x, y, w, h, ...rest]);
+}
+
+async function picture(asset: MediaAsset, clip: MediaClip, trackEffects: readonly Effect[] | undefined, opts: NativePlanOptions, from: number, duration: number, single: boolean) {
   const still = isStillAsset(asset);
   let proxy;
   if (opts.pictureSource && !still && !(single && clip.freezeFrame)) {
-    const needed = proxyHeightForClip(clip, asset, opts.width, opts.height);
+    const needed = proxyHeightForClip(clip, asset, opts.width, opts.height, trackEffects);
     if (needed !== undefined) {
       proxy = await opts.pictureSource(asset, from, from + duration, needed);
       const less = previewCopyHeight(needed);
@@ -185,40 +330,65 @@ async function picture(asset: MediaAsset, clip: MediaClip, opts: NativePlanOptio
   }
   const file = proxy?.file ?? await resolveMediaFileAsync(opts.mediaRoot, asset, opts.signal);
   if (!file || !(still ? /\.(png|jpe?g|bmp)$/i : /\.(mov|mp4|m4v)$/i).test(file)) return;
-  const source = await probeMedia(file, { signal: opts.signal, imported: proxy ? undefined : asset })
+  let source = await probeMedia(file, { signal: opts.signal, imported: proxy ? undefined : asset })
     .catch(() => { opts.signal?.throwIfAborted(); return undefined; });
-  if (!source || !source.width || !source.height || source.videoStreamCount !== 1 || still !== source.isStillImage ||
-      (source.color?.hdr && (still || source.color.hdr !== opts.outputHdr)) || source.color?.log || source.displayMatrix || source.rotation) return;
+  if (!source || !source.width || !source.height || source.videoStreamCount !== 1 || still !== source.isStillImage) return;
+  const { hdr, log } = source.color ?? {};
+  let samples: SampleColor | undefined;
+  // A phone held upright keeps its pictures on their side, and asks for a turn when they are shown.
+  let stored: number | undefined = 0;
+  let times: PictureTimes | undefined;
   if (still) {
-    if (!await plainStill(file, opts.signal).catch(() => { opts.signal?.throwIfAborted(); return false; })) return;
+    if (hdr || log) return;
+    const needs = await stillNeeds(file, opts.signal).catch(() => { opts.signal?.throwIfAborted(); return undefined; });
+    if (!needs) return;
+    stored = needs.turns;
+    // The stream headers know nothing of the turn. Those of a recording do.
+    if (stored && stored % 2) source = { ...source, width: source.height, height: source.width };
   } else {
     // A 10-bit layer stays in the destination transfer. Never ask AVFoundation
     // to infer a tone map or to convert an unknown matrix.
-    const tenBit = !!source.color?.hdr;
-    const proRes = process.platform === "darwin" && source.videoCodec === "prores" &&
-      (source.videoCodecTag === "ap4h" || source.videoCodecTag === "ap4x");
+    const tenBit = source.pixFmt === "yuv420p10le", table = takesTable(asset, opts);
+    const proRes = source.videoCodec === "prores" && (source.videoCodecTag === "ap4h" || source.videoCodecTag === "ap4x");
     const stream = (source.raw as FfprobeOutput).streams?.find(s => s.codec_type === "video");
+    if (source.displayMatrix || source.rotation) stored = quarterTurns(stream?.side_data_list?.find(d => d.displaymatrix)?.displaymatrix);
     if (!stream || (stream.field_order && !["progressive", "unknown"].includes(stream.field_order)) ||
-        (stream.color_range && stream.color_range !== "tv") || source.repairYuvTags || (asset.hasAlpha && !source.hasAlpha)) return;
-    if (tenBit) {
-      if (stream.color_space !== "bt2020nc" || stream.color_primaries !== "bt2020" || source.videoCodec !== "hevc" ||
-          stream.color_transfer !== (opts.outputHdr === "hlg" ? "arib-std-b67" : "smpte2084")) return;
-    } else if ((stream.color_space && stream.color_space !== "bt709") ||
-        source.color?.primaries || source.color?.transfer || source.color?.gamut) return;
+        source.repairYuvTags || (asset.hasAlpha && !source.hasAlpha)) return;
+    const matrix = MATRICES[stream.color_space ?? "bt709"], full = stream.color_range === "pc", wide = matrix === "bt2020nc";
+    // Only a table brings samples of another range or matrix to ordinary video.
+    if (!matrix || (stream.color_range && !full && stream.color_range !== "tv") || (!table && (full || !(hdr ? wide : matrix === "bt709")))) return;
+    if (hdr) {
+      // A PQ picture's peak is in its file's own metadata, which no table knows.
+      if (hdr !== opts.outputHdr && !(table && hdr === "hlg" && asset.color?.hdr === "hlg")) return;
+      if (!wide || full || stream.color_primaries !== "bt2020" || source.videoCodec !== "hevc" || !tenBit ||
+          stream.color_transfer !== (hdr === "hlg" ? "arib-std-b67" : "smpte2084")) return;
+    } else if (!(table && asset.color?.log)) {
+      // FFmpeg draws the primaries and the curve an ordinary recording names as if they were Rec. 709's.
+      if (log || wide || source.color?.gamut || (!table && (source.color?.primaries || source.color?.transfer))) return;
+    }
     if (!proRes) {
-      if (source.hasAlpha || source.pixFmt !== (tenBit ? "yuv420p10le" : "yuv420p")) return;
+      if (source.hasAlpha || !(source.pixFmt === "yuv420p" || (table && source.pixFmt === "yuvj420p") || (tenBit && (hdr || table)))) return;
       if (source.videoCodec === "hevc") {
         if (!singleLayerHevc(hexDump(stream.extradata))) return;
-      } else if (source.videoCodec !== "h264") return;
+      } else if (tenBit || source.videoCodec !== "h264") return;
     }
-    // A step counts source pictures, so don't guess their timing across variable-rate recordings.
-    if (Math.abs(parseRate(stream.r_frame_rate) - source.fps) >= .001) return;
-    if (!storedAsShown(source) || sampleAspectRatio(source) !== 1 || source.videoStart === undefined || source.videoStart < 0 ||
+    if (table && (tenBit || full || matrix !== "bt709")) {
+      samples = { ...(matrix !== "bt709" && { matrix }), ...(full && { full }), ...(hdr && { primaries: "bt2020", transfer: "arib-std-b67" }) };
+    }
+    // A step counts source pictures. Where they come at no even rate, only their times say which one is on a frame. So do those
+    // of a copy that is even while its recording isn't.
+    const uneven = Math.abs(parseRate(stream.r_frame_rate) - source.fps) >= .001;
+    if (uneven || (!asset.previewClock && Math.abs(source.fps - (asset.fps ?? 0)) >= .001)) {
+      times = await pictureTimes(file, source);
+      if (uneven && !times) return "uneven frame rate";
+    }
+    if (sampleAspectRatio(source) !== 1 || source.videoStart === undefined || source.videoStart < 0 ||
         source.videoStartPts === undefined || !(source.fps > 0 && source.fps < 500) || !source.videoTimeBase ||
         Math.abs(source.videoStart - source.videoStartPts * parseRate(source.videoTimeBase)) > 1e-6) return;
   }
+  if (stored === undefined) return;
   const end = source.videoDuration && source.videoDuration > 0 ? (source.videoStart ?? 0) + source.videoDuration : Infinity;
-  return { source, offset: proxy?.start ?? 0, proxy: !!proxy, end };
+  return { source, stored, offset: proxy?.start ?? 0, proxy: !!proxy, end, samples, times };
 }
 
 // On a graded camera cut FFmpeg owns source timestamps, SDR grading and the
@@ -249,6 +419,9 @@ export function gradedCameraCut(project: Project, timeline: Timeline, range: { s
   return graded;
 }
 
+/** A picture over the whole canvas. */
+const canvasLayer = (path: string, w: number, h: number): NativeLayer => ({ path, time: 0, x: 0, y: 0, w, h, sx: 0, sy: 0, sw: 1, sh: 1, opacity: 1, radius: 0, shadow: false });
+
 /** Return nothing for the whole request when even one visible frame needs the reference compositor. */
 export async function nativePlan(project: Project, timeline: Timeline, opts: NativePlanOptions): Promise<NativeRequest | undefined> {
   const { fps, sampleRate } = project.settings;
@@ -262,51 +435,100 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
   if (width * height > 36_000_000) return fallback("canvas size");
   const aspect = roundedCanvasAspect(width, height, project.settings);
   const range = { start, end: start + count / fps };
-  const background = parseColor(timeline.background);
-  if (!background || background.alpha !== 1 || !["black", "0x000000"].includes(background.color)) return fallback("background");
-  if (hasVisibleCaptions(timeline, range, fps, sampleRate)) return fallback("captions");
+  const background = colorToRgba(timeline.background, [-1, -1, -1]), black = blackBackground(timeline.background);
+  if (!black && (background.r < 0 || background.alpha !== 1 || opts.outputHdr)) return fallback("background");
+  const captioned = hasVisibleCaptions(timeline, range, fps, sampleRate);
+  if (captioned) {
+    const reason = !opts.captions || opts.outputHdr ? "captions" : opts.captions.unsupported(timeline, range, fps, sampleRate);
+    if (reason) return fallback(reason);
+  }
   opts.signal?.throwIfAborted();
   const media = new Map(project.media.map(asset => [asset.id, asset]));
   const plan = opts.transitions ? { ...opts.transitions, timeline } : planTransitions(timeline, media, fps);
   const frames = Array.from({ length: count }, (): NativeLayer[] => []);
   const covered = new Uint8Array(count);
+  const tables: { layers: NativeLayer[]; make: () => Promise<string> }[] = [];
   let hasAvcSource = false;
+  /** Adds a clip's layers to a picture, as its transitions leave them. Returns why it can't. */
+  const show = (i: number, { layer, frame }: { layer: NativeLayer; frame: LayerFrame }, moves: TransitionMotion[], stored?: StoredPicture, dress?: (layer: NativeLayer) => void, solid = true) => {
+    const layers = moves.length ? inTransition(layer, frame, moves, i / fps, width, height, stored) : [layer];
+    if (!layers) return "transition";
+    for (const layer of layers.reverse()) {
+      if (layer.opacity <= 0) continue;
+      if (frames[i]!.length >= 64 || (layer.blur?.length ?? 0) > 32) return "layer limit";
+      frames[i]!.push(layer);
+      dress?.(layer);
+      if (solid && covers(layer, width, height)) covered[i] = 1;
+    }
+  };
+  /** Adds a color clip: a small picture, laid out like a photo as large as the canvas. Returns why it can't. */
+  const showColor = (clip: ColorClip, trackEffects: readonly Effect[] | undefined, moves: TransitionMotion[], p: Placement, first: number, last: number) => {
+    const { r, g, b, alpha } = colorToRgba(clip.color, [-1, -1, -1]), opacity = alpha * clip.opacity;
+    const tf = resolveTransform({ id: clip.id, transform: clip.transform, mask: clip.mask });
+    if (opts.outputHdr || r < 0 || trackEffects?.some(changesPicture)) return "generated layer";
+    if (clip.blendMode && clip.blendMode !== "normal" && !nativeBlend(clip)) return "blend mode";
+    // Its own transparency is there before the border and the shadow are drawn, not after.
+    if (opacity < 1 && (tf.base.borderWidth || tf.base.shadow)) return "alpha styling";
+    const draw = layout(tf, clip, { path: plainPicture(r, g, b), width, height, pixFmt: "yuva420p" }, 0, width, height);
+    if (!draw) return "empty crop";
+    const shift = Math.round(precision(p.pos) * fps), length = Math.round(precision(p.vis) * 1e6);
+    for (let i = Math.max(first, shift); i < last && Math.round((i - shift) / fps * 1e6) < length; i++) {
+      const reason = !covered[i] && show(i, draw(0, opacity, carried(moves, i / fps, width, height)), moves);
+      if (reason) return reason;
+    }
+  };
   // Walk top down, so a genuine opaque cover can spare an entire 4K decode underneath it.
   for (const track of plan.timeline.tracks.toReversed()) {
     if (track.kind !== "video" || track.hidden) continue;
+    // The glow over a join lies over everything drawn so far: this track's clips, and those under it.
+    const glows = new Map(track.clips.flatMap(clip => clip.enabled === false ? [] : motionsIn(plan.motions.get(clip.id), start, range.end)
+      .filter(m => m.role === "in" && (m.type === "light" || m.type === "burn"))
+      .map(m => [[m.type, fnum(m.start), fnum(m.end)].join(), m] as const)));
+    for (const m of [...glows.values()].reverse()) {
+      if (opts.outputHdr || !nativeMove(m)) return fallback("transition");
+      for (let i = Math.max(0, Math.ceil(m.start * fps)); i < count && i / fps <= m.end; i++) {
+        const layer = covered[i] ? undefined : glow(m, i / fps, width, height);
+        if (layer) frames[i]!.push(layer);
+      }
+    }
     for (const clip of pictureOrder(track.clips).toReversed()) {
       if (clip.enabled === false) continue;
       // A flash or imported overlay is drawn above the whole track. Its own
       // clip may be transparent, covered, or outside this half of the join.
-      const moves = (plan.motions.get(clip.id) ?? []).filter(m => m.end > start && m.start < range.end);
-      if (moves.some(m => m.type !== "dissolve" && m.type !== "push")) return fallback("transition");
+      const moves = motionsIn(plan.motions.get(clip.id), start, range.end);
+      if (!moves.every(nativeMove) || (opts.outputHdr && nativeMoves(moves))) return fallback("transition");
       const p = clipPlacement(clip, range, .5 / sampleRate);
       if (!p || !holdsFrame(p, fps)) continue;
       const bounds = overlayWindow(p);
       const first = Math.max(0, Math.ceil(Number(bounds.start) * fps)), last = Math.min(count, Math.ceil(Number(bounds.end) * fps));
       if (last <= first || !covered.subarray(first, last).includes(0)) continue;
       if (plan.layers.has(clip.id) && !moves.length) return fallback("transition layer");
-      if (clip.kind !== "media") return fallback("generated layer");
+      if (clip.kind === "color") {
+        const reason = showColor(clip, track.effects, moves, p, first, last);
+        if (reason) return fallback(reason);
+        continue;
+      }
+      if (clip.kind !== "media") continue;
       const asset = media.get(clip.mediaId);
       if (!asset) return fallback("missing asset");
       if (asset.kind === "audio" || clip.opacity === 0) continue;
       const still = isStillAsset(asset), held = still || !!clip.freezeFrame;
       if (!holdsFrame(p, fps, held)) continue;
       if (clip.reverse || clip.speedKeyframes?.length) return fallback("reverse or speed ramp");
-      if (clip.blendMode && clip.blendMode !== "normal") return fallback("blend mode");
-      const effect = clip.effects.find(changesPicture) ?? track.effects?.find(changesPicture);
-      if (effect) return fallback(effect.type === "spotBlur" ? "spotBlur" : "picture effect");
-      if ((asset.color?.hdr && asset.color.hdr !== opts.outputHdr) || asset.color?.log) return fallback("HDR or log");
+      const blend = nativeBlend(clip);
+      if (clip.blendMode && clip.blendMode !== "normal" && (!blend || opts.outputHdr)) return fallback("blend mode");
+      const all = [...clip.effects, ...track.effects ?? []], blurs = all.filter(effect => isBlur(effect.type) && changesPicture(effect));
+      if (blurs.length && (opts.outputHdr || !nativeLooks())) return fallback("blur effect");
+      const effects = all.filter(effect => !isBlur(effect.type)), effect = effects.find(changesPicture);
+      const table = takesTable(asset, opts);
+      const filters = effect || asset.color?.log ? table ? clipFilters(asset, effects, opts) : undefined : [];
+      if (!filters) return fallback(!effect ? "HDR or log" : "picture effect");
+      // The preview copy of an HDR recording is ordinary video already. One of a Log recording is as shot, as the file is.
+      const hdr = !!asset.color?.hdr && asset.color.hdr !== opts.outputHdr;
+      if (hdr && (opts.outputHdr || !(opts.pictureSource || (table && asset.color?.hdr === "hlg")))) return fallback("HDR or log");
       if (!still && !asset.fps) return fallback("unknown frame rate");
       const tf = resolveTransform(clip);
       const { base } = tf;
-      if (base.flipX || base.flipY || base.rotation || tf.rotation ||
-          (usesCanvasStage(tf) && (base.borderWidth || base.shadow)) ||
-          (tf.mask && (clip.mask?.shape !== "rect" || tf.mask.invert || tf.mask.feather !== 0 || tf.mask.cornerRadius !== 0 ||
-            base.cornerRadius || base.shadow))) return fallback("transform or mask");
-      // A push moves the cropped canvas after an animated transform. Moving the underlying
-      // image instead would reveal pixels that were clipped out of the shot.
-      if (usesCanvasStage(tf) && moves.some(m => m.type === "push")) return fallback("transition");
       const rate = asset.fps ?? fps;
       const t = still ? 0 : clip.sourceIn + (held ? 0 : p.local0 * clip.speed);
       const hold = !single && !held && asset.kind === "graphic" && p.vis >= 4 / fps - 1e-8 &&
@@ -318,14 +540,20 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
         : clock ? clock.start / rate : t;
       let from = sourceAt(asset.previewClock?.videoStart ?? 0);
       const duration = held || hold ? Math.max(.5, 4 / rate) : clock ? (clock.end + 1 - clock.start) / rate : p.vis * clip.speed;
-      let input = await picture(asset, clip, opts, from, duration, single);
+      let input = await picture(asset, clip, track.effects, opts, from, duration, single);
       // A preview copy can end early. Its missing pictures say nothing about the original.
       const through = single || held || hold ? from : Math.min(clip.sourceOut, t + p.vis * clip.speed);
-      if (input?.proxy && (from - input.offset >= input.end || through - input.offset > input.end + 1e-6)) {
-        input = await picture(asset, clip, { ...opts, pictureSource: undefined }, from, duration, single);
+      if (typeof input === "object" && input.proxy && (from - input.offset >= input.end || through - input.offset > input.end + 1e-6)) {
+        input = await picture(asset, clip, track.effects, { ...opts, pictureSource: undefined }, from, duration, single);
       }
-      if (!input) return fallback("source unavailable or unsupported");
-      const { source, offset } = input;
+      if (typeof input !== "object") return fallback(input ?? (hdr ? "HDR or log" : "source unavailable or unsupported"));
+      const { source, stored, offset, samples, times } = input;
+      if (times && (asset.kind !== "video" || clock || hold || (!single && !held && !fillsFrames(clip, asset, fps)))) return fallback("uneven frame rate");
+      if ((filters.length || samples) && source.hasAlpha) return fallback("picture effect");
+      const colored = filters.length || samples ? { layers: [] as NativeLayer[], make: () => clipLook(filters, samples ?? {}, { ...opts, asset, effects }) } : undefined;
+      if (colored) tables.push(colored);
+      const blur = blurs.length ? storedParts(blurs, source, stored) : undefined;
+      if (blurs.length && !blur) return fallback("blur effect");
       // An edit can outlast the file's picture track. A read starting past EOF
       // contributes no layer, including when it would have covered the canvas.
       if (from - offset >= input.end) {
@@ -333,17 +561,20 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
             Math.abs(input.end * source.fps - source.videoFrameCount) <= .001 && from - offset > input.end + 1e-6) continue;
         return fallback("source ends during playback");
       }
-      if (!clock && !held && !hold && source.videoCodec === "h264" && source.width === width && source.height === height)
+      if (!colored && !blur && !stored && !times && !clock && !held && !hold && source.videoCodec === "h264" && source.width === width && source.height === height)
         hasAvcSource = true;
       // A translucent logo casts its own silhouette, not a rounded-rectangle shadow.
       if (source.hasAlpha && (base.shadow || (base.borderWidth && base.cornerRadius))) return fallback("alpha styling");
-      const origin = source.videoStart ?? 0;
-      if (origin) {
-        if (t < origin || offset || clock) return fallback("source start");
-        from = sourceAt(origin);
+      const origin = source.videoStart ?? 0, opening = times ? asset.previewClock?.videoStart ?? offset + origin : origin;
+      if (opening) {
+        if (t < opening || (offset && !times) || clock) return fallback("source start");
+        from = sourceAt(opening);
       }
-      const draw = layout(tf, clip, source, width, height, aspect);
+      // FFmpeg brings a photo into the video's colors before it crops it, with a color for every pixel.
+      const draw = layout(tf, clip, still ? { ...source, pixFmt: "yuv444p" } : source, stored, width, height, aspect);
       if (!draw) return fallback("empty crop");
+      const [across, along] = stored % 2 ? [source.height, source.width] : [source.width, source.height];
+      const pixels: StoredPicture = { width: across!, height: along!, paired: !still && source.videoCodec !== "prores", seeThrough: !!source.hasAlpha };
       const tick = parseRate(source.videoTimeBase);
       const seek = still ? 0 : Math.round(precision(Math.max(0, from - offset)) / tick) * tick;
       // A generated animation can end just before the edit. An ordinary
@@ -364,17 +595,25 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
       // A recorded hold represents the same pictures as normal decoding through
       // the last visible tick. Only stills and explicit freezes round their duration.
       const end = held ? Math.min(last, shift + Math.round(precision(p.vis) * fps)) : last;
+      const canvasStage = usesCanvasStage(tf), shown = times && shownPictures(times, clip, asset, p, {
+        fps, last, from, fileFrom: Math.max(0, from - offset), opening, single, localStart: videoClockStart(clip, p.local0, effects),
+        canvasStart: canvasStage ? shift : undefined, frozenAt: held ? shift : undefined, merged: !canvasStage && !!(base.cornerRadius || base.shadow),
+      });
+      if (times && !shown) return fallback("uneven frame rate");
       for (let i = first; i < end; i++) {
         if (covered[i]) continue;
-        const elapsed = Math.max(0, i - shift) / fps;
+        const elapsed = Math.max(0, Math.min(i, (shown?.end ?? Infinity) - 1) - shift) / fps;
         const local = looped ? Math.max(0, start + i / fps - clip.timelineIn) : p.local0 + elapsed;
-        let opacity = clip.opacity;
-        if (clip.videoFadeIn) opacity *= clamp(local / clip.videoFadeIn);
-        if (clip.videoFadeOut) opacity *= clamp((p.clipDur - local) / clip.videoFadeOut);
-        const layer = draw(local, opacity, moves, start + i / fps);
+        const number = shown?.pictures[i];
+        if (number === -1) continue;
+        let opacity = clip.opacity * (shown?.faded[i] ?? 1);
+        if (!shown && clip.videoFadeIn) opacity *= clamp(local / clip.videoFadeIn);
+        if (!shown && clip.videoFadeOut) opacity *= clamp((p.clipDur - local) / clip.videoFadeOut);
+        const drawn = draw(local, opacity, carried(moves, i / fps, width, height)), { layer } = drawn;
         if (layer.opacity <= 0) continue;
+        if (blur) layer.blur = blur;
         if (opts.outputHdr && (layer.border || layer.shadow)) return fallback("HDR styling");
-        if (source.color?.hdr) layer.tenBit = true;
+        if (source.pixFmt === "yuv420p10le" && (opts.outputHdr || process.platform === "darwin")) layer.tenBit = true;
         if (clock) {
           // fps rounds each source PTS to the nearest canvas tick, taking the last one that maps to this tick.
           // A fade runs in clip time before the placement shift. Undo both
@@ -392,6 +631,11 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
           // A read spanning EOF can need a final repeated picture for the fps filter.
           // Let that filter resolve its phase before starting any native work.
           if (layer.time >= input.end) return fallback("source ends during playback");
+        } else if (times) {
+          layer.time = times.ticks[number!]! / times.scale;
+          if (origin) layer.sourceStart = origin;
+          layer.seek = true;
+          layer.step = 0;
         } else if (!still) {
           layer.time = seek;
           if (origin) layer.sourceStart = origin;
@@ -411,15 +655,32 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
           }
           if (layer.step > 4096) return fallback("source step limit");
         }
-        if (frames[i]!.length >= 64) return fallback("layer limit");
-        frames[i]!.push(layer);
         // FFmpeg leaves out what a photo hides only while the photo is plain and stays put. Under one that moves, the
         // recording is still in the picture, and a check of it has the colors of both.
-        if (opts.check && still && coverScale(clip, p, track.effects) === undefined) continue;
-        if (!source.hasAlpha && layer.opacity === 1 && !layer.radius && layer.x <= 0 && layer.y <= 0 &&
-            layer.x + layer.w >= width && layer.y + layer.h >= height) covered[i] = 1;
+        const reason = show(i, drawn, moves, pixels, layer => colored?.layers.push(layer),
+          !source.hasAlpha && !(opts.check && still && coverScale(clip, p, track.effects) === undefined));
+        if (reason) return fallback(reason);
       }
     }
   }
-  return { width, height, fps, format, frames: frames.map(frame => frame.reverse()), hasAvcSource };
+  if (!black) {
+    const path = plainPicture(background.r, background.g, background.b);
+    for (const [i, layers] of frames.entries()) if (!covered[i]) layers.push(canvasLayer(path, width, height));
+  }
+  if (frames.some(layers => layers.length > 64)) return fallback("layer limit");
+  for (const frame of frames) frame.reverse();
+  // Chrome's pictures and FFmpeg's tables come last, once nothing else can send the section to FFmpeg.
+  const [over] = await Promise.all([
+    captioned ? opts.captions!.layers(project, timeline, range, { width, height, count, singleFrame: single, signal: opts.signal }) : [],
+    ...tables.map(async ({ layers, make }) => {
+      const look = layers.length ? await make() : undefined;
+      for (const layer of layers) layer.look = look;
+    }),
+  ]);
+  opts.signal?.throwIfAborted();
+  if (!over) return fallback("caption blur");
+  for (const [i, layers] of over.entries()) {
+    if (frames[i]!.push(...layers) > 64) return fallback("layer limit");
+  }
+  return { width, height, fps, format, frames, hasAvcSource };
 }

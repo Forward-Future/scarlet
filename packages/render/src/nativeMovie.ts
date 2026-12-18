@@ -1,12 +1,14 @@
-import { mkdir, readFile, rename } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { mkdir } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import type { Project, Timeline, TimeRange } from "@scarlet/timeline";
+import { writeAvcMovie } from "./avcMovie.js";
+import type { VideoEncoder } from "./encoder.js";
 import { fnum, logReason, logRender, runFfmpeg, settsClock } from "./exec.js";
-import { nativeFrameBinary, renderFramePlan, UnsupportedPicture } from "./nativeFrames.js";
+import { CaptionPictures } from "./nativeCaptions.js";
+import { nativeFrameBinary, renderFramePlan, UnsupportedPicture, type OutputPlan } from "./nativeFrames.js";
 import { nativePlan, type NativeRequest } from "./nativePlan.js";
 import type { RenderOptions, RenderResult } from "./render.js";
 import type { SegmentInfo } from "./segmentKey.js";
-import { withTempDir } from "./segmentUtils.js";
 
 type Selection = Pick<RenderOptions, "engine" | "softwareDecode" | "hwaccel" | "hdrPreview" | "best" | "videoEncoder" | "smartCopy">;
 
@@ -107,42 +109,27 @@ export function movieClock(fps: number) {
 
 // Only one hardware session owns the stream. Finish each separate MP4 on
 // its own clock and keep the shared iterator open until the final part drains.
-async function* takeFrames(stream: AsyncIterator<Buffer>, count: number, progress?: () => void) {
+async function* takeFrames(stream: AsyncIterator<Buffer>, count: number) {
   for (let i = 0; i < count; i++) {
     const packet = await stream.next();
     if (packet.done) throw new UnsupportedPicture();
     yield packet.value;
-    progress?.();
   }
 }
 
-// Keep the hardware stream flowing through one copy muxer. Segment numbers
-// come from the same frame boundaries as the forced IDRs. The cache owner
-// publishes the staged files only after the whole session succeeds.
-async function muxCacheParts(pieces: NonNullable<RenderOptions["splits"]>, ends: number[],
-  clock: ReturnType<typeof movieClock>, encode: string[], frames: AsyncIterable<Buffer>, opts: RenderOptions) {
-  const folder = dirname(resolve(pieces[0]!.output));
-  await mkdir(folder, { recursive: true });
-  await withTempDir(folder, ".native-run-", async dir => {
-    const list = join(dir, "cuts.csv");
-    const pattern = join(dir.replaceAll("%", "%%"), "%d.mp4");
-    await runFfmpeg([...encode, "-segment_list", list, "-segment_list_type", "csv", pattern],
-      { ffmpegPath: opts.ffmpegPath, signal: opts.signal, frames });
-    // A muxer can postpone a split until a later keyframe. Verify both
-    // edges of every file against the plan before handing any of them off.
-    const rows = (await readFile(list, "utf8")).trim().split(/\r?\n/);
-    const matches = (t: string | undefined, n: number) =>
-      !!t && Math.abs(Number(t) - n * clock.ticks / clock.scale) < .00001;
-    if (rows.length !== pieces.length || rows.some((row, i) => {
-      const [name, start, end] = row.split(",");
-      return name !== i + ".mp4" || !matches(start, ends[i - 1] ?? 0) || !matches(end, ends[i]!);
-    })) throw new UnsupportedPicture();
-    for (const [i, part] of pieces.entries()) {
-      opts.signal?.throwIfAborted();
-      await rename(join(dir, i + ".mp4"), part.output);
-    }
-  });
+/**
+ * NVIDIA's encoder with the settings FFmpeg would give it, so a section joins with those FFmpeg makes. Tuned for quality
+ * it sends pictures out of order. Another maker's encoder in the helper would get its settings here too.
+ */
+function nvidiaEncoder({ name, args }: VideoEncoder) {
+  const value = (option: string) => args[args.indexOf(option) + 1];
+  const preset = Number(/^p([1-7])$/.exec(value("-preset") ?? "")?.[1]), quality = Number(value("-cq")), tune = value("-tune");
+  if (name !== "h264_nvenc" || !preset || !(quality > 0) || (tune !== "ll" && tune !== "hq")) return;
+  return { encoder: "nvidia" as const, preset, quality, lowLatency: tune === "ll", reorder: tune === "hq" };
 }
+
+/** Pictures FFmpeg starts decoding NVIDIA's reordered ones ahead of the first it shows, from its presets' three B pictures. */
+const REORDER_LEAD = 3;
 
 // The direct encoder emits frames in display order. Calibrate the standard
 // 4K quality target against a lossless edit at a comparable delivery size.
@@ -158,6 +145,7 @@ export async function nativeMovie(project: Project, timeline: Timeline, range: T
   const fps = project.settings.fps;
   const count = Math.round((range.end - range.start) * fps);
   const started = performance.now();
+  const captions = new CaptionPictures(opts);
   try {
     const pieces = opts.splits?.length ? opts.splits : [{ output, range }];
     const uhd = nativeUhdDelivery(size, opts);
@@ -176,9 +164,10 @@ export async function nativeMovie(project: Project, timeline: Timeline, range: T
       for (let i = 0; i < count; ++i) frames.push([]);
     } else for (const window of batch ? pieces.map(p => p.range) : [opts.playbackSection ?? range]) {
       const plan = await nativePlan(project, timeline, {
-        ...size, format: "bgra", outputHdr: opts.videoEncoder.nativeHdr?.transfer, mediaRoot: opts.mediaRoot, start: window.start,
+        ...size, format: "bgra", outputHdr: opts.videoEncoder.nativeHdr?.transfer, mediaRoot: opts.mediaRoot, lutRoots: opts.lutRoots,
+        ffmpegPath: opts.ffmpegPath, start: window.start,
         count: frame(window.end) - frame(window.start), singleFrame: false,
-        transitions: opts.transitions, signal: opts.signal,
+        transitions: opts.transitions, captions, signal: opts.signal,
         pictureSource: opts.quality === "delivery" || opts.exportHeight !== undefined ? undefined : opts.pictureSource,
       });
       if (!plan) return;
@@ -194,33 +183,25 @@ export async function nativeMovie(project: Project, timeline: Timeline, range: T
     const q = encoder.args.indexOf("-q:v");
     const preview = opts.quality !== "delivery";
     const standardUhd = uhd && q >= 0 && Number(encoder.args[q + 1]) === 72;
-    const avc = process.platform === "darwin" && encoder.name === "h264_videotoolbox" && q >= 0
-      ? { ...movieClock(fps), quality: avcQuality(Number(encoder.args[q + 1]), uhd),
+    const direct = process.platform === "darwin" && encoder.name === "h264_videotoolbox" && q >= 0
+      ? { quality: avcQuality(Number(encoder.args[q + 1]), uhd),
           planar: standardUhd || undefined,
-          copy: standardUhd && hasAvcSource && opts.smartCopy !== false || undefined,
-          interval: preview ? Math.max(1, Math.round(fps / 2)) : 250, boundaries: batch ? ends.slice(0, -1) : undefined }
-      : undefined;
+          copy: standardUhd && hasAvcSource && opts.smartCopy !== false || undefined }
+      : nvidiaEncoder(encoder);
+    const avc: OutputPlan["avc"] = direct && { ...movieClock(fps), ...direct,
+      interval: preview ? Math.max(1, Math.round(fps / 2)) : 250, boundaries: batch ? ends.slice(0, -1) : undefined };
     if (!avc && encoder.name === "h264_videotoolbox") return;
     const hdr = encoder.nativeHdr;
     const hevc = hdr ? { ...movieClock(fps), transfer: hdr.transfer, bitrate: hdr.bitrate,
       interval: Math.max(1, Math.round(fps * (preview ? .5 : 2))) } : undefined;
-    const clock = avc ?? hevc;
-    const prescale = clock ? await settsClock(opts.ffmpegPath, opts.signal) : "";
+    const prescale = hevc ? await settsClock(opts.ffmpegPath, opts.signal) : "";
     if (prescale === undefined) return;
-    // Hardware returns one complete, in-order access unit per picture. The
-    // elementary stream carries no container clock, so stamp it on remux.
-    // The segment muxer resets each clock through microseconds. Keep the
-    // individual MP4 writers when that conversion could lose a clock tick.
-    const continuous = batch && opts.cacheIntermediate && avc && avc.scale <= 1_000_000 &&
-      pieces.every(part => dirname(resolve(part.output)) === dirname(resolve(output)));
-    const encode = clock ? [
-      "-y", "-f", hevc ? "hevc" : "h264", "-framerate", fnum(fps), "-i", "pipe:0", "-an", "-c:v", "copy",
-      ...(hdr ? ["-tag:v", "hvc1"] : []),
-      "-bsf:v", (hdr ? hdr.metadata + "," : "") + "setts=ts=N*" + clock.ticks + ":duration=" + clock.ticks + ":time_base=1/" + clock.scale + prescale,
-      ...(continuous ? ["-f", "segment", "-segment_format", "mp4",
-        "-segment_format_options", "video_track_timescale=" + clock.scale,
-        "-segment_frames", ends.slice(0, -1).join(","), "-reset_timestamps", "1"]
-        : ["-video_track_timescale", String(clock.scale)]),
+    // Hardware returns one complete access unit per picture. The elementary
+    // stream carries no container clock, so stamp HEVC on remux.
+    const encode = avc ? [] : hevc && hdr ? [
+      "-y", "-f", "hevc", "-framerate", fnum(fps), "-i", "pipe:0", "-an", "-c:v", "copy", "-tag:v", "hvc1",
+      "-bsf:v", hdr.metadata + ",setts=ts=N*" + hevc.ticks + ":duration=" + hevc.ticks + ":time_base=1/" + hevc.scale + prescale,
+      "-video_track_timescale", String(hevc.scale),
       ...(opts.cacheIntermediate ? [] : ["-movflags", "+faststart"]),
     ] : [
       "-y", "-f", "rawvideo", "-pix_fmt", "nv12", "-video_size", size.width + "x" + size.height,
@@ -232,31 +213,31 @@ export async function nativeMovie(project: Project, timeline: Timeline, range: T
     ] };
     const pictures = { ...size, fps, format: "bgra" as const, frames,
       planarInput: gradedPicture ? true as const : undefined,
-      packing: hevc ? "p010" as const : "nv12" as const, avc, hevc, indexedSeek: opts.playbackSection ? true : undefined };
+      packing: hevc ? "p010" as const : "nv12" as const, avc, hevc, indexedSeek: opts.playbackSection ? true : undefined,
+      editorWaiting: opts.editorWaiting };
     // VideoToolbox inserts a verified IDR with headers at every delivery
     // boundary. Preview splits retain their original, independent encoders.
     let copied = 0;
     const onCopied = (n: number) => { copied += n; };
     const shared = batch ? renderFramePlan(binary, pictures, opts.signal, onCopied) : undefined;
     let sent = 0;
-    const progress = () => { if (++sent % 15 === 0) opts.onProgress?.(sent / count); };
+    const counted = async function* (packets: AsyncIterable<Buffer>) {
+      for await (const packet of packets) {
+        yield packet;
+        if (++sent % 15 === 0) opts.onProgress?.(sent / count);
+      }
+    };
     try {
-      if (continuous && shared && avc) {
-        await muxCacheParts(pieces, ends, avc, encode, takeFrames(shared, count, progress), opts);
-      } else for (const [i, part] of pieces.entries()) {
+      for (const [i, part] of pieces.entries()) {
         const first = ends[i - 1] ?? 0, last = ends[i]!;
         await mkdir(dirname(resolve(part.output)), { recursive: true });
         const live = preview && avc && !opts.splits?.length ? opts.playbackMux : undefined;
         const input = shared
-          ? takeFrames(shared, last - first, progress)
-          : renderFramePlan(binary, { ...pictures, frames: frames.slice(first, last), parallelFirstFrame: live ? true : undefined }, opts.signal, onCopied, inputPicture);
-        if (live) {
-          const inputEnd = encode.indexOf("pipe:0") + 1;
-          await runFfmpeg(["-probesize", "32", "-analyzeduration", "1", ...encode, part.output,
-            ...encode.slice(inputEnd), "-movflags", "+empty_moov+default_base_moof+frag_keyframe+skip_trailer",
-            "-frag_duration", "100000", "-flush_packets", "1", "-f", "mp4", "pipe:1"], {
-            ffmpegPath: opts.ffmpegPath, signal: opts.signal, frames: input, onMedia: live.receive,
-          });
+          ? takeFrames(shared, last - first)
+          : renderFramePlan(binary, { ...pictures, frames: frames.slice(first, last) }, opts.signal, onCopied, inputPicture);
+        if (avc) {
+          await writeAvcMovie(part.output, counted(input), { ...size, scale: avc.scale, ticks: avc.ticks, count: last - first,
+            first: shared ? first : 0, lead: avc.reorder ? REORDER_LEAD : undefined, live: live?.receive });
           continue;
         }
         await runFfmpeg([...encode, part.output], {
@@ -272,15 +253,17 @@ export async function nativeMovie(project: Project, timeline: Timeline, range: T
     if (copied) opts.onCopiedFrames?.(copied);
     opts.onProgress?.(1);
     return { output, range, duration: count / fps, ...size, fps, encoder: opts.videoEncoder.name,
-      warnings: [], args: [...encode, pieces[0]!.output], elapsedMs: performance.now() - started };
+      warnings: captions.warnings, args: avc ? [] : [...encode, pieces[0]!.output], elapsedMs: performance.now() - started };
   } catch (error) {
     opts.playbackMux?.cancel();
     opts.signal?.throwIfAborted();
     if (!(error instanceof UnsupportedPicture)) {
       logRender(() => "[render] Retrying the picture with FFmpeg: " + logReason(error), "native-composition");
     }
-    // runFfmpeg has drained the failed writer. The reference path overwrites its
+    // The failed writer has closed its file. The reference path overwrites its
     // private staging file before anything can be published to the cache.
     return;
+  } finally {
+    await captions.close();
   }
 }

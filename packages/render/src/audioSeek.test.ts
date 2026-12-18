@@ -59,7 +59,7 @@ it("keeps one unchanged picture and sound read from zero on accurate same-rate A
     const graph = await buildFilterGraph(project, timeline, { start: 0, end: 1 }, { mediaRoot: dir });
     try {
       expect(graph.inputs).toEqual([file]);
-      expect(graph.args.slice(0, 2)).toEqual(["-t", "1"]);
+      expect(graph.args.slice(0, 4)).toEqual(["-reinit_filter:v", "0", "-t", "1"]);
       expect(graph.graph).toContain("[0:a]aresample=first_pts=0,atrim=start=0:duration=1,asetpts=PTS-STARTPTS");
       graphs.push(graph.graph);
     } finally { await graph.cleanup(); }

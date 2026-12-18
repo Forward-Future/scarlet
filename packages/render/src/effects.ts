@@ -9,6 +9,7 @@ export { escapeFilterPath } from "./filterPath.js";
 import { fileInDirectory } from "./assetPath.js";
 import type { Effect } from "@scarlet/timeline";
 import { fnum } from "./exec.js";
+import { colorBalanceFilter } from "./colorBalance.js";
 import { gradeFilter, type GradeClock } from "./grade.js";
 import { voiceModelFile } from "./voiceModel.js";
 import { logConversionFromParams, logLutFile, type LogConversion } from "./logConversion.js";
@@ -94,6 +95,17 @@ export function hasRevisedSound(effects: readonly Effect[] | undefined): boolean
   ));
 }
 
+/**
+ * Whether any enabled effect shifts colours and keeps their lightness: warmth, tint or a colour balance. In sections
+ * cached before `colorBalanceFilter`, FFmpeg's own filter had turned deep and bright colours grey. Cache keys say so,
+ * which sets those sections apart.
+ */
+export function hasColorBalance(effects: readonly Effect[] | undefined): boolean {
+  return (effects ?? []).some(({ enabled, type, params }) => enabled !== false && (
+    type === "colorBalance" ? params?.preserveLightness !== false && params?.pl !== false :
+      (type === "whiteBalance" || type === "color") && [params?.warmth, params?.temperature, params?.tint].some(v => num(v, 0) !== 0)));
+}
+
 /** Picture effects measured in the pixels of the picture they are given: a blur's reach, a block's size, a grain's dot. */
 const PIXEL_SIZED = new Set(["blur", "spotBlur", "pixelate", "sharpen", "grain", "videoDenoise"]);
 
@@ -111,6 +123,11 @@ export function hasPixelSizedEffect(effects: readonly Effect[] | undefined): boo
  * sharpening, a vignette or a flip works the same on an HDR picture.
  */
 const SDR_GRADES = new Set(["brightness", "contrast", "saturation", "exposure", "whiteBalance", "shadowsHighlights", "colorBalance", "color", "grade", "lut"]);
+
+/** Whether an effect changes a pixel by its own colour alone, unless a grade is limited to a part of the picture. */
+export function isTonal(type: string): boolean {
+  return SDR_GRADES.has(type);
+}
 
 /** Whether any enabled effect is a grade or a look made for SDR pictures (`SDR_GRADES`). */
 export function hasSdrGrade(effects: readonly Effect[] | undefined): boolean {
@@ -298,6 +315,38 @@ function buildRegionCensor(
   ].join(";");
 }
 
+/** Part of a picture to blur or cut into blocks: its place and size in whole pixels, how far it is blurred across and down, how much further its
+ * colours are, how often, how much of the result to use, the part's corner radius, and the size of the blocks instead of a blur. */
+export type BlurredPart = [x: number, y: number, w: number, h: number, across: number, down: number, spread: number, passes: number,
+  amount: number, corner: number, block: number];
+
+/** Whether an effect is one of those `blurredParts` knows. */
+export const isBlur = (type: string) => type === "blur" || type === "spotBlur" || type === "pixelate";
+
+/** What the blur effects below do to an upright picture of this size, in order, for the GPU helper. Undefined when one has no valid region. */
+export function blurredParts(effects: readonly Effect[], width: number, height: number): BlurredPart[] | undefined {
+  const parts: BlurredPart[] = [], fraction = (n: number) => Number(fnum(n));
+  for (const { type, params } of effects) {
+    const p = params ?? {}, box = type === "blur" ? undefined : parseRegionBox(p);
+    if (type === "spotBlur" && !box) return;
+    // As `buildRegionCensor` crops it. Without a region it is the whole picture.
+    const [x, y] = box ? [box.left, box.top].map((at, i) => Math.trunc((i ? height : width) * fraction(at) / 2) * 2) : [0, 0];
+    const [w, h] = box ? [box.right - box.left, box.bottom - box.top].map((size, i) => {
+      const side = i ? height : width;
+      return Math.max(2, Math.min(side - (i ? y! : x!), Math.trunc(side * fraction(size) / 2) * 2));
+    }) : [width, height];
+    const corner = box ? clamp(pick(p, ["cornerRadius", "radius"], 0), 0, .5) * Math.min(w!, h!) : 0;
+    if (type === "pixelate" || p.mode === "pixelate" || p.mode === "mosaic") {
+      parts.push([x!, y!, w!, h!, 0, 0, 1, 0, 1, corner, Math.round(clamp(pick(p, ["blockSize", "size", "amount", "strength"], 16), 2, 128))]);
+    } else {
+      const sigma = box ? clamp(pick(p, ["sigma", "strength", "amount"], 20), .5, 256) : clamp(pick(p, ["sigma", "amount", "radius"], 5), .1, 1024);
+      // FFmpeg blurs a recording's colours as far in their own pixels, of which there are half as many.
+      parts.push([x!, y!, w!, h!, sigma, sigma, 2, box ? 2 : 1, 1, corner, 0]);
+    }
+  }
+  return parts;
+}
+
 // ---------------------------------------------------------------------------
 // Video
 // ---------------------------------------------------------------------------
@@ -404,7 +453,7 @@ function exposureFilter(exposure: number, black = 0): string | undefined {
   return `exposure=exposure=${fnum(e)}${Math.abs(b) >= 1e-4 ? `:black=${fnum(b)}` : ""}`;
 }
 
-function whiteBalanceFilters(warmth: number, tint: number, kelvin?: number): string[] {
+function whiteBalanceFilters(warmth: number, tint: number, kelvin: number | undefined, ctx: EffectContext): string[] {
   const out: string[] = [];
   if (kelvin !== undefined && Number.isFinite(kelvin)) {
     const k = clamp(kelvin, 1000, 40000);
@@ -418,18 +467,8 @@ function whiteBalanceFilters(warmth: number, tint: number, kelvin?: number): str
     const g = clamp(-t * 0.28, -1, 1);
     const b = clamp(-w * 0.28 + t * 0.14, -1, 1);
     const edge = 0.75;
-    out.push([
-      `colorbalance=rs=${fnum(r * edge)}`,
-      `gs=${fnum(g * edge)}`,
-      `bs=${fnum(b * edge)}`,
-      `rm=${fnum(r)}`,
-      `gm=${fnum(g)}`,
-      `bm=${fnum(b)}`,
-      `rh=${fnum(r * edge)}`,
-      `gh=${fnum(g * edge)}`,
-      `bh=${fnum(b * edge)}`,
-      "pl=true",
-    ].join(":"));
+    const ends = [r * edge, g * edge, b * edge] as const;
+    out.push(colorBalanceFilter({ shadows: ends, midtones: [r, g, b], highlights: ends }, ctx));
   }
   return out;
 }
@@ -464,11 +503,12 @@ registerStaticVideo("grade", gradeFilter);
 registerStaticVideo("exposure", (p) => exposureFilter(pick(p, ["exposure", "value", "amount"], 0), pick(p, ["black"], 0)));
 
 /** whiteBalance { warmth | temperature (-1..1), tint (-1..1), kelvin (1000..40000, 6500 neutral) } */
-registerStaticVideo("whiteBalance", (p) => {
+registerStaticVideo("whiteBalance", (p, ctx) => {
   const filters = whiteBalanceFilters(
     pick(p, ["warmth", "temperature"], 0),
     pick(p, ["tint"], 0),
     p.kelvin !== undefined ? num(p.kelvin, 6500) : undefined,
+    ctx,
   );
   return filters.length ? filters : undefined;
 });
@@ -484,7 +524,7 @@ registerStaticVideo("shadowsHighlights", (p) =>
 );
 
 /** colorBalance { rs, gs, bs, rm, gm, bm, rh, gh, bh (-1..1) | shadows/midtones/highlights [r,g,b], preserveLightness } */
-registerStaticVideo("colorBalance", (p) => {
+registerStaticVideo("colorBalance", (p, ctx) => {
   const s = rgbTriple(p.shadows);
   const m = rgbTriple(p.midtones);
   const h = rgbTriple(p.highlights);
@@ -498,15 +538,17 @@ registerStaticVideo("colorBalance", (p) => {
   const gh = clamp(h ? h[1] : pick(p, ["gh"], 0), -1, 1);
   const bh = clamp(h ? h[2] : pick(p, ["bh"], 0), -1, 1);
   if ([rs, gs, bs, rm, gm, bm, rh, gh, bh].every(v => Math.abs(v) < 1e-4)) return undefined;
-  const pl = p.preserveLightness === false || p.pl === false ? "false" : "true";
-  return `colorbalance=rs=${fnum(rs)}:gs=${fnum(gs)}:bs=${fnum(bs)}:rm=${fnum(rm)}:gm=${fnum(gm)}:bm=${fnum(bm)}:rh=${fnum(rh)}:gh=${fnum(gh)}:bh=${fnum(bh)}:pl=${pl}`;
+  if (p.preserveLightness !== false && p.pl !== false) {
+    return colorBalanceFilter({ shadows: [rs, gs, bs], midtones: [rm, gm, bm], highlights: [rh, gh, bh] }, ctx);
+  }
+  return `colorbalance=rs=${fnum(rs)}:gs=${fnum(gs)}:bs=${fnum(bs)}:rm=${fnum(rm)}:gm=${fnum(gm)}:bm=${fnum(bm)}:rh=${fnum(rh)}:gh=${fnum(gh)}:bh=${fnum(bh)}`;
 });
 
 /**
  * color { brightness, contrast, saturation, gamma, exposure, black, warmth/temperature, kelvin, tint, shadows, highlights, blacks, whites }
  * Keeps the single `eq=...` pass when only eq parameters are given, and composes exposure, curves, eq, and white balance cleanly when extended grading params are present.
  */
-registerStaticVideo("color", (p) => {
+registerStaticVideo("color", (p, ctx) => {
   const hasExtended = ["exposure", "black", "warmth", "temperature", "kelvin", "tint", "shadows", "highlights", "blacks", "whites"]
     .some(k => p[k] !== undefined);
   const brightness = clamp(pick(p, ["brightness"], 0), -1, 1);
@@ -532,6 +574,7 @@ registerStaticVideo("color", (p) => {
     pick(p, ["warmth", "temperature"], 0),
     pick(p, ["tint"], 0),
     p.kelvin !== undefined ? num(p.kelvin, 6500) : undefined,
+    ctx,
   ));
   return filters.length ? filters : eq;
 });
@@ -558,9 +601,12 @@ registerStaticVideo("lut", (p, ctx) => {
   return `lut3d=file=${escapeFilterPath(abs)}${interp}`;
 });
 
-/** The filter that converts a Log picture to ordinary BT.709 colour (`logConversion.ts`). */
+/**
+ * What converts a Log picture to ordinary BT.709 colour (`logConversion.ts`). The table is applied in RGB. From there
+ * FFmpeg would go back to the camera's own matrix, often the wider BT.2020, in a video that says it is BT.709.
+ */
 export function logConversionFilters(conversion: LogConversion | undefined): string[] {
-  return conversion ? [`lut3d=file=${escapeFilterPath(logLutFile(conversion))}:interp=tetrahedral`] : [];
+  return conversion ? [`lut3d=file=${escapeFilterPath(logLutFile(conversion))}:interp=tetrahedral`, "setparams=colorspace=bt709"] : [];
 }
 
 /**

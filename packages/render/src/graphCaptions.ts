@@ -56,11 +56,13 @@ export interface CaptionDrawOptions extends CaptionRange {
   tmp: string;
   fontOpts: FontOptions;
   warn: (message: string) => void;
+  /** How FFmpeg is told a colour. */
+  ink?: (color: string) => string;
 }
 
 /** Write wrapped caption text files and build the FFmpeg `drawtext` filter list. */
 export async function buildCaptionDrawtexts(opts: CaptionDrawOptions): Promise<string[]> {
-  const { settings, width: W, height: H, tmp, fontOpts, warn } = opts;
+  const { settings, width: W, height: H, tmp, fontOpts, warn, ink = ffColor } = opts;
   let captionN = 0;
   const drawtexts: string[] = [];
   for (const { clip, placement: p, style, text, wide } of captionCues(opts)) {
@@ -87,12 +89,12 @@ export async function buildCaptionDrawtexts(opts: CaptionDrawOptions): Promise<s
       warn(`no font file found for "${style.fontFamily}"; relying on fontconfig`);
     }
     o.push(`textfile=${escapeFilterPath(textFile)}`, "expansion=none");
-    o.push(`fontsize=${fontsize}`, `fontcolor=${ffColor(style.color)}`, `line_spacing=${Math.round(fontsize * 0.2)}`);
+    o.push(`fontsize=${fontsize}`, `fontcolor=${ink(style.color)}`, `line_spacing=${Math.round(fontsize * 0.2)}`);
     if (style.backgroundColor) {
-      o.push("box=1", `boxcolor=${ffColor(style.backgroundColor)}`, `boxborderw=${Math.round(fontsize * 0.25)}`);
+      o.push("box=1", `boxcolor=${ink(style.backgroundColor)}`, `boxborderw=${Math.round(fontsize * 0.25)}`);
     }
     if (outlinePx > 0) {
-      o.push(`borderw=${outlinePx}`, `bordercolor=${ffColor(style.outlineColor ?? "#000000")}`);
+      o.push(`borderw=${outlinePx}`, `bordercolor=${ink(style.outlineColor ?? "#000000")}`);
     }
     const margin = Math.round(((1 - style.maxWidth) / 2) * W);
     o.push(

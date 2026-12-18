@@ -6,7 +6,7 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import type { AudioStreamInfo, MediaAsset, MediaKind } from "@scarlet/timeline";
 import { LOCAL_MEDIA_INPUT, failureReason, logElapsed, logReason, logRender, resolveFfprobe, runCapture, runFfmpeg } from "./exec.js";
-import { pictureColorOf, type PictureColor } from "./hdr.js";
+import { pictureColorOf, storedColors, type PictureColor } from "./hdr.js";
 import { restoreGraphicFile } from "./graphicRestore.js";
 import { cameraColor } from "./cameraMeta.js";
 import { cudaDecodes, cudaFailedOn, formatFields } from "./cudaDecode.js";
@@ -115,7 +115,7 @@ interface FfprobeStream {
   bit_rate?: string;
   nb_frames?: string;
   disposition?: { attached_pic?: number };
-  side_data_list?: Array<{ side_data_type?: string; rotation?: number }>;
+  side_data_list?: Array<{ side_data_type?: string; rotation?: number; displaymatrix?: string }>;
   bits_per_raw_sample?: string;
   /** `-show_data`'s hex dump of the codec configuration. */
   extradata?: string;
@@ -244,7 +244,7 @@ export async function withDecoderFallback<D extends "cuda" | "videotoolbox", T>(
 
 // Import, proxy chunks and render inspection often probe the same MP4. Keep
 // bounded JSON strings so every caller still gets independent mutable metadata.
-const probeCache = new Map<string, { stamp: string; json: string; measured?: number; plainStill?: boolean; repairYuvTags?: boolean }>();
+const probeCache = new Map<string, { stamp: string; json: string; measured?: number; still?: StillNeeds; repairYuvTags?: boolean }>();
 const pendingProbes = new Map<string, { stamp: string; result: Promise<ProbeResult>; stop: AbortController; readers: number }>();
 
 /**
@@ -304,22 +304,35 @@ export function cachedMediaHeaders(file: string, info: BigIntStats): FfprobeOutp
   return cachedHeaders(probeCacheKey(resolveFfprobe(), file), probeFileStamp(info));
 }
 
+/** How many quarter turns clockwise a display matrix asks for, from ffprobe's print of one. Undefined for anything
+ * else it can ask for, such as a mirrored picture. */
+export function quarterTurns(matrix: string | undefined): number | undefined {
+  const rows = matrix?.trim().split("\n").map(row => row.split(":")[1]?.trim().split(/\s+/).map(Number));
+  const [a, b] = rows?.[0] ?? [], [c, d] = rows?.[1] ?? [], one = 65536;
+  const turns = [[one, 0], [0, one], [-one, 0], [0, -one]].findIndex(([x, y]) => a === x && b === y && c === -y! && d === x);
+  return turns < 0 ? undefined : turns;
+}
+
+/** What a photo asks for besides its pixels: quarter turns clockwise (undefined for a mirrored one). */
+export interface StillNeeds { turns: number | undefined }
+
 /** EXIF orientation is attached to a decoded photo, absent from stream headers.
- * Both native still readers draw stored pixels. Cache the check with those headers. */
-export async function plainStill(file: string, signal?: AbortSignal): Promise<boolean> {
+ * The native still readers draw stored pixels. Cache the check with those headers. */
+export async function stillNeeds(file: string, signal?: AbortSignal): Promise<StillNeeds | undefined> {
   const bin = resolveFfprobe();
   const stamp = probeFileStamp(await stat(file, { bigint: true }));
   const entry = probeCache.get(probeCacheKey(bin, file));
   signal?.throwIfAborted();
-  if (stamp && entry?.stamp === stamp && entry.plainStill !== undefined) return entry.plainStill;
+  if (stamp && entry?.stamp === stamp && entry.still) return entry.still;
   const { stdout } = await runCapture(bin, ["-v", "error", "-of", "json", "-select_streams", "v:0",
-    "-read_intervals", "%+#1", "-show_frames", "-show_entries", "frame=width:frame_side_data=side_data_type,rotation",
+    "-read_intervals", "%+#1", "-show_frames", "-show_entries", "frame=width:frame_side_data=side_data_type,rotation,displaymatrix",
     ...LOCAL_MEDIA_INPUT, file], { signal });
   const frame = JSON.parse(stdout.toString()).frames?.[0] as { width?: number; side_data_list?: FfprobeStream["side_data_list"] } | undefined;
-  const plain = !!frame?.width && !frame.side_data_list?.some(d => d.rotation !== undefined ||
-    /display.?matrix|icc profile|exif/i.test(d.side_data_type ?? ""));
-  if (stamp && entry?.stamp === stamp) entry.plainStill = plain;
-  return plain;
+  if (!frame?.width) return;
+  const turned = frame.side_data_list?.find(d => d.rotation !== undefined || /display.?matrix/i.test(d.side_data_type ?? ""));
+  const still = { turns: turned ? quarterTurns(turned.displaymatrix) : 0 };
+  if (stamp && entry?.stamp === stamp) entry.still = still;
+  return still;
 }
 
 /**
@@ -474,6 +487,10 @@ async function readProbe(file: string, bin: string, key: string, stamp?: string,
   if (video && !isStillImage && !color?.hdr && !color?.log && /\b(mov|mp4)\b/.test(formatName ?? "")) {
     const camera = await cachedCameraColor(file, stamp, signal);
     if (camera) color = { ...color, ...camera };
+  }
+  if (video && !isStillImage && !color?.hdr && !color?.log) {
+    const stored = storedColors(video);
+    if (stored.range || stored.matrix) color = { ...color, ...stored };
   }
   const videoStart = Number(video?.start_time) - Number(json.format?.start_time);
   const audioStart = Number(audio?.start_time) - Number(json.format?.start_time);
@@ -652,9 +669,9 @@ export function isMovingAsset(asset: Pick<MediaAsset, "kind" | "path">, file = a
 
 /**
  * How Scarlet reads a file's colour (`MediaAsset.color.read`): 2 reads the camera's own metadata as well as ffprobe's
- * tags, and 3 an HLG file's phone maker (`sdrLook`).
+ * tags, 3 an HLG file's phone maker (`sdrLook`), and 4 an ordinary file's range and matrix.
  */
-export const COLOR_READ = 3;
+export const COLOR_READ = 4;
 
 /** The media-asset fields the schema stores, taken from a probe. A moving picture always records its colour, `{}` for
  * ordinary SDR, so an asset without it is one imported before Scarlet read colour. */

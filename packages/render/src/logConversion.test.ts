@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CONVERTED_LOG_CURVES, createProject, timelineFromKeepRanges } from "@scarlet/timeline";
 import {
-  clipLogConversion, displaySignal, gamutToRec709, LOG_C3_TRANSPORT, LOG_CURVES, logConversionFromParams, logConversionOf, logInputFilters, logLutFile, logLutText,
+  clipLogConversion, convertLogPixel, displaySignal, gamutToRec709, LOG_C3_TRANSPORT, LOG_CURVES, logConversionFromParams, logConversionOf, logInputFilters, logLutFile, logLutText,
   setLogLutDirectory, type LogCurveId,
 } from "./logConversion.js";
 import { cameraColor, cameraXmlColor } from "./cameraMeta.js";
@@ -133,8 +133,8 @@ describe("a camera's own metadata", () => {
     const movie = join(dir, "C0001.MP4");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=gray:s=64x36:r=25:d=0.2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-y", movie]);
     const plain = await probeMedia(movie);
-    expect(plain.color).toBeUndefined();
-    expect(probeToAssetFields(plain).color).toEqual({ read: 3 });
+    expect(plain.color).toEqual({ matrix: "unknown" });
+    expect(probeToAssetFields(plain).color).toEqual({ matrix: "unknown", read: 4 });
 
     // The card's description beside the clip.
     await writeFile(join(dir, "C0001M01.XML"), xml);
@@ -150,7 +150,7 @@ describe("a camera's own metadata", () => {
     await writeFile(inside, Buffer.concat([await readFile(movie), box, body]));
     const probed = await probeMedia(inside);
     expect(probed.color).toMatchObject({ log: "S-Log3", gamut: "S-Gamut3.Cine" });
-    expect(probeToAssetFields(probed).color).toMatchObject({ log: "S-Log3", gamut: "S-Gamut3.Cine", read: 3 });
+    expect(probeToAssetFields(probed).color).toEqual({ log: "S-Log3", gamut: "S-Gamut3.Cine", read: 4 });
   });
 });
 
@@ -211,6 +211,26 @@ describe("Log footage in the edit", () => {
       expect(built.graph).toContain("logc3-awg3");
       expect(built.graph).not.toContain(LOG_C3_TRANSPORT);
     } finally { await built.cleanup(); }
+  }, 20_000);
+
+  it("comes out in the finished video's own matrix, whichever one the camera recorded in", async () => {
+    const signal = [155, 115, 85] as const, hex = signal.map(v => v.toString(16).padStart(2, "0")).join("");
+    const expected = convertLogPixel({ curve: "applelog", gamut: "rec2020" }, [signal[0] / 255, signal[1] / 255, signal[2] / 255]).map(v => v * 255);
+    for (const matrix of ["bt2020nc", "bt709"]) {
+      const file = join(dir, `${matrix}.mkv`);
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", `color=c=0x${hex}:s=160x96:r=10:d=1,format=gbrp`,
+        "-vf", `scale=out_color_matrix=${matrix.replace("nc", "")}:out_range=tv,format=yuv420p10le,setparams=range=tv:colorspace=${matrix}`, "-c:v", "ffv1", "-y", file]);
+      const project = createProject("Phone", { width: 160, height: 96, fps: 10 });
+      project.media.push({ id: "cam", name: "Camera", kind: "video", path: file, ...probeToAssetFields(await probeMedia(file)), color: { log: "Apple Log" } });
+      const built = await buildFilterGraph(project, timelineFromKeepRanges(project.id, "cam", [{ start: 0, end: 1 }]), { start: 0, end: .1 }, { mediaRoot: dir, pictureOnly: true });
+      try {
+        const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", ...built.args, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"]);
+        const [y, u, v] = [(stdout[160 * 48 + 80]! - 16) / 219, (stdout[160 * 96 + 80 * 24 + 40]! - 128) / 224, (stdout[160 * 120 + 80 * 24 + 40]! - 128) / 224];
+        // Read back as every player reads it: Rec. 709.
+        const shown = [y + 1.5748 * v, y - .1873 * u - .4681 * v, y + 1.8556 * u].map(n => n * 255);
+        for (const [i, value] of shown.entries()) expect(Math.abs(value - expected[i]!), `${matrix}, ${"rgb"[i]}: ${shown} for ${expected}`).toBeLessThan(2.5);
+      } finally { await built.cleanup(); }
+    }
   }, 20_000);
 
   it("is converted first, once, and set apart in the cache by how it is converted", async () => {

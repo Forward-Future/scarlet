@@ -16,7 +16,7 @@ import { logName, type PictureColor } from "./hdr.js";
 import { probeMedia, type ProbeResult } from "./probe.js";
 
 /** Bumped when a conversion's maths changes, so pictures cached from Log footage are made again. */
-export const LOG_CONVERSION_REVISION = 1;
+export const LOG_CONVERSION_REVISION = 2;
 
 export type LogCurveId = "slog" | "slog2" | "slog3" | "applelog" | "vlog" | "clog" | "clog2" | "clog3" | "nlog" | "flog" | "flog2" | "logc3" | "logc4" | "dlog";
 export type GamutId = "rec709" | "rec2020" | "sgamut3" | "sgamut3cine" | "vgamut" | "cinemagamut" | "awg3" | "awg4" | "dgamut";

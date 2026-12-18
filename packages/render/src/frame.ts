@@ -4,6 +4,7 @@
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { FILMSTRIP_SEEK_BATCH, sparseFilmstrip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { CaptionPictures } from "./nativeCaptions.js";
 import { nativeFrameBinary, renderNativeFrames, UnsupportedPicture } from "./nativeFrames.js";
 import { buildFilterGraph, type FilterGraph, type GraphOptions } from "./graph.js";
 import { FFMPEG_BASE_ARGS, FfmpegError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, even, failureReason, ffSeconds, hardwarePictureTimeout, requireDrawtext, resolveFfmpeg, runCapture, withStreamInfoFallback } from "./exec.js";
@@ -61,9 +62,10 @@ export interface FrameOptions {
 /**
  * A JPEG is always read as BT.601, and FFmpeg writes a BT.709 picture's codes into one unchanged, so its reds, greens
  * and yellows shift against the movie beside it. This converts them. Pictures made to be measured or compared with
- * one another keep FFmpeg's own codes.
+ * one another keep FFmpeg's own codes. FFmpeg 7.0 keeps the old matrix on the way to a format of JPEG's own, so that
+ * one comes last.
  */
-const SCREEN_JPEG = "scale=in_color_matrix=bt709:in_range=tv:out_color_matrix=bt601:out_range=pc,format=yuvj420p";
+const SCREEN_JPEG = "scale=in_color_matrix=bt709:in_range=tv:out_color_matrix=bt601:out_range=pc,format=yuv420p,format=yuvj420p";
 
 /**
  * Filters that draw lines at round percents of a source picture over the part of it in `area`, drawn `width` by
@@ -242,14 +244,17 @@ export async function renderTimelineFrame(project: Project, timeline: Timeline, 
   if (inputs?.nativeFrames && nativeFrameBinary()) {
     const { width, height } = project.settings;
     const scale = Math.min(1, maxDimension / Math.max(width, height));
+    const captions = new CaptionPictures(inputs);
     try {
       for await (const frame of renderNativeFrames(project, timeline, {
         mediaRoot, start: range.start, count: 1, width: even(width * scale), height: even(height * scale),
-        format: "jpeg", pictureSource: inputs.pictureSource, signal, check: inputs.nativeFrames === "check",
+        format: "jpeg", pictureSource: inputs.pictureSource, lutRoots: inputs.lutRoots, captions, signal, check: inputs.nativeFrames === "check",
       })) return frame;
     } catch (error) {
       signal?.throwIfAborted();
       if (!(error instanceof UnsupportedPicture)) inputs.onFallback?.(failureReason(error));
+    } finally {
+      await captions.close();
     }
   }
   return renderTimelineFrameFFmpeg(project, timeline, range, mediaRoot, signal, maxDimension, inputs);

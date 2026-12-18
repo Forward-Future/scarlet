@@ -733,6 +733,8 @@ async function withCaptionTab<T>(
     tab = entry.idleTabs.pop();
     if (!tab) {
       const page = await answered(openPage(entry.browser, entry.hostUrl, { width, height, scale: 1 }, signal, {
+        // Chrome draws only the front tab of a window for certain, and several sections draw their captions at once.
+        newWindow: true,
         allowRequest: reqUrl => reqUrl === entry.hostUrl || reqUrl.startsWith("data:") || reqUrl === "about:blank",
       }));
       tab = { page, width, height };
@@ -800,6 +802,9 @@ export interface CaptionConcatTrack {
   concatFile: string;
   x: number;
   y: number;
+  box: PixelBox;
+  /** The same pictures and the frames each is held for. One without a file is a gap. */
+  pictures: Array<{ file?: string; frames: number }>;
 }
 
 export interface ChromeCaptionsResult {
@@ -1160,7 +1165,8 @@ export async function renderChromeCaptions(opts: ChromeCaptionOptions): Promise<
       lines.push(`file '${escapeConcatPath(entries[entries.length - 1]!.file)}'`);
       const concatFile = path.join(tmp, `captions-track-${trackIdx}.ffconcat`);
       await fs.writeFile(concatFile, lines.join("\n") + "\n", "utf8");
-      concatTracks.push({ concatFile, x: box.x, y: box.y });
+      concatTracks.push({ concatFile, x: box.x, y: box.y, box,
+        pictures: entries.map(({ file, frames }) => file === blankFile ? { frames } : { file, frames }) });
     }
   });
 

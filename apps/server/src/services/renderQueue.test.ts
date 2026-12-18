@@ -1506,7 +1506,8 @@ it("renders a dissolve in a playback window whose outgoing clip has already ende
   ctx.repos.settings.update({ render: { hwaccel: "none" } });
   ctx.repos.projects.update(project.id, { settings: { ...project.settings, width: 64, height: 64, fps: 30 } });
   await Promise.all(["red", "blue"].map(async color => {
-    await runCapture("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `color=${color}:s=64x64:r=30:d=4`, "-c:v", "libx264", join(root, `${color}.mp4`)]);
+    await runCapture("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `color=${color}:s=64x64:r=30:d=4,format=gbrp`,
+      "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=tv:colorspace=bt709", "-c:v", "libx264", join(root, `${color}.mp4`)]);
     ctx.repos.projects.putMedia(project.id, { id: color, kind: "video", name: color, path: `${color}.mp4`, duration: 4,
       hasAudio: false, hasAlpha: false, width: 64, height: 64, fps: 30 }, "ready");
   }));
@@ -2666,11 +2667,11 @@ it.each(["playback", "full", "export"] as const)("rebuilds %s with the updated a
 });
 
 it.each((["playback", "full", "export"] as const).flatMap(kind =>
-  (["before-frame-placement", "before-trim-tail", "before-graphic-hold"] as const).map(revision => ({ kind, revision }))),
+  (["before-frame-placement", "before-trim-tail", "before-graphic-hold", "before-video-colors"] as const).map(revision => ({ kind, revision }))),
 )("rebuilds $kind after a fractional cut without losing a queued job ($revision)", async ({ kind, revision }) => {
   const { ctx } = workspace;
   ctx.repos.projects.putMedia(project.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mp4",
-    duration: 30, fps: project.settings.fps - 0.00001, hasAudio: true }, "ready");
+    duration: 30, fps: project.settings.fps - 0.00001, hasAudio: true, color: { range: "full", read: 4 } }, "ready");
   const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 1.75 }, { start: 4, end: 8 }]);
   if (revision === "before-graphic-hold") {
     ctx.repos.projects.putMedia(project.id, { id: "title", kind: "graphic", name: "Title", path: "title.mov",

@@ -2617,9 +2617,10 @@ export async function graphicCoverage(file: string, times: number[], size: { wid
   const px = (percent: number, size: number) => Math.min(100, Math.max(0, percent)) * size / 100;
   const still = isImagePath(file);
   const measure = async (time?: number, signal = opts.signal) => {
+    // The margins are added in color planes, where black is 0. In gray an FFmpeg before 7 fills them with video black, 16.
     const { stdout } = await runCapture(resolveFfmpeg(opts.ffmpegPath), [
       ...FFMPEG_BASE_ARGS, ...graphicCheckInput(file, time), "-frames:v", "1",
-      "-vf", `format=rgba,alphaextract,scale=${w}:${h}:flags=area:force_original_aspect_ratio=decrease,format=gray,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=black`, "-f", "rawvideo", "pipe:1",
+      "-vf", `format=rgba,alphaextract,scale=${w}:${h}:flags=area:force_original_aspect_ratio=decrease,format=gray,format=gbrp,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=black,extractplanes=g`, "-f", "rawvideo", "pipe:1",
     ], { signal });
     const areas = opts.keepClear?.map(b => ({
       left: px(b[0]!, w), top: px(b[1]!, h), right: px(b[2]!, w), bottom: px(b[3]!, h), covered: 0,
