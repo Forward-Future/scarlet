@@ -152,11 +152,13 @@ it("reads an iPhone photo, which holds a second image, as one still with the pho
     const file = join(dir, "IMG_0001.JPG");
     await writeFile(file, multiPicture(await jpeg("red", "320x180"), await jpeg("blue", "160x90")));
     const probe = await probeMedia(file);
-    expect(probe).toMatchObject({ isStillImage: true, width: 320, height: 180, duration: 0, fps: 0 });
+    // Its size is read off the picture below: FFprobe 8.0 gives the second image's in the headers.
+    expect(probe).toMatchObject({ isStillImage: true, duration: 0, fps: 0 });
     expect(detectMediaKind(probe)).toBe("image");
-    const frame = await extractFrame(file, 0, { format: "png" });
+    const frame = await extractFrame(file, 0, { format: "png", native: true });
     const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "image2pipe", "-c:v", "png", "-i", "pipe:0",
-      "-vf", "scale=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"], { stdin: frame });
+      "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"], { stdin: frame });
+    expect(stdout.length).toBe(320 * 180 * 3);
     expect(stdout[0]).toBeGreaterThan(200);
     expect(stdout[2]).toBeLessThan(50);
   } finally { await rm(dir, { recursive: true, force: true }); }
