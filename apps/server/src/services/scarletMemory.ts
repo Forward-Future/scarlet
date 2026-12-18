@@ -15,13 +15,16 @@ export function releaseIdleHelpers() {
   return [audioWorker.releaseIdle(), whisperWorker.releaseIdle(), crisperWorker.releaseIdle(), releaseIdleFrames()].some(Boolean);
 }
 
-/** Include other jobs launched by the desktop, but never a terminal or test runner hosting a solo engine. */
+/**
+ * The desktop, this engine and all they started, with the sum of the listing's third column (kilobytes of memory, or
+ * processor seconds). Include other jobs launched by the desktop, but never a terminal or test runner hosting a solo engine.
+ */
 export function scarletProcesses(output: string, engine: number, desktop?: number, probe?: number) {
-  const processes = new Map<number, { parent: number; kb: number; name: string }>();
+  const processes = new Map<number, { parent: number; amount: number; name: string }>();
   for (const line of output.split("\n")) {
     const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
     if (match && Number(match[1]) !== probe) {
-      processes.set(Number(match[1]), { parent: Number(match[2]), kb: Number(match[3]), name: match[4]! });
+      processes.set(Number(match[1]), { parent: Number(match[2]), amount: Number(match[3]), name: match[4]! });
     }
   }
   const self = processes.get(engine);
@@ -34,13 +37,38 @@ export function scarletProcesses(output: string, engine: number, desktop?: numbe
     group.push(pid);
     children.set(parent, group);
   }
-  let bytes = 0;
+  let total = 0;
   // Set iteration visits newly added descendants once, even with out-of-order rows or recycled IDs.
   for (const pid of owned) {
-    bytes += processes.get(pid)!.kb * 1024;
+    total += processes.get(pid)!.amount;
     for (const child of children.get(pid) ?? []) owned.add(child);
   }
-  return { pids: [...owned], bytes };
+  return { pids: [...owned], total };
+}
+
+/** What a Mac's kernel says of these processes. Undefined on other systems, or without the helper that asks it. */
+async function askMac(what: "--memory-footprint" | "--processor-seconds", pids: number[], signal: AbortSignal) {
+  const binary = process.platform !== "darwin" ? null : isSea() ? join(dirname(process.execPath), "scarlet-frames") : nativeFrameBinary();
+  if (!binary) return;
+  const measurement = run(binary, [what, ...pids.map(String)], { signal, timeout: 3000 });
+  measurement.child.stdin?.end();
+  return Number((await measurement).stdout.trim());
+}
+
+/**
+ * Processor seconds Scarlet has used so far, with what its finished helpers used: most of its FFmpeg runs are over
+ * before anything could look at them. Undefined on Windows, which keeps no such count.
+ */
+export async function scarletProcessorSeconds(signal: AbortSignal, desktop?: number): Promise<number | undefined> {
+  if (process.platform === "win32") return;
+  const mac = process.platform === "darwin";
+  // On Linux `-S` adds the finished ones. A Mac's `ps` takes the option and leaves them out.
+  const listing = run("/bin/ps", mac ? ["-A", "-o", "pid=,ppid=,rss=,ucomm="] : ["-A", "-S", "-o", "pid=,ppid=,cputimes=,ucomm="],
+    { signal, timeout: 3000, maxBuffer: 1024 * 1024 });
+  const sample = scarletProcesses((await listing).stdout, process.pid, desktop, listing.child.pid);
+  if (!sample) return;
+  const seconds = mac ? await askMac("--processor-seconds", sample.pids, signal) : sample.total;
+  return seconds !== undefined && Number.isFinite(seconds) ? seconds : undefined;
 }
 
 /** Only the two byte counts leave the engine. OS-owned processes outside this tree are not attributed. */
@@ -53,15 +81,7 @@ export async function scarletMemory(signal: AbortSignal, desktop?: number) {
   const { stdout } = await listing;
   const sample = scarletProcesses(stdout, process.pid, desktop, listing.child.pid);
   if (!sample) return;
-  let scarletBytes = sample.bytes;
-  if (process.platform === "darwin") {
-    const binary = isSea() ? join(dirname(process.execPath), "scarlet-frames") : nativeFrameBinary();
-    if (binary) {
-      const measurement = run(binary, ["--memory-footprint", ...sample.pids.map(String)], options);
-      measurement.child.stdin?.end();
-      scarletBytes = Number((await measurement).stdout.trim());
-    }
-  }
+  const scarletBytes = await askMac("--memory-footprint", sample.pids, signal) ?? sample.total * 1024;
   const totalBytes = totalmem();
   if (Number.isSafeInteger(scarletBytes) && scarletBytes > 0 && totalBytes > 0) return { scarletBytes, totalBytes };
 }

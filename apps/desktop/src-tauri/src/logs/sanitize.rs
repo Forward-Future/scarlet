@@ -287,7 +287,7 @@ fn support_field(key: &str, value: &str) -> Option<String> {
         "recordings" | "end" |
         // The computer and how busy it was beside something slow, and a dictation's steps (services/machine.ts, transcribe/dictation.ts).
         "cores" | "memory_gb" | "free_gb" | "cpu_busy" | "background" | "yielding" | "decode_ms" | "whisper_ms" | "read_ms" | "check_ms" |
-        "gpu" | "busy" | "used_gb" | "total_gb" |
+        "gpu" | "busy" | "used_gb" | "total_gb" | "gpu_busy" | "scarlet_busy" |
         // A file's rate and bitrate, the library disk's space, render settings, and a slow picture's wait and decode.
         "fps" | "mbps" | "disk_free_gb" | "disk_total_gb" | "preview_height" | "render_concurrency" | "waited_ms" | "ran_ms" |
         "waiting" | "running" | "port" | "delayMs" | "failedStarts" => numeric(value),
@@ -739,6 +739,7 @@ mod tests {
             "[engine] [transcribe] dictation_graphics gpu=0 busy=98 used_gb=7.6 total_gb=8.0".to_string(),
             "[engine] [media] background_yields why=dictation count=9 of=9".to_string(),
             "[engine] [media] background_resumes why=dictation ms=48211".to_string(),
+            "[engine] [lifecycle] computer_load phase=high cpu_busy=99 gpu_busy=12 scarlet_busy=62 background=3".to_string(),
             format!("[engine] [http] slow request: POST /api/speech → 200 after 47s request={request} route=/api/speech cpu_busy=97 free_gb=1.2 background=9 yielding=9"),
             format!("[engine] [http] slow_graphics request={request} gpu=0 busy=98 used_gb=7.6 total_gb=8.0"),
             r#"[engine] [lifecycle] machine os=win32 cores=32 memory_gb=63.9 disk_free_gb=112.4 disk_total_gb=931.5"#.to_string(),
@@ -760,6 +761,7 @@ mod tests {
             "[transcribe] dictation_graphics gpu=0 busy=98 used_gb=7.6 total_gb=8.0",
             "[media] background_yields why=dictation count=9 of=9",
             "[media] background_resumes why=dictation ms=48211",
+            "[lifecycle] computer_load phase=high cpu_busy=99 gpu_busy=12 scarlet_busy=62 background=3",
             "route=/api/speech cpu_busy=97 free_gb=1.2 background=9 yielding=9",
             "[http] slow_graphics request=992e35e1-058b-4c25-9996-172afb4916e9 gpu=0 busy=98 used_gb=7.6 total_gb=8.0",
             "[lifecycle] machine os=win32 cores=8\n",

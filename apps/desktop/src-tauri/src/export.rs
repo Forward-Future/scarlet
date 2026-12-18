@@ -339,6 +339,9 @@ pub(crate) async fn pick_destination(app: &AppHandle, title: &str, file_name: &s
 pub struct ExportChoice {
     pub(crate) ticket: u64,
     pub(crate) path: String,
+    /// Room on the chosen drive, when it can say, so the editor hears before the render that the video won't fit.
+    #[serde(rename = "freeBytes", skip_serializing_if = "Option::is_none")]
+    pub(crate) free_bytes: Option<u64>,
 }
 
 pub(crate) async fn choose_video_export(app: &AppHandle, destinations: &ExportDestinations, file_name: &str) -> Result<Option<ExportChoice>, String> {
@@ -347,8 +350,12 @@ pub(crate) async fn choose_video_export(app: &AppHandle, destinations: &ExportDe
     // Random, so a ticket recorded before a restart never names a later choice. 53 bits survive JavaScript.
     let ticket = std::collections::hash_map::RandomState::new().build_hasher().finish() >> 11;
     let shown = path.to_string_lossy().into_owned();
+    let chosen = path.clone();
     destinations.record_choice(ticket, path)?;
-    Ok(Some(ExportChoice { ticket, path: shown }))
+    // A network drive that has gone away can take its time to answer. The export doesn't wait for it.
+    let free = tauri::async_runtime::spawn_blocking(move || crate::storage::free_disk_bytes(&chosen).ok());
+    let free_bytes = tokio::time::timeout(std::time::Duration::from_secs(2), free).await.ok().and_then(Result::ok).flatten();
+    Ok(Some(ExportChoice { ticket, path: shown, free_bytes }))
 }
 
 fn decode_data_url_payload(encoded: &str, empty: &str) -> Result<String, String> {

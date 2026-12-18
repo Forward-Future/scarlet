@@ -760,7 +760,7 @@ async function playbackFiles(ctx: Ctx, id: string, folder: PlaybackFolder, nowMs
 }
 
 /** Old projects first, and source playback copies last: those take the longest to rebuild. */
-async function trimPlaybackCache(ctx: Ctx, projects: { id: string }[], nowMs: number, limit: number, activeId?: string) {
+async function trimPlaybackCache(ctx: Ctx, projects: { id: string }[], nowMs: number, limit: number, shortfall: number, activeId?: string) {
   const result = { removed: 0, reclaimedBytes: 0 };
   const candidates: { id: string; folder: PlaybackFolder }[] = [];
   let total = 0;
@@ -774,8 +774,8 @@ async function trimPlaybackCache(ctx: Ctx, projects: { id: string }[], nowMs: nu
       if (files.cold.length && id !== activeId) candidates.push({ id, folder });
     }
   }
-  if (total <= limit) return result;
-  const target = Math.floor(limit * 0.8);
+  if (total <= limit && !shortfall) return result;
+  const target = Math.max(0, Math.min(total > limit ? Math.floor(limit * 0.8) : total, total - shortfall));
   const live = ctx.db.prepare("SELECT head FROM projects WHERE id = ? AND deleted_at IS NULL");
   candidates.sort((a, b) => Number(a.folder === "proxies") - Number(b.folder === "proxies"));
   for (const { id, folder } of candidates) {
@@ -922,7 +922,10 @@ export async function pruneCaches(ctx: Ctx, opts: PruneOptions = {}): Promise<Pr
 
     // Keep the full library scan out of preflight checks on the path to a render or export.
     if (opts.reason !== "low_disk" && !pauseBudgetScan(ctx)) {
-      const trimmed = await trimPlaybackCache(ctx, projects, nowMs, opts.playbackBudgetBytes ?? PLAYBACK_BUDGET, opts.activeProjectId);
+      // On a drive that is filling up, give back what brings it out of the warning, the longest unused first.
+      const room = opts.freeBytes ?? (await libraryDisk(ctx))?.freeBytes ?? Infinity;
+      const trimmed = await trimPlaybackCache(ctx, projects, nowMs, opts.playbackBudgetBytes ?? PLAYBACK_BUDGET,
+        Math.max(0, LOW_DISK_BYTES - room), opts.activeProjectId);
       removed += trimmed.removed;
       reclaimedBytes += trimmed.reclaimedBytes;
     }
@@ -1020,6 +1023,19 @@ export async function relieveDiskSpaceIfLow(ctx: Ctx, activeProjectId?: string):
   const disk = await libraryDisk(ctx);
   if (!disk || disk.freeBytes >= CRITICAL_DISK_BYTES) return undefined;
   return pruneCaches(ctx, { activeProjectId, minFreeBytes: CRITICAL_DISK_BYTES, reason: "low_disk" });
+}
+
+const lowDiskTrims = new WeakMap<Ctx, number>();
+/**
+ * Scarlet's own work is filling a drive that is already low: trim what hasn't been used lately now, not at the next
+ * scheduled pass, up to six hours away. At most every half hour, since one that finds nothing to trim reads every folder.
+ */
+export function trimForLowDisk(ctx: Ctx, freeBytes: number, nowMs = Date.now()) {
+  if (nowMs - (lowDiskTrims.get(ctx) ?? -Infinity) < HOUR / 2 || pauseBudgetScan(ctx)) return;
+  lowDiskTrims.set(ctx, nowMs);
+  void ctx.track(pruneCaches(ctx, { reason: "schedule", freeBytes }).catch(error => {
+    ctx.log(`[storage] trimming caches for a low drive will retry: ${(error as Error).message}`);
+  }));
 }
 
 /** Run routine safe cache pruning shortly after startup and every 6 hours thereafter. */

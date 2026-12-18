@@ -116,6 +116,29 @@ describe("picture lane", () => {
     expect(started).toEqual(["agent 1", "agent 2", "joined", "agent 3", "ahead"]);
   });
 
+  it("reads what nobody asked for one at a time while the computer has no room, and everything else as before", async () => {
+    let crowded = true;
+    const lane = new PictureLane(3, 1, undefined, undefined, undefined, () => crowded);
+    const started: string[] = [];
+    const add = (name: string, priority?: "background") => {
+      const g = gate();
+      const done = lane.run(async () => { started.push(name); await g.opened; }, { priority });
+      return { release: g.open, done };
+    };
+    const jobs = [add("whole 1", "background"), add("whole 2", "background"), add("agent"), add("whole 3", "background")];
+    await tick();
+    expect(started).toEqual(["whole 1", "agent"]);
+    jobs[0]!.release(); await jobs[0]!.done; await tick();
+    expect(started).toEqual(["whole 1", "agent"]);
+    // Alone, it still gets done.
+    jobs[2]!.release(); await jobs[2]!.done; await tick();
+    expect(started).toEqual(["whole 1", "agent", "whole 2"]);
+    crowded = false;
+    jobs[1]!.release(); await jobs[1]!.done; await tick();
+    expect(started).toEqual(["whole 1", "agent", "whole 2", "whole 3"]);
+    jobs[3]!.release(); await jobs[3]!.done;
+  });
+
   it("starts one more window of a reading only while a slot stays free after it, and not while the editor looks", async () => {
     let now = 0, behind = true;
     const lane = new PictureLane(3, 1, () => now);

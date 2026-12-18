@@ -300,6 +300,24 @@ it("reports a failed export without the file's name, its folder or the engine's 
   expect(container.textContent).toContain("Report sent");
 });
 
+it("offers to export anyway when the chosen drive looked too full, and doesn't ask again", async () => {
+  const render = { ...buildDb().renders[0]!, id: "rnd_export", projectId: PRJ, version: data.project.head!, kind: "export" as const, quality: "delivery" as const, range: null, state: "done" as const, progress: 1, projectSettings: data.project.settings };
+  vi.spyOn(desktop, "chooseVideoExport").mockResolvedValue({ ticket: 4, path: "/Volumes/Card/Interview.mp4", freeBytes: 1024 });
+  vi.spyOn(desktop, "keepVideoExport").mockResolvedValue();
+  vi.spyOn(desktop, "discardVideoExport").mockResolvedValue();
+  vi.spyOn(desktop, "finishVideoExport").mockResolvedValue("/Volumes/Card/Interview.mp4");
+  vi.spyOn(api, "releaseRender").mockResolvedValue();
+  const request = vi.spyOn(api, "requestRender").mockResolvedValue({ render });
+  await act(async () => root.render(<ExportSheet hasCut onClose={() => {}} />));
+  await submit();
+  expect(container.textContent).toContain("Make room, or export to another drive.");
+  // A full drive is nothing to report.
+  expect(button("Report this problem")).toBeUndefined();
+  expect(request).not.toHaveBeenCalled();
+  await act(async () => button("Export anyway")!.click());
+  expect(request).toHaveBeenCalledOnce();
+});
+
 it("never falls back to the reason as it came: a failure with nothing prepared for a report says only that the export failed", async () => {
   const send = vi.spyOn(desktop, "sendProblemReport").mockResolvedValue({ id: "3f2a91bc-0000-4000-8000-000000000000", reference: "3F2A-91BC" });
   const raw = "Could not write /Users/ana/Client work/Renamed secret.mp4: disk full";

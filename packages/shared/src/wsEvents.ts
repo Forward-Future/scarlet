@@ -31,6 +31,13 @@ export const ResourcePressure = z.object({
     totalBytes: z.number().int().positive(),
   }).optional(),
   releasedIdleHelpers: z.literal(true).optional(),
+  /** The processor has had more work than it has room for, for half a minute. */
+  processor: z.object({
+    /** About how much of the whole processor this desktop's engine and helpers use, where it can be measured. */
+    scarletPercent: z.number().int().min(0).max(100).optional(),
+  }).optional(),
+  /** The graphics chip has been full for half a minute. */
+  graphics: z.literal(true).optional(),
 });
 export type ResourcePressure = z.infer<typeof ResourcePressure>;
 

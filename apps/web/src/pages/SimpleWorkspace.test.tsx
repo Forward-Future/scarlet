@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it as vitestIt, vi } from "vitest";
 import { partedIt } from "../../../../test/parts";
-import { fullRenderContext, REVISED_CHECK, ScarletApiError, Task, threadEditList, type Learning, type Skill, type SourceCacheStatus } from "@scarlet/shared";
+import { fullRenderContext, REVISED_CHECK, ScarletApiError, Task, threadEditList, type Learning, type ResourcePressure, type Skill, type SourceCacheStatus } from "@scarlet/shared";
 import { applyOps, makeMediaClip, makeTimeMap, makeTrack, planCutReview, timelineDuration, timelineFromKeepRanges, type MediaClip, type TimeMap } from "@scarlet/timeline";
 import { api } from "../lib/client";
 import { desktop } from "../lib/desktop";
@@ -5822,6 +5822,26 @@ it("shows disk advice on the problems icon and leaves Media clear", async () => 
   expect(problemsButton()).toBe(button);
   await act(async () => useProjectStore.setState({ current: data }));
   expect(problemsButton()).toBeNull();
+});
+
+it("says when the processor or graphics chip is overloaded, whose work it is, and what helps", async () => {
+  await show();
+  const report = (resources: ResourcePressure) => act(async () =>
+    useProjectStore.getState().applyEvent({ type: "project.resources", projectId: PRJ, resources }));
+  await report({ processor: {} });
+  // The engine reports it only once it has lasted, so there is nothing to wait out here.
+  expect(problemsButton()?.title).toBe("Processor overloaded on this computer\nScarlet is limiting background work.\nClose unused apps if things feel slow.");
+  await report({ processor: { scarletPercent: 70 } });
+  expect(problemsButton()!.title).toBe("Processor overloaded on this computer\nScarlet uses about 70% of the processor.\nScarlet is limiting background work.\nThis clears as Scarlet finishes its current work.");
+  await report({ processor: { scarletPercent: 0 }, graphics: true });
+  expect(problemsButton()!.title).toContain("Processor and graphics chip overloaded on this computer\nScarlet uses about <5% of the processor.");
+  await report({ graphics: true, disk: { level: "low", freeBytes: 8 * 1024 ** 3, criticalBytes: 4 * 1024 ** 3 } });
+  expect(problemsButton()!.title).toBe("Low disk space · Graphics chip overloaded on this computer · 8.00 GB free\nFree up space on the library drive to avoid delays.\nScarlet is limiting background work.\nClose unused apps if things feel slow.");
+  await report({});
+  expect(problemsButton()).toBeNull();
+  await report({ graphics: true, memory: "critical" });
+  // One line about background work and one about other apps, however many of these there are.
+  expect(problemsButton()!.title).toBe("Low memory · Graphics chip overloaded on this computer\nScarlet is limiting background work.\nClose unused apps if memory stays low.\nWaiting jobs resume automatically.");
 });
 
 it("marks Media (and not ⋯) when a file couldn't be read or a transcription stopped, and not otherwise", async () => {

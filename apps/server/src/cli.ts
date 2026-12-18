@@ -100,12 +100,12 @@ async function runServe(argv: string[]) {
   const [
     { DeviceLinks, devices }, { logMachine, settingsLine }, { serve }, { createApp },
     { accessToken, editorToken, localUser, publishDesktopSession }, { attachWebSocket }, { DEFAULT_POSTHOG_KEY, SCARLET_VERSION }, { humanDuration }, { libraryDamaged }, { windowsStartupAccess },
-    { importFolder },
+    { importFolder }, { watchLoad },
   ] = await Promise.all([
     import("./devices/links.js"), import("./services/machine.js"),
     import("@hono/node-server"), import("./app.js"), import("./auth.js"), import("./ws.js"),
     import("./telemetry/config.js"), import("./logText.js"), import("./libraryRecovery.js"), import("./privateStorage.js"),
-    import("./headless.js"),
+    import("./headless.js"), import("./services/computerLoad.js"),
   ]);
   const solo = args.solo === true;
   const headless = args.headless === true || process.env.SCARLET_HEADLESS === "1";
@@ -170,6 +170,8 @@ async function runServe(argv: string[]) {
     telemetry: { posthogKey: isSea() && (!headless || process.env.SCARLET_TELEMETRY_ENABLED === "1") ? DEFAULT_POSTHOG_KEY : undefined },
     modelPrices: { fetch },
   });
+
+  watchLoad(ctx);
 
   // A headless engine answers only this computer until remote access gets its own option.
   const hostname = solo || headless ? "127.0.0.1" : (process.env.SCARLET_HOST ?? "127.0.0.1");

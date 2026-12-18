@@ -153,6 +153,22 @@ it("says in the log when background work yields to playback and when it has the 
   ]);
 });
 
+it("has background work give way while the computer has no room, but not what someone waits for", () => {
+  const { first, calls } = harness();
+  const lines: string[] = [];
+  first.log = line => lines.push(line);
+  first.adopt(1, () => true);
+  first.adopt(2, () => false);
+  first.giveWay(true);
+  first.giveWay(true);
+  expect(calls).toEqual([[1, true]]);
+  // The editor isn't waiting, so new work may still start.
+  expect(first.waiting()).toBe(false);
+  first.giveWay(false);
+  expect(calls).toEqual([[1, true], [1, false]]);
+  expect(lines).toEqual(["[media] background_yields why=load count=1 of=2", "[media] background_resumes why=load ms=0"]);
+});
+
 it("runs work at normal priority once someone waits for it, whatever the editor does", () => {
   const { first, calls, advance } = harness();
   let nobodyWaits = true;

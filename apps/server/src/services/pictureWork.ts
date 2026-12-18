@@ -2,6 +2,7 @@ import { availableParallelism } from "node:os";
 import type { Ctx } from "../context.js";
 import { HttpError } from "../errors.js";
 import { AnalysisCache } from "./analysisCache.js";
+import { computerCrowded } from "./computerLoad.js";
 import { effectiveRenderLimits, type RenderLimits } from "./machine.js";
 import { logElapsed, logRender, machineBusy, resolveVideoEncoder, type HwAccel } from "@scarlet/render";
 // Whether the machine is too busy to give a CPU decode its cores. The renderer asks it too, for the editor's own pictures.
@@ -131,10 +132,12 @@ export class PictureLane {
    * waited behind it.
    */
   constructor(readonly slots: number, readonly reserved = 1, private readonly now = () => performance.now(),
-    private readonly limits?: () => RenderLimits, private readonly shutdown?: AbortSignal) {}
+    private readonly limits?: () => RenderLimits, private readonly shutdown?: AbortSignal, private readonly crowded = computerCrowded) {}
 
   private room({ rank, large, spare }: PictureTurn, low: boolean) {
     if (spare?.() && (this.active >= this.slots - 1 || this.editorLooking())) return false;
+    // Reading the rest of a recording takes four to six cores, and nobody asked for it. With no room it goes alone.
+    if (rank < 0 && this.active && this.crowded()) return false;
     // Several inputs can be decoded at full resolution even for one small JPEG.
     // Keep two UHD checks in flight across batches, leaving other slots for lighter jobs.
     if (large && this.largeComposites >= 2) return false;

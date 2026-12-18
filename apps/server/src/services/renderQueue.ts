@@ -13,6 +13,7 @@ import { recordRenderFinished } from "../telemetry/events.js";
 import { errorMessage } from "../util.js";
 import { logActivity } from "./activity.js";
 import { autoSaveHostRender } from "../devices/export.js";
+import { computerCrowded } from "./computerLoad.js";
 import { editorFirst } from "./editorFirst.js";
 import { availableMemory, effectiveRenderLimits, engineMemoryLine, renderConcurrency, type RenderLimits } from "./machine.js";
 import { PlaybackLevels } from "./playbackLevels.js";
@@ -44,7 +45,7 @@ import {
 import { releaseIdleHelpers, scarletMemory } from "./scarletMemory.js";
 import { prepareSourceProxies, sourcePreviewMemoryChanged, wantSourceProxy } from "./sourcePreviews.js";
 import { previewPictures } from "./previewPictures.js";
-import { CRITICAL_DISK_BYTES, isLibraryDiskCritical, libraryDisk, relieveDiskSpaceIfLow } from "./storage.js";
+import { CRITICAL_DISK_BYTES, isLibraryDiskCritical, libraryDisk, relieveDiskSpaceIfLow, trimForLowDisk } from "./storage.js";
 import { activeProjectUpload } from "./youtubePublish.js";
 
 type MediaHold = "memory" | "disk";
@@ -69,6 +70,9 @@ enum Priority { Playback, Requested, Ahead, Inspection, Next, Preparation, Stand
 // with those guesses and parked sections, leaving larger machines room for live work.
 const MAX_GUESSES = 2;
 const BACKGROUND_SLOTS = 4;
+/** One at a time while the processor or the graphics chip has no room, so what nobody waits for still gets done. */
+const backgroundSlots = () => computerCrowded() ? 1 : BACKGROUND_SLOTS;
+const roomToGuess = (guesses: number) => !computerCrowded() && guesses < MAX_GUESSES;
 
 const playbackRanks = { standby: Priority.Standby, next: Priority.Next, ahead: Priority.Ahead, playback: Priority.Playback };
 
@@ -890,11 +894,11 @@ export class RenderQueue {
       const { total, guesses } = this.occupancy();
       if (total >= limits.concurrency) return false;
       if (isBackgroundCache) {
-        if (total >= BACKGROUND_SLOTS) return false;
+        if (total >= backgroundSlots()) return false;
         if (this.queue.some(job => {
           if (this.activeKeys.has(job.key)) return false;
           const rank = this.priority(job);
-          return rank < Priority.FullCache && (rank !== Priority.Preparation || guesses < MAX_GUESSES);
+          return rank < Priority.FullCache && (rank !== Priority.Preparation || roomToGuess(guesses));
         })) return false;
       }
       return true;
@@ -1001,8 +1005,24 @@ export class RenderQueue {
       this.resources = { ...this.resources, memory };
     } else {
       this.shortage = undefined;
-      this.resources = this.resources.disk ? { disk: this.resources.disk } : {};
+      const { memory: _memory, memoryUsage: _usage, releasedIdleHelpers: _released, ...rest } = this.resources;
+      this.resources = rest;
     }
+    this.ctx.bus.emit("resources.changed", this.resources);
+  }
+
+  /** Whether a video is being exported, which may well fill every core. */
+  exporting(): boolean {
+    return [...this.running.values()].some(({ job }) => {
+      const render = this.ctx.repos.renders.get(job.id);
+      return render?.kind === "export" || (render?.kind === "full" && !job.fullPreview);
+    });
+  }
+
+  /** What the load watch (computerLoad.ts) says of the processor and the graphics chip. */
+  reportLoad(load: Pick<ResourcePressure, "processor" | "graphics">) {
+    const { processor: _processor, graphics: _graphics, ...rest } = this.resources;
+    this.resources = { ...rest, ...load };
     this.ctx.bus.emit("resources.changed", this.resources);
   }
 
@@ -1080,7 +1100,11 @@ export class RenderQueue {
       if (this.ctx.shutdown.aborted || this.waitingForCacheSpace) return;
       this.reportDisk(disk);
       // Looking at an idle project must never start eviction or pause workers.
-      if (!active || !disk || disk.freeBytes >= CRITICAL_DISK_BYTES) return;
+      if (!active || !disk) return;
+      if (disk.freeBytes >= CRITICAL_DISK_BYTES) {
+        if (disk.low) trimForLowDisk(this.ctx, disk.freeBytes);
+        return;
+      }
       const projectId = this.running.values().next().value?.job.projectId;
       await this.checkCacheSpace({ projectId });
     } finally {
@@ -1240,8 +1264,8 @@ export class RenderQueue {
         const rank = this.priority(job);
         if ((criticalMemory || this.waitingForCacheSpace) && !livePicture(job, rank)) continue;
         if (lowMemory && (rank >= Priority.Inspection || (job.waitForMemory && !livePicture(job, rank)))) continue;
-        if (rank >= Priority.Preparation && total >= BACKGROUND_SLOTS) continue;
-        if (rank === Priority.Preparation && (guesses >= MAX_GUESSES || this.waitingForPicture)) continue;
+        if (rank >= Priority.Preparation && total >= backgroundSlots()) continue;
+        if (rank === Priority.Preparation && (!roomToGuess(guesses) || this.waitingForPicture)) continue;
         if (rank === Priority.FullCache) {
           if (job.rest?.timer || this.waitingForPicture || hasFullPreview) continue;
           if (cacheIndex < 0) cacheIndex = i;

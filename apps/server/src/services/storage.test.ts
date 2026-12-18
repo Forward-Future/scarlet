@@ -13,7 +13,7 @@ import { projectRows } from "../devices/projectSnapshot.js";
 import { pictureReader, type VideoMedia } from "./pictureReading.js";
 import { recordingWav } from "./recordingAudio.js";
 import { removeTrashed } from "./trash.js";
-import { claimProjectCache, clearClaimedCache, missingSource, projectBusy, pruneCaches, segmentFiles, storageProjects } from "./storage.js";
+import { claimProjectCache, clearClaimedCache, missingSource, projectBusy, pruneCaches, segmentFiles, storageProjects, trimForLowDisk } from "./storage.js";
 
 let workspace: ScarletApp;
 let root: string;
@@ -301,6 +301,48 @@ it("trims old playback files toward 80% only after the whole library exceeds its
   expect(await pruneCaches(ctx, opts)).toEqual({ removed: 2, reclaimedBytes: 21 });
   for (const file of [old, older]) expect(existsSync(file)).toBe(false);
   for (const file of [latest, reusable, other, extra]) expect(existsSync(file)).toBe(true);
+});
+
+it("gives back what a low drive is short of, the longest unused first, however far under its budget the library is", async () => {
+  const { ctx } = workspace;
+  const oldId = ctx.repos.projects.insert(createProject("Previous project")).id;
+  ctx.paths.ensureProject(oldId);
+  ctx.db.prepare("UPDATE projects SET updated_at = '2025-01-01T00:00:00.000Z' WHERE id = ?").run(oldId);
+  const old = agedFile(ctx.paths.segments(oldId), "c".repeat(64) + ".mp4", 6, 20);
+  const kept = [agedFile(ctx.paths.segments(oldId), "d".repeat(64) + ".mp4", 3, 20), agedFile(ctx.paths.segments(id), "b".repeat(64) + ".mp4", 20, 20)];
+  const recent = agedFile(ctx.paths.segments(id), "a".repeat(64) + ".mp4", 0.5, 20);
+  const enough = 10 * 1024 ** 3;
+  expect(await pruneCaches(ctx, { freeBytes: enough })).toEqual({ removed: 0, reclaimedBytes: 0 });
+  expect(await pruneCaches(ctx, { freeBytes: enough - 15 })).toEqual({ removed: 1, reclaimedBytes: 20 });
+  expect(existsSync(old)).toBe(false);
+  for (const file of [...kept, recent]) expect(existsSync(file)).toBe(true);
+  // What was used in the last while stays, even when that leaves the drive low.
+  expect(await pruneCaches(ctx, { freeBytes: 5 * 1024 ** 3 })).toEqual({ removed: 2, reclaimedBytes: 40 });
+  expect(existsSync(recent)).toBe(true);
+});
+
+it("trims for a low drive at most every half hour, and never while the editor plays", async () => {
+  const { ctx } = workspace;
+  const playing = vi.spyOn(editorFirst, "editorActive").mockReturnValue(true);
+  const now = Date.now();
+  const cached = (letter: string) => agedFile(ctx.paths.segments(id), letter.repeat(64) + ".mp4", 6);
+  const trim = async (at: number) => {
+    trimForLowDisk(ctx, 9 * 1024 ** 3, at);
+    await Promise.allSettled([...ctx.pending]);
+  };
+  try {
+    const first = cached("a");
+    await trim(now);
+    expect(existsSync(first)).toBe(true);
+    playing.mockReturnValue(false);
+    await trim(now);
+    expect(existsSync(first)).toBe(false);
+    const second = cached("b");
+    await trim(now + 29 * 60_000);
+    expect(existsSync(second)).toBe(true);
+    await trim(now + 31 * 60_000);
+    expect(existsSync(second)).toBe(false);
+  } finally { playing.mockRestore(); }
 });
 
 it("includes completed playback renders but leaves the current preview, exports, uploads and recent files alone", async () => {
