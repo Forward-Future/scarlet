@@ -17,7 +17,7 @@ it("resizes the interface repeatedly in More and resets it from the percentage",
   const root = createRoot(container);
   try {
     await act(async () => root.render(<MemoryRouter>
-      <SimpleHeader projectName="Interview" importing={0} importFailed={false} threadInput={undefined}
+      <SimpleHeader projectName="Interview" importing={0} threadInput={undefined}
         menuSays="" toLearn={0} transcript={false} escClosesTranscript={false} setTranscript={vi.fn()} setPanel={vi.fn()}
         openLearnings={vi.fn()} exportReady={false} />
     </MemoryRouter>));
@@ -66,7 +66,7 @@ it.each([
   const root = createRoot(container);
   try {
     await act(async () => root.render(<MemoryRouter>
-      <SimpleHeader projectName="Interview" importing={0} importFailed={false} threadInput={undefined}
+      <SimpleHeader projectName="Interview" importing={0} threadInput={undefined}
         menuSays="" toLearn={0} transcript={false} escClosesTranscript={false} setTranscript={vi.fn()} setPanel={vi.fn()}
         openLearnings={vi.fn()} exportReady={false} />
       <ReportProblemHost />
@@ -103,7 +103,7 @@ it.runIf(process.platform === "darwin")("keeps the headings along the window's t
   const root = createRoot(container);
   try {
     await act(async () => root.render(<MemoryRouter>
-      <SimpleHeader projectName="Interview" importing={0} importFailed={false} threadInput={undefined}
+      <SimpleHeader projectName="Interview" importing={0} threadInput={undefined}
         menuSays="" toLearn={0} transcript={false} escClosesTranscript={false} setTranscript={vi.fn()} setPanel={vi.fn()}
         openLearnings={vi.fn()} exportReady={false} />
     </MemoryRouter>));

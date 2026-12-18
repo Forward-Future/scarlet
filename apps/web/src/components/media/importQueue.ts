@@ -19,6 +19,18 @@ export interface ImportError {
   id: number;
   name: string;
   error: string;
+  /** Matching the project's format to its footage failed, not a file: `name` is no file's. */
+  formatOnly?: boolean;
+}
+
+/**
+ * What the workspace says while Media is closed: the file that didn't come in, or the first and how many more. A failed
+ * import never became one of the project's files, so nothing else there names it. Media's list has each one's reason.
+ */
+export function importProblem(items: readonly ImportError[]): string | undefined {
+  const files = items.filter(item => !item.formatOnly);
+  if (!files[0]) return items.length ? "Couldn’t match the project’s format to your footage" : undefined;
+  return `Couldn’t add ${files[0].name}${files.length > 1 ? ` and ${files.length - 1} more` : ""}`;
 }
 
 let seq = 1;
@@ -78,10 +90,10 @@ function dismiss(projectId: string, id: number) {
   update(projectId, state => ({ items: state.items.filter(item => item.id !== id) }));
 }
 
-function reportErrors(projectId: string, entries: Array<{ name: string; error: string }>) {
+function reportErrors(projectId: string, entries: Array<Omit<ImportError, "id">>) {
   if (!entries.length) return;
   update(projectId, state => ({
-    items: [...state.items, ...entries.map(({ name, error }) => ({ id: seq++, name, error }))],
+    items: [...state.items, ...entries.map(entry => ({ ...entry, id: seq++ }))],
   }));
 }
 
@@ -242,7 +254,7 @@ export function enqueueImports(projectId: string, sources: string[], matchFormat
       if (engineUnavailable(error) || pendingImports(projectId, here).some(i => i.setsFormat)) {
         keepArrived = true;
       } else {
-        reportErrors(projectId, [{ name: "Project format", error: errorMessage(error) }]);
+        reportErrors(projectId, [{ name: "Project format", error: errorMessage(error), formatOnly: true }]);
       }
     } finally {
       if (!keepArrived) removePendingImports(projectId, arrived, { keepUnsettledFormat: true }, here);
