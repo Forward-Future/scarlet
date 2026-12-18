@@ -817,9 +817,9 @@ it("reads footage that is never still as it always has", async () => {
    * switched on. FFmpeg 7 itself is told once more when a held picture comes (`timedHolds`). */
   const timing = (graph: string) => graph.replace(/,setpts='if\(N,PREV_OUTPTS[^']*'/g, "").replace(/x='if\((gte\(t,[^()]*\)\*lt\(t,[^()]*\)),(.*?),W\)':(y='[^']*':eof_action=pass)/g, "x='$2':$3:enable='$1'")
     .match(/\b(settb|setpts|trim|tpad|fps|loop|reverse|overlay)\b(=('[^']*'|[^',;[\]])*)?/g);
-  /** What it reads. That a recording may change its size on the way says nothing of the time. */
+  /** What it reads. That a recording may change its size on the way says nothing of the time, nor which kinds of file FFmpeg may open. */
   const reads = (args: string[]) => args.slice(0, args.findIndex(arg => arg.includes("filter_complex")))
-    .filter((arg, i, all) => arg !== "-reinit_filter:v" && all[i - 1] !== "-reinit_filter:v").map(arg => path.basename(arg));
+    .filter((arg, i, all) => arg !== "-reinit_filter:v" && all[i - 1] !== "-reinit_filter:v").map(arg => path.basename(arg).replace("jpeg_mpf,", ""));
   // The hash of what each edit of a file reads and when its pictures show, and that of the names its sections had, which
   // the version before gave. It read these the same, but for a hair that puts a picture half way between two frames on the
   // later one, and a quarter of a picture later in a Matroska file, which rounds their times. Paused in a clip played
