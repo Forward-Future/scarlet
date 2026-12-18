@@ -96,8 +96,8 @@ describe("native picture clock", () => {
       makeMediaClip("camera", 2.01, 4, next / fps)];
       for (const [from, count] of [[0, 20], [last, 5], [last, 1]] as const) {
         const planned = (await plan({ start: from / fps, count }))?.frames.map(frame => expectedFrame(frame[0]));
-        // As a PNG the picture is two shades darker.
-        expect([start, next, planned]).toEqual([start, next, (await reference(from / fps, count)).map(shade => shade === -2 ? 0 : shade)]);
+        // As a PNG the picture is one or two shades darker, depending on the processor.
+        expect([start, next, planned]).toEqual([start, next, (await reference(from / fps, count)).map(shade => shade === -2 || shade === -1 ? 0 : shade)]);
         // The frame it ends in is its own, and the next clip starts after it.
         expect(planned![last - from]).toBe(kind === "held frame" ? 30 : 0);
       }
@@ -998,23 +998,25 @@ describe("native picture composition", () => {
   });
 
   describe("a recording whose pictures come at no even rate", () => {
-    /** A phone's clock: ticks early or late, and pictures that never came. The screen's: nothing new for most of a second. */
-    const clocks = { phone: "settb=1/600,setpts='floor((N+floor((N+11)/16))*20.4)+mod(N*7,3)'", screen: "settb=1/600,setpts='N*20+400*floor(N/9)'" };
+    /** A phone's clock: ticks early or late, and pictures that never came. The screen's: nothing new for most of a second. A camera's, in whole milliseconds. */
+    const clocks = { phone: "settb=1/600,setpts='floor((N+floor((N+11)/16))*20.4)+mod(N*7,3)'", screen: "settb=1/600,setpts='N*20+400*floor(N/9)'",
+      rounded: "settb=1/1000,setpts='round(N*1001/30)'" };
     const pictures: Record<string, { ticks: number[]; asset: Partial<MediaAsset> }> = {};
     beforeAll(async () => {
       const make = async (name: string, clock: keyof typeof clocks, shade = "40+N", ...options: string[]) => {
-        await ff("-f", "lavfi", "-i", `nullsrc=s=160x90:r=30:d=4,geq=lum=${shade}:cb=128:cr=128`, "-vf", clocks[clock], "-fps_mode", "passthrough",
+        await ff("-f", "lavfi", "-i", `nullsrc=s=160x90:r=30:d=${clock === "rounded" ? 6 : 4},geq=lum=${shade}:cb=128:cr=128`, "-vf", clocks[clock], "-fps_mode", "passthrough",
           "-enc_time_base", "1/600", "-video_track_timescale", "600", "-c:v", "libx264", "-qp", "0", "-g", "20", "-bf", "0", ...options, join(mediaRoot, name));
       };
       await make("phone.mov", "phone");
       await make("reordered.mp4", "phone", "40+N", "-bf", "3", "-b_strategy", "0");
       await make("screen.mp4", "screen");
       await make("white.mov", "phone", "235");
+      await make("rounded.mp4", "rounded", "40+N", "-enc_time_base", "1/1000", "-video_track_timescale", "90000");
       // The sound starts first. A copy keeps each picture's time, on a clock of its own.
       await ff("-f", "lavfi", "-i", "sine=d=4", "-itsoffset", "0.21", "-i", join(mediaRoot, "phone.mov"), "-map", "1:v", "-map", "0:a", "-c:v", "copy", join(mediaRoot, "late.mp4"));
       await ff("-i", join(mediaRoot, "phone.mov"), "-vf", "scale=96:54", "-fps_mode", "passthrough", "-enc_time_base", "1/600", "-c:v", "libx264", "-qp", "0", join(mediaRoot, "copy.mp4"));
       await ff("-i", join(mediaRoot, "phone.mov"), "-c", "copy", "-movflags", "frag_keyframe+empty_moov", join(mediaRoot, "fragments.mp4"));
-      for (const name of ["camera.mp4", "phone.mov", "reordered.mp4", "screen.mp4", "white.mov", "late.mp4", "copy.mp4"]) {
+      for (const name of ["camera.mp4", "phone.mov", "reordered.mp4", "screen.mp4", "white.mov", "rounded.mp4", "late.mp4", "copy.mp4"]) {
         const probe = await probeMedia(join(mediaRoot, name)), [, scale] = probe.videoTimeBase!.split("/").map(Number);
         const { stdout } = await runCapture(resolveFfprobe(), ["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts", "-of", "csv=p=0", join(mediaRoot, name)]);
         pictures[name] = { ticks: stdout.toString().split("\n").filter(Boolean).map(line => parseInt(line) / scale!).sort((a, b) => a - b),
@@ -1034,7 +1036,9 @@ describe("native picture composition", () => {
       const made = await plan({ start, count: section.count, onFallback: reason => reasons.push(reason), ...inputs });
       expect(reasons).toEqual([]);
       const layers = made!.frames.map(([layer]) => layer);
-      return { layers, ours: layers.map(layer => layer ? pictures[basename(layer.path)]!.ticks.findIndex(tick => Math.abs(tick - layer.time) < 1e-6) : -24), theirs: await reference(start, section.count, inputs) };
+      // The engine is told a picture's own time, or to count on from the first one after a moment.
+      const picture = ({ path, time, seek, step = 0 }: NativeLayer) => pictures[basename(path)]!.ticks.findIndex(tick => seek ? tick > time - 1e-6 : Math.abs(tick - time) < 1e-6) + (seek ? step : 0);
+      return { layers, ours: layers.map(layer => layer ? picture(layer) : -24), theirs: await reference(start, section.count, inputs) };
     };
 
     it.each([
@@ -1056,6 +1060,20 @@ describe("native picture composition", () => {
       const { ours, theirs } = await both(name, clip as Parameters<typeof both>[1], section);
       expect(new Set(ours).size).toBeGreaterThan(8);
       expect(ours).toEqual(theirs);
+    });
+
+    it("keeps the last picture of a clip that starts further on in a section and runs to its end", async () => {
+      // The video runs at the recording's own rate and the clip was cut on one of its pictures. So nothing puts the pictures on the
+      // video's frames, and each comes a hair before its own.
+      const { asset } = pictures["rounded.mp4"]!, rate = asset.fps!, { previewClock } = asset;
+      try {
+        // Whether it passes for even depends on the FFmpeg that wrote it.
+        for (asset.previewClock of [previewClock, undefined]) for (const [first, at, count] of [[15, 60, 120], [31, 62, 102], [20, 45, 120]] as const) {
+          const { ours, theirs } = await both("rounded.mp4", { in: first / rate, out: 170 / rate, at: at / rate }, { count, rate });
+          if (asset.previewClock) expect(theirs.at(-1)).toBe(first + count - 1 - at);
+          expect(ours).toEqual(theirs);
+        }
+      } finally { asset.previewClock = previewClock; }
     });
 
     it("reads a preview copy by the copy's own clock", async () => {

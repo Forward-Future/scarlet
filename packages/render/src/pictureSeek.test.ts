@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { resolveFfmpeg, runCapture, spawnStats } from "./exec.js";
-import { onScreenSeek, sampledInput, standsStill } from "./pictureSeek.js";
+import { onScreenSeek, sampledInput, standsStill, timedHolds } from "./pictureSeek.js";
 import { probeMedia } from "./probe.js";
 
 let dir: string;
@@ -97,4 +97,16 @@ it("reads from the moment itself where it can't be looked up, and stops when it 
   // A failure isn't remembered.
   expect(await onScreenSeek(file, 1)).toEqual({ from: 0, lead: 1 });
   await expect(onScreenSeek(file, 1.5, { signal: AbortSignal.abort(new Error("Closed.")) })).rejects.toThrow("Closed.");
+});
+
+it("gives a held picture its time where FFmpeg forgets the rate, and leaves one whose rate is known", async () => {
+  const steps = ["trim=end=1", "settb=AVTB", "setpts=PTS-STARTPTS", "tpad=start_mode=clone:start=6", "tpad=stop_mode=clone:stop=1", "fps=25:round=down", "tpad=stop_mode=clone:stop=3", "setpts=PTS+1/TB", "tpad=stop_mode=clone:stop=2"];
+  const timed = timedHolds(steps, 30);
+  expect(timed.filter(step => !steps.includes(step))).toEqual([expect.stringContaining("1/(30)/TB"), expect.stringContaining("1/(25)/TB")]);
+  expect([timed[4], timed.at(-1)]).toEqual(timed.filter(step => !steps.includes(step)));
+  // Where FFmpeg knows the rate, the added step changes no time.
+  const times = async (chain: string[]) => (await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "nullsrc=s=16x16:r=30:d=0.4", "-vf", chain.join(","),
+    "-fps_mode", "passthrough", "-enc_time_base", "1/1000", "-f", "framecrc", "-"])).stdout.toString().split("\n").filter(line => /^0,/.test(line)).map(line => Number(line.split(",")[2]));
+  const expected = [...Array(18).keys()].map(i => Math.round(i * 1000 / 30));
+  expect(await times(timedHolds(["setpts=PTS-STARTPTS", "tpad=start_mode=clone:start=4:stop_mode=clone:stop=2"], 30))).toEqual(expected);
 });

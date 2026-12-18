@@ -151,8 +151,9 @@ describe("style guide LUT resolution and containment", () => {
     expect(resolveLutFile(outsideCube, mediaRoot, [styleGuidesRoot])).toBeUndefined();
     expect(resolveLutFile("sg_brand/assets/sga_lut/notes.txt", mediaRoot, [styleGuidesRoot])).toBeUndefined();
     const escapeLink = path.join(lutDir, "escape.cube");
-    await fs.symlink(outsideCube, escapeLink);
-    expect(resolveLutFile("sg_brand/assets/sga_lut/escape.cube", mediaRoot, [styleGuidesRoot])).toBeUndefined();
+    // Windows doesn't let every account make a link.
+    const linked = await fs.symlink(outsideCube, escapeLink).then(() => true, err => { if (process.platform !== "win32") throw err; return false; });
+    if (linked) expect(resolveLutFile("sg_brand/assets/sga_lut/escape.cube", mediaRoot, [styleGuidesRoot])).toBeUndefined();
     expect(() =>
       effectFilters([{ type: "lut", enabled: true, params: { file: "../outside.cube" } }], "video", { mediaRoot, lutRoots: [styleGuidesRoot], warn: () => {} }),
     ).toThrow(/project media/);

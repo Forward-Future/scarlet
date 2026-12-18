@@ -708,10 +708,19 @@ export async function forgetsEnds(ffmpegPath?: string): Promise<boolean> {
   return !!m && (Number(m[1]) < 7 || (Number(m[1]) === 7 && Number(m[2]) < 1));
 }
 
+/** Whether this ffmpeg forgets how many pictures a second a layer has once their times change (`setpts`), as all of 7 does. See `timedHolds`. */
+export async function forgetsRate(ffmpegPath?: string): Promise<boolean> {
+  return await ffmpegMajor(ffmpegPath).catch(() => undefined) === 7;
+}
+
+/** How long a build may take to say what it can do. One that hangs must not hold a render up for good. But where every processor
+ * is busy one takes many seconds to start, and an older build that is taken for a newer one is asked for what it can't do. */
+const ANSWER_MS = 60_000;
+
 /** Older setts versions evaluate expressions on the output clock unconditionally.
  * Newer versions need prescale enabled to give the same exact integer timestamps. */
 const readSettsClock = cachedPerBinary(async bin => {
-  const { stdout } = await runCapture(bin, ["-hide_banner", "-h", "bsf=setts"], { signal: AbortSignal.timeout(5000) });
+  const { stdout } = await runCapture(bin, ["-hide_banner", "-h", "bsf=setts"], { signal: AbortSignal.timeout(ANSWER_MS) });
   const help = stdout.toString();
   if (!/^\s*-time_base\s/m.test(help)) return undefined;
   return /^\s*-prescale\s/m.test(help) ? ":prescale=1" : "";
@@ -781,7 +790,7 @@ export async function hasDrawtext(ffmpegPath?: string): Promise<boolean> {
 }
 
 const readColorAgreement = cachedPerBinary(async bin => {
-  const { stdout } = await runCapture(bin, ["-hide_banner", "-h", "filter=format"], { signal: AbortSignal.timeout(5000) });
+  const { stdout } = await runCapture(bin, ["-hide_banner", "-h", "filter=format"], { signal: AbortSignal.timeout(ANSWER_MS) });
   const help = stdout.toString();
   return !/^\s*pix_fmts\s/m.test(help) || /^\s*color_spaces\s/m.test(help);
 });

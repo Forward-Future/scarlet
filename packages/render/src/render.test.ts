@@ -1960,9 +1960,9 @@ describe("render", () => {
   describe("what a render fell back from", () => {
     // The stand-ins can't be asked for their version, or what they do. The graph has to suit the FFmpeg that draws it.
     beforeAll(async () => {
-      const major = await ffmpeg.ffmpegMajor(), agreed = await ffmpeg.agreesColor(), forgets = await ffmpeg.forgetsEnds();
+      const major = await ffmpeg.ffmpegMajor(), agreed = await ffmpeg.agreesColor(), forgets = await ffmpeg.forgetsEnds(), untimed = await ffmpeg.forgetsRate();
       const asked = [vi.spyOn(ffmpeg, "ffmpegMajor").mockImplementation(async () => major), vi.spyOn(ffmpeg, "agreesColor").mockImplementation(async () => agreed),
-        vi.spyOn(ffmpeg, "forgetsEnds").mockImplementation(async () => forgets)];
+        vi.spyOn(ffmpeg, "forgetsEnds").mockImplementation(async () => forgets), vi.spyOn(ffmpeg, "forgetsRate").mockImplementation(async () => untimed)];
       return () => asked.forEach(question => question.mockRestore());
     });
 

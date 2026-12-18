@@ -234,23 +234,22 @@ function* drawn(input: Pictures, forgets: boolean): Pictures {
   }
 }
 
-/** The picture on each of the canvas's frames (`framesync`): the last to have come. Of two for one moment it takes the
- * first, and the last of all is gone a tick after it came. */
+/** The picture on each of the canvas's frames (`framesync`). A layer that may end before the canvas does (`eof_action=pass`)
+ * goes by the canvas's clock: each picture comes on the frame nearest to its time, and the last of all stays for that one.
+ * Of two for one frame the first is on it. */
 function onCanvas(pictures: Pictures, clock: Fraction, tick: Fraction, count: number): (Picture | undefined)[] {
-  const of = tick[1] / divisor(tick[1], clock[1]) * clock[1], shared: Fraction = of < 500_000n ? [divisor(tick[0], clock[0]), of] : MICROSECOND;
   const frames: (Picture | undefined)[] = [];
   let shown: Picture | undefined, ended = false, at = -Infinity, next: Picture | undefined;
   const wait = () => {
     const come = ended ? undefined : pictures.next();
     next = come && !come.done ? come.value : undefined;
-    at = next ? moved(next.at, clock, shared) : ended || !shown ? Infinity : at + 1;
+    at = next ? moved(next.at, clock, tick) : ended || !shown ? Infinity : at + 1;
     ended ||= !next;
   };
   wait();
   for (let i = 0; i < count; i++) {
-    const now = moved(i, tick, shared);
-    while (at < now) { shown = next; wait(); }
-    if (at === now) { shown = next; wait(); }
+    while (at < i) { shown = next; wait(); }
+    if (at === i) { shown = next; wait(); }
     frames.push(shown);
   }
   return frames;

@@ -1,6 +1,9 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { speedRampSlices, type KeyframeEase, type MediaAsset, type MediaClip } from "@scarlet/timeline";
-import { resolveFfmpeg, runCapture } from "./exec.js";
+import { ffmpegMajor, resolveFfmpeg, runCapture } from "./exec.js";
 import {
   animatedCropFilter,
   easeExpr,
@@ -87,8 +90,14 @@ it("asks for the original picture, not a smaller copy, under a track effect that
 describe("long tracks of keyframes", () => {
   /** What FFmpeg makes of an expression at every hundredth of a second. */
   const evaluated = async (expr: string, seconds: number) => {
-    const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", `aevalsrc='${expr}':s=100:d=${seconds}`, "-f", "f64le", "-"]);
-    return Array.from({ length: stdout.length / 8 }, (_, i) => stdout.readDoubleLE(i * 8));
+    // Read from a file, as a render's is: Windows takes no command this long.
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-expression-")), file = join(dir, "graph.txt");
+    try {
+      await writeFile(file, `aevalsrc='${expr}':s=100:d=${seconds}[a]`);
+      const flag = (await ffmpegMajor() ?? 7) >= 7 ? "-/filter_complex" : "-filter_complex_script";
+      const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", flag, file, "-map", "[a]", "-f", "f64le", "-"]);
+      return Array.from({ length: stdout.length / 8 }, (_, i) => stdout.readDoubleLE(i * 8));
+    } finally { await rm(dir, { recursive: true, force: true }); }
   };
   const furthest = (values: number[], wanted: (at: number) => number) => Math.max(...values.map((value, i) => Math.abs(value - wanted(i / 100))));
 
